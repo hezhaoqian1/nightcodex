@@ -727,6 +727,7 @@ interface AmbienceBedNodes {
   lfoFreqRamp: ParamRampState;
   lfoDepthRamp: ParamRampState;
   bedGainRamp: ParamRampState;
+  desynced: boolean;
 }
 
 interface AmbienceDuckKnot {
@@ -961,9 +962,13 @@ function generateWhiteNoiseBuffer(ctx: AudioContext, durationSec: number): Audio
   const buffer = ctx.createBuffer(1, length, sampleRate);
   if (typeof buffer.getChannelData === 'function') {
     const channel = buffer.getChannelData(0);
-    const rng = createPresentationRng(0x57484954);
-    for (let i = 0; i < channel.length; i++) {
-      channel[i] = rng() * 2 - 1;
+    let state = 0x57484954 >>> 0;
+    const n = channel.length;
+    for (let i = 0; i < n; i++) {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      channel[i] = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
     }
   }
   return buffer;
@@ -983,8 +988,9 @@ function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioB
   }
 
   const channel = buffer.getChannelData(0);
+  const n = channel.length;
   const fadeLen = Math.min(2048, Math.floor(length / 8));
-  const rng = createPresentationRng(0x50494e4b);
+  let state = 0x50494e4b >>> 0;
 
   let b0 = 0;
   let b1 = 0;
@@ -994,45 +1000,61 @@ function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioB
   let b5 = 0;
   let b6 = 0;
 
-  const nextPink = (): number => {
-    const white = rng() * 2 - 1;
+  // Warm up filter state to eliminate startup transient
+  for (let i = 0; i < 256; i++) {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const white = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
     b0 = 0.99886 * b0 + white * 0.0555179;
     b1 = 0.99332 * b1 + white * 0.0750759;
     b2 = 0.969 * b2 + white * 0.153852;
     b3 = 0.8665 * b3 + white * 0.3104856;
     b4 = 0.55 * b4 + white * 0.5329522;
     b5 = -0.7616 * b5 - white * 0.016898;
-    const out = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
     b6 = white * 0.115926;
-    return out;
-  };
-
-  // Warm up filter state to eliminate startup transient
-  for (let i = 0; i < 256; i++) {
-    nextPink();
   }
 
-  for (let i = 0; i < channel.length; i++) {
-    channel[i] = nextPink();
+  for (let i = 0; i < n; i++) {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const white = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    channel[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+    b6 = white * 0.115926;
   }
 
-  // Generate overlap tail for click-free looping in `ambience-night`
-  const tail = new Float32Array(fadeLen);
+  // Generate overlap tail inline and apply equal-power cosine/sine crossfade for click-free looping
+  let sum = 0;
+  const fadeDenom = fadeLen - 1;
   for (let i = 0; i < fadeLen; i++) {
-    tail[i] = nextPink();
-  }
-
-  // Equal-power cosine/sine crossfade maintains constant RMS energy across the loop boundary
-  for (let i = 0; i < fadeLen; i++) {
-    const phase = fadeLen > 1 ? (i / (fadeLen - 1)) * (Math.PI * 0.5) : Math.PI * 0.5;
-    const headSample = channel[i] ?? 0;
-    const tailSample = tail[i] ?? 0;
-    channel[i] = headSample * Math.sin(phase) + tailSample * Math.cos(phase);
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const white = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    const tailSample = Math.fround(b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362);
+    b6 = white * 0.115926;
+    const phase = fadeLen > 1 ? (i / fadeDenom) * (Math.PI * 0.5) : Math.PI * 0.5;
+    channel[i] = (channel[i] ?? 0) * Math.sin(phase) + tailSample * Math.cos(phase);
+    if (i < n) {
+      sum += channel[i] ?? 0;
+    }
   }
 
   // Compute post-crossfade DC mean, remove DC offset, and normalize safely inside [-0.9, 0.9]
-  let sum = 0;
-  for (let i = 0; i < channel.length; i++) {
+  for (let i = fadeLen; i < n; i++) {
     sum += channel[i] ?? 0;
   }
   const mean = channel.length > 0 ? sum / channel.length : 0;
@@ -1350,7 +1372,8 @@ export class NightcodexAudio {
 
   public setAmbienceFloorTheme(theme: string | null | undefined): AmbienceFloorTheme {
     const nextTheme = normalizeAmbienceFloorTheme(theme);
-    if (nextTheme === this.ambienceFloorTheme) {
+    const needsResync = this.ambienceBed?.desynced === true && !this.ambienceFadingOut;
+    if (nextTheme === this.ambienceFloorTheme && !needsResync) {
       return nextTheme;
     }
     this.ambienceFloorTheme = nextTheme;
@@ -1383,6 +1406,9 @@ export class NightcodexAudio {
     }
     const clamped = clampUnit(volume);
     if (clamped === this.sfxVolume && !this.sfxGainDesynced) {
+      if (clamped <= 0 && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+        this.cancelAmbienceDucksAndRecover();
+      }
       return;
     }
     const prevGain = this.getEffectiveSfxGain();
@@ -1422,6 +1448,9 @@ export class NightcodexAudio {
   public setReducedStimulus(enabled: boolean): void {
     const next = Boolean(enabled);
     if (this.reducedStimulus === next) {
+      if (this.ambienceBed?.desynced === true && !this.ambienceFadingOut) {
+        this.applyAmbienceReducedStimulus();
+      }
       return;
     }
     const wasReduced = this.reducedStimulus;
@@ -2363,7 +2392,7 @@ export class NightcodexAudio {
         this.clearAmbienceFadeOutTimer();
       }
       this.ambienceRunning = true;
-      if (wasFadingOut || prevMode !== nextMode) {
+      if (wasFadingOut || prevMode !== nextMode || this.ambienceBed.desynced) {
         const morphed = this.morphAmbienceBed(AMBIENCE_MODE_MORPH_SEC);
         if (wasFadingOut && !morphed) {
           this.releaseAmbienceBed();
@@ -2438,7 +2467,7 @@ export class NightcodexAudio {
         bed.bedGain.gain,
         now,
         curBedGain,
-        curBedGain,
+        bed.desynced ? undefined : curBedGain,
       );
       linearRampParam(bed.bedGain.gain, 0, now + safeDurationSec);
       bed.bedGainRamp = {
@@ -2662,23 +2691,53 @@ export class NightcodexAudio {
       return;
     }
 
-    if (earliestPrunedDuckSec === null && this.ambienceGainDesynced) {
+    if (this.ambienceGainDesynced) {
       const survivingKnots: AmbienceDuckKnot[] = [];
+      let lastKeptTime = nowCtx;
       for (let i = 0; i < knots.length; i++) {
         const knot = knots[i];
-        if (knot !== undefined && knot.time > nowCtx + 1e-6) {
+        if (knot === undefined) {
+          continue;
+        }
+        if (earliestPrunedDuckSec !== null) {
+          if (knot.time < effectivePruneSec - 1e-6) {
+            if (knot.time > lastKeptTime) {
+              lastKeptTime = knot.time;
+            }
+            if (knot.time > nowCtx + 1e-6) {
+              survivingKnots.push(knot);
+            }
+          }
+        } else if (knot.time > nowCtx + 1e-6) {
           survivingKnots.push(knot);
         }
       }
       const gainEps = getGainEps(base);
       const lastSurviving = survivingKnots[survivingKnots.length - 1];
-      if (lastSurviving === undefined || Math.abs(lastSurviving.value - base) > gainEps) {
-        const lastTime = lastSurviving !== undefined ? lastSurviving.time : nowCtx;
-        survivingKnots.push({
-          time: Math.max(nowCtx + 0.015, lastTime + 0.8),
-          value: base,
-          kind: 'linear',
-        });
+      if (
+        lastSurviving === undefined ||
+        lastSurviving.kind !== 'linear' ||
+        Math.abs(lastSurviving.value - base) > gainEps
+      ) {
+        if (earliestPrunedDuckSec !== null) {
+          const recoverEndSec = Math.max(
+            nowCtx + 0.015,
+            effectivePruneSec + 0.05,
+            lastKeptTime + 0.45,
+          );
+          survivingKnots.push({
+            time: recoverEndSec,
+            value: base,
+            kind: 'linear',
+          });
+        } else {
+          const lastTime = lastSurviving !== undefined ? lastSurviving.time : nowCtx;
+          survivingKnots.push({
+            time: Math.max(nowCtx + 0.015, lastTime + 0.8),
+            value: base,
+            kind: 'linear',
+          });
+        }
       }
       if (this.ambienceGain !== null) {
         try {
@@ -3393,6 +3452,7 @@ export class NightcodexAudio {
           endSec: now + 0.6,
           endValue: targets.bedGain,
         },
+        desynced: false,
       };
       this.ambienceRunning = true;
       this.ambienceSessionId += 1;
@@ -3460,12 +3520,19 @@ export class NightcodexAudio {
       const now = this.getSafeCurrentTime(this.ctx);
       const endSec = now + Math.max(0.01, durationSec);
       const targets = this.resolveAmbienceBedTargets(this.ctx);
-      if (!options?.bedGainAndLfoOnly) {
+      const wasDesynced = bed.desynced;
+      const bedGainAndLfoOnly = !wasDesynced && options?.bedGainAndLfoOnly === true;
+      if (!bedGainAndLfoOnly) {
         const curFreq = clampFilterHz(
           this.ctx,
           evaluateBedParamAt(bed.filterFreqRamp, now, bed.filter.frequency),
         );
-        const heldFreq = anchorAndCancelParam(bed.filter.frequency, now, curFreq, curFreq);
+        const heldFreq = anchorAndCancelParam(
+          bed.filter.frequency,
+          now,
+          curFreq,
+          wasDesynced ? undefined : curFreq,
+        );
         linearRampParam(bed.filter.frequency, targets.filterFreqHz, endSec);
         bed.filterFreqRamp = {
           startSec: now,
@@ -3478,7 +3545,12 @@ export class NightcodexAudio {
           20,
           Math.max(0.1, evaluateBedParamAt(bed.filterQRamp, now, bed.filter.Q)),
         );
-        const heldQ = anchorAndCancelParam(bed.filter.Q, now, curQ, curQ);
+        const heldQ = anchorAndCancelParam(
+          bed.filter.Q,
+          now,
+          curQ,
+          wasDesynced ? undefined : curQ,
+        );
         linearRampParam(bed.filter.Q, targets.filterQ, endSec);
         bed.filterQRamp = {
           startSec: now,
@@ -3495,7 +3567,7 @@ export class NightcodexAudio {
           bed.lfo.frequency,
           now,
           curLfoFreq,
-          curLfoFreq,
+          wasDesynced ? undefined : curLfoFreq,
         );
         linearRampParam(bed.lfo.frequency, targets.lfoFreqHz, endSec);
         bed.lfoFreqRamp = {
@@ -3510,7 +3582,12 @@ export class NightcodexAudio {
         0,
         evaluateBedParamAt(bed.bedGainRamp, now, bed.bedGain.gain),
       );
-      const heldBedGain = anchorAndCancelParam(bed.bedGain.gain, now, curBedGain, curBedGain);
+      const heldBedGain = anchorAndCancelParam(
+        bed.bedGain.gain,
+        now,
+        curBedGain,
+        wasDesynced ? undefined : curBedGain,
+      );
       linearRampParam(bed.bedGain.gain, targets.bedGain, endSec);
       bed.bedGainRamp = {
         startSec: now,
@@ -3527,10 +3604,10 @@ export class NightcodexAudio {
         bed.lfoGain.gain,
         now,
         curLfoDepth,
-        curLfoDepth,
+        wasDesynced ? undefined : curLfoDepth,
       );
       const filterRampActive =
-        options?.bedGainAndLfoOnly === true &&
+        bedGainAndLfoOnly &&
         now >= bed.filterFreqRamp.startSec - 1e-6 &&
         bed.filterFreqRamp.endSec > now + 1e-6;
       const lfoEndSec = filterRampActive
@@ -3547,8 +3624,10 @@ export class NightcodexAudio {
         endSec: lfoEndSec,
         endValue: targets.lfoDepthHz,
       };
+      bed.desynced = false;
       return true;
     } catch {
+      bed.desynced = true;
       // Non-fatal: keep mode/theme/reducedStimulus flags updated even if param automation fails.
       return false;
     }
@@ -3999,11 +4078,16 @@ export class NightcodexAudio {
     return Number.isFinite(t) && t >= 0 ? t : 0;
   }
 
+  private isOfflineContextActive(): boolean {
+    return this.ctx !== null && 'startRendering' in this.ctx;
+  }
+
   private pruneThrottleStamps(
     stamps: ThrottleStamp[],
     currentCtxSec: number,
     nowWallMs: number,
     throttleMs: number = AUDIO_GAIN_DEFAULTS.throttleMs,
+    isOffline: boolean = false,
   ): void {
     let writeIdx = 0;
     for (let i = 0; i < stamps.length; i++) {
@@ -4019,8 +4103,10 @@ export class NightcodexAudio {
       if ((currentCtxSec - stamp.ctxTimeSec) * 1000 + 1e-6 >= throttleMs) {
         continue;
       }
-      // Frozen clock: expire non-future stamps once wall clock advances past the throttle window.
+      // Frozen real-time clock: expire non-future stamps once wall clock advances past the throttle window.
+      // Never use host wall clock on OfflineAudioContext so offline rendering remains 100% deterministic.
       if (
+        !isOffline &&
         currentCtxSec === stamp.baseCtxSec &&
         stamp.ctxTimeSec <= currentCtxSec + 1e-6 &&
         nowWallMs - stamp.wallTimeMs + 1e-6 >= throttleMs
@@ -4042,8 +4128,9 @@ export class NightcodexAudio {
     if (stamps === undefined || stamps.length === 0) {
       return false;
     }
-    const nowWallMs = Date.now();
-    this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs, throttleMs);
+    const isOffline = this.isOfflineContextActive();
+    const nowWallMs = isOffline ? 0 : Date.now();
+    this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs, throttleMs, isOffline);
 
     for (let i = 0; i < stamps.length; i++) {
       const prev = stamps[i];
@@ -4051,14 +4138,14 @@ export class NightcodexAudio {
         continue;
       }
       const absDeltaCtxMs = Math.abs(scheduledCtxSec - prev.ctxTimeSec) * 1000;
-      // Live advancing AudioContext clock is authoritative (never fall back to wall clock on 0ms collisions).
-      if (currentCtxSec > prev.baseCtxSec) {
+      // OfflineAudioContext and live advancing AudioContext clocks are authoritative (zero wall-clock jitter).
+      if (isOffline || currentCtxSec > prev.baseCtxSec) {
         if (absDeltaCtxMs + 1e-6 < throttleMs) {
           return true;
         }
         continue;
       }
-      // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled audio thread): combine
+      // Frozen real-time AudioContext clock (stalled audio thread): combine
       // absolute scheduled separation with wall-clock elapsed time so staggered cues neither overlap nor lock out.
       const wallElapsedMs = Math.max(0, nowWallMs - prev.wallTimeMs);
       const effectiveDeltaMs = absDeltaCtxMs + wallElapsedMs;
@@ -4076,13 +4163,14 @@ export class NightcodexAudio {
     currentCtxSec: number,
     throttleMs: number,
   ): void {
-    const nowWallMs = Date.now();
+    const isOffline = this.isOfflineContextActive();
+    const nowWallMs = isOffline ? 0 : Date.now();
     let stamps = map.get(key);
     if (stamps === undefined) {
       stamps = [];
       map.set(key, stamps);
     } else {
-      this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs, throttleMs);
+      this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs, throttleMs, isOffline);
     }
     stamps.push({
       ctxTimeSec: scheduledCtxSec,
@@ -4742,7 +4830,12 @@ export class NightcodexAudio {
     }
 
     for (const source of voice.sources) {
+      let handled = false;
       source.onended = () => {
+        if (handled) {
+          return;
+        }
+        handled = true;
         source.onended = null;
         safeDisconnect(source);
         if (voice.disposed) {

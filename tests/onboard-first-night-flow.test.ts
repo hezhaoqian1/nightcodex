@@ -7,6 +7,8 @@ import { findForbiddenTerm } from '../src/data/index';
 import {
   buildBackFoeMiniTokens,
   findWeaknessBenchAllyWithRisk,
+  isNearUnlockedStairs,
+  isStandingOnUnlockedStairs,
   resolveBossBattleTacticalHint,
   resolveExploreOnboardingHint,
 } from '../src/scenes/sceneHelpers';
@@ -3205,6 +3207,702 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
         expect(nanCdHint.stepTag).toBe('蓄力打断');
         expect(nanCdHint.text).not.toContain('切出');
         expect(nanCdHint.text).not.toContain('[2]');
+      });
+    });
+
+    describe('[AUD-a919dff2 Batch A1] Regression tests for sceneHelpers P0 skill.cost null, Ember synergy, name & 0x0 stairs', () => {
+      it('[AUD-a919dff2 #1a] survives skill.cost === null (and non-object) in resolveExploreOnboardingHint & findWeaknessBenchAllyWithRisk', () => {
+        const battle = walkIntoFirstBattle();
+        const nullCostPack: ContentPack = {
+          ...CONTENT_PACK,
+          skills: CONTENT_PACK.skills.map((sk) =>
+            sk.id === 'echo_shatter'
+              ? ({ ...sk, cost: null as unknown as SkillDef['cost'] } as SkillDef)
+              : sk,
+          ),
+        };
+        const primitiveCostPack: ContentPack = {
+          ...CONTENT_PACK,
+          skills: CONTENT_PACK.skills.map((sk) =>
+            sk.id === 'echo_shatter'
+              ? ({ ...sk, cost: 'none' as unknown as SkillDef['cost'] } as SkillDef)
+              : sk,
+          ),
+        };
+
+        // Active echo_eave with 0 charge -> evaluateWeaknessSkillGate must treat null/non-object cost as 'none' without throwing
+        const activeBase = withBattleOverrides(battle, {
+          activeIndex: 0,
+          activeCharge: 0,
+          benchFainted: true,
+          foeWeakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        });
+        // Strip projected slotView castable=false so evaluateWeaknessSkillGate executes cost inspection cleanly
+        const activeVmNoSkills: UiViewModel = {
+          ...activeBase.snapshot,
+          battle: activeBase.snapshot.battle
+            ? {
+                ...activeBase.snapshot.battle,
+                allies: activeBase.snapshot.battle.allies.map((u, idx) =>
+                  idx === 0 ? { ...u, skills: [] } : u,
+                ),
+              }
+            : null,
+        };
+        const activeHint = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(activeBase.state, activeVmNoSkills, 0, false, nullCostPack),
+          '#1a active skill.cost === null',
+        );
+        expect(activeHint.mode).toBe('battle_attack');
+        expect(activeHint.text).toContain('余音震律');
+
+        // Bench echo_eave (slot 2) with 0 charge, active ember_candle (slot 3 -> idx 2) has no weakness skill
+        const benchBase = withBattleOverrides(battle, {
+          activeIndex: 2,
+          foeWeakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        });
+        const benchState: RunState = {
+          ...benchBase.state,
+          party: {
+            ...benchBase.state.party,
+            activeIndex: 2,
+            members: benchBase.state.party.members.map((m, idx) =>
+              idx === 0
+                ? { ...m, charge: 0, hp: m.maxHp, shield: 80 }
+                : idx === 1
+                  ? { ...m, hp: 0 }
+                  : m,
+            ),
+          },
+        };
+        const benchVm = projectRunStateToViewModel(benchState, { content: CONTENT_PACK });
+        const benchCandidate = findWeaknessBenchAllyWithRisk(benchState, benchVm, nullCostPack);
+        expect(benchCandidate).not.toBeNull();
+        expect(benchCandidate!.slotNumber).toBe(1);
+        expect(benchCandidate!.skillName).toBe('余音震律');
+
+        const benchPrimitive = findWeaknessBenchAllyWithRisk(benchState, benchVm, primitiveCostPack);
+        expect(benchPrimitive).not.toBeNull();
+        expect(benchPrimitive!.slotNumber).toBe(1);
+        expect(benchPrimitive!.skillName).toBe('余音震律');
+      });
+
+      it('[AUD-a919dff2 #1b] survives def.cost === null in resolveBossBattleTacticalHint (isBenchSkillReadyNextTurn)', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const fireBoss = {
+          ...foe0,
+          uid: 'a919_boss_null_cost',
+          row: 'front' as const,
+          element: 'fire' as const,
+          shield: 0,
+          maxHp: 160,
+          hp: 160,
+          weakness: 0,
+        };
+        const nonCounterActive = {
+          ...battle.party.members[0]!,
+          uid: 'a919_active_null_cost',
+          element: 'earth' as const,
+          hp: battle.party.members[0]!.maxHp,
+          skillIds: ['seal_bulwark'],
+        };
+        const benchWater = {
+          ...battle.party.members[1]!,
+          uid: 'a919_bench_null_cost',
+          speciesId: 'echo_well',
+          element: 'water' as const,
+          hp: battle.party.members[1]!.maxHp,
+          shield: 80,
+          skillIds: ['echo_ripple'],
+        };
+        const fainted = {
+          ...battle.party.members[2]!,
+          uid: 'a919_fainted_null_cost',
+          hp: 0,
+        };
+        const bossState: RunState = {
+          ...battle,
+          party: {
+            ...battle.party,
+            activeIndex: 0,
+            members: [nonCounterActive, benchWater, fainted],
+          },
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [fireBoss],
+            pactTargetUid: fireBoss.uid,
+            bossState: {
+              archetypeId: 'f3_abyss',
+              bossUid: fireBoss.uid,
+              phase: 1,
+              maxPhases: 2,
+              phaseThresholdsBp: [5000],
+              turnsSinceCharge: 0,
+              summonCount: 0,
+              charge: {
+                ultimateId: 'abyss_deluge',
+                element: 'fire',
+                targetRow: 'front',
+                basePower: 40,
+                pierceShield: false,
+                remainingTurns: 2,
+                totalTurns: 2,
+                interruptKinds: ['counter_element'],
+                backlashDamageBp: 1500,
+                backlashWeakness: 2,
+                backlashVulnerable: 1,
+              },
+            },
+          },
+        };
+        const bossVm = projectRunStateToViewModel(bossState, { content: CONTENT_PACK });
+        const nullCostPack: ContentPack = {
+          ...CONTENT_PACK,
+          skills: CONTENT_PACK.skills.map((sk) =>
+            sk.id === 'echo_ripple'
+              ? ({ ...sk, cost: null as unknown as SkillDef['cost'] } as SkillDef)
+              : sk,
+          ),
+        };
+        const hint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(bossState, bossVm, nullCostPack),
+          '#1b boss bench skill def.cost === null',
+        );
+        expect(hint.stepTag).toBe('蓄力打断');
+        expect(hint.text).toContain('[2]');
+        expect(hint.text).toContain('切出');
+      });
+
+      it('[AUD-a919dff2 #5a] honors state.relicSynergyMode Ember 2pc (-1500bp) & 3pc (-2500bp) self-HP-cost reduction in Turn-2 weakness coach', () => {
+        const pineRun = createRun(20261128, {
+          starterParty: [
+            { speciesId: 'ember_candle' },
+            { speciesId: 'ember_pine' },
+            { speciesId: 'echo_eave' },
+          ],
+          content: CONTENT_PACK,
+        });
+        let pineBattle = pineRun;
+        const dirs: readonly Direction[] = ['up', 'right', 'down', 'left'];
+        for (let i = 0; i < 120 && pineBattle.phase !== 'battle'; i += 1) {
+          pineBattle = step(
+            pineBattle,
+            { type: 'move', dir: dirs[Math.floor(i / 4) % dirs.length]! },
+            CONTENT_PACK,
+          );
+        }
+        expect(pineBattle.phase).toBe('battle');
+
+        // Verify both chosen Ember relics exist in CONTENT_PACK with 'ember' tag and zero direct modify_self_hp_cost_bp trigger
+        for (const relicId of ['relic_ember_wick', 'relic_moss_gourd', 'relic_dark_iron_bell']) {
+          const def = CONTENT_PACK.relics.find((r) => r.id === relicId);
+          expect(def?.synergyTags).toContain('ember');
+          const allTrigs = [...(def?.effects ?? []), ...(def?.downside ? [def.downside] : [])];
+          expect(allTrigs.some((t) => t.op.op === 'modify_self_hp_cost_bp')).toBe(false);
+        }
+
+        const buildEmberState = (
+          pineHp: number,
+          relicSynergyMode: boolean,
+          relics: RunState['relics'],
+        ): { readonly state: RunState; readonly snapshot: UiViewModel } => {
+          const base = withBattleOverrides(pineBattle, {
+            activeIndex: 0, // ember_candle has no weakness skill
+            foeWeakness: 0,
+            chanceBp: 2400,
+            conditionMet: true,
+          });
+          const state: RunState = {
+            ...base.state,
+            relicSynergyMode,
+            relics,
+            party: {
+              ...base.state.party,
+              activeIndex: 0,
+              members: base.state.party.members.map((m, idx) =>
+                idx === 1
+                  ? { ...m, maxHp: 100, hp: pineHp, shield: 80 }
+                  : idx === 2
+                    ? { ...m, hp: 0 }
+                    : m,
+              ),
+            },
+          };
+          const snapshot = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+          return { state, snapshot };
+        };
+
+        const twoEmberRelics: RunState['relics'] = [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ];
+        const threeEmberRelics: RunState['relics'] = [
+          ...twoEmberRelics,
+          { id: 'relic_dark_iron_bell', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ];
+
+        // 2pc active (deltaBp = -1500): ember_sap 800bp on maxHp=100 -> hpCost = 7 < hp(8) -> castable!
+        const syn2 = buildEmberState(8, true, twoEmberRelics);
+        const bench2 = findWeaknessBenchAllyWithRisk(syn2.state, syn2.snapshot, CONTENT_PACK);
+        expect(bench2).not.toBeNull();
+        expect(bench2!.slotNumber).toBe(2);
+        expect(bench2!.name).toBe('松烬兽');
+        expect(bench2!.skillName).toBe('灼松饲焰');
+
+        const hint2 = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(syn2.state, syn2.snapshot, 0, false, CONTENT_PACK),
+          '#5a Turn-2 Ember 2pc synergy',
+        );
+        expect(hint2.text).toContain('按 [2] 切出「松烬兽」施放「灼松饲焰」');
+
+        // Control: relicSynergyMode = false -> hpCost = 8 >= hp(8) -> NOT castable
+        const synOff = buildEmberState(8, false, twoEmberRelics);
+        expect(findWeaknessBenchAllyWithRisk(synOff.state, synOff.snapshot, CONTENT_PACK)).toBeNull();
+        const hintOff = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(synOff.state, synOff.snapshot, 0, false, CONTENT_PACK),
+          '#5a control relicSynergyMode=false',
+        );
+        expect(hintOff.text).not.toContain('灼松饲焰');
+
+        // Control: duplicate relic ID must NOT count as 2 unique Ember relics
+        const synDup = buildEmberState(8, true, [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ]);
+        expect(findWeaknessBenchAllyWithRisk(synDup.state, synDup.snapshot, CONTENT_PACK)).toBeNull();
+
+        // Control: inactive second relic must NOT count toward 2pc
+        const synInactive = buildEmberState(8, true, [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: false, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ]);
+        expect(
+          findWeaknessBenchAllyWithRisk(synInactive.state, synInactive.snapshot, CONTENT_PACK),
+        ).toBeNull();
+
+        // 3pc active (deltaBp = -2500): hpCost = 6 < hp(7) -> castable, whereas 2pc at hp=7 has hpCost=7 (not castable)
+        const syn2At7 = buildEmberState(7, true, twoEmberRelics);
+        expect(findWeaknessBenchAllyWithRisk(syn2At7.state, syn2At7.snapshot, CONTENT_PACK)).toBeNull();
+
+        const syn3At7 = buildEmberState(7, true, threeEmberRelics);
+        const bench3 = findWeaknessBenchAllyWithRisk(syn3At7.state, syn3At7.snapshot, CONTENT_PACK);
+        expect(bench3).not.toBeNull();
+        expect(bench3!.skillName).toBe('灼松饲焰');
+
+        // [164566cc P2-1] Duplicate 2-distinct Ember relics (A, A, B, B) stay at 2pc (NOT 3pc),
+        // while interleaved duplicates with 3 distinct IDs (A, B, A, C) still reach 3pc
+        const synDup2At7 = buildEmberState(7, true, [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ]);
+        expect(findWeaknessBenchAllyWithRisk(synDup2At7.state, synDup2At7.snapshot, CONTENT_PACK)).toBeNull();
+
+        const synDup3At7 = buildEmberState(7, true, [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_dark_iron_bell', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ]);
+        const benchDup3 = findWeaknessBenchAllyWithRisk(synDup3At7.state, synDup3At7.snapshot, CONTENT_PACK);
+        expect(benchDup3).not.toBeNull();
+        expect(benchDup3!.skillName).toBe('灼松饲焰');
+
+        // Zero-allocation guard: computeSelfHpCostDeltaBpForCoach must NOT allocate new Set
+        const shSrc = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/scenes/sceneHelpers.ts'), 'utf8');
+        const fnStart = shSrc.indexOf('function computeSelfHpCostDeltaBpForCoach(');
+        const fnEnd = shSrc.indexOf('function keyHintToHighlightAction(', fnStart);
+        expect(fnStart).toBeGreaterThan(-1);
+        expect(fnEnd).toBeGreaterThan(fnStart);
+        expect(shSrc.slice(fnStart, fnEnd)).not.toContain('new Set');
+      });
+
+      it('[AUD-a919dff2 #5b] honors state.relicSynergyMode Ember 2pc (-1500bp) & 3pc (-2500bp) self-HP-cost reduction in Boss coach', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const earthBoss = {
+          ...foe0,
+          uid: 'a919_ember_boss',
+          row: 'front' as const,
+          element: 'earth' as const,
+          shield: 0,
+          maxHp: 160,
+          hp: 160,
+          weakness: 0,
+        };
+        const nonInterruptActive = {
+          ...battle.party.members[0]!,
+          uid: 'a919_ember_active',
+          element: 'earth' as const,
+          hp: battle.party.members[0]!.maxHp,
+          skillIds: ['seal_bulwark'],
+        };
+        const fainted = {
+          ...battle.party.members[2]!,
+          uid: 'a919_ember_fainted',
+          hp: 0,
+        };
+
+        const buildBossEmberState = (
+          pineHp: number,
+          relicSynergyMode: boolean,
+          relics: RunState['relics'],
+          interruptKinds: readonly ('counter_element' | 'min_weakness')[],
+          pineSkillIds: readonly string[],
+        ): { readonly state: RunState; readonly snapshot: UiViewModel } => {
+          const benchPine = {
+            ...battle.party.members[1]!,
+            uid: 'a919_ember_pine_bench',
+            speciesId: 'ember_pine',
+            clan: 'ember' as const,
+            element: 'wood' as const,
+            maxHp: 100,
+            hp: pineHp,
+            shield: 80,
+            skillIds: [...pineSkillIds],
+          };
+          const state: RunState = {
+            ...battle,
+            relicSynergyMode,
+            relics,
+            party: {
+              ...battle.party,
+              activeIndex: 0,
+              members: [nonInterruptActive, benchPine, fainted],
+            },
+            battle: {
+              ...battle.battle!,
+              isBoss: true,
+              brokenEnemyUids: [],
+              enemyShieldBroken: false,
+              enemies: [earthBoss],
+              pactTargetUid: earthBoss.uid,
+              bossState: {
+                archetypeId: 'f3_kiln',
+                bossUid: earthBoss.uid,
+                phase: 1,
+                maxPhases: 2,
+                phaseThresholdsBp: [5000],
+                turnsSinceCharge: 0,
+                summonCount: 0,
+                charge: {
+                  ultimateId: 'kiln_quench',
+                  element: 'earth',
+                  targetRow: 'front',
+                  basePower: 40,
+                  pierceShield: false,
+                  remainingTurns: 2,
+                  totalTurns: 2,
+                  interruptKinds: [...interruptKinds],
+                  interruptMinWeakness: 1,
+                  backlashDamageBp: 1500,
+                  backlashWeakness: 2,
+                  backlashVulnerable: 1,
+                },
+              },
+            },
+          };
+          const snapshot = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+          return { state, snapshot };
+        };
+
+        const twoEmberRelics: RunState['relics'] = [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ];
+        const threeEmberRelics: RunState['relics'] = [
+          ...twoEmberRelics,
+          { id: 'relic_dark_iron_bell', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ];
+
+        // Min-weakness Boss interrupt with default ember_pine kit (only ember_sap applies weakness)
+        const boss2Weak = buildBossEmberState(
+          8,
+          true,
+          twoEmberRelics,
+          ['min_weakness'],
+          ['ember_resin', 'ember_sap', 'ember_char'],
+        );
+        const hint2Weak = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(boss2Weak.state, boss2Weak.snapshot, CONTENT_PACK),
+          '#5b Boss min_weakness Ember 2pc',
+        );
+        expect(hint2Weak.stepTag).toBe('蓄力打断');
+        expect(hint2Weak.text).toContain('按 [2] 切出「松烬兽」');
+        expect(hint2Weak.text).toContain('灼松饲焰');
+
+        // Counter-element Boss interrupt with wood ember_sap vs earth Boss
+        const boss2Counter = buildBossEmberState(
+          8,
+          true,
+          twoEmberRelics,
+          ['counter_element'],
+          ['ember_sap'],
+        );
+        const hint2Counter = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(boss2Counter.state, boss2Counter.snapshot, CONTENT_PACK),
+          '#5b Boss counter_element Ember 2pc',
+        );
+        expect(hint2Counter.stepTag).toBe('蓄力打断');
+        expect(hint2Counter.text).toContain('按 [2] 切出「松烬兽」');
+
+        // Control: relicSynergyMode = false -> hpCost=8 >= hp(8) -> must NOT suggest [2]
+        const bossOff = buildBossEmberState(
+          8,
+          false,
+          twoEmberRelics,
+          ['min_weakness'],
+          ['ember_resin', 'ember_sap', 'ember_char'],
+        );
+        const hintOff = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(bossOff.state, bossOff.snapshot, CONTENT_PACK),
+          '#5b Boss control relicSynergyMode=false',
+        );
+        expect(hintOff.text).not.toContain('切出「松烬兽」');
+
+        // 3pc check at hp=7: 2pc fails (hpCost=7), 3pc succeeds (hpCost=6 < 7)
+        const boss2At7 = buildBossEmberState(
+          7,
+          true,
+          twoEmberRelics,
+          ['min_weakness'],
+          ['ember_resin', 'ember_sap', 'ember_char'],
+        );
+        const hint2At7 = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(boss2At7.state, boss2At7.snapshot, CONTENT_PACK),
+          '#5b Boss Ember 2pc at hp=7',
+        );
+        expect(hint2At7.text).not.toContain('切出「松烬兽」');
+
+        const boss3At7 = buildBossEmberState(
+          7,
+          true,
+          threeEmberRelics,
+          ['min_weakness'],
+          ['ember_resin', 'ember_sap', 'ember_char'],
+        );
+        const hint3At7 = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(boss3At7.state, boss3At7.snapshot, CONTENT_PACK),
+          '#5b Boss Ember 3pc at hp=7',
+        );
+        expect(hint3At7.text).toContain('按 [2] 切出「松烬兽」');
+        expect(hint3At7.text).toContain('灼松饲焰');
+      });
+
+      it('[AUD-a919dff2 #7a] sanitizes malformed bench ally names (empty string, numeric, missing speciesId) in findWeaknessBenchAllyWithRisk & Turn-2 onboarding hint', () => {
+        const battle = walkIntoFirstBattle();
+        const base = withBattleOverrides(battle, {
+          activeIndex: 2, // ember_candle has no weakness skill
+          foeWeakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        });
+        const readyBenchState: RunState = {
+          ...base.state,
+          party: {
+            ...base.state.party,
+            activeIndex: 2,
+            members: base.state.party.members.map((m, idx) =>
+              idx === 0
+                ? { ...m, charge: 2, hp: m.maxHp, shield: 80 }
+                : idx === 1
+                  ? { ...m, hp: 0 }
+                  : m,
+            ),
+          },
+        };
+        const baseVm = projectRunStateToViewModel(readyBenchState, { content: CONTENT_PACK });
+
+        const withBenchViewName = (rawName: unknown): UiViewModel => ({
+          ...baseVm,
+          party: baseVm.party.map((u, idx) =>
+            idx === 0 ? { ...u, name: rawName as string } : u,
+          ),
+          battle: baseVm.battle
+            ? {
+                ...baseVm.battle,
+                allies: baseVm.battle.allies.map((u, idx) =>
+                  idx === 0 ? { ...u, name: rawName as string } : u,
+                ),
+              }
+            : null,
+        });
+
+        // Case 1: empty string memberView.name -> must fall back to CONTENT_PACK species name '檐鸣兽', never leak 「」
+        const emptyNameVm = withBenchViewName('');
+        const emptyBench = findWeaknessBenchAllyWithRisk(readyBenchState, emptyNameVm, CONTENT_PACK);
+        expect(emptyBench).not.toBeNull();
+        expect(emptyBench!.name).toBe('檐鸣兽');
+        const emptyHint = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(readyBenchState, emptyNameVm, 0, false, CONTENT_PACK),
+          '#7a empty bench view name',
+        );
+        expect(emptyHint.text).toContain('「檐鸣兽」');
+        expect(emptyHint.text).not.toContain('「」');
+
+        // Case 2: numeric memberView.name (123 as any) -> must fall back to '檐鸣兽', never leak 「123」
+        const numNameVm = withBenchViewName(123);
+        const numBench = findWeaknessBenchAllyWithRisk(readyBenchState, numNameVm, CONTENT_PACK);
+        expect(numBench).not.toBeNull();
+        expect(numBench!.name).toBe('檐鸣兽');
+        const numHint = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(readyBenchState, numNameVm, 0, false, CONTENT_PACK),
+          '#7a numeric bench view name',
+        );
+        expect(numHint.text).toContain('「檐鸣兽」');
+        expect(numHint.text).not.toContain('「123」');
+
+        // Case 3: undefined memberView.name AND missing member.speciesId -> must fall back to '夜兽', never leak 「undefined」
+        const missingSpeciesState: RunState = {
+          ...readyBenchState,
+          party: {
+            ...readyBenchState.party,
+            members: readyBenchState.party.members.map((m, idx) =>
+              idx === 0 ? { ...m, speciesId: undefined as unknown as string } : m,
+            ),
+          },
+        };
+        const undefNameVm = withBenchViewName(undefined);
+        const undefBench = findWeaknessBenchAllyWithRisk(
+          missingSpeciesState,
+          undefNameVm,
+          CONTENT_PACK,
+        );
+        expect(undefBench).not.toBeNull();
+        expect(undefBench!.name).toBe('夜兽');
+        const undefHint = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(missingSpeciesState, undefNameVm, 0, false, CONTENT_PACK),
+          '#7a missing bench speciesId',
+        );
+        expect(undefHint.text).toContain('「夜兽」');
+        expect(undefHint.text).not.toContain('「undefined」');
+      });
+
+      it('[AUD-a919dff2 #7b] fails closed on corrupted 0x0 dungeon with stairsUnlocked: true & explored: undefined in BOTH isStandingOnUnlockedStairs and isNearUnlockedStairs', () => {
+        const base = makeFreshExploreRun();
+        const standBase = withExploreOverrides(base, {
+          stepsTaken: 16,
+          battlesWon: 1,
+          pactsAttempted: 1,
+          pactsSucceeded: 1,
+          playerPos: { x: 2, y: 2 },
+          stairsPos: { x: 2, y: 2 },
+          stairsUnlocked: true,
+          stairsExplored: true,
+          telemetry: {
+            remainingRoamers: 0,
+            discoveredUnclaimedRelics: 0,
+            discoveredUnclaimedSanctuaries: 0,
+            stairsStatus: 'unlocked',
+          },
+        });
+        const corruptedStand0x0State: RunState = {
+          ...standBase.state,
+          dungeon: {
+            ...standBase.state.dungeon,
+            width: 0,
+            height: 0,
+            explored: undefined as unknown as boolean[],
+          },
+        };
+        const nearBase = withExploreOverrides(base, {
+          stepsTaken: 10,
+          battlesWon: 0,
+          playerPos: { x: 1, y: 2 },
+          stairsPos: { x: 2, y: 2 },
+          stairsUnlocked: true,
+          stairsExplored: true,
+          telemetry: {
+            remainingRoamers: 2,
+            discoveredUnclaimedRelics: 0,
+            discoveredUnclaimedSanctuaries: 0,
+            stairsStatus: 'unlocked',
+          },
+        });
+        const corruptedNear0x0State: RunState = {
+          ...nearBase.state,
+          dungeon: {
+            ...nearBase.state.dungeon,
+            width: 0,
+            height: 0,
+            explored: undefined as unknown as boolean[],
+          },
+        };
+
+        // Direct checks: BOTH helpers must return false on corrupted 0x0 dungeons with explored: undefined
+        expect(isStandingOnUnlockedStairs(corruptedStand0x0State, standBase.snapshot)).toBe(false);
+        expect(isNearUnlockedStairs(corruptedNear0x0State, nearBase.snapshot, 2)).toBe(false);
+
+        // Also check width=0 with positive height & positive width with height=0
+        expect(
+          isStandingOnUnlockedStairs(
+            {
+              ...corruptedStand0x0State,
+              dungeon: { ...corruptedStand0x0State.dungeon, width: 0, height: 10 },
+            },
+            standBase.snapshot,
+          ),
+        ).toBe(false);
+        expect(
+          isNearUnlockedStairs(
+            {
+              ...corruptedNear0x0State,
+              dungeon: { ...corruptedNear0x0State.dungeon, width: 10, height: 0 },
+            },
+            nearBase.snapshot,
+            2,
+          ),
+        ).toBe(false);
+
+        // End-to-end check: post-pact explore on corrupted 0x0 dungeon must NOT report standing on stairs
+        const postPactHint = resolveExploreOnboardingHint(
+          corruptedStand0x0State,
+          standBase.snapshot,
+          0,
+          false,
+          CONTENT_PACK,
+        );
+        expect(postPactHint).toBeNull();
+
+        // Control: valid non-zero dungeon dimensions with explored: undefined still detect standing / near unlocked stairs
+        expect(
+          isStandingOnUnlockedStairs(
+            {
+              ...standBase.state,
+              dungeon: { ...standBase.state.dungeon, explored: undefined as unknown as boolean[] },
+            },
+            standBase.snapshot,
+          ),
+        ).toBe(true);
+        expect(
+          isNearUnlockedStairs(
+            {
+              ...nearBase.state,
+              dungeon: { ...nearBase.state.dungeon, explored: undefined as unknown as boolean[] },
+            },
+            nearBase.snapshot,
+            2,
+          ),
+        ).toBe(true);
+      });
+
+      it('[164566cc P1-5] returns false safely when null/undefined state is passed to isStandingOnUnlockedStairs or isNearUnlockedStairs', () => {
+        expect(() => isStandingOnUnlockedStairs(null as unknown as RunState, null)).not.toThrow();
+        expect(isStandingOnUnlockedStairs(null as unknown as RunState, null)).toBe(false);
+        expect(isStandingOnUnlockedStairs(undefined as unknown as RunState, undefined)).toBe(false);
+
+        expect(() => isNearUnlockedStairs(undefined as unknown as RunState, null)).not.toThrow();
+        expect(isNearUnlockedStairs(undefined as unknown as RunState, null)).toBe(false);
+        expect(isNearUnlockedStairs(null as unknown as RunState, undefined)).toBe(false);
       });
     });
 

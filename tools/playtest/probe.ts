@@ -52,6 +52,8 @@ export interface BlitStatus {
   readonly lastMoveRafSeq: number;
 }
 
+export const MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ = 1;
+
 export interface BattleEntryMetric {
   readonly battleIndex: number;
   readonly segmentBattleIndex?: number;
@@ -104,7 +106,8 @@ export interface UiLayoutOverflowSample {
     | 'whisper_overflow'
     | 'synergy_strip_overflow'
     | 'pact_replace_affix_clipped'
-    | 'floor_chip_overflow';
+    | 'floor_chip_overflow'
+    | 'topbar_overflow';
   readonly selector: string;
   readonly axis: 'x' | 'y';
   readonly scrollPx: number;
@@ -319,6 +322,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
   // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
   let trackedStaticCanvas = null;
+  let sawConnectedViewportCanvas = false;
   let cacheShiftX = 0;
   let cacheShiftY = 0;
   let pendingFullRebuild = false;
@@ -353,6 +357,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           targetCanvas.height === 720 &&
           arguments.length === 3
         ) {
+          if (targetCanvas.isConnected === true) {
+            sawConnectedViewportCanvas = true;
+          } else if (targetCanvas.isConnected === false && sawConnectedViewportCanvas) {
+            return origDrawImage.apply(this, arguments);
+          }
           const dx = Number(arguments[1]);
           const dy = Number(arguments[2]);
           if (Number.isFinite(dx) && Number.isFinite(dy)) {
@@ -984,6 +993,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const cEl = chipEls[i];
         checkOverflowEl('floor_chip_overflow', '.nc-floor-chip', cEl, 'x', cEl.textContent);
       }
+    }
+    const topbarEl = document.querySelector('.nc-topbar');
+    const topbarVisible = Boolean(
+      topbarEl &&
+        !topbarEl.hidden &&
+        !(typeof topbarEl.closest === 'function' && topbarEl.closest('[hidden]')),
+    );
+    if (topbarVisible && topbarEl) {
+      checkOverflowEl('topbar_overflow', '.nc-topbar', topbarEl, 'x', topbarEl.textContent);
     }
     return uiLayoutOverflows;
   };

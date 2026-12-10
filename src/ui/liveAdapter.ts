@@ -13010,22 +13010,25 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   // Case 2: Never attempted a pact during the run
   if (pactsAttempted === 0) {
     if (Array.isArray(input.partySpeciesIds)) {
-      const cleanParty: string[] = [];
+      let hasAnyValidMember = false;
+      let mossIdx = -1;
       for (let i = 0; i < input.partySpeciesIds.length; i += 1) {
         const rawId = input.partySpeciesIds[i];
         if (typeof rawId === 'string') {
           const trimmed = rawId.trim();
           if (trimmed.length > 0) {
-            cleanParty.push(trimmed);
+            hasAnyValidMember = true;
+            if (mossIdx === -1 && trimmed === 'corrode_moss') {
+              mossIdx = i;
+            }
           }
         }
       }
-      if (cleanParty.length > 0) {
-        const mossIdx = cleanParty.indexOf('corrode_moss');
+      if (hasAnyValidMember) {
         if (mossIdx === 0) {
           return '复盘：本局尚未尝试结契。下局可由 [1]「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
         }
-        if (mossIdx > 0 && mossIdx < 3) {
+        if (mossIdx === 1 || mossIdx === 2) {
           return `复盘：本局尚未尝试结契。下局遇敌可先按 [${mossIdx + 1}] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。`;
         }
         return '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
@@ -13069,8 +13072,10 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
   const battleGameover = hadBattleGameoverEvent(state.lastEvents);
   const isStatusCause = Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause);
   const isUnattributedCause = rawDeathCause.length === 0 || rawDeathCause === 'party_defeated';
+  let hasAdjacentBoss = false;
+  let hasAdjacentNonBoss = false;
   for (const enc of dungeon.encounters) {
-    if (!isRecord(enc) || enc.resolved || enc.tier !== 'boss') {
+    if (!isRecord(enc) || enc.resolved) {
       continue;
     }
     const ex = enc.pos?.x;
@@ -13081,12 +13086,22 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
     if (Math.abs(ex - px) + Math.abs(ey - py) > 1) {
       continue;
     }
-    const causeMatchesBoss = rawDeathCause.length > 0 && enc.speciesId === rawDeathCause;
-    if (causeMatchesBoss || isStatusCause || (battleGameover && isUnattributedCause)) {
-      return true;
+    if (enc.tier === 'boss') {
+      hasAdjacentBoss = true;
+      const causeMatchesBoss = rawDeathCause.length > 0 && enc.speciesId === rawDeathCause;
+      if (causeMatchesBoss) {
+        return true;
+      }
+    } else {
+      hasAdjacentNonBoss = true;
     }
   }
-  return false;
+  return (
+    hasAdjacentBoss &&
+    battleGameover &&
+    !hasAdjacentNonBoss &&
+    (isStatusCause || isUnattributedCause)
+  );
 }
 
 function detectWasBossDefeat(
@@ -13138,15 +13153,8 @@ function detectWasBossDefeat(
         continue;
       }
       if (enc.tier === 'boss') {
-        if (enc.speciesId === rawDeathCause) {
-          if (px === null || py === null) {
-            hasMatchingUnresolvedBoss = true;
-          } else if (
-            isFinitePoint(enc.pos) &&
-            Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
-          ) {
-            hasMatchingUnresolvedBoss = true;
-          }
+        if (enc.speciesId === rawDeathCause && (px === null || py === null)) {
+          hasMatchingUnresolvedBoss = true;
         }
         continue;
       }
@@ -13454,7 +13462,8 @@ function projectSettlement(
   let relicsCollected = 0;
   if (Array.isArray(state.relics)) {
     for (let i = 0; i < state.relics.length; i += 1) {
-      if (isRecord(state.relics[i])) {
+      const relic = state.relics[i];
+      if (isRecord(relic) && typeof relic.id === 'string' && relic.id.trim().length > 0) {
         relicsCollected += 1;
       }
     }
@@ -13464,12 +13473,9 @@ function projectSettlement(
   const partySpeciesIds: string[] = [];
   for (let i = 0; i < rawPartyMembers.length; i += 1) {
     const member = rawPartyMembers[i];
-    if (isRecord(member) && typeof member.speciesId === 'string') {
-      const sid = member.speciesId.trim();
-      if (sid.length > 0) {
-        partySpeciesIds.push(sid);
-      }
-    }
+    const sid =
+      isRecord(member) && typeof member.speciesId === 'string' ? member.speciesId.trim() : '';
+    partySpeciesIds.push(sid);
   }
   const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);

@@ -616,7 +616,7 @@ function buildRelicLookup(content?: ContentPack): ReadonlyMap<string, RelicDef> 
   }
   const map = new Map<string, RelicDef>();
   for (const def of content.relics) {
-    if (def != null && typeof def.id === 'string') {
+    if (def != null && typeof def.id === 'string' && def.id.length > 0 && !map.has(def.id)) {
       map.set(def.id, def);
     }
   }
@@ -658,6 +658,7 @@ function computeSelfHpCostDeltaBpForCoach(
   triggeredOnceKeys: readonly string[] | undefined,
   relics: RunState['relics'] | undefined,
   content: ContentPack | undefined,
+  relicSynergyMode?: boolean,
 ): number {
   if (!Array.isArray(relics) || relics.length === 0) {
     return 0;
@@ -668,8 +669,18 @@ function computeSelfHpCostDeltaBpForCoach(
   }
   const safeTriggeredOnceKeys = Array.isArray(triggeredOnceKeys) ? triggeredOnceKeys : undefined;
   let deltaBp = 0;
+  let emberSynergyCount = 0;
+  let emberId0: string | null = null;
+  let emberId1: string | null = null;
   for (const relic of relics) {
-    if (relic == null || !relic.active || typeof relic.id !== 'string') continue;
+    if (
+      relic == null ||
+      relic.active !== true ||
+      typeof relic.id !== 'string' ||
+      relic.id.length === 0
+    ) {
+      continue;
+    }
     const def = relicById.get(relic.id);
     if (!def) continue;
     const effects = Array.isArray(def.effects) ? def.effects : null;
@@ -696,6 +707,32 @@ function computeSelfHpCostDeltaBpForCoach(
         safeTriggeredOnceKeys,
       );
     }
+    if (
+      relicSynergyMode === true &&
+      emberSynergyCount < 3 &&
+      Array.isArray(def.synergyTags) &&
+      def.synergyTags.includes('ember')
+    ) {
+      if (emberId0 === null) {
+        emberId0 = relic.id;
+        emberSynergyCount = 1;
+      } else if (relic.id !== emberId0) {
+        if (emberId1 === null) {
+          emberId1 = relic.id;
+          emberSynergyCount = 2;
+        } else if (relic.id !== emberId1) {
+          emberSynergyCount = 3;
+        }
+      }
+    }
+  }
+  if (relicSynergyMode === true) {
+    // Mirror RELIC_SYNERGY_TIER_RULES (src/sim/battle/relicSynergy.ts): Ember 2pc -1500bp / 3pc -2500bp.
+    if (emberSynergyCount >= 3) {
+      deltaBp -= 2500;
+    } else if (emberSynergyCount >= 2) {
+      deltaBp -= 1500;
+    }
   }
   return Math.max(-7500, Math.min(10000, deltaBp));
 }
@@ -716,6 +753,7 @@ function evaluateWeaknessSkillGate(
     readonly slotView?: SkillSlotView;
     readonly relics?: RunState['relics'];
     readonly content?: ContentPack;
+    readonly relicSynergyMode?: boolean;
     readonly requireWeaknessDetonate?: boolean;
   },
 ): {
@@ -747,7 +785,8 @@ function evaluateWeaknessSkillGate(
     return { castable: false, gate: 'cooldown' };
   }
 
-  const cost = skill.cost;
+  const cost =
+    skill.cost != null && typeof skill.cost === 'object' ? skill.cost : undefined;
   if (
     cost !== undefined &&
     cost.type !== 'none' &&
@@ -770,7 +809,7 @@ function evaluateWeaknessSkillGate(
     cost.amount > 0
       ? Math.floor(cost.amount)
       : 0;
-  if (amount > 0) {
+  if (cost !== undefined && amount > 0) {
     switch (cost.type) {
       case 'none':
       case 'cooldown':
@@ -810,6 +849,7 @@ function evaluateWeaknessSkillGate(
           battle?.triggeredOnceKeys,
           options.relics,
           options.content,
+          options.relicSynergyMode,
         );
         const hpCost =
           deltaBp === 0
@@ -1009,6 +1049,7 @@ function resolveActiveWeaknessSkillsForUnit(
   turnAdvance = false,
   relics?: RunState['relics'],
   content?: ContentPack,
+  relicSynergyMode?: boolean,
 ): readonly ResolvedWeaknessSkill[] {
   if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return [];
@@ -1073,6 +1114,7 @@ function resolveActiveWeaknessSkillsForUnit(
               slotView,
               relics,
               content,
+              relicSynergyMode,
             })
           : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
       const missesFrontPrimaryFoe =
@@ -1229,6 +1271,7 @@ function findWeaknessBenchAllyInternal(
       false,
       state.relics,
       content,
+      state.relicSynergyMode,
     );
     if (
       activeWeaknessSkills.some(
@@ -1264,6 +1307,7 @@ function findWeaknessBenchAllyInternal(
       switchAdvancesTurn,
       state.relics,
       content,
+      state.relicSynergyMode,
     );
     const readySkill = benchWeaknessSkills.find(
       (sk) => sk.castable && (!skipBackRowForFrontFoe || sk.missesFrontPrimaryFoe !== true),
@@ -1272,10 +1316,7 @@ function findWeaknessBenchAllyInternal(
       continue;
     }
 
-    const displayName =
-      memberView?.name ??
-      buildSpeciesLookup(content)?.get(member.speciesId)?.name ??
-      member.speciesId;
+    const displayName = resolveUnitDisplayName(member, memberView, content);
     const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
     const candidate: WeaknessBenchAllyRiskHint = {
       slotNumber: idx + 1,
@@ -1385,6 +1426,7 @@ function resolveActiveStripShieldSkillsForUnit(
   turnAdvance = false,
   relics?: RunState['relics'],
   content?: ContentPack,
+  relicSynergyMode?: boolean,
 ): readonly ResolvedStripShieldSkill[] {
   if (!unit || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return [];
@@ -1434,6 +1476,7 @@ function resolveActiveStripShieldSkillsForUnit(
               slotView,
               relics,
               content,
+              relicSynergyMode,
               requireWeaknessDetonate: false,
             })
           : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
@@ -1545,6 +1588,7 @@ function findStripShieldBenchAllyWithRisk(
       turnAdvance,
       state.relics,
       content,
+      state.relicSynergyMode,
     );
     const readySkill = benchStripSkills.find(
       (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -1880,7 +1924,8 @@ export function resolveBossBattleTacticalHint(
       }
       const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
       if (cd > 1) return false;
-      const cost = def.cost;
+      const cost =
+        def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
       if (cost === undefined || cost.type === 'none') return true;
       if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) return false;
       if (cost.type === 'cooldown') return true;
@@ -1926,6 +1971,7 @@ export function resolveBossBattleTacticalHint(
           state.battle?.triggeredOnceKeys,
           state.relics,
           content,
+          state.relicSynergyMode,
         );
         const hpCost =
           deltaBp === 0
@@ -2009,6 +2055,7 @@ export function resolveBossBattleTacticalHint(
         false,
         state.relics,
         content,
+        state.relicSynergyMode,
       );
       const activeCastableStrip =
         (targetingOtherFoe
@@ -2616,6 +2663,7 @@ export function resolveBossBattleTacticalHint(
       false,
       state.relics,
       content,
+      state.relicSynergyMode,
     );
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
@@ -2903,11 +2951,11 @@ function isStairsDiscoveredAndUnlocked(
   return false;
 }
 
-function isStandingOnUnlockedStairs(
+export function isStandingOnUnlockedStairs(
   state: RunState,
   snapshot: UiViewModel | null | undefined,
 ): boolean {
-  const dungeon = state.dungeon;
+  const dungeon = state?.dungeon;
   if (dungeon == null) {
     return false;
   }
@@ -2940,7 +2988,10 @@ function isStandingOnUnlockedStairs(
     typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
       ? dungeon.height
       : 0;
-  if ((width > 0 && px >= width) || (height > 0 && py >= height)) {
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
+  if (px >= width || py >= height) {
     return false;
   }
   if (!isTileExploredIfTracked(dungeon, px, py, width)) {
@@ -2965,12 +3016,12 @@ function isStandingOnUnlockedStairs(
   return false;
 }
 
-function isNearUnlockedStairs(
+export function isNearUnlockedStairs(
   state: RunState,
   snapshot: UiViewModel | null | undefined,
   maxManhattanDist = 2,
 ): boolean {
-  const dungeon = state.dungeon;
+  const dungeon = state?.dungeon;
   if (dungeon == null) {
     return false;
   }
@@ -3009,7 +3060,10 @@ function isNearUnlockedStairs(
     typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
       ? dungeon.height
       : 0;
-  if ((width > 0 && (px >= width || sx >= width)) || (height > 0 && (py >= height || sy >= height))) {
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
+  if (px >= width || sx >= width || py >= height || sy >= height) {
     return false;
   }
   if (!isTileExploredIfTracked(dungeon, sx, sy, width)) {
@@ -3422,6 +3476,7 @@ export function resolveExploreOnboardingHint(
           false,
           state.relics,
           content,
+          state.relicSynergyMode,
         );
         const castableStrip = activeStripSkills.find(
           (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -3453,6 +3508,7 @@ export function resolveExploreOnboardingHint(
         false,
         state.relics,
         content,
+        state.relicSynergyMode,
       );
       const activeCastable = activeWeaknessSkills.find(
         (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
@@ -3561,6 +3617,7 @@ export function resolveExploreOnboardingHint(
           false,
           state.relics,
           content,
+          state.relicSynergyMode,
         );
         const activeCastable = activeWeaknessSkills.find(
           (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,

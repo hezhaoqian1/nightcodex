@@ -100,7 +100,7 @@ export interface FloorThemeSpec {
 }
 
 const SLAB_WASH_ALPHAS = [0, 0.28, 0.56] as const;
-const STELE_ROOM_WASH_ALPHAS = [0, 0.36, 0.68] as const;
+const STELE_ROOM_WASH_ALPHAS = [0, 0.56, 0.98] as const;
 const BELL_CORRIDOR_WAVE_SWEEP = Math.PI * 0.4;
 const BELL_CORRIDOR_WAVE_COS = Math.cos(BELL_CORRIDOR_WAVE_SWEEP);
 const BELL_CORRIDOR_WAVE_SIN = Math.sin(BELL_CORRIDOR_WAVE_SWEEP);
@@ -1777,8 +1777,8 @@ function drawSteleCloisterFloor(
 
   // Crisp weathered ash-limestone bevel hairlines along the long horizontal plinth courses.
   const bevelInset = mortarW * 0.85;
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.52);
-  ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+  ctx.lineWidth = Math.max(0.85, 1.08 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
   drawSlabBevel(ctx, x, y, topJointX - x, row1H, bevelInset);
@@ -1869,7 +1869,61 @@ function drawSteleCloisterFloor(
     }
   }
 
-  // Deterministic cloister details on plain flagstones: incised epitaph ticks (~56%), fractured crack (~46%), moss-lichen (~38%).
+  // Plain 2F flagstones (size >= 16): recessed carved stele-course inner bezel frame +
+  // creeping horizontal-seam celadon-lichen patina (strictly <= 0.022 L, deltaL <= 0.022,
+  // and >= 4.5:1 Normal + Machado P/D/T CVD across all substrates & foreground tokens).
+  if (size >= 16) {
+    const slabLeft = parity === 0 ? midJointX : x;
+    const slabRight = parity === 0 ? x + size : midJointX;
+    const bezelPadX = Math.max(mortarW + 1.5 * scale, size * 0.06);
+    const bezelPadY = Math.max(mortarW + 1.2 * scale, row2H * 0.14);
+    const bx0 = slabLeft + bezelPadX;
+    const bx1 = slabRight - bezelPadX;
+    const by0 = row1Y + bezelPadY;
+    const by1 = row2Y - bezelPadY;
+    if (bx1 > bx0 + 2 && by1 > by0 + 1.4) {
+      const bezelLipOff = Math.min(0.75 * scale, (by1 - by0) * 0.25);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.22);
+      ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+      ctx.beginPath();
+      ctx.moveTo(bx0 + bezelLipOff, by1 + bezelLipOff);
+      ctx.lineTo(bx1 + bezelLipOff, by1 + bezelLipOff);
+      ctx.lineTo(bx1 + bezelLipOff, by0 + bezelLipOff);
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.abyssBg, 0.72);
+      ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+      ctx.beginPath();
+      traceRectPath(ctx, bx0, by0, bx1 - bx0, by1 - by0);
+      ctx.stroke();
+    }
+
+    const seamMossH = Math.min(Math.max(1.2, 2.0 * scale), size * 0.045);
+    const seamMossHalfW = size * 0.11;
+    const smMinX = x + size * 0.12 + seamMossHalfW;
+    const smMaxX = x + size * 0.88 - seamMossHalfW;
+    if (smMaxX >= smMinX) {
+      const sm1X = clampCoord(topJointX, smMinX, smMaxX);
+      const sm2X = clampCoord(botJointX, smMinX, smMaxX);
+      ctx.fillStyle = withAlpha(p.accentDark, 0.16);
+      ctx.fillRect(sm1X - seamMossHalfW, row1Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
+      ctx.fillRect(sm2X - seamMossHalfW, row2Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
+
+      const smFilHalfW = size * 0.065;
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.08);
+      ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+      ctx.beginPath();
+      ctx.moveTo(sm1X - smFilHalfW, row1Y);
+      ctx.lineTo(sm1X + smFilHalfW, row1Y);
+      ctx.moveTo(sm2X - smFilHalfW, row2Y);
+      ctx.lineTo(sm2X + smFilHalfW, row2Y);
+      ctx.stroke();
+    }
+  }
+
+  // Deterministic cloister details on plain flagstones: incised epitaph ticks (~56%), fractured crack (~46%), moss-lichen (~52%).
   const epitaphRoll = nextTileRng();
   const crackRoll = nextTileRng();
   const lichenRoll = nextTileRng();
@@ -1888,7 +1942,7 @@ function drawSteleCloisterFloor(
 
       // Crisp pale limestone highlight lip beside carved stele header & vertical epitaph strokes.
       ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-      ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+      ctx.lineWidth = Math.max(0.9, 1.15 * scale);
       ctx.beginPath();
       ctx.moveTo(firstTickX - stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
       ctx.lineTo(lastTickX + stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
@@ -1900,7 +1954,7 @@ function drawSteleCloisterFloor(
       ctx.stroke();
 
       ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
-      ctx.lineWidth = Math.max(0.95, 1.15 * scale);
+      ctx.lineWidth = Math.max(1.0, 1.3 * scale);
       ctx.beginPath();
       ctx.moveTo(firstTickX - stepX * 0.25, tickTop);
       ctx.lineTo(lastTickX + stepX * 0.25, tickTop);
@@ -1962,7 +2016,7 @@ function drawSteleCloisterFloor(
     ctx.lineCap = 'butt';
   }
 
-  if (size >= 10 && lichenRoll < 0.38) {
+  if (size >= 10 && lichenRoll < 0.52) {
     // Layered pale moss-lichen clusters tucked into horizontal limestone slab seams.
     const anchorPick = Math.floor(nextTileRng() * 3);
     const lx = anchorPick === 0 ? topJointX : anchorPick === 1 ? midJointX : botJointX;
@@ -3867,7 +3921,13 @@ function drawAqueductFloor(
     // Crisp incised stone drainage frame border.
     ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
     ctx.lineWidth = mortarW;
-    ctx.strokeRect(fx, fy, fw, fh);
+    if (typeof ctx.strokeRect === 'function') {
+      ctx.strokeRect(fx, fy, fw, fh);
+    } else {
+      ctx.beginPath();
+      traceRectPath(ctx, fx, fy, fw, fh);
+      ctx.stroke();
+    }
 
     // Four subtle corner collar anchor rivets centered in the clear collar band between
     // 4F corrodeTide warning corner L-brackets (0.08*size) and the recessed grate frame + lip (size >= 24).
