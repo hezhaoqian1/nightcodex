@@ -4,7 +4,7 @@
  *
  * Strictly presentation-only:
  * - Consumes immutable `MetaChronicleSummary` snapshots; zero game logic, zero RNG, zero direct storage writes.
- * - Renders 4 compact sections fitting 1280×720 (`max-width: 860px`, `max-height: calc(100vh - 34px)`):
+ * - Renders 4 compact sections fitting 1280×720 (`max-width: 860px`, `max-height: calc(100% - 34px)`):
  *   1. Header (`❖ 夜行档案 · 跨局记录` / `夜行志与跨设备备份` / `[Esc] 关闭`)
  *   2. Overview Strip (4 metric tiles with strictly integer `Math.floor(winRateBp / 100)`%)
  *   3. Difficulty Mastery (3 equal cards: `常规夜行` / `灰烬深夜` / `渊夜试炼`)
@@ -72,6 +72,8 @@ const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
+const BACKUP_STATUS_IDLE =
+  '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。';
 
 let nextChronicleTitleId = 1;
 
@@ -100,6 +102,31 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+function setClassFlag(el: HTMLElement, token: string, enabled: boolean): void {
+  const list = (el as { readonly classList?: DOMTokenList }).classList;
+  if (list && typeof list.toggle === 'function') {
+    list.toggle(token, enabled);
+    return;
+  }
+  const tokens = (typeof el.className === 'string' ? el.className : '')
+    .split(/\s+/)
+    .filter(Boolean);
+  if (enabled) {
+    if (!tokens.includes(token)) {
+      tokens.push(token);
+      el.className = tokens.join(' ');
+    }
+  } else if (tokens.includes(token)) {
+    el.className = tokens.filter((t) => t !== token).join(' ');
+  }
+}
+
+function removeAttributeSafe(el: HTMLElement, name: string): void {
+  if (typeof el.removeAttribute === 'function') {
+    el.removeAttribute(name);
+  }
+}
+
 function safeNonNegInt(value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
     return 0;
@@ -114,8 +141,15 @@ function winRateBpToPct(winRateBp: number): number {
   return Math.min(100, Math.floor(Math.floor(winRateBp) / 100));
 }
 
-function formatTurnsLabel(turns: number | null): string {
-  if (turns === null || !Number.isFinite(turns) || turns < 0) {
+function fastestTurnsSig(turns: number | null | undefined): string {
+  if (turns === null || turns === undefined || !Number.isFinite(turns) || turns < 0) {
+    return 'none';
+  }
+  return String(Math.floor(turns));
+}
+
+function formatTurnsLabel(turns: number | null | undefined): string {
+  if (turns === null || turns === undefined || !Number.isFinite(turns) || turns < 0) {
     return '尚无通关';
   }
   return `${Math.floor(turns)} 回合`;
@@ -247,7 +281,7 @@ function buildChronicleSignature(
     String(safeNonNegInt(summary.bestFloor)),
     String(safeNonNegInt(summary.bestWinStreak)),
     String(safeNonNegInt(summary.currentBestStreak)),
-    summary.fastestVictoryTurns === null ? '' : String(safeNonNegInt(summary.fastestVictoryTurns)),
+    fastestTurnsSig(summary.fastestVictoryTurns),
     String(safeNonNegInt(summary.clearedDifficultyCount)),
     String(safeNonNegInt(summary.totalDifficultyCount)),
   ];
@@ -259,7 +293,7 @@ function buildChronicleSignature(
       `${SIG_GROUP}${diff}${SIG_RECORD}${item.unlocked ? '1' : '0'}${SIG_RECORD}${item.cleared ? '1' : '0'}` +
         `${SIG_RECORD}${safeNonNegInt(item.runs)}${SIG_RECORD}${safeNonNegInt(item.victories)}` +
         `${SIG_RECORD}${winRateBpToPct(item.winRateBp)}${SIG_RECORD}${safeNonNegInt(item.bestStreak)}` +
-        `${SIG_RECORD}${item.fastestVictoryTurns === null ? '' : safeNonNegInt(item.fastestVictoryTurns)}`,
+        `${SIG_RECORD}${fastestTurnsSig(item.fastestVictoryTurns)}`,
     );
   }
 
@@ -404,6 +438,9 @@ export function mountChronicleModal(
   const ledgerCountEl = createEl('span', 'nc-chronicle-section-meta nc-num', '近 0 / 10 局');
   ledgerHead.appendChild(ledgerCountEl);
   const ledgerEl = createEl('div', 'nc-chronicle-ledger');
+  ledgerEl.tabIndex = -1;
+  ledgerEl.setAttribute('role', 'region');
+  ledgerEl.setAttribute('aria-label', '近期夜行记录列表');
   ledgerSection.appendChild(ledgerHead);
   ledgerSection.appendChild(ledgerEl);
   dialog.appendChild(ledgerSection);
@@ -452,10 +489,16 @@ export function mountChronicleModal(
   const importReplaceBtn = createEl(
     'button',
     'nc-btn nc-chronicle-import-replace-btn',
-    '覆盖导入',
+    '⚠ 覆盖导入',
   );
   importReplaceBtn.type = 'button';
   importReplaceBtn.dataset.action = 'import-replace';
+  importReplaceBtn.title = '危险操作：将用备份码完全替换当前本地存档进度（不可撤销）';
+  importReplaceBtn.setAttribute('aria-label', '警告：覆盖导入（将完全替换当前本地存档）');
+  importReplaceBtn.setAttribute(
+    'aria-description',
+    '此操作会用粘贴的备份码完全覆盖当前本地进度，若需保留更高进度请改用合并导入。',
+  );
 
   backupActions.appendChild(exportBtn);
   backupActions.appendChild(importMergeBtn);
@@ -465,7 +508,7 @@ export function mountChronicleModal(
   const backupStatusEl = createEl(
     'div',
     'nc-chronicle-backup-status nc-chronicle-backup-status--idle',
-    '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+    BACKUP_STATUS_IDLE,
   );
   backupStatusEl.setAttribute('role', 'status');
   backupStatusEl.setAttribute('aria-live', 'polite');
@@ -480,9 +523,9 @@ export function mountChronicleModal(
   const setBackupStatus = (message: string, tone: BackupStatusTone): void => {
     currentBackupStatusTone = tone;
     backupStatusEl.textContent = message;
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--idle', tone === 'idle');
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--ok', tone === 'ok');
-    backupStatusEl.classList.toggle('nc-chronicle-backup-status--error', tone === 'error');
+    setClassFlag(backupStatusEl, 'nc-chronicle-backup-status--idle', tone === 'idle');
+    setClassFlag(backupStatusEl, 'nc-chronicle-backup-status--ok', tone === 'ok');
+    setClassFlag(backupStatusEl, 'nc-chronicle-backup-status--error', tone === 'error');
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
@@ -493,7 +536,7 @@ export function mountChronicleModal(
     lastBackupControlsPreview = isPreview;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
-    backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
+    setClassFlag(backupSection, 'nc-chronicle-backup--preview-locked', isPreview);
     backupInput.disabled = isPreview;
     backupInput.readOnly = isPreview;
     if (isPreview) {
@@ -536,7 +579,7 @@ export function mountChronicleModal(
           typeof maybePromise === 'object' &&
           typeof (maybePromise as PromiseLike<unknown>).then === 'function'
         ) {
-          setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+          setBackupStatus('已生成 NC1 备份码，正在复制至剪贴板…', 'ok');
           (maybePromise as PromiseLike<unknown>).then(
             () => {
               if (!destroyed && openState && seq === backupAsyncSeq) {
@@ -607,7 +650,7 @@ export function mountChronicleModal(
     const head = createEl('div', 'nc-chronicle-diff-head');
     head.appendChild(createEl('span', 'nc-chronicle-diff-name', formatDifficultyLabel(item.difficulty)));
 
-    const statusText = item.cleared ? '✓ 已通关' : item.unlocked ? '已解锁' : '未解锁';
+    const statusText = item.cleared ? '✓ 已通关' : item.unlocked ? '▸ 已解锁' : '⊘ 未解锁';
     const statusMod = item.cleared
       ? 'nc-chronicle-diff-status--cleared'
       : item.unlocked
@@ -660,7 +703,7 @@ export function mountChronicleModal(
       createEl(
         'span',
         `nc-chronicle-outcome ${isVictory ? 'nc-chronicle-outcome--victory' : 'nc-chronicle-outcome--defeat'}`,
-        isVictory ? '凯旋' : '止步',
+        isVictory ? '◆ 凯旋' : '✕ 止步',
       ),
     );
     top.appendChild(
@@ -720,6 +763,15 @@ export function mountChronicleModal(
 
     runsTile.valueEl.textContent = `${totalVictories} / ${totalRuns} · ${winRatePct}%`;
     floorTile.valueEl.textContent = `第 ${bestFloor} 层`;
+    if (bestFloor > 0) {
+      floorTile.valueEl.title = '';
+      removeAttributeSafe(floorTile.tile, 'role');
+      removeAttributeSafe(floorTile.tile, 'aria-label');
+    } else {
+      floorTile.valueEl.title = '尚无潜行记录';
+      floorTile.tile.setAttribute('role', 'group');
+      floorTile.tile.setAttribute('aria-label', '最高深入：尚无记录');
+    }
     streakTile.valueEl.textContent = `${bestWinStreak} 连胜`;
     fastestTile.valueEl.textContent = formatTurnsLabel(summary.fastestVictoryTurns);
 
@@ -735,18 +787,23 @@ export function mountChronicleModal(
     }
 
     const recentRuns = Array.isArray(summary.recentRuns) ? summary.recentRuns : [];
-    ledgerCountEl.textContent = `近 ${recentRuns.length} / 10 局`;
+    const validRecentRuns: RunChronicleEntry[] = [];
+    for (let i = 0; i < recentRuns.length; i += 1) {
+      const entry = recentRuns[i];
+      if (entry) {
+        validRecentRuns.push(entry);
+      }
+    }
+    ledgerCountEl.textContent = `近 ${validRecentRuns.length} / 10 局`;
+    ledgerEl.tabIndex = validRecentRuns.length > 0 ? 0 : -1;
     ledgerEl.replaceChildren();
-    if (recentRuns.length === 0) {
+    if (validRecentRuns.length === 0) {
       ledgerEl.appendChild(
         createEl('p', 'nc-chronicle-empty', '尚无归档夜行记录，完成一局后将自动刻录。'),
       );
     } else {
-      for (let i = 0; i < recentRuns.length; i += 1) {
-        const entry = recentRuns[i];
-        if (entry) {
-          ledgerEl.appendChild(buildRunRow(entry, speciesNameById));
-        }
+      for (let i = 0; i < validRecentRuns.length; i += 1) {
+        ledgerEl.appendChild(buildRunRow(validRecentRuns[i]!, speciesNameById));
       }
     }
   };
@@ -755,16 +812,21 @@ export function mountChronicleModal(
   // Keyboard Defense-in-Depth & Focus Trap
   // =========================================================================
   const getModalFocusables = (): readonly HTMLElement[] => {
-    const candidates: readonly (HTMLButtonElement | HTMLTextAreaElement)[] = [
-      closeBtn,
+    const out: HTMLElement[] = [];
+    if (!closeBtn.disabled && !closeBtn.hidden) {
+      out.push(closeBtn);
+    }
+    if (ledgerEl.tabIndex >= 0 && !ledgerEl.hidden) {
+      out.push(ledgerEl);
+    }
+    const backupCandidates: readonly (HTMLButtonElement | HTMLTextAreaElement)[] = [
       backupInput,
       exportBtn,
       importMergeBtn,
       importReplaceBtn,
     ];
-    const out: HTMLElement[] = [];
-    for (let i = 0; i < candidates.length; i += 1) {
-      const el = candidates[i];
+    for (let i = 0; i < backupCandidates.length; i += 1) {
+      const el = backupCandidates[i];
       if (el && !el.disabled && !el.hidden) {
         out.push(el);
       }
@@ -808,7 +870,13 @@ export function mountChronicleModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.isComposing === true || event.key === 'Process') {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (hasHigherOpenDialog()) {
@@ -848,9 +916,6 @@ export function mountChronicleModal(
     }
 
     if (key === 'Escape' || code === 'Escape') {
-      if (event.ctrlKey || event.metaKey || event.altKey) {
-        return;
-      }
       const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const insideBackupInput = event.target === backupInput || active === backupInput;
       if (insideBackupInput) {
@@ -928,15 +993,13 @@ export function mountChronicleModal(
       }
       backupAsyncSeq += 1;
       backupInput.value = '';
-      setBackupStatus(
-        '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-        'idle',
-      );
+      setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
       openState = true;
       backdrop.hidden = false;
     } else if (!prevIsPreview && currentIsPreview) {
       backupAsyncSeq += 1;
       backupInput.value = '';
+      setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
     }
 
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
@@ -965,15 +1028,12 @@ export function mountChronicleModal(
       currentSpeciesNameById = options.speciesNameById;
     }
     if (prevIsPreview !== currentIsPreview) {
-      if (openState && !prevIsPreview && currentIsPreview) {
+      if (!prevIsPreview && currentIsPreview) {
         backupAsyncSeq += 1;
         backupInput.value = '';
-      }
-      if (currentBackupStatusTone === 'idle') {
-        setBackupStatus(
-          '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-          'idle',
-        );
+        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
+      } else if (currentBackupStatusTone === 'idle') {
+        setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
       }
     }
     if (!openState) {
@@ -1012,7 +1072,11 @@ export function mountChronicleModal(
     exportBtn.removeEventListener('click', handleExportClick);
     importMergeBtn.removeEventListener('click', onImportMergeClick);
     importReplaceBtn.removeEventListener('click', onImportReplaceClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
     diffGridEl.replaceChildren();
