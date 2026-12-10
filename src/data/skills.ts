@@ -2260,7 +2260,7 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 17 },
+      { kind: 'damage', power: 16 },
       { kind: 'shield', power: 11 },
       {
         kind: 'detonate_status',
@@ -2277,7 +2277,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'detonate', 'shield', 'heal', 'calm', 'bond_setup', 'seal', 'earth'],
     description:
-      '冷却 2、+1 充能：压击单体 17 土伤并自凝 11 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
+      '冷却 2、+1 充能：压击单体 16 土伤并自凝 11 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
   },
   {
     id: 'seal_grain',
