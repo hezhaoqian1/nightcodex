@@ -1131,8 +1131,10 @@ export function buildCastableSkillCandidates(
 ): readonly SkillCandidate[] {
   const candidates: SkillCandidate[] = [];
   const skillCooldowns = battle.skillCooldowns;
+  const hasSkillCooldowns =
+    skillCooldowns != null && typeof skillCooldowns === 'object' && !Array.isArray(skillCooldowns);
   const triggeredOnceSet =
-    battle.triggeredOnceKeys !== undefined && battle.triggeredOnceKeys.length > 0
+    Array.isArray(battle.triggeredOnceKeys) && battle.triggeredOnceKeys.length > 0
       ? new Set(battle.triggeredOnceKeys)
       : undefined;
   const hasLivingFront =
@@ -1262,9 +1264,14 @@ export function buildCastableSkillCandidates(
         continue;
       }
       const cdKey = `${actor.uid}:${skillId}`;
-      const cdRemaining = Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
-        ? (skillCooldowns[cdKey] ?? 0)
-        : 0;
+      const rawCd =
+        hasSkillCooldowns &&
+        skillCooldowns != null &&
+        typeof skillCooldowns === 'object' &&
+        Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+          ? skillCooldowns[cdKey]
+          : 0;
+      const cdRemaining = typeof rawCd === 'number' && Number.isFinite(rawCd) ? rawCd : 0;
       if (cdRemaining > 0) {
         continue;
       }
@@ -2901,12 +2908,121 @@ function unitHasPassiveEffect(
   return false;
 }
 
+const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
+  'echo_discharge',
+  'corrode_seep',
+  'echo_wind',
+  'seal_flutter',
+  'ember_glimmer',
+]);
+
+function computeEffectiveUnitSpd(unit: unknown): number | null {
+  if (
+    unit == null ||
+    typeof unit !== 'object' ||
+    Array.isArray(unit) ||
+    !Object.prototype.hasOwnProperty.call(unit, 'spd')
+  ) {
+    return null;
+  }
+  const rec = unit as Record<string, unknown>;
+  const rawSpd = rec['spd'];
+  const baseSpd =
+    typeof rawSpd === 'number' && Number.isFinite(rawSpd) && rawSpd > 0
+      ? Math.max(1, Math.min(1_000_000, Math.floor(rawSpd)))
+      : 1;
+  let sealStacks = 0;
+  const rawStatuses = rec['statuses'];
+  if (Array.isArray(rawStatuses)) {
+    for (let i = 0; i < rawStatuses.length; i += 1) {
+      const st = rawStatuses[i];
+      if (
+        st != null &&
+        typeof st === 'object' &&
+        !Array.isArray(st) &&
+        (st as Record<string, unknown>)['id'] === 'seal'
+      ) {
+        const stacks = (st as Record<string, unknown>)['stacks'];
+        if (typeof stacks === 'number' && Number.isFinite(stacks) && stacks > 0) {
+          sealStacks = Math.min(99, sealStacks + Math.floor(stacks));
+        }
+      }
+    }
+  }
+  const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+  return Math.max(1, baseSpd - slow);
+}
+
+function findUnitByUid(
+  units: readonly (CreatureInstance | null | undefined)[] | null | undefined,
+  uid: string,
+): CreatureInstance | undefined {
+  if (!Array.isArray(units)) {
+    return undefined;
+  }
+  for (let i = 0; i < units.length; i += 1) {
+    const unit = units[i];
+    if (unit != null && typeof unit === 'object' && unit.uid === uid) {
+      return unit;
+    }
+  }
+  return undefined;
+}
+
+function isUnitFainted(unit: CreatureInstance | null | undefined): boolean {
+  return (
+    unit != null &&
+    typeof unit === 'object' &&
+    (typeof unit.hp !== 'number' || !Number.isFinite(unit.hp) || unit.hp <= 0)
+  );
+}
+
+function readFiniteNonNegNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function isAllyUidInStates(
+  uid: unknown,
+  prevActiveUid: string,
+  prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
+  nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
+): boolean {
+  return (
+    typeof uid === 'string' &&
+    uid.length > 0 &&
+    (uid === prevActiveUid ||
+      findUnitByUid(prevPartyMembers, uid) !== undefined ||
+      findUnitByUid(nextPartyMembers, uid) !== undefined)
+  );
+}
+
+function isEnemyTargetInStates(
+  uid: unknown,
+  prevActiveUid: string,
+  enemyUids: ReadonlySet<string> | undefined,
+  prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
+  nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
+): boolean {
+  return (
+    typeof uid === 'string' &&
+    uid.length > 0 &&
+    (enemyUids !== undefined
+      ? enemyUids.has(uid)
+      : !isAllyUidInStates(uid, prevActiveUid, prevPartyMembers, nextPartyMembers))
+  );
+}
+
 function didActiveSkillCauseStateDelta(
   prevActiveUid: string,
   events: readonly SimEvent[],
   enemyUids: ReadonlySet<string> | undefined,
   prevState: RunState | null | undefined,
   nextState: RunState | null | undefined,
+  wasOutspedBeforeFaint: boolean,
+  otherAllyFaintedBeforePrevActive: boolean,
+  prevActiveShieldConsumedBeforeFirstHpHit: number,
+  prevActiveShieldBrokenBeforeFirstHpHit: boolean,
+  prevActiveSurvivedHpHitBeforeFaint: boolean,
 ): boolean {
   if (
     prevState == null ||
@@ -2921,16 +3037,21 @@ function didActiveSkillCauseStateDelta(
   const nextCooldowns = nextState.battle?.skillCooldowns;
   const prevCooldowns = prevState.battle?.skillCooldowns;
   if (nextCooldowns != null && typeof nextCooldowns === 'object' && !Array.isArray(nextCooldowns)) {
-    const prefix = `${prevActiveUid}:`;
-    for (const key of Object.keys(nextCooldowns)) {
-      if (!key.startsWith(prefix)) {
+    const hasPrevCooldowns =
+      prevCooldowns != null && typeof prevCooldowns === 'object' && !Array.isArray(prevCooldowns);
+    const uidLen = prevActiveUid.length;
+    for (const key in nextCooldowns) {
+      if (
+        !Object.prototype.hasOwnProperty.call(nextCooldowns, key) ||
+        key.length <= uidLen ||
+        key.charCodeAt(uidLen) !== 58 ||
+        !key.startsWith(prevActiveUid)
+      ) {
         continue;
       }
       const nextCd = nextCooldowns[key];
       const prevCd =
-        prevCooldowns != null &&
-        typeof prevCooldowns === 'object' &&
-        !Array.isArray(prevCooldowns) &&
+        hasPrevCooldowns &&
         Object.prototype.hasOwnProperty.call(prevCooldowns, key) &&
         typeof prevCooldowns[key] === 'number' &&
         Number.isFinite(prevCooldowns[key])
@@ -2942,40 +3063,100 @@ function didActiveSkillCauseStateDelta(
     }
   }
 
-  // 2. Caster charge delta (covers solo gameover zero-event support casts such as full-HP echo_lullaby)
-  const prevMember = Array.isArray(prevState.party?.members)
-    ? prevState.party.members.find((m) => m != null && m.uid === prevActiveUid)
-    : undefined;
-  const nextMember = Array.isArray(nextState.party?.members)
-    ? nextState.party.members.find((m) => m != null && m.uid === prevActiveUid)
-    : undefined;
-  if (
-    prevMember != null &&
-    nextMember != null &&
-    Number.isFinite(prevMember.charge) &&
-    Number.isFinite(nextMember.charge)
-  ) {
-    if (nextMember.charge < prevMember.charge) {
+  // 2. Caster charge delta & bench ally_all charge gain (e.g. full-HP echo_lullaby)
+  const prevMembers = Array.isArray(prevState.party?.members) ? prevState.party.members : null;
+  const nextMembers = Array.isArray(nextState.party?.members) ? nextState.party.members : null;
+  const prevMember = findUnitByUid(prevMembers, prevActiveUid);
+  const nextMember = findUnitByUid(nextMembers, prevActiveUid);
+  const prevCharge = readFiniteNonNegNumber(prevMember?.charge);
+  const nextCharge = readFiniteNonNegNumber(nextMember?.charge);
+  if (prevCharge !== null && nextCharge !== null) {
+    if (nextCharge < prevCharge) {
       return true;
     }
     if (
-      nextMember.charge > prevMember.charge &&
+      nextCharge > prevCharge &&
+      !wasOutspedBeforeFaint &&
       !unitHasPassiveEffect(prevMember, 'on_hit', 'charge')
     ) {
       return true;
     }
   }
-
-  // 3. Enemy hostility decrease (calm_hostility) when neither prevActive on_hit nor promoted replacement on_enter has calm_hostility
+  const rawNextPhase: string = typeof nextState.phase === 'string' ? nextState.phase : '';
+  const isGameoverPhase = rawNextPhase === 'gameover' || rawNextPhase === 'defeat';
   if (
+    !wasOutspedBeforeFaint &&
+    !otherAllyFaintedBeforePrevActive &&
+    prevMembers !== null &&
+    nextMembers !== null
+  ) {
+    const nextActiveIndex =
+      typeof nextState.party?.activeIndex === 'number' &&
+      Number.isInteger(nextState.party.activeIndex) &&
+      nextState.party.activeIndex >= 0
+        ? nextState.party.activeIndex
+        : -1;
+    const nextActiveMember =
+      !isGameoverPhase && nextActiveIndex >= 0 && nextActiveIndex < nextMembers.length
+        ? nextMembers[nextActiveIndex]
+        : undefined;
+    const nextActiveUid =
+      nextActiveMember != null &&
+      typeof nextActiveMember.uid === 'string' &&
+      nextActiveMember.uid.length > 0
+        ? nextActiveMember.uid
+        : undefined;
+    for (let i = 0; i < prevMembers.length; i += 1) {
+      const prevM = prevMembers[i];
+      if (
+        prevM == null ||
+        typeof prevM !== 'object' ||
+        typeof prevM.uid !== 'string' ||
+        prevM.uid.length === 0 ||
+        prevM.uid === prevActiveUid ||
+        (!isGameoverPhase &&
+          (nextActiveUid !== undefined ? prevM.uid === nextActiveUid : i === nextActiveIndex)) ||
+        isUnitFainted(prevM)
+      ) {
+        continue;
+      }
+      const prevBenchCharge = readFiniteNonNegNumber(prevM.charge);
+      const nextBenchCharge = readFiniteNonNegNumber(findUnitByUid(nextMembers, prevM.uid)?.charge);
+      if (
+        prevBenchCharge !== null &&
+        nextBenchCharge !== null &&
+        nextBenchCharge > prevBenchCharge
+      ) {
+        return true;
+      }
+    }
+  }
+
+  // 3. prevActive gained shield prior to first HP damage (e.g. ember_hearth_wall shield absorbed/broken or pierced)
+  if (!wasOutspedBeforeFaint && !otherAllyFaintedBeforePrevActive && prevMember != null) {
+    const prevShield = readFiniteNonNegNumber(prevMember.shield) ?? 0;
+    const nextShield = readFiniteNonNegNumber(nextMember?.shield) ?? 0;
+    if (
+      prevActiveShieldConsumedBeforeFirstHpHit > prevShield ||
+      (prevActiveShieldBrokenBeforeFirstHpHit && prevShield === 0) ||
+      (!prevActiveSurvivedHpHitBeforeFaint && nextShield > prevShield)
+    ) {
+      return true;
+    }
+  }
+
+  // 4. Enemy hostility decrease (calm_hostility) when neither prevActive on_hit nor promoted replacement on_enter has calm_hostility
+  if (
+    !wasOutspedBeforeFaint &&
+    !otherAllyFaintedBeforePrevActive &&
     Array.isArray(prevState.battle?.enemies) &&
     Array.isArray(nextState.battle?.enemies) &&
     !unitHasPassiveEffect(prevMember, 'on_hit', 'calm')
   ) {
     let promotedHasPassiveCalm = false;
-    const nextMembers = nextState.party?.members;
-    if (Array.isArray(nextMembers)) {
-      for (const ev of events) {
+    if (nextMembers !== null) {
+      for (let i = 0; i < events.length; i += 1) {
+        const ev = events[i];
         if (ev != null && ev.type === 'active_switched') {
           const promoted = nextMembers[ev.toIndex];
           if (unitHasPassiveEffect(promoted, 'any_passive', 'calm')) {
@@ -2986,16 +3167,21 @@ function didActiveSkillCauseStateDelta(
       }
     }
     if (!promotedHasPassiveCalm) {
-      for (const prevEnemy of prevState.battle.enemies) {
-        if (prevEnemy == null || typeof prevEnemy.uid !== 'string' || !Number.isFinite(prevEnemy.hostility)) {
+      const prevEnemies = prevState.battle.enemies;
+      const nextEnemies = nextState.battle.enemies;
+      for (let i = 0; i < prevEnemies.length; i += 1) {
+        const prevEnemy = prevEnemies[i];
+        if (
+          prevEnemy == null ||
+          typeof prevEnemy.uid !== 'string' ||
+          !Number.isFinite(prevEnemy.hostility)
+        ) {
           continue;
         }
         if (enemyUids !== undefined && !enemyUids.has(prevEnemy.uid)) {
           continue;
         }
-        const nextEnemy = nextState.battle.enemies.find(
-          (e) => e != null && e.uid === prevEnemy.uid,
-        );
+        const nextEnemy = findUnitByUid(nextEnemies, prevEnemy.uid);
         if (
           nextEnemy != null &&
           Number.isFinite(nextEnemy.hostility) &&
@@ -3025,59 +3211,294 @@ export function didActiveSkillExecute(
     return false;
   }
   if (events.length === 0) {
-    return didActiveSkillCauseStateDelta(prevActiveUid, events, enemyUids, prevState, nextState);
+    return didActiveSkillCauseStateDelta(
+      prevActiveUid,
+      events,
+      enemyUids,
+      prevState,
+      nextState,
+      false,
+      false,
+      0,
+      false,
+      false,
+    );
   }
-  if (events.some((ev) => ev != null && ev.type === 'action_ignored')) {
-    return false;
-  }
-  const isEnemyTarget = (uid: unknown): boolean =>
-    typeof uid === 'string' &&
-    uid.length > 0 &&
-    (enemyUids !== undefined ? enemyUids.has(uid) : uid !== prevActiveUid);
-  let actedBeforeFaint = false;
-  let sawEnemyAttack = false;
+
+  const prevPartyMembers = Array.isArray(prevState?.party?.members)
+    ? prevState.party.members
+    : undefined;
+  const nextPartyMembers = Array.isArray(nextState?.party?.members)
+    ? nextState.party.members
+    : undefined;
+  const prevEnemies = Array.isArray(prevState?.battle?.enemies)
+    ? prevState.battle.enemies
+    : undefined;
+
   let hasValidEvent = false;
-  for (const ev of events) {
+  let prevActiveFaintedInEvents = false;
+  let hasPrevActiveActiveAttackBeforeFaint = false;
+  let hasPrevActiveDirectActionBeforeFaint = false;
+  let hasEnemyNonEmberStatusBeforeFaint = false;
+  let inPostTurnQueuePhase = false;
+  let prevActiveFaintCauseKind: 'none' | 'enemy_attack' | 'end_of_turn_dot' = 'none';
+  let prevActiveFaintAttackerUid: string | undefined;
+  let bossUltimateUid: string | undefined;
+  let prevActiveTookHpDamageBeforeFaint = false;
+  let prevActiveSurvivedHpHitBeforeFaint = false;
+  let prevActiveShieldConsumedBeforeFirstHpHit = 0;
+  let prevActiveShieldBrokenBeforeFirstHpHit = false;
+  let otherAllyFaintedBeforePrevActive = false;
+
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
     if (ev == null || typeof ev !== 'object') {
       continue;
     }
     hasValidEvent = true;
-    if (
-      ev.type === 'unit_fainted' &&
-      ev.side === 'player' &&
-      ev.uid === prevActiveUid
-    ) {
-      return (
-        actedBeforeFaint ||
-        didActiveSkillCauseStateDelta(prevActiveUid, events, enemyUids, prevState, nextState)
-      );
+    if (ev.type === 'action_ignored') {
+      return false;
     }
-    if (
-      ((ev.type === 'attack_resolved' ||
-        ev.type === 'attack_missed' ||
-        ev.type === 'heal_resolved') &&
-        ev.actorUid === prevActiveUid) ||
-      (ev.type === 'status_damage' &&
-        ev.statusId === 'ember_recoil' &&
-        ev.targetUid === prevActiveUid) ||
-      (ev.type === 'weakness_applied' && isEnemyTarget(ev.targetUid)) ||
-      (!sawEnemyAttack &&
-        ((ev.type === 'status_applied' && isEnemyTarget(ev.targetUid)) ||
-          (ev.type === 'shield_broken' && isEnemyTarget(ev.targetUid))))
-    ) {
-      actedBeforeFaint = true;
-    }
-    if (
-      ((ev.type === 'attack_resolved' || ev.type === 'attack_missed') &&
-        ev.actorUid !== prevActiveUid &&
-        (enemyUids === undefined || enemyUids.has(ev.actorUid))) ||
-      (ev.type === 'boss_ultimate_unleashed' &&
-        (enemyUids === undefined || enemyUids.has(ev.bossUid)))
-    ) {
-      sawEnemyAttack = true;
+    switch (ev.type) {
+      case 'attack_resolved':
+      case 'attack_missed':
+        if (
+          typeof ev.actorUid === 'string' &&
+          isAllyUidInStates(ev.actorUid, prevActiveUid, prevPartyMembers, nextPartyMembers)
+        ) {
+          const isEotPassiveAttack =
+            typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
+          if (isEotPassiveAttack && ev.skillId !== 'echo_discharge') {
+            inPostTurnQueuePhase = true;
+          }
+          if (!prevActiveFaintedInEvents && !isEotPassiveAttack && ev.actorUid === prevActiveUid) {
+            hasPrevActiveDirectActionBeforeFaint = true;
+            hasPrevActiveActiveAttackBeforeFaint = true;
+          }
+        } else if (ev.type === 'attack_resolved') {
+          const isEotEnemyAttack =
+            typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
+          if (isEotEnemyAttack) {
+            inPostTurnQueuePhase = true;
+          }
+          if (
+            !prevActiveFaintedInEvents &&
+            ev.targetUid === prevActiveUid &&
+            typeof ev.actorUid === 'string' &&
+            ev.actorUid.length > 0 &&
+            (enemyUids === undefined ||
+              enemyUids.has(ev.actorUid) ||
+              findUnitByUid(prevEnemies, ev.actorUid) !== undefined)
+          ) {
+            if (inPostTurnQueuePhase) {
+              prevActiveFaintCauseKind = 'end_of_turn_dot';
+              prevActiveFaintAttackerUid = undefined;
+            } else {
+              prevActiveFaintCauseKind = 'enemy_attack';
+              prevActiveFaintAttackerUid = ev.actorUid;
+            }
+            const blocked =
+              typeof ev.blockedByShield === 'number' &&
+              Number.isFinite(ev.blockedByShield) &&
+              ev.blockedByShield > 0
+                ? ev.blockedByShield
+                : 0;
+            const dmg =
+              typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0
+                ? ev.damage
+                : 0;
+            if (!prevActiveTookHpDamageBeforeFaint) {
+              prevActiveShieldConsumedBeforeFirstHpHit += blocked;
+            } else {
+              prevActiveSurvivedHpHitBeforeFaint = true;
+            }
+            if (dmg > 0) {
+              prevActiveTookHpDamageBeforeFaint = true;
+            }
+          }
+        }
+        break;
+      case 'heal_resolved':
+        if (!prevActiveFaintedInEvents && ev.actorUid === prevActiveUid) {
+          hasPrevActiveDirectActionBeforeFaint = true;
+        }
+        break;
+      case 'shield_broken':
+        if (
+          isEnemyTargetInStates(
+            ev.targetUid,
+            prevActiveUid,
+            enemyUids,
+            prevPartyMembers,
+            nextPartyMembers,
+          )
+        ) {
+          if (!prevActiveFaintedInEvents) {
+            hasPrevActiveDirectActionBeforeFaint = true;
+          }
+        } else if (
+          !prevActiveFaintedInEvents &&
+          ev.targetUid === prevActiveUid &&
+          !prevActiveTookHpDamageBeforeFaint
+        ) {
+          prevActiveShieldBrokenBeforeFirstHpHit = true;
+        }
+        break;
+      case 'weakness_applied':
+        if (
+          !prevActiveFaintedInEvents &&
+          isEnemyTargetInStates(
+            ev.targetUid,
+            prevActiveUid,
+            enemyUids,
+            prevPartyMembers,
+            nextPartyMembers,
+          )
+        ) {
+          hasPrevActiveDirectActionBeforeFaint = true;
+        }
+        break;
+      case 'status_applied':
+        if (
+          !prevActiveFaintedInEvents &&
+          isEnemyTargetInStates(
+            ev.targetUid,
+            prevActiveUid,
+            enemyUids,
+            prevPartyMembers,
+            nextPartyMembers,
+          ) &&
+          ev.statusId !== 'ember'
+        ) {
+          hasEnemyNonEmberStatusBeforeFaint = true;
+        }
+        break;
+      case 'status_damage':
+        if (ev.statusId === 'ember_recoil') {
+          if (!prevActiveFaintedInEvents && ev.targetUid === prevActiveUid) {
+            hasPrevActiveDirectActionBeforeFaint = true;
+          }
+        } else {
+          inPostTurnQueuePhase = true;
+          if (!prevActiveFaintedInEvents && ev.targetUid === prevActiveUid) {
+            prevActiveFaintCauseKind = 'end_of_turn_dot';
+            prevActiveFaintAttackerUid = undefined;
+            const blocked =
+              typeof ev.blockedByShield === 'number' &&
+              Number.isFinite(ev.blockedByShield) &&
+              ev.blockedByShield > 0
+                ? ev.blockedByShield
+                : 0;
+            const dmg =
+              typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0
+                ? ev.damage
+                : 0;
+            if (!prevActiveTookHpDamageBeforeFaint) {
+              prevActiveShieldConsumedBeforeFirstHpHit += blocked;
+            } else if (dmg > 0) {
+              prevActiveSurvivedHpHitBeforeFaint = true;
+            }
+            if (dmg > 0) {
+              prevActiveTookHpDamageBeforeFaint = true;
+            }
+          }
+        }
+        break;
+      case 'boss_ultimate_unleashed':
+        inPostTurnQueuePhase = true;
+        if (typeof ev.bossUid === 'string' && ev.bossUid.length > 0) {
+          bossUltimateUid = ev.bossUid;
+        }
+        break;
+      case 'unit_fainted':
+        if (ev.side === 'player' && typeof ev.uid === 'string' && ev.uid.length > 0) {
+          if (ev.uid === prevActiveUid) {
+            prevActiveFaintedInEvents = true;
+          } else if (!prevActiveFaintedInEvents) {
+            otherAllyFaintedBeforePrevActive = true;
+          }
+        }
+        break;
+      default:
+        break;
     }
   }
-  return hasValidEvent;
+
+  if (!prevActiveFaintedInEvents) {
+    return hasValidEvent;
+  }
+
+  const prevMember = findUnitByUid(prevPartyMembers, prevActiveUid);
+  if (isUnitFainted(prevMember)) {
+    return false;
+  }
+
+  // Compute speed-order relation between prevActive and the lethal action (matches sim turn queue)
+  // BEFORE evaluating passive-producible signals (on_hit status_applied / weakness_applied / heal_resolved).
+  let wasOutspedBeforeFaint = false;
+  let prevActiveActedBeforeFaintBySpeed = false;
+  if (prevActiveFaintCauseKind !== 'none') {
+    if (
+      prevActiveFaintCauseKind === 'end_of_turn_dot' ||
+      (prevActiveFaintCauseKind === 'enemy_attack' &&
+        bossUltimateUid !== undefined &&
+        prevActiveFaintAttackerUid === bossUltimateUid)
+    ) {
+      prevActiveActedBeforeFaintBySpeed = true;
+    } else if (
+      prevActiveFaintCauseKind === 'enemy_attack' &&
+      prevActiveFaintAttackerUid !== undefined &&
+      prevEnemies !== undefined
+    ) {
+      const prevActiveSpd = computeEffectiveUnitSpd(prevMember);
+      if (prevActiveSpd !== null) {
+        const killer = findUnitByUid(prevEnemies, prevActiveFaintAttackerUid);
+        const killerSpd = computeEffectiveUnitSpd(killer);
+        if (killerSpd !== null) {
+          if (killerSpd > prevActiveSpd) {
+            wasOutspedBeforeFaint = true;
+          } else {
+            prevActiveActedBeforeFaintBySpeed = true;
+          }
+        }
+      }
+    }
+  }
+
+  // If a strictly faster enemy KO'd prevActive in its turn slot before prevActive's speed slot
+  // (and prevActive did not already execute an active attack), combat.ts skips prevActive's turn;
+  // any pre-faint status/weakness/heal/charge/shield/hostility signals came from on_hit passives.
+  if (wasOutspedBeforeFaint && !hasPrevActiveActiveAttackBeforeFaint) {
+    return false;
+  }
+
+  if (hasPrevActiveDirectActionBeforeFaint || hasEnemyNonEmberStatusBeforeFaint) {
+    return true;
+  }
+
+  if (
+    didActiveSkillCauseStateDelta(
+      prevActiveUid,
+      events,
+      enemyUids,
+      prevState,
+      nextState,
+      wasOutspedBeforeFaint,
+      otherAllyFaintedBeforePrevActive,
+      prevActiveShieldConsumedBeforeFirstHpHit,
+      prevActiveShieldBrokenBeforeFirstHpHit,
+      prevActiveSurvivedHpHitBeforeFaint,
+    )
+  ) {
+    return true;
+  }
+
+  // Speed-order invariant fallback (e.g. solo full-HP + maxCharge echo_lullaby -> gameover where nextBattle === null)
+  if (prevActiveActedBeforeFaintBySpeed) {
+    return true;
+  }
+
+  return false;
 }
 
 export function applyBattleSwitchTrackingUpdate(
@@ -3256,10 +3677,6 @@ export function simulateNoviceRun(
 
     const prevActiveIndex = state.party.activeIndex;
     const prevActiveUid = state.party.members[prevActiveIndex]?.uid ?? null;
-    const prevEnemyUids =
-      state.phase === 'battle' && state.battle !== null
-        ? new Set(state.battle.enemies.map((e) => e.uid))
-        : undefined;
 
     let nextState = step(state, nextInput, CONTENT_PACK);
     const wasPreTurnIgnored = isPreTurnActionIgnored(nextState.lastEvents);
@@ -3289,8 +3706,9 @@ export function simulateNoviceRun(
     }
 
     if (
+      !firstSkillCast &&
       nextInput.type === 'use_skill' &&
-      didActiveSkillExecute(nextState.lastEvents, prevActiveUid, prevEnemyUids, state, nextState)
+      didActiveSkillExecute(nextState.lastEvents, prevActiveUid, undefined, state, nextState)
     ) {
       firstSkillCast = true;
     }
