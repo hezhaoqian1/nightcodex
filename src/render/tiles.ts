@@ -8387,6 +8387,25 @@ function collectRenderSteleBraziers(
   }
 }
 
+function readSafeGlobalAlpha(ctx: CanvasRenderingContext2D): number {
+  try {
+    const alpha = ctx.globalAlpha;
+    return typeof alpha === 'number' && Number.isFinite(alpha)
+      ? Math.max(0, Math.min(1, alpha))
+      : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeSafeGlobalAlpha(ctx: CanvasRenderingContext2D, alpha: number): void {
+  try {
+    ctx.globalAlpha = alpha;
+  } catch {
+    // Degrade cleanly on minimal/strict canvas mocks with read-only or throwing globalAlpha.
+  }
+}
+
 export function drawSteleBrazierBeacon(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -8470,10 +8489,7 @@ export function drawSteleBrazierBeacon(
   const rimLw = Math.min(effSize * 0.038, Math.max(0.65 * compactClamp, 1.55 * scale));
   const fineLw = Math.min(effSize * 0.028, Math.max(0.55 * compactClamp, 1.15 * scale));
 
-  const baseAlpha =
-    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-      ? Math.max(0, Math.min(1, ctx.globalAlpha))
-      : 1;
+  const baseAlpha = readSafeGlobalAlpha(ctx);
   const fogScale = isExplored ? 0.65 : 1;
   const effectiveAlpha = baseAlpha * fogScale;
 
@@ -8485,12 +8501,12 @@ export function drawSteleBrazierBeacon(
 
     if (state === 'unlit') {
       // 1. Ground contact shadow under carved stele pedestal.
-      ctx.globalAlpha = effectiveAlpha * 0.52;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.52);
       ctx.fillStyle = p.abyssBg;
       fillScaledEllipse(ctx, cx, cy + r * 0.92, r * 1.04, r * 0.34);
 
       // 2. Carved notched weathered-stele basin pedestal (16-vertex stepped silhouette).
-      ctx.globalAlpha = effectiveAlpha;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha);
       ctx.beginPath();
       ctx.moveTo(cx - r * 0.88, cy - r * 0.78);
       ctx.lineTo(cx - r * 0.42, cy - r * 0.78);
@@ -8536,7 +8552,7 @@ export function drawSteleBrazierBeacon(
       ctx.arc(cx, bowlY, r * 0.58, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.globalAlpha = effectiveAlpha * 0.86;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.86);
       ctx.strokeStyle = p.wallTrimStrong;
       ctx.lineWidth = fineLw;
       ctx.beginPath();
@@ -8544,13 +8560,13 @@ export function drawSteleBrazierBeacon(
       ctx.stroke();
 
       // 4. Dormant frost-jade glint inside the bowl waiting to be ignited.
-      ctx.globalAlpha = effectiveAlpha * 0.26;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.26);
       ctx.fillStyle = p.accentMid;
       ctx.beginPath();
       ctx.arc(cx, bowlY, r * 0.38, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.globalAlpha = effectiveAlpha * 0.92;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.92);
       ctx.fillStyle = p.accentBright;
       ctx.beginPath();
       ctx.moveTo(cx, bowlY - r * 0.3);
@@ -8567,20 +8583,20 @@ export function drawSteleBrazierBeacon(
       const shimmer = isVisible ? 0.5 + 0.5 * Math.sin(emberPhase) : 0;
 
       // 1. Ground contact shadow.
-      ctx.globalAlpha = effectiveAlpha * 0.54;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.54);
       ctx.fillStyle = p.abyssBg;
       fillScaledEllipse(ctx, cx, cy + r * 0.94, r * 1.08, r * 0.34);
 
       // 2. Outer warm mist-piercing rim halo (visible fog only; globalAlpha modulation -> 0 withAlpha churn).
       if (isVisible) {
         const haloY = cy - r * 0.06;
-        ctx.globalAlpha = effectiveAlpha * (0.14 + 0.08 * flicker);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.14 + 0.08 * flicker));
         ctx.fillStyle = p.lanternCorePrimary;
         ctx.beginPath();
         ctx.arc(cx, haloY, r * 1.44, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.globalAlpha = effectiveAlpha * (0.3 + 0.12 * shimmer);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.3 + 0.12 * shimmer));
         ctx.strokeStyle = p.lanternCoreBright;
         ctx.lineWidth = fineLw;
         ctx.beginPath();
@@ -8589,7 +8605,7 @@ export function drawSteleBrazierBeacon(
       }
 
       // 3. Carved stone cradle pedestal base.
-      ctx.globalAlpha = effectiveAlpha;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha);
       ctx.beginPath();
       ctx.moveTo(cx - r * 0.78, cy + r * 0.22);
       ctx.lineTo(cx - r * 0.96, cy + r * 0.56);
@@ -8636,7 +8652,7 @@ export function drawSteleBrazierBeacon(
       // 4. Active warm-amber flame core (visible) or muted static embers (explored).
       if (isVisible) {
         // Outer warm-amber teardrop/diamond flame spire.
-        ctx.globalAlpha = effectiveAlpha * (0.86 + 0.14 * flicker);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.86 + 0.14 * flicker));
         ctx.fillStyle = p.lanternCorePrimary;
         ctx.beginPath();
         ctx.moveTo(cx, cy - r * 1.22);
@@ -8648,13 +8664,13 @@ export function drawSteleBrazierBeacon(
         ctx.closePath();
         ctx.fill();
 
-        ctx.globalAlpha = effectiveAlpha * 0.85;
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.85);
         ctx.strokeStyle = p.abyssBg;
         ctx.lineWidth = fineLw;
         ctx.stroke();
 
         // Inner bright flame heart diamond.
-        ctx.globalAlpha = effectiveAlpha * (0.84 + 0.16 * shimmer);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.84 + 0.16 * shimmer));
         ctx.fillStyle = p.lanternCoreBright;
         ctx.beginPath();
         ctx.moveTo(cx, cy - r * 0.84);
@@ -8665,20 +8681,20 @@ export function drawSteleBrazierBeacon(
         ctx.fill();
 
         // Central parchment hot spark bead.
-        ctx.globalAlpha = effectiveAlpha * (0.76 + 0.24 * flicker);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.76 + 0.24 * flicker));
         ctx.fillStyle = PALETTE.textPrimary;
         ctx.beginPath();
         ctx.arc(cx, cy - r * 0.14, Math.max(0.75 * compactClamp, r * 0.13), 0, Math.PI * 2);
         ctx.fill();
       } else {
         // Stale explored memory: muted static embers without flicker.
-        ctx.globalAlpha = effectiveAlpha * 0.9;
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.9);
         ctx.fillStyle = p.lanternCoreMuted;
         ctx.beginPath();
         ctx.arc(cx, cy + r * 0.16, r * 0.38, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.globalAlpha = effectiveAlpha * 0.72;
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.72);
         ctx.fillStyle = p.lanternCorePrimary;
         ctx.beginPath();
         ctx.moveTo(cx, cy - r * 0.12);
@@ -8693,12 +8709,12 @@ export function drawSteleBrazierBeacon(
 
     // state === 'spent': darkened cooled stone basin + quiet recessed ash ring (visibly flat/extinguished).
     // 1. Subtle low ground shadow.
-    ctx.globalAlpha = effectiveAlpha * 0.42;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.42);
     ctx.fillStyle = p.abyssBg;
     fillScaledEllipse(ctx, cx, cy + r * 0.72, r * 0.94, r * 0.26);
 
     // 2. Low flattened darkened cooled stone slab body.
-    ctx.globalAlpha = effectiveAlpha;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha);
     ctx.beginPath();
     ctx.moveTo(cx - r * 0.72, cy - r * 0.5);
     ctx.lineTo(cx + r * 0.72, cy - r * 0.5);
@@ -8709,13 +8725,13 @@ export function drawSteleBrazierBeacon(
     ctx.closePath();
     ctx.fillStyle = p.wallShadowInk;
     ctx.fill();
-    ctx.globalAlpha = effectiveAlpha * 0.9;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.9);
     ctx.strokeStyle = p.abyssBg;
     ctx.lineWidth = rimLw;
     ctx.stroke();
 
     // 3. Broken/segmented muted weathered outline (3 disjoint rim segments).
-    ctx.globalAlpha = effectiveAlpha * 0.9;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.9);
     ctx.strokeStyle = p.wallTrimSubtle;
     ctx.lineWidth = rimLw;
     ctx.beginPath();
@@ -8731,20 +8747,20 @@ export function drawSteleBrazierBeacon(
 
     // 4. Deep extinguished basin floor + quiet recessed circular ash ring + cold cinder crack.
     const ashY = cy + r * 0.04;
-    ctx.globalAlpha = effectiveAlpha * 0.95;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.95);
     ctx.fillStyle = p.abyssBg;
     ctx.beginPath();
     ctx.arc(cx, ashY, r * 0.48, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.globalAlpha = effectiveAlpha * 0.82;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.82);
     ctx.strokeStyle = p.wallTrimSubtle;
     ctx.lineWidth = fineLw;
     ctx.beginPath();
     ctx.arc(cx, ashY, r * 0.34, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.globalAlpha = effectiveAlpha * 0.72;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.72);
     ctx.strokeStyle = p.wallCap;
     ctx.lineWidth = fineLw * 0.85;
     ctx.beginPath();
@@ -8753,7 +8769,7 @@ export function drawSteleBrazierBeacon(
     ctx.lineTo(cx + r * 0.18, ashY + r * 0.08);
     ctx.stroke();
   } finally {
-    ctx.globalAlpha = baseAlpha;
+    writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
   }
 }
