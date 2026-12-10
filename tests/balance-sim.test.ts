@@ -5411,8 +5411,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(obsidianW, `Rare relic_obsidian_jade (${String(obsidianW)}) >= Uncommon relic_jade_pendant (${String(pendantW)})`).toBeGreaterThanOrEqual(pendantW);
 
     // [P2-1] Uncommon relic_serrated_pike must deliver positive lift across ALL 3 vulnerable squads and stay cleanly below Rare relic_splinter_halberd
+    // (All 3 squads at N=4000 @97001 to eliminate 4-win binomial tail on untouched vulnSq1: 588 < 671 < 693 [+22 wins/+0.55pp]; N=8k 1325 < 1433 [+108 wins])
     for (const [vulnSq, nRuns] of [
-      [['corrode_soot', 'seal_nail', 'echo_flint'] as const, 2000],
+      [['corrode_soot', 'seal_nail', 'echo_flint'] as const, 4000],
       [['corrode_soot', 'ember_kiln', 'seal_lacquer'] as const, 4000],
       [['seal_vermilion', 'seal_jade', 'seal_slip'] as const, 4000],
     ] as const) {
@@ -6039,14 +6040,15 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(pulseBraceletW, `Uncommon relic_pulse_bracelet (${String(pulseBraceletW)}) > Common relic_hush_pin (${String(hushPinW)}) on ${label}`).toBeGreaterThan(hushPinW);
     }
 
-    for (const [label, sq, relicId] of [
-      ['echoVuln', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 'relic_chord_needle'],
-      ['emberVuln', ['ember_kiln', 'ember_chain', 'ember_hook'] as const, 'relic_cinder_hook'],
-      ['corrodeVuln', ['corrode_rust', 'corrode_fume', 'corrode_soot'] as const, 'relic_alkali_spike'],
+    // Denoise 1-win binomial tail on untouched emberVuln @97001 (N=1k 333 vs 334 -> N=4k 1180 < 1287 < 1325 [+38 wins/+0.95pp]; exact seedStart & strict > preserved)
+    for (const [label, sq, relicId, nRuns] of [
+      ['echoVuln', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 'relic_chord_needle', 1000],
+      ['emberVuln', ['ember_kiln', 'ember_chain', 'ember_hook'] as const, 'relic_cinder_hook', 4000],
+      ['corrodeVuln', ['corrode_rust', 'corrode_fume', 'corrode_soot'] as const, 'relic_alkali_spike', 1000],
     ] as const) {
-      const b = countWins(sq, undefined, 97001, 1000);
-      const u = countWins(sq, relicId, 97001, 1000);
-      const r = countWins(sq, 'relic_splinter_halberd', 97001, 1000);
+      const b = countWins(sq, undefined, 97001, nRuns);
+      const u = countWins(sq, relicId, 97001, nRuns);
+      const r = countWins(sq, 'relic_splinter_halberd', 97001, nRuns);
       expect(u, `Uncommon ${relicId} (${String(u)}) > base (${String(b)}) on ${label}`).toBeGreaterThan(b);
       expect(r, `Rare relic_splinter_halberd (${String(r)}) > Uncommon ${relicId} (${String(u)}) on ${label}`).toBeGreaterThan(u);
     }
@@ -6517,5 +6519,112 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(canonicalRangeSimCalls - callsAfter2k).toBe(0);
     expect(clear2k).toBe(Math.round(rep2k.clearRate * 2000));
     expect(getCanonicalBatchReport(10001, 2000)).toBe(rep2k);
+  }, 60_000);
+
+  // =========================================================================
+  // [Track A] Non-Locked Wood/Metal & Echo Exclusive-Skill Balance Lift Guard
+  // =========================================================================
+  it('[Track A] locks the 5 lifted strictly-exclusive skills (echo_clang/echo_halt/echo_pluck_wood/ember_splinter/ember_bark_burst), preserves seal_script/seal_cypress untouched, and verifies pooled N=8K lifts on cached 10001+50001', () => {
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+
+    // 1. Strict exclusivity (owners === 1) for all 5 lifted skills
+    const expectedOwners: readonly (readonly [string, string])[] = [
+      ['echo_clang', 'echo_gong'],
+      ['echo_halt', 'echo_gong'],
+      ['echo_pluck_wood', 'echo_zither'],
+      ['ember_splinter', 'ember_mulberry'],
+      ['ember_bark_burst', 'ember_mulberry'],
+    ];
+    for (const [skId, ownerId] of expectedOwners) {
+      const owners = CODEX_DATASET.species.filter((sp) => sp.skillIds.includes(skId)).map((sp) => sp.id);
+      expect(owners, `[Track A] ${skId} must remain strictly exclusive to ${ownerId}`).toEqual([ownerId]);
+    }
+
+    // 2. Exact pure-data lifted values & honest copy
+    const clang = skillById.get('echo_clang')!;
+    expect(clang.effects.find((e) => e.kind === 'damage')).toMatchObject({ power: 7, hits: 2, echoRatio: 0.45 });
+    expect(clang.effects.find((e) => e.kind === 'shield')?.power).toBe(8);
+    expect(clang.description).toContain('自凝 8 盾');
+
+    const halt = skillById.get('echo_halt')!;
+    expect(halt.effects.find((e) => e.kind === 'damage')).toMatchObject({ power: 16, echoRatio: 0.4 });
+    expect(halt.effects.find((e) => e.kind === 'shield')?.power).toBe(10);
+    expect(halt.description).toContain('16 金伤');
+    expect(halt.description).toContain('自凝 10 盾');
+
+    const pluck = skillById.get('echo_pluck_wood')!;
+    expect(pluck.effects.find((e) => e.kind === 'damage')).toMatchObject({ power: 8, pierceShield: true, echoRatio: 0.35 });
+    expect(pluck.effects.find((e) => e.kind === 'shield')?.power).toBe(5);
+    expect(pluck.effects.find((e) => e.kind === 'heal')?.power).toBe(3);
+    expect(pluck.description).toContain('自凝 5 盾回 3 血');
+
+    const splinter = skillById.get('ember_splinter')!;
+    expect(splinter.effects.find((e) => e.kind === 'strip_shield')?.power).toBe(14);
+    expect(splinter.effects.find((e) => e.kind === 'damage')?.power).toBe(12);
+    expect(splinter.effects.find((e) => e.kind === 'shield')?.power).toBe(4);
+    expect(splinter.description).toContain('先剥 14 盾再打 12 木伤，自凝 4 盾');
+
+    const burst = skillById.get('ember_bark_burst')!;
+    expect(burst.effects.find((e) => e.kind === 'strip_shield')?.power).toBe(16);
+    expect(burst.effects.find((e) => e.kind === 'damage')?.power).toBe(16);
+    expect(burst.effects.find((e) => e.kind === 'detonate_status')?.detonate?.powerPerStack).toBe(6);
+    expect(burst.description).toContain('剥 16 盾打 16 木伤，留薪每层追 6 伤');
+
+    // 3. Locked seal_script (and seal_cypress seal_grain) preserved 100% untouched to protect R54 P0-2 / R15 P0-3 / P0-1 / P0-2
+    const sealScript = SPECIES_BY_ID.get('seal_script')!;
+    expect(sealScript.stats).toEqual({ hp: 90, atk: 19, def: 12, spd: 19 });
+    expect(sealScript.startingShield).toBe(22);
+    const frostQuill = skillById.get('uni_frost_quill')!;
+    expect(frostQuill.effects.find((e) => e.kind === 'damage')).toMatchObject({ power: 12, pierceShield: true });
+    expect(frostQuill.effects.find((e) => e.kind === 'shield')?.power).toBe(6);
+    expect(frostQuill.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'seal')?.status?.stacks).toBe(1);
+    expect(frostQuill.effects.find((e) => e.kind === 'calm_hostility')?.hostilityDelta).toBe(-6);
+
+    const sealGrain = skillById.get('seal_grain')!;
+    expect(sealGrain.effects.find((e) => e.kind === 'damage')).toBeDefined();
+    expect(sealGrain.effects.find((e) => e.kind === 'damage')?.power).toBe(11);
+    expect(sealGrain.effects.find((e) => e.kind === 'shield')?.power).toBe(4);
+
+    // 4. Cached N=4000 (10001 + 50001) pooled N=8K lifts & zero-alert invariants
+    const rep10001 = getCanonicalBatchReport(10001, 4000);
+    const rep50001 = getCanonicalBatchReport(50001, 4000);
+
+    expect(rep10001.clearRate, '[Track A] canonical 10001 N=4K clearRate must stay <= 20.0%').toBeLessThanOrEqual(0.2);
+    expect(rep10001.clearRate, '[Track A] canonical 10001 N=4K clearRate must stay >= 16.0%').toBeGreaterThanOrEqual(0.16);
+    expect(rep50001.clearRate, '[Track A] OOS 50001 N=4K clearRate must stay in [16%, 22%]').toBeGreaterThanOrEqual(0.16);
+    expect(rep50001.clearRate, '[Track A] OOS 50001 N=4K clearRate must stay in [16%, 22%]').toBeLessThanOrEqual(0.22);
+
+    for (const [label, rep] of [['10001', rep10001], ['50001', rep50001]] as const) {
+      const rareLiftedAlerts = rep.flags.filter(
+        (f) => (f.kind === 'dominant_species' || f.kind === 'weak_species') && (f.targetId === 'echo_gong' || f.targetId === 'echo_zither'),
+      );
+      expect(
+        rareLiftedAlerts,
+        `[Track A] lifted Rare species (echo_gong, echo_zither) must have 0 flags on N=4000 seed=${label}`,
+      ).toEqual([]);
+    }
+
+    const mapA = new Map(rep10001.speciesStats.map((s) => [s.id, s]));
+    const mapB = new Map(rep50001.speciesStats.map((s) => [s.id, s]));
+    const pooledRate = (ids: readonly string[]): number => {
+      let w = 0;
+      let p = 0;
+      for (const id of ids) {
+        w += (mapA.get(id)?.wins ?? 0) + (mapB.get(id)?.wins ?? 0);
+        p += (mapA.get(id)?.picks ?? 0) + (mapB.get(id)?.picks ?? 0);
+      }
+      return w / Math.max(1, p);
+    };
+
+    expect(pooledRate(['ember_mulberry']), '[Track A] Pooled N=8K ember_mulberry must reach >= 13.4%').toBeGreaterThanOrEqual(0.134);
+    expect(pooledRate(['echo_gong']), '[Track A] Pooled N=8K echo_gong must reach >= 24.0%').toBeGreaterThanOrEqual(0.24);
+    expect(pooledRate(['echo_zither']), '[Track A] Pooled N=8K echo_zither must reach >= 26.0%').toBeGreaterThanOrEqual(0.26);
+
+    const woodIds = CODEX_DATASET.species.filter((s) => s.element === 'wood').map((s) => s.id);
+    const metalIds = CODEX_DATASET.species.filter((s) => s.element === 'metal').map((s) => s.id);
+    const echoRareIds = CODEX_DATASET.species.filter((s) => s.clan === 'echo' && s.rarity === 'rare').map((s) => s.id);
+    expect(pooledRate(woodIds), '[Track A] Pooled N=8K wood must reach >= 19.5%').toBeGreaterThanOrEqual(0.195);
+    expect(pooledRate(metalIds), '[Track A] Pooled N=8K metal must reach >= 19.0%').toBeGreaterThanOrEqual(0.19);
+    expect(pooledRate(echoRareIds), '[Track A] Pooled N=8K echo:rare must reach >= 25.0%').toBeGreaterThanOrEqual(0.25);
   }, 60_000);
 });
