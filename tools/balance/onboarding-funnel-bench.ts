@@ -3003,11 +3003,13 @@ function isEnemyTargetInStates(
   prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
   nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
 ): boolean {
+  const hasPartyRoster = prevPartyMembers !== undefined || nextPartyMembers !== undefined;
   return (
     typeof uid === 'string' &&
     uid.length > 0 &&
     ((enemyUids !== undefined && enemyUids.has(uid)) ||
-      !isAllyUidInStates(uid, prevActiveUid, prevPartyMembers, nextPartyMembers))
+      ((enemyUids === undefined || hasPartyRoster) &&
+        !isAllyUidInStates(uid, prevActiveUid, prevPartyMembers, nextPartyMembers)))
   );
 }
 
