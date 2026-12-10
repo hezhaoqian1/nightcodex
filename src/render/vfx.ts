@@ -10443,11 +10443,182 @@ export class BattleVfxDirector {
       this.drawDefeatElementalAccent(ctx, effect, t, rs, s, backRow);
     }
 
+    // 5c. Full-mode mid-body soul-shatter fissure cross & contracting 4-bracket collapse frame
+    //     (pure stroke-only, depth 2, zero curves, strictly omitted in calm modes to preserve rm/rs invariants)
+    if (!calm && t <= 0.78) {
+      const ft = clamp(t / 0.78, 0, 1);
+      const fissureEnv =
+        ft < 0.16 ? 0.78 + 0.22 * (ft / 0.16) : 1 - easeInOutQuad((ft - 0.16) / 0.84);
+      const fissureAlpha = alpha * fissureEnv;
+      if (fissureAlpha > 0.01) {
+        const centerY = backRow ? -6 : -10;
+        const minLocalY = backRow ? -34 : -66;
+        const maxLocalY = backRow ? 34 : 52;
+        const rFissure = Math.min(
+          backRow ? (isBoss ? 38 : 34) : isBoss ? 64 : 54,
+          (28 + 22 * e) * s,
+        );
+        const fx = rFissure * 0.84;
+        const fy = rFissure * 0.62;
+        const kink = Math.max(3.2, rFissure * 0.13);
+
+        const p0x = -fx;
+        const p0y = clamp(centerY - fy, minLocalY, maxLocalY);
+        const p1x = -fx * 0.32 + kink * 0.55;
+        const p1y = clamp(centerY - fy * 0.34 - kink * 0.72, minLocalY, maxLocalY);
+        const p2x = fx * 0.32 - kink * 0.55;
+        const p2y = clamp(centerY + fy * 0.34 + kink * 0.72, minLocalY, maxLocalY);
+        const p3x = fx;
+        const p3y = clamp(centerY + fy, minLocalY, maxLocalY);
+
+        const q0x = fx * 0.92;
+        const q0y = clamp(centerY - fy * 0.96, minLocalY, maxLocalY);
+        const q1x = fx * 0.28 + kink * 0.62;
+        const q1y = clamp(centerY - fy * 0.26 + kink * 0.68, minLocalY, maxLocalY);
+        const q2x = -fx * 0.28 - kink * 0.62;
+        const q2y = clamp(centerY + fy * 0.26 - kink * 0.68, minLocalY, maxLocalY);
+        const q3x = -fx * 0.92;
+        const q3y = clamp(centerY + fy * 0.96, minLocalY, maxLocalY);
+
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+
+        // 2-layer ink-backed diagonal jagged 3-segment soul-shatter X-fissure
+        ctx.beginPath();
+        ctx.moveTo(p0x, p0y);
+        ctx.lineTo(p1x, p1y);
+        ctx.lineTo(p2x, p2y);
+        ctx.lineTo(p3x, p3y);
+        ctx.moveTo(q0x, q0y);
+        ctx.lineTo(q1x, q1y);
+        ctx.lineTo(q2x, q2y);
+        ctx.lineTo(q3x, q3y);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, fissureAlpha * 0.88);
+        ctx.lineWidth = Math.max(2.6, (4.8 - ft * 2.2) * (isBoss ? 1.12 : 1));
+        ctx.stroke();
+        ctx.strokeStyle = withAlpha(effect.color, fissureAlpha * 0.96);
+        ctx.lineWidth = Math.max(1.3, (2.4 - ft * 1.1) * (isBoss ? 1.1 : 1));
+        ctx.stroke();
+
+        // Bright amber inner core crack hugging the central jagged X-intersection
+        ctx.beginPath();
+        ctx.moveTo(-fx * 0.68, clamp(centerY - fy * 0.68, minLocalY, maxLocalY));
+        ctx.lineTo(p1x, p1y);
+        ctx.lineTo(p2x, p2y);
+        ctx.lineTo(fx * 0.68, clamp(centerY + fy * 0.68, minLocalY, maxLocalY));
+        ctx.moveTo(fx * 0.64, clamp(centerY - fy * 0.66, minLocalY, maxLocalY));
+        ctx.lineTo(q1x, q1y);
+        ctx.lineTo(q2x, q2y);
+        ctx.lineTo(-fx * 0.64, clamp(centerY + fy * 0.66, minLocalY, maxLocalY));
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, fissureAlpha * 0.92);
+        ctx.lineWidth = Math.max(1.0, 1.5 - ft * 0.5);
+        ctx.stroke();
+
+        // Contracting 4-bracket inward seal collapse around creature core
+        const rOut = Math.min(backRow ? (isBoss ? 38 : 36) : isBoss ? 62 : 56, 46 * s);
+        const rIn = Math.min(backRow ? (isBoss ? 24 : 22) : isBoss ? 38 : 34, 24 * s);
+        const rBracket = rOut - (rOut - rIn) * e;
+        const bx = rBracket * 0.86;
+        const by = rBracket * 0.68;
+        const armX = Math.max(7, bx * 0.38);
+        const armY = Math.max(6, by * 0.42);
+
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) {
+          const sx = i === 0 || i === 3 ? -1 : 1;
+          const sy = i < 2 ? -1 : 1;
+          ctx.moveTo(
+            sx * (bx - armX),
+            clamp(centerY + sy * (by - armY * 0.18), minLocalY, maxLocalY),
+          );
+          ctx.lineTo(sx * bx, clamp(centerY + sy * by, minLocalY, maxLocalY));
+          ctx.lineTo(
+            sx * (bx - armX * 0.18),
+            clamp(centerY + sy * (by - armY), minLocalY, maxLocalY),
+          );
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, fissureAlpha * 0.84);
+        ctx.lineWidth = Math.max(2.2, (4.0 - ft * 1.6) * (isBoss ? 1.15 : 1));
+        ctx.stroke();
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, fissureAlpha * (isBoss ? 0.95 : 0.92));
+        ctx.lineWidth = Math.max(1.2, (isBoss ? 2.6 : 2.2) - ft * 0.8);
+        ctx.stroke();
+
+        // Boss KO outer dangerCoral seal-collapse echo frame
+        if (isBoss) {
+          const bx2 = Math.min(backRow ? 36 : 62, bx * 1.12);
+          const by2 = Math.min(backRow ? 28 : 48, by * 1.12);
+          const armX2 = Math.max(8, bx2 * 0.36);
+          const armY2 = Math.max(7, by2 * 0.4);
+          ctx.beginPath();
+          for (let i = 0; i < 4; i++) {
+            const sx = i === 0 || i === 3 ? -1 : 1;
+            const sy = i < 2 ? -1 : 1;
+            ctx.moveTo(
+              sx * (bx2 - armX2),
+              clamp(centerY + sy * (by2 - armY2 * 0.18), minLocalY, maxLocalY),
+            );
+            ctx.lineTo(sx * bx2, clamp(centerY + sy * by2, minLocalY, maxLocalY));
+            ctx.lineTo(
+              sx * (bx2 - armX2 * 0.18),
+              clamp(centerY + sy * (by2 - armY2), minLocalY, maxLocalY),
+            );
+          }
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, fissureAlpha * 0.72);
+          ctx.lineWidth = Math.max(1.8, 3.0 - ft * 0.8);
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, fissureAlpha * 0.9);
+          ctx.lineWidth = Math.max(1.2, 1.8 - ft * 0.5);
+          ctx.stroke();
+        }
+      }
+    }
+
     // 6. Vertical ascending spirit light-columns & 16 rising glowing spirit motes (skipped in reducedMotion)
     if (!rm) {
       ctx.lineCap = 'round';
       const colCount = isBoss ? 7 : 5;
       const colDenom = Math.max(1, colCount - 1);
+      const centerColW = Math.max(0.9, (calm ? 2.4 : 2.8) * (1 - t * 0.4));
+      const sideColW = Math.max(0.9, (calm ? 1.4 : 1.7) * (1 - t * 0.4));
+
+      // Full-mode batched dark-ink contrast backing strictly beneath all bright spirit beams
+      if (!calm) {
+        // Outer flanking column ink backing
+        ctx.beginPath();
+        for (let c = 0; c < colCount; c++) {
+          const norm = (c / colDenom) * 2 - 1;
+          if (Math.abs(norm) <= 0.55) continue;
+          const cx = norm * (isBoss ? 48 : 34) * s;
+          const colH = Math.min(
+            backRow ? 58 : 96,
+            (56 + (1 - Math.abs(norm)) * 46) * (0.35 + 0.65 * e) * s,
+          );
+          ctx.moveTo(cx, groundY - 4);
+          ctx.lineTo(cx, groundY - 4 - colH);
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.56);
+        ctx.lineWidth = sideColW + 2.2;
+        ctx.stroke();
+
+        // Inner core column ink backing (bolder halo around center dissolution beams)
+        ctx.beginPath();
+        for (let c = 0; c < colCount; c++) {
+          const norm = (c / colDenom) * 2 - 1;
+          if (Math.abs(norm) > 0.55) continue;
+          const cx = norm * (isBoss ? 48 : 34) * s;
+          const colH = Math.min(
+            backRow ? 58 : 96,
+            (56 + (1 - Math.abs(norm)) * 46) * (0.35 + 0.65 * e) * s,
+          );
+          ctx.moveTo(cx, groundY - 4);
+          ctx.lineTo(cx, groundY - 4 - colH);
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.72);
+        ctx.lineWidth = centerColW + 2.2;
+        ctx.stroke();
+      }
+
       for (let c = 0; c < colCount; c++) {
         const norm = (c / colDenom) * 2 - 1;
         const cx = norm * (isBoss ? 48 : 34) * s;
@@ -10455,7 +10626,8 @@ export class BattleVfxDirector {
           backRow ? 58 : 96,
           (56 + (1 - Math.abs(norm)) * 46) * (0.35 + 0.65 * e) * s,
         );
-        const colAlpha = alpha * (0.64 - Math.abs(norm) * 0.2);
+        const colW = c === Math.floor(colCount / 2) ? centerColW : sideColW;
+        const colAlpha = alpha * ((calm ? 0.64 : 0.78) - Math.abs(norm) * (calm ? 0.2 : 0.18));
         ctx.beginPath();
         ctx.moveTo(cx, groundY - 4);
         ctx.lineTo(cx, groundY - 4 - colH);
@@ -10463,7 +10635,7 @@ export class BattleVfxDirector {
           c % 2 === 0 ? PALETTE.jadeBright : PALETTE.amberBright,
           rs ? Math.min(0.55, colAlpha) : colAlpha,
         );
-        ctx.lineWidth = Math.max(0.9, (c === Math.floor(colCount / 2) ? 2.4 : 1.4) * (1 - t * 0.4));
+        ctx.lineWidth = colW;
         ctx.stroke();
       }
 
@@ -10492,7 +10664,7 @@ export class BattleVfxDirector {
         ctx.moveTo(curX - moteH * 0.42, curY - moteH * 0.25);
         ctx.lineTo(curX + moteH * 0.42, curY - moteH * 0.25);
         ctx.strokeStyle = withAlpha(moteColor, moteAlpha);
-        ctx.lineWidth = Math.max(1, 1.8 - t * 0.5);
+        ctx.lineWidth = calm ? Math.max(1, 1.8 - t * 0.5) : Math.max(1.2, 2.2 - t * 0.5);
         ctx.stroke();
       }
     }
