@@ -3871,6 +3871,7 @@ interface BackFoeMiniLayout {
   readonly headerText: string;
   readonly pillW: number;
   readonly pillH: number;
+  readonly emblemInOwnRow: boolean;
   readonly displayTokens: readonly BackFoeMiniToken[];
   readonly tokenWidths: readonly number[];
   readonly tokensTotalW: number;
@@ -21953,13 +21954,15 @@ export class ExploreScene extends Phaser.Scene {
             ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
             : 0;
         const isStatusOnlyRow = !hasIntent && rawTokens.length > 0;
+        const emblemInOwnRow =
+          !hasIntent && rawTokens.length === 0 && hasOwnElemLabel && headerW > 150;
         const statusRowElemPad = hasOwnElemLabel ? 34 : 25;
         const rowTokenGap = isStatusOnlyRow && hasOwnElemLabel ? 4 : tokenGap;
         let effectiveRawTotalW = rawTotalW;
         if (rowTokenGap !== tokenGap && rawTokens.length > 1) {
           effectiveRawTotalW -= (tokenGap - rowTokenGap) * (rawTokens.length - 1);
         }
-        const headerRowPad = hasIntent || rawTokens.length > 0 ? 14 : elemSlotPad;
+        const headerRowPad = hasIntent || rawTokens.length > 0 || emblemInOwnRow ? 14 : elemSlotPad;
         const pillW = clamp(
           Math.max(
             headerW + headerRowPad,
@@ -21996,11 +21999,12 @@ export class ExploreScene extends Phaser.Scene {
           tokenWidths = fittedWidths;
         }
         const hasStatuses = displayTokens.length > 0;
-        const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
+        const pillH = (hasIntent || emblemInOwnRow ? 42 : 24) + (hasStatuses ? 18 : 0);
         layout = {
           headerText,
           pillW,
           pillH,
+          emblemInOwnRow,
           displayTokens,
           tokenWidths,
           tokensTotalW,
@@ -22068,7 +22072,8 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    const { headerText, pillW, pillH, displayTokens, tokenWidths, tokensTotalW } = layout;
+    const { headerText, pillW, pillH, emblemInOwnRow, displayTokens, tokenWidths, tokensTotalW } =
+      layout;
     const hasStatuses = displayTokens.length > 0;
 
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
@@ -22084,12 +22089,13 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillStyle = isSelectedTarget ? PALETTE.amberPrimary : PALETTE.foeOchre;
     ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
 
-    // 12px WuXing element emblem + explicit text WuXing tag (`金`/`木`/`水`/`火`/`土`): docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
+    // 12px WuXing element emblem + explicit text WuXing tag (`金`/`木`/`水`/`火`/`土`): docks in Row-2 left slot (intent row, status row, or dedicated Row-2 strip when headerW > 150) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on compact single-row plates (headerW <= 150)
     const hasIntentRow = intentVisual !== null;
     const emblemInStatusRow = !hasIntentRow && hasStatuses;
-    const emblemInHeaderRow = !hasIntentRow && !hasStatuses;
-    const emblemCx = pillX + 11;
-    const emblemCy = hasIntentRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
+    const emblemInHeaderRow = !hasIntentRow && !hasStatuses && !emblemInOwnRow;
+    const emblemCx = emblemInOwnRow ? Math.round(pillX + pillW * 0.5 - 7) : pillX + 11;
+    const emblemCy =
+      hasIntentRow || emblemInOwnRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.bgAbyss;
@@ -22104,7 +22110,11 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (elemLabel.length > 0) {
-      const elemLabelX = emblemInStatusRow ? pillX + 23 : pillX + 24;
+      const elemLabelX = emblemInOwnRow
+        ? emblemCx + 13
+        : emblemInStatusRow
+          ? pillX + 23
+          : pillX + 24;
       drawHaloText(ctx, elemLabel, elemLabelX, emblemCy, elemColor, 2, 13);
     }
 
@@ -22122,7 +22132,14 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     let nextRowY = pillY + 21.5;
-    if (intentVisual !== null) {
+    if (emblemInOwnRow) {
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(pillX + 8, nextRowY);
+      ctx.lineTo(pillX + pillW - 6, nextRowY);
+      ctx.stroke();
+    } else if (intentVisual !== null) {
       ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
       ctx.lineWidth = 1;
       ctx.beginPath();
