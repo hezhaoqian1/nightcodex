@@ -685,7 +685,28 @@ function isButtonOrLinkElement(target: unknown): boolean {
   return tag === 'BUTTON' || tag === 'A';
 }
 
-function formatConciseUnlockDetail(
+const UNLOCK_NOTICE_PREFIX_RE = /^[◎✦❖◈]/;
+
+function formatOverlayUnlockTitle(
+  kind: 'starter' | 'resonance' | 'milestone',
+  rawTitle: string,
+): string {
+  const trimmed = rawTitle.trim();
+  if (kind === 'resonance' && !UNLOCK_NOTICE_PREFIX_RE.test(trimmed)) {
+    if (trimmed.length === 0) {
+      return '◎ 共鸣';
+    }
+    return trimmed.startsWith('共鸣·') ? `◎ ${trimmed}` : `◎ 共鸣·${trimmed}`;
+  }
+  return rawTitle;
+}
+
+/**
+ * Formats a concise harvest unlock pill subtitle while preserving the actual
+ * post-colon payload (beast / relic / difficulty effect) and appending `…`
+ * whenever text is truncated. Full untruncated detail stays in `pill.title`.
+ */
+export function formatConciseUnlockDetail(
   rawDetail: unknown,
   maxChars = UNLOCK_DETAIL_MAX_CHARS,
 ): string {
@@ -693,24 +714,48 @@ function formatConciseUnlockDetail(
     return '';
   }
   const trimmed = rawDetail.trim();
-  if (trimmed.length <= maxChars) {
+  const safeMax = Number.isFinite(maxChars)
+    ? Math.max(1, Math.floor(maxChars))
+    : UNLOCK_DETAIL_MAX_CHARS;
+  if (trimmed.length <= safeMax) {
     return trimmed;
   }
+  let source = trimmed;
   const colonIdx = trimmed.search(/[：:]/);
-  if (colonIdx >= 4 && colonIdx <= maxChars) {
-    return trimmed.slice(0, colonIdx).trim();
+  if (colonIdx >= 0) {
+    const afterColon = trimmed.slice(colonIdx + 1).trim();
+    if (afterColon.length >= 4) {
+      source = afterColon;
+    }
   }
+  if (source.length <= safeMax) {
+    return source;
+  }
+  if (safeMax === 1) {
+    return '…';
+  }
+  const limit = Math.max(1, safeMax - 1);
+  const minStop = Math.max(4, Math.ceil(limit * 0.65));
   let bestStop = -1;
-  for (let i = 4; i <= maxChars && i < trimmed.length; i += 1) {
-    const ch = trimmed[i];
-    if (ch === '，' || ch === '；' || ch === '。' || ch === ',' || ch === ';') {
+  let parenDepth = 0;
+  for (let i = 0; i <= limit && i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '（' || ch === '(') {
+      parenDepth += 1;
+    } else if ((ch === '）' || ch === ')') && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (
+      i >= minStop &&
+      parenDepth === 0 &&
+      (ch === '，' || ch === '；' || ch === '。' || ch === '、' || ch === ',' || ch === ';')
+    ) {
       bestStop = i;
     }
   }
-  if (bestStop >= 4) {
-    return trimmed.slice(0, bestStop).trim();
-  }
-  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  const rawHead = bestStop >= minStop ? source.slice(0, bestStop) : source.slice(0, limit);
+  const cleanedHead = rawHead.replace(/[\s，,；;、：:。]+$/u, '');
+  const finalHead = cleanedHead.length > 0 ? cleanedHead : rawHead.trimEnd();
+  return `${finalHead}…`;
 }
 
 function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undefined): string | null {
@@ -1334,7 +1379,9 @@ export function mountBaseCampOverlay(
       }
       syncFilterChipStates();
       if (currentView !== null) {
-        renderRoster(currentView, currentIsPreview);
+        const starters = safeStarters(currentView);
+        syncRosterSummaryAndFilterHints(currentView, starters);
+        renderRoster(currentView, currentIsPreview, starters);
       } else {
         queueRosterScrollCue();
       }
@@ -1610,6 +1657,18 @@ export function mountBaseCampOverlay(
     }
   }
 
+  function setTitleAndAriaLabelIfChanged(el: HTMLElement | undefined, next: string): void {
+    if (!el) {
+      return;
+    }
+    if (el.title !== next) {
+      el.title = next;
+    }
+    if (el.getAttribute('aria-label') !== next) {
+      el.setAttribute('aria-label', next);
+    }
+  }
+
   function updateAvailabilityCounts(view: BaseCampView, startersCount: number): void {
     const allBtn = availabilityButtons.get('all');
     const unlockedBtn = availabilityButtons.get('unlocked');
@@ -1626,6 +1685,68 @@ export function mountBaseCampOverlay(
     if (lockedBtn && lockedBtn.textContent !== nextLockedText) {
       lockedBtn.textContent = nextLockedText;
     }
+  }
+
+  function syncRosterSummaryAndFilterHints(
+    view: BaseCampView,
+    starters: readonly BaseCampStarterOptionView[],
+  ): void {
+    const globalTotal = starters.length;
+    const globalUnlocked = safeInt(view.unlockedCount, 0);
+    const globalLocked = safeInt(view.lockedCount, 0);
+
+    updateAvailabilityCounts(view, globalTotal);
+
+    const allBtn = availabilityButtons.get('all');
+    const unlockedBtn = availabilityButtons.get('unlocked');
+    const lockedBtn = availabilityButtons.get('locked');
+
+    if (clanFilter === 'all') {
+      const nextSummary = `已解锁 ${globalUnlocked}/${globalTotal} · 未解锁 ${globalLocked}`;
+      if (rosterSummaryEl.textContent !== nextSummary) {
+        rosterSummaryEl.textContent = nextSummary;
+      }
+      setTitleAndAriaLabelIfChanged(allBtn, `全部夜兽：共 ${globalTotal} 种`);
+      setTitleAndAriaLabelIfChanged(unlockedBtn, `可选夜兽：已解锁 ${globalUnlocked} 种`);
+      setTitleAndAriaLabelIfChanged(lockedBtn, `未解锁夜兽：尚缺 ${globalLocked} 种`);
+      return;
+    }
+
+    let clanTotal = 0;
+    let clanUnlocked = 0;
+    let clanLocked = 0;
+    for (let i = 0; i < starters.length; i += 1) {
+      const starter = starters[i]!;
+      if (starter.clan !== clanFilter) {
+        continue;
+      }
+      clanTotal += 1;
+      if (starter.state === 'locked') {
+        clanLocked += 1;
+      } else {
+        clanUnlocked += 1;
+      }
+    }
+
+    const clanName =
+      CLAN_FILTER_OPTIONS.find((opt) => opt.value === clanFilter)?.label ??
+      getSafeClanMeta(clanFilter).name.replace(/族$/, '');
+    const nextSummary = `${clanName}：可选 ${clanUnlocked}/${clanTotal} · 未解锁 ${clanLocked}（全局 ${globalUnlocked}/${globalTotal}）`;
+    if (rosterSummaryEl.textContent !== nextSummary) {
+      rosterSummaryEl.textContent = nextSummary;
+    }
+    setTitleAndAriaLabelIfChanged(
+      allBtn,
+      `全部夜兽：当前${clanName}共 ${clanTotal} 种（全局 ${globalTotal} 种）`,
+    );
+    setTitleAndAriaLabelIfChanged(
+      unlockedBtn,
+      `可选夜兽：当前${clanName}可选 ${clanUnlocked} 种（全局 ${globalUnlocked} 种）`,
+    );
+    setTitleAndAriaLabelIfChanged(
+      lockedBtn,
+      `未解锁夜兽：当前${clanName}未解锁 ${clanLocked} 种（全局 ${globalLocked} 种）`,
+    );
   }
 
   // =========================================================================
@@ -1904,12 +2025,14 @@ export function mountBaseCampOverlay(
         `nc-basecamp-unlock-pill nc-basecamp-unlock-pill--${safeKind}`,
       );
       pill.dataset.unlockId = notice.id;
+      pill.dataset.unlockKind = safeKind;
       if (typeof notice.speciesId === 'string' && notice.speciesId.length > 0) {
         pill.dataset.speciesId = notice.speciesId;
       }
+      const displayTitle = formatOverlayUnlockTitle(safeKind, notice.title);
       const fullDetail = safeString(notice.detail).trim();
-      pill.title = fullDetail.length > 0 ? `${notice.title}：${fullDetail}` : notice.title;
-      pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', notice.title));
+      pill.title = fullDetail.length > 0 ? `${displayTitle}：${fullDetail}` : displayTitle;
+      pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', displayTitle));
       if (fullDetail.length > 0) {
         const conciseDetail = formatConciseUnlockDetail(fullDetail);
         pill.appendChild(createEl('span', 'nc-basecamp-unlock-detail', conciseDetail));
@@ -3311,12 +3434,8 @@ export function mountBaseCampOverlay(
       resetBtn.disabled = nextResetDisabled;
     }
 
-    // Roster summary & availability tab counts
-    const nextRosterSummary = `已解锁 ${safeInt(view.unlockedCount, 0)}/${starters.length} · 未解锁 ${safeInt(view.lockedCount, 0)}`;
-    if (rosterSummaryEl.textContent !== nextRosterSummary) {
-      rosterSummaryEl.textContent = nextRosterSummary;
-    }
-    updateAvailabilityCounts(view, starters.length);
+    // Roster summary & availability tab counts / clan-scoped hints
+    syncRosterSummaryAndFilterHints(view, starters);
     syncFilterChipStates();
 
     // Capture focused control identity before DOM reconciliation so keyboard focus never drops to body (R39 P2-10)
