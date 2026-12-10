@@ -49,6 +49,60 @@ const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
 
+const MAX_SETTLEMENT_FLOOR = 99;
+const MAX_SETTLEMENT_COUNT = 999999;
+const MAX_CODEX_COUNT = 9999;
+const MAX_BONUS_PCT = 999;
+const MAX_SETTLEMENT_BEASTS = 256;
+const MAX_CARRYOVER_BULLETS = 16;
+const MAX_UNLOCK_TITLES = 64;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getOwnProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function sanitizeControlChars(raw: string): string {
+  return raw.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+}
+
+function readOwnSanitizedString(record: Record<string, unknown>, key: string): string {
+  const value = getOwnProp(record, key);
+  return typeof value === 'string' ? sanitizeControlChars(value).trim() : '';
+}
+
+function collectBoundedStrings(
+  raw: unknown,
+  maxScan: number,
+  maxOutput = maxScan,
+): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [];
+  }
+  const out: string[] = [];
+  const limit = Math.min(raw.length, maxScan);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      continue;
+    }
+    const item = raw[i];
+    if (typeof item !== 'string') {
+      continue;
+    }
+    const cleaned = sanitizeControlChars(item).trim();
+    if (cleaned.length > 0) {
+      out.push(cleaned);
+      if (out.length >= maxOutput) {
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 function resolveSafeClanId(clan: unknown): ClanId | null {
   return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, clan)
     ? (clan as ClanId)
@@ -121,11 +175,16 @@ function safeSetAttr(el: HTMLElement, name: string, value: string): void {
   }
 }
 
-function safeInt(value: number, min = 0, fallback = min): number {
-  if (!Number.isFinite(value)) {
-    return fallback;
+function safeBoundedInt(
+  value: unknown,
+  min = 0,
+  max = MAX_SETTLEMENT_COUNT,
+  fallback = min,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return Math.max(min, Math.min(max, Math.round(fallback)));
   }
-  return Math.max(min, Math.round(value));
+  return Math.max(min, Math.min(max, Math.round(value)));
 }
 
 function clampPct(value: number): number {
@@ -548,122 +607,180 @@ export function mountSettlementOverlay(
     openState = true;
     backdrop.hidden = false;
 
-    const safeCodex =
-      codex != null && typeof codex === 'object' && !Array.isArray(codex) ? codex : null;
-    const isVictory = settlement.outcome === 'victory';
-    const floorReached = safeInt(settlement.floorReached, 1);
-    const maxFloor = safeInt(settlement.maxFloor ?? 5, floorReached);
-    const turns = safeInt(settlement.turnsElapsed, 0);
-    const battlesWon = safeInt(settlement.battlesWon ?? 0, 0);
-    const pactsSucc = safeInt(settlement.pactsSucceeded ?? 0, 0);
-    const pactsAtt = safeInt(settlement.pactsAttempted ?? 0, 0);
-    const relics = safeInt(settlement.relicsCollected, 0);
+    const settlementRec = settlement as unknown as Record<string, unknown>;
+    const safeCodex = isPlainRecord(codex) ? (codex as unknown as Record<string, unknown>) : null;
+    const safeOptions = isPlainRecord(options)
+      ? (options as unknown as Record<string, unknown>)
+      : null;
 
-    const boundCount = safeInt(settlement.codexBoundCount ?? safeCodex?.boundSpeciesCount ?? 0, 0);
+    const isVictory = getOwnProp(settlementRec, 'outcome') === 'victory';
+    const floorReached = safeBoundedInt(
+      getOwnProp(settlementRec, 'floorReached'),
+      1,
+      MAX_SETTLEMENT_FLOOR,
+      1,
+    );
+    const rawMaxFloor = getOwnProp(settlementRec, 'maxFloor');
+    const maxFloor = safeBoundedInt(
+      rawMaxFloor !== undefined ? rawMaxFloor : 5,
+      floorReached,
+      MAX_SETTLEMENT_FLOOR,
+      Math.max(5, floorReached),
+    );
+    const turns = safeBoundedInt(
+      getOwnProp(settlementRec, 'turnsElapsed'),
+      0,
+      MAX_SETTLEMENT_COUNT,
+      0,
+    );
+    const battlesWon = safeBoundedInt(
+      getOwnProp(settlementRec, 'battlesWon'),
+      0,
+      MAX_SETTLEMENT_COUNT,
+      0,
+    );
+    const pactsSucc = safeBoundedInt(
+      getOwnProp(settlementRec, 'pactsSucceeded'),
+      0,
+      MAX_SETTLEMENT_COUNT,
+      0,
+    );
+    const pactsAtt = safeBoundedInt(
+      getOwnProp(settlementRec, 'pactsAttempted'),
+      0,
+      MAX_SETTLEMENT_COUNT,
+      0,
+    );
+    const relics = safeBoundedInt(
+      getOwnProp(settlementRec, 'relicsCollected'),
+      0,
+      MAX_SETTLEMENT_COUNT,
+      0,
+    );
+
+    const rawSettlementBound = getOwnProp(settlementRec, 'codexBoundCount');
+    const rawCodexBound = safeCodex ? getOwnProp(safeCodex, 'boundSpeciesCount') : undefined;
+    const boundCount = safeBoundedInt(
+      rawSettlementBound !== undefined ? rawSettlementBound : rawCodexBound,
+      0,
+      MAX_CODEX_COUNT,
+      0,
+    );
+    const rawSettlementTotal = getOwnProp(settlementRec, 'codexTotalSpecies');
+    const rawCodexTotal = safeCodex ? getOwnProp(safeCodex, 'totalSpecies') : undefined;
     const totalSpecies = Math.max(
       1,
-      safeInt(settlement.codexTotalSpecies ?? safeCodex?.totalSpecies ?? 1, 1),
+      safeBoundedInt(
+        rawSettlementTotal !== undefined ? rawSettlementTotal : rawCodexTotal,
+        1,
+        MAX_CODEX_COUNT,
+        1,
+      ),
     );
+    const rawSettlementDiscovered = getOwnProp(settlementRec, 'codexDiscoveredCount');
     const hasExplicitDiscovered =
-      settlement.codexDiscoveredCount !== undefined &&
-      Number.isFinite(settlement.codexDiscoveredCount);
+      typeof rawSettlementDiscovered === 'number' && Number.isFinite(rawSettlementDiscovered);
+    const rawCodexDiscovered = safeCodex ? getOwnProp(safeCodex, 'discoveredCount') : undefined;
     const discoveredCount = hasExplicitDiscovered
-      ? Math.max(boundCount, safeInt(settlement.codexDiscoveredCount!, boundCount))
-      : Math.max(boundCount, safeInt(safeCodex?.discoveredCount ?? boundCount, boundCount));
+      ? Math.max(boundCount, safeBoundedInt(rawSettlementDiscovered, boundCount, MAX_CODEX_COUNT, boundCount))
+      : Math.max(
+          boundCount,
+          safeBoundedInt(
+            rawCodexDiscovered !== undefined ? rawCodexDiscovered : boundCount,
+            boundCount,
+            MAX_CODEX_COUNT,
+            boundCount,
+          ),
+        );
     const missingCount = Math.max(0, totalSpecies - boundCount);
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-    const rawBonusPct = settlement.nextRunBonusPct ?? safeCodex?.globalBonusPct ?? 0;
+    const rawSettlementBonusPct = getOwnProp(settlementRec, 'nextRunBonusPct');
+    const rawCodexBonusPct = safeCodex ? getOwnProp(safeCodex, 'globalBonusPct') : undefined;
+    const rawBonusPct =
+      rawSettlementBonusPct !== undefined ? rawSettlementBonusPct : rawCodexBonusPct;
     const safeBonusPct =
       typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct) && rawBonusPct > 0
-        ? Math.round(rawBonusPct * 10) / 10
+        ? Math.min(MAX_BONUS_PCT, Math.round(rawBonusPct * 10) / 10)
         : 0;
     const formattedBonusPct = Number.isInteger(safeBonusPct)
       ? String(safeBonusPct)
       : safeBonusPct.toFixed(1).replace(/\.0$/, '');
-    const deathCause =
-      typeof settlement.deathCauseName === 'string' ? settlement.deathCauseName.trim() : '';
+    const deathCause = readOwnSanitizedString(settlementRec, 'deathCauseName');
     const richBeasts: Array<{
       readonly speciesId: string;
       readonly name: string;
       readonly clan: ClanId | null;
       readonly element: ElementId | null;
     }> = [];
-    if (Array.isArray(settlement.newlyBoundBeasts)) {
-      for (let i = 0; i < settlement.newlyBoundBeasts.length; i += 1) {
-        const beast = settlement.newlyBoundBeasts[i];
-        if (beast == null || typeof beast !== 'object' || typeof beast.name !== 'string') {
+    const rawNewlyBoundBeasts = getOwnProp(settlementRec, 'newlyBoundBeasts');
+    if (Array.isArray(rawNewlyBoundBeasts)) {
+      const scanLimit = Math.min(rawNewlyBoundBeasts.length, MAX_SETTLEMENT_BEASTS);
+      for (let i = 0; i < scanLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawNewlyBoundBeasts, i)) {
           continue;
         }
-        const trimmedName = beast.name.trim();
+        const beast = rawNewlyBoundBeasts[i];
+        if (!isPlainRecord(beast)) {
+          continue;
+        }
+        const trimmedName = readOwnSanitizedString(beast, 'name');
         if (trimmedName.length === 0) {
           continue;
         }
-        const safeSpeciesId = typeof beast.speciesId === 'string' ? beast.speciesId.trim() : '';
+        const safeSpeciesId = readOwnSanitizedString(beast, 'speciesId');
         richBeasts.push({
           speciesId: safeSpeciesId,
           name: trimmedName,
-          clan: resolveSafeClanId(beast.clan),
-          element: resolveSafeElementId(beast.element),
+          clan: resolveSafeClanId(getOwnProp(beast, 'clan')),
+          element: resolveSafeElementId(getOwnProp(beast, 'element')),
         });
       }
     }
-    const fallbackNames = (
-      Array.isArray(settlement.newlyBoundSpecies) ? settlement.newlyBoundSpecies : []
-    )
-      .filter((name): name is string => typeof name === 'string')
-      .map((name) => name.trim())
-      .filter((name) => name.length > 0);
+    const fallbackNames = collectBoundedStrings(
+      getOwnProp(settlementRec, 'newlyBoundSpecies'),
+      MAX_SETTLEMENT_BEASTS,
+    );
+    const rawSettlementNextHint = getOwnProp(settlementRec, 'nextTargetHint');
+    const rawCodexNextTarget = safeCodex ? getOwnProp(safeCodex, 'nextTarget') : undefined;
     const hintText =
-      typeof settlement.nextTargetHint === 'string'
-        ? settlement.nextTargetHint.trim()
-        : typeof safeCodex?.nextTarget?.summary === 'string'
-          ? safeCodex.nextTarget.summary.trim()
+      typeof rawSettlementNextHint === 'string'
+        ? sanitizeControlChars(rawSettlementNextHint).trim()
+        : isPlainRecord(rawCodexNextTarget)
+          ? readOwnSanitizedString(rawCodexNextTarget, 'summary')
           : '';
-    const postmortemText =
-      !isVictory && typeof settlement.defeatPostmortem === 'string'
-        ? settlement.defeatPostmortem.trim()
-        : '';
-    const reducedMotion = Boolean(options?.reducedMotion);
+    const postmortemText = !isVictory ? readOwnSanitizedString(settlementRec, 'defeatPostmortem') : '';
+    const reducedMotion = safeOptions ? getOwnProp(safeOptions, 'reducedMotion') === true : false;
     const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
     const baseCampDisabled = isPreview || !hasBaseCamp;
     const restartDisabled = isPreview || handlers?.onRestartRun === undefined;
     const codexHidden = handlers?.onOpenCodex === undefined;
     const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
-    const prevBoundCount = safeInt(
-      settlement.previousCodexBoundCount ?? Math.max(0, boundCount - newlyBoundCount),
+    const rawPrevBound = getOwnProp(settlementRec, 'previousCodexBoundCount');
+    const prevBoundCount = safeBoundedInt(
+      rawPrevBound !== undefined ? rawPrevBound : Math.max(0, boundCount - newlyBoundCount),
       0,
+      MAX_CODEX_COUNT,
+      Math.max(0, boundCount - newlyBoundCount),
     );
     const totalCodexDelta = Math.max(0, boundCount - prevBoundCount);
     const rawStarterGap = Math.max(0, totalCodexDelta - newlyBoundCount);
     const starterNewlyBound = hasExplicitDiscovered && rawStarterGap <= 3 ? rawStarterGap : 0;
     const starterSuffix =
       starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
+    const rawBonusLabel = readOwnSanitizedString(settlementRec, 'nextRunBonusLabel');
     const bonusLabel =
-      (typeof settlement.nextRunBonusLabel === 'string'
-        ? settlement.nextRunBonusLabel.trim()
-        : '') || (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
-    const deltaLabel =
-      typeof settlement.runBonusDeltaLabel === 'string'
-        ? settlement.runBonusDeltaLabel.trim()
-        : '';
-    const milestoneLabel =
-      typeof settlement.nextMilestoneLabel === 'string'
-        ? settlement.nextMilestoneLabel.trim()
-        : '';
-    const carryoverLines = (
-      Array.isArray(settlement.carryoverBullets) ? settlement.carryoverBullets : []
-    )
-      .filter((line): line is string => typeof line === 'string')
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0)
-      .slice(0, 3);
-
-    const unlockTitles = (
-      Array.isArray(options?.unlockNoticeTitles) ? options.unlockNoticeTitles : []
-    )
-      .filter((t): t is string => typeof t === 'string')
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
+      rawBonusLabel.length > 0 ? rawBonusLabel : safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%';
+    const deltaLabel = readOwnSanitizedString(settlementRec, 'runBonusDeltaLabel');
+    const milestoneLabel = readOwnSanitizedString(settlementRec, 'nextMilestoneLabel');
+    const carryoverLines = collectBoundedStrings(
+      getOwnProp(settlementRec, 'carryoverBullets'),
+      MAX_CARRYOVER_BULLETS,
+      3,
+    );
+    const unlockTitles = collectBoundedStrings(
+      safeOptions ? getOwnProp(safeOptions, 'unlockNoticeTitles') : undefined,
+      MAX_UNLOCK_TITLES,
+    );
     let boundSignature =
       `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
       `${SIG_GROUP}${unlockTitles.length}`;
@@ -712,9 +829,17 @@ export function mountSettlementOverlay(
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
       : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
 
+    const hasNewProgress =
+      unlockTitles.length > 0 || newlyBoundCount > 0 || starterNewlyBound > 0;
     subtitleEl.textContent = isVictory
-      ? '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
-      : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
+      ? hasBaseCamp && !isPreview && hasNewProgress
+        ? '所有兽谱收录与全局共鸣已永久刻录——按 [B] 返回据点整备新解锁阵容与遗物，继续深潜补齐余下异兽。'
+        : '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
+      : hasBaseCamp && !isPreview
+        ? hasNewProgress
+          ? '你的兽谱收录与全局共鸣已永久保留——按 [B] 返回据点整备新解锁阵容与遗物，下一夜开局即继承全部加成。'
+          : '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物，或按 [R] 原阵再战。'
+        : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
 
     floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
     floorSub.textContent = `行走 ${turns} 步 · 胜 ${battlesWon} 战`;
