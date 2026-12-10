@@ -43,6 +43,7 @@ import {
 } from '../render/fxSkillCatalog';
 import {
   ELEMENT_COLORS,
+  ELEMENT_LABELS,
   PALETTE,
   registerAlphaTableHex,
   withAlpha,
@@ -21404,6 +21405,16 @@ export class ExploreScene extends Phaser.Scene {
 
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
     const tokenGap = 8;
+    const hasOwnElemColor =
+      typeof foe.element === 'string' &&
+      Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
+    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
+    const hasOwnElemLabel =
+      typeof foe.element === 'string' &&
+      Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, foe.element);
+    const elemLabel = hasOwnElemLabel ? ELEMENT_LABELS[foe.element] : '';
+    const elemSlotOffset = hasOwnElemLabel ? 33 : 19;
+    const elemSlotPad = hasOwnElemLabel ? 39 : 25;
     if (!isWarmup && this.backFoeMiniLayoutCtx !== ctx) {
       this.backFoeMiniLayoutCache.clear();
       this.backFoeMiniLayoutCtx = ctx;
@@ -21549,12 +21560,19 @@ export class ExploreScene extends Phaser.Scene {
           intentVisual !== null
             ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
             : 0;
-        const hasSecondaryRow = hasIntent || rawTokens.length > 0;
+        const isStatusOnlyRow = !hasIntent && rawTokens.length > 0;
+        const statusRowElemPad = hasOwnElemLabel ? 34 : 25;
+        const rowTokenGap = isStatusOnlyRow && hasOwnElemLabel ? 4 : tokenGap;
+        let effectiveRawTotalW = rawTotalW;
+        if (rowTokenGap !== tokenGap && rawTokens.length > 1) {
+          effectiveRawTotalW -= (tokenGap - rowTokenGap) * (rawTokens.length - 1);
+        }
+        const headerRowPad = hasIntent || rawTokens.length > 0 ? 14 : elemSlotPad;
         const pillW = clamp(
           Math.max(
-            hasSecondaryRow ? headerW + 14 : headerW + 25,
-            hasIntent ? intentW + 25 : 0,
-            rawTotalW + (!hasIntent && rawTokens.length > 0 ? 25 : 18),
+            headerW + headerRowPad,
+            hasIntent ? intentW + elemSlotPad : 0,
+            effectiveRawTotalW + (isStatusOnlyRow ? statusRowElemPad : 18),
           ),
           148,
           178,
@@ -21563,15 +21581,15 @@ export class ExploreScene extends Phaser.Scene {
         const displayTokens = fitBackFoeMiniTokens(
           rawTokens,
           rawWidths,
-          pillW - (!hasIntent && rawTokens.length > 0 ? 25 : 16),
-          tokenGap,
+          pillW - (isStatusOnlyRow ? statusRowElemPad : 16),
+          rowTokenGap,
           plusBadgeW,
         );
         let tokenWidths: readonly number[];
         let tokensTotalW = 0;
         if (displayTokens === rawTokens) {
           tokenWidths = rawWidths;
-          tokensTotalW = rawTotalW;
+          tokensTotalW = effectiveRawTotalW;
         } else {
           const fittedWidths: number[] = [];
           for (let i = 0; i < displayTokens.length; i += 1) {
@@ -21581,7 +21599,7 @@ export class ExploreScene extends Phaser.Scene {
             tokensTotalW += w;
           }
           if (displayTokens.length > 1) {
-            tokensTotalW += tokenGap * (displayTokens.length - 1);
+            tokensTotalW += rowTokenGap * (displayTokens.length - 1);
           }
           tokenWidths = fittedWidths;
         }
@@ -21674,16 +21692,12 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillStyle = isSelectedTarget ? PALETTE.amberPrimary : PALETTE.foeOchre;
     ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
 
-    // 12px WuXing element emblem: docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
+    // 12px WuXing element emblem + explicit text WuXing tag (`金`/`木`/`水`/`火`/`土`): docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
     const hasIntentRow = intentVisual !== null;
     const emblemInStatusRow = !hasIntentRow && hasStatuses;
     const emblemInHeaderRow = !hasIntentRow && !hasStatuses;
     const emblemCx = pillX + 11;
     const emblemCy = hasIntentRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
-    const hasOwnElemColor =
-      typeof foe.element === 'string' &&
-      Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
-    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.bgAbyss;
@@ -21695,10 +21709,16 @@ export class ExploreScene extends Phaser.Scene {
       drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
     }
 
-    const headerMaxW = emblemInHeaderRow ? pillW - 25 : pillW - 14;
-    const headerCenterX = (emblemInHeaderRow ? pillX + 19 : pillX + 8) + headerMaxW * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    if (elemLabel.length > 0) {
+      const elemLabelX = emblemInStatusRow ? pillX + 23 : pillX + 24;
+      drawHaloText(ctx, elemLabel, elemLabelX, emblemCy, elemColor, 2, 13);
+    }
+
+    const headerMaxW = emblemInHeaderRow ? pillW - elemSlotPad : pillW - 14;
+    const headerLeftX = emblemInHeaderRow ? pillX + elemSlotOffset : pillX + 8;
+    const headerCenterX = headerLeftX + headerMaxW * 0.5;
     drawHaloText(
       ctx,
       headerText,
@@ -21718,11 +21738,11 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const intentMaxW = pillW - 25;
+      const intentMaxW = pillW - elemSlotPad;
       drawHaloText(
         ctx,
         intentVisual.miniText,
-        pillX + 19 + intentMaxW * 0.5,
+        pillX + elemSlotOffset + intentMaxW * 0.5,
         nextRowY + 10.5,
         intentVisual.textColor,
         2,
@@ -21739,9 +21759,17 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const statusLeftBound = emblemInStatusRow ? pillX + 19 : pillX + 10;
-      const statusSpanW = emblemInStatusRow ? pillW - 25 : pillW - 2;
-      const statusBaseX = emblemInStatusRow ? pillX + 19 : pillX + 2;
+      const rowTokenGap = emblemInStatusRow && hasOwnElemLabel ? 4 : tokenGap;
+      const statusLeftBound = emblemInStatusRow
+        ? pillX + (hasOwnElemLabel ? 30 : 19)
+        : pillX + 10;
+      const statusSpanW = emblemInStatusRow
+        ? pillW - (hasOwnElemLabel ? 34 : 25)
+        : pillW - 2;
+      const statusBaseX = emblemInStatusRow
+        ? pillX + (hasOwnElemLabel ? 30 : 19)
+        : pillX + 2;
+      const statusRightPad = emblemInStatusRow && hasOwnElemLabel ? 4 : 6;
       let cursorX = Math.max(
         statusLeftBound,
         Math.round(statusBaseX + (statusSpanW - tokensTotalW) * 0.5),
@@ -21753,7 +21781,7 @@ export class ExploreScene extends Phaser.Scene {
           continue;
         }
         const w = tokenWidths[i] ?? 0;
-        const maxRemainingW = pillX + pillW - 6 - cursorX;
+        const maxRemainingW = pillX + pillW - statusRightPad - cursorX;
         if (i > 0 && w > maxRemainingW) {
           break;
         }
@@ -21766,7 +21794,7 @@ export class ExploreScene extends Phaser.Scene {
           2,
           Math.max(20, maxRemainingW),
         );
-        cursorX += Math.min(w, maxRemainingW) + tokenGap;
+        cursorX += Math.min(w, maxRemainingW) + rowTokenGap;
       }
     }
     } finally {
