@@ -2877,7 +2877,7 @@ export function didManualSwitchExecute(
 
 function unitHasPassiveEffect(
   unit: CreatureInstance | null | undefined,
-  trigger: 'on_hit' | 'any_passive',
+  trigger: 'on_hit' | 'on_hit_or_turn_end' | 'any_passive',
   kind: 'charge' | 'calm',
 ): boolean {
   if (unit == null || !Array.isArray(unit.skillIds)) {
@@ -2885,10 +2885,16 @@ function unitHasPassiveEffect(
   }
   for (const skillId of unit.skillIds) {
     const def = SKILL_BY_ID.get(skillId);
-    if (
-      def === undefined ||
-      (trigger === 'any_passive' ? def.trigger === 'active' : def.trigger !== trigger)
-    ) {
+    if (def === undefined) {
+      continue;
+    }
+    const triggerMatches =
+      trigger === 'any_passive'
+        ? def.trigger !== 'active'
+        : trigger === 'on_hit_or_turn_end'
+          ? def.trigger === 'on_hit' || def.trigger === 'on_turn_end'
+          : def.trigger === trigger;
+    if (!triggerMatches) {
       continue;
     }
     if (kind === 'charge' && typeof def.chargeGain === 'number' && def.chargeGain > 0) {
@@ -2906,6 +2912,48 @@ function unitHasPassiveEffect(
     }
   }
   return false;
+}
+
+function unitHasSkillId(unit: CreatureInstance | null | undefined, skillId: string): boolean {
+  if (unit == null || !Array.isArray(unit.skillIds)) {
+    return false;
+  }
+  for (let i = 0; i < unit.skillIds.length; i += 1) {
+    if (unit.skillIds[i] === skillId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scalePassiveSupportAmount(
+  unit: CreatureInstance | null | undefined,
+  power: number,
+): number {
+  const safePower = Math.max(1, Math.floor(power));
+  if (unit == null || typeof unit !== 'object') {
+    return safePower;
+  }
+  const rawScale = unit.powerScaleBp;
+  const scaleBp =
+    typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0
+      ? Math.max(1, Math.min(100_000, Math.floor(rawScale)))
+      : 10_000;
+  if (scaleBp === 10_000) {
+    return safePower;
+  }
+  return Math.max(1, Math.floor((safePower * scaleBp + 5000) / 10_000));
+}
+
+function getUnitEotPassiveShieldBonus(unit: CreatureInstance | null | undefined): number {
+  let bonus = 0;
+  if (unitHasSkillId(unit, 'seal_rebound')) {
+    bonus += scalePassiveSupportAmount(unit, 10);
+  }
+  if (unitHasSkillId(unit, 'ember_stoke')) {
+    bonus += scalePassiveSupportAmount(unit, 7);
+  }
+  return bonus;
 }
 
 const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
@@ -2996,6 +3044,26 @@ function isAllyUidInStates(
   );
 }
 
+function hasValidPartyMemberUid(
+  members: readonly (CreatureInstance | null | undefined)[] | undefined,
+): boolean {
+  if (!Array.isArray(members)) {
+    return false;
+  }
+  for (let i = 0; i < members.length; i += 1) {
+    const member = members[i];
+    if (
+      member != null &&
+      typeof member === 'object' &&
+      typeof member.uid === 'string' &&
+      member.uid.trim().length > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isEnemyTargetInStates(
   uid: unknown,
   prevActiveUid: string,
@@ -3003,7 +3071,8 @@ function isEnemyTargetInStates(
   prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
   nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
 ): boolean {
-  const hasPartyRoster = prevPartyMembers !== undefined || nextPartyMembers !== undefined;
+  const hasPartyRoster =
+    hasValidPartyMemberUid(prevPartyMembers) || hasValidPartyMemberUid(nextPartyMembers);
   return (
     typeof uid === 'string' &&
     uid.length > 0 &&
@@ -3014,6 +3083,106 @@ function isEnemyTargetInStates(
 }
 
 const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
+const MAX_STATUS_STACKS = 99;
+const MAX_RELIC_SCAN = 128;
+
+const BENCH_RELIC_ENEMY_STATUS_BONUS: ReadonlyMap<
+  string,
+  readonly { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }[]
+> = (() => {
+  const map = new Map<
+    string,
+    { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }[]
+  >();
+  for (const relic of CONTENT_PACK.relics) {
+    const entries: { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }[] = [];
+    for (const eff of relic.effects ?? []) {
+      if (
+        eff?.hook === 'on_hit' &&
+        eff.op?.op === 'apply_status' &&
+        eff.op.target === 'enemy' &&
+        (eff.op.statusId === 'corrode' || eff.op.statusId === 'seal' || eff.op.statusId === 'echo') &&
+        typeof eff.op.stacks === 'number' &&
+        Number.isFinite(eff.op.stacks) &&
+        eff.op.stacks > 0
+      ) {
+        entries.push({ statusId: eff.op.statusId, stacks: Math.floor(eff.op.stacks) });
+      }
+    }
+    if (entries.length > 0) {
+      map.set(relic.id, entries);
+    }
+  }
+  return map;
+})();
+
+function getMaxExpectedPassiveStatusStacksBench(
+  relics: readonly ({ readonly id?: unknown; readonly active?: unknown } | null | undefined)[] | undefined,
+  statusId: 'corrode' | 'seal' | 'echo',
+): number {
+  if (!Array.isArray(relics) || relics.length === 0) {
+    return 1;
+  }
+  const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
+  let bonus = 0;
+  for (let i = 0; i < scanLimit; i += 1) {
+    const r = relics[i];
+    if (r == null || typeof r !== 'object' || r.active === false || typeof r.id !== 'string') {
+      continue;
+    }
+    const entries = BENCH_RELIC_ENEMY_STATUS_BONUS.get(r.id);
+    if (entries !== undefined) {
+      for (let j = 0; j < entries.length; j += 1) {
+        if (entries[j]!.statusId === statusId) {
+          bonus += entries[j]!.stacks;
+        }
+      }
+    }
+  }
+  return Math.min(MAX_STATUS_STACKS, 1 + bonus);
+}
+
+function collectEnemyCorrodeStacks(
+  enemies: readonly (CreatureInstance | null | undefined)[] | undefined,
+): ReadonlyMap<string, number> | undefined {
+  if (!Array.isArray(enemies)) {
+    return undefined;
+  }
+  let map: Map<string, number> | undefined;
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (
+      enemy == null ||
+      typeof enemy !== 'object' ||
+      typeof enemy.uid !== 'string' ||
+      enemy.uid.length === 0 ||
+      !Array.isArray(enemy.statuses)
+    ) {
+      continue;
+    }
+    let corrodeStacks = 0;
+    for (let j = 0; j < enemy.statuses.length; j += 1) {
+      const st = enemy.statuses[j];
+      if (
+        st != null &&
+        typeof st === 'object' &&
+        st.id === 'corrode' &&
+        typeof st.stacks === 'number' &&
+        Number.isFinite(st.stacks) &&
+        st.stacks > 0
+      ) {
+        corrodeStacks = Math.min(MAX_STATUS_STACKS, corrodeStacks + Math.floor(st.stacks));
+      }
+    }
+    if (corrodeStacks > 0) {
+      if (map === undefined) {
+        map = new Map<string, number>();
+      }
+      map.set(enemy.uid, corrodeStacks);
+    }
+  }
+  return map;
+}
 
 function isCorrodeSeepPreAttackStatus(
   events: readonly SimEvent[],
@@ -3023,7 +3192,12 @@ function isCorrodeSeepPreAttackStatus(
   enemyUids: ReadonlySet<string> | undefined,
   prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
   nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
+  appliedStacks = 1,
+  maxExpectedStacks = 1,
 ): boolean {
+  if (appliedStacks < 1 || appliedStacks > maxExpectedStacks) {
+    return false;
+  }
   const lookaheadEnd = Math.min(events.length, index + 1 + MAX_CORRODE_SEEP_LOOKAHEAD);
   for (let j = index + 1; j < lookaheadEnd; j += 1) {
     const nextEv = events[j];
@@ -3031,8 +3205,14 @@ function isCorrodeSeepPreAttackStatus(
       continue;
     }
     if (nextEv.type === 'status_applied') {
+      const nextStacks =
+        typeof nextEv.stacks === 'number' && Number.isFinite(nextEv.stacks)
+          ? Math.floor(nextEv.stacks)
+          : 0;
       if (
         nextEv.statusId !== 'corrode' ||
+        nextStacks < 1 ||
+        nextStacks > maxExpectedStacks ||
         typeof nextEv.targetUid !== 'string' ||
         nextEv.targetUid.length === 0 ||
         nextEv.targetUid === targetUid ||
@@ -3079,6 +3259,8 @@ function didActiveSkillCauseStateDelta(
   prevActiveShieldConsumedBeforeFirstHpHit: number,
   prevActiveShieldBrokenBeforeFirstHpHit: boolean,
   prevActiveSurvivedHpHitBeforeFaint: boolean,
+  prevActiveShieldConsumedBeforePostTurn = prevActiveShieldConsumedBeforeFirstHpHit,
+  prevActiveShieldBrokenBeforePostTurn = prevActiveShieldBrokenBeforeFirstHpHit,
 ): boolean {
   if (
     prevState == null ||
@@ -3187,21 +3369,25 @@ function didActiveSkillCauseStateDelta(
   if (!wasOutspedBeforeFaint && prevMember != null) {
     const prevShield = readFiniteNonNegNumber(prevMember.shield) ?? 0;
     const nextShield = readFiniteNonNegNumber(nextMember?.shield) ?? 0;
+    const eotPassiveShieldBonus = getUnitEotPassiveShieldBonus(prevMember);
+    const postTurnShieldCap = prevShield + eotPassiveShieldBonus;
     if (
-      prevActiveShieldConsumedBeforeFirstHpHit > prevShield ||
-      (prevActiveShieldBrokenBeforeFirstHpHit && prevShield === 0) ||
-      (!prevActiveSurvivedHpHitBeforeFaint && nextShield > prevShield)
+      prevActiveShieldConsumedBeforePostTurn > prevShield ||
+      prevActiveShieldConsumedBeforeFirstHpHit > postTurnShieldCap ||
+      (prevActiveShieldBrokenBeforePostTurn && prevShield === 0) ||
+      (prevActiveShieldBrokenBeforeFirstHpHit && prevShield === 0 && eotPassiveShieldBonus === 0) ||
+      (!prevActiveSurvivedHpHitBeforeFaint && nextShield > postTurnShieldCap)
     ) {
       return true;
     }
   }
 
-  // 4. Enemy hostility decrease (calm_hostility) when neither prevActive on_hit nor promoted replacement on_enter has calm_hostility
+  // 4. Enemy hostility decrease (calm_hostility) when neither prevActive on_hit/on_turn_end nor promoted replacement passive has calm_hostility
   if (
     !wasOutspedBeforeFaint &&
     Array.isArray(prevState.battle?.enemies) &&
     Array.isArray(nextState.battle?.enemies) &&
-    !unitHasPassiveEffect(prevMember, 'on_hit', 'calm')
+    !unitHasPassiveEffect(prevMember, 'on_hit_or_turn_end', 'calm')
   ) {
     let promotedHasPassiveCalm = false;
     if (nextMembers !== null) {
@@ -3287,21 +3473,38 @@ export function didActiveSkillExecute(
   const prevEnemies = Array.isArray(prevState?.battle?.enemies)
     ? prevState.battle.enemies
     : undefined;
+  const activePassiveOwner = prevMember ?? findUnitByUid(nextPartyMembers, prevActiveUid);
+  let prevEnemyCorrodeResolved = false;
+  let prevEnemyCorrodeCache: ReadonlyMap<string, number> | undefined;
+  const getPrevEnemyCorrodeStacks = (): ReadonlyMap<string, number> | undefined => {
+    if (!prevEnemyCorrodeResolved) {
+      prevEnemyCorrodeResolved = true;
+      prevEnemyCorrodeCache = collectEnemyCorrodeStacks(prevEnemies);
+    }
+    return prevEnemyCorrodeCache;
+  };
 
   let hasValidEvent = false;
   let prevActiveFaintedInEvents = false;
+  let otherAllyFaintedInEvents = false;
   let hasPrevActiveActiveAttackBeforeFaint = false;
   let hasPrevActiveDirectActionBeforeFaint = false;
   let hasEnemyNonEmberStatusBeforeFaint = false;
   let echoDischargeBreakTargetUid: string | undefined;
   let inPostTurnQueuePhase = false;
+  let passiveSealReboundStatusMatches = 0;
+  let passiveEchoXiaoLullStatusMatches = 0;
+  let passiveHealCountByPair: Map<string, number> | null = null;
+  let hasAllyNonAttackEotPassiveEvent = false;
   let prevActiveFaintCauseKind: 'none' | 'enemy_attack' | 'end_of_turn_dot' = 'none';
   let prevActiveFaintAttackerUid: string | undefined;
   let bossUltimateUid: string | undefined;
   let prevActiveTookHpDamageBeforeFaint = false;
   let prevActiveSurvivedHpHitBeforeFaint = false;
   let prevActiveShieldConsumedBeforeFirstHpHit = 0;
+  let prevActiveShieldConsumedBeforePostTurn = 0;
   let prevActiveShieldBrokenBeforeFirstHpHit = false;
+  let prevActiveShieldBrokenBeforePostTurn = false;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
@@ -3369,6 +3572,9 @@ export function didActiveSkillExecute(
                 : 0;
             if (!prevActiveTookHpDamageBeforeFaint) {
               prevActiveShieldConsumedBeforeFirstHpHit += blocked;
+              if (!inPostTurnQueuePhase) {
+                prevActiveShieldConsumedBeforePostTurn += blocked;
+              }
             } else {
               prevActiveSurvivedHpHitBeforeFaint = true;
             }
@@ -3384,7 +3590,37 @@ export function didActiveSkillExecute(
           !inPostTurnQueuePhase &&
           ev.actorUid === prevActiveUid
         ) {
-          hasPrevActiveDirectActionBeforeFaint = true;
+          const hasUniInkMist = unitHasSkillId(activePassiveOwner, 'uni_ink_mist');
+          const hasEmberBath = unitHasSkillId(activePassiveOwner, 'ember_bath');
+          const passiveHealCountLimit = (hasUniInkMist ? 1 : 0) + (hasEmberBath ? 1 : 0);
+          const maxPassiveHeal = Math.max(
+            hasUniInkMist ? scalePassiveSupportAmount(activePassiveOwner, 6) : 0,
+            hasEmberBath ? scalePassiveSupportAmount(activePassiveOwner, 3) : 0,
+          );
+          const healAmount =
+            typeof ev.amount === 'number' && Number.isFinite(ev.amount) ? ev.amount : 0;
+          let matchesEotHealPassive = false;
+          if (
+            passiveHealCountLimit > 0 &&
+            typeof ev.targetUid === 'string' &&
+            isAllyUidInStates(ev.targetUid, prevActiveUid, prevPartyMembers, nextPartyMembers) &&
+            healAmount > 0 &&
+            healAmount <= maxPassiveHeal
+          ) {
+            const pairKey = `${ev.actorUid}\0${ev.targetUid}`;
+            if (passiveHealCountByPair === null) {
+              passiveHealCountByPair = new Map<string, number>();
+            }
+            const seen = passiveHealCountByPair.get(pairKey) ?? 0;
+            if (seen < passiveHealCountLimit) {
+              passiveHealCountByPair.set(pairKey, seen + 1);
+              matchesEotHealPassive = true;
+              hasAllyNonAttackEotPassiveEvent = true;
+            }
+          }
+          if (!matchesEotHealPassive) {
+            hasPrevActiveDirectActionBeforeFaint = true;
+          }
         }
         break;
       case 'shield_broken':
@@ -3410,6 +3646,9 @@ export function didActiveSkillExecute(
           !prevActiveTookHpDamageBeforeFaint
         ) {
           prevActiveShieldBrokenBeforeFirstHpHit = true;
+          if (!inPostTurnQueuePhase) {
+            prevActiveShieldBrokenBeforePostTurn = true;
+          }
         }
         break;
       case 'weakness_applied':
@@ -3441,6 +3680,15 @@ export function didActiveSkillExecute(
           ) &&
           ev.statusId !== 'ember'
         ) {
+          const appliedStacks =
+            typeof ev.stacks === 'number' && Number.isFinite(ev.stacks)
+              ? Math.floor(ev.stacks)
+              : 0;
+          const activeRelics = Array.isArray(prevState?.relics)
+            ? prevState.relics
+            : Array.isArray(nextState?.relics)
+              ? nextState.relics
+              : undefined;
           if (
             ev.statusId === 'corrode' &&
             typeof ev.targetUid === 'string' &&
@@ -3452,9 +3700,29 @@ export function didActiveSkillExecute(
               enemyUids,
               prevPartyMembers,
               nextPartyMembers,
+              appliedStacks,
+              getMaxExpectedPassiveStatusStacksBench(activeRelics, 'corrode'),
             )
           ) {
             inPostTurnQueuePhase = true;
+          } else if (
+            ev.statusId === 'seal' &&
+            appliedStacks >= 1 &&
+            appliedStacks <= getMaxExpectedPassiveStatusStacksBench(activeRelics, 'seal') &&
+            passiveSealReboundStatusMatches === 0 &&
+            unitHasSkillId(activePassiveOwner, 'seal_rebound')
+          ) {
+            passiveSealReboundStatusMatches = 1;
+            hasAllyNonAttackEotPassiveEvent = true;
+          } else if (
+            ev.statusId === 'echo' &&
+            appliedStacks >= 1 &&
+            appliedStacks <= getMaxExpectedPassiveStatusStacksBench(activeRelics, 'echo') &&
+            passiveEchoXiaoLullStatusMatches === 0 &&
+            unitHasSkillId(activePassiveOwner, 'echo_xiao_lull')
+          ) {
+            passiveEchoXiaoLullStatusMatches = 1;
+            hasAllyNonAttackEotPassiveEvent = true;
           } else {
             hasEnemyNonEmberStatusBeforeFaint = true;
           }
@@ -3498,8 +3766,12 @@ export function didActiveSkillExecute(
         }
         break;
       case 'unit_fainted':
-        if (ev.side === 'player' && ev.uid === prevActiveUid) {
-          prevActiveFaintedInEvents = true;
+        if (ev.side === 'player') {
+          if (ev.uid === prevActiveUid) {
+            prevActiveFaintedInEvents = true;
+          } else if (typeof ev.uid === 'string' && ev.uid.length > 0) {
+            otherAllyFaintedInEvents = true;
+          }
         }
         break;
       default:
@@ -3508,6 +3780,38 @@ export function didActiveSkillExecute(
   }
 
   if (!prevActiveFaintedInEvents) {
+    if (hasPrevActiveDirectActionBeforeFaint || hasEnemyNonEmberStatusBeforeFaint) {
+      return true;
+    }
+    if (
+      didActiveSkillCauseStateDelta(
+        prevActiveUid,
+        events,
+        enemyUids,
+        prevState,
+        nextState,
+        false,
+        prevActiveShieldConsumedBeforeFirstHpHit,
+        prevActiveShieldBrokenBeforeFirstHpHit,
+        prevActiveSurvivedHpHitBeforeFaint,
+        prevActiveShieldConsumedBeforePostTurn,
+        prevActiveShieldBrokenBeforePostTurn,
+      )
+    ) {
+      return true;
+    }
+    const hasStateSnapshots =
+      prevState != null &&
+      nextState != null &&
+      typeof prevState === 'object' &&
+      typeof nextState === 'object';
+    if (
+      hasAllyNonAttackEotPassiveEvent ||
+      otherAllyFaintedInEvents ||
+      (hasStateSnapshots && inPostTurnQueuePhase)
+    ) {
+      return false;
+    }
     return hasValidEvent;
   }
 
@@ -3565,13 +3869,15 @@ export function didActiveSkillExecute(
       prevActiveShieldConsumedBeforeFirstHpHit,
       prevActiveShieldBrokenBeforeFirstHpHit,
       prevActiveSurvivedHpHitBeforeFaint,
+      prevActiveShieldConsumedBeforePostTurn,
+      prevActiveShieldBrokenBeforePostTurn,
     )
   ) {
     return true;
   }
 
   // Speed-order invariant fallback (e.g. solo full-HP + maxCharge echo_lullaby -> gameover where nextBattle === null)
-  if (prevActiveActedBeforeFaintBySpeed) {
+  if (prevActiveActedBeforeFaintBySpeed && !hasAllyNonAttackEotPassiveEvent) {
     return true;
   }
 

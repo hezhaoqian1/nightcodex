@@ -4929,6 +4929,863 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       'echo_discharge shield-break weakness_applied must still record first_weakness_applied',
     ).toBeDefined();
   });
+
+  it('[860338e7 P1-2a] gates hasAllyHealEvent behind !inPostTurnQueuePhase so EOT heal after status_damage never falsely records first_skill_cast', () => {
+    const baseRun = createRun(20261220, {
+      starterParty: [{ speciesId: 'seal_ink' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const entered = stepIntoEncounter(
+      baseRun,
+      baseRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const inkLead = { ...entered.party.members[0]!, hp: 40, maxHp: 90, shield: 0 };
+    const plainLead = {
+      ...entered.party.members[1]!,
+      hp: 40,
+      maxHp: 90,
+      shield: 0,
+      skillIds: ['corrode_spore'],
+    };
+    const prevBattle: RunState = {
+      ...entered,
+      party: { ...entered.party, activeIndex: 0, members: [inkLead, plainLead] },
+    };
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), baseRun, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, baseRun, prevBattle, 2_000);
+
+    // (a) Ally takes EOT corrode status_damage (non-fainting), then uni_ink_mist heals on unchanged turn
+    const postCorrodeEotHeal: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      party: {
+        ...prevBattle.party,
+        members: [{ ...inkLead, hp: 43 }, plainLead],
+      },
+      lastEvents: [
+        {
+          type: 'status_damage',
+          targetUid: inkLead.uid,
+          statusId: 'corrode',
+          damage: 3,
+          blockedByShield: 0,
+          remainingHp: 37,
+          stacks: 1,
+        },
+        {
+          type: 'heal_resolved',
+          actorUid: inkLead.uid,
+          targetUid: inkLead.uid,
+          amount: 6,
+          resultingHp: 43,
+        },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, postCorrodeEotHeal, 3_000).milestones
+        .first_skill_cast,
+      'omitted stepInput: EOT heal_resolved after corrode status_damage must NOT record first_skill_cast',
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, postCorrodeEotHeal, 3_000, {
+        type: 'use_skill',
+        skillIndex: 0,
+      }).milestones.first_skill_cast,
+      'explicit use_skill unchanged turn: EOT heal_resolved after corrode status_damage must NOT record first_skill_cast',
+    ).toBeUndefined();
+
+    // (b) Even for a unit WITHOUT uni_ink_mist/ember_bath, heal_resolved AFTER status_damage (inPostTurnQueuePhase) must NOT set hasAllyHealEvent
+    const prevPlainBattle: RunState = {
+      ...prevBattle,
+      party: { ...prevBattle.party, activeIndex: 1, members: [inkLead, plainLead] },
+    };
+    const postCorrodePlainHeal: RunState = {
+      ...prevPlainBattle,
+      tick: prevPlainBattle.tick + 1,
+      lastEvents: [
+        {
+          type: 'status_damage',
+          targetUid: plainLead.uid,
+          statusId: 'corrode',
+          damage: 3,
+          blockedByShield: 0,
+          remainingHp: 37,
+          stacks: 1,
+        },
+        {
+          type: 'heal_resolved',
+          actorUid: plainLead.uid,
+          targetUid: plainLead.uid,
+          amount: 12,
+          resultingHp: 49,
+        },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevPlainBattle, postCorrodePlainHeal, 3_000).milestones
+        .first_skill_cast,
+      'any post-turn-queue heal_resolved after status_damage must be gated by !inPostTurnQueuePhase',
+    ).toBeUndefined();
+
+    // (c) Positive control: pre-EOT active heal_resolved BEFORE status_damage MUST still record first_skill_cast
+    const preCorrodeActiveHeal: RunState = {
+      ...prevPlainBattle,
+      tick: prevPlainBattle.tick + 1,
+      lastEvents: [
+        {
+          type: 'heal_resolved',
+          actorUid: plainLead.uid,
+          targetUid: plainLead.uid,
+          amount: 12,
+          resultingHp: 52,
+        },
+        {
+          type: 'status_damage',
+          targetUid: plainLead.uid,
+          statusId: 'corrode',
+          damage: 3,
+          blockedByShield: 0,
+          remainingHp: 49,
+          stacks: 1,
+        },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevPlainBattle, preCorrodeActiveHeal, 3_000).milestones
+        .first_skill_cast,
+      'pre-EOT active heal_resolved before status_damage MUST record first_skill_cast',
+    ).toBeDefined();
+  });
+
+  it('[860338e7 P1-2b] blocks non-attack on_turn_end passive false positives (seal_rebound, echo_xiao_lull, uni_ink_mist, ember_bath) while preserving genuine active skills', () => {
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly speciesId: string;
+      readonly makeEotEvents: (leadUid: string, enemyUid: string) => readonly SimEvent[];
+      readonly leadShieldDelta?: number;
+      readonly enemyHostilityDelta?: number;
+    }> = [
+      {
+        label: 'seal_rebound',
+        speciesId: 'seal_stele',
+        makeEotEvents: (_leadUid, enemyUid) => [
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'seal', stacks: 1 },
+        ],
+        leadShieldDelta: 10,
+      },
+      {
+        label: 'echo_xiao_lull',
+        speciesId: 'echo_xiao',
+        makeEotEvents: (_leadUid, enemyUid) => [
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'echo', stacks: 1 },
+        ],
+        enemyHostilityDelta: -6,
+      },
+      {
+        label: 'uni_ink_mist',
+        speciesId: 'seal_ink',
+        makeEotEvents: (leadUid) => [
+          {
+            type: 'heal_resolved',
+            actorUid: leadUid,
+            targetUid: leadUid,
+            amount: 6,
+            resultingHp: 46,
+          },
+        ],
+        enemyHostilityDelta: -6,
+      },
+      {
+        label: 'ember_bath',
+        speciesId: 'ember_spring',
+        makeEotEvents: (leadUid) => [
+          {
+            type: 'heal_resolved',
+            actorUid: leadUid,
+            targetUid: leadUid,
+            amount: 3,
+            resultingHp: 43,
+          },
+          { type: 'status_applied', targetUid: leadUid, statusId: 'ember', stacks: 1 },
+        ],
+        enemyHostilityDelta: -4,
+      },
+    ];
+
+    for (const tc of cases) {
+      const run = createRun(20261221, {
+        starterParty: [{ speciesId: tc.speciesId }, { speciesId: 'corrode_moss' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const entered = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+      const lead = { ...entered.party.members[0]!, hp: 40, maxHp: 90, shield: 0, charge: 1, spd: 10 };
+      const bench = { ...entered.party.members[1]!, hp: 60, maxHp: 60, shield: 0, charge: 0, spd: 5 };
+      const enemy = { ...entered.battle!.enemies[0]!, uid: `foe_${tc.label}`, hostility: 30, spd: 5 };
+      const prevBattle: RunState = {
+        ...entered,
+        party: { ...entered.party, activeIndex: 0, members: [lead, bench] },
+        battle: { ...entered.battle!, enemies: [enemy] },
+      };
+      let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+      funnel = observeRunStepForFunnel(funnel, run, prevBattle, 2_000);
+
+      const eotEvents = tc.makeEotEvents(lead.uid, enemy.uid);
+
+      // (1) Unchanged-turn surviving EOT-only events (no preceding status_damage) -> must NOT record first_skill_cast
+      const unchangedTurnNext: RunState = {
+        ...prevBattle,
+        tick: prevBattle.tick + 1,
+        party: {
+          ...prevBattle.party,
+          members: [
+            { ...lead, shield: lead.shield + (tc.leadShieldDelta ?? 0) },
+            bench,
+          ],
+        },
+        battle: {
+          ...prevBattle.battle!,
+          enemies: [
+            { ...enemy, hostility: enemy.hostility + (tc.enemyHostilityDelta ?? 0) },
+          ],
+        },
+        lastEvents: eotEvents,
+      };
+      expect(
+        observeRunStepForFunnel(funnel, prevBattle, unchangedTurnNext, 3_000).milestones
+          .first_skill_cast,
+        `${tc.label}: unchanged-turn EOT-only (omitted stepInput) must NOT record first_skill_cast`,
+      ).toBeUndefined();
+      expect(
+        observeRunStepForFunnel(funnel, null, unchangedTurnNext, 3_000, {
+          type: 'use_skill',
+          skillIndex: 0,
+        }).milestones.first_skill_cast,
+        `${tc.label}: safePrev===null EOT-only must NOT record first_skill_cast`,
+      ).toBeUndefined();
+
+      // (2) Omitted stepInput + bench promotion after EOT passive + EOT counter KO (otherAllyFaintedBeforePrevActive === false) -> must NOT record first_skill_cast
+      const eotBenchPromoNext: RunState = {
+        ...prevBattle,
+        tick: prevBattle.tick + 1,
+        party: {
+          ...prevBattle.party,
+          activeIndex: 1,
+          members: [{ ...lead, hp: 0, shield: 0 }, bench],
+        },
+        battle: {
+          ...prevBattle.battle!,
+          turn: prevBattle.battle!.turn + 1,
+          enemies: [
+            { ...enemy, hostility: enemy.hostility + (tc.enemyHostilityDelta ?? 0) },
+          ],
+        },
+        lastEvents: [
+          ...eotEvents,
+          {
+            type: 'attack_resolved',
+            actorUid: enemy.uid,
+            targetUid: lead.uid,
+            skillId: 'seal_flutter',
+            damage: 46,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: tc.leadShieldDelta ?? 0,
+          },
+          ...(tc.leadShieldDelta ? [{ type: 'shield_broken' as const, targetUid: lead.uid }] : []),
+          { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+          { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+        ],
+      };
+      expect(
+        observeRunStepForFunnel(funnel, prevBattle, eotBenchPromoNext, 3_000).milestones
+          .first_skill_cast,
+        `${tc.label}: omitted-stepInput EOT passive + EOT KO bench promotion must NOT record first_skill_cast`,
+      ).toBeUndefined();
+    }
+
+    // (3) Positive controls: zero-damage active status skill & zero-cost active heal skill on units WITHOUT those passives MUST record first_skill_cast
+    const plainRun = createRun(20261221, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const plainEntered = stepIntoEncounter(
+      plainRun,
+      plainRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const plainLead = { ...plainEntered.party.members[0]!, hp: 30, maxHp: 80 };
+    const plainEnemy = { ...plainEntered.battle!.enemies[0]!, uid: 'foe_plain_pos' };
+    const plainBattle: RunState = {
+      ...plainEntered,
+      party: { ...plainEntered.party, activeIndex: 0, members: [plainLead, plainEntered.party.members[1]!] },
+      battle: { ...plainEntered.battle!, enemies: [plainEnemy] },
+    };
+    let plainFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), plainRun, 0, 1_000);
+    plainFunnel = observeRunStepForFunnel(plainFunnel, plainRun, plainBattle, 2_000);
+
+    for (const statusId of ['seal', 'echo'] as const) {
+      const zeroDmgStatusNext: RunState = {
+        ...plainBattle,
+        tick: plainBattle.tick + 1,
+        lastEvents: [{ type: 'status_applied', targetUid: plainEnemy.uid, statusId, stacks: 1 }],
+      };
+      expect(
+        observeRunStepForFunnel(plainFunnel, plainBattle, zeroDmgStatusNext, 3_000).milestones
+          .first_skill_cast,
+        `zero-damage active status (${statusId}) on unit without EOT passive MUST record first_skill_cast`,
+      ).toBeDefined();
+    }
+
+    const zeroCostHealNext: RunState = {
+      ...plainBattle,
+      tick: plainBattle.tick + 1,
+      lastEvents: [
+        {
+          type: 'heal_resolved',
+          actorUid: plainLead.uid,
+          targetUid: plainLead.uid,
+          amount: 3,
+          resultingHp: 33,
+        },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(plainFunnel, plainBattle, zeroCostHealNext, 3_000).milestones
+        .first_skill_cast,
+      'zero-cost active heal (amount 3) on unit without EOT heal passive MUST record first_skill_cast',
+    ).toBeDefined();
+  });
+
+  it('[860338e7 P1-2c] does not swallow active corrode status_applied capping an enemy at 99 stacks before EOT corrode_seep', () => {
+    const run = createRun(20261222, {
+      starterParty: [{ speciesId: 'corrode_abyss' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const entered = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const lead = { ...entered.party.members[0]!, hp: 50, maxHp: 50, shield: 0, spd: 10, charge: 1 };
+    const bench = { ...entered.party.members[1]!, hp: 50, maxHp: 50, shield: 0, spd: 5, charge: 0 };
+    const baseEnemy = entered.battle!.enemies[0]!;
+    const cappedEnemy = {
+      ...baseEnemy,
+      uid: 'enemy_corrode_98',
+      hp: 100,
+      maxHp: 100,
+      statuses: [{ id: 'corrode', stacks: 98, duration: 0 }],
+    };
+    const lowEnemy = {
+      ...baseEnemy,
+      uid: 'enemy_corrode_5',
+      hp: 100,
+      maxHp: 100,
+      statuses: [{ id: 'corrode', stacks: 5, duration: 0 }],
+    };
+
+    // (1) Enemy starts at 98 corrode stacks: active skill pushes 98 -> 99 (stacks: 1),
+    //     then EOT corrode_seep adds 0 stacks (suppressed by 99 cap) and emits attack_resolved(corrode_seep).
+    const prevCappedBattle: RunState = {
+      ...entered,
+      party: { ...entered.party, activeIndex: 0, members: [lead, bench] },
+      battle: { ...entered.battle!, enemies: [cappedEnemy] },
+    };
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, run, prevCappedBattle, 2_000);
+
+    const cappedEvents: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: cappedEnemy.uid, statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: lead.uid,
+        targetUid: cappedEnemy.uid,
+        skillId: 'corrode_seep',
+        damage: 0,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 4,
+      },
+    ];
+    const nextCappedUnchanged: RunState = {
+      ...prevCappedBattle,
+      tick: prevCappedBattle.tick + 1,
+      lastEvents: cappedEvents,
+    };
+    // [860338e7 G2-R2 P1-2] Omitted stepInput with zero active state delta is indistinguishable from failed switch_active at 98 corrode -> MUST NOT falsely record first_skill_cast!
+    expect(
+      observeRunStepForFunnel(funnel, prevCappedBattle, nextCappedUnchanged, 3_000).milestones
+        .first_skill_cast,
+      '98->99 corrode status_applied before corrode_seep with zero state delta & omitted stepInput MUST NOT falsely record first_skill_cast',
+    ).toBeUndefined();
+    // Explicit use_skill OR real cooldown/shield state delta MUST record first_skill_cast
+    expect(
+      observeRunStepForFunnel(funnel, prevCappedBattle, nextCappedUnchanged, 3_000, {
+        type: 'use_skill',
+        skillIndex: 0,
+      }).milestones.first_skill_cast,
+      '98->99 capped corrode status_applied before corrode_seep MUST NOT be swallowed (explicit use_skill)',
+    ).toBeDefined();
+    const nextCappedWithCooldown: RunState = {
+      ...nextCappedUnchanged,
+      battle: {
+        ...prevCappedBattle.battle!,
+        skillCooldowns: { [`${lead.uid}:corrode_distill`]: 2 },
+      },
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevCappedBattle, nextCappedWithCooldown, 3_000).milestones
+        .first_skill_cast,
+      '98->99 capped corrode with real active skill cooldown delta MUST record first_skill_cast (omitted stepInput)',
+    ).toBeDefined();
+
+    // (2) Multi-stack active corrode (stacks: 2, 97->99 or 5->7) before corrode_seep MUST NOT be swallowed
+    const prevLowBattle: RunState = {
+      ...entered,
+      party: { ...entered.party, activeIndex: 0, members: [lead, bench] },
+      battle: { ...entered.battle!, enemies: [lowEnemy] },
+    };
+    const multiStackActiveNext: RunState = {
+      ...prevLowBattle,
+      tick: prevLowBattle.tick + 1,
+      lastEvents: [
+        { type: 'status_applied', targetUid: lowEnemy.uid, statusId: 'corrode', stacks: 2 },
+        {
+          type: 'attack_resolved',
+          actorUid: lead.uid,
+          targetUid: lowEnemy.uid,
+          skillId: 'corrode_seep',
+          damage: 0,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 4,
+        },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevLowBattle, multiStackActiveNext, 3_000).milestones
+        .first_skill_cast,
+      '2-stack corrode status_applied cannot be corrode_seep and MUST record first_skill_cast',
+    ).toBeDefined();
+
+    // (3) Negative contrast: uncapped enemy (prevCorrode = 5, 5 + 1 < 99) -> corrode_seep pre-attack status is STILL filtered
+    const uncappedSeepOnlyNext: RunState = {
+      ...prevLowBattle,
+      tick: prevLowBattle.tick + 1,
+      lastEvents: [
+        { type: 'status_applied', targetUid: lowEnemy.uid, statusId: 'corrode', stacks: 1 },
+        {
+          type: 'attack_resolved',
+          actorUid: lead.uid,
+          targetUid: lowEnemy.uid,
+          skillId: 'corrode_seep',
+          damage: 0,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 4,
+        },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevLowBattle, uncappedSeepOnlyNext, 3_000).milestones
+        .first_skill_cast,
+      'uncapped 5->6 corrode_seep pre-attack status MUST still be filtered',
+    ).toBeUndefined();
+  });
+
+  it('[860338e7 P2-2] verifies real createRun + step() combat turns for seal_stele (seal_rebound), seal_ink (uni_ink_mist), and corrode_abyss (corrode_seep at 98->99 corrode)', () => {
+    const failedSwitchInput: Input = { type: 'switch_active', memberIndex: 1 };
+
+    // (1) Real step(): seal_stele (seal_rebound) surviving a silently-failed switch_active (bench KO'd by faster seal_pin sniper)
+    const steleRun = createRun(20261223, {
+      starterParty: [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const steleEntered = stepIntoEncounter(
+      steleRun,
+      steleRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const steleLead = { ...steleEntered.party.members[0]!, hp: 80, maxHp: 104, shield: 0, spd: 8, charge: 0 };
+    const steleBench = { ...steleEntered.party.members[1]!, hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 };
+    const steleSniper = {
+      ...steleEntered.battle!.enemies[0]!,
+      uid: 'enemy_real_stele_sniper',
+      speciesId: 'seal_stele',
+      skillIds: ['seal_pin'],
+      row: 'front' as const,
+      hp: 150,
+      maxHp: 150,
+      spd: 99,
+      atk: 80,
+      shield: 0,
+      hostility: 30,
+      statuses: [],
+    };
+    const steleBattle: RunState = {
+      ...steleEntered,
+      party: { ...steleEntered.party, activeIndex: 0, members: [steleLead, steleBench] },
+      battle: { ...steleEntered.battle!, enemies: [steleSniper] },
+    };
+    const afterSteleFailedSwitch = step(steleBattle, failedSwitchInput, CONTENT_PACK);
+    expect(afterSteleFailedSwitch.phase).toBe('battle');
+    expect(afterSteleFailedSwitch.party.members[0]!.hp).toBeGreaterThan(0);
+    expect(afterSteleFailedSwitch.party.members[1]!.hp).toBe(0);
+    expect(afterSteleFailedSwitch.lastEvents.some((e) => e.type === 'active_switched')).toBe(false);
+    expect(
+      afterSteleFailedSwitch.lastEvents.some(
+        (e) =>
+          e.type === 'status_applied' &&
+          e.targetUid === steleSniper.uid &&
+          e.statusId === 'seal' &&
+          e.stacks === 1,
+      ),
+      'real step() must fire seal_rebound status_applied(seal, 1)',
+    ).toBe(true);
+
+    let steleFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), steleRun, 0, 1_000);
+    steleFunnel = observeRunStepForFunnel(steleFunnel, steleRun, steleBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(steleFunnel, steleBattle, afterSteleFailedSwitch, 3_000).milestones
+        .first_skill_cast,
+      'real step() surviving seal_stele failed switch_active (omitted stepInput) must NOT record first_skill_cast',
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(
+        steleFunnel,
+        steleBattle,
+        afterSteleFailedSwitch,
+        3_000,
+        failedSwitchInput,
+      ).milestones.first_skill_cast,
+      'real step() surviving seal_stele failed switch_active (explicit switch_active) must NOT record first_skill_cast',
+    ).toBeUndefined();
+
+    // Positive real step() control: seal_stele casts seal_bulwark (zero-damage cooldown skill) in the exact same battle
+    const bulwarkIdx = steleLead.skillIds.indexOf('seal_bulwark');
+    expect(bulwarkIdx).toBeGreaterThanOrEqual(0);
+    const bulwarkInput: Input = { type: 'use_skill', skillIndex: bulwarkIdx, targetIndex: 0 };
+    const afterSteleBulwark = step(steleBattle, bulwarkInput, CONTENT_PACK);
+    expect(
+      observeRunStepForFunnel(steleFunnel, steleBattle, afterSteleBulwark, 3_000).milestones
+        .first_skill_cast,
+      'real step() seal_stele casting seal_bulwark (omitted stepInput) MUST record first_skill_cast',
+    ).toBeDefined();
+    expect(
+      observeRunStepForFunnel(steleFunnel, steleBattle, afterSteleBulwark, 3_000, bulwarkInput)
+        .milestones.first_skill_cast,
+      'real step() seal_stele casting seal_bulwark (explicit use_skill) MUST record first_skill_cast',
+    ).toBeDefined();
+
+    // (2) Real step(): seal_ink (uni_ink_mist) surviving failed switch_active BOTH with corrode DoT (P1-2a) and without corrode DoT (P1-2b)
+    for (const withCorrode of [true, false] as const) {
+      const inkRun = createRun(20261224, {
+        starterParty: [{ speciesId: 'seal_ink' }, { speciesId: 'corrode_moss' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const inkEntered = stepIntoEncounter(
+        inkRun,
+        inkRun.dungeon.encounters.find((e) => !e.resolved)!,
+      );
+      const inkLead = {
+        ...inkEntered.party.members[0]!,
+        hp: 40,
+        maxHp: 90,
+        shield: 0,
+        spd: 10,
+        charge: 1,
+        statuses: withCorrode ? [{ id: 'corrode', stacks: 2, duration: 0 }] : [],
+      };
+      const inkBench = {
+        ...inkEntered.party.members[1]!,
+        hp: 1,
+        maxHp: 40,
+        shield: 0,
+        def: 0,
+        spd: 5,
+        charge: 0,
+      };
+      const inkSniper = {
+        ...inkEntered.battle!.enemies[0]!,
+        uid: `enemy_real_ink_${withCorrode ? 'corrode' : 'clean'}`,
+        speciesId: 'seal_stele',
+        skillIds: ['seal_pin'],
+        row: 'front' as const,
+        hp: 150,
+        maxHp: 150,
+        spd: 99,
+        atk: 80,
+        shield: 0,
+        hostility: 30,
+        statuses: [],
+      };
+      const inkBattle: RunState = {
+        ...inkEntered,
+        party: { ...inkEntered.party, activeIndex: 0, members: [inkLead, inkBench] },
+        battle: { ...inkEntered.battle!, enemies: [inkSniper] },
+      };
+      const afterInkFailedSwitch = step(inkBattle, failedSwitchInput, CONTENT_PACK);
+      expect(afterInkFailedSwitch.phase).toBe('battle');
+      expect(afterInkFailedSwitch.party.members[0]!.hp).toBeGreaterThan(0);
+      expect(
+        afterInkFailedSwitch.lastEvents.some(
+          (e) => e.type === 'heal_resolved' && e.actorUid === inkLead.uid,
+        ),
+        `seal_ink (corrode=${String(withCorrode)}): real step() must fire uni_ink_mist heal_resolved`,
+      ).toBe(true);
+      if (withCorrode) {
+        expect(
+          afterInkFailedSwitch.lastEvents.some(
+            (e) => e.type === 'status_damage' && e.targetUid === inkLead.uid && e.statusId === 'corrode',
+          ),
+          'seal_ink with corrode must emit status_damage before uni_ink_mist',
+        ).toBe(true);
+      }
+
+      let inkFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), inkRun, 0, 1_000);
+      inkFunnel = observeRunStepForFunnel(inkFunnel, inkRun, inkBattle, 2_000);
+      expect(
+        observeRunStepForFunnel(inkFunnel, inkBattle, afterInkFailedSwitch, 3_000).milestones
+          .first_skill_cast,
+        `seal_ink (corrode=${String(withCorrode)}): real step() failed switch_active (omitted stepInput) must NOT record first_skill_cast`,
+      ).toBeUndefined();
+
+      // Positive real step() control: seal_ink casts seal_scroll (zero-damage heal + seal + charge spend)
+      const scrollIdx = inkLead.skillIds.indexOf('seal_scroll');
+      expect(scrollIdx).toBeGreaterThanOrEqual(0);
+      const scrollInput: Input = { type: 'use_skill', skillIndex: scrollIdx, targetIndex: 0 };
+      const afterInkScroll = step(inkBattle, scrollInput, CONTENT_PACK);
+      expect(
+        observeRunStepForFunnel(inkFunnel, inkBattle, afterInkScroll, 3_000).milestones
+          .first_skill_cast,
+        `seal_ink (corrode=${String(withCorrode)}): real step() seal_scroll MUST record first_skill_cast`,
+      ).toBeDefined();
+    }
+
+    // (3) Real step(): corrode_abyss (corrode_seep) with enemy at 98 -> 99 max corrode stacks!
+    const abyssRun = createRun(20261225, {
+      starterParty: [{ speciesId: 'corrode_abyss' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const abyssEntered = stepIntoEncounter(
+      abyssRun,
+      abyssRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const abyssLead = {
+      ...abyssEntered.party.members[0]!,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      spd: 16,
+      charge: 1,
+      skillIds: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+      statuses: [],
+    };
+    const abyssBench = {
+      ...abyssEntered.party.members[1]!,
+      hp: 1,
+      maxHp: 40,
+      shield: 0,
+      def: 0,
+      spd: 5,
+      charge: 0,
+    };
+    const abyssEnemy98 = {
+      ...abyssEntered.battle!.enemies[0]!,
+      uid: 'enemy_real_corrode_98',
+      speciesId: 'echo_well',
+      skillIds: ['echo_lullaby'],
+      row: 'front' as const,
+      hp: 500,
+      maxHp: 500,
+      shield: 50,
+      spd: 5,
+      atk: 10,
+      hostility: 30,
+      statuses: [{ id: 'corrode', stacks: 98, duration: 0 }],
+    };
+    const abyssBattle98: RunState = {
+      ...abyssEntered,
+      party: { ...abyssEntered.party, activeIndex: 0, members: [abyssLead, abyssBench] },
+      battle: { ...abyssEntered.battle!, enemies: [abyssEnemy98] },
+    };
+    const distillInput: Input = { type: 'use_skill', skillIndex: 0, targetIndex: 0 };
+    const afterAbyss98 = step(abyssBattle98, distillInput, CONTENT_PACK);
+    expect(afterAbyss98.phase).toBe('battle');
+    // Verify real step() emitted EXACTLY ONE status_applied(corrode, 1) (98 -> 99) immediately before attack_resolved(corrode_seep)
+    const corrodeAppliedEvents = afterAbyss98.lastEvents.filter(
+      (e) => e.type === 'status_applied' && e.targetUid === abyssEnemy98.uid && e.statusId === 'corrode',
+    );
+    expect(corrodeAppliedEvents).toHaveLength(1);
+    const statusIdx = afterAbyss98.lastEvents.indexOf(corrodeAppliedEvents[0]!);
+    const seepIdx = afterAbyss98.lastEvents.findIndex(
+      (e) => e.type === 'attack_resolved' && e.actorUid === abyssLead.uid && e.skillId === 'corrode_seep',
+    );
+    expect(seepIdx).toBe(statusIdx + 1);
+
+    let abyssFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), abyssRun, 0, 1_000);
+    abyssFunnel = observeRunStepForFunnel(abyssFunnel, abyssRun, abyssBattle98, 2_000);
+    expect(
+      observeRunStepForFunnel(abyssFunnel, abyssBattle98, afterAbyss98, 3_000).milestones
+        .first_skill_cast,
+      'real step() corrode_abyss 98->99 corrode_distill + corrode_seep MUST record first_skill_cast',
+    ).toBeDefined();
+
+    // [860338e7 G2-R2 P1-2] Real step() failed switch_active at 98 corrode (corrode_abyss + 1-HP bench killed by fast enemy -> EOT corrode_seep pushes 98 -> 99) MUST NOT falsely record first_skill_cast!
+    const fastSwitchEnemy98 = {
+      ...abyssEnemy98,
+      uid: 'enemy_fast_switch_98',
+      speciesId: 'seal_stele',
+      skillIds: ['seal_pin'],
+      spd: 30,
+      atk: 50,
+      statuses: [{ id: 'corrode', stacks: 98, duration: 0 }],
+    };
+    const abyssFailedSwitch98State: RunState = {
+      ...abyssBattle98,
+      battle: { ...abyssBattle98.battle!, enemies: [fastSwitchEnemy98] },
+    };
+    const afterFailedSwitch98 = step(
+      abyssFailedSwitch98State,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterFailedSwitch98.phase).toBe('battle');
+    expect(
+      afterFailedSwitch98.lastEvents.some(
+        (e) => e.type === 'attack_resolved' && e.actorUid === abyssLead.uid && e.skillId === 'corrode_seep',
+      ),
+      'real step() failed switch_active at 98 corrode must fire EOT corrode_seep',
+    ).toBe(true);
+    let abyssSwitchFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), abyssRun, 0, 1_000);
+    abyssSwitchFunnel = observeRunStepForFunnel(abyssSwitchFunnel, abyssRun, abyssFailedSwitch98State, 2_000);
+    expect(
+      observeRunStepForFunnel(abyssSwitchFunnel, abyssFailedSwitch98State, afterFailedSwitch98, 3_000).milestones
+        .first_skill_cast,
+      '[860338e7 G2-R2 P1-2] real step() failed switch_active at 98 corrode MUST NOT record first_skill_cast (omitted stepInput)',
+    ).toBeUndefined();
+
+    // [860338e7 G2-R2 P1-1] Real step() with clan status-bonus relics (relic_corrode_censer +1, relic_seal_shackle +1, relic_bone_flute +2) MUST still filter EOT passives!
+    const relicBonusCases: ReadonlyArray<{
+      readonly label: string;
+      readonly relicId: string;
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly expectedStacks: number;
+      readonly leadSpeciesId: string;
+      readonly leadSkillIds: readonly string[];
+      readonly enemySpeciesId: string;
+    }> = [
+      {
+        label: 'relic_corrode_censer + corrode_seep (stacks: 2)',
+        relicId: 'relic_corrode_censer',
+        statusId: 'corrode',
+        expectedStacks: 2,
+        leadSpeciesId: 'corrode_abyss',
+        leadSkillIds: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+        enemySpeciesId: 'seal_stele',
+      },
+      {
+        label: 'relic_seal_shackle + seal_rebound (stacks: 2)',
+        relicId: 'relic_seal_shackle',
+        statusId: 'seal',
+        expectedStacks: 2,
+        leadSpeciesId: 'seal_stele',
+        leadSkillIds: ['seal_pin', 'seal_bulwark', 'seal_rebound'],
+        enemySpeciesId: 'seal_stele',
+      },
+      {
+        label: 'relic_bone_flute + echo_xiao_lull (stacks: 3)',
+        relicId: 'relic_bone_flute',
+        statusId: 'echo',
+        expectedStacks: 3,
+        leadSpeciesId: 'echo_xiao',
+        leadSkillIds: ['echo_strike', 'echo_lullaby', 'echo_xiao_lull'],
+        enemySpeciesId: 'seal_stele',
+      },
+    ];
+    for (const rc of relicBonusCases) {
+      const rRun = createRun(20261229, {
+        starterParty: [{ speciesId: rc.leadSpeciesId }, { speciesId: 'corrode_moss' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const rEntered = stepIntoEncounter(rRun, rRun.dungeon.encounters.find((e) => !e.resolved)!);
+      const rLead = {
+        ...rEntered.party.members[0]!,
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+        charge: 0,
+        skillIds: [...rc.leadSkillIds],
+        statuses: [],
+      };
+      const rBench = { ...rEntered.party.members[1]!, hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 };
+      const rEnemy = {
+        ...rEntered.battle!.enemies[0]!,
+        uid: `enemy_relic_${rc.relicId}`,
+        speciesId: rc.enemySpeciesId,
+        skillIds: ['seal_pin'],
+        row: 'front' as const,
+        hp: 500,
+        maxHp: 500,
+        shield: 50,
+        spd: 30,
+        atk: 50,
+        hostility: 30,
+        statuses: [],
+      };
+      const rState: RunState = {
+        ...rEntered,
+        relics: [{ id: rc.relicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+        party: { ...rEntered.party, activeIndex: 0, members: [rLead, rBench] },
+        battle: { ...rEntered.battle!, enemies: [rEnemy] },
+      };
+      const rAfter = step(rState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(
+        rAfter.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === rEnemy.uid &&
+            e.statusId === rc.statusId &&
+            e.stacks === rc.expectedStacks,
+        ),
+        `${rc.label}: real step() must emit status_applied(${rc.statusId}, stacks=${rc.expectedStacks})`,
+      ).toBe(true);
+      let rFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), rRun, 0, 1_000);
+      rFunnel = observeRunStepForFunnel(rFunnel, rRun, rState, 2_000);
+      expect(
+        observeRunStepForFunnel(rFunnel, rState, rAfter, 3_000).milestones.first_skill_cast,
+        `[860338e7 G2-R2 P1-1] ${rc.label} failed switch_active MUST NOT falsely record first_skill_cast`,
+      ).toBeUndefined();
+    }
+
+    // Real step() positive controls: corrode_spore & uni_moss_dew
+    const sporeRes = step(abyssBattle98, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, CONTENT_PACK);
+    expect(
+      observeRunStepForFunnel(abyssFunnel, abyssBattle98, sporeRes, 3_000).milestones.first_skill_cast,
+      'real step() corrode_spore MUST record first_skill_cast',
+    ).toBeDefined();
+    const mossBattle: RunState = {
+      ...abyssBattle98,
+      party: {
+        ...abyssBattle98.party,
+        activeIndex: 1,
+        members: [
+          abyssLead,
+          { ...abyssBench, hp: 30, maxHp: 60 },
+        ],
+      },
+    };
+    const mossDewIdx = abyssBench.skillIds.indexOf('uni_moss_dew');
+    expect(mossDewIdx).toBeGreaterThanOrEqual(0);
+    const dewRes = step(mossBattle, { type: 'use_skill', skillIndex: mossDewIdx, targetIndex: 0 }, CONTENT_PACK);
+    expect(
+      observeRunStepForFunnel(abyssFunnel, mossBattle, dewRes, 3_000).milestones.first_skill_cast,
+      'real step() uni_moss_dew MUST record first_skill_cast',
+    ).toBeDefined();
+  });
 });
 
 // =============================================================================

@@ -844,13 +844,177 @@ const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
+const MAX_STATUS_STACKS = 99;
+const MAX_RELIC_SCAN = 128;
+
+const RELIC_ENEMY_STATUS_BONUS_MAP: Readonly<
+  Record<string, { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }>
+> = Object.freeze({
+  relic_corrode_censer: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  relic_still_incense: Object.freeze({ statusId: 'corrode', stacks: 2 }),
+  relic_brine_jar: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  relic_seal_shackle: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  relic_seal_tablet: Object.freeze({ statusId: 'seal', stacks: 2 }),
+  relic_seal_scepter: Object.freeze({ statusId: 'seal', stacks: 3 }),
+  relic_bamboo_reed: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  relic_bone_flute: Object.freeze({ statusId: 'echo', stacks: 2 }),
+  relic_bronze_chimes: Object.freeze({ statusId: 'echo', stacks: 3 }),
+});
+
+function getMaxExpectedPassiveStatusStacks(
+  relics: unknown,
+  statusId: 'corrode' | 'seal' | 'echo',
+): number {
+  if (!Array.isArray(relics) || relics.length === 0) {
+    return 1;
+  }
+  const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
+  let bonus = 0;
+  for (let i = 0; i < scanLimit; i += 1) {
+    const r = relics[i];
+    if (!isPlainRecord(r) || r['active'] === false) {
+      continue;
+    }
+    const id = r['id'];
+    if (
+      typeof id === 'string' &&
+      Object.prototype.hasOwnProperty.call(RELIC_ENEMY_STATUS_BONUS_MAP, id)
+    ) {
+      const entry = RELIC_ENEMY_STATUS_BONUS_MAP[id];
+      if (entry !== undefined && entry.statusId === statusId) {
+        bonus += entry.stacks;
+      }
+    }
+  }
+  return Math.min(MAX_STATUS_STACKS, 1 + bonus);
+}
+
+const PASSIVE_ON_HIT_OR_EOT_CALM_SKILL_IDS: ReadonlySet<string> = new Set([
+  'uni_tide_calm',
+  'seal_arch_seal',
+  'echo_xiao_lull',
+  'uni_ink_mist',
+  'ember_bath',
+  'seal_flutter',
+]);
+
+const PASSIVE_PROMOTED_CALM_SKILL_IDS: ReadonlySet<string> = new Set([
+  'seal_decree',
+  'corrode_ambush',
+  ...PASSIVE_ON_HIT_OR_EOT_CALM_SKILL_IDS,
+]);
+
+function unitHasSkillId(unit: unknown, skillId: string): boolean {
+  if (!isPlainRecord(unit) || !Array.isArray(unit['skillIds'])) {
+    return false;
+  }
+  const skillIds = unit['skillIds'];
+  for (let i = 0; i < skillIds.length; i += 1) {
+    if (skillIds[i] === skillId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function unitHasAnySkillId(unit: unknown, skillIds: ReadonlySet<string>): boolean {
+  if (!isPlainRecord(unit) || !Array.isArray(unit['skillIds'])) {
+    return false;
+  }
+  const unitSkillIds = unit['skillIds'];
+  for (let i = 0; i < unitSkillIds.length; i += 1) {
+    const id = unitSkillIds[i];
+    if (typeof id === 'string' && skillIds.has(id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scalePassiveSupportAmount(unit: unknown, power: number): number {
+  const safePower = Math.max(1, Math.floor(power));
+  if (!isPlainRecord(unit)) {
+    return safePower;
+  }
+  const rawScale = unit['powerScaleBp'];
+  const scaleBp =
+    typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0
+      ? Math.max(1, Math.min(100_000, Math.floor(rawScale)))
+      : 10_000;
+  if (scaleBp === 10_000) {
+    return safePower;
+  }
+  return Math.max(1, Math.floor((safePower * scaleBp + 5000) / 10_000));
+}
+
+function getUnitEotPassiveShieldBonus(unit: unknown): number {
+  let bonus = 0;
+  if (unitHasSkillId(unit, 'seal_rebound')) {
+    bonus += scalePassiveSupportAmount(unit, 10);
+  }
+  if (unitHasSkillId(unit, 'ember_stoke')) {
+    bonus += scalePassiveSupportAmount(unit, 7);
+  }
+  return bonus;
+}
+
+function collectEnemyCorrodeStacks(battle: unknown): ReadonlyMap<string, number> | undefined {
+  if (!isPlainRecord(battle) || !Array.isArray(battle['enemies'])) {
+    return undefined;
+  }
+  const enemies = battle['enemies'];
+  let map: Map<string, number> | undefined;
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (!isPlainRecord(enemy) || typeof enemy['uid'] !== 'string' || enemy['uid'].length === 0) {
+      continue;
+    }
+    const rawStatuses = enemy['statuses'];
+    if (!Array.isArray(rawStatuses)) {
+      continue;
+    }
+    let corrodeStacks = 0;
+    for (let j = 0; j < rawStatuses.length; j += 1) {
+      const st = rawStatuses[j];
+      if (
+        isPlainRecord(st) &&
+        st['id'] === 'corrode' &&
+        typeof st['stacks'] === 'number' &&
+        Number.isFinite(st['stacks']) &&
+        st['stacks'] > 0
+      ) {
+        corrodeStacks = Math.min(MAX_STATUS_STACKS, corrodeStacks + Math.floor(st['stacks']));
+      }
+    }
+    if (corrodeStacks > 0) {
+      if (map === undefined) {
+        map = new Map<string, number>();
+      }
+      map.set(enemy['uid'], corrodeStacks);
+    }
+  }
+  return map;
+}
 
 function isCorrodeSeepPreAttackStatus(
   events: readonly unknown[],
   index: number,
   targetUid: string,
   allyUids: ReadonlySet<string>,
+  appliedStacks = 1,
+  maxExpectedStacks = 1,
+  prevEnemyCorrodeStacks?: ReadonlyMap<string, number>,
+  allowCappedActiveAttribution = false,
 ): boolean {
+  if (appliedStacks < 1 || appliedStacks > maxExpectedStacks) {
+    return false;
+  }
+  if (allowCappedActiveAttribution && prevEnemyCorrodeStacks !== undefined) {
+    const prevCorrode = prevEnemyCorrodeStacks.get(targetUid);
+    if (prevCorrode !== undefined && prevCorrode + appliedStacks >= MAX_STATUS_STACKS) {
+      return false;
+    }
+  }
   const lookaheadEnd = Math.min(events.length, index + 1 + MAX_CORRODE_SEEP_LOOKAHEAD);
   for (let j = index + 1; j < lookaheadEnd; j += 1) {
     const nextEv = events[j];
@@ -858,8 +1022,14 @@ function isCorrodeSeepPreAttackStatus(
       continue;
     }
     if (nextEv.type === 'status_applied') {
+      const nextStacks =
+        typeof nextEv.stacks === 'number' && Number.isFinite(nextEv.stacks)
+          ? Math.floor(nextEv.stacks)
+          : 0;
       if (
         nextEv.statusId !== 'corrode' ||
+        nextStacks < 1 ||
+        nextStacks > maxExpectedStacks ||
         typeof nextEv.targetUid !== 'string' ||
         nextEv.targetUid.length === 0 ||
         allyUids.has(nextEv.targetUid) ||
@@ -1171,6 +1341,41 @@ export function observeRunStepForFunnel(
     return prevActiveMemberCache;
   };
 
+  let nextActiveMemberResolved = false;
+  let nextActiveMemberCache: unknown = undefined;
+  const getNextActiveMember = (): unknown => {
+    if (!nextActiveMemberResolved) {
+      nextActiveMemberResolved = true;
+      if (nextActiveIndex >= 0) {
+        const members = getNextMembers();
+        if (nextActiveIndex < members.length) {
+          nextActiveMemberCache = members[nextActiveIndex];
+        }
+      }
+    }
+    return nextActiveMemberCache;
+  };
+
+  const findPartyMemberByUid = (uid: string): unknown => {
+    if (sameRunAsPrev) {
+      const foundPrev = findUnitByUid(getPrevMembers(), uid);
+      if (foundPrev !== undefined) {
+        return foundPrev;
+      }
+    }
+    return findUnitByUid(getNextMembers(), uid);
+  };
+
+  let prevEnemyCorrodeResolved = false;
+  let prevEnemyCorrodeCache: ReadonlyMap<string, number> | undefined;
+  const getPrevEnemyCorrodeStacks = (): ReadonlyMap<string, number> | undefined => {
+    if (!prevEnemyCorrodeResolved) {
+      prevEnemyCorrodeResolved = true;
+      prevEnemyCorrodeCache = collectEnemyCorrodeStacks(prevBattle);
+    }
+    return prevEnemyCorrodeCache;
+  };
+
   let prevActiveUid: string | undefined;
   if (wasInBattle) {
     const member = getPrevActiveMember();
@@ -1206,9 +1411,16 @@ export function observeRunStepForFunnel(
   let prevActiveTookHpDamageBeforeFaint = false;
   let prevActiveSurvivedHpHitBeforeFaint = false;
   let prevActiveShieldConsumedBeforeFirstHpHit = 0;
+  let prevActiveShieldConsumedBeforePostTurn = 0;
   let prevActiveShieldBrokenBeforeFirstHpHit = false;
+  let prevActiveShieldBrokenBeforePostTurn = false;
   let otherAllyFaintedBeforePrevActive = false;
   let inPostTurnQueuePhase = false;
+  let passiveSealReboundStatusMatches = 0;
+  let passiveEchoXiaoLullStatusMatches = 0;
+  let passiveHealCountByPair: Map<string, number> | null = null;
+  let hasAllyNonAttackEotPassiveEvent = false;
+  let promotedAllyIndices: number[] | null = null;
   let prevActiveFaintCauseKind: 'none' | 'enemy_attack' | 'end_of_turn_dot' = 'none';
   let prevActiveFaintAttackerUid: string | undefined;
   let bossUltimateUid: string | undefined;
@@ -1300,6 +1512,9 @@ export function observeRunStepForFunnel(
                 : 0;
             if (!prevActiveTookHpDamageBeforeFaint) {
               prevActiveShieldConsumedBeforeFirstHpHit += blocked;
+              if (!inPostTurnQueuePhase) {
+                prevActiveShieldConsumedBeforePostTurn += blocked;
+              }
             } else {
               prevActiveSurvivedHpHitBeforeFaint = true;
             }
@@ -1311,13 +1526,45 @@ export function observeRunStepForFunnel(
         break;
       case 'heal_resolved':
         if (typeof ev.actorUid === 'string' && getAllyUids().has(ev.actorUid)) {
-          hasAllyHealEvent = true;
-          if (
-            !prevActiveFaintedInEvents &&
-            !inPostTurnQueuePhase &&
-            (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
-          ) {
-            hasPrevActiveHealBeforeFaint = true;
+          if (!inPostTurnQueuePhase) {
+            const healActor = findPartyMemberByUid(ev.actorUid);
+            const hasUniInkMist = unitHasSkillId(healActor, 'uni_ink_mist');
+            const hasEmberBath = unitHasSkillId(healActor, 'ember_bath');
+            const passiveHealCountLimit = (hasUniInkMist ? 1 : 0) + (hasEmberBath ? 1 : 0);
+            const maxPassiveHeal = Math.max(
+              hasUniInkMist ? scalePassiveSupportAmount(healActor, 6) : 0,
+              hasEmberBath ? scalePassiveSupportAmount(healActor, 3) : 0,
+            );
+            const healAmount =
+              typeof ev.amount === 'number' && Number.isFinite(ev.amount) ? ev.amount : 0;
+            let matchesEotHealPassive = false;
+            if (
+              passiveHealCountLimit > 0 &&
+              typeof ev.targetUid === 'string' &&
+              getAllyUids().has(ev.targetUid) &&
+              healAmount > 0 &&
+              healAmount <= maxPassiveHeal
+            ) {
+              const pairKey = `${ev.actorUid}\0${ev.targetUid}`;
+              if (passiveHealCountByPair === null) {
+                passiveHealCountByPair = new Map<string, number>();
+              }
+              const seen = passiveHealCountByPair.get(pairKey) ?? 0;
+              if (seen < passiveHealCountLimit) {
+                passiveHealCountByPair.set(pairKey, seen + 1);
+                matchesEotHealPassive = true;
+                hasAllyNonAttackEotPassiveEvent = true;
+              }
+            }
+            if (!matchesEotHealPassive) {
+              hasAllyHealEvent = true;
+              if (
+                !prevActiveFaintedInEvents &&
+                (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
+              ) {
+                hasPrevActiveHealBeforeFaint = true;
+              }
+            }
           }
         }
         break;
@@ -1339,6 +1586,9 @@ export function observeRunStepForFunnel(
           !prevActiveTookHpDamageBeforeFaint
         ) {
           prevActiveShieldBrokenBeforeFirstHpHit = true;
+          if (!inPostTurnQueuePhase) {
+            prevActiveShieldBrokenBeforePostTurn = true;
+          }
         }
         break;
       case 'weakness_applied':
@@ -1362,15 +1612,56 @@ export function observeRunStepForFunnel(
           !getAllyUids().has(ev.targetUid) &&
           ev.statusId !== 'ember'
         ) {
+          const appliedStacks =
+            typeof ev.stacks === 'number' && Number.isFinite(ev.stacks)
+              ? Math.floor(ev.stacks)
+              : 0;
+          const activeRelicsSource = safePrev !== null ? safePrev.relics : nextState.relics;
           if (
             ev.statusId === 'corrode' &&
-            isCorrodeSeepPreAttackStatus(events, i, ev.targetUid, getAllyUids())
+            isCorrodeSeepPreAttackStatus(
+              events,
+              i,
+              ev.targetUid,
+              getAllyUids(),
+              appliedStacks,
+              getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'corrode'),
+              getPrevEnemyCorrodeStacks(),
+              stepInput?.type === 'use_skill',
+            )
           ) {
             inPostTurnQueuePhase = true;
           } else if (!inPostTurnQueuePhase) {
-            hasEnemyStatusAppliedEvent = true;
-            if (!prevActiveFaintedInEvents) {
-              hasEnemyNonEmberStatusBeforeFaint = true;
+            const eotStatusOwner = !prevActiveFaintedInEvents
+              ? (getPrevActiveMember() ?? getNextActiveMember())
+              : getNextActiveMember();
+            let matchesNonAttackEotStatus = false;
+            if (
+              ev.statusId === 'seal' &&
+              appliedStacks >= 1 &&
+              appliedStacks <= getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'seal') &&
+              passiveSealReboundStatusMatches === 0 &&
+              unitHasSkillId(eotStatusOwner, 'seal_rebound')
+            ) {
+              passiveSealReboundStatusMatches = 1;
+              matchesNonAttackEotStatus = true;
+              hasAllyNonAttackEotPassiveEvent = true;
+            } else if (
+              ev.statusId === 'echo' &&
+              appliedStacks >= 1 &&
+              appliedStacks <= getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'echo') &&
+              passiveEchoXiaoLullStatusMatches === 0 &&
+              unitHasSkillId(eotStatusOwner, 'echo_xiao_lull')
+            ) {
+              passiveEchoXiaoLullStatusMatches = 1;
+              matchesNonAttackEotStatus = true;
+              hasAllyNonAttackEotPassiveEvent = true;
+            }
+            if (!matchesNonAttackEotStatus) {
+              hasEnemyStatusAppliedEvent = true;
+              if (!prevActiveFaintedInEvents) {
+                hasEnemyNonEmberStatusBeforeFaint = true;
+              }
             }
           }
         }
@@ -1430,6 +1721,12 @@ export function observeRunStepForFunnel(
         break;
       case 'active_switched': {
         hasAnySwitchEvent = true;
+        if (typeof ev.toIndex === 'number' && Number.isInteger(ev.toIndex) && ev.toIndex >= 0) {
+          if (promotedAllyIndices === null) {
+            promotedAllyIndices = [];
+          }
+          promotedAllyIndices.push(ev.toIndex);
+        }
         const fromIndex =
           typeof ev.fromIndex === 'number' &&
           Number.isInteger(ev.fromIndex) &&
@@ -1707,29 +2004,50 @@ export function observeRunStepForFunnel(
       ) {
         const prevShield = readFiniteNonNegNumber(prevActiveMember, 'shield') ?? 0;
         const nextShield = readFiniteNonNegNumber(nextPrevActiveMember, 'shield') ?? 0;
+        const eotPassiveShieldBonus = getUnitEotPassiveShieldBonus(prevActiveMember);
+        const postTurnShieldCap = prevShield + eotPassiveShieldBonus;
         if (
-          prevActiveShieldConsumedBeforeFirstHpHit > prevShield ||
-          (prevActiveShieldBrokenBeforeFirstHpHit && prevShield === 0) ||
-          (!prevActiveSurvivedHpHitBeforeFaint && nextShield > prevShield)
+          prevActiveShieldConsumedBeforePostTurn > prevShield ||
+          prevActiveShieldConsumedBeforeFirstHpHit > postTurnShieldCap ||
+          (prevActiveShieldBrokenBeforePostTurn && prevShield === 0) ||
+          (prevActiveShieldBrokenBeforeFirstHpHit && prevShield === 0 && eotPassiveShieldBonus === 0) ||
+          (!prevActiveSurvivedHpHitBeforeFaint && nextShield > postTurnShieldCap)
         ) {
           return true;
         }
       }
 
-      // (d) Enemy hostility decreased on surviving battle state when prevActive was not outsped
+      // (d) Enemy hostility decreased on surviving battle state when neither prevActive nor promoted ally has passive calm
       if (
         prevBattle !== null &&
         nextBattle !== null &&
         !wasOutspedBeforeFaint &&
         (allowAllPhaseSpeedFallback || !otherAllyFaintedBeforePrevActive) &&
-        hasEnemyHostilityDecrease(prevBattle.enemies, nextBattle.enemies)
+        !unitHasAnySkillId(prevActiveMember, PASSIVE_ON_HIT_OR_EOT_CALM_SKILL_IDS)
       ) {
-        return true;
+        let promotedHasPassiveCalm = false;
+        if (promotedAllyIndices !== null) {
+          for (let i = 0; i < promotedAllyIndices.length; i += 1) {
+            const idx = promotedAllyIndices[i]!;
+            if (
+              idx >= 0 &&
+              idx < nextMembers.length &&
+              unitHasAnySkillId(nextMembers[idx], PASSIVE_PROMOTED_CALM_SKILL_IDS)
+            ) {
+              promotedHasPassiveCalm = true;
+              break;
+            }
+          }
+        }
+        if (!promotedHasPassiveCalm && hasEnemyHostilityDecrease(prevBattle.enemies, nextBattle.enemies)) {
+          return true;
+        }
       }
 
       // (e) Speed-order invariant fallback (e.g. full-HP + full-charge echo_lullaby -> solo gameover where nextBattle === null)
       if (
         prevActiveActedBeforeFaintBySpeed &&
+        !hasAllyNonAttackEotPassiveEvent &&
         (allowAllPhaseSpeedFallback || (isGameoverPhase && !otherAllyFaintedBeforePrevActive))
       ) {
         return true;
@@ -1785,14 +2103,47 @@ export function observeRunStepForFunnel(
           const damageIncreasedInBattle =
             clampNonNegInt(nextStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT) >
             clampNonNegInt(prevStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT);
-          skillCastDuringBattle =
-            hasAllyAttackEvent ||
-            battleTurnAdvanced ||
-            damageIncreasedInBattle ||
-            ((isInBattle || isGameoverPhase) && hasAllyHealEvent) ||
-            hasEnemyShieldBrokenEvent ||
-            hasNonEotEnemyWeaknessEvent ||
-            hasEnemyStatusAppliedEvent;
+          const prevActiveMember = getPrevActiveMember();
+          const nextMembers = getNextMembers();
+          const nextPrevActiveMember =
+            prevActiveUid !== undefined
+              ? findUnitByUid(nextMembers, prevActiveUid)
+              : prevActiveIndex >= 0 && prevActiveIndex < nextMembers.length
+                ? nextMembers[prevActiveIndex]
+                : undefined;
+          const prevCharge = readFiniteNonNegNumber(prevActiveMember, 'charge');
+          const nextCharge = readFiniteNonNegNumber(nextPrevActiveMember, 'charge');
+          const hasChargeSpend =
+            prevCharge !== null && nextCharge !== null && nextCharge < prevCharge;
+          const hasCooldownGain =
+            nextBattle !== null &&
+            prevActiveUid !== undefined &&
+            hasCooldownIncreaseForActor(
+              prevBattle?.skillCooldowns,
+              nextBattle.skillCooldowns,
+              prevActiveUid,
+            );
+          if (otherAllyFaintedBeforePrevActive) {
+            skillCastDuringBattle =
+              hasAllyAttackEvent ||
+              hasCooldownGain ||
+              hasChargeSpend ||
+              ((isInBattle || isGameoverPhase) && hasAllyHealEvent) ||
+              hasEnemyShieldBrokenEvent ||
+              hasNonEotEnemyWeaknessEvent ||
+              hasEnemyStatusAppliedEvent;
+          } else {
+            skillCastDuringBattle =
+              hasAllyAttackEvent ||
+              hasCooldownGain ||
+              hasChargeSpend ||
+              battleTurnAdvanced ||
+              damageIncreasedInBattle ||
+              ((isInBattle || isGameoverPhase) && hasAllyHealEvent) ||
+              hasEnemyShieldBrokenEvent ||
+              hasNonEotEnemyWeaknessEvent ||
+              hasEnemyStatusAppliedEvent;
+          }
         }
       }
     }

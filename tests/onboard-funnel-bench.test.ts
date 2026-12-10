@@ -3782,4 +3782,704 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
     expect(didActiveSkillExecute(sparseProxy as unknown as readonly SimEvent[], 'p1')).toBe(true);
     expect(sparseReads).toBeLessThanOrEqual(225);
   });
+
+  it('[860338e7 P1-2b] rejects non-attack on_turn_end passive-only turns (seal_rebound, echo_xiao_lull, uni_ink_mist, ember_bath) in didActiveSkillExecute while preserving genuine active skills', () => {
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly speciesId: string;
+      readonly makeEotEvents: (leadUid: string, enemyUid: string) => readonly SimEvent[];
+      readonly leadShieldDelta?: number;
+      readonly enemyHostilityDelta?: number;
+    }> = [
+      {
+        label: 'seal_rebound',
+        speciesId: 'seal_stele',
+        makeEotEvents: (_leadUid, enemyUid) => [
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'seal', stacks: 1 },
+        ],
+        leadShieldDelta: 10,
+      },
+      {
+        label: 'echo_xiao_lull',
+        speciesId: 'echo_xiao',
+        makeEotEvents: (_leadUid, enemyUid) => [
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'echo', stacks: 1 },
+        ],
+        enemyHostilityDelta: -6,
+      },
+      {
+        label: 'uni_ink_mist',
+        speciesId: 'seal_ink',
+        makeEotEvents: (leadUid) => [
+          {
+            type: 'heal_resolved',
+            actorUid: leadUid,
+            targetUid: leadUid,
+            amount: 6,
+            resultingHp: 46,
+          },
+        ],
+        enemyHostilityDelta: -6,
+      },
+      {
+        label: 'ember_bath',
+        speciesId: 'ember_spring',
+        makeEotEvents: (leadUid) => [
+          {
+            type: 'heal_resolved',
+            actorUid: leadUid,
+            targetUid: leadUid,
+            amount: 3,
+            resultingHp: 43,
+          },
+          { type: 'status_applied', targetUid: leadUid, statusId: 'ember', stacks: 1 },
+        ],
+        enemyHostilityDelta: -4,
+      },
+    ];
+
+    for (const tc of cases) {
+      const baseRun = createRun(20261226, {
+        starterParty: [{ speciesId: tc.speciesId }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+      });
+      const lead: CreatureInstance = {
+        ...baseRun.party.members[0]!,
+        uid: `ally_${tc.label}`,
+        hp: 40,
+        maxHp: 90,
+        shield: 0,
+        spd: 10,
+        charge: 1,
+        statuses: [],
+      };
+      const bench: CreatureInstance = {
+        ...baseRun.party.members[1]!,
+        uid: `bench_${tc.label}`,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+        spd: 5,
+        charge: 0,
+        statuses: [],
+      };
+      const enemy: CreatureInstance = {
+        uid: `enemy_${tc.label}`,
+        speciesId: 'seal_slip',
+        element: 'wood',
+        clan: 'seal',
+        row: 'front',
+        level: 2,
+        hp: 120,
+        maxHp: 120,
+        shield: 0,
+        atk: 40,
+        def: 10,
+        spd: 5,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 30,
+        skillIds: ['seal_bulwark', 'seal_flutter'],
+        affixes: [],
+        statuses: [],
+      };
+      const battle: BattleState = {
+        turn: 1,
+        encounterId: `enc-860338e7-p1-2b-${tc.label}`,
+        enemies: [enemy],
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: enemy.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 30,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+      };
+      const prevState: RunState = {
+        ...baseRun,
+        phase: 'battle',
+        relics: [],
+        party: { ...baseRun.party, activeIndex: 0, members: [lead, bench] },
+        battle,
+      };
+      const eotEvents = tc.makeEotEvents(lead.uid, enemy.uid);
+      const enemyUids = new Set([enemy.uid]);
+
+      // (a) Surviving EOT-passive-only events (no active skill cooldown/charge/attack delta) -> MUST return false
+      const survivingNext: RunState = {
+        ...prevState,
+        party: {
+          ...prevState.party,
+          members: [{ ...lead, shield: lead.shield + (tc.leadShieldDelta ?? 0) }, bench],
+        },
+        battle: {
+          ...battle,
+          enemies: [{ ...enemy, hostility: enemy.hostility + (tc.enemyHostilityDelta ?? 0) }],
+        },
+      };
+      expect(
+        didActiveSkillExecute(eotEvents, lead.uid, enemyUids, prevState, survivingNext),
+        `${tc.label}: surviving EOT-passive-only must return false`,
+      ).toBe(false);
+
+      // (b) EOT-passive-only followed by EOT faint -> MUST return false
+      const faintNext: RunState = {
+        ...prevState,
+        party: {
+          ...prevState.party,
+          activeIndex: 1,
+          members: [{ ...lead, hp: 0, shield: 0 }, bench],
+        },
+        battle: {
+          ...battle,
+          turn: 2,
+          enemies: [{ ...enemy, hostility: enemy.hostility + (tc.enemyHostilityDelta ?? 0) }],
+        },
+      };
+      const faintEvents: readonly SimEvent[] = [
+        ...eotEvents,
+        {
+          type: 'attack_resolved',
+          actorUid: enemy.uid,
+          targetUid: lead.uid,
+          skillId: 'seal_flutter',
+          damage: 46,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: tc.leadShieldDelta ?? 0,
+        },
+        ...(tc.leadShieldDelta ? [{ type: 'shield_broken' as const, targetUid: lead.uid }] : []),
+        { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+        { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+      ];
+      expect(
+        didActiveSkillExecute(faintEvents, lead.uid, enemyUids, prevState, faintNext),
+        `${tc.label}: EOT-passive-only + EOT KO must return false`,
+      ).toBe(false);
+    }
+  });
+
+  it('[860338e7 P1-2c] does not swallow active corrode status_applied capping enemy at 99 stacks before EOT corrode_seep in didActiveSkillExecute', () => {
+    const baseRun = createRun(20261227, {
+      starterParty: [{ speciesId: 'corrode_abyss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const lead: CreatureInstance = {
+      ...baseRun.party.members[0]!,
+      uid: 'ally_abyss_99',
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      spd: 10,
+      charge: 1,
+      statuses: [],
+    };
+    const bench: CreatureInstance = {
+      ...baseRun.party.members[1]!,
+      uid: 'ally_bench_99',
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      spd: 5,
+      charge: 0,
+      statuses: [],
+    };
+    const makeEnemy = (uid: string, corrodeStacks: number): CreatureInstance => ({
+      uid,
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 2,
+      hp: 200,
+      maxHp: 200,
+      shield: 20,
+      atk: 20,
+      def: 10,
+      spd: 5,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: corrodeStacks > 0 ? [{ id: 'corrode', stacks: corrodeStacks, duration: 0 }] : [],
+    });
+
+    const makeState = (enemy: CreatureInstance): RunState => ({
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [lead, bench] },
+      battle: {
+        turn: 1,
+        encounterId: `enc-860338e7-p1-2c-${enemy.uid}`,
+        enemies: [enemy],
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: enemy.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 30,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+      },
+    });
+
+    // (1) Enemy at 98 corrode stacks: active skill with real cooldown delta caps 98 -> 99 before corrode_seep -> true!
+    const enemy98 = makeEnemy('enemy_bench_corrode_98', 98);
+    const prevState98 = makeState(enemy98);
+    const nextState98Active: RunState = {
+      ...prevState98,
+      party: { ...prevState98.party, activeIndex: 1, members: [{ ...lead, hp: 0 }, bench] },
+      battle: {
+        ...prevState98.battle!,
+        skillCooldowns: { [`${lead.uid}:corrode_distill`]: 2 },
+      },
+    };
+    const nextState98ZeroDelta: RunState = {
+      ...prevState98,
+      party: { ...prevState98.party, activeIndex: 1, members: [{ ...lead, hp: 0 }, bench] },
+    };
+    const events98: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: enemy98.uid, statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: lead.uid,
+        targetUid: enemy98.uid,
+        skillId: 'corrode_seep',
+        damage: 0,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 4,
+      },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(events98, lead.uid, new Set([enemy98.uid]), prevState98, nextState98Active),
+      '98->99 active skill with cooldown delta before corrode_seep MUST return true',
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(events98, lead.uid, new Set([enemy98.uid]), prevState98, nextState98ZeroDelta),
+      '[860338e7 G2-R2 P1-2] 98->99 pure EOT corrode_seep with zero active state delta MUST return false',
+    ).toBe(false);
+
+    // (2) Negative contrast: uncapped enemy (prevCorrode = 5, 5 + 1 < 99) -> corrode_seep pre-attack status STILL returns false!
+    const enemy5 = makeEnemy('enemy_bench_corrode_5', 5);
+    const prevState5 = makeState(enemy5);
+    const nextState5: RunState = {
+      ...prevState5,
+      party: { ...prevState5.party, activeIndex: 1, members: [{ ...lead, hp: 0 }, bench] },
+    };
+    const events5: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: enemy5.uid, statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: lead.uid,
+        targetUid: enemy5.uid,
+        skillId: 'corrode_seep',
+        damage: 0,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 4,
+      },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(events5, lead.uid, new Set([enemy5.uid]), prevState5, nextState5),
+      'uncapped 5->6 corrode_seep pre-attack status MUST still return false',
+    ).toBe(false);
+  });
+
+  it('[860338e7 P1-4a] enforces explicit enemyUids whitelist when prevState/nextState party.members is empty or has no valid non-empty uid', () => {
+    const baseRun = createRun(20261228, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const enemyUids = new Set(['enemy_only_listed']);
+    const unlistedBenchEvents: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: 'bench_ally_unlisted', statusId: 'seal', stacks: 2 },
+      { type: 'weakness_applied', targetUid: 'bench_ally_unlisted', stacks: 1, totalWeakness: 1 },
+      { type: 'shield_broken', targetUid: 'bench_ally_unlisted' },
+      { type: 'unit_fainted', uid: 'lead_ally', side: 'player' },
+    ];
+
+    const malformedRosters: ReadonlyArray<{
+      readonly label: string;
+      readonly members: unknown[];
+    }> = [
+      { label: 'empty []', members: [] },
+      { label: 'sparse [null]', members: [null] },
+      { label: 'empty uid string', members: [{ uid: '' }] },
+      { label: 'whitespace uid string', members: [{ uid: '   ' }] },
+    ];
+
+    for (const tc of malformedRosters) {
+      const partialState = {
+        ...baseRun,
+        party: { ...baseRun.party, members: tc.members as unknown as readonly CreatureInstance[] },
+      } as RunState;
+      expect(
+        didActiveSkillExecute(
+          unlistedBenchEvents,
+          'lead_ally',
+          enemyUids,
+          partialState,
+          partialState,
+        ),
+        `${tc.label} party.members must NOT bypass explicit enemyUids whitelist`,
+      ).toBe(false);
+    }
+  });
+
+  it('[860338e7 P2-2] validates real createRun + step() combat turns (seal_stele, seal_ink, corrode_abyss 98->99) and 20-run deterministic reportHash', () => {
+    const makeRealBattle = (
+      starterSpeciesIds: readonly string[],
+      leadOverrides: Partial<CreatureInstance>,
+      benchOverrides: Partial<CreatureInstance>,
+      enemyOverrides: Partial<CreatureInstance>,
+    ): RunState => {
+      const run = createRun(20261229, {
+        starterParty: starterSpeciesIds.map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+      });
+      const lead: CreatureInstance = { ...run.party.members[0]!, ...leadOverrides };
+      const bench: CreatureInstance = { ...run.party.members[1]!, ...benchOverrides };
+      const enemy: CreatureInstance = {
+        uid: 'enemy_real_bench_p2_2',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'front',
+        level: 2,
+        hp: 200,
+        maxHp: 200,
+        shield: 0,
+        atk: 80,
+        def: 10,
+        spd: 99,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 30,
+        skillIds: ['seal_pin'],
+        affixes: [],
+        statuses: [],
+        ...enemyOverrides,
+      };
+      return {
+        ...run,
+        phase: 'battle',
+        relics: [],
+        party: { ...run.party, activeIndex: 0, members: [lead, bench] },
+        battle: {
+          turn: 1,
+          encounterId: `enc-real-p2-2-${starterSpeciesIds[0]}`,
+          enemies: [enemy],
+          enemyIntents: [],
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: enemy.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: enemy.hostility,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          awaitingAction: 'player',
+          isBoss: false,
+        },
+      };
+    };
+
+    // (1) Real step(): seal_stele (seal_rebound) surviving failed switch_active -> didActiveSkillExecute === false; real seal_bulwark -> true
+    const steleState = makeRealBattle(
+      ['seal_stele', 'corrode_moss'],
+      { hp: 80, maxHp: 104, shield: 0, spd: 8, charge: 0 },
+      { hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 },
+      { uid: 'enemy_bench_real_stele', skillIds: ['seal_pin'], spd: 99, atk: 80 },
+    );
+    const steleLead = steleState.party.members[0]!;
+    const afterSteleFailSwitch = step(steleState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      afterSteleFailSwitch.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.statusId === 'seal' && e.stacks === 1,
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        afterSteleFailSwitch.lastEvents,
+        steleLead.uid,
+        new Set(['enemy_bench_real_stele']),
+        steleState,
+        afterSteleFailSwitch,
+      ),
+      'real step() seal_stele failed switch_active (seal_rebound only) must return false',
+    ).toBe(false);
+    const afterSteleBulwark = step(
+      steleState,
+      { type: 'use_skill', skillIndex: steleLead.skillIds.indexOf('seal_bulwark'), targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      didActiveSkillExecute(
+        afterSteleBulwark.lastEvents,
+        steleLead.uid,
+        new Set(['enemy_bench_real_stele']),
+        steleState,
+        afterSteleBulwark,
+      ),
+      'real step() seal_stele casting seal_bulwark must return true',
+    ).toBe(true);
+
+    // (2) Real step(): seal_ink (uni_ink_mist) surviving failed switch_active -> false; real seal_scroll -> true
+    const inkState = makeRealBattle(
+      ['seal_ink', 'corrode_moss'],
+      { hp: 40, maxHp: 90, shield: 0, spd: 10, charge: 1 },
+      { hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 },
+      { uid: 'enemy_bench_real_ink', skillIds: ['seal_pin'], spd: 99, atk: 80 },
+    );
+    const inkLead = inkState.party.members[0]!;
+    const afterInkFailSwitch = step(inkState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      afterInkFailSwitch.lastEvents.some(
+        (e) => e.type === 'heal_resolved' && e.actorUid === inkLead.uid,
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        afterInkFailSwitch.lastEvents,
+        inkLead.uid,
+        new Set(['enemy_bench_real_ink']),
+        inkState,
+        afterInkFailSwitch,
+      ),
+      'real step() seal_ink failed switch_active (uni_ink_mist only) must return false',
+    ).toBe(false);
+    const afterInkScroll = step(
+      inkState,
+      { type: 'use_skill', skillIndex: inkLead.skillIds.indexOf('seal_scroll'), targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      didActiveSkillExecute(
+        afterInkScroll.lastEvents,
+        inkLead.uid,
+        new Set(['enemy_bench_real_ink']),
+        inkState,
+        afterInkScroll,
+      ),
+      'real step() seal_ink casting seal_scroll must return true',
+    ).toBe(true);
+
+    // (3) Real step(): corrode_abyss casting corrode_distill at 98->99 corrode stacks immediately before EOT corrode_seep -> true
+    const abyssState = makeRealBattle(
+      ['corrode_abyss', 'corrode_moss'],
+      {
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 16,
+        charge: 1,
+        skillIds: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+      },
+      { hp: 50, maxHp: 50, shield: 0, spd: 5, charge: 0 },
+      {
+        uid: 'enemy_bench_real_abyss_98',
+        speciesId: 'echo_well',
+        skillIds: ['echo_lullaby'],
+        hp: 500,
+        maxHp: 500,
+        shield: 50,
+        spd: 5,
+        atk: 10,
+        statuses: [{ id: 'corrode', stacks: 98, duration: 0 }],
+      },
+    );
+    const abyssLead = abyssState.party.members[0]!;
+    const afterAbyss98 = step(
+      abyssState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const seepIdx = afterAbyss98.lastEvents.findIndex(
+      (e) => e.type === 'attack_resolved' && e.actorUid === abyssLead.uid && e.skillId === 'corrode_seep',
+    );
+    expect(seepIdx).toBeGreaterThan(0);
+    expect(
+      didActiveSkillExecute(
+        afterAbyss98.lastEvents,
+        abyssLead.uid,
+        new Set(['enemy_bench_real_abyss_98']),
+        abyssState,
+        afterAbyss98,
+      ),
+      'real step() corrode_abyss 98->99 corrode_distill + corrode_seep must return true',
+    ).toBe(true);
+
+    // (3b) [860338e7 G2-R2 P1-2] Real step() failed switch_active at 98 corrode -> EOT corrode_seep 98->99 -> MUST return false!
+    const abyssFailedSwitchState = makeRealBattle(
+      ['corrode_abyss', 'corrode_moss'],
+      {
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+        charge: 0,
+        skillIds: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+      },
+      { hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 },
+      {
+        uid: 'enemy_bench_real_switch_98',
+        speciesId: 'seal_stele',
+        skillIds: ['seal_pin'],
+        hp: 500,
+        maxHp: 500,
+        shield: 50,
+        spd: 30,
+        atk: 50,
+        statuses: [{ id: 'corrode', stacks: 98, duration: 0 }],
+      },
+    );
+    const abyssSwitchLead = abyssFailedSwitchState.party.members[0]!;
+    const afterBenchSwitch98 = step(
+      abyssFailedSwitchState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(
+      didActiveSkillExecute(
+        afterBenchSwitch98.lastEvents,
+        abyssSwitchLead.uid,
+        new Set(['enemy_bench_real_switch_98']),
+        abyssFailedSwitchState,
+        afterBenchSwitch98,
+      ),
+      '[860338e7 G2-R2 P1-2] real step() failed switch_active at 98 corrode must return false',
+    ).toBe(false);
+
+    // (3c) [860338e7 G2-R2 P1-1] Real step() with clan status-bonus relics (relic_corrode_censer, relic_seal_shackle, relic_bone_flute) on failed switch_active -> MUST return false!
+    const relicCases = [
+      {
+        relicId: 'relic_corrode_censer',
+        party: ['corrode_abyss', 'corrode_moss'] as readonly [string, string],
+        skills: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+      },
+      {
+        relicId: 'relic_seal_shackle',
+        party: ['seal_stele', 'corrode_moss'] as readonly [string, string],
+        skills: ['seal_pin', 'seal_bulwark', 'seal_rebound'],
+      },
+      {
+        relicId: 'relic_bone_flute',
+        party: ['echo_xiao', 'corrode_moss'] as readonly [string, string],
+        skills: ['echo_strike', 'echo_lullaby', 'echo_xiao_lull'],
+      },
+    ];
+    for (const rc of relicCases) {
+      const baseB = makeRealBattle(
+        rc.party,
+        { hp: 100, maxHp: 100, shield: 0, spd: 5, charge: 0, skillIds: rc.skills },
+        { hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 },
+        {
+          uid: `enemy_bench_relic_${rc.relicId}`,
+          speciesId: 'seal_stele',
+          skillIds: ['seal_pin'],
+          hp: 500,
+          maxHp: 500,
+          shield: 50,
+          spd: 30,
+          atk: 50,
+          statuses: [],
+        },
+      );
+      const relicBattle: RunState = {
+        ...baseB,
+        relics: [{ id: rc.relicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      };
+      const rLead = relicBattle.party.members[0]!;
+      const rAfter = step(relicBattle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(
+        didActiveSkillExecute(
+          rAfter.lastEvents,
+          rLead.uid,
+          new Set([`enemy_bench_relic_${rc.relicId}`]),
+          relicBattle,
+          rAfter,
+        ),
+        `[860338e7 G2-R2 P1-1] real step() failed switch_active with ${rc.relicId} must return false`,
+      ).toBe(false);
+    }
+
+    // (3d) [860338e7 G2-R2 P2-1] 2/3-arg didActiveSkillExecute (omitting prevState/nextState) for self-shield/buff active skill + enemy corrode status_damage MUST return true!
+    const selfBuffPlusEnemyDot: readonly SimEvent[] = [
+      {
+        type: 'status_damage',
+        targetUid: 'enemy_dot_p2_1',
+        statusId: 'corrode',
+        damage: 5,
+        blockedByShield: 0,
+        remainingHp: 195,
+        stacks: 1,
+      },
+    ];
+    expect(
+      didActiveSkillExecute(selfBuffPlusEnemyDot, 'ally_lead_p2_1'),
+      '[860338e7 G2-R2 P2-1] 2-arg didActiveSkillExecute for self-shield/buff + enemy status_damage must return true',
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(selfBuffPlusEnemyDot, 'ally_lead_p2_1', new Set(['enemy_dot_p2_1'])),
+      '[860338e7 G2-R2 P2-1] 3-arg didActiveSkillExecute for self-shield/buff + enemy status_damage must return true',
+    ).toBe(true);
+
+    // (4) Deterministic 20-run benchmark reportHash parity across two independent runs
+    const run20A = runNoviceFunnelBenchmark({ runs: 20, seedStart: DEFAULT_SEED_START });
+    const run20B = runNoviceFunnelBenchmark({ runs: 20, seedStart: DEFAULT_SEED_START });
+    expect(run20A.reportHash).toMatch(HEX8_RE);
+    expect(run20A.reportHash).toBe(run20B.reportHash);
+    expect(run20A).toEqual(run20B);
+  });
 });
