@@ -150,6 +150,13 @@ const FONT_MONO = '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, 
 const FONT_CALLOUT_NUM = `${FONT_MONO}, ${FONT_SANS}`;
 const BOSS_BADGE_FONT = `700 14px ${FONT_SERIF}`;
 const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
+const CALLOUT_BANNER_BG_FILL = withAlpha(PALETTE.bgAbyss, 0.84);
+const CALLOUT_PILL_BG_MINOR_FILL = withAlpha(PALETTE.bgAbyss, 0.92);
+const CALLOUT_PILL_BG_MAJOR_FILL = withAlpha(PALETTE.bgAbyss, 0.78);
+const CALLOUT_MINOR_RIM_STROKE = withAlpha(PALETTE.borderSubtle, 0.45);
+const CALLOUT_DISADV_CLIMAX_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.48);
+const CALLOUT_DISADV_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.42);
+const CALLOUT_EMBLEM_BACKING_FILL = withAlpha(PALETTE.inkDeep, 0.88);
 
 const BIND_CONVERGE_MS = 420;
 const BIND_DISSOLVE_HOLD_TOTAL_MS = 880;
@@ -398,6 +405,22 @@ interface FloatingCallout {
   cachedText?: string;
   cachedFont?: string;
   cachedCtx?: CanvasRenderingContext2D;
+  cachedRimStroke?: string;
+  cachedRimColor?: string;
+  cachedRimAlpha?: number;
+  cachedMinorAccentStroke?: string;
+  cachedMinorAccentColor?: string;
+}
+
+interface CalloutDrawBatch {
+  useTransformReset: boolean;
+  baseA: number; baseB: number; baseC: number;
+  baseD: number; baseE: number; baseF: number;
+  baseLineCap: CanvasLineCap;
+  baseMiterLimit: number;
+  drawnCount: number;
+  activeFont: string | null;
+  activeGlobalAlpha: number;
 }
 
 interface CameraShake {
@@ -1583,6 +1606,10 @@ export class BattleVfxDirector {
     alpha: 1,
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly calloutDrawBatch: CalloutDrawBatch = {
+    useTransformReset: false, baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
+    baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0, activeFont: null, activeGlobalAlpha: Number.NaN,
+  };
   private readonly pendingBindClearTimers: PendingBindClear[] = [];
 
   private readonly stageEffects: StageEffect[] = [];
@@ -4253,10 +4280,72 @@ export class BattleVfxDirector {
         ) {
           this.enforceVisibleCalloutBudget();
         }
-        for (let i = 0; i < this.callouts.length; i++) {
-          const callout = this.callouts[i];
-          if (callout !== undefined && callout.ageMs >= 0) {
-            this.drawCallout(ctx, callout, width, height);
+        const calloutCount = this.callouts.length;
+        if (calloutCount > 0) {
+          let hasBossIntro = false;
+          for (let i = 0; i < this.stageEffects.length; i++) {
+            const effect = this.stageEffects[i];
+            if (effect !== undefined && effect.ageMs >= 0 && effect.kind === 'boss_intro') {
+              hasBossIntro = true;
+              break;
+            }
+          }
+          const batch = this.calloutDrawBatch;
+          let useTransformReset = false;
+          if (typeof ctx.getTransform === 'function' && typeof ctx.setTransform === 'function') {
+            try {
+              const m = ctx.getTransform();
+              if (
+                m != null &&
+                Number.isFinite(m.a) && Number.isFinite(m.b) && Number.isFinite(m.c) &&
+                Number.isFinite(m.d) && Number.isFinite(m.e) && Number.isFinite(m.f)
+              ) {
+                batch.baseA = m.a; batch.baseB = m.b; batch.baseC = m.c;
+                batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
+                useTransformReset = true;
+              }
+            } catch {
+              useTransformReset = false;
+            }
+          }
+          batch.useTransformReset = useTransformReset;
+          batch.drawnCount = 0;
+          batch.activeFont = null;
+          batch.activeGlobalAlpha = Number.NaN;
+          if (useTransformReset) {
+            const lc = ctx.lineCap;
+            batch.baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
+            const ml = ctx.miterLimit;
+            batch.baseMiterLimit = typeof ml === 'number' && Number.isFinite(ml) && ml > 0 ? ml : 10;
+          }
+          const isolateBatchForBoss = useTransformReset && hasBossIntro;
+          if (isolateBatchForBoss) ctx.save();
+          try {
+            for (let i = 0; i < calloutCount; i++) {
+              const callout = this.callouts[i];
+              if (callout === undefined || !(callout.ageMs >= 0)) continue;
+              if (!useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
+                if (batch.drawnCount === 0) {
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                }
+                if (batch.activeFont !== callout.font) {
+                  ctx.font = callout.font;
+                  batch.activeFont = callout.font;
+                }
+                ctx.save();
+                try {
+                  this.drawCallout(ctx, callout, width, height, batch);
+                } finally {
+                  ctx.restore();
+                }
+              } else {
+                this.drawCallout(ctx, callout, width, height, batch);
+              }
+            }
+          } finally {
+            batch.activeFont = null;
+            if (isolateBatchForBoss) ctx.restore();
           }
         }
 
@@ -12678,6 +12767,7 @@ export class BattleVfxDirector {
     callout: FloatingCallout,
     width: number,
     height: number,
+    batch: CalloutDrawBatch,
   ): void {
     const age = callout.ageMs;
     const total = callout.durationMs;
@@ -12807,11 +12897,26 @@ export class BattleVfxDirector {
       : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.font = font;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    if (batch.drawnCount === 0) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+    }
+    if (batch.activeFont !== font) {
+      ctx.font = font;
+      batch.activeFont = font;
+    }
+    if (batch.useTransformReset) {
+      if (batch.drawnCount > 0) {
+        ctx.setTransform(batch.baseA, batch.baseB, batch.baseC, batch.baseD, batch.baseE, batch.baseF);
+      }
+      if (batch.activeGlobalAlpha !== alpha) {
+        ctx.globalAlpha = alpha;
+        batch.activeGlobalAlpha = alpha;
+      }
+    } else {
+      ctx.globalAlpha = alpha;
+    }
+    batch.drawnCount += 1;
 
     let textW = callout.cachedTextWidth;
     if (
@@ -12860,7 +12965,7 @@ export class BattleVfxDirector {
     if (callout.banner) {
       const boxW = textW + padX * 2;
       const boxH = fontSize + 14;
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.84);
+      ctx.fillStyle = CALLOUT_BANNER_BG_FILL;
       ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
       ctx.fillStyle = PALETTE.amberPrimary;
       ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
@@ -12879,37 +12984,52 @@ export class BattleVfxDirector {
         // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
         ctx.globalAlpha = clamp(alpha * 1.62, 0, 0.94);
       }
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, isMinor ? 0.92 : 0.78);
+      ctx.fillStyle = isMinor ? CALLOUT_PILL_BG_MINOR_FILL : CALLOUT_PILL_BG_MAJOR_FILL;
       if (hasPathOps && typeof ctx.fill === 'function') {
         traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
         ctx.fill();
         if (typeof ctx.stroke === 'function') {
-          const rimColor = isMinor
-            ? PALETTE.borderSubtle
-            : callout.effectiveness === 'disadvantage'
-              ? PALETTE.elMetal
-              : callout.color;
-          const rimAlpha = isMinor
-            ? 0.45
-            : isClimaxPop || isAdvantagePop
-              ? 0.48
-              : callout.effectiveness === 'disadvantage'
-                ? 0.42
-                : 0.34;
+          let rimStroke: string;
+          if (isMinor) {
+            rimStroke = CALLOUT_MINOR_RIM_STROKE;
+          } else if (callout.effectiveness === 'disadvantage') {
+            rimStroke = isClimaxPop || isAdvantagePop ? CALLOUT_DISADV_CLIMAX_RIM_STROKE : CALLOUT_DISADV_RIM_STROKE;
+          } else {
+            const rimColor = callout.color;
+            const rimAlpha = isClimaxPop || isAdvantagePop ? 0.48 : 0.34;
+            if (callout.cachedRimStroke !== undefined && callout.cachedRimColor === rimColor && callout.cachedRimAlpha === rimAlpha) {
+              rimStroke = callout.cachedRimStroke;
+            } else {
+              rimStroke = withAlpha(rimColor, rimAlpha);
+              callout.cachedRimStroke = rimStroke;
+              callout.cachedRimColor = rimColor;
+              callout.cachedRimAlpha = rimAlpha;
+            }
+          }
+          if (batch.useTransformReset && batch.drawnCount > 1) {
+            ctx.lineCap = batch.baseLineCap;
+            ctx.miterLimit = batch.baseMiterLimit;
+          }
           ctx.lineJoin = 'miter';
-          ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
+          ctx.strokeStyle = rimStroke;
           ctx.lineWidth = pillRimW;
           ctx.stroke();
           if (isMinor) {
             const insetX = Math.max(0, pillHalfW - pillChamfer);
             const insetY = Math.max(0, pillHalfH - 0.5);
+            let minorAccentStroke = callout.cachedMinorAccentStroke;
+            if (minorAccentStroke === undefined || callout.cachedMinorAccentColor !== callout.color) {
+              minorAccentStroke = withAlpha(callout.color, 0.64);
+              callout.cachedMinorAccentStroke = minorAccentStroke;
+              callout.cachedMinorAccentColor = callout.color;
+            }
             ctx.lineCap = 'butt';
             ctx.beginPath();
             ctx.moveTo(-insetX, -insetY);
             ctx.lineTo(insetX, -insetY);
             ctx.moveTo(-insetX, insetY);
             ctx.lineTo(insetX, insetY);
-            ctx.strokeStyle = withAlpha(callout.color, 0.64);
+            ctx.strokeStyle = minorAccentStroke;
             ctx.lineWidth = pillRimW;
             ctx.stroke();
           }
@@ -12932,7 +13052,7 @@ export class BattleVfxDirector {
       // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
       ctx.beginPath();
       ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+      ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
       ctx.fill();
 
       drawElementEmblem(
@@ -12948,7 +13068,5 @@ export class BattleVfxDirector {
     } else {
       drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
     }
-
-    ctx.restore();
   }
 }
