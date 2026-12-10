@@ -62,7 +62,9 @@ import type { BattleView } from '../../src/ui/viewModel';
 import {
   LOW_HZ_NON_COMPARABLE_TAG,
   SHOTS_ON_NON_COMPARABLE_TAG,
+  effectiveHzFromMedianMs,
   isLowHzFramePacing,
+  isLowHzMedianMs,
   resolveEffectiveMeasuredHz,
   type CdpPage,
 } from '../../tools/playtest/cdp';
@@ -75,6 +77,8 @@ import {
   pausePerfRecording,
   resetPerfBuffers,
   resumePerfRecordingWithStatus,
+  type AttributedLongTaskEvent,
+  type AttributedSlowFrameEvent,
   type BaseCampSnapshot,
   type DomSnapshot,
   type FramePacingSummary,
@@ -97,6 +101,7 @@ import {
   collectCampaignHzSamples,
   collectSuiteHzSamples,
   formatFramePacingLine,
+  formatPerfAttributionLines,
   formatPlaythroughIntegrityLine,
   formatReloadSegmentsLine,
   formatWalkBurstHeaderLine,
@@ -171,7 +176,9 @@ function mkUnit(
 interface ControlledProbeEnv {
   readonly page: CdpPage;
   readonly tickRaf: (deltaMs: number, tsOverride?: number) => void;
-  readonly emitLongTask: (startTime: number, duration: number) => void;
+  readonly emitLongTask: (startTime: number, duration: number, name?: string) => void;
+  readonly dispatchKeydown: (event: { readonly code?: string; readonly key?: string }) => void;
+  readonly getListenerRegistrations: () => ReadonlyArray<{ readonly type: string; readonly options: unknown }>;
   readonly advanceNow: (ms: number) => void;
   readonly getNow: () => number;
   readonly getTelemetry: () => {
@@ -189,6 +196,8 @@ interface ControlledProbeEnv {
 
 function installControlledProbeEnv(options?: {
   readonly querySelector?: (selector: string) => unknown;
+  readonly querySelectorAll?: (selector: string) => unknown[];
+  readonly getComputedStyle?: (el: unknown) => unknown;
 }): ControlledProbeEnv {
   const g = globalThis as Record<string, unknown>;
   const prevWin = g.window;
@@ -201,6 +210,8 @@ function installControlledProbeEnv(options?: {
   let rafQueue: Array<(ts: number) => void> = [];
   let ltCallback: ((list: { getEntries: () => Array<{ startTime: number; duration: number; name?: string }> }) => void) | null =
     null;
+  const keydownListeners: Array<(ev: unknown) => void> = [];
+  const listenerRegistrations: Array<{ readonly type: string; readonly options: unknown }> = [];
 
   class FakePerformanceObserver {
     private readonly cb: (list: { getEntries: () => Array<{ startTime: number; duration: number; name?: string }> }) => void;
@@ -216,7 +227,7 @@ function installControlledProbeEnv(options?: {
 
   const fakeDoc = {
     querySelector: options?.querySelector ?? (() => null),
-    querySelectorAll: () => [],
+    querySelectorAll: options?.querySelectorAll ?? (() => []),
   };
   const fakePerf = { now: () => nowMs };
   const fakeRaf = (cb: (ts: number) => void): number => {
@@ -228,8 +239,14 @@ function installControlledProbeEnv(options?: {
     performance: fakePerf,
     requestAnimationFrame: fakeRaf,
     PerformanceObserver: FakePerformanceObserver,
-    addEventListener: () => {},
+    addEventListener: (type: string, cb: (ev: unknown) => void, opts?: unknown) => {
+      listenerRegistrations.push({ type, options: opts });
+      if (type === 'keydown') {
+        keydownListeners.push(cb);
+      }
+    },
     removeEventListener: () => {},
+    ...(options?.getComputedStyle !== undefined ? { getComputedStyle: options.getComputedStyle } : {}),
   };
 
   g.window = fakeWin;
@@ -270,11 +287,17 @@ function installControlledProbeEnv(options?: {
         cb(ts);
       }
     },
-    emitLongTask(startTime: number, duration: number) {
+    emitLongTask(startTime: number, duration: number, name = 'self') {
       if (ltCallback) {
-        ltCallback({ getEntries: () => [{ startTime, duration, name: 'self' }] });
+        ltCallback({ getEntries: () => [{ startTime, duration, name }] });
       }
     },
+    dispatchKeydown(event: { readonly code?: string; readonly key?: string }) {
+      for (const listener of keydownListeners) {
+        listener(event);
+      }
+    },
+    getListenerRegistrations: () => listenerRegistrations,
     advanceNow(ms: number) {
       nowMs += ms;
     },
@@ -4412,5 +4435,554 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         ],
       }),
     ).toBe(false);
+  });
+
+  it('R19-A (#19): cdp medianMs>2000 1Hz stall clamp + zero-reflow LongTask/slow-frame per-floor/screen/key/whisper attribution + battle wipe + queued-observer key ring + 16-event cap + multi-segment merge + human formatter', async () => {
+    vi.useFakeTimers();
+
+    // (1) e996caef Finding #4 + f8dcbd44 P2: catastrophic medianMs > 2000 stalls MUST clamp to 1Hz (NOT 0Hz, and NEVER fall back to reported 60Hz)
+    expect(effectiveHzFromMedianMs(2500)).toBe(1);
+    expect(effectiveHzFromMedianMs(2001)).toBe(1);
+    expect(effectiveHzFromMedianMs(0)).toBe(0);
+    expect(effectiveHzFromMedianMs(-5)).toBe(0);
+    expect(effectiveHzFromMedianMs(Number.NaN)).toBe(0);
+    expect(isLowHzMedianMs(2500)).toBe(true);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 2500, effectiveHz: 60 })).toBe(1);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 2001, effectiveHz: 60 })).toBe(1);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 2000, effectiveHz: 60 })).toBe(1);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 1000, effectiveHz: 60 })).toBe(1);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 0, effectiveHz: 60 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: undefined, effectiveHz: 60 })).toBe(60);
+    expect(isLowHzFramePacing({ medianMs: 2500, effectiveHz: 60 })).toBe(true);
+    expect(isLowHzFramePacing({ medianMs: 2500, effectiveHz: 30 })).toBe(true);
+    // Downstream canonical 60Hz battle-entry gate MUST catch a 2500ms/frame stall even when segmentEffectiveHz is 60
+    const stalledBattleErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'seed42-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [
+            {
+              battleIndex: 1,
+              floor: 1,
+              isBoss: false,
+              speciesId: 'seal_ink',
+              expectedTotalMs: 900,
+              expectedInputUnlockMs: 500,
+              hudVisibleMs: 420,
+              entranceDurationMs: 850,
+              frameCount: 20,
+              medianMs: 2500,
+              maxFrameMs: 2500,
+              p95FrameMs: 2500,
+              droppedFramesVsMedian: 0,
+              maxExcessOverMedianMs: 0,
+              framesOver20ms: 20,
+              framesOver33ms: 20,
+              framesOver50ms: 20,
+              longTasksCount: 0,
+              longTasksMaxMs: 0,
+              segmentMedianMs: 16.7,
+              segmentEffectiveHz: 60,
+            },
+          ],
+        },
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(stalledBattleErrs.some((e) => e.includes('canonical 60Hz degraded to 1Hz'))).toBe(true);
+
+    // (2) Mock DOM with layout-reflow traps on EVERY geometry getter + getComputedStyle
+    let reflowReads = 0;
+    let domQueryCalls = 0;
+    const trapReflow = (el: Record<string, unknown>): Record<string, unknown> => {
+      for (const prop of [
+        'offsetWidth',
+        'offsetHeight',
+        'clientWidth',
+        'clientHeight',
+        'scrollWidth',
+        'scrollHeight',
+      ] as const) {
+        Object.defineProperty(el, prop, {
+          get() {
+            reflowReads += 1;
+            return 100;
+          },
+        });
+      }
+      el.getBoundingClientRect = () => {
+        reflowReads += 1;
+        return { width: 100, height: 24, top: 0, left: 0, right: 100, bottom: 24 };
+      };
+      return el;
+    };
+
+    let activeScreen:
+      | 'explore'
+      | 'battle'
+      | 'battle-wipe'
+      | 'codex'
+      | 'chronicle'
+      | 'shrine'
+      | 'shrine-hidden-ancestor' = 'explore';
+    const floorEl = trapReflow({
+      hidden: false,
+      textContent: '第 4/5 层',
+      closest: () => null,
+    });
+    const stepPill = trapReflow({
+      hidden: false,
+      closest: () => null,
+      querySelector: (sel: string) => {
+        if (sel === 'span') return trapReflow({ textContent: '步数' });
+        if (sel === 'strong') return trapReflow({ textContent: '217' });
+        return null;
+      },
+    });
+    const whisperEl = trapReflow({
+      hidden: false,
+      textContent: '  #217   已下探至   4F  ',
+      closest: () => null,
+    });
+    const bindingBarEl = trapReflow({
+      hidden: false,
+      closest: () => null,
+    });
+    const hiddenBindingBarEl = trapReflow({
+      hidden: true,
+      closest: () => null,
+    });
+    const minimapVisibleEl = trapReflow({
+      hidden: false,
+      closest: () => null,
+    });
+    const minimapHiddenEl = trapReflow({
+      hidden: true,
+      closest: () => null,
+    });
+    const battleTurnEl = trapReflow({
+      hidden: false,
+      textContent: '第 3 回合',
+      closest: () => null,
+    });
+    const shrineBackdropEl = trapReflow({
+      hidden: false,
+      closest: (sel: string) =>
+        activeScreen === 'shrine-hidden-ancestor' && sel === '[hidden]' ? {} : null,
+    });
+    const codexBackdropEl = trapReflow({
+      hidden: false,
+      closest: () => null,
+    });
+    const chronicleBackdropEl = trapReflow({
+      hidden: false,
+      closest: () => null,
+    });
+
+    probeEnv = installControlledProbeEnv({
+      querySelector: (sel: string) => {
+        domQueryCalls += 1;
+        if (sel === '.nc-floor-badge') return floorEl;
+        if (sel === '.nc-whisper-bar') return whisperEl;
+        if (sel === '.nc-minimap-panel') {
+          return activeScreen === 'battle' || activeScreen === 'battle-wipe'
+            ? minimapHiddenEl
+            : minimapVisibleEl;
+        }
+        if (sel === '.nc-binding-bar') {
+          if (activeScreen === 'battle') return bindingBarEl;
+          if (activeScreen === 'battle-wipe') return hiddenBindingBarEl;
+          return null;
+        }
+        if (sel === '.nc-binding-bar .nc-meta-pill') {
+          return activeScreen === 'battle' ? battleTurnEl : null;
+        }
+        if (sel === '.nc-codex-backdrop') {
+          return activeScreen === 'codex' ? codexBackdropEl : null;
+        }
+        if (sel === '.nc-chronicle-backdrop') {
+          return activeScreen === 'chronicle' ? chronicleBackdropEl : null;
+        }
+        if (sel === '.nc-shrine-backdrop') {
+          return activeScreen === 'shrine' || activeScreen === 'shrine-hidden-ancestor'
+            ? shrineBackdropEl
+            : null;
+        }
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        domQueryCalls += 1;
+        if (sel === '.nc-topbar-left .nc-meta-pill') return [stepPill];
+        return [];
+      },
+      getComputedStyle: () => {
+        reflowReads += 1;
+        return { overflowX: 'hidden', overflowY: 'hidden' };
+      },
+    });
+
+    // Passive keydown listener MUST be registered with { capture: true, passive: true }
+    const passiveKeydownReg = probeEnv
+      .getListenerRegistrations()
+      .find(
+        (r) =>
+          r.type === 'keydown' &&
+          typeof r.options === 'object' &&
+          r.options !== null &&
+          (r.options as { capture?: boolean; passive?: boolean }).capture === true &&
+          (r.options as { capture?: boolean; passive?: boolean }).passive === true,
+      );
+    expect(passiveKeydownReg).toBeDefined();
+
+    // Boot LongTasks and boot >50ms frames BEFORE markGameplayReady MUST perform 0 attribution DOM queries and be excluded!
+    domQueryCalls = 0;
+    reflowReads = 0;
+    probeEnv.tickRaf(16.7);
+    probeEnv.tickRaf(120.0);
+    probeEnv.emitLongTask(probeEnv.getNow() - 80, 75, 'self');
+    expect(domQueryCalls).toBe(0);
+    expect(reflowReads).toBe(0);
+
+    await markGameplayReady(probeEnv.page);
+    // Anchor prevRafTs >= gameplayReadyTs and run 5 normal 16.7ms gameplay frames
+    probeEnv.tickRaf(16.7);
+    domQueryCalls = 0;
+    reflowReads = 0;
+    for (let i = 0; i < 5; i += 1) {
+      probeEnv.tickRaf(16.7);
+    }
+    // Zero hot-path overhead: normal frames perform ZERO DOM queries and ZERO reflow reads
+    expect(domQueryCalls).toBe(0);
+    expect(reflowReads).toBe(0);
+    expect(probeEnv.getTelemetry().framePacing.bootFrames).toBe(1);
+    expect(probeEnv.getTelemetry().framePacing.bootMaxFrameMs).toBe(120);
+    expect(probeEnv.getTelemetry().framePacing.slowFramesOver50ms).toBeUndefined();
+    expect(probeEnv.getTelemetry().longTasks.bootCount).toBe(1);
+    expect(probeEnv.getTelemetry().longTasks.gameplayEvents).toBeUndefined();
+
+    // Dispatch passive keydown ArrowRight, advance past LongTask end, then dispatch a LATER keydown KeyJ
+    // BEFORE the queued PerformanceObserver callback delivers the [keyTs+4, keyTs+62] LongTask!
+    // Must attribute to ArrowRight+4ms (NOT FutureKey+0ms, NOT ArrowRight+62ms) AND slow frame startTimeMs = prevRafTs!
+    const slowFrameStartTs = probeEnv.getNow();
+    probeEnv.dispatchKeydown({ code: 'ArrowRight', key: 'ArrowRight' });
+    const keyTs = probeEnv.getNow();
+    probeEnv.advanceNow(66); // now = keyTs + 66 (strictly after LongTask ended at keyTs + 62)
+    probeEnv.dispatchKeydown({ code: 'KeyJ', key: 'j' }); // future key must NOT clobber earlier LongTask!
+    probeEnv.emitLongTask(keyTs + 4, 58, 'self');
+    probeEnv.tickRaf(0.7); // total frame delta = 66 + 0.7 = 66.7ms from slowFrameStartTs
+
+    // Pause perf recording -> paused LongTask (zero DOM queries!) and paused slow frame MUST be excluded!
+    await pausePerfRecording(probeEnv.page);
+    const pauseStart = probeEnv.getNow();
+    const queriesBeforePausedLt = domQueryCalls;
+    probeEnv.advanceNow(77); // PerformanceObserver fires after the [pauseStart+5, pauseStart+77] paused LongTask completes
+    probeEnv.emitLongTask(pauseStart + 5, 72, 'self');
+    expect(domQueryCalls).toBe(queriesBeforePausedLt);
+    probeEnv.tickRaf(18.0); // total paused rAF delta = 77 + 18 = 95.0ms
+    const resumePromise = resumePerfRecordingWithStatus(probeEnv.page, 600);
+    probeEnv.tickRaf(16.7);
+    await expect(resumePromise).resolves.toBe(true);
+
+    // Battle entrance wipe (minimap.hidden === true && bindingBar.hidden === true) -> MUST attribute screen='battle' (battleTurn=null)
+    activeScreen = 'battle-wipe';
+    probeEnv.dispatchKeydown({ code: 'Enter', key: 'Enter' });
+    const wipeKeyTs = probeEnv.getNow();
+    probeEnv.emitLongTask(wipeKeyTs + 1, 53, 'self');
+    probeEnv.tickRaf(54.0);
+
+    // Full battle screen (bindingBar visible + turn pill)
+    activeScreen = 'battle';
+    probeEnv.dispatchKeydown({ code: 'Digit1', key: '1' });
+    const battleKeyTs = probeEnv.getNow();
+    probeEnv.emitLongTask(battleKeyTs + 2, 54, 'self');
+    probeEnv.tickRaf(55.5);
+
+    // Modal backdrop precedence: codex, chronicle, shrine, and ancestor [hidden] guard
+    activeScreen = 'codex';
+    probeEnv.tickRaf(51.5);
+    activeScreen = 'chronicle';
+    probeEnv.tickRaf(51.8);
+    activeScreen = 'shrine';
+    probeEnv.tickRaf(52.0);
+    activeScreen = 'shrine-hidden-ancestor';
+    probeEnv.tickRaf(53.0);
+
+    // ZERO reflow reads even after attributing LongTasks & slow frames!
+    expect(reflowReads).toBe(0);
+
+    const tel = probeEnv.getTelemetry();
+    expect(tel.longTasks.gameplayCount).toBe(3);
+    expect(tel.longTasks.gameplayEvents).toHaveLength(3);
+    expect(tel.longTasks.gameplayEvents![0]).toMatchObject({
+      startTimeMs: Math.round((keyTs + 4) * 100) / 100,
+      durationMs: 58,
+      name: 'self',
+      floor: 4,
+      step: 217,
+      screen: 'explore',
+      lastKey: 'ArrowRight',
+      msSinceLastKey: 4,
+      whisper: '#217 已下探至 4F',
+    });
+    expect(tel.longTasks.gameplayEvents![0]).not.toHaveProperty('battleTurn');
+    expect(tel.longTasks.gameplayEvents![1]).toMatchObject({
+      durationMs: 53,
+      screen: 'battle',
+      battleTurn: null,
+      lastKey: 'Enter',
+      msSinceLastKey: 1,
+    });
+    expect(tel.longTasks.gameplayEvents![2]).toMatchObject({
+      durationMs: 54,
+      screen: 'battle',
+      battleTurn: 3,
+      lastKey: 'Digit1',
+      msSinceLastKey: 2,
+    });
+
+    expect(tel.framePacing.over50ms).toBe(7);
+    expect(tel.framePacing.slowFramesOver50ms).toHaveLength(7);
+    expect(tel.framePacing.slowFramesOver50ms![0]).toMatchObject({
+      startTimeMs: Math.round(slowFrameStartTs * 100) / 100,
+      deltaMs: 66.7,
+      floor: 4,
+      step: 217,
+      screen: 'explore',
+      lastKey: 'KeyJ',
+      msSinceLastKey: 0,
+      whisper: '#217 已下探至 4F',
+    });
+    expect(tel.framePacing.slowFramesOver50ms![1]).toMatchObject({
+      deltaMs: 54,
+      screen: 'battle',
+      battleTurn: null,
+      lastKey: 'Enter',
+    });
+    expect(tel.framePacing.slowFramesOver50ms![2]).toMatchObject({
+      deltaMs: 55.5,
+      screen: 'battle',
+      battleTurn: 3,
+      lastKey: 'Digit1',
+    });
+    expect(tel.framePacing.slowFramesOver50ms![3]!.screen).toBe('codex');
+    expect(tel.framePacing.slowFramesOver50ms![4]!.screen).toBe('chronicle');
+    expect(tel.framePacing.slowFramesOver50ms![5]!.screen).toBe('shrine');
+    expect(tel.framePacing.slowFramesOver50ms![6]!.screen).toBe('explore');
+
+    // (3) Cap at 16 events for both gameplayEvents and slowFramesOver50ms
+    activeScreen = 'explore';
+    for (let i = 0; i < 20; i += 1) {
+      const tNow = probeEnv.getNow();
+      probeEnv.emitLongTask(tNow + 1, 51 + i, 'self');
+      probeEnv.tickRaf(51 + i);
+    }
+    const cappedTel = probeEnv.getTelemetry();
+    expect(cappedTel.longTasks.gameplayCount).toBe(23);
+    expect(cappedTel.longTasks.gameplayEvents).toHaveLength(16);
+    expect(cappedTel.framePacing.over50ms).toBe(27);
+    expect(cappedTel.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(reflowReads).toBe(0);
+
+    // (4) resetPerfBuffers() clears slowFramesOver50ms, longTasks & stale lastKey
+    await resetPerfBuffers(probeEnv.page);
+    const resetTel = probeEnv.getTelemetry();
+    expect(resetTel.framePacing.slowFramesOver50ms).toBeUndefined();
+    expect(resetTel.framePacing.over50ms).toBe(0);
+    expect(resetTel.longTasks.gameplayEvents).toBeUndefined();
+    expect(resetTel.longTasks.gameplayCount).toBe(0);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(16.7);
+    probeEnv.tickRaf(60.0);
+    const postResetSlow = probeEnv.getTelemetry().framePacing.slowFramesOver50ms;
+    expect(postResetSlow).toHaveLength(1);
+    expect(postResetSlow![0]!.lastKey).toBeNull();
+    expect(postResetSlow![0]!.msSinceLastKey).toBeNull();
+
+    // (5) aggregateProbeTelemetry preserves attribution on single-segment AND merges across 2 reload segments (ordered, capped at 16)
+    const mkLtEvent = (idx: number): AttributedLongTaskEvent => ({
+      startTimeMs: 1000 + idx * 100,
+      durationMs: 50 + idx,
+      name: 'self',
+      floor: 4,
+      step: 200 + idx,
+      screen: 'explore',
+      lastKey: 'ArrowRight',
+      msSinceLastKey: 4,
+      whisper: `#${200 + idx} 已下探至 4F`,
+    });
+    const mkSlowFrame = (idx: number): AttributedSlowFrameEvent => ({
+      startTimeMs: 2000 + idx * 100,
+      deltaMs: 60 + idx,
+      floor: 4,
+      step: 200 + idx,
+      screen: 'explore',
+      lastKey: 'ArrowRight',
+      msSinceLastKey: 12,
+      whisper: `#${200 + idx} 已下探至 4F`,
+    });
+    const baseSegFp: FramePacingSummary = {
+      totalFrames: 100,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 70,
+      p95Ms: 17.0,
+      p99Ms: 19.0,
+      over20ms: 10,
+      over33ms: 10,
+      over50ms: 10,
+      droppedFramesVsMedian: 10,
+      maxExcessOverMedianMs: 53.3,
+      bootFrames: 2,
+      bootMaxFrameMs: 16.7,
+    };
+    const baseSegLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 10,
+      gameplayMaxMs: 65,
+      gameplayTotalMs: 550,
+      totalCount: 10,
+      maxDurationMs: 65,
+    };
+    const seg1EventsLt = Array.from({ length: 10 }, (_, i) => mkLtEvent(i + 1));
+    const seg2EventsLt = Array.from({ length: 10 }, (_, i) => mkLtEvent(i + 11));
+    const seg1SlowFrames = Array.from({ length: 10 }, (_, i) => mkSlowFrame(i + 1));
+    const seg2SlowFrames = Array.from({ length: 10 }, (_, i) => mkSlowFrame(i + 11));
+    const seg1: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: { ...baseSegFp, slowFramesOver50ms: seg1SlowFrames },
+      longTasks: { ...baseSegLt, gameplayEvents: seg1EventsLt },
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 61], bootFrameDeltas: [16.7] },
+    };
+    const seg2: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: { ...baseSegFp, slowFramesOver50ms: seg2SlowFrames },
+      longTasks: { ...baseSegLt, gameplayEvents: seg2EventsLt },
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 71], bootFrameDeltas: [16.7] },
+    };
+
+    const singleAgg = aggregateProbeTelemetry([seg1]);
+    expect(singleAgg.longTasks.gameplayEvents).toEqual(seg1EventsLt);
+    expect(singleAgg.framePacing.slowFramesOver50ms).toEqual(seg1SlowFrames);
+
+    const multiAgg = aggregateProbeTelemetry([seg1, seg2]);
+    expect(multiAgg.longTasks.gameplayEvents).toHaveLength(16);
+    expect(multiAgg.longTasks.gameplayEvents!.map((e) => e.step)).toEqual(
+      Array.from({ length: 16 }, (_, i) => 201 + i),
+    );
+    expect(multiAgg.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(multiAgg.framePacing.slowFramesOver50ms!.map((e) => e.step)).toEqual(
+      Array.from({ length: 16 }, (_, i) => 201 + i),
+    );
+
+    // (5b) 4a1b35cd P1: summarizeRawFrames (multi-segment merge) + in-probe summarizeFrames MUST clamp medianMs > 2000 to 1Hz (NOT 0Hz)
+    const stallSegFp: FramePacingSummary = {
+      ...baseSegFp,
+      totalFrames: 2,
+      medianMs: 2500,
+      effectiveHz: 1,
+      maxFrameMs: 2500,
+      p95Ms: 2500,
+      p99Ms: 2500,
+      over20ms: 2,
+      over33ms: 2,
+      over50ms: 2,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0,
+    };
+    const stallSegA: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: stallSegFp,
+      longTasks: { ...baseSegLt, gameplayCount: 0, gameplayMaxMs: 0, gameplayTotalMs: 0, totalCount: 0, maxDurationMs: 0 },
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [2500, 2500], bootFrameDeltas: [] },
+    };
+    const stallSegB: ProbeTelemetrySegment = {
+      ...stallSegA,
+      rawFrames: { gameplayFrameDeltas: [2500, 2500], bootFrameDeltas: [] },
+    };
+    const mergedStall = aggregateProbeTelemetry([stallSegA, stallSegB]);
+    expect(mergedStall.framePacing.medianMs).toBe(2500);
+    expect(mergedStall.framePacing.effectiveHz).toBe(1);
+    const mergedStallBudgetErrs = validateRunPerfBudget(
+      {
+        runLabel: 'r19a-merged-2500ms-stall',
+        framePacing: mergedStall.framePacing,
+        longTasks: mergedStall.longTasks,
+      },
+      undefined,
+      { requireCanonical60Hz: true },
+    );
+    expect(mergedStallBudgetErrs.some((e) => e.includes('canonical 60Hz run degraded to 1Hz'))).toBe(true);
+    expect(mergedStallBudgetErrs.some((e) => e.includes('unmeasured frame pacing'))).toBe(false);
+
+    // In-probe summarizeFrames() at 2500ms/frame also clamps to 1Hz
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(2500);
+    probeEnv.tickRaf(2500);
+    const inProbeStallFp = probeEnv.getTelemetry().framePacing;
+    expect(inProbeStallFp.medianMs).toBe(2500);
+    expect(inProbeStallFp.effectiveHz).toBe(1);
+
+    // (6) formatPerfAttributionLines formats concise attribution lines and returns [] when clean
+    expect(formatPerfAttributionLines({}, {})).toEqual([]);
+    expect(formatPerfAttributionLines({ slowFramesOver50ms: [] }, { gameplayEvents: [] })).toEqual([]);
+    const formatted = formatPerfAttributionLines(
+      {
+        slowFramesOver50ms: [
+          {
+            startTimeMs: 1083.4,
+            deltaMs: 66.7,
+            floor: 4,
+            step: 217,
+            screen: 'explore',
+            lastKey: 'ArrowRight',
+            msSinceLastKey: 12,
+            whisper: '#217 已下探至 4F',
+          },
+        ],
+      },
+      {
+        gameplayEvents: [
+          {
+            startTimeMs: 1054,
+            durationMs: 54,
+            name: 'self',
+            floor: 4,
+            step: 217,
+            screen: 'explore',
+            lastKey: 'ArrowRight',
+            msSinceLastKey: 4,
+            whisper: '#217 已下探至 4F',
+          },
+          {
+            startTimeMs: 2054,
+            durationMs: 58,
+            name: 'self',
+            floor: 5,
+            step: 250,
+            screen: 'battle',
+            battleTurn: 3,
+            lastKey: 'Digit1',
+            msSinceLastKey: 6,
+            whisper: null,
+          },
+        ],
+      },
+    );
+    expect(formatted).toEqual([
+      '  longTaskAttribution: [54ms @ F4 step=217 screen=explore key=ArrowRight+4ms whisper="#217 已下探至 4F"; 58ms @ F5 step=250 screen=battle(T3) key=Digit1+6ms]',
+      '  slowFrameAttribution: [66.7ms @ F4 step=217 screen=explore key=ArrowRight+12ms whisper="#217 已下探至 4F"]',
+    ]);
   });
 });
