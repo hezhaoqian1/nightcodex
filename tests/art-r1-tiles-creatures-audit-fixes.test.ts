@@ -2332,6 +2332,260 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
         expect(vpStub.getSaves()).toBe(0);
         expect(vpStub.getRestores()).toBe(0);
       });
+
+      it('[A9B-2.1] drawPlayerToken and drawPatrolLanternBeacon reject contexts with ellipse that lack scale or translate before ctx.save()', () => {
+        const makeInstrumentedCtx = (omitKeys: readonly string[], ensureEllipse = true) => {
+          const base = createAuditCanvasMock();
+          const raw = base.ctx as unknown as Record<string, unknown>;
+          let saves = 0;
+          let restores = 0;
+          const origSave = raw.save as () => void;
+          const origRestore = raw.restore as () => void;
+          raw.save = () => {
+            saves += 1;
+            origSave();
+          };
+          raw.restore = () => {
+            restores += 1;
+            origRestore();
+          };
+          if (ensureEllipse) {
+            raw.ellipse = () => {};
+          }
+          for (const key of omitKeys) {
+            delete raw[key];
+          }
+          return {
+            ctx: raw as unknown as CanvasRenderingContext2D,
+            drawOps: base.drawOps,
+            getSaves: () => saves,
+            getRestores: () => restores,
+          };
+        };
+
+        // drawPlayerToken: ellipse present, scale missing -> previously bypassed guard and crashed inside fillScaledEllipse
+        const tokenNoScale = makeInstrumentedCtx(['scale'], true);
+        expect(() => drawPlayerToken(tokenNoScale.ctx, 120, 120, 48, 0.25)).not.toThrow();
+        expect(tokenNoScale.getSaves()).toBe(0);
+        expect(tokenNoScale.getRestores()).toBe(0);
+        expect(tokenNoScale.drawOps).toHaveLength(0);
+
+        const tokenNoTranslate = makeInstrumentedCtx(['translate'], true);
+        expect(() => drawPlayerToken(tokenNoTranslate.ctx, 120, 120, 48, 0.25)).not.toThrow();
+        expect(tokenNoTranslate.getSaves()).toBe(0);
+        expect(tokenNoTranslate.getRestores()).toBe(0);
+        expect(tokenNoTranslate.drawOps).toHaveLength(0);
+
+        // drawPatrolLanternBeacon: ellipse present, missing scale / translate / both -> previously bypassed guard and crashed in fillScaledEllipse
+        for (const omitted of [['scale'], ['translate'], ['translate', 'scale']] as const) {
+          const beaconRec = makeInstrumentedCtx(omitted, true);
+          expect(
+            () => drawPatrolLanternBeacon(beaconRec.ctx, 120, 120, 48, FLOOR_THEMES[3], 0.25, 0, 1),
+            `drawPatrolLanternBeacon with ellipse missing ${omitted.join('+')}`,
+          ).not.toThrow();
+          expect(beaconRec.getSaves(), `beacon missing ${omitted.join('+')}: 0 saves`).toBe(0);
+          expect(beaconRec.getRestores(), `beacon missing ${omitted.join('+')}: 0 restores`).toBe(0);
+          expect(beaconRec.drawOps, `beacon missing ${omitted.join('+')}: 0 drawOps`).toHaveLength(0);
+        }
+      });
+
+      it('[A9B-2.2] drawDungeonTile (1F wall & lantern tiles) and drawDungeonViewport no-op before ctx.save() without closePath/arc and degrade cleanly without throwing when strokeRect/translate/scale are omitted ([WORLD-AUD-5.4] fallback parity)', () => {
+        const wallTiles1F = [0, 1, 2, 3].map((gx) => ({
+          floor: 1 as const,
+          gridX: gx,
+          gridY: 0,
+          walkable: false,
+          fog: 'visible' as const,
+          marker: 'none' as const,
+          hasLantern: false,
+        }));
+        const lanternFloorTile1F = {
+          floor: 1 as const,
+          gridX: 1,
+          gridY: 2,
+          walkable: true,
+          fog: 'visible' as const,
+          marker: 'none' as const,
+          hasLantern: true,
+        };
+        const lanternWallTile2F = {
+          floor: 2 as const,
+          gridX: 2,
+          gridY: 0,
+          walkable: false,
+          fog: 'visible' as const,
+          marker: 'none' as const,
+          hasLantern: true,
+        };
+        const dun = makeSmallDungeon(1, false);
+        const requiredMissing = ['closePath', 'arc'] as const;
+        const optionalFallbackMissing = ['strokeRect', 'translate', 'scale'] as const;
+
+        const makeMissingKeyCtx = (missingKey: string) => {
+          const base = createAuditCanvasMock();
+          const raw = base.ctx as unknown as Record<string, unknown>;
+          let saves = 0;
+          let restores = 0;
+          const origSave = raw.save as () => void;
+          const origRestore = raw.restore as () => void;
+          raw.save = () => {
+            saves += 1;
+            origSave();
+          };
+          raw.restore = () => {
+            restores += 1;
+            origRestore();
+          };
+          delete raw[missingKey];
+          return {
+            ctx: raw as unknown as CanvasRenderingContext2D,
+            drawOps: base.drawOps,
+            getSaves: () => saves,
+            getRestores: () => restores,
+            getMinSaveDepth: base.getMinSaveDepth,
+          };
+        };
+
+        installDocument(null);
+        const probeTiles = [
+          ...wallTiles1F.map((t, i) => [`1F wall[${i}]`, t] as const),
+          ['1F lantern floor', lanternFloorTile1F] as const,
+          ['2F lantern wall', lanternWallTile2F] as const,
+        ];
+        for (const missingKey of requiredMissing) {
+          for (const [label, tile] of probeTiles) {
+            const tileRec = makeMissingKeyCtx(missingKey);
+            expect(
+              () => drawDungeonTile(tileRec.ctx, tile, 0, 0, 48, 0.25),
+              `drawDungeonTile(${label}) missing ${missingKey}`,
+            ).not.toThrow();
+            expect(tileRec.getSaves(), `drawDungeonTile(${label}) missing ${missingKey}: 0 saves`).toBe(0);
+            expect(tileRec.getRestores(), `drawDungeonTile(${label}) missing ${missingKey}: 0 restores`).toBe(0);
+            expect(tileRec.drawOps, `drawDungeonTile(${label}) missing ${missingKey}: 0 drawOps`).toHaveLength(0);
+          }
+
+          const vpRec = makeMissingKeyCtx(missingKey);
+          expect(
+            () => drawDungeonViewport(vpRec.ctx, dun, 640, 480, 0.25),
+            `drawDungeonViewport missing ${missingKey}`,
+          ).not.toThrow();
+          expect(vpRec.getSaves(), `drawDungeonViewport missing ${missingKey}: 0 saves`).toBe(0);
+          expect(vpRec.getRestores(), `drawDungeonViewport missing ${missingKey}: 0 restores`).toBe(0);
+          expect(vpRec.drawOps, `drawDungeonViewport missing ${missingKey}: 0 drawOps`).toHaveLength(0);
+        }
+        for (const missingKey of optionalFallbackMissing) {
+          for (const [label, tile] of probeTiles) {
+            const tileRec = makeMissingKeyCtx(missingKey);
+            expect(
+              () => drawDungeonTile(tileRec.ctx, tile, 0, 0, 48, 0.25),
+              `drawDungeonTile(${label}) missing optional ${missingKey}`,
+            ).not.toThrow();
+            expect(
+              tileRec.getSaves(),
+              `drawDungeonTile(${label}) missing optional ${missingKey}: balanced save/restore`,
+            ).toBe(tileRec.getRestores());
+            expect(tileRec.getMinSaveDepth()).toBe(0);
+            expect(
+              tileRec.drawOps.length,
+              `drawDungeonTile(${label}) missing optional ${missingKey}: fallback drawOps > 0`,
+            ).toBeGreaterThan(0);
+          }
+
+          const vpRec = makeMissingKeyCtx(missingKey);
+          expect(
+            () => drawDungeonViewport(vpRec.ctx, dun, 640, 480, 0.25),
+            `drawDungeonViewport missing optional ${missingKey}`,
+          ).not.toThrow();
+          expect(
+            vpRec.getSaves(),
+            `drawDungeonViewport missing optional ${missingKey}: balanced save/restore`,
+          ).toBe(vpRec.getRestores());
+          expect(vpRec.getMinSaveDepth()).toBe(0);
+          expect(
+            vpRec.drawOps.length,
+            `drawDungeonViewport missing optional ${missingKey}: fallback drawOps > 0`,
+          ).toBeGreaterThan(0);
+        }
+      });
+
+      it('[A9B-2.4] drawCreature cleanly no-ops before ctx.save() on { save, restore }-only stubs and single-missing-primitive contexts', () => {
+        const directSpec: CreatureRenderSpec = {
+          speciesId: 'a9b_2_4_probe',
+          clan: 'corrode',
+          element: 'water',
+          facing: 'right',
+          hitFlash: 0,
+        };
+        const flashSpec = makeFlashingSpec();
+
+        // 1) { save, restore }-only stub (direct size=96, cache-eligible size=48, and hitFlash)
+        for (const [label, spec, size] of [
+          ['direct 96px', directSpec, 96],
+          ['cache-eligible 48px', directSpec, 48],
+          ['hitFlash 96px', flashSpec, 96],
+        ] as const) {
+          let saves = 0;
+          let restores = 0;
+          const stubCtx = {
+            save() {
+              saves += 1;
+            },
+            restore() {
+              restores += 1;
+            },
+          } as unknown as CanvasRenderingContext2D;
+          expect(
+            () => drawCreature(stubCtx, spec, 64, 64, size, 0.2),
+            `drawCreature({save,restore}, ${label})`,
+          ).not.toThrow();
+          expect(saves, `drawCreature({save,restore}, ${label}): 0 saves`).toBe(0);
+          expect(restores, `drawCreature({save,restore}, ${label}): 0 restores`).toBe(0);
+        }
+
+        // 2) Full mock omitting each required creature drawing primitive one at a time
+        const requiredCreaturePrimitives = [
+          'translate',
+          'scale',
+          'rotate',
+          'beginPath',
+          'moveTo',
+          'lineTo',
+          'closePath',
+          'fill',
+          'stroke',
+          'arc',
+        ] as const;
+        for (const missingKey of requiredCreaturePrimitives) {
+          const base = createAuditCanvasMock();
+          const raw = base.ctx as unknown as Record<string, unknown>;
+          let saves = 0;
+          let restores = 0;
+          const origSave = raw.save as () => void;
+          const origRestore = raw.restore as () => void;
+          raw.save = () => {
+            saves += 1;
+            origSave();
+          };
+          raw.restore = () => {
+            restores += 1;
+            origRestore();
+          };
+          delete raw[missingKey];
+
+          const partialCtx = raw as unknown as CanvasRenderingContext2D;
+          expect(
+            () => drawCreature(partialCtx, directSpec, 64, 64, 96, 0.2),
+            `drawCreature direct missing ${missingKey}`,
+          ).not.toThrow();
+          expect(
+            () => drawCreature(partialCtx, flashSpec, 64, 64, 96, 0.2),
+            `drawCreature hitFlash missing ${missingKey}`,
+          ).not.toThrow();
+          expect(saves, `drawCreature missing ${missingKey}: 0 saves`).toBe(0);
+          expect(restores, `drawCreature missing ${missingKey}: 0 restores`).toBe(0);
+          expect(base.drawOps, `drawCreature missing ${missingKey}: 0 drawOps`).toHaveLength(0);
+        }
+      });
     });
   });
 });

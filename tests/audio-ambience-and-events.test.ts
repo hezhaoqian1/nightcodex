@@ -3,6 +3,8 @@ import {
   AMBIENCE_FLOOR_THEMES,
   AUDIO_GAIN_DEFAULTS,
   NightcodexAudio,
+  PENTATONIC_A_HZ,
+  PENTATONIC_D_HZ,
   type AmbienceFloorTheme,
 } from '../src/audio/synth';
 import type { ElementId } from '../src/render/palette';
@@ -1258,6 +1260,597 @@ describe('Track 2.2 — Floor-Theme Acoustic Texture (setAmbienceFloorTheme)', (
       audioTheme.dispose();
     },
   );
+
+  it('gives all 5 floor themes distinct normal-mode guqin voicing, LP cutoff, decay, 2nd harmonic sheen, and bounded cadence with 0 extra AudioNodes and 0 leaks', () => {
+    vi.useFakeTimers();
+
+    const fullNormalPool = new Set<number>([
+      PENTATONIC_D_HZ.A3,
+      PENTATONIC_D_HZ.C4,
+      PENTATONIC_D_HZ.D4,
+      PENTATONIC_D_HZ.F4,
+      PENTATONIC_D_HZ.G4,
+      PENTATONIC_D_HZ.A4,
+      PENTATONIC_D_HZ.C5,
+      PENTATONIC_D_HZ.D5,
+    ]);
+
+    const expectedProfiles: Record<
+      AmbienceFloorTheme,
+      {
+        readonly pool: readonly number[];
+        readonly lpHz: number;
+        readonly decaySec: number;
+        readonly harmGainMul: number;
+        readonly harmEndSec: number;
+        readonly minDelayMs: number;
+        readonly maxDelayMs: number;
+      }
+    > = {
+      standard_lantern: {
+        pool: [
+          PENTATONIC_D_HZ.A3,
+          PENTATONIC_D_HZ.C4,
+          PENTATONIC_D_HZ.D4,
+          PENTATONIC_D_HZ.F4,
+          PENTATONIC_D_HZ.G4,
+          PENTATONIC_D_HZ.A4,
+          PENTATONIC_D_HZ.C5,
+          PENTATONIC_D_HZ.D5,
+        ],
+        lpHz: 1800,
+        decaySec: 1.4,
+        harmGainMul: 1.0,
+        harmEndSec: 0.85,
+        minDelayMs: 6000,
+        maxDelayMs: 14000,
+      },
+      stele_mist: {
+        pool: [
+          PENTATONIC_D_HZ.D4,
+          PENTATONIC_D_HZ.F4,
+          PENTATONIC_D_HZ.A4,
+          PENTATONIC_D_HZ.C5,
+          PENTATONIC_D_HZ.D5,
+        ],
+        lpHz: 2050,
+        decaySec: 1.75,
+        harmGainMul: 1.18,
+        harmEndSec: 1.08,
+        minDelayMs: 7000,
+        maxDelayMs: 14000,
+      },
+      patrol_lantern: {
+        pool: [
+          PENTATONIC_D_HZ.A3,
+          PENTATONIC_D_HZ.C4,
+          PENTATONIC_D_HZ.D4,
+          PENTATONIC_D_HZ.F4,
+          PENTATONIC_D_HZ.G4,
+        ],
+        lpHz: 1250,
+        decaySec: 1.05,
+        harmGainMul: 0.85,
+        harmEndSec: 0.62,
+        minDelayMs: 6000,
+        maxDelayMs: 11500,
+      },
+      corrode_tide: {
+        pool: [
+          PENTATONIC_D_HZ.A3,
+          PENTATONIC_D_HZ.C4,
+          PENTATONIC_D_HZ.D4,
+          PENTATONIC_D_HZ.G4,
+        ],
+        lpHz: 980,
+        decaySec: 1.55,
+        harmGainMul: 0.65,
+        harmEndSec: 0.72,
+        minDelayMs: 6500,
+        maxDelayMs: 13500,
+      },
+      bell_echo: {
+        pool: [
+          PENTATONIC_D_HZ.D4,
+          PENTATONIC_D_HZ.G4,
+          PENTATONIC_D_HZ.A4,
+          PENTATONIC_D_HZ.C5,
+          PENTATONIC_D_HZ.D5,
+        ],
+        lpHz: 2250,
+        decaySec: 1.95,
+        harmGainMul: 1.3,
+        harmEndSec: 1.25,
+        minDelayMs: 6500,
+        maxDelayMs: 13500,
+      },
+    };
+
+    const measuredByTheme = new Map<
+      AmbienceFloorTheme,
+      {
+        lpHz: number;
+        decaySec: number;
+        harmPeak: number;
+        harmEndSec: number;
+        observedNotes: Set<number>;
+      }
+    >();
+
+    for (const theme of AMBIENCE_FLOOR_THEMES) {
+      const spec = expectedProfiles[theme];
+      const allowedSet = new Set<number>(spec.pool);
+      for (const hz of spec.pool) {
+        expect(fullNormalPool.has(hz), `${theme} note ${hz} must be in AMBIENCE_NOTES_NORMAL_HZ`).toBe(
+          true,
+        );
+      }
+
+      const ctx = new MockAudioContext({ initialTimeSec: 2.0, sampleRate: 44100 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const bus = ctx.getBusNodes();
+      expect(audio.setAmbienceFloorTheme(theme)).toBe(theme);
+      expect(audio.startAmbience('normal')).toBe(true);
+      expect(ctx.liveNodes.size).toBe(9);
+      expect(ctx.runningSources.size).toBe(2);
+
+      const observedNotes = new Set<number>();
+      const sequence: number[] = [];
+      let measuredLpHz = 0;
+      let measuredDecaySec = 0;
+      let measuredHarmPeak = 0;
+      let measuredHarmEndSec = 0;
+
+      for (let i = 0; i < 36; i += 1) {
+        const wallBefore = Date.now();
+        const nodesBefore = ctx.allNodes.length;
+        const oscsBefore = ctx.oscillators.length;
+        const filtersBefore = ctx.biquadFilters.length;
+        const gainsBefore = ctx.gains.length;
+
+        vi.advanceTimersToNextTimer();
+        const elapsedMs = Date.now() - wallBefore;
+        expect(elapsedMs, `${theme}[${i}] delay >= 6000ms`).toBeGreaterThanOrEqual(6000);
+        expect(elapsedMs, `${theme}[${i}] delay <= 14000ms`).toBeLessThanOrEqual(14000);
+        expect(elapsedMs, `${theme}[${i}] delay >= minDelayMs`).toBeGreaterThanOrEqual(
+          spec.minDelayMs,
+        );
+        expect(elapsedMs, `${theme}[${i}] delay <= maxDelayMs`).toBeLessThanOrEqual(
+          spec.maxDelayMs,
+        );
+
+        const spawnedNodes = ctx.allNodes.slice(nodesBefore);
+        const spawnedOscs = ctx.oscillators.slice(oscsBefore);
+        const spawnedFilters = ctx.biquadFilters.slice(filtersBefore);
+        const spawnedGains = ctx.gains.slice(gainsBefore);
+
+        // Zero extra AudioNodes: exact 2 oscillators, 1 LP filter, 2 gain nodes = 5 nodes total.
+        expect(spawnedOscs, `${theme}[${i}] osc count`).toHaveLength(2);
+        expect(spawnedFilters, `${theme}[${i}] filter count`).toHaveLength(1);
+        expect(spawnedGains, `${theme}[${i}] gain count`).toHaveLength(2);
+        expect(spawnedNodes, `${theme}[${i}] total node count`).toHaveLength(5);
+
+        assertAllSourcesRouteToBus(spawnedOscs, spawnedNodes, bus.ambienceGain, [
+          bus.sfxGain,
+          bus.masterGain,
+          bus.compressor,
+          ctx.destination,
+        ]);
+
+        const lp = requireDefined(spawnedFilters[0], `${theme}[${i}] lp`);
+        const fund = requireDefined(spawnedOscs[0], `${theme}[${i}] fund`);
+        const harm = requireDefined(spawnedOscs[1], `${theme}[${i}] harm`);
+        const fundGain = requireDefined(spawnedGains[0], `${theme}[${i}] fundGain`);
+        const harmGain = requireDefined(spawnedGains[1], `${theme}[${i}] harmGain`);
+        const t = ctx.currentTime;
+
+        const noteHz = fund.frequency.evaluateAt(t);
+        expect(allowedSet.has(noteHz), `${theme}[${i}] note ${noteHz} in pool`).toBe(true);
+        expect(harm.frequency.evaluateAt(t)).toBeCloseTo(noteHz * 2, 4);
+        observedNotes.add(noteHz);
+        sequence.push(noteHz);
+
+        // LP cutoff, intrinsic pre-start initialization, Q=0.7, ceiling < 2500Hz.
+        const lpHz = lp.frequency.evaluateAt(t);
+        expect(lp.frequency.evaluateAt(0)).toBeCloseTo(spec.lpHz, 6);
+        expect(lpHz).toBeCloseTo(spec.lpHz, 6);
+        expect(lpHz).toBeLessThan(2500);
+        expect(lp.Q.evaluateAt(t)).toBeCloseTo(0.7, 6);
+
+        // Fundamental envelope: peak 0.043 at t+0.03, exp decay to t+0.03+decaySec, stop at +0.01.
+        expect(fundGain.gain.maxWrittenValue()).toBeCloseTo(0.043, 6);
+        const fundExpEvent = requireDefined(
+          fundGain.gain.events.find((e) => e.kind === 'exponentialRampToValueAtTime'),
+          `${theme}[${i}] fund expRamp`,
+        );
+        const decaySec = fundExpEvent.time - (t + 0.03);
+        expect(decaySec).toBeCloseTo(spec.decaySec, 6);
+        expect(requireDefined(fund.stopTime, `${theme}[${i}] fund.stopTime`)).toBeCloseTo(
+          t + 0.03 + spec.decaySec + 0.01,
+          6,
+        );
+
+        // 2nd harmonic envelope: peak 0.007 * harmGainMul, exp decay to t+harmEndSec, stop at +0.01.
+        const expectedHarmPeak = 0.007 * spec.harmGainMul;
+        const harmPeak = harmGain.gain.maxWrittenValue();
+        expect(harmPeak).toBeCloseTo(expectedHarmPeak, 6);
+        expect(0.043 + harmPeak).toBeLessThanOrEqual(0.055);
+        const harmExpEvent = requireDefined(
+          harmGain.gain.events.find((e) => e.kind === 'exponentialRampToValueAtTime'),
+          `${theme}[${i}] harm expRamp`,
+        );
+        const harmEndSec = harmExpEvent.time - t;
+        expect(harmEndSec).toBeCloseTo(spec.harmEndSec, 6);
+        expect(requireDefined(harm.stopTime, `${theme}[${i}] harm.stopTime`)).toBeCloseTo(
+          t + spec.harmEndSec + 0.01,
+          6,
+        );
+
+        measuredLpHz = lpHz;
+        measuredDecaySec = decaySec;
+        measuredHarmPeak = harmPeak;
+        measuredHarmEndSec = harmEndSec;
+
+        // Clean onended teardown leaks 0 nodes/sources.
+        fund.triggerEnded();
+        harm.triggerEnded();
+        for (const node of spawnedNodes) {
+          expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+          expect(node.activeConnections.size).toBe(0);
+          expect(ctx.liveNodes.has(node)).toBe(false);
+        }
+        expect(ctx.liveNodes.size).toBe(9);
+        expect(ctx.runningSources.size).toBe(2);
+        ctx.advanceTime(2.5);
+      }
+
+      // Every note in the floor's pool appeared and no two consecutive notes repeated.
+      expect(observedNotes.size, `${theme} exercises full pitch pool`).toBe(spec.pool.length);
+      for (let i = 1; i < sequence.length; i += 1) {
+        expect(sequence[i], `${theme} non-repeating consecutive note [${i}]`).not.toBe(
+          sequence[i - 1],
+        );
+      }
+
+      measuredByTheme.set(theme, {
+        lpHz: measuredLpHz,
+        decaySec: measuredDecaySec,
+        harmPeak: measuredHarmPeak,
+        harmEndSec: measuredHarmEndSec,
+        observedNotes,
+      });
+
+      audio.dispose();
+      expect(ctx.liveNodes.size).toBe(0);
+      expect(ctx.runningSources.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+
+    // All 5 floor themes have strictly distinct LP cutoffs, decay durations, 2nd harmonic gains, and pitch pools.
+    const std = requireDefined(measuredByTheme.get('standard_lantern'), 'standard_lantern');
+    const mist = requireDefined(measuredByTheme.get('stele_mist'), 'stele_mist');
+    const patrol = requireDefined(measuredByTheme.get('patrol_lantern'), 'patrol_lantern');
+    const tide = requireDefined(measuredByTheme.get('corrode_tide'), 'corrode_tide');
+    const bell = requireDefined(measuredByTheme.get('bell_echo'), 'bell_echo');
+
+    // standard_lantern exact baseline check (combined peak 0.05, LP 1800Hz, decay 1.4s).
+    expect(std.lpHz).toBeCloseTo(1800, 6);
+    expect(std.decaySec).toBeCloseTo(1.4, 6);
+    expect(0.043 + std.harmPeak).toBeCloseTo(0.05, 6);
+    expect(std.harmEndSec).toBeCloseTo(0.85, 6);
+
+    // Distinct acoustic ordering across all 5 floors.
+    expect(tide.lpHz).toBeLessThan(patrol.lpHz);
+    expect(patrol.lpHz).toBeLessThan(std.lpHz);
+    expect(std.lpHz).toBeLessThan(mist.lpHz);
+    expect(mist.lpHz).toBeLessThan(bell.lpHz);
+
+    expect(patrol.decaySec).toBeLessThan(std.decaySec);
+    expect(std.decaySec).toBeLessThan(tide.decaySec);
+    expect(tide.decaySec).toBeLessThan(mist.decaySec);
+    expect(mist.decaySec).toBeLessThan(bell.decaySec);
+
+    expect(tide.harmPeak).toBeLessThan(patrol.harmPeak);
+    expect(patrol.harmPeak).toBeLessThan(std.harmPeak);
+    expect(std.harmPeak).toBeLessThan(mist.harmPeak);
+    expect(mist.harmPeak).toBeLessThan(bell.harmPeak);
+
+    const poolSignatures = new Set(
+      AMBIENCE_FLOOR_THEMES.map((t) =>
+        [...requireDefined(measuredByTheme.get(t), t).observedNotes].sort((a, b) => a - b).join(','),
+      ),
+    );
+    expect(poolSignatures.size).toBe(5);
+  });
+
+  it('keeps boss mode strictly on AMBIENCE_NOTES_BOSS_HZ across floor themes and enforces fundamental-only calm mode (1 osc / 3 nodes) with CALM LP & gain scaling across all 5 floor themes', () => {
+    vi.useFakeTimers();
+
+    // 1. Boss mode keeps PENTATONIC_A_HZ (including E4/E5, excluding normal-only F4/D5) even on non-default floor themes.
+    const bossPool = new Set<number>(Object.values(PENTATONIC_A_HZ));
+    for (const bossCase of [
+      { theme: 'corrode_tide' as const, expectedLpHz: 980, expectedDecaySec: 1.55 },
+      { theme: 'bell_echo' as const, expectedLpHz: 2250, expectedDecaySec: 1.95 },
+    ]) {
+      const ctx = new MockAudioContext({ initialTimeSec: 2.0, sampleRate: 44100 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      audio.setAmbienceFloorTheme(bossCase.theme);
+      expect(audio.startAmbience('boss')).toBe(true);
+
+      const bossNotes: number[] = [];
+      for (let i = 0; i < 24; i += 1) {
+        const nodesBefore = ctx.allNodes.length;
+        const oscsBefore = ctx.oscillators.length;
+        const filtersBefore = ctx.biquadFilters.length;
+        vi.advanceTimersToNextTimer();
+
+        const spawnedNodes = ctx.allNodes.slice(nodesBefore);
+        const spawnedOscs = ctx.oscillators.slice(oscsBefore);
+        const lp = requireDefined(ctx.biquadFilters[filtersBefore], `${bossCase.theme} boss lp`);
+        expect(spawnedOscs).toHaveLength(2);
+        expect(spawnedNodes).toHaveLength(5);
+
+        const fund = requireDefined(spawnedOscs[0], `${bossCase.theme} boss fund`);
+        const harm = requireDefined(spawnedOscs[1], `${bossCase.theme} boss harm`);
+        const noteHz = fund.frequency.evaluateAt(ctx.currentTime);
+        expect(bossPool.has(noteHz)).toBe(true);
+        expect(noteHz).not.toBe(PENTATONIC_D_HZ.F4);
+        expect(noteHz).not.toBe(PENTATONIC_D_HZ.D5);
+        expect(lp.frequency.evaluateAt(ctx.currentTime)).toBeCloseTo(bossCase.expectedLpHz, 6);
+        expect(requireDefined(fund.stopTime, 'boss fund stopTime')).toBeCloseTo(
+          ctx.currentTime + 0.03 + bossCase.expectedDecaySec + 0.01,
+          6,
+        );
+        bossNotes.push(noteHz);
+
+        fund.triggerEnded();
+        harm.triggerEnded();
+        ctx.advanceTime(2.5);
+      }
+
+      expect(bossNotes.some((hz) => hz === PENTATONIC_A_HZ.E4 || hz === PENTATONIC_A_HZ.E5)).toBe(
+        true,
+      );
+      for (let i = 1; i < bossNotes.length; i += 1) {
+        expect(bossNotes[i]).not.toBe(bossNotes[i - 1]);
+      }
+      audio.dispose();
+    }
+
+    // 2. reducedStimulus = true: all 5 floor themes stay strictly fundamental-only (1 osc / 3 nodes),
+    //    scale LP cutoff by CALM_COMBAT_FILTER_SCALE (0.72), apply AMBIENCE_GUQIN_CALM_GAIN_SCALE (0.45),
+    //    and clamp cleanly at low sampleRate (2400Hz).
+    const calmExpected: Record<
+      AmbienceFloorTheme,
+      { readonly lpHz: number; readonly decaySec: number; readonly normalCombinedPeak: number }
+    > = {
+      standard_lantern: { lpHz: 1800, decaySec: 1.4, normalCombinedPeak: 0.043 + 0.007 },
+      stele_mist: { lpHz: 2050, decaySec: 1.75, normalCombinedPeak: 0.043 + 0.007 * 1.18 },
+      patrol_lantern: { lpHz: 1250, decaySec: 1.05, normalCombinedPeak: 0.043 + 0.007 * 0.85 },
+      corrode_tide: { lpHz: 980, decaySec: 1.55, normalCombinedPeak: 0.043 + 0.007 * 0.65 },
+      bell_echo: { lpHz: 2250, decaySec: 1.95, normalCombinedPeak: 0.043 + 0.007 * 1.3 },
+    };
+
+    for (const theme of AMBIENCE_FLOOR_THEMES) {
+      const spec = calmExpected[theme];
+      const ctx = new MockAudioContext({ initialTimeSec: 2.0, sampleRate: 44100 });
+      const audio = new NightcodexAudio({
+        createContext: () => ctx.asAudioContext(),
+        reducedStimulus: true,
+      });
+      expect(audio.unlock()).toBe(true);
+      audio.setAmbienceFloorTheme(theme);
+      expect(audio.startAmbience('normal')).toBe(true);
+
+      for (let i = 0; i < 4; i += 1) {
+        const nodesBefore = ctx.allNodes.length;
+        const oscsBefore = ctx.oscillators.length;
+        const filtersBefore = ctx.biquadFilters.length;
+        const gainsBefore = ctx.gains.length;
+        vi.advanceTimersToNextTimer();
+
+        const spawnedNodes = ctx.allNodes.slice(nodesBefore);
+        const spawnedOscs = ctx.oscillators.slice(oscsBefore);
+        const spawnedFilters = ctx.biquadFilters.slice(filtersBefore);
+        const spawnedGains = ctx.gains.slice(gainsBefore);
+
+        // Strictly fundamental-only: 1 osc, 1 LP filter, 1 gain = 3 total nodes (NO 2nd harmonic).
+        expect(spawnedOscs, `${theme} calm osc count`).toHaveLength(1);
+        expect(spawnedFilters, `${theme} calm filter count`).toHaveLength(1);
+        expect(spawnedGains, `${theme} calm gain count`).toHaveLength(1);
+        expect(spawnedNodes, `${theme} calm total node count`).toHaveLength(3);
+
+        const lp = requireDefined(spawnedFilters[0], `${theme} calm lp`);
+        const fund = requireDefined(spawnedOscs[0], `${theme} calm fund`);
+        const fundGain = requireDefined(spawnedGains[0], `${theme} calm fundGain`);
+        const t = ctx.currentTime;
+
+        expect(lp.frequency.evaluateAt(t)).toBeCloseTo(spec.lpHz * 0.72, 6);
+        expect(lp.frequency.evaluateAt(t)).toBeLessThan(spec.lpHz);
+        const calmPeak = fundGain.gain.maxWrittenValue();
+        expect(calmPeak).toBeCloseTo(0.043 * 0.45, 6);
+        expect(calmPeak).toBeLessThan(spec.normalCombinedPeak * 0.55);
+        expect(requireDefined(fund.stopTime, `${theme} calm fund stopTime`)).toBeCloseTo(
+          t + 0.05 + spec.decaySec + 0.01,
+          6,
+        );
+
+        fund.triggerEnded();
+        expect(ctx.liveNodes.size).toBe(9);
+        expect(ctx.runningSources.size).toBe(2);
+        ctx.advanceTime(2.5);
+      }
+
+      audio.dispose();
+
+      // Low sampleRate (2400Hz -> nyqCap = 1080Hz) clamps calm & normal LP strictly <= 1080Hz.
+      const lowSrCtx = new MockAudioContext({ initialTimeSec: 1.0, sampleRate: 2400 });
+      const lowSrAudio = new NightcodexAudio({
+        createContext: () => lowSrCtx.asAudioContext(),
+        reducedStimulus: true,
+      });
+      expect(lowSrAudio.unlock()).toBe(true);
+      lowSrAudio.setAmbienceFloorTheme(theme);
+      expect(lowSrAudio.startAmbience('normal')).toBe(true);
+      const lowFilterBefore = lowSrCtx.biquadFilters.length;
+      vi.advanceTimersToNextTimer();
+      const lowLp = requireDefined(lowSrCtx.biquadFilters[lowFilterBefore], `${theme} lowSr lp`);
+      expect(lowLp.frequency.evaluateAt(1.0)).toBeLessThanOrEqual(2400 * 0.45 + 1e-6);
+      lowSrAudio.dispose();
+    }
+  });
+
+  it('switches subsequent guqin plucks seamlessly on live setAmbienceFloorTheme(corrode_tide -> bell_echo) with 0 extra bed nodes, 0 timer leaks, and preserved non-repeat guard', () => {
+    vi.useFakeTimers();
+    const ctx = new MockAudioContext({ initialTimeSec: 3.0, sampleRate: 44100 });
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = ctx.getBusNodes();
+
+    const corrodePool = new Set<number>([
+      PENTATONIC_D_HZ.A3,
+      PENTATONIC_D_HZ.C4,
+      PENTATONIC_D_HZ.D4,
+      PENTATONIC_D_HZ.G4,
+    ]);
+    const bellPool = new Set<number>([
+      PENTATONIC_D_HZ.D4,
+      PENTATONIC_D_HZ.G4,
+      PENTATONIC_D_HZ.A4,
+      PENTATONIC_D_HZ.C5,
+      PENTATONIC_D_HZ.D5,
+    ]);
+
+    expect(audio.setAmbienceFloorTheme('corrode_tide')).toBe('corrode_tide');
+    expect(audio.startAmbience('normal')).toBe(true);
+    expect(ctx.liveNodes.size).toBe(9);
+    expect(ctx.runningSources.size).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const initialBed = getActiveAmbienceBed(ctx, ambienceGain);
+    const allNotes: number[] = [];
+
+    // Phase 1: 8 plucks on corrode_tide
+    for (let i = 0; i < 8; i += 1) {
+      const wallBefore = Date.now();
+      const nodesBefore = ctx.allNodes.length;
+      const oscsBefore = ctx.oscillators.length;
+      const filtersBefore = ctx.biquadFilters.length;
+      const gainsBefore = ctx.gains.length;
+
+      vi.advanceTimersToNextTimer();
+      const elapsedMs = Date.now() - wallBefore;
+      expect(elapsedMs).toBeGreaterThanOrEqual(6500);
+      expect(elapsedMs).toBeLessThanOrEqual(13500);
+
+      const spawnedNodes = ctx.allNodes.slice(nodesBefore);
+      const spawnedOscs = ctx.oscillators.slice(oscsBefore);
+      const lp = requireDefined(ctx.biquadFilters[filtersBefore], `corrode[${i}] lp`);
+      const harmGain = requireDefined(ctx.gains[gainsBefore + 1], `corrode[${i}] harmGain`);
+      const fund = requireDefined(spawnedOscs[0], `corrode[${i}] fund`);
+      const harm = requireDefined(spawnedOscs[1], `corrode[${i}] harm`);
+
+      expect(spawnedOscs).toHaveLength(2);
+      expect(spawnedNodes).toHaveLength(5);
+      const noteHz = fund.frequency.evaluateAt(ctx.currentTime);
+      expect(corrodePool.has(noteHz)).toBe(true);
+      expect(lp.frequency.evaluateAt(ctx.currentTime)).toBeCloseTo(980, 6);
+      expect(harmGain.gain.maxWrittenValue()).toBeCloseTo(0.007 * 0.65, 6);
+      expect(requireDefined(fund.stopTime, `corrode[${i}] stopTime`)).toBeCloseTo(
+        ctx.currentTime + 0.03 + 1.55 + 0.01,
+        6,
+      );
+      allNotes.push(noteHz);
+
+      fund.triggerEnded();
+      harm.triggerEnded();
+      expect(ctx.liveNodes.size).toBe(9);
+      expect(ctx.runningSources.size).toBe(2);
+      expect(vi.getTimerCount()).toBe(1);
+      ctx.advanceTime(2.5);
+    }
+
+    // Mid-session live theme switch: corrode_tide -> bell_echo (0 extra bed nodes, 0 extra timers)
+    const bufCountBeforeSwitch = ctx.bufferSources.length;
+    const oscCountBeforeSwitch = ctx.oscillators.length;
+    const filterCountBeforeSwitch = ctx.biquadFilters.length;
+    const gainCountBeforeSwitch = ctx.gains.length;
+
+    expect(audio.setAmbienceFloorTheme('bell_echo')).toBe('bell_echo');
+    expect(ctx.bufferSources.length).toBe(bufCountBeforeSwitch);
+    expect(ctx.oscillators.length).toBe(oscCountBeforeSwitch);
+    expect(ctx.biquadFilters.length).toBe(filterCountBeforeSwitch);
+    expect(ctx.gains.length).toBe(gainCountBeforeSwitch);
+    expect(ctx.liveNodes.size).toBe(9);
+    expect(ctx.runningSources.size).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+    // Same underlying bed filter smoothly morphs toward bell_echo target (300 * 0.92 = 276Hz).
+    expect(initialBed.bedFilter.frequency.evaluateAt(ctx.currentTime + 0.75)).toBeCloseTo(
+      300 * 0.92,
+      4,
+    );
+
+    // Phase 2: 18 plucks on bell_echo — very first pluck adopts bell_echo immediately & respects non-repeat guard.
+    const bellObserved = new Set<number>();
+    for (let i = 0; i < 18; i += 1) {
+      const wallBefore = Date.now();
+      const nodesBefore = ctx.allNodes.length;
+      const oscsBefore = ctx.oscillators.length;
+      const filtersBefore = ctx.biquadFilters.length;
+      const gainsBefore = ctx.gains.length;
+
+      vi.advanceTimersToNextTimer();
+      const elapsedMs = Date.now() - wallBefore;
+      expect(elapsedMs).toBeGreaterThanOrEqual(6500);
+      expect(elapsedMs).toBeLessThanOrEqual(13500);
+
+      const spawnedNodes = ctx.allNodes.slice(nodesBefore);
+      const spawnedOscs = ctx.oscillators.slice(oscsBefore);
+      const lp = requireDefined(ctx.biquadFilters[filtersBefore], `bell[${i}] lp`);
+      const harmGain = requireDefined(ctx.gains[gainsBefore + 1], `bell[${i}] harmGain`);
+      const fund = requireDefined(spawnedOscs[0], `bell[${i}] fund`);
+      const harm = requireDefined(spawnedOscs[1], `bell[${i}] harm`);
+
+      expect(spawnedOscs).toHaveLength(2);
+      expect(spawnedNodes).toHaveLength(5);
+      const noteHz = fund.frequency.evaluateAt(ctx.currentTime);
+      expect(bellPool.has(noteHz)).toBe(true);
+      expect(lp.frequency.evaluateAt(ctx.currentTime)).toBeCloseTo(2250, 6);
+      expect(harmGain.gain.maxWrittenValue()).toBeCloseTo(0.007 * 1.3, 6);
+      expect(requireDefined(fund.stopTime, `bell[${i}] stopTime`)).toBeCloseTo(
+        ctx.currentTime + 0.03 + 1.95 + 0.01,
+        6,
+      );
+      expect(requireDefined(harm.stopTime, `bell[${i}] harm stopTime`)).toBeCloseTo(
+        ctx.currentTime + 1.25 + 0.01,
+        6,
+      );
+      bellObserved.add(noteHz);
+      allNotes.push(noteHz);
+
+      fund.triggerEnded();
+      harm.triggerEnded();
+      expect(ctx.liveNodes.size).toBe(9);
+      expect(ctx.runningSources.size).toBe(2);
+      expect(vi.getTimerCount()).toBe(1);
+      ctx.advanceTime(2.5);
+    }
+
+    // Upper-register bell_echo pitches appeared and no consecutive notes repeated (including across the switch boundary!).
+    expect(bellObserved.has(PENTATONIC_D_HZ.A4)).toBe(true);
+    expect(bellObserved.has(PENTATONIC_D_HZ.C5)).toBe(true);
+    expect(bellObserved.has(PENTATONIC_D_HZ.D5)).toBe(true);
+    for (let i = 1; i < allNotes.length; i += 1) {
+      expect(allNotes[i], `note[${i}] must differ from previous note`).not.toBe(allNotes[i - 1]);
+    }
+
+    audio.dispose();
+    expect(ctx.liveNodes.size).toBe(0);
+    expect(ctx.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 // =============================================================================

@@ -1077,6 +1077,7 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
   readonly attackerMod: AttackerRelicModifiers;
   readonly events: SimEvent[];
   readonly triggeredOnceKeys?: Set<string>;
+  readonly weaknessAttemptedUids?: Set<string>;
 }): {
   readonly partyMembers: readonly CreatureInstance[];
   readonly enemies: readonly CreatureInstance[];
@@ -1112,13 +1113,20 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
       if (op.onceKey !== undefined && triggeredOnceKeys?.has(op.onceKey)) {
         continue;
       }
+      const attemptedWeakness =
+        op.statusId === STATUS_WEAKNESS &&
+        op.stacks > 0 &&
+        params.weaknessAttemptedUids !== undefined;
+      if (attemptedWeakness) {
+        params.weaknessAttemptedUids.add(updatedEnemy.uid);
+      }
       const res = addStatusStacks(updatedEnemy, op.statusId, op.stacks, op.duration);
       if (res.addedStacks > 0) {
         updatedEnemy = res.updatedUnit;
         emitStatusOrWeaknessEvent(events, updatedEnemy.uid, op.statusId, res.addedStacks, res.totalStacks);
-        if (op.onceKey !== undefined) {
-          consumedEnemyOpKeys.push(op.onceKey);
-        }
+      }
+      if (op.onceKey !== undefined && (res.addedStacks > 0 || attemptedWeakness)) {
+        consumedEnemyOpKeys.push(op.onceKey);
       }
     }
     if (updatedEnemy !== enemy) {

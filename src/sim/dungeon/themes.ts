@@ -9,7 +9,13 @@
  */
 
 import { computeVisible } from './fov';
-import type { DungeonFloor, Point, Room, TileKind } from './types';
+import type {
+  DungeonFloor,
+  EncounterNode,
+  Point,
+  Room,
+  TileKind,
+} from './types';
 
 // =============================================================================
 // 1. Five-Floor Structural Archetypes & Rule Specifications
@@ -325,6 +331,37 @@ function isWalkableAt(floor: DungeonFloor, x: number, y: number): boolean {
     return false;
   }
   return !isWallOrMissingTile(floor.tiles[y * floor.width + x]);
+}
+
+function buildUnrevealedSecretChamberMask(floor: DungeonFloor): Uint8Array | null {
+  if (!Array.isArray(floor.secretRooms) || floor.secretRooms.length === 0) {
+    return null;
+  }
+  const width = floor.width;
+  const height = floor.height;
+  let mask: Uint8Array | null = null;
+  const markPoint = (pt: Point | undefined): void => {
+    if (pt === undefined || !isPointInBounds(width, height, pt)) {
+      return;
+    }
+    if (mask === null) {
+      mask = new Uint8Array(width * height);
+    }
+    mask[(pt.y + 0) * width + (pt.x + 0)] = 1;
+  };
+
+  for (const sr of floor.secretRooms) {
+    if (!isNonArrayObject(sr) || sr.revealed === true) {
+      continue;
+    }
+    markPoint(sr.pos);
+    if (Array.isArray(sr.chamberTiles)) {
+      for (const ct of sr.chamberTiles) {
+        markPoint(ct);
+      }
+    }
+  }
+  return mask;
 }
 
 function positiveMod(value: number, modulus: number): number {
@@ -2255,7 +2292,9 @@ export function getPatrolLanternPosition(lantern: PatrolLanternNode): Point | nu
 /**
  * Purely recomputes clean player shadowcast FOV (`computeVisible` from
  * `floor.playerPos` within `floor.visionRadius`), unions real shadowcast FOV
- * from every active patrol lantern, and merges illuminated tiles into
+ * from every active patrol lantern, strictly masks out any unrevealed
+ * `secretRooms` interior chamber tiles (while still revealing main-side
+ * `crackedWallPos` wall tiles), and merges illuminated tiles into
  * `floor.explored` — strictly preserving `visible ⊆ explored` and cleanly
  * decaying vacated lantern tiles back to `visible: false, explored: true`
  * on stationary `'wait'` turns without mutating `floor`.
@@ -2271,11 +2310,14 @@ export function applyPatrolLanternVisibility(
     return floor;
   }
 
-  const total = floor.width * floor.height;
-  const playerVisible = isPointInBounds(floor.width, floor.height, floor.playerPos)
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor);
+  const playerVisible = isPointInBounds(width, height, floor.playerPos)
     ? computeVisible(
-        floor.width,
-        floor.height,
+        width,
+        height,
         floor.tiles,
         floor.playerPos,
         floor.visionRadius,
@@ -2297,9 +2339,13 @@ export function applyPatrolLanternVisibility(
       if (pos === null || !isWalkableAt(floor, pos.x, pos.y)) {
         continue;
       }
+      const lIdx = pos.y * width + pos.x;
+      if (unrevealedSecretMask !== null && unrevealedSecretMask[lIdx] === 1) {
+        continue;
+      }
       const lit = computeVisible(
-        floor.width,
-        floor.height,
+        width,
+        height,
         floor.tiles,
         pos,
         lantern.lightRadius,
@@ -2308,7 +2354,10 @@ export function applyPatrolLanternVisibility(
         mergedLanternLit = new Uint8Array(total);
       }
       for (let i = 0; i < total; i++) {
-        if (lit[i] === true) {
+        if (
+          lit[i] === true &&
+          (unrevealedSecretMask === null || unrevealedSecretMask[i] !== 1)
+        ) {
           mergedLanternLit[i] = 1;
         }
       }
@@ -2329,9 +2378,12 @@ export function applyPatrolLanternVisibility(
     for (let i = 0; i < total; i++) {
       const rawPrevVis = prevVisible[i];
       const rawPrevExp = prevExplored[i];
-      const nextVis =
-        (playerVisible !== null && playerVisible[i] === true) ||
-        (mergedLanternLit !== null && mergedLanternLit[i] === 1);
+      const maskedSecret =
+        unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
+      const nextVis = maskedSecret
+        ? false
+        : (playerVisible !== null && playerVisible[i] === true) ||
+          (mergedLanternLit !== null && mergedLanternLit[i] === 1);
       const nextExp = rawPrevExp === true || nextVis;
       if (rawPrevVis !== nextVis || rawPrevExp !== nextExp) {
         changed = true;
@@ -2354,9 +2406,12 @@ export function applyPatrolLanternVisibility(
   const nextVisible = new Array<boolean>(total);
   const nextExplored = new Array<boolean>(total);
   for (let i = 0; i < total; i++) {
-    const vis =
-      (playerVisible !== null && playerVisible[i] === true) ||
-      (mergedLanternLit !== null && mergedLanternLit[i] === 1);
+    const maskedSecret =
+      unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
+    const vis = maskedSecret
+      ? false
+      : (playerVisible !== null && playerVisible[i] === true) ||
+        (mergedLanternLit !== null && mergedLanternLit[i] === 1);
     nextVisible[i] = vis;
     nextExplored[i] =
       (prevExplored !== null && i < prevExploredLen && prevExplored[i] === true) ||
@@ -4162,4 +4217,1268 @@ export function isTileUnderCorrodeTide(
     return false;
   }
   return state.floodedMask[idx] === true;
+}
+
+// =============================================================================
+// 4. 2F "残碑引雾灯" Deterministic Stele Mist-Braziers
+// =============================================================================
+
+export const STELE_BRAZIER_LIGHT_RADIUS = 6;
+export const STELE_BRAZIER_DURATION_TURNS = 6;
+export const STELE_BRAZIER_ALERT_RADIUS = 7;
+export const STELE_BRAZIER_MAX_COUNT = 3;
+
+const STELE_BRAZIER_MIN_TRIPLE_SEPARATION = 7;
+const STELE_BRAZIER_EXACT_SUBSET_LIMIT = 24;
+const STELE_BRAZIER_ALERT_WALK_SLACK = 4;
+
+export type SteleBrazierState = 'unlit' | 'lit' | 'spent';
+
+export interface SteleBrazierNode {
+  readonly id: string;
+  readonly pos: Point;
+  readonly roomId: number;
+  readonly state: SteleBrazierState;
+  readonly turnsRemaining: number;
+  readonly lightRadius: number;
+  readonly alertRadius: number;
+}
+
+export interface IgniteSteleBrazierResult {
+  readonly floor: DungeonFloor;
+  readonly braziers: readonly SteleBrazierNode[];
+  readonly ignitedId?: string;
+  readonly alertedIds: readonly string[];
+}
+
+interface SteleBrazierRoomCandidate {
+  readonly roomId: number;
+  readonly pos: Point;
+  readonly tileIdx: number;
+  readonly tileTier: number;
+  readonly spawnDist: number;
+  readonly alertableCount: number;
+  readonly isSpecialRoom: boolean;
+  readonly geoHash: number;
+}
+
+interface SteleBrazierSubsetScore {
+  readonly doorwayCount: number;
+  readonly ambushCount: number;
+  readonly meetsTripleSep: number;
+  readonly freebieCount: number;
+  readonly specialRoomCount: number;
+  readonly minSpread: number;
+  readonly minPairDist: number;
+  readonly sumPairDist: number;
+  readonly sumSpawnDist: number;
+  readonly geoHash: number;
+}
+
+function mixSteleHash(value: number): number {
+  let h = value >>> 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function manhattanPoints(a: Point, b: Point): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+function isRoomDoorwayOrSecretEntryTile(
+  floor: DungeonFloor,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  x: number,
+  y: number,
+  secretEntryMask: Uint8Array | null,
+): boolean {
+  const width = floor.width;
+  const height = floor.height;
+  for (const [dx, dy] of CARDINAL_DIRS) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    const nIdx = ny * width + nx;
+    const nTile = floor.tiles[nIdx];
+    if (nTile === 'corridor') {
+      return true;
+    }
+    if (secretEntryMask !== null && secretEntryMask[nIdx] === 1) {
+      return true;
+    }
+    const outsideRoom = nx < minX || nx > maxX || ny < minY || ny > maxY;
+    if (outsideRoom && !isWallOrMissingTile(nTile)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scoreSteleBrazierSubset(
+  subset: readonly SteleBrazierRoomCandidate[],
+  enforceTripleSep: boolean,
+): SteleBrazierSubsetScore {
+  let doorwayCount = 0;
+  let ambushCount = 0;
+  let freebieCount = 0;
+  let specialRoomCount = 0;
+  let minSpawnDist = Number.MAX_SAFE_INTEGER;
+  let sumSpawnDist = 0;
+  let geoHash = 0;
+
+  for (let i = 0; i < subset.length; i++) {
+    const item = subset[i];
+    if (item === undefined) {
+      continue;
+    }
+    if (item.tileTier >= 4) {
+      doorwayCount += 1;
+    }
+    if (item.tileTier === 2 || item.tileTier === 3 || item.tileTier === 5) {
+      ambushCount += 1;
+    }
+    if (item.alertableCount === 0) {
+      freebieCount += 1;
+    }
+    if (item.isSpecialRoom) {
+      specialRoomCount += 1;
+    }
+    if (item.spawnDist < minSpawnDist) {
+      minSpawnDist = item.spawnDist;
+    }
+    sumSpawnDist += item.spawnDist;
+    geoHash = mixSteleHash(geoHash ^ Math.imul(item.geoHash + 1, 2654435761));
+  }
+
+  let minPairDist = Number.MAX_SAFE_INTEGER;
+  let sumPairDist = 0;
+  if (subset.length < 2) {
+    minPairDist = minSpawnDist;
+  } else {
+    for (let i = 0; i < subset.length - 1; i++) {
+      const a = subset[i];
+      if (a === undefined) {
+        continue;
+      }
+      for (let j = i + 1; j < subset.length; j++) {
+        const b = subset[j];
+        if (b === undefined) {
+          continue;
+        }
+        const d = manhattanPoints(a.pos, b.pos);
+        if (d < minPairDist) {
+          minPairDist = d;
+        }
+        sumPairDist += d;
+      }
+    }
+  }
+
+  const meetsTripleSep =
+    enforceTripleSep && subset.length >= 2
+      ? minPairDist >= STELE_BRAZIER_MIN_TRIPLE_SEPARATION
+        ? 0
+        : 1
+      : 0;
+  const minSpread = Math.min(minPairDist, minSpawnDist);
+  return {
+    doorwayCount,
+    ambushCount,
+    meetsTripleSep,
+    freebieCount,
+    specialRoomCount,
+    minSpread,
+    minPairDist,
+    sumPairDist,
+    sumSpawnDist,
+    geoHash,
+  };
+}
+
+function isBetterSteleBrazierSubset(
+  candidate: SteleBrazierSubsetScore,
+  best: SteleBrazierSubsetScore,
+): boolean {
+  if (candidate.doorwayCount !== best.doorwayCount) {
+    return candidate.doorwayCount < best.doorwayCount;
+  }
+  if (candidate.ambushCount !== best.ambushCount) {
+    return candidate.ambushCount < best.ambushCount;
+  }
+  if (candidate.meetsTripleSep !== best.meetsTripleSep) {
+    return candidate.meetsTripleSep < best.meetsTripleSep;
+  }
+  if (candidate.freebieCount !== best.freebieCount) {
+    return candidate.freebieCount < best.freebieCount;
+  }
+  if (candidate.specialRoomCount !== best.specialRoomCount) {
+    return candidate.specialRoomCount < best.specialRoomCount;
+  }
+  if (candidate.minSpread !== best.minSpread) {
+    return candidate.minSpread > best.minSpread;
+  }
+  if (candidate.minPairDist !== best.minPairDist) {
+    return candidate.minPairDist > best.minPairDist;
+  }
+  if (candidate.sumPairDist !== best.sumPairDist) {
+    return candidate.sumPairDist > best.sumPairDist;
+  }
+  if (candidate.sumSpawnDist !== best.sumSpawnDist) {
+    return candidate.sumSpawnDist > best.sumSpawnDist;
+  }
+  return candidate.geoHash < best.geoHash;
+}
+
+function selectBestSteleBrazierSubset(
+  candidates: readonly SteleBrazierRoomCandidate[],
+  count: number,
+): readonly SteleBrazierRoomCandidate[] {
+  const n = candidates.length;
+  if (count <= 0 || n === 0) {
+    return [];
+  }
+  if (n <= count) {
+    return candidates.slice();
+  }
+
+  const enforceTripleSep = count === STELE_BRAZIER_MAX_COUNT;
+
+  if (n <= STELE_BRAZIER_EXACT_SUBSET_LIMIT) {
+    let bestSubset: readonly SteleBrazierRoomCandidate[] | null = null;
+    let bestScore: SteleBrazierSubsetScore | null = null;
+
+    if (count === 2) {
+      for (let i = 0; i < n - 1; i++) {
+        const a = candidates[i];
+        if (a === undefined) continue;
+        for (let j = i + 1; j < n; j++) {
+          const b = candidates[j];
+          if (b === undefined) continue;
+          const pair: readonly SteleBrazierRoomCandidate[] = [a, b];
+          const score = scoreSteleBrazierSubset(pair, enforceTripleSep);
+          if (bestScore === null || isBetterSteleBrazierSubset(score, bestScore)) {
+            bestScore = score;
+            bestSubset = pair;
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < n - 2; i++) {
+        const a = candidates[i];
+        if (a === undefined) continue;
+        for (let j = i + 1; j < n - 1; j++) {
+          const b = candidates[j];
+          if (b === undefined) continue;
+          for (let k = j + 1; k < n; k++) {
+            const c = candidates[k];
+            if (c === undefined) continue;
+            const triple: readonly SteleBrazierRoomCandidate[] = [a, b, c];
+            const score = scoreSteleBrazierSubset(triple, enforceTripleSep);
+            if (bestScore === null || isBetterSteleBrazierSubset(score, bestScore)) {
+              bestScore = score;
+              bestSubset = triple;
+            }
+          }
+        }
+      }
+    }
+
+    return bestSubset ?? [];
+  }
+
+  // Deterministic farthest-point greedy fallback for oversized synthetic room arrays.
+  const picked: SteleBrazierRoomCandidate[] = [];
+  const used = new Uint8Array(n);
+  for (let step = 0; step < count; step++) {
+    let bestIdx = -1;
+    let bestScore: SteleBrazierSubsetScore | null = null;
+    for (let i = 0; i < n; i++) {
+      if (used[i] === 1) continue;
+      const c = candidates[i];
+      if (c === undefined) continue;
+      const trial = [...picked, c];
+      const score = scoreSteleBrazierSubset(trial, enforceTripleSep);
+      if (bestScore === null || isBetterSteleBrazierSubset(score, bestScore)) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx === -1) {
+      break;
+    }
+    const chosen = candidates[bestIdx];
+    if (chosen !== undefined) {
+      used[bestIdx] = 1;
+      picked.push(chosen);
+    }
+  }
+  return picked;
+}
+
+/**
+ * Deterministically creates 2 to 3 (up to available eligible rooms, at least 1 if
+ * any eligible room exists) unlit Stele Mist-Brazier nodes on Floor 2 (`stele_mist`),
+ * or an empty array on all other floors.
+ *
+ * Strictly pure and RNG-free:
+ * - Selects distinct non-`spawn`, non-`stairs` rooms maximizing pairwise spatial
+ *   separation and distance from the spawn room.
+ * - Places each brazier on a reachable `'floor'` tile strictly unoccupied by
+ *   `playerPos`, `stairsPos`, static POIs, traps, secret rooms, or unresolved
+ *   encounters, preferring non-doorway interior tiles at `manhattan >= 2` from
+ *   every unresolved encounter.
+ * - Invariant to `floor.rooms` array ordering and never mutates `floor`.
+ */
+export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierNode[] {
+  if (!hasValidGridDimensions(floor)) {
+    return [];
+  }
+  const profile = getFloorStructuralProfile(floor.floorIndex);
+  if (profile.ruleId !== 'stele_mist') {
+    return [];
+  }
+  if (!Array.isArray(floor.rooms) || floor.rooms.length === 0) {
+    return [];
+  }
+
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+
+  if (
+    !isPointInBounds(width, height, floor.playerPos) ||
+    !isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y)
+  ) {
+    return [];
+  }
+
+  const playerX = floor.playerPos.x + 0;
+  const playerY = floor.playerPos.y + 0;
+  const playerDist = runWalkableBfs(floor, playerY * width + playerX).dist;
+
+  const sortedRooms = floor.rooms
+    .filter((room) => isNonArrayObject(room))
+    .sort(compareRoomsDeterministic);
+
+  let walkableCount = 0;
+  for (let i = 0; i < total; i++) {
+    if (!isWallOrMissingTile(floor.tiles[i])) {
+      walkableCount += 1;
+    }
+  }
+
+  let floorGeoHash = mixSteleHash(
+    Math.imul(width + 1, 73856093) ^
+      Math.imul(height + 1, 19349663) ^
+      Math.imul(walkableCount + 1, 83492791) ^
+      Math.imul(sortedRooms.length + 1, 2971215073),
+  );
+  for (const room of sortedRooms) {
+    if (!isValidInBoundsRoom(room, width, height)) {
+      continue;
+    }
+    floorGeoHash = mixSteleHash(
+      floorGeoHash ^
+        Math.imul(room.x + 1, 73856093) ^
+        Math.imul(room.y + 1, 19349663) ^
+        Math.imul(room.width + 1, 83492791) ^
+        Math.imul(room.height + 1, 2654435761),
+    );
+  }
+
+  // Reference spawn anchor for spreading braziers away from the starting chamber.
+  let spawnRef: Point = { x: playerX, y: playerY };
+  for (const room of sortedRooms) {
+    if (
+      room.kind === 'spawn' &&
+      isValidInBoundsRoom(room, width, height) &&
+      isPointInBounds(width, height, room.center)
+    ) {
+      spawnRef = { x: room.center.x + 0, y: room.center.y + 0 };
+      break;
+    }
+  }
+
+  // Build hard exclusion mask: playerPos, stairsPos, all POIs, all traps, all secret rooms,
+  // and all unresolved encounters.
+  const occupiedMask = new Uint8Array(total);
+  const markOccupied = (pt: Point | undefined): void => {
+    if (pt !== undefined && isPointInBounds(width, height, pt)) {
+      occupiedMask[(pt.y + 0) * width + (pt.x + 0)] = 1;
+    }
+  };
+
+  markOccupied(floor.playerPos);
+  markOccupied(floor.stairsPos);
+
+  if (Array.isArray(floor.shrines)) {
+    for (const s of floor.shrines) {
+      if (isNonArrayObject(s)) markOccupied(s.pos);
+    }
+  }
+  if (Array.isArray(floor.sanctuaries)) {
+    for (const s of floor.sanctuaries) {
+      if (isNonArrayObject(s)) markOccupied(s.pos);
+    }
+  }
+  if (Array.isArray(floor.vaults)) {
+    for (const v of floor.vaults) {
+      if (isNonArrayObject(v)) markOccupied(v.pos);
+    }
+  }
+  if (Array.isArray(floor.altars)) {
+    for (const a of floor.altars) {
+      if (isNonArrayObject(a)) markOccupied(a.pos);
+    }
+  }
+  if (Array.isArray(floor.eliteTrials)) {
+    for (const t of floor.eliteTrials) {
+      if (isNonArrayObject(t)) markOccupied(t.pos);
+    }
+  }
+  if (Array.isArray(floor.traps)) {
+    for (const t of floor.traps) {
+      if (isNonArrayObject(t)) markOccupied(t.pos);
+    }
+  }
+
+  let secretEntryMask: Uint8Array | null = null;
+  if (Array.isArray(floor.secretRooms)) {
+    for (const sr of floor.secretRooms) {
+      if (!isNonArrayObject(sr)) {
+        continue;
+      }
+      markOccupied(sr.pos);
+      markOccupied(sr.crackedWallPos);
+      if (isPointInBounds(width, height, sr.crackedWallPos)) {
+        if (secretEntryMask === null) {
+          secretEntryMask = new Uint8Array(total);
+        }
+        secretEntryMask[
+          (sr.crackedWallPos.y + 0) * width + (sr.crackedWallPos.x + 0)
+        ] = 1;
+      }
+      if (Array.isArray(sr.chamberTiles)) {
+        for (const ct of sr.chamberTiles) {
+          markOccupied(ct);
+        }
+      }
+    }
+  }
+
+  const unresolvedEncounterPositions: Point[] = [];
+  const alertableEncounterPositions: Point[] = [];
+  if (Array.isArray(floor.encounters)) {
+    for (const enc of floor.encounters) {
+      if (
+        isNonArrayObject(enc) &&
+        enc.resolved !== true &&
+        isPointInBounds(width, height, enc.pos)
+      ) {
+        const ex = enc.pos.x + 0;
+        const ey = enc.pos.y + 0;
+        occupiedMask[ey * width + ex] = 1;
+        const pt: Point = { x: ex, y: ey };
+        unresolvedEncounterPositions.push(pt);
+        if (
+          typeof enc.id === 'string' &&
+          enc.resolved === false &&
+          enc.aiState === 'idle' &&
+          enc.tier !== 'boss'
+        ) {
+          alertableEncounterPositions.push(pt);
+        }
+      }
+    }
+  }
+
+  const roomCandidates: SteleBrazierRoomCandidate[] = [];
+  const seenRoomIds = new Set<number>();
+  const usedTileIndices = new Set<number>();
+
+  for (const room of sortedRooms) {
+    if (
+      room.kind === 'spawn' ||
+      room.kind === 'stairs' ||
+      !Number.isInteger(room.id) ||
+      seenRoomIds.has(room.id) ||
+      !isValidInBoundsRoom(room, width, height)
+    ) {
+      continue;
+    }
+
+    const minX = room.x + 0;
+    const maxX = minX + room.width - 1;
+    const minY = room.y + 0;
+    const maxY = minY + room.height - 1;
+    const targetX = isPointInBounds(width, height, room.center)
+      ? room.center.x + 0
+      : minX + Math.floor((maxX - minX) / 2);
+    const targetY = isPointInBounds(width, height, room.center)
+      ? room.center.y + 0
+      : minY + Math.floor((maxY - minY) / 2);
+
+    let bestTileIdx = -1;
+    let bestTileX = -1;
+    let bestTileY = -1;
+    let bestTier = 99;
+    let bestCenterDist = Number.POSITIVE_INFINITY;
+    let bestTileHash = 0xffffffff;
+
+    for (let y = minY; y <= maxY; y++) {
+      const rowOffset = y * width;
+      for (let x = minX; x <= maxX; x++) {
+        const idx = rowOffset + x;
+        if (
+          floor.tiles[idx] !== 'floor' ||
+          occupiedMask[idx] === 1 ||
+          usedTileIndices.has(idx) ||
+          (playerDist[idx] ?? -1) < 0
+        ) {
+          continue;
+        }
+
+        const isInterior = x > minX && x < maxX && y > minY && y < maxY;
+        const isDoorway = isRoomDoorwayOrSecretEntryTile(
+          floor,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          x,
+          y,
+          secretEntryMask,
+        );
+
+        let safeFromEncounters = true;
+        for (let e = 0; e < unresolvedEncounterPositions.length; e++) {
+          const ep = unresolvedEncounterPositions[e];
+          if (ep !== undefined && Math.abs(ep.x - x) + Math.abs(ep.y - y) < 2) {
+            safeFromEncounters = false;
+            break;
+          }
+        }
+
+        // Priority tiers (lower is better):
+        // 0: strict interior, non-doorway, manhattan >= 2 from all unresolved encounters
+        // 1: non-doorway perimeter, manhattan >= 2 from all unresolved encounters
+        // 2: strict interior, non-doorway, adjacent to an encounter
+        // 3: non-doorway perimeter, adjacent to an encounter
+        // 4: doorway fallback, manhattan >= 2 from all unresolved encounters
+        // 5: doorway fallback, adjacent to an encounter
+        const tier = isDoorway
+          ? safeFromEncounters
+            ? 4
+            : 5
+          : safeFromEncounters
+            ? isInterior
+              ? 0
+              : 1
+            : isInterior
+              ? 2
+              : 3;
+
+        const centerDist = Math.abs(x - targetX) + Math.abs(y - targetY);
+        const tileHash = mixSteleHash(
+          floorGeoHash ^
+            Math.imul(x + 1, 73856093) ^
+            Math.imul(y + 1, 19349663),
+        );
+
+        if (
+          tier < bestTier ||
+          (tier === bestTier &&
+            (centerDist < bestCenterDist ||
+              (centerDist === bestCenterDist && tileHash < bestTileHash)))
+        ) {
+          bestTier = tier;
+          bestCenterDist = centerDist;
+          bestTileHash = tileHash;
+          bestTileIdx = idx;
+          bestTileX = x;
+          bestTileY = y;
+        }
+      }
+    }
+
+    if (bestTileIdx === -1) {
+      continue;
+    }
+
+    seenRoomIds.add(room.id);
+    usedTileIndices.add(bestTileIdx);
+    const pos: Point = { x: bestTileX + 0, y: bestTileY + 0 };
+
+    const maxAlertWalk =
+      STELE_BRAZIER_ALERT_RADIUS + STELE_BRAZIER_ALERT_WALK_SLACK;
+    let alertableCount = 0;
+    let walkDistMap: Int32Array | null = null;
+    for (let e = 0; e < alertableEncounterPositions.length; e++) {
+      const ep = alertableEncounterPositions[e];
+      if (ep === undefined) {
+        continue;
+      }
+      const md = manhattanPoints(ep, pos);
+      if (md < 2 || md > STELE_BRAZIER_ALERT_RADIUS) {
+        continue;
+      }
+      if (walkDistMap === null) {
+        walkDistMap = computeObstacleSafeAlertDistances(
+          floor,
+          pos,
+          maxAlertWalk,
+        );
+      }
+      if (walkDistMap.length === 0) {
+        break;
+      }
+      const walkDist = walkDistMap[ep.y * width + ep.x] ?? -1;
+      if (walkDist >= 0 && walkDist <= maxAlertWalk) {
+        alertableCount += 1;
+      }
+    }
+
+    const roomContainsPoint = (pt: Point | undefined): boolean =>
+      pt !== undefined &&
+      isPointInBounds(width, height, pt) &&
+      pt.x >= minX &&
+      pt.x <= maxX &&
+      pt.y >= minY &&
+      pt.y <= maxY;
+
+    const hasSanctuary =
+      Array.isArray(floor.sanctuaries) &&
+      floor.sanctuaries.some(
+        (s) => isNonArrayObject(s) && roomContainsPoint(s.pos),
+      );
+    const hasVault =
+      Array.isArray(floor.vaults) &&
+      floor.vaults.some(
+        (v) => isNonArrayObject(v) && roomContainsPoint(v.pos),
+      );
+    const hasAltar =
+      Array.isArray(floor.altars) &&
+      floor.altars.some(
+        (a) => isNonArrayObject(a) && roomContainsPoint(a.pos),
+      );
+    const hasEliteTrial =
+      Array.isArray(floor.eliteTrials) &&
+      floor.eliteTrials.some(
+        (t) => isNonArrayObject(t) && roomContainsPoint(t.pos),
+      );
+
+    const isSpecialRoom =
+      room.kind === 'vault' ||
+      room.kind === 'altar' ||
+      room.kind === 'elite' ||
+      hasSanctuary ||
+      hasVault ||
+      hasAltar ||
+      hasEliteTrial;
+
+    roomCandidates.push({
+      roomId: room.id + 0,
+      pos,
+      tileIdx: bestTileIdx,
+      tileTier: bestTier,
+      spawnDist: manhattanPoints(pos, spawnRef),
+      alertableCount,
+      isSpecialRoom,
+      geoHash: bestTileHash,
+    });
+  }
+
+  if (roomCandidates.length === 0) {
+    return [];
+  }
+
+  let selected: readonly SteleBrazierRoomCandidate[];
+  if (roomCandidates.length >= STELE_BRAZIER_MAX_COUNT) {
+    const bestTriple = selectBestSteleBrazierSubset(
+      roomCandidates,
+      STELE_BRAZIER_MAX_COUNT,
+    );
+    const tripleScore = scoreSteleBrazierSubset(bestTriple, true);
+    if (
+      bestTriple.length === STELE_BRAZIER_MAX_COUNT &&
+      tripleScore.minPairDist >= STELE_BRAZIER_MIN_TRIPLE_SEPARATION
+    ) {
+      selected = bestTriple;
+    } else {
+      selected = selectBestSteleBrazierSubset(roomCandidates, 2);
+    }
+  } else {
+    selected = selectBestSteleBrazierSubset(
+      roomCandidates,
+      roomCandidates.length,
+    );
+  }
+
+  // Canonical deterministic spatial sort before assigning IDs.
+  const ordered = selected.slice().sort(
+    (a, b) =>
+      a.pos.y - b.pos.y || a.pos.x - b.pos.x || a.roomId - b.roomId,
+  );
+
+  return ordered.map((item, idx) => ({
+    id: `stele_brazier_f${profile.floor}_${idx}`,
+    pos: { x: item.pos.x + 0, y: item.pos.y + 0 },
+    roomId: item.roomId,
+    state: 'unlit',
+    turnsRemaining: 0,
+    lightRadius: STELE_BRAZIER_LIGHT_RADIUS,
+    alertRadius: STELE_BRAZIER_ALERT_RADIUS,
+  }));
+}
+
+/**
+ * Purely recomputes clean player shadowcast FOV (`computeVisible` from
+ * `floor.playerPos` within `floor.visionRadius`), unions symmetric shadowcast
+ * FOV from every `'lit'` Stele Mist-Brazier with `turnsRemaining > 0`, strictly
+ * masks out any unrevealed `secretRooms` interior chamber tiles (while still
+ * revealing main-side `crackedWallPos` wall tiles), and merges illuminated
+ * tiles into `floor.explored`.
+ *
+ * Returns `floor` unchanged (by reference) when `visible` and `explored`
+ * already match the recomputed masks element-by-element.
+ */
+export function applySteleBrazierVisibility(
+  floor: DungeonFloor,
+  braziers: readonly SteleBrazierNode[],
+): DungeonFloor {
+  if (!hasValidGridDimensions(floor)) {
+    return floor;
+  }
+
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor);
+
+  const playerVisible = isPointInBounds(width, height, floor.playerPos)
+    ? computeVisible(
+        width,
+        height,
+        floor.tiles,
+        floor.playerPos,
+        floor.visionRadius,
+      )
+    : null;
+
+  let mergedBrazierLit: Uint8Array | null = null;
+
+  if (Array.isArray(braziers)) {
+    for (const brazier of braziers) {
+      if (
+        !isNonArrayObject(brazier) ||
+        brazier.state !== 'lit' ||
+        typeof brazier.turnsRemaining !== 'number' ||
+        !Number.isFinite(brazier.turnsRemaining) ||
+        Math.floor(brazier.turnsRemaining) <= 0 ||
+        typeof brazier.lightRadius !== 'number' ||
+        !Number.isFinite(brazier.lightRadius) ||
+        Math.floor(brazier.lightRadius) <= 0 ||
+        !isPointInBounds(width, height, brazier.pos) ||
+        !isWalkableAt(floor, brazier.pos.x, brazier.pos.y)
+      ) {
+        continue;
+      }
+
+      const bx = brazier.pos.x + 0;
+      const by = brazier.pos.y + 0;
+      const bIdx = by * width + bx;
+      if (unrevealedSecretMask !== null && unrevealedSecretMask[bIdx] === 1) {
+        continue;
+      }
+
+      const lit = computeVisible(
+        width,
+        height,
+        floor.tiles,
+        { x: bx, y: by },
+        brazier.lightRadius,
+      );
+      if (mergedBrazierLit === null) {
+        mergedBrazierLit = new Uint8Array(total);
+      }
+      for (let i = 0; i < total; i++) {
+        if (
+          lit[i] === true &&
+          (unrevealedSecretMask === null || unrevealedSecretMask[i] !== 1)
+        ) {
+          mergedBrazierLit[i] = 1;
+        }
+      }
+    }
+  }
+
+  const prevVisible = Array.isArray(floor.visible) ? floor.visible : null;
+  const prevExplored = Array.isArray(floor.explored) ? floor.explored : null;
+  const prevVisibleLen = prevVisible !== null ? prevVisible.length : 0;
+  const prevExploredLen = prevExplored !== null ? prevExplored.length : 0;
+
+  let changed =
+    prevVisible === null ||
+    prevExplored === null ||
+    prevVisibleLen !== total ||
+    prevExploredLen !== total;
+
+  if (!changed && prevVisible !== null && prevExplored !== null) {
+    for (let i = 0; i < total; i++) {
+      const rawPrevVis = prevVisible[i];
+      const rawPrevExp = prevExplored[i];
+      const maskedSecret =
+        unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
+      const nextVis = maskedSecret
+        ? false
+        : (playerVisible !== null && playerVisible[i] === true) ||
+          (mergedBrazierLit !== null && mergedBrazierLit[i] === 1);
+      const nextExp = rawPrevExp === true || nextVis;
+      if (rawPrevVis !== nextVis || rawPrevExp !== nextExp) {
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  if (!changed) {
+    return floor;
+  }
+
+  const nextVisible = new Array<boolean>(total);
+  const nextExplored = new Array<boolean>(total);
+  for (let i = 0; i < total; i++) {
+    const maskedSecret =
+      unrevealedSecretMask !== null && unrevealedSecretMask[i] === 1;
+    const vis = maskedSecret
+      ? false
+      : (playerVisible !== null && playerVisible[i] === true) ||
+        (mergedBrazierLit !== null && mergedBrazierLit[i] === 1);
+    nextVisible[i] = vis;
+    nextExplored[i] =
+      (prevExplored !== null && i < prevExploredLen && prevExplored[i] === true) ||
+      vis;
+  }
+
+  return {
+    ...floor,
+    visible: nextVisible,
+    explored: nextExplored,
+  };
+}
+
+function buildSteleAlertObstacleMask(
+  floor: DungeonFloor,
+  skipStartIdx: number,
+): Uint8Array | null {
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  let mask: Uint8Array | null = null;
+
+  const markPoint = (pos: Point | undefined): void => {
+    if (pos === undefined || !isPointInBounds(width, height, pos)) {
+      return;
+    }
+    const idx = (pos.y + 0) * width + (pos.x + 0);
+    if (idx === skipStartIdx) {
+      return;
+    }
+    if (mask === null) {
+      mask = new Uint8Array(total);
+    }
+    mask[idx] = 1;
+  };
+
+  if (Array.isArray(floor.traps)) {
+    for (const trap of floor.traps) {
+      if (
+        isNonArrayObject(trap) &&
+        typeof trap.id === 'string' &&
+        trap.triggered === false &&
+        trap.disarmed === false
+      ) {
+        markPoint(trap.pos);
+      }
+    }
+  }
+
+  markPoint(floor.stairsPos);
+
+  if (Array.isArray(floor.shrines)) {
+    for (const shrine of floor.shrines) {
+      if (
+        isNonArrayObject(shrine) &&
+        typeof shrine.id === 'string' &&
+        shrine.claimed === false
+      ) {
+        markPoint(shrine.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.sanctuaries)) {
+    for (const sanctuary of floor.sanctuaries) {
+      if (
+        isNonArrayObject(sanctuary) &&
+        typeof sanctuary.id === 'string' &&
+        sanctuary.used === false
+      ) {
+        markPoint(sanctuary.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.vaults)) {
+    for (const vault of floor.vaults) {
+      if (
+        isNonArrayObject(vault) &&
+        typeof vault.id === 'string' &&
+        vault.opened === false
+      ) {
+        markPoint(vault.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.altars)) {
+    for (const altar of floor.altars) {
+      if (
+        isNonArrayObject(altar) &&
+        typeof altar.id === 'string' &&
+        altar.used === false
+      ) {
+        markPoint(altar.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.eliteTrials)) {
+    for (const trial of floor.eliteTrials) {
+      if (
+        isNonArrayObject(trial) &&
+        typeof trial.id === 'string' &&
+        trial.resolved === false
+      ) {
+        markPoint(trial.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.secretRooms)) {
+    for (const secretRoom of floor.secretRooms) {
+      if (
+        isNonArrayObject(secretRoom) &&
+        typeof secretRoom.id === 'string' &&
+        secretRoom.revealed === true &&
+        secretRoom.claimed === false
+      ) {
+        markPoint(secretRoom.pos);
+      }
+    }
+  }
+
+  return mask;
+}
+
+function computeObstacleSafeAlertDistances(
+  floor: DungeonFloor,
+  origin: Point,
+  maxDistance: number,
+): Int32Array {
+  const width = floor.width;
+  const height = floor.height;
+  if (
+    !hasValidGridDimensions(floor) ||
+    !isPointInBounds(width, height, origin) ||
+    !isWalkableAt(floor, origin.x, origin.y)
+  ) {
+    return new Int32Array(0);
+  }
+
+  const total = width * height;
+  const dist = new Int32Array(total);
+  dist.fill(-1);
+
+  const startIdx = (origin.y + 0) * width + (origin.x + 0);
+  const blocked = buildSteleAlertObstacleMask(floor, startIdx);
+
+  const queue = new Int32Array(total);
+  const limit = Math.floor(maxDistance);
+  let head = 0;
+  let tail = 0;
+  dist[startIdx] = 0;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const curDist = dist[cur] ?? -1;
+    if (curDist >= limit) {
+      continue;
+    }
+
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    for (const [dx, dy] of CARDINAL_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (dist[nIdx] !== -1) {
+        continue;
+      }
+      if (isWallOrMissingTile(floor.tiles[nIdx])) {
+        continue;
+      }
+      dist[nIdx] = curDist + 1;
+      if (blocked === null || blocked[nIdx] !== 1) {
+        queue[tail++] = nIdx;
+      }
+    }
+  }
+
+  return dist;
+}
+
+function alertEncountersForSteleBrazier(
+  floor: DungeonFloor,
+  origin: Point,
+  radius: number,
+): { readonly floor: DungeonFloor; readonly alertedIds: readonly string[] } {
+  if (
+    !hasValidGridDimensions(floor) ||
+    !Array.isArray(floor.encounters) ||
+    !isPointInBounds(floor.width, floor.height, origin) ||
+    typeof radius !== 'number' ||
+    !Number.isFinite(radius) ||
+    radius < 0
+  ) {
+    return { floor, alertedIds: [] };
+  }
+
+  const hasValidPlayerPos = isPointInBounds(
+    floor.width,
+    floor.height,
+    floor.playerPos,
+  );
+  const maxWalkDistance = radius + STELE_BRAZIER_ALERT_WALK_SLACK;
+  const alertedIds: string[] = [];
+  let nextEncounters: EncounterNode[] | null = null;
+  let walkDistMap: Int32Array | null = null;
+
+  for (let i = 0; i < floor.encounters.length; i++) {
+    const enc = floor.encounters[i];
+    if (
+      enc === undefined ||
+      !isNonArrayObject(enc) ||
+      typeof enc.id !== 'string' ||
+      enc.resolved !== false ||
+      enc.aiState !== 'idle' ||
+      enc.tier === 'boss'
+    ) {
+      continue;
+    }
+    if (
+      !isPointInBounds(floor.width, floor.height, enc.pos) ||
+      !(manhattanPoints(enc.pos, origin) <= radius)
+    ) {
+      continue;
+    }
+    // Preserve 1-turn blind-corner telegraph: never flip an idle encounter at
+    // manhattan <= 1 from playerPos straight to 'chasing', which would cause
+    // advanceEncounters Pass 1 to trigger a zero-telegraph same-turn ambush.
+    if (
+      hasValidPlayerPos &&
+      manhattanPoints(enc.pos, floor.playerPos) <= 1
+    ) {
+      continue;
+    }
+    if (walkDistMap === null) {
+      walkDistMap = computeObstacleSafeAlertDistances(
+        floor,
+        origin,
+        maxWalkDistance,
+      );
+    }
+    if (walkDistMap.length === 0) {
+      break;
+    }
+    const walkDist =
+      walkDistMap[(enc.pos.y + 0) * floor.width + (enc.pos.x + 0)] ?? -1;
+    if (walkDist < 0 || walkDist > maxWalkDistance) {
+      continue;
+    }
+    if (nextEncounters === null) {
+      nextEncounters = floor.encounters.slice();
+    }
+    nextEncounters[i] = { ...enc, aiState: 'chasing' };
+    alertedIds.push(enc.id);
+  }
+
+  if (nextEncounters === null) {
+    return { floor, alertedIds };
+  }
+
+  return {
+    floor: {
+      ...floor,
+      encounters: nextEncounters,
+    },
+    alertedIds,
+  };
+}
+
+/**
+ * Purely ignites an `'unlit'` Stele Mist-Brazier at `targetPos`:
+ * - Transitions the matching `'unlit'` brazier to `'lit'` with
+ *   `turnsRemaining = STELE_BRAZIER_DURATION_TURNS` (ignoring `'lit'` / `'spent'`).
+ * - Wakes nearby idle non-boss encounters within obstacle-safe `brazier.alertRadius`
+ *   (matching `alertEncountersNear` semantics — never waking bosses or beasts
+ *   blocked by walls, active traps, or active static POIs).
+ * - Updates `floor.visible` and `floor.explored` via `applySteleBrazierVisibility`.
+ *
+ * Fails closed returning `{ floor, braziers, alertedIds: [] }` with zero mutation
+ * when no `'unlit'` brazier exists at `targetPos` or inputs are invalid.
+ */
+export function igniteSteleBrazier(
+  floor: DungeonFloor,
+  braziers: readonly SteleBrazierNode[],
+  targetPos: Point,
+): IgniteSteleBrazierResult {
+  const safeBraziers = Array.isArray(braziers) ? braziers : [];
+  if (
+    !hasValidGridDimensions(floor) ||
+    !Array.isArray(braziers) ||
+    !isPointInBounds(floor.width, floor.height, targetPos)
+  ) {
+    return {
+      floor,
+      braziers: safeBraziers,
+      alertedIds: [],
+    };
+  }
+
+  const tx = targetPos.x + 0;
+  const ty = targetPos.y + 0;
+  const unrevealedSecretMask = buildUnrevealedSecretChamberMask(floor);
+  const idx = braziers.findIndex((b) => {
+    if (
+      !isNonArrayObject(b) ||
+      typeof b.id !== 'string' ||
+      b.state !== 'unlit' ||
+      typeof b.lightRadius !== 'number' ||
+      !Number.isFinite(b.lightRadius) ||
+      Math.floor(b.lightRadius) <= 0 ||
+      typeof b.alertRadius !== 'number' ||
+      !Number.isFinite(b.alertRadius) ||
+      b.alertRadius < 0 ||
+      !isPointInBounds(floor.width, floor.height, b.pos) ||
+      b.pos.x !== tx ||
+      b.pos.y !== ty ||
+      !isWalkableAt(floor, b.pos.x, b.pos.y)
+    ) {
+      return false;
+    }
+    const bIdx = (b.pos.y + 0) * floor.width + (b.pos.x + 0);
+    return unrevealedSecretMask === null || unrevealedSecretMask[bIdx] !== 1;
+  });
+
+  if (idx === -1) {
+    return {
+      floor,
+      braziers,
+      alertedIds: [],
+    };
+  }
+
+  const target = braziers[idx];
+  if (target === undefined) {
+    return {
+      floor,
+      braziers,
+      alertedIds: [],
+    };
+  }
+
+  const ignitedBrazier: SteleBrazierNode = {
+    ...target,
+    state: 'lit',
+    turnsRemaining: STELE_BRAZIER_DURATION_TURNS,
+  };
+  const nextBraziers = braziers.map((b, i) =>
+    i === idx ? ignitedBrazier : b,
+  );
+
+  const alerted = alertEncountersForSteleBrazier(
+    floor,
+    ignitedBrazier.pos,
+    ignitedBrazier.alertRadius,
+  );
+  const litFloor = applySteleBrazierVisibility(alerted.floor, nextBraziers);
+
+  return {
+    floor: litFloor,
+    braziers: nextBraziers,
+    ignitedId: ignitedBrazier.id,
+    alertedIds: alerted.alertedIds,
+  };
+}
+
+/**
+ * Purely advances all Stele Mist-Braziers by 1 turn:
+ * - Decrements `turnsRemaining` by `1` on every `'lit'` brazier.
+ * - Transitions any `'lit'` brazier whose remaining turns reach `<= 0` to
+ *   `{ ...b, state: 'spent', turnsRemaining: 0 }`.
+ * - Returns the input array unchanged (by reference) when no brazier is `'lit'`.
+ */
+export function advanceSteleBraziers(
+  braziers: readonly SteleBrazierNode[],
+): readonly SteleBrazierNode[] {
+  if (!Array.isArray(braziers)) {
+    return [];
+  }
+
+  let hasLit = false;
+  for (let i = 0; i < braziers.length; i++) {
+    const b = braziers[i];
+    if (isNonArrayObject(b) && b.state === 'lit') {
+      hasLit = true;
+      break;
+    }
+  }
+  if (!hasLit) {
+    return braziers;
+  }
+
+  return braziers.map((b) => {
+    if (!isNonArrayObject(b) || b.state !== 'lit') {
+      return b;
+    }
+    const floored =
+      typeof b.turnsRemaining === 'number' && Number.isFinite(b.turnsRemaining)
+        ? Math.floor(b.turnsRemaining)
+        : 0;
+    const current = Number.isSafeInteger(floored) ? floored : 0;
+    const nextRemaining = current - 1;
+    if (nextRemaining <= 0) {
+      return {
+        ...b,
+        state: 'spent',
+        turnsRemaining: 0,
+      };
+    }
+    return {
+      ...b,
+      turnsRemaining: nextRemaining,
+    };
+  });
 }
