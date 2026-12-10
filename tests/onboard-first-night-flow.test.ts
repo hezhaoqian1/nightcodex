@@ -3496,6 +3496,34 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
         const bench3 = findWeaknessBenchAllyWithRisk(syn3At7.state, syn3At7.snapshot, CONTENT_PACK);
         expect(bench3).not.toBeNull();
         expect(bench3!.skillName).toBe('灼松饲焰');
+
+        // [164566cc P2-1] Duplicate 2-distinct Ember relics (A, A, B, B) stay at 2pc (NOT 3pc),
+        // while interleaved duplicates with 3 distinct IDs (A, B, A, C) still reach 3pc
+        const synDup2At7 = buildEmberState(7, true, [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ]);
+        expect(findWeaknessBenchAllyWithRisk(synDup2At7.state, synDup2At7.snapshot, CONTENT_PACK)).toBeNull();
+
+        const synDup3At7 = buildEmberState(7, true, [
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_ember_wick', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_dark_iron_bell', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ]);
+        const benchDup3 = findWeaknessBenchAllyWithRisk(synDup3At7.state, synDup3At7.snapshot, CONTENT_PACK);
+        expect(benchDup3).not.toBeNull();
+        expect(benchDup3!.skillName).toBe('灼松饲焰');
+
+        // Zero-allocation guard: computeSelfHpCostDeltaBpForCoach must NOT allocate new Set
+        const shSrc = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/scenes/sceneHelpers.ts'), 'utf8');
+        const fnStart = shSrc.indexOf('function computeSelfHpCostDeltaBpForCoach(');
+        const fnEnd = shSrc.indexOf('function keyHintToHighlightAction(', fnStart);
+        expect(fnStart).toBeGreaterThan(-1);
+        expect(fnEnd).toBeGreaterThan(fnStart);
+        expect(shSrc.slice(fnStart, fnEnd)).not.toContain('new Set');
       });
 
       it('[AUD-a919dff2 #5b] honors state.relicSynergyMode Ember 2pc (-1500bp) & 3pc (-2500bp) self-HP-cost reduction in Boss coach', () => {
@@ -3865,6 +3893,16 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
             2,
           ),
         ).toBe(true);
+      });
+
+      it('[164566cc P1-5] returns false safely when null/undefined state is passed to isStandingOnUnlockedStairs or isNearUnlockedStairs', () => {
+        expect(() => isStandingOnUnlockedStairs(null as unknown as RunState, null)).not.toThrow();
+        expect(isStandingOnUnlockedStairs(null as unknown as RunState, null)).toBe(false);
+        expect(isStandingOnUnlockedStairs(undefined as unknown as RunState, undefined)).toBe(false);
+
+        expect(() => isNearUnlockedStairs(undefined as unknown as RunState, null)).not.toThrow();
+        expect(isNearUnlockedStairs(undefined as unknown as RunState, null)).toBe(false);
+        expect(isNearUnlockedStairs(null as unknown as RunState, undefined)).toBe(false);
       });
     });
 

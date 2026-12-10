@@ -2444,7 +2444,10 @@ export function mountCodexModal(
             .join(',')
         : '';
       const floorsSig = Array.isArray(e.floors) ? e.floors.join(',') : '';
-      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}`;
+      const nameSig = typeof e.name === 'string' ? e.name : '';
+      const minFloorSig =
+        typeof e.minFloor === 'number' && Number.isFinite(e.minFloor) ? String(e.minFloor) : '';
+      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}:${nameSig}:${minFloorSig}`;
     }
     return sig;
   }
