@@ -1012,7 +1012,8 @@ export function parseBuildCliArgs(
   };
 }
 
-const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const WINDOWS_RESERVED_DEVICE_RE =
+  /^(?:(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)|conin\$|conout\$)/i;
 
 function assertSafeWindowsPathSegments(rawOrResolved: string, displayLabel: string): void {
   if (process.platform !== 'win32') {
@@ -1053,6 +1054,18 @@ function assertSafeWindowsPathSegments(rawOrResolved: string, displayLabel: stri
   }
 }
 
+function resolveOptionalHomeDir(): string | null {
+  try {
+    const raw = os.homedir();
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+      return null;
+    }
+    return path.resolve(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): string {
   if (outDir.trim().length === 0 || outDir.includes('\0')) {
     throw new Error('Refusing unsafe outDir: path must be a non-empty string without null bytes.');
@@ -1063,11 +1076,12 @@ export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): 
   assertSafeWindowsPathSegments(target, target);
   const root = path.resolve(repoRoot);
   const tmpRoot = path.resolve(os.tmpdir());
-  const homeDir = path.resolve(os.homedir());
+  const homeDir = resolveOptionalHomeDir();
 
   const realRoot = resolveCanonicalThroughExistingAncestor(root, 'repoRoot');
   const realTmpRoot = resolveCanonicalThroughExistingAncestor(tmpRoot, 'tmpdir');
-  const realHomeDir = tryResolveCanonicalThroughExistingAncestor(homeDir);
+  const realHomeDir =
+    homeDir !== null ? tryResolveCanonicalThroughExistingAncestor(homeDir) : null;
 
   if (pathsEqual(path.parse(target).root, target)) {
     throw new Error(`Refusing unsafe outDir "${target}": cannot target a filesystem root.`);
@@ -1104,7 +1118,10 @@ export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): 
     if (pathsEqual(path.parse(candidate).root, candidate)) {
       throw new Error(`Refusing unsafe outDir "${target}": resolves to a filesystem root.`);
     }
-    if (pathsEqual(candidate, homeDir) || pathsEqual(candidate, realHomeDir)) {
+    if (
+      (homeDir !== null && pathsEqual(candidate, homeDir)) ||
+      (realHomeDir !== null && pathsEqual(candidate, realHomeDir))
+    ) {
       throw new Error(`Refusing unsafe outDir "${target}": cannot target user home directory.`);
     }
     if (pathsEqual(candidate, root) || pathsEqual(candidate, realRoot)) {
@@ -1116,8 +1133,8 @@ export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): 
     if (
       isStrictSubpath(candidate, root) ||
       isStrictSubpath(candidate, realRoot) ||
-      isStrictSubpath(candidate, homeDir) ||
-      isStrictSubpath(candidate, realHomeDir) ||
+      (homeDir !== null && isStrictSubpath(candidate, homeDir)) ||
+      (realHomeDir !== null && isStrictSubpath(candidate, realHomeDir)) ||
       isStrictSubpath(candidate, tmpRoot) ||
       isStrictSubpath(candidate, realTmpRoot)
     ) {
@@ -1862,7 +1879,11 @@ function collectSortedRelativeFiles(currentDir: string, resolvedOutDir: string, 
       collectSortedRelativeFiles(absPath, resolvedOutDir, out);
     } else if (stat.isFile()) {
       const relPosix = toPosixRelative(resolvedOutDir, absPath);
-      if (relPosix === BUILD_MANIFEST_FILENAME) {
+      const isBuildManifestFile =
+        process.platform === 'win32'
+          ? relPosix.toLowerCase() === BUILD_MANIFEST_FILENAME
+          : relPosix === BUILD_MANIFEST_FILENAME;
+      if (isBuildManifestFile) {
         continue;
       }
       out.push(relPosix);
@@ -1952,6 +1973,18 @@ export function buildArtifactManifest(
 ): BuildManifest {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const resolvedOutDir = path.resolve(outDir);
+  let outDirStat: fs.Stats;
+  try {
+    outDirStat = fs.lstatSync(resolvedOutDir);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Build output directory is not accessible "${resolvedOutDir}": ${msg}`);
+  }
+  if (outDirStat.isSymbolicLink() || !outDirStat.isDirectory()) {
+    throw new Error(
+      `Refusing to index symlink or non-directory build output "${resolvedOutDir}" (expected a regular directory).`,
+    );
+  }
   const relPaths: string[] = [];
   collectSortedRelativeFiles(resolvedOutDir, resolvedOutDir, relPaths);
   relPaths.sort(compareAscii);
@@ -2036,6 +2069,58 @@ export function buildArtifactManifest(
   };
 }
 
+function hasPluginOption(opt: unknown): boolean {
+  if (Array.isArray(opt)) {
+    return opt.length > 0;
+  }
+  return opt !== null && typeof opt === 'object';
+}
+
+function buildConfigHasBundlerPlugins(buildCfg: unknown): boolean {
+  if (!isPlainObject(buildCfg)) {
+    return false;
+  }
+  for (const optKey of ['rolldownOptions', 'rollupOptions'] as const) {
+    const bundlerOpts = buildCfg[optKey];
+    if (!isPlainObject(bundlerOpts)) {
+      continue;
+    }
+    if (hasPluginOption(bundlerOpts['plugins'])) {
+      return true;
+    }
+    const outOpts = bundlerOpts['output'];
+    const outList = Array.isArray(outOpts) ? outOpts : isPlainObject(outOpts) ? [outOpts] : [];
+    for (const outItem of outList) {
+      if (isPlainObject(outItem) && hasPluginOption(outItem['plugins'])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function configHasCustomPlugins(cfg: UserConfig | Readonly<Record<string, unknown>>): boolean {
+  const rawCfg = cfg as Readonly<Record<string, unknown>>;
+  if (hasPluginOption(rawCfg['plugins'])) {
+    return true;
+  }
+  if (buildConfigHasBundlerPlugins(rawCfg['build'])) {
+    return true;
+  }
+  const envs = rawCfg['environments'];
+  if (isPlainObject(envs)) {
+    for (const envVal of Object.values(envs)) {
+      if (!isPlainObject(envVal)) {
+        continue;
+      }
+      if (hasPluginOption(envVal['plugins']) || buildConfigHasBundlerPlugins(envVal['build'])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function prepareReleaseBuildContext(resolvedRepoRoot: string): Promise<PreparedBuildContext> {
   const configFile = path.join(resolvedRepoRoot, 'vite.config.ts');
   if (!fs.existsSync(configFile)) {
@@ -2058,8 +2143,7 @@ async function prepareReleaseBuildContext(resolvedRepoRoot: string): Promise<Pre
   const rawBase = loadedConfig.config.base;
   const configuredBase =
     rawBase === undefined ? '/' : rawBase === '' ? './' : rawBase;
-  const hasCustomPlugins =
-    Array.isArray(loadedConfig.config.plugins) && loadedConfig.config.plugins.length > 0;
+  const hasCustomPlugins = configHasCustomPlugins(loadedConfig.config);
 
   return {
     viteBuild,
@@ -2125,6 +2209,22 @@ function assertValidReleaseBudgetConfig(budgets: ReleaseBudgetConfig): void {
   }
 }
 
+const KEBAB_VERSION_TAIL_RE =
+  /^(?:[a-z]{2,}|v?\d{1,2}|\d[a-z])(?:-(?:[a-z]{2,}|v?\d{1,2}|\d[a-z]))+$/;
+
+function isLikelyEightCharBase64UrlHash(candidate: string): boolean {
+  if (!/^[A-Za-z0-9_-]{8}$/.test(candidate)) {
+    return false;
+  }
+  if (candidate.includes('-')) {
+    if (KEBAB_VERSION_TAIL_RE.test(candidate)) {
+      return false;
+    }
+    return /^(?=(?:.*[A-Z0-9_]){2})[A-Za-z0-9_-]{8}$/.test(candidate);
+  }
+  return /[A-Z0-9_]/.test(candidate);
+}
+
 function extractChunkNameFromPathWithSortedKnown(
   relPosixPath: string,
   sortedKnown: readonly string[],
@@ -2146,35 +2246,50 @@ function extractChunkNameFromPathWithSortedKnown(
     return null;
   }
 
-  // Match known logical chunk names longest-first so hyphenated unhashed or short-hashed names
-  // (e.g. vendor-phaser.js, sim-core-123.js, ui-hud-abcd.js) never truncate at an inner hyphen,
-  // while refusing plain-word suffixes (e.g. vendor-phaser-debug.js, index-worker.js) from
-  // impersonating a known chunk prefix.
+  // Match known logical chunk names longest-first so hyphenated unhashed or realistic hashed names
+  // (e.g. vendor-phaser.js, sim-core-123.js, ui-hud-a1b2c3.js) never truncate at an inner hyphen,
+  // while refusing short version suffixes (-v2, -2d, -1), kebab version tails (-worker-2, -v2-debug),
+  // and plain hex-letter words (-facade, -fade, -feed) from impersonating a known chunk prefix.
+  let longestMatchedKnownLen = 0;
   for (const knownName of sortedKnown) {
     if (stem === knownName) {
       return knownName;
     }
     if (stem.startsWith(`${knownName}-`)) {
+      if (knownName.length > longestMatchedKnownLen) {
+        longestMatchedKnownLen = knownName.length;
+      }
       const suffix = stem.slice(knownName.length + 1);
       if (
-        /^[A-Za-z0-9_-]{8}$/.test(suffix) ||
-        /^(?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]+$/.test(suffix) ||
-        /^[0-9a-fA-F]{4,}$/.test(suffix)
+        isLikelyEightCharBase64UrlHash(suffix) ||
+        /^(?:\d{3,}|(?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]{4,})$/.test(suffix) ||
+        /^[0-9a-fA-F]{8,}$/.test(suffix)
       ) {
         return knownName;
       }
+      // sortedKnown is deduplicated and sorted longest-first: stop here so no shorter
+      // known prefix can slice inside this longer matched known chunk name.
+      break;
     }
   }
 
   // Vite/Rolldown default content hash is 8 base64url chars (which may include '-').
-  const eightCharHashMatch = /^(.+)-[A-Za-z0-9_-]{8}$/.exec(stem);
-  if (eightCharHashMatch?.[1] !== undefined && eightCharHashMatch[1].length > 0) {
-    return eightCharHashMatch[1];
+  // Never slice inside an already-matched known chunk prefix, and reject kebab version tails.
+  if (stem.length > 9 && stem[stem.length - 9] === '-') {
+    const prefix = stem.slice(0, stem.length - 9);
+    const tail = stem.slice(stem.length - 8);
+    if (prefix.length >= longestMatchedKnownLen && isLikelyEightCharBase64UrlHash(tail)) {
+      return prefix;
+    }
   }
-  // Fallback for synthetic or custom non-8-char hashes: require at least one digit so unhashed
-  // hyphenated chunk names (e.g. my-custom-chunk.js) are preserved verbatim.
-  const digitHashMatch = /^(.+)-(?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]+$/.exec(stem);
-  if (digitHashMatch?.[1] !== undefined && digitHashMatch[1].length > 0) {
+  // Fallback for synthetic or custom non-8-char hashes: require >=3 pure digits or >=4 alphanumeric chars
+  // containing at least one digit so short version/level suffixes (-1, -2, -v2, -2d) are preserved verbatim.
+  const digitHashMatch = /^(.+)-(?:\d{3,}|(?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]{4,})$/.exec(stem);
+  if (
+    digitHashMatch?.[1] !== undefined &&
+    digitHashMatch[1].length > 0 &&
+    digitHashMatch[1].length >= longestMatchedKnownLen
+  ) {
     return digitHashMatch[1];
   }
   return stem;
@@ -2206,6 +2321,23 @@ export function evaluateBuildBudgets(
   budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS,
 ): BuildBudgetEvaluation {
   assertValidReleaseBudgetConfig(budgets);
+  if (!isPlainObject(manifest)) {
+    throw new Error('Invalid build manifest: expected a plain object.');
+  }
+  if (!Array.isArray(manifest.files)) {
+    throw new Error('Invalid build manifest: manifest.files must be an array.');
+  }
+  if (!isPlainObject(manifest.totals)) {
+    throw new Error('Invalid build manifest: manifest.totals must be a plain object.');
+  }
+  for (let idx = 0; idx < manifest.files.length; idx += 1) {
+    const rawFile: unknown = manifest.files[idx];
+    if (!isPlainObject(rawFile) || typeof rawFile['path'] !== 'string' || rawFile['path'].trim().length === 0) {
+      throw new Error(
+        `Invalid build manifest: manifest.files[${idx}] must be a plain object with a non-empty string path.`,
+      );
+    }
+  }
 
   const violations: BuildBudgetViolation[] = [];
   const seenChunks = new Set<string>();
@@ -2756,7 +2888,9 @@ export async function runReleaseBuild(
     };
   }
 
-  const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx);
+  // Reload vite.config.ts fresh on Pass 2 so dynamic config values / stateful plugins are re-evaluated independently.
+  const ctx2 = await prepareReleaseBuildContext(resolvedRepoRoot);
+  const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx2);
   const diffSummary = compareBuildPasses(pass1, pass2);
   const reproducible = diffSummary.length === 0;
   const activeBudgets = pass2.budgets ?? pass1.budgets;

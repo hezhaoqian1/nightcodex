@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build as viteBuild, type UserConfig } from 'vite';
+import { build as viteBuild, createLogger, type Logger, type UserConfig } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { verifyBuildOutput } from '../tools/release/build';
 import viteConfig from '../vite.config';
@@ -421,8 +421,24 @@ describe('Package manifest and lockfile invariants', () => {
   });
 });
 
+function createWarningCapturingLogger(warningsOut: string[]): Logger {
+  const base = createLogger('warn', { allowClearScreen: false });
+  return {
+    ...base,
+    info() {
+      // Silence info banners during automated test runs while keeping warnings captured.
+    },
+    warn(msg) {
+      warningsOut.push(msg);
+    },
+    warnOnce(msg) {
+      warningsOut.push(msg);
+    },
+  };
+}
+
 describe('Programmatic clean Vite production build', () => {
-  it('emits relative ./assets/ references, manifest.json, and third-party license.md', async () => {
+  it('emits relative ./assets/ references, manifest.json, and third-party license.md with zero Vite or Rolldown warnings', async () => {
     const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-r1-build-'));
 
     try {
@@ -430,7 +446,7 @@ describe('Programmatic clean Vite production build', () => {
       await viteBuild({
         root: REPO_ROOT,
         configFile: path.resolve(REPO_ROOT, 'vite.config.ts'),
-        logLevel: 'silent',
+        customLogger: createWarningCapturingLogger(buildWarnings),
         build: {
           outDir: tmpOutDir,
           emptyOutDir: false,
@@ -535,6 +551,41 @@ describe('Programmatic clean Vite production build', () => {
       expect(licenseText).toMatch(/phaser/i);
     } finally {
       fs.rmSync(tmpOutDir, { recursive: true, force: true });
+    }
+  });
+
+  it('captures Vite-level logger.warn messages via customLogger rather than dropping them under silent logLevel (Core Audit P1 #3)', async () => {
+    const tmpFixture = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-vite-warn-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpFixture, 'index.html'),
+        '<!doctype html><html><body><script type="module" src="/main.js"></script></body></html>\n',
+        'utf8',
+      );
+      fs.writeFileSync(path.join(tmpFixture, 'main.js'), 'console.log("ok");\n', 'utf8');
+
+      const capturedWarnings: string[] = [];
+      await viteBuild({
+        root: tmpFixture,
+        configFile: false,
+        customLogger: createWarningCapturingLogger(capturedWarnings),
+        plugins: [
+          {
+            name: 'emit-synthetic-vite-warning',
+            configResolved(resolved) {
+              resolved.logger.warn('synthetic-vite-warning-token');
+            },
+          },
+        ],
+        build: {
+          outDir: path.join(tmpFixture, 'dist'),
+          emptyOutDir: true,
+          reportCompressedSize: false,
+        },
+      });
+      expect(capturedWarnings.some((w) => w.includes('synthetic-vite-warning-token'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpFixture, { recursive: true, force: true });
     }
   });
 });

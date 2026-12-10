@@ -13,6 +13,7 @@ import {
   classifyArtifactKind,
   compareAscii,
   compareBuildPasses,
+  configHasCustomPlugins,
   createRetryableSingletonLoader,
   evaluateBuildBudgets,
   extractChunkNameFromPath,
@@ -2056,20 +2057,50 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     expect(extractChunkNameFromPath('./assets/ui-hud-ab-cd123.js')).toBe('ui-hud');
     expect(extractChunkNameFromPath('assets/rolldown-runtime-Dl_DZoUm.js')).toBe('rolldown-runtime');
     expect(extractChunkNameFromPath('assets/index-CGoYj3c_.js')).toBe('index');
-    expect(extractChunkNameFromPath('assets/sim-core-v2.js')).toBe('sim-core');
     expect(extractChunkNameFromPath('assets/app.js')).toBe('app');
-    // Commit 3B R1 #4: unhashed & short-hashed hyphenated chunk names + .mjs/.cjs/.JS extensions
+    // Commit 3B R1 #4 + Core Audit P1 #2: unhashed & realistic short-hashed hyphenated chunk names
     expect(extractChunkNameFromPath('assets/vendor-phaser.js')).toBe('vendor-phaser');
     expect(extractChunkNameFromPath('assets/sim-core.js')).toBe('sim-core');
     expect(extractChunkNameFromPath('assets/ui-adapters.js')).toBe('ui-adapters');
     expect(extractChunkNameFromPath('assets/sim-core-123.js')).toBe('sim-core');
-    expect(extractChunkNameFromPath('assets/sim-core-v12.js')).toBe('sim-core');
-    expect(extractChunkNameFromPath('assets/ui-hud-abcd.js')).toBe('ui-hud');
+    expect(extractChunkNameFromPath('assets/sim-core-v123.js')).toBe('sim-core');
+    expect(extractChunkNameFromPath('assets/ui-hud-a1b2c3.js')).toBe('ui-hud');
     expect(extractChunkNameFromPath('assets/render-fx-12345.js')).toBe('render-fx');
     expect(extractChunkNameFromPath('assets/my-custom-chunk.js')).toBe('my-custom-chunk');
     expect(extractChunkNameFromPath('assets/audio-synth-BxA1JYfE.mjs')).toBe('audio-synth');
     expect(extractChunkNameFromPath('assets/audio-synth-BxA1JYfE.cjs')).toBe('audio-synth');
     expect(extractChunkNameFromPath('assets/audio-synth-BxA1JYfE.JS')).toBe('audio-synth');
+    // Core Audit P1 #2: short version/numeric suffixes (-v2, -2d, -1, -2) and digitless hex-letter English words
+    // (-facade, -fade, -feed) must NOT be stripped or impersonate known chunks
+    expect(extractChunkNameFromPath('assets/vendor-phaser-v2.js')).toBe('vendor-phaser-v2');
+    expect(extractChunkNameFromPath('assets/sim-core-v2.js')).toBe('sim-core-v2');
+    expect(extractChunkNameFromPath('assets/level-1.js')).toBe('level-1');
+    expect(extractChunkNameFromPath('assets/level-2.js')).toBe('level-2');
+    expect(extractChunkNameFromPath('assets/shader-2d.js')).toBe('shader-2d');
+    expect(extractChunkNameFromPath('assets/vendor-phaser-facade.js')).toBe('vendor-phaser-facade');
+    expect(extractChunkNameFromPath('assets/render-fx-fade.js')).toBe('render-fx-fade');
+    expect(extractChunkNameFromPath('assets/ui-hud-feed.js')).toBe('ui-hud-feed');
+    // Commit 6 R1 P1 #1: 8-char kebab-version tails must never truncate known chunks or impersonate known prefixes
+    expect(extractChunkNameFromPath('assets/data-codex-v2.js')).toBe('data-codex-v2');
+    expect(extractChunkNameFromPath('assets/render-world-v2.js')).toBe('render-world-v2');
+    expect(extractChunkNameFromPath('assets/audio-synth-v2.js')).toBe('audio-synth-v2');
+    expect(extractChunkNameFromPath('assets/vendor-phaser-1.js')).toBe('vendor-phaser-1');
+    expect(extractChunkNameFromPath('assets/vendor-phaser-2.js')).toBe('vendor-phaser-2');
+    expect(extractChunkNameFromPath('assets/vendor-phaser-worker-2.js')).toBe('vendor-phaser-worker-2');
+    expect(extractChunkNameFromPath('assets/vendor-phaser-v2-debug.js')).toBe('vendor-phaser-v2-debug');
+    expect(extractChunkNameFromPath('assets/index-worker-2.js')).toBe('index-worker-2');
+    expect(extractChunkNameFromPath('assets/index-level-10.js')).toBe('index-level-10');
+    expect(extractChunkNameFromPath('assets/ui-hud-v2-1.js')).toBe('ui-hud-v2-1');
+    expect(extractChunkNameFromPath('assets/app-shader-1.js')).toBe('app-shader-1');
+    expect(extractChunkNameFromPath('assets/data-codex-v2-Cum6xjuD.js')).toBe('data-codex-v2');
+    // Commit 6 R2 P2 #1 & #2: shorter known prefix cannot slice longer known chunk; generalized kebab-version tails blocked
+    expect(
+      extractChunkNameFromPath('assets/my-custom-chunk2-1.js', ['my-custom', 'my-custom-chunk2']),
+    ).toBe('my-custom-chunk2-1');
+    expect(extractChunkNameFromPath('assets/app-ui-bg-10.js', ['app', 'app-ui'])).toBe('app-ui-bg-10');
+    expect(extractChunkNameFromPath('assets/vendor-phaser-v2-dbg-1.js')).toBe('vendor-phaser-v2-dbg-1');
+    expect(extractChunkNameFromPath('assets/index-v2-ui-10.js')).toBe('index-v2-ui-10');
+    expect(extractChunkNameFromPath('assets/index-ui-bg-10.js')).toBe('index-ui-bg-10');
     // Commit 3B R2 P2 #1 & #3: known-chunk prefix hijack guard + custom knownChunkNames longest-first precedence
     expect(extractChunkNameFromPath('assets/vendor-phaser-debug.js')).toBe('vendor-phaser-debug');
     expect(extractChunkNameFromPath('assets/index-worker.js')).toBe('index-worker');
@@ -2521,6 +2552,267 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       ).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Core Audit P1 #1, P1 #2, P2 #4, P2 #5, P2 #6: reloads vite.config.ts on Pass 2, blocks -v2/-facade chunk impersonation & level-1/2 collision, tolerates os.homedir failure, blocks CON .txt/CONIN$, and validates manifest & symlinked outDir root', async () => {
+    // 1. P1 #2 budget-level enforcement: vendor-phaser-v2.js (450kB) cannot spoof vendor-phaser or bypass 300kB unknown ceiling,
+    //    while distinct level-1.js (160kB) + level-2.js (160kB) must NOT falsely sum into one "level" chunk.
+    const baseManifest = makeSyntheticSplitManifest();
+    const spoofV2Res = evaluateBuildBudgets({
+      ...baseManifest,
+      files: baseManifest.files.map((f) =>
+        f.path.startsWith('assets/vendor-phaser-')
+          ? { ...f, path: 'assets/vendor-phaser-v2.js', rawBytes: 450_000, gzipBytes: 120_000 }
+          : f,
+      ),
+    });
+    expect(spoofV2Res.ok).toBe(false);
+    expect(spoofV2Res.violations.some((v) => v.scope === 'required-chunk' && v.target === 'vendor-phaser')).toBe(true);
+    expect(spoofV2Res.violations.some((v) => v.scope === 'chunk' && v.target === 'vendor-phaser-v2')).toBe(true);
+
+    const distinctLevelsRes = evaluateBuildBudgets({
+      ...baseManifest,
+      totals: {
+        ...baseManifest.totals,
+        jsRawBytes: baseManifest.totals.jsRawBytes + 120_000,
+        jsGzipBytes: baseManifest.totals.jsGzipBytes + 30_000,
+      },
+      files: [
+        ...baseManifest.files.map((f) =>
+          f.path.startsWith('assets/vendor-phaser-')
+            ? { ...f, rawBytes: f.rawBytes - 200_000, gzipBytes: f.gzipBytes - 50_000 }
+            : f,
+        ),
+        {
+          path: 'assets/level-1.js',
+          kind: 'js',
+          rawBytes: 160_000,
+          decimalKb: 160,
+          gzipBytes: 40_000,
+          gzipDecimalKb: 40,
+          sha256: 'e'.repeat(64),
+        },
+        {
+          path: 'assets/level-2.js',
+          kind: 'js',
+          rawBytes: 160_000,
+          decimalKb: 160,
+          gzipBytes: 40_000,
+          gzipDecimalKb: 40,
+          sha256: 'f'.repeat(64),
+        },
+      ],
+    });
+    expect(
+      distinctLevelsRes.ok,
+      distinctLevelsRes.violations.map((v) => v.message).join('\n'),
+    ).toBe(true);
+
+    // 2. P2 #6: evaluateBuildBudgets must throw clean validation Errors (not raw TypeError) on malformed manifest shapes
+    expect(() => evaluateBuildBudgets({} as BuildManifest)).toThrow(/Invalid build manifest/i);
+    expect(() =>
+      evaluateBuildBudgets({ files: [null], totals: {} } as unknown as BuildManifest),
+    ).toThrow(/Invalid build manifest/i);
+
+    // 3. P2 #4: assertSafeOutDir tolerates os.homedir() throwing ERR_SYSTEM_ERROR or returning ""
+    const tmpRepo = makeTempDir('nightcodex-core-audit-repo-');
+    try {
+      const throwSpy = vi.spyOn(os, 'homedir').mockImplementation(() => {
+        const err = new Error('uv_os_homedir returned ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ERR_SYSTEM_ERROR';
+        throw err;
+      });
+      try {
+        const resolved = assertSafeOutDir(path.join(tmpRepo, 'dist'), tmpRepo);
+        expect(resolved.toLowerCase()).toContain('dist');
+        expect(() => assertSafeOutDir(tmpRepo, tmpRepo)).toThrow(/repository root/i);
+        expect(() => assertSafeOutDir(path.join(tmpRepo, 'src'), tmpRepo)).toThrow(/protected/i);
+      } finally {
+        throwSpy.mockRestore();
+      }
+
+      const emptySpy = vi.spyOn(os, 'homedir').mockReturnValue('');
+      try {
+        const resolved = assertSafeOutDir(path.join(tmpRepo, 'dist'), tmpRepo);
+        expect(resolved.toLowerCase()).toContain('dist');
+      } finally {
+        emptySpy.mockRestore();
+      }
+
+      // 4. P2 #5: Windows DOS device names with spaces before dot (CON .txt, NUL   .dir) & CONIN$/CONOUT$
+      if (process.platform === 'win32') {
+        for (const badSeg of ['CON .txt', 'NUL   .dir', 'CONIN$', 'CONOUT$']) {
+          expect(() => assertSafeOutDir(path.join(tmpRepo, 'dist', badSeg), tmpRepo), badSeg).toThrow(
+            /reserved device name/i,
+          );
+        }
+      }
+
+      // 5. P2 #6: buildArtifactManifest rejects symlink/junction outDir root
+      const realDist = path.join(tmpRepo, 'real-dist');
+      writeValidFixture(realDist);
+      const linkDist = path.join(tmpRepo, 'link-dist');
+      let linked = true;
+      try {
+        fs.symlinkSync(realDist, linkDist, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        linked = false;
+      }
+      if (linked) {
+        const ver = verifyBuildOutput(realDist);
+        expect(() => buildArtifactManifest(REPO_ROOT, linkDist, ver)).toThrow(/symlink|regular directory/i);
+      }
+
+      // 6. P1 #1: --verify-reproducible MUST reload vite.config.ts on Pass 2 and catch dynamic config non-determinism
+      const dynRepo = path.join(tmpRepo, 'dyn-repo');
+      fs.mkdirSync(path.join(dynRepo, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(dynRepo, 'node_modules', 'phaser'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dynRepo, 'package.json'),
+        JSON.stringify({ name: 'dyn-test', version: '0.1.0', dependencies: { phaser: '3.90.0' } }, null, 2),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dynRepo, 'node_modules', 'phaser', 'package.json'),
+        JSON.stringify({ name: 'phaser', version: '3.90.0', license: 'MIT', main: 'index.js' }, null, 2),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dynRepo, 'node_modules', 'phaser', 'index.js'),
+        '/* Phaser MIT License */\nexport const PHASER_VER = "3.90.0";\n',
+        'utf8',
+      );
+      fs.writeFileSync(path.join(dynRepo, 'src', 'styles.css'), 'body { color: #ede6d6; }\n', 'utf8');
+      const chunkModules = [
+        'data-codex',
+        'sim-core',
+        'save-meta',
+        'audio-synth',
+        'render-world',
+        'render-fx',
+        'ui-adapters',
+        'ui-hud',
+        'scenes-explore',
+      ] as const;
+      for (const mod of chunkModules) {
+        fs.writeFileSync(
+          path.join(dynRepo, 'src', `${mod}.ts`),
+          `export const tag_${mod.replace(/-/g, '_')} = "${mod}";\n`,
+          'utf8',
+        );
+      }
+      fs.writeFileSync(
+        path.join(dynRepo, 'src', 'main.ts'),
+        [
+          "import './styles.css';",
+          "import { PHASER_VER } from 'phaser';",
+          ...chunkModules.map((m) => `import { tag_${m.replace(/-/g, '_')} } from './${m}';`),
+          'declare const __BUILD_NONCE__: string;',
+          `console.log(PHASER_VER, __BUILD_NONCE__, ${chunkModules.map((m) => `tag_${m.replace(/-/g, '_')}`).join(', ')});`,
+        ].join('\n'),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dynRepo, 'index.html'),
+        '<!doctype html><html><head><title>dyn</title></head><body><div id="app"></div><script type="module" src="/src/main.ts"></script></body></html>\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(dynRepo, 'vite.config.ts'),
+        [
+          "import crypto from 'node:crypto';",
+          'export default () => ({',
+          "  base: './',",
+          '  define: { __BUILD_NONCE__: JSON.stringify(crypto.randomUUID()) },',
+          '  build: {',
+          '    manifest: true,',
+          '    license: true,',
+          '    rolldownOptions: {',
+          '      output: {',
+          '        codeSplitting: {',
+          '          groups: [',
+          "            { name: 'vendor-phaser', test: /node_modules[\\\\/]phaser/, priority: 100 },",
+          ...chunkModules.map(
+            (m, idx) => `            { name: '${m}', test: /src[\\\\/]${m}\\.ts$/, priority: ${90 - idx * 5} },`,
+          ),
+          '          ],',
+          '        },',
+          '      },',
+          '    },',
+          '  },',
+          '});',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const dynOut = path.join(dynRepo, 'dist');
+      const dynReport = await runReleaseBuild(
+        { outDir: dynOut, verifyReproducible: true, json: false, help: false },
+        dynRepo,
+      );
+      expect(dynReport.ok).toBe(false);
+      expect(dynReport.reproducible).toBe(false);
+      expect(dynReport.diffSummary.length).toBeGreaterThan(0);
+
+      // 7. Commit 6 R1 P2 #2 + R2 P2 #3: configHasCustomPlugins guards empty/falsy negatives and all Rollup/Rolldown/environments branches
+      expect(configHasCustomPlugins({})).toBe(false);
+      expect(
+        configHasCustomPlugins({
+          plugins: [],
+          build: {
+            rolldownOptions: { plugins: [], output: [{ plugins: [] }] },
+            rollupOptions: { plugins: null as never, output: { plugins: false as never } },
+          },
+          environments: {
+            client: { plugins: [], build: { rollupOptions: { plugins: [] } } },
+          },
+        } as unknown as Record<string, unknown>),
+      ).toBe(false);
+      expect(configHasCustomPlugins({ plugins: { name: 'top-single' } as never })).toBe(true);
+      expect(
+        configHasCustomPlugins({
+          build: { rolldownOptions: { plugins: { name: 'single-plugin' } as never } },
+        }),
+      ).toBe(true);
+      expect(
+        configHasCustomPlugins({
+          build: { rolldownOptions: { output: { plugins: { name: 'single-out-plugin' } as never } } },
+        }),
+      ).toBe(true);
+      expect(
+        configHasCustomPlugins({
+          build: { rollupOptions: { plugins: { name: 'rollup-single' } as never } },
+        } as unknown as Record<string, unknown>),
+      ).toBe(true);
+      expect(
+        configHasCustomPlugins({
+          build: { rollupOptions: { output: [{}, { plugins: { name: 'rollup-arr-out' } }] } },
+        } as unknown as Record<string, unknown>),
+      ).toBe(true);
+      expect(
+        configHasCustomPlugins({
+          environments: {
+            client: { plugins: { name: 'env-top-single' } },
+          },
+        } as unknown as Record<string, unknown>),
+      ).toBe(true);
+      expect(
+        configHasCustomPlugins({
+          environments: {
+            client: { build: { rolldownOptions: { plugins: [{ name: 'env-plugin' }] } } },
+          },
+        } as unknown as Record<string, unknown>),
+      ).toBe(true);
+      expect(
+        configHasCustomPlugins({
+          environments: {
+            client: { build: { rollupOptions: { output: { plugins: [{ name: 'env-rollup-out' }] } } } },
+          },
+        } as unknown as Record<string, unknown>),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
 });

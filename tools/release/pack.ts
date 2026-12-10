@@ -1628,7 +1628,7 @@ export function packReleaseArchive(options: {
       outBase.length <= '.tar.gz'.length ||
       /[\x00-\x1f\x7f]/.test(outBase) ||
       outBase.includes(':') ||
-      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(outBase) ||
+      /^(?:(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)|conin\$|conout\$)/i.test(outBase) ||
       outBase.trim() !== outBase
     ) {
       throw new Error(
