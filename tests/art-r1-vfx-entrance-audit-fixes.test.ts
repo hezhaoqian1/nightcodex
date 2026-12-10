@@ -1888,5 +1888,78 @@ describe('Deep Audit f3be14ab Fixes — vfx.ts, battleEntrance.ts, statusAura.ts
         }
       },
     );
+
+    it('[62ab881f P2-2] BattleVfxDirector.clear(true) detaches bossVignetteCache first, zeroes canvas safely on hostile width/height setters, and still clears active particles', () => {
+      for (const throwOnHeight of [false, true] as const) {
+        let w = 0;
+        let h = 0;
+        let throwZeroW = false;
+        let throwZeroH = false;
+        const offRec = createRecordingMock();
+        const hostileCanvas = {
+          get width() {
+            return w;
+          },
+          set width(v: number) {
+            if (v === 0 && throwZeroW) {
+              throw new Error('hostile-vignette-width-zero');
+            }
+            w = v;
+          },
+          get height() {
+            return h;
+          },
+          set height(v: number) {
+            if (v === 0 && throwZeroH) {
+              throw new Error('hostile-vignette-height-zero');
+            }
+            h = v;
+          },
+          getContext: (kind: string) => (kind === '2d' ? offRec.ctx : null),
+        };
+        setGlobalDocument({
+          createElement: () => hostileCanvas,
+        });
+
+        const dir = new BattleVfxDirector();
+        dir.prewarm(1280, 720);
+        expect(w).toBe(1280);
+        expect(h).toBe(720);
+
+        // Spawn active particles so we prove clear(true) still resets particle pool after hostile cache teardown
+        dir.trigger(
+          {
+            id: `ev_clear_hostile_${String(throwOnHeight)}`,
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 18,
+            effectiveness: 'neutral',
+            label: '',
+          },
+          makeVfxContext({ element: 'fire', skillTier: 'heavy' }),
+        );
+        expect(dir.getActiveParticleCount()).toBeGreaterThan(0);
+
+        throwZeroW = true;
+        throwZeroH = throwOnHeight;
+        expect(() => dir.clear(true)).not.toThrow();
+
+        if (!throwOnHeight) {
+          expect(h, 'height=0 must still run when width=0 throws').toBe(0);
+        }
+        expect(dir.getActiveParticleCount(), 'particles must still be cleared after hostile cache release').toBe(0);
+
+        // Verify bossVignetteCache was detached: subsequent boss_intro with document=null falls back directly (0 drawImage)
+        setGlobalDocument(null);
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.25);
+        const drawRec = createRecordingMock();
+        expect(() => dir.draw(drawRec.ctx, 1280, 720, 'overlay')).not.toThrow();
+        expect(drawRec.getDrawImageCalls()).toBe(0);
+        expect(drawRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(1);
+        expect(drawRec.getSaveDepth()).toBe(0);
+      }
+    });
   });
 });

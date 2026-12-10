@@ -1541,6 +1541,22 @@ const considerSweepRow = (
   }
 };
 
+function zeroCanvasSafe(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas || typeof canvas !== 'object') {
+    return;
+  }
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore restricted/hostile canvas width setter.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore restricted/hostile canvas height setter.
+  }
+}
+
 /**
  * Pure presentation battle VFX coordinator driving hitstop, warm hit-flash,
  * damped micro-camera shake, unit kinematics, fixed-pool geometric particles,
@@ -2499,17 +2515,29 @@ export class BattleVfxDirector {
             mergedAgeMs,
           );
           existing.ageMs = mergedAgeMs;
+          const existingHasResistedAccent =
+            existing.element !== null &&
+            existing.element !== undefined &&
+            existing.skillTier === 'heavy';
           if (
             existing.isCrit === true ||
             existing.isHeavy === true ||
-            existing.isDisadvantage !== true
+            existing.isDisadvantage !== true ||
+            existingHasResistedAccent
           ) {
             this.pruneSameBeatResistedDeflect(existing);
           }
           return;
         }
       }
-      if (effect.isCrit === true || effect.isHeavy === true || effect.isDisadvantage !== true) {
+      const effectHasResistedAccent =
+        effect.element !== null && effect.element !== undefined && effect.skillTier === 'heavy';
+      if (
+        effect.isCrit === true ||
+        effect.isHeavy === true ||
+        effect.isDisadvantage !== true ||
+        effectHasResistedAccent
+      ) {
         this.pruneSameBeatResistedDeflect(effect);
       }
     } else if (effect.kind === 'element_residue') {
@@ -2541,6 +2569,9 @@ export class BattleVfxDirector {
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          existing.isCrit = existing.isCrit === true || effect.isCrit === true || undefined;
+          existing.isDisadvantage =
+            (existing.isDisadvantage === true && effect.isDisadvantage === true) || undefined;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
           existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
@@ -2586,7 +2617,12 @@ export class BattleVfxDirector {
             other.kind === 'shield_absorb' || other.kind === 'shield_pierce';
           const isUpgradedStrikeConflict =
             other.kind === 'strike_arc' &&
-            (other.isCrit === true || other.isHeavy === true || other.isDisadvantage !== true);
+            (other.isCrit === true ||
+              other.isHeavy === true ||
+              other.isDisadvantage !== true ||
+              (other.element !== null &&
+                other.element !== undefined &&
+                other.skillTier === 'heavy'));
           if (!isShieldConflict && !isUpgradedStrikeConflict) {
             continue;
           }
@@ -3380,21 +3416,6 @@ export class BattleVfxDirector {
     ) {
       return;
     }
-    const zeroCanvasSafe = (canvas: HTMLCanvasElement | null | undefined): void => {
-      if (!canvas || typeof canvas !== 'object') {
-        return;
-      }
-      try {
-        canvas.width = 0;
-      } catch {
-        // Ignore restricted/hostile canvas width setter.
-      }
-      try {
-        canvas.height = 0;
-      } catch {
-        // Ignore restricted/hostile canvas height setter.
-      }
-    };
     const prevCache = this.bossVignetteCache;
     let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
     if (off === null) {
@@ -3487,9 +3508,9 @@ export class BattleVfxDirector {
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
     if (releaseCaches && this.bossVignetteCache !== null) {
-      this.bossVignetteCache.canvas.width = 0;
-      this.bossVignetteCache.canvas.height = 0;
+      const prevVignette = this.bossVignetteCache;
       this.bossVignetteCache = null;
+      zeroCanvasSafe(prevVignette.canvas);
     }
 
     for (let i = 0; i < this.particleCapacity; i++) {
@@ -4354,6 +4375,8 @@ export class BattleVfxDirector {
         targetId,
         label: '',
         isHeavy: isUltimate || isCrit,
+        isCrit: isCrit || undefined,
+        isDisadvantage: isDisadvantage || undefined,
         element,
         skillTier: effectiveTier,
         isDetonate,
@@ -4984,7 +5007,15 @@ export class BattleVfxDirector {
       strikeTiltOffsetRad,
     });
 
-    if (isDisadvantage && !hasShieldOverlay && multiHitIndex === 0 && !isHeavyStrike) {
+    const hasElementalResistedAccent =
+      safeElement !== null && (effectiveTier === 'heavy' || isHeavyStrike);
+    if (
+      isDisadvantage &&
+      !hasShieldOverlay &&
+      multiHitIndex === 0 &&
+      !isHeavyStrike &&
+      !hasElementalResistedAccent
+    ) {
       this.pushStageEffect({
         kind: 'resisted_deflect',
         ageMs: startAge,

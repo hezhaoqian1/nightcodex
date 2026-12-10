@@ -3853,32 +3853,33 @@ export function disposeTileCaches(): void {
   CORRIDOR_DEPTH_KEY_CACHES[3].clear();
   CORRIDOR_DEPTH_KEY_CACHES[4].clear();
   CORRIDOR_DEPTH_KEY_CACHES[5].clear();
-  if (cachedLanternGlowSprite !== null) {
-    cachedLanternGlowSprite.width = 0;
-    cachedLanternGlowSprite.height = 0;
-    cachedLanternGlowSprite = null;
+  const prevLanternGlow = cachedLanternGlowSprite;
+  const prevVignette = cachedViewportVignette;
+  const prevStaticDungeon = cachedStaticDungeon;
+  cachedLanternGlowSprite = null;
+  cachedViewportVignette = null;
+  cachedStaticDungeon = null;
+
+  if (prevLanternGlow !== null) {
+    releaseCanvasBacking(prevLanternGlow);
   }
-  if (cachedViewportVignette !== null) {
-    cachedViewportVignette.canvas.width = 0;
-    cachedViewportVignette.canvas.height = 0;
-    cachedViewportVignette = null;
+  if (prevVignette !== null) {
+    releaseCanvasBacking(prevVignette.canvas);
   }
-  if (cachedStaticDungeon !== null) {
-    cachedStaticDungeon.canvas.width = 0;
-    cachedStaticDungeon.canvas.height = 0;
-    cachedStaticDungeon.gridCells.length = 0;
-    if (cachedStaticDungeon.cellLookup !== null) {
-      cachedStaticDungeon.cellLookup.packed.clear();
-      cachedStaticDungeon.cellLookup = null;
+  if (prevStaticDungeon !== null) {
+    releaseCanvasBacking(prevStaticDungeon.canvas);
+    prevStaticDungeon.gridCells.length = 0;
+    if (prevStaticDungeon.cellLookup !== null) {
+      prevStaticDungeon.cellLookup.packed.clear();
+      prevStaticDungeon.cellLookup = null;
     }
-    cachedStaticDungeon.dirtyDrawCells.length = 0;
-    cachedStaticDungeon.visibleWalkableCells.length = 0;
-    cachedStaticDungeon.exploredWalkableCells.length = 0;
-    cachedStaticDungeon.visibleWallCells.length = 0;
-    cachedStaticDungeon.activeLanternCells.length = 0;
-    cachedStaticDungeon.animatedSealCells.length = 0;
-    cachedStaticDungeon.animatedLanternSconceCells.length = 0;
-    cachedStaticDungeon = null;
+    prevStaticDungeon.dirtyDrawCells.length = 0;
+    prevStaticDungeon.visibleWalkableCells.length = 0;
+    prevStaticDungeon.exploredWalkableCells.length = 0;
+    prevStaticDungeon.visibleWallCells.length = 0;
+    prevStaticDungeon.activeLanternCells.length = 0;
+    prevStaticDungeon.animatedSealCells.length = 0;
+    prevStaticDungeon.animatedLanternSconceCells.length = 0;
   }
   SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
   SCRATCH_PATROL_LANTERN_POOL.length = 0;
@@ -5435,7 +5436,9 @@ function tryIncrementalStaticPatch(
           }
         }
         staticCtx.clip();
-        staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+        if (typeof staticCtx.clearRect === 'function') {
+          staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+        }
         staticCtx.fillStyle = abyssBg;
         staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
       } else {
@@ -5446,7 +5449,9 @@ function tryIncrementalStaticPatch(
           for (let gx = minGx; gx <= maxGx; gx += 1) {
             if (dirtyFlags[rowOffset + gx] !== 0) {
               const tx = effDrawOriginX + gx * tileSize;
-              staticCtx.clearRect(tx, ty, tileSize, tileSize);
+              if (typeof staticCtx.clearRect === 'function') {
+                staticCtx.clearRect(tx, ty, tileSize, tileSize);
+              }
               staticCtx.fillRect(tx, ty, tileSize, tileSize);
             }
           }

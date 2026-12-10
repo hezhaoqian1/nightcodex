@@ -3341,6 +3341,20 @@ let creatureCacheHits = 0;
 let creatureCacheMisses = 0;
 let creatureCacheAccessTick = 0;
 
+const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+let creatureOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+
+function recordCreatureOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
+  const next = (creatureOffscreenInitFailures.get(ctor) ?? 0) + 1;
+  creatureOffscreenInitFailures.set(ctor, next);
+}
+
+function resetCreatureOffscreenInitFailures(ctor: typeof OffscreenCanvas): void {
+  if (creatureOffscreenInitFailures.has(ctor)) {
+    creatureOffscreenInitFailures.delete(ctor);
+  }
+}
+
 function releaseOffscreenCanvas(canvas: CreatureCacheSurface): void {
   try {
     canvas.width = 0;
@@ -3379,7 +3393,11 @@ function isValidCanvasContext(ctx: CanvasRenderingContext2D): boolean {
 }
 
 function resolveCreatureCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
-  if (typeof OffscreenCanvas !== 'function' || typeof ctx.drawImage !== 'function') {
+  if (
+    typeof OffscreenCanvas !== 'function' ||
+    (creatureOffscreenInitFailures.get(OffscreenCanvas) ?? 0) >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
+    typeof ctx.drawImage !== 'function'
+  ) {
     return 0;
   }
   let m: DOMMatrix | null | undefined = null;
@@ -3470,6 +3488,7 @@ export function disposeCreatureCaches(): void {
   creatureCacheHits = 0;
   creatureCacheMisses = 0;
   creatureCacheAccessTick = 0;
+  creatureOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
   gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
   releaseFlashScratch();
 }
@@ -3754,9 +3773,20 @@ export function drawCreature(
     return;
   }
 
-  const rimEst = size <= 40 ? Math.max(1.6, size * 0.052) : Math.max(1.75, size * 0.03);
-  const pad = Math.ceil(Math.max(3, size * 0.05) + rimEst * 1.15);
-  const halfBox = Math.ceil(size * 0.5) + pad;
+  const sizeBucket = Math.round(size * 2);
+  const lodTier = size <= 40 ? 0 : size < 64 ? 1 : 2;
+  const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
+  const renderSize =
+    lodTier === 0
+      ? Math.min(40, rawBucketSize)
+      : lodTier === 1
+        ? Math.min(63.5, Math.max(40.5, rawBucketSize))
+        : Math.max(64, rawBucketSize);
+
+  const rimEst =
+    renderSize <= 40 ? Math.max(1.6, renderSize * 0.052) : Math.max(1.75, renderSize * 0.03);
+  const pad = Math.ceil(Math.max(3, renderSize * 0.05) + rimEst * 1.15);
+  const halfBox = Math.ceil(renderSize * 0.5) + pad;
   const logicalBox = halfBox * 2;
   const pixelBox = Math.ceil(logicalBox * scaleFactor);
   const entryBytes = pixelBox * pixelBox * 4;
@@ -3790,9 +3820,7 @@ export function drawCreature(
   const isBoss = spec.isBoss ? 1 : 0;
   const isLeft = spec.facing === 'left' ? 1 : 0;
   const undiscovered = Boolean(spec.undiscovered);
-  const sizeBucket = Math.round(size * 2);
-  const lodTier = size <= 40 ? 0 : size < 64 ? 1 : 2;
-  const affixKey = buildCreatureAffixKey(spec.affixes, undiscovered, size);
+  const affixKey = buildCreatureAffixKey(spec.affixes, undiscovered, renderSize);
   const key = `${safeSpeciesId.length}:${safeSpeciesId}|${safeClan}|${safeElement}|${isBoss}|${isLeft}|${undiscovered ? 1 : 0}|${sizeBucket}|${lodTier}|${animBucket}|${scaleFactor}|${affixKey}`;
 
   const cached = CREATURE_BITMAP_CACHE.get(key);
@@ -3820,10 +3848,11 @@ export function drawCreature(
     return;
   }
 
+  const offscreenCtor = OffscreenCanvas;
   let offCanvas: CreatureCacheSurface | null = null;
   let offCtx: OffscreenCanvasRenderingContext2D | null = null;
   try {
-    offCanvas = new OffscreenCanvas(pixelBox, pixelBox);
+    offCanvas = new offscreenCtor(pixelBox, pixelBox);
     if (offCanvas && typeof offCanvas.getContext === 'function') {
       offCtx = offCanvas.getContext('2d');
     }
@@ -3840,12 +3869,14 @@ export function drawCreature(
     typeof offCtx.scale !== 'function' ||
     typeof offCtx.beginPath !== 'function'
   ) {
+    recordCreatureOffscreenInitFailure(offscreenCtor);
     if (offCanvas !== null) {
       releaseOffscreenCanvas(offCanvas);
     }
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }
+  resetCreatureOffscreenInitFailures(offscreenCtor);
 
   const offDrawCtx = offCtx as unknown as CanvasRenderingContext2D;
   let rendered = false;
@@ -3856,7 +3887,7 @@ export function drawCreature(
       if (scaleFactor !== 1) {
         offDrawCtx.scale(scaleFactor, scaleFactor);
       }
-      drawCreatureDirect(offDrawCtx, spec, halfBox, halfBox, size, renderTime);
+      drawCreatureDirect(offDrawCtx, spec, halfBox, halfBox, renderSize, renderTime);
       rendered = true;
     } finally {
       offDrawCtx.restore();
@@ -4076,13 +4107,13 @@ export function prewarmCreatureRenderer(
   if (scratch == null || typeof scratch.getContext !== 'function') {
     return 0;
   }
-  scratch.width = dim;
-  scratch.height = dim;
 
   let ctx: CanvasRenderingContext2D | null = null;
   let warmed = 0;
   const seen = new Set<string>();
   try {
+    scratch.width = dim;
+    scratch.height = dim;
     ctx = scratch.getContext('2d');
     if (!ctx || !isValidCanvasContext(ctx)) {
       return 0;

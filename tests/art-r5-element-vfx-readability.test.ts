@@ -60,7 +60,13 @@ interface RecordedPathOp {
   readonly lineWidth: number;
   readonly effectiveAlpha: number;
   readonly pts: readonly Point2D[];
-  readonly arcs: ReadonlyArray<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }>;
+  readonly arcs: ReadonlyArray<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }>;
   readonly ellipses: ReadonlyArray<{
     readonly worldX: number;
     readonly worldY: number;
@@ -80,7 +86,13 @@ interface R5Recorder {
   readonly worldPts: Point2D[];
   readonly quadCtrlPts: Point2D[];
   readonly bezierCtrlPts: Point2D[];
-  readonly arcs: Array<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }>;
+  readonly arcs: Array<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }>;
   readonly recordedEllipses: Array<{
     readonly worldX: number;
     readonly worldY: number;
@@ -134,7 +146,13 @@ function createR5Recorder(minimal = false): R5Recorder {
   const worldPts: Point2D[] = [];
   const quadCtrlPts: Point2D[] = [];
   const bezierCtrlPts: Point2D[] = [];
-  const arcs: Array<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }> = [];
+  const arcs: Array<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }> = [];
   const recordedEllipses: Array<{
     readonly worldX: number;
     readonly worldY: number;
@@ -151,7 +169,13 @@ function createR5Recorder(minimal = false): R5Recorder {
   let quadCount = 0;
   let pathId = 0;
   let curPathPts: Point2D[] = [];
-  let curPathArcs: Array<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }> = [];
+  let curPathArcs: Array<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }> = [];
   let curPathEllipses: Array<{
     readonly worldX: number;
     readonly worldY: number;
@@ -307,7 +331,7 @@ function createR5Recorder(minimal = false): R5Recorder {
       checkFinite('arc', [x, y, r, sa, ea]);
       const c = toWorld(x, y);
       const sf = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
-      const rec = { worldX: c.x, worldY: c.y, worldR: r * sf };
+      const rec = { worldX: c.x, worldY: c.y, worldR: r * sf, sa, ea };
       arcs.push(rec);
       curPathArcs.push(rec);
       opNames.push('arc');
@@ -436,7 +460,9 @@ function geometrySignature(rec: R5Recorder): string {
     pts: rec.worldPts.map((p) => `${fmt(p.x)},${fmt(p.y)}`),
     quad: rec.quadCtrlPts.map((p) => `${fmt(p.x)},${fmt(p.y)}`),
     bez: rec.bezierCtrlPts.map((p) => `${fmt(p.x)},${fmt(p.y)}`),
-    arcs: rec.arcs.map((a) => `${fmt(a.worldX)},${fmt(a.worldY)},${fmt(a.worldR)}`),
+    arcs: rec.arcs.map(
+      (a) => `${fmt(a.worldX)},${fmt(a.worldY)},${fmt(a.worldR)},${fmt(a.sa)},${fmt(a.ea)}`,
+    ),
     ell: rec.recordedEllipses.map(
       (e) => `${fmt(e.worldX)},${fmt(e.worldY)},${fmt(e.worldRx)},${fmt(e.worldRy)}`,
     ),
@@ -1334,5 +1360,199 @@ describe('R5 Cross-Cutting Invariants — reducedStimulus freeze, minimal mocks,
         expect(aoeOnset.paints.length).toBeGreaterThan(0);
       }
     }
+  });
+
+  it('[137a93b6 P2-1/P2-2/P2-3] guards null/primitive classifier inputs, omits crit residue notches, keeps resisted_deflect & drawResistedFractureAccent mutually exclusive across tiers, and tracks arc angles in geometrySignature', () => {
+    // 1) [P2-2a] isResistedStrike & isAdvantageStrike safely return false on null, undefined, and primitives
+    for (const bad of [null, undefined, 0, 42, 'fire', true, false] as readonly unknown[]) {
+      expect(() => isResistedStrike(bad as ElementalEffectView)).not.toThrow();
+      expect(() => isAdvantageStrike(bad as ElementalEffectView)).not.toThrow();
+      expect(isResistedStrike(bad as ElementalEffectView)).toBe(false);
+      expect(isAdvantageStrike(bad as ElementalEffectView)).toBe(false);
+    }
+
+    // 2) [P2-2b] drawElementResidue omits advantage piercing notches when isCrit === true (direct & via BattleVfxDirector)
+    for (const element of ALL_ELEMENTS) {
+      for (const opts of [optsNorm, optsStim, optsRm] as readonly ElementalDrawOptions[]) {
+        const neutralRes = makeEffect(element, {
+          ageMs: 180,
+          durationMs: 440,
+          color: ELEMENT_COLORS[element],
+        });
+        const critAmberRes = makeEffect(element, {
+          ageMs: 180,
+          durationMs: 440,
+          color: PALETTE.amberBright,
+          isCrit: true,
+        });
+        const nRec = createR5Recorder();
+        const cRec = createR5Recorder();
+        drawElementResidue(nRec.ctx, neutralRes, opts);
+        drawElementResidue(cRec.ctx, critAmberRes, opts);
+        assertClean(cRec, `crit residue ${element}`);
+        expect(
+          cRec.strokes.length,
+          `${element} crit residue with amberBright must NOT emit advantage piercing notches`,
+        ).toBe(nRec.strokes.length);
+      }
+
+      // Via BattleVfxDirector.trigger({ kind: 'crit' }) -> element_residue carries isCrit and skips advantage notches
+      const critDir = new BattleVfxDirector({ maxParticles: 0 });
+      critDir.trigger(
+        makeBattleEvent({ id: `p2_crit_res_${element}`, kind: 'crit', effectiveness: 'neutral' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element,
+          skillTier: 'heavy',
+        },
+      );
+      const internals = critDir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; isCrit?: boolean }>;
+      };
+      const residues = internals.stageEffects.filter((fx) => fx.kind === 'element_residue');
+      expect(residues).toHaveLength(1);
+      expect(residues[0]!.isCrit).toBe(true);
+      internals.stageEffects = residues;
+      residues[0]!.ageMs = 180;
+      const critRec = createR5Recorder();
+      critDir.draw(critRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      const hasAdvNotch = critRec.strokes.some(
+        (s, idx) =>
+          idx > 0 &&
+          s.pathId === critRec.strokes[idx - 1]!.pathId &&
+          isHexStyle(critRec.strokes[idx - 1]!.style, PALETTE.inkDeep) &&
+          isHexStyle(s.style, PALETTE.amberBright) &&
+          s.pts.length === 6 &&
+          s.arcs.length === 0 &&
+          s.ellipses.length === 0,
+      );
+      expect(hasAdvNotch, `BattleVfxDirector crit residue (${element}) must not draw advantage notches`).toBe(false);
+    }
+
+    // 3) [P2-1] Mutual exclusion between resisted_deflect and drawResistedFractureAccent across ALL tiers
+    for (const element of ALL_ELEMENTS) {
+      // Plain light & unspecified tier elemental resisted hits -> spawn resisted_deflect, skip drawResistedFractureAccent
+      for (const tier of [undefined, 'light'] as const) {
+        const dir = new BattleVfxDirector({ maxParticles: 0 });
+        dir.trigger(
+          makeBattleEvent({
+            id: `p2_dis_${element}_${String(tier)}`,
+            kind: 'hit',
+            effectiveness: 'disadvantage',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            ...(tier !== undefined ? { skillTier: tier } : {}),
+          },
+        );
+        const internals = dir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> };
+        const deflectCount = internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect').length;
+        expect(deflectCount, `${element} tier=${String(tier)} spawns 1 resisted_deflect`).toBe(1);
+
+        const strikeFx = internals.stageEffects.filter((fx) => fx.kind === 'strike_arc');
+        expect(strikeFx).toHaveLength(1);
+        internals.stageEffects = strikeFx;
+        strikeFx[0]!.ageMs = 40;
+        const strikeRec = createR5Recorder();
+        dir.draw(strikeRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        const hasFractureAccent = strikeRec.strokes.some(
+          (s, idx) =>
+            idx > 0 &&
+            s.pathId === strikeRec.strokes[idx - 1]!.pathId &&
+            isHexStyle(strikeRec.strokes[idx - 1]!.style, PALETTE.inkDeep) &&
+            isHexStyle(s.style, PALETTE.textSecondary) &&
+            s.pts.length >= 6 &&
+            s.pts.every((pt) => pt.x < BATTLE_STAGE_SLOTS.foeFront.x - 2),
+        );
+        expect(
+          hasFractureAccent,
+          `${element} tier=${String(tier)} strike_arc must NOT double-stack drawResistedFractureAccent`,
+        ).toBe(false);
+      }
+
+      // Heavy & ultimate elemental resisted hits -> skip resisted_deflect, draw drawResistedFractureAccent on strike_arc
+      for (const tier of ['heavy', 'ultimate'] as const) {
+        const dir = new BattleVfxDirector({ maxParticles: 0 });
+        dir.trigger(
+          makeBattleEvent({
+            id: `p2_dis_${element}_${tier}`,
+            kind: 'hit',
+            effectiveness: 'disadvantage',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: tier,
+          },
+        );
+        const internals = dir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> };
+        const deflectCount = internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect').length;
+        expect(
+          deflectCount,
+          `${element} tier=${tier} must NOT spawn duplicate resisted_deflect alongside drawResistedFractureAccent`,
+        ).toBe(0);
+      }
+    }
+
+    // Same-beat coalescing of light resisted + heavy elemental resisted (both orders) leaves 0 resisted_deflect
+    for (const heavyFirst of [false, true] as const) {
+      const dir = new BattleVfxDirector({ maxParticles: 0 });
+      const firstTier = heavyFirst ? ('heavy' as const) : ('light' as const);
+      const secondTier = heavyFirst ? ('light' as const) : ('heavy' as const);
+      dir.trigger(
+        makeBattleEvent({ id: `p2_coal_1_${String(heavyFirst)}`, kind: 'hit', effectiveness: 'disadvantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'fire',
+          skillTier: firstTier,
+          delayMs: 0,
+        },
+      );
+      dir.trigger(
+        makeBattleEvent({ id: `p2_coal_2_${String(heavyFirst)}`, kind: 'hit', effectiveness: 'disadvantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'fire',
+          skillTier: secondTier,
+          delayMs: 10,
+        },
+      );
+      const internals = dir as unknown as { stageEffects: Array<{ kind: string }> };
+      expect(
+        internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect').length,
+        `coalesced light+heavy elemental resisted (heavyFirst=${String(heavyFirst)}) must leave 0 resisted_deflect`,
+      ).toBe(0);
+    }
+
+    // Untyped heavy resisted still spawns 1 resisted_deflect (no elemental fracture accent exists)
+    const untypedHeavy = new BattleVfxDirector({ maxParticles: 0 });
+    untypedHeavy.trigger(
+      makeBattleEvent({ id: 'p2_untyped_heavy_dis', kind: 'hit', effectiveness: 'disadvantage' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        skillTier: 'heavy',
+      },
+    );
+    expect(
+      (untypedHeavy as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects.filter(
+        (fx) => fx.kind === 'resisted_deflect',
+      ).length,
+    ).toBe(1);
+
+    // 4) [P2-3] geometrySignature distinguishes arcs with identical center/radius but different sa/ea
+    const arcRecA = createR5Recorder();
+    const arcRecB = createR5Recorder();
+    arcRecA.ctx.beginPath();
+    arcRecA.ctx.arc(10, 20, 15, 0, Math.PI * 0.5);
+    arcRecB.ctx.beginPath();
+    arcRecB.ctx.arc(10, 20, 15, Math.PI, Math.PI * 1.5);
+    expect(geometrySignature(arcRecA)).not.toBe(geometrySignature(arcRecB));
   });
 });

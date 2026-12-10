@@ -1203,5 +1203,147 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
         expect(created[0]!.height).toBe(0);
       });
     });
+
+    describe('Quality closure P2 regressions (62ab881f [P2-2] & 86dc8f1c [P2-1/P2-2])', () => {
+      it('[62ab881f P2-2] disposeTileCaches() nulls all 3 module cache refs first and survives hostile width/height setters without aborting teardown', () => {
+        interface HostileTileCanvas {
+          width: number;
+          height: number;
+          setHostileZero(opts: { width?: boolean; height?: boolean }): void;
+          getContext(kind: string): CanvasRenderingContext2D | null;
+        }
+        const created: HostileTileCanvas[] = [];
+        installDocument({
+          createElement: () => {
+            const offCtx = createAuditCanvasMock();
+            let w = 0;
+            let h = 0;
+            let throwZeroW = false;
+            let throwZeroH = false;
+            const canvas: HostileTileCanvas = {
+              get width() {
+                return w;
+              },
+              set width(v: number) {
+                if (v === 0 && throwZeroW) {
+                  throw new Error('hostile-tile-width-zero');
+                }
+                w = v;
+              },
+              get height() {
+                return h;
+              },
+              set height(v: number) {
+                if (v === 0 && throwZeroH) {
+                  throw new Error('hostile-tile-height-zero');
+                }
+                h = v;
+              },
+              setHostileZero(opts) {
+                throwZeroW = opts.width === true;
+                throwZeroH = opts.height === true;
+              },
+              getContext: (kind: string) => (kind === '2d' ? offCtx.ctx : null),
+            };
+            created.push(canvas);
+            return canvas;
+          },
+        });
+
+        const main = createAuditCanvasMock();
+        // Populate all 3 tile caches: staticDungeon, lanternGlowSprite, viewportVignette
+        drawDungeonViewport(main.ctx, makeSmallDungeon(1, false), 640, 480, 0.25);
+        expect(created).toHaveLength(3);
+        for (const c of created) {
+          expect(c.width).toBeGreaterThan(0);
+          expect(c.height).toBeGreaterThan(0);
+        }
+
+        // Make ALL 3 canvases hostile in varied ways (including lantern glow, which is released first!)
+        created[0]!.setHostileZero({ width: true, height: false });
+        created[1]!.setHostileZero({ width: true, height: true });
+        created[2]!.setHostileZero({ width: false, height: false });
+
+        expect(() => disposeTileCaches()).not.toThrow();
+
+        // Canvas 0 threw on width=0 -> height=0 still ran; Canvas 2 zeroed cleanly in full
+        expect(created[0]!.height).toBe(0);
+        expect(created[2]!.width).toBe(0);
+        expect(created[2]!.height).toBe(0);
+
+        // Next frame with document=null must NOT reuse any detached/stale hostile canvas
+        installDocument(null);
+        main.resetCounts();
+        expect(() => drawDungeonViewport(main.ctx, makeSmallDungeon(1, false), 640, 480, 0.25)).not.toThrow();
+        expect(main.drawImages).toHaveLength(0);
+        expect(main.getSaveDepth()).toBe(0);
+      });
+
+      it('[86dc8f1c P2-1] tryIncrementalStaticPatch guards optional staticCtx.clearRect in both clipped and unclipped paths', () => {
+        for (const omitClip of [false, true] as const) {
+          disposeTileCaches();
+          installDocument({
+            createElement: () => {
+              const staticMock = createAuditCanvasMock({ omitClearRect: true });
+              if (omitClip) {
+                Reflect.deleteProperty(staticMock.ctx as unknown as Record<string, unknown>, 'clip');
+                Reflect.deleteProperty(staticMock.ctx as unknown as Record<string, unknown>, 'rect');
+              }
+              return {
+                width: 0,
+                height: 0,
+                getContext: (kind: string) => (kind === '2d' ? staticMock.ctx : null),
+              };
+            },
+          });
+
+          const main = createAuditCanvasMock();
+          // Frame 1: builds cachedStaticDungeon
+          expect(() => drawDungeonViewport(main.ctx, makeSmallDungeon(1, false), 640, 480, 0)).not.toThrow();
+          expect(main.drawImages.length).toBeGreaterThanOrEqual(1);
+
+          // Frame 2: mutates 1 cell fog -> triggers tryIncrementalStaticPatch dirty-cell clear/repaint
+          main.resetCounts();
+          expect(
+            () => drawDungeonViewport(main.ctx, makeSmallDungeon(1, true), 640, 480, 0),
+            `omitClip=${String(omitClip)} incremental patch must not throw without staticCtx.clearRect`,
+          ).not.toThrow();
+          expect(main.drawImages.length).toBeGreaterThanOrEqual(1);
+          expect(main.getSaveDepth()).toBe(0);
+          expect(main.getMinSaveDepth()).toBe(0);
+        }
+      });
+
+      it('[86dc8f1c P2-2] prewarmCreatureRenderer zeroes scratch.width in finally even when scratch.height = dim throws', () => {
+        let recordedW = -1;
+        let zeroedW = false;
+        installDocument({
+          createElement: () => ({
+            get width() {
+              return recordedW;
+            },
+            set width(v: number) {
+              recordedW = v;
+              if (v === 0) zeroedW = true;
+            },
+            get height() {
+              return 0;
+            },
+            set height(v: number) {
+              if (v > 0) {
+                throw new Error('injected-prewarm-height-setter');
+              }
+            },
+            getContext: () => createAuditCanvasMock().ctx,
+          }),
+        });
+
+        expect(() => prewarmCreatureRenderer([makeFlashingSpec()], [64])).toThrow(
+          'injected-prewarm-height-setter',
+        );
+        expect(zeroedW).toBe(true);
+        expect(recordedW).toBe(0);
+      });
+    });
   });
 });

@@ -79,6 +79,20 @@ let emblemCacheHits = 0;
 let emblemCacheMisses = 0;
 let emblemCacheAccessTick = 0;
 
+const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+let emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+
+function recordEmblemOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
+  const next = (emblemOffscreenInitFailures.get(ctor) ?? 0) + 1;
+  emblemOffscreenInitFailures.set(ctor, next);
+}
+
+function resetEmblemOffscreenInitFailures(ctor: typeof OffscreenCanvas): void {
+  if (emblemOffscreenInitFailures.has(ctor)) {
+    emblemOffscreenInitFailures.delete(ctor);
+  }
+}
+
 function releaseOffscreenCanvas(canvas: EmblemCacheSurface): void {
   try {
     canvas.width = 0;
@@ -104,6 +118,7 @@ export function disposeEmblemCaches(): void {
   emblemCacheHits = 0;
   emblemCacheMisses = 0;
   emblemCacheAccessTick = 0;
+  emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
 }
 
 /**
@@ -253,7 +268,11 @@ function traceDiamond(
 }
 
 function resolveCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
-  if (typeof OffscreenCanvas !== 'function' || typeof ctx.drawImage !== 'function') {
+  if (
+    typeof OffscreenCanvas !== 'function' ||
+    (emblemOffscreenInitFailures.get(OffscreenCanvas) ?? 0) >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
+    typeof ctx.drawImage !== 'function'
+  ) {
     return 0;
   }
   let m: DOMMatrix | null | undefined = null;
@@ -354,33 +373,30 @@ function drawCachedEmblem<T extends string>(
     return;
   }
 
+  const offscreenCtor = OffscreenCanvas;
   let offCanvas: EmblemCacheSurface | null = null;
   let offCtx: EmblemDrawContext | null = null;
   try {
-    offCanvas = new OffscreenCanvas(pxSize, pxSize);
-    if (!offCanvas || typeof offCanvas.getContext !== 'function') {
-      if (offCanvas) {
-        releaseOffscreenCanvas(offCanvas);
-      }
-      renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
-      return;
+    offCanvas = new offscreenCtor(pxSize, pxSize);
+    if (offCanvas && typeof offCanvas.getContext === 'function') {
+      offCtx = offCanvas.getContext('2d');
     }
-    offCtx = offCanvas.getContext('2d');
   } catch {
+    offCtx = null;
+  }
+  if (
+    !offCanvas ||
+    !isValidCanvasContext(offCtx) ||
+    (scaleFactor !== 1 && typeof offCtx.scale !== 'function')
+  ) {
+    recordEmblemOffscreenInitFailure(offscreenCtor);
     if (offCanvas !== null) {
       releaseOffscreenCanvas(offCanvas);
     }
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
-  if (
-    !isValidCanvasContext(offCtx) ||
-    (scaleFactor !== 1 && typeof offCtx.scale !== 'function')
-  ) {
-    releaseOffscreenCanvas(offCanvas);
-    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
-    return;
-  }
+  resetEmblemOffscreenInitFailures(offscreenCtor);
 
   let rendered = false;
   try {

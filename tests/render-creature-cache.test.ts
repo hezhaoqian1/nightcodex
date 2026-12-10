@@ -2021,4 +2021,194 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     expect(src).not.toContain('eslint-disable');
     expect(src).not.toMatch(/:\s*any\b|\bas\s+any\b/);
   });
+
+  it('8. [R85-6] quantizes box dimensions & render size per lodTier so 32.0/32.2 and LOD-adjacent sizes are 100% call-order independent', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const spec: CreatureRenderSpec = {
+      speciesId: 'corrode_moss',
+      clan: 'corrode',
+      element: 'wood',
+      affixes: ['affix_a'],
+    };
+
+    const normalizePaintEvents = (events: readonly RecordedPaintEvent[]) =>
+      events.map((ev) => {
+        const grad = ev.style as { __kind?: string; stops?: ReadonlyArray<{ offset: number; color: string }> } | null;
+        return {
+          ...ev,
+          style:
+            typeof ev.style === 'object' && grad !== null && typeof grad.__kind === 'string'
+              ? { __kind: grad.__kind, stops: grad.stops }
+              : ev.style,
+        };
+      });
+
+    const runOrder = (firstSize: number, secondSize: number) => {
+      disposeCreatureCaches();
+      const rec = createMockCanvas2D();
+      drawCreature(rec.ctx, spec, 64, 64, firstSize, 0);
+      drawCreature(rec.ctx, spec, 64, 64, secondSize, 0);
+      expect(rec.drawImages.length).toBe(2);
+      const first = rec.drawImages[0]!;
+      const second = rec.drawImages[1]!;
+      return {
+        sharedBitmap: first.image === second.image,
+        width: first.image.width,
+        height: first.image.height,
+        dw: first.dw,
+        dh: first.dh,
+        dx: first.dx,
+        dy: first.dy,
+        minX: first.image.ctxRecord.getMinPaintedX(),
+        maxX: first.image.ctxRecord.getMaxPaintedX(),
+        minY: first.image.ctxRecord.getMinPaintedY(),
+        maxY: first.image.ctxRecord.getMaxPaintedY(),
+        paintEvents: normalizePaintEvents(first.image.ctxRecord.paintEvents),
+      };
+    };
+
+    // 32.0 vs 32.2 share sizeBucket=64, lodTier=0 -> must produce identical 42x42 bitmap & strokes regardless of call order
+    const order32A = runOrder(32.0, 32.2);
+    const order32B = runOrder(32.2, 32.0);
+    expect(order32A.sharedBitmap).toBe(true);
+    expect(order32B.sharedBitmap).toBe(true);
+    expect(order32B.width).toBe(order32A.width);
+    expect(order32B.height).toBe(order32A.height);
+    expect(order32B.dw).toBe(order32A.dw);
+    expect(order32B.dh).toBe(order32A.dh);
+    expect(order32B.dx).toBe(order32A.dx);
+    expect(order32B.dy).toBe(order32A.dy);
+    expect(order32B.minX).toBe(order32A.minX);
+    expect(order32B.maxX).toBe(order32A.maxX);
+    expect(order32B.minY).toBe(order32A.minY);
+    expect(order32B.maxY).toBe(order32A.maxY);
+    expect(order32B.paintEvents).toEqual(order32A.paintEvents);
+
+    // 40.1 vs 40.2 share sizeBucket=80, lodTier=1 -> quantized renderSize clamps to 40.5 (isTiny=false) in both orders
+    const order40A = runOrder(40.1, 40.2);
+    const order40B = runOrder(40.2, 40.1);
+    expect(order40A.sharedBitmap).toBe(true);
+    expect(order40B.sharedBitmap).toBe(true);
+    expect(order40B.width).toBe(order40A.width);
+    expect(order40B.paintEvents).toEqual(order40A.paintEvents);
+
+    // 40.0 (lodTier=0, isTiny=true -> 40.0) vs 40.2 (lodTier=1, isTiny=false -> 40.5) remain distinct with exact LOD semantics
+    disposeCreatureCaches();
+    const lodRec = createMockCanvas2D();
+    drawCreature(lodRec.ctx, spec, 64, 64, 40.0, 0);
+    drawCreature(lodRec.ctx, spec, 64, 64, 40.2, 0);
+    expect(lodRec.drawImages[0]!.image).not.toBe(lodRec.drawImages[1]!.image);
+    const tinyRimColor = withAlpha(PALETTE.jadeBright, 0.94);
+    const mediumRimColor = withAlpha(PALETTE.jadeBright, 0.9);
+    expect(
+      lodRec.drawImages[0]!.image.ctxRecord.paintEvents.some((e) => e.op === 'stroke' && e.style === tinyRimColor),
+    ).toBe(true);
+    expect(
+      lodRec.drawImages[1]!.image.ctxRecord.paintEvents.some((e) => e.op === 'stroke' && e.style === mediumRimColor),
+    ).toBe(true);
+
+    // 63.8 (lodTier=1 -> 63.5, no affixes) vs 64.0 (lodTier=2 -> 64.0, affixes) remain distinct & order-independent
+    const order63A = runOrder(63.8, 63.9);
+    const order63B = runOrder(63.9, 63.8);
+    expect(order63A.sharedBitmap).toBe(true);
+    expect(order63B.sharedBitmap).toBe(true);
+    expect(order63B.width).toBe(order63A.width);
+    expect(order63B.paintEvents).toEqual(order63A.paintEvents);
+
+    disposeCreatureCaches();
+    const affixLodRec = createMockCanvas2D();
+    drawCreature(affixLodRec.ctx, spec, 64, 64, 63.8, 0);
+    drawCreature(affixLodRec.ctx, spec, 64, 64, 64.0, 0);
+    expect(affixLodRec.drawImages[0]!.image).not.toBe(affixLodRec.drawImages[1]!.image);
+    expect(affixLodRec.drawImages[1]!.image.ctxRecord.paintOps.length).toBeGreaterThan(
+      affixLodRec.drawImages[0]!.image.ctxRecord.paintOps.length,
+    );
+  });
+
+  it('9. [R85-7] latches degraded OffscreenCanvas constructors after consecutive init failures while allowing single transient recovery & dispose reset', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const spec: CreatureRenderSpec = {
+      speciesId: 'echo_eave',
+      clan: 'echo',
+      element: 'metal',
+    };
+
+    // 1) Single transient failure recovers on the same constructor WITHOUT disposeCreatureCaches()
+    activeOffscreenStub.setReturnNullContext(true);
+    const transientRec = createMockCanvas2D();
+    drawCreature(transientRec.ctx, spec, 64, 64, 42, 0);
+    expect(transientRec.paintOps.length).toBeGreaterThan(0);
+    expect(transientRec.drawImages.length).toBe(0);
+
+    activeOffscreenStub.setReturnNullContext(false);
+    const recoveredRec = createMockCanvas2D();
+    drawCreature(recoveredRec.ctx, spec, 64, 64, 42, 0);
+    expect(recoveredRec.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+
+    // 2) Permanently degraded OffscreenCanvas (null getContext) trips circuit breaker and stops allocating
+    disposeCreatureCaches();
+    activeOffscreenStub.setReturnNullContext(true);
+    const startCanvases = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 20; i += 1) {
+      const rec = createMockCanvas2D();
+      drawCreature(rec.ctx, { ...spec, speciesId: `degraded_${i}` }, 64, 64, 42, 0);
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+    const allocatedDuringBurst = activeOffscreenStub.canvases.length - startCanvases;
+    expect(allocatedDuringBurst).toBeGreaterThanOrEqual(3);
+    expect(allocatedDuringBurst).toBeLessThanOrEqual(5);
+
+    // Subsequent calls allocate strictly 0 OffscreenCanvas instances while latched
+    const latchedCount = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 10; i += 1) {
+      const rec = createMockCanvas2D();
+      drawCreature(rec.ctx, { ...spec, speciesId: `latched_${i}` }, 64, 64, 42, 0);
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length).toBe(latchedCount);
+    expect(getCreatureCacheStats().size).toBe(0);
+
+    // 3) disposeCreatureCaches() clears the latch so a recovered constructor caches again
+    activeOffscreenStub.setReturnNullContext(false);
+    disposeCreatureCaches();
+    const afterDisposeRec = createMockCanvas2D();
+    drawCreature(afterDisposeRec.ctx, spec, 64, 64, 42, 0);
+    expect(afterDisposeRec.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+
+    // 4) Permanently throwing constructor also latches after bounded probes
+    disposeCreatureCaches();
+    let ctorCalls = 0;
+    const savedCtor = globalThis.OffscreenCanvas;
+    class AlwaysThrowOffscreenCanvas {
+      constructor() {
+        ctorCalls += 1;
+        throw new Error('permanently broken OffscreenCanvas');
+      }
+    }
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: AlwaysThrowOffscreenCanvas,
+    });
+    try {
+      for (let i = 0; i < 15; i += 1) {
+        const rec = createMockCanvas2D();
+        expect(() => drawCreature(rec.ctx, { ...spec, speciesId: `throw_${i}` }, 64, 64, 42, 0)).not.toThrow();
+        expect(rec.paintOps.length).toBeGreaterThan(0);
+      }
+      expect(ctorCalls).toBeGreaterThanOrEqual(3);
+      expect(ctorCalls).toBeLessThanOrEqual(5);
+    } finally {
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: savedCtor,
+      });
+    }
+  });
 });

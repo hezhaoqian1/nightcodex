@@ -2215,4 +2215,86 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       }
     }
   });
+
+  it('[R85-7] latches degraded OffscreenCanvas constructors after consecutive init failures while allowing single transient recovery & dispose reset', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+
+    // 1) Single transient null-context failure recovers on the same constructor WITHOUT disposeEmblemCaches()
+    activeOffscreenStub.setReturnNullContext(true);
+    const transientRec = createMockCanvas2D();
+    drawClanEmblem(transientRec.ctx, 'corrode', 32, 32, 24);
+    expect(transientRec.paintOps.length).toBeGreaterThan(0);
+    expect(transientRec.drawImages.length).toBe(0);
+
+    activeOffscreenStub.setReturnNullContext(false);
+    const recoveredRec = createMockCanvas2D();
+    drawClanEmblem(recoveredRec.ctx, 'corrode', 32, 32, 24);
+    expect(recoveredRec.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 2) Permanently degraded OffscreenCanvas (null getContext) latches and stops allocating canvases
+    disposeEmblemCaches();
+    activeOffscreenStub.setReturnNullContext(true);
+    const startCanvases = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 20; i += 1) {
+      const rec = createMockCanvas2D();
+      drawElementEmblem(rec.ctx, 'fire', 32, 32, 20 + (i % 4), { color: `#${(0x304050 + i * 0x010203).toString(16).slice(0, 6)}` });
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+    const allocatedDuringBurst = activeOffscreenStub.canvases.length - startCanvases;
+    expect(allocatedDuringBurst).toBeGreaterThanOrEqual(3);
+    expect(allocatedDuringBurst).toBeLessThanOrEqual(5);
+
+    // Subsequent calls while latched allocate strictly 0 new OffscreenCanvas instances
+    const latchedCount = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 10; i += 1) {
+      const rec = createMockCanvas2D();
+      drawRoomMarker(rec.ctx, 'boss', 32, 32, 24);
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length).toBe(latchedCount);
+    expect(getEmblemCacheStats().size).toBe(0);
+
+    // 3) disposeEmblemCaches() clears the latch so a recovered constructor caches again
+    activeOffscreenStub.setReturnNullContext(false);
+    disposeEmblemCaches();
+    const afterDisposeRec = createMockCanvas2D();
+    drawStatusGlyph(afterDisposeRec.ctx, 'shield', 32, 32, 24);
+    expect(afterDisposeRec.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 4) Permanently throwing constructor also latches after bounded probes
+    disposeEmblemCaches();
+    let ctorCalls = 0;
+    const savedCtor = globalThis.OffscreenCanvas;
+    class AlwaysThrowEmblemOffscreen {
+      constructor() {
+        ctorCalls += 1;
+        throw new Error('permanently broken emblem OffscreenCanvas');
+      }
+    }
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: AlwaysThrowEmblemOffscreen,
+    });
+    try {
+      for (let i = 0; i < 15; i += 1) {
+        const rec = createMockCanvas2D();
+        expect(() => drawRelicCategoryEmblem(rec.ctx, 'combat', 32, 32, 24)).not.toThrow();
+        expect(rec.paintOps.length).toBeGreaterThan(0);
+      }
+      expect(ctorCalls).toBeGreaterThanOrEqual(3);
+      expect(ctorCalls).toBeLessThanOrEqual(5);
+    } finally {
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: savedCtor,
+      });
+    }
+  });
 });

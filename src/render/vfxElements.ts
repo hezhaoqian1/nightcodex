@@ -175,10 +175,16 @@ function resolveStrikeTiltOffset(effect: ElementalEffectView): number {
 }
 
 export function isResistedStrike(effect: ElementalEffectView): boolean {
+  if (!effect || typeof effect !== 'object') {
+    return false;
+  }
   return effect.isDisadvantage === true && effect.isCrit !== true;
 }
 
 export function isAdvantageStrike(effect: ElementalEffectView): boolean {
+  if (!effect || typeof effect !== 'object') {
+    return false;
+  }
   return (
     effect.isHeavy === true &&
     effect.isDisadvantage !== true &&
@@ -189,9 +195,10 @@ export function isAdvantageStrike(effect: ElementalEffectView): boolean {
 
 /**
  * Stroke-only backward-facing blunt deflection bar + twin rebound splinter ticks on the
- * incoming side for resisted (`isDisadvantage`) strikes. Skipped for plain `light` tier
- * non-heavy strikes where `BattleVfxDirector` spawns a dedicated `resisted_deflect`
- * StageEffect (avoiding double-stacked deflection bars and preserving Lever-1 stroke parity).
+ * incoming side for resisted (`isDisadvantage`) strikes. Skipped for plain `light` and
+ * unspecified-tier non-heavy, non-detonate strikes where `BattleVfxDirector` spawns a
+ * dedicated `resisted_deflect` StageEffect (avoiding double-stacked deflection bars and
+ * preserving Lever-1 stroke parity).
  * Pure scalar cos/sin (0 save/restore, 0 rotate, 0 fills/arcs/curves, 0 #FFF6DF);
  * geometry frozen via safeE/geomT in calm modes.
  */
@@ -205,7 +212,9 @@ function drawResistedFractureAccent(
 ): void {
   if (
     !isResistedStrike(effect) ||
-    (effect.skillTier === 'light' && !effect.isHeavy && effect.isDetonate !== true)
+    ((effect.skillTier === undefined || effect.skillTier === 'light') &&
+      !effect.isHeavy &&
+      effect.isDetonate !== true)
   ) {
     return;
   }
@@ -329,7 +338,11 @@ function drawAdvantageResidueNotches(
   rm: boolean,
   rmAlpha: number,
 ): void {
-  if (effect.color !== PALETTE.amberBright || effect.isDisadvantage === true) {
+  if (
+    effect.color !== PALETTE.amberBright ||
+    effect.isDisadvantage === true ||
+    effect.isCrit === true
+  ) {
     return;
   }
   const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
