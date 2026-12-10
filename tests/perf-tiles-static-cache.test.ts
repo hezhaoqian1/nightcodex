@@ -4,12 +4,14 @@ import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { getFloorTheme, type FloorNumber } from '../src/render/floorThemes';
 import {
   disposeTileCaches,
+  drawDungeonTile,
   drawDungeonViewport,
   releaseTileFloorCache,
   type CorrodeTideRenderState,
   type DungeonRenderCell,
   type DungeonRenderView,
   type ReleaseTileFloorCacheOptions,
+  type TileRenderInput,
 } from '../src/render/tiles';
 
 // =============================================================================
@@ -1041,5 +1043,171 @@ describe('[Tiles Static Cache] getContext("2d") null/undefined/missing boundary 
         delete (globalThis as Record<string, unknown>).document;
       }
     }
+  });
+});
+
+// =============================================================================
+// 4. Audit Regression Guards: Incremental Patch Throw Cleanup (Finding 3)
+//    & Pooled Backing Floor-Aware Gradient Eviction (Finding 6)
+// =============================================================================
+
+describe('[Tiles Static Cache] incremental patch throw cleanup & pooled backing floor gradient hygiene', () => {
+  const f1WallProbe: TileRenderInput = {
+    floor: 1,
+    gridX: 0,
+    gridY: 0,
+    walkable: false,
+    fog: 'visible',
+    marker: 'none',
+    hasLantern: false,
+  };
+  const f2WallProbe: TileRenderInput = {
+    floor: 2,
+    gridX: 0,
+    gridY: 0,
+    walkable: false,
+    fog: 'visible',
+    marker: 'none',
+    hasLantern: false,
+  };
+
+  it('zeroes detached staticCanvas and evicts tileLinearGradByCtx if tryIncrementalStaticPatch throws during scroll-shift drawImage or within-pad clip', () => {
+    activeDom = installSpyDom(false);
+    const stage = createSpyCtx(false);
+
+    // Subcase A: Throw inside tryIncrementalStaticPatch during scroll-shift self-copy (drawImage)
+    const v0 = buildExplorationCorridorView(1, 10, 14);
+    drawDungeonViewport(stage.ctx, v0, VIEWPORT.width, VIEWPORT.height, 0);
+    const firstStatic = activeDom.findStaticDungeonCanvas()!;
+    expect(firstStatic).toBeDefined();
+    expect(firstStatic.width).toBeGreaterThan(VIEWPORT.width);
+    expect(firstStatic.height).toBeGreaterThan(VIEWPORT.height);
+
+    // Confirm Floor 1 wall gradients are currently cached on firstStatic's context
+    firstStatic.ctxHandle.reset();
+    drawDungeonTile(firstStatic.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(firstStatic.ctxHandle.counts.linearGrad).toBe(0);
+
+    const origDrawImage = firstStatic.ctxHandle.ctx.drawImage;
+    firstStatic.ctxHandle.ctx.drawImage = (() => {
+      throw new Error('injected incremental self-copy failure');
+    }) as CanvasRenderingContext2D['drawImage'];
+
+    // Move 3 tiles east (> 2-tile pad) to enter tryIncrementalStaticPatch scroll-shift path
+    const vShift = buildExplorationCorridorView(1, 13, 14);
+    try {
+      expect(() =>
+        drawDungeonViewport(stage.ctx, vShift, VIEWPORT.width, VIEWPORT.height, 0.1),
+      ).toThrow('injected incremental self-copy failure');
+    } finally {
+      firstStatic.ctxHandle.ctx.drawImage = origDrawImage;
+    }
+
+    expect(stage.getSaveDepth()).toBe(0);
+    expect(firstStatic.ctxHandle.getSaveDepth()).toBe(0);
+    // Detached 1472x912 staticCanvas MUST be zeroed immediately (no 5.4 MB leak!)
+    expect(firstStatic.width).toBe(0);
+    expect(firstStatic.height).toBe(0);
+    // tileLinearGradByCtx entry for firstStatic's context MUST have been evicted!
+    firstStatic.ctxHandle.reset();
+    drawDungeonTile(firstStatic.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(firstStatic.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+
+    // Subsequent valid draw recovers cleanly with a fresh static canvas
+    const countBeforeRecovery = activeDom.createdCanvases.length;
+    drawDungeonViewport(stage.ctx, v0, VIEWPORT.width, VIEWPORT.height, 0.2);
+    expect(stage.getSaveDepth()).toBe(0);
+    const secondStatic = activeDom.createdCanvases
+      .slice(countBeforeRecovery)
+      .find((c) => c.maxWidth > VIEWPORT.width && c.maxHeight > VIEWPORT.height)!;
+    expect(secondStatic).toBeDefined();
+    expect(secondStatic).not.toBe(firstStatic);
+    expect(secondStatic.width).toBeGreaterThan(VIEWPORT.width);
+
+    // Confirm Floor 1 wall gradients are cached on secondStatic's context
+    secondStatic.ctxHandle.reset();
+    drawDungeonTile(secondStatic.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(secondStatic.ctxHandle.counts.linearGrad).toBe(0);
+
+    // Subcase B: Throw inside tryIncrementalStaticPatch during within-pad dirty-clip patch (clip)
+    const origClip = secondStatic.ctxHandle.ctx.clip;
+    secondStatic.ctxHandle.ctx.clip = (() => {
+      throw new Error('injected incremental clip failure');
+    }) as CanvasRenderingContext2D['clip'];
+
+    const vStepWithinPad = buildExplorationCorridorView(1, 11, 14);
+    try {
+      expect(() =>
+        drawDungeonViewport(stage.ctx, vStepWithinPad, VIEWPORT.width, VIEWPORT.height, 0.3),
+      ).toThrow('injected incremental clip failure');
+    } finally {
+      secondStatic.ctxHandle.ctx.clip = origClip;
+    }
+
+    expect(stage.getSaveDepth()).toBe(0);
+    expect(secondStatic.ctxHandle.getSaveDepth()).toBe(0);
+    expect(secondStatic.width).toBe(0);
+    expect(secondStatic.height).toBe(0);
+    secondStatic.ctxHandle.reset();
+    drawDungeonTile(secondStatic.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(secondStatic.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+
+    disposeTileCaches();
+    expect(activeDom.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
+  });
+
+  it('tracks pooled backing floor and evicts stale Floor 1 gradients on mismatched/unspecified second releaseTileFloorCache or direct Floor 2 adoption while keeping same-floor warm', () => {
+    activeDom = installSpyDom(false);
+    const stage = createSpyCtx(false);
+    const f1View = buildExplorationCorridorView(1, 10, 14);
+    const f2View = buildExplorationCorridorView(2, 10, 14);
+
+    // 1) Same-floor preserve stays warm across repeated keepVignetteFloor: 1 releases
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0);
+    const staticCanvas = activeDom.findStaticDungeonCanvas()!;
+    const initialCanvasCount = activeDom.createdCanvases.length;
+
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 1 });
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 1 });
+    staticCanvas.ctxHandle.reset();
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0.1);
+    expect(activeDom.createdCanvases.length).toBe(initialCanvasCount);
+    expect(staticCanvas.ctxHandle.counts.linearGrad).toBe(0);
+
+    // 2) Parked Floor 1 -> second release with keepVignetteFloor: 2 MUST evict Floor 1 gradients
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 1 });
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 2 });
+    expect(staticCanvas.width).toBeGreaterThan(VIEWPORT.width);
+    staticCanvas.ctxHandle.reset();
+    drawDungeonTile(staticCanvas.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(staticCanvas.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+
+    // 3) Parked Floor 1 -> second release with no keepVignetteFloor MUST evict Floor 1 gradients
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0.2);
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 1 });
+    releaseTileFloorCache({ preserveCanvasBacking: true });
+    expect(staticCanvas.width).toBeGreaterThan(VIEWPORT.width);
+    staticCanvas.ctxHandle.reset();
+    drawDungeonTile(staticCanvas.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(staticCanvas.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+
+    // 4) Parked Floor 1 (kept warm) -> direct Floor 2 drawDungeonViewport adopts pooledBacking
+    //    and MUST evict Floor 1 gradients before painting Floor 2 (no stranded Floor 1 entries!)
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0.3);
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 1 });
+    staticCanvas.ctxHandle.reset();
+    drawDungeonViewport(stage.ctx, f2View, VIEWPORT.width, VIEWPORT.height, 0.4);
+    expect(activeDom.createdCanvases.length).toBe(initialCanvasCount);
+    // Floor 2 gradients are now warm on staticCanvas
+    staticCanvas.ctxHandle.reset();
+    drawDungeonTile(staticCanvas.ctxHandle.ctx, f2WallProbe, 0, 0, 48, 0);
+    expect(staticCanvas.ctxHandle.counts.linearGrad).toBe(0);
+    // Floor 1 gradients MUST have been evicted on Floor 2 adoption!
+    staticCanvas.ctxHandle.reset();
+    drawDungeonTile(staticCanvas.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(staticCanvas.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+
+    disposeTileCaches();
+    expect(activeDom.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
   });
 });

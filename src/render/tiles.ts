@@ -3472,6 +3472,7 @@ export interface ReleaseTileFloorCacheOptions {
 interface ReusableStaticCanvasBacking {
   readonly canvas: HTMLCanvasElement;
   readonly canvasCtx: CanvasRenderingContext2D | null;
+  floor: FloorNumber | null;
 }
 
 let cachedStaticDungeon: StaticDungeonCache | null = null;
@@ -3529,7 +3530,9 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
       const prev = cachedStaticDungeon;
       const prevCanvas = prev.canvas;
       const prevCtx = prev.canvasCtx;
-      if (keepFloor === undefined || prev.floor !== keepFloor) {
+      const prevFloor = prev.floor;
+      const keepPrevGradients = keepFloor !== undefined && prevFloor === keepFloor;
+      if (!keepPrevGradients) {
         releaseTileContextCaches(prevCtx);
       }
       prev.sigH1 = 0;
@@ -3558,11 +3561,21 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
         reusableStaticBacking.canvas.height = 0;
       }
       if (prevCanvas.width > 0 && prevCanvas.height > 0) {
-        reusableStaticBacking = { canvas: prevCanvas, canvasCtx: prevCtx };
+        reusableStaticBacking = {
+          canvas: prevCanvas,
+          canvasCtx: prevCtx,
+          floor: keepPrevGradients ? prevFloor : null,
+        };
       } else {
         releaseTileContextCaches(prevCtx);
         reusableStaticBacking = null;
       }
+    } else if (
+      reusableStaticBacking !== null &&
+      (keepFloor === undefined || reusableStaticBacking.floor !== keepFloor)
+    ) {
+      releaseTileContextCaches(reusableStaticBacking.canvasCtx);
+      reusableStaticBacking.floor = null;
     }
   } else {
     if (cachedViewportVignette !== null) {
@@ -4744,12 +4757,11 @@ function tryIncrementalStaticPatch(
           }
           staticCtx.beginPath();
           for (let i = 0; i < SCRATCH_DIRTY_CLIP_XY.length; i += 2) {
-            staticCtx.rect(
-              SCRATCH_DIRTY_CLIP_XY[i]!,
-              SCRATCH_DIRTY_CLIP_XY[i + 1]!,
-              tileSize,
-              tileSize,
-            );
+            const rx = SCRATCH_DIRTY_CLIP_XY[i];
+            const ry = SCRATCH_DIRTY_CLIP_XY[i + 1];
+            if (rx !== undefined && ry !== undefined) {
+              staticCtx.rect(rx, ry, tileSize, tileSize);
+            }
           }
           staticCtx.clip();
           staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
@@ -4982,7 +4994,8 @@ function tryIncrementalStaticPatch(
     if (SCRATCH_CHANGED_INDICES.length > 0) {
       dirtyFlags.fill(0);
       for (let k = 0; k < SCRATCH_CHANGED_INDICES.length; k += 1) {
-        const idx = SCRATCH_CHANGED_INDICES[k]!;
+        const idx = SCRATCH_CHANGED_INDICES[k];
+        if (idx === undefined) continue;
         const prev = prevStates[idx] ?? 0;
         const next = nextStates[idx] ?? 0;
         const diff = prev ^ next;
@@ -5475,12 +5488,11 @@ function tryIncrementalStaticPatch(
         }
         staticCtx.beginPath();
         for (let i = 0; i < SCRATCH_DIRTY_CLIP_XY.length; i += 2) {
-          staticCtx.rect(
-            SCRATCH_DIRTY_CLIP_XY[i]!,
-            SCRATCH_DIRTY_CLIP_XY[i + 1]!,
-            tileSize,
-            tileSize,
-          );
+          const rx = SCRATCH_DIRTY_CLIP_XY[i];
+          const ry = SCRATCH_DIRTY_CLIP_XY[i + 1];
+          if (rx !== undefined && ry !== undefined) {
+            staticCtx.rect(rx, ry, tileSize, tileSize);
+          }
         }
         staticCtx.clip();
         staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
@@ -7146,6 +7158,9 @@ export function drawDungeonViewport(
       const pooledBacking = prevCache === null ? reusableStaticBacking : null;
       if (pooledBacking !== null) {
         reusableStaticBacking = null;
+        if (pooledBacking.floor !== null && pooledBacking.floor !== resolvedFloor) {
+          releaseTileContextCaches(pooledBacking.canvasCtx);
+        }
       }
       staticCanvas = prevCache?.canvas ?? pooledBacking?.canvas ?? document.createElement('canvas');
       if (staticCanvas.width !== candidateW || staticCanvas.height !== candidateH) {
@@ -7277,8 +7292,9 @@ export function drawDungeonViewport(
 
       if (canTryPatch) {
         cachedStaticDungeon = null;
-        if (
-          tryIncrementalStaticPatch(
+        let patchSucceeded = false;
+        try {
+          patchSucceeded = tryIncrementalStaticPatch(
             prevCache,
             staticCanvas,
             staticCtx,
@@ -7294,8 +7310,14 @@ export function drawDungeonViewport(
             tileSize,
             sigInfo,
             sameDungeonRef,
-          )
-        ) {
+          );
+        } catch (err) {
+          releaseTileContextCaches(staticCtx);
+          staticCanvas.width = 0;
+          staticCanvas.height = 0;
+          throw err;
+        }
+        if (patchSucceeded) {
           prevCache.scrollStreakPxX = nextStreakX;
           prevCache.scrollStreakPxY = nextStreakY;
           prevCache.lastViewportOriginX = originX;
