@@ -876,7 +876,7 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
     expect(safeCommonAdvice).not.toContain('[1]');
     assertCleanAdviceCopy(safeCommonAdvice, 'vault calm common only');
 
-    // 2c. [H1 P2-1] hasHigh && !hasCommon (all common relics owned; [1] locks rare with alarm & +8 hostility, [2] draws unowned high-tier uncommon/rare with 0 alert & 0 hostility)
+    // 2c. [H1 P2-1 / 82b90c4a P1-2] hasHigh && !hasCommon (all common relics owned; [1] prioritizes rare with dynamic hostility delta, [2] draws unowned high-tier uncommon/rare with 0 alert & 0 hostility)
     const highOnlyDangerAdvice = resolveVaultDecisionAdvice({
       ...BASE_VAULT_PROMPT,
       nearbyAlertableCount: 3,
@@ -884,8 +884,9 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       hasUnownedCommonRelic: false,
     });
     expect(highOnlyDangerAdvice).toBe(
-      '提示：常品已齐，[1] 锁稀珍惊动 3 处涨敌意；[2] 零惊动零敌意直取高阶（精良/稀珍）。',
+      '提示：常品已齐，[1] 稀珍优先惊动 3 处敌意 +8；[2] 零惊动取精良/稀珍。',
     );
+    expect(highOnlyDangerAdvice).not.toContain('锁稀珍');
     assertCleanAdviceCopy(highOnlyDangerAdvice, 'vault high-only nearby=3');
 
     const highOnlyCappedDangerAdvice = resolveVaultDecisionAdvice({
@@ -895,8 +896,9 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       hasUnownedCommonRelic: false,
     });
     expect(highOnlyCappedDangerAdvice).toBe(
-      '提示：常品已齐，[1] 锁稀珍惊动 99 处涨敌意；[2] 零惊动零敌意直取高阶（精良/稀珍）。',
+      '提示：常品已齐，[1] 稀珍优先惊动 99 处敌意 +8；[2] 零惊动取精良/稀珍。',
     );
+    expect(highOnlyCappedDangerAdvice).not.toContain('锁稀珍');
     assertCleanAdviceCopy(highOnlyCappedDangerAdvice, 'vault high-only nearby=1e25 capped');
 
     for (const calmCount of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -907,14 +909,108 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
         hasUnownedCommonRelic: false,
       });
       expect(highOnlyCalmAdvice).toBe(
-        '提示：常品已齐，[2] 零敌意直取高阶（精良/稀珍）；欲锁稀珍选 [1] 破印（敌意 +8）。',
+        '提示：常品已齐，[2] 零敌意取精良/稀珍；求稀珍优先选 [1] 破印（敌意 +8）。',
       );
       expect(highOnlyCalmAdvice).toContain('[2]');
       expect(highOnlyCalmAdvice).toContain('[1]');
+      expect(highOnlyCalmAdvice).toContain('稀珍优先');
       expect(highOnlyCalmAdvice).toContain('敌意 +8');
       expect(highOnlyCalmAdvice).not.toContain('+12');
+      expect(highOnlyCalmAdvice).not.toContain('锁稀珍');
       assertCleanAdviceCopy(highOnlyCalmAdvice, `vault high-only calm (${String(calmCount)})`);
     }
+
+    // Extreme delta boundary (0 -> 1e25 clamped to 999999) still stays <= 48 chars with zero scientific notation
+    assertCleanAdviceCopy(
+      resolveVaultDecisionAdvice({
+        ...BASE_VAULT_PROMPT,
+        floorHostility: 0,
+        plunderHostilityAfter: 1e25,
+        nearbyAlertableCount: 1e25,
+        hasUnownedHighTierRelic: true,
+        hasUnownedCommonRelic: false,
+      }),
+      'vault high-only extreme delta danger',
+    );
+    assertCleanAdviceCopy(
+      resolveVaultDecisionAdvice({
+        ...BASE_VAULT_PROMPT,
+        floorHostility: 0,
+        plunderHostilityAfter: 1e25,
+        nearbyAlertableCount: 0,
+        hasUnownedHighTierRelic: true,
+        hasUnownedCommonRelic: false,
+      }),
+      'vault high-only extreme delta calm',
+    );
+
+    // 2d. [82b90c4a P1-2] Dynamic hostility delta near/at MAX_VAULT_FLOOR_HOSTILITY (100):
+    // floorHostility=96 -> plunderHostilityAfter=100 (+4), and floorHostility=100 -> 100 (capped / 0 delta)
+    const highOnlyPartialDeltaDanger = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      floorHostility: 96,
+      plunderHostilityAfter: 100,
+      nearbyAlertableCount: 3,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: false,
+    });
+    expect(highOnlyPartialDeltaDanger).toContain('敌意 +4');
+    expect(highOnlyPartialDeltaDanger).toContain('稀珍优先');
+    expect(highOnlyPartialDeltaDanger).toContain('精良/稀珍');
+    expect(highOnlyPartialDeltaDanger).not.toContain('+8');
+    expect(highOnlyPartialDeltaDanger).not.toContain('涨敌意');
+    expect(highOnlyPartialDeltaDanger).not.toContain('锁稀珍');
+    assertCleanAdviceCopy(highOnlyPartialDeltaDanger, 'vault high-only 96->100 nearby=3');
+
+    const highOnlyPartialDeltaCalm = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      floorHostility: 96,
+      plunderHostilityAfter: 100,
+      nearbyAlertableCount: 0,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: false,
+    });
+    expect(highOnlyPartialDeltaCalm).toContain('敌意 +4');
+    expect(highOnlyPartialDeltaCalm).toContain('稀珍优先');
+    expect(highOnlyPartialDeltaCalm).toContain('精良/稀珍');
+    expect(highOnlyPartialDeltaCalm).not.toContain('+8');
+    expect(highOnlyPartialDeltaCalm).not.toContain('涨敌意');
+    expect(highOnlyPartialDeltaCalm).not.toContain('锁稀珍');
+    assertCleanAdviceCopy(highOnlyPartialDeltaCalm, 'vault high-only 96->100 calm');
+
+    const highOnlyMaxHostilityDanger = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      floorHostility: 100,
+      plunderHostilityAfter: 100,
+      nearbyAlertableCount: 3,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: false,
+    });
+    expect(highOnlyMaxHostilityDanger).toContain('敌意已满不增');
+    expect(highOnlyMaxHostilityDanger).toContain('稀珍优先');
+    expect(highOnlyMaxHostilityDanger).toContain('精良/稀珍');
+    expect(highOnlyMaxHostilityDanger).not.toContain('+8');
+    expect(highOnlyMaxHostilityDanger).not.toContain('涨敌意');
+    expect(highOnlyMaxHostilityDanger).not.toContain('锁稀珍');
+    expect(highOnlyMaxHostilityDanger).not.toContain('敌意 +');
+    assertCleanAdviceCopy(highOnlyMaxHostilityDanger, 'vault high-only 100->100 nearby=3');
+
+    const highOnlyMaxHostilityCalm = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      floorHostility: 100,
+      plunderHostilityAfter: 100,
+      nearbyAlertableCount: 0,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: false,
+    });
+    expect(highOnlyMaxHostilityCalm).toContain('敌意已满不增');
+    expect(highOnlyMaxHostilityCalm).toContain('稀珍优先');
+    expect(highOnlyMaxHostilityCalm).toContain('精良/稀珍');
+    expect(highOnlyMaxHostilityCalm).not.toContain('+8');
+    expect(highOnlyMaxHostilityCalm).not.toContain('涨敌意');
+    expect(highOnlyMaxHostilityCalm).not.toContain('锁稀珍');
+    expect(highOnlyMaxHostilityCalm).not.toContain('敌意 +');
+    assertCleanAdviceCopy(highOnlyMaxHostilityCalm, 'vault high-only 100->100 calm');
 
     // 3. hasHigh && hasCommon && safeNearby > 0 — normal count & capped at 99
     const dangerAdvice = resolveVaultDecisionAdvice({
@@ -1007,6 +1103,34 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       modal.update(calmHighPrompt);
       expect(adviceEl.hidden).toBe(false);
       expect(adviceEl.textContent).toBe(resolveVaultDecisionAdvice(calmHighPrompt));
+
+      // [82b90c4a P1-2] Live transition across 96->100 (+4) and 100->100 (capped) in hasHigh && !hasCommon
+      modal.update({
+        ...BASE_VAULT_PROMPT,
+        floorHostility: 96,
+        plunderHostilityAfter: 100,
+        nearbyAlertableCount: 0,
+        hasUnownedHighTierRelic: true,
+        hasUnownedCommonRelic: false,
+      });
+      expect(adviceEl.textContent).toContain('敌意 +4');
+      expect(adviceEl.textContent).toContain('稀珍优先');
+      expect(adviceEl.textContent).not.toContain('+8');
+      expect(adviceEl.textContent).not.toContain('锁稀珍');
+
+      modal.update({
+        ...BASE_VAULT_PROMPT,
+        floorHostility: 100,
+        plunderHostilityAfter: 100,
+        nearbyAlertableCount: 0,
+        hasUnownedHighTierRelic: true,
+        hasUnownedCommonRelic: false,
+      });
+      expect(adviceEl.textContent).toContain('敌意已满不增');
+      expect(adviceEl.textContent).toContain('稀珍优先');
+      expect(adviceEl.textContent).not.toContain('+8');
+      expect(adviceEl.textContent).not.toContain('涨敌意');
+      expect(adviceEl.textContent).not.toContain('锁稀珍');
 
       // Keyboard shortcuts [1] / [2] / [0] / [S] / [Esc] remain intact
       activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });

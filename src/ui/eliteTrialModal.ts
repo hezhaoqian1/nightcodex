@@ -108,6 +108,8 @@ const ELITE_TRIAL_REWARD_META: Readonly<Record<EliteTrialRewardKind, EliteTrialR
 
 const DEFAULT_ELITE_TRIAL_SUBTITLE =
   '古坛试炼阵石犹炽，迎战双精锐强敌即可赢取厚赏，或暂离试炼坛整备后再行启战。';
+const EXHAUSTED_RARE_RELIC_HEADLINE = '秘藏已满 · 常规战后休整';
+const EXHAUSTED_RARE_RELIC_DETAIL = '本局可获遗物已全数收齐，胜出改为常规战后休整。';
 
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
@@ -613,10 +615,19 @@ export function mountEliteTrialModal(
 
     btn.appendChild(createEl('div', 'nc-elite-trial-option-name', '迎战精锐试炼'));
 
+    const isExhaustedRareRelic =
+      getOwnProp(trial, 'rewardKind') === 'rare_relic' &&
+      getOwnProp(trial, 'hasUnownedRelic') === false;
+    const fallbackRewardHeadline = isExhaustedRareRelic
+      ? EXHAUSTED_RARE_RELIC_HEADLINE
+      : rewardMeta.headline;
+    const fallbackRewardDetail = isExhaustedRareRelic
+      ? EXHAUSTED_RARE_RELIC_DETAIL
+      : rewardMeta.detail;
     const rewardHeadline =
-      sanitizeOptionalCopy(getOwnProp(trial, 'rewardHeadline')) || rewardMeta.headline;
+      sanitizeOptionalCopy(getOwnProp(trial, 'rewardHeadline')) || fallbackRewardHeadline;
     const rewardDetail =
-      sanitizeOptionalCopy(getOwnProp(trial, 'rewardDetail')) || rewardMeta.detail;
+      sanitizeOptionalCopy(getOwnProp(trial, 'rewardDetail')) || fallbackRewardDetail;
 
     const upsideBox = createEl('div', 'nc-elite-trial-upside');
     upsideBox.appendChild(

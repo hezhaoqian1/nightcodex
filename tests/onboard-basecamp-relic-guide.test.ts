@@ -1221,6 +1221,113 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[82b90c4a P1-3] sanitizes startingRelicOptions and loadout IDs against Symbol fields, prototype-inherited unlocked/selected flags, and padded IDs in mountBaseCampOverlay().update()', () => {
+    const baseRun1 = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+    });
+
+    activeEnv = installFakeDom();
+    const pickedRelicIds: Array<string | null> = [];
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectStartingRelic: (id) => pickedRelicIds.push(id),
+      onSelectDifficulty: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      const symbolRelic = {
+        id: 'relic_symbol_fields',
+        name: Symbol('relic_name') as unknown as string,
+        upside: Symbol('relic_upside') as unknown as string,
+        downside: Symbol('relic_downside') as unknown as string,
+        unlocked: true,
+        selected: false,
+        conditionLabel: Symbol('relic_cond') as unknown as string,
+        progressLabel: Symbol('relic_prog') as unknown as string,
+      } as BaseCampRelicOptionView;
+
+      const protoOnlyRelic = Object.create({
+        id: 'relic_proto_all',
+        name: '全原型遗物',
+        upside: '原型增益',
+        downside: '原型代价',
+        unlocked: true,
+        selected: false,
+        conditionLabel: '原型条件',
+        progressLabel: null,
+      }) as BaseCampRelicOptionView;
+
+      const protoUnlockedRelic = Object.assign(
+        Object.create({
+          name: '伪解锁原型遗物',
+          upside: '原型增益',
+          downside: '原型代价',
+          unlocked: true,
+          selected: false,
+          conditionLabel: '原型条件',
+          progressLabel: '1/1',
+        }),
+        {
+          id: 'relic_proto_unlocked',
+        },
+      ) as BaseCampRelicOptionView;
+
+      const paddedIdRelic = makeRelicOption({
+        id: '  relic_night_lantern  ',
+        name: '夜巡竹灯',
+        unlocked: true,
+        selected: false,
+      });
+
+      expect(() =>
+        ctrl.update(
+          {
+            ...baseRun1,
+            selectedStartingRelicId: Symbol('sel_relic') as unknown as string,
+            selectedDifficultyId: Symbol('sel_diff') as unknown as string,
+            startingRelicOptions: [symbolRelic, protoOnlyRelic, protoUnlockedRelic, paddedIdRelic],
+          },
+          { isPreview: false, reducedMotion: true },
+        ),
+      ).not.toThrow();
+
+      const relicChips = activeEnv.container.findAll(
+        (el) => el.classList.contains('nc-basecamp-loadout-chip') && el.dataset.relicId !== undefined,
+      );
+      const renderedIds = relicChips.map((el) => el.dataset.relicId);
+      expect(renderedIds).toContain('');
+      expect(renderedIds).toContain('relic_symbol_fields');
+      expect(renderedIds).toContain('relic_proto_unlocked');
+      expect(renderedIds).toContain('relic_night_lantern');
+      expect(renderedIds).not.toContain('relic_proto_all');
+      expect(renderedIds).not.toContain('  relic_night_lantern  ');
+
+      // Prototype-inherited unlocked:true must NOT render as an unlocked chip or fire onSelectStartingRelic
+      const protoChip = relicChips.find((el) => el.dataset.relicId === 'relic_proto_unlocked')!;
+      expect(protoChip.classList.contains('nc-basecamp-loadout-chip--locked')).toBe(true);
+      expect(protoChip.getAttribute('aria-disabled')).toBe('true');
+      expect(protoChip.textContent).not.toContain('伪解锁原型遗物');
+      protoChip.click();
+      expect(pickedRelicIds).toEqual([]);
+
+      // Unlocked header counts only own-unlocked relics (2/3: symbolRelic + paddedIdRelic)
+      const loadoutLabels = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-loadout-label'),
+      );
+      const relicHeader = loadoutLabels.find((el) => el.textContent.includes('开局遗物'))!;
+      expect(relicHeader.textContent).toContain('已解锁 2/3');
+
+      // Clicking the whitespace-padded relic chip emits canonical trimmed ID
+      const paddedChip = relicChips.find((el) => el.dataset.relicId === 'relic_night_lantern')!;
+      expect(paddedChip.classList.contains('nc-basecamp-loadout-chip--locked')).toBe(false);
+      paddedChip.click();
+      expect(pickedRelicIds).toEqual(['relic_night_lantern']);
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');
