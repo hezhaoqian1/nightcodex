@@ -582,15 +582,31 @@ export function mountSettlementOverlay(
       : safeBonusPct.toFixed(1).replace(/\.0$/, '');
     const deathCause =
       typeof settlement.deathCauseName === 'string' ? settlement.deathCauseName.trim() : '';
-    const richBeasts = (
-      Array.isArray(settlement.newlyBoundBeasts) ? settlement.newlyBoundBeasts : []
-    ).filter(
-      (beast) =>
-        beast != null &&
-        typeof beast === 'object' &&
-        typeof beast.name === 'string' &&
-        beast.name.trim().length > 0,
-    );
+    const richBeasts: Array<{
+      readonly speciesId: string;
+      readonly name: string;
+      readonly clan: ClanId | null;
+      readonly element: ElementId | null;
+    }> = [];
+    if (Array.isArray(settlement.newlyBoundBeasts)) {
+      for (let i = 0; i < settlement.newlyBoundBeasts.length; i += 1) {
+        const beast = settlement.newlyBoundBeasts[i];
+        if (beast == null || typeof beast !== 'object' || typeof beast.name !== 'string') {
+          continue;
+        }
+        const trimmedName = beast.name.trim();
+        if (trimmedName.length === 0) {
+          continue;
+        }
+        const safeSpeciesId = typeof beast.speciesId === 'string' ? beast.speciesId.trim() : '';
+        richBeasts.push({
+          speciesId: safeSpeciesId,
+          name: trimmedName,
+          clan: resolveSafeClanId(beast.clan),
+          element: resolveSafeElementId(beast.element),
+        });
+      }
+    }
     const fallbackNames = (
       Array.isArray(settlement.newlyBoundSpecies) ? settlement.newlyBoundSpecies : []
     )
@@ -657,7 +673,7 @@ export function mountSettlementOverlay(
     boundSignature += `${SIG_GROUP}${richBeasts.length}`;
     for (let i = 0; i < richBeasts.length; i += 1) {
       const b = richBeasts[i]!;
-      boundSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan}${SIG_FIELD}${b.element}`;
+      boundSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan ?? ''}${SIG_FIELD}${b.element ?? ''}`;
     }
     boundSignature += `${SIG_GROUP}${fallbackNames.length}`;
     for (let i = 0; i < fallbackNames.length; i += 1) {
@@ -789,9 +805,9 @@ export function mountSettlementOverlay(
         displayedCardCount = shownBeasts.length;
         for (let idx = 0; idx < shownBeasts.length; idx += 1) {
           const beast = shownBeasts[idx]!;
-          const trimmedName = typeof beast.name === 'string' ? beast.name.trim() : '';
-          const safeClan = resolveSafeClanId(beast.clan);
-          const safeElement = resolveSafeElementId(beast.element);
+          const trimmedName = beast.name;
+          const safeClan = beast.clan;
+          const safeElement = beast.element;
           const clanShort = getSafeClanShort(safeClan);
           const elementLabel = getSafeElementLabel(safeElement);
           const chip = createEl('div', 'nc-settlement-beast-chip');

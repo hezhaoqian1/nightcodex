@@ -453,6 +453,86 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
     expect(stringifySpy).not.toHaveBeenCalled();
     overlay.destroy();
   });
+
+  it('sanitizes non-string newlyBoundBeasts speciesId (undefined and Symbol) without throwing or leaking "undefined" in data-species-id', () => {
+    const dom = installFakeDom();
+    const codex = createPreviewViewModelSource('settlement').getSnapshot().codex;
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const revealedEvents: Array<{ index: number; speciesId: string }> = [];
+    const overlay = mountSettlementOverlay(dom.host as unknown as HTMLElement, {
+      onRestartRun: vi.fn(),
+      onCardReveal: (index, speciesId) => revealedEvents.push({ index, speciesId }),
+    });
+    const card = dom.host.findByClass('nc-settlement-card')!;
+
+    // 1. undefined speciesId must not leak "undefined" into data-species-id or onCardReveal
+    const undefinedSpeciesSettlement: SettlementView = {
+      ...validDefeat,
+      newlyBoundBeasts: [
+        {
+          speciesId: undefined as unknown as string,
+          name: '苔蚀兽',
+          clan: 'corrode',
+          element: 'water',
+        },
+      ],
+    };
+    expect(() =>
+      overlay.update(undefinedSpeciesSettlement, codex, false, { reducedMotion: true }),
+    ).not.toThrow();
+    const firstChips = dom.host.findAll((el) => el.classList.contains('nc-settlement-beast-chip'));
+    expect(firstChips).toHaveLength(1);
+    expect(firstChips[0]!.getAttribute('data-species-id')).toBe('');
+    expect(firstChips[0]!.getAttribute('data-species-id')).not.toContain('undefined');
+    expect(revealedEvents).toEqual([{ index: 0, speciesId: '' }]);
+    assertCleanPlayerCopy(card.textContent, 'settlementOverlay undefined speciesId');
+
+    // 2. Symbol('x') speciesId alongside undefined speciesId must not throw in boundSignature or DOM attributes
+    revealedEvents.length = 0;
+    const symbolSpeciesSettlement: SettlementView = {
+      ...validDefeat,
+      newlyBoundBeasts: [
+        {
+          speciesId: undefined as unknown as string,
+          name: '苔蚀兽',
+          clan: 'corrode',
+          element: 'water',
+        },
+        {
+          speciesId: Symbol('x') as unknown as string,
+          name: '檐鸣兽',
+          clan: 'echo',
+          element: 'metal',
+        },
+        {
+          speciesId: '  ember_candle  ',
+          name: '烛烬兽',
+          clan: 'ember',
+          element: 'fire',
+        },
+      ],
+    };
+    expect(() =>
+      overlay.update(symbolSpeciesSettlement, codex, false, { reducedMotion: true }),
+    ).not.toThrow();
+    const chips = dom.host.findAll((el) => el.classList.contains('nc-settlement-beast-chip'));
+    expect(chips).toHaveLength(3);
+    expect(chips[0]!.getAttribute('data-species-id')).toBe('');
+    expect(chips[1]!.getAttribute('data-species-id')).toBe('');
+    expect(chips[2]!.getAttribute('data-species-id')).toBe('ember_candle');
+    for (const chip of chips) {
+      expect(chip.getAttribute('data-species-id')).not.toContain('undefined');
+    }
+    expect(revealedEvents).toEqual([
+      { index: 0, speciesId: '' },
+      { index: 1, speciesId: '' },
+      { index: 2, speciesId: 'ember_candle' },
+    ]);
+    assertCleanPlayerCopy(card.textContent, 'settlementOverlay Symbol speciesId');
+
+    expect(stringifySpy).not.toHaveBeenCalled();
+    overlay.destroy();
+  });
 });
 
 // =============================================================================
@@ -861,6 +941,138 @@ describe('F-04 [P1] liveAdapter Boss defeat detection eliminates back-row & adja
     const dualBossKillVm = projectRunStateToViewModel(dualBossKillState, { content: CONTENT_PACK });
     expect(dualBossKillVm.settlement?.defeatPostmortem).toContain('遇镇守「窑烬兽」时');
   });
+
+  it('(e) rejects explore-phase status deaths and dual-adjacent status/unattributed deaths next to Boss, while keeping solo-adjacent battle Boss deaths', () => {
+    const f3Base = makeFloorRun(3);
+
+    // 1. Explore-phase status deaths ('corrode', 'self_hp_cost') next to a solo Boss -> NOT Boss defeat
+    for (const cause of ['corrode', 'self_hp_cost'] as const) {
+      const exploreStatusNextToBoss: RunState = {
+        ...f3Base,
+        phase: 'gameover',
+        floor: 3,
+        battle: null,
+        dungeon: {
+          ...f3Base.dungeon,
+          isBossFloor: true,
+          playerPos: { x: 9, y: 10 },
+          encounters: [
+            makeEncounter({
+              id: 'enc_f3_boss_fume',
+              speciesId: 'corrode_fume',
+              tier: 'boss',
+              pos: { x: 10, y: 10 },
+            }),
+          ],
+        },
+        stats: {
+          ...f3Base.stats,
+          maxFloorReached: 3,
+          deathFloor: 3,
+          pactsAttempted: 0,
+          pactsSucceeded: 0,
+          deathCause: cause,
+        },
+        lastEvents: [{ type: 'phase_changed', from: 'explore', to: 'gameover' }],
+      };
+      const hashBefore = stateHash(exploreStatusNextToBoss);
+      const vm = projectRunStateToViewModel(exploreStatusNextToBoss, { content: CONTENT_PACK });
+      expect(stateHash(exploreStatusNextToBoss)).toBe(hashBefore);
+      const tip = vm.settlement?.defeatPostmortem ?? '';
+      expect(tip, `explore status death (${cause}) must not classify as Boss defeat`).not.toContain('镇守');
+      expect(tip, `explore status death (${cause}) should fall through to Case 2`).toContain('尚未尝试结契');
+      expect(tip.length).toBeLessThanOrEqual(65);
+      assertCleanPlayerCopy(tip, `F-04(e) explore status (${cause})`);
+    }
+
+    // 2. Dual-adjacent battle (corrode_thorn + Boss ember_kiln) with status or unattributed death -> NOT Boss defeat
+    for (const cause of ['corrode', 'passive_counter', 'party_defeated', ''] as const) {
+      const dualAdjacentStatusDefeat: RunState = {
+        ...f3Base,
+        phase: 'gameover',
+        floor: 3,
+        battle: null,
+        dungeon: {
+          ...f3Base.dungeon,
+          isBossFloor: true,
+          playerPos: { x: 5, y: 5 },
+          encounters: [
+            makeEncounter({
+              id: 'enc_f3_normal_thorn',
+              speciesId: 'corrode_thorn',
+              tier: 'common',
+              pos: { x: 4, y: 5 },
+            }),
+            makeEncounter({
+              id: 'enc_f3_boss_kiln',
+              speciesId: 'ember_kiln',
+              tier: 'boss',
+              pos: { x: 6, y: 5 },
+            }),
+          ],
+        },
+        stats: {
+          ...f3Base.stats,
+          maxFloorReached: 3,
+          deathFloor: 3,
+          pactsAttempted: 0,
+          pactsSucceeded: 0,
+          deathCause: cause,
+        },
+        lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+      };
+      const vm = projectRunStateToViewModel(dualAdjacentStatusDefeat, { content: CONTENT_PACK });
+      const tip = vm.settlement?.defeatPostmortem ?? '';
+      expect(tip, `dual-adjacent battle death (${cause || '<empty>'}) must not classify as Boss defeat`).not.toContain('镇守');
+      expect(tip, `dual-adjacent battle death (${cause || '<empty>'}) should fall through to Case 2`).toContain('尚未尝试结契');
+      expect(tip.length).toBeLessThanOrEqual(65);
+      assertCleanPlayerCopy(tip, `F-04(e) dual-adjacent (${cause || 'empty'})`);
+    }
+
+    // 3. Positive control: solo unresolved adjacent Boss (even with a resolved adjacent normal mob) + battleGameover + status/unattributed death -> STILL Boss defeat
+    for (const cause of ['corrode', 'party_defeated', ''] as const) {
+      const soloAdjacentBossBattleDefeat: RunState = {
+        ...f3Base,
+        phase: 'gameover',
+        floor: 3,
+        battle: null,
+        dungeon: {
+          ...f3Base.dungeon,
+          isBossFloor: true,
+          playerPos: { x: 5, y: 5 },
+          encounters: [
+            makeEncounter({
+              id: 'enc_f3_resolved_thorn',
+              speciesId: 'corrode_thorn',
+              tier: 'common',
+              pos: { x: 4, y: 5 },
+              resolved: true,
+            }),
+            makeEncounter({
+              id: 'enc_f3_boss_kiln',
+              speciesId: 'ember_kiln',
+              tier: 'boss',
+              pos: { x: 6, y: 5 },
+            }),
+          ],
+        },
+        stats: {
+          ...f3Base.stats,
+          maxFloorReached: 3,
+          deathFloor: 3,
+          pactsAttempted: 0,
+          pactsSucceeded: 0,
+          deathCause: cause,
+        },
+        lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
+      };
+      const vm = projectRunStateToViewModel(soloAdjacentBossBattleDefeat, { content: CONTENT_PACK });
+      const tip = vm.settlement?.defeatPostmortem ?? '';
+      expect(tip, `solo-adjacent Boss battle death (${cause || '<empty>'}) must classify as Boss defeat`).toContain('镇守');
+      expect(tip.length).toBeLessThanOrEqual(65);
+      assertCleanPlayerCopy(tip, `F-04(e) solo-adjacent boss (${cause || 'empty'})`);
+    }
+  });
 });
 
 // =============================================================================
@@ -1022,6 +1234,113 @@ describe('F-05 [P1] party-aware corrode_moss Case 2 prompt and sparse relics fil
     expect(mixedTip).not.toContain('本局未拾取遗物');
     expect(mixedTip).toContain('第 2 层');
     expect(mixedTip!.length).toBeLessThanOrEqual(65);
+  });
+
+  it('(d) preserves exact party slot indices for sparse party.members and sparse partySpeciesIds without compacting corrode_moss to [1]', () => {
+    const base = makeDefeatRun([{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }]);
+    const corrodeMossMember = base.party.members[1]!;
+    expect(corrodeMossMember.speciesId).toBe('corrode_moss');
+
+    // Sparse party.members = [null, corrodeMossMember] -> slot index 1 -> [2], NOT [1]
+    const sparsePartyState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: [
+          null as unknown as RunState['party']['members'][number],
+          corrodeMossMember,
+        ],
+      },
+    };
+    const sparsePartyVm = projectRunStateToViewModel(sparsePartyState, { content: CONTENT_PACK });
+    const sparsePartyTip = sparsePartyVm.settlement?.defeatPostmortem ?? '';
+    expect(sparsePartyTip).toContain('按 [2] 切「苔蚀兽」');
+    expect(sparsePartyTip).not.toContain('由 [1]「苔蚀兽」');
+    expect(sparsePartyTip.length).toBeLessThanOrEqual(65);
+    assertCleanPlayerCopy(sparsePartyTip, 'F-05(d) sparse party [null, corrode_moss]');
+
+    // Direct helper: sparse ['', null, '   ', 'corrode_moss'] keeps corrode_moss at index 3 (>= 3) -> neutral fallback, NOT [1] or [4]
+    const baseInput: DefeatPostmortemInput = {
+      outcome: 'defeat',
+      floorReached: 1,
+      battlesWon: 0,
+      pactsAttempted: 0,
+      pactsSucceeded: 0,
+      relicsCollected: 0,
+      deathCauseName: '锈蚀兽',
+      wasBossDefeat: false,
+      codexBoundCount: 2,
+    };
+    const sparseSlot4Tip = buildDefeatPostmortemTip({
+      ...baseInput,
+      partySpeciesIds: ['', null as unknown as string, '   ', 'corrode_moss'],
+    });
+    expect(sparseSlot4Tip).toBe(
+      '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。',
+    );
+    expect(sparseSlot4Tip).not.toContain('[1]');
+    expect(sparseSlot4Tip).not.toContain('[4]');
+    assertCleanPlayerCopy(sparseSlot4Tip!, 'F-05(d) sparse slot 4 neutral fallback');
+
+    // Direct helper: sparse ['', 'corrode_moss'] -> [2], ['', null, 'corrode_moss'] -> [3]
+    const sparseSlot2Tip = buildDefeatPostmortemTip({
+      ...baseInput,
+      partySpeciesIds: ['', 'corrode_moss'],
+    });
+    expect(sparseSlot2Tip).toContain('按 [2] 切「苔蚀兽」');
+    expect(sparseSlot2Tip).not.toContain('由 [1]「苔蚀兽」');
+
+    const sparseSlot3Tip = buildDefeatPostmortemTip({
+      ...baseInput,
+      partySpeciesIds: ['', null as unknown as string, 'corrode_moss'],
+    });
+    expect(sparseSlot3Tip).toContain('按 [3] 切「苔蚀兽」');
+    expect(sparseSlot3Tip).not.toContain('由 [1]「苔蚀兽」');
+
+    // All-invalid sparse partySpeciesIds preserves backward-compatible [2] default
+    const allInvalidTip = buildDefeatPostmortemTip({
+      ...baseInput,
+      partySpeciesIds: ['', null as unknown as string, '   '],
+    });
+    expect(allInvalidTip).toContain('按 [2] 切「苔蚀兽」');
+  });
+
+  it('(e) ignores empty {} and whitespace-id relic entries so relicsCollected === 0 and Case 4 is not suppressed', () => {
+    const base = makeDefeatRun([{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }]);
+    const malformedRelicsState: RunState = {
+      ...base,
+      relics: [
+        {} as unknown as RunState['relics'][number],
+        { id: '   ' } as unknown as RunState['relics'][number],
+      ],
+      stats: {
+        ...base.stats,
+        maxFloorReached: 2,
+        deathFloor: 2,
+        pactsAttempted: 1,
+        pactsSucceeded: 1,
+      },
+    };
+    const vm = projectRunStateToViewModel(malformedRelicsState, { content: CONTENT_PACK });
+    expect(vm.settlement?.relicsCollected).toBe(0);
+    expect(vm.settlement?.defeatPostmortem).toContain('本局未拾取遗物');
+    expect(vm.settlement!.defeatPostmortem!.length).toBeLessThanOrEqual(65);
+    assertCleanPlayerCopy(vm.settlement!.defeatPostmortem!, 'F-05(e) malformed empty/blank relics');
+
+    // Mixed invalid ({}, whitespace id, non-string id) + 1 valid relic -> relicsCollected === 1
+    const realRelicId = CONTENT_PACK.relics[0]!.id;
+    const mixedState: RunState = {
+      ...malformedRelicsState,
+      relics: [
+        {} as unknown as RunState['relics'][number],
+        { id: '   ' } as unknown as RunState['relics'][number],
+        { id: 123 } as unknown as RunState['relics'][number],
+        { id: realRelicId, charges: 0, maxCharges: null, active: true, triggeredCount: 0 },
+      ],
+    };
+    const mixedVm = projectRunStateToViewModel(mixedState, { content: CONTENT_PACK });
+    expect(mixedVm.settlement?.relicsCollected).toBe(1);
+    expect(mixedVm.settlement?.defeatPostmortem).not.toContain('本局未拾取遗物');
   });
 });
 
