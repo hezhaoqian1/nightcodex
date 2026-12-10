@@ -366,7 +366,7 @@ const ALLY_UNLEASH_SLOTS: readonly Point2D[] = [BATTLE_STAGE_SLOTS.allyFront, BA
 
 const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PALETTE.bgIndigo, 0.94);
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
-const INK_HATCH = withAlpha(PALETTE.inkDeep, 0.22); const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
+const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
 const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
 const SEAL_INSET = withAlpha(PALETTE.inkDeep, 0.55); const AMBER_INNER = withAlpha(PALETTE.amberPrimary, 0.60);
 const CORAL_INNER = withAlpha(PALETTE.dangerCoral, 0.68); const CHARGE_TINT = withAlpha(PALETTE.dangerCoral, 0.10);
@@ -489,16 +489,22 @@ function drawPill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number
   traceChamfer(ctx, x, y, w, h, 2); paint(ctx, bg, border, 1);
   drawText(ctx, font, text, x + w * 0.5, y + h * 0.5 + 0.5, fg, 'center', halo ? 1.8 : 0, Math.max(8, w - 6));
 }
-function drawHatchedBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, fill: string, hatch: string, step: number, lw: number, divider: boolean): void {
-  if (w <= 0) return;
+function drawShieldBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, dividerW: number): void {
+  if (!(w > 0 && h > 0)) return;
   ctx.save();
   try {
     if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') { ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); }
-    ctx.fillStyle = fill; ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = hatch; ctx.lineWidth = lw; ctx.beginPath();
-    for (let d = -h; d < w + h; d += step) { ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); }
+    ctx.fillStyle = PALETTE.jadeBright; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = SHIELD_HATCH; ctx.lineWidth = 2; ctx.beginPath();
+    for (let d = -h; d < w; d += 6) { ctx.moveTo(x + d, y); ctx.lineTo(x + d + h, y + h); }
     ctx.stroke();
-    if (divider) { ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(x, y, 1, h); }
+    const capW = w - dividerW;
+    if (capW > 0 && h >= 4) {
+      ctx.fillStyle = PALETTE.jadeBright;
+      ctx.fillRect(x + dividerW, y + 1, capW, 1);
+      ctx.fillRect(x + dividerW, y + h - 2, capW, 1);
+    }
+    if (dividerW > 0) { ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(x, y, dividerW, h); }
   } finally { ctx.restore(); }
 }
 
@@ -674,11 +680,20 @@ export function drawBossHudBar(
     ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(barX, barY, barW, barH);
 
     const hpPx = displayHp > 0 ? Math.max(1, Math.round(barW * clamp(displayHp / maxHp, 0, 1))) : 0;
-    drawHatchedBar(ctx, barX, barY, hpPx, barH, isPhase3Climax ? PALETTE.dangerCoral : PALETTE.foeOchre, INK_HATCH, 8, 1.5, false);
+    if (hpPx > 0) {
+      ctx.fillStyle = isPhase3Climax ? PALETTE.dangerCoral : PALETTE.foeOchre;
+      ctx.fillRect(barX, barY, hpPx, barH);
+    }
     if (shield > 0) {
       const natW = Math.max(2, Math.round(barW * clamp(shield / maxHp, 0, 1)));
-      const fits = hpPx + natW <= barW; const shPx = fits ? natW : clamp(natW, 6, Math.max(6, Math.floor(barW * 0.35)));
-      drawHatchedBar(ctx, fits ? barX + hpPx : barX + barW - shPx, barY, shPx, barH, PALETTE.jadeBright, SHIELD_HATCH, 6, 2, hpPx > 0);
+      const fits = hpPx + natW < barW;
+      const minOverlayCap = Math.max(6, Math.floor(barW * 0.35));
+      const shPx = fits
+        ? natW
+        : Math.max(barW - hpPx, clamp(natW, 6, minOverlayCap));
+      const shX = fits ? barX + hpPx : barX + barW - shPx;
+      const dividerW = hpPx > 0 ? (shPx >= 4 ? 2 : shPx >= 2 ? 1 : 0) : 0;
+      drawShieldBar(ctx, shX, barY, shPx, barH, dividerW);
     }
     ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : PALETTE.borderStrong; ctx.lineWidth = isPhase3Climax ? 1.5 : 1; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
@@ -817,13 +832,19 @@ function drawBossChargeStrip(
       (rawIntW > maxPillW - 6 || preLeftNeeded > rawLeftLimit);
     let intText = useCompactInt ? strCache.intCompactT : strCache.intT;
     let intTextW = useCompactInt ? measurePx(ctx, FONT_SANS_12_B, intText, 12) : rawIntW;
-    if (
-      useCompactInt &&
-      strCache.intUltraCompactT !== intText &&
-      intTextW > maxPillW - 14
-    ) {
-      intText = strCache.intUltraCompactT;
-      intTextW = measurePx(ctx, FONT_SANS_12_B, intText, 12);
+    if (strCache.intUltraCompactT !== strCache.intCompactT && strCache.intUltraCompactT !== intText) {
+      let curLeftLimit = sx + sw - 8 - clamp(intTextW + 18, 88, maxPillW) - 8;
+      if (intTextW > maxPillW - 14 || preLeftNeeded > curLeftLimit) {
+        if (!useCompactInt && strCache.intCompactT !== strCache.intT) {
+          intText = strCache.intCompactT;
+          intTextW = measurePx(ctx, FONT_SANS_12_B, intText, 12);
+          curLeftLimit = sx + sw - 8 - clamp(intTextW + 18, 88, maxPillW) - 8;
+        }
+        if (intTextW > maxPillW - 14 || preLeftNeeded > curLeftLimit) {
+          intText = strCache.intUltraCompactT;
+          intTextW = measurePx(ctx, FONT_SANS_12_B, intText, 12);
+        }
+      }
     }
     const pillW = clamp(intTextW + 18, 88, maxPillW);
     const pillX = sx + sw - 8 - pillW;
