@@ -2064,7 +2064,7 @@ describe('CodexDataset static validation', () => {
     expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
-    // 1. Category & rarity totals (relics: 64 combat / 29 dungeon / 27 bond; 44C / 40U / 36R; affixes: 35C / 33U / 28R)
+    // 1. Category & rarity totals (relics: 67 combat / 26 dungeon / 27 bond; 44C / 40U / 36R; affixes: 35C / 33U / 28R)
     const countBy = <T>(items: readonly T[], fn: (x: T) => string): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const item of items) {
@@ -2073,7 +2073,7 @@ describe('CodexDataset static validation', () => {
       }
       return out;
     };
-    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 64, dungeon: 29, bond: 27 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 67, dungeon: 26, bond: 27 });
     expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 44, uncommon: 40, rare: 36 });
     expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 35, uncommon: 33, rare: 28 });
 
@@ -4022,11 +4022,9 @@ describe('CodexDataset static validation', () => {
       return out;
     };
     expect(countCatRar(batch8aRelics)).toEqual({
-      'combat:common': 2,
+      'combat:common': 4,
       'combat:uncommon': 3,
-      'combat:rare': 1,
-      'dungeon:common': 2,
-      'dungeon:rare': 1,
+      'combat:rare': 2,
       'bond:uncommon': 1,
       'bond:rare': 2,
     });
@@ -4295,6 +4293,78 @@ describe('CodexDataset static validation', () => {
       const row = sec35Lines.find((l) => l.includes(`\`${persistent}\``)) ?? '';
       expect(row, `[R54 P1-4] CODEX.md §3.5 ${persistent} row must disclose 不自动衰减`).toContain('不自动衰减');
     }
+  });
+  // =========================================================================
+  // [R58] Read-Only 5-Category Audit Reproduction Guards (P1-1 / P1-2 / P1-3 / P2-2 / P2-3)
+  // =========================================================================
+  it('[R58 P1-1] enforces honest dungeon relic categories (zero combat-only relics mislabeled as dungeon)', () => {
+    const fakeDungeonRelics = CODEX_DATASET.relics
+      .filter(
+        (r) =>
+          r.category === 'dungeon' &&
+          (r.benefit.type === 'echo_ratio_bonus' ||
+            (r.benefit.type === 'clan_status_bonus' && r.benefit.clan !== undefined)),
+      )
+      .map((r) => r.id);
+    expect(fakeDungeonRelics, '[R58 P1-1] Every dungeon relic must have universal dungeon mechanics').toEqual([]);
+    const combatCount = CODEX_DATASET.relics.filter((r) => r.category === 'combat').length;
+    const dungeonCount = CODEX_DATASET.relics.filter((r) => r.category === 'dungeon').length;
+    const bondCount = CODEX_DATASET.relics.filter((r) => r.category === 'bond').length;
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec20Heading = codexDoc.split(/\r?\n/).find((l) => l.startsWith('### 20.1 ')) ?? '';
+    expect(
+      sec20Heading,
+      `[R58 P1-1] CODEX.md §20.1 heading must match live category counts (${String(combatCount)}/${String(dungeonCount)}/${String(bondCount)})`,
+    ).toContain(`战斗 ${String(combatCount)} / 地牢 ${String(dungeonCount)} / 结契 ${String(bondCount)}`);
+  });
+
+  it('[R58 P1-2] enforces echo_ratio_bonus +200% / ×3.00 stack cap parity in sim.ts and disclosure in relics/CODEX', () => {
+    const corridorChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_corridor_chime');
+    const mistLantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_mist_lantern');
+    const thresholdBuckler = CODEX_DATASET.relics.find((r) => r.id === 'relic_threshold_buckler');
+    const amberChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_amber_chime');
+    expect(corridorChime?.benefitText ?? '', '[R58 P1-2] relic_corridor_chime must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(mistLantern?.benefitText ?? '', '[R58 P1-2] relic_mist_lantern must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(thresholdBuckler?.benefitText ?? '', '[R58 P1-2] relic_threshold_buckler must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(amberChime?.benefitText ?? '', '[R58 P1-2] relic_amber_chime must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    const echoRow = codexDoc.split(/\r?\n/).find((line) => line.startsWith('| `echo` |'));
+    expect(echoRow ?? '', '[R58 P1-2] CODEX §3.5 echo row must disclose +200% / ×3.00 stack cap').toMatch(/\+200%|3\.00/);
+    expect(simSrc, '[R58 P1-2] sim.ts dischargeEcho must clamp ratio multiplier at 3.0 matching MAX_MULT_BP=30000').toMatch(
+      /Math\.min\(\s*3(?:\.0)?\s*,\s*1\s*\+\s*ratioBonus\s*\)/,
+    );
+  });
+
+  it('[R58 P1-3][R58 P2-2] enforces Boss final-phase pact lock & corrode break non-trigger docs in CODEX.md', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec43Start = codexDoc.indexOf('### 4.3 ');
+    const sec43Snippet = codexDoc.slice(sec43Start, sec43Start + 600);
+    expect(sec43Snippet, '[R58 P1-3] CODEX §4.3 must disclose Boss final-phase pact lock (最终阶段 / P2 / P3)').toMatch(
+      /最终阶段/,
+    );
+    const corrodeRow = codexDoc.split(/\r?\n/).find((line) => line.startsWith('| `corrode` |'));
+    expect(corrodeRow ?? '', '[R58 P2-2] CODEX §3.5 corrode row must clarify on_break / weakness_on_break exemption').toMatch(
+      /不触发.*on_break|on_break.*不触发/,
+    );
+  });
+
+  it('[R58 P2-3] enforces 2-affix stat floor parity between tools/balance/sim.ts and live src/sim (def >= 0, spd >= 1)', () => {
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    expect(simSrc, '[R58 P2-3] sim.ts createPlayerUnit baseDef floor must match live src/sim (0)').toMatch(
+      /baseDef:\s*Math\.max\(\s*0\s*,/,
+    );
+    expect(simSrc, '[R58 P2-3] sim.ts createPlayerUnit baseSpd floor must match live src/sim (1)').toMatch(
+      /baseSpd:\s*Math\.max\(\s*1\s*,/,
+    );
   });
 
   it('[Balance-Q1 P1-1..P1-4/P2-3] rejects huge weights, shadowed encounters, floorMax DoS/NaN, NaN/unknown payloads, unsupported relic scope, and null entries', () => {
@@ -4996,6 +5066,90 @@ describe('CodexDataset static validation', () => {
     }).not.toThrow();
     expect(hostileRes?.ok).toBe(false);
     expect(hostileRes?.errors.some((e) => e.message.includes('[Unprintable Object]'))).toBe(true);
+  });
+
+  it('[R59 P1-1/P1-2/P1-4/P2-2] enforces watch_clapper/copper_gong detonate tags & clapper <=1.08, echo cap disclosure + C<U<R gap + zero mist_lantern cap overflow, CODEX §20 order accuracy, dark_iron_bell no contradictory heal tag, and locust_gui/notched_awl/bamboo_reed rescues', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R59 P1-1] watch_clapper / copper_gong detonate tag sync & watch_clapper drawback ease
+    const watchClapper = relicById.get('relic_watch_clapper')!;
+    const copperGong = relicById.get('relic_copper_gong')!;
+    expect(watchClapper.synergyTags, '[R59 P1-1] relic_watch_clapper must not carry orphaned detonate tag').not.toContain('detonate');
+    expect(watchClapper.drawback.type).toBe('incoming_damage_mult');
+    expect(watchClapper.drawback.value, '[R59 P1-1] relic_watch_clapper incoming_damage_mult must be <= 1.08').toBeLessThanOrEqual(1.08);
+    expect(copperGong.synergyTags, '[R59 P1-1] relic_copper_gong must carry detonate tag matching drawbackText').toContain('detonate');
+
+    // [R59 P1-2] Echo cap disclosure in unlocks.ts, docs/UNLOCKS.md, docs/CODEX.md §3.3 + echo ladder spacing + zero mist_lantern cap overflow + CODEX §20 order accuracy
+    const echoUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_echo_bell')!;
+    expect(echoUnlock.detail, '[R59 P1-2] unlocks.ts relic_start_echo_bell must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const echoUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('relic_start_echo_bell')) ?? '';
+    expect(echoUnlockRow, '[R59 P1-2] docs/UNLOCKS.md relic_start_echo_bell row must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const echoClanLine = codexDoc.split(/\r?\n/).find((l) => l.includes('裂檐铜铎') && l.includes('回廊编磬')) ?? '';
+    expect(echoClanLine, '[R59 P1-2] docs/CODEX.md §3.3 echo relic summary must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+    const sec20Intro = codexDoc.slice(codexDoc.indexOf('## 二十、'), codexDoc.indexOf('### 20.1'));
+    expect(sec20Intro, '[R59 P1-2] docs/CODEX.md §20 intro must not falsely claim slice(108, 120) is sorted common->uncommon->rare inside combat').not.toContain('按类内「普通 → 罕见 → 稀有」规范排序');
+
+    const amberChime = relicById.get('relic_amber_chime')!;
+    const thresholdBuckler = relicById.get('relic_threshold_buckler')!;
+    const echoBell = relicById.get('relic_echo_bell')!;
+    const mistLantern = relicById.get('relic_mist_lantern')!;
+    const corridorChime = relicById.get('relic_corridor_chime')!;
+    expect(echoBell.benefit.value - amberChime.benefit.value, '[R59 P1-2] amber_chime must leave >= 15pp gap below echo_bell').toBeGreaterThanOrEqual(0.15 - 1e-9);
+    expect(echoBell.benefit.value - thresholdBuckler.benefit.value, '[R59 P1-2] threshold_buckler must leave >= 10pp gap below echo_bell').toBeGreaterThanOrEqual(0.10 - 1e-9);
+    expect(amberChime.benefit.value + mistLantern.benefit.value, '[R59 P1-2] amber_chime + mist_lantern must not overflow +200% cap').toBeLessThanOrEqual(2.0 + 1e-9);
+    expect(thresholdBuckler.benefit.value + mistLantern.benefit.value, '[R59 P1-2] threshold_buckler + mist_lantern must not overflow +200% cap').toBeLessThanOrEqual(2.0 + 1e-9);
+    expect(mistLantern.benefit.value, '[R59 P1-2] mist_lantern must stay strictly between echo_bell and corridor_chime').toBeGreaterThan(echoBell.benefit.value);
+    expect(mistLantern.benefit.value).toBeLessThan(corridorChime.benefit.value);
+
+    // [R59 P1-4] Bottom-3 N=8000 relic rescues
+    const cypressBlade = relicById.get('relic_cypress_blade')!;
+    const locustGui = relicById.get('relic_locust_gui')!;
+    const notchedAwl = relicById.get('relic_notched_awl')!;
+    const bambooReed = relicById.get('relic_bamboo_reed')!;
+    expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
+    expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
+    expect(notchedAwl.drawback, '[R59 P1-4 + Track B] relic_notched_awl must use orthogonal hostility_delta=10 drawback').toEqual({
+      type: 'hostility_delta',
+      value: 10,
+    });
+    expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
+
+    // [R59 P2-2] relic_dark_iron_bell must not carry contradictory heal tag alongside -10% floor heal drawback
+    const darkIronBell = relicById.get('relic_dark_iron_bell')!;
+    expect(darkIronBell.synergyTags, '[R59 P2-2] relic_dark_iron_bell must not carry contradictory heal tag').not.toContain('heal');
+  });
+
+  it('[R60 P1-1/P1-3] enforces relic_brine_jar canonical burst resonance tag & zero dead break/shield_break tags across 120 relics, full 5/5 echo & 3/3 self-HP stack-cap disclosures, locked relic invariants, and 120/120 CODEX relic coverage', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R60 P1-1] relic_brine_jar carries 2 canonical resonance tags (corrode + burst, avoiding Breaker 2pc collision in onboard-funnel-bench); zero dead 'break'/'shield_break' tags across all 120 relics
+    const brineJar = relicById.get('relic_brine_jar')!;
+    expect(brineJar.synergyTags, '[R60 P1-1] relic_brine_jar must carry canonical corrode tag').toContain('corrode');
+    expect(brineJar.synergyTags, '[R60 P1-1] relic_brine_jar must carry canonical burst resonance tag').toContain('burst');
+    for (const r of CODEX_DATASET.relics) {
+      expect(r.synergyTags, `[R60 P1-1] ${r.id} must not carry dead 'break' tag`).not.toContain('break');
+      expect(r.synergyTags, `[R60 P1-1] ${r.id} must not carry dead 'shield_break' tag`).not.toContain('shield_break');
+    }
+
+    // [R60 P1-3] ALL 5/5 echo_ratio_bonus relics disclose +200% / ×3.00 cap; ALL 3/3 self_hp_cost_mult relics disclose -75% / ×0.25 cap; cross-team locks intact; 120/120 relics documented in docs/CODEX.md
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'echo_ratio_bonus')) {
+      expect(r.benefitText, `[R60 P1-3] ${r.id} benefitText must disclose +200% / ×3.00 stack cap`).toMatch(/\+200%|×3\.00/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'self_hp_cost_mult')) {
+      expect(r.benefitText, `[R60 P1-3] ${r.id} benefitText must disclose -75% / ×0.25 stack cap`).toMatch(/-75%|×0\.25/);
+    }
+    expect(relicById.get('relic_echo_bell')!.benefit.value, '[R60 P1-3] relic_echo_bell stays locked at 0.60').toBe(0.6);
+    expect(relicById.get('relic_ash_ladle')!.benefit.value, '[R60 P1-3] relic_ash_ladle stays locked at 0.65').toBe(0.65);
+    expect(relicById.get('relic_ember_wick')!.drawback.value, '[R60 P1-1] relic_ember_wick stays locked at -0.24 for cross-team core/UI tests').toBe(-0.24);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    for (const r of CODEX_DATASET.relics) {
+      expect(codexDoc, `[R60 P1-3] docs/CODEX.md must document relic ${r.id} (${r.name})`).toContain(`\`${r.id}\``);
+    }
   });
 
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {

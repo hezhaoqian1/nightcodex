@@ -584,7 +584,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1300 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1500 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -2501,7 +2501,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 3. P2-4: docs/CODEX.md live summary ranges & relic_corridor_chime multiplier must match data
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codexDoc, 'CODEX.md must list relic_corridor_chime multiplier as ×2.80').toContain('`回廊编磬`（×2.80）');
+    const corridorChimeVal = CODEX_DATASET.relics.find((r) => r.id === 'relic_corridor_chime')?.benefit.value ?? 0;
+    const corridorChimeMult = (1 + corridorChimeVal).toFixed(2);
+    expect(
+      codexDoc,
+      `CODEX.md must list relic_corridor_chime multiplier as ×${corridorChimeMult}`,
+    ).toContain(`\`回廊编磬\`（×${corridorChimeMult}）`);
     const minHpPctDmg = Math.min(
       ...CODEX_DATASET.skills
         .filter((s) => s.cost.type === 'hp_pct')
@@ -3668,8 +3673,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('4edf72f1');
-    expect(parityDoc).toContain('4edf72f1');
+    expect(balanceDoc).toContain('36a22d4a');
+    expect(parityDoc).toContain('36a22d4a');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3746,7 +3751,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '4edf72f1', '0121af30', '0f6cbb61e4568091', 'e05502977c5e958b', 'abbdbc3fc964904d', '2dfbdad6a0abb994'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '36a22d4a', '2db500f6', 'be6de5e6fd45145c', 'cbf1b2dad291d834', '1a109861ed67f957', '13d76a5a27abac5c'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3825,8 +3830,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('0121af30');
-    expect(parityDoc).toContain('0121af30');
+    expect(balanceDoc).toContain('2db500f6');
+    expect(parityDoc).toContain('2db500f6');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4488,23 +4493,23 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_locust_gui')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_hit', elementFilter: 'wood', op: { op: 'add_damage_bp', value: 4400 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -900 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -700 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
-      category: 'dungeon',
+      category: 'combat',
       effects: [{ hook: 'on_hit', clanFilter: 'seal', triggerStatusId: 'charge_lock', op: { op: 'apply_status', statusId: 'charge_lock', stacks: 2 } }],
       downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
-      category: 'dungeon',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 5800 } }],
+      category: 'combat',
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 5000 } }],
       dungeonMod: { floorHostilityDelta: 6 },
     });
     expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_mist_lantern')).toMatchObject({
-      category: 'dungeon',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 17000 } }],
+      category: 'combat',
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 15000 } }],
       downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_mist_lantern')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
