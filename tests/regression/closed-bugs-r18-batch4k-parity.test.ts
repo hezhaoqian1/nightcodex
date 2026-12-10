@@ -23,6 +23,13 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
+  buildBrowserRunModeLoadoutPatch,
+  resolveBrowserRunModeFlags,
+  type BrowserMatureModeKey,
+} from '../../src/save/browserModes';
+import { buildHubRunLoadout, createDefaultMetaProgress } from '../../src/save/progression';
+import {
   RUN_STORAGE_KEY,
   SAVE_SCHEMA_VERSION,
   loadRunSave,
@@ -43,6 +50,7 @@ import {
   type AltarNode,
   type BattleState,
   type BossArchetypeId,
+  type BossBattleState,
   type BossChargeState,
   type ContentPack,
   type CreatureInstance,
@@ -58,11 +66,19 @@ import {
   projectRunStateToViewModel,
 } from '../../src/ui/liveAdapter';
 import type { UiViewModel } from '../../src/ui/viewModel';
+import {
+  DEFAULT_CAMPAIGN_SEED,
+  buildPostF5Run2Shadow,
+  deriveExpectedEmbarkSeed,
+} from '../../tools/playtest/campaign';
 import type { DomSnapshot } from '../../tools/playtest/probe';
 import {
   BattleUiMirror,
+  createShadowRun,
+  createShadowRunFromMeta,
   decideBattleAction,
   decideExploreAction,
+  hashShadow,
   shouldAcceptBloodPactAltar,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
@@ -889,6 +905,13 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       formatBondConditionLabel({ kind: 'shield_broken' }),
     );
     expect(vmBoss.battle?.binding?.conditionMet).toBe(false);
+    expect(
+      verifyDomMatchesShadow(buildBattleDomSnapshotFromViewModel(vmBoss, blankState), blankState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+        context: 'sparse_blank_idx_1_boss',
+      }),
+    ).toEqual([]);
 
     // Selecting raw index 2 (escortBlankUid): object identity separates escort from boss despite '' === ''!
     const vmEscort = projectRunStateToViewModel(blankState, {
@@ -901,6 +924,52 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(vmEscort.battle?.foes[1]?.bondStatusBadge).toBeUndefined();
     expect(vmEscort.battle?.binding?.bondConditionLabel).toBeNull();
     expect(vmEscort.battle?.binding?.conditionMet).toBe(true);
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmEscort, blankState),
+        blankState,
+        {
+          selectedTargetIndex: 2,
+          checkBindingChance: true,
+          context: 'sparse_blank_idx_2_escort',
+        },
+      ),
+    ).toEqual([]);
+
+    // Blank bossState.bossUid === '' MUST NOT falsely phase-lock a blank-UID escort (parity with liveAdapter.ts:12519-12524)
+    const blankBossUidPhaseState: RunState = {
+      ...blankState,
+      battle: {
+        ...blankBattle,
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: '',
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [6600, 3300],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+      },
+    };
+    const vmEscortBlankBossUid = projectRunStateToViewModel(blankBossUidPhaseState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 2,
+    });
+    expect(vmEscortBlankBossUid.battle?.binding?.bondConditionLabel).toBeNull();
+    expect(vmEscortBlankBossUid.battle?.binding?.conditionMet).toBe(true);
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmEscortBlankBossUid, blankBossUidPhaseState),
+        blankBossUidPhaseState,
+        {
+          selectedTargetIndex: 2,
+          checkBindingChance: true,
+          context: 'sparse_blank_bossUid_empty_idx_2_escort',
+        },
+      ),
+    ).toEqual([]);
 
     // BattleUiMirror still resolves leading hole 0 -> 1 and preserves explicit raw index 2
     const mirror = new BattleUiMirror();
@@ -908,6 +977,108 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(mirror.resolveSelectedTargetIndex(blankState.battle)).toBe(1);
     mirror.selectedTargetIndex = 2;
     expect(mirror.resolveSelectedTargetIndex(blankState.battle)).toBe(2);
+
+    // Overkill guard on blank-UID hp_below_pct escort (`decideBattleAction` must read
+    // `preview.battle.enemies[effTargetIdx]` instead of matching living Boss `'' === ''`,
+    // AND escort must compute its own `hp_below_pct` rather than inheriting Boss's `shield_broken`!).
+    const hpBelowSpecies = CONTENT_PACK.species.find(
+      (s) => s.bondCondition?.kind === 'hp_below_pct' && !SPARSE_TEST_STARTER_IDS.includes(s.id),
+    );
+    expect(hpBelowSpecies).toBeDefined();
+    const hpBelowReqPct = hpBelowSpecies!.bondCondition!.value ?? 50;
+    const steleRun = createRun(18403, {
+      starterParty: [{ speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const steleActive: CreatureInstance = {
+      ...steleRun.party.members[0]!,
+      atk: 45,
+      hp: steleRun.party.members[0]!.maxHp,
+      shield: 22,
+      skillIds: ['seal_etch', 'seal_bulwark'],
+    };
+    const livingBossBlankUid = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: '',
+      row: 'front',
+      hp: 500,
+      maxHp: 500,
+      shield: 40,
+    });
+    const escortHpBelowBlankUid = makeCreatureFromSpecies(hpBelowSpecies!.id, {
+      uid: '',
+      row: 'front',
+      hp: 10,
+      maxHp: 18,
+      def: 1,
+      shield: 0,
+      element: steleActive.element,
+    });
+    expect(escortHpBelowBlankUid.hp * 100 >= escortHpBelowBlankUid.maxHp * hpBelowReqPct).toBe(true);
+    const blankHpBelowState: RunState = {
+      ...steleRun,
+      phase: 'battle',
+      party: {
+        ...steleRun.party,
+        activeIndex: 0,
+        members: [steleActive],
+      },
+      battle: {
+        ...blankBattle,
+        enemies: buildLeadingHoleEnemies(livingBossBlankUid, escortHpBelowBlankUid),
+        pactTargetUid: '',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: { kind: 'shield_broken' },
+          conditionMet: false,
+        },
+      },
+    };
+    const vmHpBelowEscort = projectRunStateToViewModel(blankHpBelowState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 2,
+    });
+    expect(vmHpBelowEscort.battle?.binding?.bondConditionLabel).toBe(
+      formatBondConditionLabel({ kind: 'hp_below_pct', value: hpBelowReqPct }),
+    );
+    expect(vmHpBelowEscort.battle?.binding?.conditionMet).toBe(false);
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmHpBelowEscort, blankHpBelowState),
+        blankHpBelowState,
+        {
+          selectedTargetIndex: 2,
+          checkBindingChance: true,
+          context: 'sparse_blank_idx_2_hp_below_escort',
+        },
+      ),
+    ).toEqual([]);
+    // Verify skill 0 (`seal_etch`) really kills escort while Boss stays alive in sim
+    // (`step()` compacts the leading sparse hole: idx 1 -> 0 Boss, idx 2 -> 1 Escort)
+    const lethalPreview = step(
+      blankHpBelowState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 2 },
+      CONTENT_PACK,
+    );
+    expect(lethalPreview.phase).toBe('battle');
+    expect(lethalPreview.battle?.enemies).toHaveLength(2);
+    expect(lethalPreview.battle?.enemies[0]?.hp ?? 0).toBeGreaterThan(0);
+    expect(lethalPreview.battle?.enemies[1]?.hp ?? 0).toBeLessThanOrEqual(0);
+    // Bot MUST NOT pick lethal skill 0 (overkill guard triggers on preview escort, not living Boss `'' === ''`)
+    const mirrorHpBelow = new BattleUiMirror();
+    mirrorHpBelow.selectedTargetIndex = 2;
+    mirrorHpBelow.hasManualTargetSelection = true;
+    const overkillPlan = decideBattleAction(blankHpBelowState, mirrorHpBelow);
+    expect(overkillPlan.simInput.type).toBe('use_skill');
+    if (overkillPlan.simInput.type === 'use_skill') {
+      expect(overkillPlan.simInput.skillIndex).toBe(1);
+    }
+    const postOverkillGuard = step(blankHpBelowState, overkillPlan.simInput, CONTENT_PACK);
+    expect(postOverkillGuard.battle?.enemies[1]?.hp ?? 0).toBeGreaterThan(0);
 
     // Mixed blank-boss / non-empty-escort UIDs maintain full 3-way parity across
     // `combat.ts === liveAdapter.ts === strategy.ts` (`BattleUiMirror` + `verifyDomMatchesShadow`).
@@ -1017,6 +1188,223 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(1);
     mixedMirror.selectedTargetIndex = 2;
     expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(2);
+  });
+
+  it('maintains 3-layer parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss)', () => {
+    const targetSpecies = findUnboundNoCondSpecies();
+    const baseRun = createRun(18404, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+
+    const escortIdx0 = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_escort_idx0',
+      row: 'front',
+      hp: 80,
+      maxHp: 90,
+      shield: 0,
+      weakness: 4,
+    });
+    const bossIdx1 = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'boss_idx1',
+      row: 'front',
+      hp: 160,
+      maxHp: 200,
+      shield: 30,
+      weakness: 4,
+    });
+    const enemies = [escortIdx0, bossIdx1];
+
+    // Sub-case A: Final phase (3/3), Boss shield unbroken, default pact target is Escort idx 0.
+    // Recomputing pact factors for idx 1 MUST recognize bossIdx1 via bossState.bossUid (shield_broken unmet)!
+    const finalPhaseBossState: BossBattleState = {
+      archetypeId: 'f5_abyss_fume',
+      bossUid: 'boss_idx1',
+      phase: 3,
+      maxPhases: 3,
+      phaseThresholdsBp: [6600, 3300],
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      charge: null,
+    };
+    const escortDefaultFactors = computePactFactors(
+      escortIdx0,
+      baseRun.party,
+      baseRun.floorHostility,
+      false,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+    );
+    expect(escortDefaultFactors.bondCondition).toBeNull();
+    expect(escortDefaultFactors.conditionMet).toBe(true);
+    expect(escortDefaultFactors.chanceBp).toBeGreaterThanOrEqual(4500);
+
+    const stateEscortDefault: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      battle: {
+        encounterId: 'enc_r19_nonfirst_boss_uid_final',
+        turn: 2,
+        isBoss: true,
+        enemies,
+        pactTargetUid: escortIdx0.uid,
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        enemyIntents: [],
+        pactFactors: escortDefaultFactors,
+        bossState: finalPhaseBossState,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        triggeredOnceKeys: [],
+      },
+    };
+
+    const vmIdx0EscortA = projectRunStateToViewModel(stateEscortDefault, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    expect(vmIdx0EscortA.battle?.foes[0]?.isBoss).toBe(false);
+    expect(vmIdx0EscortA.battle?.foes[1]?.isBoss).toBe(true);
+    expect(vmIdx0EscortA.battle?.binding?.bondConditionLabel).toBeNull();
+    expect(vmIdx0EscortA.battle?.binding?.conditionMet).toBe(true);
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmIdx0EscortA, stateEscortDefault),
+        stateEscortDefault,
+        {
+          selectedTargetIndex: 0,
+          checkBindingChance: true,
+          context: 'nonfirst_bossUid_final_idx0_escort',
+        },
+      ),
+    ).toEqual([]);
+
+    const vmIdx1BossA = projectRunStateToViewModel(stateEscortDefault, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmIdx1BossA.battle?.foes[0]?.isBoss).toBe(false);
+    expect(vmIdx1BossA.battle?.foes[1]?.isBoss).toBe(true);
+    expect(vmIdx1BossA.battle?.foes[1]?.bondStatusBadge).toEqual({ label: '待破盾', met: false });
+    expect(vmIdx1BossA.battle?.binding?.bondConditionLabel).toBe(
+      formatBondConditionLabel({ kind: 'shield_broken' }),
+    );
+    expect(vmIdx1BossA.battle?.binding?.conditionMet).toBe(false);
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmIdx1BossA, stateEscortDefault),
+        stateEscortDefault,
+        {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+          context: 'nonfirst_bossUid_final_idx1_boss',
+        },
+      ),
+    ).toEqual([]);
+
+    const mirrorBossA = new BattleUiMirror();
+    mirrorBossA.selectedTargetIndex = 1;
+    mirrorBossA.hasManualTargetSelection = true;
+    const planBossA = decideBattleAction(stateEscortDefault, mirrorBossA);
+    // Boss idx 1 has unmet shield_broken -> MUST NOT attempt_pact!
+    expect(planBossA.simInput.type).not.toBe('attempt_pact');
+
+    // Sub-case B: Phase 1/3 (phase-locked Boss), default pact target is Boss idx 1,
+    // Boss shield broken in brokenEnemyUids. Selecting idx 0 MUST treat Escort as common (pactable),
+    // while selecting idx 1 MUST keep Boss phase-locked (blocked)!
+    const phase1BossState: BossBattleState = {
+      ...finalPhaseBossState,
+      phase: 1,
+    };
+    const bossDefaultFactors = computePactFactors(
+      bossIdx1,
+      baseRun.party,
+      baseRun.floorHostility,
+      true,
+      true,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [bossIdx1.uid],
+      {},
+      true,
+    );
+    const stateBossDefault: RunState = {
+      ...stateEscortDefault,
+      battle: {
+        ...stateEscortDefault.battle!,
+        encounterId: 'enc_r19_nonfirst_boss_uid_phase1',
+        pactTargetUid: bossIdx1.uid,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [bossIdx1.uid],
+        pactFactors: bossDefaultFactors,
+        bossState: phase1BossState,
+      },
+    };
+
+    const vmIdx0EscortB = projectRunStateToViewModel(stateBossDefault, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    expect(vmIdx0EscortB.battle?.foes[0]?.isBoss).toBe(false);
+    expect(vmIdx0EscortB.battle?.foes[1]?.isBoss).toBe(true);
+    expect(vmIdx0EscortB.battle?.binding?.bondConditionLabel).toBeNull();
+    expect(vmIdx0EscortB.battle?.binding?.conditionMet).toBe(true);
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmIdx0EscortB, stateBossDefault),
+        stateBossDefault,
+        {
+          selectedTargetIndex: 0,
+          checkBindingChance: true,
+          context: 'nonfirst_bossUid_phase1_idx0_escort',
+        },
+      ),
+    ).toEqual([]);
+
+    const mirrorEscortB = new BattleUiMirror();
+    mirrorEscortB.selectedTargetIndex = 0;
+    mirrorEscortB.hasManualTargetSelection = true;
+    const planEscortB = decideBattleAction(stateBossDefault, mirrorEscortB);
+    expect(planEscortB.simInput.type).toBe('attempt_pact');
+    if (planEscortB.simInput.type === 'attempt_pact') {
+      expect(planEscortB.simInput.targetIndex).toBe(0);
+    }
+
+    const vmIdx1BossB = projectRunStateToViewModel(stateBossDefault, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmIdx1BossB.battle?.binding?.conditionMet).toBe(false);
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmIdx1BossB, stateBossDefault),
+        stateBossDefault,
+        {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+          context: 'nonfirst_bossUid_phase1_idx1_boss',
+        },
+      ),
+    ).toEqual([]);
+
+    const mirrorBossB = new BattleUiMirror();
+    mirrorBossB.selectedTargetIndex = 1;
+    mirrorBossB.hasManualTargetSelection = true;
+    const planBossB = decideBattleAction(stateBossDefault, mirrorBossB);
+    expect(planBossB.simInput.type).not.toBe('attempt_pact');
   });
 });
 
@@ -1623,5 +2011,96 @@ describe('[Guard #3][R14] 5F Boss Turn-2 Phase-3 anti-tamper save/load guard', (
     const loadResControl = loadRunSave(controlStorage);
     expect(loadResControl.status).toBe('ok');
     expect(saveRunState(pairedControlBrazierT3, createMemoryStorage())).toEqual({ ok: true });
+  });
+});
+
+// =============================================================================
+// Guard #4 — Audit e996caef #3: Post-F5 Base Camp Run 2 Embark Mode Isolation
+// =============================================================================
+
+const ALL_MATURE_MODE_KEYS: readonly BrowserMatureModeKey[] = [
+  'shrineChoiceMode',
+  'sanctuaryMode',
+  'vaultMode',
+  'trapMode',
+  'floorThemeMode',
+  'dedupeFloorEncounters',
+  'battleRewardMode',
+  'relicSynergyMode',
+  'eliteTrialMode',
+  'altarMode',
+  'secretRoomMode',
+];
+
+describe('[Guard #4][R19] Post-F5 Base Camp Run 2 embark mode isolation (?legacy=1)', () => {
+  it('does not leak Run 1 mature modes across Base Camp F5 reload under ?legacy=1 and matches ExploreScene post-reload hash', () => {
+    const metaBeforeRun2 = {
+      ...createDefaultMetaProgress(CONTENT_PACK),
+      runsAttempted: 1,
+    };
+    const run2Seed = deriveExpectedEmbarkSeed(DEFAULT_CAMPAIGN_SEED, metaBeforeRun2.runsAttempted);
+    const shadowRun1AllOn = createShadowRun(DEFAULT_CAMPAIGN_SEED, 5, {
+      browserModes: DEFAULT_BROWSER_RUN_MODE_FLAGS,
+    });
+    for (const key of ALL_MATURE_MODE_KEYS) {
+      expect(shadowRun1AllOn[key]).toBe(true);
+    }
+
+    // Post-F5 ?legacy=1 modes: all 11 flags false AND explicitOverrides empty ({})
+    const legacyModes = resolveBrowserRunModeFlags('http://127.0.0.1/?legacy=1');
+    expect(legacyModes.legacy).toBe(true);
+    expect(legacyModes.explicitOverrides).toEqual({});
+
+    // Independent ExploreScene 2-step post-F5 ground truth (does NOT call `strategy.ts`):
+    // Step A (`ExploreScene.ts:8035-8045`): F5 reload builds initial `runState` strictly from `browserModes` (no prevState).
+    // Step B (`ExploreScene.ts:11495-11509`): `launchHubRun` composes `buildBrowserRunModeLoadoutPatch(browserModes, postF5BootState)`.
+    const buildIndependentExploreScenePostF5Run2 = (modes: ReturnType<typeof resolveBrowserRunModeFlags>): RunState => {
+      const bootModePatch = buildBrowserRunModeLoadoutPatch(modes);
+      const postF5BootState = createRun(
+        run2Seed,
+        buildHubRunLoadout(metaBeforeRun2, CONTENT_PACK, {
+          maxFloors: 5,
+          rollStarterAffixes: true,
+          ...bootModePatch,
+        }),
+      );
+      const launchModePatch = buildBrowserRunModeLoadoutPatch(modes, postF5BootState);
+      return createRun(
+        run2Seed,
+        buildHubRunLoadout(metaBeforeRun2, CONTENT_PACK, {
+          maxFloors: 5,
+          rollStarterAffixes: true,
+          ...launchModePatch,
+        }),
+      );
+    };
+    const exploreScenePostF5Legacy = buildIndependentExploreScenePostF5Run2(legacyModes);
+
+    // Real campaign.ts post-F5 embark helper MUST match ExploreScene with all 11 mode flags false
+    const campaignRun2Legacy = buildPostF5Run2Shadow(run2Seed, 5, metaBeforeRun2, legacyModes);
+    for (const key of ALL_MATURE_MODE_KEYS) {
+      expect(campaignRun2Legacy[key] === true).toBe(false);
+    }
+    expect(hashShadow(campaignRun2Legacy)).toBe(hashShadow(exploreScenePostF5Legacy));
+
+    // Paired negative control: passing pre-F5 `prevState: shadowRun1AllOn` leaks all 11 modes
+    // `true` under `?legacy=1` (because explicitOverrides is empty) and diverges stateHash!
+    const leakedRun2 = createShadowRunFromMeta(run2Seed, 5, metaBeforeRun2, {
+      browserModes: legacyModes,
+      prevState: shadowRun1AllOn,
+    });
+    for (const key of ALL_MATURE_MODE_KEYS) {
+      expect(leakedRun2[key]).toBe(true);
+    }
+    expect(hashShadow(leakedRun2)).not.toBe(hashShadow(exploreScenePostF5Legacy));
+
+    // Paired positive control: default browser URL enables all 11 mature modes and matches ExploreScene
+    const defaultModes = resolveBrowserRunModeFlags('http://127.0.0.1/');
+    const exploreScenePostF5Default = buildIndependentExploreScenePostF5Run2(defaultModes);
+    const campaignRun2Default = buildPostF5Run2Shadow(run2Seed, 5, metaBeforeRun2, defaultModes);
+    for (const key of ALL_MATURE_MODE_KEYS) {
+      expect(campaignRun2Default[key]).toBe(true);
+    }
+    expect(hashShadow(campaignRun2Default)).toBe(hashShadow(exploreScenePostF5Default));
   });
 });

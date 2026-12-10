@@ -4750,10 +4750,13 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
     ];
 
     for (const testCase of activeCases) {
-      // Initial layout is valid in both fresh and mid-run modes
-      const initVal = validateDungeonFloor(deepFreeze(testCase.floor));
-      expect(initVal.errors, `${testCase.name} initial fresh errors`).toEqual([]);
-      expect(initVal.ok, `${testCase.name} initial fresh ok`).toBe(true);
+      // Initial layout is a mid-run chase state (enc_chaser starts in aiState="chasing");
+      // validate structural/occupancy invariants with allowPlayerOutsideSpawn: true.
+      const initVal = validateDungeonFloor(deepFreeze(testCase.floor), {
+        allowPlayerOutsideSpawn: true,
+      });
+      expect(initVal.errors, `${testCase.name} initial mid-run errors`).toEqual([]);
+      expect(initVal.ok, `${testCase.name} initial mid-run ok`).toBe(true);
 
       // Non-vacuous check: default unconstrained shortest path passes directly through (6,2)
       const directPath = findPath(testCase.floor, { x: 7, y: 2 }, { x: 3, y: 2 });
@@ -4820,7 +4823,7 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         },
       ),
     );
-    expect(validateDungeonFloor(chokeStairs).ok).toBe(true);
+    expect(validateDungeonFloor(chokeStairs, { allowPlayerOutsideSpawn: true }).ok).toBe(true);
     const heldStairs = advanceEncounters(chokeStairs);
     expect(heldStairs.movedEncounters).toEqual([]);
     expect(heldStairs.triggeredEncounterId).toBeUndefined();
@@ -4947,7 +4950,8 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         }),
       ],
     });
-    expect(validateDungeonFloor(bossFloor).errors).toEqual([]);
+    // Player stands off-center at spawn doorway (3,2) in direct boss LOS so tick 1 wakes the boss.
+    expect(validateDungeonFloor(bossFloor, { allowPlayerOutsideSpawn: true }).errors).toEqual([]);
     const bossTick1 = advanceEncounters(bossFloor);
     expect(bossTick1.floor.encounters[0]!.aiState).toBe('chasing');
     expect(bossTick1.floor.encounters[0]!.pos).not.toEqual({ x: 6, y: 2 });

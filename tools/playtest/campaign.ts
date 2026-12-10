@@ -17,6 +17,7 @@ import {
   type RunSavePayload,
   type StorageLike,
 } from '../../src/save/storage';
+import type { RunState } from '../../src/sim/index';
 import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
@@ -270,6 +271,24 @@ export function deriveExpectedEmbarkSeed(baseSeed: number, runsAttempted: number
   const baseOffset = (safeBase - 1) % span;
   const runOffset = safeRuns % span;
   return 1 + ((baseOffset + runOffset) % span);
+}
+
+/**
+ * Mirrors `ExploreScene` post-F5 Base Camp reload (`src/scenes/ExploreScene.ts:8035-8045`) + Run 2
+ * `launchHubRun` embark (`src/scenes/ExploreScene.ts:11495-11509`):
+ * `await page.reload()` constructs the post-reload `runState` strictly from `browserModes` with NO
+ * `prevState`, so pre-F5 `shadowRun1` mode flags must NEVER be forwarded into Run 2 (otherwise
+ * `?legacy=1` inherits all 11 mature flags from `shadowRun1` via empty `explicitOverrides`).
+ */
+export function buildPostF5Run2Shadow(
+  seed: number,
+  floors: number,
+  meta: MetaProgress | null,
+  browserModes: BrowserRunModeFlags,
+): RunState {
+  return createShadowRunFromMeta(seed, floors, meta, {
+    browserModes,
+  });
 }
 
 export function buildExpectedPreRunBaseline(
@@ -1401,10 +1420,12 @@ export async function runBaseCampCampaign(
       DEFAULT_CAMPAIGN_SEED,
       metaBeforeRun2.runsAttempted,
     );
-    const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2, {
-      browserModes: resolvedBrowserModes,
-      prevState: shadowRun1,
-    });
+    const shadowRun2 = buildPostF5Run2Shadow(
+      expectedRun2Seed,
+      options.floors,
+      metaBeforeRun2,
+      resolvedBrowserModes,
+    );
     const expectedRun2Hash = hashShadow(shadowRun2);
     const expectedPreRunBaseline = buildExpectedPreRunBaseline(
       metaBeforeRun2,

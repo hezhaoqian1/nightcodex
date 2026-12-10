@@ -3019,6 +3019,10 @@ export function validateDungeonFloor(
   }
 
   // Turn-0 fairness: Unopened Vault guardability.
+  // Enforced whenever at least one unresolved encounter exists on the floor
+  // (including boss-only or chasing-only floors so 0-alert freebie Vaults cannot
+  // slip through when `unresolvedNonBossIdle` is empty), while still permitting
+  // cleared (`allResolved`) floors and synthetic `encounters: []` fixtures.
   // Uses the already-snapshotted POI/trap/encounter metadata so no floor
   // containers or getters are re-read (preserving single-snapshot TOCTOU safety).
   if (
@@ -3027,14 +3031,17 @@ export function validateDungeonFloor(
     validVaultEntries.length > 0 &&
     vaultRooms.length > 0
   ) {
-    const unresolvedNonBossIdle = validEncounterEntries.filter(
-      (entry) =>
-        entry.hasStringId &&
-        entry.isResolvedFalse &&
-        entry.tier !== 'boss' &&
-        entry.aiState === 'idle',
+    const hasUnresolvedEncounter = validEncounterEntries.some(
+      (entry) => entry.isResolvedFalse,
     );
-    if (unresolvedNonBossIdle.length > 0) {
+    if (hasUnresolvedEncounter) {
+      const unresolvedNonBossIdle = validEncounterEntries.filter(
+        (entry) =>
+          entry.hasStringId &&
+          entry.isResolvedFalse &&
+          entry.tier !== 'boss' &&
+          entry.aiState === 'idle',
+      );
       let vaultObstacleMask: Uint8Array | null = null;
       const getVaultObstacleMask = (): Uint8Array => {
         if (vaultObstacleMask !== null) {
@@ -3139,9 +3146,12 @@ export function validateDungeonFloor(
     }
   }
 
-  // Turn-0 fairness: Spawn LOS aggro invariant.
+  // Turn-0 fairness: Spawn aggro & LOS invariant.
   // Enforced on multi-room Turn-0 floors (`rooms.length >= 2`,
-  // `allowPlayerOutsideSpawn !== true`, `playerPos` at `spawnRoom.center`).
+  // `allowPlayerOutsideSpawn !== true`, `playerPos` anywhere inside the unique
+  // spawn room): rejects unresolved non-spawn encounters starting in
+  // `aiState="chasing"` as well as unresolved idle encounters in unobstructed
+  // player LOS within `aggroRadius` (including 5F `bell_echo` extended LOS).
   if (
     !allowPlayerOutsideSpawn &&
     gridUsable &&
@@ -3150,8 +3160,7 @@ export function validateDungeonFloor(
     rooms.length >= 2 &&
     uniqueSpawnRoomForEntities !== undefined &&
     isRoomGeometryValid(uniqueSpawnRoomForEntities) &&
-    floor.playerPos.x === uniqueSpawnRoomForEntities.center.x &&
-    floor.playerPos.y === uniqueSpawnRoomForEntities.center.y &&
+    isPointInRoom(floor.playerPos, uniqueSpawnRoomForEntities) &&
     validEncounterEntries.length > 0
   ) {
     const floorProfile =
@@ -3175,14 +3184,22 @@ export function validateDungeonFloor(
     for (const entry of validEncounterEntries) {
       if (
         !entry.isResolvedFalse ||
-        entry.aiState !== 'idle' ||
-        !entry.hasValidAggroRadius ||
         !isPointInBounds(entry.pos, width, height)
       ) {
         continue;
       }
       const inSpawnRoom = spawnRooms.some((sr) => isPointInRoom(entry.pos, sr));
       if (inSpawnRoom) {
+        continue;
+      }
+      if (entry.aiState === 'chasing') {
+        const distToPlayer = manhattanDistance(entry.pos, floor.playerPos);
+        errors.push(
+          `Turn-0 aggro violation: unresolved encounter ${entry.idLabel} at (${entry.pos.x}, ${entry.pos.y}) starts in aiState="chasing" (manhattan=${distToPlayer})`,
+        );
+        continue;
+      }
+      if (entry.aiState !== 'idle' || !entry.hasValidAggroRadius) {
         continue;
       }
       const distToPlayer = manhattanDistance(entry.pos, floor.playerPos);
