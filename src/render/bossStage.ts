@@ -613,10 +613,74 @@ function isDebuffStatusId(statusId: string): boolean {
       return false;
   }
 }
+const SHIELD_REM_RE = /击破护盾\s*[（(]余/;
+const CHARGE_MIN_HEADLINE_RESERVE = 120;
+const CHARGE_MIN_TEXT_SCALE = 0.78;
+
+interface TruncCacheEntry {
+  font: string;
+  src: string;
+  maxW: number;
+  text: string;
+  width: number;
+}
+const TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
+const EMPTY_TRUNC: { readonly text: string; readonly width: number } = { text: '', width: 0 };
+
+function truncateToWidthCached(
+  ctx: CanvasRenderingContext2D,
+  font: string,
+  text: string,
+  fontPx: number,
+  maxW: number,
+): { readonly text: string; readonly width: number } {
+  if (!Number.isFinite(maxW) || maxW <= 0 || text.length === 0) return EMPTY_TRUNC;
+  const limit = Math.floor(maxW);
+  if (limit <= 0) return EMPTY_TRUNC;
+  let entry = TRUNC_CACHE.get(ctx);
+  if (entry !== undefined && entry.font === font && entry.src === text && entry.maxW === limit) {
+    return entry;
+  }
+  const ellipsis = '…';
+  const ellW = measurePx(ctx, font, ellipsis, fontPx);
+  let bestText = '';
+  let bestW = 0;
+  if (ellW <= limit) {
+    bestText = ellipsis;
+    bestW = ellW;
+    let lo = 0;
+    let hi = text.length - 1;
+    while (lo <= hi) {
+      const origMid = (lo + hi) >> 1;
+      let end = origMid;
+      if (end > 0) {
+        const code = text.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+      }
+      const cand = `${text.slice(0, end)}${ellipsis}`;
+      const cw = measurePx(ctx, font, cand, fontPx);
+      if (cw <= limit) {
+        bestText = cand;
+        bestW = cw;
+        lo = origMid + 1;
+      } else {
+        hi = origMid - 1;
+      }
+    }
+  }
+  if (entry === undefined) {
+    entry = { font, src: text, maxW: limit, text: bestText, width: bestW };
+    TRUNC_CACHE.set(ctx, entry);
+  } else {
+    entry.font = font; entry.src = text; entry.maxW = limit; entry.text = bestText; entry.width = bestW;
+  }
+  return entry;
+}
+
 const strCache = {
   hp: -1, maxHp: -1, shield: -1, weak: -1, host: -1, enrage: -1, title: '', name: '', sel: false,
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
-  ultName: '', rem: -1, pow: -1, powTgtRow: '', chgL: '', chgCompactL: '', rawTgt: null as string | null, tgtT: '',
+  ultName: '', rem: -1, pow: -1, powTgtRow: '', chgL: '', chgCompactL: '', chgShortL: '', rawTgt: null as string | null, tgtT: '',
   rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制', intUltraCompactT: '打断：按机制反制',
   entArch: '', entTag: '', entWarn: '',
 };
@@ -625,7 +689,7 @@ function compactMultiRouteInterruptLabel(label: string): string {
   if (!label.includes(' 或 ')) return label;
   return label
     .replace(/^任一打断：/, '任一断：')
-    .replace(/击破护盾（余\s*(\d+)）/g, '破盾($1)')
+    .replace(/击破护盾\s*[（(]余\s*(\d+)[）)]/g, '破盾($1)')
     .replace(/击破护盾/g, '破盾')
     .replace(/([金木水火土])行命中/g, '$1克')
     .replace(/命中/g, '克')
@@ -964,13 +1028,16 @@ function drawBossChargeStrip(
     const compactLead = remKey <= 1 ? '⚠ 本回合释放' : `⚠ 蓄力(余${remKey})`;
     strCache.chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· ${fullSubject}预计 ${power} 伤` : ''}`;
     strCache.chgCompactL = `${compactLead}${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `·${compactSubject}${power}伤` : ''}`;
+    strCache.chgShortL = remKey <= 1
+      ? `⚠ 本回合释放${power > 0 ? `·${compactSubject}${power}伤` : '·蓄力'}`
+      : `⚠ 余${remKey}回${power > 0 ? `·${compactSubject}${power}伤` : '·蓄力'}`;
   }
   if (strCache.rawTgt !== charge.targetSummary) { strCache.rawTgt = charge.targetSummary; strCache.tgtT = trimStr(charge.targetSummary); }
   if (strCache.rawInt !== charge.interruptLabel || strCache.intShield !== bossShield || strCache.intHasAdds !== hasLivingAdds) {
     strCache.rawInt = charge.interruptLabel; strCache.intShield = bossShield; strCache.intHasAdds = hasLivingAdds;
     const rawInt = trimStr(charge.interruptLabel) || '打断：按机制反制';
     const baseInt = hasLivingAdds ? rawInt : stripDeadClearAddsClause(rawInt);
-    strCache.intT = bossShield > 0 && baseInt.includes('击破护盾') && !baseInt.includes('（余 ')
+    strCache.intT = bossShield > 0 && baseInt.includes('击破护盾') && !SHIELD_REM_RE.test(baseInt)
       ? baseInt.replace('击破护盾', `击破护盾（余 ${bossShield}）`)
       : baseInt;
     strCache.intCompactT = strCache.intT.includes(' 或 ') ? compactMultiRouteInterruptLabel(strCache.intT) : strCache.intT;
@@ -1024,28 +1091,66 @@ function drawBossChargeStrip(
 
     const leftLimit = pillX - 8; let cx = sx + 14;
     if (cx + 18 <= leftLimit) { if (hasEmblemCtx(ctx)) drawElementEmblem(ctx, normalizeElement(charge.element, 'water'), cx + 8, cy, 16); cx += 22; }
-    if (pierceW > 0 && cx + pierceW + 64 <= leftLimit) {
+    if (pierceW > 0 && cx + pierceW + 6 + CHARGE_MIN_HEADLINE_RESERVE <= leftLimit) {
       drawPill(ctx, cx, cy - 9, pierceW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
       cx += pierceW + 6;
     }
     let drewBackSnipePill = false;
-    if (backSnipeW > 0 && cx + backSnipeW + 64 <= leftLimit) {
+    if (backSnipeW > 0 && cx + backSnipeW + 6 + CHARGE_MIN_HEADLINE_RESERVE <= leftLimit) {
       drawPill(ctx, cx, cy - 9, backSnipeW, 18, PALETTE.amberPrimary, PALETTE.inkDeep, '后排狙击', PALETTE.textOnAmber, FONT_SANS_12_B, false);
       cx += backSnipeW + 6;
       drewBackSnipePill = true;
     }
     const suppressRedundantTarget = drewBackSnipePill && strCache.tgtT === '后排';
     const tW = !suppressRedundantTarget && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
-    const availForHeadlineAndTarget = Math.max(60, leftLimit - cx);
-    const useCompactHeadline =
-      strCache.chgCompactL.length > 0 &&
-      preChgW + (tW > 0 ? tW + 8 : 0) > availForHeadlineAndTarget;
-    const chgText = useCompactHeadline ? strCache.chgCompactL : strCache.chgL;
-    const cW = useCompactHeadline ? measurePx(ctx, FONT_SANS_13_B, chgText, 13) : preChgW;
-    const showT = tW > 0 && cx + cW + 8 + tW <= leftLimit;
-    const drawW = Math.min(cW, Math.max(60, leftLimit - cx - (showT ? tW + 8 : 0)));
-    drawText(ctx, FONT_SANS_13_B, chgText, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
-    if (showT) drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
+    const hasTarget = tW > 0;
+    const plainAvail = Math.max(0, leftLimit - cx);
+    const targetAvail = hasTarget ? Math.max(0, leftLimit - cx - (tW + 8)) : plainAvail;
+
+    let showT = hasTarget;
+    let availW = targetAvail;
+    let chgText = strCache.chgL;
+    let cW = preChgW;
+
+    if (cW > availW) {
+      const compactW = measurePx(ctx, FONT_SANS_13_B, strCache.chgCompactL, 13);
+      if (compactW <= availW || (availW > 0 && availW >= compactW * CHARGE_MIN_TEXT_SCALE)) {
+        chgText = strCache.chgCompactL;
+        cW = compactW;
+      } else {
+        const shortW = measurePx(ctx, FONT_SANS_13_B, strCache.chgShortL, 13);
+        if (shortW <= availW || (availW > 0 && availW >= shortW * CHARGE_MIN_TEXT_SCALE)) {
+          chgText = strCache.chgShortL;
+          cW = shortW;
+        } else if (hasTarget) {
+          showT = false;
+          availW = plainAvail;
+          if (compactW <= availW || (availW > 0 && availW >= compactW * CHARGE_MIN_TEXT_SCALE)) {
+            chgText = strCache.chgCompactL;
+            cW = compactW;
+          } else if (shortW <= availW || (availW > 0 && availW >= shortW * CHARGE_MIN_TEXT_SCALE)) {
+            chgText = strCache.chgShortL;
+            cW = shortW;
+          } else {
+            const trunc = truncateToWidthCached(ctx, FONT_SANS_13_B, strCache.chgShortL, 13, availW);
+            chgText = trunc.text;
+            cW = trunc.width;
+          }
+        } else {
+          const trunc = truncateToWidthCached(ctx, FONT_SANS_13_B, strCache.chgShortL, 13, availW);
+          chgText = trunc.text;
+          cW = trunc.width;
+        }
+      }
+    }
+
+    const drawW = Math.min(cW, availW);
+    if (chgText.length > 0 && drawW > 0) {
+      drawText(ctx, FONT_SANS_13_B, chgText, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
+    }
+    if (showT && cx + drawW + 8 + tW <= leftLimit) {
+      drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
+    }
   } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
 }
 
