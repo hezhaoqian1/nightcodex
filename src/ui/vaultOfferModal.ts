@@ -53,32 +53,71 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function safeInt(value: number, min = 0, fallback = min): number {
+const MAX_DISPLAY_FLOOR = 99;
+const MAX_DISPLAY_NEARBY = 99;
+const MAX_DISPLAY_INT = 999_999;
+
+function safeInt(
+  value: number,
+  min = 0,
+  fallback = min,
+  max = MAX_DISPLAY_INT,
+): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
-  return Math.max(min, Math.floor(value));
+  return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
-function buildPromptSignature(prompt: VaultPromptView): string {
-  const safeFloor = safeInt(prompt.floor, 1, 1);
+export function resolveVaultDecisionAdvice(
+  prompt: VaultPromptView | null | undefined,
+): string {
+  if (prompt === null || typeof prompt !== 'object' || Array.isArray(prompt)) {
+    return '';
+  }
+  const safeNearby = safeInt(prompt.nearbyAlertableCount, 0, 0);
+  const cappedNearby = Math.min(MAX_DISPLAY_NEARBY, safeNearby);
+  const hasHigh = prompt.hasUnownedHighTierRelic === true;
+  const hasCommon = prompt.hasUnownedCommonRelic === true;
+
+  if (!hasHigh && !hasCommon) {
+    if (safeNearby > 0) {
+      return `提示：遗物已收齐，[1] 全队回血充能惊动 ${cappedNearby} 处；[2] 零惊动主战回血，[0] 可暂留。`;
+    }
+    return '提示：遗物已收齐，[1] 全队回血充能、[2] 零敌意主战回血；满血可 [0] 暂留折返。';
+  }
+  if (!hasHigh && hasCommon) {
+    if (safeNearby > 0) {
+      return `提示：高阶遗物已齐，破印将惊动 ${cappedNearby} 处异兽；直接选 [2] 慎启偏匣零惊动零敌意取常品。`;
+    }
+    return '提示：高阶遗物已收齐，按 [2] 慎启偏匣即可零敌意取常品遗物，暂留不会关闭宝库。';
+  }
+  if (safeNearby > 0) {
+    return `提示：破印将惊动周边 ${cappedNearby} 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。`;
+  }
+  return '提示：周边暂无异兽会被惊动，此时按 [1] 破印夺珍可低风险直取高阶遗物！';
+}
+
+function buildPromptSignature(prompt: VaultPromptView, adviceText: string): string {
+  const safeFloor = Math.min(MAX_DISPLAY_FLOOR, safeInt(prompt.floor, 1, 1));
   const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
   const safePlunderHostilityAfter = safeInt(prompt.plunderHostilityAfter, 0, safeFloorHostility);
   const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
-  const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+  const safeNearbyCount = Math.min(MAX_DISPLAY_NEARBY, safeInt(prompt.nearbyAlertableCount, 0, 0));
   const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
   const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
   return [
-    String(prompt.vaultId ?? ''),
+    typeof prompt.vaultId === 'string' ? prompt.vaultId : '',
     String(safeFloor),
     String(safeFloorHostility),
     String(safePlunderHostilityAfter),
     String(safeAlertRadius),
     String(safeNearbyCount),
-    prompt.hasUnownedHighTierRelic ? '1' : '0',
-    prompt.hasUnownedCommonRelic ? '1' : '0',
+    prompt.hasUnownedHighTierRelic === true ? '1' : '0',
+    prompt.hasUnownedCommonRelic === true ? '1' : '0',
     String(safePlunderHeal),
     String(safeSkimHeal),
+    adviceText,
   ].join('\u001f');
 }
 
@@ -142,11 +181,24 @@ export function mountVaultOfferModal(
     '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。',
   );
   const metaEl = createEl('p', 'nc-vault-meta nc-num', '');
+  const adviceEl = createEl('p', 'nc-vault-advice', '');
+  adviceEl.hidden = true;
+  if (adviceEl.style !== undefined && adviceEl.style !== null) {
+    adviceEl.style.fontSize = 'var(--nc-fs-xs)';
+    adviceEl.style.lineHeight = '1.4';
+    adviceEl.style.margin = '4px 0 0';
+    adviceEl.style.padding = '5px 9px';
+    adviceEl.style.borderRadius = '5px';
+    adviceEl.style.color = 'var(--nc-amber-bright)';
+    adviceEl.style.background = 'rgba(212, 168, 83, 0.08)';
+    adviceEl.style.border = '1px solid rgba(212, 168, 83, 0.28)';
+  }
 
   dialog.appendChild(eyebrowEl);
   dialog.appendChild(titleEl);
   dialog.appendChild(subtitleEl);
   dialog.appendChild(metaEl);
+  dialog.appendChild(adviceEl);
 
   const optionsWrap = createEl('div', 'nc-vault-options');
   dialog.appendChild(optionsWrap);
@@ -355,13 +407,17 @@ export function mountVaultOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (prompt == null) {
+    if (prompt === null || typeof prompt !== 'object' || Array.isArray(prompt)) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
         optionsWrap.replaceChildren();
+        adviceEl.textContent = '';
+        adviceEl.hidden = true;
       }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       lastRenderSignature = null;
       if (wasOpen) {
         restoreFocus();
@@ -369,7 +425,8 @@ export function mountVaultOfferModal(
       return;
     }
 
-    const signature = buildPromptSignature(prompt);
+    const adviceText = resolveVaultDecisionAdvice(prompt);
+    const signature = buildPromptSignature(prompt, adviceText);
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
@@ -377,7 +434,9 @@ export function mountVaultOfferModal(
     }
 
     openState = true;
-    backdrop.hidden = false;
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
     if (signature === lastRenderSignature) {
       return;
@@ -388,7 +447,7 @@ export function mountVaultOfferModal(
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    const safeFloor = safeInt(prompt.floor, 1, 1);
+    const safeFloor = Math.min(MAX_DISPLAY_FLOOR, safeInt(prompt.floor, 1, 1));
     const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
     const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
     const safePlunderHostilityAfter = safeInt(
@@ -398,9 +457,14 @@ export function mountVaultOfferModal(
     );
     const walkLimit = safeAlertRadius + 4;
     const actualHostilityDelta = Math.max(0, safePlunderHostilityAfter - safeFloorHostility);
-    const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+    const safeNearbyCount = Math.min(
+      MAX_DISPLAY_NEARBY,
+      safeInt(prompt.nearbyAlertableCount, 0, 0),
+    );
     const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
     const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
+    const hasHigh = prompt.hasUnownedHighTierRelic === true;
+    const hasCommon = prompt.hasUnownedCommonRelic === true;
 
     titleEl.textContent = `第 ${safeFloor} 层 · 藏器宝库`;
     subtitleEl.textContent =
@@ -413,6 +477,8 @@ export function mountVaultOfferModal(
       safeNearbyCount > 0
         ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
         : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
+    adviceEl.textContent = adviceText;
+    adviceEl.hidden = adviceText.length === 0;
 
     clearOptionListeners();
     optionsWrap.replaceChildren();
@@ -421,9 +487,9 @@ export function mountVaultOfferModal(
       safePlunderHeal > 0
         ? `预计回复 +${safePlunderHeal} 气血`
         : '当前存活成员已满血';
-    const plunderUpside = prompt.hasUnownedHighTierRelic
+    const plunderUpside = hasHigh
       ? '▲ 增益：优先启封稀珍遗物（全拥则全队回血 +25% 并 +1 充能）。'
-      : prompt.hasUnownedCommonRelic
+      : hasCommon
         ? '▲ 增益：稀珍遗物已全拥，改启未持常品遗物（全拥则全队回血 +25% 并 +1 充能）。'
         : `▲ 增益：遗物已尽收，存活成员回血 +25%（${plunderHealNote}）并存活成员充能 +1。`;
 
@@ -455,15 +521,15 @@ export function mountVaultOfferModal(
       safeSkimHeal > 0
         ? `预计回复 +${safeSkimHeal} 气血`
         : '当前主战已满血';
-    const skimUpside = prompt.hasUnownedCommonRelic
+    const skimUpside = hasCommon
       ? '▲ 增益：优先取用常品遗物（全拥则主战回血 +15%）。全程零敌意增幅，适合低血稳健探路。'
-      : prompt.hasUnownedHighTierRelic
+      : hasHigh
         ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。稳健取珍而无敌意增幅。'
         : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`;
 
     const skimCalmLead =
       safeNearbyCount > 0 ? '零敌意增幅、不惊动周边异兽' : '零敌意增幅';
-    const skimDownside = prompt.hasUnownedCommonRelic
+    const skimDownside = hasCommon
       ? `▼ 权衡：${skimCalmLead}，仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。`
       : `▼ 权衡：${skimCalmLead}；启封后宝匣即空。`;
 
@@ -505,6 +571,8 @@ export function mountVaultOfferModal(
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
+    adviceEl.textContent = '';
+    adviceEl.hidden = true;
     clearOptionListeners();
     leaveBtn.removeEventListener('click', onLeaveClick);
     if (hasWindowListeners && typeof window !== 'undefined') {

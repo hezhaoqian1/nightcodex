@@ -65,6 +65,8 @@ const ALTAR_KIND_META: Readonly<Record<AltarModalKind, AltarKindMeta>> = {
 
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
+const MAX_DISPLAY_FLOOR = 99;
+const MAX_DISPLAY_INT = 1_000_000;
 
 function isFocusableLike(value: unknown): value is FocusableLike {
   if (typeof value !== 'object' || value === null) {
@@ -91,11 +93,32 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function safeInt(value: number, min = 0): number {
-  if (!Number.isFinite(value)) {
+function safeInt(value: number, min = 0, max = MAX_DISPLAY_INT): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return min;
   }
-  return Math.max(min, Math.round(value));
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+export function resolveAltarDecisionAdvice(
+  offer: AltarOfferModalView | null | undefined,
+): string {
+  if (offer === null || typeof offer !== 'object' || Array.isArray(offer)) {
+    return '';
+  }
+  if (offer.anyClampedToOneHp === true) {
+    return '提示：献血后有夜兽将降至 1 气血！若前路尚有强敌，建议先按 [2] 暂留，回血后再折返。';
+  }
+  if (offer.kind === 'vitality_pact') {
+    return '提示：命脉血契可提升全队气血上限并即时回血，收益稳健，按 [1] 即可立契。';
+  }
+  if (offer.kind === 'sight_pact') {
+    return '提示：夜瞳血契可扩大本层视野并显形全层节点与机关，适合探图初期；也可 [2] 暂留。';
+  }
+  if (offer.kind === 'charge_pact') {
+    return '提示：灵势血契令全队即刻满充能并直获高阶遗物，若全拥有则改加攻击；血紧可 [2] 暂留。';
+  }
+  return '提示：献血立契可换取本局常驻增益，暂留不消耗古坛，可按 [2] 稍后折返。';
 }
 
 function computeVitalityPactHealTotal(
@@ -110,7 +133,7 @@ function computeVitalityPactHealTotal(
     Number.isFinite(offer.totalHpHealed) &&
     offer.totalHpHealed >= 0
   ) {
-    return Math.round(offer.totalHpHealed);
+    return Math.min(MAX_DISPLAY_INT, Math.round(offer.totalHpHealed));
   }
   if (previews.length === 0) {
     return null;
@@ -119,7 +142,7 @@ function computeVitalityPactHealTotal(
   let validLivingCount = 0;
   for (let i = 0; i < previews.length; i += 1) {
     const member = previews[i];
-    if (!member || typeof member !== 'object') {
+    if (!member || typeof member !== 'object' || Array.isArray(member)) {
       continue;
     }
     const currentHp = safeInt(member.currentHp, 0);
@@ -130,7 +153,7 @@ function computeVitalityPactHealTotal(
     validLivingCount += 1;
     const maxHp = safeInt(member.maxHp, 1);
     const rawBonus = Math.max(4, Math.floor((maxHp * 15) / 100));
-    const nextMaxHp = Math.min(1_000_000, maxHp + rawBonus);
+    const nextMaxHp = Math.min(MAX_DISPLAY_INT, maxHp + rawBonus);
     const actualMaxHpBonus = Math.max(0, nextMaxHp - maxHp);
     const healBack = Math.floor(actualMaxHpBonus / 2);
     totalHeal += Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
@@ -138,29 +161,42 @@ function computeVitalityPactHealTotal(
   return validLivingCount > 0 ? totalHeal : null;
 }
 
-function buildOfferSignature(offer: AltarOfferModalView): string {
+function buildOfferSignature(offer: AltarOfferModalView, adviceText: string): string {
   const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+  const safeFloor = Math.min(MAX_DISPLAY_FLOOR, safeInt(offer.floor, 1));
+  const safePct = safeInt(offer.hpCostPct, 0, 100);
+  const safeLiving = safeInt(offer.livingCount, 0, 99);
+  const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
+  const safeHealed =
+    typeof offer.totalHpHealed === 'number' &&
+    Number.isFinite(offer.totalHpHealed) &&
+    offer.totalHpHealed >= 0
+      ? String(Math.min(MAX_DISPLAY_INT, Math.round(offer.totalHpHealed)))
+      : '';
   const parts: string[] = [
-    offer.altarId,
-    String(offer.floor),
-    String(offer.kind ?? ''),
-    String(offer.hpCostPct),
-    String(offer.livingCount),
-    String(offer.totalHpSacrificed),
-    offer.totalHpHealed !== undefined ? String(offer.totalHpHealed) : '',
-    offer.anyClampedToOneHp ? '1' : '0',
-    offer.blessingHeadline,
-    offer.blessingDetail,
-    offer.fallbackNote ?? '',
+    typeof offer.altarId === 'string' ? offer.altarId : '',
+    String(safeFloor),
+    typeof offer.kind === 'string' ? offer.kind : '',
+    String(safePct),
+    String(safeLiving),
+    String(safeTotalSacrificed),
+    safeHealed,
+    offer.anyClampedToOneHp === true ? '1' : '0',
+    typeof offer.blessingHeadline === 'string' ? offer.blessingHeadline : '',
+    typeof offer.blessingDetail === 'string' ? offer.blessingDetail : '',
+    typeof offer.fallbackNote === 'string' ? offer.fallbackNote : '',
+    adviceText,
     String(previews.length),
   ];
   for (let i = 0; i < previews.length; i += 1) {
     const m = previews[i];
-    if (!m) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) {
       continue;
     }
+    const memberName =
+      typeof m.name === 'string' && m.name.trim().length > 0 ? m.name : '夜兽';
     parts.push(
-      `${m.name}${SIG_RECORD}${m.currentHp}${SIG_RECORD}${m.maxHp}${SIG_RECORD}${m.hpLoss}${SIG_RECORD}${m.hpAfter}`,
+      `${memberName}${SIG_RECORD}${safeInt(m.currentHp, 0)}${SIG_RECORD}${safeInt(m.maxHp, 1)}${SIG_RECORD}${safeInt(m.hpLoss, 0)}${SIG_RECORD}${safeInt(m.hpAfter, 0)}`,
     );
   }
   return parts.join(SIG_FIELD);
@@ -227,11 +263,24 @@ export function mountAltarOfferModal(
     '古老血契石坛残印犹温，献出存活全队部分气血即可换取本局强力赐福，或暂离古坛保留未启。',
   );
   const metaEl = createEl('p', 'nc-altar-meta nc-num', '');
+  const adviceEl = createEl('p', 'nc-altar-advice', '');
+  adviceEl.hidden = true;
+  if (adviceEl.style !== undefined && adviceEl.style !== null) {
+    adviceEl.style.fontSize = 'var(--nc-fs-xs)';
+    adviceEl.style.lineHeight = '1.4';
+    adviceEl.style.margin = '4px 0 0';
+    adviceEl.style.padding = '5px 9px';
+    adviceEl.style.borderRadius = '5px';
+    adviceEl.style.color = 'var(--nc-amber-bright)';
+    adviceEl.style.background = 'rgba(212, 168, 83, 0.08)';
+    adviceEl.style.border = '1px solid rgba(212, 168, 83, 0.28)';
+  }
 
   dialog.appendChild(eyebrowEl);
   dialog.appendChild(titleEl);
   dialog.appendChild(subtitleEl);
   dialog.appendChild(metaEl);
+  dialog.appendChild(adviceEl);
 
   const optionsWrap = createEl('div', 'nc-altar-options');
   dialog.appendChild(optionsWrap);
@@ -451,10 +500,18 @@ export function mountAltarOfferModal(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--upside', '▲ 契约赐福'),
     );
     upsideBox.appendChild(
-      createEl('p', 'nc-altar-blessing-headline', offer.blessingHeadline),
+      createEl(
+        'p',
+        'nc-altar-blessing-headline',
+        typeof offer.blessingHeadline === 'string' ? offer.blessingHeadline : '',
+      ),
     );
     upsideBox.appendChild(
-      createEl('p', 'nc-altar-blessing-detail', offer.blessingDetail),
+      createEl(
+        'p',
+        'nc-altar-blessing-detail',
+        typeof offer.blessingDetail === 'string' ? offer.blessingDetail : '',
+      ),
     );
     const trimmedFallback =
       typeof offer.fallbackNote === 'string' ? offer.fallbackNote.trim() : '';
@@ -463,15 +520,15 @@ export function mountAltarOfferModal(
     }
     btn.appendChild(upsideBox);
 
-    const safeLiving = safeInt(offer.livingCount, 0);
-    const safePct = safeInt(offer.hpCostPct, 0);
+    const safeLiving = safeInt(offer.livingCount, 0, 99);
+    const safePct = safeInt(offer.hpCostPct, 0, 100);
     const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
 
     const downsideBox = createEl('div', 'nc-altar-downside');
     downsideBox.appendChild(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--downside', '▼ 血祭代价'),
     );
-    const clampSuffix = offer.anyClampedToOneHp ? '；已有夜兽触发 1 气血保底。' : '。';
+    const clampSuffix = offer.anyClampedToOneHp === true ? '；已有夜兽触发 1 气血保底。' : '。';
     downsideBox.appendChild(
       createEl(
         'p',
@@ -486,9 +543,13 @@ export function mountAltarOfferModal(
       const tooltipParts: string[] = [];
       for (let i = 0; i < previews.length; i += 1) {
         const member = previews[i];
-        if (!member) {
+        if (!member || typeof member !== 'object' || Array.isArray(member)) {
           continue;
         }
+        const memberName =
+          typeof member.name === 'string' && member.name.trim().length > 0
+            ? member.name
+            : '夜兽';
         const curHp = safeInt(member.currentHp, 0);
         const maxHp = safeInt(member.maxHp, 1);
         const loss = safeInt(member.hpLoss, 0);
@@ -496,8 +557,8 @@ export function mountAltarOfferModal(
         const desiredLoss = Math.max(1, Math.floor((maxHp * safePct) / 100));
         const clampTag =
           afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp) ? '(保底)' : '';
-        stripParts.push(`${member.name} ${curHp}→${afterHp}${clampTag}`);
-        tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
+        stripParts.push(`${memberName} ${curHp}→${afterHp}${clampTag}`);
+        tooltipParts.push(`${memberName} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
       }
       if (stripParts.length > 0) {
         const stripEl = createEl('p', 'nc-altar-member-strip nc-num', stripParts.join(' · '));
@@ -604,13 +665,17 @@ export function mountAltarOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (offer === null) {
+    if (offer === null || typeof offer !== 'object' || Array.isArray(offer)) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
         optionsWrap.replaceChildren();
+        adviceEl.textContent = '';
+        adviceEl.hidden = true;
       }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       lastRenderSignature = null;
       if (wasOpen) {
         restoreFocus();
@@ -618,7 +683,8 @@ export function mountAltarOfferModal(
       return;
     }
 
-    const signature = buildOfferSignature(offer);
+    const adviceText = resolveAltarDecisionAdvice(offer);
+    const signature = buildOfferSignature(offer, adviceText);
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
@@ -626,7 +692,9 @@ export function mountAltarOfferModal(
     }
 
     openState = true;
-    backdrop.hidden = false;
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
     if (signature === lastRenderSignature) {
       return;
@@ -643,14 +711,16 @@ export function mountAltarOfferModal(
         ? ALTAR_KIND_META[offer.kind]
         : undefined;
     const kindMeta = matchedKindMeta ?? ALTAR_KIND_META.vitality_pact;
-    const safeFloor = safeInt(offer.floor, 1);
-    const safePct = safeInt(offer.hpCostPct, 0);
-    const safeLiving = safeInt(offer.livingCount, 0);
+    const safeFloor = Math.min(MAX_DISPLAY_FLOOR, safeInt(offer.floor, 1));
+    const safePct = safeInt(offer.hpCostPct, 0, 100);
+    const safeLiving = safeInt(offer.livingCount, 0, 99);
     const safeTotalSacrificed = safeInt(offer.totalHpSacrificed, 0);
-    const clampMeta = offer.anyClampedToOneHp ? ' · 含保底留 1 血' : '';
+    const clampMeta = offer.anyClampedToOneHp === true ? ' · 含保底留 1 血' : '';
 
     titleEl.textContent = `第 ${safeFloor} 层 · 血契古坛（${kindMeta.title}）`;
     metaEl.textContent = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
+    adviceEl.textContent = adviceText;
+    adviceEl.hidden = adviceText.length === 0;
 
     clearOptionListeners();
     optionsWrap.replaceChildren();
@@ -684,6 +754,8 @@ export function mountAltarOfferModal(
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
+    adviceEl.textContent = '';
+    adviceEl.hidden = true;
     clearOptionListeners();
     leaveBtn.removeEventListener('click', onLeaveClick);
     if (hasWindowListeners && typeof window !== 'undefined') {
