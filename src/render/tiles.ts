@@ -56,6 +56,16 @@ export interface PatrolLanternRenderItem {
   readonly lightRadius?: number;
 }
 
+export type SteleBrazierRenderState = 'unlit' | 'lit' | 'spent';
+
+export interface SteleBrazierRenderItem {
+  readonly x: number;
+  readonly y: number;
+  readonly state: SteleBrazierRenderState;
+  readonly turnsRemaining?: number;
+  readonly lightRadius?: number;
+}
+
 export interface CorrodeTideRenderState {
   readonly phase: 'calm' | 'warning' | 'surge';
   readonly floodedMask: readonly boolean[];
@@ -69,6 +79,7 @@ export interface DungeonRenderView {
   readonly playerY: number;
   readonly cells: readonly DungeonRenderCell[];
   readonly patrolLanterns?: readonly PatrolLanternRenderItem[];
+  readonly steleBraziers?: readonly SteleBrazierRenderItem[];
   readonly corrodeTide?: CorrodeTideRenderState;
 }
 
@@ -167,6 +178,21 @@ const PATROL_LANTERN_HOVER_INNER_DIST = 0.15;
 const MAX_PATROL_LANTERN_POOL = 64;
 const SCRATCH_PATROL_LANTERN_POOL: ResolvedPatrolLantern[] = [];
 const SCRATCH_VISIBLE_PATROL_LANTERNS: ResolvedPatrolLantern[] = [];
+
+interface ResolvedSteleBrazier {
+  x: number;
+  y: number;
+  state: SteleBrazierRenderState;
+  fog: 'visible' | 'explored';
+  lightRadius: number;
+  phaseIndex: number;
+}
+
+/** Reusable scratch pool and active lists for 2F stele mist-braziers (zero per-frame heap allocations). */
+const MAX_STELE_BRAZIER_POOL = 64;
+const SCRATCH_STELE_BRAZIER_POOL: ResolvedSteleBrazier[] = [];
+const SCRATCH_RENDER_STELE_BRAZIERS: ResolvedSteleBrazier[] = [];
+const SCRATCH_LIT_BRAZIER_LIGHTS: ResolvedSteleBrazier[] = [];
 
 /** Shared empty cell list fallback when callers pass nullish cells. */
 const EMPTY_RENDER_CELLS: readonly DungeonRenderCell[] = Object.freeze([]);
@@ -4747,6 +4773,9 @@ export function releaseTileFloorCache(): void {
   }
   SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
   SCRATCH_PATROL_LANTERN_POOL.length = 0;
+  SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
+  SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
+  SCRATCH_STELE_BRAZIER_POOL.length = 0;
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
   SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
@@ -8190,11 +8219,551 @@ export function drawPatrolLanternBeacon(
   }
 }
 
+function collectRenderSteleBraziers(
+  rawBraziers: readonly SteleBrazierRenderItem[] | undefined,
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  allCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  cellLookup: AnyCellLookup | null = null,
+): void {
+  SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
+  SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
+  if (
+    rawBraziers === undefined ||
+    rawBraziers === null ||
+    typeof rawBraziers.length !== 'number' ||
+    rawBraziers.length === 0 ||
+    allCells === null ||
+    allCells === undefined ||
+    typeof allCells.length !== 'number' ||
+    allCells.length === 0
+  ) {
+    return;
+  }
+
+  const useGridLookup =
+    gridCells !== null &&
+    Number.isInteger(gridWidth) &&
+    Number.isInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0 &&
+    gridCells.length >= gridWidth * gridHeight;
+  const beaconCullMargin = tileSize * 0.6;
+  let poolCursor = 0;
+
+  for (let i = 0; i < rawBraziers.length; i += 1) {
+    const item = rawBraziers[i];
+    if (
+      item === undefined ||
+      item === null ||
+      typeof item !== 'object' ||
+      typeof item.x !== 'number' ||
+      typeof item.y !== 'number' ||
+      !Number.isInteger(item.x) ||
+      !Number.isInteger(item.y) ||
+      item.x < 0 ||
+      item.x >= gridWidth ||
+      item.y < 0 ||
+      item.y >= gridHeight
+    ) {
+      continue;
+    }
+
+    const state = item.state;
+    if (state !== 'unlit' && state !== 'lit' && state !== 'spent') {
+      continue;
+    }
+
+    const gx = item.x;
+    const gy = item.y;
+    const tx = originX + gx * tileSize;
+    const ty = originY + gy * tileSize;
+    const bcx = tx + tileSize * 0.5;
+    const bcy = ty + tileSize * 0.5;
+    if (!Number.isFinite(bcx) || !Number.isFinite(bcy)) {
+      continue;
+    }
+
+    const clampedRadius =
+      typeof item.lightRadius === 'number' && Number.isFinite(item.lightRadius)
+        ? Math.max(1, Math.min(8, item.lightRadius))
+        : 6;
+    const turnsOk =
+      item.turnsRemaining === undefined ||
+      (typeof item.turnsRemaining === 'number' &&
+        Number.isFinite(item.turnsRemaining) &&
+        Math.floor(item.turnsRemaining) > 0);
+    const effectiveState: SteleBrazierRenderState =
+      state === 'lit' && !turnsOk ? 'spent' : state;
+
+    const onScreenBeacon =
+      bcx + beaconCullMargin > 0 &&
+      bcx - beaconCullMargin < viewportWidth &&
+      bcy + beaconCullMargin > 0 &&
+      bcy - beaconCullMargin < viewportHeight;
+    const lightCullMargin = tileSize * (clampedRadius * 0.72 + 1);
+    const inLightRange =
+      effectiveState === 'lit' &&
+      tx + tileSize + lightCullMargin > 0 &&
+      tx - lightCullMargin < viewportWidth &&
+      ty + tileSize + lightCullMargin > 0 &&
+      ty - lightCullMargin < viewportHeight;
+
+    if (!onScreenBeacon && !inLightRange) {
+      continue;
+    }
+
+    let cell: DungeonRenderCell | undefined;
+    if (useGridLookup) {
+      cell = gridCells[gy * gridWidth + gx];
+    } else if (cellLookup !== null) {
+      cell = getCellFromLookup(cellLookup, gx, gy);
+    } else {
+      for (let j = allCells.length - 1; j >= 0; j -= 1) {
+        const candidate = allCells[j];
+        if (
+          candidate !== undefined &&
+          candidate !== null &&
+          typeof candidate === 'object' &&
+          candidate.x === gx &&
+          candidate.y === gy
+        ) {
+          cell = candidate;
+          break;
+        }
+      }
+    }
+
+    if (
+      cell === undefined ||
+      cell === null ||
+      !cell.walkable ||
+      (cell.fog !== 'visible' && cell.fog !== 'explored')
+    ) {
+      continue;
+    }
+
+    const needsBeacon = onScreenBeacon;
+    const needsLight = inLightRange && cell.fog === 'visible';
+    if (!needsBeacon && !needsLight) {
+      continue;
+    }
+
+    let slot =
+      poolCursor < MAX_STELE_BRAZIER_POOL ? SCRATCH_STELE_BRAZIER_POOL[poolCursor] : undefined;
+    if (slot === undefined) {
+      slot = {
+        x: 0,
+        y: 0,
+        state: 'unlit',
+        fog: 'visible',
+        lightRadius: 6,
+        phaseIndex: 0,
+      };
+      if (poolCursor < MAX_STELE_BRAZIER_POOL) {
+        SCRATCH_STELE_BRAZIER_POOL.push(slot);
+      }
+    }
+    poolCursor += 1;
+    slot.x = gx;
+    slot.y = gy;
+    slot.state = effectiveState;
+    slot.fog = cell.fog;
+    slot.lightRadius = clampedRadius;
+    slot.phaseIndex = i;
+
+    if (needsBeacon) {
+      SCRATCH_RENDER_STELE_BRAZIERS.push(slot);
+    }
+    if (needsLight) {
+      SCRATCH_LIT_BRAZIER_LIGHTS.push(slot);
+    }
+  }
+}
+
+export function drawSteleBrazierBeacon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  state: SteleBrazierRenderState,
+  t: number,
+  idx: number,
+  fog: FogState = 'visible',
+  beaconScale = 1,
+): void {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    theme == null ||
+    typeof theme !== 'object' ||
+    theme.palette == null ||
+    typeof theme.palette !== 'object' ||
+    (state !== 'unlit' && state !== 'lit' && state !== 'spent') ||
+    (fog !== 'visible' && fog !== 'explored') ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(tileSize) ||
+    tileSize <= 0 ||
+    !Number.isFinite(t) ||
+    !Number.isFinite(idx) ||
+    !Number.isFinite(beaconScale) ||
+    beaconScale <= 0
+  ) {
+    return;
+  }
+
+  const p = theme.palette;
+  if (
+    typeof p.abyssBg !== 'string' ||
+    p.abyssBg.length === 0 ||
+    typeof p.wallShadowInk !== 'string' ||
+    p.wallShadowInk.length === 0 ||
+    typeof p.wallCap !== 'string' ||
+    p.wallCap.length === 0 ||
+    typeof p.wallTrimSubtle !== 'string' ||
+    p.wallTrimSubtle.length === 0 ||
+    typeof p.wallTrimStrong !== 'string' ||
+    p.wallTrimStrong.length === 0 ||
+    typeof p.accentMid !== 'string' ||
+    p.accentMid.length === 0 ||
+    typeof p.accentBright !== 'string' ||
+    p.accentBright.length === 0 ||
+    typeof p.lanternCorePrimary !== 'string' ||
+    p.lanternCorePrimary.length === 0 ||
+    typeof p.lanternCoreBright !== 'string' ||
+    p.lanternCoreBright.length === 0 ||
+    typeof p.lanternCoreMuted !== 'string' ||
+    p.lanternCoreMuted.length === 0
+  ) {
+    return;
+  }
+
+  const effSize = tileSize * beaconScale;
+  const flickerPhase = t * 3.4 + idx * 1.73;
+  const emberPhase = t * 5.2 + idx * 2.41;
+  if (
+    !Number.isFinite(effSize) ||
+    effSize <= 0 ||
+    !Number.isFinite(cx + effSize) ||
+    !Number.isFinite(cx - effSize) ||
+    !Number.isFinite(cy + effSize) ||
+    !Number.isFinite(cy - effSize) ||
+    !Number.isFinite(flickerPhase) ||
+    !Number.isFinite(emberPhase)
+  ) {
+    return;
+  }
+
+  const isVisible = fog === 'visible';
+  const isExplored = fog === 'explored';
+  const scale = effSize / TILE_METRICS.size;
+  const compactClamp = Math.min(1, scale);
+  const r = effSize * 0.25;
+  const outerInkLw = Math.min(effSize * 0.055, Math.max(0.9 * compactClamp, 2.4 * scale));
+  const rimLw = Math.min(effSize * 0.038, Math.max(0.65 * compactClamp, 1.55 * scale));
+  const fineLw = Math.min(effSize * 0.028, Math.max(0.55 * compactClamp, 1.15 * scale));
+
+  const baseAlpha =
+    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+      ? Math.max(0, Math.min(1, ctx.globalAlpha))
+      : 1;
+  const fogScale = isExplored ? 0.65 : 1;
+  const effectiveAlpha = baseAlpha * fogScale;
+
+  ctx.save();
+  try {
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (state === 'unlit') {
+      // 1. Ground contact shadow under carved stele pedestal.
+      ctx.globalAlpha = effectiveAlpha * 0.52;
+      ctx.fillStyle = p.abyssBg;
+      fillScaledEllipse(ctx, cx, cy + r * 0.92, r * 1.04, r * 0.34);
+
+      // 2. Carved notched weathered-stele basin pedestal (16-vertex stepped silhouette).
+      ctx.globalAlpha = effectiveAlpha;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.88, cy - r * 0.78);
+      ctx.lineTo(cx - r * 0.42, cy - r * 0.78);
+      ctx.lineTo(cx - r * 0.42, cy - r * 0.92);
+      ctx.lineTo(cx + r * 0.42, cy - r * 0.92);
+      ctx.lineTo(cx + r * 0.42, cy - r * 0.78);
+      ctx.lineTo(cx + r * 0.88, cy - r * 0.78);
+      ctx.lineTo(cx + r * 0.88, cy - r * 0.32);
+      ctx.lineTo(cx + r * 0.98, cy - r * 0.22);
+      ctx.lineTo(cx + r * 0.98, cy + r * 0.42);
+      ctx.lineTo(cx + r * 0.82, cy + r * 0.56);
+      ctx.lineTo(cx + r * 0.82, cy + r * 0.88);
+      ctx.lineTo(cx - r * 0.82, cy + r * 0.88);
+      ctx.lineTo(cx - r * 0.82, cy + r * 0.56);
+      ctx.lineTo(cx - r * 0.98, cy + r * 0.42);
+      ctx.lineTo(cx - r * 0.98, cy - r * 0.22);
+      ctx.lineTo(cx - r * 0.88, cy - r * 0.32);
+      ctx.closePath();
+
+      ctx.fillStyle = p.wallCap;
+      ctx.fill();
+      ctx.strokeStyle = p.abyssBg;
+      ctx.lineWidth = outerInkLw;
+      ctx.stroke();
+      ctx.strokeStyle = p.wallTrimStrong;
+      ctx.lineWidth = rimLw;
+      ctx.stroke();
+
+      // Vertical carved stele flank grooves.
+      ctx.strokeStyle = p.wallShadowInk;
+      ctx.lineWidth = fineLw;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.74, cy - r * 0.36);
+      ctx.lineTo(cx - r * 0.74, cy + r * 0.36);
+      ctx.moveTo(cx + r * 0.74, cy - r * 0.36);
+      ctx.lineTo(cx + r * 0.74, cy + r * 0.36);
+      ctx.stroke();
+
+      // 3. Deep dark stone fire-bowl + crisp stone inner rim.
+      const bowlY = cy - r * 0.02;
+      ctx.fillStyle = p.wallShadowInk;
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, r * 0.58, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = effectiveAlpha * 0.86;
+      ctx.strokeStyle = p.wallTrimStrong;
+      ctx.lineWidth = fineLw;
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, r * 0.58, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 4. Dormant frost-jade glint inside the bowl waiting to be ignited.
+      ctx.globalAlpha = effectiveAlpha * 0.26;
+      ctx.fillStyle = p.accentMid;
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, r * 0.38, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.globalAlpha = effectiveAlpha * 0.92;
+      ctx.fillStyle = p.accentBright;
+      ctx.beginPath();
+      ctx.moveTo(cx, bowlY - r * 0.3);
+      ctx.lineTo(cx + r * 0.24, bowlY);
+      ctx.lineTo(cx, bowlY + r * 0.3);
+      ctx.lineTo(cx - r * 0.24, bowlY);
+      ctx.closePath();
+      ctx.fill();
+      return;
+    }
+
+    if (state === 'lit') {
+      const flicker = isVisible ? 0.5 + 0.5 * Math.sin(flickerPhase) : 0;
+      const shimmer = isVisible ? 0.5 + 0.5 * Math.sin(emberPhase) : 0;
+
+      // 1. Ground contact shadow.
+      ctx.globalAlpha = effectiveAlpha * 0.54;
+      ctx.fillStyle = p.abyssBg;
+      fillScaledEllipse(ctx, cx, cy + r * 0.94, r * 1.08, r * 0.34);
+
+      // 2. Outer warm mist-piercing rim halo (visible fog only; globalAlpha modulation -> 0 withAlpha churn).
+      if (isVisible) {
+        const haloY = cy - r * 0.06;
+        ctx.globalAlpha = effectiveAlpha * (0.14 + 0.08 * flicker);
+        ctx.fillStyle = p.lanternCorePrimary;
+        ctx.beginPath();
+        ctx.arc(cx, haloY, r * 1.44, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = effectiveAlpha * (0.3 + 0.12 * shimmer);
+        ctx.strokeStyle = p.lanternCoreBright;
+        ctx.lineWidth = fineLw;
+        ctx.beginPath();
+        ctx.arc(cx, haloY, r * 1.24, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 3. Carved stone cradle pedestal base.
+      ctx.globalAlpha = effectiveAlpha;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.78, cy + r * 0.22);
+      ctx.lineTo(cx - r * 0.96, cy + r * 0.56);
+      ctx.lineTo(cx - r * 0.82, cy + r * 0.88);
+      ctx.lineTo(cx + r * 0.82, cy + r * 0.88);
+      ctx.lineTo(cx + r * 0.96, cy + r * 0.56);
+      ctx.lineTo(cx + r * 0.78, cy + r * 0.22);
+      ctx.closePath();
+      ctx.fillStyle = p.wallCap;
+      ctx.fill();
+      ctx.strokeStyle = p.abyssBg;
+      ctx.lineWidth = outerInkLw;
+      ctx.stroke();
+      ctx.strokeStyle = p.wallTrimStrong;
+      ctx.lineWidth = rimLw;
+      ctx.stroke();
+
+      // Twin flared upward-curving carved stele prongs cradling the fire.
+      for (let side = -1; side <= 1; side += 2) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * r * 0.62, cy + r * 0.34);
+        ctx.lineTo(cx + side * r * 0.98, cy + r * 0.14);
+        ctx.lineTo(cx + side * r * 1.08, cy - r * 0.58);
+        ctx.lineTo(cx + side * r * 0.84, cy - r * 0.82);
+        ctx.lineTo(cx + side * r * 0.64, cy - r * 0.34);
+        ctx.lineTo(cx + side * r * 0.48, cy + r * 0.2);
+        ctx.closePath();
+        ctx.fillStyle = p.wallCap;
+        ctx.fill();
+        ctx.strokeStyle = p.abyssBg;
+        ctx.lineWidth = outerInkLw;
+        ctx.stroke();
+        ctx.strokeStyle = p.wallTrimStrong;
+        ctx.lineWidth = rimLw;
+        ctx.stroke();
+      }
+
+      // Recessed dark coal bed.
+      ctx.fillStyle = p.wallShadowInk;
+      ctx.beginPath();
+      ctx.arc(cx, cy + r * 0.2, r * 0.52, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 4. Active warm-amber flame core (visible) or muted static embers (explored).
+      if (isVisible) {
+        // Outer warm-amber teardrop/diamond flame spire.
+        ctx.globalAlpha = effectiveAlpha * (0.86 + 0.14 * flicker);
+        ctx.fillStyle = p.lanternCorePrimary;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r * 1.22);
+        ctx.lineTo(cx + r * 0.48, cy - r * 0.3);
+        ctx.lineTo(cx + r * 0.54, cy + r * 0.2);
+        ctx.lineTo(cx, cy + r * 0.46);
+        ctx.lineTo(cx - r * 0.54, cy + r * 0.2);
+        ctx.lineTo(cx - r * 0.48, cy - r * 0.3);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.globalAlpha = effectiveAlpha * 0.85;
+        ctx.strokeStyle = p.abyssBg;
+        ctx.lineWidth = fineLw;
+        ctx.stroke();
+
+        // Inner bright flame heart diamond.
+        ctx.globalAlpha = effectiveAlpha * (0.84 + 0.16 * shimmer);
+        ctx.fillStyle = p.lanternCoreBright;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r * 0.84);
+        ctx.lineTo(cx + r * 0.28, cy - r * 0.1);
+        ctx.lineTo(cx, cy + r * 0.3);
+        ctx.lineTo(cx - r * 0.28, cy - r * 0.1);
+        ctx.closePath();
+        ctx.fill();
+
+        // Central parchment hot spark bead.
+        ctx.globalAlpha = effectiveAlpha * (0.76 + 0.24 * flicker);
+        ctx.fillStyle = PALETTE.textPrimary;
+        ctx.beginPath();
+        ctx.arc(cx, cy - r * 0.14, Math.max(0.75 * compactClamp, r * 0.13), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Stale explored memory: muted static embers without flicker.
+        ctx.globalAlpha = effectiveAlpha * 0.9;
+        ctx.fillStyle = p.lanternCoreMuted;
+        ctx.beginPath();
+        ctx.arc(cx, cy + r * 0.16, r * 0.38, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = effectiveAlpha * 0.72;
+        ctx.fillStyle = p.lanternCorePrimary;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r * 0.12);
+        ctx.lineTo(cx + r * 0.18, cy + r * 0.14);
+        ctx.lineTo(cx, cy + r * 0.3);
+        ctx.lineTo(cx - r * 0.18, cy + r * 0.14);
+        ctx.closePath();
+        ctx.fill();
+      }
+      return;
+    }
+
+    // state === 'spent': darkened cooled stone basin + quiet recessed ash ring (visibly flat/extinguished).
+    // 1. Subtle low ground shadow.
+    ctx.globalAlpha = effectiveAlpha * 0.42;
+    ctx.fillStyle = p.abyssBg;
+    fillScaledEllipse(ctx, cx, cy + r * 0.72, r * 0.94, r * 0.26);
+
+    // 2. Low flattened darkened cooled stone slab body.
+    ctx.globalAlpha = effectiveAlpha;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.72, cy - r * 0.5);
+    ctx.lineTo(cx + r * 0.72, cy - r * 0.5);
+    ctx.lineTo(cx + r * 0.94, cy + r * 0.04);
+    ctx.lineTo(cx + r * 0.72, cy + r * 0.58);
+    ctx.lineTo(cx - r * 0.72, cy + r * 0.58);
+    ctx.lineTo(cx - r * 0.94, cy + r * 0.04);
+    ctx.closePath();
+    ctx.fillStyle = p.wallShadowInk;
+    ctx.fill();
+    ctx.globalAlpha = effectiveAlpha * 0.9;
+    ctx.strokeStyle = p.abyssBg;
+    ctx.lineWidth = rimLw;
+    ctx.stroke();
+
+    // 3. Broken/segmented muted weathered outline (3 disjoint rim segments).
+    ctx.globalAlpha = effectiveAlpha * 0.9;
+    ctx.strokeStyle = p.wallTrimSubtle;
+    ctx.lineWidth = rimLw;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.68, cy - r * 0.46);
+    ctx.lineTo(cx + r * 0.18, cy - r * 0.46);
+    ctx.moveTo(cx + r * 0.6, cy - r * 0.34);
+    ctx.lineTo(cx + r * 0.88, cy + r * 0.04);
+    ctx.lineTo(cx + r * 0.68, cy + r * 0.46);
+    ctx.moveTo(cx - r * 0.14, cy + r * 0.52);
+    ctx.lineTo(cx - r * 0.68, cy + r * 0.52);
+    ctx.lineTo(cx - r * 0.88, cy + r * 0.06);
+    ctx.stroke();
+
+    // 4. Deep extinguished basin floor + quiet recessed circular ash ring + cold cinder crack.
+    const ashY = cy + r * 0.04;
+    ctx.globalAlpha = effectiveAlpha * 0.95;
+    ctx.fillStyle = p.abyssBg;
+    ctx.beginPath();
+    ctx.arc(cx, ashY, r * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.globalAlpha = effectiveAlpha * 0.82;
+    ctx.strokeStyle = p.wallTrimSubtle;
+    ctx.lineWidth = fineLw;
+    ctx.beginPath();
+    ctx.arc(cx, ashY, r * 0.34, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.globalAlpha = effectiveAlpha * 0.72;
+    ctx.strokeStyle = p.wallCap;
+    ctx.lineWidth = fineLw * 0.85;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.18, ashY);
+    ctx.lineTo(cx + r * 0.04, ashY - r * 0.1);
+    ctx.lineTo(cx + r * 0.18, ashY + r * 0.08);
+    ctx.stroke();
+  } finally {
+    ctx.globalAlpha = baseAlpha;
+    ctx.restore();
+  }
+}
+
 function drawLightPoolsForClip(
   ctx: CanvasRenderingContext2D,
   cells: readonly DungeonRenderCell[],
   activeLanternCells: readonly DungeonRenderCell[],
   visiblePatrolLanterns: readonly ResolvedPatrolLantern[],
+  litSteleBraziers: readonly ResolvedSteleBrazier[],
   originX: number,
   originY: number,
   tileSize: number,
@@ -8298,6 +8867,20 @@ function drawLightPoolsForClip(
       const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
       const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
       drawLanternLightPool(ctx, lcx, lcy, radius, peakAlpha);
+    }
+
+    for (let i = 0; i < litSteleBraziers.length; i += 1) {
+      const brazier = litSteleBraziers[i];
+      if (brazier === undefined) {
+        continue;
+      }
+      const bcx = originX + (brazier.x + 0.5) * tileSize;
+      const bcy = originY + (brazier.y + 0.5) * tileSize;
+      if (!Number.isFinite(bcx) || !Number.isFinite(bcy)) continue;
+      const breath = Math.sin(t * 2.4 + brazier.phaseIndex * 1.73);
+      const radius = tileSize * (brazier.lightRadius * 0.72) * (0.96 + 0.04 * breath);
+      const peakAlpha = (0.175 + 0.024 * breath) * intensityScale;
+      drawLanternLightPool(ctx, bcx, bcy, radius, peakAlpha);
     }
 
     if (showPlayerLight && Number.isFinite(playerCx) && Number.isFinite(playerCy)) {
@@ -9335,11 +9918,122 @@ export function drawDungeonViewport(
     }
   }
 
+  // Dynamic Pass 2c (stele braziers): 2F stele mist-braziers clipped strictly to explored/visible walkable tiles.
+  collectRenderSteleBraziers(
+    dungeon.steleBraziers,
+    activeGridCells,
+    dungeon.width,
+    dungeon.height,
+    cells,
+    originX,
+    originY,
+    tileSize,
+    width,
+    height,
+    activeCellLookup,
+  );
+  if (SCRATCH_RENDER_STELE_BRAZIERS.length > 0) {
+    let hasExploredBrazier = false;
+    let hasVisibleBrazier = false;
+    for (let i = 0; i < SCRATCH_RENDER_STELE_BRAZIERS.length; i += 1) {
+      const brazier = SCRATCH_RENDER_STELE_BRAZIERS[i];
+      if (brazier === undefined) {
+        continue;
+      }
+      if (brazier.fog === 'explored') {
+        hasExploredBrazier = true;
+      } else if (brazier.fog === 'visible') {
+        hasVisibleBrazier = true;
+      }
+    }
+    if (hasExploredBrazier && exploredWalkableCells.length > 0) {
+      ctx.save();
+      try {
+        if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+          ctx.beginPath();
+          for (let j = 0; j < exploredWalkableCells.length; j += 1) {
+            const cell = exploredWalkableCells[j];
+            if (cell !== undefined && cell !== null) {
+              const rx = originX + cell.x * tileSize;
+              const ry = originY + cell.y * tileSize;
+              if (Number.isFinite(rx) && Number.isFinite(ry)) {
+                ctx.rect(rx, ry, tileSize, tileSize);
+              }
+            }
+          }
+          ctx.clip();
+        }
+        for (let i = 0; i < SCRATCH_RENDER_STELE_BRAZIERS.length; i += 1) {
+          const brazier = SCRATCH_RENDER_STELE_BRAZIERS[i];
+          if (brazier === undefined || brazier.fog !== 'explored') {
+            continue;
+          }
+          const bcx = originX + (brazier.x + 0.5) * tileSize;
+          const bcy = originY + (brazier.y + 0.5) * tileSize;
+          drawSteleBrazierBeacon(
+            ctx,
+            bcx,
+            bcy,
+            tileSize,
+            theme,
+            brazier.state,
+            t,
+            brazier.phaseIndex,
+            'explored',
+          );
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+    if (hasVisibleBrazier && visibleWalkableCells.length > 0) {
+      ctx.save();
+      try {
+        if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+          ctx.beginPath();
+          for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+            const cell = visibleWalkableCells[j];
+            if (cell !== undefined && cell !== null) {
+              const rx = originX + cell.x * tileSize;
+              const ry = originY + cell.y * tileSize;
+              if (Number.isFinite(rx) && Number.isFinite(ry)) {
+                ctx.rect(rx, ry, tileSize, tileSize);
+              }
+            }
+          }
+          ctx.clip();
+        }
+        for (let i = 0; i < SCRATCH_RENDER_STELE_BRAZIERS.length; i += 1) {
+          const brazier = SCRATCH_RENDER_STELE_BRAZIERS[i];
+          if (brazier === undefined || brazier.fog !== 'visible') {
+            continue;
+          }
+          const bcx = originX + (brazier.x + 0.5) * tileSize;
+          const bcy = originY + (brazier.y + 0.5) * tileSize;
+          drawSteleBrazierBeacon(
+            ctx,
+            bcx,
+            bcy,
+            tileSize,
+            theme,
+            brazier.state,
+            t,
+            brazier.phaseIndex,
+            'visible',
+          );
+        }
+      } finally {
+        ctx.restore();
+      }
+    }
+  }
+
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.
   if (
     activeLanternCells.length > 0 ||
     showPlayerLight ||
-    SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0
+    SCRATCH_VISIBLE_PATROL_LANTERNS.length > 0 ||
+    SCRATCH_LIT_BRAZIER_LIGHTS.length > 0
   ) {
     // Full warm lantern pool on walkable stone; restrained 0.34x graze on wall caps to prevent grey blowout.
     drawLightPoolsForClip(
@@ -9347,6 +10041,7 @@ export function drawDungeonViewport(
       visibleWalkableCells,
       activeLanternCells,
       SCRATCH_VISIBLE_PATROL_LANTERNS,
+      SCRATCH_LIT_BRAZIER_LIGHTS,
       originX,
       originY,
       tileSize,
@@ -9361,6 +10056,7 @@ export function drawDungeonViewport(
       visibleWallCells,
       activeLanternCells,
       SCRATCH_VISIBLE_PATROL_LANTERNS,
+      SCRATCH_LIT_BRAZIER_LIGHTS,
       originX,
       originY,
       tileSize,
@@ -9382,6 +10078,8 @@ export function drawDungeonViewport(
   } finally {
     exitActiveViewport();
     SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
+    SCRATCH_RENDER_STELE_BRAZIERS.length = 0;
+    SCRATCH_LIT_BRAZIER_LIGHTS.length = 0;
     ctx.restore();
   }
 }
