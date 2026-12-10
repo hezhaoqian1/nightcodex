@@ -6326,7 +6326,7 @@ export class BattleVfxDirector {
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 6,
       text,
       21,
-      PALETTE.clanEcho,
+      PALETTE.elMetal,
       null,
       false,
       rng,
@@ -6336,7 +6336,7 @@ export class BattleVfxDirector {
       safeDelay,
       {
         category: 'damage',
-        priority: 3,
+        priority: 4,
         numericTotal: echoNum,
         damageKind: 'echo',
         effectiveness: null,
@@ -8179,7 +8179,7 @@ export class BattleVfxDirector {
         }
       }
 
-      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > advantage > neutral > disadvantage, merge echo into hit/crit or echo+echo, sum corrode+corrode)
+      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > advantage > neutral > disadvantage, keep echo distinct from neutral/disadvantage direct hits while merging echo+echo, elevated crit/advantage climax+echo, and corrode+corrode)
       if (category === 'damage' && damageKind !== null) {
         for (let i = this.callouts.length - 1; i >= 0; i--) {
           const existing = this.callouts[i];
@@ -8194,11 +8194,22 @@ export class BattleVfxDirector {
           }
           const exKind = existing.damageKind;
           const bothCorrode = exKind === 'corrode' && damageKind === 'corrode';
-          const compatibleDirectOrEcho = exKind !== 'corrode' && damageKind !== 'corrode';
-          if (!bothCorrode && !compatibleDirectOrEcho) {
+          const bothEcho = exKind === 'echo' && damageKind === 'echo';
+          const bothDirect =
+            (exKind === 'hit' || exKind === 'crit') &&
+            (damageKind === 'hit' || damageKind === 'crit');
+          const isEchoDirectClimaxMerge =
+            (exKind === 'echo' &&
+              (damageKind === 'crit' || (damageKind === 'hit' && effectiveness === 'advantage'))) ||
+            (damageKind === 'echo' &&
+              (exKind === 'crit' || (exKind === 'hit' && existing.effectiveness === 'advantage')));
+          if (!bothCorrode && !bothEcho && !bothDirect && !isEchoDirectClimaxMerge) {
             continue;
           }
-          const nextTotal = sumNullablePositive(existing.numericTotal, numericTotal);
+          let targetIdx = i;
+          let mergedTotal = sumNullablePositive(existing.numericTotal, numericTotal);
+          let mergedAge = mergeCoalescedAgeMs(existing.ageMs, startAge);
+          let mergedDurationMs = Math.max(existing.durationMs, totalMs);
           let nextDamageKind: CalloutDamageKind;
           let nextEff: CalloutEffectiveness;
           let nextFs: number;
@@ -8214,62 +8225,103 @@ export class BattleVfxDirector {
             nextColor = PALETTE.clanCorrode;
             nextPriority = Math.max(existing.priority, priority);
             nextElement = null;
-            nextText = nextTotal !== null ? `蚀 -${nextTotal}` : '蚀';
-          } else if (exKind === 'echo' && damageKind === 'echo') {
+            nextText = mergedTotal !== null ? `蚀 -${mergedTotal}` : '蚀';
+          } else if (bothEcho) {
             nextDamageKind = 'echo';
             nextEff = null;
             nextFs = Math.max(existing.fontSize, safeFs);
-            nextColor = PALETTE.clanEcho;
+            nextColor = PALETTE.elMetal;
             nextPriority = Math.max(existing.priority, priority);
             nextElement = null;
-            nextText = nextTotal !== null ? `回声 ${nextTotal}` : '回声';
+            nextText = mergedTotal !== null ? `回声 ${mergedTotal}` : '回声';
           } else {
-            const nextIsCrit = exKind === 'crit' || damageKind === 'crit';
-            nextDamageKind = nextIsCrit ? 'crit' : 'hit';
+            let mergedIsCrit = exKind === 'crit' || damageKind === 'crit';
             const exEff = exKind === 'echo' ? null : existing.effectiveness;
             const inEff = damageKind === 'echo' ? null : effectiveness;
-            nextEff =
+            let mergedEff: CalloutEffectiveness =
               getEffectivenessRank(inEff) >= getEffectivenessRank(exEff)
                 ? (inEff ?? exEff ?? 'neutral')
                 : (exEff ?? 'neutral');
-            nextFs = nextIsCrit
-              ? 30
-              : nextEff === 'advantage'
-                ? 26
-                : nextEff === 'disadvantage'
-                  ? 17
-                  : 20;
-            nextColor =
-              nextIsCrit || nextEff === 'advantage'
-                ? PALETTE.amberBright
-                : nextEff === 'disadvantage'
-                  ? PALETTE.textSecondary
-                  : PALETTE.textPrimary;
-            nextPriority = nextIsCrit ? 5 : nextEff === 'advantage' ? 4 : 3;
             const incomingPromotes =
               (damageKind === 'crit' && exKind !== 'crit') ||
               getEffectivenessRank(inEff) > getEffectivenessRank(exEff);
-            nextElement =
-              nextIsCrit || nextEff === 'advantage'
+            let mergedElement: ElementId | null =
+              mergedIsCrit || mergedEff === 'advantage'
                 ? incomingPromotes
                   ? (safeElement ?? existing.element)
                   : (existing.element ?? safeElement)
                 : null;
-            if (nextIsCrit) {
+
+            if (mergedIsCrit || mergedEff === 'advantage') {
+              for (let j = this.callouts.length - 1; j >= 0; j--) {
+                if (j === targetIdx) {
+                  continue;
+                }
+                const sibling = this.callouts[j];
+                if (
+                  sibling === undefined ||
+                  sibling.category !== 'damage' ||
+                  sibling.damageKind === null ||
+                  sibling.damageKind === 'corrode' ||
+                  !isSameClarityTarget(sibling, targetId, x, y) ||
+                  Math.abs(sibling.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
+                ) {
+                  continue;
+                }
+                mergedTotal = sumNullablePositive(mergedTotal, sibling.numericTotal);
+                mergedAge = mergeCoalescedAgeMs(mergedAge, sibling.ageMs);
+                mergedDurationMs = Math.max(mergedDurationMs, sibling.durationMs);
+                const sibIsCrit = sibling.damageKind === 'crit';
+                const sibEff = sibling.damageKind === 'echo' ? null : sibling.effectiveness;
+                const sibPromotes =
+                  (sibIsCrit && !mergedIsCrit) ||
+                  getEffectivenessRank(sibEff) > getEffectivenessRank(mergedEff);
+                mergedIsCrit = mergedIsCrit || sibIsCrit;
+                if (getEffectivenessRank(sibEff) > getEffectivenessRank(mergedEff)) {
+                  mergedEff = sibEff ?? mergedEff;
+                }
+                mergedElement = sibPromotes
+                  ? (sibling.element ?? mergedElement)
+                  : (mergedElement ?? sibling.element);
+                this.callouts.splice(j, 1);
+                if (j < targetIdx) {
+                  targetIdx -= 1;
+                }
+              }
+            }
+
+            nextDamageKind = mergedIsCrit ? 'crit' : 'hit';
+            nextEff = mergedEff;
+            nextFs = mergedIsCrit
+              ? 30
+              : mergedEff === 'advantage'
+                ? 26
+                : mergedEff === 'disadvantage'
+                  ? 17
+                  : 20;
+            nextColor =
+              mergedIsCrit || mergedEff === 'advantage'
+                ? PALETTE.amberBright
+                : mergedEff === 'disadvantage'
+                  ? PALETTE.textSecondary
+                  : PALETTE.textPrimary;
+            nextPriority = mergedIsCrit ? 5 : mergedEff === 'advantage' ? 4 : 3;
+            nextElement = mergedIsCrit || mergedEff === 'advantage' ? mergedElement : null;
+            if (mergedIsCrit) {
               const relSuffix =
-                nextEff === 'advantage' ? ' 克▲' : nextEff === 'disadvantage' ? ' 阻▼' : '';
-              nextText = nextTotal !== null ? `${nextTotal} 暴击${relSuffix}` : `暴击${relSuffix}`;
-            } else if (nextEff === 'advantage') {
-              nextText = nextTotal !== null ? `${nextTotal} 克▲` : '克▲';
-            } else if (nextEff === 'disadvantage') {
-              nextText = nextTotal !== null ? `${nextTotal} 阻▼` : '阻▼';
+                mergedEff === 'advantage' ? ' 克▲' : mergedEff === 'disadvantage' ? ' 阻▼' : '';
+              nextText =
+                mergedTotal !== null ? `${mergedTotal} 暴击${relSuffix}` : `暴击${relSuffix}`;
+            } else if (mergedEff === 'advantage') {
+              nextText = mergedTotal !== null ? `${mergedTotal} 克▲` : '克▲';
+            } else if (mergedEff === 'disadvantage') {
+              nextText = mergedTotal !== null ? `${mergedTotal} 阻▼` : '阻▼';
             } else {
-              nextText = nextTotal !== null ? String(nextTotal) : existing.baseText || text;
+              nextText = mergedTotal !== null ? String(mergedTotal) : existing.baseText || text;
             }
           }
 
-          const nextAge = mergeCoalescedAgeMs(existing.ageMs, startAge);
-          existing.numericTotal = nextTotal;
+          existing.numericTotal = mergedTotal;
           existing.damageKind = nextDamageKind;
           existing.effectiveness = nextEff;
           if (existing.fontSize !== nextFs) {
@@ -8287,8 +8339,8 @@ export class BattleVfxDirector {
           existing.element = nextElement;
           existing.baseText = nextText;
           existing.text = nextText;
-          existing.ageMs = nextAge;
-          existing.durationMs = Math.max(existing.durationMs, totalMs);
+          existing.ageMs = mergedAge;
+          existing.durationMs = mergedDurationMs;
           existing.cachedTextWidth = undefined;
           const nextPopScale = resolveCalloutPopScale(
             reducedStimulusNow,
@@ -8319,8 +8371,8 @@ export class BattleVfxDirector {
             existing.y,
             nextHalfW,
             nextHalfH,
-            i,
-            nextAge,
+            targetIdx,
+            mergedAge,
             existing.text,
             existing.fontSize,
             existing.element !== null,
@@ -12948,6 +13000,7 @@ export class BattleVfxDirector {
     const isMinor = callout.tier === 'minor';
     const isLevelUpMinor = isMinor && callout.isLevelUp === true;
     const isSubtleMinor = isMinor && !isLevelUpMinor;
+    const isEchoDamage = !isMinor && callout.damageKind === 'echo';
     const isClimaxPop =
       callout.category === 'break' ||
       callout.damageKind === 'crit' ||
@@ -13055,7 +13108,9 @@ export class BattleVfxDirector {
         ? this.calloutClarity
           ? 2.0
           : Math.max(2.6, fontSize * 0.19)
-        : Math.max(4.4, fontSize * 0.24);
+        : isEchoDamage
+          ? Math.max(5.4, fontSize * 0.26)
+          : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
     const baseAlpha =
@@ -13093,7 +13148,7 @@ export class BattleVfxDirector {
       const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
       const pillPadX = isMinor ? 5 : 8;
       const pillPadY = isMinor ? 3 : 4.5;
-      const pillRimW = isMinor ? 1.0 : 1.1;
+      const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
       const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
       const contentW = callout.banner
         ? textW + padX * 2
@@ -13139,7 +13194,7 @@ export class BattleVfxDirector {
         }
         ctx.fillStyle = withAlpha(
           PALETTE.bgAbyss,
-          isLevelUpMinor ? 0.95 : isMinor ? 0.92 : 0.78,
+          isLevelUpMinor ? 0.95 : isEchoDamage ? 0.94 : isMinor ? 0.92 : 0.78,
         );
         if (hasPathOps && typeof ctx.fill === 'function') {
           traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
@@ -13147,25 +13202,29 @@ export class BattleVfxDirector {
           if (typeof ctx.stroke === 'function') {
             const rimColor = isLevelUpMinor
               ? PALETTE.amberPrimary
-              : isMinor
-                ? PALETTE.borderSubtle
-                : callout.effectiveness === 'disadvantage'
-                  ? PALETTE.elMetal
-                  : callout.color;
+              : isEchoDamage
+                ? PALETTE.clanEcho
+                : isMinor
+                  ? PALETTE.borderSubtle
+                  : callout.effectiveness === 'disadvantage'
+                    ? PALETTE.elMetal
+                    : callout.color;
             const rimAlpha = isLevelUpMinor
               ? 0.72
-              : isMinor
-                ? 0.45
-                : isClimaxPop || isAdvantagePop
-                  ? 0.48
-                  : callout.effectiveness === 'disadvantage'
-                    ? 0.42
-                    : 0.34;
+              : isEchoDamage
+                ? 0.64
+                : isMinor
+                  ? 0.45
+                  : isClimaxPop || isAdvantagePop
+                    ? 0.48
+                    : callout.effectiveness === 'disadvantage'
+                      ? 0.42
+                      : 0.34;
             ctx.lineJoin = 'miter';
             ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
             ctx.lineWidth = pillRimW;
             ctx.stroke();
-            if (isMinor) {
+            if (isMinor || isEchoDamage) {
               const insetX = Math.max(0, pillHalfW - pillChamfer);
               const insetY = Math.max(0, pillHalfH - 0.5);
               ctx.lineCap = 'butt';
@@ -13175,8 +13234,12 @@ export class BattleVfxDirector {
               ctx.moveTo(-insetX, insetY);
               ctx.lineTo(insetX, insetY);
               ctx.strokeStyle = withAlpha(
-                isLevelUpMinor ? PALETTE.jadeBright : callout.color,
-                isLevelUpMinor ? 0.78 : 0.64,
+                isLevelUpMinor
+                  ? PALETTE.jadeBright
+                  : isEchoDamage
+                    ? PALETTE.clanEcho
+                    : callout.color,
+                isLevelUpMinor ? 0.78 : isEchoDamage ? 0.76 : 0.64,
               );
               ctx.lineWidth = pillRimW;
               ctx.stroke();
