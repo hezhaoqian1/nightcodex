@@ -2739,6 +2739,9 @@ export class NightcodexAudio {
           });
         }
       }
+      const fallbackNowGain = this.hasAmbienceClockRegressed(nowCtx)
+        ? base
+        : this.evaluateTrackedDuckState(nowCtx, base).gain;
       if (this.ambienceGain !== null) {
         try {
           const param = this.ambienceGain.gain;
@@ -2756,8 +2759,18 @@ export class NightcodexAudio {
           this.ambienceGainDesynced = false;
         } catch {
           this.ambienceGainDesynced = true;
-          // Non-fatal: keep ambienceGainDesynced true if resync replay throws.
+          if (earliestPrunedDuckSec !== null) {
+            knots.length = 0;
+            knots.push({ time: nowCtx, value: fallbackNowGain, kind: 'set' }, ...survivingKnots);
+            this.ambienceVolumeRamp = null;
+          }
+          // Non-fatal: keep ambienceGainDesynced true if resync replay throws,
+          // while still committing pruned knots so cancelled future ducks cannot resurrect.
         }
+      } else if (earliestPrunedDuckSec !== null) {
+        knots.length = 0;
+        knots.push({ time: nowCtx, value: fallbackNowGain, kind: 'set' }, ...survivingKnots);
+        this.ambienceVolumeRamp = null;
       }
       return;
     }

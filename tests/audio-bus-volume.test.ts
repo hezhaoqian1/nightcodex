@@ -2491,4 +2491,69 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
       audioFut.dispose();
     },
   );
+
+  it.each([false, true])(
+    'never resurrects a cancelled future duck on retry if desynced pruneFutureScheduledStateAfter throws transiently (R6 #5, omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 10.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({
+        createContext: () => mockCtx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      // 1. Immediate boss-gong [10.0..11.0] + recorded future victory fanfare [10.8..11.8] (deepFloor 0.0875)
+      expect(audio.playCue('boss-gong')).toBe(true);
+      expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.8 })).toBe(true);
+
+      // 2. Trigger a transient fault on another duck so ambienceGainDesynced becomes true
+      mockCtx.advanceTime(0.01); // t = 10.01
+      const origLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+      ambienceGain.gain.linearRampToValueAtTime = () => {
+        throw new Error('Injected desync fault');
+      };
+      audio.playCue('shield-break', { delaySec: 0.4 });
+      ambienceGain.gain.linearRampToValueAtTime = origLin;
+
+      // 3. Inject transient cancel fault during first setReducedStimulus(true) prune at t = 10.02
+      mockCtx.advanceTime(0.01); // t = 10.02
+      const origCancelHold = ambienceGain.gain.cancelAndHoldAtTime;
+      const origCancelSched = ambienceGain.gain.cancelScheduledValues.bind(ambienceGain.gain);
+      if (origCancelHold !== undefined) {
+        (
+          ambienceGain.gain as { cancelAndHoldAtTime?: (t: number) => unknown }
+        ).cancelAndHoldAtTime = () => {
+          throw new Error('Injected transient cancelAndHold fault');
+        };
+      }
+      ambienceGain.gain.cancelScheduledValues = () => {
+        throw new Error('Injected transient cancelScheduledValues fault');
+      };
+      audio.setReducedStimulus(true);
+
+      // Restore AudioParam methods
+      if (origCancelHold !== undefined) {
+        (
+          ambienceGain.gain as { cancelAndHoldAtTime?: (t: number) => unknown }
+        ).cancelAndHoldAtTime = origCancelHold;
+      }
+      ambienceGain.gain.cancelScheduledValues = origCancelSched;
+
+      // 4. Retry toggle off -> on at t = 10.03: cancelled 10.8s victory duck MUST NOT resurrect!
+      mockCtx.advanceTime(0.01); // t = 10.03
+      audio.setReducedStimulus(false);
+      audio.setReducedStimulus(true);
+
+      // At t = 11.0 (where the cancelled 10.8s victory duck used to dip to 0.0875), ambience must be at/near base (0.25)
+      expect(ambienceGain.gain.evaluateAt(11.0)).toBeCloseTo(base, 4);
+      expect(ambienceGain.gain.evaluateAt(11.3)).toBeCloseTo(base, 6);
+      audio.dispose();
+    },
+  );
 });

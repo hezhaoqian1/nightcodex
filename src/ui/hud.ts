@@ -5637,11 +5637,12 @@ export function mountHud(
     handlers?.onToggleMute?.();
   };
 
-  const onMixerCloseClick = (): void => {
+  const onMixerCloseClick = (event?: MouseEvent): void => {
     if (typeof mixerCloseBtn.blur === 'function') {
       mixerCloseBtn.blur();
     }
-    setMixerOpen(false, { playSound: true, restoreFocus: true });
+    const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
+    setMixerOpen(false, { playSound: true, restoreFocus });
   };
 
   const onMasterSliderInput = (): void => {
@@ -5966,7 +5967,7 @@ export function mountHud(
     if (event.repeat) {
       return;
     }
-    const keyLower = event.key.toLowerCase();
+    const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
     if (mixerOpen && (event.key === 'Escape' || keyLower === 'm') && !isOtherDialogOpen()) {
       const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
       if (
