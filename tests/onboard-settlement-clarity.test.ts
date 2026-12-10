@@ -40,10 +40,7 @@ function assertCleanCopy(text: string, label: string): void {
 class StubElement {
   public readonly tagName: string;
   public id = '';
-  public hidden = false;
-  public disabled = false;
   public type = '';
-  public title = '';
   public tabIndex = -1;
   public width = 0;
   public height = 0;
@@ -54,12 +51,42 @@ class StubElement {
   public readonly listeners: Array<{ type: string; listener: (ev: unknown) => void }> = [];
   private _text = '';
   private _className = '';
+  private _hidden = false;
+  private _disabled = false;
+  private _title = '';
   public static writeCounter: { count: number } | null = null;
 
   private static bump(): void {
     if (StubElement.writeCounter !== null) {
       StubElement.writeCounter.count += 1;
     }
+  }
+
+  get hidden(): boolean {
+    return this._hidden;
+  }
+
+  set hidden(val: boolean) {
+    StubElement.bump();
+    this._hidden = Boolean(val);
+  }
+
+  get disabled(): boolean {
+    return this._disabled;
+  }
+
+  set disabled(val: boolean) {
+    StubElement.bump();
+    this._disabled = Boolean(val);
+  }
+
+  get title(): string {
+    return this._title;
+  }
+
+  set title(val: string) {
+    StubElement.bump();
+    this._title = String(val);
   }
 
   public readonly classList = {
@@ -417,7 +444,23 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
         pactsSucceeded: 0,
       },
     };
-    const vmDefeat = projectRunStateToViewModel(gameoverState, { content: CONTENT_PACK });
+    const vmDefeat = projectRunStateToViewModel(gameoverState, {
+      content: CONTENT_PACK,
+      meta: {
+        runsAttempted: 1,
+        runsCompleted: 0,
+        bestFloor: 2,
+        unlockedStarterIds: ['echo_eave', 'corrode_moss', 'seal_stele'],
+        unlockedStartingRelicIds: [],
+        unlockedDifficultyIds: ['standard'],
+        codex: {
+          entries: {},
+          pactedSpeciesCount: 0,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: 0,
+        },
+      },
+    });
     expect(vmDefeat.settlement).not.toBeNull();
 
     const overlay = mountSettlementOverlay(host as unknown as HTMLElement, {
@@ -429,6 +472,9 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     expect(overlay.isOpen()).toBe(true);
     assertCleanCopy(host.textContent, 'real gameover vm render');
     expect(host.findByClass('nc-settlement-postmortem')!.hidden).toBe(false);
+    const realDefeatSub = host.findByClass('nc-settlement-subtitle')!.textContent;
+    expect(realDefeatSub).toContain('[B]');
+    expect(realDefeatSub).not.toContain('新解锁阵容与遗物');
 
     const victoryState: RunState = {
       ...run,
@@ -680,6 +726,143 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     expect(src).not.toContain('innerHTML');
     expect(src).not.toContain('★');
     expect(src).not.toMatch(FALSE_OPTION_B_HP_RE);
+    expect(src).not.toMatch(SLANG_RE);
+    expect(src).not.toMatch(ENG_STAT_RE);
     expect(findForbiddenTerm(src)).toBeNull();
+  });
+
+  it('[64815cff P1-4, P1-6 & P2-8] preserves null/Symbol codex fallbacks, accurate first-night/preview/no-restart subtitles & unlockBanner, and string Array.prototype[0] isolation', () => {
+    const { host } = installDom();
+    const overlay = mountSettlementOverlay(host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+
+    // [P1-4] null / Symbol in settlement codex fields must fall back to codex.* instead of collapsing to 0 / 1 / +0%
+    const sym = Symbol('num');
+    overlay.update(
+      makeBaseSettlement({
+        codexBoundCount: 5,
+        codexTotalSpecies: null as unknown as number,
+        nextRunBonusPct: null as unknown as number,
+        nextRunBonusLabel: '',
+        codexDiscoveredCount: sym as unknown as number,
+        previousCodexBoundCount: sym as unknown as number,
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true },
+    );
+    expect(host.textContent).toContain('5/36');
+    expect(host.textContent).not.toContain('5/1');
+    expect(host.textContent).toContain('+1.2%');
+    expect(host.textContent).not.toContain('已圆满收录');
+
+    // [P1-6a] First-night defeat with starterNewlyBound=3, newlyBoundCount=0, unlockTitles=[] must NOT claim 新解锁阵容与遗物
+    overlay.update(
+      makeBaseSettlement({
+        codexBoundCount: 3,
+        previousCodexBoundCount: 0,
+        codexDiscoveredCount: 5,
+        newlyBoundBeasts: [],
+        newlyBoundSpecies: [],
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    const firstNightSub = host.findByClass('nc-settlement-subtitle')!.textContent;
+    expect(firstNightSub).not.toContain('新解锁阵容与遗物');
+    expect(firstNightSub).toContain('[B]');
+    expect(firstNightSub).toContain('[R]');
+    assertCleanCopy(firstNightSub, 'first-night 0 wild bind defeat');
+
+    // [P1-6b] Preview mode with unlockNoticeTitles must NOT show 返回据点 in unlockBanner AND switching isPreview must refresh boundSignature
+    overlay.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: [],
+        newlyBoundSpecies: [],
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: ['夜巡竹灯'] },
+    );
+    expect(host.findByClass('nc-settlement-unlock-banner')!.textContent).toContain('返回据点');
+    overlay.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: [],
+        newlyBoundSpecies: [],
+      }),
+      makeBaseCodex(),
+      true,
+      { reducedMotion: true, unlockNoticeTitles: ['夜巡竹灯'] },
+    );
+    const previewBanner = host.findByClass('nc-settlement-unlock-banner')!.textContent;
+    expect(previewBanner).toContain('夜巡竹灯');
+    expect(previewBanner).not.toContain('返回据点');
+
+    // [P2-8] String-typed Array.prototype[0] pollution + newlyBoundSpecies fallback (with newlyBoundBeasts: [])
+    const sparseSpecies = new Array(1e7);
+    sparseSpecies[1] = '回声兽';
+    const sparseBullets = new Array(1e7);
+    sparseBullets[1] = '安全继承条目';
+    const sparseUnlocks = new Array(1e7);
+    sparseUnlocks[1] = '朱砂契绳';
+    const origProto0 = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+    Object.defineProperty(Array.prototype, 0, {
+      value: 'PROTOTYPE_STRING_POISON',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const t0 = performance.now();
+      overlay.update(
+        makeBaseSettlement({
+          newlyBoundBeasts: [],
+          newlyBoundSpecies: sparseSpecies as unknown as SettlementView['newlyBoundSpecies'],
+          carryoverBullets: sparseBullets as unknown as SettlementView['carryoverBullets'],
+        }),
+        makeBaseCodex(),
+        false,
+        {
+          reducedMotion: true,
+          unlockNoticeTitles: sparseUnlocks as unknown as readonly string[],
+        },
+      );
+      expect(performance.now() - t0).toBeLessThan(200);
+      expect(host.textContent).not.toContain('PROTOTYPE_STRING_POISON');
+      expect(host.textContent).toContain('回声兽');
+      expect(host.textContent).toContain('安全继承条目');
+      expect(host.textContent).toContain('朱砂契绳');
+    } finally {
+      if (origProto0) {
+        Object.defineProperty(Array.prototype, 0, origProto0);
+      } else {
+        delete (Array.prototype as unknown as Record<number, unknown>)[0];
+      }
+    }
+    overlay.destroy();
+
+    // [P1-6c] BaseCamp wired WITHOUT onRestartRun -> subtitle must NOT prompt [R]
+    const { host: noRestartHost } = installDom();
+    const noRestart = mountSettlementOverlay(noRestartHost as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    noRestart.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: [],
+        newlyBoundSpecies: [],
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    const noRestartSub = noRestartHost.findByClass('nc-settlement-subtitle')!.textContent;
+    expect(noRestartSub).toContain('[B]');
+    expect(noRestartSub).not.toContain('[R]');
+    assertCleanCopy(noRestartSub, 'no restart handler subtitle');
+    noRestart.destroy();
   });
 });

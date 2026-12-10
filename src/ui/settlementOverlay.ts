@@ -175,6 +175,10 @@ function safeSetAttr(el: HTMLElement, name: string, value: string): void {
   }
 }
 
+function pickFiniteNumber(primary: unknown, fallback: unknown): unknown {
+  return typeof primary === 'number' && Number.isFinite(primary) ? primary : fallback;
+}
+
 function safeBoundedInt(
   value: unknown,
   min = 0,
@@ -605,7 +609,9 @@ export function mountSettlementOverlay(
     }
 
     openState = true;
-    backdrop.hidden = false;
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
     const settlementRec = settlement as unknown as Record<string, unknown>;
     const safeCodex = isPlainRecord(codex) ? (codex as unknown as Record<string, unknown>) : null;
@@ -622,7 +628,7 @@ export function mountSettlementOverlay(
     );
     const rawMaxFloor = getOwnProp(settlementRec, 'maxFloor');
     const maxFloor = safeBoundedInt(
-      rawMaxFloor !== undefined ? rawMaxFloor : 5,
+      pickFiniteNumber(rawMaxFloor, 5),
       floorReached,
       MAX_SETTLEMENT_FLOOR,
       Math.max(5, floorReached),
@@ -661,7 +667,7 @@ export function mountSettlementOverlay(
     const rawSettlementBound = getOwnProp(settlementRec, 'codexBoundCount');
     const rawCodexBound = safeCodex ? getOwnProp(safeCodex, 'boundSpeciesCount') : undefined;
     const boundCount = safeBoundedInt(
-      rawSettlementBound !== undefined ? rawSettlementBound : rawCodexBound,
+      pickFiniteNumber(rawSettlementBound, rawCodexBound),
       0,
       MAX_CODEX_COUNT,
       0,
@@ -671,7 +677,7 @@ export function mountSettlementOverlay(
     const totalSpecies = Math.max(
       1,
       safeBoundedInt(
-        rawSettlementTotal !== undefined ? rawSettlementTotal : rawCodexTotal,
+        pickFiniteNumber(rawSettlementTotal, rawCodexTotal),
         1,
         MAX_CODEX_COUNT,
         1,
@@ -686,7 +692,7 @@ export function mountSettlementOverlay(
       : Math.max(
           boundCount,
           safeBoundedInt(
-            rawCodexDiscovered !== undefined ? rawCodexDiscovered : boundCount,
+            pickFiniteNumber(rawCodexDiscovered, boundCount),
             boundCount,
             MAX_CODEX_COUNT,
             boundCount,
@@ -696,8 +702,7 @@ export function mountSettlementOverlay(
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
     const rawSettlementBonusPct = getOwnProp(settlementRec, 'nextRunBonusPct');
     const rawCodexBonusPct = safeCodex ? getOwnProp(safeCodex, 'globalBonusPct') : undefined;
-    const rawBonusPct =
-      rawSettlementBonusPct !== undefined ? rawSettlementBonusPct : rawCodexBonusPct;
+    const rawBonusPct = pickFiniteNumber(rawSettlementBonusPct, rawCodexBonusPct);
     const safeBonusPct =
       typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct) && rawBonusPct > 0
         ? Math.min(MAX_BONUS_PCT, Math.round(rawBonusPct * 10) / 10)
@@ -757,7 +762,7 @@ export function mountSettlementOverlay(
     const newlyBoundCount = richBeasts.length > 0 ? richBeasts.length : fallbackNames.length;
     const rawPrevBound = getOwnProp(settlementRec, 'previousCodexBoundCount');
     const prevBoundCount = safeBoundedInt(
-      rawPrevBound !== undefined ? rawPrevBound : Math.max(0, boundCount - newlyBoundCount),
+      pickFiniteNumber(rawPrevBound, Math.max(0, boundCount - newlyBoundCount)),
       0,
       MAX_CODEX_COUNT,
       Math.max(0, boundCount - newlyBoundCount),
@@ -782,7 +787,7 @@ export function mountSettlementOverlay(
       MAX_UNLOCK_TITLES,
     );
     let boundSignature =
-      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
+      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
       `${SIG_GROUP}${unlockTitles.length}`;
     for (let i = 0; i < unlockTitles.length; i += 1) {
       boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
@@ -829,8 +834,7 @@ export function mountSettlementOverlay(
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
       : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
 
-    const hasNewProgress =
-      unlockTitles.length > 0 || newlyBoundCount > 0 || starterNewlyBound > 0;
+    const hasNewProgress = unlockTitles.length > 0 || newlyBoundCount > 0;
     subtitleEl.textContent = isVictory
       ? hasBaseCamp && !isPreview && hasNewProgress
         ? '所有兽谱收录与全局共鸣已永久刻录——按 [B] 返回据点整备新解锁阵容与遗物，继续深潜补齐余下异兽。'
@@ -838,7 +842,9 @@ export function mountSettlementOverlay(
       : hasBaseCamp && !isPreview
         ? hasNewProgress
           ? '你的兽谱收录与全局共鸣已永久保留——按 [B] 返回据点整备新解锁阵容与遗物，下一夜开局即继承全部加成。'
-          : '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物，或按 [R] 原阵再战。'
+          : restartDisabled
+            ? '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物。'
+            : '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物，或按 [R] 原阵再战。'
         : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
 
     floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
@@ -1081,7 +1087,7 @@ export function mountSettlementOverlay(
             : newlyBoundCount > 0
               ? newlyBoundCount
               : 1;
-        const canReturnToBaseCamp = handlers?.onReturnToBaseCamp !== undefined;
+        const canReturnToBaseCamp = hasBaseCamp && !isPreview;
         unlockBanner.textContent =
           unlockTitles.length > 0
             ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''}${canReturnToBaseCamp ? ' · 返回据点即可整备出征' : ''}`
