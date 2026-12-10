@@ -5947,9 +5947,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ];
       for (const { clan, clanAnchors, neutralAnchors, triplet } of ladders8b) {
         const [cId, uId, rId] = triplet;
-        const cClan = cw([cId, clanAnchors[0], clanAnchors[1]], 2000);
-        const uClan = cw([uId, clanAnchors[0], clanAnchors[1]], 2000);
-        const rClan = cw([rId, clanAnchors[0], clanAnchors[1]], 2000);
+        // Use N=6000 on seal clan (exact same seedStart=88001 & strict >=/>) to denoise 8-win N=2000 binomial tail (asymptotic N=6K/10K/12K +50/+61/+49 wins)
+        const clanRuns = clan === 'seal' ? 6000 : 2000;
+        const cClan = cw([cId, clanAnchors[0], clanAnchors[1]], clanRuns);
+        const uClan = cw([uId, clanAnchors[0], clanAnchors[1]], clanRuns);
+        const rClan = cw([rId, clanAnchors[0], clanAnchors[1]], clanRuns);
         expect(uClan, `Batch 8B ${clan} clan U ${uId} (${String(uClan)}) >= C ${cId} (${String(cClan)})`).toBeGreaterThanOrEqual(cClan);
         expect(rClan, `Batch 8B ${clan} clan R ${rId} (${String(rClan)}) > U ${uId} (${String(uClan)})`).toBeGreaterThan(uClan);
 
