@@ -5505,6 +5505,7 @@ export class ExploreScene extends Phaser.Scene {
   private battleTurnCadenceStateKey: string | null = null;
   private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
   private lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private lastDispatchedBattleActorUid: string | null = null;
   private activeDispatchBattleTurnAction: DeferredBattleTurnAction | null = null;
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
@@ -6043,11 +6044,38 @@ export class ExploreScene extends Phaser.Scene {
     return `${state.seed}:${state.floor}:${state.battle.encounterId}:${state.battle.turn}:${state.tick}`;
   }
 
+  private getActiveLivingBattleActorUid(state: RunState | null = this.runState): string | null {
+    if (
+      state === null ||
+      state.phase !== 'battle' ||
+      state.battle === null ||
+      !Array.isArray(state.party?.members)
+    ) {
+      return null;
+    }
+    const activeIdx = state.party.activeIndex;
+    if (!Number.isInteger(activeIdx) || activeIdx < 0 || activeIdx >= state.party.members.length) {
+      return null;
+    }
+    const member = state.party.members[activeIdx];
+    if (
+      member == null ||
+      !Number.isFinite(member.hp) ||
+      member.hp <= 0 ||
+      typeof member.uid !== 'string' ||
+      member.uid.length === 0
+    ) {
+      return null;
+    }
+    return member.uid;
+  }
+
   private syncBattleTurnCadenceStateValidity(): void {
     if (
       this.battleTurnCadenceRemainingSec <= 0 &&
       this.deferredBattleTurnAction === null &&
-      this.lastDispatchedBattleTurnAction === null
+      this.lastDispatchedBattleTurnAction === null &&
+      this.lastDispatchedBattleActorUid === null
     ) {
       this.battleTurnCadenceStateKey = null;
       return;
@@ -6061,10 +6089,14 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private armBattleTurnCadence(dispatchedAction: DeferredBattleTurnAction | null = null): void {
+  private armBattleTurnCadence(
+    dispatchedAction: DeferredBattleTurnAction | null = null,
+    dispatchedActorUid: string | null = this.getActiveLivingBattleActorUid(),
+  ): void {
     this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
     this.deferredBattleTurnAction = null;
     this.lastDispatchedBattleTurnAction = dispatchedAction;
+    this.lastDispatchedBattleActorUid = dispatchedAction !== null ? dispatchedActorUid : null;
     this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
   }
 
@@ -6074,6 +6106,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleTurnCadenceRemainingSec = 0;
       this.battleTurnCadenceStateKey = null;
       this.lastDispatchedBattleTurnAction = null;
+      this.lastDispatchedBattleActorUid = null;
     }
   }
 
@@ -6139,8 +6172,24 @@ export class ExploreScene extends Phaser.Scene {
     this.syncBattleTurnCadenceStateValidity();
     this.hud?.clearSkillInspect?.();
     if (this.battleTurnCadenceRemainingSec > 0) {
+      const currentActorUid = this.getActiveLivingBattleActorUid();
+      const isSameDispatchedActor =
+        this.lastDispatchedBattleActorUid !== null &&
+        currentActorUid !== null &&
+        currentActorUid === this.lastDispatchedBattleActorUid;
+      const switchTarget =
+        action.kind === 'switch' && Array.isArray(this.runState.party?.members)
+          ? this.runState.party.members[action.memberIndex]
+          : undefined;
+      const isDuplicateSwitchBounce =
+        action.kind === 'switch' &&
+        (this.runState.party?.activeIndex === action.memberIndex ||
+          switchTarget == null ||
+          !Number.isFinite(switchTarget.hp) ||
+          switchTarget.hp <= 0);
       if (
         this.deferredBattleTurnAction === null &&
+        (isSameDispatchedActor || isDuplicateSwitchBounce) &&
         isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction)
       ) {
         // Absorb accidental duplicate bounce inside the cadence window so double-tap / double-click
@@ -9583,7 +9632,8 @@ export class ExploreScene extends Phaser.Scene {
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
       this.deferredBattleTurnAction !== null ||
-      this.lastDispatchedBattleTurnAction !== null
+      this.lastDispatchedBattleTurnAction !== null ||
+      this.lastDispatchedBattleActorUid !== null
     ) {
       this.syncBattleTurnCadenceStateValidity();
       if (
@@ -9601,6 +9651,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (this.battleTurnCadenceRemainingSec <= 0) {
           this.lastDispatchedBattleTurnAction = null;
+          this.lastDispatchedBattleActorUid = null;
           if (
             this.deferredBattleTurnAction !== null &&
             !this.isBattleEntranceInputLocked()
@@ -9884,6 +9935,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = true;
     if (targetChanged) {
       this.lastDispatchedBattleTurnAction = null;
+      this.lastDispatchedBattleActorUid = null;
     }
     this.audio.playCue('ui-click', { variant: 'focus' });
     this.refreshViewModel();
@@ -12733,6 +12785,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    const prevActiveBattleActorUid = this.getActiveLivingBattleActorUid(prevState);
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
     if (
@@ -12752,6 +12805,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.armBattleTurnCadence(
         this.activeDispatchBattleTurnAction ?? toBattleTurnActionFromInput(input),
+        prevActiveBattleActorUid,
       );
     }
     if (
