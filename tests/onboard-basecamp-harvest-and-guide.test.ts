@@ -2499,7 +2499,7 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
     ];
 
-    // resolveVisibleSelectedStarterIds must cap extreme maxPartySize to 3
+    // resolveVisibleSelectedStarterIds must cap extreme maxPartySize to 3 and normalize [0, -1, NaN, Infinity]
     expect(
       resolveVisibleSelectedStarterIds({
         ...base,
@@ -2508,6 +2508,28 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
         starters: fourStarters,
       }),
     ).toEqual(['echo_eave', 'corrode_moss', 'echo_knell']);
+    for (const lowerBound of [0, -1]) {
+      expect(
+        resolveVisibleSelectedStarterIds({
+          ...base,
+          maxPartySize: lowerBound,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+          starters: fourStarters,
+        }),
+        `maxPartySize=${String(lowerBound)} must clamp to minimum 1`,
+      ).toEqual(['echo_eave']);
+    }
+    for (const nonFinite of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        resolveVisibleSelectedStarterIds({
+          ...base,
+          maxPartySize: nonFinite,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+          starters: fourStarters,
+        }),
+        `maxPartySize=${String(nonFinite)} must fall back to MAX_BASE_CAMP_PARTY_SLOTS (3)`,
+      ).toEqual(['echo_eave', 'corrode_moss', 'echo_knell']);
+    }
 
     const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
       onSwapStarter,
@@ -2544,7 +2566,26 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       expect(onSwapStarter).toHaveBeenCalledWith('echo_knell', 'ember_candle');
       expect(onToggleStarter).not.toHaveBeenCalled();
 
-      // Extreme DoS/OOM boundary: maxPartySize: 1e7 must complete immediately with <= 3 squad slots
+      // Lower bound maxPartySize: 2 BEFORE 1e7 so 1e7 genuinely misses BOTH lastSquadSignature & lastRosterSignature
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 2,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
+          starters: fourStarters,
+          unlockedCount: 4,
+          lockedCount: 0,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot')).toHaveLength(2);
+      expect(squadCountEl.textContent).toBe('2/2');
+      const emberCard2 = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'ember_candle')!;
+      expect(emberCard2.findByClass('nc-starter-action-hint')!.textContent).toContain('[2]');
+
+      // Extreme DoS/OOM boundary: maxPartySize: 1e7 misses both signatures and runs full renderSquad/renderRoster with <= 3 slots
       onSwapStarter.mockClear();
       const startedAt = Date.now();
       ctrl.update(
@@ -2568,31 +2609,19 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
         .findAllByClass('nc-starter-card')
         .find((c) => c.dataset.speciesId === 'ember_candle')!;
       expect(emberCardHuge.dataset.quickSwap).toBe('true');
+      expect(emberCardHuge.findByClass('nc-starter-action-hint')!.textContent).toContain('[3]');
       emberCardHuge.click();
       expect(onSwapStarter).toHaveBeenCalledTimes(1);
       expect(onSwapStarter).toHaveBeenCalledWith('echo_knell', 'ember_candle');
-
-      // Lower bound maxPartySize: 2 still remains respected
-      ctrl.update(
-        {
-          ...base,
-          maxPartySize: 2,
-          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
-          starters: fourStarters,
-          unlockedCount: 4,
-          lockedCount: 0,
-        },
-        { isPreview: false, reducedMotion: true },
-      );
-      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot')).toHaveLength(2);
-      expect(squadCountEl.textContent).toBe('2/2');
     } finally {
       ctrl.destroy();
     }
   });
 
-  it('[82b3e6db P2-1] preserves unlocked starter metadata in squad tray when view.starters has duplicate speciesId ([unlocked, locked] & [locked, unlocked])', () => {
+  it('[82b3e6db P2-1 / 697f262e P1-1] deduplicates duplicate speciesId in view.starters canonically across squad, roster, portrait & click handlers ([unlocked, locked], [locked, unlocked], [unlockedA, unlockedB])', () => {
     activeEnv = installFakeDom();
+    const onSwapStarter = vi.fn();
+    const onToggleStarter = vi.fn();
     const base = makeEarlyRunView({
       runsAttempted: 1,
       lastRun: null,
@@ -2622,12 +2651,15 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     };
 
     const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
-      onSwapStarter: vi.fn(),
-      onToggleStarter: vi.fn(),
+      onSwapStarter,
+      onToggleStarter,
     });
 
     try {
-      // (a) [unlocked, locked] duplicate order: trailing locked entry must NOT overwrite unlocked entry in squad tray
+      const squadSlotsEl = activeEnv.container.findByClass('nc-basecamp-squad-slots')!;
+      const rosterGridEl = activeEnv.container.findByClass('nc-basecamp-roster-grid')!;
+
+      // (a) [unlocked, locked] duplicate order: trailing locked entry must NOT overwrite squad, render a duplicate locked card, zero portrait, or dispose click handler
       ctrl.update(
         {
           ...base,
@@ -2646,7 +2678,6 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
         { isPreview: false, reducedMotion: true },
       );
 
-      const squadSlotsEl = activeEnv.container.findByClass('nc-basecamp-squad-slots')!;
       const slot1 = squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')[0]!;
       expect(slot1.dataset.speciesId).toBe('echo_eave');
       expect(slot1.textContent).toContain('檐影真名');
@@ -2654,6 +2685,21 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       expect(slot1.textContent).toContain('血 68');
       expect(slot1.textContent).not.toContain('锁定污染副本');
       expect(slot1.textContent).not.toContain('锁定伪装');
+
+      const echoRosterCardsA = rosterGridEl
+        .findAllByClass('nc-starter-card')
+        .filter((c) => c.dataset.speciesId === 'echo_eave');
+      expect(echoRosterCardsA).toHaveLength(1);
+      expect(echoRosterCardsA[0]!.dataset.starterState).toBe('selected');
+      expect(echoRosterCardsA[0]!.textContent).toContain('檐影真名');
+      expect(echoRosterCardsA[0]!.textContent).not.toContain('锁定污染副本');
+      const echoPortraitA = echoRosterCardsA[0]!.findByClass('nc-starter-portrait')!;
+      expect(echoPortraitA.width).toBeGreaterThan(0);
+      expect(echoPortraitA.height).toBeGreaterThan(0);
+      onToggleStarter.mockClear();
+      echoRosterCardsA[0]!.click();
+      expect(onToggleStarter).toHaveBeenCalledTimes(1);
+      expect(onToggleStarter).toHaveBeenCalledWith('echo_eave');
 
       // Updating ONLY the unlocked entry while keeping the trailing locked duplicate must invalidate computeSquadSignature & repaint
       const upgradedEcho: BaseCampStarterOptionView = {
@@ -2683,7 +2729,20 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       expect(updatedSlot1.textContent).toContain('血 77');
       expect(updatedSlot1.textContent).not.toContain('锁定污染副本');
 
-      // (b) [locked, unlocked] order when echo_eave is in last squad slot [3]: squad tray & quick-swap hint both use unlocked entry
+      const echoRosterCardsA2 = rosterGridEl
+        .findAllByClass('nc-starter-card')
+        .filter((c) => c.dataset.speciesId === 'echo_eave');
+      expect(echoRosterCardsA2).toHaveLength(1);
+      expect(echoRosterCardsA2[0]!.textContent).toContain('檐影进阶');
+      const echoPortraitA2 = echoRosterCardsA2[0]!.findByClass('nc-starter-portrait')!;
+      expect(echoPortraitA2.width).toBeGreaterThan(0);
+      expect(echoPortraitA2.height).toBeGreaterThan(0);
+      onToggleStarter.mockClear();
+      echoRosterCardsA2[0]!.click();
+      expect(onToggleStarter).toHaveBeenCalledTimes(1);
+      expect(onToggleStarter).toHaveBeenCalledWith('echo_eave');
+
+      // (b) [locked, unlocked] order when echo_eave is in last squad slot [3]: squad tray, quick-swap hint & single interactive roster card all use unlocked entry
       ctrl.update(
         {
           ...base,
@@ -2705,11 +2764,87 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       expect(slot3.dataset.speciesId).toBe('echo_eave');
       expect(slot3.textContent).toContain('檐影进阶');
       expect(slot3.textContent).not.toContain('锁定污染副本');
-      const emberCard = activeEnv.container
+      const emberCard = rosterGridEl
         .findAllByClass('nc-starter-card')
         .find((c) => c.dataset.speciesId === 'ember_candle')!;
       expect(emberCard.findByClass('nc-starter-action-hint')!.textContent).toContain('檐影进阶');
       expect(emberCard.textContent).not.toContain('锁定污染副本');
+
+      const echoRosterCardsB = rosterGridEl
+        .findAllByClass('nc-starter-card')
+        .filter((c) => c.dataset.speciesId === 'echo_eave');
+      expect(echoRosterCardsB).toHaveLength(1);
+      expect(echoRosterCardsB[0]!.dataset.starterState).toBe('selected');
+      expect(echoRosterCardsB[0]!.textContent).toContain('檐影进阶');
+      expect(echoRosterCardsB[0]!.textContent).not.toContain('锁定污染副本');
+      const echoPortraitB = echoRosterCardsB[0]!.findByClass('nc-starter-portrait')!;
+      expect(echoPortraitB.width).toBeGreaterThan(0);
+      expect(echoPortraitB.height).toBeGreaterThan(0);
+      onToggleStarter.mockClear();
+      echoRosterCardsB[0]!.click();
+      expect(onToggleStarter).toHaveBeenCalledTimes(1);
+      expect(onToggleStarter).toHaveBeenCalledWith('echo_eave');
+
+      // (c) [unlockedA('甲'), ..., unlockedB('乙')] order: first non-locked wins consistently across squad slot [3], quick-swap hint & single roster card
+      const unlockedEchoA: BaseCampStarterOptionView = {
+        ...echoStarter,
+        state: 'selected',
+        selectedSlotNumber: 3,
+        name: '甲',
+        roleLabel: '先手主战',
+        maxHp: 71,
+      };
+      const unlockedEchoB: BaseCampStarterOptionView = {
+        ...echoStarter,
+        state: 'selected',
+        selectedSlotNumber: 3,
+        name: '乙',
+        roleLabel: '后发副本',
+        maxHp: 55,
+      };
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 3,
+          selectedStarterIds: ['corrode_moss', 'echo_knell', 'echo_eave'],
+          starters: [
+            unlockedEchoA,
+            { ...mossStarter, state: 'selected', selectedSlotNumber: 1 },
+            { ...knellStarter, state: 'selected', selectedSlotNumber: 2 },
+            { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+            unlockedEchoB,
+          ],
+          unlockedCount: 4,
+          lockedCount: 0,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+
+      const slot3C = squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')[2]!;
+      expect(slot3C.dataset.speciesId).toBe('echo_eave');
+      expect(slot3C.textContent).toContain('甲');
+      expect(slot3C.textContent).toContain('血 71');
+      expect(slot3C.textContent).not.toContain('乙');
+
+      const emberCardC = rosterGridEl
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'ember_candle')!;
+      expect(emberCardC.findByClass('nc-starter-action-hint')!.textContent).toContain('甲');
+      expect(emberCardC.findByClass('nc-starter-action-hint')!.textContent).not.toContain('乙');
+
+      const echoRosterCardsC = rosterGridEl
+        .findAllByClass('nc-starter-card')
+        .filter((c) => c.dataset.speciesId === 'echo_eave');
+      expect(echoRosterCardsC).toHaveLength(1);
+      expect(echoRosterCardsC[0]!.textContent).toContain('甲');
+      expect(echoRosterCardsC[0]!.textContent).not.toContain('乙');
+      const echoPortraitC = echoRosterCardsC[0]!.findByClass('nc-starter-portrait')!;
+      expect(echoPortraitC.width).toBeGreaterThan(0);
+      expect(echoPortraitC.height).toBeGreaterThan(0);
+      onToggleStarter.mockClear();
+      echoRosterCardsC[0]!.click();
+      expect(onToggleStarter).toHaveBeenCalledTimes(1);
+      expect(onToggleStarter).toHaveBeenCalledWith('echo_eave');
     } finally {
       ctrl.destroy();
     }

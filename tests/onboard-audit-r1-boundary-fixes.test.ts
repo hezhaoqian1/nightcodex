@@ -1958,6 +1958,49 @@ describe('Audit c7395be7 #6: codexModal.ts null/undefined open/update & non-stri
         expect(detailHeading.textContent).not.toContain('undefined');
         expect(detailHeading.textContent).not.toContain('123');
       }
+
+      // (c) [697f262e P2-2] Searching '夜兽' matches revealed entries whose missing/blank name falls back to '夜兽'
+      const blankSearchEntry: CodexEntryView = {
+        ...sampleEntry,
+        speciesId: 'p2_2_search_blank_name',
+        name: '   ',
+        discovered: true,
+        boundCount: 0,
+        clan: 'echo',
+        element: 'metal',
+        habitatLabel: '第 1 层',
+        minFloor: 1,
+        lore: '',
+        playstyleTip: '',
+        weaknessNote: '',
+        skills: [],
+      };
+      const missingSearchEntry: CodexEntryView = {
+        ...blankSearchEntry,
+        speciesId: 'p2_2_search_missing_name',
+        name: undefined as unknown as string,
+      };
+      const namedControlEntry: CodexEntryView = {
+        ...blankSearchEntry,
+        speciesId: 'p2_2_search_named_control',
+        name: '回声试炼兽',
+      };
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [blankSearchEntry, missingSearchEntry, namedControlEntry],
+      });
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      searchInput.value = '夜兽';
+      searchInput.dispatchEvent({ type: 'input', target: searchInput });
+
+      const searchMatchedCards = activeDom.host.findAll(
+        (el) => el.classList.contains('nc-codex-card') && el.dataset.speciesId !== undefined,
+      );
+      expect(searchMatchedCards.map((c) => c.dataset.speciesId)).toEqual([
+        'p2_2_search_blank_name',
+        'p2_2_search_missing_name',
+      ]);
     } finally {
       modal.destroy();
     }

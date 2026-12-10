@@ -225,7 +225,10 @@ function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string)
     return '未知之兽'.includes(normalizedQuery);
   }
 
-  if (matchesText(entry.name) || matchesText(extractRevealedPlaystyleTip(entry))) {
+  if (
+    matchesText(safeNonEmptyString(entry.name, '夜兽')) ||
+    matchesText(extractRevealedPlaystyleTip(entry))
+  ) {
     return true;
   }
 

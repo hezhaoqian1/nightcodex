@@ -418,7 +418,7 @@ function buildStarterLookupMap(
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
     const existing = map.get(s.speciesId);
-    if (existing !== undefined && existing.state !== 'locked' && s.state === 'locked') {
+    if (existing !== undefined && (existing.state !== 'locked' || s.state === 'locked')) {
       continue;
     }
     map.set(s.speciesId, s);
@@ -448,14 +448,23 @@ function normalizeLastRun(lastRun: unknown): BaseCampLastRunView | null {
 }
 
 function safeStarters(view: unknown): BaseCampStarterOptionView[] {
-  if (!isRecord(view) || !Array.isArray(view.starters)) {
+  if (!isRecord(view) || !Array.isArray(view.starters) || view.starters.length === 0) {
     return [];
   }
   const out: BaseCampStarterOptionView[] = [];
+  const seenIndexBySpeciesId = new Map<string, number>();
   for (let i = 0; i < view.starters.length; i += 1) {
-    const s = view.starters[i];
-    if (isRecord(s) && typeof s.speciesId === 'string' && s.speciesId.length > 0) {
-      out.push(s as unknown as BaseCampStarterOptionView);
+    const raw = view.starters[i];
+    if (!isRecord(raw) || typeof raw.speciesId !== 'string' || raw.speciesId.length === 0) {
+      continue;
+    }
+    const s = raw as unknown as BaseCampStarterOptionView;
+    const existingIdx = seenIndexBySpeciesId.get(s.speciesId);
+    if (existingIdx === undefined) {
+      seenIndexBySpeciesId.set(s.speciesId, out.length);
+      out.push(s);
+    } else if (out[existingIdx]!.state === 'locked' && s.state !== 'locked') {
+      out[existingIdx] = s;
     }
   }
   return out;
