@@ -62,6 +62,7 @@ export const DEFAULT_MAX_FLOORS = 5;
 export const MAX_BOUNDED_RUNS = 2000;
 export const MAX_BOUNDED_STEPS_PER_RUN = 20000;
 export const MAX_BOUNDED_FLOORS = 12;
+export const MAX_BFS_CELLS = 65536;
 
 export const DEFAULT_STARTER_SPECIES_IDS: readonly string[] = [
   'echo_eave',
@@ -115,6 +116,98 @@ const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
 const RELIC_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
   CONTENT_PACK.relics.map((relic) => [relic.id, relic]),
 );
+const RELIC_EFFECTS_BY_ID: ReadonlyMap<string, readonly TriggeredEffect[]> = new Map(
+  CONTENT_PACK.relics.map((relic) => [
+    relic.id,
+    relic.downside !== undefined ? [...relic.effects, relic.downside] : relic.effects,
+  ]),
+);
+
+type RelicSynergyTag =
+  | 'corrode'
+  | 'ember'
+  | 'echo'
+  | 'seal'
+  | 'bond'
+  | 'breaker'
+  | 'sustain'
+  | 'burst';
+
+const RELIC_SYNERGY_TAGS: readonly RelicSynergyTag[] = [
+  'corrode',
+  'ember',
+  'echo',
+  'seal',
+  'bond',
+  'breaker',
+  'sustain',
+  'burst',
+];
+
+const RELIC_SYNERGY_TAG_SET: ReadonlySet<string> = new Set<string>(RELIC_SYNERGY_TAGS);
+
+const RELIC_SYNERGY_TAGS_BY_ID: ReadonlyMap<string, readonly RelicSynergyTag[]> = new Map(
+  CONTENT_PACK.relics.map((relic) => {
+    const tags: RelicSynergyTag[] = [];
+    for (const rawTag of relic.synergyTags) {
+      if (RELIC_SYNERGY_TAG_SET.has(rawTag) && !tags.includes(rawTag as RelicSynergyTag)) {
+        tags.push(rawTag as RelicSynergyTag);
+      }
+    }
+    return [relic.id, tags];
+  }),
+);
+
+interface RelicSynergyCombatBonus {
+  readonly offenseBp: number;
+  readonly detonateOffenseBp: number;
+  readonly selfHpCostDeltaBp: number;
+  readonly breakWeaknessEnemyStacks: number;
+}
+
+const EMPTY_SYNERGY_COMBAT_BONUS: RelicSynergyCombatBonus = {
+  offenseBp: 0,
+  detonateOffenseBp: 0,
+  selfHpCostDeltaBp: 0,
+  breakWeaknessEnemyStacks: 0,
+};
+
+const RELIC_SYNERGY_TIER_BONUSES: Readonly<
+  Record<RelicSynergyTag, readonly [RelicSynergyCombatBonus, RelicSynergyCombatBonus]>
+> = {
+  corrode: [
+    { offenseBp: 0, detonateOffenseBp: 800, selfHpCostDeltaBp: 0, breakWeaknessEnemyStacks: 0 },
+    { offenseBp: 400, detonateOffenseBp: 1500, selfHpCostDeltaBp: 0, breakWeaknessEnemyStacks: 0 },
+  ],
+  ember: [
+    { offenseBp: 600, detonateOffenseBp: 0, selfHpCostDeltaBp: -1500, breakWeaknessEnemyStacks: 0 },
+    { offenseBp: 1200, detonateOffenseBp: 0, selfHpCostDeltaBp: -2500, breakWeaknessEnemyStacks: 0 },
+  ],
+  echo: [
+    EMPTY_SYNERGY_COMBAT_BONUS,
+    EMPTY_SYNERGY_COMBAT_BONUS,
+  ],
+  seal: [
+    EMPTY_SYNERGY_COMBAT_BONUS,
+    EMPTY_SYNERGY_COMBAT_BONUS,
+  ],
+  bond: [
+    EMPTY_SYNERGY_COMBAT_BONUS,
+    EMPTY_SYNERGY_COMBAT_BONUS,
+  ],
+  breaker: [
+    { offenseBp: 400, detonateOffenseBp: 0, selfHpCostDeltaBp: 0, breakWeaknessEnemyStacks: 1 },
+    { offenseBp: 900, detonateOffenseBp: 0, selfHpCostDeltaBp: 0, breakWeaknessEnemyStacks: 2 },
+  ],
+  sustain: [
+    EMPTY_SYNERGY_COMBAT_BONUS,
+    EMPTY_SYNERGY_COMBAT_BONUS,
+  ],
+  burst: [
+    { offenseBp: 700, detonateOffenseBp: 0, selfHpCostDeltaBp: 0, breakWeaknessEnemyStacks: 0 },
+    { offenseBp: 1300, detonateOffenseBp: 500, selfHpCostDeltaBp: 0, breakWeaknessEnemyStacks: 0 },
+  ],
+};
 const SPECIES_BY_ID: ReadonlyMap<string, SpeciesDef> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp]),
 );
@@ -230,15 +323,23 @@ interface BfsScratch {
   dist: Int32Array;
   firstDir: Int8Array;
   queue: Int32Array;
+  blockedStamp: Int32Array;
+  stampCounter: number;
+  valid: boolean;
 }
 
-interface SkillCandidate {
+export interface SkillCandidate {
   readonly skillIndex: number;
   readonly skillId: string;
   readonly targetIndex: number;
   readonly targetUid: string;
   readonly estDamage: number;
   readonly estHpDamage: number;
+  readonly primaryEstDamage: number;
+  readonly primaryEstHpDamage: number;
+  readonly primaryBreaksShield: boolean;
+  readonly primaryIsLethal: boolean;
+  readonly killCount: number;
   readonly weaknessGain: number;
   readonly statusSetupScore: number;
   readonly breaksShield: boolean;
@@ -251,6 +352,12 @@ interface SkillCandidate {
   readonly relation: WuXingRelation;
 }
 
+export interface BattleSwitchTrackingState {
+  readonly switchedInCurrentBattle: boolean;
+  readonly switchedForPactInBattle: boolean;
+  readonly lastStalemateSwitchTurn: number;
+}
+
 interface BattleDecision {
   readonly input: SimInput;
   readonly isManualSwitch: boolean;
@@ -259,9 +366,19 @@ interface BattleDecision {
 }
 
 export function fnv1aHash(text: string): string {
+  let safeText = '';
+  if (typeof text === 'string') {
+    safeText = text;
+  } else if (text != null) {
+    try {
+      safeText = String(text);
+    } catch {
+      safeText = '';
+    }
+  }
   let hash = FNV1A_OFFSET_BASIS;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
+  for (let i = 0; i < safeText.length; i += 1) {
+    hash ^= safeText.charCodeAt(i);
     hash = Math.imul(hash, FNV1A_PRIME) >>> 0;
   }
   return hash.toString(16).padStart(8, '0');
@@ -485,11 +602,83 @@ function matchesTriggerScope(
   return true;
 }
 
-function resolveAttackerModifiers(
+export function resolveRowWeightBp(
+  defenderRow: 'front' | 'back',
+  skillTarget: SkillTarget,
+  rowTarget: 'front' | 'back' | undefined,
+  hasLivingFront: boolean,
+): number {
+  if (defenderRow === 'front' || rowTarget === 'back' || !hasLivingFront) {
+    return 10000;
+  }
+  return skillTarget === 'enemy_all' ? 8500 : 6000;
+}
+
+function evaluateActiveRelicSynergyBonuses(state: RunState): RelicSynergyCombatBonus {
+  if (state.relicSynergyMode !== true || !Array.isArray(state.relics) || state.relics.length === 0) {
+    return EMPTY_SYNERGY_COMBAT_BONUS;
+  }
+  const counts: Record<RelicSynergyTag, number> = {
+    corrode: 0,
+    ember: 0,
+    echo: 0,
+    seal: 0,
+    bond: 0,
+    breaker: 0,
+    sustain: 0,
+    burst: 0,
+  };
+  const seenRelicIds = new Set<string>();
+  for (const inst of state.relics) {
+    if (
+      inst == null ||
+      inst.active !== true ||
+      typeof inst.id !== 'string' ||
+      inst.id.length === 0 ||
+      seenRelicIds.has(inst.id)
+    ) {
+      continue;
+    }
+    seenRelicIds.add(inst.id);
+    const tags = RELIC_SYNERGY_TAGS_BY_ID.get(inst.id);
+    if (tags === undefined || tags.length === 0) {
+      continue;
+    }
+    for (const tag of tags) {
+      counts[tag] += 1;
+    }
+  }
+
+  let offenseBp = 0;
+  let detonateOffenseBp = 0;
+  let selfHpCostDeltaBp = 0;
+  let breakWeaknessEnemyStacks = 0;
+  for (const tag of RELIC_SYNERGY_TAGS) {
+    const count = counts[tag];
+    if (count < 2) {
+      continue;
+    }
+    const tierBonus = RELIC_SYNERGY_TIER_BONUSES[tag][count >= 3 ? 1 : 0];
+    offenseBp += tierBonus.offenseBp;
+    detonateOffenseBp += tierBonus.detonateOffenseBp;
+    selfHpCostDeltaBp += tierBonus.selfHpCostDeltaBp;
+    breakWeaknessEnemyStacks += tierBonus.breakWeaknessEnemyStacks;
+  }
+
+  return {
+    offenseBp: Math.max(-7500, Math.min(20000, offenseBp)),
+    detonateOffenseBp: Math.max(-7500, Math.min(20000, detonateOffenseBp)),
+    selfHpCostDeltaBp: Math.max(-7500, Math.min(10000, selfHpCostDeltaBp)),
+    breakWeaknessEnemyStacks: Math.max(0, Math.min(10, breakWeaknessEnemyStacks)),
+  };
+}
+
+export function resolveAttackerModifiers(
   state: RunState,
   actor: CreatureInstance,
   skillElement: Element,
   triggeredOnceKeys: ReadonlySet<string> | undefined,
+  precomputedSynergy?: RelicSynergyCombatBonus,
 ): {
   readonly offenseBp: number;
   readonly detonateOffenseBp: number;
@@ -505,63 +694,73 @@ function resolveAttackerModifiers(
   let weaknessStatusBonus = 0;
   let onceWeaknessStatusBonus = 0;
 
-  for (const inst of state.relics) {
-    if (!inst.active) {
-      continue;
-    }
-    const def = RELIC_BY_ID.get(inst.id);
-    if (def === undefined) {
-      continue;
-    }
-    const effects: readonly TriggeredEffect[] =
-      def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
-    for (let idx = 0; idx < effects.length; idx += 1) {
-      const trig = effects[idx];
-      if (trig === undefined) {
+  let hasActiveRelic = false;
+  if (Array.isArray(state.relics)) {
+    for (const inst of state.relics) {
+      if (inst == null || !inst.active) {
         continue;
       }
-      const onceKey = `relic:${inst.id}:${String(idx)}`;
-      if (
-        trig.hook === 'on_break' &&
-        trig.op.op === 'apply_weakness' &&
-        trig.op.target === 'enemy' &&
-        matchesTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
-      ) {
-        breakWeaknessBonus += Math.max(0, Math.floor(trig.op.stacks));
+      hasActiveRelic = true;
+      const effects = RELIC_EFFECTS_BY_ID.get(inst.id);
+      if (effects === undefined) {
         continue;
       }
-      if (
-        trig.hook !== 'on_hit' ||
-        !matchesTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
-      ) {
-        continue;
-      }
-      if (
-        trig.triggerStatusId === 'weakness' &&
-        ((trig.op.op === 'apply_weakness' && trig.op.target === 'enemy') ||
-          (trig.op.op === 'apply_status' &&
-            trig.op.statusId === 'weakness' &&
-            trig.op.target === 'enemy'))
-      ) {
-        const stacks = Math.max(0, Math.floor(trig.op.stacks));
-        if (trig.oncePerBattle === true) {
-          onceWeaknessStatusBonus += stacks;
-        } else {
-          weaknessStatusBonus += stacks;
+      for (let idx = 0; idx < effects.length; idx += 1) {
+        const trig = effects[idx];
+        if (trig === undefined) {
+          continue;
         }
-      } else if (trig.op.op === 'add_damage_bp') {
-        offenseDeltaBp += trig.op.value;
-        const isGlobalPenalty =
-          trig.op.value < 0 &&
-          trig.clanFilter === undefined &&
-          trig.elementFilter === undefined;
-        if (!isGlobalPenalty) {
-          detonateOffenseDeltaBp += trig.op.value;
+        const onceKey = `relic:${inst.id}:${String(idx)}`;
+        if (
+          trig.hook === 'on_break' &&
+          trig.op.op === 'apply_weakness' &&
+          trig.op.target === 'enemy' &&
+          matchesTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
+        ) {
+          breakWeaknessBonus += Math.max(0, Math.floor(trig.op.stacks));
+          continue;
         }
-      } else if (trig.op.op === 'modify_self_hp_cost_bp') {
-        selfHpCostDeltaBp += trig.op.value;
+        if (
+          trig.hook !== 'on_hit' ||
+          !matchesTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
+        ) {
+          continue;
+        }
+        if (
+          trig.triggerStatusId === 'weakness' &&
+          ((trig.op.op === 'apply_weakness' && trig.op.target === 'enemy') ||
+            (trig.op.op === 'apply_status' &&
+              trig.op.statusId === 'weakness' &&
+              trig.op.target === 'enemy'))
+        ) {
+          const stacks = Math.max(0, Math.floor(trig.op.stacks));
+          if (trig.oncePerBattle === true) {
+            onceWeaknessStatusBonus += stacks;
+          } else {
+            weaknessStatusBonus += stacks;
+          }
+        } else if (trig.op.op === 'add_damage_bp') {
+          offenseDeltaBp += trig.op.value;
+          const isGlobalPenalty =
+            trig.op.value < 0 &&
+            trig.clanFilter === undefined &&
+            trig.elementFilter === undefined;
+          if (!isGlobalPenalty) {
+            detonateOffenseDeltaBp += trig.op.value;
+          }
+        } else if (trig.op.op === 'modify_self_hp_cost_bp') {
+          selfHpCostDeltaBp += trig.op.value;
+        }
       }
     }
+  }
+
+  if (hasActiveRelic && state.relicSynergyMode === true) {
+    const synergy = precomputedSynergy ?? evaluateActiveRelicSynergyBonuses(state);
+    offenseDeltaBp += synergy.offenseBp;
+    detonateOffenseDeltaBp += synergy.detonateOffenseBp;
+    selfHpCostDeltaBp += synergy.selfHpCostDeltaBp;
+    breakWeaknessBonus += synergy.breakWeaknessEnemyStacks;
   }
 
   for (const affixId of actor.affixes) {
@@ -598,7 +797,7 @@ function resolveAttackerModifiers(
     offenseBp: Math.max(2500, Math.min(30000, BP_UNIT + offenseDeltaBp)),
     detonateOffenseBp: Math.max(2500, Math.min(30000, BP_UNIT + detonateOffenseDeltaBp)),
     selfHpCostDeltaBp: Math.max(-7500, Math.min(10000, selfHpCostDeltaBp)),
-    breakWeaknessBonus,
+    breakWeaknessBonus: Math.max(0, Math.min(10, breakWeaknessBonus)),
     weaknessStatusBonus,
     onceWeaknessStatusBonus,
   };
@@ -611,6 +810,29 @@ function adjustHpCost(baseHpCost: number, selfHpCostDeltaBp: number): number {
     return safeBase;
   }
   return Math.max(1, Math.floor((safeBase * (BP_UNIT + safeDelta) + 5000) / BP_UNIT));
+}
+
+function computeSkillHpCost(
+  actor: CreatureInstance,
+  skillDef: SkillDef | undefined,
+  selfHpCostDeltaBp: number,
+): number {
+  if (
+    skillDef === undefined ||
+    skillDef.cost.type !== 'hp_pct' ||
+    !Number.isFinite(skillDef.cost.amount) ||
+    skillDef.cost.amount <= 0 ||
+    !Number.isFinite(actor.maxHp) ||
+    actor.maxHp <= 0
+  ) {
+    return 0;
+  }
+  const baseHpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
+  if (baseHpCostBp <= 0) {
+    return 0;
+  }
+  const baseHpCost = Math.max(1, Math.floor((Math.floor(actor.maxHp) * baseHpCostBp) / 10000));
+  return adjustHpCost(baseHpCost, selfHpCostDeltaBp);
 }
 
 function scaleSupportAmount(caster: CreatureInstance, power: number): number {
@@ -636,6 +858,7 @@ function computeIntegerDamageEstimate(params: {
   readonly defenderDef: number;
   readonly defenderElement: Element;
   readonly defenderRow: 'front' | 'back';
+  readonly rowWeightBp?: number;
   readonly defenderCorrodeStacks: number;
   readonly defenderVulnerableStacks: number;
   readonly attackerWeaknessStacks: number;
@@ -668,7 +891,12 @@ function computeIntegerDamageEstimate(params: {
 
   const rel = getWuXingRelation(params.attackElement, params.defenderElement);
   const wuxingBp = rel === 'advantage' ? 13500 : rel === 'disadvantage' ? 7500 : 10000;
-  const rowBp = params.defenderRow === 'back' ? 6000 : 10000;
+  const rowBp =
+    params.rowWeightBp !== undefined && Number.isFinite(params.rowWeightBp) && params.rowWeightBp > 0
+      ? Math.floor(params.rowWeightBp)
+      : params.defenderRow === 'back'
+        ? 6000
+        : 10000;
   scaled = Math.floor((scaled * wuxingBp) / BP_UNIT);
   scaled = Math.floor((scaled * rowBp) / BP_UNIT);
 
@@ -696,13 +924,15 @@ function computeIntegerDamageEstimate(params: {
   return Math.max(1, Math.floor((scaled + 5000) / BP_UNIT));
 }
 
-function estimateSkillStrike(
+export function estimateSkillStrike(
   actor: CreatureInstance,
   target: CreatureInstance,
   skillDef: SkillDef | undefined,
   offenseBp: number,
   detonateOffenseBp: number,
   fallbackPower: number,
+  rowWeightBp?: number,
+  selfHpCostDeltaBp = 0,
 ): {
   readonly totalDamage: number;
   readonly hpDamage: number;
@@ -717,6 +947,19 @@ function estimateSkillStrike(
   const emberStacks = getUnitStatusStacks(actor, 'ember');
   const powerScaleBp =
     actor.powerScaleBp !== undefined && actor.powerScaleBp > 0 ? actor.powerScaleBp : BP_UNIT;
+
+  // Match Default-11 sim execution order: deduct hp_pct self-HP cost BEFORE evaluating Ember missing-HP bonus.
+  const hpCost = computeSkillHpCost(actor, skillDef, selfHpCostDeltaBp);
+  const effectiveAttackerHp = hpCost > 0 ? Math.max(1, actor.hp - hpCost) : actor.hp;
+  const effectiveRowWeightBp =
+    rowWeightBp !== undefined && Number.isFinite(rowWeightBp) && rowWeightBp > 0
+      ? Math.floor(rowWeightBp)
+      : resolveRowWeightBp(
+          target.row,
+          skillDef?.target ?? 'enemy_active',
+          skillDef?.rowTarget,
+          target.row === 'front',
+        );
 
   const hasStructuredEffects = skillDef?.effects !== undefined && skillDef.effects.length > 0;
   let simShield = target.shield;
@@ -755,13 +998,14 @@ function estimateSkillStrike(
           attackElement: skillElement,
           defenderDef: target.def,
           defenderElement: target.element,
-          defenderRow: skillDef.rowTarget === 'back' ? 'front' : target.row,
+          defenderRow: target.row,
+          rowWeightBp: effectiveRowWeightBp,
           defenderCorrodeStacks: corrodeStacks,
           defenderVulnerableStacks: vulnStacks,
           attackerWeaknessStacks: weakStacks,
           attackerClan: actor.clan,
           skillClan,
-          attackerHp: actor.hp,
+          attackerHp: effectiveAttackerHp,
           attackerMaxHp: actor.maxHp,
           attackerEmberStacks: emberStacks,
           offenseBp: detonateOffenseBp,
@@ -785,13 +1029,14 @@ function estimateSkillStrike(
           attackElement: skillElement,
           defenderDef: target.def,
           defenderElement: target.element,
-          defenderRow: skillDef.rowTarget === 'back' ? 'front' : target.row,
+          defenderRow: target.row,
+          rowWeightBp: effectiveRowWeightBp,
           defenderCorrodeStacks: corrodeStacks,
           defenderVulnerableStacks: vulnStacks,
           attackerWeaknessStacks: weakStacks,
           attackerClan: actor.clan,
           skillClan,
-          attackerHp: actor.hp,
+          attackerHp: effectiveAttackerHp,
           attackerMaxHp: actor.maxHp,
           attackerEmberStacks: emberStacks,
           offenseBp,
@@ -823,13 +1068,14 @@ function estimateSkillStrike(
       attackElement: skillElement,
       defenderDef: target.def,
       defenderElement: target.element,
-      defenderRow: skillDef?.rowTarget === 'back' ? 'front' : target.row,
+      defenderRow: target.row,
+      rowWeightBp: effectiveRowWeightBp,
       defenderCorrodeStacks: corrodeStacks,
       defenderVulnerableStacks: vulnStacks,
       attackerWeaknessStacks: weakStacks,
       attackerClan: actor.clan,
       skillClan,
-      attackerHp: actor.hp,
+      attackerHp: effectiveAttackerHp,
       attackerMaxHp: actor.maxHp,
       attackerEmberStacks: emberStacks,
       offenseBp,
@@ -849,7 +1095,7 @@ function estimateSkillStrike(
   };
 }
 
-function buildCastableSkillCandidates(
+export function buildCastableSkillCandidates(
   state: RunState,
   battle: BattleState,
   actor: CreatureInstance,
@@ -862,9 +1108,20 @@ function buildCastableSkillCandidates(
     battle.triggeredOnceKeys !== undefined && battle.triggeredOnceKeys.length > 0
       ? new Set(battle.triggeredOnceKeys)
       : undefined;
+  const hasLivingFront = battle.enemies.some(
+    (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'front',
+  );
+  const precomputedSynergy = evaluateActiveRelicSynergyBonuses(state);
 
   if (actor.skillIds.length === 0) {
-    const mod = resolveAttackerModifiers(state, actor, actor.element, triggeredOnceSet);
+    const mod = resolveAttackerModifiers(
+      state,
+      actor,
+      actor.element,
+      triggeredOnceSet,
+      precomputedSynergy,
+    );
+    const basicRowBp = resolveRowWeightBp(primaryEnemy.row, 'enemy_active', undefined, hasLivingFront);
     const strike = estimateSkillStrike(
       actor,
       primaryEnemy,
@@ -872,6 +1129,8 @@ function buildCastableSkillCandidates(
       mod.offenseBp,
       mod.detonateOffenseBp,
       DEFAULT_SKILL_POWER,
+      basicRowBp,
+      mod.selfHpCostDeltaBp,
     );
     candidates.push({
       skillIndex: 0,
@@ -880,6 +1139,11 @@ function buildCastableSkillCandidates(
       targetUid: primaryEnemy.uid,
       estDamage: strike.totalDamage,
       estHpDamage: strike.hpDamage,
+      primaryEstDamage: strike.totalDamage,
+      primaryEstHpDamage: strike.hpDamage,
+      primaryBreaksShield: strike.breaksShield,
+      primaryIsLethal: strike.isLethal,
+      killCount: strike.isLethal ? 1 : 0,
       weaknessGain: 0,
       statusSetupScore: 0,
       breaksShield: strike.breaksShield,
@@ -894,6 +1158,26 @@ function buildCastableSkillCandidates(
     return candidates;
   }
 
+  let passiveBreakWeakness = 0;
+  for (const pid of actor.skillIds) {
+    const pDef = SKILL_BY_ID.get(pid);
+    if (pDef?.trigger !== 'on_break' || pDef.effects === undefined) {
+      continue;
+    }
+    for (const peff of pDef.effects) {
+      if (
+        peff.kind === 'apply_status' &&
+        peff.statusId === 'weakness' &&
+        peff.target !== 'self' &&
+        peff.target !== 'ally_all'
+      ) {
+        passiveBreakWeakness += Math.max(0, Math.floor(peff.stacks));
+      }
+    }
+  }
+
+  const attackerModByElement = new Map<Element, ReturnType<typeof resolveAttackerModifiers>>();
+
   for (let idx = 0; idx < actor.skillIds.length; idx += 1) {
     const skillId = actor.skillIds[idx];
     if (skillId === undefined) {
@@ -901,13 +1185,26 @@ function buildCastableSkillCandidates(
     }
     const skillDef = SKILL_BY_ID.get(skillId);
     const element = skillDef?.element ?? actor.element;
-    const attackerMod = resolveAttackerModifiers(state, actor, element, triggeredOnceSet);
+    let attackerMod = attackerModByElement.get(element);
+    if (attackerMod === undefined) {
+      attackerMod = resolveAttackerModifiers(
+        state,
+        actor,
+        element,
+        triggeredOnceSet,
+        precomputedSynergy,
+      );
+      attackerModByElement.set(element, attackerMod);
+    }
 
     const targetIndices =
       skillDef !== undefined
         ? resolveTargetIndices(battle.enemies, skillDef.target, skillDef.rowTarget, primaryEnemyIndex)
         : [primaryEnemyIndex];
-    const resolvedTargetIdx = targetIndices[0] ?? primaryEnemyIndex;
+    const resolvedTargetIdx =
+      skillDef?.target === 'enemy_all' && targetIndices.includes(primaryEnemyIndex)
+        ? primaryEnemyIndex
+        : (targetIndices[0] ?? primaryEnemyIndex);
     const resolvedTarget = battle.enemies[resolvedTargetIdx] ?? primaryEnemy;
 
     if (skillDef !== undefined) {
@@ -936,10 +1233,8 @@ function buildCastableSkillCandidates(
         }
       }
       if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
-        const baseHpCostBp = Math.max(0, Math.min(10000, Math.floor(skillDef.cost.amount)));
-        const baseHpCost = Math.max(1, Math.floor((actor.maxHp * baseHpCostBp) / 10000));
-        const hpCost = adjustHpCost(baseHpCost, attackerMod.selfHpCostDeltaBp);
-        if (actor.hp <= hpCost) {
+        const hpCost = computeSkillHpCost(actor, skillDef, attackerMod.selfHpCostDeltaBp);
+        if (hpCost > 0 && actor.hp <= hpCost) {
           continue;
         }
       }
@@ -985,56 +1280,70 @@ function buildCastableSkillCandidates(
       skillWeakness = 1;
     }
 
-    let passiveBreakWeakness = 0;
-    for (const pid of actor.skillIds) {
-      const pDef = SKILL_BY_ID.get(pid);
-      if (pDef?.trigger !== 'on_break' || pDef.effects === undefined) {
-        continue;
-      }
-      for (const peff of pDef.effects) {
-        if (
-          peff.kind === 'apply_status' &&
-          peff.statusId === 'weakness' &&
-          peff.target !== 'self' &&
-          peff.target !== 'ally_all'
-        ) {
-          passiveBreakWeakness += Math.max(0, Math.floor(peff.stacks));
+    let estDamage = 0;
+    let estHpDamage = 0;
+    let primaryEstDamage = 0;
+    let primaryEstHpDamage = 0;
+    let primaryBreaksShield = false;
+    let primaryIsLethal = false;
+    let breaksShield = false;
+    let killCount = 0;
+    if (!isNonDamage) {
+      const skillTargetKind: SkillTarget = skillDef?.target ?? 'enemy_active';
+      const strikeIndices =
+        skillTargetKind === 'enemy_all' ? targetIndices : [resolvedTargetIdx];
+      for (const tIdx of strikeIndices) {
+        const strikeTarget = battle.enemies[tIdx];
+        if (strikeTarget === undefined || strikeTarget.hp <= 0) {
+          continue;
+        }
+        const rowBp = resolveRowWeightBp(
+          strikeTarget.row,
+          skillTargetKind,
+          skillDef?.rowTarget,
+          hasLivingFront,
+        );
+        const strike = estimateSkillStrike(
+          actor,
+          strikeTarget,
+          skillDef,
+          attackerMod.offenseBp,
+          attackerMod.detonateOffenseBp,
+          power,
+          rowBp,
+          attackerMod.selfHpCostDeltaBp,
+        );
+        estDamage += strike.totalDamage;
+        estHpDamage += strike.hpDamage;
+        if (strike.breaksShield) {
+          breaksShield = true;
+        }
+        if (strike.isLethal) {
+          killCount += 1;
+        }
+        if (tIdx === resolvedTargetIdx) {
+          primaryEstDamage = strike.totalDamage;
+          primaryEstHpDamage = strike.hpDamage;
+          primaryBreaksShield = strike.breaksShield;
+          primaryIsLethal = strike.isLethal;
         }
       }
     }
-
-    let estDamage = 0;
-    let estHpDamage = 0;
-    let breaksShield = false;
-    let isLethal = false;
-    if (!isNonDamage) {
-      const strike = estimateSkillStrike(
-        actor,
-        resolvedTarget,
-        skillDef,
-        attackerMod.offenseBp,
-        attackerMod.detonateOffenseBp,
-        power,
-      );
-      estDamage = strike.totalDamage;
-      estHpDamage = strike.hpDamage;
-      breaksShield = strike.breaksShield;
-      isLethal = strike.isLethal;
-    }
+    const isLethal = killCount > 0;
 
     const explicitWeakness =
       skillWeakness + (skillWeakness > 0 ? attackerMod.weaknessStatusBonus : 0);
-    const breakWeakness = breaksShield
+    const breakWeakness = primaryBreaksShield
       ? attackerMod.breakWeaknessBonus +
         passiveBreakWeakness +
         (passiveBreakWeakness > 0 ? attackerMod.weaknessStatusBonus : 0)
       : 0;
     const onceWeakness =
-      skillWeakness > 0 || (breaksShield && passiveBreakWeakness > 0)
+      skillWeakness > 0 || (primaryBreaksShield && passiveBreakWeakness > 0)
         ? attackerMod.onceWeaknessStatusBonus
         : 0;
     const rawWeakness = explicitWeakness + breakWeakness + onceWeakness;
-    const weaknessGain = isLethal
+    const weaknessGain = primaryIsLethal
       ? 0
       : Math.min(Math.max(0, MAX_WEAKNESS_STACKS - resolvedTarget.weakness), rawWeakness);
 
@@ -1081,6 +1390,11 @@ function buildCastableSkillCandidates(
       targetUid: resolvedTarget.uid,
       estDamage,
       estHpDamage,
+      primaryEstDamage,
+      primaryEstHpDamage,
+      primaryBreaksShield,
+      primaryIsLethal,
+      killCount,
       weaknessGain,
       statusSetupScore,
       breaksShield,
@@ -1098,11 +1412,17 @@ function buildCastableSkillCandidates(
 }
 
 function createBfsScratch(initialCells: number): BfsScratch {
-  const safeCells = Math.max(1, initialCells);
+  const safeCells =
+    typeof initialCells === 'number' && Number.isFinite(initialCells)
+      ? Math.max(1, Math.min(MAX_BFS_CELLS, Math.floor(initialCells)))
+      : 1;
   return {
     dist: new Int32Array(safeCells),
     firstDir: new Int8Array(safeCells),
     queue: new Int32Array(safeCells),
+    blockedStamp: new Int32Array(safeCells),
+    stampCounter: 0,
+    valid: false,
   };
 }
 
@@ -1111,14 +1431,31 @@ function runBfsFromPlayer(
   scratch: BfsScratch,
   avoidEncounters = false,
   avoidTraps = false,
-): void {
-  const width = floor.width;
-  const height = floor.height;
+): boolean {
+  scratch.valid = false;
+  if (floor == null || typeof floor !== 'object') {
+    return false;
+  }
+  const width =
+    typeof floor.width === 'number' && Number.isFinite(floor.width) ? Math.floor(floor.width) : 0;
+  const height =
+    typeof floor.height === 'number' && Number.isFinite(floor.height) ? Math.floor(floor.height) : 0;
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
   const total = width * height;
+  if (!Number.isSafeInteger(total) || total <= 0 || total > MAX_BFS_CELLS) {
+    return false;
+  }
+  if (!Array.isArray(floor.tiles) || floor.playerPos == null || typeof floor.playerPos !== 'object') {
+    return false;
+  }
   if (scratch.dist.length < total) {
     scratch.dist = new Int32Array(total);
     scratch.firstDir = new Int8Array(total);
     scratch.queue = new Int32Array(total);
+    scratch.blockedStamp = new Int32Array(total);
+    scratch.stampCounter = 0;
   }
 
   const dist = scratch.dist;
@@ -1127,43 +1464,81 @@ function runBfsFromPlayer(
   dist.fill(-1, 0, total);
   firstDir.fill(-1, 0, total);
 
-  const startX = floor.playerPos.x;
-  const startY = floor.playerPos.y;
+  const startX =
+    typeof floor.playerPos.x === 'number' && Number.isFinite(floor.playerPos.x)
+      ? Math.floor(floor.playerPos.x)
+      : -1;
+  const startY =
+    typeof floor.playerPos.y === 'number' && Number.isFinite(floor.playerPos.y)
+      ? Math.floor(floor.playerPos.y)
+      : -1;
   if (startX < 0 || startX >= width || startY < 0 || startY >= height) {
-    return;
+    return false;
   }
   const startIdx = startY * width + startX;
   if (floor.tiles[startIdx] === undefined || floor.tiles[startIdx] === 'wall') {
-    return;
+    return false;
   }
 
-  let blocked: Set<number> | null = null;
+  let activeBlockedStamp = 0;
   if (avoidEncounters || avoidTraps) {
-    blocked = new Set<number>();
-    if (avoidEncounters) {
+    if (scratch.stampCounter >= 0x7fffffff) {
+      scratch.blockedStamp.fill(0);
+      scratch.stampCounter = 0;
+    }
+    scratch.stampCounter += 1;
+    activeBlockedStamp = scratch.stampCounter;
+    const blockedStamp = scratch.blockedStamp;
+
+    if (avoidEncounters && Array.isArray(floor.encounters)) {
       for (const enc of floor.encounters) {
-        if (enc.resolved) {
+        if (enc == null || enc.resolved || enc.pos == null) {
           continue;
         }
-        const idx = enc.pos.y * width + enc.pos.x;
+        const ex = enc.pos.x;
+        const ey = enc.pos.y;
+        if (
+          !Number.isInteger(ex) ||
+          !Number.isInteger(ey) ||
+          ex < 0 ||
+          ex >= width ||
+          ey < 0 ||
+          ey >= height
+        ) {
+          continue;
+        }
+        const idx = ey * width + ex;
         if (idx !== startIdx) {
-          blocked.add(idx);
+          blockedStamp[idx] = activeBlockedStamp;
         }
       }
     }
-    if (avoidTraps && floor.traps !== undefined) {
+    if (avoidTraps && Array.isArray(floor.traps)) {
       for (const trap of floor.traps) {
-        if (trap.triggered || trap.disarmed) {
+        if (trap == null || trap.triggered || trap.disarmed || trap.pos == null) {
           continue;
         }
-        const idx = trap.pos.y * width + trap.pos.x;
+        const tx = trap.pos.x;
+        const ty = trap.pos.y;
+        if (
+          !Number.isInteger(tx) ||
+          !Number.isInteger(ty) ||
+          tx < 0 ||
+          tx >= width ||
+          ty < 0 ||
+          ty >= height
+        ) {
+          continue;
+        }
+        const idx = ty * width + tx;
         if (idx !== startIdx) {
-          blocked.add(idx);
+          blockedStamp[idx] = activeBlockedStamp;
         }
       }
     }
   }
 
+  const blockedStamp = scratch.blockedStamp;
   let head = 0;
   let tail = 0;
   dist[startIdx] = 0;
@@ -1195,7 +1570,7 @@ function runBfsFromPlayer(
       if (tile === undefined || tile === 'wall') {
         continue;
       }
-      if (blocked !== null && blocked.has(nIdx)) {
+      if (activeBlockedStamp !== 0 && blockedStamp[nIdx] === activeBlockedStamp) {
         continue;
       }
       dist[nIdx] = curDist + 1;
@@ -1204,13 +1579,34 @@ function runBfsFromPlayer(
       tail += 1;
     }
   }
+  scratch.valid = true;
+  return true;
 }
 
 function getBfsDistance(floor: DungeonFloor, scratch: BfsScratch, pos: Point): number {
-  if (pos.x < 0 || pos.x >= floor.width || pos.y < 0 || pos.y >= floor.height) {
+  if (
+    !scratch.valid ||
+    floor == null ||
+    pos == null ||
+    !Number.isInteger(floor.width) ||
+    !Number.isInteger(floor.height) ||
+    floor.width <= 0 ||
+    floor.height <= 0 ||
+    floor.width * floor.height > MAX_BFS_CELLS ||
+    !Number.isInteger(pos.x) ||
+    !Number.isInteger(pos.y) ||
+    pos.x < 0 ||
+    pos.x >= floor.width ||
+    pos.y < 0 ||
+    pos.y >= floor.height
+  ) {
     return -1;
   }
-  return scratch.dist[pos.y * floor.width + pos.x] ?? -1;
+  const idx = pos.y * floor.width + pos.x;
+  if (idx < 0 || idx >= scratch.dist.length) {
+    return -1;
+  }
+  return scratch.dist[idx] ?? -1;
 }
 
 function getBfsFirstDirection(
@@ -1218,10 +1614,29 @@ function getBfsFirstDirection(
   scratch: BfsScratch,
   pos: Point,
 ): Direction | null {
-  if (pos.x < 0 || pos.x >= floor.width || pos.y < 0 || pos.y >= floor.height) {
+  if (
+    !scratch.valid ||
+    floor == null ||
+    pos == null ||
+    !Number.isInteger(floor.width) ||
+    !Number.isInteger(floor.height) ||
+    floor.width <= 0 ||
+    floor.height <= 0 ||
+    floor.width * floor.height > MAX_BFS_CELLS ||
+    !Number.isInteger(pos.x) ||
+    !Number.isInteger(pos.y) ||
+    pos.x < 0 ||
+    pos.x >= floor.width ||
+    pos.y < 0 ||
+    pos.y >= floor.height
+  ) {
     return null;
   }
-  const dirCode = scratch.firstDir[pos.y * floor.width + pos.x] ?? -1;
+  const idx = pos.y * floor.width + pos.x;
+  if (idx < 0 || idx >= scratch.firstDir.length) {
+    return null;
+  }
+  const dirCode = scratch.firstDir[idx] ?? -1;
   if (dirCode < 0 || dirCode >= DIRECTIONS.length) {
     return null;
   }
@@ -1234,13 +1649,13 @@ function findNearestNode<T extends { readonly id: string; readonly pos: Point }>
   nodes: readonly T[] | undefined,
   predicate: (node: T) => boolean,
 ): { readonly node: T; readonly distance: number } | null {
-  if (nodes === undefined || nodes.length === 0) {
+  if (!Array.isArray(nodes) || nodes.length === 0) {
     return null;
   }
   let best: T | null = null;
   let bestDist = Number.POSITIVE_INFINITY;
   for (const node of nodes) {
-    if (!predicate(node)) {
+    if (node == null || node.pos == null || !predicate(node)) {
       continue;
     }
     const d = getBfsDistance(floor, scratch, node.pos);
@@ -1256,10 +1671,14 @@ function findNearestNode<T extends { readonly id: string; readonly pos: Point }>
 }
 
 function computePartyAverageHpRatio(state: RunState): number {
+  const members = state?.party?.members;
+  if (!Array.isArray(members)) {
+    return 0;
+  }
   let sum = 0;
   let count = 0;
-  for (const m of state.party.members) {
-    if (m.maxHp > 0) {
+  for (const m of members) {
+    if (m != null && m.maxHp > 0) {
       sum += Math.max(0, m.hp) / m.maxHp;
       count += 1;
     }
@@ -1268,12 +1687,20 @@ function computePartyAverageHpRatio(state: RunState): number {
 }
 
 function hasAnyFaintedMember(state: RunState): boolean {
-  return state.party.members.some((m) => m.hp <= 0);
+  const members = state?.party?.members;
+  if (!Array.isArray(members)) {
+    return false;
+  }
+  return members.some((m) => m != null && m.hp <= 0);
 }
 
 function partyNeedsRecovery(state: RunState, thresholdPct = 80): boolean {
-  return state.party.members.some(
-    (m) => m.hp <= 0 || (m.maxHp > 0 && m.hp * 100 < m.maxHp * thresholdPct),
+  const members = state?.party?.members;
+  if (!Array.isArray(members)) {
+    return false;
+  }
+  return members.some(
+    (m) => m != null && (m.hp <= 0 || (m.maxHp > 0 && m.hp * 100 < m.maxHp * thresholdPct)),
   );
 }
 
@@ -1292,14 +1719,16 @@ function scoreOfferedRelic(relicId: string, state: RunState, preferPact: boolean
     score += 90;
   }
   const ownedTags = new Set<string>();
-  for (const owned of state.relics) {
-    if (!owned.active) {
-      continue;
-    }
-    const ownedDef = RELIC_BY_ID.get(owned.id);
-    if (ownedDef !== undefined) {
-      for (const tag of ownedDef.synergyTags) {
-        ownedTags.add(tag);
+  if (Array.isArray(state.relics)) {
+    for (const owned of state.relics) {
+      if (owned == null || !owned.active) {
+        continue;
+      }
+      const ownedDef = RELIC_BY_ID.get(owned.id);
+      if (ownedDef !== undefined) {
+        for (const tag of ownedDef.synergyTags) {
+          ownedTags.add(tag);
+        }
       }
     }
   }
@@ -1364,7 +1793,9 @@ function choosePendingPromptInput(
   archetype: NoviceArchetypeId,
 ): SimInput | null {
   if (state.pendingBattleReward !== undefined && state.pendingBattleReward !== null) {
-    const ids = state.pendingBattleReward.relicIds;
+    const ids = Array.isArray(state.pendingBattleReward.relicIds)
+      ? state.pendingBattleReward.relicIds
+      : [];
     if (ids.length === 0) {
       return { type: 'choose_reward', optionIndex: -1 };
     }
@@ -1376,7 +1807,9 @@ function choosePendingPromptInput(
   }
 
   if (state.pendingShrineOffer !== undefined && state.pendingShrineOffer !== null) {
-    const ids = state.pendingShrineOffer.relicIds;
+    const ids = Array.isArray(state.pendingShrineOffer.relicIds)
+      ? state.pendingShrineOffer.relicIds
+      : [];
     if (archetype === 'blind_j' || ids.length === 0) {
       return { type: 'choose_reward', optionIndex: -1 };
     }
@@ -1436,11 +1869,15 @@ function choosePendingPromptInput(
 }
 
 function findEmergencyLivingMemberIndex(state: RunState): number {
-  const active = state.party.members[state.party.activeIndex];
-  if (active !== undefined && active.hp > 0) {
+  const members = state?.party?.members;
+  if (!Array.isArray(members)) {
     return -1;
   }
-  return state.party.members.findIndex((m) => m.hp > 0);
+  const active = members[state.party.activeIndex];
+  if (active != null && active.hp > 0) {
+    return -1;
+  }
+  return members.findIndex((m) => m != null && m.hp > 0);
 }
 
 function chooseExploreDecision(
@@ -1460,9 +1897,12 @@ function chooseExploreDecision(
   }
 
   const floor = state.dungeon;
+  if (floor == null || typeof floor !== 'object' || floor.playerPos == null || typeof floor.playerPos !== 'object') {
+    return { input: { type: 'wait' }, isManualSwitch: false };
+  }
 
   if (archetype === 'blind_j') {
-    if (floor.stairsUnlocked) {
+    if (floor.stairsUnlocked && floor.stairsPos != null) {
       if (floor.playerPos.x === floor.stairsPos.x && floor.playerPos.y === floor.stairsPos.y) {
         return { input: { type: 'descend' }, isManualSwitch: false };
       }
@@ -1488,7 +1928,7 @@ function chooseExploreDecision(
 
   // Explorer & Guided: switch out low-HP active member before entering next room/encounter
   const active = state.party.members[state.party.activeIndex];
-  if (active !== undefined && active.maxHp > 0 && active.hp * 100 < active.maxHp * 45) {
+  if (active != null && active.maxHp > 0 && active.hp * 100 < active.maxHp * 45) {
     let bestIdx = -1;
     let bestRatio = active.hp / active.maxHp;
     for (let i = 0; i < state.party.members.length; i += 1) {
@@ -1496,7 +1936,7 @@ function chooseExploreDecision(
         continue;
       }
       const bench = state.party.members[i];
-      if (bench === undefined || bench.hp <= 0 || bench.maxHp <= 0) {
+      if (bench == null || bench.hp <= 0 || bench.maxHp <= 0) {
         continue;
       }
       const ratio = bench.hp / bench.maxHp;
@@ -1520,7 +1960,9 @@ function chooseExploreDecision(
     avoidEnc: boolean,
     avoidTrap: boolean,
   ): Direction | null => {
-    runBfsFromPlayer(floor, scratch, avoidEnc, avoidTrap);
+    if (!runBfsFromPlayer(floor, scratch, avoidEnc, avoidTrap)) {
+      return null;
+    }
 
     const secret = findNearestNode<SecretRoomNode>(
       floor,
@@ -1586,7 +2028,7 @@ function chooseExploreDecision(
       altar !== null &&
       floorExploreSteps <= 80 &&
       healthyEnoughForRisk &&
-      active !== undefined &&
+      active != null &&
       active.maxHp > 0 &&
       active.hp * 100 >= active.maxHp * 85
     ) {
@@ -1599,25 +2041,46 @@ function chooseExploreDecision(
     return null;
   };
 
+  let cachedSafeStairsDir: Direction | null | undefined;
+  let cachedDirectStairsDir: Direction | null | undefined;
+  let hasDirectBfs = false;
+
   if (preferSafePass) {
     const safeGoalDir = tryGoalOnBfs(true, true);
     if (safeGoalDir !== null) {
       return { input: { type: 'move', dir: safeGoalDir }, isManualSwitch: false };
     }
+    if (floor.stairsUnlocked && floor.stairsPos != null) {
+      cachedSafeStairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
+    }
   }
 
-  const directGoalDir = tryGoalOnBfs(false, archetype === 'guided_pact_and_switch' && allowSafePath);
+  const directAvoidTraps = archetype === 'guided_pact_and_switch' && allowSafePath;
+  const directGoalDir = tryGoalOnBfs(false, directAvoidTraps);
   if (directGoalDir !== null) {
     return { input: { type: 'move', dir: directGoalDir }, isManualSwitch: false };
   }
 
-  runBfsFromPlayer(floor, scratch, false, false);
+  if (!directAvoidTraps) {
+    // scratch already holds the exact (false, false) BFS from directGoalDir pass.
+    hasDirectBfs = true;
+    if (floor.stairsUnlocked && floor.stairsPos != null) {
+      cachedDirectStairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
+    }
+  }
+
+  if (!hasDirectBfs) {
+    runBfsFromPlayer(floor, scratch, false, false);
+    if (floor.stairsUnlocked && floor.stairsPos != null) {
+      cachedDirectStairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
+    }
+  }
 
   // Guided Track A Floor 1: seek a common (non-elite, non-boss) encounter to practice the guided pact loop
   if (
     archetype === 'guided_pact_and_switch' &&
     state.floor === 1 &&
-    state.stats.pactsAttempted === 0 &&
+    (state.stats?.pactsAttempted ?? 0) === 0 &&
     floorExploreSteps <= 90
   ) {
     const practiceEnc =
@@ -1669,8 +2132,9 @@ function chooseExploreDecision(
     floorExploreSteps <= 75 &&
     healthyEnoughForRisk
   ) {
+    const relicCount = Array.isArray(state.relics) ? state.relics.length : 0;
     const eliteEnc =
-      state.relics.length >= 1 && state.floor !== 3
+      relicCount >= 1 && state.floor !== 3
         ? findNearestNode<EncounterNode>(
             floor,
             scratch,
@@ -1684,6 +2148,7 @@ function chooseExploreDecision(
         return { input: { type: 'move', dir }, isManualSwitch: false };
       }
     }
+    const codexEntries = state.codex?.entries;
     const unpactedEnc =
       state.floor <= 2
         ? findNearestNode<EncounterNode>(
@@ -1693,7 +2158,7 @@ function chooseExploreDecision(
             (e) =>
               !e.resolved &&
               e.tier === 'common' &&
-              (state.codex.entries[e.speciesId]?.pactedCount ?? 0) === 0,
+              (codexEntries?.[e.speciesId]?.pactedCount ?? 0) === 0,
           )
         : null;
     if (unpactedEnc !== null && unpactedEnc.distance <= 10) {
@@ -1704,19 +2169,17 @@ function chooseExploreDecision(
     }
   }
 
-  if (floor.stairsUnlocked) {
+  if (floor.stairsUnlocked && floor.stairsPos != null) {
     if (floor.playerPos.x === floor.stairsPos.x && floor.playerPos.y === floor.stairsPos.y) {
       return { input: { type: 'descend' }, isManualSwitch: false };
     }
-    if (preferSafePass) {
-      runBfsFromPlayer(floor, scratch, true, true);
-      const safeStairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
-      if (safeStairsDir !== null) {
-        return { input: { type: 'move', dir: safeStairsDir }, isManualSwitch: false };
-      }
-      runBfsFromPlayer(floor, scratch, false, false);
+    if (preferSafePass && cachedSafeStairsDir !== undefined && cachedSafeStairsDir !== null) {
+      return { input: { type: 'move', dir: cachedSafeStairsDir }, isManualSwitch: false };
     }
-    const stairsDir = getBfsFirstDirection(floor, scratch, floor.stairsPos);
+    const stairsDir =
+      cachedDirectStairsDir !== undefined
+        ? cachedDirectStairsDir
+        : getBfsFirstDirection(floor, scratch, floor.stairsPos);
     if (stairsDir !== null) {
       return { input: { type: 'move', dir: stairsDir }, isManualSwitch: false };
     }
@@ -1740,8 +2203,29 @@ export function selectExploreStepInput(
   archetype: NoviceArchetypeId,
   floorExploreSteps = 1,
 ): { readonly input: SimInput; readonly isManualSwitch: boolean } {
+  if (
+    state == null ||
+    typeof state !== 'object' ||
+    Array.isArray(state) ||
+    state.dungeon == null ||
+    typeof state.dungeon !== 'object' ||
+    state.party == null ||
+    typeof state.party !== 'object' ||
+    !Array.isArray(state.party.members)
+  ) {
+    return { input: { type: 'wait' }, isManualSwitch: false };
+  }
   const safeArchetype = normalizeArchetypeId(archetype);
-  const scratch = createBfsScratch(state.dungeon.width * state.dungeon.height);
+  const rawW =
+    typeof state.dungeon.width === 'number' && Number.isFinite(state.dungeon.width)
+      ? Math.max(0, Math.floor(state.dungeon.width))
+      : 0;
+  const rawH =
+    typeof state.dungeon.height === 'number' && Number.isFinite(state.dungeon.height)
+      ? Math.max(0, Math.floor(state.dungeon.height))
+      : 0;
+  const initialCells = rawW > 0 && rawH > 0 ? Math.min(MAX_BFS_CELLS, rawW * rawH) : 1;
+  const scratch = createBfsScratch(initialCells);
   const safeSteps =
     typeof floorExploreSteps === 'number' && Number.isFinite(floorExploreSteps)
       ? Math.max(0, Math.floor(floorExploreSteps))
@@ -1807,7 +2291,7 @@ function findWeaknessBenchAllyIndex(
       primaryEnemy,
     );
     const weaknessSkills = allyCandidates.filter(
-      (c) => c.weaknessGain > 0 && c.targetUid === primaryEnemy.uid && !c.isLethal,
+      (c) => c.weaknessGain > 0 && c.targetUid === primaryEnemy.uid && !c.primaryIsLethal,
     );
     if (weaknessSkills.length === 0) {
       continue;
@@ -1846,14 +2330,14 @@ function wouldAdvanceBondCondition(
   battle: BattleState,
   primaryEnemy: CreatureInstance,
 ): boolean {
-  if (candidate.isLethal || candidate.targetUid !== primaryEnemy.uid) {
+  if (candidate.primaryIsLethal || candidate.targetUid !== primaryEnemy.uid) {
     return false;
   }
   const cond = battle.pactFactors.bondCondition;
   if (cond === null || battle.pactFactors.conditionMet) {
     return false;
   }
-  if (cond.kind === 'shield_broken' && candidate.breaksShield) {
+  if (cond.kind === 'shield_broken' && candidate.primaryBreaksShield) {
     return true;
   }
   if (cond.kind === 'min_weakness' && candidate.weaknessGain > 0) {
@@ -1864,7 +2348,7 @@ function wouldAdvanceBondCondition(
   }
   if (cond.kind === 'hp_below_pct') {
     const threshold = cond.value ?? 50;
-    const hpAfter = primaryEnemy.hp - candidate.estHpDamage;
+    const hpAfter = primaryEnemy.hp - candidate.primaryEstHpDamage;
     if (hpAfter > 0 && hpAfter * 100 < primaryEnemy.maxHp * threshold) {
       return true;
     }
@@ -1872,7 +2356,7 @@ function wouldAdvanceBondCondition(
   return false;
 }
 
-function chooseBattleDecision(
+export function chooseBattleDecision(
   state: RunState,
   battle: BattleState,
   archetype: NoviceArchetypeId,
@@ -1976,7 +2460,7 @@ function chooseBattleDecision(
         for (const c of allCandidates) {
           const advancesCond = wouldAdvanceBondCondition(c, battle, primaryEnemy);
           const addsWeaknessToPrimary =
-            c.weaknessGain > 0 && c.targetUid === primaryEnemy.uid && !c.isLethal;
+            c.weaknessGain > 0 && c.targetUid === primaryEnemy.uid && !c.primaryIsLethal;
           if (!advancesCond && !addsWeaknessToPrimary) {
             continue;
           }
@@ -1984,7 +2468,7 @@ function chooseBattleDecision(
             (advancesCond ? 6000 : 0) +
             (c.isNonDamage ? 2500 : 0) +
             c.weaknessGain * 1200 +
-            (c.breaksShield ? 1000 : 0) +
+            (c.primaryBreaksShield ? 1000 : 0) +
             c.estDamage;
           if (score > bestSetupScore) {
             bestSetupScore = score;
@@ -2164,8 +2648,11 @@ function chooseBattleDecision(
     }
     if (
       bestLethal === null ||
-      c.estDamage > bestLethal.estDamage ||
-      (c.estDamage === bestLethal.estDamage && c.skillIndex < bestLethal.skillIndex)
+      c.killCount > bestLethal.killCount ||
+      (c.killCount === bestLethal.killCount && c.estDamage > bestLethal.estDamage) ||
+      (c.killCount === bestLethal.killCount &&
+        c.estDamage === bestLethal.estDamage &&
+        c.skillIndex < bestLethal.skillIndex)
     ) {
       bestLethal = c;
     }
@@ -2309,20 +2796,32 @@ export function didManualSwitchExecute(
 
 export function didActiveSkillExecute(
   events: readonly SimEvent[] | null | undefined,
-  prevActiveUid: string | null,
+  prevActiveUid: string | null | undefined,
   enemyUids?: ReadonlySet<string>,
 ): boolean {
-  if (!Array.isArray(events) || prevActiveUid === null || prevActiveUid.length === 0) {
+  if (
+    !Array.isArray(events) ||
+    events.length === 0 ||
+    typeof prevActiveUid !== 'string' ||
+    prevActiveUid.length === 0
+  ) {
     return false;
   }
   if (events.some((ev) => ev != null && ev.type === 'action_ignored')) {
     return false;
   }
+  const isEnemyTarget = (uid: unknown): boolean =>
+    typeof uid === 'string' &&
+    uid.length > 0 &&
+    (enemyUids !== undefined ? enemyUids.has(uid) : uid !== prevActiveUid);
   let actedBeforeFaint = false;
+  let sawEnemyAttack = false;
+  let hasValidEvent = false;
   for (const ev of events) {
-    if (ev == null) {
+    if (ev == null || typeof ev !== 'object') {
       continue;
     }
+    hasValidEvent = true;
     if (
       ev.type === 'unit_fainted' &&
       ev.side === 'player' &&
@@ -2330,6 +2829,8 @@ export function didActiveSkillExecute(
     ) {
       return actedBeforeFaint;
     }
+    const evType = (ev as { readonly type?: unknown }).type;
+    const rawTargetUid = (ev as { readonly targetUid?: unknown }).targetUid;
     if (
       ((ev.type === 'attack_resolved' ||
         ev.type === 'attack_missed' ||
@@ -2338,13 +2839,48 @@ export function didActiveSkillExecute(
       (ev.type === 'status_damage' &&
         ev.statusId === 'ember_recoil' &&
         ev.targetUid === prevActiveUid) ||
-      (ev.type === 'weakness_applied' &&
-        (enemyUids !== undefined ? enemyUids.has(ev.targetUid) : ev.targetUid !== prevActiveUid))
+      (ev.type === 'weakness_applied' && isEnemyTarget(ev.targetUid)) ||
+      (!sawEnemyAttack &&
+        ((ev.type === 'status_applied' && isEnemyTarget(ev.targetUid)) ||
+          (ev.type === 'shield_broken' && isEnemyTarget(ev.targetUid)) ||
+          (evType === 'hostility_changed' &&
+            (rawTargetUid === undefined || isEnemyTarget(rawTargetUid)))))
     ) {
       actedBeforeFaint = true;
     }
+    if (
+      ((ev.type === 'attack_resolved' || ev.type === 'attack_missed') &&
+        ev.actorUid !== prevActiveUid &&
+        (enemyUids === undefined || enemyUids.has(ev.actorUid))) ||
+      (ev.type === 'boss_ultimate_unleashed' &&
+        (enemyUids === undefined || enemyUids.has(ev.bossUid)))
+    ) {
+      sawEnemyAttack = true;
+    }
   }
-  return true;
+  return hasValidEvent;
+}
+
+export function applyBattleSwitchTrackingUpdate(
+  tracking: BattleSwitchTrackingState,
+  decision: {
+    readonly isManualSwitch: boolean;
+    readonly didPactSwitch: boolean;
+    readonly didStalemateSwitch: boolean;
+  },
+  battleTurn: number,
+  manualSwitchExecuted: boolean,
+): BattleSwitchTrackingState {
+  if (!manualSwitchExecuted) {
+    return tracking;
+  }
+  return {
+    switchedInCurrentBattle: tracking.switchedInCurrentBattle || decision.isManualSwitch,
+    switchedForPactInBattle: tracking.switchedForPactInBattle || decision.didPactSwitch,
+    lastStalemateSwitchTurn: decision.didStalemateSwitch
+      ? battleTurn
+      : tracking.lastStalemateSwitchTurn,
+  };
 }
 
 export function didAchieveFiveFloorVictory(cleared: boolean, maxFloors: number): boolean {
@@ -2414,9 +2950,11 @@ export function simulateNoviceRun(
   const scratch = createBfsScratch(state.dungeon.width * state.dungeon.height);
 
   let currentBattleKey = '';
-  let switchedInCurrentBattle = false;
-  let switchedForPactInBattle = false;
-  let lastStalemateSwitchTurn = -100;
+  let battleSwitchTracking: BattleSwitchTrackingState = {
+    switchedInCurrentBattle: false,
+    switchedForPactInBattle: false,
+    lastStalemateSwitchTurn: -100,
+  };
   let minEnemyTotalHpSeen = Number.POSITIVE_INFINITY;
   let stagnantEnemyHpTurns = 0;
   let currentExploreFloor = state.floor;
@@ -2441,6 +2979,8 @@ export function simulateNoviceRun(
 
     let nextInput: SimInput;
     let isManualSwitch = false;
+    let pendingBattleDecision: BattleDecision | null = null;
+    let battleTurnAtDecision = -1;
 
     if (state.phase === 'battle' && state.battle !== null) {
       firstBattle = true;
@@ -2449,9 +2989,11 @@ export function simulateNoviceRun(
       const enemyTotalHp = state.battle.enemies.reduce((acc, e) => acc + Math.max(0, e.hp), 0);
       if (battleKey !== currentBattleKey) {
         currentBattleKey = battleKey;
-        switchedInCurrentBattle = false;
-        switchedForPactInBattle = false;
-        lastStalemateSwitchTurn = -100;
+        battleSwitchTracking = {
+          switchedInCurrentBattle: false,
+          switchedForPactInBattle: false,
+          lastStalemateSwitchTurn: -100,
+        };
         minEnemyTotalHpSeen = enemyTotalHp;
         stagnantEnemyHpTurns = 0;
       } else if (enemyTotalHp < minEnemyTotalHpSeen) {
@@ -2465,27 +3007,22 @@ export function simulateNoviceRun(
         state,
         state.battle,
         safeArchetype,
-        switchedInCurrentBattle,
-        switchedForPactInBattle,
-        lastStalemateSwitchTurn,
+        battleSwitchTracking.switchedInCurrentBattle,
+        battleSwitchTracking.switchedForPactInBattle,
+        battleSwitchTracking.lastStalemateSwitchTurn,
         stagnantEnemyHpTurns,
       );
-      if (decision.isManualSwitch) {
-        switchedInCurrentBattle = true;
-      }
-      if (decision.didPactSwitch) {
-        switchedForPactInBattle = true;
-      }
-      if (decision.didStalemateSwitch) {
-        lastStalemateSwitchTurn = state.battle.turn;
-      }
+      pendingBattleDecision = decision;
+      battleTurnAtDecision = state.battle.turn;
       nextInput = decision.input;
       isManualSwitch = decision.isManualSwitch;
     } else if (state.phase === 'explore') {
       currentBattleKey = '';
-      switchedInCurrentBattle = false;
-      switchedForPactInBattle = false;
-      lastStalemateSwitchTurn = -100;
+      battleSwitchTracking = {
+        switchedInCurrentBattle: false,
+        switchedForPactInBattle: false,
+        lastStalemateSwitchTurn: -100,
+      };
       minEnemyTotalHpSeen = Number.POSITIVE_INFINITY;
       stagnantEnemyHpTurns = 0;
       lastBattleState = null;
@@ -2523,6 +3060,7 @@ export function simulateNoviceRun(
       }
       if (fallbackInput !== null) {
         isManualSwitch = false;
+        pendingBattleDecision = null;
         nextInput = fallbackInput;
         nextState = step(state, fallbackInput, CONTENT_PACK);
       } else if (state.phase === 'reward') {
@@ -2537,7 +3075,7 @@ export function simulateNoviceRun(
     ) {
       firstSkillCast = true;
     }
-    if (
+    const manualSwitchExecuted =
       nextInput.type === 'switch_active' &&
       isManualSwitch &&
       didManualSwitchExecute(
@@ -2545,9 +3083,17 @@ export function simulateNoviceRun(
         prevActiveIndex,
         nextInput.memberIndex,
         prevActiveUid,
-      )
-    ) {
+      );
+    if (manualSwitchExecuted) {
       firstPartySwitch = true;
+      if (pendingBattleDecision !== null) {
+        battleSwitchTracking = applyBattleSwitchTrackingUpdate(
+          battleSwitchTracking,
+          pendingBattleDecision,
+          battleTurnAtDecision,
+          true,
+        );
+      }
     }
     if (
       nextState.phase === 'battle' ||
@@ -2744,10 +3290,11 @@ export function aggregateArchetypeMetrics(
     }
 
     if (
+      gameover &&
       typeof res.deathFloor === 'number' &&
       Number.isInteger(res.deathFloor) &&
       res.deathFloor >= 1 &&
-      res.deathFloor <= safeMaxFloors
+      res.deathFloor <= cappedFloor
     ) {
       floorDeaths[res.deathFloor] = (floorDeaths[res.deathFloor] ?? 0) + 1;
       const killerKey =
@@ -2842,7 +3389,15 @@ export function aggregateArchetypeMetrics(
 export function computeNoviceFunnelReportHash(
   reportBody: Omit<NoviceFunnelBenchmarkReport, 'reportHash'>,
 ): string {
-  return fnv1aHash(JSON.stringify(reportBody));
+  if (reportBody == null || typeof reportBody !== 'object') {
+    return fnv1aHash('');
+  }
+  try {
+    const serialized = JSON.stringify(reportBody);
+    return fnv1aHash(typeof serialized === 'string' ? serialized : '');
+  } catch {
+    return fnv1aHash('');
+  }
 }
 
 export function runNoviceFunnelBenchmark(
@@ -2884,36 +3439,84 @@ export function runNoviceFunnelBenchmark(
 }
 
 function formatPct(rate: number): string {
-  return `${(rate * 100).toFixed(1)}%`;
+  const safeRate = typeof rate === 'number' && Number.isFinite(rate) ? rate : 0;
+  return `${(safeRate * 100).toFixed(1)}%`;
 }
 
-function formatTopKillersInline(killers: readonly KillerSpeciesEntry[]): string {
-  if (killers.length === 0) {
+function formatFixed(value: unknown, digits: number): string {
+  const safeValue = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  return safeValue.toFixed(digits);
+}
+
+function safeNonNegInt(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.floor(value))
+    : fallback;
+}
+
+function formatTopKillersInline(killers: readonly KillerSpeciesEntry[] | null | undefined): string {
+  if (!Array.isArray(killers) || killers.length === 0) {
     return '-';
   }
-  return killers
-    .slice(0, 3)
-    .map((k) => `${k.speciesName}(\`${k.speciesId}\`)×${String(k.deaths)}`)
-    .join(', ');
+  const formatted: string[] = [];
+  for (const k of killers) {
+    if (formatted.length >= 3) {
+      break;
+    }
+    if (k == null || typeof k !== 'object') {
+      continue;
+    }
+    const speciesId =
+      typeof k.speciesId === 'string' && k.speciesId.length > 0 ? k.speciesId : 'unknown';
+    const speciesName =
+      typeof k.speciesName === 'string' && k.speciesName.length > 0 ? k.speciesName : speciesId;
+    const deaths = safeNonNegInt(k.deaths, 0);
+    formatted.push(`${speciesName}(\`${speciesId}\`)×${String(deaths)}`);
+  }
+  return formatted.length > 0 ? formatted.join(', ') : '-';
 }
 
 export function formatNoviceFunnelMarkdown(report: NoviceFunnelBenchmarkReport): string {
+  const safeReport: Partial<NoviceFunnelBenchmarkReport> =
+    report != null && typeof report === 'object' && !Array.isArray(report) ? report : {};
+  const runs = safeNonNegInt(safeReport.runs, 0);
+  const seedStart =
+    typeof safeReport.seedStart === 'number' && Number.isFinite(safeReport.seedStart)
+      ? Math.max(0, Math.trunc(safeReport.seedStart)) >>> 0
+      : 0;
+  const maxFloors = safeNonNegInt(safeReport.maxFloors, 0);
+  const maxStepsPerRun = safeNonNegInt(safeReport.maxStepsPerRun, 0);
+  const reportHash =
+    typeof safeReport.reportHash === 'string' && safeReport.reportHash.length > 0
+      ? safeReport.reportHash
+      : '00000000';
+  const starterSpeciesIds = Array.isArray(safeReport.starterSpeciesIds)
+    ? safeReport.starterSpeciesIds.filter(
+        (id): id is string => typeof id === 'string' && id.length > 0,
+      )
+    : [];
+  const archetypes = Array.isArray(safeReport.archetypes)
+    ? safeReport.archetypes.filter(
+        (row): row is ArchetypeFunnelMetrics =>
+          row != null && typeof row === 'object' && !Array.isArray(row),
+      )
+    : [];
+
   const lines: string[] = [];
-  const seedEnd =
-    report.runs > 0 ? (report.seedStart + report.runs - 1) >>> 0 : report.seedStart;
+  const seedEnd = runs > 0 ? (seedStart + runs - 1) >>> 0 : seedStart;
   const seedRangeLabel =
-    report.runs > 0
-      ? `${String(report.seedStart)}..${String(seedEnd)}`
-      : `${String(report.seedStart)} (0 runs)`;
+    runs > 0
+      ? `${String(seedStart)}..${String(seedEnd)}`
+      : `${String(seedStart)} (0 runs)`;
 
   lines.push(
-    `# Nightcodex Novice Funnel Benchmark (N=${String(report.runs)}/archetype, Default-11, MaxFloors=${String(report.maxFloors)})`,
+    `# Nightcodex Novice Funnel Benchmark (N=${String(runs)}/archetype, Default-11, MaxFloors=${String(maxFloors)})`,
   );
   lines.push('');
-  lines.push(`- **Report Hash (FNV-1a)**: \`${report.reportHash}\``);
-  lines.push(`- **Seeds**: \`${seedRangeLabel}\` | **Max Steps/Run**: ${String(report.maxStepsPerRun)}`);
+  lines.push(`- **Report Hash (FNV-1a)**: \`${reportHash}\``);
+  lines.push(`- **Seeds**: \`${seedRangeLabel}\` | **Max Steps/Run**: ${String(maxStepsPerRun)}`);
   lines.push(
-    `- **Starter Party**: ${report.starterSpeciesIds.map((id) => `${SPECIES_BY_ID.get(id)?.name ?? id}(\`${id}\`)`).join(', ')}`,
+    `- **Starter Party**: ${starterSpeciesIds.map((id) => `${SPECIES_BY_ID.get(id)?.name ?? id}(\`${id}\`)`).join(', ')}`,
   );
   lines.push('');
 
@@ -2922,9 +3525,12 @@ export function formatNoviceFunnelMarkdown(report: NoviceFunnelBenchmarkReport):
     '| Archetype | Runs | F1 Clear | F2 Clear | F3 Clear | 5F Clear | Avg Floor | Avg Wins | Avg Steps | Avg Relics | Pacts (Att/Suc, Rate) |',
   );
   lines.push('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|');
-  for (const row of report.archetypes) {
+  for (const row of archetypes) {
+    const archetypeId =
+      typeof row.archetype === 'string' && row.archetype.length > 0 ? row.archetype : 'unknown';
+    const rowRuns = safeNonNegInt(row.runs, 0);
     lines.push(
-      `| \`${row.archetype}\` | ${String(row.runs)} | ${formatPct(row.f1ClearRate)} | ${formatPct(row.f2ClearRate)} | ${formatPct(row.f3ClearRate)} | ${formatPct(row.f5ClearRate)} | ${row.avgMaxFloor.toFixed(2)} | ${row.avgBattlesWon.toFixed(2)} | ${row.avgSteps.toFixed(1)} | ${row.avgRelics.toFixed(2)} | ${row.avgPactsAttempted.toFixed(2)} / ${row.avgPactsSucceeded.toFixed(2)} (${formatPct(row.pactSuccessRate)}) |`,
+      `| \`${archetypeId}\` | ${String(rowRuns)} | ${formatPct(row.f1ClearRate)} | ${formatPct(row.f2ClearRate)} | ${formatPct(row.f3ClearRate)} | ${formatPct(row.f5ClearRate)} | ${formatFixed(row.avgMaxFloor, 2)} | ${formatFixed(row.avgBattlesWon, 2)} | ${formatFixed(row.avgSteps, 1)} | ${formatFixed(row.avgRelics, 2)} | ${formatFixed(row.avgPactsAttempted, 2)} / ${formatFixed(row.avgPactsSucceeded, 2)} (${formatPct(row.pactSuccessRate)}) |`,
     );
   }
   lines.push('');
@@ -2932,13 +3538,22 @@ export function formatNoviceFunnelMarkdown(report: NoviceFunnelBenchmarkReport):
   lines.push('## 2. Funnel Milestone Completion Rates');
   const milestoneHeader = [
     '| Milestone |',
-    ...report.archetypes.map((a) => ` \`${a.archetype}\` |`),
+    ...archetypes.map(
+      (a) =>
+        ` \`${typeof a.archetype === 'string' && a.archetype.length > 0 ? a.archetype : 'unknown'}\` |`,
+    ),
   ].join('');
-  const milestoneSep = ['|---|', ...report.archetypes.map(() => '---:|')].join('');
+  const milestoneSep = ['|---|', ...archetypes.map(() => '---:|')].join('');
   lines.push(milestoneHeader);
   lines.push(milestoneSep);
   for (const milestoneId of FUNNEL_MILESTONE_IDS) {
-    const cells = report.archetypes.map((a) => formatPct(a.milestoneRates[milestoneId]));
+    const cells = archetypes.map((a) => {
+      const rate =
+        a.milestoneRates != null && typeof a.milestoneRates === 'object'
+          ? a.milestoneRates[milestoneId]
+          : 0;
+      return formatPct(rate);
+    });
     lines.push(`| ${MILESTONE_LABELS[milestoneId]} (\`${milestoneId}\`) | ${cells.join(' | ')} |`);
   }
   lines.push('');
@@ -2948,14 +3563,21 @@ export function formatNoviceFunnelMarkdown(report: NoviceFunnelBenchmarkReport):
     '| Archetype | Floor | Entered | Deaths | Floor Mortality | Top Killer Species |',
   );
   lines.push('|---|---:|---:|---:|---:|---|');
-  for (const row of report.archetypes) {
-    for (const floorRow of row.deathsByFloor) {
+  for (const row of archetypes) {
+    const archetypeId =
+      typeof row.archetype === 'string' && row.archetype.length > 0 ? row.archetype : 'unknown';
+    const deathsByFloor = Array.isArray(row.deathsByFloor) ? row.deathsByFloor : [];
+    for (const floorRow of deathsByFloor) {
+      if (floorRow == null || typeof floorRow !== 'object') {
+        continue;
+      }
+      const floorNum = safeNonNegInt(floorRow.floor, 0);
       const floorTag =
-        floorRow.floor === 2 || floorRow.floor === 3
-          ? `**F${String(floorRow.floor)}**`
-          : `F${String(floorRow.floor)}`;
+        floorNum === 2 || floorNum === 3
+          ? `**F${String(floorNum)}**`
+          : `F${String(floorNum)}`;
       lines.push(
-        `| \`${row.archetype}\` | ${floorTag} | ${String(floorRow.enteredRuns)} | ${String(floorRow.deaths)} | ${formatPct(floorRow.floorMortalityRate)} | ${formatTopKillersInline(floorRow.topKillers)} |`,
+        `| \`${archetypeId}\` | ${floorTag} | ${String(safeNonNegInt(floorRow.enteredRuns, 0))} | ${String(safeNonNegInt(floorRow.deaths, 0))} | ${formatPct(floorRow.floorMortalityRate)} | ${formatTopKillersInline(floorRow.topKillers)} |`,
       );
     }
   }

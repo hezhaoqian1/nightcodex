@@ -845,8 +845,18 @@ const STATUS_COLOR_MAP: readonly (readonly [string, string])[] = [
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash(segments);
+    try {
+      ctx.setLineDash(segments);
+    } catch {
+      // Degrade cleanly on restricted/mock Canvas2D contexts without leaking ctx.save().
+    }
   }
+}
+
+function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
+  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+    ? clamp(ctx.globalAlpha, 0, 1)
+    : 1;
 }
 
 function measureTextWidthSafe(
@@ -3441,7 +3451,8 @@ export class BattleVfxDirector {
 
   private ensureBossVignetteCache(width: number, height: number): void {
     if (
-      typeof document === 'undefined' ||
+      typeof document !== 'object' ||
+      document === null ||
       typeof document.createElement !== 'function' ||
       !Number.isFinite(width) ||
       !Number.isFinite(height) ||
@@ -3457,10 +3468,36 @@ export class BattleVfxDirector {
     ) {
       return;
     }
-    const off = this.bossVignetteCache?.canvas ?? document.createElement('canvas');
+    const prevCache = this.bossVignetteCache;
+    let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
+    if (off === null) {
+      try {
+        off = document.createElement('canvas');
+      } catch {
+        this.bossVignetteCache = null;
+        return;
+      }
+    }
+    if (!off || typeof off.getContext !== 'function') {
+      if (off && typeof off === 'object') {
+        off.width = 0;
+        off.height = 0;
+      }
+      if (prevCache !== null && prevCache.canvas !== off) {
+        prevCache.canvas.width = 0;
+        prevCache.canvas.height = 0;
+      }
+      this.bossVignetteCache = null;
+      return;
+    }
     off.width = width;
     off.height = height;
-    const offCtx = off.getContext('2d');
+    let offCtx: CanvasRenderingContext2D | null = null;
+    try {
+      offCtx = off.getContext('2d');
+    } catch {
+      offCtx = null;
+    }
     if (offCtx && typeof offCtx.createRadialGradient === 'function') {
       const cx = width * 0.5;
       const cy = height * 0.5;
@@ -3473,6 +3510,10 @@ export class BattleVfxDirector {
       offCtx.fillStyle = grad;
       offCtx.fillRect(0, 0, width, height);
       this.bossVignetteCache = { canvas: off, w: width, h: height };
+    } else {
+      off.width = 0;
+      off.height = 0;
+      this.bossVignetteCache = null;
     }
   }
 
@@ -9112,6 +9153,7 @@ export class BattleVfxDirector {
       return;
     }
 
+    const baseAlpha = readBaseAlpha(ctx);
     const reducedStimulus = this.isReducedStimulus();
     for (let i = 0; i < this.particleCapacity; i++) {
       const p = this.particles[i];
@@ -9143,9 +9185,10 @@ export class BattleVfxDirector {
       }
 
       ctx.save();
-      ctx.globalAlpha = alpha;
+      try {
+        ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
 
-      switch (p.kind) {
+        switch (p.kind) {
         case 'diamond':
         case 'converge_spark': {
           const sc = p.kind === 'converge_spark' ? 0.65 + 0.55 * (1 - t) : 1 - 0.25 * t;
@@ -9389,11 +9432,13 @@ export class BattleVfxDirector {
           break;
         }
 
-        default:
-          assertNever(p.kind);
+          default:
+            assertNever(p.kind);
+        }
+      } finally {
+        ctx.globalAlpha = baseAlpha;
+        ctx.restore();
       }
-
-      ctx.restore();
     }
   }
 
@@ -9513,69 +9558,76 @@ export class BattleVfxDirector {
     const untypedAlphaScale = rs ? 0.68 : 1;
 
     ctx.save();
-    // Keep dashed ground telegraph ONLY for untyped fallback hits; elemental strikes use full 4-phase projectile
-    if (
-      !isValidElementId(effect.element) &&
-      t < 0.55 &&
-      Number.isFinite(effect.sourceX) &&
-      Number.isFinite(effect.sourceY)
-    ) {
-      const lineAlpha = (1 - t / 0.55) * (rm ? 0.28 : 0.44 * untypedAlphaScale);
-      ctx.strokeStyle = withAlpha(effect.color, lineAlpha);
-      ctx.lineWidth = effect.isHeavy ? 2.2 : 1.3;
-      setLineDashSafe(ctx, DASH_TELEGRAPH);
-      ctx.beginPath();
-      ctx.moveTo(effect.sourceX, effect.sourceY + 34);
-      ctx.lineTo(effect.x, effect.y + 34);
-      ctx.stroke();
-      setLineDashSafe(ctx, DASH_EMPTY);
-    }
-
-    ctx.translate(effect.x, effect.y);
-
-    switch (effect.element) {
-      case 'fire':
-        drawFireStrike(ctx, effect, t, e, alpha, elemOpts);
-        break;
-      case 'water':
-        drawWaterStrike(ctx, effect, t, e, alpha, elemOpts);
-        break;
-      case 'wood':
-        drawWoodStrike(ctx, effect, t, e, alpha, elemOpts);
-        break;
-      case 'metal':
-        drawMetalStrike(ctx, effect, t, e, alpha, elemOpts);
-        break;
-      case 'earth':
-        drawEarthStrike(ctx, effect, t, e, alpha, elemOpts);
-        break;
-      default: {
-        // Fallback calligraphic dark-ink slash arc
-        const fallbackTilt =
-          effect.strikeTiltOffsetRad !== undefined && Number.isFinite(effect.strikeTiltOffsetRad)
-            ? effect.strikeTiltOffsetRad
-            : 0;
-        ctx.save();
-        ctx.rotate((Number.isFinite(effect.angle) ? effect.angle : 0) - 0.45 + fallbackTilt);
-        const radius = Math.min(backRow ? 44 : 68, (36 + 20 * e) * effect.scale);
-        const sweep = Math.PI * (calm ? 0.72 : 0.72 + 0.14 * t);
-
-        ctx.lineCap = 'round';
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (rm ? 0.45 : 0.88 * untypedAlphaScale));
-        ctx.lineWidth = Math.max(1.2, (effect.isHeavy ? 8.5 : 5.8) * (1 - t * 0.42));
+    let dashed = false;
+    try {
+      // Keep dashed ground telegraph ONLY for untyped fallback hits; elemental strikes use full 4-phase projectile
+      if (
+        !isValidElementId(effect.element) &&
+        t < 0.55 &&
+        Number.isFinite(effect.sourceX) &&
+        Number.isFinite(effect.sourceY)
+      ) {
+        const lineAlpha = (1 - t / 0.55) * (rm ? 0.28 : 0.44 * untypedAlphaScale);
+        ctx.strokeStyle = withAlpha(effect.color, lineAlpha);
+        ctx.lineWidth = effect.isHeavy ? 2.2 : 1.3;
+        dashed = true;
+        setLineDashSafe(ctx, DASH_TELEGRAPH);
         ctx.beginPath();
-        ctx.arc(0, 0, radius, -sweep * 0.5, sweep * 0.5);
+        ctx.moveTo(effect.sourceX, effect.sourceY + 34);
+        ctx.lineTo(effect.x, effect.y + 34);
         ctx.stroke();
-
-        ctx.strokeStyle = withAlpha(effect.color, alpha * (rm ? 0.5 : untypedAlphaScale));
-        ctx.lineWidth = Math.max(0.9, (effect.isHeavy ? 4.4 : 2.9) * (1 - t * 0.42));
-        ctx.beginPath();
-        ctx.arc(0, 0, radius, -sweep * 0.46, sweep * 0.46);
-        ctx.stroke();
-        ctx.restore();
-        break;
+        setLineDashSafe(ctx, DASH_EMPTY);
+        dashed = false;
       }
-    }
+
+      ctx.translate(effect.x, effect.y);
+
+      switch (effect.element) {
+        case 'fire':
+          drawFireStrike(ctx, effect, t, e, alpha, elemOpts);
+          break;
+        case 'water':
+          drawWaterStrike(ctx, effect, t, e, alpha, elemOpts);
+          break;
+        case 'wood':
+          drawWoodStrike(ctx, effect, t, e, alpha, elemOpts);
+          break;
+        case 'metal':
+          drawMetalStrike(ctx, effect, t, e, alpha, elemOpts);
+          break;
+        case 'earth':
+          drawEarthStrike(ctx, effect, t, e, alpha, elemOpts);
+          break;
+        default: {
+          // Fallback calligraphic dark-ink slash arc
+          const fallbackTilt =
+            effect.strikeTiltOffsetRad !== undefined && Number.isFinite(effect.strikeTiltOffsetRad)
+              ? effect.strikeTiltOffsetRad
+              : 0;
+          ctx.save();
+          try {
+            ctx.rotate((Number.isFinite(effect.angle) ? effect.angle : 0) - 0.45 + fallbackTilt);
+            const radius = Math.min(backRow ? 44 : 68, (36 + 20 * e) * effect.scale);
+            const sweep = Math.PI * (calm ? 0.72 : 0.72 + 0.14 * t);
+
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (rm ? 0.45 : 0.88 * untypedAlphaScale));
+            ctx.lineWidth = Math.max(1.2, (effect.isHeavy ? 8.5 : 5.8) * (1 - t * 0.42));
+            ctx.beginPath();
+            ctx.arc(0, 0, radius, -sweep * 0.5, sweep * 0.5);
+            ctx.stroke();
+
+            ctx.strokeStyle = withAlpha(effect.color, alpha * (rm ? 0.5 : untypedAlphaScale));
+            ctx.lineWidth = Math.max(0.9, (effect.isHeavy ? 4.4 : 2.9) * (1 - t * 0.42));
+            ctx.beginPath();
+            ctx.arc(0, 0, radius, -sweep * 0.46, sweep * 0.46);
+            ctx.stroke();
+          } finally {
+            ctx.restore();
+          }
+          break;
+        }
+      }
 
     if (isUltimate && !isCrit) {
       drawUltimateSealRing(ctx, effect, t, e, alpha, elemOpts);
@@ -9754,8 +9806,12 @@ export class BattleVfxDirector {
         }
       }
     }
-
-    ctx.restore();
+    } finally {
+      if (dashed) {
+        setLineDashSafe(ctx, DASH_EMPTY);
+      }
+      ctx.restore();
+    }
   }
 
   private drawResistedDeflectMark(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -10164,6 +10220,8 @@ export class BattleVfxDirector {
     const innerRy = innerRx * 0.36;
 
     ctx.save();
+    let dashed = false;
+    try {
     ctx.translate(effect.x, effect.y);
 
     // 1. Expanding outer jade-bright (or element-tinted) dissipation ring with ink contrast backing
@@ -10181,9 +10239,11 @@ export class BattleVfxDirector {
     traceEllipseSafe(ctx, 0, groundY, innerRx, innerRy);
     ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.88);
     ctx.lineWidth = Math.max(1.1, 2.0 * (1 - t * 0.45));
+    dashed = true;
     setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
     ctx.stroke();
     setLineDashSafe(ctx, DASH_EMPTY);
+    dashed = false;
 
     // 3. Bold double octagonal crack ring (frozen rotation in reducedMotion & reducedStimulus)
     const octRx = (26 + 16 * e) * s;
@@ -10262,9 +10322,11 @@ export class BattleVfxDirector {
       traceEllipseSafe(ctx, 0, groundY, bossRx * 0.86, bossRy * 0.86);
       ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, alpha * 0.78);
       ctx.lineWidth = Math.max(1, 1.6 * (1 - t * 0.4));
+      dashed = true;
       setLineDashSafe(ctx, DASH_BIND_SEAL);
       ctx.stroke();
       setLineDashSafe(ctx, DASH_EMPTY);
+      dashed = false;
     }
 
     // 5b. Crisp elemental finishing-blow converging seal-cleave frame (t in [0, 0.65], stroke-only, omitted in reducedMotion)
@@ -10325,8 +10387,12 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     }
-
-    ctx.restore();
+    } finally {
+      if (dashed) {
+        setLineDashSafe(ctx, DASH_EMPTY);
+      }
+      ctx.restore();
+    }
   }
 
   private drawDefeatElementalAccent(
@@ -10654,6 +10720,8 @@ export class BattleVfxDirector {
     if (rawAlpha <= 0.01) return;
 
     ctx.save();
+    let dashed = false;
+    try {
     ctx.translate(effect.x, effect.y);
 
     // Reduced motion: static soft concentric plinth ellipses fading cleanly (0 fills, 0 ivory, alpha <= 0.45)
@@ -10669,7 +10737,6 @@ export class BattleVfxDirector {
       ctx.strokeStyle = withAlpha(PALETTE.jadeBright, rawAlpha * 0.4);
       ctx.lineWidth = 1.4;
       ctx.stroke();
-      ctx.restore();
       return;
     }
 
@@ -10701,9 +10768,11 @@ export class BattleVfxDirector {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(rawAlpha * 0.72, elemOpts));
     }
     ctx.lineWidth = 1.2;
+    dashed = true;
     setLineDashSafe(ctx, DASH_BIND_SEAL);
     ctx.stroke();
     setLineDashSafe(ctx, DASH_EMPTY);
+    dashed = false;
 
     // 2. Soft translucent center wash (<= 0.16) + flanking golden-jade ascent columns at |dx| = 34..42px
     //    so the ally's face & silhouette remain cleanly framed instead of sliced by bright center bars.
@@ -10771,8 +10840,12 @@ export class BattleVfxDirector {
         ctx.fill();
       }
     }
-
-    ctx.restore();
+    } finally {
+      if (dashed) {
+        setLineDashSafe(ctx, DASH_EMPTY);
+      }
+      ctx.restore();
+    }
   }
 
   private drawMissGhost(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -10784,34 +10857,43 @@ export class BattleVfxDirector {
     if (ghostAlpha <= 0.005) return;
 
     ctx.save();
-    ctx.translate(effect.x, effect.y);
-    // Layered abstract ink-and-jade echo afterimage silhouette (stroke-only in reducedMotion)
-    ctx.beginPath();
-    traceDiamond(ctx, 0, -2, 30, 40);
-    if (!rm) {
-      ctx.fillStyle = withAlpha(effect.color, ghostAlpha);
-      ctx.fill();
-    }
-    ctx.strokeStyle = withAlpha(effect.secondaryColor, ghostAlpha * 1.15);
-    ctx.lineWidth = 1.5;
-    setLineDashSafe(ctx, DASH_MISS_GHOST);
-    ctx.stroke();
-    setLineDashSafe(ctx, DASH_EMPTY);
-
-    // Subtle directional evade motion lines aligned with evade vector
-    const slide = calm ? 10 : 10 + 10 * t;
-    const evadeAngle = Math.atan2(effect.auxY, effect.auxX);
-    ctx.rotate(evadeAngle);
-    ctx.strokeStyle = withAlpha(PALETTE.textMuted, ghostAlpha * 1.1);
-    ctx.lineWidth = 1.25;
-    for (let i = -1; i <= 1; i++) {
-      const ly = i * 16;
+    let dashed = false;
+    try {
+      ctx.translate(effect.x, effect.y);
+      // Layered abstract ink-and-jade echo afterimage silhouette (stroke-only in reducedMotion)
       ctx.beginPath();
-      ctx.moveTo(-14, ly);
-      ctx.lineTo(slide, ly);
+      traceDiamond(ctx, 0, -2, 30, 40);
+      if (!rm) {
+        ctx.fillStyle = withAlpha(effect.color, ghostAlpha);
+        ctx.fill();
+      }
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, ghostAlpha * 1.15);
+      ctx.lineWidth = 1.5;
+      dashed = true;
+      setLineDashSafe(ctx, DASH_MISS_GHOST);
       ctx.stroke();
+      setLineDashSafe(ctx, DASH_EMPTY);
+      dashed = false;
+
+      // Subtle directional evade motion lines aligned with evade vector
+      const slide = calm ? 10 : 10 + 10 * t;
+      const evadeAngle = Math.atan2(effect.auxY, effect.auxX);
+      ctx.rotate(evadeAngle);
+      ctx.strokeStyle = withAlpha(PALETTE.textMuted, ghostAlpha * 1.1);
+      ctx.lineWidth = 1.25;
+      for (let i = -1; i <= 1; i++) {
+        const ly = i * 16;
+        ctx.beginPath();
+        ctx.moveTo(-14, ly);
+        ctx.lineTo(slide, ly);
+        ctx.stroke();
+      }
+    } finally {
+      if (dashed) {
+        setLineDashSafe(ctx, DASH_EMPTY);
+      }
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   private drawShieldAbsorb(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -11127,73 +11209,78 @@ export class BattleVfxDirector {
     const s = r / 16;
     const crackSplit = (calm ? 4 : 2.5 + 3.5 * easeOutQuad(dropT)) * s;
 
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
-    ctx.translate(effect.x, curY);
-    ctx.globalAlpha = alpha;
-    ctx.lineJoin = 'miter';
-    ctx.lineCap = 'square';
-
-    // Dark ink halo behind fractured violet diamond
-    ctx.strokeStyle = PALETTE.inkDeep;
-    ctx.lineWidth = 4.2;
-    ctx.beginPath();
-    ctx.moveTo(-crackSplit * 0.4, -r);
-    ctx.lineTo(-r - crackSplit * 0.4, 0);
-    ctx.lineTo(-crackSplit * 0.4, r);
-    ctx.moveTo(crackSplit * 0.4, -r);
-    ctx.lineTo(r + crackSplit * 0.4, 0);
-    ctx.lineTo(crackSplit * 0.4, r);
-    ctx.stroke();
-
-    // Fractured weaknessViolet diamond halves
-    ctx.strokeStyle = effect.color;
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.moveTo(-crackSplit * 0.4, -r);
-    ctx.lineTo(-r - crackSplit * 0.4, 0);
-    ctx.lineTo(-crackSplit * 0.4, r);
-    ctx.moveTo(crackSplit * 0.4, -r);
-    ctx.lineTo(r + crackSplit * 0.4, 0);
-    ctx.lineTo(crackSplit * 0.4, r);
-    ctx.stroke();
-
-    // Inner downward fracture chevron
-    ctx.beginPath();
-    ctx.moveTo(-6 * s, -3 * s);
-    ctx.lineTo(0, 6 * s);
-    ctx.lineTo(6 * s, -3 * s);
-    ctx.strokeStyle = effect.secondaryColor;
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
-    // Full-mode only (+1 ctx.stroke()): symmetric flanking chevron registration brackets
-    // giving standard weakness glyphs a crisp crisp-edged silhouette strictly bounded within
-    // |y| <= r (0 fills, 0 ivory/white, 0 curves, honors suppressCoreFlare).
-    if (!calm) {
-      const suppressFlare = effect.suppressCoreFlare === true;
-      const dropEase = easeOutQuad(dropT);
-      const sideOuter = Math.min(
-        backRow ? 34 : 42,
-        r + crackSplit * 0.4 + (6.4 - 1.8 * dropEase) * s,
-      );
-      const accentY = Math.min(r * 0.72, 9.5 * s);
-      ctx.globalAlpha = suppressFlare ? Math.min(0.45, alpha * 0.5) : alpha * 0.88;
-      ctx.lineWidth = Math.max(1.1, 1.55 * (1 - dropT * 0.15));
-      ctx.lineCap = 'butt';
+    try {
+      ctx.translate(effect.x, curY);
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
       ctx.lineJoin = 'miter';
-      ctx.strokeStyle = effect.color;
-      ctx.beginPath();
-      const wingX = sideOuter - 4.5 * s;
-      ctx.moveTo(-wingX, -accentY);
-      ctx.lineTo(-sideOuter, 0);
-      ctx.lineTo(-wingX, accentY);
-      ctx.moveTo(wingX, -accentY);
-      ctx.lineTo(sideOuter, 0);
-      ctx.lineTo(wingX, accentY);
-      ctx.stroke();
-    }
+      ctx.lineCap = 'square';
 
-    ctx.restore();
+      // Dark ink halo behind fractured violet diamond
+      ctx.strokeStyle = PALETTE.inkDeep;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.moveTo(-crackSplit * 0.4, -r);
+      ctx.lineTo(-r - crackSplit * 0.4, 0);
+      ctx.lineTo(-crackSplit * 0.4, r);
+      ctx.moveTo(crackSplit * 0.4, -r);
+      ctx.lineTo(r + crackSplit * 0.4, 0);
+      ctx.lineTo(crackSplit * 0.4, r);
+      ctx.stroke();
+
+      // Fractured weaknessViolet diamond halves
+      ctx.strokeStyle = effect.color;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-crackSplit * 0.4, -r);
+      ctx.lineTo(-r - crackSplit * 0.4, 0);
+      ctx.lineTo(-crackSplit * 0.4, r);
+      ctx.moveTo(crackSplit * 0.4, -r);
+      ctx.lineTo(r + crackSplit * 0.4, 0);
+      ctx.lineTo(crackSplit * 0.4, r);
+      ctx.stroke();
+
+      // Inner downward fracture chevron
+      ctx.beginPath();
+      ctx.moveTo(-6 * s, -3 * s);
+      ctx.lineTo(0, 6 * s);
+      ctx.lineTo(6 * s, -3 * s);
+      ctx.strokeStyle = effect.secondaryColor;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      // Full-mode only (+1 ctx.stroke()): symmetric flanking chevron registration brackets
+      // giving standard weakness glyphs a crisp crisp-edged silhouette strictly bounded within
+      // |y| <= r (0 fills, 0 ivory/white, 0 curves, honors suppressCoreFlare).
+      if (!calm) {
+        const suppressFlare = effect.suppressCoreFlare === true;
+        const dropEase = easeOutQuad(dropT);
+        const sideOuter = Math.min(
+          backRow ? 34 : 42,
+          r + crackSplit * 0.4 + (6.4 - 1.8 * dropEase) * s,
+        );
+        const accentY = Math.min(r * 0.72, 9.5 * s);
+        const wingAlpha = suppressFlare ? Math.min(0.45, alpha * 0.5) : alpha * 0.88;
+        ctx.globalAlpha = clamp(baseAlpha * wingAlpha, 0, 1);
+        ctx.lineWidth = Math.max(1.1, 1.55 * (1 - dropT * 0.15));
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        ctx.strokeStyle = effect.color;
+        ctx.beginPath();
+        const wingX = sideOuter - 4.5 * s;
+        ctx.moveTo(-wingX, -accentY);
+        ctx.lineTo(-sideOuter, 0);
+        ctx.lineTo(-wingX, accentY);
+        ctx.moveTo(wingX, -accentY);
+        ctx.lineTo(sideOuter, 0);
+        ctx.lineTo(wingX, accentY);
+        ctx.stroke();
+      }
+    } finally {
+      ctx.globalAlpha = baseAlpha;
+      ctx.restore();
+    }
   }
 
   private drawCorrodeBurst(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -11236,74 +11323,79 @@ export class BattleVfxDirector {
         ? 2.1
         : 1.5;
     const innerRatio = backRow ? 0.78 : 0.72;
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
-    ctx.translate(effect.x, effect.y);
-    ctx.globalAlpha = alpha;
-    ctx.lineCap = 'round';
+    try {
+      ctx.translate(effect.x, effect.y);
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      ctx.lineCap = 'round';
 
-    // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
-    ctx.strokeStyle = effect.color;
-    ctx.lineWidth = Math.max(1, outerArcWidth * (1 - t * 0.4));
-    ctx.beginPath();
-    ctx.arc(0, 0, r, baseAngle + 0.35, baseAngle + Math.PI * 1.15);
-    ctx.stroke();
-
-    ctx.strokeStyle = effect.secondaryColor;
-    ctx.lineWidth = innerArcWidth;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * innerRatio, baseAngle + Math.PI * 1.35, baseAngle + Math.PI * 2.05);
-    ctx.stroke();
-
-    // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen in reducedStimulus)
-    if (!rm) {
-      const beadCount = effect.isHeavy ? 6 : 4;
-      const orbitSpeed = rs ? 0 : 0.8;
-      const beadDrop = rs ? 0 : 10 * t;
-      const beadRadius = rs ? 2.2 : 2.8 * (1 - t * 0.45);
-      ctx.fillStyle = effect.color;
-      for (let i = 0; i < beadCount; i += 1) {
-        const a = baseAngle + (i / beadCount) * Math.PI * 2 + t * orbitSpeed;
-        const bx = Math.cos(a) * (r + 4 * e);
-        const by = Math.sin(a) * (r * 0.85) + beadDrop;
-        ctx.beginPath();
-        ctx.arc(bx, by, beadRadius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // Full-mode crisp radial acid-etch fracture ticks (stroke-only; skipped in calm modes)
-    if (!calm) {
-      const suppressFlare = effect.suppressCoreFlare === true;
-      const tickCount = effect.isHeavy ? 4 : 3;
-      const span = Math.PI * 0.78;
-      const startAng = baseAngle + 0.44;
-      const innerR = r * 0.84;
-      const outerR = r * (effect.isHeavy ? 1.18 : 1.13);
-      ctx.strokeStyle = suppressFlare
-        ? withAlpha(effect.color, 0.45)
-        : effect.secondaryColor;
-      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 1.85 : 1.45) * (1 - t * 0.38));
-      ctx.lineCap = 'butt';
+      // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
+      ctx.strokeStyle = effect.color;
+      ctx.lineWidth = Math.max(1, outerArcWidth * (1 - t * 0.4));
       ctx.beginPath();
-      for (let i = 0; i < tickCount; i += 1) {
-        const frac = tickCount > 1 ? i / (tickCount - 1) : 0.5;
-        const ang = startAng + frac * span;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
-        const x1 = ca * outerR;
-        const y1 = sa * outerR;
-        ctx.moveTo(ca * innerR, sa * innerR);
-        ctx.lineTo(x1, y1);
-        if (effect.isHeavy) {
-          const barbLen = Math.min(backRow ? 4.8 : 8, 4.2 * effect.scale * (1 - t * 0.35));
-          const ba = ang + 0.62;
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x1 - Math.cos(ba) * barbLen, y1 - Math.sin(ba) * barbLen);
+      ctx.arc(0, 0, r, baseAngle + 0.35, baseAngle + Math.PI * 1.15);
+      ctx.stroke();
+
+      ctx.strokeStyle = effect.secondaryColor;
+      ctx.lineWidth = innerArcWidth;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * innerRatio, baseAngle + Math.PI * 1.35, baseAngle + Math.PI * 2.05);
+      ctx.stroke();
+
+      // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen in reducedStimulus)
+      if (!rm) {
+        const beadCount = effect.isHeavy ? 6 : 4;
+        const orbitSpeed = rs ? 0 : 0.8;
+        const beadDrop = rs ? 0 : 10 * t;
+        const beadRadius = rs ? 2.2 : 2.8 * (1 - t * 0.45);
+        ctx.fillStyle = effect.color;
+        for (let i = 0; i < beadCount; i += 1) {
+          const a = baseAngle + (i / beadCount) * Math.PI * 2 + t * orbitSpeed;
+          const bx = Math.cos(a) * (r + 4 * e);
+          const by = Math.sin(a) * (r * 0.85) + beadDrop;
+          ctx.beginPath();
+          ctx.arc(bx, by, beadRadius, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
-      ctx.stroke();
+
+      // Full-mode crisp radial acid-etch fracture ticks (stroke-only; skipped in calm modes)
+      if (!calm) {
+        const suppressFlare = effect.suppressCoreFlare === true;
+        const tickCount = effect.isHeavy ? 4 : 3;
+        const span = Math.PI * 0.78;
+        const startAng = baseAngle + 0.44;
+        const innerR = r * 0.84;
+        const outerR = r * (effect.isHeavy ? 1.18 : 1.13);
+        ctx.strokeStyle = suppressFlare
+          ? withAlpha(effect.color, 0.45)
+          : effect.secondaryColor;
+        ctx.lineWidth = Math.max(1, (effect.isHeavy ? 1.85 : 1.45) * (1 - t * 0.38));
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        for (let i = 0; i < tickCount; i += 1) {
+          const frac = tickCount > 1 ? i / (tickCount - 1) : 0.5;
+          const ang = startAng + frac * span;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          const x1 = ca * outerR;
+          const y1 = sa * outerR;
+          ctx.moveTo(ca * innerR, sa * innerR);
+          ctx.lineTo(x1, y1);
+          if (effect.isHeavy) {
+            const barbLen = Math.min(backRow ? 4.8 : 8, 4.2 * effect.scale * (1 - t * 0.35));
+            const ba = ang + 0.62;
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x1 - Math.cos(ba) * barbLen, y1 - Math.sin(ba) * barbLen);
+          }
+        }
+        ctx.stroke();
+      }
+    } finally {
+      ctx.globalAlpha = baseAlpha;
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   private drawSealStamp(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -11342,60 +11434,65 @@ export class BattleVfxDirector {
     );
     const cham = Math.min(half * 0.4, 5 * s);
 
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
-    ctx.translate(effect.x, curY);
-    ctx.globalAlpha = alpha;
+    try {
+      ctx.translate(effect.x, curY);
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
 
-    // Chamfered square stone seal stamp frame (hoisted module helper, stroke-only in reducedMotion)
-    traceChamferedSquare(ctx, half, cham);
-    if (!rm) {
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.72);
-      ctx.fill();
-    }
-    ctx.strokeStyle = effect.color;
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-
-    // Inner jade-amber seal glyph bars
-    ctx.strokeStyle = effect.secondaryColor;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(-half * 0.5, -half * 0.35);
-    ctx.lineTo(half * 0.5, -half * 0.35);
-    ctx.moveTo(0, -half * 0.5);
-    ctx.lineTo(0, half * 0.5);
-    ctx.moveTo(-half * 0.45, half * 0.35);
-    ctx.lineTo(half * 0.45, half * 0.35);
-    ctx.stroke();
-
-    // Full-mode engraved outer registration corner brackets locking onto seal rim (stroke-only; skipped in calm modes)
-    if (!calm) {
-      const suppressFlare = effect.suppressCoreFlare === true;
-      const lockEase = easeOutCubic(dropT);
-      const bHalf = Math.min(backRow ? 22 : 34, half + (6.2 - 3.0 * lockEase) * s);
-      const arm = Math.min(bHalf * 0.45, (effect.isHeavy ? 6.2 : 5.0) * s);
-      ctx.strokeStyle = suppressFlare
-        ? withAlpha(effect.secondaryColor, 0.45)
-        : effect.secondaryColor;
-      ctx.lineWidth = effect.isHeavy ? 1.75 : 1.45;
-      ctx.lineCap = 'butt';
-      ctx.lineJoin = 'miter';
-      ctx.beginPath();
-      ctx.moveTo(-bHalf, -bHalf + arm);
-      ctx.lineTo(-bHalf, -bHalf);
-      ctx.lineTo(-bHalf + arm, -bHalf);
-      ctx.moveTo(bHalf - arm, -bHalf);
-      ctx.lineTo(bHalf, -bHalf);
-      ctx.lineTo(bHalf, -bHalf + arm);
-      ctx.moveTo(bHalf, bHalf - arm);
-      ctx.lineTo(bHalf, bHalf);
-      ctx.lineTo(bHalf - arm, bHalf);
-      ctx.moveTo(-bHalf + arm, bHalf);
-      ctx.lineTo(-bHalf, bHalf);
-      ctx.lineTo(-bHalf, bHalf - arm);
+      // Chamfered square stone seal stamp frame (hoisted module helper, stroke-only in reducedMotion)
+      traceChamferedSquare(ctx, half, cham);
+      if (!rm) {
+        ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.72);
+        ctx.fill();
+      }
+      ctx.strokeStyle = effect.color;
+      ctx.lineWidth = 2.4;
       ctx.stroke();
+
+      // Inner jade-amber seal glyph bars
+      ctx.strokeStyle = effect.secondaryColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-half * 0.5, -half * 0.35);
+      ctx.lineTo(half * 0.5, -half * 0.35);
+      ctx.moveTo(0, -half * 0.5);
+      ctx.lineTo(0, half * 0.5);
+      ctx.moveTo(-half * 0.45, half * 0.35);
+      ctx.lineTo(half * 0.45, half * 0.35);
+      ctx.stroke();
+
+      // Full-mode engraved outer registration corner brackets locking onto seal rim (stroke-only; skipped in calm modes)
+      if (!calm) {
+        const suppressFlare = effect.suppressCoreFlare === true;
+        const lockEase = easeOutCubic(dropT);
+        const bHalf = Math.min(backRow ? 22 : 34, half + (6.2 - 3.0 * lockEase) * s);
+        const arm = Math.min(bHalf * 0.45, (effect.isHeavy ? 6.2 : 5.0) * s);
+        ctx.strokeStyle = suppressFlare
+          ? withAlpha(effect.secondaryColor, 0.45)
+          : effect.secondaryColor;
+        ctx.lineWidth = effect.isHeavy ? 1.75 : 1.45;
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        ctx.beginPath();
+        ctx.moveTo(-bHalf, -bHalf + arm);
+        ctx.lineTo(-bHalf, -bHalf);
+        ctx.lineTo(-bHalf + arm, -bHalf);
+        ctx.moveTo(bHalf - arm, -bHalf);
+        ctx.lineTo(bHalf, -bHalf);
+        ctx.lineTo(bHalf, -bHalf + arm);
+        ctx.moveTo(bHalf, bHalf - arm);
+        ctx.lineTo(bHalf, bHalf);
+        ctx.lineTo(bHalf - arm, bHalf);
+        ctx.moveTo(-bHalf + arm, bHalf);
+        ctx.lineTo(-bHalf, bHalf);
+        ctx.lineTo(-bHalf, bHalf - arm);
+        ctx.stroke();
+      }
+    } finally {
+      ctx.globalAlpha = baseAlpha;
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   private drawEchoWave(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -11422,122 +11519,131 @@ export class BattleVfxDirector {
     if (alpha <= 0.01) return;
 
     ctx.save();
-    // Subtle acoustic directional tether from caster to target on both heavy (<=0.58, lw 2, t<0.6)
-    // and routine/non-heavy (<=0.36, lw 1.3, t<0.55, full-mode only so calm stays coordinate-frozen) echo discharge.
-    const hasFiniteSource = Number.isFinite(effect.sourceX) && Number.isFinite(effect.sourceY);
-    const tetherDx = hasFiniteSource ? effect.sourceX - effect.x : 0;
-    const tetherDy = hasFiniteSource ? effect.sourceY - effect.y : 0;
-    const tetherDist = Math.hypot(tetherDx, tetherDy);
-    const tetherFadeEnd = effect.isHeavy ? 0.6 : 0.55;
-    const suppressFlare = effect.suppressCoreFlare === true;
-    const showTether =
-      hasFiniteSource &&
-      t < tetherFadeEnd &&
-      Number.isFinite(tetherDist) &&
-      tetherDist > 24 &&
-      (effect.isHeavy || !calm);
-    if (showTether) {
-      const tetherBaseAlpha = effect.isHeavy
-        ? !calm && suppressFlare
-          ? 0.32
-          : 0.58
-        : suppressFlare
-          ? 0.24
-          : 0.34;
-      const tetherAlpha = (1 - t / tetherFadeEnd) * tetherBaseAlpha * alphaScale;
-      ctx.strokeStyle = withAlpha(effect.color, tetherAlpha);
-      ctx.lineWidth = effect.isHeavy ? 2 : 1.3;
-      setLineDashSafe(ctx, DASH_BIND_SEAL);
-      ctx.beginPath();
-      ctx.moveTo(effect.sourceX, effect.sourceY);
-      ctx.lineTo(effect.x, effect.y);
-      ctx.stroke();
-      setLineDashSafe(ctx, DASH_EMPTY);
-    }
-
-    // Concentric twin lunar chime ripple rings
-    ctx.translate(effect.x, effect.y);
-    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-    const maxEchoOuterR = backRow ? 38 : 58;
-    const rOuter = Math.min(maxEchoOuterR, (20 + 52 * e) * effect.scale);
-    const rInner = Math.min(rOuter * 0.68, (12 + 34 * innerE) * effect.scale);
-
-    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
-    ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.0 : 2.0) * (1 - t * 0.45));
-    ctx.beginPath();
-    ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
-    ctx.lineWidth = Math.max(0.9, 1.6 * (1 - t * 0.4));
-    ctx.beginPath();
-    ctx.arc(0, 0, rInner, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Full-mode only (+1 ctx.stroke()): cardinal harmonic chime node diamonds +
-    // twin opposing resonance arc-brackets outside rInner + tether midpoint tuning-node tick
-    // (0 fills, 0 ivory/white, strictly bounded within maxEchoOuterR, honors suppressCoreFlare).
-    if (!calm) {
-      const nodeR = Math.min(
-        maxEchoOuterR * 0.14,
-        (effect.isHeavy ? 5.2 : 3.8) * effect.scale * (1 - t * 0.35),
-      );
-      const accentAlpha = suppressFlare
-        ? Math.min(0.45, alpha * 0.52)
-        : alpha * (effect.isHeavy ? 0.88 : 0.78);
-      ctx.strokeStyle = withAlpha(
-        suppressFlare ? effect.color : effect.secondaryColor,
-        accentAlpha,
-      );
-      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 1.55 : 1.35) * (1 - t * 0.35));
-      ctx.lineJoin = 'miter';
-      ctx.lineCap = 'butt';
-      ctx.beginPath();
-      for (let i = 0; i < 4; i += 1) {
-        const ang = i * (Math.PI * 0.5);
-        const nx = Math.cos(ang) * rOuter;
-        const ny = Math.sin(ang) * rOuter;
-        ctx.moveTo(nx, ny - nodeR);
-        ctx.lineTo(nx + nodeR, ny);
-        ctx.lineTo(nx, ny + nodeR);
-        ctx.lineTo(nx - nodeR, ny);
-        ctx.closePath();
-      }
-      const rBracket = Math.min(
-        maxEchoOuterR,
-        Math.min(rOuter, rInner + Math.max(2.5 * effect.scale, (rOuter - rInner) * 0.54)),
-      );
-      if (rBracket > rInner + 0.5) {
-        const waveAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
-        const bracketHalfSpan = effect.isHeavy ? 0.56 : 0.46;
-        const a0Start = waveAngle - bracketHalfSpan;
-        const a0End = waveAngle + bracketHalfSpan;
-        ctx.moveTo(Math.cos(a0Start) * rBracket, Math.sin(a0Start) * rBracket);
-        ctx.arc(0, 0, rBracket, a0Start, a0End);
-        const a1Start = waveAngle + Math.PI - bracketHalfSpan;
-        const a1End = waveAngle + Math.PI + bracketHalfSpan;
-        ctx.moveTo(Math.cos(a1Start) * rBracket, Math.sin(a1Start) * rBracket);
-        ctx.arc(0, 0, rBracket, a1Start, a1End);
-      }
+    let dashed = false;
+    try {
+      // Subtle acoustic directional tether from caster to target on both heavy (<=0.58, lw 2, t<0.6)
+      // and routine/non-heavy (<=0.36, lw 1.3, t<0.55, full-mode only so calm stays coordinate-frozen) echo discharge.
+      const hasFiniteSource = Number.isFinite(effect.sourceX) && Number.isFinite(effect.sourceY);
+      const tetherDx = hasFiniteSource ? effect.sourceX - effect.x : 0;
+      const tetherDy = hasFiniteSource ? effect.sourceY - effect.y : 0;
+      const tetherDist = Math.hypot(tetherDx, tetherDy);
+      const tetherFadeEnd = effect.isHeavy ? 0.6 : 0.55;
+      const suppressFlare = effect.suppressCoreFlare === true;
+      const showTether =
+        hasFiniteSource &&
+        t < tetherFadeEnd &&
+        Number.isFinite(tetherDist) &&
+        tetherDist > 24 &&
+        (effect.isHeavy || !calm);
       if (showTether) {
-        const mx = tetherDx * 0.5;
-        const my = tetherDy * 0.5;
-        const midBase = effect.isHeavy ? 5.4 : 4.0;
-        const midR = Math.min(
-          backRow ? 5.5 : 8,
-          midBase * effect.scale * (1 - t / tetherFadeEnd),
+        const tetherBaseAlpha = effect.isHeavy
+          ? !calm && suppressFlare
+            ? 0.32
+            : 0.58
+          : suppressFlare
+            ? 0.24
+            : 0.34;
+        const tetherAlpha = (1 - t / tetherFadeEnd) * tetherBaseAlpha * alphaScale;
+        ctx.strokeStyle = withAlpha(effect.color, tetherAlpha);
+        ctx.lineWidth = effect.isHeavy ? 2 : 1.3;
+        dashed = true;
+        setLineDashSafe(ctx, DASH_BIND_SEAL);
+        ctx.beginPath();
+        ctx.moveTo(effect.sourceX, effect.sourceY);
+        ctx.lineTo(effect.x, effect.y);
+        ctx.stroke();
+        setLineDashSafe(ctx, DASH_EMPTY);
+        dashed = false;
+      }
+
+      // Concentric twin lunar chime ripple rings
+      ctx.translate(effect.x, effect.y);
+      const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+      const maxEchoOuterR = backRow ? 38 : 58;
+      const rOuter = Math.min(maxEchoOuterR, (20 + 52 * e) * effect.scale);
+      const rInner = Math.min(rOuter * 0.68, (12 + 34 * innerE) * effect.scale);
+
+      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
+      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.0 : 2.0) * (1 - t * 0.45));
+      ctx.beginPath();
+      ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
+      ctx.lineWidth = Math.max(0.9, 1.6 * (1 - t * 0.4));
+      ctx.beginPath();
+      ctx.arc(0, 0, rInner, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Full-mode only (+1 ctx.stroke()): cardinal harmonic chime node diamonds +
+      // twin opposing resonance arc-brackets outside rInner + tether midpoint tuning-node tick
+      // (0 fills, 0 ivory/white, strictly bounded within maxEchoOuterR, honors suppressCoreFlare).
+      if (!calm) {
+        const nodeR = Math.min(
+          maxEchoOuterR * 0.14,
+          (effect.isHeavy ? 5.2 : 3.8) * effect.scale * (1 - t * 0.35),
         );
-        if (midR > 0.8) {
-          ctx.moveTo(mx, my - midR);
-          ctx.lineTo(mx + midR, my);
-          ctx.lineTo(mx, my + midR);
-          ctx.lineTo(mx - midR, my);
+        const accentAlpha = suppressFlare
+          ? Math.min(0.45, alpha * 0.52)
+          : alpha * (effect.isHeavy ? 0.88 : 0.78);
+        ctx.strokeStyle = withAlpha(
+          suppressFlare ? effect.color : effect.secondaryColor,
+          accentAlpha,
+        );
+        ctx.lineWidth = Math.max(1, (effect.isHeavy ? 1.55 : 1.35) * (1 - t * 0.35));
+        ctx.lineJoin = 'miter';
+        ctx.lineCap = 'butt';
+        ctx.beginPath();
+        for (let i = 0; i < 4; i += 1) {
+          const ang = i * (Math.PI * 0.5);
+          const nx = Math.cos(ang) * rOuter;
+          const ny = Math.sin(ang) * rOuter;
+          ctx.moveTo(nx, ny - nodeR);
+          ctx.lineTo(nx + nodeR, ny);
+          ctx.lineTo(nx, ny + nodeR);
+          ctx.lineTo(nx - nodeR, ny);
           ctx.closePath();
         }
+        const rBracket = Math.min(
+          maxEchoOuterR,
+          Math.min(rOuter, rInner + Math.max(2.5 * effect.scale, (rOuter - rInner) * 0.54)),
+        );
+        if (rBracket > rInner + 0.5) {
+          const waveAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+          const bracketHalfSpan = effect.isHeavy ? 0.56 : 0.46;
+          const a0Start = waveAngle - bracketHalfSpan;
+          const a0End = waveAngle + bracketHalfSpan;
+          ctx.moveTo(Math.cos(a0Start) * rBracket, Math.sin(a0Start) * rBracket);
+          ctx.arc(0, 0, rBracket, a0Start, a0End);
+          const a1Start = waveAngle + Math.PI - bracketHalfSpan;
+          const a1End = waveAngle + Math.PI + bracketHalfSpan;
+          ctx.moveTo(Math.cos(a1Start) * rBracket, Math.sin(a1Start) * rBracket);
+          ctx.arc(0, 0, rBracket, a1Start, a1End);
+        }
+        if (showTether) {
+          const mx = tetherDx * 0.5;
+          const my = tetherDy * 0.5;
+          const midBase = effect.isHeavy ? 5.4 : 4.0;
+          const midR = Math.min(
+            backRow ? 5.5 : 8,
+            midBase * effect.scale * (1 - t / tetherFadeEnd),
+          );
+          if (midR > 0.8) {
+            ctx.moveTo(mx, my - midR);
+            ctx.lineTo(mx + midR, my);
+            ctx.lineTo(mx, my + midR);
+            ctx.lineTo(mx - midR, my);
+            ctx.closePath();
+          }
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
+    } finally {
+      if (dashed) {
+        setLineDashSafe(ctx, DASH_EMPTY);
+      }
+      ctx.restore();
     }
-    ctx.restore();
   }
 
   private drawEmberFlare(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -11758,42 +11864,50 @@ export class BattleVfxDirector {
     const innerRingColor = safeElement !== null ? ELEMENT_COLORS[safeElement] : effect.secondaryColor;
 
     ctx.save();
-    ctx.translate(effect.x, effect.y);
+    let dashed = false;
+    try {
+      ctx.translate(effect.x, effect.y);
 
-    // Amber pedestal carved seal ring
-    ctx.beginPath();
-    traceEllipseSafe(ctx, 0, 0, rx, ry);
-    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.92);
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-
-    ctx.beginPath();
-    traceEllipseSafe(ctx, 0, 0, rx * 0.76, ry * 0.76);
-    ctx.strokeStyle = withAlpha(innerRingColor, alpha * 0.68);
-    ctx.lineWidth = 1.2;
-    setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
-    ctx.stroke();
-    setLineDashSafe(ctx, DASH_EMPTY);
-
-    // 4 pedestal diamond notches (static in reducedMotion & reducedStimulus)
-    const notchSpin = rm || rs ? 0 : t * 1.4;
-    for (let i = 0; i < 4; i++) {
-      const a = effect.angle + (i / 4) * Math.PI * 2 + notchSpin;
-      const nx = Math.cos(a) * rx;
-      const ny = Math.sin(a) * ry;
+      // Amber pedestal carved seal ring
       ctx.beginPath();
-      traceDiamond(ctx, nx, ny, 4.2, 3.2);
-      if (rm) {
-        ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha);
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = withAlpha(effect.secondaryColor, alpha);
-        ctx.fill();
-      }
-    }
+      traceEllipseSafe(ctx, 0, 0, rx, ry);
+      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.92);
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
 
-    ctx.restore();
+      ctx.beginPath();
+      traceEllipseSafe(ctx, 0, 0, rx * 0.76, ry * 0.76);
+      ctx.strokeStyle = withAlpha(innerRingColor, alpha * 0.68);
+      ctx.lineWidth = 1.2;
+      dashed = true;
+      setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
+      ctx.stroke();
+      setLineDashSafe(ctx, DASH_EMPTY);
+      dashed = false;
+
+      // 4 pedestal diamond notches (static in reducedMotion & reducedStimulus)
+      const notchSpin = rm || rs ? 0 : t * 1.4;
+      for (let i = 0; i < 4; i++) {
+        const a = effect.angle + (i / 4) * Math.PI * 2 + notchSpin;
+        const nx = Math.cos(a) * rx;
+        const ny = Math.sin(a) * ry;
+        ctx.beginPath();
+        traceDiamond(ctx, nx, ny, 4.2, 3.2);
+        if (rm) {
+          ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha);
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = withAlpha(effect.secondaryColor, alpha);
+          ctx.fill();
+        }
+      }
+    } finally {
+      if (dashed) {
+        setLineDashSafe(ctx, DASH_EMPTY);
+      }
+      ctx.restore();
+    }
   }
 
   private drawSwapTrajectoryRibbon(
@@ -11840,6 +11954,8 @@ export class BattleVfxDirector {
     const isMetal = element === 'metal';
 
     ctx.save();
+    let dashed = false;
+    try {
     ctx.lineCap = isMetal ? 'butt' : 'round';
     ctx.lineJoin = isMetal ? 'miter' : 'round';
 
@@ -11859,12 +11975,12 @@ export class BattleVfxDirector {
       ctx.lineTo(px, py);
       ctx.lineTo(px + Math.cos(aR) * wingLen, py + Math.sin(aR) * wingLen);
       ctx.stroke();
-      ctx.restore();
       return;
     }
 
     if (rs) {
       // Statically frozen dashed directional connector line + static chevron (alpha <= 0.34, 0 travel)
+      dashed = true;
       setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
       ctx.strokeStyle = withAlpha(outerAnchor, alpha * 0.42);
       ctx.lineWidth = 1.3;
@@ -11873,6 +11989,7 @@ export class BattleVfxDirector {
       ctx.lineTo(ex, ey);
       ctx.stroke();
       setLineDashSafe(ctx, DASH_EMPTY);
+      dashed = false;
 
       const px = sx + (ex - sx) * 0.62;
       const py = sy + (ey - sy) * 0.62;
@@ -11888,7 +12005,6 @@ export class BattleVfxDirector {
       ctx.lineTo(px, py);
       ctx.lineTo(px + Math.cos(aR) * wingLen, py + Math.sin(aR) * wingLen);
       ctx.stroke();
-      ctx.restore();
       return;
     }
 
@@ -12046,8 +12162,12 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     }
-
-    ctx.restore();
+    } finally {
+      if (dashed) {
+        setLineDashSafe(ctx, DASH_EMPTY);
+      }
+      ctx.restore();
+    }
   }
 
   private drawBindAttempt(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
@@ -12216,163 +12336,179 @@ export class BattleVfxDirector {
     const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
 
     // 1. Central carved solid seal flare + radiant concentric resonance shockwaves at targetPos
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
-    ctx.translate(effect.x, effect.y);
-    ctx.globalAlpha = alpha;
+    try {
+      ctx.translate(effect.x, effect.y);
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
 
-    // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion/reducedStimulus,
-    // drawn in unscaled world space with strict back-row & front-row HUD clearance caps)
-    const outerRingR = Math.min(backRow ? 44 : 68, (backRow ? 26 + 18 * e : 38 + 30 * e) * s);
-    const jadeRingR = Math.min(backRow ? 34 : 52, (backRow ? 19 + 15 * quadE : 26 + 26 * quadE) * s);
-    const innerRingR = Math.min(backRow ? 26 : 40, (backRow ? 15 + 11 * e : 20 + 20 * e) * s);
+      // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion/reducedStimulus,
+      // drawn in unscaled world space with strict back-row & front-row HUD clearance caps)
+      const outerRingR = Math.min(backRow ? 44 : 68, (backRow ? 26 + 18 * e : 38 + 30 * e) * s);
+      const jadeRingR = Math.min(backRow ? 34 : 52, (backRow ? 19 + 15 * quadE : 26 + 26 * quadE) * s);
+      const innerRingR = Math.min(backRow ? 26 : 40, (backRow ? 15 + 11 * e : 20 + 20 * e) * s);
 
-    ctx.beginPath();
-    ctx.arc(0, 0, outerRingR, 0, Math.PI * 2);
-    ctx.strokeStyle = withAlpha(effect.color, 0.88 * (1 - t * 0.52));
-    ctx.lineWidth = Math.max(1.2, 3.0 * (1 - t * 0.45));
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, 0, jadeRingR, 0, Math.PI * 2);
-    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.86 * (1 - t * 0.48));
-    ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.42));
-    ctx.stroke();
-
-    ctx.save();
-    ctx.rotate(calm ? seedPhase : seedPhase + t * 0.9);
-    ctx.beginPath();
-    ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
-    const innerRingIvory =
-      rs || effect.suppressCoreFlare === true ? 0 : resolveIvoryAlpha(0.78 * (1 - t * 0.5), elemOpts);
-    ctx.strokeStyle =
-      innerRingIvory > 0.005
-        ? withAlpha(WARM_IVORY_GLOW, innerRingIvory)
-        : withAlpha(PALETTE.amberPrimary, 0.52 * (1 - t * 0.5));
-    ctx.lineWidth = 1.4;
-    setLineDashSafe(ctx, DASH_BIND_SEAL);
-    ctx.stroke();
-    setLineDashSafe(ctx, DASH_EMPTY);
-    ctx.restore();
-
-    // 8-direction radiant ceremonial starburst rays behind seal stamp
-    const rayInner = backRow ? 18 : 26;
-    const rayCap = backRow ? 42 : 64;
-    ctx.lineCap = 'round';
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2 + seedPhase * 0.25;
-      const r0 = Math.min(rayInner, rayInner * s);
-      const r1 = Math.min(
-        rayCap,
-        (backRow
-          ? (i % 2 === 0 ? 32 : 25) + 10 * e
-          : (i % 2 === 0 ? 48 : 38) + 16 * e) * s,
-      );
       ctx.beginPath();
-      ctx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
-      ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
-      ctx.strokeStyle = withAlpha(
-        i % 2 === 0 ? PALETTE.amberBright : PALETTE.jadeBright,
-        0.84 * (1 - t * 0.55),
-      );
-      ctx.lineWidth = i % 2 === 0 ? 2.2 : 1.4;
+      ctx.arc(0, 0, outerRingR, 0, Math.PI * 2);
+      ctx.strokeStyle = withAlpha(effect.color, 0.88 * (1 - t * 0.52));
+      ctx.lineWidth = Math.max(1.2, 3.0 * (1 - t * 0.45));
       ctx.stroke();
-    }
 
-    // Carved square seal outer jade-trimmed border + inner amberBright emblem (stroke-only in reducedMotion)
-    const stampScale = calm ? 1 : 1.38 - 0.38 * easeOutCubic(stampIn);
-    const half = backRow ? 16 : 22;
-    const framePad = backRow ? 3 : 4;
-    const innerInset = backRow ? 3 : 4;
-    const outerDiamondR = backRow ? 7 : 9.5;
-    const innerDiamondR = backRow ? 3.5 : 4.5;
-
-    ctx.save();
-    ctx.scale(stampScale, stampScale);
-
-    if (!rm) {
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-      ctx.fillRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
-    }
-
-    ctx.strokeStyle = PALETTE.jadeBright;
-    ctx.lineWidth = 1.6;
-    ctx.strokeRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
-
-    if (rm) {
-      ctx.strokeStyle = effect.color;
-      ctx.lineWidth = 1.6;
-      ctx.strokeRect(-half, -half, half * 2, half * 2);
-    } else {
-      ctx.fillStyle = rs ? withAlpha(effect.color, 0.55) : effect.color;
-      ctx.fillRect(-half, -half, half * 2, half * 2);
-    }
-
-    ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;
-    ctx.lineWidth = rm ? 1.4 : 2;
-    ctx.strokeRect(
-      -half + innerInset,
-      -half + innerInset,
-      (half - innerInset) * 2,
-      (half - innerInset) * 2,
-    );
-
-    // Inner carved geometric star-diamond inside the seal stamp (stroke-only in reducedMotion)
-    ctx.beginPath();
-    traceDiamond(ctx, 0, 0, outerDiamondR, outerDiamondR);
-    if (rm) {
-      ctx.strokeStyle = PALETTE.amberBright;
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = PALETTE.textOnAmber;
-      ctx.fill();
-    }
-    ctx.beginPath();
-    traceDiamond(ctx, 0, 0, innerDiamondR, innerDiamondR);
-    if (rm) {
-      ctx.strokeStyle = PALETTE.jadeBright;
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = PALETTE.jadeBright;
-      ctx.fill();
-    }
-
-    // Full-mode only (+1 ctx.stroke()): engraved jade-amber 4-corner seal-lock registration brackets
-    // snapping inward onto the carved seal frame (0 extra fills, 0 #FFF6DF/#FFFFFF, 0 curves, honors suppressCoreFlare)
-    if (!calm) {
-      const snapT = clamp(t / 0.28, 0, 1);
-      const snapE = easeOutCubic(snapT);
-      const lockHalf = half + framePad + 3 + (1 - snapE) * (backRow ? 5 : 7);
-      const arm = backRow ? 6 : 8;
-      const suppressFlare = effect.suppressCoreFlare === true;
-      const bracketAlpha = suppressFlare
-        ? Math.min(0.45, 0.42 * (1 - t * 0.45))
-        : 0.92 * (1 - t * 0.42);
-      ctx.lineCap = 'butt';
-      ctx.lineJoin = 'miter';
-      ctx.strokeStyle = withAlpha(
-        suppressFlare ? PALETTE.amberPrimary : PALETTE.amberBright,
-        bracketAlpha,
-      );
-      ctx.lineWidth = backRow ? 1.5 : 1.9;
       ctx.beginPath();
-      for (let xi = 0; xi < SIGN_PAIR.length; xi++) {
-        const sx = SIGN_PAIR[xi]!;
-        for (let yi = 0; yi < SIGN_PAIR.length; yi++) {
-          const sy = SIGN_PAIR[yi]!;
-          const cx = sx * lockHalf;
-          const cy = sy * lockHalf;
-          ctx.moveTo(cx - sx * arm, cy);
-          ctx.lineTo(cx, cy);
-          ctx.lineTo(cx, cy - sy * arm);
+      ctx.arc(0, 0, jadeRingR, 0, Math.PI * 2);
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.86 * (1 - t * 0.48));
+      ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.42));
+      ctx.stroke();
+
+      ctx.save();
+      let dashed = false;
+      try {
+        ctx.rotate(calm ? seedPhase : seedPhase + t * 0.9);
+        ctx.beginPath();
+        ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
+        const innerRingIvory =
+          rs || effect.suppressCoreFlare === true ? 0 : resolveIvoryAlpha(0.78 * (1 - t * 0.5), elemOpts);
+        ctx.strokeStyle =
+          innerRingIvory > 0.005
+            ? withAlpha(WARM_IVORY_GLOW, innerRingIvory)
+            : withAlpha(PALETTE.amberPrimary, 0.52 * (1 - t * 0.5));
+        ctx.lineWidth = 1.4;
+        dashed = true;
+        setLineDashSafe(ctx, DASH_BIND_SEAL);
+        ctx.stroke();
+        setLineDashSafe(ctx, DASH_EMPTY);
+        dashed = false;
+      } finally {
+        if (dashed) {
+          setLineDashSafe(ctx, DASH_EMPTY);
         }
+        ctx.restore();
       }
-      ctx.stroke();
-    }
 
-    ctx.restore();
-    ctx.restore();
+      // 8-direction radiant ceremonial starburst rays behind seal stamp
+      const rayInner = backRow ? 18 : 26;
+      const rayCap = backRow ? 42 : 64;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + seedPhase * 0.25;
+        const r0 = Math.min(rayInner, rayInner * s);
+        const r1 = Math.min(
+          rayCap,
+          (backRow
+            ? (i % 2 === 0 ? 32 : 25) + 10 * e
+            : (i % 2 === 0 ? 48 : 38) + 16 * e) * s,
+        );
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+        ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+        ctx.strokeStyle = withAlpha(
+          i % 2 === 0 ? PALETTE.amberBright : PALETTE.jadeBright,
+          0.84 * (1 - t * 0.55),
+        );
+        ctx.lineWidth = i % 2 === 0 ? 2.2 : 1.4;
+        ctx.stroke();
+      }
+
+      // Carved square seal outer jade-trimmed border + inner amberBright emblem (stroke-only in reducedMotion)
+      const stampScale = calm ? 1 : 1.38 - 0.38 * easeOutCubic(stampIn);
+      const half = backRow ? 16 : 22;
+      const framePad = backRow ? 3 : 4;
+      const innerInset = backRow ? 3 : 4;
+      const outerDiamondR = backRow ? 7 : 9.5;
+      const innerDiamondR = backRow ? 3.5 : 4.5;
+
+      ctx.save();
+      try {
+        ctx.scale(stampScale, stampScale);
+
+        if (!rm) {
+          ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+          ctx.fillRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
+        }
+
+        ctx.strokeStyle = PALETTE.jadeBright;
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
+
+        if (rm) {
+          ctx.strokeStyle = effect.color;
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(-half, -half, half * 2, half * 2);
+        } else {
+          ctx.fillStyle = rs ? withAlpha(effect.color, 0.55) : effect.color;
+          ctx.fillRect(-half, -half, half * 2, half * 2);
+        }
+
+        ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;
+        ctx.lineWidth = rm ? 1.4 : 2;
+        ctx.strokeRect(
+          -half + innerInset,
+          -half + innerInset,
+          (half - innerInset) * 2,
+          (half - innerInset) * 2,
+        );
+
+        // Inner carved geometric star-diamond inside the seal stamp (stroke-only in reducedMotion)
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, outerDiamondR, outerDiamondR);
+        if (rm) {
+          ctx.strokeStyle = PALETTE.amberBright;
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = PALETTE.textOnAmber;
+          ctx.fill();
+        }
+        ctx.beginPath();
+        traceDiamond(ctx, 0, 0, innerDiamondR, innerDiamondR);
+        if (rm) {
+          ctx.strokeStyle = PALETTE.jadeBright;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = PALETTE.jadeBright;
+          ctx.fill();
+        }
+
+        // Full-mode only (+1 ctx.stroke()): engraved jade-amber 4-corner seal-lock registration brackets
+        // snapping inward onto the carved seal frame (0 extra fills, 0 #FFF6DF/#FFFFFF, 0 curves, honors suppressCoreFlare)
+        if (!calm) {
+          const snapT = clamp(t / 0.28, 0, 1);
+          const snapE = easeOutCubic(snapT);
+          const lockHalf = half + framePad + 3 + (1 - snapE) * (backRow ? 5 : 7);
+          const arm = backRow ? 6 : 8;
+          const suppressFlare = effect.suppressCoreFlare === true;
+          const bracketAlpha = suppressFlare
+            ? Math.min(0.45, 0.42 * (1 - t * 0.45))
+            : 0.92 * (1 - t * 0.42);
+          ctx.lineCap = 'butt';
+          ctx.lineJoin = 'miter';
+          ctx.strokeStyle = withAlpha(
+            suppressFlare ? PALETTE.amberPrimary : PALETTE.amberBright,
+            bracketAlpha,
+          );
+          ctx.lineWidth = backRow ? 1.5 : 1.9;
+          ctx.beginPath();
+          for (let xi = 0; xi < SIGN_PAIR.length; xi++) {
+            const sx = SIGN_PAIR[xi]!;
+            for (let yi = 0; yi < SIGN_PAIR.length; yi++) {
+              const sy = SIGN_PAIR[yi]!;
+              const cx = sx * lockHalf;
+              const cy = sy * lockHalf;
+              ctx.moveTo(cx - sx * arm, cy);
+              ctx.lineTo(cx, cy);
+              ctx.lineTo(cx, cy - sy * arm);
+            }
+          }
+          ctx.stroke();
+        }
+      } finally {
+        ctx.restore();
+      }
+    } finally {
+      ctx.globalAlpha = baseAlpha;
+      ctx.restore();
+    }
 
     // 2. Arrival triple-ring warm amber & jade ripple at codexButtonPos (synced with arriving shards)
     if (t >= 0.5 && Number.isFinite(effect.auxX) && Number.isFinite(effect.auxY)) {
@@ -12385,25 +12521,28 @@ export class BattleVfxDirector {
       const r3 = 5 + 16 * arrivalQuad;
 
       ctx.save();
-      ctx.translate(effect.auxX, effect.auxY);
-      ctx.beginPath();
-      ctx.arc(0, 0, r1, 0, Math.PI * 2);
-      ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, arrivalAlpha * 0.92);
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
+      try {
+        ctx.translate(effect.auxX, effect.auxY);
+        ctx.beginPath();
+        ctx.arc(0, 0, r1, 0, Math.PI * 2);
+        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, arrivalAlpha * 0.92);
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
 
-      ctx.beginPath();
-      ctx.arc(0, 0, r2, 0, Math.PI * 2);
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, arrivalAlpha);
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, r2, 0, Math.PI * 2);
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, arrivalAlpha);
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
 
-      ctx.beginPath();
-      ctx.arc(0, 0, r3, 0, Math.PI * 2);
-      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, arrivalAlpha * 0.92);
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
-      ctx.restore();
+        ctx.beginPath();
+        ctx.arc(0, 0, r3, 0, Math.PI * 2);
+        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, arrivalAlpha * 0.92);
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } finally {
+        ctx.restore();
+      }
     }
   }
 
@@ -12518,9 +12657,19 @@ export class BattleVfxDirector {
       ctx.save();
       try {
         let drewCached = false;
-        if (typeof document !== 'undefined' && typeof ctx.drawImage === 'function') {
+        if (
+          typeof document === 'object' &&
+          document !== null &&
+          typeof document.createElement === 'function' &&
+          typeof ctx.drawImage === 'function'
+        ) {
           this.ensureBossVignetteCache(width, height);
-          if (this.bossVignetteCache !== null) {
+          if (
+            this.bossVignetteCache !== null &&
+            this.bossVignetteCache.w === width &&
+            this.bossVignetteCache.h === height &&
+            typeof ctx.drawImage === 'function'
+          ) {
             ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
             ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
             drewCached = true;

@@ -1831,6 +1831,11 @@ interface CorridorDepthStops {
   readonly northExplored: LinearGradientStops;
   readonly westVisible: LinearGradientStops;
   readonly westExplored: LinearGradientStops;
+  readonly southFacadeVis: LinearGradientStops;
+  readonly southFacadeExp: LinearGradientStops;
+  readonly abyssMistVis: LinearGradientStops;
+  readonly abyssMistExp: LinearGradientStops;
+  readonly twilightMist: LinearGradientStops;
   readonly mistStrong: LinearGradientStops;
   readonly mistSoft: LinearGradientStops;
 }
@@ -1840,6 +1845,20 @@ interface CorridorDepthGradKeys {
   readonly northExp: string;
   readonly westVis: string;
   readonly westExp: string;
+  readonly southFacadeVis: string;
+  readonly southFacadeExp: string;
+  readonly abyssNVis: string;
+  readonly abyssNExp: string;
+  readonly abyssSVis: string;
+  readonly abyssSExp: string;
+  readonly abyssWVis: string;
+  readonly abyssWExp: string;
+  readonly abyssEVis: string;
+  readonly abyssEExp: string;
+  readonly twilightN: string;
+  readonly twilightS: string;
+  readonly twilightW: string;
+  readonly twilightE: string;
   readonly mistNStrong: string;
   readonly mistNSoft: string;
   readonly mistSStrong: string;
@@ -1865,16 +1884,58 @@ function resolveFloorRimStroke(floor: FloorNumber, isVisible: boolean): string {
 
 function buildCorridorDepthStops(floor: FloorNumber): CorridorDepthStops {
   const abyssBg = getFloorTheme(floor).palette.abyssBg;
-  const soft = buildAbyssFadeStops(abyssBg, 0.22);
   return Object.freeze({
     rimVisible: resolveFloorRimStroke(floor, true),
     rimExplored: resolveFloorRimStroke(floor, false),
-    northVisible: buildAbyssFadeStops(abyssBg, 0.48),
-    northExplored: soft,
-    westVisible: buildAbyssFadeStops(abyssBg, 0.26),
-    westExplored: buildAbyssFadeStops(abyssBg, 0.14),
+    northVisible: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.72)] as const),
+      Object.freeze([0.18, withAlpha(abyssBg, 0.48)] as const),
+      Object.freeze([0.52, withAlpha(abyssBg, 0.2)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+    ]),
+    northExplored: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.38)] as const),
+      Object.freeze([0.42, withAlpha(abyssBg, 0.16)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+    ]),
+    westVisible: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.42)] as const),
+      Object.freeze([0.42, withAlpha(abyssBg, 0.16)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+    ]),
+    westExplored: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.22)] as const),
+      Object.freeze([0.42, withAlpha(abyssBg, 0.08)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+    ]),
+    southFacadeVis: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.46)] as const),
+      Object.freeze([0.3, withAlpha(abyssBg, 0.12)] as const),
+      Object.freeze([0.72, withAlpha(abyssBg, 0.18)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0.54)] as const),
+    ]),
+    southFacadeExp: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.24)] as const),
+      Object.freeze([0.35, withAlpha(abyssBg, 0.06)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0.3)] as const),
+    ]),
+    abyssMistVis: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.56)] as const),
+      Object.freeze([0.44, withAlpha(abyssBg, 0.22)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+    ]),
+    abyssMistExp: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.62)] as const),
+      Object.freeze([0.44, withAlpha(abyssBg, 0.26)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+    ]),
+    twilightMist: Object.freeze([
+      Object.freeze([0, withAlpha(abyssBg, 0.22)] as const),
+      Object.freeze([0.48, withAlpha(abyssBg, 0.07)] as const),
+      Object.freeze([1, withAlpha(abyssBg, 0)] as const),
+    ]),
     mistStrong: buildAbyssFadeStops(abyssBg, 0.34),
-    mistSoft: soft,
+    mistSoft: buildAbyssFadeStops(abyssBg, 0.22),
   });
 }
 
@@ -2733,10 +2794,24 @@ function getCorridorDepthGradKeys(floor: FloorNumber, tsKey: number): CorridorDe
   }
   const gradPrefix = CORRIDOR_GRAD_PREFIXES[floor];
   const keys: CorridorDepthGradKeys = Object.freeze({
-    northVis: `${gradPrefix}northShadow:${tsKey}:0.48`,
-    northExp: `${gradPrefix}northShadow:${tsKey}:0.22`,
-    westVis: `${gradPrefix}westShadow:${tsKey}:0.26`,
-    westExp: `${gradPrefix}westShadow:${tsKey}:0.14`,
+    northVis: `${gradPrefix}northShadow:${tsKey}:0.72`,
+    northExp: `${gradPrefix}northShadow:${tsKey}:0.38`,
+    westVis: `${gradPrefix}westShadow:${tsKey}:0.42`,
+    westExp: `${gradPrefix}westShadow:${tsKey}:0.22`,
+    southFacadeVis: `${gradPrefix}southFacade:${tsKey}:0.54`,
+    southFacadeExp: `${gradPrefix}southFacade:${tsKey}:0.30`,
+    abyssNVis: `${gradPrefix}abyssMistN:${tsKey}:0.56`,
+    abyssNExp: `${gradPrefix}abyssMistN:${tsKey}:0.62`,
+    abyssSVis: `${gradPrefix}abyssMistS:${tsKey}:0.56`,
+    abyssSExp: `${gradPrefix}abyssMistS:${tsKey}:0.62`,
+    abyssWVis: `${gradPrefix}abyssMistW:${tsKey}:0.56`,
+    abyssWExp: `${gradPrefix}abyssMistW:${tsKey}:0.62`,
+    abyssEVis: `${gradPrefix}abyssMistE:${tsKey}:0.56`,
+    abyssEExp: `${gradPrefix}abyssMistE:${tsKey}:0.62`,
+    twilightN: `${gradPrefix}twilightMistN:${tsKey}:0.22`,
+    twilightS: `${gradPrefix}twilightMistS:${tsKey}:0.22`,
+    twilightW: `${gradPrefix}twilightMistW:${tsKey}:0.22`,
+    twilightE: `${gradPrefix}twilightMistE:${tsKey}:0.22`,
     mistNStrong: `${gradPrefix}mistN:${tsKey}:0.34`,
     mistNSoft: `${gradPrefix}mistN:${tsKey}:0.22`,
     mistSStrong: `${gradPrefix}mistS:${tsKey}:0.34`,
@@ -2826,8 +2901,12 @@ function drawCorridorDepthPassInternal(
   const gradKeys = getCorridorDepthGradKeys(floor, Math.round(tileSize * 10));
   const scale = tileSize / TILE_METRICS.size;
   const rimWidth = Math.max(1.2, 1.6 * scale);
-  const northShadowH = tileSize * 0.16;
+  const northShadowH = tileSize * 0.28;
   const westShadowW = tileSize * 0.1;
+  const capH = tileSize * 0.68;
+  const faceH = tileSize - capH;
+  const abyssFeather = tileSize * 0.34;
+  const twilightFeather = tileSize * 0.28;
   const mistFeather = tileSize * 0.14;
   const hasValidGridDims =
     Number.isInteger(gridWidth) &&
@@ -2885,6 +2964,21 @@ function drawCorridorDepthPassInternal(
       }
 
       if (!cell.walkable) {
+        // 2.5D south-facade vertical relief strictly on the exposed lower wall face (y >= 0.68 * tileSize)
+        // when bordered on the south by a known walkable tile, leaving upper cap seals (y <= 0.55 * tileSize) clear.
+        if (isKnownWalkableCell(south)) {
+          const facadeGrad = getCachedTileLinearGradient(
+            ctx,
+            isVisible ? gradKeys.southFacadeVis : gradKeys.southFacadeExp,
+            0,
+            capH,
+            0,
+            tileSize,
+            isVisible ? depthStops.southFacadeVis : depthStops.southFacadeExp,
+          );
+          fillLocalLinearGradientRect(ctx, tx, ty, 0, capH, tileSize, faceH, facadeGrad);
+        }
+
         // Accentuate moonlit border edges where carved walls meet walkable corridors (>= 3.0:1 in both visible & explored states).
         // Floor 1 retains its locked 0.88 explored rim baseline; Floors 2-5 step explored rims down to 0.56
         // to keep visible-vs-explored FOV hierarchy unmistakable while still clearing >= 3.1:1 on 50% abyss-dimmed stone.
@@ -2933,6 +3027,146 @@ function drawCorridorDepthPassInternal(
             isVisible ? depthStops.westVisible : depthStops.westExplored,
           );
           fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, westShadowW, tileSize, shadow);
+        }
+      }
+
+      // Outer atmospheric fog-edge softening (0.34 abyss penumbra against hidden neighbors, 0.28 twilight
+      // sight-boundary feather on visible tiles bordering explored neighbors), painted strictly BEFORE
+      // the 0.14 inner mistFeather, doorway threshold sills, and Pass 2a wall seals.
+      if (north !== undefined && north !== null) {
+        if (north.fog === 'hidden') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            isVisible ? gradKeys.abyssNVis : gradKeys.abyssNExp,
+            0,
+            0,
+            0,
+            abyssFeather,
+            isVisible ? depthStops.abyssMistVis : depthStops.abyssMistExp,
+          );
+          fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, abyssFeather, grad);
+        } else if (isVisible && north.fog === 'explored') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            gradKeys.twilightN,
+            0,
+            0,
+            0,
+            twilightFeather,
+            depthStops.twilightMist,
+          );
+          fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, tileSize, twilightFeather, grad);
+        }
+      }
+      if (south !== undefined && south !== null) {
+        if (south.fog === 'hidden') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            isVisible ? gradKeys.abyssSVis : gradKeys.abyssSExp,
+            0,
+            tileSize,
+            0,
+            tileSize - abyssFeather,
+            isVisible ? depthStops.abyssMistVis : depthStops.abyssMistExp,
+          );
+          fillLocalLinearGradientRect(
+            ctx,
+            tx,
+            ty,
+            0,
+            tileSize - abyssFeather,
+            tileSize,
+            abyssFeather,
+            grad,
+          );
+        } else if (isVisible && south.fog === 'explored') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            gradKeys.twilightS,
+            0,
+            tileSize,
+            0,
+            tileSize - twilightFeather,
+            depthStops.twilightMist,
+          );
+          fillLocalLinearGradientRect(
+            ctx,
+            tx,
+            ty,
+            0,
+            tileSize - twilightFeather,
+            tileSize,
+            twilightFeather,
+            grad,
+          );
+        }
+      }
+      if (west !== undefined && west !== null) {
+        if (west.fog === 'hidden') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            isVisible ? gradKeys.abyssWVis : gradKeys.abyssWExp,
+            0,
+            0,
+            abyssFeather,
+            0,
+            isVisible ? depthStops.abyssMistVis : depthStops.abyssMistExp,
+          );
+          fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, abyssFeather, tileSize, grad);
+        } else if (isVisible && west.fog === 'explored') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            gradKeys.twilightW,
+            0,
+            0,
+            twilightFeather,
+            0,
+            depthStops.twilightMist,
+          );
+          fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, twilightFeather, tileSize, grad);
+        }
+      }
+      if (east !== undefined && east !== null) {
+        if (east.fog === 'hidden') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            isVisible ? gradKeys.abyssEVis : gradKeys.abyssEExp,
+            tileSize,
+            0,
+            tileSize - abyssFeather,
+            0,
+            isVisible ? depthStops.abyssMistVis : depthStops.abyssMistExp,
+          );
+          fillLocalLinearGradientRect(
+            ctx,
+            tx,
+            ty,
+            tileSize - abyssFeather,
+            0,
+            abyssFeather,
+            tileSize,
+            grad,
+          );
+        } else if (isVisible && east.fog === 'explored') {
+          const grad = getCachedTileLinearGradient(
+            ctx,
+            gradKeys.twilightE,
+            tileSize,
+            0,
+            tileSize - twilightFeather,
+            0,
+            depthStops.twilightMist,
+          );
+          fillLocalLinearGradientRect(
+            ctx,
+            tx,
+            ty,
+            tileSize - twilightFeather,
+            0,
+            twilightFeather,
+            tileSize,
+            grad,
+          );
         }
       }
 
@@ -3247,7 +3481,7 @@ function getCachedPlayerCloakGradient(
   return grad;
 }
 
-const MAX_TILE_LINEAR_GRADIENTS_PER_CTX = 128;
+const MAX_TILE_LINEAR_GRAD_CACHE = 256;
 let tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
 
 function getCachedTileLinearGradient(
@@ -3258,7 +3492,10 @@ function getCachedTileLinearGradient(
   x1: number,
   y1: number,
   stops: readonly (readonly [number, string])[],
-): CanvasGradient {
+): CanvasGradient | null {
+  if (typeof ctx.createLinearGradient !== 'function') {
+    return null;
+  }
   let cache = tileLinearGradByCtx.get(ctx);
   if (cache === undefined) {
     cache = new Map<string, CanvasGradient>();
@@ -3269,10 +3506,13 @@ function getCachedTileLinearGradient(
     return existing;
   }
   const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+  if (grad === null || grad === undefined || typeof grad.addColorStop !== 'function') {
+    return null;
+  }
   for (const [offset, color] of stops) {
     grad.addColorStop(offset, color);
   }
-  if (cache.size >= MAX_TILE_LINEAR_GRADIENTS_PER_CTX) {
+  if (cache.size >= MAX_TILE_LINEAR_GRAD_CACHE) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) {
       cache.delete(oldestKey);
@@ -3290,8 +3530,11 @@ function fillLocalLinearGradientRect(
   ry: number,
   rw: number,
   rh: number,
-  grad: CanvasGradient,
+  grad: CanvasGradient | null,
 ): void {
+  if (grad === null) {
+    return;
+  }
   ctx.save();
   try {
     ctx.translate(originX, originY);
@@ -6913,14 +7156,52 @@ function drawLightPoolsForClip(
   try {
     if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
       ctx.beginPath();
+      let hasRun = false;
+      let runY = 0;
+      let runStartX = 0;
+      let runEndX = 0;
       for (let i = 0; i < cells.length; i += 1) {
         const cell = cells[i];
-        if (cell === undefined || cell === null) continue;
-        ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !Number.isFinite(cell.x) ||
+          !Number.isFinite(cell.y)
+        ) {
+          continue;
+        }
+        const cx = cell.x;
+        const cy = cell.y;
+        if (hasRun && cy === runY && cx === runEndX) {
+          runEndX = cx + 1;
+        } else {
+          if (hasRun) {
+            ctx.rect(
+              originX + runStartX * tileSize,
+              originY + runY * tileSize,
+              (runEndX - runStartX) * tileSize,
+              tileSize,
+            );
+          }
+          hasRun = true;
+          runY = cy;
+          runStartX = cx;
+          runEndX = cx + 1;
+        }
+      }
+      if (hasRun) {
+        ctx.rect(
+          originX + runStartX * tileSize,
+          originY + runY * tileSize,
+          (runEndX - runStartX) * tileSize,
+          tileSize,
+        );
       }
       ctx.clip();
     }
     ctx.globalCompositeOperation = 'lighter';
+    const isWalkableClipPass = intensityScale >= 0.99;
 
     for (let i = 0; i < activeLanternCells.length; i += 1) {
       const lanternCell = activeLanternCells[i];
@@ -6937,8 +7218,12 @@ function drawLightPoolsForClip(
       const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
       const breath = Math.sin(t * 2.4 + phase);
       const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
-      const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
-      drawLanternLightPool(ctx, anchor.x, anchor.y, radius, peakAlpha);
+      const isWallSconce = !lanternCell.walkable;
+      const poolCy =
+        isWallSconce && isWalkableClipPass ? anchor.y + tileSize * 0.24 : anchor.y;
+      const basePeakAlpha = isWallSconce ? 0.182 : 0.165;
+      const peakAlpha = (basePeakAlpha + 0.024 * breath) * intensityScale;
+      drawLanternLightPool(ctx, anchor.x, poolCy, radius, peakAlpha);
     }
 
     for (let i = 0; i < visiblePatrolLanterns.length; i += 1) {
@@ -6957,8 +7242,8 @@ function drawLightPoolsForClip(
     if (showPlayerLight) {
       const playerBreath = Math.sin(t * 2.4);
       const playerLightR =
-        tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
-      const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
+        tileSize * (TILE_METRICS.lanternRadiusTiles * 1.04) * (0.96 + 0.04 * playerBreath);
+      const playerPeakAlpha = (0.185 + 0.024 * playerBreath) * intensityScale;
       drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
     }
   } finally {

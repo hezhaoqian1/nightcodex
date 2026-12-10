@@ -280,9 +280,17 @@ function measureTextWidthSafe(
   fontPx: number,
 ): number {
   if (typeof ctx.measureText === 'function') {
-    const measured = ctx.measureText(text).width;
-    if (Number.isFinite(measured) && measured > 0) {
-      return measured;
+    try {
+      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+      const measured =
+        metrics !== null && metrics !== undefined && typeof metrics.width === 'number'
+          ? metrics.width
+          : Number.NaN;
+      if (Number.isFinite(measured) && measured > 0) {
+        return measured;
+      }
+    } catch {
+      // Degrade cleanly on restricted/mock Canvas2D contexts.
     }
   }
   return text.length * fontPx * 0.72;
@@ -528,6 +536,7 @@ export class BattleEntranceDirector {
     if (this.elapsedMs >= this.totalMs) {
       this.elapsedMs = this.totalMs;
       this.active = false;
+      this.resetBannerMeasureCache();
       this.recomputeSnapshot();
       return true;
     }
@@ -546,6 +555,7 @@ export class BattleEntranceDirector {
     }
     this.elapsedMs = this.totalMs;
     this.active = false;
+    this.resetBannerMeasureCache();
     this.recomputeSnapshot();
     return true;
   }
