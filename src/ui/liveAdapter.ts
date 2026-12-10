@@ -8665,6 +8665,7 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
   }
   let hasUnownedHighTierRelic = false;
+  let hasUnownedUncommonRelic = false;
   let hasUnownedCommonRelic = false;
   for (const relic of index.relicsById.values()) {
     const trimmed = relic.id.trim();
@@ -8679,6 +8680,9 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
     if (relic.rarity === 'boss' || relic.rarity === 'rare' || relic.rarity === 'uncommon') {
       hasUnownedHighTierRelic = true;
+      if (relic.rarity === 'uncommon') {
+        hasUnownedUncommonRelic = true;
+      }
     } else if (relic.rarity === 'common') {
       hasUnownedCommonRelic = true;
     }
@@ -8725,6 +8729,7 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     alertRadius,
     nearbyAlertableCount,
     hasUnownedHighTierRelic,
+    hasUnownedUncommonRelic,
     hasUnownedCommonRelic,
     plunderFallbackTotalHeal,
     skimFallbackHeal,
@@ -8809,6 +8814,8 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
   let blessingHeadline: string;
   let blessingDetail: string;
   let fallbackNote: string | null = null;
+  let offerBlockedReason: string | null =
+    totalHpSacrificed <= 0 ? '全队仅余 1 气血，无法献血立契' : null;
 
   if (kind === 'vitality_pact') {
     blessingHeadline = '全队气血上限 +15%（保底 +4）· 攻击 +1';
@@ -8984,6 +8991,14 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     }
 
     const visionGain = Math.max(0, nextVision - currentVision);
+    if (
+      offerBlockedReason === null &&
+      visionGain === 0 &&
+      hiddenTrapCount === 0 &&
+      unexploredNodeCount === 0
+    ) {
+      offerBlockedReason = '视野已达上限且全层已探明，无需献血';
+    }
     blessingHeadline =
       visionGain > 0
         ? `本层视野 +${visionGain}（${currentVision}→${nextVision}）· 全层节点显形`
@@ -9010,6 +9025,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     blessingHeadline,
     blessingDetail,
     fallbackNote,
+    ...(offerBlockedReason !== null ? { offerBlockedReason } : {}),
   };
 }
 
@@ -10526,7 +10542,11 @@ function formatWhisperForEvent(
         case 'insufficient_stacks':
           return `${prefix}所需状态层数不足，无法施放该技`;
         case 'insufficient_hp':
-          return `${prefix}气血不足，无法燃血施放`;
+          return ev.inputType === 'choose_altar'
+            ? `${prefix}气血仅余 1 点，无法献血立契`
+            : `${prefix}气血不足，无法燃血施放`;
+        case 'sight_pact_no_effect':
+          return `${prefix}视野已满且全层探明，无需献血`;
         case 'skill_on_cooldown':
           return `${prefix}技能冷却中，暂不可用`;
         case 'passive_skill_not_castable':
@@ -10678,6 +10698,22 @@ function formatLatestWhisper(
     trimmedPendingAltarId.length > 0 &&
     safeAltars.some((a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) === true
   ) {
+    const lastEvs = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+    const altarRejectedEv = lastEvs.find(
+      (ev) =>
+        isRecord(ev) &&
+        ev.type === 'action_ignored' &&
+        ev.inputType === 'choose_altar' &&
+        (ev.reason === 'insufficient_hp' || ev.reason === 'sight_pact_no_effect'),
+    );
+    if (altarRejectedEv !== undefined) {
+      const rejTick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
+      const rejPrefix = rejTick > 0 ? `#${rejTick} ` : '';
+      const rejLine = formatWhisperForEvent(altarRejectedEv, state, index, rejPrefix);
+      if (rejLine !== null) {
+        return rejLine;
+      }
+    }
     return '血契古坛 · [1]献血立契 / [2]暂离保留';
   }
   const safeEliteTrials =

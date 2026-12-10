@@ -34,6 +34,7 @@ export interface AltarOfferModalView {
   readonly blessingHeadline: string;
   readonly blessingDetail: string;
   readonly fallbackNote?: string | null;
+  readonly offerBlockedReason?: string | null;
 }
 
 export interface AltarOfferModalCallbacks {
@@ -153,6 +154,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
     offer.blessingHeadline,
     offer.blessingDetail,
     offer.fallbackNote ?? '',
+    offer.offerBlockedReason ?? '',
     String(previews.length),
   ];
   for (let i = 0; i < previews.length; i += 1) {
@@ -175,6 +177,7 @@ export function mountAltarOfferModal(
 ): AltarOfferModalController {
   let destroyed = false;
   let openState = false;
+  let currentOfferBlocked = false;
   let lastRenderSignature: string | null = null;
   let optionListenerCleanups: (() => void)[] = [];
   let currentOptionButtons: HTMLButtonElement[] = [];
@@ -390,7 +393,7 @@ export function mountAltarOfferModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      if (!event.repeat) {
+      if (!event.repeat && !currentOfferBlocked) {
         invokeChoice('offer');
       }
       return;
@@ -442,9 +445,16 @@ export function mountAltarOfferModal(
   }
 
   function buildOfferCard(offer: AltarOfferModalView, kindMeta: AltarKindMeta): HTMLButtonElement {
+    const blockedReason =
+      typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '';
+    const isBlocked = blockedReason.length > 0;
     const btn = createEl('button', 'nc-altar-option nc-altar-option--offer');
     btn.type = 'button';
     btn.dataset.choice = 'offer';
+    if (isBlocked) {
+      btn.disabled = true;
+      btn.setAttribute('aria-disabled', 'true');
+    }
 
     const head = createEl('div', 'nc-altar-option-head');
     head.appendChild(createEl('span', 'nc-altar-option-key nc-num', '[1]'));
@@ -544,8 +554,12 @@ export function mountAltarOfferModal(
     }
     btn.appendChild(downsideBox);
 
-    btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [1] 或点击献血立契'));
-    bindOptionClick(btn, 'offer');
+    btn.appendChild(
+      createEl('div', 'nc-altar-cta nc-num', isBlocked ? blockedReason : '按 [1] 或点击献血立契'),
+    );
+    if (!isBlocked) {
+      bindOptionClick(btn, 'offer');
+    }
     return btn;
   }
 
@@ -617,6 +631,7 @@ export function mountAltarOfferModal(
         optionsWrap.replaceChildren();
       }
       openState = false;
+      currentOfferBlocked = false;
       backdrop.hidden = true;
       lastRenderSignature = null;
       if (wasOpen) {
@@ -633,6 +648,8 @@ export function mountAltarOfferModal(
     }
 
     openState = true;
+    currentOfferBlocked =
+      typeof offer.offerBlockedReason === 'string' && offer.offerBlockedReason.trim().length > 0;
     backdrop.hidden = false;
 
     if (signature === lastRenderSignature) {
@@ -668,14 +685,18 @@ export function mountAltarOfferModal(
     optionsWrap.appendChild(offerBtn);
     optionsWrap.appendChild(leaveCardBtn);
 
+    const defaultFocusBtn = offerBtn.disabled ? leaveCardBtn : offerBtn;
     if (!wasOpen) {
-      (currentOptionButtons[0] ?? leaveBtn).focus?.();
+      (defaultFocusBtn ?? leaveBtn).focus?.();
     } else if (!hadFocusOnLeave) {
       const clampedIdx =
         prevFocusedIdx >= 0
           ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
           : 0;
-      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+      const candidateBtn = currentOptionButtons[clampedIdx];
+      const targetBtn =
+        candidateBtn !== undefined && !candidateBtn.disabled ? candidateBtn : defaultFocusBtn;
+      (targetBtn ?? leaveBtn).focus?.();
     }
   }
 
@@ -690,6 +711,7 @@ export function mountAltarOfferModal(
     const wasOpen = openState;
     destroyed = true;
     openState = false;
+    currentOfferBlocked = false;
     lastRenderSignature = null;
     clearOptionListeners();
     leaveBtn.removeEventListener('click', onLeaveClick);

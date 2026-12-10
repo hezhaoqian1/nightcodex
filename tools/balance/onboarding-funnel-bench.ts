@@ -1903,6 +1903,14 @@ function choosePendingPromptInput(
     if (archetype !== 'guided_pact_and_switch') {
       return { type: 'choose_altar', choice: 'leave' };
     }
+    if (
+      Array.isArray(state.lastEvents) &&
+      state.lastEvents.some(
+        (ev) => ev != null && ev.type === 'action_ignored' && ev.inputType === 'choose_altar',
+      )
+    ) {
+      return { type: 'choose_altar', choice: 'leave' };
+    }
     const active = state.party?.members?.[state.party.activeIndex];
     const healthyEnough =
       active != null &&
@@ -3275,7 +3283,11 @@ export function simulateNoviceRun(
           fallbackInput = { type: 'use_skill', skillIndex: 0 };
         }
       } else if (state.phase === 'explore') {
-        fallbackInput = choosePendingPromptInput(state, safeArchetype) ?? { type: 'wait' };
+        if (nextInput.type === 'choose_altar' && nextInput.choice === 'offer') {
+          fallbackInput = { type: 'choose_altar', choice: 'leave' };
+        } else {
+          fallbackInput = choosePendingPromptInput(state, safeArchetype) ?? { type: 'wait' };
+        }
       }
       if (fallbackInput !== null) {
         isManualSwitch = false;

@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { loadRunSave, saveRunState, type StorageLike } from '../src/save/storage';
 import { updateFloorVisibility } from '../src/sim/dungeon/fov';
@@ -19,6 +21,11 @@ import {
   type SecretRoomNode,
   type TileKind,
 } from '../src/sim/index';
+import { mountAltarOfferModal, type AltarOfferModalView } from '../src/ui/altarOfferModal';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
+import { selectExploreStepInput } from '../tools/balance/onboarding-funnel-bench';
+import { decideExploreAction, shouldAcceptBloodPactAltar } from '../tools/playtest/strategy';
 
 const DEFAULT_STARTERS = [
   { speciesId: 'echo_eave' },
@@ -775,6 +782,528 @@ describe('R85 Core Sim World-Audit-86dc-5..8 Fixes', () => {
         },
       ]);
       expect(stateHash(viaInteract)).toBe(stateHash(viaBump));
+    });
+  });
+});
+
+// =============================================================================
+// Minimal Headless DOM Harness for Altar & Vault Modal Regression Tests (P1-2 / P2-1)
+// =============================================================================
+
+interface FakeDomEnv {
+  readonly host: FakeElement;
+  readonly doc: FakeDocument;
+  readonly dispatchWindowKeyDown: (init: {
+    readonly code: string;
+    readonly key: string;
+    readonly repeat?: boolean;
+  }) => { readonly defaultPrevented: boolean };
+  readonly restore: () => void;
+}
+
+class FakeElement {
+  public readonly tagName: string;
+  public className = '';
+  public id = '';
+  public type = '';
+  public title = '';
+  public hidden = false;
+  public disabled = false;
+  public tabIndex = 0;
+  public dataset: Record<string, string> = {};
+  public parentNode: FakeElement | null = null;
+  public readonly children: FakeElement[] = [];
+  private _textContent = '';
+  private readonly attrs = new Map<string, string>();
+  private readonly listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  private readonly ownerDoc: FakeDocument;
+
+  public constructor(tagName: string, ownerDoc: FakeDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDoc = ownerDoc;
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) {
+      return this._textContent;
+    }
+    return this._textContent + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(value: string) {
+    this._textContent = value;
+    this.children.length = 0;
+  }
+
+  public get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur === this.ownerDoc.root) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public appendChild(child: FakeElement): FakeElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    if (this.parentNode !== null) {
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  public addEventListener(type: string, fn: (...args: unknown[]) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  public removeEventListener(type: string, fn: (...args: unknown[]) => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  public focus(): void {
+    this.ownerDoc.activeElement = this;
+  }
+
+  public blur(): void {
+    if (this.ownerDoc.activeElement === this) {
+      this.ownerDoc.activeElement = null;
+    }
+  }
+
+  public click(): void {
+    if (this.disabled) {
+      return;
+    }
+    const set = this.listeners.get('click');
+    if (set) {
+      for (const fn of [...set]) {
+        fn({ target: this });
+      }
+    }
+  }
+
+  public findByClass(cls: string): FakeElement | null {
+    if (this.className.split(/\s+/).includes(cls)) {
+      return this;
+    }
+    for (const c of this.children) {
+      const hit = c.findByClass(cls);
+      if (hit !== null) return hit;
+    }
+    return null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    if (selector !== '[role="dialog"]') return [];
+    const out: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      if (node.getAttribute('role') === 'dialog') out.push(node);
+      for (const c of node.children) walk(c);
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class FakeDocument {
+  public readonly root: FakeElement;
+  public activeElement: FakeElement | null = null;
+
+  public constructor() {
+    this.root = new FakeElement('div', this);
+  }
+
+  public createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+}
+
+function installFakeDomEnv(): FakeDomEnv {
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const doc = new FakeDocument();
+  const winListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const win = {
+    addEventListener(type: string, fn: (...args: unknown[]) => void) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (...args: unknown[]) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+  (globalThis as Record<string, unknown>).document = doc;
+  (globalThis as Record<string, unknown>).window = win;
+
+  return {
+    host: doc.root,
+    doc,
+    dispatchWindowKeyDown(init) {
+      let defaultPrevented = false;
+      const ev = {
+        code: init.code,
+        key: init.key,
+        repeat: init.repeat === true,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        isComposing: false,
+        target: doc.activeElement ?? doc.root,
+        get defaultPrevented() {
+          return defaultPrevented;
+        },
+        preventDefault() {
+          defaultPrevented = true;
+        },
+        stopPropagation() {},
+        stopImmediatePropagation() {},
+      };
+      const set = winListeners.get('keydown');
+      if (set) {
+        for (const fn of [...set]) {
+          fn(ev);
+        }
+      }
+      return { defaultPrevented };
+    },
+    restore() {
+      if (prevDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+      }
+      if (prevWin === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = prevWin;
+      }
+    },
+  };
+}
+
+let activeFakeDom: FakeDomEnv | null = null;
+afterEach(() => {
+  if (activeFakeDom !== null) {
+    activeFakeDom.restore();
+    activeFakeDom = null;
+  }
+});
+
+describe('R85 Cross-Layer Caller Contract Fixes (ab455b29 P1-1..P2-2)', () => {
+  describe('[P1-1] onboarding-funnel-bench.ts choose_altar rejection recovery', () => {
+    it('falls back to choose_altar leave when lastEvents already reports choose_altar action_ignored (and guards pre-turn recovery loop)', () => {
+      const { state, altar } = findSeedWithAltarKind('sight_pact', {
+        floor: 1,
+        extraLoadout: {
+          sanctuaryMode: true,
+          vaultMode: true,
+          trapMode: true,
+          secretRoomMode: true,
+          eliteTrialMode: true,
+          floorThemeMode: true,
+        },
+        startSeed: 85400,
+      });
+      const entered = stepOntoTile(state, altar.pos, CONTENT_PACK);
+      const allExplored = makeAllSpecialNodesExplored(entered.dungeon);
+      const zeroYieldState: RunState = deepFreeze({
+        ...entered,
+        dungeon: updateFloorVisibility({
+          ...entered.dungeon,
+          visionRadius: 10,
+          explored: allExplored,
+          traps: (entered.dungeon.traps ?? []).map((t) => ({ ...t, visible: true })),
+        }),
+      });
+
+      // Step 1: offer rejected by sim -> pendingAltarId remains open with choose_altar action_ignored
+      const afterReject = step(zeroYieldState, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
+      expect(afterReject.pendingAltarId).toBe(altar.id);
+      expect(afterReject.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'choose_altar', reason: 'sight_pact_no_effect' },
+      ]);
+
+      // Step 2: selectExploreStepInput MUST return 'leave' (never re-emit 'offer' forever!)
+      const nextDecision = selectExploreStepInput(afterReject, 'guided_pact_and_switch', 1);
+      expect(nextDecision.input).toEqual({ type: 'choose_altar', choice: 'leave' });
+
+      // Step 3: verify simulateNoviceRun pre-turn recovery also explicitly leaves on rejected choose_altar offer
+      const benchSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'tools/balance/onboarding-funnel-bench.ts'),
+        'utf8',
+      );
+      expect(benchSrc).toMatch(
+        /nextInput\.type === 'choose_altar' && nextInput\.choice === 'offer'[\s\S]{0,120}choice: 'leave'/,
+      );
+    });
+  });
+
+  describe('[P1-2] Blood-Pact Altar UI disabled [1] card, blocked reason, and whisper surfacing', () => {
+    it('projects offerBlockedReason for 1-HP and zero-yield sight_pact, disables [1] button & hotkey in modal, and surfaces choose_altar rejection whispers', () => {
+      // 1. 1-HP sole survivor -> offerBlockedReason set & rejected whisper surfaced cleanly
+      const { state: vState, altar: vAltar } = findSeedWithAltarKind('vitality_pact', {
+        startSeed: 85420,
+      });
+      const vEntered = stepOntoTile(vState, vAltar.pos, CONTENT_PACK);
+      const soleOneHp: RunState = deepFreeze({
+        ...vEntered,
+        party: {
+          ...vEntered.party,
+          activeIndex: 0,
+          members: vEntered.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, hp: 1, row: 'front' as const } : { ...m, hp: 0, row: 'back' as const },
+          ),
+        },
+      });
+      const vmOneHp = projectRunStateToViewModel(soleOneHp, { content: CONTENT_PACK });
+      expect(vmOneHp.altarOffer?.totalHpSacrificed).toBe(0);
+      expect(vmOneHp.altarOffer?.offerBlockedReason).toBeTruthy();
+
+      const afterOneHpReject = step(soleOneHp, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
+      const vmAfterOneHpReject = projectRunStateToViewModel(afterOneHpReject, {
+        content: CONTENT_PACK,
+      });
+      expect(vmAfterOneHpReject.latestEventLine).toContain('无法献血立契');
+      expect(vmAfterOneHpReject.latestEventLine).not.toContain('燃血施放');
+      const strippedOneHpWhisper = (vmAfterOneHpReject.latestEventLine ?? '').replace(/^#\d+\s+/, '');
+      expect(strippedOneHpWhisper.length).toBeLessThanOrEqual(34);
+
+      // Control: non-altar insufficient_hp whisper stays distinct ('燃血施放')
+      const skillHpIgnoredState: RunState = deepFreeze({
+        ...vState,
+        lastEvents: [
+          { type: 'action_ignored', inputType: 'use_skill', reason: 'insufficient_hp' },
+        ],
+      });
+      const vmSkillIgnored = projectRunStateToViewModel(skillHpIgnoredState, {
+        content: CONTENT_PACK,
+      });
+      expect(vmSkillIgnored.latestEventLine).toContain('燃血施放');
+
+      // 2. Zero-yield sight_pact -> offerBlockedReason set while keeping blessingDetail contract intact
+      const { state: sState, altar: sAltar } = findSeedWithAltarKind('sight_pact', {
+        floor: 1,
+        extraLoadout: {
+          sanctuaryMode: true,
+          vaultMode: true,
+          trapMode: true,
+          secretRoomMode: true,
+          eliteTrialMode: true,
+          floorThemeMode: true,
+        },
+        startSeed: 85440,
+      });
+      const sEntered = stepOntoTile(sState, sAltar.pos, CONTENT_PACK);
+      const zeroYieldSight: RunState = deepFreeze({
+        ...sEntered,
+        dungeon: updateFloorVisibility({
+          ...sEntered.dungeon,
+          visionRadius: 10,
+          explored: makeAllSpecialNodesExplored(sEntered.dungeon),
+          traps: (sEntered.dungeon.traps ?? []).map((t) => ({ ...t, visible: true })),
+        }),
+      });
+      const vmZeroSight = projectRunStateToViewModel(zeroYieldSight, { content: CONTENT_PACK });
+      expect(vmZeroSight.altarOffer?.offerBlockedReason).toBeTruthy();
+      expect(vmZeroSight.altarOffer?.blessingDetail).toContain('本层特殊节点已尽数探明');
+
+      const afterSightReject = step(
+        zeroYieldSight,
+        { type: 'choose_altar', choice: 'offer' },
+        CONTENT_PACK,
+      );
+      const vmAfterSightReject = projectRunStateToViewModel(afterSightReject, {
+        content: CONTENT_PACK,
+      });
+      expect(vmAfterSightReject.latestEventLine).toBeTruthy();
+      expect(vmAfterSightReject.latestEventLine).not.toBe('血契古坛 · [1]献血立契 / [2]暂离保留');
+      expect(vmAfterSightReject.latestEventLine).toContain('无需献血');
+      const strippedSightWhisper = (vmAfterSightReject.latestEventLine ?? '').replace(/^#\d+\s+/, '');
+      expect(strippedSightWhisper.length).toBeLessThanOrEqual(34);
+
+      // Healthy normal altar has no offerBlockedReason
+      const vmHealthy = projectRunStateToViewModel(vEntered, { content: CONTENT_PACK });
+      expect(vmHealthy.altarOffer?.offerBlockedReason ?? null).toBeNull();
+
+      // 3. Modal DOM behavior when offerBlockedReason is present
+      activeFakeDom = installFakeDomEnv();
+      const chosen: Array<'offer' | 'leave'> = [];
+      const modal = mountAltarOfferModal(activeFakeDom.host as unknown as HTMLElement, {
+        onChoose: (c) => chosen.push(c),
+      });
+
+      const blockedOffer: AltarOfferModalView = {
+        ...vmOneHp.altarOffer!,
+      };
+      modal.update(blockedOffer);
+      const offerBtn = activeFakeDom.host.findByClass('nc-altar-option--offer')!;
+      const leaveCardBtn = activeFakeDom.host.findByClass('nc-altar-option--leave')!;
+
+      expect(offerBtn.disabled).toBe(true);
+      expect(offerBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(offerBtn.textContent).toContain(blockedOffer.offerBlockedReason!);
+      // Focus MUST land on enabled [2] leave button, never on disabled [1]
+      expect(activeFakeDom.doc.activeElement).toBe(leaveCardBtn);
+
+      // Clicking [1] and pressing Digit1 / Numpad1 MUST NOT fire onChoose('offer')
+      offerBtn.click();
+      activeFakeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      activeFakeDom.dispatchWindowKeyDown({ code: 'Numpad1', key: '1' });
+      expect(chosen).toEqual([]);
+
+      // Digit2 / leave still works cleanly
+      activeFakeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' });
+      expect(chosen).toEqual(['leave']);
+
+      // Updating from blocked -> unblocked invalidates signature and re-enables [1]
+      modal.update({ ...vmHealthy.altarOffer! });
+      const reenabledOfferBtn = activeFakeDom.host.findByClass('nc-altar-option--offer')!;
+      expect(reenabledOfferBtn.disabled).toBe(false);
+      activeFakeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      expect(chosen).toEqual(['leave', 'offer']);
+
+      modal.destroy();
+    });
+  });
+
+  describe('[P2-1] Vault modal [2] skim copy parity when only rare/boss relics remain', () => {
+    it('sets hasUnownedUncommonRelic accurately in projectVaultPrompt and previews 15% heal fallback in vaultOfferModal when only rare relics remain', () => {
+      const pending = findPendingVaultState(85460);
+
+      // Case A: All common held, uncommon + rare remain -> hasUnownedUncommonRelic === true
+      const allCommonHeld: readonly RelicInstance[] = CONTENT_PACK.relics
+        .filter((r) => r.rarity === 'common')
+        .map((r) => ({
+          id: r.id,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        }));
+      const vmCommonExhausted = projectRunStateToViewModel(
+        deepFreeze({ ...pending, relics: allCommonHeld }),
+        { content: CONTENT_PACK },
+      );
+      expect(vmCommonExhausted.pendingVault?.hasUnownedCommonRelic).toBe(false);
+      expect(vmCommonExhausted.pendingVault?.hasUnownedUncommonRelic).toBe(true);
+      expect(vmCommonExhausted.pendingVault?.hasUnownedHighTierRelic).toBe(true);
+
+      // Case B: All common + uncommon held, ONLY rare relics remain -> hasUnownedUncommonRelic === false
+      const allNonRareHeld: readonly RelicInstance[] = CONTENT_PACK.relics
+        .filter((r) => r.rarity === 'common' || r.rarity === 'uncommon')
+        .map((r) => ({
+          id: r.id,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        }));
+      const m0 = pending.party.members[0]!;
+      const onlyRareLeftState: RunState = deepFreeze({
+        ...pending,
+        relics: allNonRareHeld,
+        party: {
+          ...pending.party,
+          members: [{ ...m0, hp: 5 }, ...pending.party.members.slice(1)],
+        },
+      });
+      const vmOnlyRareLeft = projectRunStateToViewModel(onlyRareLeftState, {
+        content: CONTENT_PACK,
+      });
+      expect(vmOnlyRareLeft.pendingVault?.hasUnownedCommonRelic).toBe(false);
+      expect(vmOnlyRareLeft.pendingVault?.hasUnownedUncommonRelic).toBe(false);
+      expect(vmOnlyRareLeft.pendingVault?.hasUnownedHighTierRelic).toBe(true);
+      expect(vmOnlyRareLeft.pendingVault?.skimFallbackHeal).toBeGreaterThan(0);
+
+      // Render VaultOfferModal: [2] skim MUST preview heal fallback (not promise an unowned relic),
+      // while [1] plunder STILL advertises rare relics!
+      activeFakeDom = installFakeDomEnv();
+      const modal = mountVaultOfferModal(activeFakeDom.host as unknown as HTMLElement, {
+        onChoose: () => {},
+      });
+      modal.update(vmOnlyRareLeft.pendingVault!);
+      const plunderText = activeFakeDom.host.findByClass('nc-vault-option--plunder')!.textContent;
+      const skimText = activeFakeDom.host.findByClass('nc-vault-option--skim')!.textContent;
+
+      expect(plunderText).toContain('优先启封稀珍遗物');
+      expect(skimText).toContain(`+${String(vmOnlyRareLeft.pendingVault!.skimFallbackHeal)}`);
+      expect(skimText).toContain('主战回血 +15%');
+      expect(skimText).not.toContain('改取未持');
+
+      modal.destroy();
+    });
+  });
+
+  describe('[P2-2] playtest strategy.ts visionRadius >= 10 & repeated choose_altar rejection guards', () => {
+    it('rejects sight_pact in shouldAcceptBloodPactAltar when visionRadius >= 10 even without vision relics, and leaves on prior choose_altar rejection in decideExploreAction', () => {
+      const { state: sState, altar: sAltar } = findSeedWithAltarKind('sight_pact', {
+        floor: 1,
+        startSeed: 85480,
+      });
+      const sEntered = stepOntoTile(sState, sAltar.pos, CONTENT_PACK);
+      const cappedNoRelicsState: RunState = deepFreeze({
+        ...sEntered,
+        relics: [],
+        dungeon: {
+          ...sEntered.dungeon,
+          visionRadius: 10,
+        },
+      });
+      expect(shouldAcceptBloodPactAltar(cappedNoRelicsState, sAltar)).toBe(false);
+
+      // Control: decideExploreAction on a healthy vitality_pact normally chooses 'offer',
+      // but if lastEvents contains choose_altar action_ignored, MUST fall back to 'leave'!
+      const { state: vState, altar: vAltar } = findSeedWithAltarKind('vitality_pact', {
+        floor: 1,
+        startSeed: 85490,
+      });
+      const vEntered = stepOntoTile(vState, vAltar.pos, CONTENT_PACK);
+      expect(shouldAcceptBloodPactAltar(vEntered, vAltar)).toBe(true);
+      const normalPlan = decideExploreAction(vEntered, { stepsOnFloor: 1, battlesOnFloor: 0 });
+      expect(normalPlan.simInput).toEqual({ type: 'choose_altar', choice: 'offer' });
+
+      const afterRejectedOffer: RunState = deepFreeze({
+        ...vEntered,
+        lastEvents: [
+          { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
+        ],
+      });
+      const recoveryPlan = decideExploreAction(afterRejectedOffer, {
+        stepsOnFloor: 1,
+        battlesOnFloor: 0,
+      });
+      expect(recoveryPlan.simInput).toEqual({ type: 'choose_altar', choice: 'leave' });
+      expect(recoveryPlan.keys).toEqual(['Digit2']);
     });
   });
 });
