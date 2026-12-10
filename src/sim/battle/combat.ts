@@ -3733,7 +3733,7 @@ function resolveSpeedOrderedBattleTurn(
         runBossPostAction(enemyEotBossSnap);
         if (enemies.some((e) => e.hp > 0) && partyMembers.some((m) => m.hp > 0)) {
           const turnEndBoss = advanceBossTurnEnd({ bossState, enemies, battleTurn: battle.turn });
-          bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); events.push(...turnEndBoss.events);
+          bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); for (const ev of turnEndBoss.events) { if (ev.type === 'shield_broken' && typeof ev.targetUid === 'string' && ev.targetUid.length > 0 && ev.targetUid === ev.targetUid.trim() && !isUnsafeBattleKey(ev.targetUid) && enemies.some((e) => e.uid === ev.targetUid)) { enemyShieldBroken = true; brokenEnemyUids.add(ev.targetUid); } events.push(ev); }
         }
       }
     }

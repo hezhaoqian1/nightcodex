@@ -1126,36 +1126,38 @@ export function runLegacyVsRealParitySuite(
 ): LegacyParitySuiteReport {
   let selectedSpecs = LEGACY_PARITY_SCENARIOS;
   if (scenarioIds !== undefined) {
-    if (!Array.isArray(scenarioIds) || scenarioIds.length > LEGACY_PARITY_SCENARIOS.length) {
+    if (
+      !Array.isArray(scenarioIds) ||
+      scenarioIds.length === 0 ||
+      scenarioIds.length > LEGACY_PARITY_SCENARIOS.length
+    ) {
       throw new RangeError(
-        `Invalid scenarioIds: expected an array of up to ${String(LEGACY_PARITY_SCENARIOS.length)} scenario IDs.`,
+        `Invalid scenarioIds: expected a non-empty array of 1..${String(LEGACY_PARITY_SCENARIOS.length)} scenario IDs.`,
       );
     }
-    if (scenarioIds.length > 0) {
-      const known = new Set(LEGACY_PARITY_SCENARIOS.map((s) => s.id));
-      const requested = new Set<string>();
-      const unknown: string[] = [];
-      for (let i = 0; i < scenarioIds.length; i += 1) {
-        if (!(i in scenarioIds)) {
-          throw new RangeError(`Invalid scenarioIds[${String(i)}]: sparse hole is not allowed.`);
-        }
-        const id = scenarioIds[i];
-        if (typeof id !== 'string') {
-          throw new RangeError(`Invalid scenarioIds[${String(i)}]: ${safeFormatValue(id)}. Expected a string.`);
-        }
-        if (!known.has(id)) {
-          unknown.push(id);
-        } else {
-          requested.add(id);
-        }
+    const known = new Set(LEGACY_PARITY_SCENARIOS.map((s) => s.id));
+    const requested = new Set<string>();
+    const unknown: string[] = [];
+    for (let i = 0; i < scenarioIds.length; i += 1) {
+      if (!(i in scenarioIds)) {
+        throw new RangeError(`Invalid scenarioIds[${String(i)}]: sparse hole is not allowed.`);
       }
-      if (unknown.length > 0) {
-        throw new Error(
-          `Unknown scenario ID(s): ${unknown.join(', ')}. Available: ${[...known].join(', ')}`,
-        );
+      const id = scenarioIds[i];
+      if (typeof id !== 'string') {
+        throw new RangeError(`Invalid scenarioIds[${String(i)}]: ${safeFormatValue(id)}. Expected a string.`);
       }
-      selectedSpecs = LEGACY_PARITY_SCENARIOS.filter((s) => requested.has(s.id));
+      if (!known.has(id)) {
+        unknown.push(id);
+      } else {
+        requested.add(id);
+      }
     }
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unknown scenario ID(s): ${unknown.join(', ')}. Available: ${[...known].join(', ')}`,
+      );
+    }
+    selectedSpecs = LEGACY_PARITY_SCENARIOS.filter((s) => requested.has(s.id));
   }
 
   const scenarios = selectedSpecs.map(runSingleLegacyScenario);
