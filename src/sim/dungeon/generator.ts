@@ -632,6 +632,350 @@ export function countStep10InRoomVaultSentinels(
   return count;
 }
 
+/**
+ * Guardability evaluation result for compact Step 9 Vault doorway-threshold /
+ * point-blank interior rescue (Audit 4.14 [P1]).
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export interface CompactVaultInteriorGuardEval {
+  readonly guarded: boolean;
+  readonly hasPostInRoom: boolean;
+  readonly nextAlertRadius: number;
+}
+
+/**
+ * Sorted interior floor tile candidate evaluated by compact Step 9 Vault
+ * doorway-threshold / point-blank rescue (Audit 4.14 [P1]).
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export interface CompactVaultInteriorCandidate {
+  readonly pos: Point;
+  readonly safe: boolean;
+  readonly centerDist: number;
+  readonly encDist: number;
+}
+
+/**
+ * Confirmed compact Step 9 Vault interior rescue move / nudge selection
+ * (Audit 4.14 [P1]).
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export interface CompactVaultInteriorMoveSelection {
+  readonly pos: Point;
+  readonly safeFromEnc: boolean;
+  readonly nonDoorway: boolean;
+  readonly nudgePlan: readonly PlannedEncounterRelocationMove[];
+  readonly nextAlertRadius: number;
+}
+
+/**
+ * Pure guardability evaluator for compact Step 9 Vault interior rescue
+ * (Audit 4.14 [P1]): evaluates a candidate `(vaultPos, getEncPos)` BEFORE
+ * committing, checking whether an alertable idle non-boss in-room guard exists
+ * within `currentAlertRadius` (using obstacle-aware `computeGridDistances` +
+ * `vaultStaticPoiMask`) OR whether an obstacle-safe idle non-boss guard exists
+ * anywhere on the floor with `minRequiredAlertRadius <= maxAlertRadius`.
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export function evaluateCompactVaultInteriorGuardability(
+  tiles: readonly TileKind[],
+  width: number,
+  height: number,
+  room: Pick<Room, 'x' | 'y' | 'width' | 'height'>,
+  vaultPos: Point,
+  encounters: readonly EncounterNode[],
+  getEncPos: (encIndex: number) => Point | undefined,
+  currentAlertRadius: number,
+  tileCode: Uint8Array | null = null,
+  vaultStaticPoiMask: Uint8Array | null = null,
+  maxAlertRadius: number = MAX_VAULT_ALERT_RADIUS,
+): CompactVaultInteriorGuardEval {
+  if (
+    vaultPos.x < 0 ||
+    vaultPos.x >= width ||
+    vaultPos.y < 0 ||
+    vaultPos.y >= height
+  ) {
+    return {
+      guarded: false,
+      hasPostInRoom: false,
+      nextAlertRadius: currentAlertRadius,
+    };
+  }
+  const postMaxWalk = currentAlertRadius + VAULT_ALERT_WALK_SLACK;
+  const hasPostInRoomManhattan =
+    currentAlertRadius <= maxAlertRadius &&
+    hasAlertableInRoomVaultGuard(
+      encounters,
+      getEncPos,
+      room,
+      vaultPos,
+      currentAlertRadius,
+    );
+  const hasPostInRoom =
+    hasPostInRoomManhattan &&
+    hasAlertableInRoomVaultGuard(
+      encounters,
+      getEncPos,
+      room,
+      vaultPos,
+      currentAlertRadius,
+      computeGridDistances(
+        tiles,
+        width,
+        height,
+        vaultPos,
+        postMaxWalk,
+        tileCode,
+        vaultStaticPoiMask,
+      ),
+      width,
+      postMaxWalk,
+    );
+  if (hasPostInRoom) {
+    return {
+      guarded: true,
+      hasPostInRoom: true,
+      nextAlertRadius: currentAlertRadius,
+    };
+  }
+
+  const distFromInterior = computeGridDistances(
+    tiles,
+    width,
+    height,
+    vaultPos,
+    Number.POSITIVE_INFINITY,
+    tileCode,
+    vaultStaticPoiMask,
+  );
+  let minRequiredAlertRadius = Number.MAX_SAFE_INTEGER;
+  for (let ei = 0; ei < encounters.length; ei += 1) {
+    const enc = encounters[ei];
+    if (
+      enc === undefined ||
+      enc.resolved ||
+      enc.tier === 'boss' ||
+      enc.aiState !== 'idle'
+    ) {
+      continue;
+    }
+    const ePos = getEncPos(ei);
+    if (
+      ePos === undefined ||
+      ePos.x < 0 ||
+      ePos.x >= width ||
+      ePos.y < 0 ||
+      ePos.y >= height
+    ) {
+      continue;
+    }
+    const walkDist = distFromInterior[ePos.y * width + ePos.x] ?? -1;
+    if (walkDist < 0) continue;
+    const neededRadius = Math.max(
+      VAULT_ALERT_RADIUS,
+      manhattan(ePos, vaultPos),
+      walkDist - VAULT_ALERT_WALK_SLACK,
+    );
+    if (neededRadius < minRequiredAlertRadius) {
+      minRequiredAlertRadius = neededRadius;
+    }
+  }
+  if (
+    minRequiredAlertRadius >= VAULT_ALERT_RADIUS &&
+    minRequiredAlertRadius <= maxAlertRadius
+  ) {
+    return {
+      guarded: true,
+      hasPostInRoom: false,
+      nextAlertRadius: minRequiredAlertRadius,
+    };
+  }
+  return {
+    guarded: false,
+    hasPostInRoom: false,
+    nextAlertRadius: currentAlertRadius,
+  };
+}
+
+/**
+ * Pure selector for compact Step 9 Vault doorway-threshold / point-blank
+ * interior rescue (Audit 4.14 [P1]). Evaluates candidate `(pos, nudgePlan)`
+ * guardability BEFORE committing: whenever the pre-rescue position
+ * (`originalPos`) is already guarded at `currentAlertRadius`, strictly requires
+ * any chosen interior tile / nudge plan to preserve obstacle-safe guardability
+ * within `maxAlertRadius`, trying remaining sorted `interiorCandidates` in
+ * exact deterministic order (`safe`, `centerDist`, `encDist`, `y`, `x`) and
+ * returning `null` (clean rollback) if no candidate preserves guardability.
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export function selectGuardedCompactVaultInteriorMove(params: {
+  readonly tiles: readonly TileKind[];
+  readonly width: number;
+  readonly height: number;
+  readonly room: Pick<Room, 'x' | 'y' | 'width' | 'height'>;
+  readonly originalPos: Point;
+  readonly originalSafeFromEnc: boolean;
+  readonly originalNonDoorway: boolean;
+  readonly originalIsDoorway: boolean;
+  readonly interiorCandidates: readonly CompactVaultInteriorCandidate[];
+  readonly encounters: readonly EncounterNode[];
+  readonly preNudgeEncPos: (encIndex: number) => Point | undefined;
+  readonly planInRoomEncounterNudges: (
+    targetPos: Point,
+  ) => readonly PlannedEncounterRelocationMove[] | null;
+  readonly currentAlertRadius: number;
+  readonly tileCode?: Uint8Array | null;
+  readonly vaultStaticPoiMask?: Uint8Array | null;
+  readonly maxAlertRadius?: number;
+}): CompactVaultInteriorMoveSelection | null {
+  const {
+    tiles,
+    width,
+    height,
+    room,
+    originalPos,
+    originalSafeFromEnc,
+    originalNonDoorway,
+    originalIsDoorway,
+    interiorCandidates,
+    encounters,
+    preNudgeEncPos,
+    planInRoomEncounterNudges,
+    currentAlertRadius,
+  } = params;
+  const tileCode = params.tileCode ?? null;
+  const vaultStaticPoiMask = params.vaultStaticPoiMask ?? null;
+  const maxAlertRadius = params.maxAlertRadius ?? MAX_VAULT_ALERT_RADIUS;
+
+  let wasOriginalGuardedCached: boolean | null = null;
+  const isOriginalGuarded = (): boolean => {
+    if (wasOriginalGuardedCached === null) {
+      wasOriginalGuardedCached = evaluateCompactVaultInteriorGuardability(
+        tiles,
+        width,
+        height,
+        room,
+        originalPos,
+        encounters,
+        preNudgeEncPos,
+        currentAlertRadius,
+        tileCode,
+        vaultStaticPoiMask,
+        Math.min(currentAlertRadius, maxAlertRadius),
+      ).guarded;
+    }
+    return wasOriginalGuardedCached;
+  };
+
+  const evaluateCandidate = (
+    pos: Point,
+    safeFromEnc: boolean,
+    nonDoorway: boolean,
+    nudgePlan: readonly PlannedEncounterRelocationMove[],
+  ): CompactVaultInteriorMoveSelection | null => {
+    const getPostPos =
+      nudgePlan.length === 0
+        ? preNudgeEncPos
+        : (ei: number): Point | undefined => {
+            const enc = encounters[ei];
+            if (enc === undefined || enc.resolved) return undefined;
+            for (let i = 0; i < nudgePlan.length; i += 1) {
+              const entry = nudgePlan[i];
+              if (entry !== undefined && entry.encIndex === ei) {
+                return entry.dest;
+              }
+            }
+            return preNudgeEncPos(ei);
+          };
+    const guardEval = evaluateCompactVaultInteriorGuardability(
+      tiles,
+      width,
+      height,
+      room,
+      pos,
+      encounters,
+      getPostPos,
+      currentAlertRadius,
+      tileCode,
+      vaultStaticPoiMask,
+      maxAlertRadius,
+    );
+    if (!guardEval.guarded && isOriginalGuarded()) {
+      return null;
+    }
+    return {
+      pos,
+      safeFromEnc,
+      nonDoorway,
+      nudgePlan,
+      nextAlertRadius: guardEval.nextAlertRadius,
+    };
+  };
+
+  if (originalIsDoorway) {
+    if (interiorCandidates.length > 0) {
+      for (let i = 0; i < interiorCandidates.length; i += 1) {
+        const cand = interiorCandidates[i];
+        if (cand === undefined || !cand.safe) {
+          continue;
+        }
+        const selected = evaluateCandidate(cand.pos, true, true, []);
+        if (selected !== null) {
+          return selected;
+        }
+      }
+
+      for (let i = 0; i < interiorCandidates.length; i += 1) {
+        const cand = interiorCandidates[i];
+        if (cand === undefined || cand.safe) {
+          continue;
+        }
+        const plan = planInRoomEncounterNudges(cand.pos);
+        if (plan === null) {
+          continue;
+        }
+        const selected = evaluateCandidate(cand.pos, true, true, plan);
+        if (selected !== null) {
+          return selected;
+        }
+      }
+
+      if (!originalSafeFromEnc) {
+        for (let i = 0; i < interiorCandidates.length; i += 1) {
+          const cand = interiorCandidates[i];
+          if (cand === undefined || cand.safe) {
+            continue;
+          }
+          const selected = evaluateCandidate(cand.pos, false, true, []);
+          if (selected !== null) {
+            return selected;
+          }
+        }
+      }
+
+      return null;
+    }
+
+    if (!originalSafeFromEnc) {
+      const plan = planInRoomEncounterNudges(originalPos);
+      if (plan !== null && plan.length > 0) {
+        return evaluateCandidate(originalPos, true, originalNonDoorway, plan);
+      }
+    }
+    return null;
+  }
+
+  if (!originalSafeFromEnc) {
+    const plan = planInRoomEncounterNudges(originalPos);
+    if (plan !== null && plan.length > 0) {
+      return evaluateCandidate(originalPos, true, originalNonDoorway, plan);
+    }
+  }
+
+  return null;
+}
+
 function safeInt(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) {
     return fallback;
@@ -9352,7 +9696,7 @@ export function generateDungeonFloor(
         }
       }
 
-      // Compact profiled doorway-threshold & point-blank rescue (Audit 6b89 #2 + c115 #1 + 4.4 + 4.6):
+      // Compact profiled doorway-threshold & point-blank rescue (Audit 6b89 #2 + c115 #1 + 4.4 + 4.6 + 4.14):
       // on compact maps (`width <= 24 && height <= 18`) under floor profiles:
       // 1) strictly prefer an unoccupied non-doorway interior floor tile inside
       //    `chosen.room` over a corridor-adjacent doorway tile whenever one exists
@@ -9363,7 +9707,12 @@ export function generateDungeonFloor(
       //    (also keeping `manhattan >= 3` to sanctuaries, `>= 2` to shrines, and ranking
       //    tiles within `vaultAlertRadius` strictly ahead of doorway/other-encounter ties),
       //    expanding `vaultAlertRadius` via obstacle-safe BFS whenever no alertable idle
-      //    non-boss in-room guard remains within radius. Zero legacy drift and zero extra RNG.
+      //    non-boss in-room guard remains within radius;
+      // 3) verify guardability BEFORE committing any move/nudge so an already-guarded
+      //    Vault never regresses into an unguarded 0-alert freebie (falling back to the
+      //    next guarded interior candidate in deterministic sort order, or rolling back
+      //    cleanly to the original `chosen.pos` / `chosenRelocation` / `vaultAlertRadius`
+      //    with zero nudges when none preserves guardability). Zero legacy drift and zero extra RNG.
       const extraInteriorNudges: { readonly encIndex: number; readonly dest: Point }[] = [];
       if (
         profile !== null &&
@@ -9502,22 +9851,9 @@ export function generateDungeonFloor(
           return plan;
         };
 
-        let nextPos: Point | undefined;
-        let nextSafe = chosen.safeFromEnc;
-        let nextNonDoorway = chosen.nonDoorway;
-        let selectedNudgePlan: readonly {
-          readonly encIndex: number;
-          readonly dest: Point;
-        }[] = [];
-
-        if (isAdjacentToCorridor(chosen.pos)) {
-          interface InteriorVaultTileCandidate {
-            readonly pos: Point;
-            readonly safe: boolean;
-            readonly centerDist: number;
-            readonly encDist: number;
-          }
-          const interiorCandidates: InteriorVaultTileCandidate[] = [];
+        const originalIsDoorway = isAdjacentToCorridor(chosen.pos);
+        const interiorCandidates: CompactVaultInteriorCandidate[] = [];
+        if (originalIsDoorway) {
           for (let y = room.y; y < room.y + room.height; y += 1) {
             for (let x = room.x; x < room.x + room.width; x += 1) {
               if (!isFreePreNudge(x, y)) {
@@ -9553,46 +9889,29 @@ export function generateDungeonFloor(
             if (yDiff !== 0) return yDiff;
             return a.pos.x - b.pos.x;
           });
-
-          const firstInterior = interiorCandidates[0];
-          if (firstInterior !== undefined) {
-            if (firstInterior.safe || !chosen.safeFromEnc) {
-              nextPos = firstInterior.pos;
-              nextSafe = firstInterior.safe;
-              nextNonDoorway = true;
-            }
-            if (!firstInterior.safe) {
-              for (const cand of interiorCandidates) {
-                const plan = planInRoomEncounterNudges(cand.pos);
-                if (plan !== null) {
-                  nextPos = cand.pos;
-                  nextSafe = true;
-                  nextNonDoorway = true;
-                  selectedNudgePlan = plan;
-                  break;
-                }
-              }
-            }
-          } else if (!chosen.safeFromEnc) {
-            const plan = planInRoomEncounterNudges(chosen.pos);
-            if (plan !== null && plan.length > 0) {
-              nextPos = chosen.pos;
-              nextSafe = true;
-              selectedNudgePlan = plan;
-            }
-          }
-        } else if (!chosen.safeFromEnc) {
-          const plan = planInRoomEncounterNudges(chosen.pos);
-          if (plan !== null && plan.length > 0) {
-            nextPos = chosen.pos;
-            nextSafe = true;
-            selectedNudgePlan = plan;
-          }
         }
 
-        if (nextPos !== undefined) {
-          const interiorPos = nextPos;
-          for (const nudge of selectedNudgePlan) {
+        const rescueSelection = selectGuardedCompactVaultInteriorMove({
+          tiles,
+          width,
+          height,
+          room,
+          originalPos: chosen.pos,
+          originalSafeFromEnc: chosen.safeFromEnc,
+          originalNonDoorway: chosen.nonDoorway,
+          originalIsDoorway,
+          interiorCandidates,
+          encounters,
+          preNudgeEncPos,
+          planInRoomEncounterNudges,
+          currentAlertRadius: vaultAlertRadius,
+          tileCode,
+          vaultStaticPoiMask,
+        });
+
+        if (rescueSelection !== null) {
+          const interiorPos = rescueSelection.pos;
+          for (const nudge of rescueSelection.nudgePlan) {
             if (nudge.encIndex === relocEncIdx && chosenRelocation !== null) {
               chosenRelocation = {
                 ...chosenRelocation,
@@ -9602,97 +9921,17 @@ export function generateDungeonFloor(
               extraInteriorNudges.push(nudge);
             }
           }
-          const finalRelocDestPos =
-            chosenRelocation !== null ? chosenRelocation.dest : undefined;
-          const postNudgeEncPos = (ei: number): Point | undefined => {
-            const enc = encounters[ei];
-            if (enc === undefined || enc.resolved) return undefined;
-            if (ei === relocEncIdx && finalRelocDestPos !== undefined) {
-              return finalRelocDestPos;
-            }
-            const nudged = extraInteriorNudges.find((entry) => entry.encIndex === ei);
-            return nudged !== undefined ? nudged.dest : enc.pos;
-          };
-
           chosen = {
             ...chosen,
             pos: interiorPos,
             centerFree:
               interiorPos.x === room.center.x && interiorPos.y === room.center.y,
-            safeFromEnc: nextSafe,
-            nonDoorway: nextNonDoorway,
+            safeFromEnc: rescueSelection.safeFromEnc,
+            nonDoorway: rescueSelection.nonDoorway,
             cachedDistFromVault: null,
             cachedSafeDistFromVault: null,
           };
-          const postMaxWalk = vaultAlertRadius + VAULT_ALERT_WALK_SLACK;
-          const hasPostInRoomManhattan = hasAlertableInRoomVaultGuard(
-            encounters,
-            postNudgeEncPos,
-            room,
-            interiorPos,
-            vaultAlertRadius,
-          );
-          const hasPostInRoom =
-            hasPostInRoomManhattan &&
-            hasAlertableInRoomVaultGuard(
-              encounters,
-              postNudgeEncPos,
-              room,
-              interiorPos,
-              vaultAlertRadius,
-              computeGridDistances(
-                tiles,
-                width,
-                height,
-                interiorPos,
-                postMaxWalk,
-                tileCode,
-                vaultStaticPoiMask,
-              ),
-              width,
-              postMaxWalk,
-            );
-          if (!hasPostInRoom) {
-            const distFromInterior = computeGridDistances(
-              tiles,
-              width,
-              height,
-              interiorPos,
-              Number.POSITIVE_INFINITY,
-              tileCode,
-              vaultStaticPoiMask,
-            );
-            let minRequiredAlertRadius = Number.MAX_SAFE_INTEGER;
-            for (let ei = 0; ei < encounters.length; ei += 1) {
-              const enc = encounters[ei];
-              if (
-                enc === undefined ||
-                enc.resolved ||
-                enc.tier === 'boss' ||
-                enc.aiState !== 'idle'
-              ) {
-                continue;
-              }
-              const ePos = postNudgeEncPos(ei);
-              if (ePos === undefined) continue;
-              const walkDist = distFromInterior[ePos.y * width + ePos.x] ?? -1;
-              if (walkDist < 0) continue;
-              const neededRadius = Math.max(
-                VAULT_ALERT_RADIUS,
-                manhattan(ePos, interiorPos),
-                walkDist - VAULT_ALERT_WALK_SLACK,
-              );
-              if (neededRadius < minRequiredAlertRadius) {
-                minRequiredAlertRadius = neededRadius;
-              }
-            }
-            if (
-              minRequiredAlertRadius >= VAULT_ALERT_RADIUS &&
-              minRequiredAlertRadius <= MAX_VAULT_ALERT_RADIUS
-            ) {
-              vaultAlertRadius = minRequiredAlertRadius;
-            }
-          }
+          vaultAlertRadius = rescueSelection.nextAlertRadius;
         }
       }
 
