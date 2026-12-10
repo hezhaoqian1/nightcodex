@@ -4446,7 +4446,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const bastionPct = `${String(Math.round((bastion.benefit.value - 1) * 100))}%`;
     expect(bastion.benefitText).toContain(bastionPct);
     expect(unlocksDoc).toContain(`全队最大气血上限 +${bastionPct}`);
-    expect(codexDoc).toContain(`| \`relic_bastion_mail\` | 镇关铁铠 | 地牢 | 稀有 | 全队最大气血 \`+${bastionPct}\` | 结契成功率 \`-24%\` |`);
+    expect(codexDoc).toContain(
+      `| \`relic_bastion_mail\` | 镇关铁铠 | 地牢 | 稀有 | 全队最大气血 \`+${bastionPct}\` | 结契成功率 \`-24%\`（叠加至多 -50%，最终保底 5%） |`,
+    );
     expect(basaltRow).toContain(`镇关铁铠 +${bastionPct}`);
 
     // [R36 #6] relic_jade_bi keeps start_shield: 16 locked while trimming max_hp_mult <= 0.88 to keep 200001 <= +9.0pp

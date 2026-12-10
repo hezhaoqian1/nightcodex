@@ -1636,3 +1636,19 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - 于 `docs/PARITY.md §5` 透明披露实机 `hostilityRelief` 溢出减免缓冲 vs `tools/balance/sim.ts` 零截断轻量近似边界；
    - 为全池仅有的 3 个无耗零蓄能主动技（`ember_knead`、`ember_snuff`、`ember_boil_wave`）在 `src/data/skills.ts` 与 `docs/CODEX.md` 同步明示 `无耗（不蓄能）`。
 5. **全量验证零漂移**：`tsc=0`、`validate.ts PASS (84/180/120/96/150, 0/0)`、`parity --strict EXIT 0`（`493/493 16600d11f8f4c962` + `7/7 ZERO-DIFF 253a4a01b3122e4e`）、`boss-bench.ts`（默认 `3315ea40` / `--synergy` `e26074af`，`300` 战零漂移）、`live-sim-bench.ts`（`N=200` `36a22d4a`、`N=1000` `2db500f6`）以及全部 6 组 `sim.ts` 哈希（`be6de5e6fd45145c` / `cbf1b2dad291d834` / `1a109861ed67f957` / `13d76a5a27abac5c` / `4da5313cc86f8466` / `61e229b52dfe7b4f`）均 **100% 字节一致零漂移**。
+
+### 11.57 R62 独立只读双轮严审（`ca425e40` + `f46a3758`）8 项代价/叠加封顶披露与文案精确度 RED-FIRST 零扰动闭环
+
+针对独立只读审计 `ca425e40` 与 `f46a3758` 检出的全部 8 项文案、代价封顶与文档精确度问题，按 **RED-FIRST** 流程先在 `tests/data-validate.test.ts` 新增 `[R62]` 守卫并实证 `R62_RED_EXIT=1`，再执行零数值改动修复并转全绿（零扰动任何战斗数值、跨组锁与 Boss 基线）：
+
+1. **遗物代价与叠加钳制全披露（`src/data/relics.ts`、`src/data/unlocks.ts`、`docs/UNLOCKS.md`、`docs/CODEX.md`）**：
+   - 全 5/5 正向过层回血遗物明示 `基础 20%、叠加至多 70%`，全 28/28 负向过层回血代价遗物明示 `基础 20%、叠加下限 0% 不扣血`（对齐 `src/sim/index.ts:3604-3605`）；
+   - 全 19/19 负向结契率代价遗物及据点解锁 `relic_start_bastion_mail` 明示 `多件结契减成叠加至多 -50%，最终结契率保底 5%`（对齐 `src/sim/battle/relics.ts:33,767`）；
+   - 全 4/4 撤退敌意遗物明示 `撤退敌意增幅叠加钳制 -100%–+100% / 0–20 点，视野修正钳制 -2–+3`，并于 `docs/PARITY.md §5` 透明披露 `sim.ts:2123,2126` `evadeCostBp` `[0, 2500]`（`25` vs `20`）轻量近似边界（`§6` 原封不动）。
+2. **`docs/CODEX.md` & `docs/UNLOCKS.md` & `src/data/species.ts` 精确度收口**：
+   - `docs/CODEX.md:925` `relic_serrated_pike` 补齐 `（4 层封顶易伤增幅）`（实现 7/7 易伤遗物全覆盖守卫）；
+   - `docs/CODEX.md:658,722,778`（`relic_bronze_plectrum`、`relic_cypress_blade`、`relic_seal_mace`）补齐 `敌方攻击与回声伤害`（实现 17/17 增伤代价行全覆盖守卫）；
+   - `docs/UNLOCKS.md:12` 修正 `9 件机制零重叠` → `9 件「收益 × 代价」构筑组合零重叠（覆盖 8 类正向机制）`；
+   - `docs/CODEX.md:91` 区分薪火被动 `5` 层增伤上限与 `99` 层引爆叠加、`L145` `ember_kiln` 修正为 `第 3 层首领战或第 5 层遭遇中`、`src/data/species.ts:801` `corrode_ruin` 修正 `留蚀不清空 → 各仅耗 1 层留蚀`。
+   - **`[R62-R2]` 闭环独立审员 `dd936624` 拦截项与 3 项新增发现（RED-FIRST `R62R2_RED_EXIT=1` → 绿）**：补全 `relic_dark_iron_bell`（`src/data/relics.ts:571` & `docs/CODEX.md:614`）`20%/0%` 过层回血下限披露并锚定测试正则防 `10%` 误匹配；补齐剩余 4/9 开局遗物解锁（`night_lantern`/`echo_bell`/`night_oil_lamp`/`hush_talisman`）的 R62 钳制披露并泛化守卫全 9 件；在 `docs/PARITY.md §5` 透明披露 `applyRelicPickupMaxHpMod` 拾取气血与下限近似边界；在 `docs/CODEX.md §9.5` 明示倒地复苏 `25%` 基准（`5%–75%`），并在全部 3/3 印记加层遗物明示 `印记减速至多 -4 速，余层仍可叠加供引爆`。
+3. **全量验证零漂移**：`tsc=0`、`validate.ts PASS (84/180/120/96/150, 0/0)`、`parity --strict EXIT 0`（`493/493 16600d11f8f4c962` + `7/7 ZERO-DIFF 253a4a01b3122e4e`）、`boss-bench.ts`（`3315ea40` / `e26074af`）、`live-sim-bench.ts`（`36a22d4a` / `2db500f6`）与全部 6 组 `sim.ts` 哈希 100% 字节一致零漂移。
