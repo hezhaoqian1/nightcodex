@@ -468,8 +468,8 @@ export class CombatBurstLimiter {
     const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
     this.syncClockAndPrune(safeSec, clockSec);
     this.accentEntries.push(safeSec);
-    if (this.accentEntries.length > 64) {
-      this.accentEntries.splice(0, this.accentEntries.length - 64);
+    if (this.accentEntries.length > 128) {
+      this.accentEntries.splice(0, this.accentEntries.length - 128);
     }
   }
 
