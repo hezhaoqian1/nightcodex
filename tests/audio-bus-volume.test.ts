@@ -2556,4 +2556,129 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
       audio.dispose();
     },
   );
+
+  it.each([false, true])(
+    'recovers ambienceGain on direct same-value setReducedStimulus(true) retry after transient prune fault while preserving active immediate duck (R7 #2, omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      for (const preDesync of [true, false]) {
+        const mockCtx = new MockAudioContext({
+          initialState: 'running',
+          initialTimeSec: 10.0,
+          omitCancelAndHold,
+        });
+        const audio = new NightcodexAudio({
+          createContext: () => mockCtx.asAudioContext(),
+          reducedStimulus: false,
+        });
+        expect(audio.unlock()).toBe(true);
+        const { ambienceGain } = mockCtx.getBusNodes();
+
+        // 1. Immediate boss-gong [10.0..11.0] (trough 0.125 at 10.2) + future victory fanfare [10.8..11.8] (deepFloor 0.0875 at 11.0)
+        expect(audio.playCue('boss-gong')).toBe(true);
+        expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.8 })).toBe(true);
+
+        if (preDesync) {
+          // Optionally pre-desync ambienceGain before first setReducedStimulus(true)
+          mockCtx.advanceTime(0.01); // t = 10.01
+          const origLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+          ambienceGain.gain.linearRampToValueAtTime = () => {
+            throw new Error('Injected desync fault');
+          };
+          audio.playCue('shield-break', { delaySec: 0.4 });
+          ambienceGain.gain.linearRampToValueAtTime = origLin;
+        }
+
+        // 2. Inject transient cancel fault during first setReducedStimulus(true) prune at t = 10.02
+        mockCtx.currentTime = 10.02;
+        const origCancelHold = ambienceGain.gain.cancelAndHoldAtTime;
+        const origCancelSched = ambienceGain.gain.cancelScheduledValues.bind(ambienceGain.gain);
+        if (origCancelHold !== undefined) {
+          (
+            ambienceGain.gain as { cancelAndHoldAtTime?: (t: number) => unknown }
+          ).cancelAndHoldAtTime = () => {
+            throw new Error('Injected transient cancelAndHold fault');
+          };
+        }
+        ambienceGain.gain.cancelScheduledValues = () => {
+          throw new Error('Injected transient cancelScheduledValues fault');
+        };
+        audio.setReducedStimulus(true);
+
+        // Restore AudioParam methods
+        if (origCancelHold !== undefined) {
+          (
+            ambienceGain.gain as { cancelAndHoldAtTime?: (t: number) => unknown }
+          ).cancelAndHoldAtTime = origCancelHold;
+        }
+        ambienceGain.gain.cancelScheduledValues = origCancelSched;
+
+        // Live AudioParam is still stuck depressed below base at t = 11.0 before retry
+        expect(audio.isReducedStimulus()).toBe(true);
+        expect(ambienceGain.gain.evaluateAt(11.0)).toBeLessThan(base - 0.05);
+
+        // 3. Direct same-value retry setReducedStimulus(true) WITHOUT toggling false -> true
+        mockCtx.advanceTime(0.01); // t = 10.03
+        audio.setReducedStimulus(true);
+
+        // Immediate boss-gong duck at t = 10.2 (< base) MUST be preserved while stale 10.8s victory duck at t = 11.0 recovers to base
+        expect(ambienceGain.gain.evaluateAt(10.2)).toBeCloseTo(base * 0.5, 6);
+        expect(ambienceGain.gain.evaluateAt(10.2)).toBeLessThan(base);
+        expect(ambienceGain.gain.evaluateAt(11.0)).toBeCloseTo(base, 6);
+        expect(ambienceGain.gain.evaluateAt(11.3)).toBeCloseTo(base, 6);
+
+        // Once recovered, a subsequent redundant setReducedStimulus(true) is a strict no-op
+        const eventsAfterRecover = ambienceGain.gain.events.length;
+        audio.setReducedStimulus(true);
+        expect(ambienceGain.gain.events).toHaveLength(eventsAfterRecover);
+
+        audio.dispose();
+      }
+    },
+  );
+
+  it('preserves live delayed calm-mode voice throttle AND ambience duck across a desynced same-value setReducedStimulus(true) retry (R7 Synth Verifier Blocking Fix)', () => {
+    const mockCtx = new MockAudioContext({
+      initialState: 'running',
+      initialTimeSec: 10.0,
+      omitCancelAndHold: false,
+    });
+    const audio = new NightcodexAudio({
+      createContext: () => mockCtx.asAudioContext(),
+      reducedStimulus: true,
+    });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+    // 1. Schedule legitimate delayed calm-mode cues:
+    //    - footstep at t = 10.5 (45ms throttle)
+    //    - final-boss victory fanfare at t = 10.8 (deep ambience duck trough 0.0875 at t = 11.0)
+    expect(audio.playCue('footstep', { delaySec: 0.5 })).toBe(true);
+    expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.8 })).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(11.0)).toBeLessThan(base * 0.5);
+
+    // 2. Inject a transient duck fault on another cue so ambienceGainDesynced becomes true
+    mockCtx.advanceTime(0.01); // t = 10.01
+    const origLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+    ambienceGain.gain.linearRampToValueAtTime = () => {
+      throw new Error('Injected transient duck fault');
+    };
+    audio.playCue('shield-break', { delaySec: 0.4 });
+    ambienceGain.gain.linearRampToValueAtTime = origLin;
+
+    // 3. Same-value setReducedStimulus(true) retry resyncs ambienceGain WITHOUT wiping live calm-mode voices' throttle or committed future duck!
+    mockCtx.advanceTime(0.01); // t = 10.02
+    audio.setReducedStimulus(true);
+
+    // 3a. Live footstep at t = 10.5 (delaySec = 0.48 from t = 10.02) MUST still be throttled!
+    expect(audio.playCue('footstep', { delaySec: 0.48 })).toBe(false);
+
+    // 3b. Live calm-mode final-boss victory duck at t = 11.0 MUST still duck ambienceGain (not cancelled!)
+    expect(ambienceGain.gain.evaluateAt(11.0)).toBeCloseTo(base * 0.35, 4);
+    expect(ambienceGain.gain.evaluateAt(12.2)).toBeCloseTo(base, 6);
+
+    audio.dispose();
+  });
 });
