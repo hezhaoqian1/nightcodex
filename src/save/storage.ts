@@ -1260,6 +1260,16 @@ const MIN_PACT_BP_SAVE = 500;
 const MAX_PACT_BP_SAVE = 9500;
 const MAX_PACT_BONUS_BP_SAVE = 5000;
 
+function isValidTriggeredEffectForSave(
+  trig: unknown,
+): trig is RelicDef['effects'][number] {
+  if (trig === null || trig === undefined || typeof trig !== 'object' || Array.isArray(trig)) {
+    return false;
+  }
+  const op = (trig as { readonly op?: unknown }).op;
+  return op !== null && op !== undefined && typeof op === 'object' && !Array.isArray(op);
+}
+
 function isValidIdRecord<T extends { readonly id: string }>(item: unknown): item is T {
   if (item === null || item === undefined || typeof item !== 'object' || Array.isArray(item)) {
     return false;
@@ -2386,7 +2396,12 @@ function isValidBossBattleStateForSave(
       ) {
         return false;
       }
-    } else if (!hasCustomContent && bossSpeciesDef !== undefined && bossSpeciesDef.skillIds.length > 0) {
+    } else if (
+      !hasCustomContent &&
+      bossSpeciesDef !== undefined &&
+      Array.isArray(bossSpeciesDef.skillIds) &&
+      bossSpeciesDef.skillIds.length > 0
+    ) {
       if (phase === 1) {
         if (
           bossEnemy.skillIds.length !== bossSpeciesDef.skillIds.length ||
@@ -2461,38 +2476,45 @@ function isValidBossBattleStateForSave(
       return false;
     }
     const clampedScale = Math.min(10000, Math.max(1000, rawPowerScaleBp));
-    if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.maxHp)) {
-      const baseMaxHp = Math.max(1, Math.floor(bossSpeciesDef.baseStats.maxHp));
-      const minSpawnMaxHp = Math.max(20, Math.floor((baseMaxHp * clampedScale + 5000) / 10000));
-      if (bossEnemy.maxHp < minSpawnMaxHp) {
-        return false;
+    const bossBaseStats = bossSpeciesDef.baseStats;
+    if (
+      bossBaseStats != null &&
+      typeof bossBaseStats === 'object' &&
+      !Array.isArray(bossBaseStats)
+    ) {
+      if (!hasCustomContent && Number.isFinite(bossBaseStats.maxHp)) {
+        const baseMaxHp = Math.max(1, Math.floor(bossBaseStats.maxHp));
+        const minSpawnMaxHp = Math.max(20, Math.floor((baseMaxHp * clampedScale + 5000) / 10000));
+        if (bossEnemy.maxHp < minSpawnMaxHp) {
+          return false;
+        }
       }
-    }
-    if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.atk)) {
-      const baseAtk = Math.max(1, Math.floor(bossSpeciesDef.baseStats.atk));
-      const minSpawnAtk = Math.max(4, Math.floor((baseAtk * clampedScale + 5000) / 10000));
-      if (bossEnemy.atk < minSpawnAtk) {
-        return false;
+      if (!hasCustomContent && Number.isFinite(bossBaseStats.atk)) {
+        const baseAtk = Math.max(1, Math.floor(bossBaseStats.atk));
+        const minSpawnAtk = Math.max(4, Math.floor((baseAtk * clampedScale + 5000) / 10000));
+        if (bossEnemy.atk < minSpawnAtk) {
+          return false;
+        }
       }
-    }
-    if ((cumulativeSpdDelta > 0 || !hasCustomContent) && Number.isFinite(bossSpeciesDef.baseStats.spd)) {
-      const baseSpd = Math.max(1, Math.floor(bossSpeciesDef.baseStats.spd));
-      const minSpawnSpd = Math.min(
-        baseSpd,
-        Math.max(2, Math.floor((baseSpd * (9000 + Math.floor(clampedScale / 10)) + 5000) / 10000)),
-      );
-      if (bossEnemy.spd < minSpawnSpd + cumulativeSpdDelta) {
-        return false;
+      if ((cumulativeSpdDelta > 0 || !hasCustomContent) && Number.isFinite(bossBaseStats.spd)) {
+        const baseSpd = Math.max(1, Math.floor(bossBaseStats.spd));
+        const minSpawnSpd = Math.min(
+          baseSpd,
+          Math.max(2, Math.floor((baseSpd * (9000 + Math.floor(clampedScale / 10)) + 5000) / 10000)),
+        );
+        if (bossEnemy.spd < minSpawnSpd + cumulativeSpdDelta) {
+          return false;
+        }
       }
-    }
-    if ((cumulativeDefDelta > 0 || !hasCustomContent) && Number.isFinite(bossSpeciesDef.baseStats.def)) {
-      const baseDef = Math.max(0, Math.floor(bossSpeciesDef.baseStats.def));
-      const minSpawnDef = Math.max(
-        2,
-        Math.floor((baseDef * clampedScale + 5000) / 10000),
-      );
-      if (bossEnemy.def < minSpawnDef + cumulativeDefDelta) {
-        return false;
+      if ((cumulativeDefDelta > 0 || !hasCustomContent) && Number.isFinite(bossBaseStats.def)) {
+        const baseDef = Math.max(0, Math.floor(bossBaseStats.def));
+        const minSpawnDef = Math.max(
+          2,
+          Math.floor((baseDef * clampedScale + 5000) / 10000),
+        );
+        if (bossEnemy.def < minSpawnDef + cumulativeDefDelta) {
+          return false;
+        }
       }
     }
   }
@@ -2725,13 +2747,20 @@ function computeExpectedPactBonusBp(
     }
     if (!seenActiveRelicIds.has(relic.id)) {
       seenActiveRelicIds.add(relic.id);
-      if (def.synergyTags.includes('bond')) {
+      if (Array.isArray(def.synergyTags) && def.synergyTags.includes('bond')) {
         bondTagCount += 1;
       }
     }
-    const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
+    const baseEffects = Array.isArray(def.effects) ? def.effects : [];
+    const triggers = isValidTriggeredEffectForSave(def.downside)
+      ? [...baseEffects, def.downside]
+      : baseEffects;
     for (const trig of triggers) {
-      if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
+      if (
+        isValidTriggeredEffectForSave(trig) &&
+        trig.hook === 'on_pact_calc' &&
+        trig.op.op === 'modify_pact_bp'
+      ) {
         pactBonusBp += clampSaveInt(trig.op.value, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
       }
     }
@@ -2991,13 +3020,17 @@ function partyCanDamageOnEnter(
 }
 
 function triggeredEffectCanCauseTurn1EotDamage(
-  trig: RelicDef['effects'][number],
+  trig: unknown,
   isRelic: boolean,
 ): boolean {
+  if (!isValidTriggeredEffectForSave(trig)) {
+    return false;
+  }
   if (
     trig.op.op !== 'apply_status' ||
     !Number.isFinite(trig.op.stacks) ||
-    Math.floor(trig.op.stacks) <= 0
+    Math.floor(trig.op.stacks) <= 0 ||
+    typeof trig.op.statusId !== 'string'
   ) {
     return false;
   }
@@ -3009,7 +3042,7 @@ function triggeredEffectCanCauseTurn1EotDamage(
     return false;
   }
   if (trig.hook === 'on_hit') {
-    return trig.triggerStatusId === undefined || trig.triggerStatusId.trim().length === 0;
+    return typeof trig.triggerStatusId !== 'string' || trig.triggerStatusId.trim().length === 0;
   }
   if (isRelic && trig.hook === 'on_battle_start') {
     return true;
@@ -3095,7 +3128,8 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
         continue;
       }
       if (
-        affix.effects?.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, false)) === true
+        Array.isArray(affix.effects) &&
+        affix.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, false))
       ) {
         return true;
       }
@@ -3109,11 +3143,14 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
     if (relicDef === undefined) {
       continue;
     }
-    if (relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, true))) {
+    if (
+      Array.isArray(relicDef.effects) &&
+      relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, true))
+    ) {
       return true;
     }
     if (
-      relicDef.downside !== undefined &&
+      isValidTriggeredEffectForSave(relicDef.downside) &&
       triggeredEffectCanCauseTurn1EotDamage(relicDef.downside, true)
     ) {
       return true;
@@ -4098,12 +4135,16 @@ function isValidCanonicalOnceKeyEntry(
       return false;
     }
     const effectIdx = Number(idxStr);
-    const totalEffects = relicDef.effects.length + (relicDef.downside !== undefined ? 1 : 0);
+    const validEffects = Array.isArray(relicDef.effects)
+      ? relicDef.effects.filter(isValidTriggeredEffectForSave)
+      : [];
+    const hasDownside = isValidTriggeredEffectForSave(relicDef.downside);
+    const totalEffects = validEffects.length + (hasDownside ? 1 : 0);
     if (effectIdx < 0 || effectIdx >= totalEffects) {
       return false;
     }
-    const trig = effectIdx < relicDef.effects.length ? relicDef.effects[effectIdx] : relicDef.downside;
-    return trig?.oncePerBattle === true;
+    const trig = effectIdx < validEffects.length ? validEffects[effectIdx] : relicDef.downside;
+    return isValidTriggeredEffectForSave(trig) && trig.oncePerBattle === true;
   }
   if (parts.length === 4) {
     const actorUid = parts[0]!;
@@ -4122,14 +4163,15 @@ function isValidCanonicalOnceKeyEntry(
       return false;
     }
     const affixDef = affixesById.get(affixId);
-    if (affixDef?.effects === undefined) {
+    if (!Array.isArray(affixDef?.effects)) {
       return false;
     }
     const effectIdx = Number(idxStr);
-    if (effectIdx < 0 || effectIdx >= affixDef.effects.length) {
+    if (effectIdx < 0 || effectIdx >= affixDef.effects.length || !(effectIdx in affixDef.effects)) {
       return false;
     }
-    return affixDef.effects[effectIdx]?.oncePerBattle === true;
+    const trig = affixDef.effects[effectIdx];
+    return isValidTriggeredEffectForSave(trig) && trig.oncePerBattle === true;
   }
   return false;
 }

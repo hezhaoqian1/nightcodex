@@ -342,9 +342,9 @@ function recordTriggeredStatusOp(
   const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
   if (op.op === 'apply_status') {
     const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
-    const statusId = op.statusId.trim();
+    const statusId = typeof op.statusId === 'string' ? op.statusId.trim() : '';
     if (stacks > 0 && statusId.length > 0 && !isUnsafeRecordKey(statusId)) {
-      if (trig.triggerStatusId !== undefined && trig.triggerStatusId.trim().length > 0) {
+      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
         const rawKey = trig.triggerStatusId.trim();
         if (!isUnsafeRecordKey(rawKey)) {
           const scopedKey = `${op.target}:${rawKey}`;
@@ -370,7 +370,7 @@ function recordTriggeredStatusOp(
   } else if (op.op === 'apply_weakness') {
     const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
     if (stacks > 0) {
-      if (trig.triggerStatusId !== undefined && trig.triggerStatusId.trim().length > 0) {
+      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
         const rawKey = trig.triggerStatusId.trim();
         if (!isUnsafeRecordKey(rawKey)) {
           const scopedKey = `${op.target}:${rawKey}`;
@@ -410,9 +410,9 @@ function collectActiveRelics(
 
 function collectRelicEffects(def: RelicDef): readonly TriggeredEffect[] {
   const base = Array.isArray(def.effects)
-    ? def.effects.filter((t): t is TriggeredEffect => t != null && typeof t === 'object' && !Array.isArray(t) && t.op != null)
+    ? def.effects.filter((t): t is TriggeredEffect => t != null && typeof t === 'object' && !Array.isArray(t) && t.op != null && typeof t.op === 'object' && !Array.isArray(t.op))
     : [];
-  return def.downside != null && typeof def.downside === 'object' && !Array.isArray(def.downside) && def.downside.op != null ? [...base, def.downside] : base;
+  return def.downside != null && typeof def.downside === 'object' && !Array.isArray(def.downside) && def.downside.op != null && typeof def.downside.op === 'object' && !Array.isArray(def.downside.op) ? [...base, def.downside] : base;
 }
 
 function addSafeShield(current: number, delta: number): number {
@@ -528,7 +528,7 @@ export function computeRelicCombatProfile(
       (t) => t.hook === 'on_battle_start' && t.op.op === 'modify_hostility',
     );
 
-    if (def.dungeonMod !== undefined) {
+    if (def.dungeonMod != null && typeof def.dungeonMod === 'object' && !Array.isArray(def.dungeonMod)) {
       if (def.dungeonMod.visionRadiusDelta !== undefined) {
         visionRadiusDelta += clampInt(def.dungeonMod.visionRadiusDelta, -3, 3);
       }
@@ -570,7 +570,7 @@ export function computeRelicCombatProfile(
               trig.triggerStatusId === undefined
             ) {
               const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
-              if (stacks > 0 && op.statusId.trim().length > 0) {
+              if (stacks > 0 && typeof op.statusId === 'string' && op.statusId.trim().length > 0 && !isUnsafeRecordKey(op.statusId.trim())) {
                 onHitStatusOps.push({
                   statusId: op.statusId.trim(),
                   stacks,
@@ -670,7 +670,7 @@ export function computeRelicCombatProfile(
             battleStartDrainActiveBp += clampInt(op.value, 0, MAX_HP_BP_OP);
           } else if (op.op === 'apply_status') {
             const stacks = clampInt(op.stacks, 0, MAX_STATUS_BONUS);
-            const statusId = op.statusId.trim();
+            const statusId = typeof op.statusId === 'string' ? op.statusId.trim() : '';
             if (stacks > 0 && statusId.length > 0 && !isUnsafeRecordKey(statusId)) {
               const entry: RelicStatusOp = {
                 statusId,
@@ -919,7 +919,7 @@ export function resolveAttackerRelicModifiers(
       }
       for (let effectIdx = 0; effectIdx < def.effects.length; effectIdx += 1) {
         const trig = def.effects[effectIdx];
-        if (trig == null || typeof trig !== 'object' || trig.op == null || trig.hook !== 'on_hit') {
+        if (trig == null || typeof trig !== 'object' || Array.isArray(trig) || trig.op == null || typeof trig.op !== 'object' || Array.isArray(trig.op) || trig.hook !== 'on_hit') {
           continue;
         }
         const onceKey = `${attacker.uid}:affix:${affixId}:${effectIdx}`;
@@ -989,10 +989,10 @@ export function collectCreatureAffixOnHitOps(
     }
     for (let effectIdx = 0; effectIdx < def.effects.length; effectIdx += 1) {
       const trig = def.effects[effectIdx];
-      if (trig == null || typeof trig !== 'object' || trig.op == null || trig.hook !== 'on_hit') {
+      if (trig == null || typeof trig !== 'object' || Array.isArray(trig) || trig.op == null || typeof trig.op !== 'object' || Array.isArray(trig.op) || trig.hook !== 'on_hit') {
         continue;
       }
-      if (trig.triggerStatusId !== undefined && trig.triggerStatusId.trim().length > 0) {
+      if (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length > 0) {
         continue;
       }
       const onceKey = `${unit.uid}:affix:${affixId}:${effectIdx}`;
@@ -1002,7 +1002,7 @@ export function collectCreatureAffixOnHitOps(
       const activeOnceKey = trig.oncePerBattle === true ? onceKey : undefined;
       if (trig.op.op === 'apply_status') {
         const stacks = clampInt(trig.op.stacks, 0, MAX_STATUS_BONUS);
-        const statusId = trig.op.statusId.trim();
+        const statusId = typeof trig.op.statusId === 'string' ? trig.op.statusId.trim() : '';
         if (stacks > 0 && statusId.length > 0 && !isUnsafeRecordKey(statusId)) {
           ops.push({
             statusId,
@@ -1434,7 +1434,12 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   readonly enemies: readonly CreatureInstance[];
 } {
   const { content, events } = params;
-  if (content == null) {
+  if (
+    content == null ||
+    params.party == null ||
+    !Array.isArray(params.party.members) ||
+    !Array.isArray(params.enemies)
+  ) {
     return { party: params.party, enemies: params.enemies };
   }
 
@@ -1453,7 +1458,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
 
   let partyChanged = false;
   const nextMembers = params.party.members.map((member, idx) => {
-    if (!isAliveUnit(member)) {
+    if (member == null || !isAliveUnit(member)) {
       return member;
     }
     let updated = member;
@@ -1479,7 +1484,10 @@ export function applyBattleStartRelicAndAffixHooks(params: {
           if (
             trig != null &&
             typeof trig === 'object' &&
+            !Array.isArray(trig) &&
             trig.op != null &&
+            typeof trig.op === 'object' &&
+            !Array.isArray(trig.op) &&
             trig.hook === 'on_battle_start' &&
             trig.op.op === 'add_shield'
           ) {
@@ -1572,7 +1580,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     profile.battleStartHostilityDelta !== 0 || profile.battleStartStatusesEnemy.length > 0;
   const nextEnemies = shouldMutateEnemies
     ? params.enemies.map((enemy) => {
-        if (!isAliveUnit(enemy)) {
+        if (enemy == null || !isAliveUnit(enemy)) {
           return enemy;
         }
         let updatedEnemy = enemy;
