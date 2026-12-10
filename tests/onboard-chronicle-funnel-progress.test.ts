@@ -76,8 +76,11 @@ class FakeElement {
     textContent: 0,
     hidden: 0,
     setAttribute: 0,
+    removeAttribute: 0,
     style: 0,
     replaceChildren: 0,
+    appendChild: 0,
+    removeChild: 0,
     classToggle: 0,
   };
 
@@ -153,8 +156,11 @@ class FakeElement {
       textContent: 0,
       hidden: 0,
       setAttribute: 0,
+      removeAttribute: 0,
       style: 0,
       replaceChildren: 0,
+      appendChild: 0,
+      removeChild: 0,
       classToggle: 0,
     };
     for (const child of this.children) {
@@ -167,8 +173,11 @@ class FakeElement {
       this.writeStats.textContent +
       this.writeStats.hidden +
       this.writeStats.setAttribute +
+      this.writeStats.removeAttribute +
       this.writeStats.style +
       this.writeStats.replaceChildren +
+      this.writeStats.appendChild +
+      this.writeStats.removeChild +
       this.writeStats.classToggle;
     let sum = own;
     for (const child of this.children) {
@@ -178,6 +187,7 @@ class FakeElement {
   }
 
   public appendChild<T extends FakeElement>(child: T): T {
+    this.writeStats.appendChild += 1;
     if (child.parentNode !== null) child.parentNode.removeChild(child);
     child.parentNode = this;
     this.children.push(child);
@@ -185,6 +195,7 @@ class FakeElement {
   }
 
   public removeChild(child: FakeElement): void {
+    this.writeStats.removeChild += 1;
     const idx = this.children.indexOf(child);
     if (idx >= 0) {
       this.children.splice(idx, 1);
@@ -215,6 +226,7 @@ class FakeElement {
   }
 
   public removeAttribute(name: string): void {
+    this.writeStats.removeAttribute += 1;
     this.attributes.delete(name);
   }
 
@@ -862,7 +874,7 @@ describe('M4-2B: Night Chronicle 14-Step Onboarding Progress Bar', () => {
         },
       });
       expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
-      expect(maxIndexAccessed).toBeLessThan(64);
+      expect(maxIndexAccessed).toBe(63);
 
       // 5b. Second-pass lookup with firstMissingStep: null must also NOT read past index 63
       maxIndexAccessed = -1;
@@ -875,7 +887,7 @@ describe('M4-2B: Night Chronicle 14-Step Onboarding Progress Bar', () => {
         },
       });
       expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
-      expect(maxIndexAccessed).toBeLessThan(64);
+      expect(maxIndexAccessed).toBe(63);
     } finally {
       modal.destroy();
     }
@@ -969,19 +981,107 @@ describe('M4-2B: Night Chronicle 14-Step Onboarding Progress Bar', () => {
       '.nc-chronicle-onboarding-next',
     ] as const;
 
+    // Extract all @media (max-width: 1120px), (max-height: 680px) blocks and top-level CSS outside @media
+    const extractMediaBlocks = (source: string, headerRe: RegExp): string[] => {
+      const blocks: string[] = [];
+      const flags = headerRe.flags.includes('g') ? headerRe.flags : `${headerRe.flags}g`;
+      const re = new RegExp(headerRe.source, flags);
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(source)) !== null) {
+        const openIdx = source.indexOf('{', match.index);
+        if (openIdx < 0) break;
+        let depth = 0;
+        let endIdx = -1;
+        for (let i = openIdx; i < source.length; i += 1) {
+          if (source[i] === '{') depth += 1;
+          else if (source[i] === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              endIdx = i;
+              break;
+            }
+          }
+        }
+        if (endIdx > openIdx) {
+          blocks.push(source.slice(openIdx + 1, endIdx));
+          re.lastIndex = endIdx + 1;
+        }
+      }
+      return blocks;
+    };
+
+    const stripAllMediaBlocks = (source: string): string => {
+      let out = '';
+      let i = 0;
+      while (i < source.length) {
+        const mediaIdx = source.indexOf('@media', i);
+        if (mediaIdx < 0) {
+          out += source.slice(i);
+          break;
+        }
+        out += source.slice(i, mediaIdx);
+        const openIdx = source.indexOf('{', mediaIdx);
+        if (openIdx < 0) break;
+        let depth = 0;
+        let endIdx = openIdx;
+        for (let j = openIdx; j < source.length; j += 1) {
+          if (source[j] === '{') depth += 1;
+          else if (source[j] === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              endIdx = j;
+              break;
+            }
+          }
+        }
+        i = endIdx + 1;
+      }
+      return out;
+    };
+
+    const topLevelCss = stripAllMediaBlocks(strippedCss);
+
     for (const sel of requiredSelectors) {
       const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const standaloneMatches = strippedCss.match(new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{`, 'g')) ?? [];
+      const topLevelMatches =
+        topLevelCss.match(new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{`, 'g')) ?? [];
       expect(
-        standaloneMatches.length,
-        `Expected exactly 1 standalone rule block for ${sel} (found ${standaloneMatches.length})`,
+        topLevelMatches.length,
+        `Expected exactly 1 top-level standalone rule block for ${sel} (found ${topLevelMatches.length})`,
       ).toBe(1);
     }
 
-    const containerMatch = /(?:^|\})\s*\.nc-chronicle-onboarding\s*\{([^}]*)\}/.exec(strippedCss);
+    const containerMatch = /(?:^|\})\s*\.nc-chronicle-onboarding\s*\{([^}]*)\}/.exec(topLevelCss);
     expect(containerMatch).not.toBeNull();
     expect(containerMatch![1]).toMatch(/padding:\s*7px\s+11px/);
     expect(containerMatch![1]).toMatch(/gap:\s*4px/);
+
+    // [9bb137f8 P2-4] Compact 640p rules inside trailing @media (max-width: 1120px), (max-height: 680px)
+    const compactBlocks = extractMediaBlocks(
+      strippedCss,
+      /@media\s*\(\s*max-width:\s*1120px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)/,
+    );
+    expect(compactBlocks.length).toBeGreaterThan(0);
+    const trailingCompactBlock = compactBlocks[compactBlocks.length - 1]!;
+    expect(trailingCompactBlock).toContain('.nc-chronicle-card');
+    const compactOnboardingMatch =
+      /(?:^|\})\s*\.nc-chronicle-onboarding\s*\{([^}]*)\}/.exec(trailingCompactBlock);
+    expect(
+      compactOnboardingMatch,
+      'Expected .nc-chronicle-onboarding compact rule inside @media (max-width: 1120px), (max-height: 680px)',
+    ).not.toBeNull();
+    expect(compactOnboardingMatch![1]).toMatch(/padding:\s*5px\s+9px/);
+    expect(compactOnboardingMatch![1]).toMatch(/gap:\s*3px/);
+    const compactTrackMatch =
+      /(?:^|\})\s*\.nc-chronicle-onboarding-track\s*\{([^}]*)\}/.exec(trailingCompactBlock);
+    expect(
+      compactTrackMatch,
+      'Expected .nc-chronicle-onboarding-track compact rule inside @media (max-width: 1120px), (max-height: 680px)',
+    ).not.toBeNull();
+    expect(compactTrackMatch![1]).toMatch(/height:\s*6px/);
+    expect(trailingCompactBlock.indexOf('.nc-codex-search-input')).toBeLessThan(
+      trailingCompactBlock.indexOf('.nc-chronicle-onboarding'),
+    );
 
     // No width/height/margin/padding transition violations
     expect(

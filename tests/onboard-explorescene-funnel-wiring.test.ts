@@ -60,6 +60,7 @@ import {
   clearOnboardingFunnel,
   loadOnboardingFunnel,
   summarizeOnboardingFunnel,
+  type OnboardingFunnelReport,
   type OnboardingFunnelState,
 } from '../src/save/onboardingFunnel';
 import { type MetaProgress } from '../src/save/storage';
@@ -516,7 +517,7 @@ interface HeadlessExploreSceneHandle {
   openChronicle(): void;
   refreshViewModel(): void;
   getOnboardingFunnelState(): OnboardingFunnelState | null;
-  getOnboardingFunnelReportForChronicle?(): unknown;
+  getOnboardingFunnelReportForChronicle(): OnboardingFunnelReport | null;
   chronicleModal: { isOpen(): boolean; close(): void } | null;
   currentVm: UiViewModel;
   runState: RunState | null;
@@ -1275,17 +1276,18 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     expect(nextEl.textContent).toBe('下一步可体验：首次移动探索');
 
     // Reference memoization & zero redundant DOM writes on repeated refreshViewModel() while open
-    const memoReportBefore = scene.getOnboardingFunnelReportForChronicle?.();
-    expect(memoReportBefore).not.toBeNull();
+    expect(typeof scene.getOnboardingFunnelReportForChronicle).toBe('function');
+    const memoReportBefore = scene.getOnboardingFunnelReportForChronicle();
+    expect(memoReportBefore).toBeTruthy();
     dialog.resetWriteStatsDeep();
     scene.refreshViewModel();
     scene.refreshViewModel();
     scene.refreshViewModel();
     expect(onboarding.totalWritesDeep()).toBe(0);
     expect(dialog.totalWritesDeep()).toBe(0);
-    expect(scene.getOnboardingFunnelReportForChronicle?.()).toBe(memoReportBefore);
+    expect(scene.getOnboardingFunnelReportForChronicle()).toBe(memoReportBefore);
 
-    // Moving 1 step while Chronicle stays open updates live via refreshViewModel() -> 2/14 · 14%
+    // Moving 1 step while Chronicle stays open updates live via commitOnboardingFunnel() -> 2/14 · 14%
     nowMs += 1_500;
     const dir1 = findSafeExploreMoveDir(scene.runState!);
     scene.dispatch({ type: 'move', dir: dir1 });
@@ -1297,14 +1299,15 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     expect(nextEl.textContent).toBe('下一步可体验：首次遭遇战斗');
 
     // Memoized reference updates cleanly and repeated refreshViewModel() does 0 redundant DOM writes
-    const memoReportAfterMove = scene.getOnboardingFunnelReportForChronicle?.();
+    const memoReportAfterMove = scene.getOnboardingFunnelReportForChronicle();
+    expect(memoReportAfterMove).toBeTruthy();
     expect(memoReportAfterMove).not.toBe(memoReportBefore);
     dialog.resetWriteStatsDeep();
     scene.refreshViewModel();
     scene.refreshViewModel();
     expect(onboarding.totalWritesDeep()).toBe(0);
     expect(dialog.totalWritesDeep()).toBe(0);
-    expect(scene.getOnboardingFunnelReportForChronicle?.()).toBe(memoReportAfterMove);
+    expect(scene.getOnboardingFunnelReportForChronicle()).toBe(memoReportAfterMove);
 
     // Close and reopen via openChronicle() -> preserves live 2/14 · 14% cleanly
     scene.chronicleModal!.close();
@@ -1346,6 +1349,32 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     scene.openChronicle();
     expect(freshOnboarding.hidden).toBe(false);
     expect(freshCountEl.textContent).toBe('1/14 · 7%');
+
+    // (d) Double-teardown cache reset: handleSceneShutdown() -> re-populate report cache while cleanedUp === true -> dispose() -> clearOnboardingFunnel() -> create() -> openChronicle() shows fresh 0/14 · 0%
+    scene.handleSceneShutdown();
+    const staleReportWhileCleanedUp = scene.getOnboardingFunnelReportForChronicle();
+    expect(staleReportWhileCleanedUp).toBeTruthy();
+    expect(staleReportWhileCleanedUp!.completedCount).toBe(1);
+    scene.dispose();
+    expect(clearOnboardingFunnel(env.storage.api)).toBe(true);
+    expect(env.storage.data.has(ONBOARDING_FUNNEL_STORAGE_KEY)).toBe(false);
+
+    nowMs += 5_000;
+    scene.create();
+    scene.openChronicle();
+    expect(scene.chronicleModal?.isOpen()).toBe(true);
+
+    const postDisposeOnboarding = env.host.findByClass('nc-chronicle-onboarding')!;
+    const postDisposeCountEl = env.host.findByClass('nc-chronicle-onboarding-count')!;
+    const postDisposeTrackEl = env.host.findByClass('nc-chronicle-onboarding-track')!;
+    const postDisposeFillEl = env.host.findByClass('nc-chronicle-onboarding-fill')!;
+    const postDisposeNextEl = env.host.findByClass('nc-chronicle-onboarding-next')!;
+
+    expect(postDisposeOnboarding.hidden).toBe(false);
+    expect(postDisposeCountEl.textContent).toBe('0/14 · 0%');
+    expect(postDisposeTrackEl.getAttribute('aria-valuenow')).toBe('0');
+    expect(postDisposeFillEl.style.width).toBe('0%');
+    expect(postDisposeNextEl.textContent).toBe('下一步可体验：首夜启程');
 
     env.restore();
     activeEnv = null;

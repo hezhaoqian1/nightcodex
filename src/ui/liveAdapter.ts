@@ -9747,11 +9747,11 @@ function formatFloorDescendedFeedLine(
   ev: Extract<SimEvent, { readonly type: 'floor_descended' }>,
   prefix: string,
 ): string {
-  const safeFloor = Math.max(1, safeNonNegInt(ev.floor, 1));
+  const safeFloor = Math.min(99, Math.max(1, safeNonNegInt(ev.floor, 1)));
   const isBossFloor = ev.isBossFloor === true;
   const safePrefix = typeof prefix === 'string' ? prefix : '';
   const base = `${safePrefix}沿石阶下探至第 ${safeFloor} 层${isBossFloor ? '（镇庭首领层）' : ''}`;
-  const themeCue = resolveFloorDescendedThemeCue(state);
+  const themeCue = safeFloor >= 2 ? resolveFloorDescendedThemeCue(state) : null;
 
   if (themeCue !== null) {
     return isBossFloor
