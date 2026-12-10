@@ -473,16 +473,6 @@ interface PendingHitstop {
   readonly syncWithHitstop: boolean;
 }
 
-interface HitstopFlashContext {
-  readonly targetId: string | null;
-  readonly x: number;
-  readonly y: number;
-  readonly flashStartAgeMs: number;
-  readonly rawDelayMs: number;
-  readonly emitsImpactFlash: boolean;
-  readonly emitsUnitHitFlash: boolean;
-}
-
 interface PendingBindClear {
   delayRemainingMs: number;
   readonly targetId: string | null;
@@ -2157,7 +2147,7 @@ export class BattleVfxDirector {
               i,
               prevAgeMs,
             );
-            if (!canPullForward && !isSameBeat) {
+            if (!canPullForward) {
               return;
             }
           }
@@ -4149,15 +4139,7 @@ export class BattleVfxDirector {
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
 
     if (!rm) {
-      this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, {
-        targetId: bossUid,
-        x: safePos.x,
-        y: safePos.y,
-        flashStartAgeMs: effectiveFlashStartAge,
-        rawDelayMs: safeDelay,
-        emitsImpactFlash: !calm,
-        emitsUnitHitFlash: true,
-      });
+      this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay);
       this.addCameraShake(7.2, 220, rng, safeDelay);
       this.setUnitHitFlash(bossUid, VFX_TIMING_MS.hitFlash, effectiveFlashDelay, safeDelay);
     }
@@ -5202,15 +5184,7 @@ export class BattleVfxDirector {
       (isAdvantage || effectiveTier !== 'light');
 
     if (!isMultiHitFollowUp && !isCalmMultiHit) {
-      this.scheduleHitstop(hitstopMs, safeDelay, {
-        targetId: event.targetId,
-        x: targetPos.x,
-        y: targetPos.y,
-        flashStartAgeMs: effectiveFlashStartAge,
-        rawDelayMs: safeDelay,
-        emitsImpactFlash: emitImpactFlash && !this.reducedMotion,
-        emitsUnitHitFlash: event.targetId !== null && !this.reducedMotion,
-      });
+      this.scheduleHitstop(hitstopMs, safeDelay);
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
@@ -5622,15 +5596,7 @@ export class BattleVfxDirector {
     const emitImpactFlash = !isMultiHitFollowUp && !isCalmMultiHit;
 
     if (!isCalmMultiHit) {
-      this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay, {
-        targetId: event.targetId,
-        x: targetPos.x,
-        y: targetPos.y,
-        flashStartAgeMs: effectiveFlashStartAge,
-        rawDelayMs: safeDelay,
-        emitsImpactFlash: emitImpactFlash && !this.reducedMotion,
-        emitsUnitHitFlash: event.targetId !== null && !isMultiHitFollowUp && !this.reducedMotion,
-      });
+      this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
@@ -6155,15 +6121,7 @@ export class BattleVfxDirector {
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
-    this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, {
-      targetId: event.targetId,
-      x: targetPos.x,
-      y: targetPos.y,
-      flashStartAgeMs: effectiveFlashStartAge,
-      rawDelayMs: safeDelay,
-      emitsImpactFlash: !this.reducedMotion,
-      emitsUnitHitFlash: event.targetId !== null && !this.reducedMotion,
-    });
+    this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay);
     this.addCameraShake(8, 240, rng, safeDelay);
 
     if (event.targetId) {
@@ -6650,15 +6608,7 @@ export class BattleVfxDirector {
     const isHeavyEcho = echoNum === null || echoNum >= 10;
     const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
-    this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay, {
-      targetId: event.targetId,
-      x: targetPos.x,
-      y: targetPos.y,
-      flashStartAgeMs: effectiveFlashStartAge,
-      rawDelayMs: safeDelay,
-      emitsImpactFlash: false,
-      emitsUnitHitFlash: event.targetId !== null && !this.reducedMotion,
-    });
+    this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay);
     this.addCameraShake(isHeavyEcho ? 2.8 : 1.8, isHeavyEcho ? 130 : 100, rng, safeDelay);
 
     if (event.targetId) {
@@ -7591,54 +7541,6 @@ export class BattleVfxDirector {
     }
   }
 
-  private isBlockedImpactPullForward(
-    effect: StageEffect,
-    source: HitstopFlashContext | undefined,
-    sourceBlockedByGlobalClock: boolean,
-  ): boolean {
-    if (
-      !sourceBlockedByGlobalClock ||
-      source === undefined ||
-      !source.emitsImpactFlash ||
-      source.flashStartAgeMs <= effect.ageMs
-    ) {
-      return false;
-    }
-    const sameUnit =
-      source.targetId !== null && effect.targetId !== null && effect.targetId === source.targetId;
-    const dx = effect.x - source.x;
-    const dy = effect.y - source.y;
-    const withinRadius = dx * dx + dy * dy <= 24 * 24;
-    if (!sameUnit && !withinRadius) {
-      return false;
-    }
-    const ageDiffMs = Math.abs(effect.ageMs - source.flashStartAgeMs);
-    const rawPullDiffMs =
-      effect.rawDelayMs !== undefined
-        ? Math.abs(effect.rawDelayMs - source.rawDelayMs)
-        : ageDiffMs;
-    return Math.min(ageDiffMs, rawPullDiffMs) <= 80;
-  }
-
-  private isBlockedHitFlashPullForward(
-    flash: UnitHitFlash,
-    source: HitstopFlashContext | undefined,
-    sourceBlockedByGlobalClock: boolean,
-  ): boolean {
-    if (
-      !sourceBlockedByGlobalClock ||
-      source === undefined ||
-      !source.emitsUnitHitFlash ||
-      source.targetId === null
-    ) {
-      return false;
-    }
-    if (flash.unitId !== source.targetId || source.flashStartAgeMs <= flash.ageMs) {
-      return false;
-    }
-    return Math.abs(flash.ageMs - source.flashStartAgeMs) < UNIT_HIT_FLASH_SAME_BEAT_MS;
-  }
-
   private canShiftSyncedFlashTo(
     nextClockMs: number,
     unitId: string | null,
@@ -7768,14 +7670,9 @@ export class BattleVfxDirector {
     return true;
   }
 
-  private reprojectSyncedPendingFlashes(hitstopSource?: HitstopFlashContext): void {
+  private reprojectSyncedPendingFlashes(): void {
     const stageCount = Math.min(this.stageEffects.length, this.reprojectStageNextAges.length);
     const hitCount = Math.min(this.hitFlashes.length, this.reprojectHitFlashNextAges.length);
-    const sourceBlockedByGlobalClock =
-      hitstopSource !== undefined &&
-      !this.isAllowedByGlobalFlashClock(
-        this.elapsedClockMs + Math.max(0, -hitstopSource.flashStartAgeMs),
-      );
 
     let stageCandidateMask = 0;
     let stageShiftMask = 0;
@@ -7798,9 +7695,7 @@ export class BattleVfxDirector {
         this.reprojectStageNextAges[i] = nextAge;
         const bit = 1 << i;
         stageCandidateMask |= bit;
-        if (!this.isBlockedImpactPullForward(effect, hitstopSource, sourceBlockedByGlobalClock)) {
-          stageShiftMask |= bit;
-        }
+        stageShiftMask |= bit;
       }
     }
 
@@ -7823,9 +7718,7 @@ export class BattleVfxDirector {
         this.reprojectHitFlashNextAges[i] = nextAge;
         const bit = 1 << i;
         hitCandidateMask |= bit;
-        if (!this.isBlockedHitFlashPullForward(flash, hitstopSource, sourceBlockedByGlobalClock)) {
-          hitShiftMask |= bit;
-        }
+        hitShiftMask |= bit;
       }
     }
 
@@ -7926,11 +7819,7 @@ export class BattleVfxDirector {
     }
   }
 
-  private scheduleHitstop(
-    durationMs: number,
-    delayMs = 0,
-    hitstopSource?: HitstopFlashContext,
-  ): void {
+  private scheduleHitstop(durationMs: number, delayMs = 0): void {
     if (delayMs > 0) {
       while (this.pendingHitstops.length >= BattleVfxDirector.MAX_PENDING_HITSTOPS) {
         this.pendingHitstops.shift();
@@ -7940,11 +7829,11 @@ export class BattleVfxDirector {
         durationMs,
         syncWithHitstop: delayMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
       });
-      this.reprojectSyncedPendingFlashes(hitstopSource);
+      this.reprojectSyncedPendingFlashes();
       return;
     }
     this.applyHitstop(durationMs);
-    this.reprojectSyncedPendingFlashes(hitstopSource);
+    this.reprojectSyncedPendingFlashes();
   }
 
   private setUnitHitFlash(

@@ -2220,4 +2220,347 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
     expect(dtHitFlash.ageMs).toBeCloseTo(-120, 4);
     expect(dtStrike.suppressCoreFlare).toBe(false);
   });
+
+  it('RedTeam c910e9b2 [P1 Path A]: same-target t=320ms crit(20ms, foe_1) + light hit(0ms, foe_1) shifts both impact_flash & UnitHitFlash to -65ms (t=385ms) without t=340ms ghost-flash or false suppression', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'c91_pa_lead', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    dir.update(0.32); // t=320ms (14ms left in 334ms global/per-target refractory)
+
+    dir.trigger(
+      makeEvent({ id: 'c91_pa_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 72 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 20, // target t=340ms >= 334ms -> legally queued with syncDelayWithHitstop=true
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'c91_pa_l0', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_1', value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0, // injects 45ms hitstop at t=320ms (blocked by <3Hz), pushing crit(20ms) to t=385ms (-65ms)
+      },
+    );
+
+    const internals = getInternals(dir);
+    const impact = internals.stageEffects.find(
+      (e) => e.kind === 'impact_flash' && e.targetId === 'foe_1',
+    );
+    const hitFlash = internals.hitFlashes.find((h) => h.unitId === 'foe_1');
+    const critStrike = internals.stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.targetId === 'foe_1' && e.element === 'metal',
+    );
+    const delayedParticles = (
+      dir as unknown as {
+        particles: Array<{ active: boolean; ageMs: number; suppressCoreFlare?: boolean }>;
+      }
+    ).particles.filter((p) => p.active && p.ageMs < 0);
+
+    expect(impact, 'foe_1 impact_flash must exist').toBeDefined();
+    expect(hitFlash, 'foe_1 UnitHitFlash must exist').toBeDefined();
+    expect(critStrike, 'foe_1 metal crit strike_arc must exist').toBeDefined();
+    expect(delayedParticles.length, 'foe_1 delayed crit particles must exist').toBeGreaterThan(0);
+    expect(impact!.ageMs, 'foe_1 impact_flash must shift to -65ms (t=385ms)').toBeCloseTo(-65, 4);
+    expect(hitFlash!.ageMs, 'foe_1 UnitHitFlash must shift together to -65ms (t=385ms)').toBeCloseTo(-65, 4);
+    expect(critStrike!.suppressCoreFlare, 'foe_1 crit strike_arc must keep core flare').toBe(false);
+    expect(
+      delayedParticles.every((p) => p.suppressCoreFlare !== true),
+      'foe_1 delayed crit particles must keep core flare',
+    ).toBe(true);
+
+    // Record baseline #FFF6DF paints at t=320ms (any warm-ivory here is strictly decaying residue from t=0 lead crit,
+    // frozen during light hit's 45ms hitstop).
+    const rec320 = createRecorder();
+    dir.draw(rec320.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec320, 'c910e9b2 Path A t=320ms');
+    const ivory320 = rec320.paints.filter((p) => isWarmIvory(p.style));
+
+    // At t=340ms (mid-hitstop, old unshifted beat): hitFlash === 0 and 0 NEW #FFF6DF ghost-flash paints!
+    dir.update(0.02);
+    expect(dir.getUnitTransform('foe_1').hitFlash, 't=340ms must stay dark (no mid-hitstop ghost-flash)').toBe(0);
+    expect(impact!.ageMs).toBeCloseTo(-45, 4);
+    expect(critStrike!.ageMs).toBeCloseTo(-20, 4);
+    const rec340 = createRecorder();
+    dir.draw(rec340.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec340, 'c910e9b2 Path A t=340ms');
+    const ivory340 = rec340.paints.filter((p) => isWarmIvory(p.style));
+    expect(
+      ivory340,
+      't=340ms must emit 0 new #FFF6DF ghost-flash paints during active 45ms hitstop',
+    ).toEqual(ivory320);
+
+    // At t=385ms (45ms hitstop + 20ms delay): impact_flash, UnitHitFlash, strike_arc & particles fire synchronously!
+    dir.update(0.045);
+    expect(dir.getUnitTransform('foe_1').hitFlash, 't=385ms unified UnitHitFlash fires').toBeGreaterThan(0);
+    expect(impact!.ageMs).toBeCloseTo(0, 4);
+    expect(critStrike!.ageMs).toBeCloseTo(0, 4);
+    expect(critStrike!.suppressCoreFlare).toBe(false);
+    const rec385 = createRecorder();
+    dir.draw(rec385.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec385, 'c910e9b2 Path A t=385ms');
+    const ivory385 = rec385.paints.filter((p) => isWarmIvory(p.style));
+    expect(
+      ivory385.length,
+      't=385ms must draw fresh bright #FFF6DF flash & core flare synchronously with strike_arc',
+    ).toBeGreaterThan(ivory340.length);
+
+    // Also verify zero-background-residue canvas at foeFront (lead crit on foe_2 establishes global <3Hz refractory,
+    // then same-target foe_1 crit(20ms) + light hit(0ms) at t=320ms): literally 0 #FFF6DF at foeFront at t=340ms!
+    const cleanDir = new BattleVfxDirector();
+    cleanDir.trigger(
+      makeEvent({ id: 'c91_pac_lead', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_2', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    cleanDir.update(0.32);
+    cleanDir.trigger(
+      makeEvent({ id: 'c91_pac_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 72 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    cleanDir.trigger(
+      makeEvent({ id: 'c91_pac_l0', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_1', value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    cleanDir.update(0.02); // t=340ms
+    expect(cleanDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+    const cleanRec340 = createRecorder();
+    cleanDir.draw(cleanRec340.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(cleanRec340, 'c910e9b2 Path A clean foeFront t=340ms');
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    expect(
+      cleanRec340.paints.filter(
+        (p) => isWarmIvory(p.style) && Math.hypot(p.worldX - foe1Pos.x, p.worldY - foe1Pos.y) <= 120,
+      ),
+      't=340ms must emit literally 0 #FFF6DF paints near foe_1 before t=385ms landing',
+    ).toHaveLength(0);
+    cleanDir.update(0.045); // t=385ms
+    expect(cleanDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    const cleanRec385 = createRecorder();
+    cleanDir.draw(cleanRec385.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(cleanRec385, 'c910e9b2 Path A clean foeFront t=385ms');
+    expect(
+      cleanRec385.paints.filter(
+        (p) => isWarmIvory(p.style) && Math.hypot(p.worldX - foe1Pos.x, p.worldY - foe1Pos.y) <= 120,
+      ).length,
+      't=385ms must emit bright #FFF6DF paints near foe_1 synchronously',
+    ).toBeGreaterThan(0);
+  });
+
+  it('RedTeam c910e9b2 [P1 Path B]: same-target t=300ms crit(45ms)+crit(0ms) shifts to -120ms without false suppression, and t=320ms crit(20ms)+crit(0ms) never suffers isSameBeat palette/scale overwrite', () => {
+    // Path B1: t=0 crit(0ms, foe_1) -> t=300ms crit(45ms, foe_1) + crit(0ms, foe_1) -> shifts to -120ms (t=420ms)
+    const dirB1 = new BattleVfxDirector();
+    dirB1.trigger(
+      makeEvent({ id: 'c91_pb1_lead', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    dirB1.update(0.3);
+
+    dirB1.trigger(
+      makeEvent({ id: 'c91_pb1_c45', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 70 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 45, // target t=345ms >= 334ms
+      },
+    );
+    dirB1.trigger(
+      makeEvent({ id: 'c91_pb1_c0', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 66 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 0, // blocked by <3Hz at t=300ms, injects 75ms hitstop -> crit(45ms) shifts to -120ms (t=420ms)
+      },
+    );
+
+    const b1Internals = getInternals(dirB1);
+    const b1Impact = b1Internals.stageEffects.find(
+      (e) => e.kind === 'impact_flash' && e.targetId === 'foe_1',
+    );
+    const b1HitFlash = b1Internals.hitFlashes.find((h) => h.unitId === 'foe_1');
+    const b1MetalStrike = b1Internals.stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.targetId === 'foe_1' && e.element === 'metal',
+    );
+    const b1WaterStrike = b1Internals.stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.targetId === 'foe_1' && e.element === 'water',
+    );
+    const b1DelayedParticles = (
+      dirB1 as unknown as {
+        particles: Array<{ active: boolean; ageMs: number; suppressCoreFlare?: boolean }>;
+      }
+    ).particles.filter((p) => p.active && p.ageMs < 0);
+
+    expect(b1Impact).toBeDefined();
+    expect(b1HitFlash).toBeDefined();
+    expect(b1MetalStrike).toBeDefined();
+    expect(b1WaterStrike).toBeDefined();
+    expect(b1Impact!.ageMs, 'Path B1 impact_flash must shift to -120ms (t=420ms)').toBeCloseTo(-120, 4);
+    expect(b1HitFlash!.ageMs, 'Path B1 UnitHitFlash must shift to -120ms (t=420ms)').toBeCloseTo(-120, 4);
+    expect(b1MetalStrike!.suppressCoreFlare, 'Path B1 shifted crit(45ms) strike_arc must keep core flare').toBe(false);
+    expect(
+      b1DelayedParticles.every((p) => p.suppressCoreFlare !== true),
+      'Path B1 shifted crit(45ms) delayed particles must keep core flare',
+    ).toBe(true);
+    expect(b1WaterStrike!.suppressCoreFlare, 'Path B1 <3Hz-blocked crit(0ms) strike_arc suppresses core flare').toBe(true);
+
+    // Path B2: t=320ms crit(20ms, foe_1, metal, light) + crit(0ms, foe_1, water, ultimate)
+    // Must shift crit(20ms) to -95ms (t=415ms) and NEVER overwrite its element/color/scale via isSameBeat!
+    const dirB2 = new BattleVfxDirector();
+    dirB2.trigger(
+      makeEvent({ id: 'c91_pb2_lead', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    dirB2.update(0.32);
+
+    dirB2.trigger(
+      makeEvent({ id: 'c91_pb2_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 52 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'light',
+        delayMs: 20, // target t=340ms >= 334ms
+      },
+    );
+    type FlashSnapshot = {
+      kind: string;
+      targetId: string | null;
+      ageMs: number;
+      color: string;
+      secondaryColor: string;
+      element?: ElementId | null;
+      scale: number;
+      durationMs: number;
+    };
+    const b2Effects = (dirB2 as unknown as { stageEffects: FlashSnapshot[] }).stageEffects;
+    const b2ImpactBefore = b2Effects.find((e) => e.kind === 'impact_flash' && e.targetId === 'foe_1')!;
+    const origColor = b2ImpactBefore.color;
+    const origSecondaryColor = b2ImpactBefore.secondaryColor;
+    const origElement = b2ImpactBefore.element;
+    const origScale = b2ImpactBefore.scale;
+    const origDurationMs = b2ImpactBefore.durationMs;
+
+    dirB2.trigger(
+      makeEvent({ id: 'c91_pb2_c0', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 96 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'ultimate', // higher scale/duration than crit(20ms) — would overwrite if isSameBeat leaked!
+        delayMs: 0,
+      },
+    );
+
+    const b2Flashes = b2Effects.filter((e) => e.kind === 'impact_flash' && e.targetId === 'foe_1');
+    expect(b2Flashes).toHaveLength(1);
+    const b2ImpactAfter = b2Flashes[0]!;
+    expect(b2ImpactAfter.ageMs, 'Path B2 crit(20ms) must shift to -95ms (t=415ms)').toBeCloseTo(-95, 4);
+    expect(b2ImpactAfter.element, 'blocked crit(0ms) must not overwrite element').toBe(origElement);
+    expect(b2ImpactAfter.color, 'blocked crit(0ms) must not overwrite color').toBe(origColor);
+    expect(b2ImpactAfter.secondaryColor, 'blocked crit(0ms) must not overwrite secondaryColor').toBe(origSecondaryColor);
+    expect(b2ImpactAfter.scale, 'blocked crit(0ms) must not overwrite scale').toBeCloseTo(origScale, 6);
+    expect(b2ImpactAfter.durationMs, 'blocked crit(0ms) must not overwrite durationMs').toBe(origDurationMs);
+
+    // Path B3 (defense-in-depth): even when a later queued flash at t=685ms prevents crit(20ms) from shifting
+    // (leaving ageDiff === 20 <= 30ms, isSameBeat === true), <3Hz-blocked crit(0ms) STILL must not overwrite palette/scale!
+    const dirB3 = new BattleVfxDirector();
+    dirB3.trigger(
+      makeEvent({ id: 'c91_pb3_lead', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    dirB3.update(0.32);
+    dirB3.trigger(
+      makeEvent({ id: 'c91_pb3_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 52 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'light',
+        delayMs: 20, // t=340ms
+      },
+    );
+    dirB3.trigger(
+      makeEvent({ id: 'c91_pb3_c365', kind: 'crit', sourceId: 'ally_3', targetId: 'foe_3', value: 70 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        element: 'earth',
+        skillTier: 'heavy',
+        delayMs: 365, // t=685ms (345ms after foe_1 -> blocks shifting foe_1 from t=340ms to t=415ms since 270ms < 334ms)
+      },
+    );
+    const b3Effects = (dirB3 as unknown as { stageEffects: FlashSnapshot[] }).stageEffects;
+    const b3Impact = b3Effects.find((e) => e.kind === 'impact_flash' && e.targetId === 'foe_1')!;
+    const b3OrigSecondary = b3Impact.secondaryColor;
+    const b3OrigScale = b3Impact.scale;
+    const b3OrigDuration = b3Impact.durationMs;
+
+    dirB3.trigger(
+      makeEvent({ id: 'c91_pb3_c0', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 96 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'ultimate',
+        delayMs: 0, // <3Hz-blocked pull-forward inside 20ms same-beat window
+      },
+    );
+    expect(b3Impact.ageMs).toBeCloseTo(-20, 4);
+    expect(b3Impact.element, 'isSameBeat guard must reject <3Hz-blocked element overwrite').toBe('metal');
+    expect(b3Impact.secondaryColor, 'isSameBeat guard must reject <3Hz-blocked color overwrite').toBe(b3OrigSecondary);
+    expect(b3Impact.scale, 'isSameBeat guard must reject <3Hz-blocked scale overwrite').toBeCloseTo(b3OrigScale, 6);
+    expect(b3Impact.durationMs, 'isSameBeat guard must reject <3Hz-blocked duration overwrite').toBe(b3OrigDuration);
+  });
 });
