@@ -991,6 +991,7 @@ interface BattleContext {
   readonly skillDamageDealt: Record<string, number>;
   bondAttempts: number;
   bondSuccesses: number;
+  enemyAdvantageHits: number;
   readonly bondedSpecies: SpeciesDef[];
 }
 
@@ -1139,6 +1140,9 @@ function applyDamageHit(
 
   const finalDamage = Math.max(1, Math.floor((scaled + 5000) / 10000));
   defender.hitByElements.add(skill.element);
+  if (defender.side === 'enemy' && wuxingBp > 10000) {
+    ctx.enemyAdvantageHits += 1;
+  }
 
   const hadShield = defender.shield > 0;
   let remaining = finalDamage;
@@ -2127,14 +2131,22 @@ function resolveEffectiveMaxFloor(datasetMaxFloor: number, options?: SimRunOptio
   return effectiveMaxFloor;
 }
 
+function normalizeValidSeed(seed: number, label = 'seed'): number {
+  if (typeof seed !== 'number' || !Number.isSafeInteger(seed)) {
+    throw new RangeError(`Invalid ${label}: ${String(seed)}. Expected a safe integer.`);
+  }
+  return seed === 0 ? 0 : seed;
+}
+
 export function simulateRun(
   dataset: CodexDataset,
   seed: number,
   options?: SimRunOptions,
 ): RunResult {
+  const validSeed = normalizeValidSeed(seed);
   validateSimRunOptions(options);
   const index = getDatasetIndex(dataset);
-  return simulateRunWithIndex(dataset, seed, options, index);
+  return simulateRunWithIndex(dataset, validSeed, options, index);
 }
 
 function simulateRunWithIndex(
@@ -2369,6 +2381,7 @@ function simulateRunWithIndex(
         skillDamageDealt,
         bondAttempts: 0,
         bondSuccesses: 0,
+        enemyAdvantageHits: 0,
         bondedSpecies: [],
       };
 
@@ -2500,9 +2513,16 @@ export function runBatchSimulation(
   options?: SimRunOptions,
 ): BatchReport {
   validateSimRunOptions(options);
+  if (!Array.isArray(seeds)) {
+    throw new RangeError('seeds must be an array of safe integers.');
+  }
+  const normalizedSeeds: number[] = [];
+  for (let i = 0; i < seeds.length; i += 1) {
+    normalizedSeeds.push(normalizeValidSeed(seeds[i]!, `seeds[${String(i)}]`));
+  }
   const index = getDatasetIndex(dataset);
   const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
-  const seedCount = seeds.length;
+  const seedCount = normalizedSeeds.length;
 
   let clearedCount = 0;
   let diedInFirst3Count = 0;
@@ -2536,7 +2556,7 @@ export function runBatchSimulation(
   const runHashes: string[] = [];
   const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
 
-  for (const seed of seeds) {
+  for (const seed of normalizedSeeds) {
     const res = simulateRunWithIndex(dataset, seed, batchRunOptions, index);
     runHashes.push(res.runHash);
 
@@ -3044,6 +3064,7 @@ export function runStandaloneBattleTrace(
   dataset: CodexDataset,
   config: StandaloneBattleTraceConfig,
 ): StandaloneBattleTrace {
+  const validSeed = normalizeValidSeed(config.seed, 'config.seed');
   if (config.starterSpeciesIds.length === 0) {
     throw new Error('runStandaloneBattleTrace requires at least one starterSpeciesId.');
   }
@@ -3064,7 +3085,7 @@ export function runStandaloneBattleTrace(
     throw new Error(`Unknown enemy species ID "${config.enemySpeciesId}" in runStandaloneBattleTrace.`);
   }
 
-  const rng = createRng(config.seed);
+  const rng = createRng(validSeed);
   const relicAgg = aggregateRelics([]);
 
   let playerSquad: CombatUnit[];
@@ -3156,6 +3177,7 @@ export function runStandaloneBattleTrace(
     skillDamageDealt: createCounterRecord(),
     bondAttempts: 0,
     bondSuccesses: 0,
+    enemyAdvantageHits: 0,
     bondedSpecies: [],
   };
 
@@ -3170,7 +3192,6 @@ export function runStandaloneBattleTrace(
   }
 
   let turn = 1;
-  let enemyAdvantageHits = 0;
 
   const resolvePhase = (): 'battle' | 'explore' | 'gameover' => {
     if (!ctx.playerSquad.some(isAlive)) {
@@ -3214,7 +3235,7 @@ export function runStandaloneBattleTrace(
       activeIndex: ctx.activePlayerIndex,
       floorHostility: 0,
       enemyShieldBroken: ctx.enemies.some((e) => e.shieldBroken),
-      enemyAdvantageHits,
+      enemyAdvantageHits: ctx.enemyAdvantageHits,
       pactChanceBp,
       pactConditionMet,
       party: ctx.playerSquad.map(snapshotCombatUnit),
@@ -3329,24 +3350,6 @@ export function runStandaloneBattleTrace(
         }
 
         if (isAlive(active) && resolvePhase() === 'battle') {
-          const liveOppsAfterFast = ctx.enemies.filter(isAlive);
-          const frontAfterFast =
-            liveOppsAfterFast.find((e) => e.row === 'front') ?? liveOppsAfterFast[0];
-          const backAfterFast = liveOppsAfterFast.find((e) => e.row === 'back') ?? frontAfterFast;
-          const oppAfterFast = skill.target === 'enemy_back' ? backAfterFast : frontAfterFast;
-          const isOffensiveSkill = skill.effects.some(
-            (eff) =>
-              eff.kind === 'damage' ||
-              eff.kind === 'strip_shield' ||
-              eff.kind === 'detonate_status',
-          );
-          if (
-            isOffensiveSkill &&
-            oppAfterFast !== undefined &&
-            getElementMultiplier(skill.element, oppAfterFast.species.element) > 1.0
-          ) {
-            enemyAdvantageHits += 1;
-          }
           executeSkill(ctx, active, skill, 0);
         }
         actionConsumedTurn = true;

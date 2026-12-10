@@ -5150,4 +5150,150 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(entry1?.enemySlots).toHaveLength(2);
     expect(entry1?.allowEvade).toBe(false);
   });
+
+  it('[Q7-1b] clamps scaled overflow (levelScale/damage_mult 1e305, power 1e308) to MAX_SAFE_INTEGER instead of collapsing to 0/1', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const pack = buildContentPack({
+      species: [sp0],
+      skills: [
+        {
+          ...sk0,
+          id: 'sk_overflow_test',
+          effects: [{ kind: 'damage', power: 1e308 }],
+        },
+      ],
+      relics: [
+        {
+          ...rl0,
+          id: 'rl_overflow_test',
+          benefit: { type: 'damage_mult', value: 1e305 },
+        },
+      ],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_overflow_test',
+          name: '溢出测试',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 1e305 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    expect(pack.skills[0]?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.encounters[0]?.enemySlots?.[0]?.levelScaleBp).toBe(Number.MAX_SAFE_INTEGER);
+    const dmgHook = pack.relics[0]?.effects.find((e) => e.op.op === 'add_damage_bp');
+    expect(dmgHook?.op.op === 'add_damage_bp' ? dmgHook.op.value : undefined).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+  });
+
+  it('[Q7 RT P1-3] saturates sibling overflow paths (basePower, shield/heal/gain_charge sums, evade_cost_delta, affix spdFlat) instead of collapsing to 0/1', () => {
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+    const pack = buildContentPack({
+      species: [],
+      skills: [
+        { ...sk0, id: 'sk_multi_dmg_ovf', effects: [{ kind: 'damage', power: 1e308, hits: 2 }] },
+        {
+          ...sk0,
+          id: 'sk_shield_ovf',
+          target: 'self',
+          effects: [
+            { kind: 'shield', power: 1e308 },
+            { kind: 'shield', power: 1e308 },
+          ],
+        },
+        {
+          ...sk0,
+          id: 'sk_heal_ovf',
+          target: 'self',
+          effects: [
+            { kind: 'heal', power: 1e308 },
+            { kind: 'heal', power: 1e308 },
+          ],
+        },
+        {
+          ...sk0,
+          id: 'sk_charge_ovf',
+          target: 'self',
+          effects: [
+            { kind: 'gain_charge', chargeGain: 1e308 },
+            { kind: 'gain_charge', chargeGain: 1e308 },
+          ],
+        },
+      ],
+      relics: [
+        {
+          ...rl0,
+          id: 'rl_evade_ovf',
+          benefit: { type: 'evade_cost_delta', value: -1e308 },
+          drawback: { type: 'evade_cost_delta', value: 1e308 },
+        },
+      ],
+      affixes: [
+        {
+          ...af0,
+          id: 'af_spd_ovf',
+          statMods: {},
+          statPctMods: { spd: 1e308 },
+        },
+      ],
+      encounters: [],
+    });
+
+    const multiDmg = pack.skills.find((s) => s.id === 'sk_multi_dmg_ovf');
+    expect(multiDmg?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(multiDmg?.basePower).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.skills.find((s) => s.id === 'sk_shield_ovf')?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.skills.find((s) => s.id === 'sk_heal_ovf')?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.skills.find((s) => s.id === 'sk_charge_ovf')?.power).toBe(Number.MAX_SAFE_INTEGER);
+
+    const evadeRelic = pack.relics[0];
+    const evadeBen = evadeRelic?.effects[0]?.op;
+    const evadeDraw = evadeRelic?.downside?.op;
+    expect(evadeBen?.op === 'modify_evade_cost_bp' ? evadeBen.value : undefined).toBe(-10000);
+    expect(evadeDraw?.op === 'modify_evade_cost_bp' ? evadeDraw.value : undefined).toBe(10000);
+    expect(pack.affixes[0]?.statMod?.spdFlat).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('[Q7-2] handles sparse dataset.species/skills/relics/affixes without TypeError and outputs dense arrays', () => {
+    const sparseSpecies: CodexDataset['species'][number][] = [];
+    sparseSpecies[5] = CODEX_DATASET.species[0]!;
+    const sparseSkills: CodexDataset['skills'][number][] = [];
+    sparseSkills[3] = CODEX_DATASET.skills[0]!;
+    const sparseRelics: CodexDataset['relics'][number][] = [];
+    sparseRelics[4] = CODEX_DATASET.relics[0]!;
+    const sparseAffixes: CodexDataset['affixes'][number][] = [];
+    sparseAffixes[2] = CODEX_DATASET.affixes[0]!;
+
+    let pack: ReturnType<typeof buildContentPack> | undefined;
+    expect(() => {
+      pack = buildContentPack({
+        species: sparseSpecies,
+        skills: sparseSkills,
+        relics: sparseRelics,
+        affixes: sparseAffixes,
+        encounters: [],
+      });
+    }).not.toThrow();
+
+    expect(pack).toBeDefined();
+    expect(pack!.species).toHaveLength(1);
+    expect(Object.keys(pack!.species)).toHaveLength(1);
+    expect(pack!.skills).toHaveLength(1);
+    expect(Object.keys(pack!.skills)).toHaveLength(1);
+    expect(pack!.relics).toHaveLength(1);
+    expect(Object.keys(pack!.relics)).toHaveLength(1);
+    expect(pack!.affixes).toHaveLength(1);
+    expect(Object.keys(pack!.affixes)).toHaveLength(1);
+  });
 });
