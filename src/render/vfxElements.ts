@@ -1209,9 +1209,13 @@ export function drawElementProjectile(
 
   switch (element) {
     case 'metal': {
-      // High-velocity razor silver-ivory sword beams / needle streaks (strictly 0 bezier/quad curves!)
+      // High-velocity razor silver-gold sword beams / needle streaks (strictly 0 bezier/quad curves!)
       const offsets = isUlt ? METAL_PROJ_OFFSETS_ULT : METAL_PROJ_OFFSETS_LIGHT;
       const fanAngles = isUlt ? METAL_PROJ_FAN_ULT : METAL_PROJ_FAN_LIGHT;
+      const needleIvoryAlpha =
+        opts.reducedStimulus || suppressFlare
+          ? 0
+          : resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
       if (hasCurvature) {
         // Crisp 2-segment angular ricochet polyline bending at 0.5 * rawCurv (matching quadratic Bezier peak <= 23px)
         const bendX = dist * 0.5;
@@ -1221,7 +1225,6 @@ export function drawElementProjectile(
         const tailPy = bendY * tailRailMul;
         const headPy = bendY * headRailMul;
         const crossesBend = tailFrac < 0.5 && headFrac > 0.5;
-        const needleIvoryAlpha = resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
 
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
@@ -1238,10 +1241,9 @@ export function drawElementProjectile(
           ctx.lineWidth = Math.max(1.8, baseW + 2.2);
           ctx.stroke();
 
-          const useIvoryBeam = i % 2 !== 0 && !suppressFlare;
           ctx.strokeStyle = withAlpha(
-            useIvoryBeam ? WARM_IVORY_GLOW : PALETTE.elMetal,
-            useIvoryBeam ? resolveIvoryAlpha(alpha * 0.86, opts) : alpha * 0.88 * strokeMul,
+            i % 2 !== 0 ? PALETTE.amberBright : PALETTE.elMetal,
+            alpha * 0.88 * strokeMul,
           );
           ctx.lineWidth = Math.max(1.1, baseW);
           ctx.stroke();
@@ -1289,12 +1291,13 @@ export function drawElementProjectile(
 
           ctx.beginPath();
           traceFourPointStar(ctx, bendX, bendY, glintR, glintR * 0.18);
-          if (!suppressFlare) {
-            const glintIvory = resolveIvoryAlpha(alpha * 0.82 * coreFlareMul, opts);
-            if (glintIvory > 0.005) {
-              ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintIvory);
-              ctx.fill();
-            }
+          const glintIvory =
+            opts.reducedStimulus || suppressFlare
+              ? 0
+              : resolveIvoryAlpha(alpha * 0.82 * coreFlareMul, opts);
+          if (glintIvory > 0.005) {
+            ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintIvory);
+            ctx.fill();
           }
           ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.92 * strokeMul);
           ctx.lineWidth = 1.1;
@@ -1318,23 +1321,21 @@ export function drawElementProjectile(
           ctx.lineTo(headX, 0);
           ctx.lineTo(tailX + segLen * 0.68, beamHalfW);
           ctx.closePath();
-          const useIvoryBeam = i % 2 !== 0 && !suppressFlare;
           ctx.fillStyle = withAlpha(
-            useIvoryBeam ? WARM_IVORY_GLOW : PALETTE.elMetal,
-            useIvoryBeam ? resolveIvoryAlpha(alpha * 0.84, opts) : alpha * 0.84 * fillMul,
+            i % 2 !== 0 ? PALETTE.amberBright : PALETTE.elMetal,
+            alpha * 0.84 * fillMul,
           );
           ctx.fill();
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85 * strokeMul);
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.5;
           ctx.stroke();
 
-          const needleIvoryAlpha = resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
           if (needleIvoryAlpha > 0.005) {
             ctx.beginPath();
             ctx.moveTo(tailX, 0);
             ctx.lineTo(headX, 0);
             ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
-            ctx.lineWidth = Math.max(0.9, (isHeavyTier ? 2.0 : 1.6) * (1 - t * 0.35));
+            ctx.lineWidth = Math.max(0.9, (isHeavyTier ? 2.0 : 1.6) * (1 - geomT * 0.35));
             ctx.stroke();
           }
         } finally {
