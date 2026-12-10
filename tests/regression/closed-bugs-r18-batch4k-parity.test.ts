@@ -1,0 +1,1627 @@
+/**
+ * Round 18 Batch-4K Cross-Layer Regression Parity Guards:
+ * - Guard #1 (`@mon-ui [QA-R13-NitE]`, `d59485da`):
+ *   3-layer sparse `battle.enemies` target & boss identity parity across
+ *   `src/ui/liveAdapter.ts` (`projectRunStateToViewModel`), `src/sim/battle/combat.ts`
+ *   (`isBossTargetEnemy` + `computePactFactors`), and `tools/playtest/strategy.ts`
+ *   (`BattleUiMirror` + `decideBattleAction` + `verifyDomMatchesShadow`), including
+ *   leading-hole sparse arrays (`[undefined, boss, escort]`) with explicit raw
+ *   `selectedTargetIndex` (`0` / `1` / `2`) AND blank/empty `uid: ''` object-reference
+ *   identity (`isSameEnemy`).
+ * - Guard #2 (`R85`, `0b4f4c86` + `4ea723d8`):
+ *   Blood Pact Altar (`sight_pact` at `visionRadius >= 10` without vision relics;
+ *   1-HP / `action_ignored` `choose_altar` rejection pivot to `'leave'` with zero
+ *   infinite loop) & Vault Mode (`vaultMode: true` `skim` non-rare pool cap +
+ *   `plunder`) Bot-vs-Sim-vs-UI integration parity.
+ * - Guard #3 (`R14`, `67641249`):
+ *   5F Boss (`f5_abyss_fume` + `f5_warden_brazier`) Turn-1/Phase-1 legitimate
+ *   save/load round-trip vs forged Turn-2/Phase-3 tampered JSON (with recomputed
+ *   `stateHash` and consistent battle metadata) anti-tamper rejection via
+ *   `saveRunState` + `loadRunSave`.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../../src/data/content-pack';
+import {
+  RUN_STORAGE_KEY,
+  SAVE_SCHEMA_VERSION,
+  loadRunSave,
+  saveRunState,
+  type StorageLike,
+} from '../../src/save/storage';
+import {
+  buildEnemyIntents,
+  computePactFactors,
+  isBossTargetEnemy,
+} from '../../src/sim/battle/combat';
+import { getBossArchetypeSpec } from '../../src/sim/boss/index';
+import {
+  createRun,
+  stateHash,
+  step,
+  type AltarKind,
+  type AltarNode,
+  type BattleState,
+  type BossArchetypeId,
+  type BossChargeState,
+  type ContentPack,
+  type CreatureInstance,
+  type Direction,
+  type DungeonFloor,
+  type EncounterNode,
+  type Point,
+  type RelicInstance,
+  type RunState,
+} from '../../src/sim/index';
+import {
+  formatBondConditionLabel,
+  projectRunStateToViewModel,
+} from '../../src/ui/liveAdapter';
+import type { UiViewModel } from '../../src/ui/viewModel';
+import type { DomSnapshot } from '../../tools/playtest/probe';
+import {
+  BattleUiMirror,
+  decideBattleAction,
+  decideExploreAction,
+  shouldAcceptBloodPactAltar,
+  verifyDomMatchesShadow,
+} from '../../tools/playtest/strategy';
+
+// =============================================================================
+// Shared Strictly Typed Helpers
+// =============================================================================
+
+const DEFAULT_STARTERS = [
+  { speciesId: 'echo_eave' },
+  { speciesId: 'corrode_moss' },
+  { speciesId: 'ember_candle' },
+] as const;
+
+const DIRS: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+  { dir: 'up', dx: 0, dy: -1 },
+  { dir: 'down', dx: 0, dy: 1 },
+  { dir: 'left', dx: -1, dy: 0 },
+  { dir: 'right', dx: 1, dy: 0 },
+];
+
+function createMemoryStorage(): StorageLike {
+  const store = new Map<string, string>();
+  return {
+    getItem(key: string): string | null {
+      return store.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      store.set(key, value);
+    },
+    removeItem(key: string): void {
+      store.delete(key);
+    },
+  };
+}
+
+function buildLeadingHoleEnemies(
+  boss: CreatureInstance,
+  escort: CreatureInstance,
+): CreatureInstance[] {
+  const sparse: CreatureInstance[] = [];
+  sparse[1] = boss;
+  sparse[2] = escort;
+  return sparse;
+}
+
+const SPARSE_TEST_STARTER_IDS: readonly string[] = ['echo_eave', 'corrode_moss'];
+
+function findUnboundNoCondSpecies(
+  extraExcludedIds: readonly string[] = [],
+): ContentPack['species'][number] {
+  const excluded = new Set([...SPARSE_TEST_STARTER_IDS, ...extraExcludedIds]);
+  const species = CONTENT_PACK.species.find(
+    (s) => s.bondCondition === undefined && !excluded.has(s.id),
+  );
+  if (species === undefined) {
+    throw new Error('Expected at least one unbound species without bondCondition in CONTENT_PACK');
+  }
+  return species;
+}
+
+function makeCreatureFromSpecies(
+  speciesId: string,
+  overrides: Partial<CreatureInstance> & { readonly uid: string },
+): CreatureInstance {
+  const species = CONTENT_PACK.species.find((s) => s.id === speciesId);
+  if (species === undefined) {
+    throw new Error(`Unknown speciesId: ${speciesId}`);
+  }
+  return {
+    uid: overrides.uid,
+    speciesId: species.id,
+    clan: overrides.clan ?? species.clan,
+    element: overrides.element ?? species.element,
+    row: overrides.row ?? 'front',
+    hp: overrides.hp ?? species.baseStats.maxHp,
+    maxHp: overrides.maxHp ?? species.baseStats.maxHp,
+    atk: overrides.atk ?? species.baseStats.atk,
+    def: overrides.def ?? species.baseStats.def,
+    spd: overrides.spd ?? species.baseStats.spd,
+    shield: overrides.shield ?? (species.startingShield ?? 0),
+    weakness: overrides.weakness ?? 0,
+    hostility: overrides.hostility ?? 0,
+    charge: overrides.charge ?? 1,
+    maxCharge: overrides.maxCharge ?? 3,
+    skillIds: overrides.skillIds ?? [...species.skillIds],
+    statuses: overrides.statuses ?? [],
+    affixes: overrides.affixes ?? [],
+    level: overrides.level ?? 1,
+    ...(overrides.powerScaleBp !== undefined ? { powerScaleBp: overrides.powerScaleBp } : {}),
+  };
+}
+
+function buildBattleDomSnapshotFromViewModel(vm: UiViewModel, state: RunState): DomSnapshot {
+  const binding = vm.battle?.binding ?? null;
+  const rawBonusPct = binding?.breakdown.relicAffixBonusPct ?? 0;
+  const conditionPillState: 'hidden' | 'met' | 'unmet' =
+    binding === null || binding.bondConditionLabel === null
+      ? 'hidden'
+      : binding.conditionMet
+        ? 'met'
+        : 'unmet';
+
+  return {
+    ready: true,
+    floorBadgeText: `${String(state.floor)}/${String(state.maxFloors)}`,
+    floor: vm.dungeon.floor,
+    maxFloors: vm.dungeon.maxFloor,
+    stepCount: state.stats.stepsTaken,
+    relicCount: vm.relics.length,
+    relicIds: vm.relics.map((r) => r.id),
+    codexPactedCount: vm.codex.boundSpeciesCount,
+    minimapHidden: true,
+    floorTelemetryVisible: false,
+    playerX: vm.dungeon.playerX,
+    playerY: vm.dungeon.playerY,
+    motionBtnText: '正常',
+    motionBtnTitle: '正常',
+    motionAttr: 'normal',
+    osReducedMedia: false,
+    bindingBarVisible: vm.battle !== null,
+    bindingTargetName: binding?.targetName ?? '',
+    bindingChancePct: binding?.chancePct ?? null,
+    bindingBonusPct: rawBonusPct !== 0 ? rawBonusPct : null,
+    conditionPillState,
+    battleFleeDisabled: vm.battle !== null ? vm.battle.canFlee === false : null,
+    battleTurn: vm.battle?.turn ?? null,
+    battleChasePillVisible: false,
+    baseCampOpen: false,
+    shrineOpen: false,
+    sanctuaryOpen: false,
+    vaultOpen: false,
+    altarOpen: false,
+    eliteTrialOpen: false,
+    pactReplaceOpen: false,
+    settlementOpen: false,
+    settlementOutcome: null,
+    partySlots: vm.party.map((unit, index) => ({
+      index,
+      empty: false,
+      active: unit.isActive,
+      name: unit.name,
+      hpText: `${String(unit.hp)}/${String(unit.maxHp)}`,
+      hp: unit.hp,
+      maxHp: unit.maxHp,
+    })),
+  };
+}
+
+function stepOntoTile(
+  state: RunState,
+  target: Point,
+  content: ContentPack = CONTENT_PACK,
+): RunState {
+  const { width, height, tiles, encounters } = state.dungeon;
+  const blockedEnc = new Set(
+    encounters
+      .filter((e) => !e.resolved)
+      .map((e) => `${String(e.pos.x)},${String(e.pos.y)}`),
+  );
+  const activeTraps = new Set(
+    (state.dungeon.traps ?? [])
+      .filter((t) => !t.triggered && !t.disarmed)
+      .map((t) => `${String(t.pos.x)},${String(t.pos.y)}`),
+  );
+  for (const d of DIRS) {
+    const px = target.x - d.dx;
+    const py = target.y - d.dy;
+    if (px < 0 || py < 0 || px >= width || py >= height) {
+      continue;
+    }
+    const key = `${String(px)},${String(py)}`;
+    if (tiles[py * width + px] === 'wall' || blockedEnc.has(key) || activeTraps.has(key)) {
+      continue;
+    }
+    const nextVisible = [...state.dungeon.visible];
+    const nextExplored = [...state.dungeon.explored];
+    nextVisible[py * width + px] = true;
+    nextExplored[py * width + px] = true;
+    const pre: RunState = {
+      ...state,
+      dungeon: {
+        ...state.dungeon,
+        playerPos: { x: px, y: py },
+        visible: nextVisible,
+        explored: nextExplored,
+      },
+    };
+    const next = step(pre, { type: 'move', dir: d.dir }, content);
+    if (
+      next.phase === 'explore' &&
+      next.dungeon.playerPos.x === target.x &&
+      next.dungeon.playerPos.y === target.y
+    ) {
+      return next;
+    }
+  }
+  throw new Error(
+    `Could not step onto tile (${String(target.x)}, ${String(target.y)}) on floor ${String(state.floor)}`,
+  );
+}
+
+function findSeedWithAltarKind(
+  targetKind: AltarKind,
+  startSeed: number,
+  options?: { readonly trapMode?: boolean },
+): { readonly seed: number; readonly state: RunState; readonly altar: AltarNode } {
+  const trapMode = options?.trapMode === true;
+  for (let seed = startSeed; seed < startSeed + 600; seed += 1) {
+    const base = createRun(seed, {
+      starterParty: DEFAULT_STARTERS,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      altarMode: true,
+      ...(trapMode ? { trapMode: true } : {}),
+    });
+    const altar = base.dungeon.altars?.find((a) => !a.used && a.kind === targetKind);
+    const hasActiveTrap =
+      !trapMode || (base.dungeon.traps ?? []).some((t) => !t.triggered && !t.disarmed);
+    if (altar !== undefined && hasActiveTrap) {
+      return { seed, state: base, altar };
+    }
+  }
+  throw new Error(`No floor-1 seed found with altar kind "${targetKind}"`);
+}
+
+function findPendingVaultState(startSeed: number): RunState {
+  for (let seed = startSeed; seed < startSeed + 100; seed += 1) {
+    const base = createRun(seed, {
+      starterParty: DEFAULT_STARTERS,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      vaultMode: true,
+    });
+    const vault = base.dungeon.vaults?.find((v) => !v.opened);
+    if (vault !== undefined) {
+      const entered = stepOntoTile(base, vault.pos, CONTENT_PACK);
+      if (entered.pendingVaultId === vault.id) {
+        return entered;
+      }
+    }
+  }
+  throw new Error(`No floor-1 seed found with accessible vault starting from ${String(startSeed)}`);
+}
+
+function markAllSpecialNodesExplored(dungeon: DungeonFloor): boolean[] {
+  const width = dungeon.width;
+  const explored = [...dungeon.explored];
+  const mark = (pos: Point): void => {
+    explored[pos.y * width + pos.x] = true;
+  };
+  mark(dungeon.stairsPos);
+  for (const s of dungeon.shrines) mark(s.pos);
+  for (const s of dungeon.sanctuaries ?? []) mark(s.pos);
+  for (const v of dungeon.vaults ?? []) mark(v.pos);
+  for (const a of dungeon.altars ?? []) mark(a.pos);
+  for (const t of dungeon.eliteTrials ?? []) mark(t.pos);
+  for (const sr of dungeon.secretRooms ?? []) {
+    mark(sr.revealed ? sr.pos : sr.crackedWallPos);
+  }
+  for (const trap of dungeon.traps ?? []) {
+    mark(trap.pos);
+  }
+  return explored;
+}
+
+function enterFloor5Boss(
+  seed: number,
+  leadSpeciesId: string,
+  partySpeciesIds: readonly string[],
+): RunState {
+  let state = createRun(seed, {
+    starterParty: partySpeciesIds.map((speciesId) => ({ speciesId })),
+    content: CONTENT_PACK,
+    maxFloors: 5,
+  });
+  for (let floor = 1; floor < 5; floor += 1) {
+    const encounters = state.dungeon.encounters.map((enc) =>
+      enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+    );
+    state = step(
+      {
+        ...state,
+        dungeon: {
+          ...state.dungeon,
+          playerPos: state.dungeon.stairsPos,
+          stairsUnlocked: true,
+          encounters,
+        },
+      },
+      { type: 'interact' },
+      CONTENT_PACK,
+    );
+  }
+  const rawBoss = state.dungeon.encounters.find((enc) => enc.tier === 'boss' && !enc.resolved);
+  if (rawBoss === undefined) {
+    throw new Error(`Expected unresolved floor-5 boss encounter for seed ${String(seed)}`);
+  }
+  const bossNode: EncounterNode = { ...rawBoss, speciesId: leadSpeciesId };
+  const encounters = state.dungeon.encounters.map((enc) =>
+    enc.id === bossNode.id ? bossNode : { ...enc, resolved: true },
+  );
+  const { width, height, tiles } = state.dungeon;
+  for (const d of DIRS) {
+    const px = bossNode.pos.x - d.dx;
+    const py = bossNode.pos.y - d.dy;
+    if (px < 0 || py < 0 || px >= width || py >= height || tiles[py * width + px] === 'wall') {
+      continue;
+    }
+    const entered = step(
+      {
+        ...state,
+        dungeon: {
+          ...state.dungeon,
+          playerPos: { x: px, y: py },
+          encounters,
+        },
+      },
+      { type: 'move', dir: d.dir },
+      CONTENT_PACK,
+    );
+    if (entered.phase === 'battle' && entered.battle?.bossState !== undefined) {
+      return entered;
+    }
+  }
+  throw new Error(`Failed to enter F5 boss ${leadSpeciesId} on seed ${String(seed)}`);
+}
+
+function buildValidSummonUnit(
+  speciesId: string,
+  bossPowerScaleBp: number,
+  scaleRatioBp: number,
+  floor: number,
+  uid: string,
+): CreatureInstance {
+  const sp = CONTENT_PACK.species.find((s) => s.id === speciesId);
+  if (sp === undefined) {
+    throw new Error(`Unknown summon speciesId: ${speciesId}`);
+  }
+  const scaleBp = Math.floor((bossPowerScaleBp * scaleRatioBp + 5000) / 10000);
+  const maxHp = Math.max(20, Math.floor((sp.baseStats.maxHp * scaleBp + 5000) / 10000));
+  const atk = Math.max(4, Math.floor((sp.baseStats.atk * scaleBp + 5000) / 10000));
+  const def = Math.max(2, Math.floor((sp.baseStats.def * scaleBp + 5000) / 10000));
+  const spd = Math.max(
+    2,
+    Math.floor((sp.baseStats.spd * (9000 + Math.floor(scaleBp / 10)) + 5000) / 10000),
+  );
+  const shield = Math.max(0, Math.floor(((sp.startingShield ?? 0) * scaleBp + 5000) / 10000));
+  return {
+    uid,
+    speciesId: sp.id,
+    element: sp.element,
+    clan: sp.clan,
+    row: 'back',
+    level: floor,
+    hp: maxHp,
+    maxHp,
+    shield,
+    atk,
+    def,
+    spd,
+    charge: 1,
+    maxCharge: 4,
+    weakness: 0,
+    hostility: sp.baseHostility,
+    skillIds: [...sp.skillIds],
+    affixes: [],
+    statuses: [],
+    powerScaleBp: scaleBp,
+  };
+}
+
+function buildBossChargeFromSpec(
+  archetypeId: BossArchetypeId,
+  phase: 1 | 2 | 3,
+  remainingTurns?: number,
+): BossChargeState {
+  const spec = getBossArchetypeSpec(archetypeId);
+  const chargeSpec = spec?.phaseCharges[phase];
+  if (chargeSpec === undefined) {
+    throw new Error(`Missing charge spec for ${archetypeId} phase ${String(phase)}`);
+  }
+  return {
+    ultimateId: chargeSpec.ultimateId,
+    element: chargeSpec.element,
+    targetRow: chargeSpec.targetRow,
+    basePower: chargeSpec.basePower,
+    pierceShield: chargeSpec.pierceShield,
+    remainingTurns: remainingTurns ?? chargeSpec.chargeTurns,
+    totalTurns: chargeSpec.chargeTurns,
+    interruptKinds: [...chargeSpec.interruptKinds],
+    ...(chargeSpec.interruptKinds.includes('min_weakness') &&
+    chargeSpec.interruptMinWeakness !== undefined
+      ? { interruptMinWeakness: chargeSpec.interruptMinWeakness }
+      : {}),
+    backlashDamageBp: chargeSpec.backlashDamageBp,
+    backlashWeakness: chargeSpec.backlashWeakness,
+    backlashVulnerable: chargeSpec.backlashVulnerable,
+    ...(chargeSpec.applyCorrode !== undefined ? { applyCorrode: chargeSpec.applyCorrode } : {}),
+    ...(chargeSpec.applySeal !== undefined ? { applySeal: chargeSpec.applySeal } : {}),
+    ...(chargeSpec.applyWeakness !== undefined ? { applyWeakness: chargeSpec.applyWeakness } : {}),
+    ...(chargeSpec.applyVulnerable !== undefined
+      ? { applyVulnerable: chargeSpec.applyVulnerable }
+      : {}),
+    ...(chargeSpec.applySelfEmber !== undefined
+      ? { applySelfEmber: chargeSpec.applySelfEmber }
+      : {}),
+  };
+}
+
+function withConsistentBattleMeta(state: RunState): RunState {
+  if (state.battle === null) {
+    return state;
+  }
+  const enemies = state.battle.enemies;
+  const pactTarget = enemies.find((e) => e.hp > 0) ?? enemies[0];
+  const activeMember = state.party.members[state.party.activeIndex];
+  const bossState = state.battle.bossState;
+  return {
+    ...state,
+    battle: {
+      ...state.battle,
+      enemyIntents: buildEnemyIntents(
+        enemies,
+        activeMember,
+        state.battle.turn,
+        CONTENT_PACK,
+        state.battle.skillCooldowns,
+        state.party.members.filter((m) => m.hp > 0).length,
+        state.party.members,
+        10000,
+        bossState,
+      ),
+      ...(pactTarget !== undefined
+        ? {
+            pactTargetUid: pactTarget.uid,
+            pactFactors: computePactFactors(
+              pactTarget,
+              state.party,
+              state.floorHostility,
+              state.battle.isBoss,
+              state.battle.enemyShieldBroken,
+              enemies.filter((e) => e.hp > 0).length,
+              CONTENT_PACK,
+              state.battle.enemyAdvantageHits,
+              0,
+              state.battle.brokenEnemyUids,
+              state.battle.enemyAdvantageHitsByUid,
+              bossState !== undefined &&
+                bossState.bossUid === pactTarget.uid &&
+                bossState.phase < bossState.maxPhases,
+            ),
+          }
+        : {}),
+    },
+  };
+}
+
+function writeTamperedRunPayload(storage: StorageLike, forgedState: RunState): void {
+  const payload = {
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    savedAt: 1_798_000_000_000,
+    stateHash: stateHash(forgedState),
+    state: forgedState,
+  };
+  storage.setItem(RUN_STORAGE_KEY, JSON.stringify(payload));
+}
+
+// =============================================================================
+// Guard #1 — @mon-ui [QA-R13-NitE] (d59485da) 3-Layer Sparse Enemy Target Parity
+// =============================================================================
+
+describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapter === combat.ts === strategy.ts)', () => {
+  it('keeps liveAdapter, combat.ts, and strategy.ts in exact 3-way parity on leading-hole sparse boss arrays across raw indices 0, 1, and 2', () => {
+    // Pick a genuinely unbound species without explicit bondCondition so Boss fallback
+    // `{ kind: 'shield_broken' }` cleanly distinguishes Boss vs Escort across all 3 layers!
+    const targetSpecies = findUnboundNoCondSpecies();
+
+    const baseRun = createRun(18401, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+
+    const boss = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_boss_sparse_1',
+      row: 'front',
+      hp: 160,
+      maxHp: 200,
+      shield: 30,
+      weakness: 5,
+      hostility: 0,
+    });
+    const escort = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_escort_sparse_2',
+      row: 'back',
+      hp: 75,
+      maxHp: 90,
+      shield: 0,
+      weakness: 5,
+      hostility: 0,
+    });
+    const sparseEnemies = buildLeadingHoleEnemies(boss, escort);
+    expect(0 in sparseEnemies).toBe(false);
+    expect(sparseEnemies.length).toBe(3);
+
+    // 1. Layer A (sim combat.ts): isBossTargetEnemy + computePactFactors
+    const combatBossFlag = isBossTargetEnemy(true, sparseEnemies, boss);
+    const combatEscortFlag = isBossTargetEnemy(true, sparseEnemies, escort);
+    expect(combatBossFlag).toBe(true);
+    expect(combatEscortFlag).toBe(false);
+
+    const combatBossFactors = computePactFactors(
+      boss,
+      baseRun.party,
+      baseRun.floorHostility,
+      combatBossFlag,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+    );
+    const combatEscortFactors = computePactFactors(
+      escort,
+      baseRun.party,
+      baseRun.floorHostility,
+      combatEscortFlag,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+    );
+    expect(combatBossFactors.bondCondition).toEqual({ kind: 'shield_broken' });
+    expect(combatBossFactors.conditionMet).toBe(false);
+    expect(combatEscortFactors.bondCondition).toBeNull();
+    expect(combatEscortFactors.conditionMet).toBe(true);
+    expect(combatBossFactors.chanceBp).toBeGreaterThanOrEqual(4500);
+    expect(combatEscortFactors.chanceBp).toBeGreaterThanOrEqual(4500);
+
+    const battleBase: BattleState = {
+      encounterId: 'enc_r18_sparse_boss',
+      turn: 2,
+      isBoss: true,
+      enemies: sparseEnemies,
+      pactTargetUid: escort.uid,
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      brokenEnemyUids: [],
+      enemyAdvantageHits: 0,
+      enemyAdvantageHitsByUid: {},
+      enemyIntents: [],
+      pactFactors: combatEscortFactors,
+      awaitingAction: 'player',
+      skillCooldowns: {},
+      triggeredOnceKeys: [],
+    };
+
+    const stateDefaultEscort: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      battle: battleBase,
+    };
+    const stateDefaultBoss: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      battle: {
+        ...battleBase,
+        pactTargetUid: boss.uid,
+        pactFactors: combatBossFactors,
+      },
+    };
+
+    // Case A: Explicit raw selectedTargetIndex = 1 -> Boss (NOT compacted index 1 escort!)
+    const vmSelectBoss = projectRunStateToViewModel(stateDefaultEscort, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmSelectBoss.battle?.hasExplicitTarget).toBe(true);
+    expect(vmSelectBoss.battle?.foes).toHaveLength(2);
+    expect(vmSelectBoss.battle?.foes[0]?.instanceId).toBe(boss.uid);
+    expect(vmSelectBoss.battle?.foes[0]?.isBoss).toBe(true);
+    expect(vmSelectBoss.battle?.foes[1]?.instanceId).toBe(escort.uid);
+    expect(vmSelectBoss.battle?.foes[1]?.isBoss).toBe(false);
+    expect(vmSelectBoss.battle?.binding?.targetInstanceId).toBe(boss.uid);
+    expect(vmSelectBoss.battle?.binding?.bondConditionLabel).toBe(
+      formatBondConditionLabel({ kind: 'shield_broken' }),
+    );
+    expect(vmSelectBoss.battle?.binding?.conditionMet).toBe(combatBossFactors.conditionMet);
+    expect(vmSelectBoss.battle?.binding?.chancePct).toBe(
+      Math.round(combatBossFactors.chanceBp / 100),
+    );
+
+    // Layer C (strategy.ts): verifyDomMatchesShadow + BattleUiMirror + decideBattleAction on raw index 1
+    const domSelectBoss = buildBattleDomSnapshotFromViewModel(vmSelectBoss, stateDefaultEscort);
+    expect(
+      verifyDomMatchesShadow(domSelectBoss, stateDefaultEscort, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+        context: 'sparse_raw_idx_1_boss',
+      }),
+    ).toEqual([]);
+
+    const mirrorHole = new BattleUiMirror();
+    mirrorHole.selectedTargetIndex = 0; // leading sparse hole
+    expect(mirrorHole.resolveSelectedTargetIndex(stateDefaultEscort.battle)).toBe(1);
+
+    // Ensure bot stays on raw index 1 (boss) by picking an escort species already marked pacted in codex
+    const escortOtherSpecies = findUnboundNoCondSpecies([targetSpecies.id]);
+    const escortAlreadyPacted = makeCreatureFromSpecies(escortOtherSpecies.id, {
+      uid: 'enemy_escort_pacted_2',
+      row: 'back',
+      hp: 75,
+      maxHp: 90,
+      shield: 0,
+      weakness: 5,
+      hostility: 0,
+    });
+    const sparseForBossDecision = buildLeadingHoleEnemies(boss, escortAlreadyPacted);
+    const bossDecisionState: RunState = {
+      ...stateDefaultEscort,
+      codex: {
+        ...stateDefaultEscort.codex,
+        pactedSpeciesCount: stateDefaultEscort.codex.pactedSpeciesCount + 1,
+        entries: {
+          ...stateDefaultEscort.codex.entries,
+          [escortAlreadyPacted.speciesId]: {
+            speciesId: escortAlreadyPacted.speciesId,
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          },
+        },
+      },
+      battle: {
+        ...battleBase,
+        enemies: sparseForBossDecision,
+        pactTargetUid: escortAlreadyPacted.uid,
+        pactFactors: computePactFactors(
+          escortAlreadyPacted,
+          baseRun.party,
+          baseRun.floorHostility,
+          false,
+          false,
+          2,
+          CONTENT_PACK,
+        ),
+      },
+    };
+    const mirrorBoss = new BattleUiMirror();
+    mirrorBoss.selectedTargetIndex = 1;
+    mirrorBoss.hasManualTargetSelection = true;
+    const bossPlan = decideBattleAction(bossDecisionState, mirrorBoss);
+    // Boss has high pact chance (>=45%) BUT shield_broken condition is UNMET -> MUST NOT attempt_pact!
+    expect(bossPlan.simInput.type).not.toBe('attempt_pact');
+    expect(mirrorBoss.selectedTargetIndex).toBe(1);
+
+    // Control proof: breaking ONLY boss's shield flips conditionMet -> true across all 3 layers,
+    // confirming decideBattleAction blocked pact specifically due to Boss shield_broken parity!
+    const bossShieldBrokenState: RunState = {
+      ...bossDecisionState,
+      battle: {
+        ...bossDecisionState.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [boss.uid],
+      },
+    };
+    const combatBossBroken = computePactFactors(
+      boss,
+      baseRun.party,
+      baseRun.floorHostility,
+      isBossTargetEnemy(true, sparseForBossDecision, boss),
+      true,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [boss.uid],
+      {},
+    );
+    expect(combatBossBroken.bondCondition).toEqual({ kind: 'shield_broken' });
+    expect(combatBossBroken.conditionMet).toBe(true);
+    const vmBossBroken = projectRunStateToViewModel(bossShieldBrokenState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmBossBroken.battle?.binding?.conditionMet).toBe(true);
+    const mirrorBossBroken = new BattleUiMirror();
+    mirrorBossBroken.selectedTargetIndex = 1;
+    mirrorBossBroken.hasManualTargetSelection = true;
+    const bossBrokenPlan = decideBattleAction(bossShieldBrokenState, mirrorBossBroken);
+    expect(bossBrokenPlan.simInput.type).toBe('attempt_pact');
+    if (bossBrokenPlan.simInput.type === 'attempt_pact') {
+      expect(bossBrokenPlan.simInput.targetIndex).toBe(1);
+    }
+
+    // Case B: Explicit raw selectedTargetIndex = 2 -> Escort (NOT out-of-bounds on compacted length 2!)
+    const vmSelectEscort = projectRunStateToViewModel(stateDefaultBoss, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 2,
+    });
+    expect(vmSelectEscort.battle?.hasExplicitTarget).toBe(true);
+    expect(vmSelectEscort.battle?.binding?.targetInstanceId).toBe(escort.uid);
+    expect(vmSelectEscort.battle?.binding?.bondConditionLabel).toBeNull();
+    expect(vmSelectEscort.battle?.binding?.conditionMet).toBe(combatEscortFactors.conditionMet);
+    expect(vmSelectEscort.battle?.binding?.chancePct).toBe(
+      Math.round(combatEscortFactors.chanceBp / 100),
+    );
+
+    const domSelectEscort = buildBattleDomSnapshotFromViewModel(vmSelectEscort, stateDefaultBoss);
+    expect(
+      verifyDomMatchesShadow(domSelectEscort, stateDefaultBoss, {
+        selectedTargetIndex: 2,
+        checkBindingChance: true,
+        context: 'sparse_raw_idx_2_escort',
+      }),
+    ).toEqual([]);
+
+    const mirrorEscort = new BattleUiMirror();
+    mirrorEscort.selectedTargetIndex = 2;
+    mirrorEscort.hasManualTargetSelection = true;
+    expect(mirrorEscort.resolveSelectedTargetIndex(stateDefaultBoss.battle)).toBe(2);
+
+    const escortPlan = decideBattleAction(stateDefaultBoss, mirrorEscort);
+    // Escort is NOT boss -> bondCondition === null -> conditionMet === true & high chance -> attempt_pact on raw index 2!
+    expect(escortPlan.simInput.type).toBe('attempt_pact');
+    if (escortPlan.simInput.type === 'attempt_pact') {
+      expect(escortPlan.simInput.targetIndex).toBe(2);
+    }
+
+    // Case C: Explicit raw selectedTargetIndex = 0 -> leading hole falls back cleanly to defaultRawPactTarget
+    const vmSelectHole = projectRunStateToViewModel(stateDefaultEscort, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    expect(vmSelectHole.battle?.hasExplicitTarget).toBeUndefined();
+    expect(vmSelectHole.battle?.binding?.targetInstanceId).toBe(escort.uid);
+    expect(vmSelectHole.battle?.binding?.bondConditionLabel).toBeNull();
+    expect(vmSelectHole.battle?.binding?.conditionMet).toBe(true);
+  });
+
+  it('distinguishes Boss vs Escort by object-reference identity (isSameEnemy) when enemies carry blank uid: "" in a sparse array', () => {
+    // Pick a genuinely unbound species without explicit bondCondition so Boss fallback
+    // `{ kind: 'shield_broken' }` cleanly distinguishes Boss vs Escort.
+    // All-blank `uid: ''` separation is guarded specifically in `liveAdapter.ts:isSameEnemy`
+    // (while `BattleUiMirror` preserves raw leading-hole/explicit target indices), and
+    // `sparseMixed` below verifies full 3-layer parity (`combat.ts === liveAdapter.ts === strategy.ts`).
+    const targetSpecies = findUnboundNoCondSpecies();
+
+    const baseRun = createRun(18402, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+
+    const bossBlankUid = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: '',
+      row: 'front',
+      hp: 150,
+      maxHp: 180,
+      shield: 25,
+    });
+    const escortBlankUid = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: '',
+      row: 'back',
+      hp: 70,
+      maxHp: 90,
+      shield: 0,
+    });
+    const sparseBlank = buildLeadingHoleEnemies(bossBlankUid, escortBlankUid);
+
+    const blankBattle: BattleState = {
+      encounterId: 'enc_r18_blank_uid_boss',
+      turn: 2,
+      isBoss: true,
+      enemies: sparseBlank,
+      pactTargetUid: '',
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      brokenEnemyUids: [],
+      enemyAdvantageHits: 0,
+      enemyAdvantageHitsByUid: {},
+      enemyIntents: [],
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 0,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+        bondCondition: { kind: 'shield_broken' },
+        conditionMet: false,
+      },
+      awaitingAction: 'player',
+      skillCooldowns: {},
+      triggeredOnceKeys: [],
+    };
+    const blankState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      battle: blankBattle,
+    };
+
+    // Selecting raw index 1 (bossBlankUid): Boss unit & shield_broken fallback unmet
+    const vmBoss = projectRunStateToViewModel(blankState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmBoss.battle?.foes).toHaveLength(2);
+    expect(vmBoss.battle?.foes[0]?.isBoss).toBe(true);
+    expect(vmBoss.battle?.foes[0]?.bondStatusBadge?.met).toBe(false);
+    expect(vmBoss.battle?.foes[0]?.bondStatusBadge?.label).toBe('待破盾');
+    expect(vmBoss.battle?.foes[1]?.isBoss).toBe(false);
+    expect(vmBoss.battle?.foes[1]?.bondStatusBadge).toBeUndefined();
+    expect(vmBoss.battle?.binding?.bondConditionLabel).toBe(
+      formatBondConditionLabel({ kind: 'shield_broken' }),
+    );
+    expect(vmBoss.battle?.binding?.conditionMet).toBe(false);
+
+    // Selecting raw index 2 (escortBlankUid): object identity separates escort from boss despite '' === ''!
+    const vmEscort = projectRunStateToViewModel(blankState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 2,
+    });
+    expect(vmEscort.battle?.hasExplicitTarget).toBe(true);
+    expect(vmEscort.battle?.foes[0]?.isBoss).toBe(true);
+    expect(vmEscort.battle?.foes[1]?.isBoss).toBe(false);
+    expect(vmEscort.battle?.foes[1]?.bondStatusBadge).toBeUndefined();
+    expect(vmEscort.battle?.binding?.bondConditionLabel).toBeNull();
+    expect(vmEscort.battle?.binding?.conditionMet).toBe(true);
+
+    // BattleUiMirror still resolves leading hole 0 -> 1 and preserves explicit raw index 2
+    const mirror = new BattleUiMirror();
+    mirror.selectedTargetIndex = 0;
+    expect(mirror.resolveSelectedTargetIndex(blankState.battle)).toBe(1);
+    mirror.selectedTargetIndex = 2;
+    expect(mirror.resolveSelectedTargetIndex(blankState.battle)).toBe(2);
+
+    // Mixed blank-boss / non-empty-escort UIDs maintain full 3-way parity across
+    // `combat.ts === liveAdapter.ts === strategy.ts` (`BattleUiMirror` + `verifyDomMatchesShadow`).
+    const escortWithUid = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_escort_valid_uid',
+      row: 'back',
+      hp: 70,
+      maxHp: 90,
+      shield: 0,
+    });
+    const sparseMixed = buildLeadingHoleEnemies(bossBlankUid, escortWithUid);
+    expect(isBossTargetEnemy(true, sparseMixed, bossBlankUid)).toBe(true);
+    expect(isBossTargetEnemy(true, sparseMixed, escortWithUid)).toBe(false);
+
+    const combatMixedBossFactors = computePactFactors(
+      bossBlankUid,
+      baseRun.party,
+      baseRun.floorHostility,
+      true,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+    );
+    const combatMixedEscortFactors = computePactFactors(
+      escortWithUid,
+      baseRun.party,
+      baseRun.floorHostility,
+      false,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+    );
+    expect(combatMixedBossFactors.bondCondition).toEqual({ kind: 'shield_broken' });
+    expect(combatMixedBossFactors.conditionMet).toBe(false);
+    expect(combatMixedEscortFactors.bondCondition).toBeNull();
+    expect(combatMixedEscortFactors.conditionMet).toBe(true);
+
+    const mixedState: RunState = {
+      ...blankState,
+      battle: {
+        ...blankBattle,
+        enemies: sparseMixed,
+        pactTargetUid: bossBlankUid.uid,
+        pactFactors: combatMixedBossFactors,
+      },
+    };
+
+    const vmMixedBoss = projectRunStateToViewModel(mixedState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmMixedBoss.battle?.foes[0]?.isBoss).toBe(true);
+    expect(vmMixedBoss.battle?.foes[1]?.isBoss).toBe(false);
+    expect(vmMixedBoss.battle?.binding?.bondConditionLabel).toBe(
+      formatBondConditionLabel({ kind: 'shield_broken' }),
+    );
+    expect(vmMixedBoss.battle?.binding?.conditionMet).toBe(false);
+    expect(vmMixedBoss.battle?.binding?.chancePct).toBe(
+      Math.round(combatMixedBossFactors.chanceBp / 100),
+    );
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmMixedBoss, mixedState),
+        mixedState,
+        {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+          context: 'sparse_mixed_idx_1_blank_boss',
+        },
+      ),
+    ).toEqual([]);
+
+    const vmMixedEscort = projectRunStateToViewModel(mixedState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 2,
+    });
+    expect(vmMixedEscort.battle?.foes[0]?.isBoss).toBe(true);
+    expect(vmMixedEscort.battle?.foes[1]?.isBoss).toBe(false);
+    expect(vmMixedEscort.battle?.binding?.targetInstanceId).toBe(escortWithUid.uid);
+    expect(vmMixedEscort.battle?.binding?.bondConditionLabel).toBeNull();
+    expect(vmMixedEscort.battle?.binding?.conditionMet).toBe(true);
+    expect(vmMixedEscort.battle?.binding?.chancePct).toBe(
+      Math.round(combatMixedEscortFactors.chanceBp / 100),
+    );
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmMixedEscort, mixedState),
+        mixedState,
+        {
+          selectedTargetIndex: 2,
+          checkBindingChance: true,
+          context: 'sparse_mixed_idx_2_escort',
+        },
+      ),
+    ).toEqual([]);
+
+    const mixedMirror = new BattleUiMirror();
+    mixedMirror.selectedTargetIndex = 0;
+    expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(1);
+    mixedMirror.selectedTargetIndex = 2;
+    expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(2);
+  });
+});
+
+// =============================================================================
+// Guard #2 — R85 (0b4f4c86 + 4ea723d8) Blood Pact Altar & Vault Skim Parity
+// =============================================================================
+
+describe('[Guard #2][R85] Blood Pact Altar & Vault Skim bot-vs-sim integration parity', () => {
+  it('rejects sight_pact at visionRadius >= 10 without vision relics and exits cleanly via step()', () => {
+    const { state: baseState, altar } = findSeedWithAltarKind('sight_pact', 18500, {
+      trapMode: true,
+    });
+    const entered = stepOntoTile(baseState, altar.pos, CONTENT_PACK);
+    expect(entered.altarMode).toBe(true);
+    expect(entered.trapMode).toBe(true);
+    expect(entered.pendingAltarId).toBe(altar.id);
+    expect((entered.dungeon.traps ?? []).some((t) => !t.triggered && !t.disarmed)).toBe(true);
+
+    // Baseline: visionRadius < 10 and healthy party -> strategy accepts sight_pact
+    const lowVisionState: RunState = {
+      ...entered,
+      relics: [],
+      dungeon: {
+        ...entered.dungeon,
+        visionRadius: 7,
+      },
+    };
+    expect(shouldAcceptBloodPactAltar(lowVisionState, altar)).toBe(true);
+    const acceptPlan = decideExploreAction(lowVisionState, { stepsOnFloor: 1, battlesOnFloor: 0 });
+    expect(acceptPlan.simInput).toEqual({ type: 'choose_altar', choice: 'offer' });
+
+    // R85 (4ea723d8): visionRadius >= 10 with zero vision relics + all nodes explored +
+    // all traps already `visible: true` -> strategy refuses sight_pact, plans 'leave',
+    // sim rejects forced 'offer' (`sight_pact_no_effect`), and step() exits cleanly with 0 HP lost.
+    const cappedSightState: RunState = {
+      ...entered,
+      relics: [],
+      dungeon: {
+        ...entered.dungeon,
+        visionRadius: 10,
+        explored: markAllSpecialNodesExplored(entered.dungeon),
+        traps: (entered.dungeon.traps ?? []).map((t) => ({ ...t, visible: true })),
+      },
+    };
+    expect(shouldAcceptBloodPactAltar(cappedSightState, altar)).toBe(false);
+
+    const leavePlan = decideExploreAction(cappedSightState, { stepsOnFloor: 1, battlesOnFloor: 0 });
+    expect(leavePlan.keys).toEqual(['Digit2']);
+    expect(leavePlan.simInput).toEqual({ type: 'choose_altar', choice: 'leave' });
+
+    // Cross-check sim guard (0b4f4c86) & UI projection: forced 'offer' on zero-yield sight_pact is ignored
+    const forcedOffer = step(cappedSightState, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
+    expect(forcedOffer.pendingAltarId).toBe(altar.id);
+    expect(forcedOffer.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'action_ignored',
+        inputType: 'choose_altar',
+        reason: 'sight_pact_no_effect',
+      }),
+    );
+    const vmBlockedSight = projectRunStateToViewModel(cappedSightState, { content: CONTENT_PACK });
+    expect(vmBlockedSight.altarOffer?.offerBlockedReason).toBeTruthy();
+
+    // Paired positive control: flipping a single active trap to `visible: false` keeps sight_pact
+    // eligible in UI (`offerBlockedReason === undefined`) and succeeds in sim by revealing that trap!
+    const firstActiveTrapIdx = (cappedSightState.dungeon.traps ?? []).findIndex(
+      (t) => !t.triggered && !t.disarmed,
+    );
+    expect(firstActiveTrapIdx).toBeGreaterThanOrEqual(0);
+    const hiddenTrapSightState: RunState = {
+      ...cappedSightState,
+      dungeon: {
+        ...cappedSightState.dungeon,
+        traps: (cappedSightState.dungeon.traps ?? []).map((t, idx) =>
+          idx === firstActiveTrapIdx ? { ...t, visible: false } : t,
+        ),
+      },
+    };
+    const vmEligibleSight = projectRunStateToViewModel(hiddenTrapSightState, {
+      content: CONTENT_PACK,
+    });
+    expect(vmEligibleSight.altarOffer?.offerBlockedReason).toBeUndefined();
+    const offeredWithHiddenTrap = step(
+      hiddenTrapSightState,
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    expect(offeredWithHiddenTrap.pendingAltarId).toBeUndefined();
+    expect(offeredWithHiddenTrap.dungeon.traps?.[firstActiveTrapIdx]?.visible).toBe(true);
+    expect(offeredWithHiddenTrap.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'altar_resolved',
+        altarId: altar.id,
+        kind: 'sight_pact',
+        choice: 'offer',
+        revealedTraps: 1,
+      }),
+    );
+
+    // Stepping bot's leave plan closes the modal cleanly with 0 HP sacrificed
+    const hpBefore = cappedSightState.party.members.map((m) => m.hp);
+    const exited = step(cappedSightState, leavePlan.simInput, CONTENT_PACK);
+    expect(exited.pendingAltarId).toBeUndefined();
+    expect(exited.party.members.map((m) => m.hp)).toEqual(hpBefore);
+    expect(exited.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'altar_resolved',
+        altarId: altar.id,
+        choice: 'leave',
+        hpSacrificed: 0,
+      }),
+    );
+  });
+
+  it('pivots immediately from offer to leave on choose_altar action_ignored and exits via step() with zero infinite loop', () => {
+    const { state: baseState, altar } = findSeedWithAltarKind('vitality_pact', 18540);
+    const entered = stepOntoTile(baseState, altar.pos, CONTENT_PACK);
+    expect(entered.altarMode).toBe(true);
+    expect(entered.pendingAltarId).toBe(altar.id);
+
+    // 1. Real 1-HP sim rejection -> bot recovery -> step() clean exit
+    const oneHpState: RunState = {
+      ...entered,
+      party: {
+        ...entered.party,
+        members: entered.party.members.map((m) => ({ ...m, hp: 1 })),
+      },
+    };
+    const simRejected = step(oneHpState, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
+    expect(simRejected.pendingAltarId).toBe(altar.id);
+    expect(simRejected.lastEvents).toContainEqual({
+      type: 'action_ignored',
+      inputType: 'choose_altar',
+      reason: 'insufficient_hp',
+    });
+
+    const vmOneHp = projectRunStateToViewModel(simRejected, { content: CONTENT_PACK });
+    expect(vmOneHp.altarOffer?.offerBlockedReason).toBeTruthy();
+
+    const oneHpRecoveryPlan = decideExploreAction(simRejected, {
+      stepsOnFloor: 2,
+      battlesOnFloor: 0,
+    });
+    expect(oneHpRecoveryPlan.keys).toEqual(['Digit2']);
+    expect(oneHpRecoveryPlan.simInput).toEqual({ type: 'choose_altar', choice: 'leave' });
+
+    const oneHpExited = step(simRejected, oneHpRecoveryPlan.simInput, CONTENT_PACK);
+    expect(oneHpExited.pendingAltarId).toBeUndefined();
+    expect(oneHpExited.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'altar_resolved',
+        altarId: altar.id,
+        choice: 'leave',
+        hpSacrificed: 0,
+      }),
+    );
+
+    // 2. Even on a healthy party where shouldAcceptBloodPactAltar() is true, an action_ignored
+    //    choose_altar event in state.lastEvents MUST force decideExploreAction to pivot to 'leave'.
+    expect(shouldAcceptBloodPactAltar(entered, altar)).toBe(true);
+    const normalHealthyPlan = decideExploreAction(entered, { stepsOnFloor: 1, battlesOnFloor: 0 });
+    expect(normalHealthyPlan.simInput).toEqual({ type: 'choose_altar', choice: 'offer' });
+
+    const healthyAfterIgnored: RunState = {
+      ...entered,
+      lastEvents: [
+        { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
+      ],
+    };
+    const pivotPlan = decideExploreAction(healthyAfterIgnored, {
+      stepsOnFloor: 2,
+      battlesOnFloor: 0,
+    });
+    expect(pivotPlan.keys).toEqual(['Digit2']);
+    expect(pivotPlan.simInput).toEqual({ type: 'choose_altar', choice: 'leave' });
+
+    const pivotedExited = step(healthyAfterIgnored, pivotPlan.simInput, CONTENT_PACK);
+    expect(pivotedExited.pendingAltarId).toBeUndefined();
+    expect(pivotedExited.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'altar_resolved',
+        altarId: altar.id,
+        choice: 'leave',
+        hpSacrificed: 0,
+      }),
+    );
+
+    // Next explore tick must NOT deadlock or re-emit choose_altar
+    const followUpPlan = decideExploreAction(pivotedExited, {
+      stepsOnFloor: 3,
+      battlesOnFloor: 0,
+    });
+    expect(followUpPlan.simInput.type).not.toBe('choose_altar');
+  });
+
+  it('resolves pending vaultMode: true choices via decideExploreAction + step() cleanly (skim non-rare pool cap + plunder)', () => {
+    const pendingVault = findPendingVaultState(18600);
+    const vaultId = pendingVault.pendingVaultId!;
+    expect(pendingVault.vaultMode).toBe(true);
+    expect(vaultId).toBeTruthy();
+
+    // Case A: All common + uncommon relics already owned, high hostility -> bot picks 'skim',
+    // sim honors R85 (0b4f4c86) by refusing to award rare/boss relics and heals lead +15% instead!
+    const allNonRareHeld: readonly RelicInstance[] = CONTENT_PACK.relics
+      .filter((r) => r.rarity === 'common' || r.rarity === 'uncommon')
+      .map((r) => ({
+        id: r.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      }));
+    const leadMember = pendingVault.party.members[0]!;
+    const injuredLeadHp = Math.max(1, Math.floor(leadMember.maxHp * 0.4));
+    const skimState: RunState = {
+      ...pendingVault,
+      floorHostility: 45,
+      relics: allNonRareHeld,
+      party: {
+        ...pendingVault.party,
+        members: [{ ...leadMember, hp: injuredLeadHp }, ...pendingVault.party.members.slice(1)],
+      },
+    };
+
+    const vmSkim = projectRunStateToViewModel(skimState, { content: CONTENT_PACK });
+    expect(vmSkim.pendingVault?.hasUnownedCommonRelic).toBe(false);
+    expect(vmSkim.pendingVault?.hasUnownedUncommonRelic).toBe(false);
+    expect(vmSkim.pendingVault?.hasUnownedHighTierRelic).toBe(true);
+    expect(vmSkim.pendingVault?.skimFallbackHeal).toBeGreaterThan(0);
+
+    const skimPlan = decideExploreAction(skimState, { stepsOnFloor: 4, battlesOnFloor: 0 });
+    expect(skimPlan.keys).toEqual(['Digit2']);
+    expect(skimPlan.simInput).toEqual({ type: 'choose_vault', choice: 'skim' });
+
+    const afterSkim = step(skimState, skimPlan.simInput, CONTENT_PACK);
+    expect(afterSkim.pendingVaultId).toBeUndefined();
+    expect(afterSkim.relics).toHaveLength(allNonRareHeld.length); // Zero rare/boss relic leak!
+    expect(afterSkim.party.members[0]!.hp).toBeGreaterThan(injuredLeadHp);
+    expect(afterSkim.dungeon.vaults?.find((v) => v.id === vaultId)?.opened).toBe(true);
+    expect(afterSkim.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'vault_resolved',
+        vaultId,
+        choice: 'skim',
+      }),
+    );
+
+    const postSkimPlan = decideExploreAction(afterSkim, { stepsOnFloor: 5, battlesOnFloor: 0 });
+    expect(postSkimPlan.simInput.type).not.toBe('choose_vault');
+
+    // Case B: Healthy party & low hostility -> bot picks 'plunder' and resolves cleanly
+    const plunderState: RunState = {
+      ...pendingVault,
+      floorHostility: 0,
+    };
+    const plunderPlan = decideExploreAction(plunderState, { stepsOnFloor: 4, battlesOnFloor: 0 });
+    expect(plunderPlan.keys).toEqual(['Digit1']);
+    expect(plunderPlan.simInput).toEqual({ type: 'choose_vault', choice: 'plunder' });
+
+    const afterPlunder = step(plunderState, plunderPlan.simInput, CONTENT_PACK);
+    expect(afterPlunder.pendingVaultId).toBeUndefined();
+    expect(afterPlunder.relics.length).toBe(plunderState.relics.length + 1);
+    expect(afterPlunder.floorHostility).toBe(plunderState.floorHostility + 8);
+    expect(afterPlunder.dungeon.vaults?.find((v) => v.id === vaultId)?.opened).toBe(true);
+    expect(afterPlunder.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'vault_resolved',
+        vaultId,
+        choice: 'plunder',
+        hostilityDelta: 8,
+      }),
+    );
+
+    const postPlunderPlan = decideExploreAction(afterPlunder, {
+      stepsOnFloor: 5,
+      battlesOnFloor: 0,
+    });
+    expect(postPlunderPlan.simInput.type).not.toBe('choose_vault');
+  });
+});
+
+// =============================================================================
+// Guard #3 — R14 (67641249) Boss Turn-2 Phase-3 Anti-Tamper Save/Load Guard
+// =============================================================================
+
+describe('[Guard #3][R14] 5F Boss Turn-2 Phase-3 anti-tamper save/load guard', () => {
+  it('roundtrips legitimate 5F f5_abyss_fume Turn-1/Phase-1 saves cleanly, then rejects forged Turn-2/Phase-3 tampered saves', () => {
+    // Include `echo_eave` (has `echo_wind` on_turn_end damage + `echo_bell` echoRatio) so
+    // `partyCanTriggerMultiBossPhaseOnTurn1` evaluates to `true`, isolating Case 3's
+    // `!hasBossDamageInP2BeforeP3` check (`src/save/storage.ts:8209`) with a paired positive control.
+    const turn1Boss = enterFloor5Boss(20001, 'corrode_fume', [
+      'seal_stele',
+      'seal_ink',
+      'echo_eave',
+    ]);
+    expect(turn1Boss.phase).toBe('battle');
+    expect(turn1Boss.floor).toBe(5);
+    expect(turn1Boss.battle?.turn).toBe(1);
+    expect(turn1Boss.battle?.bossState?.archetypeId).toBe('f5_abyss_fume');
+    expect(turn1Boss.battle?.bossState?.phase).toBe(1);
+
+    // 1. Legitimate Turn-1/Phase-1 save/load round-trip MUST succeed
+    const storage = createMemoryStorage();
+    expect(saveRunState(turn1Boss, storage)).toEqual({ ok: true });
+    const loadedT1 = loadRunSave(storage);
+    expect(loadedT1.status).toBe('ok');
+    if (loadedT1.status === 'ok') {
+      expect(stateHash(loadedT1.data.state)).toBe(stateHash(turn1Boss));
+      expect(loadedT1.data.state.battle?.turn).toBe(1);
+      expect(loadedT1.data.state.battle?.bossState?.phase).toBe(1);
+    }
+
+    // Advance one non-damaging turn (seal_bulwark) -> legitimate Turn-2/Phase-1 baseline
+    const bulwarkIdx = turn1Boss.party.members[0]!.skillIds.indexOf('seal_bulwark');
+    expect(bulwarkIdx).toBeGreaterThanOrEqual(0);
+    const turn2Clean = step(turn1Boss, { type: 'use_skill', skillIndex: bulwarkIdx }, CONTENT_PACK);
+    expect(turn2Clean.phase).toBe('battle');
+    expect(turn2Clean.battle?.turn).toBe(2);
+    expect(turn2Clean.battle?.bossState?.phase).toBe(1);
+    expect(turn2Clean.stats.damageDealt).toBe(0);
+
+    const t2Storage = createMemoryStorage();
+    expect(saveRunState(turn2Clean, t2Storage)).toEqual({ ok: true });
+    expect(loadRunSave(t2Storage).status).toBe('ok');
+
+    // 2. Tamper saved JSON to forge impossible Turn-2 Phase-3 (damageDealt === 0, valid stateHash)
+    const boss0 = turn2Clean.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2Tr = spec.phaseTransitions.find((t) => t.phase === 2)!;
+    const p3Tr = spec.phaseTransitions.find((t) => t.phase === 3)!;
+    const p3ChargeSpec = spec.phaseCharges[3]!;
+    const p3ThresholdHp = Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000);
+    const summonUnit = buildValidSummonUnit(
+      'corrode_moss',
+      boss0.powerScaleBp ?? 6100,
+      p2Tr.summon!.scaleRatioBp,
+      5,
+      'enemy_summon_1_deadbeef',
+    );
+    const forgedBossUnit: CreatureInstance = {
+      ...boss0,
+      hp: p3ThresholdHp,
+      element: 'wood',
+      shield: p3Tr.shieldGain + p3ChargeSpec.chargeShieldGain,
+      def: boss0.def + (p2Tr.defDelta ?? 0) + (p3Tr.defDelta ?? 0),
+      spd: boss0.spd + p2Tr.spdDelta + p3Tr.spdDelta,
+      skillIds: [...p3Tr.phaseSkillIds!],
+    };
+    const forgedTurn2P3ZeroDmg: RunState = withConsistentBattleMeta({
+      ...turn2Clean,
+      battle: {
+        ...turn2Clean.battle!,
+        enemies: [forgedBossUnit, ...turn2Clean.battle!.enemies.slice(1), summonUnit],
+        bossState: {
+          ...turn2Clean.battle!.bossState!,
+          phase: 3,
+          summonCount: 1,
+          turnsSinceCharge: 0,
+          charge: buildBossChargeFromSpec('f5_abyss_fume', 3, 2),
+        },
+      },
+      lastEvents: [
+        {
+          type: 'boss_phase_changed',
+          bossUid: boss0.uid,
+          archetypeId: 'f5_abyss_fume',
+          fromPhase: 2,
+          toPhase: 3,
+          shieldGained: p3Tr.shieldGain,
+          spdDelta: p3Tr.spdDelta,
+        },
+        {
+          type: 'boss_element_shifted',
+          bossUid: boss0.uid,
+          fromElement: 'water',
+          toElement: 'wood',
+          phase: 3,
+        },
+        {
+          type: 'boss_charge_started',
+          bossUid: boss0.uid,
+          ultimateId: p3ChargeSpec.ultimateId,
+          element: p3ChargeSpec.element,
+          remainingTurns: p3ChargeSpec.chargeTurns,
+          shieldGained: p3ChargeSpec.chargeShieldGain,
+          interruptKinds: [...p3ChargeSpec.interruptKinds],
+        },
+      ],
+    });
+
+    const tamperedStorageA = createMemoryStorage();
+    writeTamperedRunPayload(tamperedStorageA, forgedTurn2P3ZeroDmg);
+    const loadResA = loadRunSave(tamperedStorageA);
+    expect(loadResA.status).not.toBe('ok');
+    expect(loadResA.status).toBe('corrupted');
+    expect(saveRunState(forgedTurn2P3ZeroDmg, createMemoryStorage()).ok).toBe(false);
+
+    // 3. Even with a Turn-1 multi-phase capable party (`echo_eave`), sufficient `damageDealt`,
+    //    `enemyShieldBroken`, and `boss_phase_changed(1->2)`, omitting positive damage BETWEEN
+    //    `1->2` and `2->3` MUST still be rejected by `!hasBossDamageInP2BeforeP3` (67641249)!
+    const sufficientPhase3Damage = Math.max(120, boss0.maxHp - p3ThresholdHp + 20);
+    const echoMember = turn2Clean.party.members[2]!;
+    expect(echoMember.speciesId).toBe('echo_eave');
+    const preP2DamageEvent = {
+      type: 'attack_resolved' as const,
+      actorUid: turn2Clean.party.members[0]!.uid,
+      targetUid: boss0.uid,
+      skillId: turn2Clean.party.members[0]!.skillIds[0]!,
+      damage: 60,
+      relation: 'neutral' as const,
+      isCrit: false,
+      blockedByShield: 0,
+    };
+    const p1ToP2Event = {
+      type: 'boss_phase_changed' as const,
+      bossUid: boss0.uid,
+      archetypeId: 'f5_abyss_fume' as const,
+      fromPhase: 1 as const,
+      toPhase: 2 as const,
+      shieldGained: p2Tr.shieldGain,
+      spdDelta: p2Tr.spdDelta,
+    };
+    const interPhaseDamageEvent = {
+      type: 'attack_resolved' as const,
+      actorUid: echoMember.uid,
+      targetUid: boss0.uid,
+      skillId: 'echo_wind',
+      damage: 40,
+      relation: 'neutral' as const,
+      isCrit: false,
+      blockedByShield: 0,
+    };
+    const p2ToP3TailEvents = [
+      {
+        type: 'boss_phase_changed' as const,
+        bossUid: boss0.uid,
+        archetypeId: 'f5_abyss_fume' as const,
+        fromPhase: 2 as const,
+        toPhase: 3 as const,
+        shieldGained: p3Tr.shieldGain,
+        spdDelta: p3Tr.spdDelta,
+      },
+      {
+        type: 'boss_element_shifted' as const,
+        bossUid: boss0.uid,
+        fromElement: 'water' as const,
+        toElement: 'wood' as const,
+        phase: 3 as const,
+      },
+      {
+        type: 'boss_charge_started' as const,
+        bossUid: boss0.uid,
+        ultimateId: p3ChargeSpec.ultimateId,
+        element: p3ChargeSpec.element,
+        remainingTurns: p3ChargeSpec.chargeTurns,
+        shieldGained: p3ChargeSpec.chargeShieldGain,
+        interruptKinds: [...p3ChargeSpec.interruptKinds],
+      },
+    ];
+
+    const forgedMissingInterPhaseDamage: RunState = withConsistentBattleMeta({
+      ...forgedTurn2P3ZeroDmg,
+      stats: { ...forgedTurn2P3ZeroDmg.stats, damageDealt: sufficientPhase3Damage },
+      battle: {
+        ...forgedTurn2P3ZeroDmg.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [boss0.uid],
+      },
+      lastEvents: [preP2DamageEvent, p1ToP2Event, ...p2ToP3TailEvents],
+    });
+
+    const tamperedStorageB = createMemoryStorage();
+    writeTamperedRunPayload(tamperedStorageB, forgedMissingInterPhaseDamage);
+    const loadResB = loadRunSave(tamperedStorageB);
+    expect(loadResB.status).not.toBe('ok');
+    expect(loadResB.status).toBe('corrupted');
+    expect(saveRunState(forgedMissingInterPhaseDamage, createMemoryStorage()).ok).toBe(false);
+
+    // Paired positive control: IDENTICAL to `forgedMissingInterPhaseDamage` except inserting
+    // one positive `attack_resolved` on `boss0.uid` between `1->2` and `2->3` -> MUST pass!
+    // Proves `!hasBossDamageInP2BeforeP3` (`src/save/storage.ts:8209`) is the exact discriminator.
+    const validTurn2P3WithInterPhaseDamage: RunState = {
+      ...forgedMissingInterPhaseDamage,
+      lastEvents: [preP2DamageEvent, p1ToP2Event, interPhaseDamageEvent, ...p2ToP3TailEvents],
+    };
+    const pairedControlStorage = createMemoryStorage();
+    writeTamperedRunPayload(pairedControlStorage, validTurn2P3WithInterPhaseDamage);
+    const loadResControl = loadRunSave(pairedControlStorage);
+    expect(loadResControl.status).toBe('ok');
+    expect(saveRunState(validTurn2P3WithInterPhaseDamage, createMemoryStorage())).toEqual({
+      ok: true,
+    });
+  });
+
+  it('roundtrips legitimate 5F f5_warden_brazier Turn-1/Phase-1 saves cleanly, then rejects forged Turn-2/Phase-3 tampered JSON', () => {
+    const brazierT1 = enterFloor5Boss(20003, 'ember_brazier', [
+      'seal_stele',
+      'seal_ink',
+      'echo_eave',
+    ]);
+    expect(brazierT1.phase).toBe('battle');
+    expect(brazierT1.floor).toBe(5);
+    expect(brazierT1.battle?.turn).toBe(1);
+    expect(brazierT1.battle?.bossState?.archetypeId).toBe('f5_warden_brazier');
+    expect(brazierT1.battle?.bossState?.phase).toBe(1);
+
+    const storage = createMemoryStorage();
+    expect(saveRunState(brazierT1, storage)).toEqual({ ok: true });
+    const loaded = loadRunSave(storage);
+    expect(loaded.status).toBe('ok');
+    if (loaded.status === 'ok') {
+      expect(stateHash(loaded.data.state)).toBe(stateHash(brazierT1));
+    }
+
+    const bulwarkIdx = brazierT1.party.members[0]!.skillIds.indexOf('seal_bulwark');
+    expect(bulwarkIdx).toBeGreaterThanOrEqual(0);
+    const brazierT2 = step(brazierT1, { type: 'use_skill', skillIndex: bulwarkIdx }, CONTENT_PACK);
+    expect(brazierT2.battle?.turn).toBe(2);
+    expect(brazierT2.battle?.bossState?.phase).toBe(1);
+    expect(brazierT2.stats.damageDealt).toBe(0);
+
+    const boss0 = brazierT2.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_warden_brazier')!;
+    const p2Tr = spec.phaseTransitions.find((t) => t.phase === 2)!;
+    const p3Tr = spec.phaseTransitions.find((t) => t.phase === 3)!;
+    const p3ChargeSpec = spec.phaseCharges[3]!;
+    const p3ThresholdHp = Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000);
+    const summonUnit = buildValidSummonUnit(
+      'ember_candle',
+      boss0.powerScaleBp ?? 6100,
+      p2Tr.summon!.scaleRatioBp,
+      5,
+      'enemy_summon_1_brazier1',
+    );
+    // Boss shield MUST be >= `p3ChargeSpec.chargeShieldGain` (90) so fresh Phase-3 charge
+    // satisfies `isValidBossBattleStateForSave` (`src/save/storage.ts:3142-3147`) cleanly.
+    const validP3ChargedShield = p3Tr.shieldGain + p3ChargeSpec.chargeShieldGain;
+    expect(validP3ChargedShield).toBeGreaterThanOrEqual(p3ChargeSpec.chargeShieldGain);
+    const forgedBrazierP3: RunState = withConsistentBattleMeta({
+      ...brazierT2,
+      battle: {
+        ...brazierT2.battle!,
+        enemies: [
+          {
+            ...boss0,
+            hp: p3ThresholdHp,
+            element: 'earth',
+            shield: validP3ChargedShield,
+            def: boss0.def + (p2Tr.defDelta ?? 0) + (p3Tr.defDelta ?? 0),
+            spd: boss0.spd + p2Tr.spdDelta + p3Tr.spdDelta,
+            skillIds: [...p3Tr.phaseSkillIds!],
+          },
+          ...brazierT2.battle!.enemies.slice(1),
+          summonUnit,
+        ],
+        bossState: {
+          ...brazierT2.battle!.bossState!,
+          phase: 3,
+          summonCount: 1,
+          turnsSinceCharge: 0,
+          charge: buildBossChargeFromSpec('f5_warden_brazier', 3, 2),
+        },
+      },
+      lastEvents: [
+        {
+          type: 'boss_phase_changed',
+          bossUid: boss0.uid,
+          archetypeId: 'f5_warden_brazier',
+          fromPhase: 2,
+          toPhase: 3,
+          shieldGained: p3Tr.shieldGain,
+          spdDelta: p3Tr.spdDelta,
+        },
+        {
+          type: 'boss_element_shifted',
+          bossUid: boss0.uid,
+          fromElement: 'fire',
+          toElement: 'earth',
+          phase: 3,
+        },
+      ],
+    });
+
+    const tamperedStorage = createMemoryStorage();
+    writeTamperedRunPayload(tamperedStorage, forgedBrazierP3);
+    const loadResBrazier = loadRunSave(tamperedStorage);
+    expect(loadResBrazier.status).not.toBe('ok');
+    expect(loadResBrazier.status).toBe('corrupted');
+    expect(saveRunState(forgedBrazierP3, createMemoryStorage()).ok).toBe(false);
+
+    // Paired positive control: identical boss/charge/shield/summon/events snapshot at `turn: 3`
+    // MUST load cleanly (`status === 'ok'`), proving `forgedBrazierP3` passed
+    // `isValidBossBattleStateForSave` and was rejected exclusively by the `67641249`
+    // Turn-2/Phase-3 anti-tamper guard (`src/save/storage.ts:7899-8214`)!
+    const pairedControlBrazierT3: RunState = withConsistentBattleMeta({
+      ...forgedBrazierP3,
+      battle: {
+        ...forgedBrazierP3.battle!,
+        turn: 3,
+      },
+    });
+    const controlStorage = createMemoryStorage();
+    writeTamperedRunPayload(controlStorage, pairedControlBrazierT3);
+    const loadResControl = loadRunSave(controlStorage);
+    expect(loadResControl.status).toBe('ok');
+    expect(saveRunState(pairedControlBrazierT3, createMemoryStorage())).toEqual({ ok: true });
+  });
+});
