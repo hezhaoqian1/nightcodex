@@ -13788,8 +13788,10 @@ export class ExploreScene extends Phaser.Scene {
             this.vfx.beginTurnStep();
             this.clearPendingBossCeremonies();
           }
+          const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
           let prePassedSwap = false;
+          let prePassedBindSuccess = false;
           let preLastAttackActorId: string | null = null;
           let preExchangeBeat = 0;
           for (let preIdx = 0; preIdx < recentEvents.length; preIdx += 1) {
@@ -13892,20 +13894,26 @@ export class ExploreScene extends Phaser.Scene {
                     }
                   }
                 }
-                const preUsePrevForSource = this.shouldUsePrevPosForUnit(
-                  battleEv.sourceId,
-                  prevBattleView,
-                  prePassedSwap,
-                  hadPactSuccess,
-                  foeFaintedInStep,
-                );
-                const preUsePrevForTargets = this.shouldUsePrevPosForUnit(
-                  battleEv.targetId,
-                  prevBattleView,
-                  prePassedSwap,
-                  hadPactSuccess,
-                  foeFaintedInStep,
-                );
+                const preUsePrevForSource =
+                  isOngoingBattle && prePassedBindSuccess
+                    ? false
+                    : this.shouldUsePrevPosForUnit(
+                        battleEv.sourceId,
+                        prevBattleView,
+                        prePassedSwap,
+                        hadPactSuccess,
+                        foeFaintedInStep,
+                      );
+                const preUsePrevForTargets =
+                  isOngoingBattle && prePassedBindSuccess
+                    ? false
+                    : this.shouldUsePrevPosForUnit(
+                        battleEv.targetId,
+                        prevBattleView,
+                        prePassedSwap,
+                        hadPactSuccess,
+                        foeFaintedInStep,
+                      );
                 const preSourcePosMap = preUsePrevForSource
                   ? this.scratchPrevPos
                   : this.scratchNextPos;
@@ -13938,10 +13946,14 @@ export class ExploreScene extends Phaser.Scene {
             }
             if (battleEv.kind === 'swap') {
               prePassedSwap = true;
+            } else if (battleEv.kind === 'bind_success') {
+              prePassedBindSuccess = true;
             }
           }
 
           let passedSwap = false;
+          let passedBindSuccess = false;
+          let lastBindAttemptTargetId: string | null = null;
           let hitLightBatchIdx = 0;
           let sawBindAttemptInStep = false;
           let postBindDelayFloorMs = 0;
@@ -13959,20 +13971,30 @@ export class ExploreScene extends Phaser.Scene {
             if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
               continue;
             }
-            const usePrevForSource = this.shouldUsePrevPosForUnit(
-              battleEv.sourceId,
-              prevBattleView,
-              passedSwap,
-              hadPactSuccess,
-              foeFaintedInStep,
-            );
-            const usePrevForTargets = this.shouldUsePrevPosForUnit(
-              battleEv.targetId,
-              prevBattleView,
-              passedSwap,
-              hadPactSuccess,
-              foeFaintedInStep,
-            );
+            const isBindEvent =
+              battleEv.kind === 'bind_attempt' ||
+              battleEv.kind === 'bind_success' ||
+              battleEv.kind === 'bind_fail_rage';
+            const usePrevForSource =
+              isOngoingBattle && passedBindSuccess
+                ? false
+                : this.shouldUsePrevPosForUnit(
+                    battleEv.sourceId,
+                    prevBattleView,
+                    passedSwap,
+                    hadPactSuccess,
+                    foeFaintedInStep,
+                  );
+            const usePrevForTargets =
+              isBindEvent || (isOngoingBattle && passedBindSuccess)
+                ? false
+                : this.shouldUsePrevPosForUnit(
+                    battleEv.targetId,
+                    prevBattleView,
+                    passedSwap,
+                    hadPactSuccess,
+                    foeFaintedInStep,
+                  );
             const sourcePosMap = usePrevForSource ? this.scratchPrevPos : this.scratchNextPos;
             const sourceFallbackPosMap = usePrevForSource
               ? this.scratchNextPos
@@ -13980,7 +14002,7 @@ export class ExploreScene extends Phaser.Scene {
             const activePosMap = usePrevForTargets ? this.scratchPrevPos : this.scratchNextPos;
             const fallbackPosMap = usePrevForTargets ? this.scratchNextPos : this.scratchPrevPos;
             const layoutBattle =
-              usePrevForTargets && prevBattleView !== null
+              (usePrevForTargets || isBindEvent) && prevBattleView !== null
                 ? prevBattleView
                 : (vm.battle ?? feedbackBattle);
 
@@ -14510,6 +14532,9 @@ export class ExploreScene extends Phaser.Scene {
                     break;
                   }
                 }
+                if (fallbackBindTargetId === undefined && lastBindAttemptTargetId !== null) {
+                  fallbackBindTargetId = lastBindAttemptTargetId;
+                }
               }
             }
 
@@ -14553,12 +14578,18 @@ export class ExploreScene extends Phaser.Scene {
             }
             if (battleEv.kind === 'bind_attempt') {
               sawBindAttemptInStep = true;
-            } else if (battleEv.kind === 'bind_success' && motionDelayMs > 0) {
-              postBindDelayFloorMs = Math.min(
-                620,
-                motionDelayMs + (this.reducedMotion ? 80 : 120),
-              );
-              hitLightBatchIdx = 0;
+              if (typeof battleEv.targetId === 'string' && battleEv.targetId.length > 0) {
+                lastBindAttemptTargetId = battleEv.targetId;
+              }
+            } else if (battleEv.kind === 'bind_success') {
+              passedBindSuccess = true;
+              if (motionDelayMs > 0) {
+                postBindDelayFloorMs = Math.min(
+                  620,
+                  motionDelayMs + (this.reducedMotion ? 80 : 120),
+                );
+                hitLightBatchIdx = 0;
+              }
             } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
               postBindDelayFloorMs = Math.min(
                 620,
@@ -14575,7 +14606,6 @@ export class ExploreScene extends Phaser.Scene {
           this.flushDeferredAoeWaveSfx();
 
           // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
-          const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           for (let i = 0; i < lastEvents.length; i += 1) {
             const ev = lastEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
