@@ -3136,13 +3136,15 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud.destroy();
     }
 
-    // 5. isGlobalHotkeyBlocked('m' | 'c') yields both keys while mixer is open (without muting, closing mixer, or opening codex)
+    // 5. isGlobalHotkeyBlocked('m' | 'c') blocks opening mixer via toggle AND yields both keys while mixer is open
     let blockKeys = true;
     const onBlockedMute = vi.fn();
     const onBlockedCodex = vi.fn();
+    const onBlockedUiSound = vi.fn();
     const blockedHud = mountHud(activeDom.host as unknown as HTMLElement, {
       onToggleMute: onBlockedMute,
       onOpenCodex: onBlockedCodex,
+      onUiSound: onBlockedUiSound,
       isGlobalHotkeyBlocked: () => blockKeys,
     });
     try {
@@ -3150,9 +3152,21 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       const bToggle = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
       const bPopover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
       const bSlider = bPopover.findAll((el) => el.tagName === 'INPUT')[0]!;
+
+      // Clicking toggle while blocked MUST NOT open mixer or play focus sound
+      bToggle.dispatch('click');
+      expect(bPopover.hidden).toBe(true);
+      expect(bToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(onBlockedUiSound).not.toHaveBeenCalled();
+
+      // Unblock -> clicking toggle opens mixer cleanly
+      blockKeys = false;
       bToggle.dispatch('click');
       expect(bPopover.hidden).toBe(false);
+      expect(bToggle.getAttribute('aria-expanded')).toBe('true');
 
+      // Re-block while mixer is already open (e.g., pending offer / entrance lock arrives) -> m & c yield
+      blockKeys = true;
       const mEv = activeDom.dispatchWindowKey('m', { target: bSlider });
       const cEv = activeDom.dispatchWindowKey('c', { target: bSlider });
       expect(mEv.prevented).toBe(false);
@@ -3161,6 +3175,7 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(onBlockedMute).not.toHaveBeenCalled();
       expect(onBlockedCodex).not.toHaveBeenCalled();
 
+      // Unblock -> m & c execute cleanly
       blockKeys = false;
       const mAllowed = activeDom.dispatchWindowKey('m', { target: bSlider });
       expect(mAllowed.prevented).toBe(true);
