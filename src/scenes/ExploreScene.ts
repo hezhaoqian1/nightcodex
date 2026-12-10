@@ -24055,11 +24055,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => this.input?.off?.('pointerout', this.handleStagePointerOut));
     safeRun(() => this.input?.off?.('gameout', this.handleStagePointerOut));
 
-    if (
-      typeof window !== 'undefined' &&
-      window !== null &&
-      typeof window.removeEventListener === 'function'
-    ) {
+    if (typeof window !== 'undefined' && window !== null) {
       safeRun(() => window.removeEventListener('pagehide', this.handlePageHide));
       safeRun(() => window.removeEventListener('blur', this.handleWindowBlur));
       safeRun(() => window.removeEventListener('contextmenu', this.handleWindowBlur));
@@ -24068,11 +24064,7 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => window.removeEventListener('keyup', this.handleKeyUp, false));
     }
     this.cachedCodexButtonPos = null;
-    if (
-      typeof document !== 'undefined' &&
-      document !== null &&
-      typeof document.removeEventListener === 'function'
-    ) {
+    if (typeof document !== 'undefined' && document !== null) {
       safeRun(() => document.removeEventListener('visibilitychange', this.handleVisibilityChange));
     }
     safeRun(() => this.clearHeldMovement());
@@ -24144,7 +24136,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const pactReplaceModal = this.pactReplaceModal;
     this.pactReplaceModal = null;
-    safeRun(() => pactReplaceModal?.destroy?.());
+    safeRun(() => pactReplaceModal?.destroy());
 
     const codexModal = this.codexModal;
     this.codexModal = null;
@@ -24152,7 +24144,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const chronicleModal = this.chronicleModal;
     this.chronicleModal = null;
-    safeRun(() => chronicleModal?.destroy?.());
+    safeRun(() => chronicleModal?.destroy());
 
     safeRun(() => this.bossStageDirector?.reset?.());
     safeRun(() => this.clearPendingBossCeremonies());
@@ -24168,9 +24160,17 @@ export class ExploreScene extends Phaser.Scene {
     this.backFoeMiniFastCache = new WeakMap<UnitView, BackFoeMiniFastCacheEntry>();
     this.backFoeDeadPlateCache = new WeakMap<UnitView, BackFoeDeadPlateCacheEntry>();
     this.cachedRoamerScoutPillRect = null;
-    safeRun(() => this.mono12WidthCache?.clear?.());
+    safeRun(() => {
+      if (this.mono12WidthCache != null) {
+        this.mono12WidthCache.clear();
+      }
+    });
     this.mono12WidthCtx = null;
-    safeRun(() => this.stageTextWidthCache?.clear?.());
+    safeRun(() => {
+      if (this.stageTextWidthCache != null) {
+        this.stageTextWidthCache.clear();
+      }
+    });
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
     safeRun(() => this.clearTransientFloorAndBattleRefs());
@@ -24196,8 +24196,16 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.pendingBattleStartFeedback = null;
     safeRun(() => this.clearBattleOutroState());
-    safeRun(() => this.foeTrailHpByUid?.clear?.());
-    safeRun(() => this.foeTrailToneByUid?.clear?.());
+    safeRun(() => {
+      if (this.foeTrailHpByUid != null) {
+        this.foeTrailHpByUid.clear();
+      }
+    });
+    safeRun(() => {
+      if (this.foeTrailToneByUid != null) {
+        this.foeTrailToneByUid.clear();
+      }
+    });
     this.hasActiveFoeTrail = false;
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
@@ -24252,9 +24260,11 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => this.releaseSettlementBackdropCanvas());
 
     if (disposeAudio) {
-      this.audioDisposed = true;
-      safeRun(() => this.audio?.dispose?.());
-    } else {
+      if (!this.audioDisposed) {
+        this.audioDisposed = true;
+        safeRun(() => this.audio?.dispose?.());
+      }
+    } else if (!this.audioDisposed) {
       safeRun(() => this.audio?.stopAmbience?.());
       safeRun(() => this.audio?.stopAllSfx?.());
     }
@@ -24269,7 +24279,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const directTarget = this.directCanvasTarget;
     this.directCanvasTarget = null;
-    if (directTarget != null && typeof directTarget.removeEventListener === 'function') {
+    if (directTarget != null) {
       safeRun(() =>
         directTarget.removeEventListener?.(
           'contextrestored',

@@ -432,6 +432,14 @@ class FakeElement extends FakeNode {
 
 interface InstalledEnv {
   readonly host: FakeElement;
+  readonly docObj: {
+    removeEventListener: (type: string, fn: (...args: unknown[]) => void, capture?: boolean) => void;
+    [key: string]: unknown;
+  };
+  readonly winObj: {
+    removeEventListener: (type: string, fn: (...args: unknown[]) => void, capture?: boolean) => void;
+    [key: string]: unknown;
+  };
   restore: () => void;
 }
 
@@ -537,6 +545,8 @@ function installEnv(search = '?new=1&seed=96001'): InstalledEnv {
 
   const env: InstalledEnv = {
     host,
+    docObj,
+    winObj,
     restore: () => {
       for (const key of GLOBAL_KEYS) {
         const desc = saved.get(key);
@@ -593,6 +603,12 @@ interface ExploreSceneR96Access {
   settlementBackdropCanvas: FakeElement | null;
   directCanvasTarget: FakeElement | null;
   stageImage: DestroyableHandle | null;
+  reducedMotionMql: {
+    removeEventListener?: (type: string, fn: (...args: unknown[]) => void) => void;
+  } | null;
+  input: {
+    off: (event: string, fn: (...args: unknown[]) => void) => void;
+  };
   audio: {
     dispose?: () => void;
     stopAmbience?: () => void;
@@ -611,6 +627,7 @@ interface ExploreSceneR96Access {
 }
 
 interface SeededTeardownFixtures {
+  readonly env: InstalledEnv;
   readonly scene: ExploreScene;
   readonly access: ExploreSceneR96Access;
   readonly battleBackdropCanvas: FakeElement;
@@ -620,6 +637,8 @@ interface SeededTeardownFixtures {
   readonly directCanvasTarget: FakeElement;
   readonly modalSpies: Record<string, ReturnType<typeof vi.fn<() => void>>>;
   readonly audioDisposeSpy: ReturnType<typeof vi.fn<() => void>>;
+  readonly audioStopAmbienceSpy: ReturnType<typeof vi.fn<() => void>>;
+  readonly audioStopAllSfxSpy: ReturnType<typeof vi.fn<() => void>>;
   readonly vfxClearSpy: ReturnType<typeof vi.spyOn>;
   readonly directRemoveListenerSpy: ReturnType<typeof vi.fn<(type: string, fn: (...args: unknown[]) => void) => void>>;
   readonly stageImageDestroySpy: ReturnType<typeof vi.fn<() => void>>;
@@ -691,10 +710,12 @@ function bootSceneWithFullTeardownFixtures(search = '?new=1&seed=96001'): Seeded
   access.stageImage = { destroy: stageImageDestroySpy };
 
   const audioDisposeSpy = vi.fn<() => void>();
+  const audioStopAmbienceSpy = vi.fn<() => void>();
+  const audioStopAllSfxSpy = vi.fn<() => void>();
   access.audio = {
     dispose: audioDisposeSpy,
-    stopAmbience: vi.fn<() => void>(),
-    stopAllSfx: vi.fn<() => void>(),
+    stopAmbience: audioStopAmbienceSpy,
+    stopAllSfx: audioStopAllSfxSpy,
   };
 
   const vfxClearSpy = vi.spyOn(access.vfx, 'clear');
@@ -706,6 +727,7 @@ function bootSceneWithFullTeardownFixtures(search = '?new=1&seed=96001'): Seeded
   mockControl.disposeEmblemCachesCalls = 0;
 
   return {
+    env,
     scene,
     access,
     battleBackdropCanvas,
@@ -715,6 +737,8 @@ function bootSceneWithFullTeardownFixtures(search = '?new=1&seed=96001'): Seeded
     directCanvasTarget,
     modalSpies,
     audioDisposeSpy,
+    audioStopAmbienceSpy,
+    audioStopAllSfxSpy,
     vfxClearSpy,
     directRemoveListenerSpy,
     stageImageDestroySpy,
@@ -907,5 +931,137 @@ describe('[FX-R29-5][P1] ExploreScene.teardownResources fault isolation', () => 
     expect(bareStubTrue.cleanedUp).toBe(true);
     expect(bareStubTrue.sceneCreated).toBe(false);
     expect(bareStubTrue.audioDisposed).toBe(true);
+  });
+
+  it('5. guards synchronous nested re-entrancy on audioDisposed (no double dispose; no stopAmbience/stopAllSfx after nested dispose)', () => {
+    // 5a. Outer teardownResources(true) with hud.destroy() synchronously calling teardownResources(true)
+    const fixturesTrue = bootSceneWithFullTeardownFixtures('?new=1&seed=96051');
+    fixturesTrue.modalSpies.hud!.mockImplementation(() => {
+      fixturesTrue.access.teardownResources(true);
+    });
+
+    expect(() => fixturesTrue.access.teardownResources(true)).not.toThrow();
+    expect(fixturesTrue.audioDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(fixturesTrue.access.audioDisposed).toBe(true);
+    expect(fixturesTrue.audioStopAmbienceSpy).not.toHaveBeenCalled();
+    expect(fixturesTrue.audioStopAllSfxSpy).not.toHaveBeenCalled();
+    expect(fixturesTrue.access.chronicleModal).toBeNull();
+    expect(fixturesTrue.modalSpies.chronicleModal).toHaveBeenCalledTimes(1);
+    expect(fixturesTrue.access.textures.exists(STAGE_TEXTURE_KEY)).toBe(false);
+
+    // 5b. Outer teardownResources(false) with hud.destroy() synchronously calling teardownResources(true)
+    const fixturesFalse = bootSceneWithFullTeardownFixtures('?new=1&seed=96052');
+    fixturesFalse.modalSpies.hud!.mockImplementation(() => {
+      fixturesFalse.access.teardownResources(true);
+    });
+
+    expect(() => fixturesFalse.access.teardownResources(false)).not.toThrow();
+    expect(fixturesFalse.audioDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(fixturesFalse.access.audioDisposed).toBe(true);
+    expect(fixturesFalse.audioStopAmbienceSpy).not.toHaveBeenCalled();
+    expect(fixturesFalse.audioStopAllSfxSpy).not.toHaveBeenCalled();
+    expect(fixturesFalse.access.chronicleModal).toBeNull();
+    expect(fixturesFalse.modalSpies.chronicleModal).toHaveBeenCalledTimes(1);
+    expect(fixturesFalse.access.textures.exists(STAGE_TEXTURE_KEY)).toBe(false);
+  });
+
+  it('6. isolates window, document, reducedMotionMql, input, and uiContainer listener/class/dataset cleanup including throwing getters', () => {
+    const fixtures = bootSceneWithFullTeardownFixtures('?new=1&seed=96061');
+    const removedWindowEvents: string[] = [];
+    const removedDocEvents: string[] = [];
+    const removedInputEvents: string[] = [];
+
+    fixtures.env.winObj.removeEventListener = (type: string) => {
+      removedWindowEvents.push(type);
+      if (type === 'pagehide') {
+        throw new Error('simulated pagehide removeEventListener failure');
+      }
+    };
+    fixtures.env.docObj.removeEventListener = (type: string) => {
+      removedDocEvents.push(type);
+    };
+    const inputOffSpy = vi.spyOn(fixtures.access.input, 'off').mockImplementation((ev: string) => {
+      removedInputEvents.push(ev);
+      if (ev === 'pointerdown') {
+        throw new Error('simulated input.off pointerdown failure');
+      }
+    });
+    const mqlRemoveSpy = vi.fn<(type: string, fn: (...args: unknown[]) => void) => void>();
+    fixtures.access.reducedMotionMql = { removeEventListener: mqlRemoveSpy };
+
+    const host = fixtures.access.uiContainer!;
+    host.classList.add('nc-motion--reduced', 'nc-motion--full');
+    host.dataset.ncMotion = 'reduced';
+    host.removeEventListener = () => {
+      throw new Error('simulated uiContainer.removeEventListener failure');
+    };
+
+    expect(() => fixtures.access.teardownResources(true)).not.toThrow();
+    expect(removedWindowEvents).toEqual([
+      'pagehide',
+      'blur',
+      'contextmenu',
+      'resize',
+      'keydown',
+      'keyup',
+    ]);
+    expect(removedDocEvents).toEqual(['visibilitychange']);
+    expect(inputOffSpy).toHaveBeenCalledTimes(4);
+    expect(removedInputEvents).toEqual(['pointerdown', 'pointermove', 'pointerout', 'gameout']);
+    expect(mqlRemoveSpy).toHaveBeenCalledWith('change', expect.any(Function));
+    expect(fixtures.access.reducedMotionMql).toBeNull();
+    expect(host.classList.contains('nc-motion--reduced')).toBe(false);
+    expect(host.classList.contains('nc-motion--full')).toBe(false);
+    expect(host.dataset.ncMotion).toBeUndefined();
+    expectFullTeardownCompleted(fixtures);
+
+    // 6b. Hostile throwing getters for window.removeEventListener & document.removeEventListener must not abort teardown
+    const fixturesGetter = bootSceneWithFullTeardownFixtures('?new=1&seed=96062');
+    Object.defineProperty(fixturesGetter.env.winObj, 'removeEventListener', {
+      configurable: true,
+      get() {
+        throw new Error('hostile window.removeEventListener getter');
+      },
+    });
+    Object.defineProperty(fixturesGetter.env.docObj, 'removeEventListener', {
+      configurable: true,
+      get() {
+        throw new Error('hostile document.removeEventListener getter');
+      },
+    });
+
+    expect(() => fixturesGetter.access.teardownResources(true)).not.toThrow();
+    expectFullTeardownCompleted(fixturesGetter);
+  });
+
+  it('7. isolates disposeAudio=false (stopAmbience throws -> stopAllSfx still runs) and hostile directCanvasTarget.removeEventListener getter + throwing stageImage.destroy()', () => {
+    const fixtures = bootSceneWithFullTeardownFixtures('?new=1&seed=96071');
+    fixtures.audioStopAmbienceSpy.mockImplementation(() => {
+      throw new Error('simulated stopAmbience failure');
+    });
+    Object.defineProperty(fixtures.directCanvasTarget, 'removeEventListener', {
+      configurable: true,
+      get() {
+        throw new Error('hostile directCanvasTarget.removeEventListener getter');
+      },
+    });
+    fixtures.stageImageDestroySpy.mockImplementation(() => {
+      throw new Error('simulated stageImage.destroy failure');
+    });
+
+    expect(() => fixtures.access.teardownResources(false)).not.toThrow();
+
+    // Audio stopAllSfx still ran despite stopAmbience throwing, while audio remains undisposed
+    expect(fixtures.audioStopAmbienceSpy).toHaveBeenCalledTimes(1);
+    expect(fixtures.audioStopAllSfxSpy).toHaveBeenCalledTimes(1);
+    expect(fixtures.audioDisposeSpy).not.toHaveBeenCalled();
+    expect(fixtures.access.audioDisposed).toBe(false);
+
+    // Hostile directCanvasTarget getter & throwing stageImage.destroy did not block detach or STAGE_TEXTURE_KEY removal
+    expect(fixtures.access.directCanvasTarget).toBeNull();
+    expect(fixtures.stageImageDestroySpy).toHaveBeenCalledTimes(1);
+    expect(fixtures.access.stageImage).toBeNull();
+    expect(fixtures.textureRemoveSpy).toHaveBeenCalledWith(STAGE_TEXTURE_KEY);
+    expect(fixtures.access.textures.exists(STAGE_TEXTURE_KEY)).toBe(false);
   });
 });
