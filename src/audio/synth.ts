@@ -1449,6 +1449,11 @@ export class NightcodexAudio {
     if (next) {
       this.syncAmbienceBedLifecycle();
       try {
+        this.disposeAmbienceVoices();
+      } catch {
+        // Non-fatal: still reclaim SFX and suspend the AudioContext if ambience voice teardown faults.
+      }
+      try {
         this.stopAllSfx();
       } catch {
         // Non-fatal: still suspend the AudioContext even if SFX teardown faults.
@@ -2625,11 +2630,7 @@ export class NightcodexAudio {
     this.ambienceRunning = false;
     this.clearAmbienceFadeOutTimer();
     this.releaseAmbienceBed();
-
-    for (const voice of this.ambienceVoices) {
-      this.disposeVoice(voice);
-    }
-    this.ambienceVoices.clear();
+    this.disposeAmbienceVoices();
   }
 
   public isAmbienceRunning(): boolean {
@@ -3471,6 +3472,19 @@ export class NightcodexAudio {
       safeDisconnect(filter);
       safeDisconnect(bedGain);
     }
+  }
+
+  private disposeAmbienceVoices(): void {
+    for (const voice of [...this.ambienceVoices]) {
+      try {
+        this.disposeVoice(voice);
+      } catch {
+        // Non-fatal: still reclaim remaining ambience voices and continue teardown.
+      }
+      this.activeVoices.delete(voice);
+      this.ambienceVoices.delete(voice);
+    }
+    this.ambienceVoices.clear();
   }
 
   private mountAmbienceBed(): boolean {
