@@ -863,6 +863,26 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function strokeRectSafe(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.strokeRect === 'function') {
+    ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
+}
+
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
   return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
     ? clamp(ctx.globalAlpha, 0, 1)
@@ -5208,6 +5228,7 @@ export class BattleVfxDirector {
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
   ): void {
+    const isDisadvantage = event.effectiveness === 'disadvantage';
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
@@ -5309,7 +5330,7 @@ export class BattleVfxDirector {
         isAoe,
         isDetonate,
         true,
-        false,
+        isDisadvantage,
         critSeedPhase,
         suppressCoreFlare,
         isMultiHitFollowUp,
@@ -5332,7 +5353,7 @@ export class BattleVfxDirector {
         effectiveTier,
         isDetonate,
         true,
-        false,
+        isDisadvantage,
         critSeedPhase,
         suppressCoreFlare,
       );
@@ -5370,6 +5391,7 @@ export class BattleVfxDirector {
       targetId: event.targetId,
       label: '',
       isHeavy: true,
+      isDisadvantage,
       element: safeElement,
       skillTier: effectiveTier,
       isDetonate,
@@ -9610,7 +9632,7 @@ export class BattleVfxDirector {
 
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
-    } else if (effect.isHeavy) {
+    } else if (effect.isHeavy && effect.isDisadvantage !== true) {
       // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
       // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
       const suppressFlare = effect.suppressCoreFlare === true;
@@ -12443,12 +12465,12 @@ export class BattleVfxDirector {
 
         ctx.strokeStyle = PALETTE.jadeBright;
         ctx.lineWidth = 1.6;
-        ctx.strokeRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
+        strokeRectSafe(ctx, -half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
 
         if (rm) {
           ctx.strokeStyle = effect.color;
           ctx.lineWidth = 1.6;
-          ctx.strokeRect(-half, -half, half * 2, half * 2);
+          strokeRectSafe(ctx, -half, -half, half * 2, half * 2);
         } else {
           ctx.fillStyle = rs ? withAlpha(effect.color, 0.55) : effect.color;
           ctx.fillRect(-half, -half, half * 2, half * 2);
@@ -12456,7 +12478,8 @@ export class BattleVfxDirector {
 
         ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;
         ctx.lineWidth = rm ? 1.4 : 2;
-        ctx.strokeRect(
+        strokeRectSafe(
+          ctx,
           -half + innerInset,
           -half + innerInset,
           (half - innerInset) * 2,
@@ -12691,8 +12714,13 @@ export class BattleVfxDirector {
             typeof ctx.drawImage === 'function'
           ) {
             ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
-            ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
-            drewCached = true;
+            try {
+              ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+              drewCached = true;
+            } catch {
+              ctx.globalAlpha = vignetteBaseAlpha;
+              drewCached = false;
+            }
           }
         }
         if (!drewCached) {
@@ -12819,7 +12847,8 @@ export class BattleVfxDirector {
       ctx.fillRect(badgeLeft, Math.round(badgeY - badgeH * 0.5), badgeW, badgeH);
       ctx.strokeStyle = PALETTE.amberBright;
       ctx.lineWidth = 1;
-      ctx.strokeRect(
+      strokeRectSafe(
+        ctx,
         badgeLeft - 2,
         Math.round(badgeY - badgeH * 0.5) - 2,
         badgeW + 4,

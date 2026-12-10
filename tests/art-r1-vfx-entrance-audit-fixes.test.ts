@@ -42,11 +42,13 @@ interface MockCanvasOptions {
   readonly omitQuadraticCurveTo?: boolean;
   readonly omitClearRect?: boolean;
   readonly omitFillRect?: boolean;
+  readonly omitStrokeRect?: boolean;
   readonly omitCreateLinearGradient?: boolean;
   readonly omitCreateRadialGradient?: boolean;
   readonly createLinearGradientImpl?: () => unknown;
   readonly createRadialGradientImpl?: () => unknown;
   readonly throwOnFillRect?: boolean;
+  readonly throwOnDrawImage?: boolean;
   readonly measureTextImpl?: (text: string) => unknown;
 }
 
@@ -157,6 +159,9 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     clip: noop,
     drawImage: () => {
       drawImageCalls += 1;
+      if (options.throwOnDrawImage) {
+        throw new Error('drawImage failed');
+      }
       recordOp('drawImage');
     },
     fill: () => {
@@ -182,7 +187,6 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       }
       recordOp('stroke');
     },
-    strokeRect: () => recordOp('strokeRect'),
     fillText: (text: string) => recordOp('fillText', { text }),
     strokeText: (text: string) => recordOp('strokeText', { text }),
     measureText: (text: string) => {
@@ -204,6 +208,9 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       }
       recordOp('fillRect', { rectW: w, rectH: h });
     };
+  }
+  if (!options.omitStrokeRect) {
+    raw.strokeRect = () => recordOp('strokeRect');
   }
   if (!options.omitCreateLinearGradient) {
     raw.createLinearGradient = () => {
@@ -1959,6 +1966,129 @@ describe('Deep Audit f3be14ab Fixes — vfx.ts, battleEntrance.ts, statusAura.ts
         expect(drawRec.getDrawImageCalls()).toBe(0);
         expect(drawRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(1);
         expect(drawRec.getSaveDepth()).toBe(0);
+      }
+    });
+  });
+
+  describe('[83b670dd P1-6] vfx.ts drawBossIntro drawImage try/catch fallback and strokeRectSafe guards in drawBossIntro & drawBindSuccess', () => {
+    it('falls back cleanly from throwing ctx.drawImage in drawBossIntro to direct radial/solid fill without crashing, double-attenuating globalAlpha, or leaking saveDepth', () => {
+      for (const omitRadial of [false, true] as const) {
+        const offRec = createRecordingMock();
+        setGlobalDocument({
+          createElement: () => ({
+            width: 0,
+            height: 0,
+            getContext: () => offRec.ctx,
+          }),
+        });
+
+        const dir = new BattleVfxDirector();
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        // age = 120ms (< 350ms vignette ramp, so vignetteAlpha / 0.72 < 1 to detect double-attenuation)
+        dir.update(0.12);
+
+        const rec = createRecordingMock({
+          initialAlpha: 0.6,
+          restoreAlpha: false,
+          throwOnDrawImage: true,
+          omitCreateRadialGradient: omitRadial,
+        });
+
+        expect(
+          () => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay'),
+          `throwing drawImage (omitRadial=${String(omitRadial)})`,
+        ).not.toThrow();
+        expect(rec.getDrawImageCalls(), `attempted cached drawImage first`).toBe(1);
+        expect(rec.getSaveDepth(), `balanced ctx.save()`).toBe(0);
+        expect(rec.getMinSaveDepth(), `no save underflow`).toBe(0);
+        expect(rec.ctx.globalAlpha, `globalAlpha restored`).toBeCloseTo(0.6, 6);
+
+        const vignetteFills = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW === VIEWPORT.width && op.rectH === VIEWPORT.height,
+        );
+        expect(vignetteFills, `fallback fillRect executed`).toHaveLength(1);
+        expect(
+          vignetteFills[0]!.alpha,
+          `fallback fillRect must restore vignetteBaseAlpha (0.6) instead of double-attenuating`,
+        ).toBeCloseTo(0.6, 6);
+        if (!omitRadial) {
+          expect(rec.getRadialGradientCalls(), `direct radial gradient fallback used`).toBeGreaterThanOrEqual(1);
+        } else {
+          expect(typeof vignetteFills[0]!.fillStyle, `solid fillStyle fallback when createRadialGradient missing`).toBe(
+            'string',
+          );
+        }
+      }
+    });
+
+    it('guards ctx.strokeRect in drawBossIntro and drawBindSuccess (normal + reducedMotion) on minimal Canvas2D mocks omitting strokeRect', () => {
+      // 1) drawBossIntro badge frame (age=500ms renders band + badge border)
+      setGlobalDocument(null);
+      const bossDir = new BattleVfxDirector();
+      bossDir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+      bossDir.update(0.5);
+
+      const bossFull = createRecordingMock({ initialAlpha: 0.75, restoreAlpha: false });
+      bossDir.draw(bossFull.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      const bossFullStrokeRects = bossFull.ops.filter((op) => op.op === 'strokeRect').length;
+      expect(bossFullStrokeRects, 'drawBossIntro uses native strokeRect when available').toBe(1);
+
+      const bossMinimal = createRecordingMock({
+        initialAlpha: 0.75,
+        restoreAlpha: false,
+        omitStrokeRect: true,
+      });
+      expect(() => bossDir.draw(bossMinimal.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+      expect(bossMinimal.getStrokeCount(), 'drawBossIntro falls back to path stroke when strokeRect omitted').toBe(
+        bossFull.getStrokeCount() + bossFullStrokeRects,
+      );
+      expect(bossMinimal.getSaveDepth()).toBe(0);
+      expect(bossMinimal.getMinSaveDepth()).toBe(0);
+      expect(bossMinimal.ctx.globalAlpha).toBeCloseTo(0.75, 6);
+
+      // 2) drawBindSuccess seal frames (normal mode has 2 strokeRects; reducedMotion has 3 strokeRects)
+      for (const reducedMotion of [false, true] as const) {
+        const bindDir = new BattleVfxDirector({ reducedMotion });
+        bindDir.trigger(
+          {
+            id: `ev_bind_success_stroke_rect_${String(reducedMotion)}`,
+            kind: 'bind_success',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '缔契成功',
+          },
+          makeVfxContext({ element: 'wood' }),
+        );
+        bindDir.update(0.18);
+
+        const bindFull = createRecordingMock({ initialAlpha: 0.7, restoreAlpha: false, restoreDash: false });
+        bindDir.draw(bindFull.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        const fullStrokeRects = bindFull.ops.filter((op) => op.op === 'strokeRect').length;
+        expect(
+          fullStrokeRects,
+          `drawBindSuccess(reducedMotion=${String(reducedMotion)}) native strokeRect count`,
+        ).toBe(reducedMotion ? 3 : 2);
+
+        const bindMin = createRecordingMock({
+          initialAlpha: 0.7,
+          restoreAlpha: false,
+          restoreDash: false,
+          omitStrokeRect: true,
+        });
+        expect(
+          () => bindDir.draw(bindMin.ctx, VIEWPORT.width, VIEWPORT.height, 'world'),
+          `drawBindSuccess(reducedMotion=${String(reducedMotion)}) without strokeRect`,
+        ).not.toThrow();
+        expect(
+          bindMin.getStrokeCount(),
+          `drawBindSuccess(reducedMotion=${String(reducedMotion)}) stroke fallback replaces all strokeRects`,
+        ).toBe(bindFull.getStrokeCount() + fullStrokeRects);
+        expect(bindMin.getSaveDepth()).toBe(0);
+        expect(bindMin.getMinSaveDepth()).toBe(0);
+        expect(bindMin.getLastDash()).toEqual([]);
+        expect(bindMin.ctx.globalAlpha).toBeCloseTo(0.7, 6);
       }
     });
   });

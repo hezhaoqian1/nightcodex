@@ -2627,16 +2627,29 @@ export function drawUltimateSealRing(
     return;
   }
   const safeT = clamp(t, 0, 1);
-  const calm = opts.reducedMotion || opts.reducedStimulus;
+  const rm = opts.reducedMotion;
+  const calm = rm || opts.reducedStimulus;
+  const geomT = calm ? 0.45 : safeT;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
   const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
   const sealR = Math.min(backRow ? 44 : 68, (40 + 30 * safeE) * effect.scale);
-  const strokeMul = !opts.reducedMotion && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
-  const ringAlphaMul = opts.reducedMotion ? 0.35 : 0.82 * strokeMul;
-  const sealLw = Math.max(1.1, 2.4 * (1 - safeT * 0.45));
-  const sealInkAlpha = safeAlpha * (opts.reducedMotion ? 0.3 : 0.78 * strokeMul);
+  const resisted = isResistedStrike(effect);
+  const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
+  const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
+  const ringAlphaMul = rm ? 0.35 * resistStrokeMul : 0.82 * strokeMul;
+  const sealLw = Math.max(1.1, 2.4 * (1 - geomT * 0.45));
+  const detLw = Math.max(1, 1.8 * (1 - geomT * 0.45));
+  const sealInkAlpha = safeAlpha * (rm ? 0.3 * resistStrokeMul : 0.78 * strokeMul);
+  const outerRingColor =
+    resisted &&
+    typeof effect.secondaryColor === 'string' &&
+    effect.secondaryColor.trim().toUpperCase() === WARM_IVORY_GLOW
+      ? isValidElementId(effect.element)
+        ? ELEMENT_COLORS[effect.element]
+        : PALETTE.textSecondary
+      : effect.secondaryColor;
   if (effect.element === 'metal' || effect.element === 'earth') {
     // Pure angular octagonal seal (0 bezier curves!)
     ctx.beginPath();
@@ -2651,7 +2664,7 @@ export function drawUltimateSealRing(
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, sealInkAlpha);
     ctx.lineWidth = sealLw + 2.4;
     ctx.stroke();
-    ctx.strokeStyle = withAlpha(effect.secondaryColor, safeAlpha * ringAlphaMul);
+    ctx.strokeStyle = withAlpha(outerRingColor, safeAlpha * ringAlphaMul);
     ctx.lineWidth = sealLw;
     ctx.stroke();
 
@@ -2667,7 +2680,7 @@ export function drawUltimateSealRing(
       }
       ctx.closePath();
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * ringAlphaMul);
-      ctx.lineWidth = Math.max(1, 1.8 * (1 - safeT * 0.45));
+      ctx.lineWidth = detLw;
       ctx.stroke();
     }
   } else {
@@ -2676,7 +2689,7 @@ export function drawUltimateSealRing(
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, sealInkAlpha);
     ctx.lineWidth = sealLw + 2.4;
     ctx.stroke();
-    ctx.strokeStyle = withAlpha(effect.secondaryColor, safeAlpha * ringAlphaMul);
+    ctx.strokeStyle = withAlpha(outerRingColor, safeAlpha * ringAlphaMul);
     ctx.lineWidth = sealLw;
     ctx.stroke();
 
@@ -2684,7 +2697,7 @@ export function drawUltimateSealRing(
       ctx.beginPath();
       ctx.arc(0, 0, sealR * 0.72, 0, Math.PI * 2);
       ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * ringAlphaMul);
-      ctx.lineWidth = Math.max(1, 1.8 * (1 - safeT * 0.45));
+      ctx.lineWidth = detLw;
       ctx.stroke();
     }
   }
@@ -2733,11 +2746,15 @@ export function drawElementResidue(
   const isUlt = effect.skillTier === 'ultimate' || effect.isDetonate === true;
   const hasBezier = typeof ctx.bezierCurveTo === 'function';
   const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+  const resisted = isResistedStrike(effect);
+  const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
+  const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
-  const fillMul = opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
-  const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
+  const fillMul = (opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
+  const strokeMul = (opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
   const suppressFlare = effect.suppressCoreFlare === true;
-  const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
+  const suppressIvory = suppressFlare || resisted;
+  const coreFlareMul = suppressIvory ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
   try {
@@ -2745,7 +2762,7 @@ export function drawElementResidue(
 
   // Reduced motion: 5 pairwise-distinct static ink-backed stroke-only CVD marks fading smoothly (0 fills, 0 rotations)
   if (opts.reducedMotion) {
-    const rmAlpha = Math.min(0.35, alpha * 0.85);
+    const rmAlpha = Math.min(0.35, alpha * 0.85) * resistStrokeMul;
     const rmInkAlpha = rmAlpha * 0.6;
     if (element === 'metal') {
       // X-slash scar + tiny center diamond reticle (0 curves, 0 arcs)
@@ -2861,19 +2878,23 @@ export function drawElementResidue(
     case 'metal': {
       // Lingering diagonal metallic slash-scar gleam lines slowly cooling & vanishing (0 beziers, 0 arcs!)
       const scarCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
-      const useIvoryScar = !opts.reducedStimulus && !suppressFlare && t < 0.35;
+      const useIvoryScar = !opts.reducedStimulus && !suppressIvory && t < 0.35;
       const scarColor = useIvoryScar
         ? WARM_IVORY_GLOW
-        : t < 0.7
+        : geomT < 0.7
           ? PALETTE.elMetal
           : PALETTE.borderStrong;
       const scarAlpha = useIvoryScar
         ? resolveIvoryAlpha(alpha * 0.82 * coreFlareMul, opts)
         : alpha * 0.82 * strokeMul;
-      const tickIvoryAlpha =
+      const useIvoryTick = !opts.reducedStimulus && !suppressIvory;
+      const tickColor = useIvoryTick ? WARM_IVORY_GLOW : PALETTE.elMetal;
+      const tickAlpha =
         opts.reducedStimulus || suppressFlare
           ? 0
-          : resolveIvoryAlpha(alpha * 0.65 * coreFlareMul, opts);
+          : useIvoryTick
+            ? resolveIvoryAlpha(alpha * 0.65 * coreFlareMul, opts)
+            : alpha * 0.65 * strokeMul;
       for (let i = 0; i < scarCount; i++) {
         const ang =
           angle +
@@ -2885,7 +2906,7 @@ export function drawElementResidue(
         const dx = Math.cos(ang) * len;
         const dy = Math.sin(ang) * len;
         if (scarAlpha > 0.005) {
-          const scarLw = Math.max(0.8, (2.2 - t * 1.2) * (i < 2 ? 1 : 0.75));
+          const scarLw = Math.max(0.8, (2.2 - geomT * 1.2) * (i < 2 ? 1 : 0.75));
           ctx.beginPath();
           ctx.moveTo(ox - dx, oy - dy);
           ctx.lineTo(ox + dx, oy + dy);
@@ -2898,14 +2919,14 @@ export function drawElementResidue(
           ctx.stroke();
         }
 
-        if (tickIvoryAlpha > 0.005) {
+        if (tickAlpha > 0.005) {
           const tick = 5.5 * s * (1 - geomT * 0.5);
           ctx.beginPath();
           ctx.moveTo(ox - tick, oy);
           ctx.lineTo(ox + tick, oy);
           ctx.moveTo(ox, oy - tick);
           ctx.lineTo(ox, oy + tick);
-          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, tickIvoryAlpha);
+          ctx.strokeStyle = withAlpha(tickColor, tickAlpha);
           ctx.lineWidth = 0.9;
           ctx.stroke();
         }
@@ -2916,7 +2937,7 @@ export function drawElementResidue(
     case 'wood': {
       // Uncoiling faded thorn ring + slowly drifting cut leaf-blades
       const ringR = Math.min(backRow ? 36 : 50, (20 + 18 * e) * s);
-      const ringLw = Math.max(0.9, 1.8 * (1 - t * 0.45));
+      const ringLw = Math.max(0.9, 1.8 * (1 - geomT * 0.45));
       ctx.beginPath();
       ctx.arc(
         0,
@@ -2969,7 +2990,7 @@ export function drawElementResidue(
       for (let i = 0; i < rippleCount; i++) {
         const rx = Math.min(backRow ? 50 : 76, (22 + 34 * e + i * 14 * e) * s);
         const ry = rx * 0.34;
-        const rippleLw = Math.max(0.9, (2.0 - i * 0.4) * (1 - t * 0.4));
+        const rippleLw = Math.max(0.9, (2.0 - i * 0.4) * (1 - geomT * 0.4));
         ctx.beginPath();
         traceEllipseSafe(ctx, 0, gy, rx, ry);
         ctx.strokeStyle = withAlpha(
@@ -2994,7 +3015,7 @@ export function drawElementResidue(
         const br = Math.max(1.2, (2.8 + (i % 2) * 0.9) * s * (1 - geomT * 0.3));
         ctx.beginPath();
         ctx.arc(bx, by, br, 0, Math.PI * 2);
-        const useIvoryBead = i % 2 !== 0 && !suppressFlare;
+        const useIvoryBead = i % 2 !== 0 && !suppressIvory;
         ctx.fillStyle = withAlpha(
           useIvoryBead ? WARM_IVORY_GLOW : PALETTE.jadeBright,
           useIvoryBead ? resolveIvoryAlpha(alpha * 0.62, opts) : alpha * 0.62 * fillMul,
@@ -3008,7 +3029,7 @@ export function drawElementResidue(
       // Glowing scorched earth ember-rune ring with faint rising bezier heat wisps
       const rx = Math.min(backRow ? 46 : 64, (26 + 22 * e) * s);
       const ry = rx * 0.35;
-      const scorchLw = Math.max(1, 2.2 * (1 - t * 0.45));
+      const scorchLw = Math.max(1, 2.2 * (1 - geomT * 0.45));
       ctx.beginPath();
       traceEllipseSafe(ctx, 0, gy, rx, ry);
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.64 * strokeMul);
@@ -3042,7 +3063,7 @@ export function drawElementResidue(
           i % 2 === 0 ? PALETTE.amberBright : PALETTE.elFire,
           alpha * 0.76 * strokeMul,
         );
-        ctx.lineWidth = Math.max(0.9, 1.8 * (1 - t * 0.45));
+        ctx.lineWidth = Math.max(0.9, 1.8 * (1 - geomT * 0.45));
         ctx.lineCap = 'round';
         ctx.stroke();
       }
@@ -3058,7 +3079,7 @@ export function drawElementResidue(
         const cosA = Math.cos(ang);
         const sinA = Math.sin(ang) * 0.38;
         const jag = (i % 2 === 0 ? 1 : -1) * 5.5 * s;
-        const crackLw = Math.max(0.9, 1.8 * (1 - t * 0.45));
+        const crackLw = Math.max(0.9, 1.8 * (1 - geomT * 0.45));
         ctx.beginPath();
         ctx.moveTo(0, gy);
         ctx.lineTo(cosA * len * 0.5 - sinA * jag, gy + sinA * len * 0.5 + cosA * jag * 0.35);
