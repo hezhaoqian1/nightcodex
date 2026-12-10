@@ -1037,6 +1037,21 @@
   background: rgba(226, 164, 79, 0.14);
 }
 
+.nc-skill-pop-badge--interrupt {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-skill-popover--blocked .nc-skill-pop-badge--interrupt {
+  border-color: var(--nc-amber-primary);
+  background: rgba(40, 29, 18, 0.96);
+  color: var(--nc-amber-bright);
+}
+
 .nc-skill-pop-badge--el {
   background: var(--nc-ink-deep);
 }
@@ -11412,8 +11427,8 @@
   }
 
   .nc-target-popover {
-    left: 0;
-    right: auto;
+    left: auto;
+    right: 0;
     bottom: calc(100% + 8px);
     width: min(368px, 100%);
   }

@@ -3634,13 +3634,32 @@ export function mountHud(
       SKILL_IS_OFFENSIVE_BY_ID.get(sk.id) === true &&
       currentActiveAllyElement !== null &&
       skillEl !== currentActiveAllyElement;
+    const interruptsBossCharge = sk.interruptsBossCharge === true;
+    const rawInterruptReason =
+      interruptsBossCharge && typeof sk.interruptReason === 'string'
+        ? sk.interruptReason.trim()
+        : '';
     const nextPopKey =
-      `${sk.id}|${sk.keyHint}|${sk.name}|${skillEl ?? ''}|${isCrossEl ? 1 : 0}|${currentActiveAllyElement ?? ''}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
+      `${sk.id}|${sk.keyHint}|${sk.name}|${skillEl ?? ''}|${isCrossEl ? 1 : 0}|${currentActiveAllyElement ?? ''}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${interruptsBossCharge ? 1 : 0}|${rawInterruptReason}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
       `${impact?.targetSummary ?? ''}|${impact?.matchupTag ?? ''}|${impact?.matchupTone ?? ''}|${impact?.effectSummary ?? ''}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
       skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
       skillPopBadges.replaceChildren();
+      if (interruptsBossCharge) {
+        const cleanedReason = rawInterruptReason.replace(/^✦\s*/, '').trim();
+        const reasonText = cleanedReason.length > 0 ? cleanedReason : '可打断';
+        const interruptBadge = createEl(
+          'span',
+          'nc-skill-pop-badge nc-skill-pop-badge--interrupt',
+          `✦ ${reasonText}`,
+        );
+        interruptBadge.title =
+          cleanedReason.length > 0
+            ? `可打断首领蓄力：${cleanedReason}`
+            : '可打断首领蓄力';
+        skillPopBadges.appendChild(interruptBadge);
+      }
       if (skillEl !== undefined) {
         const elLabel = ELEMENT_LABELS[skillEl];
         const elBadge = createEl(
@@ -3661,7 +3680,7 @@ export function mountHud(
       if (sk.rowTarget === 'back') {
         const backLabel =
           currentBattleLivingFoeCount >= 2
-            ? skillEl !== undefined && hasCostTag
+            ? skillEl !== undefined && (hasCostTag || interruptsBossCharge)
               ? '越排·锁后'
               : '越排 · 默认锁后排'
             : '越排技';
