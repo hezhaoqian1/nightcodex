@@ -221,10 +221,12 @@ export function isBetterInRoomVaultNudgeDest(
 /**
  * Pure predicate checking whether a single encounter at `pos` inside `room` is
  * an alertable in-room Vault guard (`!resolved`, `tier !== 'boss'`,
- * `aiState === 'idle'`, `pointInRoom(pos, room)`, and
- * `manhattan(pos, vault.pos) <= vault.alertRadius`) (Audit 4.6 [P1]/[P2]).
- * Shared by Step 9 compact interior nudge rescue and profiled downstream
- * Steps 9.5/9.6/10 Vault guard checks.
+ * `aiState === 'idle'`, `pointInRoom(pos, room)`,
+ * `manhattan(pos, vault.pos) <= vault.alertRadius`, and when obstacle-aware BFS
+ * parameters `(distFromVault, width, maxWalkDist)` are provided,
+ * `0 <= walkDist <= maxWalkDist`) (Audit 4.6 [P1]/[P2], Audit 4.10 [P2]).
+ * Shared by Step 9 candidate evaluation / compact interior nudge rescue and
+ * profiled downstream Steps 9.5/9.6/10 Vault guard checks.
  * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
  */
 export function isAlertableInRoomVaultGuard(
@@ -232,22 +234,41 @@ export function isAlertableInRoomVaultGuard(
   pos: Point,
   room: Pick<Room, 'x' | 'y' | 'width' | 'height'>,
   vault: Pick<VaultNode, 'pos' | 'alertRadius'>,
+  distFromVault?: Int32Array,
+  width?: number,
+  maxWalkDist?: number,
 ): boolean {
-  return (
-    !enc.resolved &&
-    enc.tier !== 'boss' &&
-    enc.aiState === 'idle' &&
-    pointInRoom(pos, room) &&
-    manhattan(pos, vault.pos) <= vault.alertRadius
-  );
+  if (
+    enc.resolved ||
+    enc.tier === 'boss' ||
+    enc.aiState !== 'idle' ||
+    !pointInRoom(pos, room) ||
+    manhattan(pos, vault.pos) > vault.alertRadius
+  ) {
+    return false;
+  }
+  if (
+    distFromVault !== undefined &&
+    width !== undefined &&
+    maxWalkDist !== undefined
+  ) {
+    if (pos.x < 0 || pos.x >= width || pos.y < 0) {
+      return false;
+    }
+    const wd = distFromVault[pos.y * width + pos.x] ?? -1;
+    return wd >= 0 && wd <= maxWalkDist;
+  }
+  return true;
 }
 
 /**
  * Pure predicate checking whether at least one unresolved, non-boss, `'idle'`
  * encounter inside `room` lies within `vaultAlertRadius` Manhattan distance of
- * `vaultPos` (Audit 4.6 [P1]). When `false`, compact interior Vault rescue runs
- * obstacle-aware BFS expansion so an out-of-radius in-room guard (e.g., on an
- * elongated 2F cloister room) never yields a 0-alert freebie Vault.
+ * `vaultPos` (and within `maxWalkDist` obstacle-aware BFS steps when provided)
+ * (Audit 4.6 [P1], Audit 4.10 [P2]). When `false`, compact interior Vault rescue
+ * runs obstacle-aware BFS expansion so an out-of-radius or obstacle-blocked
+ * in-room guard (e.g., on an elongated 2F cloister room or behind a pillar /
+ * shared Sanctuary POI) never yields a 0-alert freebie Vault.
  * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
  */
 export function hasAlertableInRoomVaultGuard(
@@ -256,6 +277,9 @@ export function hasAlertableInRoomVaultGuard(
   room: Pick<Room, 'x' | 'y' | 'width' | 'height'>,
   vaultPos: Point,
   vaultAlertRadius: number,
+  distFromVault?: Int32Array,
+  width?: number,
+  maxWalkDist?: number,
 ): boolean {
   const vault = { pos: vaultPos, alertRadius: vaultAlertRadius };
   for (let ei = 0; ei < encounters.length; ei += 1) {
@@ -266,7 +290,15 @@ export function hasAlertableInRoomVaultGuard(
     const ePos = getPos(ei);
     if (
       ePos !== undefined &&
-      isAlertableInRoomVaultGuard(enc, ePos, room, vault)
+      isAlertableInRoomVaultGuard(
+        enc,
+        ePos,
+        room,
+        vault,
+        distFromVault,
+        width,
+        maxWalkDist,
+      )
     ) {
       return true;
     }
@@ -275,10 +307,11 @@ export function hasAlertableInRoomVaultGuard(
 }
 
 /**
- * Downstream Steps 9.5 / 9.6 in-room Vault guard check (Audit 4.6 [P2]).
+ * Downstream Steps 9.5 / 9.6 in-room Vault guard check (Audit 4.6 [P2], Audit 4.10 [P2]).
  * Under profiled generation (`profiled === true`), requires alertable guard
- * eligibility via `isAlertableInRoomVaultGuard`; under legacy generation
- * (`profiled === false`), preserves exact pre-profile `!resolved && pointInRoom`.
+ * eligibility via `isAlertableInRoomVaultGuard` (including obstacle-aware walk
+ * distance when `(distFromVault, width, maxWalkDist)` are provided); under legacy
+ * generation (`profiled === false`), preserves exact pre-profile `!resolved && pointInRoom`.
  * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
  */
 export function isDownstreamInRoomVaultGuard(
@@ -287,9 +320,20 @@ export function isDownstreamInRoomVaultGuard(
   room: Pick<Room, 'x' | 'y' | 'width' | 'height'>,
   vault: Pick<VaultNode, 'pos' | 'alertRadius'>,
   profiled: boolean,
+  distFromVault?: Int32Array,
+  width?: number,
+  maxWalkDist?: number,
 ): boolean {
   if (profiled) {
-    return isAlertableInRoomVaultGuard(enc, pos, room, vault);
+    return isAlertableInRoomVaultGuard(
+      enc,
+      pos,
+      room,
+      vault,
+      distFromVault,
+      width,
+      maxWalkDist,
+    );
   }
   return !enc.resolved && pointInRoom(pos, room);
 }
@@ -307,7 +351,7 @@ export interface DownstreamVaultGuardContext {
 
 /**
  * Computes room IDs whose encounters are the sole external guards for at least
- * one Vault (Steps 9.5 Altar & 9.6 Elite Trial eviction protection, Audit 4.6 [P2]).
+ * one Vault (Steps 9.5 Altar & 9.6 Elite Trial eviction protection, Audit 4.6 [P2], Audit 4.10 [P2]).
  * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
  */
 export function computeSoleVaultGuardRoomIdsFromState(
@@ -326,7 +370,16 @@ export function computeSoleVaultGuardRoomIdsFromState(
     if (
       vRoom !== undefined &&
       encounters.some((e) =>
-        isDownstreamInRoomVaultGuard(e, e.pos, vRoom, ctx.vault, profiled),
+        isDownstreamInRoomVaultGuard(
+          e,
+          e.pos,
+          vRoom,
+          ctx.vault,
+          profiled,
+          ctx.distFromVault,
+          width,
+          ctx.maxWalkDist,
+        ),
       )
     ) {
       continue;
@@ -337,10 +390,16 @@ export function computeSoleVaultGuardRoomIdsFromState(
       if (enc.resolved || enc.tier === 'boss') {
         continue;
       }
+      if (profiled && enc.aiState !== 'idle') {
+        continue;
+      }
       if (vRoom !== undefined && pointInRoom(enc.pos, vRoom)) {
         continue;
       }
       if (manhattan(enc.pos, ctx.vault.pos) > ctx.vault.alertRadius) {
+        continue;
+      }
+      if (enc.pos.x < 0 || enc.pos.x >= width || enc.pos.y < 0) {
         continue;
       }
       const wd = ctx.distFromVault[enc.pos.y * width + enc.pos.x] ?? -1;
@@ -364,21 +423,209 @@ export function computeSoleVaultGuardRoomIdsFromState(
 }
 
 /**
+ * Pure helper checking whether `p` is an external Vault guard position (outside
+ * `ctx.vaultRoom`, within `ctx.vault.alertRadius` Manhattan distance, and
+ * obstacle-aware walk distance `0 <= wd <= ctx.maxWalkDist`).
+ */
+function isExternalVaultGuardPosForState(
+  p: Point,
+  ctx: DownstreamVaultGuardContext,
+  width: number,
+): boolean {
+  if (ctx.vaultRoom !== undefined && pointInRoom(p, ctx.vaultRoom)) {
+    return false;
+  }
+  if (manhattan(p, ctx.vault.pos) > ctx.vault.alertRadius) {
+    return false;
+  }
+  if (p.x < 0 || p.x >= width || p.y < 0) {
+    return false;
+  }
+  const wd = ctx.distFromVault[p.y * width + p.x] ?? -1;
+  return wd >= 0 && wd <= ctx.maxWalkDist;
+}
+
+/**
+ * Planned encounter move shape shared by Steps 9.5/9.6 relocation & pending-POI
+ * Vault guard checks.
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export interface PlannedEncounterRelocationMove {
+  readonly encIndex: number;
+  readonly dest: Point;
+}
+
+/**
+ * Checks whether a Vault has at least one guard (in-room or external) before
+ * Steps 9.5/9.6 encounter eviction / POI placement.
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export function isVaultGuardedBeforeEvictionFromState(
+  ctx: DownstreamVaultGuardContext,
+  encounters: readonly Pick<EncounterNode, 'resolved' | 'tier' | 'aiState' | 'pos'>[],
+  width: number,
+  profiled: boolean,
+): boolean {
+  const vRoom = ctx.vaultRoom;
+  for (let ei = 0; ei < encounters.length; ei++) {
+    const enc = encounters[ei];
+    if (enc === undefined || enc.resolved) {
+      continue;
+    }
+    if (
+      vRoom !== undefined &&
+      isDownstreamInRoomVaultGuard(
+        enc,
+        enc.pos,
+        vRoom,
+        ctx.vault,
+        profiled,
+        ctx.distFromVault,
+        width,
+        ctx.maxWalkDist,
+      )
+    ) {
+      return true;
+    }
+    if (
+      enc.tier !== 'boss' &&
+      (!profiled || enc.aiState === 'idle') &&
+      isExternalVaultGuardPosForState(enc.pos, ctx, width)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Profiled Step 9.5 / 9.6 check (Audit 4.5 [P1], Audit 4.10 [P2]): verifies that
+ * placing a new active static POI at `poiPos` does not sever the last
+ * obstacle-safe path (within `maxWalkDist`) between a guarded Vault and its
+ * alertable sentinels.
+ * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
+ */
+export function doesPendingPoiBreakVaultGuardFromState(
+  poiPos: Point,
+  vaultContexts: readonly DownstreamVaultGuardContext[],
+  staticPoiMask: Uint8Array | null,
+  relocationMoves: readonly PlannedEncounterRelocationMove[] | null,
+  encounters: readonly Pick<EncounterNode, 'resolved' | 'tier' | 'aiState' | 'pos'>[],
+  tiles: readonly TileKind[],
+  width: number,
+  height: number,
+  profiled: boolean,
+  tileCode: Uint8Array | null = null,
+): boolean {
+  if (!profiled || vaultContexts.length === 0 || staticPoiMask === null) {
+    return false;
+  }
+  if (poiPos.x < 0 || poiPos.x >= width || poiPos.y < 0 || poiPos.y >= height) {
+    return false;
+  }
+  const poiIdx = poiPos.y * width + poiPos.x;
+  if (staticPoiMask[poiIdx] === 1) {
+    return false;
+  }
+  for (const ctx of vaultContexts) {
+    if (!isVaultGuardedBeforeEvictionFromState(ctx, encounters, width, true)) {
+      continue;
+    }
+    const poiDist = ctx.distFromVault[poiIdx] ?? -1;
+    if (poiDist <= 0 || poiDist >= ctx.maxWalkDist) {
+      continue;
+    }
+    staticPoiMask[poiIdx] = 1;
+    const nextDist = computeGridDistances(
+      tiles,
+      width,
+      height,
+      ctx.vault.pos,
+      ctx.maxWalkDist,
+      tileCode,
+      staticPoiMask,
+    );
+    staticPoiMask[poiIdx] = 0;
+    const vRoom = ctx.vaultRoom;
+    let stillGuarded = false;
+    for (let ei = 0; ei < encounters.length; ei++) {
+      const enc = encounters[ei];
+      if (
+        enc === undefined ||
+        enc.resolved ||
+        enc.tier === 'boss' ||
+        enc.aiState !== 'idle'
+      ) {
+        continue;
+      }
+      const moved = relocationMoves?.find((m) => m.encIndex === ei);
+      const pos = moved !== undefined ? moved.dest : enc.pos;
+      if (
+        vRoom !== undefined &&
+        isDownstreamInRoomVaultGuard(
+          enc,
+          pos,
+          vRoom,
+          ctx.vault,
+          true,
+          nextDist,
+          width,
+          ctx.maxWalkDist,
+        )
+      ) {
+        stillGuarded = true;
+        break;
+      }
+      if (
+        (vRoom === undefined || !pointInRoom(pos, vRoom)) &&
+        manhattan(pos, ctx.vault.pos) <= ctx.vault.alertRadius &&
+        pos.x >= 0 &&
+        pos.x < width &&
+        pos.y >= 0
+      ) {
+        const wd = nextDist[pos.y * width + pos.x] ?? -1;
+        if (wd >= 0 && wd <= ctx.maxWalkDist) {
+          stillGuarded = true;
+          break;
+        }
+      }
+    }
+    if (!stillGuarded) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Counts alertable in-room Vault sentinels for profiled Step 10 trap chase-policy
- * protection (`placeStep10CorridorTraps`, Audit 4.6 [P2]).
+ * protection (`placeStep10CorridorTraps`, Audit 4.6 [P2], Audit 4.10 [P2]).
  * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
  */
 export function countStep10InRoomVaultSentinels(
   encounters: readonly Pick<EncounterNode, 'resolved' | 'tier' | 'aiState' | 'pos'>[],
   vaultRoom: Pick<Room, 'x' | 'y' | 'width' | 'height'> | undefined,
   vault: Pick<VaultNode, 'pos' | 'alertRadius'>,
+  distFromVault?: Int32Array,
+  width?: number,
+  maxWalkDist?: number,
 ): number {
   if (vaultRoom === undefined) {
     return 0;
   }
   let count = 0;
   for (const enc of encounters) {
-    if (isAlertableInRoomVaultGuard(enc, enc.pos, vaultRoom, vault)) {
+    if (
+      isAlertableInRoomVaultGuard(
+        enc,
+        enc.pos,
+        vaultRoom,
+        vault,
+        distFromVault,
+        width,
+        maxWalkDist,
+      )
+    ) {
       count += 1;
     }
   }
@@ -5155,16 +5402,8 @@ export function generateDungeonFloor(
         }
       }
     }
-    // Tier 4: last-resort fallback ONLY if every Turn-0-safe non-spawn tile
-    // (including Turn-0-safe Boss Hall tiles) is full — never pick a Turn-1 spawn
-    // ambush over a Turn-0-safe Boss Hall tile.
-    for (const allowBossHall of bossHallPolicies) {
-      if (remainingTiers.length === 0) break;
-      for (const requireStairsSpaced of stairsPolicies) {
-        placeExtraPass(true, isCompactSafeChokepoint, () => true, requireStairsSpaced, allowBossHall);
-        placeExtraPass(false, isCompactSafeChokepoint, () => true, requireStairsSpaced, allowBossHall);
-      }
-    }
+    // Audit 4.8 [P1]: Tier 4 was removed — never bypass `isTurn0SafeRoomTile`
+    // (Tier 3 already exhausts all Turn-0-safe room & compact-safe corridor passes).
   }
 
   // 7. Reuse initial FOV & compute explored state (geometry finalized at Step 5).
@@ -5541,16 +5780,7 @@ export function generateDungeonFloor(
   const isExternalVaultGuardPos = (
     p: Point,
     ctx: VaultGuardContext,
-  ): boolean => {
-    if (ctx.vaultRoom !== undefined && pointInRoom(p, ctx.vaultRoom)) {
-      return false;
-    }
-    if (manhattan(p, ctx.vault.pos) > ctx.vault.alertRadius) {
-      return false;
-    }
-    const wd = ctx.distFromVault[p.y * width + p.x] ?? -1;
-    return wd >= 0 && wd <= ctx.maxWalkDist;
-  };
+  ): boolean => isExternalVaultGuardPosForState(p, ctx, width);
 
   interface PlannedEncounterRelocation {
     readonly encIndex: number;
@@ -5574,113 +5804,31 @@ export function generateDungeonFloor(
       profile !== null,
     );
 
-  const isVaultGuardedBeforeEviction = (ctx: VaultGuardContext): boolean => {
-    const vRoom = ctx.vaultRoom;
-    for (let ei = 0; ei < encounters.length; ei++) {
-      const enc = encounters[ei];
-      if (enc === undefined || enc.resolved) {
-        continue;
-      }
-      if (
-        vRoom !== undefined &&
-        isDownstreamInRoomVaultGuard(
-          enc,
-          enc.pos,
-          vRoom,
-          ctx.vault,
-          profile !== null,
-        )
-      ) {
-        return true;
-      }
-      if (enc.tier !== 'boss' && isExternalVaultGuardPos(enc.pos, ctx)) {
-        return true;
-      }
-    }
-    return false;
-  };
+  const isVaultGuardedBeforeEviction = (ctx: VaultGuardContext): boolean =>
+    isVaultGuardedBeforeEvictionFromState(ctx, encounters, width, profile !== null);
 
-  // Profiled Step 9.5 / 9.6 check (Audit 4.5 [P1]): verifies that placing a new
-  // active static POI at `poiPos` does not sever the last obstacle-safe path
-  // (within `maxWalkDist`) between an externally-guarded Vault and its sentinels.
+  // Profiled Step 9.5 / 9.6 check (Audit 4.5 [P1], Audit 4.10 [P2]): verifies
+  // that placing a new active static POI at `poiPos` does not sever the last
+  // obstacle-safe path (within `maxWalkDist`) between a guarded Vault and its
+  // alertable sentinels.
   const doesPendingPoiBreakVaultGuard = (
     poiPos: Point,
     vaultContexts: readonly VaultGuardContext[],
     staticPoiMask: Uint8Array | null,
     relocationPlan: EncounterRelocationPlan | null,
-  ): boolean => {
-    if (profile === null || vaultContexts.length === 0 || staticPoiMask === null) {
-      return false;
-    }
-    const poiIdx = poiPos.y * width + poiPos.x;
-    if (poiIdx < 0 || poiIdx >= width * height || staticPoiMask[poiIdx] === 1) {
-      return false;
-    }
-    for (const ctx of vaultContexts) {
-      const vRoom = ctx.vaultRoom;
-      let hasInRoom = false;
-      if (vRoom !== undefined) {
-        for (let ei = 0; ei < encounters.length; ei++) {
-          const enc = encounters[ei];
-          if (enc === undefined || enc.resolved) continue;
-          const moved = relocationPlan?.moves.find((m) => m.encIndex === ei);
-          const pos = moved !== undefined ? moved.dest : enc.pos;
-          if (isDownstreamInRoomVaultGuard(enc, pos, vRoom, ctx.vault, true)) {
-            hasInRoom = true;
-            break;
-          }
-        }
-      }
-      if (hasInRoom) {
-        continue;
-      }
-      if (!isVaultGuardedBeforeEviction(ctx)) {
-        continue;
-      }
-      const poiDist = ctx.distFromVault[poiIdx] ?? -1;
-      if (poiDist <= 0 || poiDist >= ctx.maxWalkDist) {
-        continue;
-      }
-      staticPoiMask[poiIdx] = 1;
-      const nextDist = computeGridDistances(
-        tiles,
-        width,
-        height,
-        ctx.vault.pos,
-        ctx.maxWalkDist,
-        tileCode,
-        staticPoiMask,
-      );
-      staticPoiMask[poiIdx] = 0;
-      let stillGuarded = false;
-      for (let ei = 0; ei < encounters.length; ei++) {
-        const enc = encounters[ei];
-        if (enc === undefined || enc.resolved || enc.tier === 'boss') {
-          continue;
-        }
-        const moved = relocationPlan?.moves.find((m) => m.encIndex === ei);
-        const pos = moved !== undefined ? moved.dest : enc.pos;
-        if (
-          vRoom !== undefined &&
-          isDownstreamInRoomVaultGuard(enc, pos, vRoom, ctx.vault, true)
-        ) {
-          stillGuarded = true;
-          break;
-        }
-        if (manhattan(pos, ctx.vault.pos) <= ctx.vault.alertRadius) {
-          const wd = nextDist[pos.y * width + pos.x] ?? -1;
-          if (wd >= 0 && wd <= ctx.maxWalkDist) {
-            stillGuarded = true;
-            break;
-          }
-        }
-      }
-      if (!stillGuarded) {
-        return true;
-      }
-    }
-    return false;
-  };
+  ): boolean =>
+    doesPendingPoiBreakVaultGuardFromState(
+      poiPos,
+      vaultContexts,
+      staticPoiMask,
+      relocationPlan?.moves ?? null,
+      encounters,
+      tiles,
+      width,
+      height,
+      profile !== null,
+      tileCode,
+    );
 
   // Pure deterministic planner (zero mutation, zero RNG) shared by Step 8 Sanctuary
   // and Step 9.5/9.6 `breaksVaultGuard` candidate verification and actual relocation.
@@ -5924,7 +6072,10 @@ export function generateDungeonFloor(
       const guardedVaults: VaultGuardContext[] = [];
       const soleGuardedVaults: VaultGuardContext[] = [];
       for (const ctx of vaultContexts) {
-        if (!isExternalVaultGuardPos(movingEnc.pos, ctx)) {
+        if (
+          (profile !== null && movingEnc.aiState !== 'idle') ||
+          !isExternalVaultGuardPos(movingEnc.pos, ctx)
+        ) {
           continue;
         }
         guardedVaults.push(ctx);
@@ -5938,6 +6089,9 @@ export function generateDungeonFloor(
               vRoom,
               ctx.vault,
               profile !== null,
+              ctx.distFromVault,
+              width,
+              ctx.maxWalkDist,
             ),
           );
         if (hasInRoomGuard) {
@@ -5956,6 +6110,7 @@ export function generateDungeonFloor(
             other !== undefined &&
             !other.resolved &&
             other.tier !== 'boss' &&
+            (profile === null || other.aiState === 'idle') &&
             isExternalVaultGuardPos(
               (plannedPos !== null ? plannedPos.get(oi) : undefined) ?? other.pos,
               ctx,
@@ -6283,12 +6438,19 @@ export function generateDungeonFloor(
             vRoom,
             ctx.vault,
             profile !== null,
+            ctx.distFromVault,
+            width,
+            ctx.maxWalkDist,
           )
         ) {
           stillGuarded = true;
           break;
         }
-        if (enc.tier !== 'boss' && isExternalVaultGuardPos(pos, ctx)) {
+        if (
+          enc.tier !== 'boss' &&
+          (profile === null || enc.aiState === 'idle') &&
+          isExternalVaultGuardPos(pos, ctx)
+        ) {
           stillGuarded = true;
           break;
         }
@@ -7214,6 +7376,45 @@ export function generateDungeonFloor(
     const tightenVaultGuards = useFloorProfile;
     const vaultStaticPoiMask = buildActiveStaticPoiMask();
     const vaultRequiredOptionalTargets = collectRequiredOptionalTargets(true, false, false);
+    const evaluateInRoomVaultGuard = (
+      room: Pick<Room, 'x' | 'y' | 'width' | 'height'>,
+      vaultPos: Point,
+      existingSafeDist: Int32Array | null,
+    ): { readonly guarded: boolean; readonly safeDist: Int32Array | null } => {
+      const vaultRef = { pos: vaultPos, alertRadius: VAULT_ALERT_RADIUS };
+      if (
+        !encounters.some((e) =>
+          isAlertableInRoomVaultGuard(e, e.pos, room, vaultRef),
+        )
+      ) {
+        return { guarded: false, safeDist: existingSafeDist };
+      }
+      const safeDist =
+        existingSafeDist ??
+        computeGridDistances(
+          tiles,
+          width,
+          height,
+          vaultPos,
+          maxVaultAlertWalkDist,
+          tileCode,
+          vaultStaticPoiMask,
+        );
+      return {
+        guarded: encounters.some((e) =>
+          isAlertableInRoomVaultGuard(
+            e,
+            e.pos,
+            room,
+            vaultRef,
+            safeDist,
+            width,
+            maxVaultAlertWalkDist,
+          ),
+        ),
+        safeDist,
+      };
+    };
 
     interface VaultCandidate {
       readonly room: MutableRoom;
@@ -7224,6 +7425,7 @@ export function generateDungeonFloor(
       readonly hasSanctuary: boolean;
       readonly isStrictlyOptional: boolean;
       readonly hasEncounter: boolean;
+      readonly hasRoomEncounter: boolean;
       readonly isAdjacentToSpawn: boolean;
       readonly isBossAdjacent: boolean;
       readonly realDegree: number;
@@ -7309,7 +7511,7 @@ export function generateDungeonFloor(
       const isStrictlyOptional =
         !hasSanctuary &&
         isStrictlyOptionalSideChamber(room, vaultRequiredOptionalTargets);
-      const hasEncounter = encounters.some(
+      const hasRoomEncounter = encounters.some(
         (e) => !e.resolved && pointInRoom(e.pos, room),
       );
       const isAdjacentToSpawn = spawnAdjacentIds.includes(room.id);
@@ -7329,6 +7531,7 @@ export function generateDungeonFloor(
           enc !== undefined &&
           !enc.resolved &&
           enc.tier !== 'boss' &&
+          (profile === null || enc.aiState === 'idle') &&
           !pointInRoom(enc.pos, room) &&
           manhattan(enc.pos, candidatePos) <= VAULT_ALERT_RADIUS
         ) {
@@ -7382,6 +7585,17 @@ export function generateDungeonFloor(
         }
       }
 
+      let hasEncounter = hasRoomEncounter;
+      if (profile !== null) {
+        const evalRes = evaluateInRoomVaultGuard(
+          room,
+          candidatePos,
+          cachedSafeDistFromVault,
+        );
+        hasEncounter = evalRes.guarded;
+        cachedSafeDistFromVault = evalRes.safeDist;
+      }
+
       const spawnDist = distFromSpawn[room.center.y * width + room.center.x] ?? 0;
 
       candidates.push({
@@ -7393,6 +7607,7 @@ export function generateDungeonFloor(
         hasSanctuary,
         isStrictlyOptional,
         hasEncounter,
+        hasRoomEncounter,
         isAdjacentToSpawn,
         isBossAdjacent,
         realDegree,
@@ -7652,7 +7867,7 @@ export function generateDungeonFloor(
             relocation,
             other.safeFromEnc,
             other.nonDoorway,
-            other.hasEncounter,
+            other.hasRoomEncounter,
           );
           if (rank < 0) {
             continue;
@@ -7666,7 +7881,7 @@ export function generateDungeonFloor(
                     null,
                     other.safeFromEnc,
                     other.nonDoorway,
-                    other.hasEncounter,
+                    other.hasRoomEncounter,
                   );
             if (preRank > preBestOptRank) {
               preBestOptRank = preRank;
@@ -8768,6 +8983,7 @@ export function generateDungeonFloor(
                   enc !== undefined &&
                   !enc.resolved &&
                   enc.tier !== 'boss' &&
+                  (profile === null || enc.aiState === 'idle') &&
                   !pointInRoom(enc.pos, room) &&
                   manhattan(enc.pos, p) <= VAULT_ALERT_RADIUS
                 ) {
@@ -8821,12 +9037,23 @@ export function generateDungeonFloor(
                   }
                 }
               }
+              let altHasEncounter = baseCand.hasEncounter;
+              if (profile !== null) {
+                const altEval = evaluateInRoomVaultGuard(
+                  room,
+                  p,
+                  cachedSafeDistFromAlt,
+                );
+                altHasEncounter = altEval.guarded;
+                cachedSafeDistFromAlt = altEval.safeDist;
+              }
               altCandidates.push({
                 ...baseCand,
                 pos: p,
                 centerFree: p.x === room.center.x && p.y === room.center.y,
                 safeFromEnc: alt.safeFromEnc,
                 nonDoorway: alt.nonDoorway,
+                hasEncounter: altHasEncounter,
                 hasExternalNearbyGuard: hasExtGuard,
                 minExternalGuardWalkDist: minAltExtWalkDist,
                 externalGuards: altExternalGuards,
@@ -9397,13 +9624,34 @@ export function generateDungeonFloor(
             cachedDistFromVault: null,
             cachedSafeDistFromVault: null,
           };
-          const hasPostInRoom = hasAlertableInRoomVaultGuard(
+          const postMaxWalk = vaultAlertRadius + VAULT_ALERT_WALK_SLACK;
+          const hasPostInRoomManhattan = hasAlertableInRoomVaultGuard(
             encounters,
             postNudgeEncPos,
             room,
             interiorPos,
             vaultAlertRadius,
           );
+          const hasPostInRoom =
+            hasPostInRoomManhattan &&
+            hasAlertableInRoomVaultGuard(
+              encounters,
+              postNudgeEncPos,
+              room,
+              interiorPos,
+              vaultAlertRadius,
+              computeGridDistances(
+                tiles,
+                width,
+                height,
+                interiorPos,
+                postMaxWalk,
+                tileCode,
+                vaultStaticPoiMask,
+              ),
+              width,
+              postMaxWalk,
+            );
           if (!hasPostInRoom) {
             const distFromInterior = computeGridDistances(
               tiles,
@@ -11393,11 +11641,6 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
       const maxWalk = vault.alertRadius + VAULT_ALERT_WALK_SLACK;
       const vaultIdx = vault.pos.y * width + vault.pos.x;
       const vaultRoom = outputRooms.find((r) => pointInRoom(vault.pos, r));
-      const inRoomSentinels = countStep10InRoomVaultSentinels(
-        encounters,
-        vaultRoom,
-        vault,
-      );
       // Single initial trap-free BFS (replaces separate `computeGridDistances` + duplicate `refreshVaultChasePaths`).
       const rawEpoch = runBoundedVaultBfs(vaultIdx, maxWalk, -1, false, true, null);
       const rawEntries: {
@@ -11471,6 +11714,28 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
           curFullSafe: baseFull,
         };
       });
+      let inRoomSentinels = 0;
+      if (vaultRoom !== undefined) {
+        let fullDist: Int32Array | undefined;
+        for (const s of sentinels) {
+          if (!s.inRoom) continue;
+          if (fullDist === undefined) {
+            fullDist = new Int32Array(totalTiles).fill(-1);
+          }
+          fullDist[s.encIdx] = s.baseFullSafeWalkDist;
+        }
+        inRoomSentinels =
+          fullDist !== undefined
+            ? countStep10InRoomVaultSentinels(
+                encounters,
+                vaultRoom,
+                vault,
+                fullDist,
+                width,
+                maxWalk,
+              )
+            : 0;
+      }
       vaultChaseContexts.push({
         vaultIdx,
         maxWalk,
