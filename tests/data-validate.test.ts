@@ -5541,4 +5541,11 @@ describe('CodexDataset static validation', () => {
       ),
     ).toBe(true);
   });
+
+  it('[Q10f-5] returns null without TypeError when exported findForbiddenTerm receives Symbol or null-prototype object', () => {
+    expect(findForbiddenTerm(Symbol('x') as unknown as string)).toBeNull();
+    expect(findForbiddenTerm(Object.create(null) as unknown as string)).toBeNull();
+    expect(findForbiddenTerm(null as unknown as string)).toBeNull();
+    expect(findForbiddenTerm(42 as unknown as string)).toBeNull();
+  });
 });

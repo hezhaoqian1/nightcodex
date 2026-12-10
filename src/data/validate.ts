@@ -301,6 +301,9 @@ function buildForbiddenRules(): readonly ForbiddenRule[] {
 const FORBIDDEN_RULES: readonly ForbiddenRule[] = buildForbiddenRules();
 
 export function findForbiddenTerm(text: string): string | null {
+  if (typeof text !== 'string') {
+    return null;
+  }
   for (const rule of FORBIDDEN_RULES) {
     if (rule.pattern.test(text)) {
       return rule.label;

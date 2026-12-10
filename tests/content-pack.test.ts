@@ -5831,4 +5831,103 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(pack.encounters).toHaveLength(1);
     expect(pack.encounters[0]?.encounterId).toBe('enc_q10e_valid');
   });
+
+  it('[Q10f-1] derives defaultStarterSpeciesIds and unlockRules strictly from mapped surviving species/relics (zero dangling refs when mapSpecies/mapRelic throws)', () => {
+    const echoEave = CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!;
+    const otherSpecies = CODEX_DATASET.species.filter((s) => s.id !== 'echo_eave');
+    const throwingEave = {
+      id: echoEave.id,
+      clan: echoEave.clan,
+      get stats(): never {
+        throw new Error('BOOM_EAVE_STATS');
+      },
+    };
+    const bronzeRuler = CODEX_DATASET.relics.find((r) => r.id === 'relic_bronze_ruler')!;
+    const otherRelics = CODEX_DATASET.relics.filter((r) => r.id !== 'relic_bronze_ruler');
+    const throwingRelic = {
+      id: bronzeRuler.id,
+      get benefit(): never {
+        throw new Error('BOOM_RELIC_BENEFIT');
+      },
+    };
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      species: [throwingEave as unknown as typeof echoEave, ...otherSpecies],
+      relics: [throwingRelic as unknown as typeof bronzeRuler, ...otherRelics],
+    });
+    expect(pack.species.some((s) => s.id === 'echo_eave')).toBe(false);
+    expect(pack.relics.some((r) => r.id === 'relic_bronze_ruler')).toBe(false);
+    expect(pack.defaultStarterSpeciesIds ?? []).not.toContain('echo_eave');
+    for (const rule of pack.unlockRules ?? []) {
+      if (rule.reward.kind === 'starter_species') {
+        expect(rule.reward.speciesId).not.toBe('echo_eave');
+      }
+      if (rule.reward.kind === 'starting_relic') {
+        expect(rule.reward.relicId).not.toBe('relic_bronze_ruler');
+      }
+      if (rule.condition.kind === 'bound_species') {
+        expect(rule.condition.speciesId).not.toBe('echo_eave');
+      }
+    }
+    // Malformed relic lacking string id must never throw TypeError in buildContentPack
+    expect(() =>
+      buildContentPack({ ...CODEX_DATASET, relics: [{} as unknown as typeof bronzeRuler] }),
+    ).not.toThrow();
+    // Stateful sp.clan getter must be read once in mapSpecies so mapped.clan and clanSpeciesCounts never diverge
+    let clanReads = 0;
+    const toctouClanSp = {
+      ...echoEave,
+      get clan() {
+        clanReads += 1;
+        return (clanReads === 1 ? 'echo' : 'ember') as typeof echoEave.clan;
+      },
+    };
+    const clanPack = buildContentPack({ ...CODEX_DATASET, species: [toctouClanSp] });
+    expect(clanReads).toBe(1);
+    expect(clanPack.species[0]?.clan).toBe('echo');
+  });
+
+  it('[Q10f-2] isolates throwing array element getters per-index inside collectDenseRecords and collectDenseStrings without wiping valid siblings', () => {
+    const spArr = [CODEX_DATASET.species[0]!, CODEX_DATASET.species[1]!];
+    Object.defineProperty(spArr, 1, {
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_SPECIES_ELEM_1');
+      },
+    });
+    const pack1 = buildContentPack({ ...CODEX_DATASET, species: spArr });
+    expect(pack1.species).toHaveLength(1);
+    expect(pack1.species[0]?.id).toBe(CODEX_DATASET.species[0]!.id);
+
+    // Exercise collectDenseStrings on BOTH species.skillIds AND relic.synergyTags with throwing index-1 getters
+    let skillIdx1Reads = 0;
+    const badSkillIds = ['corrode_spore', 'bad_skill'];
+    Object.defineProperty(badSkillIds, 1, {
+      enumerable: true,
+      get() {
+        skillIdx1Reads += 1;
+        throw new Error('BOOM_SKILL_ID_1');
+      },
+    });
+    let tagIdx1Reads = 0;
+    const badTags = ['corrode', 'burst'];
+    Object.defineProperty(badTags, 1, {
+      enumerable: true,
+      get() {
+        tagIdx1Reads += 1;
+        throw new Error('BOOM_RELIC_TAG_1');
+      },
+    });
+    const pack2 = buildContentPack({
+      ...CODEX_DATASET,
+      species: [{ ...CODEX_DATASET.species[0]!, skillIds: badSkillIds as unknown as typeof CODEX_DATASET.species[0]['skillIds'] }],
+      relics: [{ ...CODEX_DATASET.relics[0]!, synergyTags: badTags }],
+    });
+    expect(skillIdx1Reads).toBeGreaterThanOrEqual(1);
+    expect(tagIdx1Reads).toBeGreaterThanOrEqual(1);
+    expect(pack2.species).toHaveLength(1);
+    expect(pack2.species[0]?.skillIds).toEqual(['corrode_spore']);
+    expect(pack2.relics).toHaveLength(1);
+    expect(pack2.relics[0]?.synergyTags).toEqual(['corrode']);
+  });
 });

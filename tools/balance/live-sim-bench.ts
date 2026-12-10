@@ -1569,12 +1569,14 @@ function resolveValidatedStarterSpeciesIds(
   if (!Array.isArray(starterSpeciesIds)) {
     throw new RangeError('starterSpeciesIds must be an array of 1..3 species IDs.');
   }
-  if (starterSpeciesIds.length < 1 || starterSpeciesIds.length > 3) {
+  const len = starterSpeciesIds.length;
+  if (len < 1 || len > 3) {
     throw new RangeError(
-      `Invalid starterSpeciesIds length: ${String(starterSpeciesIds.length)}. Expected 1..3 species IDs.`,
+      `Invalid starterSpeciesIds length: ${String(len)}. Expected 1..3 species IDs.`,
     );
   }
-  for (let i = 0; i < starterSpeciesIds.length; i += 1) {
+  const validated: string[] = [];
+  for (let i = 0; i < len; i += 1) {
     if (!(i in starterSpeciesIds)) {
       throw new RangeError(`Unknown starter species ID at index ${String(i)}.`);
     }
@@ -1582,8 +1584,9 @@ function resolveValidatedStarterSpeciesIds(
     if (typeof speciesId !== 'string' || !VALID_SPECIES_IDS.has(speciesId)) {
       throw new RangeError(`Unknown starter species ID "${safeFormatValue(speciesId)}".`);
     }
+    validated.push(speciesId);
   }
-  return starterSpeciesIds;
+  return validated;
 }
 
 export function simulateLiveRun(

@@ -2629,146 +2629,177 @@ export function createBatchSimulationAccumulator(
 
   const runHashes: string[] = [];
 
-  const validateRecordOfFiniteNumbers = (val: unknown, label: string): void => {
+  const snapshotRecordOfFiniteNumbers = (
+    val: unknown,
+    label: string,
+  ): readonly (readonly [string, number])[] => {
     if (val === null || typeof val !== 'object' || Array.isArray(val)) {
       throw new RangeError(`Invalid run.${label}: expected a non-null record.`);
     }
+    const entries: (readonly [string, number])[] = [];
     for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
       if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
         throw new RangeError(`Invalid run.${label}[${k}]: ${safeFormatValue(v)}.`);
       }
+      entries.push([k, v]);
     }
+    return entries;
   };
 
   const addRun = (res: RunResult): void => {
     if (res === null || typeof res !== 'object' || Array.isArray(res)) {
       throw new RangeError('Invalid RunResult: expected a non-null object.');
     }
-    if (typeof res.runHash !== 'string') {
-      throw new RangeError(`Invalid run.runHash: ${safeFormatValue(res.runHash)}.`);
+    const runHash = res.runHash;
+    if (typeof runHash !== 'string') {
+      throw new RangeError(`Invalid run.runHash: ${safeFormatValue(runHash)}.`);
     }
-    if (typeof res.cleared !== 'boolean') {
-      throw new RangeError(`Invalid run.cleared: ${safeFormatValue(res.cleared)}.`);
+    const cleared = res.cleared;
+    if (typeof cleared !== 'boolean') {
+      throw new RangeError(`Invalid run.cleared: ${safeFormatValue(cleared)}.`);
     }
-    if (!Number.isSafeInteger(res.floorReached) || res.floorReached < 0) {
-      throw new RangeError(`Invalid run.floorReached: ${safeFormatValue(res.floorReached)}.`);
+    const floorReached = res.floorReached;
+    if (!Number.isSafeInteger(floorReached) || floorReached < 0) {
+      throw new RangeError(`Invalid run.floorReached: ${safeFormatValue(floorReached)}.`);
     }
-    if (res.diedOnFloor !== null && (!Number.isSafeInteger(res.diedOnFloor) || res.diedOnFloor < 1)) {
-      throw new RangeError(`Invalid run.diedOnFloor: ${safeFormatValue(res.diedOnFloor)}.`);
+    const diedOnFloor = res.diedOnFloor;
+    if (diedOnFloor !== null && (!Number.isSafeInteger(diedOnFloor) || diedOnFloor < 1)) {
+      throw new RangeError(`Invalid run.diedOnFloor: ${safeFormatValue(diedOnFloor)}.`);
     }
-    if (!Number.isSafeInteger(res.totalTurns) || res.totalTurns < 0) {
-      throw new RangeError(`Invalid run.totalTurns: ${safeFormatValue(res.totalTurns)}.`);
+    const runTotalTurns = res.totalTurns;
+    if (!Number.isSafeInteger(runTotalTurns) || runTotalTurns < 0) {
+      throw new RangeError(`Invalid run.totalTurns: ${safeFormatValue(runTotalTurns)}.`);
     }
-    if (!Number.isSafeInteger(res.bondAttempts) || res.bondAttempts < 0) {
-      throw new RangeError(`Invalid run.bondAttempts: ${safeFormatValue(res.bondAttempts)}.`);
+    const runBondAttempts = res.bondAttempts;
+    if (!Number.isSafeInteger(runBondAttempts) || runBondAttempts < 0) {
+      throw new RangeError(`Invalid run.bondAttempts: ${safeFormatValue(runBondAttempts)}.`);
     }
-    if (!Number.isSafeInteger(res.bondSuccesses) || res.bondSuccesses < 0) {
-      throw new RangeError(`Invalid run.bondSuccesses: ${safeFormatValue(res.bondSuccesses)}.`);
+    const runBondSuccesses = res.bondSuccesses;
+    if (!Number.isSafeInteger(runBondSuccesses) || runBondSuccesses < 0) {
+      throw new RangeError(`Invalid run.bondSuccesses: ${safeFormatValue(runBondSuccesses)}.`);
     }
-    if (!Array.isArray(res.battles)) {
+    const rawBattles = res.battles;
+    if (!Array.isArray(rawBattles)) {
       throw new RangeError('Invalid run.battles: expected an array.');
     }
-    for (let i = 0; i < res.battles.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(res.battles, i)) {
+    let combatBattleCount = 0;
+    for (let i = 0; i < rawBattles.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawBattles, i)) {
         throw new RangeError(`Invalid run.battles[${String(i)}]: sparse hole.`);
       }
-      const b = res.battles[i];
+      const b = rawBattles[i];
       if (b === null || typeof b !== 'object' || Array.isArray(b)) {
         throw new RangeError(`Invalid run.battles[${String(i)}]: expected battle summary object.`);
       }
+      const outcome = b.outcome;
+      if (outcome !== 'win' && outcome !== 'loss' && outcome !== 'evade') {
+        throw new RangeError(`Invalid run.battles[${String(i)}].outcome: ${safeFormatValue(outcome)}.`);
+      }
+      if (outcome !== 'evade') {
+        combatBattleCount += 1;
+      }
     }
-    if (!Array.isArray(res.startingSpeciesIds)) {
+    const rawStartingSpecies = res.startingSpeciesIds;
+    if (!Array.isArray(rawStartingSpecies)) {
       throw new RangeError('Invalid run.startingSpeciesIds: expected an array.');
     }
-    for (let i = 0; i < res.startingSpeciesIds.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(res.startingSpeciesIds, i) || typeof res.startingSpeciesIds[i] !== 'string') {
+    const startingSpeciesIds: string[] = [];
+    for (let i = 0; i < rawStartingSpecies.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawStartingSpecies, i)) {
         throw new RangeError(`Invalid run.startingSpeciesIds[${String(i)}].`);
       }
+      const spId = rawStartingSpecies[i];
+      if (typeof spId !== 'string') {
+        throw new RangeError(`Invalid run.startingSpeciesIds[${String(i)}].`);
+      }
+      startingSpeciesIds.push(spId);
     }
-    if (!Array.isArray(res.acquiredRelicIds)) {
+    const rawAcquiredRelics = res.acquiredRelicIds;
+    if (!Array.isArray(rawAcquiredRelics)) {
       throw new RangeError('Invalid run.acquiredRelicIds: expected an array.');
     }
-    for (let i = 0; i < res.acquiredRelicIds.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(res.acquiredRelicIds, i) || typeof res.acquiredRelicIds[i] !== 'string') {
+    const acquiredRelicIds: string[] = [];
+    for (let i = 0; i < rawAcquiredRelics.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawAcquiredRelics, i)) {
         throw new RangeError(`Invalid run.acquiredRelicIds[${String(i)}].`);
       }
+      const rId = rawAcquiredRelics[i];
+      if (typeof rId !== 'string') {
+        throw new RangeError(`Invalid run.acquiredRelicIds[${String(i)}].`);
+      }
+      acquiredRelicIds.push(rId);
     }
-    validateRecordOfFiniteNumbers(res.speciesDamageDealt, 'speciesDamageDealt');
-    validateRecordOfFiniteNumbers(res.speciesActiveTurns, 'speciesActiveTurns');
-    validateRecordOfFiniteNumbers(res.skillUseCount, 'skillUseCount');
-    validateRecordOfFiniteNumbers(res.skillDamageDealt, 'skillDamageDealt');
+    const speciesDamageEntries = snapshotRecordOfFiniteNumbers(res.speciesDamageDealt, 'speciesDamageDealt');
+    const speciesActiveTurnEntries = snapshotRecordOfFiniteNumbers(res.speciesActiveTurns, 'speciesActiveTurns');
+    const skillUseEntries = snapshotRecordOfFiniteNumbers(res.skillUseCount, 'skillUseCount');
+    const skillDamageEntries = snapshotRecordOfFiniteNumbers(res.skillDamageDealt, 'skillDamageDealt');
 
     seedCount += 1;
-    runHashes.push(res.runHash);
+    runHashes.push(runHash);
 
-    for (let floor = 1; floor <= Math.min(effectiveMaxFloor, res.floorReached); floor += 1) {
+    for (let floor = 1; floor <= Math.min(effectiveMaxFloor, floorReached); floor += 1) {
       floorEntered.set(floor, (floorEntered.get(floor) ?? 0) + 1);
     }
-    if (res.diedOnFloor !== null) {
-      floorDeaths.set(res.diedOnFloor, (floorDeaths.get(res.diedOnFloor) ?? 0) + 1);
+    if (diedOnFloor !== null) {
+      floorDeaths.set(diedOnFloor, (floorDeaths.get(diedOnFloor) ?? 0) + 1);
     }
 
-    if (res.cleared) {
+    if (cleared) {
       clearedCount += 1;
     }
-    if (res.diedOnFloor !== null && res.diedOnFloor <= 3) {
+    if (diedOnFloor !== null && diedOnFloor <= 3) {
       diedInFirst3Count += 1;
     }
-    if (res.acquiredRelicIds.length > 0) {
+    if (acquiredRelicIds.length > 0) {
       runsWithRelic += 1;
-      if (res.cleared) {
+      if (cleared) {
         clearsWithRelic += 1;
       }
     }
-    totalFloorReached += res.floorReached;
-    totalTurns += res.totalTurns;
-    totalBondAttempts += res.bondAttempts;
-    totalBondSuccesses += res.bondSuccesses;
-    if (res.bondAttempts > 0) {
+    totalFloorReached += floorReached;
+    totalTurns += runTotalTurns;
+    totalBondAttempts += runBondAttempts;
+    totalBondSuccesses += runBondSuccesses;
+    if (runBondAttempts > 0) {
       runsWithBondAttempt += 1;
     }
-    for (const b of res.battles) {
-      if (b.outcome !== 'evade') {
-        totalCombatBattles += 1;
-      }
-    }
+    totalCombatBattles += combatBattleCount;
 
-    const starterSet = new Set(res.startingSpeciesIds);
-    for (const spId of res.startingSpeciesIds) {
+    const starterSet = new Set(startingSpeciesIds);
+    for (const spId of startingSpeciesIds) {
       speciesPicks.set(spId, (speciesPicks.get(spId) ?? 0) + 1);
-      if (res.cleared) {
+      if (cleared) {
         speciesWins.set(spId, (speciesWins.get(spId) ?? 0) + 1);
       }
     }
-    for (const [spId, dmg] of Object.entries(res.speciesDamageDealt)) {
+    for (const [spId, dmg] of speciesDamageEntries) {
       if (starterSet.has(spId)) {
         speciesDmg.set(spId, (speciesDmg.get(spId) ?? 0) + dmg);
       }
     }
-    for (const spId of starterSet) {
-      const activeTurns = readCounterRecord(res.speciesActiveTurns, spId);
-      if (activeTurns > 0) {
+    for (const [spId, activeTurns] of speciesActiveTurnEntries) {
+      if (starterSet.has(spId) && activeTurns > 0) {
         totalStarterOnFieldRuns += 1;
         speciesOnFieldRuns.set(spId, (speciesOnFieldRuns.get(spId) ?? 0) + 1);
         speciesActiveTurnTotal.set(spId, (speciesActiveTurnTotal.get(spId) ?? 0) + activeTurns);
-        if (res.cleared) {
+        if (cleared) {
           totalStarterOnFieldWins += 1;
           speciesOnFieldWins.set(spId, (speciesOnFieldWins.get(spId) ?? 0) + 1);
         }
       }
     }
 
-    for (const rId of res.acquiredRelicIds) {
+    for (const rId of acquiredRelicIds) {
       relicPicks.set(rId, (relicPicks.get(rId) ?? 0) + 1);
-      if (res.cleared) {
+      if (cleared) {
         relicWins.set(rId, (relicWins.get(rId) ?? 0) + 1);
       }
     }
 
-    for (const [skId, cnt] of Object.entries(res.skillUseCount)) {
+    for (const [skId, cnt] of skillUseEntries) {
       skillUses.set(skId, (skillUses.get(skId) ?? 0) + cnt);
     }
-    for (const [skId, dmg] of Object.entries(res.skillDamageDealt)) {
+    for (const [skId, dmg] of skillDamageEntries) {
       skillDmg.set(skId, (skillDmg.get(skId) ?? 0) + dmg);
     }
   };
@@ -3245,37 +3276,64 @@ export function runStandaloneBattleTrace(
     throw new RangeError('Invalid config: expected a non-null plain object.');
   }
   const validSeed = normalizeValidSeed(config.seed, 'config.seed');
-  if (!Number.isInteger(config.floor) || config.floor < 1 || config.floor > MAX_SIM_FLOOR) {
+  const floor = config.floor;
+  if (!Number.isInteger(floor) || floor < 1 || floor > MAX_SIM_FLOOR) {
     throw new RangeError(
-      `Invalid config.floor: ${safeFormatValue(config.floor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+      `Invalid config.floor: ${safeFormatValue(floor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
     );
   }
-  if (
-    !Array.isArray(config.starterSpeciesIds) ||
-    config.starterSpeciesIds.length === 0 ||
-    config.starterSpeciesIds.length > 3
-  ) {
+  const rawStarters = config.starterSpeciesIds;
+  if (!Array.isArray(rawStarters) || rawStarters.length === 0 || rawStarters.length > 3) {
     throw new RangeError('runStandaloneBattleTrace requires starterSpeciesIds as an array of 1..3 species IDs.');
   }
-  for (let i = 0; i < config.starterSpeciesIds.length; i += 1) {
-    if (
-      !(i in config.starterSpeciesIds) ||
-      typeof config.starterSpeciesIds[i] !== 'string' ||
-      config.starterSpeciesIds[i]!.length === 0
-    ) {
+  const starterCount = rawStarters.length;
+  const starterSpeciesIds: string[] = [];
+  for (let i = 0; i < starterCount; i += 1) {
+    if (!(i in rawStarters)) {
       throw new RangeError(`Invalid starterSpeciesIds[${String(i)}]: expected a non-empty string.`);
     }
+    const id = rawStarters[i];
+    if (typeof id !== 'string' || id.length === 0) {
+      throw new RangeError(`Invalid starterSpeciesIds[${String(i)}]: expected a non-empty string.`);
+    }
+    starterSpeciesIds.push(id);
   }
-  if (typeof config.enemySpeciesId !== 'string' || config.enemySpeciesId.length === 0) {
+  const enemySpeciesId = config.enemySpeciesId;
+  if (typeof enemySpeciesId !== 'string' || enemySpeciesId.length === 0) {
     throw new RangeError(`Invalid enemySpeciesId: expected a non-empty string.`);
   }
-  if (!Array.isArray(config.actions) || config.actions.length > 10_000) {
+  const mode = config.mode;
+  if (mode !== 'raw_encounter' && mode !== 'normalized_entry') {
+    throw new RangeError(
+      `Invalid config.mode: ${safeFormatValue(mode)}. Expected 'raw_encounter' or 'normalized_entry'.`,
+    );
+  }
+  const turnOrder = config.turnOrder;
+  if (turnOrder !== undefined && turnOrder !== 'player_first' && turnOrder !== 'spd') {
+    throw new RangeError(
+      `Invalid config.turnOrder: ${safeFormatValue(turnOrder)}. Expected 'player_first' or 'spd'.`,
+    );
+  }
+  const encounterId = config.encounterId;
+  if (encounterId !== undefined && (typeof encounterId !== 'string' || encounterId.length === 0)) {
+    throw new RangeError(
+      `Invalid config.encounterId: ${safeFormatValue(encounterId)}. Expected a non-empty string.`,
+    );
+  }
+  const rawActions = config.actions;
+  if (!Array.isArray(rawActions) || rawActions.length > 10_000) {
     throw new RangeError('Invalid config.actions: expected a dense array of action objects.');
   }
-  for (let i = 0; i < config.actions.length; i += 1) {
-    const act = config.actions[i];
+  const actionCount = rawActions.length;
+  const actions: StandaloneBattleTraceConfig['actions'][number][] = [];
+  for (let i = 0; i < actionCount; i += 1) {
+    if (!(i in rawActions)) {
+      throw new RangeError(
+        `Invalid config.actions[${String(i)}]: expected action type in ('use_skill', 'switch_active', 'attempt_pact').`,
+      );
+    }
+    const act = rawActions[i];
     if (
-      !(i in config.actions) ||
       act === null ||
       typeof act !== 'object' ||
       Array.isArray(act) ||
@@ -3285,12 +3343,13 @@ export function runStandaloneBattleTrace(
         `Invalid config.actions[${String(i)}]: expected action type in ('use_skill', 'switch_active', 'attempt_pact').`,
       );
     }
+    actions.push(act);
   }
 
   const { speciesMap, skillMap } = getDatasetIndex(dataset);
 
   const starterSpecies: SpeciesDef[] = [];
-  for (const id of config.starterSpeciesIds) {
+  for (const id of starterSpeciesIds) {
     const sp = speciesMap.get(id);
     if (sp === undefined) {
       throw new Error(`Unknown starter species ID "${String(id)}" in runStandaloneBattleTrace.`);
@@ -3298,9 +3357,9 @@ export function runStandaloneBattleTrace(
     starterSpecies.push(sp);
   }
 
-  const enemySpecies = speciesMap.get(config.enemySpeciesId);
+  const enemySpecies = speciesMap.get(enemySpeciesId);
   if (enemySpecies === undefined) {
-    throw new Error(`Unknown enemy species ID "${String(config.enemySpeciesId)}" in runStandaloneBattleTrace.`);
+    throw new Error(`Unknown enemy species ID "${String(enemySpeciesId)}" in runStandaloneBattleTrace.`);
   }
 
   const rng = createRng(validSeed);
@@ -3310,22 +3369,22 @@ export function runStandaloneBattleTrace(
   let enemies: CombatUnit[];
   let resolvedEncounterId: string;
 
-  if (config.mode === 'raw_encounter') {
+  if (mode === 'raw_encounter') {
     let encounter =
-      config.encounterId !== undefined
-        ? dataset.encounters.find((e) => e.id === config.encounterId)
+      encounterId !== undefined
+        ? dataset.encounters.find((e) => e.id === encounterId)
         : undefined;
     if (encounter === undefined) {
       encounter = dataset.encounters.find(
         (e) =>
-          e.floorMin <= config.floor &&
-          config.floor <= e.floorMax &&
-          e.enemies.some((slot) => slot.speciesId === config.enemySpeciesId),
+          e.floorMin <= floor &&
+          floor <= e.floorMax &&
+          e.enemies.some((slot) => slot.speciesId === enemySpeciesId),
       );
     }
     if (encounter === undefined) {
       encounter = dataset.encounters.find((e) =>
-        e.enemies.some((slot) => slot.speciesId === config.enemySpeciesId),
+        e.enemies.some((slot) => slot.speciesId === enemySpeciesId),
       );
     }
 
@@ -3359,13 +3418,13 @@ export function runStandaloneBattleTrace(
         enemies.push(enemyUnit);
       }
     } else {
-      resolvedEncounterId = `raw_${config.enemySpeciesId}`;
+      resolvedEncounterId = `raw_${enemySpeciesId}`;
       const fallbackEnemy = createEnemyUnit(0, enemySpecies, 'front', 1.0, 0, relicAgg.hostilityDelta, skillMap);
       fallbackEnemy.charge = 1;
       enemies = [fallbackEnemy];
     }
   } else {
-    resolvedEncounterId = config.encounterId ?? `normalized_${config.enemySpeciesId}`;
+    resolvedEncounterId = encounterId ?? `normalized_${enemySpeciesId}`;
     playerSquad = starterSpecies.map((sp, idx) => {
       const unit = createPlayerUnit(idx, sp, [], skillMap, 0);
       unit.row = idx === 0 ? 'front' : 'back';
@@ -3381,7 +3440,7 @@ export function runStandaloneBattleTrace(
   }
 
   const ctx: BattleContext = {
-    floor: config.floor,
+    floor,
     relicAgg,
     playerSquad,
     activePlayerIndex: 0,
@@ -3399,7 +3458,7 @@ export function runStandaloneBattleTrace(
     bondedSpecies: [],
   };
 
-  if (config.mode === 'raw_encounter') {
+  if (mode === 'raw_encounter') {
     const activeStart = getActivePlayer(ctx);
     if (activeStart !== undefined) {
       triggerPassiveSkills(ctx, activeStart, 'on_enter', ctx.enemies[0], 0);
@@ -3469,7 +3528,7 @@ export function runStandaloneBattleTrace(
   const frames: CanonicalBattleFrame[] = [captureFrame(0)];
   const steps: StandaloneBattleStepRecord[] = [];
 
-  for (const action of config.actions) {
+  for (const action of actions) {
     if (resolvePhase() !== 'battle') {
       break;
     }
@@ -3483,7 +3542,7 @@ export function runStandaloneBattleTrace(
 
     let actionConsumedTurn = false;
     let actionRejectedReason: string | null = null;
-    const useSpdOrder = config.turnOrder === 'spd';
+    const useSpdOrder = turnOrder === 'spd';
 
     const runEnemyList = (enemiesToAct: readonly CombatUnit[]): void => {
       for (const enemy of enemiesToAct) {
@@ -3747,9 +3806,9 @@ export function runStandaloneBattleTrace(
 
   const traceHash = fnv1aHash(
     JSON.stringify({
-      mode: config.mode,
+      mode,
       seed: validSeed,
-      floor: config.floor,
+      floor,
       encounterId: resolvedEncounterId,
       frameHashes: frames.map((f) => f.frameHash),
       steps: steps.map((s) => `${String(s.frame)}:${s.action.type}:${s.actionConsumedTurn ? '1' : '0'}:${s.actionRejectedReason ?? ''}`),
@@ -3757,9 +3816,9 @@ export function runStandaloneBattleTrace(
   );
 
   return {
-    mode: config.mode,
+    mode,
     seed: validSeed,
-    floor: config.floor,
+    floor,
     encounterId: resolvedEncounterId,
     frames,
     steps,

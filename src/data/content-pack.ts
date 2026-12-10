@@ -101,9 +101,14 @@ function collectDenseRecords<T>(arr: readonly T[] | undefined): T[] {
     if (idx >= arr.length) {
       continue;
     }
-    const item = arr[idx];
+    let item: unknown;
+    try {
+      item = arr[idx];
+    } catch {
+      continue;
+    }
     if (isRecord(item)) {
-      result.push(item);
+      result.push(item as T);
     }
   }
   return result;
@@ -124,7 +129,12 @@ function collectDenseStrings(arr: readonly string[] | undefined): string[] {
     if (idx >= arr.length) {
       continue;
     }
-    const item = arr[idx];
+    let item: unknown;
+    try {
+      item = arr[idx];
+    } catch {
+      continue;
+    }
     if (typeof item === 'string') {
       result.push(item);
     }
@@ -197,15 +207,18 @@ function mapBondCondition(condition: BondCondition): PactConditionDef {
 }
 
 function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
+  const rawClan = species.clan;
+  const rawRole = species.role;
+  const rawElement = species.element;
   const safeClan =
-    typeof species.clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_TITLE_ZH, species.clan)
-      ? species.clan
+    typeof rawClan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_TITLE_ZH, rawClan)
+      ? rawClan
       : undefined;
   const safeRole =
-    typeof species.role === 'string' && Object.prototype.hasOwnProperty.call(ROLE_TITLE_ZH, species.role)
-      ? species.role
+    typeof rawRole === 'string' && Object.prototype.hasOwnProperty.call(ROLE_TITLE_ZH, rawRole)
+      ? rawRole
       : undefined;
-  const safeElement = typeof species.element === 'string' ? species.element : '';
+  const safeElement = typeof rawElement === 'string' ? rawElement : '';
   const clanLabel = safeClan !== undefined ? CLAN_TITLE_ZH[safeClan] : '';
   const roleLabel = safeRole !== undefined ? ROLE_TITLE_ZH[safeRole] : '';
   const title = `${clanLabel}·${roleLabel}`;
@@ -227,16 +240,16 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
     ? species.stats
     : { hp: 1, atk: 1, def: 0, spd: 1 };
   const safeId = typeof species.id === 'string' ? species.id : '';
-  const clanToken = typeof species.clan === 'string' ? species.clan : '';
-  const roleToken = typeof species.role === 'string' ? species.role : '';
+  const clanToken = typeof rawClan === 'string' ? rawClan : '';
+  const roleToken = typeof rawRole === 'string' ? rawRole : '';
 
   const mapped: SimSpeciesDef = {
     id: safeId,
     name: typeof species.name === 'string' ? species.name : '',
     title,
     description,
-    element: species.element,
-    clan: species.clan,
+    element: rawElement,
+    clan: rawClan,
     rarity: species.rarity,
     preferredRow: species.preferredRow,
     baseStats: {
@@ -821,7 +834,7 @@ function mapRelic(relic: DataRelicDef): SimRelicDef {
   const downsideEffect: TriggeredEffect = mapRelicModifierToEffect(relic.drawback);
 
   return {
-    id: relic.id,
+    id: typeof relic.id === 'string' ? relic.id : '',
     name: relic.name,
     description: relic.lore,
     category: mapRelicCategory(relic.category),
@@ -1007,7 +1020,7 @@ function selectEncounterSlotsForTier(
 
 function mapEncounters(
   encounters: readonly DataEncounterDef[],
-  species: readonly DataSpeciesDef[],
+  species: readonly Pick<DataSpeciesDef, 'id' | 'rarity'>[],
 ): readonly FloorEncounterEntry[] {
   const rarityById = new Map<string, DataSpeciesDef['rarity']>();
   for (const sp of species) {
@@ -1324,37 +1337,25 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
   const safeRelics = dedupeByFirstId(safeReadCollection<DataRelicDef>(dataset, 'relics'));
   const safeEncounters = dedupeByFirstId(safeReadCollection<DataEncounterDef>(dataset, 'encounters'), true);
 
+  const uniqueSpecies = dedupeByFirstId(safeSpecies);
+  const mappedSpecies = safeMapItems(uniqueSpecies, mapSpecies);
   const speciesIdSet = new Set<string>();
-  const uniqueSpecies: DataSpeciesDef[] = [];
   const clanSpeciesCounts = new Map<string, number>();
-  for (const sp of safeSpecies) {
-    let spId: unknown;
-    let spClan: unknown;
-    try {
-      spId = sp.id;
-      spClan = sp.clan;
-    } catch {
-      continue;
-    }
-    if (typeof spId === 'string' && spId.length > 0) {
-      if (speciesIdSet.has(spId)) {
-        continue;
-      }
-      speciesIdSet.add(spId);
-      if (typeof spClan === 'string') {
-        clanSpeciesCounts.set(spClan, (clanSpeciesCounts.get(spClan) ?? 0) + 1);
+  for (const mapped of mappedSpecies) {
+    if (typeof mapped.id === 'string' && mapped.id.length > 0 && !speciesIdSet.has(mapped.id)) {
+      speciesIdSet.add(mapped.id);
+      if (typeof mapped.clan === 'string') {
+        clanSpeciesCounts.set(mapped.clan, (clanSpeciesCounts.get(mapped.clan) ?? 0) + 1);
       }
     }
-    uniqueSpecies.push(sp);
   }
+  const mappedSkills = safeMapItems(safeSkills, mapSkill);
+  const mappedAffixes = safeMapItems(safeAffixes, mapAffix);
+  const mappedRelics = safeMapItems(safeRelics, mapRelic);
   const relicIdSet = new Set<string>();
-  for (const r of safeRelics) {
-    try {
-      if (typeof r.id === 'string' && r.id.length > 0) {
-        relicIdSet.add(r.id);
-      }
-    } catch {
-      // ignore throwing relic id
+  for (const r of mappedRelics) {
+    if (typeof r.id === 'string' && r.id.length > 0) {
+      relicIdSet.add(r.id);
     }
   }
   const difficultyIdSet = new Set(SANCTUARY_DIFFICULTIES.map((d) => d.id));
@@ -1390,17 +1391,17 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
 
   let mappedEncounters: readonly FloorEncounterEntry[] = [];
   try {
-    mappedEncounters = mapEncounters(safeEncounters, uniqueSpecies);
+    mappedEncounters = mapEncounters(safeEncounters, mappedSpecies);
   } catch {
     mappedEncounters = [];
   }
 
   return {
     version: CONTENT_PACK_VERSION,
-    species: safeMapItems(uniqueSpecies, mapSpecies),
-    skills: safeMapItems(safeSkills, mapSkill),
-    affixes: safeMapItems(safeAffixes, mapAffix),
-    relics: safeMapItems(safeRelics, mapRelic),
+    species: mappedSpecies,
+    skills: mappedSkills,
+    affixes: mappedAffixes,
+    relics: mappedRelics,
     encounters: mappedEncounters,
     ...(validDefaults.length > 0 ? { defaultStarterSpeciesIds: validDefaults } : {}),
     ...(validUnlockRules.length > 0

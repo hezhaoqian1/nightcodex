@@ -2263,5 +2263,147 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
     it('[Q10e-5] rejects empty scenarioIds array [] in runLegacyVsRealParitySuite with RangeError instead of silently running all 7 scenarios', () => {
       expect(() => runLegacyVsRealParitySuite([])).toThrow(RangeError);
     });
+
+    it('[Q10f-3] snapshots and validates RunResult atomically in createBatchSimulationAccumulator.addRun (zero partial mutation on throwing battle.outcome or second-read getter)', () => {
+      const acc = createBatchSimulationAccumulator(CODEX_DATASET, { maxFloor: 5 });
+      const baseRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 1 });
+
+      // 1. Throwing battle.outcome getter must not leave partial seedCount / runHashes mutation
+      const badBattle = Object.defineProperty({}, 'outcome', {
+        enumerable: true,
+        get() {
+          throw new Error('BOOM_OUTCOME');
+        },
+      });
+      expect(() => acc.addRun({ ...baseRun, battles: [badBattle as unknown as typeof baseRun.battles[number]] })).toThrow();
+      expect(acc.count).toBe(0);
+      expect(acc.buildReport().seedCount).toBe(0);
+
+      // 2. Invalid battle.outcome string must throw RangeError with zero partial mutation
+      expect(() =>
+        acc.addRun({
+          ...baseRun,
+          battles: [{ ...baseRun.battles[0]!, outcome: 'bogus_outcome' as unknown as 'win' }],
+        }),
+      ).toThrow(RangeError);
+      expect(acc.count).toBe(0);
+
+      // 3. Second-read throwing getter on speciesDamageDealt must never be read twice (snapshot-once semantics)
+      let dmgReads = 0;
+      const toctouRun = {
+        ...baseRun,
+        get speciesDamageDealt() {
+          dmgReads += 1;
+          if (dmgReads > 1) {
+            throw new Error('BOOM_SECOND_READ');
+          }
+          return baseRun.speciesDamageDealt;
+        },
+      };
+      expect(() => acc.addRun(toctouRun)).not.toThrow();
+      expect(dmgReads).toBe(1);
+      expect(acc.count).toBe(1);
+    });
+
+    it('[Q10f-4] validates config.mode, config.turnOrder, and config.encounterId in runStandaloneBattleTrace with RangeError (no BigInt JSON crash or silent fallback)', () => {
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          encounterId: 1n as unknown as string,
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          encounterId: '',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'totally_invalid_mode' as unknown as 'normalized_entry',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          turnOrder: 'bogus_order' as unknown as 'spd',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      // Single-read TOCTOU snapshot: getter returning valid string on read 1 and BigInt on read 2+ must not crash
+      let encIdReads = 0;
+      const toctouConfig = {
+        seed: 1,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave'] as const,
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry' as const,
+        turnOrder: 'spd' as const,
+        get encounterId() {
+          encIdReads += 1;
+          return (encIdReads === 1 ? 'enc_q10f_ok' : 1n) as unknown as string;
+        },
+        actions: [] as const,
+      };
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, toctouConfig);
+      expect(encIdReads).toBe(1);
+      expect(trace.encounterId).toBe('enc_q10f_ok');
+    });
+
+    it('[Q10f-6] snapshots starterSpeciesIds in a single read in resolveValidatedStarterSpeciesIds (blocks TOCTOU second-read bypass)', () => {
+      let reads = 0;
+      const toctouArr = ['echo_eave'];
+      Object.defineProperty(toctouArr, 0, {
+        enumerable: true,
+        get() {
+          reads += 1;
+          return reads === 1 ? 'echo_eave' : 'NONEXISTENT_SPECIES';
+        },
+      });
+      const res = simulateLiveRun(10001, {
+        maxFloors: 1,
+        maxSteps: 1,
+        starterSpeciesIds: toctouArr,
+      });
+      expect(reads).toBe(1);
+      expect(res.stepsTaken).toBeGreaterThanOrEqual(0);
+
+      // Mutating getter pushing extra entries during iteration must not bypass the 1..3 length bound
+      const growingArr: string[] = ['echo_eave'];
+      Object.defineProperty(growingArr, 0, {
+        enumerable: true,
+        get() {
+          if (growingArr.length < 4) {
+            growingArr.push('corrode_moss', 'ember_candle', 'seal_stele');
+          }
+          return 'echo_eave';
+        },
+      });
+      const res2 = simulateLiveRun(10001, {
+        maxFloors: 1,
+        maxSteps: 1,
+        starterSpeciesIds: growingArr,
+      });
+      expect(res2.stepsTaken).toBeGreaterThanOrEqual(0);
+    });
   });
 });

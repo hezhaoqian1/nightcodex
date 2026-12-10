@@ -507,6 +507,33 @@ function getCachedCanonicalWins(
   return wins;
 }
 
+const noopAffixWinsCache = new Map<string, number>();
+
+function getCachedNoopAffixWins(seedStart: number, count: number): number {
+  const key = `${String(seedStart)}:${String(count)}`;
+  const cached = noopAffixWinsCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const noop = {
+    id: 'affix_noop_cached',
+    name: '平纹',
+    rarity: 'common' as const,
+    statMods: {},
+    bonusTag: 'ref',
+    description: '无效果对照词条。',
+  };
+  const ds: CodexDataset = { ...CODEX_DATASET, affixes: [noop] };
+  let wins = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) {
+      wins += 1;
+    }
+  }
+  noopAffixWinsCache.set(key, wins);
+  return wins;
+}
+
 const singleAffixPooled6kCache = new Map<string, number>();
 
 function getSingleAffixPooled6kWins(affixId: string): number {
@@ -4421,7 +4448,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     };
 
     // 1. All 12 Batch 5D-1 affixes strictly beat noop and keep strictly disjoint C < U < R calibrated power bands on random OOS (N=4000 on 96001 for reduced 72-species/96-relic/126-encounter variance; 72-species noop baseline raises ~1pp so Rare floor is 13.0pp while staying strictly above all Uncommon peers)
-    const randBase = evalAffix5D(null, undefined, 4000);
+    const randBase = getCachedNoopAffixWins(96001, 4000);
     const tierLifts: Record<'common' | 'uncommon' | 'rare', number[]> = { common: [], uncommon: [], rare: [] };
     for (const af of CODEX_DATASET.affixes.slice(72, 84)) {
       const w = evalAffix5D(af.id, undefined, 4000);
@@ -4702,7 +4729,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     };
 
     // 1. All 12 new affixes beat noop, stay inside calibrated strictly-disjoint C < U < R rarity power bands on random OOS (N=4000 for 72-species/126-encounter variance; aligned with Batch 5D-1 Common floor [1.5, 12.0]pp as noop baseline lifts), and all 4 Rares obey <= 32.0% isolated cap
-    const randBase = evalAffix6B(null, undefined, 96001, 4000);
+    const randBase = getCachedNoopAffixWins(96001, 4000);
     const batch6bAffixes = CODEX_DATASET.affixes.slice(84);
     expect(batch6bAffixes).toHaveLength(12);
     const tierLifts6b: Record<'common' | 'uncommon' | 'rare', number[]> = { common: [], uncommon: [], rare: [] };
@@ -5031,7 +5058,16 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(wdRand6k, `R23 P1-R2 / R24 F4 Rare war_drum (${String(wdRand6k)}) >= Uncommon pilgrim_bowl (${String(pbRand6k)}) on pooled N=6000 OOS`).toBeGreaterThanOrEqual(pbRand6k);
     expect(wdRand6k, `R23 P1-1 Rare war_drum (${String(wdRand6k)}) >= Uncommon dew_flask (${String(dfRand6k)}) on pooled N=6000 OOS`).toBeGreaterThanOrEqual(dfRand6k);
 
-    const baseRand6k = cw(510001, 2000) + cw(520001, 2000) + cw(530001, 2000);
+    const brazierAcc = createBatchSimulationAccumulator(CODEX_DATASET, { maxFloor: 5 });
+    let base510k2k = 0;
+    for (let i = 0; i < 16000; i += 1) {
+      const r = simulateRun(CODEX_DATASET, 510001 + i, { maxFloor: 5 });
+      brazierAcc.addRun(r);
+      if (i < 2000 && r.cleared) {
+        base510k2k += 1;
+      }
+    }
+    const baseRand6k = base510k2k + cw(520001, 2000) + cw(530001, 2000);
     const gongRand6k = cw(510001, 2000, { startingRelicIds: ['relic_copper_gong'] }) + cw(520001, 2000, { startingRelicIds: ['relic_copper_gong'] }) + cw(530001, 2000, { startingRelicIds: ['relic_copper_gong'] });
     const clapRand6k = cw(510001, 2000, { startingRelicIds: ['relic_watch_clapper'] }) + cw(520001, 2000, { startingRelicIds: ['relic_watch_clapper'] }) + cw(530001, 2000, { startingRelicIds: ['relic_watch_clapper'] });
     expect(gongRand6k - baseRand6k, `R24 F3 relic_copper_gong pooled N=6000 OOS (${((gongRand6k - baseRand6k) / 60).toFixed(2)}pp) must be >= -3.5pp`).toBeGreaterThanOrEqual(-210);
@@ -5070,7 +5106,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(amber23, `R23 P2-2 Common relic_amber_chime (${String(amber23)}) > classic Echo base (${String(echoBase23)})`).toBeGreaterThan(echoBase23);
 
     // R23 P1-R5: ember_brazier must not become a >+18pp dominant-species outlier on unseen 510001 (N=16000 restores ~253 rare picks across 28 Rares in 84-species / 120-relic pool; asymptotic +16.45pp at N=24k)
-    const brazierRep = runBatchSimulation(CODEX_DATASET, createSeedRange(510001, 16000), { maxFloor: 5 });
+    const brazierRep = brazierAcc.buildReport();
     const brazierStat = brazierRep.speciesStats.find((s) => s.id === 'ember_brazier')!;
     expect(
       brazierStat.winRateDelta,
@@ -5341,7 +5377,6 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   // R31 / R33 Affix Non-Trap Guard: affix_hearth_pulse strictly positive in Common band
   // =========================================================================
   it('enforces R31 affix_hearth_pulse positive Common lift vs noop across 2 unseen windows', () => {
-    const noopAffix = { id: 'noop', name: '无词', rarity: 'common' as const, statMods: {}, description: 'none' };
     const hearthPulse = CODEX_DATASET.affixes.find((a) => a.id === 'affix_hearth_pulse')!;
     const evalWins = (af: typeof hearthPulse, seedStart: number, runs: number): number => {
       const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
@@ -5352,7 +5387,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       return wins;
     };
     for (const seedStart of [96001, 200001] as const) {
-      const baseW = evalWins(noopAffix, seedStart, 4000);
+      const baseW = getCachedNoopAffixWins(seedStart, 4000);
       const hpW = evalWins(hearthPulse, seedStart, 4000);
       const liftPp = (hpW - baseW) / 40;
       expect(hpW, `affix_hearth_pulse (${String(hpW)}) must strictly beat noop (${String(baseW)}) on ${String(seedStart)}`).toBeGreaterThan(baseW);
