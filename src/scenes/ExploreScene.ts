@@ -6024,6 +6024,7 @@ export class ExploreScene extends Phaser.Scene {
   private playerGlideElapsedSec = 0;
   private playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
   private playerGlideLinear = false;
+  private playerGlideChained = false;
   private playerWallBump: { dx: number; dy: number; elapsedSec: number; durationSec: number } | null = null;
   private shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null = null;
   private trapBurst: {
@@ -10611,6 +10612,7 @@ export class ExploreScene extends Phaser.Scene {
         this.playerGlideElapsedSec = 0;
         this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
         this.playerGlideLinear = false;
+        this.playerGlideChained = false;
         this.clearExploreHoverPreview(false);
         this.stageDirty = true;
       }
@@ -12789,6 +12791,7 @@ export class ExploreScene extends Phaser.Scene {
     this.playerGlideElapsedSec = 0;
     this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
     this.playerGlideLinear = false;
+    this.playerGlideChained = false;
     this.playerWallBump = null;
     this.shrineBurst = null;
     this.trapBurst = null;
@@ -13120,8 +13123,18 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private getCurrentPlayerVisualPos(fallback: Point): Point2D {
-    const out = this.scratchPlayerVisualPos;
-    if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
+    const out = this.scratchPlayerVisualPos ?? { x: fallback.x, y: fallback.y };
+    if (this.playerGlideFrom != null && this.playerGlideTo != null) {
+      if (
+        !Number.isFinite(this.playerGlideFrom.x) ||
+        !Number.isFinite(this.playerGlideFrom.y) ||
+        !Number.isFinite(this.playerGlideTo.x) ||
+        !Number.isFinite(this.playerGlideTo.y)
+      ) {
+        out.x = fallback.x;
+        out.y = fallback.y;
+        return out;
+      }
       if (
         !Number.isFinite(this.playerGlideElapsedSec) ||
         !Number.isFinite(this.playerGlideDurationSec) ||
@@ -14767,6 +14780,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideElapsedSec = 0;
       this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
       this.playerGlideLinear = false;
+      this.playerGlideChained = false;
       this.playerWallBump = null;
       this.shrineBurst = null;
       this.trapBurst = null;
@@ -14899,22 +14913,73 @@ export class ExploreScene extends Phaser.Scene {
         !nextHasPendingEliteTrial &&
         manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
       ) {
-        // Chain smoothly from the currently drawn visual position and lock velocity <= 1 / PLAYER_STEP_GLIDE_SEC
-        const curVisual = this.getCurrentPlayerVisualPos(prevState.dungeon.playerPos);
-        const segDist = Math.hypot(
-          nextState.dungeon.playerPos.x - curVisual.x,
-          nextState.dungeon.playerPos.y - curVisual.y,
-        );
-        const glideDurationSec =
-          segDist > 1.001 ? PLAYER_STEP_GLIDE_SEC * segDist : PLAYER_STEP_GLIDE_SEC;
+        const prevPos = prevState.dungeon.playerPos;
+        const nextPos = nextState.dungeon.playerPos;
+        const hasMatchingActiveGlide =
+          this.playerGlideFrom != null &&
+          this.playerGlideTo != null &&
+          samePoint(this.playerGlideTo, prevPos);
+        const rawVisual = hasMatchingActiveGlide
+          ? this.getCurrentPlayerVisualPos(prevPos)
+          : prevPos;
+        const curVisX = Number.isFinite(rawVisual.x) ? rawVisual.x : prevPos.x;
+        const curVisY = Number.isFinite(rawVisual.y) ? rawVisual.y : prevPos.y;
+
+        // Decompose visual offset along/perpendicular to the stepped corridor edge (prevPos -> nextPos)
+        // so corner turns never clip diagonally across walls and rapid multi-taps never accumulate multi-tile lag.
+        const stepDx = nextPos.x - prevPos.x;
+        const stepDy = nextPos.y - prevPos.y;
+        const offsetX = curVisX - prevPos.x;
+        const offsetY = curVisY - prevPos.y;
+        const along = offsetX * stepDx + offsetY * stepDy;
+        const perp = Math.abs(offsetX * stepDy - offsetY * stepDx);
+
+        const isOnCorridorAxis = perp <= 1e-4;
+        const isWithinCurrentEdge = isOnCorridorAxis && along >= -1e-4 && along <= 1 + 1e-4;
+        const canSmoothCollinearHandoff =
+          isOnCorridorAxis &&
+          along < -1e-4 &&
+          along >= -1 - 1e-4 &&
+          this.playerGlideChained !== true;
+
+        let fromX = prevPos.x;
+        let fromY = prevPos.y;
+        let glideDurationSec = PLAYER_STEP_GLIDE_SEC;
+        let nextChained = false;
+
+        if (isWithinCurrentEdge) {
+          fromX = curVisX;
+          fromY = curVisY;
+          glideDurationSec = PLAYER_STEP_GLIDE_SEC;
+          nextChained = false;
+        } else if (canSmoothCollinearHandoff) {
+          fromX = curVisX;
+          fromY = curVisY;
+          const segDist = Math.hypot(nextPos.x - fromX, nextPos.y - fromY);
+          glideDurationSec =
+            segDist > 1.001
+              ? Math.min(PLAYER_STEP_GLIDE_SEC * 2, PLAYER_STEP_GLIDE_SEC * segDist)
+              : PLAYER_STEP_GLIDE_SEC;
+          nextChained = true;
+        } else {
+          // Off-axis corner turn, stale lag > 1 tile behind prevPos, or consecutive rapid-tap burst:
+          // snap glide origin to prevPos so visual token & camera stay strictly <= 1 tile on prevPos -> nextPos
+          // with crisp <= PLAYER_STEP_GLIDE_SEC catch-up and zero diagonal wall clipping.
+          fromX = prevPos.x;
+          fromY = prevPos.y;
+          glideDurationSec = PLAYER_STEP_GLIDE_SEC;
+          nextChained = true;
+        }
+
         const hasHeldDirs = Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0;
         const continuousWalk = hasHeldDirs || this.hasActiveExploreAutoWalk();
         this.playerWallBump = null;
-        this.playerGlideFrom = { x: curVisual.x, y: curVisual.y };
-        this.playerGlideTo = { ...nextState.dungeon.playerPos };
+        this.playerGlideFrom = { x: fromX, y: fromY };
+        this.playerGlideTo = { x: nextPos.x, y: nextPos.y };
         this.playerGlideDurationSec = glideDurationSec;
         this.playerGlideElapsedSec = clamp(glideCarryoverSec, 0, glideDurationSec * 0.5);
         this.playerGlideLinear = continuousWalk;
+        this.playerGlideChained = nextChained;
         if (continuousWalk && glideDurationSec > PLAYER_STEP_GLIDE_SEC + 0.0005) {
           const syncedCooldownSec = Math.max(0.02, glideDurationSec - this.playerGlideElapsedSec);
           if (hasHeldDirs) {
@@ -14960,6 +15025,7 @@ export class ExploreScene extends Phaser.Scene {
         this.playerGlideElapsedSec = 0;
         this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
         this.playerGlideLinear = false;
+        this.playerGlideChained = false;
       }
     }
 
@@ -25794,6 +25860,7 @@ export class ExploreScene extends Phaser.Scene {
     this.playerGlideElapsedSec = 0;
     this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
     this.playerGlideLinear = false;
+    this.playerGlideChained = false;
     this.playerWallBump = null;
     this.shrineBurst = null;
     this.trapBurst = null;
