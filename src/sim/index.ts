@@ -17,6 +17,7 @@ import {
   rollDeterministicAffixes,
   serializeBrokenEnemyUids,
   serializeEnemyAdvantageHitsByUid,
+  serializeHostilityReliefByUid,
   serializeTriggeredOnceKeys,
   syncEnemyRows,
   syncPartyRows,
@@ -5355,6 +5356,7 @@ function enterBattle(
     }
   }
 
+  const enterHostilityReliefByUid = new Map<string, number>();
   // Reset per-battle base shields cleanly before applying battle-start relic & creature-affix hooks.
   if (content !== undefined) {
     const resetMembers = nextParty.members.map((member) => {
@@ -5374,6 +5376,7 @@ function enterBattle(
       relics: state.relics,
       events,
       content,
+      hostilityReliefByUid: enterHostilityReliefByUid,
       ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     });
     nextParty = battleStartHooks.party;
@@ -5409,6 +5412,7 @@ function enterBattle(
       triggeredOnceKeys: enterTriggeredOnceKeys,
       brokenEnemyUids: enterBrokenEnemyUids,
       enemyAdvantageHitsByUid: enterAdvantageHitsByUid,
+      hostilityReliefByUid: enterHostilityReliefByUid,
       ...(enterBossHpFloor !== undefined ? { bossHpFloor: enterBossHpFloor } : {}),
       ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
@@ -5667,6 +5671,10 @@ function enterBattle(
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
   const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
   const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
+  const serializedEnterHostilityRelief = serializeHostilityReliefByUid(
+    enterHostilityReliefByUid,
+    enemies,
+  );
   const battleWithExtras =
     enterShieldBroken ||
     enterAdvantageHits > 0 ||
@@ -5674,6 +5682,7 @@ function enterBattle(
     serializedEnterOnceKeys !== undefined ||
     serializedEnterBrokenUids !== undefined ||
     serializedEnterAdvantageHits !== undefined ||
+    serializedEnterHostilityRelief !== undefined ||
     bossState !== undefined ||
     eliteTrialContext !== undefined
       ? {
@@ -5703,6 +5712,9 @@ function enterBattle(
             : {}),
           ...(serializedEnterAdvantageHits !== undefined
             ? { enemyAdvantageHitsByUid: serializedEnterAdvantageHits }
+            : {}),
+          ...(serializedEnterHostilityRelief !== undefined
+            ? { hostilityReliefByUid: serializedEnterHostilityRelief }
             : {}),
           ...(bossState !== undefined ? { bossState } : {}),
           ...(eliteTrialContext !== undefined

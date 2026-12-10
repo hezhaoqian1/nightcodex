@@ -1084,6 +1084,7 @@ const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'triggeredOnceKeys',
   'brokenEnemyUids',
   'enemyAdvantageHitsByUid',
+  'hostilityReliefByUid',
   'bossState',
   'eliteTrialId',
   'eliteTrialKind',
@@ -5102,6 +5103,48 @@ function isValidEnemyAdvantageHitsByUid(
   return sum === totalAdvantageHits;
 }
 
+const MAX_HOSTILITY_RELIEF_SAVE = 1000;
+
+function isValidHostilityReliefByUid(
+  value: unknown,
+  validatedEnemies: readonly ValidatedCreatureShape[],
+): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.length > MAX_BATTLE_ENEMIES) {
+    return false;
+  }
+  const livingZeroHostilityUids = new Set<string>();
+  for (const enemy of validatedEnemies) {
+    if (enemy.hp > 0 && enemy.hostility === 0) {
+      livingZeroHostilityUids.add(enemy.uid);
+    }
+  }
+  let prev = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      key.length === 0 ||
+      key !== key.trim() ||
+      isUnsafeKey(key) ||
+      !livingZeroHostilityUids.has(key)
+    ) {
+      return false;
+    }
+    if (i > 0 && !(prev < key)) {
+      return false;
+    }
+    prev = key;
+    const credit = value[key];
+    if (!isPositiveSafeInt(credit) || credit > MAX_HOSTILITY_RELIEF_SAVE) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function computeReachableTileMask(
   tiles: readonly string[],
   width: number,
@@ -5802,6 +5845,12 @@ function isValidRunStateShape(
         battle['enemyAdvantageHits'] as number,
         enemyUidSet,
       )
+    ) {
+      return false;
+    }
+    if (
+      battle['hostilityReliefByUid'] !== undefined &&
+      !isValidHostilityReliefByUid(battle['hostilityReliefByUid'], validatedEnemies)
     ) {
       return false;
     }

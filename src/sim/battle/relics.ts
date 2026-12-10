@@ -13,7 +13,14 @@ import type {
   TriggeredEffect,
 } from '../types';
 import { BP_UNIT } from './damage';
+import {
+  applyEnemyHostilityDelta,
+  initHostilityReliefByUid,
+  serializeHostilityReliefByUid,
+} from './hostilityRelief';
 import { evaluateRelicSynergies } from './relicSynergy';
+
+export { applyEnemyHostilityDelta, initHostilityReliefByUid, serializeHostilityReliefByUid };
 import {
   STATUS_CHARGE_LOCK,
   STATUS_WEAKNESS,
@@ -1457,9 +1464,11 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   readonly events: SimEvent[];
   readonly content?: ContentPack;
   readonly relicSynergyMode?: boolean;
+  readonly hostilityReliefByUid?: Map<string, number>;
 }): {
   readonly party: PartyState;
   readonly enemies: readonly CreatureInstance[];
+  readonly hostilityReliefByUid?: Readonly<Record<string, number>>;
 } {
   if (params == null || typeof params !== 'object') {
     return { party: { activeIndex: 0, maxSize: 3, members: [] }, enemies: [] };
@@ -1610,6 +1619,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   });
 
   let enemiesChanged = false;
+  const reliefMap = params.hostilityReliefByUid ?? new Map<string, number>();
   const shouldMutateEnemies =
     profile.battleStartHostilityDelta !== 0 || profile.battleStartStatusesEnemy.length > 0;
   const nextEnemies = shouldMutateEnemies
@@ -1619,14 +1629,12 @@ export function applyBattleStartRelicAndAffixHooks(params: {
         }
         let updatedEnemy = enemy;
         if (profile.battleStartHostilityDelta !== 0) {
-          const safeHostility = clampInt(updatedEnemy.hostility, 0, MAX_HOSTILITY_DELTA, 0);
-          const nextHostility = Math.max(
-            0,
-            Math.min(MAX_HOSTILITY_DELTA, safeHostility + profile.battleStartHostilityDelta),
+          updatedEnemy = applyEnemyHostilityDelta(
+            updatedEnemy,
+            profile.battleStartHostilityDelta,
+            reliefMap,
+            MAX_HOSTILITY_DELTA,
           );
-          if (nextHostility !== safeHostility) {
-            updatedEnemy = { ...updatedEnemy, hostility: nextHostility };
-          }
         }
         for (const st of profile.battleStartStatusesEnemy) {
           const res = addStatusStacks(updatedEnemy, st.statusId, st.stacks, st.duration);
@@ -1648,8 +1656,11 @@ export function applyBattleStartRelicAndAffixHooks(params: {
       })
     : safeEnemies;
 
+  const finalEnemies = enemiesChanged ? nextEnemies : safeEnemies;
+  const serializedRelief = serializeHostilityReliefByUid(reliefMap, finalEnemies);
   return {
     party: partyChanged ? { ...safeParty, members: nextMembers } : safeParty,
-    enemies: enemiesChanged ? nextEnemies : safeEnemies,
+    enemies: finalEnemies,
+    ...(serializedRelief !== undefined ? { hostilityReliefByUid: serializedRelief } : {}),
   };
 }
