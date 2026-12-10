@@ -2684,7 +2684,7 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
     // 6. ExploreScene prewarm + R10 audit invariants
     const sceneSrc = fs.readFileSync(path.resolve(__dirname, '../src/scenes/ExploreScene.ts'), 'utf8');
     expect(sceneSrc).toContain('this.prewarmFloorAssets()');
-    expect(sceneSrc).toMatch(/this\.audio(?:\?)?\.prewarm(?:\?)?\(\)/);
+    expect(sceneSrc).toMatch(/this\.audio(?:\?)?\.prewarm(?:\?\.)?\(\)/);
     expect(sceneSrc).toContain('battleSpotlightCanvas');
     expect(sceneSrc).toContain('gpuWarmupCanvas');
     expect(sceneSrc).toContain("window.addEventListener('contextmenu', this.handleWindowBlur)");
