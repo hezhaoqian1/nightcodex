@@ -11197,6 +11197,14 @@
     text-overflow: ellipsis;
   }
 
+  .nc-basecamp-unlock-strip[data-unlock-count="1"] .nc-basecamp-unlock-pill {
+    max-width: 580px;
+  }
+
+  .nc-basecamp-unlock-strip[data-unlock-count="2"] .nc-basecamp-unlock-pill {
+    max-width: 480px;
+  }
+
   .nc-basecamp-unlock-title {
     flex-shrink: 0;
   }

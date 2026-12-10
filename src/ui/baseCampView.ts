@@ -1038,10 +1038,20 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       continue;
     }
     seenStarterRule.add(id);
+    const curInt = Number.isFinite(ev.current) ? Math.floor(ev.current) : NaN;
+    const tgtInt = Number.isFinite(ev.target) ? Math.floor(ev.target) : NaN;
+    const lockedConditionLabel =
+      Number.isFinite(curInt) &&
+      Number.isFinite(tgtInt) &&
+      tgtInt > 1 &&
+      curInt > 0 &&
+      curInt < tgtInt
+        ? `差：还缺 ${tgtInt - curInt}（需${ev.rule.conditionLabel}）`
+        : `差：${ev.rule.conditionLabel}`;
     starterUnlockRules.push({
       speciesId: id,
       defaultUnlocked: defaultStarterSet.has(id),
-      conditionLabel: ev.unlocked ? '已达标解锁 · 可编入阵容' : `差：${ev.rule.conditionLabel}`,
+      conditionLabel: ev.unlocked ? '已达标解锁 · 可编入阵容' : lockedConditionLabel,
       progressCurrent: ev.current,
       progressTarget: ev.target,
       order: ev.rule.order,
@@ -1262,14 +1272,14 @@ export function createPreviewBaseCampView(): BaseCampView {
         id: 'starter_seal_stele',
         kind: 'starter_species',
         title: '碑印兽',
-        detail: '刻印族·土·普通：开场 22 点厚盾与回合末续盾，补齐四族开局防线选择。',
+        detail: '刻印族·土·普通：开场 22 点厚盾与回合末续盾，稳守前排',
         speciesId: 'seal_stele',
       },
       {
         id: 'relic_start_night_lantern',
         kind: 'starting_relic',
         title: '夜巡竹灯',
-        detail: '开局遗物（普通·行夜）：探索视野 +1、撤退敌意增幅减半，入战初始敌意 +5。',
+        detail: '开局遗物（普通·行夜）：探索视野 +1、撤退敌意增幅减半，入战敌意 +5',
         relicId: 'relic_night_lantern',
       },
     ],

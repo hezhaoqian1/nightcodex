@@ -66,6 +66,8 @@ const HARVEST_PORTRAIT_BATCH_SIZE = 12;
 const MAX_HARVEST_TIMER_BUCKETS = 32;
 const UNLOCK_DING_POST_FLIP_MS = 220;
 const UNLOCK_DETAIL_MAX_CHARS = 18;
+const UNLOCK_DETAIL_MAX_CHARS_PAIR = 25;
+const UNLOCK_DETAIL_MAX_CHARS_SINGLE = 32;
 
 export interface BaseCampHarvestSchedule {
   readonly cardDelaysMs: readonly number[];
@@ -723,9 +725,12 @@ export function formatConciseUnlockDetail(
   let source = trimmed;
   const colonIdx = trimmed.search(/[：:]/);
   if (colonIdx >= 0) {
-    const afterColon = trimmed.slice(colonIdx + 1).trim();
-    if (afterColon.length >= 4) {
-      source = afterColon;
+    const prefix = trimmed.slice(0, colonIdx);
+    if (!/[，,；;。、/｜|]/.test(prefix)) {
+      const afterColon = trimmed.slice(colonIdx + 1).trim();
+      if (afterColon.length >= 4) {
+        source = afterColon;
+      }
     }
   }
   if (source.length <= safeMax) {
@@ -1825,6 +1830,7 @@ export function mountBaseCampOverlay(
       clearElementChildren(unlockStripEl);
     }
     removeClass(unlockStripEl, 'nc-basecamp-unlock-strip--ding');
+    delete unlockStripEl.dataset.unlockCount;
     if (!unlockStripEl.hidden) {
       unlockStripEl.hidden = true;
     }
@@ -2014,6 +2020,13 @@ export function mountBaseCampOverlay(
     const unlockOverflowCount = notices.length - shownNotices.length;
     unlockTotalCount = notices.length;
     unlockStripEl.hidden = shownNotices.length === 0;
+    unlockStripEl.dataset.unlockCount = String(shownNotices.length);
+    const detailMaxChars =
+      shownNotices.length <= 1
+        ? UNLOCK_DETAIL_MAX_CHARS_SINGLE
+        : shownNotices.length === 2
+          ? UNLOCK_DETAIL_MAX_CHARS_PAIR
+          : UNLOCK_DETAIL_MAX_CHARS;
     for (let i = 0; i < shownNotices.length; i += 1) {
       const notice = shownNotices[i]!;
       const safeKind =
@@ -2034,7 +2047,7 @@ export function mountBaseCampOverlay(
       pill.title = fullDetail.length > 0 ? `${displayTitle}：${fullDetail}` : displayTitle;
       pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', displayTitle));
       if (fullDetail.length > 0) {
-        const conciseDetail = formatConciseUnlockDetail(fullDetail);
+        const conciseDetail = formatConciseUnlockDetail(fullDetail, detailMaxChars);
         pill.appendChild(createEl('span', 'nc-basecamp-unlock-detail', conciseDetail));
       }
       unlockPills.push(pill);
