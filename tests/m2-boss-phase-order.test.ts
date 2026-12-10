@@ -1565,4 +1565,119 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
     expect(fc12B).toBeDefined();
     expect(fc12B!.estimatedNetDamage).toBe(actualLoss12B);
   });
+
+  it('13. [Audit b3e4af64 liveAdapter P2-2] skips resolveSimBossPostAction when party wipes so switchForecast never falsely reports interruptsBossCharge: true on gameover', () => {
+    const wait13 = makeSkill({
+      id: 'test_m2c_wait13',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const p0OnHitLock13 = makeSkill({
+      id: 'test_m2c_p0_on_hit_lock13',
+      element: 'earth',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      effects: [
+        { kind: 'damage', power: 10 },
+        { kind: 'apply_status', statusId: 'charge_lock', stacks: 1, target: 'target' },
+      ],
+    });
+    const bossTwoHitWipe13 = makeSkill({
+      id: 'test_m2c_boss_two_hit_wipe13',
+      element: 'wood',
+      trigger: 'on_turn_end',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 15,
+      effects: [
+        { kind: 'damage', power: 15 },
+        { kind: 'damage', power: 250 },
+      ],
+    });
+    const pack13Full = withCustomSkills([wait13, bossTwoHitWipe13, p0OnHitLock13]);
+
+    const p0 = makeUnit({
+      uid: 'p13_front',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'front',
+      hp: 45,
+      maxHp: 120,
+      shield: 0,
+      def: 6,
+      spd: 30,
+      skillIds: [wait13.id, p0OnHitLock13.id],
+    });
+    const p1 = makeUnit({
+      uid: 'p13_bench',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 30,
+      maxHp: 120,
+      shield: 0,
+      def: 6,
+      spd: 25,
+      skillIds: [wait13.id],
+    });
+    const boss13 = makeUnit({
+      uid: 'boss_abyss_13',
+      speciesId: 'corrode_abyss',
+      element: 'wood',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 24,
+      def: 8,
+      spd: 5,
+      skillIds: [wait13.id, bossTwoHitWipe13.id],
+    });
+    const base13 = makeBattleRun({
+      party: [p0, p1],
+      activeIndex: 0,
+      enemies: [boss13],
+      bossState: makeBossState(boss13.uid, {
+        archetypeId: 'f3_abyss',
+        phase: 2,
+        charge: makeCharge({
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          remainingTurns: 2,
+          interruptKinds: ['charge_lock'],
+          backlashDamageBp: 1200,
+        }),
+      }),
+    });
+    const run13: RunState = {
+      ...base13,
+      battle: {
+        ...base13.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss13],
+          p0,
+          base13.battle!.turn,
+          pack13Full,
+          base13.battle!.skillCooldowns,
+          3,
+          [p0, p1],
+        ),
+      },
+    };
+    const after13 = step(run13, { type: 'switch_active', memberIndex: 1 }, pack13Full);
+    expect(after13.phase).toBe('gameover');
+    expect(after13.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(false);
+
+    const vm13 = projectRunStateToViewModel(run13, { content: pack13Full });
+    const fc13 = vm13.party[1]?.switchForecast;
+    expect(fc13).toBeDefined();
+    expect(fc13!.lethalRisk).toBe(true);
+    expect(Boolean(fc13!.interruptsBossCharge)).toBe(false);
+    expect(fc13!.interruptReason).toBeUndefined();
+  });
 });

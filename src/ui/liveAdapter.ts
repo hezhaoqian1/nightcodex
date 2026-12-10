@@ -6837,6 +6837,9 @@ function simulateUnitSwitchIncoming(
 
     let bossChargeConsumed = false;
     const resolveSimBossPostAction = (): void => {
+      if (!partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+        return;
+      }
       const bs = battle.bossState;
       if (!isRecord(bs)) {
         return;
