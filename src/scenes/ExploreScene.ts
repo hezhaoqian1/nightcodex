@@ -12939,7 +12939,17 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
           }
-          const bindDelayMs = this.reducedMotion ? 160 : 440;
+          const compactBossUltOutro =
+            this.reducedStimulus &&
+            !this.reducedMotion &&
+            nextEvents.some(
+              (ev) =>
+                ev != null &&
+                ev.type === 'boss_ultimate_unleashed' &&
+                typeof ev.ultimateId === 'string' &&
+                ev.ultimateId.length > 0,
+            );
+          const bindDelayMs = this.reducedMotion || compactBossUltOutro ? 160 : 440;
           this.boundOutroConvergeRemainingSec =
             pactSucceeded && hasStagedBindConverge ? bindDelayMs / 1000 : 0;
           this.battleOutroRemainingSec = pactSucceeded
@@ -13479,7 +13489,6 @@ export class ExploreScene extends Phaser.Scene {
           let lastAttackActorId: string | null = null;
           let exchangeBeat = 0;
           let bossUltExactUid: string | null = null;
-          const compactBossUltBindFail = compactBossUltStep;
           const compressBossUltBeats =
             compactBossUltStep &&
             bossUltMaxBeat > 0 &&
@@ -13572,11 +13581,9 @@ export class ExploreScene extends Phaser.Scene {
             let motionDelayMs: number;
             if (battleEv.kind === 'bind_attempt') {
               motionDelayMs = 0;
-            } else if (battleEv.kind === 'bind_success') {
-              motionDelayMs = sawBindAttemptInStep ? (this.reducedMotion ? 160 : 440) : 0;
-            } else if (battleEv.kind === 'bind_fail_rage') {
+            } else if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
               motionDelayMs = sawBindAttemptInStep
-                ? this.reducedMotion || compactBossUltBindFail
+                ? this.reducedMotion || compactBossUltStep
                   ? 160
                   : 440
                 : 0;
@@ -14087,7 +14094,7 @@ export class ExploreScene extends Phaser.Scene {
             } else if (battleEv.kind === 'bind_success' && motionDelayMs > 0) {
               postBindDelayFloorMs = Math.min(
                 620,
-                motionDelayMs + (this.reducedMotion ? 80 : 120),
+                Math.max(postBindDelayFloorMs, motionDelayMs + (this.reducedMotion ? 80 : 120)),
               );
               hitLightBatchIdx = 0;
             } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
@@ -14096,7 +14103,7 @@ export class ExploreScene extends Phaser.Scene {
                 Math.max(
                   postBindDelayFloorMs,
                   motionDelayMs +
-                    (this.reducedMotion ? 100 : compactBossUltBindFail ? 120 : 160),
+                    (this.reducedMotion ? 100 : compactBossUltStep ? 120 : 160),
                 ),
               );
               hitLightBatchIdx = 0;

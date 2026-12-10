@@ -6467,6 +6467,278 @@ describe('Red-Team Audit 7111aad3: ExploreScene [F6D-1] breaker null-safety, [F6
       scene.dispose();
     }
   });
+
+  it('[Audit-3c8df7e6][P1] compacts bind_success symmetrically to 160ms on reducedStimulus boss-ult turns so add hit, boss ult, weakness_add, and unit_fainted stay causally ordered while preserving full, non-ult, and reducedMotion pacing', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=71119' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const ultVisSpy = vi.spyOn(access.bossStageDirector, 'triggerUltimateUnleashed');
+      const elemSfxSpy = vi.spyOn(access.audio, 'playElementalCombatSfx');
+      const battleAudioSpy = vi.spyOn(access.audio, 'playBattleEvent');
+      const cueSpy = vi.spyOn(access.audio, 'playCue');
+      const vfxSpy = vi.spyOn(access.vfx, 'trigger');
+      const defeatSpy = vi.spyOn(access.vfx, 'triggerUnitDefeat');
+      const runBase = createRun(71119, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'ember_candle' }],
+        content: CONTENT_PACK,
+      });
+
+      const bossUnit = makeUnit({
+        instanceId: 'boss_0',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 150,
+        maxHp: 220,
+      });
+      const add1Unit = makeUnit({
+        instanceId: 'add_1',
+        speciesId: 'corrode_newt',
+        name: '蚀螈甲',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        hp: 18,
+        maxHp: 60,
+      });
+      const add2Unit = makeUnit({
+        instanceId: 'add_2',
+        speciesId: 'corrode_newt',
+        name: '蚀螈乙',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        hp: 60,
+        maxHp: 60,
+      });
+      const ally0 = makeUnit({ instanceId: 'a0', element: 'metal', row: 'front', isActive: true, hp: 36 });
+      const ally1 = makeUnit({
+        instanceId: 'a1',
+        speciesId: 'ember_candle',
+        name: '烛烬兽',
+        clan: 'ember',
+        element: 'fire',
+        row: 'back',
+        isActive: false,
+      });
+      const bossStage = {
+        archetypeId: 'f3_abyss' as const,
+        bossName: '渊蚀兽',
+        bossTitle: '渊蚀守坛',
+        clan: 'corrode' as const,
+        element: 'water' as const,
+        hp: 150,
+        maxHp: 220,
+        shield: 0,
+        phase: 1 as const,
+        maxPhases: 2 as const,
+        phaseTitle: '渊潮凝盾',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 20,
+        statuses: [],
+        charge: null,
+        intentSummary: null,
+      };
+
+      const prevBossAddBattle = makeBattleView({
+        isBoss: true,
+        allies: [ally0, ally1],
+        foes: [bossUnit, add1Unit, add2Unit],
+        bossStage,
+      });
+
+      const bindSuccessBossUltBattle = makeBattleView({
+        isBoss: true,
+        allies: [{ ...ally0, hp: 0 }, ally1],
+        foes: [bossUnit, add2Unit],
+        bossStage,
+        recentEvents: [
+          { id: 'sim_67_0', kind: 'bind_attempt', sourceId: null, targetId: 'add_1', value: 80, effectiveness: null, label: '结契 80%' },
+          { id: 'sim_67_1', kind: 'bind_success', sourceId: null, targetId: 'add_1', value: 80, effectiveness: null, label: '结契成功' },
+          { id: 'sim_67_2', kind: 'hit', sourceId: 'add_2', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'sim_67_3', kind: 'hit', sourceId: 'boss_0', targetId: 'a0', value: 28, effectiveness: 'neutral', label: '28' },
+          { id: 'sim_67_4', kind: 'weakness_add', sourceId: null, targetId: 'a0', value: 1, effectiveness: null, label: '虚弱 +1' },
+        ],
+      });
+      const bindSuccessBossUltSimEvents: SimEvent[] = [
+        { type: 'pact_attempted', speciesId: 'corrode_newt', targetUid: 'add_1', chanceBp: 8000 },
+        { type: 'pact_resolved', speciesId: 'corrode_newt', succeeded: true, chanceBp: 8000, enraged: false },
+        { type: 'attack_resolved', actorUid: 'add_2', targetUid: 'a0', skillId: 'corrode_seep', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'abyss_deluge', damage: 28, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'weakness_applied', targetUid: 'a0', stacks: 1, totalWeakness: 1 },
+        { type: 'unit_fainted', uid: 'a0', side: 'player' },
+        {
+          type: 'boss_ultimate_unleashed',
+          bossUid: 'boss_0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 28,
+          targetsHit: 1,
+          phase: 1,
+          targetRow: 'all',
+        },
+      ];
+
+      // 1) reducedStimulus = true, reducedMotion = false:
+      //    bind_attempt(0) < bind_success(160) < add_2 Beat-0 hit(280) <= boss_0 ult(280) == weakness_add(280) < unit_fainted(315)
+      access.reducedMotion = false;
+      access.reducedStimulus = true;
+      access.triggerFeedbackForStep(
+        { ...runBase, tick: 67, phase: 'battle', lastEvents: bindSuccessBossUltSimEvents },
+        { ...access.currentVm, phase: 'battle', battle: bindSuccessBossUltBattle },
+        prevBossAddBattle,
+      );
+
+      const rsBindAttemptMs = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_0')?.[1]?.delayMs ?? 0;
+      const rsBindSuccessMs = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_1')?.[1]?.delayMs ?? -1;
+      const rsBindSuccessAudioSec = battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_1')?.[2] ?? -1;
+      const rsBindSuccessCueSec = cueSpy.mock.calls.find(([cue]) => cue === 'bind-success')?.[1]?.delaySec ?? -1;
+      const rsAdd2HitMs = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_2')?.[1]?.delayMs ?? -1;
+      const rsBossUltHitMs = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_3')?.[1]?.delayMs ?? -1;
+      const rsBossUltBannerMs = ultVisSpy.mock.calls[0]?.[0]?.delayMs ?? -1;
+      const rsBossUltSfxSec = elemSfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate')?.[0]?.delaySec ?? -1;
+      const rsWeaknessMs = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_4')?.[1]?.delayMs ?? -1;
+      const rsWeaknessAudioSec = battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_4')?.[2] ?? -1;
+      const rsWeaknessCueSec = cueSpy.mock.calls.find(([cue]) => cue === 'weakness-add')?.[1]?.delaySec ?? -1;
+      const rsDefeatMs = defeatSpy.mock.calls.find(([uid]) => uid === 'a0')?.[2] ?? -1;
+      const rsDefeatCueSec = cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec ?? -1;
+
+      expect(rsBindAttemptMs, 'bind_attempt VFX fires at 0ms').toBe(0);
+      expect(rsBindSuccessMs, 'compact boss-ult bind_success VFX fires at 160ms').toBe(160);
+      expect(rsBindSuccessAudioSec, 'compact boss-ult bind_success battle SFX fires at 0.16s').toBeCloseTo(0.16, 5);
+      expect(rsBindSuccessCueSec, 'compact boss-ult bind-success cue fires at 0.16s').toBeCloseTo(0.16, 5);
+      expect(rsAdd2HitMs, 'add_2 Beat-0 hit aligns to 280ms floor').toBe(280);
+      expect(rsBossUltHitMs, 'boss_0 ult hit VFX aligns to 280ms').toBe(280);
+      expect(rsBossUltBannerMs, 'boss_0 ult banner aligns to 280ms').toBe(280);
+      expect(rsBossUltSfxSec, 'boss_0 ult SFX aligns to 0.28s').toBeCloseTo(0.28, 5);
+      expect(rsWeaknessMs, 'weakness_add VFX aligns to 280ms').toBe(280);
+      expect(rsWeaknessAudioSec, 'weakness_add battle SFX aligns to 0.28s').toBeCloseTo(0.28, 5);
+      expect(rsWeaknessCueSec, 'weakness-add cue aligns to 0.28s').toBeCloseTo(0.28, 5);
+      expect(rsDefeatMs, 'unit_fainted(a0) VFX fires at 315ms').toBe(315);
+      expect(rsDefeatCueSec, 'unit-defeat SFX fires at 0.315s').toBeCloseTo(0.315, 5);
+      expect(rsBindAttemptMs).toBeLessThan(rsBindSuccessMs);
+      expect(rsBindSuccessMs).toBeLessThan(rsAdd2HitMs);
+      expect(rsAdd2HitMs).toBeLessThanOrEqual(rsBossUltHitMs);
+      expect(rsBossUltHitMs).toBeLessThan(rsDefeatMs);
+      expect(rsWeaknessMs).toBeLessThan(rsDefeatMs);
+      expect(rsBindSuccessCueSec).toBeLessThan(rsBossUltSfxSec);
+      expect(rsWeaknessCueSec).toBeLessThan(rsDefeatCueSec);
+
+      // 2) Full-mode control (reducedStimulus = false, reducedMotion = false):
+      //    bind_success = 440, add_2 / boss ult / weakness_add = 560, unit_fainted = 595
+      ultVisSpy.mockClear();
+      elemSfxSpy.mockClear();
+      battleAudioSpy.mockClear();
+      cueSpy.mockClear();
+      vfxSpy.mockClear();
+      defeatSpy.mockClear();
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+
+      access.triggerFeedbackForStep(
+        { ...runBase, tick: 68, phase: 'battle', lastEvents: bindSuccessBossUltSimEvents },
+        { ...access.currentVm, phase: 'battle', battle: bindSuccessBossUltBattle },
+        prevBossAddBattle,
+      );
+
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_1')?.[1]?.delayMs, 'full-mode bind_success stays 440ms').toBe(440);
+      expect(battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_1')?.[2]).toBeCloseTo(0.44, 5);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_2')?.[1]?.delayMs, 'full-mode add_2 hit stays 560ms').toBe(560);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_3')?.[1]?.delayMs, 'full-mode boss ult hit stays 560ms').toBe(560);
+      expect(ultVisSpy.mock.calls[0]?.[0]?.delayMs, 'full-mode boss ult banner stays 560ms').toBe(560);
+      expect(elemSfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate')?.[0]?.delaySec).toBeCloseTo(0.56, 5);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_4')?.[1]?.delayMs, 'full-mode weakness_add stays 560ms').toBe(560);
+      expect(battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_4')?.[2]).toBeCloseTo(0.56, 5);
+      expect(defeatSpy.mock.calls.find(([uid]) => uid === 'a0')?.[2], 'full-mode unit_fainted stays 595ms').toBe(595);
+      expect(cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec).toBeCloseTo(0.595, 5);
+
+      // 3) Non-boss-ult reducedStimulus control (reducedStimulus = true, reducedMotion = false, no boss_ultimate_unleashed):
+      //    bind_success stays 440ms -> post-bind hits stay 560ms
+      ultVisSpy.mockClear();
+      elemSfxSpy.mockClear();
+      battleAudioSpy.mockClear();
+      cueSpy.mockClear();
+      vfxSpy.mockClear();
+      defeatSpy.mockClear();
+      access.reducedMotion = false;
+      access.reducedStimulus = true;
+
+      const nonUltBindSuccessBattle = makeBattleView({
+        isBoss: true,
+        allies: [ally0, ally1],
+        foes: [bossUnit, add2Unit],
+        bossStage,
+        recentEvents: [
+          { id: 'sim_69_0', kind: 'bind_attempt', sourceId: null, targetId: 'add_1', value: 80, effectiveness: null, label: '结契 80%' },
+          { id: 'sim_69_1', kind: 'bind_success', sourceId: null, targetId: 'add_1', value: 80, effectiveness: null, label: '结契成功' },
+          { id: 'sim_69_2', kind: 'hit', sourceId: 'add_2', targetId: 'a0', value: 8, effectiveness: 'neutral', label: '8' },
+          { id: 'sim_69_3', kind: 'hit', sourceId: 'boss_0', targetId: 'a0', value: 12, effectiveness: 'neutral', label: '12' },
+        ],
+      });
+      const nonUltBindSuccessSimEvents: SimEvent[] = [
+        { type: 'pact_attempted', speciesId: 'corrode_newt', targetUid: 'add_1', chanceBp: 8000 },
+        { type: 'pact_resolved', speciesId: 'corrode_newt', succeeded: true, chanceBp: 8000, enraged: false },
+        { type: 'attack_resolved', actorUid: 'add_2', targetUid: 'a0', skillId: 'corrode_seep', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'corrode_seep', damage: 12, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+      ];
+
+      access.triggerFeedbackForStep(
+        { ...runBase, tick: 69, phase: 'battle', lastEvents: nonUltBindSuccessSimEvents },
+        { ...access.currentVm, phase: 'battle', battle: nonUltBindSuccessBattle },
+        prevBossAddBattle,
+      );
+
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_69_1')?.[1]?.delayMs, 'non-ult reducedStimulus bind_success stays 440ms').toBe(440);
+      expect(battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_69_1')?.[2]).toBeCloseTo(0.44, 5);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_69_2')?.[1]?.delayMs, 'non-ult reducedStimulus add_2 hit stays 560ms').toBe(560);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_69_3')?.[1]?.delayMs, 'non-ult reducedStimulus boss hit stays 560ms').toBe(560);
+
+      // 4) reducedMotion = true control on bind_success boss-ult step:
+      //    bind_success stays 160ms, post-bind floor stays 240ms, unit_fainted stays 275ms
+      ultVisSpy.mockClear();
+      elemSfxSpy.mockClear();
+      battleAudioSpy.mockClear();
+      cueSpy.mockClear();
+      vfxSpy.mockClear();
+      defeatSpy.mockClear();
+      access.reducedMotion = true;
+      access.reducedStimulus = true;
+
+      access.triggerFeedbackForStep(
+        { ...runBase, tick: 70, phase: 'battle', lastEvents: bindSuccessBossUltSimEvents },
+        { ...access.currentVm, phase: 'battle', battle: bindSuccessBossUltBattle },
+        prevBossAddBattle,
+      );
+
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_1')?.[1]?.delayMs, 'reducedMotion bind_success stays 160ms').toBe(160);
+      expect(battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_1')?.[2]).toBeCloseTo(0.16, 5);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_2')?.[1]?.delayMs).toBe(240);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_3')?.[1]?.delayMs).toBe(240);
+      expect(ultVisSpy.mock.calls[0]?.[0]?.delayMs).toBeUndefined();
+      expect(elemSfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate')?.[0]?.delaySec).toBeCloseTo(0.24, 5);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_4')?.[1]?.delayMs).toBe(240);
+      expect(defeatSpy.mock.calls.find(([uid]) => uid === 'a0')?.[2]).toBe(275);
+      expect(cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec).toBeCloseTo(0.275, 5);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
