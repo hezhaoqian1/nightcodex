@@ -2967,4 +2967,52 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud.destroy();
     }
   });
+
+  it('R8 #3 (P2): exposes silent closeMixer() for modal-open synchronization and suppresses onDocumentPointerDown sound when another visible dialog is open', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const onCommitAudioPreferences = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound,
+      onCommitAudioPreferences,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+
+      // 1. closeMixer() closes an open mixer silently while still committing dirty prefs
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onCommitAudioPreferences.mockClear();
+      expect(typeof hud.closeMixer).toBe('function');
+      hud.closeMixer?.();
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(onUiSound).not.toHaveBeenCalled();
+      expect(onCommitAudioPreferences).toHaveBeenCalledTimes(1);
+
+      // 2. If mixer was already open when a blocking modal appeared without hud.update(),
+      //    clicking inside that modal closes mixer WITHOUT firing extra onUiSound('focus')
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      const modal = new FakeElement('div');
+      modal.setAttribute('role', 'dialog');
+      const modalBtn = new FakeElement('button');
+      modal.appendChild(modalBtn);
+      activeDom.host.appendChild(modal);
+
+      onUiSound.mockClear();
+      activeDom.dispatchDocumentPointerDown(modalBtn);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      hud.destroy();
+    }
+  });
 });
