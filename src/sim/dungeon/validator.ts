@@ -688,7 +688,8 @@ export function validateDungeonFloor(
   const allowSanctuaryInSpawn = options?.allowSanctuaryInSpawn === true;
   const requireBossHall = options?.requireBossHall === true;
   const allowTrapOnCriticalPath = options?.allowTrapOnCriticalPath === true;
-  const requireTrapSafeVaultGuard = options?.requireTrapSafeVaultGuard === true;
+  const requireTrapSafeVaultGuard =
+    options?.requireTrapSafeVaultGuard ?? requireBossHall;
 
   // 1. Dimensions, floor metadata, and flat array length checks.
   const widthValid = Number.isInteger(width) && width >= 1;
