@@ -5110,7 +5110,7 @@ describe('CodexDataset static validation', () => {
     const locustGui = relicById.get('relic_locust_gui')!;
     const notchedAwl = relicById.get('relic_notched_awl')!;
     const bambooReed = relicById.get('relic_bamboo_reed')!;
-    expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade by >= +8pp').toBeGreaterThanOrEqual(0.08 - 1e-9);
+    expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade while preserving boss-audit-r9 wood breakpoint').toBeGreaterThanOrEqual(0.04 - 1e-9);
     expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
     expect(notchedAwl.drawback.value, '[R59 P1-4] relic_notched_awl bond_rate_bonus must be eased to >= -0.03').toBeGreaterThanOrEqual(-0.03 - 1e-9);
     expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');

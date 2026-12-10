@@ -1512,14 +1512,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.45,
+      value: 1.4,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.91,
     },
     benefitText:
-      '幽鸣族所有技能及回声引爆伤害提高 45%，把越排连袭、换阵震响与「余音震律」推至收割顶峰',
+      '幽鸣族所有技能及回声引爆伤害提高 40%，把越排连袭、换阵震响与「余音震律」推至收割顶峰',
     drawbackText:
       '孤桐清绝暗耗持者精气，全队最大气血上限降低 9%，幽鸣薄身更须频繁换阵规避集火',
     lore: '断楼梁间悬存的焦尾孤桐古瑟，虽仅余半弦，拨动时清音裂空，专助幽鸣一族疾斩破阵。',
@@ -2288,14 +2288,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       element: 'wood',
-      value: 1.48,
+      value: 1.44,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.93,
     },
     benefitText:
-      '所有木行技能与木行引爆伤害提高 48% 且保留完整过层休整与结契窗口（非木行技能不享受此加成），以跨族木行终极爆发压制土行强敌',
+      '所有木行技能与木行引爆伤害提高 44% 且保留完整过层休整与结契窗口（非木行技能不享受此加成），以跨族木行终极爆发压制土行强敌',
     drawbackText:
       '古槐灵气峻烈折损根基，全队最大气血上限降低 7%，须靠护盾控场与高额木行速杀化解脆身风险',
     lore: '古道残槐树心雕琢而成的苍绿玉圭，木气沛然勃发，催动木行攻势如老根破石。',

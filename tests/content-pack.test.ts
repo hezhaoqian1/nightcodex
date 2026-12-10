@@ -3672,8 +3672,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('0a3bb234');
-    expect(parityDoc).toContain('0a3bb234');
+    expect(balanceDoc).toContain('5019f91e');
+    expect(parityDoc).toContain('5019f91e');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3750,7 +3750,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', '0a3bb234', '27655a82', 'ed35ebe18ec340a5', 'de7654d06bef7652', '7a2798d92ed7f7cb', '632f1dc98804b011'] as const) {
+    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', '5019f91e', '87ace942', '08b65d8dff2bd6f3', '6f9e0501a1534c8f', 'f070e4b4c98a5bfc', '13463a066eecae28'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3829,8 +3829,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('27655a82');
-    expect(parityDoc).toContain('27655a82');
+    expect(balanceDoc).toContain('87ace942');
+    expect(parityDoc).toContain('87ace942');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4491,7 +4491,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Spot-check exact v1.3 integer projections for Batch 8A-Part1 mechanics & vision parity
     expect(liveRelicById.get('relic_locust_gui')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_hit', elementFilter: 'wood', op: { op: 'add_damage_bp', value: 4800 } }],
+      effects: [{ hook: 'on_hit', elementFilter: 'wood', op: { op: 'add_damage_bp', value: 4400 } }],
       downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -700 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
