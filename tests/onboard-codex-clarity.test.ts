@@ -1,0 +1,1397 @@
+/**
+ * W8 Strict RED -> GREEN Verification Suite:
+ * [C] Codex (兽谱) first-night hunt clarity & full boundary / prototype / bounded-scan hardening.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { createRun } from '../src/sim/index';
+import { mountCodexModal } from '../src/ui/codexModal';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import type { CodexEntryView, CodexView } from '../src/ui/viewModel';
+
+const WORKTREE_ROOT = path.resolve(__dirname, '..');
+const SLANG_RE =
+  /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
+const ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
+const FALSE_HP_PACT_CLAIMS = ['压低血量', '压低敌兽血量', '血量压低'] as const;
+
+function assertCleanPlayerCopy(text: string, label: string): void {
+  expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+  expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+  expect(text, `${label} contains English stat abbreviation`).not.toMatch(ENG_STAT_RE);
+  expect(text, `${label} contains Western star ★`).not.toContain('★');
+  expect(text, `${label} leaked undefined`).not.toContain('undefined');
+  expect(text, `${label} leaked Symbol(`).not.toContain('Symbol(');
+  expect(text, `${label} leaked control chars`).not.toMatch(/[\u0000-\u001f\u007f]/);
+  for (const phrase of FALSE_HP_PACT_CLAIMS) {
+    expect(text, `${label} contains false HP pact claim "${phrase}"`).not.toContain(phrase);
+  }
+}
+
+// =============================================================================
+// Instrumented Headless DOM + Canvas2D + localStorage Harness
+// =============================================================================
+
+interface MutationCounters {
+  domWrites: number;
+  canvasDraws: number;
+}
+
+function createTrackedCanvasCtx(counters: MutationCounters): CanvasRenderingContext2D {
+  const noop = (): void => {};
+  return new Proxy(
+    {
+      fillStyle: '',
+      strokeStyle: '',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      font: '12px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+          return () => ({ addColorStop: noop });
+        }
+        if (prop === 'measureText') {
+          return (text: string) => ({ width: text.length * 7 });
+        }
+        if (prop === 'getTransform') {
+          return () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+        }
+        if (
+          prop === 'clearRect' ||
+          prop === 'fillRect' ||
+          prop === 'strokeRect' ||
+          prop === 'fill' ||
+          prop === 'stroke' ||
+          prop === 'fillText' ||
+          prop === 'strokeText'
+        ) {
+          return () => {
+            counters.canvasDraws += 1;
+          };
+        }
+        return noop;
+      },
+      set(target, prop, value) {
+        (target as Record<PropertyKey, unknown>)[prop] = value;
+        return true;
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+}
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: unknown) => void;
+  readonly capture: boolean;
+}
+
+class FakeElement {
+  public readonly tagName: string;
+  public id = '';
+  public hidden = false;
+  public disabled = false;
+  public type = '';
+  public title = '';
+  public value = '';
+  public placeholder = '';
+  public tabIndex = -1;
+  public width = 0;
+  public height = 0;
+  public scrollTop = 0;
+  public scrollHeight = 0;
+  public clientHeight = 0;
+  public isContentEditable = false;
+  public parentNode: FakeElement | null = null;
+  public parentElement: FakeElement | null = null;
+  public readonly style: Record<string, string> = {};
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  public readonly listeners: ListenerEntry[] = [];
+  private _className = '';
+  private _text = '';
+  private readonly counters: MutationCounters;
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, true);
+      }
+    },
+    remove: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, false);
+      }
+    },
+    contains: (token: string): boolean =>
+      this._className.split(/\s+/).filter(Boolean).includes(token),
+    toggle: (token: string, force?: boolean): boolean => {
+      const list = this._className.split(/\s+/).filter(Boolean);
+      const has = list.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) list.push(token);
+      if (!want && has) list.splice(list.indexOf(token), 1);
+      this.className = list.join(' ');
+      return want;
+    },
+  };
+
+  constructor(tagName: string, counters: MutationCounters) {
+    this.tagName = tagName.toUpperCase();
+    this.counters = counters;
+  }
+
+  public get className(): string {
+    return this._className;
+  }
+
+  public set className(value: string) {
+    this._className = value;
+    this.counters.domWrites += 1;
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(value: string) {
+    this._text = value;
+    for (const c of this.children) {
+      c.parentNode = null;
+      c.parentElement = null;
+    }
+    this.children.length = 0;
+    this.counters.domWrites += 1;
+  }
+
+  public get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur === activeHost) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    if (child.parentNode !== null) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    child.parentElement = this;
+    this.children.push(child);
+    this.counters.domWrites += 1;
+    return child;
+  }
+
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+      child.parentElement = null;
+      this.counters.domWrites += 1;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const c of [...this.children]) this.removeChild(c);
+    this._text = '';
+    this.counters.domWrites += 1;
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+    if (name === 'id') this.id = value;
+    this.counters.domWrites += 1;
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+    this.counters.domWrites += 1;
+  }
+
+  public addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    this.listeners.push({ type, listener, capture: Boolean(capture) });
+  }
+
+  public removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    const cap = Boolean(capture);
+    const idx = this.listeners.findIndex(
+      (e) => e.type === type && e.listener === listener && e.capture === cap,
+    );
+    if (idx >= 0) this.listeners.splice(idx, 1);
+  }
+
+  public dispatchEvent(partial: { readonly type: string; readonly target?: FakeElement }): void {
+    const ev = {
+      type: partial.type,
+      target: partial.target ?? this,
+      currentTarget: this,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+    };
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      for (const entry of [...cur.listeners]) {
+        if (entry.type === partial.type) {
+          entry.listener(ev);
+        }
+      }
+      cur = cur.parentNode;
+    }
+  }
+
+  public click(): void {
+    this.dispatchEvent({ type: 'click', target: this });
+  }
+
+  public focus(): void {
+    if (activeDoc) activeDoc.activeElement = this;
+  }
+
+  public blur(): void {
+    if (activeDoc && activeDoc.activeElement === this) activeDoc.activeElement = null;
+  }
+
+  public scrollIntoView(): void {}
+
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    return this.children.some((c) => c.contains(target));
+  }
+
+  public matches(selector: string): boolean {
+    const sel = selector.trim();
+    if (sel === 'button[data-species-id]') {
+      return this.tagName === 'BUTTON' && this.dataset.speciesId !== undefined;
+    }
+    if (sel === 'button[data-filter-kind]') {
+      return this.tagName === 'BUTTON' && this.dataset.filterKind !== undefined;
+    }
+    if (sel === 'button[data-skip-species-id]') {
+      return this.tagName === 'BUTTON' && this.dataset.skipSpeciesId !== undefined;
+    }
+    if (sel === 'button[data-reset-filters]') {
+      return this.tagName === 'BUTTON' && this.dataset.resetFilters !== undefined;
+    }
+    if (sel === 'button[data-toggle-undiscovered]') {
+      return this.tagName === 'BUTTON' && this.dataset.toggleUndiscovered !== undefined;
+    }
+    if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
+    return this.tagName === sel.toUpperCase();
+  }
+
+  public closest(selector: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  public querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    const parts = selector.split(',').map((s) => s.trim());
+    const found: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (parts.some((p) => child.matches(p))) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  public getBoundingClientRect(): {
+    top: number;
+    left: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  } {
+    return { top: 0, left: 0, right: 120, bottom: 40, width: 120, height: 40 };
+  }
+
+  public findAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+
+  public getContext(kind: string): CanvasRenderingContext2D | null {
+    if (this.tagName === 'CANVAS' && kind === '2d') {
+      return createTrackedCanvasCtx(this.counters);
+    }
+    return null;
+  }
+}
+
+interface InstalledDom {
+  readonly host: FakeElement;
+  readonly counters: MutationCounters;
+  readonly storage: Map<string, string>;
+  readonly resetCounters: () => void;
+  readonly restore: () => void;
+}
+
+const DOM_KEYS = [
+  'document',
+  'window',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+  'HTMLInputElement',
+] as const;
+
+let activeHost: FakeElement | null = null;
+let activeDoc: { activeElement: FakeElement | null } | null = null;
+let activeDom: InstalledDom | null = null;
+
+function installFakeDom(initialStorage?: Readonly<Record<string, string>>): InstalledDom {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of DOM_KEYS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  const counters: MutationCounters = { domWrites: 0, canvasDraws: 0 };
+  const host = new FakeElement('div', counters);
+  activeHost = host;
+  const windowListeners: ListenerEntry[] = [];
+  const storage = new Map<string, string>(Object.entries(initialStorage ?? {}));
+
+  const doc = {
+    activeElement: null as FakeElement | null,
+    createElement(tag: string): FakeElement {
+      return new FakeElement(tag, counters);
+    },
+    addEventListener(): void {},
+    removeEventListener(): void {},
+  };
+  activeDoc = doc;
+
+  const localStorageMock = {
+    getItem(key: string): string | null {
+      return storage.has(key) ? (storage.get(key) ?? null) : null;
+    },
+    setItem(key: string, value: string): void {
+      storage.set(key, String(value));
+    },
+    removeItem(key: string): void {
+      storage.delete(key);
+    },
+  };
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    localStorage: localStorageMock,
+    matchMedia: () => ({
+      matches: false,
+      media: '',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener(type: string, listener: (ev: unknown) => void, capture = false): void {
+      windowListeners.push({ type, listener, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, listener: (ev: unknown) => void, capture = false): void {
+      const cap = Boolean(capture);
+      const idx = windowListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === cap,
+      );
+      if (idx >= 0) windowListeners.splice(idx, 1);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'Node', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLInputElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+
+  return {
+    host,
+    counters,
+    storage,
+    resetCounters() {
+      counters.domWrites = 0;
+      counters.canvasDraws = 0;
+    },
+    restore() {
+      activeHost = null;
+      activeDoc = null;
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    },
+  };
+}
+
+function makeSampleEntry(overrides: Partial<CodexEntryView> = {}): CodexEntryView {
+  return {
+    speciesId: 'w8_sample_beast',
+    name: '雾羽兽',
+    clan: 'echo',
+    element: 'metal',
+    discovered: false,
+    boundCount: 0,
+    rarity: 'common',
+    lore: '游弋于夜墟走廊的回声异兽。',
+    signatureAffixes: [],
+    bondHint: null,
+    minFloor: 1,
+    floors: [1, 2],
+    habitatLabel: '第 1–2 层',
+    baseStats: { maxHp: 60, atk: 12, def: 8, spd: 11 },
+    skills: [
+      {
+        id: 'probe_weakness',
+        name: '探隙',
+        trigger: 'active',
+        costTag: '蓄力 1',
+        rowTarget: 'front',
+        description: '对目标施加 2 层虚弱并造成伤害。',
+      },
+    ],
+    playstyleTip: '先手挂弱后结契。',
+    weaknessNote: '惧火行。',
+    ...overrides,
+  };
+}
+
+function makeSampleCodex(overrides: Partial<CodexView> = {}): CodexView {
+  return {
+    totalSpecies: 48,
+    discoveredCount: 1,
+    boundSpeciesCount: 0,
+    completionPct: 0,
+    globalBonusSummary: '兽谱共鸣：结契更多兽种可永久提升下局开局气血/攻/防',
+    nextTarget: null,
+    entries: [makeSampleEntry()],
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  activeDom?.restore();
+  activeDom = null;
+});
+
+// =============================================================================
+// Part A: First-Night Hunt Clarity
+// =============================================================================
+
+describe('W8 Part A: Codex first-night hunt clarity', () => {
+  it('upgrades undiscovered guidance both without and with bondHint (and fallback habitat) with concrete weakness +8% / [P] / permanent resonance copy', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const noHintEntry = makeSampleEntry({
+        speciesId: 'w8_undisc_no_hint',
+        discovered: false,
+        boundCount: 0,
+        habitatLabel: '第 1–2 层',
+        bondHint: null,
+      });
+      const withHintEntry = makeSampleEntry({
+        speciesId: 'w8_undisc_with_hint',
+        discovered: false,
+        boundCount: 0,
+        rarity: 'rare',
+        habitatLabel: '第 3 层·镇守',
+        bondHint: '需先击破护盾\u001f',
+      });
+      const noHabitatEntry = makeSampleEntry({
+        speciesId: 'w8_undisc_no_habitat',
+        discovered: false,
+        boundCount: 0,
+        habitatLabel: '   ',
+        bondHint: null,
+      });
+
+      modal.open(
+        makeSampleCodex({
+          entries: [noHintEntry, withHintEntry, noHabitatEntry],
+        }),
+      );
+
+      // 1. Undiscovered without bondHint
+      const noHintText = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(noHintText).toBe(
+        '建议深入第 1–2 层探查，遭遇后可切挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久入谱并提升下局全局共鸣。',
+      );
+      expect(activeDom.host.findByClass('nc-bond-hint-box')).toBeNull();
+      assertCleanPlayerCopy(noHintText, 'undiscovered without bondHint');
+
+      // 2. Undiscovered with bondHint (control chars sanitized)
+      const hintCard = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === 'w8_undisc_with_hint',
+      )[0]!;
+      hintCard.click();
+      const withHintText = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(withHintText).toBe(
+        '建议深入第 3 层·镇守探查，遭遇后需先满足「需先击破护盾」，再叠高「虚弱」（每层 +8%）按 [P] 结契即可永久入谱并提升下局全局共鸣。',
+      );
+      expect(activeDom.host.findByClass('nc-bond-hint-text')?.textContent).toBe('需先击破护盾');
+      assertCleanPlayerCopy(withHintText, 'undiscovered with bondHint');
+
+      // 3. Undiscovered without habitatLabel -> falls back to 深层夜墟
+      const fallbackCard = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === 'w8_undisc_no_habitat',
+      )[0]!;
+      fallbackCard.click();
+      const fallbackText = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(fallbackText).toBe(
+        '建议深入深层夜墟探查，遭遇后可切挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 结契即可永久入谱并提升下局全局共鸣。',
+      );
+      assertCleanPlayerCopy(fallbackText, 'undiscovered fallback habitat');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('upgrades seen-but-unbound guidance (with/without bondHint) and guide bar fallback summary with permanent resonance & weakness stacking clarity', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const seenNoHint = makeSampleEntry({
+        speciesId: 'w8_seen_no_hint',
+        name: '青苔蚀兽',
+        discovered: true,
+        boundCount: 0,
+        habitatLabel: '第 1 层',
+        minFloor: 1,
+        bondHint: null,
+      });
+      const seenWithHint = makeSampleEntry({
+        speciesId: 'w8_seen_with_hint',
+        name: '幽钟首领',
+        discovered: true,
+        boundCount: 0,
+        rarity: 'boss',
+        habitatLabel: '第 2 层·镇守',
+        minFloor: 2,
+        bondHint: '击破护盾且保持己方满编',
+      });
+
+      modal.open(
+        makeSampleCodex({
+          nextTarget: null,
+          entries: [seenNoHint, seenWithHint],
+        }),
+      );
+
+      // Guide bar seen fallback keeps `第 X 层可遇「...」` prefix and upgrades action cue
+      const guideText = activeDom.host.findByClass('nc-codex-guide-text')?.textContent ?? '';
+      expect(guideText).toBe(
+        '◎ 下一只待契：第 1 层可遇「青苔蚀兽」（曾遭遇未结契，叠虚弱后按 [P] 结契入谱）',
+      );
+      assertCleanPlayerCopy(guideText, 'seen fallback guide text');
+
+      // Seen detail without bondHint
+      const seenNoHintText = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(seenNoHintText).toBe(
+        '已交锋记录档案（出没于第 1 层）；战斗中切出挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 尝试结契即可永久入谱并提升下局全局共鸣。',
+      );
+      assertCleanPlayerCopy(seenNoHintText, 'seen without bondHint');
+
+      // Seen detail with bondHint
+      const bossCard = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === 'w8_seen_with_hint',
+      )[0]!;
+      bossCard.click();
+      const seenWithHintText = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(seenWithHintText).toBe(
+        '已交锋记录档案（出没于第 2 层·镇守）；需先满足「击破护盾且保持己方满编」，战斗中切出挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%），再按 [P] 尝试结契即可永久入谱并提升下局全局共鸣。',
+      );
+      assertCleanPlayerCopy(seenWithHintText, 'seen with bondHint');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('safely falls back when globalBonusSummary is missing, blank, control-char-only, non-string, or Symbol without throwing', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const badSummaries: readonly unknown[] = [
+        undefined,
+        null,
+        '',
+        '   ',
+        '\u001f\u001e\n\t',
+        42,
+        Symbol('global_bonus'),
+      ];
+
+      modal.open(
+        makeSampleCodex({
+          boundSpeciesCount: 3,
+          totalSpecies: 48,
+          globalBonusSummary: badSummaries[0] as string,
+        }),
+      );
+
+      const bonusEl = activeDom.host.findByClass('nc-codex-bonus')!;
+      const expectedFallback = '已结契 3/48 种 · 每种结契永久提升下局共鸣';
+
+      for (const bad of badSummaries) {
+        expect(() =>
+          modal.update(
+            makeSampleCodex({
+              boundSpeciesCount: 3,
+              totalSpecies: 48,
+              globalBonusSummary: bad as string,
+            }),
+          ),
+        ).not.toThrow();
+        expect(bonusEl.textContent).toBe(expectedFallback);
+        expect(bonusEl.title).toBe(expectedFallback);
+        assertCleanPlayerCopy(bonusEl.textContent, 'globalBonusSummary fallback');
+      }
+
+      // Recover cleanly when a real summary arrives
+      modal.update(
+        makeSampleCodex({
+          boundSpeciesCount: 3,
+          totalSpecies: 48,
+          globalBonusSummary: '已收录 3/48 · 开局全属性 +3%',
+        }),
+      );
+      expect(bonusEl.textContent).toBe('已收录 3/48 · 开局全属性 +3%');
+      expect(bonusEl.title).toBe('已收录 3/48 · 开局全属性 +3%');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('integrates cleanly with live createRun + projectRunStateToViewModel across real undiscovered and bound species', () => {
+    activeDom = installFakeDom();
+    const run = createRun(20261210, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+    });
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      modal.open(vm.codex);
+
+      const undiscoveredNoHint = vm.codex.entries.find(
+        (e) => !e.discovered && e.boundCount === 0 && !e.bondHint,
+      );
+      const undiscoveredWithHint = vm.codex.entries.find(
+        (e) => !e.discovered && e.boundCount === 0 && Boolean(e.bondHint),
+      );
+      expect(undiscoveredNoHint).toBeDefined();
+      expect(undiscoveredWithHint).toBeDefined();
+
+      const cardNoHint = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === undiscoveredNoHint!.speciesId,
+      )[0]!;
+      cardNoHint.click();
+      const textNoHint = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(textNoHint).toContain('虚弱');
+      expect(textNoHint).toContain('+8%');
+      expect(textNoHint).toContain('[P]');
+      expect(textNoHint).toContain('永久入谱并提升下局全局共鸣');
+      assertCleanPlayerCopy(textNoHint, 'live undiscovered without bondHint');
+
+      const cardWithHint = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === undiscoveredWithHint!.speciesId,
+      )[0]!;
+      cardWithHint.click();
+      const textWithHint = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(textWithHint).toContain(undiscoveredWithHint!.bondHint!.trim());
+      expect(textWithHint).toContain('虚弱');
+      expect(textWithHint).toContain('+8%');
+      expect(textWithHint).toContain('[P]');
+      expect(textWithHint).toContain('永久入谱并提升下局全局共鸣');
+      assertCleanPlayerCopy(textWithHint, 'live undiscovered with bondHint');
+
+      assertCleanPlayerCopy(activeDom.host.textContent, 'live full Codex modal');
+    } finally {
+      modal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// Part B: Bounded Scans, Sparse DoS, Prototype Isolation, Symbol Safety,
+//         Signature Non-Collision, Value Clamping & Zero-DOM-Write Idempotence
+// =============================================================================
+
+describe('W8 Part B: Codex boundary, prototype, sparse-DoS & signature hardening', () => {
+  it('stays fast and immune to sparse 1e7 arrays and Array.prototype[0] pollution across entries, skills, affixes, floors, and persisted skip list', () => {
+    const hugeSkipped = Array.from({ length: 600 }, (_, i) => `skip_sp_${i}`);
+    activeDom = installFakeDom({
+      'nightcodex.codex_skip.v1': JSON.stringify(hugeSkipped),
+    });
+
+    const protoPoisonEntry = makeSampleEntry({
+      speciesId: 'proto_array_0_poison',
+      name: '原型毒兽',
+      discovered: true,
+    });
+    const protoPoisonSkill = {
+      id: 'probe_weakness',
+      name: '原型毒技',
+      trigger: 'active',
+      description: '施加虚弱',
+    };
+    const protoPoisonAffix = {
+      id: 'proto_affix_0',
+      name: '原型毒词条',
+      summary: '不应渲染',
+      polarity: 'cursed',
+    };
+
+    const sparseSkills = new Array(1e7);
+    sparseSkills[1] = {
+      id: 'safe_skill',
+      name: '清鸣击',
+      trigger: 'active',
+      costTag: '蓄力 1',
+      description: '施加 1 层虚弱。',
+    };
+    const sparseAffixes = new Array(1e7);
+    sparseAffixes[1] = {
+      id: 'safe_affix',
+      name: '澄镜',
+      summary: '稳定增幅',
+      polarity: 'positive',
+    };
+    const sparseFloors = new Array(1e7);
+    sparseFloors[1] = 2;
+
+    const realEntry = makeSampleEntry({
+      speciesId: 'w8_sparse_real',
+      name: '实存夜兽',
+      discovered: true,
+      boundCount: 0,
+      habitatLabel: '第 2 层',
+      minFloor: 2,
+      floors: sparseFloors as unknown as readonly number[],
+      skills: sparseSkills as unknown as CodexEntryView['skills'],
+      signatureAffixes: sparseAffixes as unknown as CodexEntryView['signatureAffixes'],
+    });
+
+    const sparseEntries = new Array(1e7);
+    sparseEntries[2] = realEntry;
+    // Entry beyond MAX_CODEX_ENTRIES (256) must be skipped by bounded scan
+    sparseEntries[300] = makeSampleEntry({
+      speciesId: 'w8_beyond_cap',
+      name: '越界夜兽',
+      discovered: true,
+    });
+
+    const hadProto0 = Object.prototype.hasOwnProperty.call(Array.prototype, 0);
+    const prevProto0 = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+    Object.defineProperty(Array.prototype, 0, {
+      value: protoPoisonEntry,
+      configurable: true,
+      writable: true,
+    });
+
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: true,
+    });
+    try {
+      const startMs = Date.now();
+      modal.open(
+        makeSampleCodex({
+          entries: sparseEntries as unknown as readonly CodexEntryView[],
+        }),
+      );
+      const elapsedMs = Date.now() - startMs;
+      expect(elapsedMs).toBeLessThan(1500);
+
+      const cards = activeDom.host.findAll((el) => el.classList.contains('nc-codex-card'));
+      expect(cards.map((c) => c.dataset.speciesId)).toEqual(['w8_sparse_real']);
+      expect(activeDom.host.textContent).not.toContain('原型毒兽');
+      expect(activeDom.host.textContent).not.toContain('越界夜兽');
+
+      // Now pollute Array.prototype[0] with skill/affix poison and exercise filters + search
+      Object.defineProperty(Array.prototype, 0, {
+        value: protoPoisonSkill,
+        configurable: true,
+        writable: true,
+      });
+      const weaknessBtn = activeDom.host.findByClass('nc-codex-weakness-chip')!;
+      weaknessBtn.click();
+      expect(activeDom.host.textContent).toContain('清鸣击');
+      expect(activeDom.host.textContent).not.toContain('原型毒技');
+
+      Object.defineProperty(Array.prototype, 0, {
+        value: protoPoisonAffix,
+        configurable: true,
+        writable: true,
+      });
+      const floor2Btn = activeDom.host.findAll(
+        (el) => el.dataset.filterKind === 'floor' && el.dataset.filterValue === '2',
+      )[0]!;
+      floor2Btn.click();
+      expect(activeDom.host.textContent).toContain('澄镜');
+      expect(activeDom.host.textContent).not.toContain('原型毒词条');
+
+      // Persisted skip list was bounded at MAX_SKIPPED_SPECIES (256), so index 300 was NOT marked skipped
+      const skipTestEntry = makeSampleEntry({
+        speciesId: 'skip_sp_300',
+        name: '越界暂略测试兽',
+        discovered: false,
+        boundCount: 0,
+        floors: [2],
+        habitatLabel: '第 2 层',
+      });
+      weaknessBtn.click(); // disable weaknessOnly
+      modal.update(makeSampleCodex({ entries: [skipTestEntry] }));
+      const card300 = activeDom.host.findAll((el) => el.dataset.speciesId === 'skip_sp_300')[0]!;
+      expect(card300.classList.contains('nc-codex-card--skipped')).toBe(false);
+    } finally {
+      modal.destroy();
+      if (hadProto0 && prevProto0) {
+        Object.defineProperty(Array.prototype, 0, prevProto0);
+      } else {
+        delete (Array.prototype as unknown as Record<number, unknown>)[0];
+      }
+    }
+  });
+
+  it('isolates prototype-inherited nextTarget, speciesId, bondHint, polarity, rarity, and prevents CSS class injection', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      // 1. Entry with ONLY inherited speciesId must be ignored
+      const inheritedSpeciesEntry = Object.create({
+        speciesId: 'proto_only_species',
+        name: '原型寄生兽',
+        discovered: true,
+        boundCount: 0,
+        clan: 'echo',
+        element: 'metal',
+        rarity: 'boss',
+      }) as CodexEntryView;
+
+      // 2. Entry with own speciesId but prototype-inherited bondHint, discovered, rarity, clan, element
+      const inheritedMetaEntry = Object.assign(
+        Object.create({
+          bondHint: '原型伪条件',
+          discovered: true,
+          rarity: 'boss',
+          clan: 'ember',
+          element: 'fire',
+          lore: '原型伪纪要',
+          playstyleTip: '原型伪玩法',
+          weaknessNote: '原型伪弱点',
+          baseStats: { maxHp: 999, atk: 999, def: 999, spd: 999 },
+        }),
+        {
+          speciesId: 'w8_own_undisc',
+          name: '自有未遇兽',
+          habitatLabel: '第 1 层',
+          boundCount: 0,
+        },
+      ) as CodexEntryView;
+
+      // 3. Discovered entry with prototype-inherited polarity & class-injection polarity / rarity
+      const inheritedAffix = Object.assign(
+        Object.create({
+          polarity: 'cursed',
+          id: 'proto_aff_id',
+          name: '原型词条名',
+          summary: '原型词条摘要',
+        }),
+        {
+          name: '自有词条甲',
+          summary: '安全摘要甲',
+        },
+      );
+      const injectedAffix = {
+        id: 'inj_aff',
+        name: '自有词条乙',
+        summary: '安全摘要乙',
+        polarity: 'positive evil-injected' as unknown as 'positive',
+      };
+      const discoveredAffixEntry = makeSampleEntry({
+        speciesId: 'w8_own_seen_affix',
+        name: '词条检验兽',
+        discovered: true,
+        boundCount: 0,
+        rarity: 'rare evil-rarity-class' as unknown as 'rare',
+        signatureAffixes: [inheritedAffix, injectedAffix],
+      });
+
+      // 4. Codex inheriting nextTarget & globalBonusSummary from prototype
+      const protoCodex = Object.assign(
+        Object.create({
+          nextTarget: {
+            speciesId: 'proto_target',
+            floorLabel: '第 9 层',
+            summary: '原型泄露目标',
+          },
+          globalBonusSummary: '原型泄露共鸣',
+        }),
+        {
+          totalSpecies: 2,
+          discoveredCount: 1,
+          boundSpeciesCount: 0,
+          completionPct: 0,
+          entries: [inheritedSpeciesEntry, inheritedMetaEntry, discoveredAffixEntry],
+        },
+      ) as CodexView;
+
+      modal.open(protoCodex);
+
+      // Inherited speciesId entry must not render
+      const cards = activeDom.host.findAll((el) => el.classList.contains('nc-codex-card'));
+      expect(cards.map((c) => c.dataset.speciesId)).toEqual([
+        'w8_own_seen_affix',
+        'w8_own_undisc',
+      ]);
+
+      // Inherited nextTarget & globalBonusSummary must not leak
+      const guideText = activeDom.host.findByClass('nc-codex-guide-text')?.textContent ?? '';
+      expect(guideText).not.toContain('原型泄露目标');
+      const bonusText = activeDom.host.findByClass('nc-codex-bonus')?.textContent ?? '';
+      expect(bonusText).toBe('已结契 0/2 种 · 每种结契永久提升下局共鸣');
+      expect(bonusText).not.toContain('原型泄露共鸣');
+
+      // Inspect discoveredAffixEntry (selected first because seen tier precedes undiscovered tier)
+      const affixCards = activeDom.host.findAll((el) => el.classList.contains('nc-affix-card'));
+      expect(affixCards.length).toBe(2);
+      for (const ac of affixCards) {
+        expect(ac.className).toBe('nc-affix-card');
+        expect(ac.className).not.toContain('cursed');
+        expect(ac.className).not.toContain('evil-injected');
+      }
+      const polarityBadges = activeDom.host.findAll((el) =>
+        el.classList.contains('nc-affix-polarity'),
+      );
+      expect(polarityBadges.length).toBe(2);
+      for (const pb of polarityBadges) {
+        expect(pb.className).toBe('nc-affix-polarity');
+        expect(pb.textContent).toBe('词条');
+      }
+      // Malformed rarity with space must NOT inject CSS class or render rarity seal
+      expect(activeDom.host.findByClass('nc-codex-card-rarity')).toBeNull();
+      expect(activeDom.host.findAll((el) => el.className.includes('evil-rarity-class'))).toEqual([]);
+
+      // Inspect inheritedMetaEntry: inherited bondHint/discovered/rarity/lore/baseStats must NOT leak
+      const undiscCard = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === 'w8_own_undisc',
+      )[0]!;
+      undiscCard.click();
+      expect(activeDom.host.findByClass('nc-detail-name')?.textContent).toBe('未知之兽');
+      expect(activeDom.host.findByClass('nc-bond-hint-box')).toBeNull();
+      const acqText = activeDom.host.findByClass('nc-codex-acq-text')?.textContent ?? '';
+      expect(acqText).not.toContain('原型伪条件');
+      expect(acqText).toContain('遭遇后可切挂弱夜兽或借破盾遗物叠高「虚弱」（每层 +8%）');
+      expect(activeDom.host.textContent).not.toContain('原型伪纪要');
+      expect(activeDom.host.textContent).not.toContain('原型伪玩法');
+      expect(activeDom.host.textContent).not.toContain('原型伪弱点');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('never throws on Symbol values across every Codex, nextTarget, entry, stat, skill, and affix field', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    const S = Symbol('poison');
+    try {
+      const symbolSpeciesEntry = {
+        speciesId: S,
+        name: S,
+      } as unknown as CodexEntryView;
+
+      const symbolFieldsEntry = {
+        speciesId: 'w8_symbol_safe_entry',
+        name: S,
+        clan: S,
+        element: S,
+        rarity: S,
+        discovered: true,
+        boundCount: S,
+        minFloor: S,
+        floors: [S, 1],
+        habitatLabel: S,
+        bondHint: S,
+        lore: S,
+        playstyleTip: S,
+        weaknessNote: S,
+        baseStats: { maxHp: S, atk: S, def: S, spd: S },
+        skills: [
+          {
+            id: S,
+            name: S,
+            trigger: S,
+            costTag: S,
+            rowTarget: S,
+            description: S,
+          },
+        ],
+        signatureAffixes: [
+          {
+            id: S,
+            name: S,
+            summary: S,
+            polarity: S,
+          },
+        ],
+      } as unknown as CodexEntryView;
+
+      const symbolCodex = {
+        totalSpecies: S,
+        discoveredCount: S,
+        boundSpeciesCount: S,
+        completionPct: S,
+        globalBonusSummary: S,
+        nextTarget: {
+          speciesId: S,
+          floorLabel: S,
+          summary: S,
+        },
+        entries: [symbolSpeciesEntry, symbolFieldsEntry],
+      } as unknown as CodexView;
+
+      expect(() => modal.open(symbolCodex)).not.toThrow();
+      expect(() => modal.update(symbolCodex)).not.toThrow();
+
+      // Exercise search, weakness filter, floor filter, and locate button under Symbol payload
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      searchInput.value = '夜兽';
+      expect(() => searchInput.dispatchEvent({ type: 'input', target: searchInput })).not.toThrow();
+
+      const weaknessBtn = activeDom.host.findByClass('nc-codex-weakness-chip')!;
+      expect(() => weaknessBtn.click()).not.toThrow();
+      expect(() => weaknessBtn.click()).not.toThrow();
+
+      const floor1Btn = activeDom.host.findAll(
+        (el) => el.dataset.filterKind === 'floor' && el.dataset.filterValue === '1',
+      )[0]!;
+      expect(() => floor1Btn.click()).not.toThrow();
+
+      const locateBtn = activeDom.host.findByClass('nc-codex-guide-btn')!;
+      expect(() => locateBtn.click()).not.toThrow();
+
+      assertCleanPlayerCopy(activeDom.host.textContent, 'Symbol payload codex render');
+      expect(activeDom.host.findByClass('nc-detail-name')?.textContent).toBe('夜兽');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('prevents signature and card cacheKey collisions from control chars (\\u001f), colons (:), and pipes (|)', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const baseEntry = makeSampleEntry({
+        speciesId: 'w8_sig_entry',
+        name: '甲|乙',
+        habitatLabel: '丙',
+        discovered: true,
+        boundCount: 0,
+      });
+
+      // 1. Colon collision in nextTarget: floorLabel='第 1 层:甲', summary='乙' vs floorLabel='第 1 层', summary='甲:乙'
+      modal.open(
+        makeSampleCodex({
+          nextTarget: {
+            speciesId: 'w8_sig_entry',
+            floorLabel: '第 1 层:甲',
+            summary: '乙',
+          },
+          entries: [baseEntry],
+        }),
+      );
+      const guideText = activeDom.host.findByClass('nc-codex-guide-text')!;
+      const locateBtn = activeDom.host.findByClass('nc-codex-guide-btn')!;
+      expect(guideText.textContent).toBe('◎ 下一只待契：乙');
+      expect(locateBtn.textContent).toBe('定位（第 1 层:甲）→');
+
+      modal.update(
+        makeSampleCodex({
+          nextTarget: {
+            speciesId: 'w8_sig_entry',
+            floorLabel: '第 1 层',
+            summary: '甲:乙',
+          },
+          entries: [baseEntry],
+        }),
+      );
+      expect(guideText.textContent).toBe('◎ 下一只待契：甲:乙');
+      expect(locateBtn.textContent).toBe('定位（第 1 层）→');
+
+      // 2. Control char \u001f collision in nextTarget
+      modal.update(
+        makeSampleCodex({
+          nextTarget: {
+            speciesId: 'w8_sig_entry',
+            floorLabel: '第 1 层\u001f甲',
+            summary: '乙',
+          },
+          entries: [baseEntry],
+        }),
+      );
+      expect(guideText.textContent).toBe('◎ 下一只待契：乙');
+      expect(locateBtn.textContent).toBe('定位（第 1 层甲）→');
+
+      modal.update(
+        makeSampleCodex({
+          nextTarget: {
+            speciesId: 'w8_sig_entry',
+            floorLabel: '第 1 层',
+            summary: '甲\u001f乙',
+          },
+          entries: [baseEntry],
+        }),
+      );
+      expect(guideText.textContent).toBe('◎ 下一只待契：甲乙');
+      expect(locateBtn.textContent).toBe('定位（第 1 层）→');
+
+      // 3. Pipe collision in card cacheKey: name='甲|乙', habitat='丙' vs name='甲', habitat='乙|丙'
+      const cardBefore = activeDom.host.findByClass('nc-codex-card-name')!;
+      expect(cardBefore.textContent).toBe('甲|乙');
+
+      modal.update(
+        makeSampleCodex({
+          nextTarget: null,
+          entries: [
+            makeSampleEntry({
+              speciesId: 'w8_sig_entry',
+              name: '甲',
+              habitatLabel: '乙|丙',
+              discovered: true,
+              boundCount: 0,
+            }),
+          ],
+        }),
+      );
+      expect(activeDom.host.findByClass('nc-codex-card-name')?.textContent).toBe('甲');
+      expect(activeDom.host.findByClass('nc-detail-pill--floor')?.textContent).toBe('出没 · 乙|丙');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('caps extreme numeric values (1e25) for header counts, boundCount, baseStats, and validates minFloor in 1..99', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const hugeBoundEntry = makeSampleEntry({
+        speciesId: 'w8_huge_bound',
+        name: '巨数结契兽',
+        discovered: true,
+        boundCount: 1e25,
+        habitatLabel: '第 1 层',
+        minFloor: 1,
+        baseStats: { maxHp: 1e25, atk: 1e25, def: 1e25, spd: 1e25 },
+      });
+      const hugeFloorUnboundEntry = makeSampleEntry({
+        speciesId: 'w8_huge_floor_unbound',
+        name: '极层未契兽',
+        discovered: true,
+        boundCount: 0,
+        habitatLabel: '',
+        minFloor: 1e25,
+        floors: [1e25, 100, 0, -2],
+      });
+
+      modal.open(
+        makeSampleCodex({
+          totalSpecies: 1e25,
+          discoveredCount: 1e25,
+          boundSpeciesCount: 1e25,
+          completionPct: 1e25,
+          nextTarget: null,
+          entries: [hugeBoundEntry, hugeFloorUnboundEntry],
+        }),
+      );
+
+      // Header counts capped at MAX_CODEX_COUNT (9999) and completionPct at 100%
+      expect(activeDom.host.findByClass('nc-codex-counts')?.textContent).toContain('9999/9999');
+      expect(activeDom.host.findByClass('nc-codex-counts')?.textContent).not.toContain('1e+25');
+      expect(activeDom.host.textContent).toContain('100%');
+
+      // Detail boundCount capped at 9999 and baseStats capped at MAX_BASE_STAT (99999)
+      expect(activeDom.host.findByClass('nc-detail-pill--bound')?.textContent).toBe('✓ 已结契 ×9999');
+      const statVals = activeDom.host
+        .findAll((el) => el.classList.contains('nc-codex-stat-val'))
+        .map((el) => el.textContent);
+      expect(statVals).toEqual(['99999', '99999', '99999', '99999']);
+
+      // Unbound entry with minFloor: 1e25 (> MAX_CODEX_FLOOR=99) falls back to 深层夜墟
+      const guideText = activeDom.host.findByClass('nc-codex-guide-text')?.textContent ?? '';
+      expect(guideText).toContain('深层夜墟可遇「极层未契兽」');
+      expect(guideText).not.toContain('1e+25');
+
+      // minFloor = 99 (upper valid boundary) is accepted; minFloor = 100 falls back
+      modal.update(
+        makeSampleCodex({
+          totalSpecies: 1,
+          discoveredCount: 1,
+          boundSpeciesCount: 0,
+          completionPct: 0,
+          nextTarget: null,
+          entries: [
+            makeSampleEntry({
+              speciesId: 'w8_floor_99',
+              name: '九十九层兽',
+              discovered: true,
+              boundCount: 0,
+              habitatLabel: '',
+              minFloor: 99,
+              floors: [99],
+            }),
+          ],
+        }),
+      );
+      expect(activeDom.host.findByClass('nc-codex-guide-text')?.textContent).toContain(
+        '第 99 层可遇「九十九层兽」',
+      );
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('performs strictly 0 DOM writes and 0 canvas redraws on repeated update() with identical or structurally equal CodexView', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const codexA = makeSampleCodex({
+        totalSpecies: 2,
+        discoveredCount: 1,
+        boundSpeciesCount: 1,
+        completionPct: 50,
+        nextTarget: {
+          speciesId: 'w8_idle_b',
+          floorLabel: '第 2 层',
+          summary: '第 2 层可寻「未知残薪 · 火行」',
+        },
+        entries: [
+          makeSampleEntry({
+            speciesId: 'w8_idle_a',
+            name: '回声初兽',
+            discovered: true,
+            boundCount: 1,
+          }),
+          makeSampleEntry({
+            speciesId: 'w8_idle_b',
+            name: '残薪隐兽',
+            clan: 'ember',
+            element: 'fire',
+            discovered: false,
+            boundCount: 0,
+            habitatLabel: '第 2 层',
+            minFloor: 2,
+            floors: [2],
+          }),
+        ],
+      });
+
+      modal.open(codexA);
+      expect(activeDom.counters.domWrites).toBeGreaterThan(0);
+      expect(activeDom.counters.canvasDraws).toBeGreaterThan(0);
+
+      activeDom.resetCounters();
+      modal.update(codexA);
+      expect(activeDom.counters.domWrites).toBe(0);
+      expect(activeDom.counters.canvasDraws).toBe(0);
+
+      // Deep-cloned structurally equal snapshot must also trigger 0 DOM writes & 0 canvas redraws
+      const codexClone: CodexView = JSON.parse(JSON.stringify(codexA)) as CodexView;
+      modal.update(codexClone);
+      expect(activeDom.counters.domWrites).toBe(0);
+      expect(activeDom.counters.canvasDraws).toBe(0);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('source guard: codexModal.ts contains zero forbidden terms, slang, false HP pact claims, English stat abbreviations, or Western stars', () => {
+    const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/codexModal.ts'), 'utf8');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toMatch(SLANG_RE);
+    expect(src).not.toMatch(ENG_STAT_RE);
+    expect(src).not.toContain('★');
+    for (const phrase of FALSE_HP_PACT_CLAIMS) {
+      expect(src).not.toContain(phrase);
+    }
+  });
+});
