@@ -817,6 +817,9 @@ const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
     )
     .map((sk) => sk.id),
 );
+const ON_TURN_END_SKILL_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.skills.filter((sk) => sk.trigger === 'on_turn_end').map((sk) => sk.id),
+);
 const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
   const map = new Map<string, number>();
   for (const sk of CONTENT_PACK.skills) {
@@ -13273,30 +13276,81 @@ export class ExploreScene extends Phaser.Scene {
                   if (seenHybridHits > detMeta.baseDamageHitsBeforeDetonate) {
                     if (!detMeta.hasPostDetonateDamage) {
                       tacticalHighlight = 'detonate';
-                    } else if (
-                      seenHybridHits === detMeta.baseDamageHitsBeforeDetonate + 1 &&
-                      prevBattleView !== null
-                    ) {
+                    } else if (seenHybridHits === detMeta.baseDamageHitsBeforeDetonate + 1) {
                       const ownerUid =
                         detMeta.offensiveDetonate.from === 'self'
                           ? battleEv.sourceId
                           : battleEv.targetId;
                       if (ownerUid !== null) {
-                        const preOwner =
-                          prevBattleView.foes.find((u) => u != null && u.instanceId === ownerUid) ??
-                          prevBattleView.allies.find(
-                            (u) => u != null && u.instanceId === ownerUid,
-                          );
-                        if (
-                          preOwner !== undefined &&
-                          Array.isArray(preOwner.statuses) &&
-                          preOwner.statuses.some(
-                            (s) =>
-                              s != null &&
-                              s.id === detMeta.offensiveDetonate!.statusId &&
-                              s.stacks > 0,
-                          )
-                        ) {
+                        const detStatusId = detMeta.offensiveDetonate.statusId;
+                        let detStatusStacks = 0;
+                        if (prevBattleView !== null) {
+                          const preOwner =
+                            prevBattleView.foes.find(
+                              (u) => u != null && u.instanceId === ownerUid,
+                            ) ??
+                            prevBattleView.allies.find(
+                              (u) => u != null && u.instanceId === ownerUid,
+                            );
+                          if (preOwner !== undefined && Array.isArray(preOwner.statuses)) {
+                            for (let sIdx = 0; sIdx < preOwner.statuses.length; sIdx += 1) {
+                              const st = preOwner.statuses[sIdx];
+                              if (st != null && st.id === detStatusId && st.stacks > 0) {
+                                detStatusStacks += Math.floor(st.stacks);
+                              }
+                            }
+                          }
+                        }
+                        if (simIdx > 0) {
+                          const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                          for (let j = 0; j < scanEnd; j += 1) {
+                            const priorEv = state.lastEvents[j];
+                            if (priorEv == null) continue;
+                            if (
+                              priorEv.type === 'boss_phase_changed' &&
+                              priorEv.bossUid === ownerUid &&
+                              detStatusId !== 'ember'
+                            ) {
+                              const prevSimEv = j > 0 ? state.lastEvents[j - 1] : undefined;
+                              const preservedBySameActionInterrupt =
+                                detStatusId === 'vulnerable' &&
+                                prevSimEv != null &&
+                                prevSimEv.type === 'boss_charge_interrupted' &&
+                                prevSimEv.bossUid === ownerUid &&
+                                prevSimEv.vulnerableApplied > 0;
+                              detStatusStacks = preservedBySameActionInterrupt
+                                ? Math.floor(prevSimEv.vulnerableApplied)
+                                : 0;
+                            } else if (
+                              priorEv.type === 'status_applied' &&
+                              priorEv.targetUid === ownerUid &&
+                              priorEv.statusId === detStatusId &&
+                              priorEv.stacks > 0
+                            ) {
+                              detStatusStacks = Math.min(
+                                99,
+                                detStatusStacks + Math.floor(priorEv.stacks),
+                              );
+                            } else if (
+                              priorEv.type === 'status_damage' &&
+                              priorEv.targetUid === ownerUid &&
+                              priorEv.statusId === detStatusId
+                            ) {
+                              detStatusStacks = Math.max(0, detStatusStacks - 1);
+                            } else if (
+                              detStatusId === 'vulnerable' &&
+                              priorEv.type === 'boss_charge_interrupted' &&
+                              priorEv.bossUid === ownerUid &&
+                              priorEv.vulnerableApplied > 0
+                            ) {
+                              detStatusStacks = Math.min(
+                                99,
+                                detStatusStacks + Math.floor(priorEv.vulnerableApplied),
+                              );
+                            }
+                          }
+                        }
+                        if (detStatusStacks > 0) {
                           tacticalHighlight = 'detonate';
                         }
                       }
@@ -13309,27 +13363,86 @@ export class ExploreScene extends Phaser.Scene {
                 battleEv.effectiveness === 'advantage' &&
                 battleEv.targetId !== null
               ) {
-                let hadVulnerableBeforeHit = false;
+                const currBattle = vm.battle ?? feedbackBattle;
+                let vulnStacks = 0;
+                let targetIsAlly = false;
                 if (prevBattleView !== null) {
-                  const preTargetUnit =
-                    prevBattleView.foes.find(
+                  const preFoe = prevBattleView.foes.find(
+                    (u) => u != null && u.instanceId === battleEv.targetId,
+                  );
+                  const preAlly =
+                    preFoe === undefined
+                      ? prevBattleView.allies.find(
+                          (u) => u != null && u.instanceId === battleEv.targetId,
+                        )
+                      : undefined;
+                  targetIsAlly = preAlly !== undefined;
+                  const preTargetUnit = preFoe ?? preAlly;
+                  if (preTargetUnit !== undefined && Array.isArray(preTargetUnit.statuses)) {
+                    for (let sIdx = 0; sIdx < preTargetUnit.statuses.length; sIdx += 1) {
+                      const st = preTargetUnit.statuses[sIdx];
+                      if (st != null && st.id === 'vulnerable' && st.stacks > 0) {
+                        vulnStacks += Math.floor(st.stacks);
+                      }
+                    }
+                  }
+                }
+                if (!targetIsAlly) {
+                  targetIsAlly =
+                    !this.scratchFoeUids.has(battleEv.targetId) &&
+                    currBattle.allies.some(
                       (u) => u != null && u.instanceId === battleEv.targetId,
-                    ) ??
-                    prevBattleView.allies.find(
-                      (u) => u != null && u.instanceId === battleEv.targetId,
-                    );
-                  hadVulnerableBeforeHit =
-                    preTargetUnit !== undefined &&
-                    Array.isArray(preTargetUnit.statuses) &&
-                    preTargetUnit.statuses.some(
-                      (s) => s != null && s.id === 'vulnerable' && s.stacks > 0,
                     );
                 }
+                let sawPlayerEot = false;
+                let sawEnemyEot = false;
+                let appliedPlayerEotDecay = false;
+                let targetSkippedPlayerEotDecay = false;
                 if (simIdx > 0) {
                   const scanEnd = Math.min(simIdx, state.lastEvents.length);
                   for (let j = 0; j < scanEnd; j += 1) {
                     const priorEv = state.lastEvents[j];
                     if (priorEv == null) continue;
+                    if (targetIsAlly) {
+                      const isEnemyEotMarker =
+                        (priorEv.type === 'status_damage' &&
+                          priorEv.statusId === 'corrode' &&
+                          this.scratchFoeUids.has(priorEv.targetUid)) ||
+                        (priorEv.type === 'attack_resolved' &&
+                          this.scratchFoeUids.has(priorEv.actorUid) &&
+                          (ON_TURN_END_SKILL_IDS.has(priorEv.skillId) ||
+                            priorEv.skillId === 'echo_discharge'));
+                      if (isEnemyEotMarker) {
+                        sawEnemyEot = true;
+                        if (!appliedPlayerEotDecay && !targetSkippedPlayerEotDecay) {
+                          vulnStacks = Math.max(0, vulnStacks - 1);
+                          appliedPlayerEotDecay = true;
+                        }
+                      } else if (
+                        !sawEnemyEot &&
+                        ((priorEv.type === 'status_damage' &&
+                          priorEv.statusId === 'corrode' &&
+                          !this.scratchFoeUids.has(priorEv.targetUid)) ||
+                          (priorEv.type === 'attack_resolved' &&
+                            !this.scratchFoeUids.has(priorEv.actorUid) &&
+                            ON_TURN_END_SKILL_IDS.has(priorEv.skillId)))
+                      ) {
+                        sawPlayerEot = true;
+                      } else if (
+                        sawPlayerEot &&
+                        !sawEnemyEot &&
+                        priorEv.type === 'active_switched'
+                      ) {
+                        const promotedMatch =
+                          prevBattleView?.allies[priorEv.toIndex]?.instanceId ===
+                            battleEv.targetId ||
+                          currBattle.allies[priorEv.toIndex]?.instanceId === battleEv.targetId ||
+                          state.party?.members?.[priorEv.toIndex]?.uid === battleEv.targetId;
+                        if (promotedMatch) {
+                          targetSkippedPlayerEotDecay = true;
+                        }
+                      }
+                    }
                     if (
                       priorEv.type === 'boss_phase_changed' &&
                       priorEv.bossUid === battleEv.targetId
@@ -13340,26 +13453,37 @@ export class ExploreScene extends Phaser.Scene {
                         prevSimEv.type === 'boss_charge_interrupted' &&
                         prevSimEv.bossUid === battleEv.targetId &&
                         prevSimEv.vulnerableApplied > 0;
-                      if (!preservedBySameActionInterrupt) {
-                        hadVulnerableBeforeHit = false;
-                      }
+                      vulnStacks = preservedBySameActionInterrupt
+                        ? Math.floor(prevSimEv.vulnerableApplied)
+                        : 0;
                     } else if (
                       priorEv.type === 'status_applied' &&
                       priorEv.targetUid === battleEv.targetId &&
                       priorEv.statusId === 'vulnerable' &&
                       priorEv.stacks > 0
                     ) {
-                      hadVulnerableBeforeHit = true;
+                      vulnStacks = Math.min(99, vulnStacks + Math.floor(priorEv.stacks));
                     } else if (
                       priorEv.type === 'boss_charge_interrupted' &&
                       priorEv.bossUid === battleEv.targetId &&
                       priorEv.vulnerableApplied > 0
                     ) {
-                      hadVulnerableBeforeHit = true;
+                      vulnStacks = Math.min(99, vulnStacks + Math.floor(priorEv.vulnerableApplied));
                     }
                   }
                 }
-                if (hadVulnerableBeforeHit) {
+                const isEnemyEotHitOnAlly =
+                  targetIsAlly &&
+                  (battleEv.sourceId === null || this.scratchFoeUids.has(battleEv.sourceId)) &&
+                  ON_TURN_END_SKILL_IDS.has(skillId);
+                if (
+                  isEnemyEotHitOnAlly &&
+                  !appliedPlayerEotDecay &&
+                  !targetSkippedPlayerEotDecay
+                ) {
+                  vulnStacks = Math.max(0, vulnStacks - 1);
+                }
+                if (vulnStacks > 0) {
                   tacticalHighlight = 'exploit';
                 }
               }

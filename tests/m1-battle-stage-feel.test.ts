@@ -941,4 +941,263 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
     ).callouts;
     expect(chargeStripCallouts.some((c) => c.text === '剥盾 -10' && c.color === PALETTE.amberPrimary)).toBe(true);
   });
+
+  it('12. [Audit f2c73365 P2-1/P2-2] accounts for player EOT vulnerable decay before enemy on_turn_end hits and mid-turn status_applied for post-detonate damage skills', async () => {
+    // 12a-i: Ally starts with vulnerable: 1 -> player EOT decays it 1 -> 0 before enemy on_turn_end (corrode_seep) hits with advantage -> MUST NOT mark 'exploit'
+    const sceneDecayZero = createScene();
+    const vfxSpyZero = vi.spyOn(sceneDecayZero.vfx, 'trigger');
+    const sfxSpyZero = vi.spyOn(sceneDecayZero.audio, 'playElementalCombatSfx');
+
+    const vuln1Ally = makeUnit({
+      instanceId: 'ally_1',
+      element: 'wood',
+      isActive: true,
+      statuses: [{ id: 'vulnerable', shortLabel: '易伤', stacks: 1, duration: 1, tone: 'debuff' }],
+    });
+    const cleanAllyAfter = makeUnit({
+      instanceId: 'ally_1',
+      element: 'wood',
+      isActive: true,
+      statuses: [],
+    });
+    const corrodeFumeFoe = makeUnit({
+      instanceId: 'foe_1',
+      speciesId: 'corrode_fume',
+      name: '瘴蚀兽',
+      element: 'fire',
+      isActive: true,
+    });
+    const enemyEotEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 14, effectiveness: 'advantage', label: '14' },
+    ];
+    const enemyEotSim: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'corrode_seep', damage: 14 } as unknown as SimEvent,
+    ];
+    sceneDecayZero.triggerFeedbackForStep(
+      makeBattleRunState(enemyEotSim),
+      makeVm(makeBattleView({ allies: [cleanAllyAfter], foes: [corrodeFumeFoe], recentEvents: enemyEotEvents })),
+      makeBattleView({ allies: [vuln1Ally], foes: [corrodeFumeFoe] }),
+    );
+    expect((vfxSpyZero.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpyZero.mock.calls[0]?.[0]?.isCrit).toBe(false);
+
+    // 12a-ii: Ally starts with vulnerable: 2 -> player EOT decays 2 -> 1 > 0 -> enemy on_turn_end advantage hit MUST still mark 'exploit'
+    const sceneDecayKeep = createScene();
+    const vfxSpyKeep = vi.spyOn(sceneDecayKeep.vfx, 'trigger');
+    const sfxSpyKeep = vi.spyOn(sceneDecayKeep.audio, 'playElementalCombatSfx');
+    const vuln2Ally = makeUnit({
+      instanceId: 'ally_1',
+      element: 'wood',
+      isActive: true,
+      statuses: [{ id: 'vulnerable', shortLabel: '易伤', stacks: 2, duration: 2, tone: 'debuff' }],
+    });
+    sceneDecayKeep.triggerFeedbackForStep(
+      makeBattleRunState(enemyEotSim),
+      makeVm(makeBattleView({ allies: [vuln1Ally], foes: [corrodeFumeFoe], recentEvents: enemyEotEvents })),
+      makeBattleView({ allies: [vuln2Ally], foes: [corrodeFumeFoe] }),
+    );
+    expect((vfxSpyKeep.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect(sfxSpyKeep.mock.calls[0]?.[0]?.isCrit).toBe(true);
+
+    // 12a-iii: Ally starts with vulnerable: 0, enemy active skill stacks vulnerable: 2 mid-turn -> player EOT decays 2 -> 1 > 0 -> enemy on_turn_end advantage hit MUST mark 'exploit'
+    const sceneMidTurnStack = createScene();
+    const vfxSpyMid = vi.spyOn(sceneMidTurnStack.vfx, 'trigger');
+    const sfxSpyMid = vi.spyOn(sceneMidTurnStack.audio, 'playElementalCombatSfx');
+    const stackedEotEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 18, effectiveness: 'neutral', label: '18' },
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 14, effectiveness: 'advantage', label: '14' },
+    ];
+    const stackedEotSim: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'corrode_sulfur', damage: 18 } as unknown as SimEvent,
+      { type: 'status_applied', targetUid: 'ally_1', statusId: 'vulnerable', stacks: 2 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'corrode_seep', damage: 14 } as unknown as SimEvent,
+    ];
+    sceneMidTurnStack.triggerFeedbackForStep(
+      makeBattleRunState(stackedEotSim),
+      makeVm(makeBattleView({ allies: [vuln1Ally], foes: [corrodeFumeFoe], recentEvents: stackedEotEvents })),
+      makeBattleView({ allies: [cleanAllyAfter], foes: [corrodeFumeFoe] }),
+    );
+    expect((vfxSpyMid.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect(sfxSpyMid.mock.calls[1]?.[0]?.isCrit).toBe(true);
+
+    // 12a-iv: Action-phase active hit into vulnerable: 1 ally still marks 'exploit', while same-turn subsequent enemy on_turn_end hit does NOT;
+    //         and player on_turn_end hitting a vulnerable: 1 enemy still marks 'exploit' (enemy decays AFTER player EOT)
+    const sceneOrder = createScene();
+    const vfxSpyOrder = vi.spyOn(sceneOrder.vfx, 'trigger');
+    const sfxSpyOrder = vi.spyOn(sceneOrder.audio, 'playElementalCombatSfx');
+    const vuln1Foe = makeUnit({
+      instanceId: 'foe_1',
+      speciesId: 'corrode_fume',
+      name: '瘴蚀兽',
+      element: 'fire',
+      isActive: true,
+      statuses: [{ id: 'vulnerable', shortLabel: '易伤', stacks: 1, duration: 1, tone: 'debuff' }],
+    });
+    const mixedOrderEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 24, effectiveness: 'advantage', label: '24' },
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'advantage', label: '12' },
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 10, effectiveness: 'advantage', label: '10' },
+    ];
+    const mixedOrderSim: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'basic_strike', damage: 24 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'corrode_seep', damage: 12 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'corrode_seep', damage: 10 } as unknown as SimEvent,
+    ];
+    sceneOrder.triggerFeedbackForStep(
+      makeBattleRunState(mixedOrderSim),
+      makeVm(makeBattleView({ allies: [cleanAllyAfter], foes: [corrodeFumeFoe], recentEvents: mixedOrderEvents })),
+      makeBattleView({ allies: [vuln1Ally], foes: [vuln1Foe] }),
+    );
+    expect((vfxSpyOrder.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect(sfxSpyOrder.mock.calls[0]?.[0]?.isCrit).toBe(true);
+    expect((vfxSpyOrder.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect(sfxSpyOrder.mock.calls[1]?.[0]?.isCrit).toBe(true);
+    expect((vfxSpyOrder.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpyOrder.mock.calls[2]?.[0]?.isCrit).toBe(false);
+
+    // 12b: hasPostDetonateDamage === true skill with mid-turn status_applied, opening-turn prevBattleView === null, and boss_phase_changed cleanse
+    const postDetSkillId = 'test_post_detonate_strike';
+    vi.resetModules();
+    vi.doMock('../src/data/content-pack', async () => {
+      const actual = await vi.importActual<typeof import('../src/data/content-pack')>(
+        '../src/data/content-pack',
+      );
+      return {
+        ...actual,
+        CONTENT_PACK: {
+          ...actual.CONTENT_PACK,
+          skills: [
+            ...actual.CONTENT_PACK.skills,
+            {
+              id: postDetSkillId,
+              name: '蚀裂余击',
+              description: '测试用先引爆再普攻技能',
+              element: 'water' as const,
+              clan: 'corrode' as const,
+              trigger: 'active' as const,
+              target: 'enemy_single' as const,
+              effect: 'damage' as const,
+              power: 12,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [
+                {
+                  kind: 'detonate_status' as const,
+                  statusId: 'corrode',
+                  from: 'target' as const,
+                  consumeAll: true,
+                  powerPerStack: 10,
+                  bonusEffect: 'damage' as const,
+                },
+                { kind: 'damage' as const, power: 12 },
+              ],
+            },
+          ],
+        },
+      };
+    });
+
+    try {
+      const { ExploreScene: ReloadedExploreScene } = await import('../src/scenes/ExploreScene');
+      const createReloadedScene = (): SceneInternals =>
+        new ReloadedExploreScene() as unknown as SceneInternals;
+
+      const ally = makeUnit({ instanceId: 'ally_1', element: 'water', isActive: true });
+      const cleanFoe = makeUnit({ instanceId: 'foe_1', element: 'fire', isActive: true, statuses: [] });
+      const postDetEvents: BattleEventView[] = [
+        { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 28, effectiveness: 'neutral', label: '28' },
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 14, effectiveness: 'neutral', label: '14' },
+      ];
+      const midTurnApplySim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: postDetSkillId, damage: 28 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: postDetSkillId, damage: 14 } as unknown as SimEvent,
+      ];
+
+      // 12b-i: prevBattleView has corrode=0; mid-turn status_applied(corrode) before cast -> hit #1 'detonate' (isCrit: true), hit #2 undefined (isCrit: false)
+      const scenePostDetMid = createReloadedScene();
+      const vfxMidDet = vi.spyOn(scenePostDetMid.vfx, 'trigger');
+      const sfxMidDet = vi.spyOn(scenePostDetMid.audio, 'playElementalCombatSfx');
+      scenePostDetMid.triggerFeedbackForStep(
+        makeBattleRunState(midTurnApplySim),
+        makeVm(makeBattleView({ allies: [ally], foes: [cleanFoe], recentEvents: postDetEvents })),
+        makeBattleView({ allies: [ally], foes: [cleanFoe] }),
+      );
+      expect((vfxMidDet.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxMidDet.mock.calls[0]?.[0]?.isCrit).toBe(true);
+      expect((vfxMidDet.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxMidDet.mock.calls[1]?.[0]?.isCrit).toBe(false);
+
+      // 12b-ii: Opening turn (prevBattleView === null) with prior status_applied -> hit #1 'detonate', hit #2 undefined;
+      //         without prior status_applied -> single post-detonate plain hit remains undefined
+      const scenePostDetOpenHit = createReloadedScene();
+      const vfxOpenHit = vi.spyOn(scenePostDetOpenHit.vfx, 'trigger');
+      const sfxOpenHit = vi.spyOn(scenePostDetOpenHit.audio, 'playElementalCombatSfx');
+      scenePostDetOpenHit.triggerFeedbackForStep(
+        makeBattleRunState(midTurnApplySim),
+        makeVm(makeBattleView({ allies: [ally], foes: [cleanFoe], recentEvents: postDetEvents })),
+        null,
+      );
+      expect((vfxOpenHit.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxOpenHit.mock.calls[0]?.[0]?.isCrit).toBe(true);
+      expect((vfxOpenHit.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxOpenHit.mock.calls[1]?.[0]?.isCrit).toBe(false);
+
+      const scenePostDetOpenPlain = createReloadedScene();
+      const vfxOpenPlain = vi.spyOn(scenePostDetOpenPlain.vfx, 'trigger');
+      const sfxOpenPlain = vi.spyOn(scenePostDetOpenPlain.audio, 'playElementalCombatSfx');
+      const plainOnlyEvents: BattleEventView[] = [
+        { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 14, effectiveness: 'neutral', label: '14' },
+      ];
+      const plainOnlySim: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: postDetSkillId, damage: 14 } as unknown as SimEvent,
+      ];
+      scenePostDetOpenPlain.triggerFeedbackForStep(
+        makeBattleRunState(plainOnlySim),
+        makeVm(makeBattleView({ allies: [ally], foes: [cleanFoe], recentEvents: plainOnlyEvents })),
+        null,
+      );
+      expect((vfxOpenPlain.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxOpenPlain.mock.calls[0]?.[0]?.isCrit).toBe(false);
+
+      // 12b-iii: Boss starts with corrode=2, non-interrupt boss_phase_changed cleanses it before cast -> post-detonate plain hit MUST NOT mark 'detonate'
+      const scenePostDetCleanse = createReloadedScene();
+      const vfxCleanse = vi.spyOn(scenePostDetCleanse.vfx, 'trigger');
+      const sfxCleanse = vi.spyOn(scenePostDetCleanse.audio, 'playElementalCombatSfx');
+      const corrodedBoss = makeUnit({
+        instanceId: 'boss_1',
+        name: '渊蚀主',
+        element: 'fire',
+        isActive: true,
+        isBoss: true,
+        hp: 200,
+        maxHp: 300,
+        statuses: [{ id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 2, tone: 'debuff' }],
+      });
+      const cleanseEvents: BattleEventView[] = [
+        { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'boss_1', value: 14, effectiveness: 'neutral', label: '14' },
+      ];
+      const cleanseSim: SimEvent[] = [
+        {
+          type: 'boss_phase_changed',
+          bossUid: 'boss_1',
+          archetypeId: 'f3_abyss',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 50,
+          spdDelta: 2,
+        } as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'boss_1', skillId: postDetSkillId, damage: 14 } as unknown as SimEvent,
+      ];
+      scenePostDetCleanse.triggerFeedbackForStep(
+        makeBattleRunState(cleanseSim),
+        makeVm(makeBattleView({ allies: [ally], foes: [{ ...corrodedBoss, statuses: [], shield: 50 }], recentEvents: cleanseEvents })),
+        makeBattleView({ allies: [ally], foes: [corrodedBoss] }),
+      );
+      expect((vfxCleanse.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxCleanse.mock.calls[0]?.[0]?.isCrit).toBe(false);
+    } finally {
+      vi.doUnmock('../src/data/content-pack');
+      vi.resetModules();
+    }
+  });
 });
