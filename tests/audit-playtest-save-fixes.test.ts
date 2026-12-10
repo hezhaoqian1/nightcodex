@@ -896,3 +896,1012 @@ describe('Playtest & Save Red-Team Audit Fixes (#3, #5, #6, #7)', () => {
     expect(aggregateProbeTelemetry([mkTelemetrySeg(2)]).resumeTimeoutCount).toBe(2);
   });
 });
+
+describe('Storage Anti-Tamper Audit Fixes (Findings #1, #2, #3, #6)', () => {
+  function runP2ActiveRecoilTurn2FleeSave(pack: ContentPack): {
+    readonly bossBefore: CreatureInstance;
+    readonly p2ThresholdHp: number;
+    readonly p3ThresholdHp: number;
+    readonly t2Flee: RunState;
+  } {
+    const start = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], pack);
+    const bossBefore = start.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2ThresholdHp = Math.max(
+      1,
+      Math.floor((bossBefore.maxHp * spec.phaseThresholdsBp[0]!) / 10000),
+    );
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((bossBefore.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const boosted: RunState = {
+      ...start,
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 400, spd: 60, maxHp: 500, hp: 500, skillIds: ['basic_strike'] }
+            : m,
+        ),
+      },
+    };
+    const t2 = step(boosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(t2.phase).toBe('battle');
+    expect(t2.battle?.turn).toBe(2);
+    expect(t2.battle?.bossState?.phase).toBe(3);
+    const t2Flee = step(t2, { type: 'flee' }, pack);
+    expect(t2Flee.lastEvents).toEqual([{ type: 'fled', succeeded: false, hostilityDelta: 0 }]);
+    return { bossBefore, p2ThresholdHp, p3ThresholdHp, t2Flee };
+  }
+
+  it('Finding #1 [P1]: rejects dual-active P2+P3 hp_pct recoil double-counting (forged boss.hp drop below p3ThresholdHp)', () => {
+    const dualActivePack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark') {
+          return { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } };
+        }
+        if (sk.id === 'corrode_briar') {
+          return { ...sk, cost: { type: 'hp_pct' as const, amount: 3000 } };
+        }
+        return sk;
+      }),
+    };
+
+    const { bossBefore, p2ThresholdHp, p3ThresholdHp, t2Flee } =
+      runP2ActiveRecoilTurn2FleeSave(dualActivePack);
+    expect(t2Flee.battle!.enemies[0]!.hp).toBe(p3ThresholdHp);
+
+    // Genuine save (P2 active recoil only, boss remains at p3ThresholdHp) MUST load as 'ok'
+    const genuineStore = new MemoryStorage();
+    writeHashValidSave(genuineStore, t2Flee);
+    expect(loadRunSave(genuineStore, { content: dualActivePack }).status).toBe('ok');
+
+    // Forged save claiming BOTH P2 active recoil (65%->35%) AND P3 active recoil (35%->10 HP)
+    // on a single Turn 1 MUST be rejected as 'corrupted'
+    const forgedHp = Math.max(1, Math.min(10, p3ThresholdHp - 1));
+    const forgedDualActive: RunState = {
+      ...t2Flee,
+      battle: {
+        ...t2Flee.battle!,
+        enemies: t2Flee.battle!.enemies.map((e, i) => (i === 0 ? { ...e, hp: forgedHp } : e)),
+      },
+    };
+    const forgedStore = new MemoryStorage();
+    writeHashValidSave(forgedStore, forgedDualActive);
+    expect(loadRunSave(forgedStore, { content: dualActivePack }).status).toBe('corrupted');
+
+    // Even with a multi-phase party (echo_well) and broken P2 shield, keeping damageDealt at
+    // only P1->P2 gap while forging boss.hp = 10 MUST STILL be rejected (cannot spend active slot twice!)
+    const multiStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['echo_well', 'seal_ink'],
+      dualActivePack,
+    );
+    const forgedDualMulti: RunState = {
+      ...forgedDualActive,
+      stats: {
+        ...forgedDualActive.stats,
+        damageDealt: bossBefore.maxHp - p2ThresholdHp,
+      },
+      party: {
+        ...multiStart.party,
+        members: multiStart.party.members.map((m, i) =>
+          i === 0 ? { ...m, maxHp: 500, hp: 500 } : m,
+        ),
+      },
+      battle: {
+        ...forgedDualActive.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [bossBefore.uid],
+      },
+    };
+    const forgedMultiStore = new MemoryStorage();
+    writeHashValidSave(forgedMultiStore, forgedDualMulti);
+    expect(loadRunSave(forgedMultiStore, { content: dualActivePack }).status).toBe('corrupted');
+
+    // Positive control: multi-phase party with FULL maxHp - p3ThresholdHp damageDealt and broken
+    // P2 shield CAN legally enter P3 before a slow boss casts affordable P3 active hp_pct (30% < 35%)
+    const p3ActiveCost = Math.max(1, Math.floor((bossBefore.maxHp * 3000) / 10000));
+    const legalP3ActiveSave: RunState = {
+      ...forgedDualMulti,
+      stats: {
+        ...forgedDualMulti.stats,
+        damageDealt: bossBefore.maxHp - p3ThresholdHp,
+      },
+      battle: {
+        ...forgedDualMulti.battle!,
+        enemies: forgedDualMulti.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, p3ThresholdHp - p3ActiveCost) } : e,
+        ),
+      },
+    };
+    const legalP3Store = new MemoryStorage();
+    writeHashValidSave(legalP3Store, legalP3ActiveSave);
+    expect(loadRunSave(legalP3Store, { content: dualActivePack }).status).toBe('ok');
+  });
+
+  it('Finding #2 [P1]: rejects unaffordable hp_pct skills (amount: 10000, hpCost >= p2ThresholdHp, hpCost >= p3ThresholdHp)', () => {
+    const validP2Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const { bossBefore, p3ThresholdHp, t2Flee } = runP2ActiveRecoilTurn2FleeSave(validP2Pack);
+
+    // (a) amount: 10000 (100% maxHp, strictly unaffordable: actor.hp <= hpCost always)
+    const pack10000: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 10000 } }
+          : sk,
+      ),
+    };
+    const store10000 = new MemoryStorage();
+    writeHashValidSave(store10000, t2Flee);
+    expect(loadRunSave(store10000, { content: pack10000 }).status).toBe('corrupted');
+
+    // (b) P2 active amount: 6500 (hpCost === p2ThresholdHp, unaffordable in P2 without enemy heal)
+    const packP2ExactThreshold: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 6500 } }
+          : sk,
+      ),
+    };
+    const storeP2Threshold = new MemoryStorage();
+    writeHashValidSave(storeP2Threshold, t2Flee);
+    expect(loadRunSave(storeP2Threshold, { content: packP2ExactThreshold }).status).toBe(
+      'corrupted',
+    );
+
+    // (c) P3 active amount: 3500 (hpCost === p3ThresholdHp, unaffordable in P3 without enemy heal)
+    //     forging boss.hp = 1 on a multi-phase party with damageDealt = maxHp - p3ThresholdHp
+    const packP3Unaffordable: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_briar'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const echoStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['echo_well', 'seal_ink'],
+      packP3Unaffordable,
+    );
+    const echoBoosted: RunState = {
+      ...echoStart,
+      party: {
+        ...echoStart.party,
+        members: echoStart.party.members.map((m, i) =>
+          i === 0 ? { ...m, atk: 500, maxHp: 500, hp: 500 } : m,
+        ),
+      },
+    };
+    const echoT2 = step(
+      echoBoosted,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      packP3Unaffordable,
+    );
+    const echoT2Flee = step(echoT2, { type: 'flee' }, packP3Unaffordable);
+    expect(echoT2Flee.battle?.bossState?.phase).toBe(3);
+    expect(echoT2Flee.battle!.enemies[0]!.hp).toBe(p3ThresholdHp);
+    const forgedP3Drop: RunState = {
+      ...echoT2Flee,
+      stats: {
+        ...echoT2Flee.stats,
+        damageDealt: bossBefore.maxHp - p3ThresholdHp,
+      },
+      battle: {
+        ...echoT2Flee.battle!,
+        enemies: echoT2Flee.battle!.enemies.map((e, i) => (i === 0 ? { ...e, hp: 1 } : e)),
+      },
+    };
+    const storeP3Unaffordable = new MemoryStorage();
+    writeHashValidSave(storeP3Unaffordable, forgedP3Drop);
+    expect(loadRunSave(storeP3Unaffordable, { content: packP3Unaffordable }).status).toBe(
+      'corrupted',
+    );
+  });
+
+  it('Finding #3 [P1]: rejects empty-effects passives and unbounded 1% passive hp_pct recoil (on_turn_end, on_hit, on_break)', () => {
+    const validP2Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const { bossBefore, p3ThresholdHp, t2Flee } = runP2ActiveRecoilTurn2FleeSave(validP2Pack);
+
+    // (a) Empty-effects P2 passive with 35% hp_pct NEVER triggers (passives.ts:176-177)
+    const emptyEffectsPassivePack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout'
+          ? {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              cost: { type: 'hp_pct' as const, amount: 3500 },
+              effects: [],
+            }
+          : sk,
+      ),
+    };
+    const emptyEffStore = new MemoryStorage();
+    writeHashValidSave(emptyEffStore, t2Flee);
+    expect(loadRunSave(emptyEffStore, { content: emptyEffectsPassivePack }).status).toBe(
+      'corrupted',
+    );
+
+    // (b) Tiny 1% (amount: 100) P2 passive (on_turn_end / on_hit / on_break) MUST NOT waive full p2ToP3Gap
+    for (const trig of ['on_turn_end', 'on_hit', 'on_break'] as const) {
+      const tinyP2PassivePack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: CONTENT_PACK.skills.map((sk) =>
+          sk.id === 'corrode_spout'
+            ? {
+                ...sk,
+                trigger: trig,
+                cost: { type: 'hp_pct' as const, amount: 100 },
+                effects: [{ kind: 'shield' as const, power: 5 }],
+              }
+            : sk,
+        ),
+      };
+      const store = new MemoryStorage();
+      writeHashValidSave(store, t2Flee);
+      expect(loadRunSave(store, { content: tinyP2PassivePack }).status).toBe('corrupted');
+    }
+
+    // (c) Tiny 1% (amount: 100) P3 passive (on_turn_end / on_hit / on_break) MUST NOT allow forged boss.hp = 1
+    const echoStart = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_ink']);
+    const echoBoosted: RunState = {
+      ...echoStart,
+      party: {
+        ...echoStart.party,
+        members: echoStart.party.members.map((m, i) =>
+          i === 0 ? { ...m, atk: 500, maxHp: 500, hp: 500 } : m,
+        ),
+      },
+    };
+    const echoT2Flee = step(
+      step(echoBoosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK),
+      { type: 'flee' },
+      CONTENT_PACK,
+    );
+    const forgedP3Hp1: RunState = {
+      ...echoT2Flee,
+      stats: {
+        ...echoT2Flee.stats,
+        damageDealt: bossBefore.maxHp - p3ThresholdHp,
+      },
+      battle: {
+        ...echoT2Flee.battle!,
+        enemies: echoT2Flee.battle!.enemies.map((e, i) => (i === 0 ? { ...e, hp: 1 } : e)),
+      },
+    };
+    for (const trig of ['on_turn_end', 'on_hit', 'on_break'] as const) {
+      const tinyP3PassivePack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: CONTENT_PACK.skills.map((sk) =>
+          sk.id === 'corrode_briar'
+            ? {
+                ...sk,
+                trigger: trig,
+                cost: { type: 'hp_pct' as const, amount: 100 },
+                effects: [{ kind: 'shield' as const, power: 5 }],
+              }
+            : sk,
+        ),
+      };
+      const store = new MemoryStorage();
+      writeHashValidSave(store, forgedP3Hp1);
+      expect(loadRunSave(store, { content: tinyP3PassivePack }).status).toBe('corrupted');
+    }
+
+    // (d) Positive control: genuine P2 on_turn_end 35% hp_pct passive pushing P2->P3 at EOT MUST load as 'ok'
+    const validEotPassivePack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_miasma'
+          ? {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              cost: { type: 'hp_pct' as const, amount: 3500 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+    const eotStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'seal_ink'],
+      validEotPassivePack,
+    );
+    const eotBoosted: RunState = {
+      ...eotStart,
+      party: {
+        ...eotStart.party,
+        members: eotStart.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 400, spd: 60, maxHp: 500, hp: 500, skillIds: ['basic_strike'] }
+            : m,
+        ),
+      },
+    };
+    const eotT2 = step(
+      eotBoosted,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      validEotPassivePack,
+    );
+    expect(eotT2.battle?.turn).toBe(2);
+    expect(eotT2.battle?.bossState?.phase).toBe(3);
+    const eotT2Flee = step(eotT2, { type: 'flee' }, validEotPassivePack);
+    const validEotStore = new MemoryStorage();
+    writeHashValidSave(validEotStore, eotT2Flee);
+    expect(loadRunSave(validEotStore, { content: validEotPassivePack }).status).toBe('ok');
+
+    // (e) Negative control: P2 on_hit 35% passive CANNOT waive P2 shield break or multi-phase requirement
+    const p2OnHitPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_miasma'
+          ? {
+              ...sk,
+              trigger: 'on_hit' as const,
+              cost: { type: 'hp_pct' as const, amount: 3500 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+    const p2OnHitStore = new MemoryStorage();
+    writeHashValidSave(p2OnHitStore, eotT2Flee);
+    expect(loadRunSave(p2OnHitStore, { content: p2OnHitPack }).status).toBe('corrupted');
+  });
+
+  it('Finding #6 [P2]: accepts genuine Turn-1 P1 active hp_pct recoil + single-hit player P2->P3 save and enforces P2 shield-break / damage bounds', () => {
+    const p1RecoilPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_haze' || sk.id === 'corrode_sulfur'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3600 } }
+          : sk,
+      ),
+    };
+
+    const start = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], p1RecoilPack);
+    const bossBefore = start.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2ThresholdHp = Math.max(
+      1,
+      Math.floor((bossBefore.maxHp * spec.phaseThresholdsBp[0]!) / 10000),
+    );
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((bossBefore.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const p2ToP3Gap = p2ThresholdHp - p3ThresholdHp;
+
+    // Make single-hit player SLOWER than boss (spd: 1) so fast boss acts first in P1, recoils
+    // maxHp -> p2ThresholdHp (P1->P2 with 0 damageDealt), then slower player breaks P2 shield
+    // and deals p2ToP3Gap (< maxHp - p2ThresholdHp!) to push boss P2->P3!
+    const slowerPlayerState: RunState = {
+      ...start,
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 500, spd: 1, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+            : m,
+        ),
+      },
+    };
+    const t2 = step(
+      slowerPlayerState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      p1RecoilPack,
+    );
+    expect(t2.phase).toBe('battle');
+    expect(t2.battle?.turn).toBe(2);
+    expect(t2.battle?.bossState?.phase).toBe(3);
+    expect(t2.stats.damageDealt).toBeGreaterThanOrEqual(p2ToP3Gap);
+    expect(t2.stats.damageDealt).toBeLessThan(bossBefore.maxHp - p2ThresholdHp);
+
+    // Genuine Turn-2 flee & action_ignored saves MUST load as 'ok'
+    const t2Flee = step(t2, { type: 'flee' }, p1RecoilPack);
+    expect(t2Flee.lastEvents).toEqual([{ type: 'fled', succeeded: false, hostilityDelta: 0 }]);
+    const fleeStore = new MemoryStorage();
+    writeHashValidSave(fleeStore, t2Flee);
+    expect(loadRunSave(fleeStore, { content: p1RecoilPack }).status).toBe('ok');
+
+    const t2Ignored = step(t2, { type: 'switch_active', memberIndex: 0 }, p1RecoilPack);
+    expect(t2Ignored.lastEvents[0]?.type).toBe('action_ignored');
+    const ignoredStore = new MemoryStorage();
+    writeHashValidSave(ignoredStore, t2Ignored);
+    expect(loadRunSave(ignoredStore, { content: p1RecoilPack }).status).toBe('ok');
+
+    // Negative control 1: forged damageDealt below p2ToP3Gap MUST be rejected
+    const forgedLowDmg: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: Math.max(0, p2ToP3Gap - 1) },
+    };
+    const lowDmgStore = new MemoryStorage();
+    writeHashValidSave(lowDmgStore, forgedLowDmg);
+    expect(loadRunSave(lowDmgStore, { content: p1RecoilPack }).status).toBe('corrupted');
+
+    // Negative control 2: unbroken P2 shield on P1-recoil save MUST be rejected
+    const forgedUnbroken: RunState = {
+      ...t2Flee,
+      battle: { ...t2Flee.battle!, enemyShieldBroken: false, brokenEnemyUids: [] },
+    };
+    const unbrokenStore = new MemoryStorage();
+    writeHashValidSave(unbrokenStore, forgedUnbroken);
+    expect(loadRunSave(unbrokenStore, { content: p1RecoilPack }).status).toBe('corrupted');
+
+    // Negative control 3: P1 active recoil + P2 active recoil cannot BOTH fire on Turn 1 (0 damageDealt!)
+    const dualP1P2Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_haze' || sk.id === 'corrode_spout'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const forgedZeroDmg: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: 0 },
+    };
+    const zeroDmgStore = new MemoryStorage();
+    writeHashValidSave(zeroDmgStore, forgedZeroDmg);
+    expect(loadRunSave(zeroDmgStore, { content: dualP1P2Pack }).status).toBe('corrupted');
+  });
+
+  it('Finding A [P1]: bounds heal ceiling to concrete heal power (f5_warden_brazier ember_kindle +8 vs ember_stoke 9000) and prevents cross-skill activeHeals conflation', () => {
+    // (a) f5_warden_brazier built-in ember_kindle heals only +8 HP (scaled by powerScaleBp <= 10000):
+    //     an unaffordable P2 ember_stoke (amount: 9000 -> hpCost ~90% maxHp >> p2ThresholdHp + 8)
+    //     MUST NOT be accepted via an unbounded jump to safeBossMaxHp!
+    const legalBrazierP2Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'ember_stoke'
+          ? {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              cost: { type: 'hp_pct' as const, amount: 4500 },
+              effects: [{ kind: 'shield' as const, power: 7 }],
+            }
+          : sk,
+      ),
+    };
+    const brazierStart = enterF5Boss(
+      20002,
+      'ember_brazier',
+      ['seal_stele', 'seal_ink'],
+      legalBrazierP2Pack,
+    );
+    const brazierBoosted: RunState = {
+      ...brazierStart,
+      party: {
+        ...brazierStart.party,
+        members: brazierStart.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 500, spd: 60, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+            : m,
+        ),
+      },
+    };
+    const brazierT2 = step(
+      brazierBoosted,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      legalBrazierP2Pack,
+    );
+    expect(brazierT2.phase).toBe('battle');
+    expect(brazierT2.battle?.turn).toBe(2);
+    expect(brazierT2.battle?.bossState?.phase).toBe(3);
+    const brazierT2Flee = step(brazierT2, { type: 'flee' }, legalBrazierP2Pack);
+    expect(brazierT2Flee.lastEvents).toEqual([
+      { type: 'fled', succeeded: false, hostilityDelta: 0 },
+    ]);
+
+    // Genuine legal save (45% overcomes ember_kindle +5 heal to cross 65%->30% P2->P3) loads 'ok'
+    const legalBrazierStore = new MemoryStorage();
+    writeHashValidSave(legalBrazierStore, brazierT2Flee);
+    expect(loadRunSave(legalBrazierStore, { content: legalBrazierP2Pack }).status).toBe('ok');
+
+    // Exact bounded-heal positive control: ember_stoke cost = 6700 (hpCost = 50 > p2ThresholdHp=49,
+    // but 50 < 49 + 5 ember_kindle scaled heal = 54) MUST load 'ok'
+    const boundedHealOkPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'ember_stoke'
+          ? {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              cost: { type: 'hp_pct' as const, amount: 6700 },
+              effects: [{ kind: 'shield' as const, power: 7 }],
+            }
+          : sk,
+      ),
+    };
+    const boundedHealOkStore = new MemoryStorage();
+    writeHashValidSave(boundedHealOkStore, brazierT2Flee);
+    expect(loadRunSave(boundedHealOkStore, { content: boundedHealOkPack }).status).toBe('ok');
+
+    // Exact bounded-heal negative control: ember_stoke cost = 7200 (hpCost = 54 >= 49 + 5)
+    // and cost = 9000 (90% maxHp >> 65% + 8 HP heal): MUST both be 'corrupted'
+    for (const amount of [7200, 9000] as const) {
+      const unaffordableStokePack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: CONTENT_PACK.skills.map((sk) =>
+          sk.id === 'ember_stoke'
+            ? {
+                ...sk,
+                trigger: 'on_turn_end' as const,
+                cost: { type: 'hp_pct' as const, amount },
+                effects: [{ kind: 'shield' as const, power: 7 }],
+              }
+            : sk,
+        ),
+      };
+      const stokeStore = new MemoryStorage();
+      writeHashValidSave(stokeStore, brazierT2Flee);
+      expect(loadRunSave(stokeStore, { content: unaffordableStokePack }).status).toBe('corrupted');
+    }
+
+    // (b) Cross-skill activeHeals conflation: P3 has Skill A (active, 30% hp_pct, NO heal),
+    //     Skill B (active, 1% hp_pct, +1 HP heal), and Passive C (on_turn_end, 20% hp_pct).
+    //     Neither Skill A (35%-30%=5% <= 20% -> C unaffordable) nor Skill B (35%-1%+1-20%=15%)
+    //     can drop boss from p3ThresholdHp (35%) to boss.hp = 1!
+    const conflationPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_briar') {
+          return {
+            ...sk,
+            trigger: 'active' as const,
+            cost: { type: 'hp_pct' as const, amount: 3000 },
+            effects: [{ kind: 'damage' as const, power: 10 }],
+          };
+        }
+        if (sk.id === 'corrode_gall') {
+          return {
+            ...sk,
+            trigger: 'active' as const,
+            cost: { type: 'hp_pct' as const, amount: 100 },
+            effects: [{ kind: 'heal' as const, power: 1 }],
+          };
+        }
+        if (sk.id === 'corrode_bloom') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            cost: { type: 'hp_pct' as const, amount: 2000 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        return sk;
+      }),
+    };
+    const echoStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['echo_well', 'seal_ink'],
+      conflationPack,
+    );
+    const boss0 = echoStart.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const echoBoosted: RunState = {
+      ...echoStart,
+      party: {
+        ...echoStart.party,
+        members: echoStart.party.members.map((m, i) =>
+          i === 0 ? { ...m, atk: 500, maxHp: 500, hp: 500 } : m,
+        ),
+      },
+    };
+    const echoT2Flee = step(
+      step(echoBoosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, conflationPack),
+      { type: 'flee' },
+      conflationPack,
+    );
+    const forgedConflatedHp1: RunState = {
+      ...echoT2Flee,
+      stats: { ...echoT2Flee.stats, damageDealt: boss0.maxHp - p3ThresholdHp },
+      battle: {
+        ...echoT2Flee.battle!,
+        enemies: echoT2Flee.battle!.enemies.map((e, i) => (i === 0 ? { ...e, hp: 1 } : e)),
+      },
+    };
+    const conflationStore = new MemoryStorage();
+    writeHashValidSave(conflationStore, forgedConflatedHp1);
+    expect(loadRunSave(conflationStore, { content: conflationPack }).status).toBe('corrupted');
+  });
+
+  it('Finding B [P1]: rejects zero-shield party on_break recoil, single-target multi-break overcounting, and non-sequential P3 hp > hpCost stacking (amount: 1800 -> hp = 1)', () => {
+    // (a) Zero-shield party (corrode_moss + seal_ink, startingShield = 0, basic_strike only, no relics/affixes):
+    //     boss P2 has 35% on_break passive ONLY -> cannot trigger on_break when party has 0 shields!
+    const validP2Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const zeroStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['corrode_moss', 'seal_ink'],
+      validP2Pack,
+    );
+    const zeroBoosted: RunState = {
+      ...zeroStart,
+      party: {
+        ...zeroStart.party,
+        members: zeroStart.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 400, spd: 60, maxHp: 500, hp: 500, shield: 0, skillIds: ['basic_strike'] }
+            : { ...m, shield: 0, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const zeroT2Flee = step(
+      step(zeroBoosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, validP2Pack),
+      { type: 'flee' },
+      validP2Pack,
+    );
+    expect(zeroT2Flee.battle?.bossState?.phase).toBe(3);
+
+    const p2OnBreakOnlyPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_miasma'
+          ? {
+              ...sk,
+              trigger: 'on_break' as const,
+              cost: { type: 'hp_pct' as const, amount: 3500 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+    const zeroShieldStore = new MemoryStorage();
+    writeHashValidSave(zeroShieldStore, zeroT2Flee);
+    expect(loadRunSave(zeroShieldStore, { content: p2OnBreakOnlyPack }).status).toBe('corrupted');
+
+    // (b) Single-target break cap: 2 shielded party units (seal_stele + corrode_rust, basic_strike only),
+    //     boss P2 has ONLY single-target active attacks + 18% on_break passive (1 * 18% < 30% p2ToP3Gap,
+    //     while buggy 2 * 18% = 36% >= 30%): MUST reject on odd Turn 1!
+    const twoShieldStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'corrode_rust'],
+      validP2Pack,
+    );
+    const twoShieldBoosted: RunState = {
+      ...twoShieldStart,
+      party: {
+        ...twoShieldStart.party,
+        members: twoShieldStart.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 400, spd: 60, maxHp: 500, hp: 500, skillIds: ['basic_strike'] }
+            : { ...m, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const twoShieldT2Flee = step(
+      step(twoShieldBoosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, validP2Pack),
+      { type: 'flee' },
+      validP2Pack,
+    );
+    const singleTargetOnBreak18Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_miasma'
+          ? {
+              ...sk,
+              trigger: 'on_break' as const,
+              cost: { type: 'hp_pct' as const, amount: 1800 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+    const singleTargetBreakStore = new MemoryStorage();
+    writeHashValidSave(singleTargetBreakStore, twoShieldT2Flee);
+    expect(
+      loadRunSave(singleTargetBreakStore, { content: singleTargetOnBreak18Pack }).status,
+    ).toBe('corrupted');
+
+    // (c) Sequential P3 hp > hpCost stacking: two P3 on_turn_end skills each costing amount: 1800
+    //     (hpCost = 18% maxHp) on p3ThresholdHp = 35% maxHp -> only ONE can fire (35% - 18% = 17% <= 18%),
+    //     so forged boss.hp = 1 MUST be rejected as 'corrupted', while boss.hp = p3ThresholdHp - hpCost18 loads 'ok'!
+    const dualP3Eot18Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_briar' || sk.id === 'corrode_gall'
+          ? {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              cost: { type: 'hp_pct' as const, amount: 1800 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+    const echoStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['echo_well', 'seal_ink'],
+      dualP3Eot18Pack,
+    );
+    const boss0 = echoStart.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const hpCost18 = Math.max(1, Math.floor((boss0.maxHp * 1800) / 10000));
+    const echoBoosted: RunState = {
+      ...echoStart,
+      party: {
+        ...echoStart.party,
+        members: echoStart.party.members.map((m, i) =>
+          i === 0 ? { ...m, atk: 500, maxHp: 500, hp: 500 } : m,
+        ),
+      },
+    };
+    const echoT2Flee = step(
+      step(echoBoosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, dualP3Eot18Pack),
+      { type: 'flee' },
+      dualP3Eot18Pack,
+    );
+    const forgedSeqHp1: RunState = {
+      ...echoT2Flee,
+      stats: { ...echoT2Flee.stats, damageDealt: boss0.maxHp - p3ThresholdHp },
+      battle: {
+        ...echoT2Flee.battle!,
+        enemies: echoT2Flee.battle!.enemies.map((e, i) => (i === 0 ? { ...e, hp: 1 } : e)),
+      },
+    };
+    const forgedSeqStore = new MemoryStorage();
+    writeHashValidSave(forgedSeqStore, forgedSeqHp1);
+    expect(loadRunSave(forgedSeqStore, { content: dualP3Eot18Pack }).status).toBe('corrupted');
+
+    // Positive control: single sequential trigger (p3ThresholdHp - hpCost18) MUST load as 'ok'
+    const legalSingleEotSave: RunState = {
+      ...echoT2Flee,
+      stats: { ...echoT2Flee.stats, damageDealt: boss0.maxHp - p3ThresholdHp },
+      battle: {
+        ...echoT2Flee.battle!,
+        enemies: echoT2Flee.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, p3ThresholdHp - hpCost18) } : e,
+        ),
+      },
+    };
+    const legalSeqStore = new MemoryStorage();
+    writeHashValidSave(legalSeqStore, legalSingleEotSave);
+    expect(loadRunSave(legalSeqStore, { content: dualP3Eot18Pack }).status).toBe('ok');
+  });
+
+  it('Finding C1 [P1]: propagates remaining party shield breaks monotonically across P1->P2->P3 (no double-consuming a 1-shield party across P2 & P3)', () => {
+    // 1-shield party (seal_stele startingShield > 0 + corrode_moss startingShield = 0, basic_strike only -> maxBreaks === 1):
+    // Boss P2 breaks the 1 shield to trigger P2 on_break (35%) pushing P2->P3, so P3 starts with 0 shields left
+    // and CANNOT trigger P3 EOT damage + P3 on_break (34%) to drop boss.hp to 1!
+    const validP2ActivePack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const start = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'corrode_moss'],
+      validP2ActivePack,
+    );
+    const boss0 = start.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[0]!) / 10000),
+    );
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const boosted: RunState = {
+      ...start,
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 400, spd: 60, maxHp: 500, hp: 500, skillIds: ['basic_strike'] }
+            : { ...m, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const t2Flee = step(
+      step(boosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, validP2ActivePack),
+      { type: 'flee' },
+      validP2ActivePack,
+    );
+    expect(t2Flee.battle?.bossState?.phase).toBe(3);
+
+    const crossPhaseBreakPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_miasma') {
+          return {
+            ...sk,
+            trigger: 'on_break' as const,
+            cost: { type: 'hp_pct' as const, amount: 3500 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_briar') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'damage' as const, power: 10 }],
+          };
+        }
+        if (sk.id === 'corrode_bloom') {
+          return {
+            ...sk,
+            trigger: 'on_break' as const,
+            cost: { type: 'hp_pct' as const, amount: 3300 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        return sk;
+      }),
+    };
+
+    // Forged boss.hp = 1 claiming the single shield broke in BOTH P2 and P3 MUST be 'corrupted'
+    const hpCost33C1 = Math.max(1, Math.floor((boss0.maxHp * 3300) / 10000));
+    const forgedDoubleBreakHp: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: boss0.maxHp - p2ThresholdHp },
+      battle: {
+        ...t2Flee.battle!,
+        enemies: t2Flee.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, p3ThresholdHp - hpCost33C1) } : e,
+        ),
+      },
+    };
+    const forgedStore = new MemoryStorage();
+    writeHashValidSave(forgedStore, forgedDoubleBreakHp);
+    expect(loadRunSave(forgedStore, { content: crossPhaseBreakPack }).status).toBe('corrupted');
+
+    // Positive control: single break in P2 (boss stays at p3ThresholdHp) MUST load as 'ok'
+    const legalP2BreakSave: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: boss0.maxHp - p2ThresholdHp },
+      battle: {
+        ...t2Flee.battle!,
+        enemies: t2Flee.battle!.enemies.map((e, i) => (i === 0 ? { ...e, hp: p3ThresholdHp } : e)),
+      },
+    };
+    const legalStore = new MemoryStorage();
+    writeHashValidSave(legalStore, legalP2BreakSave);
+    expect(loadRunSave(legalStore, { content: crossPhaseBreakPack }).status).toBe('ok');
+  });
+
+  it('Finding C2 [P1]: rejects single-hit (!partyCanMulti) timelines spanning player hits across 2 phases (P1 on_hit echo + P2 damage -> P3 on_break hp = 1)', () => {
+    const p1RecoilPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_haze' || sk.id === 'corrode_sulfur'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3600 } }
+          : sk,
+      ),
+    };
+    const start = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], p1RecoilPack);
+    const boss0 = start.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[0]!) / 10000),
+    );
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const p2ToP3Gap = p2ThresholdHp - p3ThresholdHp;
+
+    const slowSingleHit: RunState = {
+      ...start,
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 500, spd: 1, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+            : { ...m, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const t2Flee = step(
+      step(slowSingleHit, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, p1RecoilPack),
+      { type: 'flee' },
+      p1RecoilPack,
+    );
+    expect(t2Flee.battle?.bossState?.phase).toBe(3);
+
+    const dualPhaseHitPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_haze' || sk.id === 'corrode_sulfur') {
+          return { ...sk, cost: { type: 'hp_pct' as const, amount: 3600 } };
+        }
+        if (sk.id === 'corrode_seep') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [
+              {
+                kind: 'apply_status' as const,
+                statusId: 'pending_echo',
+                stacks: 10,
+                target: 'self' as const,
+              },
+            ],
+          };
+        }
+        if (sk.id === 'corrode_bloom') {
+          return {
+            ...sk,
+            trigger: 'on_break' as const,
+            cost: { type: 'hp_pct' as const, amount: 3300 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        return sk;
+      }),
+    };
+
+    // Forged single-hit save claiming P1 on_hit echo (d1=1) AND P2 damage (d2=p2ToP3Gap) -> P3 on_break hp=1 MUST be 'corrupted'
+    const hpCost33C2 = Math.max(1, Math.floor((boss0.maxHp * 3300) / 10000));
+    const forgedDualHitHp: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: 1 + p2ToP3Gap },
+      battle: {
+        ...t2Flee.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [boss0.uid],
+        enemies: t2Flee.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, p3ThresholdHp - hpCost33C2) } : e,
+        ),
+      },
+    };
+    const forgedStore = new MemoryStorage();
+    writeHashValidSave(forgedStore, forgedDualHitHp);
+    expect(loadRunSave(forgedStore, { content: dualPhaseHitPack }).status).toBe('corrupted');
+
+    // Positive control: genuine single-hit save (P1 solo recoil -> player P2 damage, boss stays at p3ThresholdHp) MUST load as 'ok'
+    const legalStore = new MemoryStorage();
+    writeHashValidSave(legalStore, t2Flee);
+    expect(loadRunSave(legalStore, { content: dualPhaseHitPack }).status).toBe('ok');
+  });
+});
