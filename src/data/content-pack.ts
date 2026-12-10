@@ -1290,4 +1290,22 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
   };
 }
 
-export const CONTENT_PACK: ContentPack = buildContentPack(CODEX_DATASET);
+function deepFreeze<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
+  if (typeof value !== 'object' || value === null || seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      deepFreeze(value[i], seen);
+    }
+  } else {
+    const values = Object.values(value);
+    for (let i = 0; i < values.length; i += 1) {
+      deepFreeze(values[i], seen);
+    }
+  }
+  return Object.freeze(value);
+}
+
+export const CONTENT_PACK: ContentPack = deepFreeze(buildContentPack(CODEX_DATASET));

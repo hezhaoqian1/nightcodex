@@ -47,9 +47,101 @@ export interface EliteTrialModalController {
   destroy(): void;
 }
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
 interface FocusableLike {
-  focus?: () => void;
+  focus?: (options?: FocusOptions) => void;
   readonly isConnected?: boolean;
+}
+
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
+    return false;
+  }
+  return value === document.body || value === document.documentElement;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
 interface EliteTrialKindMeta {
@@ -113,13 +205,11 @@ const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
-  }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -219,12 +309,21 @@ export function mountEliteTrialModal(
   let currentOptionButtons: HTMLButtonElement[] = [];
   let previouslyFocused: FocusableLike | null = null;
 
-  const restoreFocus = (): void => {
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    if (typeof document === 'undefined') {
+      return true;
+    }
+    const active: unknown = document.activeElement ?? null;
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
+    if (!shouldRestore || target === null || isDocumentRootElement(target)) {
+      return;
     }
+    focusElementSafely(target);
   };
 
   const clearOptionListeners = (): void => {
@@ -297,7 +396,7 @@ export function mountEliteTrialModal(
     if (destroyed || !openState) {
       return;
     }
-    leaveBtn.blur();
+    leaveBtn.blur?.();
     invokeChoice('leave');
   };
 
@@ -373,7 +472,7 @@ export function mountEliteTrialModal(
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
-        dialog.focus?.();
+        focusElementSafely(dialog);
         return;
       }
       const first = focusables[0];
@@ -381,17 +480,17 @@ export function mountEliteTrialModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
-          last.focus?.();
+          focusElementSafely(last);
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
-        first.focus?.();
+        focusElementSafely(first);
       }
       return;
     }
@@ -417,13 +516,13 @@ export function mountEliteTrialModal(
         code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
           ? -1
           : 1;
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const curIdx = focusables.indexOf(active as HTMLButtonElement);
       const nextIdx =
         curIdx === -1 ? 0 : (curIdx + delta + focusables.length) % focusables.length;
       const targetBtn = focusables[nextIdx];
       if (targetBtn) {
-        targetBtn.focus?.();
+        focusElementSafely(targetBtn);
         if (focusables.length > 1 || targetBtn !== active) {
           callbacks.onUiSound?.('focus');
         }
@@ -477,7 +576,7 @@ export function mountEliteTrialModal(
       if (destroyed || !openState) {
         return;
       }
-      btn.blur();
+      btn.blur?.();
       invokeChoice(choice);
     };
     btn.addEventListener('click', handleClick);
@@ -623,37 +722,58 @@ export function mountEliteTrialModal(
     }
     const wasOpen = openState;
     if (trial === null) {
+      if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
+        return;
+      }
+      const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
-        optionsWrap.replaceChildren();
+        replaceElementChildren(optionsWrap, []);
       }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       lastRenderSignature = null;
       if (wasOpen) {
-        restoreFocus();
+        restoreFocus(shouldRestore);
       }
       return;
     }
 
     const signature = buildTrialSignature(trial);
 
-    if (!wasOpen && typeof document !== 'undefined') {
-      const active: unknown = document.activeElement;
-      previouslyFocused = isFocusableLike(active) ? active : null;
+    if (!wasOpen) {
+      if (typeof document !== 'undefined') {
+        const active: unknown = document.activeElement ?? null;
+        previouslyFocused =
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
+      }
     }
 
     openState = true;
-    backdrop.hidden = false;
 
     if (signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
       return;
     }
     lastRenderSignature = signature;
 
-    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeBeforeRender =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
+    const activeOwnedByExternal =
+      wasOpen &&
+      activeBeforeRender !== null &&
+      !isDocumentRootElement(activeBeforeRender) &&
+      !isNodeInside(backdrop, activeBeforeRender);
 
     const kindMeta = resolveKindMeta(trial.kind);
     const rewardMeta = resolveRewardMeta(trial.rewardKind);
@@ -673,22 +793,23 @@ export function mountEliteTrialModal(
     metaEl.textContent = `第 ${safeFloor} 层 · 奖赏品阶：${resolvedRewardBadge} · 试炼法则：${resolvedRuleSummary}${hostilitySuffix}`;
 
     clearOptionListeners();
-    optionsWrap.replaceChildren();
 
     const acceptBtn = buildAcceptCard(trial, kindMeta, rewardMeta);
     const leaveCardBtn = buildLeaveCard();
     currentOptionButtons = [acceptBtn, leaveCardBtn];
-    optionsWrap.appendChild(acceptBtn);
-    optionsWrap.appendChild(leaveCardBtn);
+    replaceElementChildren(optionsWrap, currentOptionButtons);
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
     if (!wasOpen) {
-      (currentOptionButtons[0] ?? leaveBtn).focus?.();
-    } else if (!hadFocusOnLeave) {
+      focusElementSafely(currentOptionButtons[0] ?? leaveBtn);
+    } else if (!hadFocusOnLeave && !activeOwnedByExternal) {
       const clampedIdx =
         prevFocusedIdx >= 0
           ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
           : 0;
-      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+      focusElementSafely(currentOptionButtons[clampedIdx] ?? leaveBtn);
     }
   }
 
@@ -701,6 +822,7 @@ export function mountEliteTrialModal(
       return;
     }
     const wasOpen = openState;
+    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
@@ -711,7 +833,7 @@ export function mountEliteTrialModal(
     }
     backdrop.remove();
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
     }
   }
 

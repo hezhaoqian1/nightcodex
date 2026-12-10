@@ -892,26 +892,59 @@ function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
     : 1;
 }
 
+const MAX_TEXT_WIDTH_CACHE = 256;
+const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
 function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
   text: string,
+  font?: string,
 ): number | null {
-  if (typeof ctx.measureText === 'function') {
-    try {
-      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
-      if (
-        metrics != null &&
-        typeof metrics.width === 'number' &&
-        Number.isFinite(metrics.width) &&
-        (text.length === 0 ? metrics.width >= 0 : metrics.width > 0)
-      ) {
-        return metrics.width;
-      }
-    } catch {
-      // Degrade cleanly on restricted/mock Canvas2D contexts.
+  if (text.length === 0) {
+    return 0;
+  }
+  if (typeof ctx.measureText !== 'function') {
+    return null;
+  }
+  const fontKey = font !== undefined ? font : typeof ctx.font === 'string' ? ctx.font : '';
+  const cacheKey = `${fontKey}\0${text}`;
+  let cache = TEXT_WIDTH_CACHE.get(ctx);
+  if (cache !== undefined) {
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
+      return cached;
     }
   }
-  return null;
+  let measured: number | null = null;
+  try {
+    const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+    if (
+      metrics != null &&
+      typeof metrics.width === 'number' &&
+      Number.isFinite(metrics.width) &&
+      metrics.width > 0
+    ) {
+      measured = metrics.width;
+    }
+  } catch {
+    // Degrade cleanly on restricted/mock Canvas2D contexts.
+  }
+  if (measured === null) {
+    return null;
+  }
+  if (cache === undefined) {
+    cache = new Map<string, number>();
+    TEXT_WIDTH_CACHE.set(ctx, cache);
+  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+  cache.set(cacheKey, measured);
+  return measured;
 }
 
 function estimateTextWidthFallback(text: string, fontSize: number): number {
@@ -920,6 +953,19 @@ function estimateTextWidthFallback(text: string, fontSize: number): number {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
   }
   return units * fontSize;
+}
+
+function measureTextWidthSafe(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontSize: number,
+  font?: string,
+): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  const measured = measureTextWidthExact(ctx, text, font);
+  return measured !== null ? measured : estimateTextWidthFallback(text, fontSize);
 }
 
 function drawOutlinedText(
@@ -12996,7 +13042,7 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        const measuredBadgeW = measureTextWidthExact(ctx, badgeText);
+        const measuredBadgeW = measureTextWidthExact(ctx, badgeText, badgeFont);
         if (measuredBadgeW !== null) {
           badgeTextW = measuredBadgeW;
           effect.cachedBadgeWidth = measuredBadgeW;
@@ -13204,7 +13250,7 @@ export class BattleVfxDirector {
         callout.cachedFont !== font ||
         callout.cachedCtx !== ctx
       ) {
-        const measuredTextW = measureTextWidthExact(ctx, callout.text);
+        const measuredTextW = measureTextWidthExact(ctx, callout.text, font);
         if (measuredTextW !== null) {
           textW = measuredTextW;
           callout.cachedTextWidth = measuredTextW;
