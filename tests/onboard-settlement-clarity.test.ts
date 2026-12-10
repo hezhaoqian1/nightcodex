@@ -324,7 +324,30 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
       onOpenCodex: vi.fn(),
     });
 
-    // 1. Defeat with BaseCamp + newly bound species -> directs to [B] BaseCamp to outfit new unlocks
+    // 1a. Defeat with BaseCamp + newly bound species BUT 0 discrete unlocks -> MUST NOT falsely promise 新解锁阵容与遗物
+    withBaseCamp.update(
+      makeBaseSettlement({
+        newlyBoundSpecies: ['碑印兽'],
+        newlyBoundBeasts: [
+          { speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth' },
+        ],
+        codexBoundCount: 5,
+        previousCodexBoundCount: 4,
+        runBonusDeltaLabel: '+0.3%',
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    const subWildOnly = host.findByClass('nc-settlement-subtitle')!.textContent;
+    expect(subWildOnly).toContain('[B]');
+    expect(subWildOnly).toContain('返回据点');
+    expect(subWildOnly).toContain('永久保留');
+    expect(subWildOnly).toContain('新入谱夜兽');
+    expect(subWildOnly).not.toContain('新解锁阵容与遗物');
+    assertCleanCopy(subWildOnly, 'defeat with wild bind only (0 unlocks) + BaseCamp');
+
+    // 1b. Defeat with BaseCamp + discrete unlockNoticeTitles -> explicitly directs to [B] BaseCamp for 新解锁阵容与遗物
     withBaseCamp.update(
       makeBaseSettlement({
         newlyBoundSpecies: ['碑印兽'],
@@ -337,13 +360,14 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
       }),
       makeBaseCodex(),
       false,
-      { reducedMotion: true },
+      { reducedMotion: true, unlockNoticeTitles: ['夜巡竹灯'] },
     );
     const sub1 = host.findByClass('nc-settlement-subtitle')!.textContent;
     expect(sub1).toContain('[B]');
     expect(sub1).toContain('返回据点');
+    expect(sub1).toContain('新解锁阵容与遗物');
     expect(sub1).toContain('永久保留');
-    assertCleanCopy(sub1, 'defeat with new bind + BaseCamp');
+    assertCleanCopy(sub1, 'defeat with discrete unlock + BaseCamp');
 
     // 2. Defeat with BaseCamp + 0 new binds & 0 unlocks -> directs to [B] adjust roster/relic or [R] quick retry
     withBaseCamp.update(
@@ -380,7 +404,28 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     expect(subPreview).not.toContain('返回据点');
     assertCleanCopy(subPreview, 'defeat preview');
 
-    // 4. Victory with BaseCamp + unlocks -> mentions [B] BaseCamp outfit
+    // 4a. Victory with BaseCamp + wild binds ONLY (0 unlocks) -> accurate resonance copy, NOT 新解锁阵容与遗物
+    withBaseCamp.update(
+      makeBaseSettlement({
+        outcome: 'victory',
+        floorReached: 5,
+        maxFloor: 5,
+        newlyBoundSpecies: ['碑印兽'],
+        newlyBoundBeasts: [
+          { speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth' },
+        ],
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    const subVictoryWildOnly = host.findByClass('nc-settlement-subtitle')!.textContent;
+    expect(subVictoryWildOnly).toContain('[B]');
+    expect(subVictoryWildOnly).toContain('新入谱夜兽');
+    expect(subVictoryWildOnly).not.toContain('新解锁阵容与遗物');
+    assertCleanCopy(subVictoryWildOnly, 'victory with wild bind only + BaseCamp');
+
+    // 4b. Victory with BaseCamp + discrete unlocks -> mentions 新解锁阵容与遗物
     withBaseCamp.update(
       makeBaseSettlement({
         outcome: 'victory',
@@ -398,6 +443,7 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     const subVictory = host.findByClass('nc-settlement-subtitle')!.textContent;
     expect(subVictory).toContain('[B]');
     expect(subVictory).toContain('返回据点');
+    expect(subVictory).toContain('新解锁阵容与遗物');
     assertCleanCopy(subVictory, 'victory with unlocks + BaseCamp');
     withBaseCamp.destroy();
 
@@ -598,6 +644,41 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     expect(text).toContain('9999/9999');
     expect(text).toContain('+999%');
     assertCleanCopy(text, 'extreme numeric values');
+
+    // [4c232966 P2-1] Explicitly test NaN, +Infinity, -Infinity, and negative lower-bound fallbacks
+    overlay.update(
+      makeBaseSettlement({
+        floorReached: -5,
+        maxFloor: Number.NaN,
+        turnsElapsed: Number.NEGATIVE_INFINITY,
+        battlesWon: Number.POSITIVE_INFINITY,
+        pactsSucceeded: Number.NaN,
+        pactsAttempted: -3,
+        relicsCollected: Number.POSITIVE_INFINITY,
+        codexBoundCount: Number.NaN,
+        previousCodexBoundCount: Number.NEGATIVE_INFINITY,
+        codexDiscoveredCount: Number.NaN,
+        codexTotalSpecies: Number.POSITIVE_INFINITY,
+        nextRunBonusPct: -10,
+        nextRunBonusLabel: '',
+      }),
+      {
+        ...makeBaseCodex(),
+        boundSpeciesCount: Number.NaN,
+        totalSpecies: Number.NEGATIVE_INFINITY,
+        discoveredCount: Number.NaN,
+        globalBonusPct: Number.NaN,
+      },
+      false,
+      { reducedMotion: true },
+    );
+    const nanText = host.textContent;
+    expect(nanText).toContain('第 1/5 层');
+    expect(nanText).toContain('行走 0 步 · 胜 0 战');
+    expect(nanText).toContain('结契 0/0');
+    expect(nanText).toContain('遗物 0 件');
+    expect(nanText).toContain('+0%');
+    assertCleanCopy(nanText, 'NaN/Infinity/negative fallback values');
     overlay.destroy();
   });
 
@@ -756,8 +837,33 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     );
     expect(host.textContent).toContain('5/36');
     expect(host.textContent).not.toContain('5/1');
+    expect(host.textContent).not.toContain('→');
+    expect(host.textContent).not.toContain('0/36');
     expect(host.textContent).toContain('+1.2%');
     expect(host.textContent).not.toContain('已圆满收录');
+
+    // [4c232966 P2-2] Explicitly cover settlement.codexBoundCount null / NaN / Symbol fallback to codex.boundSpeciesCount (4/36) and maxFloor: Symbol fallback (5)
+    for (const badBound of [null, Number.NaN, sym] as unknown[]) {
+      overlay.update(
+        makeBaseSettlement({
+          floorReached: 2,
+          maxFloor: sym as unknown as number,
+          codexBoundCount: badBound as number,
+          codexTotalSpecies: null as unknown as number,
+          previousCodexBoundCount: null as unknown as number,
+          codexDiscoveredCount: null as unknown as number,
+          nextRunBonusPct: sym as unknown as number,
+          nextRunBonusLabel: '',
+        }),
+        makeBaseCodex(),
+        false,
+        { reducedMotion: true },
+      );
+      expect(host.textContent).toContain('第 2/5 层');
+      expect(host.textContent).toContain('4/36');
+      expect(host.textContent).not.toContain('0/36');
+      expect(host.textContent).toContain('+1.2%');
+    }
 
     // [P1-6a] First-night defeat with starterNewlyBound=3, newlyBoundCount=0, unlockTitles=[] must NOT claim 新解锁阵容与遗物
     overlay.update(
@@ -863,6 +969,16 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     expect(noRestartSub).toContain('[B]');
     expect(noRestartSub).not.toContain('[R]');
     assertCleanCopy(noRestartSub, 'no restart handler subtitle');
-    noRestart.destroy();
+
+    // [4c232966 P2-2] Double destroy() and post-destroy update() must be safe no-ops
+    expect(() => noRestart.destroy()).not.toThrow();
+    expect(() => noRestart.destroy()).not.toThrow();
+    expect(noRestart.isOpen()).toBe(false);
+    const postDestroyCounter = { count: 0 };
+    StubElement.writeCounter = postDestroyCounter;
+    expect(() => noRestart.update(makeBaseSettlement(), makeBaseCodex(), false, { reducedMotion: true })).not.toThrow();
+    StubElement.writeCounter = null;
+    expect(noRestart.isOpen()).toBe(false);
+    expect(postDestroyCounter.count).toBe(0);
   });
 });
