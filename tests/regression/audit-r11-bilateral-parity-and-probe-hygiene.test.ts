@@ -20,7 +20,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 vi.mock('phaser', () => ({
   default: {
@@ -56,7 +59,13 @@ import {
 } from '../../src/sim/index';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import type { BattleView } from '../../src/ui/viewModel';
-import { SHOTS_ON_NON_COMPARABLE_TAG, type CdpPage } from '../../tools/playtest/cdp';
+import {
+  LOW_HZ_NON_COMPARABLE_TAG,
+  SHOTS_ON_NON_COMPARABLE_TAG,
+  isLowHzFramePacing,
+  resolveEffectiveMeasuredHz,
+  type CdpPage,
+} from '../../tools/playtest/cdp';
 import {
   MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   PASSIVE_PROBE_SCRIPT,
@@ -78,14 +87,19 @@ import {
   playRunOnPage,
   resolveReloadPausedMs,
   validateBattleEntries,
+  validateCrossRunHzComparability,
   validateRunPerfBudget,
   waitForBaseCampOpen,
 } from '../../tools/playtest/playthrough';
-import { resolveCampaignMeasuredHz } from '../../tools/playtest/campaign';
+import { clickSavePillAndBlur, resolveCampaignMeasuredHz } from '../../tools/playtest/campaign';
 import {
+  auditPlaytestDocSyntax,
   collectCampaignHzSamples,
   collectSuiteHzSamples,
+  formatFramePacingLine,
+  formatPlaythroughIntegrityLine,
   formatReloadSegmentsLine,
+  formatWalkBurstHeaderLine,
   hasConstituentLowHz,
   parseCliArgs,
 } from '../../tools/playtest/run';
@@ -508,7 +522,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
 
   it('Finding #3 [P1]: default PASSIVE_PROBE_SCRIPT.readDom() performs 0 layout geometry reads (zero forced reflow), while readUiLayoutOverflows() honors styles.css overflow-x: auto', () => {
     const stylesCss = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/ui/styles.css'),
+      path.resolve(REPO_ROOT, 'src/ui/styles.css'),
       'utf8',
     );
     const synergyRule = /\.nc-synergy-strip\s*\{[\s\S]*?\}/.exec(stylesCss);
@@ -3561,7 +3575,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(wsBadBonusErrors.some((e) => e.includes('binding bonusBp chip mismatch'))).toBe(true);
   });
 
-  it('16. R17-A: 4-category audit a5e858d6 closures (hasConstituentLowHz non-positive segmentEffectiveHz fallback, reload-segment medianMs low-Hz gate, unmeasured-entry decoupling, post-save-pill blur)', () => {
+  it('16. R17-A: 4-category audit a5e858d6 closures (hasConstituentLowHz non-positive segmentEffectiveHz fallback, reload-segment medianMs low-Hz gate, unmeasured-entry decoupling, post-save-pill blur)', async () => {
     const fp60: FramePacingSummary = {
       totalFrames: 60,
       medianMs: 16.67,
@@ -3696,52 +3710,68 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     );
     expect(unmeasuredErrs.some((e) => e.includes('unmeasured 0Hz frame pacing'))).toBe(true);
 
-    // (4) `campaign.ts` blurs `document.activeElement` right after clicking `.nc-save-pill`.
-    const campaignSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'tools/playtest/campaign.ts'),
-      'utf8',
-    );
-    const savePillIdx = campaignSrc.indexOf("page.clickSelector('.nc-save-pill')");
-    expect(savePillIdx).toBeGreaterThan(-1);
-    const postSavePillSlice = campaignSrc.slice(savePillIdx, savePillIdx + 260);
-    expect(postSavePillSlice).toContain('document.activeElement.blur()');
+    // (4) Behavioral verification of `clickSavePillAndBlur`: blurs active element ONLY when `.nc-save-pill` click succeeds.
+    const clickedSelectors: string[] = [];
+    const evalExprs: string[] = [];
+    const clickedRes = await clickSavePillAndBlur({
+      clickSelector: async (sel: string) => {
+        clickedSelectors.push(sel);
+        return true;
+      },
+      evaluate: async <T>(expr: string): Promise<T> => {
+        evalExprs.push(expr);
+        return undefined as T;
+      },
+    });
+    expect(clickedRes).toBe(true);
+    expect(clickedSelectors).toEqual(['.nc-save-pill']);
+    expect(evalExprs.length).toBe(1);
+    expect(evalExprs[0]).toContain('document.activeElement.blur()');
+    // Execute the exact evaluated blur expression against a mock HTMLElement to verify runtime behavior.
+    let blurCount = 0;
+    class MockHtmlElement {
+      blur(): void {
+        blurCount += 1;
+      }
+    }
+    const runBlurExpr = new Function('document', 'HTMLElement', `return ${evalExprs[0]!};`) as (
+      doc: { activeElement: unknown },
+      ctor: typeof MockHtmlElement,
+    ) => void;
+    runBlurExpr({ activeElement: new MockHtmlElement() }, MockHtmlElement);
+    runBlurExpr({ activeElement: null }, MockHtmlElement);
+    expect(blurCount).toBe(1);
+
+    let missedEvalCalls = 0;
+    const missedRes = await clickSavePillAndBlur({
+      clickSelector: async () => false,
+      evaluate: async <T>(): Promise<T> => {
+        missedEvalCalls += 1;
+        return undefined as T;
+      },
+    });
+    expect(missedRes).toBe(false);
+    expect(missedEvalCalls).toBe(0);
   });
 
   it('17. R17-B: docs/PLAYTEST.md CLI commands all parse via parseCliArgs (with portable paths) and screenshots match disk 1:1 with valid PNG headers', () => {
-    const repoRoot = process.cwd();
-    const docText = fs.readFileSync(path.resolve(repoRoot, 'docs/PLAYTEST.md'), 'utf8');
+    const docText = fs.readFileSync(path.resolve(REPO_ROOT, 'docs/PLAYTEST.md'), 'utf8');
+    const screensDir = path.resolve(REPO_ROOT, 'tools/playtest/screens');
+    const diskPngs = fs
+      .readdirSync(screensDir)
+      .filter((f) => f.toLowerCase().endsWith('.png'))
+      .sort();
 
-    // (1) Every documented `tools/playtest/run.ts ...` invocation MUST parse cleanly via `parseCliArgs`
-    //     and use portable paths (no workstation-specific drive-letter backslash paths like `D:\...`).
-    const cmdMatches = Array.from(docText.matchAll(/tools\/playtest\/run\.ts([^\n`]*)/g));
+    // (1) Full syntax, path-portability, line-continuation, quote-aware CLI parsing, & case-consistent 1:1 PNG bijection.
+    const normalizedDoc = docText.replace(/\\[ \t]*\r?\n[ \t]*/g, ' ');
+    const cmdMatches = Array.from(normalizedDoc.matchAll(/tools\/playtest\/run\.ts([^\n`]*)/g));
     expect(cmdMatches.length).toBeGreaterThanOrEqual(8);
-    for (const match of cmdMatches) {
-      const rawArgs = (match[1] ?? '').trim();
-      expect(rawArgs, `docs/PLAYTEST.md CLI command must not hardcode Windows drive paths: ${match[0]}`).not.toMatch(
-        /[A-Za-z]:\\/,
-      );
-      const tokens = rawArgs.length > 0 ? rawArgs.split(/\s+/) : [];
-      expect(() => parseCliArgs(tokens), `docs/PLAYTEST.md CLI command must parse: ${match[0]}`).not.toThrow();
-    }
+    expect(diskPngs.length).toBeGreaterThanOrEqual(20);
+    expect(auditPlaytestDocSyntax(docText, diskPngs)).toEqual([]);
 
-    // (2) Every `.png` referenced in docs/PLAYTEST.md MUST form a strict 1:1 bijection with
-    //     `tools/playtest/screens/*.png`, have non-trivial size (>2KB), and carry a valid 8-byte PNG signature.
+    // (2) Every disk screenshot has non-trivial size (>2KB) and a valid 8-byte PNG signature.
     const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const pngRefs = new Set<string>();
-    for (const m of docText.matchAll(/([a-z0-9_-]+\.png)/gi)) {
-      const name = m[1]!;
-      pngRefs.add(name);
-    }
-    expect(pngRefs.size).toBeGreaterThanOrEqual(20);
-
-    const screensDir = path.resolve(repoRoot, 'tools/playtest/screens');
-    const diskPngs = new Set(fs.readdirSync(screensDir).filter((f) => f.toLowerCase().endsWith('.png')));
-    expect(
-      Array.from(diskPngs).sort(),
-      'tools/playtest/screens/*.png must match docs/PLAYTEST.md references 1:1 with zero orphan PNGs',
-    ).toEqual(Array.from(pngRefs).sort());
-
-    for (const pngName of pngRefs) {
+    for (const pngName of diskPngs) {
       const fullPath = path.resolve(screensDir, pngName);
       expect(fs.existsSync(fullPath), `docs/PLAYTEST.md referenced screenshot missing: ${pngName}`).toBe(true);
       const stat = fs.statSync(fullPath);
@@ -3755,5 +3785,632 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       }
       expect(header.equals(pngSignature), `invalid PNG header: ${pngName}`).toBe(true);
     }
+  });
+
+  it('18. R18-AuditFix: unified medianMs/effectiveHz pipeline, uiLayoutCheckpointsSampled reporting, strict doc hygiene, 4F corrode_tide dry escape, and motion=both pool symmetry', () => {
+    const makeFp = (overrides?: Partial<FramePacingSummary>): FramePacingSummary => ({
+      totalFrames: 60,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      bootFrames: 10,
+      bootMaxFrameMs: 16.8,
+      ...overrides,
+    });
+    const emptyLongTasks: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const baseEntry = {
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'corrode_moss',
+      expectedTotalMs: 1020,
+      expectedInputUnlockMs: 820,
+      hudVisibleMs: 820,
+      entranceDurationMs: 830,
+      frameCount: 20,
+      medianMs: 16.7,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+
+    // === (1) Finding #1: Unified medianMs / effectiveHz pipeline ===
+    expect(resolveEffectiveMeasuredHz({ medianMs: 20.5, effectiveHz: 50 })).toBe(49);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 20.0, effectiveHz: 49 })).toBe(49);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.7, effectiveHz: 60 })).toBe(60);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 0, effectiveHz: 0 })).toBe(0);
+    expect(isLowHzFramePacing({ medianMs: 20.5, effectiveHz: 50 })).toBe(true);
+    expect(isLowHzFramePacing({ medianMs: 20.0, effectiveHz: 49 })).toBe(true);
+    expect(isLowHzFramePacing({ medianMs: 16.7, effectiveHz: 60 })).toBe(false);
+
+    const fp20_5ms_50hz = makeFp({ medianMs: 20.5, effectiveHz: 50, maxFrameMs: 21, p95Ms: 21, p99Ms: 21 });
+    const fp60 = makeFp();
+    const seg60 = {
+      frames: 60,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      bootMaxFrameMs: 16.8,
+      gameplayLongTasks: 0,
+      bootLongTasks: 0,
+    };
+    const seg20_5ms_50hz = {
+      ...seg60,
+      medianMs: 20.5,
+      effectiveHz: 50,
+      maxFrameMs: 21,
+      p95Ms: 21,
+      p99Ms: 21,
+    };
+
+    expect(
+      hasConstituentLowHz({ framePacing: fp20_5ms_50hz, battleEntries: [] }),
+    ).toBe(true);
+    expect(
+      hasConstituentLowHz({
+        framePacing: fp60,
+        reloadSegments: { preReload: seg60, postReload: seg20_5ms_50hz },
+        battleEntries: [],
+      }),
+    ).toBe(true);
+    expect(
+      hasConstituentLowHz({
+        framePacing: fp60,
+        battleEntries: [{ ...baseEntry, segmentMedianMs: 20.5, segmentEffectiveHz: 50 }],
+      }),
+    ).toBe(true);
+
+    expect(formatFramePacingLine(fp20_5ms_50hz)).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+    expect(
+      formatReloadSegmentsLine({ preReload: seg60, postReload: seg20_5ms_50hz }),
+    ).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+    expect(
+      formatWalkBurstHeaderLine({
+        seed: 42,
+        motion: 'normal',
+        passed: true,
+        corridorDir: 'right',
+        corridorMaxTiles: 5,
+        framePacing: fp20_5ms_50hz,
+        longTasks: emptyLongTasks,
+        errors: [],
+        desyncErrors: [],
+      }),
+    ).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+
+    const suiteSamples = collectSuiteHzSamples(
+      [{ runLabel: 'r18-20_5ms-run', framePacing: fp20_5ms_50hz, battleEntries: [] }],
+      [{ seed: 42, motion: 'normal', framePacing: fp20_5ms_50hz }],
+    );
+    expect(suiteSamples.every((s) => s.effectiveHz === 49)).toBe(true);
+    const suiteHzErrs = validateCrossRunHzComparability(suiteSamples, 'r18-suite', {
+      requireCanonical60Hz: true,
+    });
+    expect(suiteHzErrs.some((e) => e.includes('canonical 60Hz') && e.includes('49Hz'))).toBe(true);
+
+    expect(
+      resolveCampaignMeasuredHz({ framePacing: fp20_5ms_50hz, battleEntries: [] }),
+    ).toBe(49);
+    expect(
+      resolveCampaignMeasuredHz({
+        framePacing: fp60,
+        reloadSegments: { preReload: seg60, postReload: seg20_5ms_50hz },
+      }),
+    ).toBe(49);
+
+    const makeProbeSeg = (fp: FramePacingSummary): ProbeTelemetrySegment => ({
+      errors: [],
+      warnings: [],
+      framePacing: fp,
+      longTasks: emptyLongTasks,
+      battleEntries: [],
+      rawFrames: {
+        gameplayFrameDeltas: Array.from({ length: Math.max(0, fp.totalFrames) }, () => fp.medianMs),
+        bootFrameDeltas: [],
+      },
+      resumeTimeoutCount: 0,
+    });
+    const driftAgg = aggregateProbeTelemetry([makeProbeSeg(fp20_5ms_50hz), makeProbeSeg(fp60)]);
+    expect(driftAgg.segmentHzDriftWarning).toBeDefined();
+    expect(driftAgg.segmentHzDriftWarning).toContain('49Hz vs 60Hz');
+
+    const incompleteAgg = aggregateProbeTelemetry([
+      makeProbeSeg(makeFp({ medianMs: 0, effectiveHz: 60 })),
+      makeProbeSeg(fp60),
+    ]);
+    expect(incompleteAgg.segmentHzDriftWarning).toBeDefined();
+    expect(incompleteAgg.segmentHzDriftWarning).toContain('telemetry incomplete');
+
+    // validateRunPerfBudget symmetry for `{ medianMs: 20.0, effectiveHz: 49 }` on top-level vs reload segment:
+    const fp20_0ms_49hz = makeFp({
+      medianMs: 20.0,
+      effectiveHz: 49,
+      maxFrameMs: 50.5,
+      over50ms: 1,
+    });
+    const seg20_0ms_49hz = {
+      ...seg60,
+      medianMs: 20.0,
+      effectiveHz: 49,
+      maxFrameMs: 50.5,
+      over50ms: 1,
+    };
+    const topCanonicalErrs = validateRunPerfBudget(
+      { runLabel: 'r18-top-49hz', framePacing: fp20_0ms_49hz, longTasks: emptyLongTasks },
+      undefined,
+      { requireCanonical60Hz: true },
+    );
+    const segCanonicalErrs = validateRunPerfBudget(
+      {
+        runLabel: 'r18-seg-49hz',
+        framePacing: fp60,
+        longTasks: emptyLongTasks,
+        reloadSegments: { preReload: seg60, postReload: seg20_0ms_49hz },
+      },
+      undefined,
+      { requireCanonical60Hz: true },
+    );
+    expect(topCanonicalErrs.some((e) => e.includes('canonical 60Hz') && e.includes('49Hz'))).toBe(true);
+    expect(topCanonicalErrs.some((e) => e.includes('> 50ms at 49Hz'))).toBe(true);
+    expect(segCanonicalErrs.some((e) => e.includes('canonical 60Hz') && e.includes('49Hz'))).toBe(true);
+    expect(segCanonicalErrs.some((e) => e.includes('> 50ms at 49Hz'))).toBe(true);
+
+    const topRelaxedErrs = validateRunPerfBudget(
+      { runLabel: 'r18-top-49hz-relax', framePacing: fp20_0ms_49hz, longTasks: emptyLongTasks },
+      undefined,
+      { requireCanonical60Hz: false },
+    );
+    const segRelaxedErrs = validateRunPerfBudget(
+      {
+        runLabel: 'r18-seg-49hz-relax',
+        framePacing: fp60,
+        longTasks: emptyLongTasks,
+        reloadSegments: { preReload: seg60, postReload: seg20_0ms_49hz },
+      },
+      undefined,
+      { requireCanonical60Hz: false },
+    );
+    expect(topRelaxedErrs.some((e) => e.includes('exceeded low-Hz stall threshold 50ms'))).toBe(true);
+    expect(segRelaxedErrs.some((e) => e.includes('exceeded low-Hz stall threshold 50ms'))).toBe(true);
+
+    // At the exact 50.0ms low-Hz stall boundary (`medianMs: 20.0, effectiveHz: 49, maxFrameMs: 50.0, over50ms: 1`),
+    // top-level and reload segment MUST behave identically (both relax cleanly when requireCanonical60Hz=false).
+    const topEdgeRelaxed = validateRunPerfBudget(
+      {
+        runLabel: 'r18-top-49hz-edge',
+        framePacing: { ...fp20_0ms_49hz, maxFrameMs: 50.0 },
+        longTasks: emptyLongTasks,
+      },
+      undefined,
+      { requireCanonical60Hz: false },
+    );
+    const segEdgeRelaxed = validateRunPerfBudget(
+      {
+        runLabel: 'r18-seg-49hz-edge',
+        framePacing: fp60,
+        longTasks: emptyLongTasks,
+        reloadSegments: { preReload: seg60, postReload: { ...seg20_0ms_49hz, maxFrameMs: 50.0 } },
+      },
+      undefined,
+      { requireCanonical60Hz: false },
+    );
+    expect(topEdgeRelaxed).toEqual([]);
+    expect(segEdgeRelaxed).toEqual([]);
+
+    // === (2) Finding #2: Explicit uiLayoutCheckpointsSampled reporting ===
+    const baseIntegrity = {
+      errors: [],
+      warnings: [],
+      desyncErrors: [],
+      battleChasePillLeaks: 0,
+      battleCheckpointsChecked: 3,
+      screenshotsEnabled: false,
+      screenshots: [],
+    };
+    const finalOnlyLine = formatPlaythroughIntegrityLine({
+      ...baseIntegrity,
+      uiLayoutCheckpointsSampled: ['final-dom'],
+    });
+    expect(finalOnlyLine).toContain('layoutCheckpoints=1(final-dom only)');
+    const multiCheckpointLine = formatPlaythroughIntegrityLine({
+      ...baseIntegrity,
+      screenshotsEnabled: true,
+      uiLayoutCheckpointsSampled: ['initial-explore', 'battle-enter#1', 'final-dom'],
+    });
+    expect(multiCheckpointLine).toContain('layoutCheckpoints=3');
+    expect(multiCheckpointLine).not.toContain('(final-dom only)');
+
+    // === (3) Finding #4: Strict auditPlaytestDocSyntax ===
+    expect(
+      auditPlaytestDocSyntax(
+        'node tools/playtest/run.ts --seed=42 --screenshots=D:/learn-data/.tmp/x',
+        [],
+      ).some((e) => e.includes('Windows drive path')),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        'node tools/playtest/run.ts --seed=42 --screenshots=/tmp/x',
+        [],
+      ).some((e) => e.includes('POSIX workstation path')),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        'node tools/playtest/run.ts \\\n  --seed=42 \\\n  --bogus-flag',
+        [],
+      ).some((e) => e.includes('--bogus-flag')),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax('See `Foo.png`', ['foo.png']).some((e) =>
+        e.includes('casing mismatch'),
+      ),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax(
+        'node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=42 --screenshots="../.tmp/my shots" --json\nSee `sample-shot.png`',
+        ['sample-shot.png'],
+      ),
+    ).toEqual([]);
+
+    // === (4) Finding #5: 4F corrode_tide warning dry-tile 1-step escape ===
+    const baseState = createShadowRun(42, 5);
+    const width = 5;
+    const height = 5;
+    // Grid:
+    // y=0: # # # # #
+    // y=1: # D # # #   (1,1) dry dead-end alcove (encounter-free)
+    // y=2: # P F S #   P=(1,2) flooded, (2,2) flooded, S=(3,2) unlocked stairs
+    // y=3: # E # # #   (1,3) dry dead-end with unresolved encounter
+    // y=4: # # # # #
+    const tiles = Array.from({ length: width * height }, () => 'wall' as const) as RunState['dungeon']['tiles'][number][];
+    const setFloor = (x: number, y: number): void => {
+      tiles[y * width + x] = 'floor';
+    };
+    setFloor(1, 1);
+    setFloor(1, 2);
+    setFloor(2, 2);
+    setFloor(3, 2);
+    setFloor(1, 3);
+    const floodedMask = Array.from({ length: width * height }, () => false);
+    floodedMask[2 * width + 1] = true; // P=(1,2) standing on flooding tile
+    floodedMask[2 * width + 2] = true; // (2,2) shortest path step floods next turn
+
+    const tideEscapeState: RunState = {
+      ...baseState,
+      floor: 4,
+      phase: 'explore',
+      trapMode: true,
+      floorThemeMode: true,
+      floorTheme: {
+        ruleId: 'corrode_tide',
+        corrodeTide: {
+          phase: 'warning',
+          turnsUntilNext: 1,
+          floodedMask,
+        },
+      } as unknown as RunState['floorTheme'],
+      dungeon: {
+        ...baseState.dungeon,
+        width,
+        height,
+        tiles,
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: 3, y: 2 },
+        stairsUnlocked: true,
+        shrines: [],
+        sanctuaries: [],
+        vaults: [],
+        altars: [],
+        eliteTrials: [],
+        secretRooms: [],
+        traps: [],
+        encounters: [
+          {
+            id: 'enc_dry_south',
+            pos: { x: 1, y: 3 },
+            tier: 'common',
+            resolved: false,
+            speciesIds: ['corrode_moss'],
+          } as unknown as RunState['dungeon']['encounters'][number],
+        ],
+      },
+    };
+    const escapePlan = decideExploreAction(tideEscapeState, { stepsOnFloor: 10, battlesOnFloor: 2 });
+    expect(escapePlan.reason).toBe('escape_4f_tide_surge_to_dry');
+    expect(escapePlan.simInput).toEqual({ type: 'move', dir: 'up' });
+    expect(escapePlan.keys).toEqual(['ArrowUp']);
+
+    // If (1,1) has an active armed trap and (1,3) is encounter-free, escape MUST avoid the armed trap and go down to (1,3).
+    const trapAwareState: RunState = {
+      ...tideEscapeState,
+      dungeon: {
+        ...tideEscapeState.dungeon,
+        encounters: [],
+        traps: [
+          {
+            id: 'trap_north',
+            pos: { x: 1, y: 1 },
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          } as unknown as NonNullable<RunState['dungeon']['traps']>[number],
+        ],
+      },
+    };
+    const trapAwarePlan = decideExploreAction(trapAwareState, { stepsOnFloor: 10, battlesOnFloor: 2 });
+    expect(trapAwarePlan.reason).toBe('escape_4f_tide_surge_to_dry');
+    expect(trapAwarePlan.simInput).toEqual({ type: 'move', dir: 'down' });
+    expect(trapAwarePlan.keys).toEqual(['ArrowDown']);
+
+    // When the ONLY trap-free dry neighbor holds an unresolved encounter, escape MUST NOT bump the enemy
+    // (entering combat leaves the player on the flooded tile without advancing corrode_tide or stepsOnFloor);
+    // it must fall back cleanly to the planned stairs route (`right`).
+    const encounterOnlyDryState: RunState = {
+      ...trapAwareState,
+      dungeon: {
+        ...trapAwareState.dungeon,
+        encounters: [
+          {
+            id: 'enc_sole_dry_south',
+            pos: { x: 1, y: 3 },
+            tier: 'common',
+            resolved: false,
+            speciesIds: ['corrode_moss'],
+          } as unknown as RunState['dungeon']['encounters'][number],
+        ],
+      },
+    };
+    const encFallbackPlan = decideExploreAction(encounterOnlyDryState, { stepsOnFloor: 10, battlesOnFloor: 2 });
+    expect(encFallbackPlan.reason).toBe('seek_stairs');
+    expect(encFallbackPlan.simInput).toEqual({ type: 'move', dir: 'right' });
+
+    // When NO trap-free dry neighbor exists, fall back cleanly to the planned stairs direction (`right`).
+    const noSafeDryTiles = [...tiles];
+    noSafeDryTiles[3 * width + 1] = 'wall';
+    const noSafeDryState: RunState = {
+      ...trapAwareState,
+      dungeon: {
+        ...trapAwareState.dungeon,
+        tiles: noSafeDryTiles,
+      },
+    };
+    const fallbackPlan = decideExploreAction(noSafeDryState, { stepsOnFloor: 10, battlesOnFloor: 2 });
+    expect(fallbackPlan.reason).toBe('seek_stairs');
+    expect(fallbackPlan.simInput).toEqual({ type: 'move', dir: 'right' });
+
+    // === (5) Bonus: validateBattleEntries --motion=both pool symmetry ===
+    const normalNonBossOnly = {
+      runLabel: 'r18-normal',
+      motion: 'normal' as const,
+      framePacing: fp60,
+      battleEntries: [{ ...baseEntry, battleIndex: 1, isBoss: false, entranceDurationMs: 830 }],
+    };
+    const uiWithBoss = {
+      runLabel: 'r18-ui-reduced',
+      motion: 'ui-reduced' as const,
+      framePacing: fp60,
+      battleEntries: [
+        { ...baseEntry, battleIndex: 1, isBoss: false, expectedTotalMs: 360, expectedInputUnlockMs: 340, entranceDurationMs: 350 },
+        { ...baseEntry, battleIndex: 2, isBoss: true, expectedTotalMs: 360, expectedInputUnlockMs: 340, entranceDurationMs: 355 },
+      ],
+    };
+    const symErrs = validateBattleEntries([normalNonBossOnly, uiWithBoss], 'both');
+    expect(
+      symErrs.some(
+        (e) =>
+          e.includes('motion=both: normal had 0 comparable boss battle entries') &&
+          e.includes('ui-reduced=1'),
+      ),
+    ).toBe(true);
+
+    const osWithBoss = {
+      runLabel: 'r18-os-reduced',
+      motion: 'os-reduced' as const,
+      framePacing: fp60,
+      battleEntries: [
+        { ...baseEntry, battleIndex: 1, isBoss: false, entranceDurationMs: 840 },
+        { ...baseEntry, battleIndex: 2, isBoss: true, expectedTotalMs: 1320, expectedInputUnlockMs: 1080, entranceDurationMs: 1100 },
+      ],
+    };
+    const osSymErrs = validateBattleEntries([normalNonBossOnly, osWithBoss], 'both');
+    expect(
+      osSymErrs.some(
+        (e) =>
+          e.includes('motion=both: normal had 0 comparable boss battle entries') &&
+          e.includes('os-reduced=1'),
+      ),
+    ).toBe(true);
+
+    const uiNonBossOnly = {
+      ...uiWithBoss,
+      battleEntries: [uiWithBoss.battleEntries[0]!],
+    };
+    expect(validateBattleEntries([normalNonBossOnly, uiNonBossOnly], 'both')).toEqual([]);
+
+    // P2-1 from R1 reviewer 9030d95b + R2 3997674c: validateBattleEntries honors effectiveHz=49 when rounded medianMs=20.2,
+    // emits BOTH canonical degradation and segment drift when entry is 60Hz vs 49Hz segment,
+    // AND passes steady { medianMs: 20.2, effectiveHz: 49 } cleanly under non-canonical (--gpu) without false 50Hz vs 49Hz drift!
+    const roundedBorderlineRun = {
+      runLabel: 'r18-rounded-20_2-49hz',
+      motion: 'normal' as const,
+      framePacing: { ...fp60, medianMs: 20.2, effectiveHz: 49 },
+      battleEntries: [{ ...baseEntry, battleIndex: 1, medianMs: 16.7, segmentMedianMs: 20.2, segmentEffectiveHz: 49 }],
+    };
+    const roundedBorderlineErrs = validateBattleEntries([roundedBorderlineRun], 'normal', {
+      requireCanonical60Hz: true,
+    });
+    expect(roundedBorderlineErrs.some((e) => e.includes('canonical 60Hz degraded to 49Hz'))).toBe(true);
+    expect(roundedBorderlineErrs.some((e) => e.includes('effectiveHz drifted vs segment'))).toBe(true);
+
+    const steady49Normal = {
+      runLabel: 'r18-steady-49-normal',
+      motion: 'normal' as const,
+      framePacing: { ...fp60, medianMs: 20.2, effectiveHz: 49 },
+      battleEntries: [
+        {
+          ...baseEntry,
+          battleIndex: 2,
+          medianMs: 20.2,
+          segmentMedianMs: 20.2,
+          segmentEffectiveHz: 49,
+          entranceDurationMs: 850,
+        },
+      ],
+    };
+    const steady49CanonErrs = validateBattleEntries([steady49Normal], 'normal', {
+      requireCanonical60Hz: true,
+    });
+    expect(steady49CanonErrs.some((e) => e.includes('canonical 60Hz degraded to 49Hz'))).toBe(true);
+    expect(steady49CanonErrs.some((e) => e.includes('effectiveHz drifted vs segment'))).toBe(false);
+    expect(validateBattleEntries([steady49Normal], 'normal', { requireCanonical60Hz: false })).toEqual([]);
+
+    const steady49Ui = {
+      runLabel: 'r18-steady-49-ui',
+      motion: 'ui-reduced' as const,
+      framePacing: { ...fp60, medianMs: 20.2, effectiveHz: 49 },
+      battleEntries: [
+        {
+          ...baseEntry,
+          battleIndex: 2,
+          medianMs: 20.2,
+          segmentMedianMs: 20.2,
+          segmentEffectiveHz: 49,
+          expectedTotalMs: 360,
+          expectedInputUnlockMs: 340,
+          entranceDurationMs: 350,
+        },
+      ],
+    };
+    expect(validateBattleEntries([steady49Normal, steady49Ui], 'both', { requireCanonical60Hz: false })).toEqual([]);
+
+    // R3 reviewer 498720ef [P1]/[P2-1]/[P2-2]:
+    // (a) Explicit entry.effectiveHz=49 with differing medianMs (20.2 vs segmentMedianMs 20.3) and with framePacing=undefined
+    //     passes non-canonical without false 49Hz..50Hz spread, and propagates through hasConstituentLowHz/collectSuiteHzSamples/resolveCampaignMeasuredHz.
+    const explicitEntryHzNormal = {
+      runLabel: 'r18-explicit-entry-49-normal',
+      motion: 'normal' as const,
+      framePacing: { ...fp60, medianMs: 20.3, effectiveHz: 49 },
+      battleEntries: [
+        {
+          ...baseEntry,
+          battleIndex: 2,
+          medianMs: 20.2,
+          effectiveHz: 49,
+          segmentMedianMs: 20.3,
+          segmentEffectiveHz: 49,
+          entranceDurationMs: 850,
+        },
+      ],
+    };
+    const explicitEntryHzNoFpNormal = {
+      runLabel: 'r18-explicit-entry-49-nofp-normal',
+      motion: 'normal' as const,
+      battleEntries: [
+        {
+          ...baseEntry,
+          battleIndex: 2,
+          medianMs: 20.2,
+          effectiveHz: 49,
+          entranceDurationMs: 850,
+        },
+      ],
+    };
+    const explicitEntryHzNoFpUi = {
+      runLabel: 'r18-explicit-entry-49-nofp-ui',
+      motion: 'ui-reduced' as const,
+      battleEntries: [
+        {
+          ...baseEntry,
+          battleIndex: 2,
+          medianMs: 20.2,
+          effectiveHz: 49,
+          expectedTotalMs: 360,
+          expectedInputUnlockMs: 340,
+          entranceDurationMs: 350,
+        },
+      ],
+    };
+    expect(validateBattleEntries([explicitEntryHzNormal], 'normal', { requireCanonical60Hz: false })).toEqual([]);
+    expect(
+      validateBattleEntries([explicitEntryHzNoFpNormal, explicitEntryHzNoFpUi], 'both', {
+        requireCanonical60Hz: false,
+      }),
+    ).toEqual([]);
+    const entryOnlyLowHzRun = {
+      runLabel: 'r18-entry-only-49',
+      framePacing: fp60,
+      battleEntries: [{ ...baseEntry, battleIndex: 1, medianMs: 20.2, effectiveHz: 49 }],
+    };
+    expect(hasConstituentLowHz(entryOnlyLowHzRun)).toBe(true);
+    expect(
+      collectSuiteHzSamples([entryOnlyLowHzRun], []).some(
+        (s) => s.label === 'r18-entry-only-49/battle#1' && s.effectiveHz === 49,
+      ),
+    ).toBe(true);
+    expect(resolveCampaignMeasuredHz(entryOnlyLowHzRun)).toBe(49);
+
+    // (b) Corrupt { medianMs: 0, effectiveHz: 60 | 24 } must NOT fabricate phantom Hz in resolveEffectiveMeasuredHz,
+    //     validateBattleEntries, collectSuiteHzSamples, hasConstituentLowHz, or resolveCampaignMeasuredHz,
+    //     while omitted medianMs (`undefined`) still falls back to positive finite effectiveHz.
+    expect(resolveEffectiveMeasuredHz({ medianMs: 0, effectiveHz: 60 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: Number.NaN, effectiveHz: 60 })).toBe(0);
+    expect(resolveEffectiveMeasuredHz({ medianMs: undefined, effectiveHz: 49 })).toBe(49);
+
+    const corruptFpRun = {
+      runLabel: 'r18-corrupt-fp',
+      motion: 'normal' as const,
+      framePacing: { ...fp60, medianMs: 0, effectiveHz: 60 },
+      battleEntries: [{ ...baseEntry, battleIndex: 1, medianMs: 0, effectiveHz: 60 }],
+    };
+    const corruptFpErrs = validateBattleEntries([corruptFpRun], 'both');
+    expect(
+      corruptFpErrs.some((e) =>
+        e.includes('motion=both: normal had 1 battle entry(ies) with unmeasured 0Hz frame pacing'),
+      ),
+    ).toBe(true);
+    const corruptSamples = collectSuiteHzSamples([corruptFpRun], []);
+    expect(corruptSamples.length).toBe(2);
+    expect(corruptSamples.every((s) => s.effectiveHz === 0)).toBe(true);
+    expect(resolveCampaignMeasuredHz(corruptFpRun)).toBeNull();
+    expect(
+      hasConstituentLowHz({
+        framePacing: { ...fp60, medianMs: 0, effectiveHz: 24 },
+        battleEntries: [
+          {
+            ...baseEntry,
+            battleIndex: 1,
+            medianMs: 0,
+            effectiveHz: 24,
+            segmentMedianMs: 0,
+            segmentEffectiveHz: 24,
+          },
+        ],
+      }),
+    ).toBe(false);
   });
 });
