@@ -225,7 +225,7 @@ function computeVitalityPactHealTotal(
     const nextMaxHp = Math.min(1_000_000, maxHp + rawBonus);
     const actualMaxHpBonus = Math.max(0, nextMaxHp - maxHp);
     const healBack = Math.floor(actualMaxHpBonus / 2);
-    totalHeal += Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+    totalHeal += Math.max(0, Math.min(nextMaxHp, currentHp, hpAfter + healBack) - hpAfter);
   }
   return validLivingCount > 0 ? totalHeal : null;
 }

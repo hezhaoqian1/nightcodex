@@ -9609,6 +9609,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
   const members =
     isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
   const memberPreviews: AltarOfferMemberCostPreview[] = [];
+  let totalDesiredLoss = 0;
   let totalHpSacrificed = 0;
   let anyClampedToOneHp = false;
   let totalVitalityMaxHpGain = 0;
@@ -9623,6 +9624,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
 
     const rawLoss = Math.floor((safeMaxHp * hpCostPct) / 100);
     const desiredLoss = Math.max(1, rawLoss);
+    totalDesiredLoss += desiredLoss;
     const hpLoss = safeHp > 1 ? Math.min(safeHp - 1, desiredLoss) : 0;
     const hpAfter = safeHp - hpLoss;
     if (hpAfter === 1 && (safeHp === 1 || desiredLoss >= safeHp)) {
@@ -9644,7 +9646,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
       const nextMaxHp = Math.min(1_000_000, safeMaxHp + rawBonus);
       const actualMaxHpBonus = Math.max(0, nextMaxHp - safeMaxHp);
       const healBack = Math.floor(actualMaxHpBonus / 2);
-      const actualHeal = Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+      const actualHeal = Math.max(0, Math.min(nextMaxHp, safeHp, hpAfter + healBack) - hpAfter);
       totalVitalityMaxHpGain += actualMaxHpBonus;
       totalVitalityHealGain += actualHeal;
     }
@@ -9655,7 +9657,11 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
   let blessingDetail: string;
   let fallbackNote: string | null = null;
   let offerBlockedReason: string | null =
-    totalHpSacrificed <= 0 ? '全队仅余 1 气血，无法献血立契' : null;
+    totalHpSacrificed <= 0
+      ? '全队仅余 1 气血，无法献血立契'
+      : totalHpSacrificed < totalDesiredLoss
+        ? `气血不足全额血祭（需 ${totalDesiredLoss}，可献 ${totalHpSacrificed}），无法献血立契`
+        : null;
 
   if (kind === 'vitality_pact') {
     blessingHeadline = '全队气血上限 +15%（保底 +4）· 攻击 +1';
@@ -11446,7 +11452,7 @@ function formatWhisperForEvent(
           return `${prefix}所需状态层数不足，无法施放该技`;
         case 'insufficient_hp':
           return ev.inputType === 'choose_altar'
-            ? `${prefix}气血仅余 1 点，无法献血立契`
+            ? `${prefix}气血不足全额血祭，无法献血立契`
             : `${prefix}气血不足，无法燃血施放`;
         case 'sight_pact_no_effect':
           return `${prefix}视野已满且全层探明，无需献血`;
