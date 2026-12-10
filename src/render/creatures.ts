@@ -115,12 +115,30 @@ const SPECIES_GENOME_CACHE = new Map<string, SpeciesVisualGenome>();
 const MAX_SPECIES_GENOME_CACHE = 512;
 
 /**
- * Deterministic silhouette disambiguation overrides for specific live-playtest species pairs
- * whose raw FNV-1a hashes collided onto the same macro bodyForm/crownStyle archetypes:
+ * Deterministic silhouette disambiguation overrides for same-clan species pairs whose
+ * raw FNV-1a hashes collided onto the same macro bodyForm/crownStyle archetypes:
  * - ember_shrine (龛烬兽) vs ember_candle (烛烬兽): broad architectural shrine-eaves + stepped
  *   altar plinth vs tall slender taper-candle spire on footed chalice.
  * - echo_cresset (燎鸣兽) vs echo_flint (燧鸣兽): wide split-crescent winged gong + horned crown +
  *   chime pendants vs tall vertical temple-bell arch + hanging clapper.
+ * - ember_hearth (灶烬兽) & ember_mound (墩烬兽) vs ember_kiln (窑烬兽): broad clay cooking-hearth
+ *   with eave-horns & curved basin, and faceted rammed-earth beacon bastion with rampart wing-fins,
+ *   tripod footing & ear-spurs, separating the Earth-Ember triplet from ember_kiln's kiln chimney.
+ * - ember_incense (香烬兽) vs ember_lamp (盏烬兽) & ember_candle (烛烬兽): compact winged incense
+ *   censer crown (飞翼香炉冠) over curved incense-boat tray (弯月香舟) with sweeping smoke-horns,
+ *   distinct from both ember_candle's tall narrow taper spire and ember_lamp's forked hanging lamp.
+ * - ember_locust (槐烬兽) & ember_mulberry (桑烬兽) vs ember_shrine (龛烬兽): tall charred locust
+ *   trunk spire and halo-crowned mulberry spire with chained pendants separating Wood-Ember from shrine.
+ * - corrode_ash (灰蚀兽) vs corrode_fume (瘴蚀兽): slender sweeping ash-sickle with kiln-eave cap
+ *   and trailing ash tendrils vs broad serrated jaw-crescent with twin horns.
+ * - seal_gouge (凿印兽) vs seal_nail (钉印兽) & seal_script (篆印兽): wide notched heavy bronze
+ *   block with twin pointed chisel-blades & horned crest vs tall carved bronze-stud stele.
+ * - echo_conch (螺鸣兽) vs echo_well (井鸣兽) & echo_tide (汐鸣兽): tapered temple-conch bell dome
+ *   with sweeping conch horns & hanging sea-chime pendants vs wide winged gong & octagonal tide.
+ * - echo_anvil (砧鸣兽) & echo_ocarina (埙鸣兽) vs echo_chime (磬鸣兽): heavy circular resonant
+ *   ring-anvil with hanging iron bar weights and domed clay ocarina bell vs octagonal stone-chime.
+ * - echo_torch (炬鸣兽) & echo_string (弦鸣兽) vs echo_cresset (燎鸣兽): compact winged fire-torch
+ *   with pagoda cap & spark-studs and circular resonant harp-ring with lute bridge arcs.
  */
 const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGenome>>> = {
   ember_shrine: {
@@ -146,6 +164,102 @@ const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGen
     flankVariant: 2,
     aspectX: 1.08,
     aspectY: 0.94,
+  },
+  ember_hearth: {
+    bodyForm: 0,
+    coreStyle: 2,
+    crownStyle: 0,
+    flankVariant: 0,
+    aspectX: 0.95,
+    aspectY: 0.91,
+  },
+  ember_mound: {
+    bodyForm: 3,
+    coreStyle: 1,
+    crownStyle: 1,
+    flankVariant: 1,
+    aspectX: 1.08,
+    aspectY: 1.06,
+  },
+  ember_incense: {
+    bodyForm: 3,
+    coreStyle: 2,
+    crownStyle: 0,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  ember_locust: {
+    bodyForm: 1,
+    coreStyle: 2,
+    crownStyle: 1,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 1.07,
+  },
+  ember_mulberry: {
+    bodyForm: 1,
+    coreStyle: 3,
+    crownStyle: 3,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 1.08,
+  },
+  corrode_ash: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 2,
+    flankVariant: 3,
+    aspectX: 0.92,
+    aspectY: 1.07,
+  },
+  seal_gouge: {
+    bodyForm: 1,
+    coreStyle: 3,
+    crownStyle: 0,
+    flankVariant: 1,
+    aspectX: 1.09,
+    aspectY: 0.91,
+  },
+  echo_conch: {
+    bodyForm: 0,
+    coreStyle: 2,
+    crownStyle: 0,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 1.09,
+  },
+  echo_anvil: {
+    bodyForm: 3,
+    coreStyle: 2,
+    crownStyle: 0,
+    flankVariant: 2,
+    aspectX: 1.08,
+    aspectY: 0.92,
+  },
+  echo_ocarina: {
+    bodyForm: 0,
+    coreStyle: 0,
+    crownStyle: 0,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 1.08,
+  },
+  echo_torch: {
+    bodyForm: 1,
+    coreStyle: 0,
+    crownStyle: 2,
+    flankVariant: 1,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_string: {
+    bodyForm: 3,
+    coreStyle: 0,
+    crownStyle: 2,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
   },
 };
 
