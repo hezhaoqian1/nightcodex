@@ -2563,4 +2563,408 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
     expect(b3Impact.scale, 'isSameBeat guard must reject <3Hz-blocked scale overwrite').toBeCloseTo(b3OrigScale, 6);
     expect(b3Impact.durationMs, 'isSameBeat guard must reject <3Hz-blocked duration overwrite').toBe(b3OrigDuration);
   });
+
+  it('RedTeam f2c73365 [P1]: same-frame hit(delayMs=20, foe_1) followed by crit(delayMs=0, foe_2) preserves t=0ms crit UnitHitFlash, impact_flash & suppressCoreFlare===false without delayed flash reprojection backlash', () => {
+    // 1. Primary audit repro: t=0ms light hit(delayMs=20, foe_1) followed in the same frame by crit(delayMs=0, foe_2) (75ms hitstop).
+    //    Reprojection of foe_1's delayed UnitHitFlash MUST run AFTER crit registers its t=0ms flashes, so crit's
+    //    UnitHitFlash, impact_flash & core flare are never falsely killed by foe_1 being pushed to -95ms.
+    const dir = new BattleVfxDirector();
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+    dir.trigger(
+      makeEvent({ id: 'f2c_p1_h20', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 18 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 20,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'f2c_p1_c0', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_2', value: 78 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe2Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+
+    const internals = getInternals(dir);
+    expect(dir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopCrit);
+    expect(
+      dir.getUnitTransform('foe_2').hitFlash,
+      't=0ms crit UnitHitFlash on foe_2 must activate immediately',
+    ).toBeGreaterThan(0);
+    const foe2HitFlash = internals.hitFlashes.find((h) => h.unitId === 'foe_2');
+    const foe1HitFlash = internals.hitFlashes.find((h) => h.unitId === 'foe_1');
+    const foe2Impact = internals.stageEffects.find(
+      (e) => e.kind === 'impact_flash' && e.targetId === 'foe_2',
+    );
+    const foe2Strike = internals.stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.targetId === 'foe_2',
+    );
+    expect(foe2HitFlash?.ageMs, 'foe_2 UnitHitFlash must start at t=0ms').toBeCloseTo(0, 4);
+    expect(foe2Impact, 't=0ms crit impact_flash on foe_2 must not be killed by foe_1 reprojection').toBeDefined();
+    expect(foe2Impact!.ageMs, 'foe_2 impact_flash must start at t=0ms').toBeCloseTo(0, 4);
+    expect(
+      foe2Strike?.suppressCoreFlare,
+      't=0ms crit strike_arc on foe_2 must keep suppressCoreFlare === false',
+    ).toBe(false);
+    expect(
+      foe1HitFlash?.ageMs,
+      'foe_1 delayed UnitHitFlash must stay at -20ms (same beat) instead of shifting into (30ms, 334ms) strobe zone (-95ms)',
+    ).toBeCloseTo(-20, 4);
+
+    // 2. Heavy hit(delayMs=20, foe_1) followed by crit(delayMs=0, foe_2): crit UnitHitFlash still fires at t=0ms,
+    //    foe_1 flashes stay at -20ms (zero 95ms strobe), and foe_1 split-beat strike_arc suppresses core flare.
+    const heavyDir = new BattleVfxDirector();
+    heavyDir.trigger(
+      makeEvent({ id: 'f2c_p1_hv20', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 32 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    heavyDir.trigger(
+      makeEvent({ id: 'f2c_p1_hvc0', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_2', value: 84 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe2Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    const heavyInternals = getInternals(heavyDir);
+    expect(heavyDir.getUnitTransform('foe_2').hitFlash).toBeGreaterThan(0);
+    expect(heavyInternals.hitFlashes.find((h) => h.unitId === 'foe_1')?.ageMs).toBeCloseTo(-20, 4);
+    expect(
+      heavyInternals.stageEffects.find((e) => e.kind === 'impact_flash' && e.targetId === 'foe_1')?.ageMs,
+    ).toBeCloseTo(-20, 4);
+    expect(
+      heavyInternals.stageEffects.find((e) => e.kind === 'strike_arc' && e.targetId === 'foe_1')?.suppressCoreFlare,
+    ).toBe(true);
+
+    // 3. Same-order protection on sibling entry points: shield_break, boss_charge_interrupt & echo_discharge
+    const breakDir = new BattleVfxDirector();
+    breakDir.trigger(
+      makeEvent({ id: 'f2c_p1_sb_h20', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 20,
+      },
+    );
+    breakDir.trigger(
+      makeEvent({ id: 'f2c_p1_sb_0', kind: 'shield_break', sourceId: 'ally_2', targetId: 'foe_2', value: null }),
+      { targetPos: foe2Pos, delayMs: 0 },
+    );
+    const breakInternals = getInternals(breakDir);
+    expect(breakDir.getUnitTransform('foe_2').hitFlash).toBeGreaterThan(0);
+    expect(
+      breakInternals.stageEffects.find((e) => e.kind === 'impact_flash' && e.targetId === 'foe_2')?.ageMs,
+    ).toBeCloseTo(0, 4);
+    expect(
+      breakInternals.stageEffects.find((e) => e.kind === 'frost_ring' && e.targetId === 'foe_2')?.suppressCoreFlare,
+    ).toBe(false);
+
+    const bossDir = new BattleVfxDirector();
+    bossDir.trigger(
+      makeEvent({ id: 'f2c_p1_bi_h20', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 20,
+      },
+    );
+    bossDir.triggerBossChargeInterrupt('boss_1', foe2Pos, 0, { element: 'fire' });
+    const bossInternals = getInternals(bossDir);
+    expect(bossDir.getUnitTransform('boss_1').hitFlash).toBeGreaterThan(0);
+    expect(
+      bossInternals.stageEffects.find((e) => e.kind === 'impact_flash' && e.targetId === 'boss_1')?.ageMs,
+    ).toBeCloseTo(0, 4);
+    expect(
+      bossInternals.stageEffects.find((e) => e.kind === 'boss_interrupt_ring' && e.targetId === 'boss_1')
+        ?.suppressCoreFlare,
+    ).toBe(false);
+
+    const echoDir = new BattleVfxDirector();
+    echoDir.trigger(
+      makeEvent({ id: 'f2c_p1_ec_h20', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 20,
+      },
+    );
+    echoDir.trigger(
+      makeEvent({ id: 'f2c_p1_ec_0', kind: 'echo_discharge', sourceId: 'ally_2', targetId: 'foe_2', value: 14 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe2Pos, delayMs: 0 },
+    );
+    expect(echoDir.getUnitTransform('foe_2').hitFlash).toBeGreaterThan(0);
+    expect(getInternals(echoDir).hitFlashes.find((h) => h.unitId === 'foe_1')?.ageMs).toBeCloseTo(-20, 4);
+  });
+
+  it('RedTeam f2c73365 [P2-1]: impact_flash pull-forward forbids cross-unit bulk pull when trackedId === null and enforces canScheduleUnitHitFlashAt <3Hz check', () => {
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+    // 1. trackedId === null same-beat pull-forward (20ms -> 0ms with 75ms hitstop so prevRealAgeMs=-95 enters pull block):
+    //    untargeted impact_flash pulls to 0ms, but unrelated foe_2 UnitHitFlash MUST NOT be bulk-pulled to 0ms!
+    const nullSameBeatDir = new BattleVfxDirector();
+    nullSameBeatDir.trigger(
+      makeEvent({ id: 'f2c_p21_ns_c20', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 64 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'fire', delayMs: 20 },
+    );
+    nullSameBeatDir.trigger(
+      makeEvent({ id: 'f2c_p21_ns_h20', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_2', value: 18 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe2Pos,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 20,
+      },
+    );
+    nullSameBeatDir.trigger(
+      makeEvent({ id: 'f2c_p21_ns_c0', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 80 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'metal', delayMs: 0 },
+    );
+    const nsInternals = getInternals(nullSameBeatDir);
+    expect(
+      nsInternals.stageEffects.find((e) => e.kind === 'impact_flash')?.ageMs,
+      'untargeted impact_flash legally pulls forward within <=30ms beat',
+    ).toBeCloseTo(0, 4);
+    expect(
+      nsInternals.hitFlashes.find((h) => h.unitId === 'foe_2')?.ageMs,
+      'trackedId === null must NEVER bulk-pull unrelated foe_2 UnitHitFlash to 0ms',
+    ).toBeCloseTo(-20, 4);
+
+    // 2. trackedId === null cross-beat (>30ms, 60ms -> 0ms): neither untargeted impact_flash nor foe_2 UnitHitFlash
+    //    may be pulled to 0ms (prevents cross-unit bulk pull AND 16.7Hz split strobe).
+    const nullCrossBeatDir = new BattleVfxDirector();
+    nullCrossBeatDir.trigger(
+      makeEvent({ id: 'f2c_p21_nc_c60', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 64 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'fire', delayMs: 60 },
+    );
+    nullCrossBeatDir.trigger(
+      makeEvent({ id: 'f2c_p21_nc_h60', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_2', value: 18 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe2Pos,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 60,
+      },
+    );
+    nullCrossBeatDir.trigger(
+      makeEvent({ id: 'f2c_p21_nc_c0', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 80 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'metal', delayMs: 0 },
+    );
+    const ncInternals = getInternals(nullCrossBeatDir);
+    expect(
+      ncInternals.hitFlashes.find((h) => h.unitId === 'foe_2')?.ageMs,
+      'trackedId === null must not pull foe_2 UnitHitFlash to 0ms',
+    ).toBeCloseTo(-135, 4);
+    expect(
+      ncInternals.stageEffects.find((e) => e.kind === 'impact_flash')?.ageMs,
+      'untargeted impact_flash stays aligned with foe_2 UnitHitFlash at -135ms',
+    ).toBeCloseTo(-135, 4);
+
+    // 3. Targeted pull-forward when foe_1's UnitHitFlash is <3Hz blocked (lastShownUnitHitFlashMs('foe_1') = 0 at t=15ms):
+    //    pull-forward of impact_flash MUST NOT force-pull foe_1's pending UnitHitFlash past canScheduleUnitHitFlashAt!
+    const rateGuardDir = new BattleVfxDirector();
+    rateGuardDir.trigger(
+      makeEvent({ id: 'f2c_p21_rg_cor', kind: 'corrode_tick', sourceId: null, targetId: 'foe_1', value: 8 }),
+      { targetPos: foe1Pos, delayMs: 0 },
+    );
+    rateGuardDir.trigger(
+      makeEvent({ id: 'f2c_p21_rg_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'fire', delayMs: 20 },
+    );
+    rateGuardDir.update(0.015); // t=15ms (within <=30ms global beat anchor, but foe_1 UnitHitFlash <3Hz cooldown active)
+    const rgInternals = rateGuardDir as unknown as {
+      hitFlashes: Array<{
+        unitId: string;
+        ageMs: number;
+        durationMs: number;
+        rawDelayMs?: number;
+        syncDelayWithHitstop?: boolean;
+      }>;
+    };
+    // Inject a pending paired UnitHitFlash at -5ms alongside the -5ms impact_flash to directly exercise L2253's <3Hz gate
+    rgInternals.hitFlashes.push({
+      unitId: 'foe_1',
+      ageMs: -5,
+      durationMs: VFX_TIMING_MS.hitFlash,
+      rawDelayMs: 5,
+      syncDelayWithHitstop: true,
+    });
+    const pendingFoe1Flash = rgInternals.hitFlashes[rgInternals.hitFlashes.length - 1]!;
+    rateGuardDir.trigger(
+      makeEvent({ id: 'f2c_p21_rg_c0', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 88 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'metal', delayMs: 0 },
+    );
+    expect(
+      pendingFoe1Flash.ageMs,
+      '<3Hz-blocked paired UnitHitFlash must NOT be force-pulled forward to 0ms at t=15ms',
+    ).toBeCloseTo(-5, 4);
+  });
+
+  it('RedTeam f2c73365 [P2-2]: UnitHitFlash-only split-beat suppression matches targetless light-tier aoe_sweep and suppresses its #FFF6DF core flare', () => {
+    const dir = new BattleVfxDirector();
+    const allyPos = BATTLE_STAGE_SLOTS.allyFront;
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+    // Fill 21 priority-4 defeat_ring slots at delayMs=500 (zero flashes, invisible at t=65ms) so that the light-tier
+    // advantage AoE's element_projectile(p2), aoe_sweep(p2) & strike_arc(p3) fill the 24-slot stageEffects cap
+    // while priority-1 impact_flash is dropped — leaving ONLY UnitHitFlash + targetless aoe_sweep (suppressCoreFlare=false).
+    for (let i = 0; i < 21; i += 1) {
+      dir.triggerUnitDefeat(`dummy_${i}`, BATTLE_STAGE_SLOTS.foeBackSlots[1], 500, { element: 'earth' });
+    }
+    dir.trigger(
+      makeEvent({
+        id: 'f2c_p22_aoe20',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 28,
+        effectiveness: 'advantage',
+      }),
+      {
+        sourcePos: allyPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'light',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+
+    const internals = getInternals(dir);
+    expect(
+      internals.stageEffects.filter((e) => e.kind === 'impact_flash'),
+      'precondition: priority-1 impact_flash dropped at 24-slot cap, leaving UnitHitFlash only',
+    ).toHaveLength(0);
+    const aoeSweep = internals.stageEffects.find((e) => e.kind === 'aoe_sweep');
+    expect(aoeSweep, 'targetless light-tier aoe_sweep must be present').toBeDefined();
+    expect(aoeSweep!.targetId).toBeNull();
+    expect(aoeSweep!.suppressCoreFlare, 'precondition: aoe_sweep starts unsuppressed').toBe(false);
+    expect(internals.hitFlashes.find((h) => h.unitId === 'foe_1')?.ageMs).toBeCloseTo(-20, 4);
+
+    // Inject 45ms plain light hitstop at t=0ms (element: null pushes only 1 strike_arc, evicting element_projectile while
+    // keeping aoe_sweep live in stageEffects): foe_1's UnitHitFlash cannot shift to -65ms (blocked by dropped-flash clock
+    // at 20ms), so split-beat suppression runs strictly from hitFlashes and MUST suppress targetless aoe_sweep!
+    dir.trigger(
+      makeEvent({ id: 'f2c_p22_lead0', kind: 'hit', sourceId: 'ally_2', targetId: null, value: 12 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+
+    expect(
+      internals.stageEffects.includes(aoeSweep!),
+      'aoe_sweep must remain live in stageEffects after lead hit',
+    ).toBe(true);
+    expect(
+      internals.hitFlashes.find((h) => h.unitId === 'foe_1')?.ageMs,
+      'foe_1 UnitHitFlash stays at -20ms (unable to reproject)',
+    ).toBeCloseTo(-20, 4);
+    expect(
+      aoeSweep!.suppressCoreFlare,
+      'UnitHitFlash-only split-beat suppression must match targetless aoe_sweep and set suppressCoreFlare === true',
+    ).toBe(true);
+
+    // Advance to t=65ms when the split-beat aoe_sweep actually lands (45ms hitstop + 20ms delay):
+    // verify zero #FFF6DF core flare paints leak on canvas!
+    dir.update(0.065);
+    expect(aoeSweep!.ageMs).toBeCloseTo(0, 4);
+    const rec65 = createRecorder();
+    dir.draw(rec65.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec65, 'f2c73365 P2-2 split-beat aoe_sweep t=65ms');
+    const leakedIvory = rec65.paints.filter((p) => isWarmIvory(p.style));
+    expect(
+      leakedIvory,
+      'suppressed split-beat aoe_sweep must emit 0 #FFF6DF core flare paints at t=65ms',
+    ).toHaveLength(0);
+
+    // Fallback check: even if UnitHitFlash lacks stored coords/sourceId, same-beat strike_arc lookup still suppresses aoe_sweep
+    const fallbackDir = new BattleVfxDirector();
+    for (let i = 0; i < 21; i += 1) {
+      fallbackDir.triggerUnitDefeat(`fb_dummy_${i}`, BATTLE_STAGE_SLOTS.foeBackSlots[1], 500, {
+        element: 'earth',
+      });
+    }
+    fallbackDir.trigger(
+      makeEvent({
+        id: 'f2c_p22_fb_aoe20',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 28,
+        effectiveness: 'advantage',
+      }),
+      {
+        sourcePos: allyPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'light',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    const fbFlash = (
+      fallbackDir as unknown as {
+        hitFlashes: Array<{
+          unitId: string;
+          x?: number;
+          y?: number;
+          sourceId?: string | null;
+          sourceX?: number;
+          sourceY?: number;
+        }>;
+      }
+    ).hitFlashes.find((h) => h.unitId === 'foe_1')!;
+    delete fbFlash.x;
+    delete fbFlash.y;
+    delete fbFlash.sourceId;
+    delete fbFlash.sourceX;
+    delete fbFlash.sourceY;
+    const fbAoeSweep = getInternals(fallbackDir).stageEffects.find((e) => e.kind === 'aoe_sweep')!;
+    expect(fbAoeSweep.suppressCoreFlare).toBe(false);
+    fallbackDir.trigger(
+      makeEvent({ id: 'f2c_p22_fb_lead0', kind: 'hit', sourceId: 'ally_2', targetId: null, value: 12 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    expect(getInternals(fallbackDir).stageEffects.includes(fbAoeSweep)).toBe(true);
+    expect(
+      fbAoeSweep.suppressCoreFlare,
+      'fallback same-beat strike_arc lookup must still suppress targetless aoe_sweep',
+    ).toBe(true);
+  });
 });
