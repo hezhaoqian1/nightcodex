@@ -3045,7 +3045,7 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_all',
     cost: { type: 'charge', value: 1 },
     effects: [
-      { kind: 'damage', power: 13, pierceShield: true },
+      { kind: 'damage', power: 14, pierceShield: true },
       { kind: 'shield', power: 4 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
@@ -3053,7 +3053,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['aoe', 'pierce', 'shield', 'weakness', 'calm', 'bond_setup', 'ember', 'fire'],
     description:
-      '耗 1 充能：燃香化雾穿盾横扫全阵 13 火伤（不剥盾），自凝 4 盾蓄 2 薪，敌全阵挂 1 虚弱并降 6 点敌意。',
+      '耗 1 充能：燃香化雾穿盾横扫全阵 14 火伤（不剥盾），自凝 4 盾蓄 2 薪，敌全阵挂 1 虚弱并降 6 点敌意。',
   },
   {
     id: 'ember_altar_ash',
@@ -3083,15 +3083,15 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 12 },
+      { kind: 'damage', power: 13 },
       { kind: 'shield', power: 8 },
-      { kind: 'heal', power: 5 },
+      { kind: 'heal', power: 6 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['defense', 'shield', 'heal', 'weakness', 'bond_setup', 'ember', 'earth'],
     description:
-      '冷却 2、+1 充能：古坛重压敌前排（空顺延后排）12 土伤，自凝 8 盾回 5 血、蓄 2 薪并附 1 层「虚弱」。',
+      '冷却 2、+1 充能：古坛重压敌前排（空顺延后排）13 土伤，自凝 8 盾回 6 血、蓄 2 薪并附 1 层「虚弱」。',
   },
 
   // =========================================================================
