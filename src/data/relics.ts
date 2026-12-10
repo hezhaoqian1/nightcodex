@@ -2135,14 +2135,14 @@ export const RELICS: readonly RelicDef[] = [
       type: 'clan_status_bonus',
       clan: 'seal',
       statusId: 'charge_lock',
-      value: 3,
+      value: 4,
     },
     drawback: {
       type: 'hostility_delta',
       value: 6,
     },
     benefitText:
-      '刻印族每次施加「封能」时额外 +3 层且保留完整血池、火力与过层休整，配合「古篆封能」「玉圭裂篆」或「镇玺重压」长时锁断强敌蓄势杀招、稳开安抚结契窗口',
+      '刻印族每次施加「封能」时额外 +4 层且保留完整血池、火力与过层休整，配合「古篆封能」「玉圭裂篆」或「镇玺重压」长时锁断强敌蓄势杀招、稳开安抚结契窗口',
     drawbackText:
       '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 6 点，须凭长时封能与安抚叠弱稳步平息敌意入契',
     lore: '枯井古亭下起出的水纹素白玉坠，静澜微荡可长久锁滞夜兽真息，令暴烈蓄势归于沉寂。',

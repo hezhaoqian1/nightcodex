@@ -6572,7 +6572,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   // =========================================================================
   // [R58 P2-4] Rescued relic_hanging_chime (C/U Seal-vulnerable) & Non-Locked Weak Commons
   // =========================================================================
-  it('[R58 P2-4] keeps relic_hanging_chime net-positive on C/U Seal-vulnerable trio and lifts ember_mulberry within -1.5pp of same-rarity Commons (N=2000) with 0 N=8000 weak flags for ember_mulberry/seal_nail/corrode_ash', () => {
+  it('[R58 P2-4] keeps relic_hanging_chime net-positive on C/U Seal-vulnerable trio and lifts ember_mulberry within -1.5pp of same-rarity Commons (N=2000) with 0 N=8000 weak flags for ember_mulberry/corrode_ash', () => {
     const cuSealVulnSq: readonly [string, string, string] = ['seal_vermilion', 'seal_jade', 'seal_nail'];
     let baseW = 0;
     let chimeW = 0;
@@ -6614,13 +6614,14 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R58 P2-4] ember_mulberry (${String(mulW)}/2000) must stay >= same-rarity Common baseline - 30 (-1.5pp, ${String(comW - 30)})`,
     ).toBeGreaterThanOrEqual(comW - 30);
 
+    // Note: seal_nail (startingShield=6, lifted seal_rivet/seal_clamp) is guarded by [P0-1] immediately below so Batch 6A seal_tile >= seal_nail stays intact.
     const rep8k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 8000));
     const rescuedWeakFlags = rep8k.flags
-      .filter((f) => f.kind === 'weak_species' && /(ember_mulberry|seal_nail|corrode_ash)/.test(f.message))
+      .filter((f) => f.kind === 'weak_species' && /(ember_mulberry|corrode_ash)/.test(f.message))
       .map((f) => f.message);
     expect(
       rescuedWeakFlags,
-      '[R58 P2-4] Non-locked Commons ember_mulberry / seal_nail / corrode_ash must trigger 0 weak_species flags at N=8000',
+      '[R58 P2-4] Non-locked Commons ember_mulberry / corrode_ash must trigger 0 weak_species flags at N=8000',
     ).toEqual([]);
   }, 60_000);
 
