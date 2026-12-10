@@ -6,7 +6,12 @@
  * and zero mutable module state.
  */
 
-import { getFloorStructuralProfile } from './themes';
+import { computeVisible } from './fov';
+import {
+  BASE_BOSS_AGGRO_RADIUS,
+  BASE_NORMAL_AGGRO_RADIUS,
+  getFloorStructuralProfile,
+} from './themes';
 import type {
   AltarKind,
   AltarNode,
@@ -37,6 +42,7 @@ export interface ValidateDungeonOptions {
   readonly allowSanctuaryInSpawn?: boolean;
   readonly requireBossHall?: boolean;
   readonly allowTrapOnCriticalPath?: boolean;
+  readonly requireTrapSafeVaultGuard?: boolean;
 }
 
 export interface DungeonMetricRange {
@@ -99,6 +105,7 @@ export interface DungeonBatchReport {
 }
 
 const MAX_RECORDED_FAILURES = 10;
+const VAULT_ALERT_WALK_SLACK = 4;
 
 const CARDINAL_DX: readonly number[] = [0, 1, 0, -1];
 const CARDINAL_DY: readonly number[] = [-1, 0, 1, 0];
@@ -312,6 +319,10 @@ function isPointInRoom(p: Point, room: Room): boolean {
   );
 }
 
+function manhattanDistance(a: Point, b: Point): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
 function roomsOverlap(a: Room, b: Room): boolean {
   return !(
     a.x + a.width <= b.x ||
@@ -319,6 +330,70 @@ function roomsOverlap(a: Room, b: Room): boolean {
     a.y + a.height <= b.y ||
     b.y + b.height <= a.y
   );
+}
+
+function computeObstacleAwareWalkDistances(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+  origin: Point,
+  maxDistance: number,
+  blockedMask: Uint8Array | null,
+): Int32Array {
+  const total = width * height;
+  const dist = new Int32Array(total);
+  dist.fill(-1);
+
+  if (!isPointInBounds(origin, width, height)) {
+    return dist;
+  }
+  const startIdx = origin.y * width + origin.x;
+  if (!isWalkableTile(tiles[startIdx])) {
+    return dist;
+  }
+
+  const queue = new Int32Array(total);
+  const limit = Math.floor(maxDistance);
+  let head = 0;
+  let tail = 0;
+  dist[startIdx] = 0;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const curDist = dist[cur] ?? -1;
+    if (curDist >= limit) {
+      continue;
+    }
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (let dir = 0; dir < 4; dir++) {
+      const nx = cx + (CARDINAL_DX[dir] ?? 0);
+      const ny = cy + (CARDINAL_DY[dir] ?? 0);
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (dist[nIdx] !== -1) {
+        continue;
+      }
+      if (!isWalkableTile(tiles[nIdx])) {
+        continue;
+      }
+      dist[nIdx] = curDist + 1;
+      // Blocked obstacle tiles remain reachable as endpoints (matching
+      // `alertEncountersNear` / `findPath`) without expanding through them.
+      if (blockedMask === null || blockedMask[nIdx] !== 1) {
+        queue[tail++] = nIdx;
+      }
+    }
+  }
+
+  return dist;
 }
 
 function computeBfsDistances(
@@ -546,6 +621,7 @@ export function validateDungeonFloor(
   const allowSanctuaryInSpawn = options?.allowSanctuaryInSpawn === true;
   const requireBossHall = options?.requireBossHall === true;
   const allowTrapOnCriticalPath = options?.allowTrapOnCriticalPath === true;
+  const requireTrapSafeVaultGuard = options?.requireTrapSafeVaultGuard === true;
 
   // 1. Dimensions, floor metadata, and flat array length checks.
   const widthValid = Number.isInteger(width) && width >= 1;
@@ -561,7 +637,9 @@ export function validateDungeonFloor(
       `Invalid floorIndex: ${String(floor.floorIndex)} (expected integer >= 1)`,
     );
   }
-  if (!Number.isInteger(floor.visionRadius) || floor.visionRadius < 1) {
+  const visionRadiusValid =
+    Number.isInteger(floor.visionRadius) && floor.visionRadius >= 1;
+  if (!visionRadiusValid) {
     errors.push(
       `Invalid visionRadius: ${String(floor.visionRadius)} (expected integer >= 1)`,
     );
@@ -1085,6 +1163,7 @@ export function validateDungeonFloor(
     readonly pos: Point;
     readonly idLabel: string;
     readonly index: number;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validShrineCount = 0;
   const rawShrines = floor.shrines;
@@ -1132,7 +1211,12 @@ export function validateDungeonFloor(
       }
       const pos: Point = { x: rawPos.x, y: rawPos.y };
 
-      validShrineEntries.push({ pos, idLabel: shrineIdLabel, index: si });
+      validShrineEntries.push({
+        pos,
+        idLabel: shrineIdLabel,
+        index: si,
+        isActiveObstacle: typeof shrineId === 'string' && claimed === false,
+      });
       checkEntityPosition(
         `shrine ${shrineIdLabel}`,
         pos,
@@ -1150,6 +1234,7 @@ export function validateDungeonFloor(
     readonly pos: Point;
     readonly idLabel: string;
     readonly index: number;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validSanctuaryCount = 0;
   const rawSanctuaries = floor.sanctuaries;
@@ -1202,6 +1287,7 @@ export function validateDungeonFloor(
           pos,
           idLabel: sanctuaryIdLabel,
           index: sani,
+          isActiveObstacle: typeof sanctuaryId === 'string' && used === false,
         });
 
         if (
@@ -1231,6 +1317,10 @@ export function validateDungeonFloor(
     readonly pos: Point;
     readonly idLabel: string;
     readonly index: number;
+    readonly opened: boolean;
+    readonly alertRadius: number;
+    readonly hasValidGuardMeta: boolean;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validVaultCount = 0;
   const rawVaults = floor.vaults;
@@ -1266,13 +1356,15 @@ export function validateDungeonFloor(
         }
 
         const opened: boolean = vault.opened;
-        if (typeof opened !== 'boolean') {
+        const openedValid = typeof opened === 'boolean';
+        if (!openedValid) {
           errors.push(
             `Vault ${vaultIdLabel} has non-boolean opened: ${formatValue(opened)}`,
           );
         }
         const alertRadius: number = vault.alertRadius;
-        if (!Number.isInteger(alertRadius) || alertRadius < 0) {
+        const alertRadiusValid = Number.isInteger(alertRadius) && alertRadius >= 0;
+        if (!alertRadiusValid) {
           errors.push(
             `Vault ${vaultIdLabel} has invalid alertRadius: ${formatValue(alertRadius)}`,
           );
@@ -1285,7 +1377,15 @@ export function validateDungeonFloor(
         }
         const pos: Point = { x: rawPos.x, y: rawPos.y };
 
-        validVaultEntries.push({ pos, idLabel: vaultIdLabel, index: vi });
+        validVaultEntries.push({
+          pos,
+          idLabel: vaultIdLabel,
+          index: vi,
+          opened,
+          alertRadius,
+          hasValidGuardMeta: openedValid && alertRadiusValid,
+          isActiveObstacle: typeof vaultId === 'string' && opened === false,
+        });
         checkEntityPosition(
           `vault ${vaultIdLabel}`,
           pos,
@@ -1300,7 +1400,9 @@ export function validateDungeonFloor(
   // Altars (optional)
   const validAltarEntries: Array<{
     readonly altar: AltarNode;
+    readonly pos: Point;
     readonly idLabel: string;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validAltarCount = 0;
   if (floor.altars !== undefined) {
@@ -1369,7 +1471,12 @@ export function validateDungeonFloor(
           continue;
         }
 
-        validAltarEntries.push({ altar, idLabel: altarIdLabel });
+        validAltarEntries.push({
+          altar,
+          pos: { x: pos.x, y: pos.y },
+          idLabel: altarIdLabel,
+          isActiveObstacle: typeof altar.id === 'string' && altar.used === false,
+        });
 
         if (gridUsable) {
           if (!isPointInBounds(pos, width, height)) {
@@ -1429,7 +1536,9 @@ export function validateDungeonFloor(
   // Elite Trials (optional)
   const validEliteTrialEntries: Array<{
     readonly trial: EliteTrialNode;
+    readonly pos: Point;
     readonly idLabel: string;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validEliteTrialCount = 0;
   if (floor.eliteTrials !== undefined) {
@@ -1494,7 +1603,12 @@ export function validateDungeonFloor(
           continue;
         }
 
-        validEliteTrialEntries.push({ trial, idLabel: trialIdLabel });
+        validEliteTrialEntries.push({
+          trial,
+          pos: { x: pos.x, y: pos.y },
+          idLabel: trialIdLabel,
+          isActiveObstacle: typeof trial.id === 'string' && trial.resolved === false,
+        });
 
         if (gridUsable) {
           if (!isPointInBounds(pos, width, height)) {
@@ -1559,6 +1673,7 @@ export function validateDungeonFloor(
   const parsedSecretRooms: Array<{
     readonly si: number;
     readonly idLabel: string;
+    readonly hasStringId: boolean;
     readonly revealed: boolean | null;
     readonly claimed: boolean | null;
     readonly cwPos: Point | null;
@@ -1944,6 +2059,7 @@ export function validateDungeonFloor(
           parsedSecretRooms.push({
             si,
             idLabel: srIdLabel,
+            hasStringId: typeof sr.id === 'string',
             revealed: typeof sr.revealed === 'boolean' ? sr.revealed : null,
             claimed: typeof sr.claimed === 'boolean' ? sr.claimed : null,
             cwPos: validCwPos,
@@ -2068,7 +2184,13 @@ export function validateDungeonFloor(
   const validEncounterEntries: Array<{
     readonly pos: Point;
     readonly idLabel: string;
+    readonly hasStringId: boolean;
     readonly index: number;
+    readonly tier: EncounterTier;
+    readonly aiState: EncounterAiState;
+    readonly aggroRadius: number;
+    readonly hasValidAggroRadius: boolean;
+    readonly isResolvedFalse: boolean;
     readonly isUnresolvedBoss: boolean;
   }> = [];
   let validEncounterCount = 0;
@@ -2128,7 +2250,8 @@ export function validateDungeonFloor(
         );
       }
       const aggroRadius: number = enc.aggroRadius;
-      if (!Number.isInteger(aggroRadius) || aggroRadius < 0) {
+      const aggroRadiusValid = Number.isInteger(aggroRadius) && aggroRadius >= 0;
+      if (!aggroRadiusValid) {
         errors.push(
           `Encounter ${encIdLabel} has invalid aggroRadius: ${formatValue(aggroRadius)}`,
         );
@@ -2140,6 +2263,7 @@ export function validateDungeonFloor(
         );
       }
 
+      const isResolvedFalse: boolean = resolved === false;
       const isUnresolved: boolean = resolved !== true;
       const isBoss: boolean = tier === 'boss';
       if (isBoss) {
@@ -2159,7 +2283,13 @@ export function validateDungeonFloor(
       validEncounterEntries.push({
         pos,
         idLabel: encIdLabel,
+        hasStringId: typeof encId === 'string',
         index: ei,
+        tier,
+        aiState,
+        aggroRadius,
+        hasValidAggroRadius: aggroRadiusValid,
+        isResolvedFalse,
         isUnresolvedBoss: isBoss && isUnresolved,
       });
 
@@ -2223,6 +2353,7 @@ export function validateDungeonFloor(
   // Traps (optional)
   let traps: readonly TrapNode[] = [];
   const activeTrapIndices: number[] = [];
+  const activeTrapObstacleIndices: number[] = [];
   if (floor.traps !== undefined) {
     if (!Array.isArray(floor.traps)) {
       errors.push('floor.traps must be an array when defined');
@@ -2373,6 +2504,9 @@ export function validateDungeonFloor(
             isWalkableTile(tile)
           ) {
             activeTrapIndices.push(idx);
+            if (typeof trap.id === 'string') {
+              activeTrapObstacleIndices.push(idx);
+            }
           }
         }
       }
@@ -2827,6 +2961,217 @@ export function validateDungeonFloor(
       errors.push(
         `Vault ${idLabel} at (${formatValue(pos.x)}, ${formatValue(pos.y)}) is not placed inside any vault room`,
       );
+    }
+  }
+
+  // Turn-0 fairness: Unopened Vault guardability.
+  // Uses the already-snapshotted POI/trap/encounter metadata so no floor
+  // containers or getters are re-read (preserving single-snapshot TOCTOU safety).
+  if (
+    !allowPlayerOutsideSpawn &&
+    gridUsable &&
+    validVaultEntries.length > 0 &&
+    vaultRooms.length > 0
+  ) {
+    const unresolvedNonBossIdle = validEncounterEntries.filter(
+      (entry) =>
+        entry.hasStringId &&
+        entry.isResolvedFalse &&
+        entry.tier !== 'boss' &&
+        entry.aiState === 'idle',
+    );
+    if (unresolvedNonBossIdle.length > 0) {
+      let vaultObstacleMask: Uint8Array | null = null;
+      const getVaultObstacleMask = (): Uint8Array => {
+        if (vaultObstacleMask !== null) {
+          return vaultObstacleMask;
+        }
+        const mask = new Uint8Array(expectedTiles);
+        const markPos = (p: Point): void => {
+          if (isPointInBounds(p, width, height)) {
+            mask[p.y * width + p.x] = 1;
+          }
+        };
+        if (stairsInBounds) {
+          mask[floor.stairsPos.y * width + floor.stairsPos.x] = 1;
+        }
+        for (const s of validShrineEntries) {
+          if (s.isActiveObstacle) markPos(s.pos);
+        }
+        for (const sc of validSanctuaryEntries) {
+          if (sc.isActiveObstacle) markPos(sc.pos);
+        }
+        for (const v of validVaultEntries) {
+          if (v.isActiveObstacle) markPos(v.pos);
+        }
+        for (const a of validAltarEntries) {
+          if (a.isActiveObstacle) markPos(a.pos);
+        }
+        for (const et of validEliteTrialEntries) {
+          if (et.isActiveObstacle) markPos(et.pos);
+        }
+        for (const sr of parsedSecretRooms) {
+          if (
+            sr.hasStringId &&
+            sr.revealed === true &&
+            sr.claimed === false &&
+            sr.posIdx >= 0 &&
+            sr.posIdx < expectedTiles
+          ) {
+            mask[sr.posIdx] = 1;
+          }
+        }
+        if (requireTrapSafeVaultGuard) {
+          for (const tIdx of activeTrapObstacleIndices) {
+            mask[tIdx] = 1;
+          }
+        }
+        vaultObstacleMask = mask;
+        return mask;
+      };
+
+      for (const {
+        pos,
+        idLabel,
+        opened,
+        alertRadius,
+        hasValidGuardMeta,
+      } of validVaultEntries) {
+        if (
+          !hasValidGuardMeta ||
+          opened !== false ||
+          !isPointInBounds(pos, width, height) ||
+          !isWalkableTile(tiles[pos.y * width + pos.x])
+        ) {
+          continue;
+        }
+        const vaultRoom = vaultRooms.find(
+          (vr) => isRoomGeometryValid(vr) && isPointInRoom(pos, vr),
+        );
+        if (vaultRoom === undefined) {
+          continue;
+        }
+
+        const manhattanCandidates = unresolvedNonBossIdle.filter(
+          (entry) =>
+            isPointInBounds(entry.pos, width, height) &&
+            manhattanDistance(entry.pos, pos) <= alertRadius,
+        );
+        let hasAlertableSentinel = false;
+        if (manhattanCandidates.length > 0) {
+          const maxWalkDistance = alertRadius + VAULT_ALERT_WALK_SLACK;
+          const walkDistMap = computeObstacleAwareWalkDistances(
+            width,
+            height,
+            tiles,
+            pos,
+            maxWalkDistance,
+            getVaultObstacleMask(),
+          );
+          for (const entry of manhattanCandidates) {
+            const walkDist = walkDistMap[entry.pos.y * width + entry.pos.x] ?? -1;
+            if (walkDist >= 0 && walkDist <= maxWalkDistance) {
+              hasAlertableSentinel = true;
+              break;
+            }
+          }
+        }
+        if (!hasAlertableSentinel) {
+          errors.push(
+            `Unguarded vault ${idLabel} at (${pos.x}, ${pos.y}) in vault room #${vaultRoom.id} has no alertable idle non-boss guard within alertRadius=${alertRadius}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Turn-0 fairness: Spawn LOS aggro invariant.
+  // Enforced on multi-room Turn-0 floors (`rooms.length >= 2`,
+  // `allowPlayerOutsideSpawn !== true`, `playerPos` at `spawnRoom.center`).
+  if (
+    !allowPlayerOutsideSpawn &&
+    gridUsable &&
+    playerInBounds &&
+    visionRadiusValid &&
+    rooms.length >= 2 &&
+    uniqueSpawnRoomForEntities !== undefined &&
+    isRoomGeometryValid(uniqueSpawnRoomForEntities) &&
+    floor.playerPos.x === uniqueSpawnRoomForEntities.center.x &&
+    floor.playerPos.y === uniqueSpawnRoomForEntities.center.y &&
+    validEncounterEntries.length > 0
+  ) {
+    const floorProfile =
+      Number.isInteger(floor.floorIndex) && floor.floorIndex >= 1
+        ? getFloorStructuralProfile(floor.floorIndex)
+        : null;
+    const echoRadiusDelta =
+      floorProfile !== null &&
+      floorProfile.aggroRadiusDelta > 0 &&
+      floor.visionRadius >= floorProfile.baseVisionRadius
+        ? floorProfile.aggroRadiusDelta
+        : 0;
+    const echoLosRadius =
+      echoRadiusDelta > 0
+        ? floor.visionRadius + echoRadiusDelta
+        : floor.visionRadius;
+
+    let playerLos: readonly boolean[] | null = null;
+    let echoPlayerLos: readonly boolean[] | null = null;
+
+    for (const entry of validEncounterEntries) {
+      if (
+        !entry.isResolvedFalse ||
+        entry.aiState !== 'idle' ||
+        !entry.hasValidAggroRadius ||
+        !isPointInBounds(entry.pos, width, height)
+      ) {
+        continue;
+      }
+      const inSpawnRoom = spawnRooms.some((sr) => isPointInRoom(entry.pos, sr));
+      if (inSpawnRoom) {
+        continue;
+      }
+      const distToPlayer = manhattanDistance(entry.pos, floor.playerPos);
+      if (distToPlayer > entry.aggroRadius) {
+        continue;
+      }
+      const encIdx = entry.pos.y * width + entry.pos.x;
+      if (playerLos === null) {
+        playerLos = computeVisible(
+          width,
+          height,
+          tiles,
+          floor.playerPos,
+          floor.visionRadius,
+        );
+      }
+      let spottedOnTurn0 = playerLos[encIdx] === true;
+      if (!spottedOnTurn0 && echoRadiusDelta > 0) {
+        const baseTierAggro =
+          entry.tier === 'boss'
+            ? BASE_BOSS_AGGRO_RADIUS
+            : BASE_NORMAL_AGGRO_RADIUS;
+        if (
+          entry.aggroRadius > floor.visionRadius &&
+          entry.aggroRadius > baseTierAggro
+        ) {
+          if (echoPlayerLos === null) {
+            echoPlayerLos = computeVisible(
+              width,
+              height,
+              tiles,
+              floor.playerPos,
+              echoLosRadius,
+            );
+          }
+          spottedOnTurn0 = echoPlayerLos[encIdx] === true;
+        }
+      }
+      if (spottedOnTurn0) {
+        errors.push(
+          `Turn-0 aggro violation: unresolved idle encounter ${entry.idLabel} at (${entry.pos.x}, ${entry.pos.y}) is in unobstructed player LOS within aggroRadius=${entry.aggroRadius} (manhattan=${distToPlayer})`,
+        );
+      }
     }
   }
 
