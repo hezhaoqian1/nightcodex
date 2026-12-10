@@ -1,11 +1,65 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+const phaserHoverState = {
+  exists: false,
+  nextCtx: null as CanvasRenderingContext2D | null,
+};
+
+const mockHoverCanvasStyle: { cursor: string } = { cursor: '' };
+const mockHoverCanvasObj = {
+  style: mockHoverCanvasStyle,
+  parentElement: null as unknown,
+  getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720 }),
+};
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => phaserHoverState.exists,
+        remove: () => {
+          phaserHoverState.exists = false;
+        },
+        createCanvas: () => {
+          phaserHoverState.exists = true;
+          return {
+            getContext: () => phaserHoverState.nextCtx,
+            refresh: () => {},
+          };
+        },
+      };
+      public readonly add = {
+        image: () => ({ destroy: () => {} }),
+      };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: mockHoverCanvasObj };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   drawBossHudBar,
   resolveBossHudLayout,
   type BossStageHudView,
 } from '../src/render/bossStage';
-import type { RoomMarker } from '../src/render/coords';
+import { VIEWPORT, type RoomMarker } from '../src/render/coords';
 import { drawRoomMarker } from '../src/render/emblems';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import * as paletteModule from '../src/render/palette';
@@ -17,8 +71,20 @@ import {
 import {
   EXPLORED_FLOOR_FOG_ALPHA,
   EXPLORED_WALL_FOG_ALPHA,
+  disposeTileCaches,
   drawDungeonTile,
+  type DungeonRenderView,
 } from '../src/render/tiles';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import {
+  createRun,
+  type DungeonFloor,
+  type Point,
+  type Room,
+  type RunState,
+  type TileKind,
+  type TrapNode,
+} from '../src/sim/index';
 
 // =============================================================================
 // 1. Exact WCAG 2.1 Relative Luminance + Machado (2009) P/D/T CVD Math
@@ -117,6 +183,15 @@ function compositeOver(fg: RgbFloat, bg: RgbFloat, alpha: number): RgbFloat {
   };
 }
 
+function compositeLighter(bg: RgbFloat, light: RgbFloat, alpha: number): RgbFloat {
+  const a = Math.max(0, Math.min(1, alpha));
+  return {
+    r: Math.min(255, bg.r + light.r * a),
+    g: Math.min(255, bg.g + light.g * a),
+    b: Math.min(255, bg.b + light.b * a),
+  };
+}
+
 function relativeLuminanceRgb(rgb: RgbFloat, mode: VisionMode = 'normal'): number {
   const m = VISION_MATRICES[mode];
   const lr = srgbToLinear(rgb.r);
@@ -183,6 +258,9 @@ interface RecordedPathPaintOp {
   readonly closed: boolean;
   readonly ellipseCount: number;
   readonly arcCount: number;
+  readonly lastArcCx: number;
+  readonly lastArcCy: number;
+  readonly lastArcRadius: number;
 }
 
 interface CanvasRecorder {
@@ -192,6 +270,7 @@ interface CanvasRecorder {
   readonly pathPaints: RecordedPathPaintOp[];
   readonly getSaveDepth: () => number;
   readonly getMinSaveDepth: () => number;
+  readonly reset: () => void;
 }
 
 function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
@@ -214,6 +293,7 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
   let lineJoin: CanvasLineJoin = 'miter';
   let miterLimit = 10;
   let globalAlpha = initialGlobalAlpha;
+  let globalCompositeOperation = 'source-over';
   let lineDash: number[] = [];
   let lineDashOffset = 0;
 
@@ -221,6 +301,9 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
   let curClosed = false;
   let curEllipses = 0;
   let curArcs = 0;
+  let curLastArcCx = Number.NaN;
+  let curLastArcCy = Number.NaN;
+  let curLastArcRadius = Number.NaN;
 
   const stack: Array<{
     tx: number;
@@ -302,6 +385,12 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
     set globalAlpha(v: number) {
       globalAlpha = v;
     },
+    get globalCompositeOperation() {
+      return globalCompositeOperation;
+    },
+    set globalCompositeOperation(v: string) {
+      globalCompositeOperation = v;
+    },
     get lineDashOffset() {
       return lineDashOffset;
     },
@@ -366,6 +455,9 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
       curClosed = false;
       curEllipses = 0;
       curArcs = 0;
+      curLastArcCx = Number.NaN;
+      curLastArcCy = Number.NaN;
+      curLastArcRadius = Number.NaN;
     },
     closePath(): void {
       curClosed = true;
@@ -386,8 +478,15 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
       curPoints += 4;
       curClosed = true;
     },
-    arc(): void {
+    roundRect(): void {
+      curPoints += 4;
+      curClosed = true;
+    },
+    arc(x: number, y: number, r: number): void {
       curArcs += 1;
+      curLastArcCx = x + tx;
+      curLastArcCy = y + ty;
+      curLastArcRadius = r;
     },
     ellipse(): void {
       curEllipses += 1;
@@ -405,6 +504,9 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
           closed: curClosed,
           ellipseCount: curEllipses,
           arcCount: curArcs,
+          lastArcCx: curLastArcCx,
+          lastArcCy: curLastArcCy,
+          lastArcRadius: curLastArcRadius,
         });
       }
     },
@@ -421,6 +523,9 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
           closed: curClosed,
           ellipseCount: curEllipses,
           arcCount: curArcs,
+          lastArcCx: curLastArcCx,
+          lastArcCy: curLastArcCy,
+          lastArcRadius: curLastArcRadius,
         });
       }
     },
@@ -467,6 +572,7 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
     },
     createLinearGradient: () => grad,
     createRadialGradient: () => grad,
+    drawImage(): void {},
     clearRect(): void {},
     setTransform(): void {},
   };
@@ -478,6 +584,20 @@ function createCanvasRecorder(initialGlobalAlpha = 1): CanvasRecorder {
     pathPaints,
     getSaveDepth: () => saveDepth,
     getMinSaveDepth: () => minSaveDepth,
+    reset: () => {
+      fillRects.length = 0;
+      texts.length = 0;
+      pathPaints.length = 0;
+      seq = 0;
+      saveDepth = 0;
+      minSaveDepth = 0;
+      tx = 0;
+      ty = 0;
+      globalAlpha = initialGlobalAlpha;
+      globalCompositeOperation = 'source-over';
+      lineDash = [];
+      stack.length = 0;
+    },
   };
 }
 
@@ -889,6 +1009,75 @@ describe('Stage 5 R7 Part A — 2. Low-HP Crisis Aura worst-case trough CVD cont
         ).toBeGreaterThanOrEqual(3.0);
       }
     }
+
+    // calmDense overlay chevrons (reducedMotion & reducedStimulus with dense stack) stay <= 0.80 and clear >= 3.0:1 across Normal + P/D/T
+    for (const calmMode of [
+      { label: 'reducedMotion', reducedMotion: true, reducedStimulus: false },
+      { label: 'reducedStimulus', reducedMotion: false, reducedStimulus: true },
+    ] as const) {
+      const calmOverRec = createCanvasRecorder();
+      drawUnitStatusAuras(calmOverRec.ctx, {
+        ...denseCrisisInput,
+        reducedMotion: calmMode.reducedMotion,
+        reducedStimulus: calmMode.reducedStimulus,
+        layer: 'overlay',
+      });
+      expect(calmOverRec.getSaveDepth()).toBe(0);
+
+      const calmOverInk = calmOverRec.pathPaints.filter(
+        (p) =>
+          p.kind === 'stroke' &&
+          !p.closed &&
+          p.pointCount === 3 &&
+          matchesHexRgb(p.style, PALETTE.inkDeep),
+      );
+      const calmOverCoral = calmOverRec.pathPaints.filter(
+        (p) =>
+          p.kind === 'stroke' &&
+          !p.closed &&
+          p.pointCount === 3 &&
+          matchesHexRgb(p.style, PALETTE.dangerCoral),
+      );
+      expect(calmOverInk).toHaveLength(2);
+      expect(calmOverCoral).toHaveLength(2);
+
+      const calmInkOp = calmOverInk[0]!;
+      const calmCoralOp = calmOverCoral[0]!;
+      const calmInkColor = parseCanvasColor(calmInkOp.style);
+      const calmCoralColor = parseCanvasColor(calmCoralOp.style);
+      expect(calmInkColor.a * calmInkOp.globalAlpha).toBeLessThanOrEqual(0.80 + 1e-6);
+      expect(calmCoralColor.a * calmCoralOp.globalAlpha).toBeLessThanOrEqual(0.80 + 1e-6);
+
+      for (const [surfaceName, bgHex] of [
+        ['bgIndigo', PALETTE.bgIndigo],
+        ['bgPanel', PALETTE.bgPanel],
+        ['bgElevated', PALETTE.bgElevated],
+      ] as const) {
+        const bgRgb = rgbFromHex(bgHex);
+        const backedBg = compositeOver(
+          calmInkColor,
+          bgRgb,
+          calmInkColor.a * calmInkOp.globalAlpha,
+        );
+        const chevronFg = compositeOver(
+          calmCoralColor,
+          backedBg,
+          calmCoralColor.a * calmCoralOp.globalAlpha,
+        );
+        for (const mode of ALL_VISION_MODES) {
+          const crVsBg = wcagContrastRatio(chevronFg, bgRgb, mode);
+          const crVsInk = wcagContrastRatio(chevronFg, backedBg, mode);
+          expect(
+            crVsBg,
+            `Crisis calmDense (${calmMode.label}) overlay chevron on ${surfaceName} [${mode}] vs bg CR=${crVsBg.toFixed(2)} >= 3.0:1`,
+          ).toBeGreaterThanOrEqual(3.0);
+          expect(
+            crVsInk,
+            `Crisis calmDense (${calmMode.label}) overlay chevron on ${surfaceName} [${mode}] vs ink CR=${crVsInk.toFixed(2)} >= 3.0:1`,
+          ).toBeGreaterThanOrEqual(3.0);
+        }
+      }
+    }
   });
 });
 
@@ -1143,6 +1332,596 @@ describe('Stage 5 R7 Part A — 4. All 11 room markers read-only contrast baseli
           }
         }
       }
+    }
+  });
+});
+
+// =============================================================================
+// 7. Stage 5 R7 Part B — Explore Hover Pathfinding Dots & Reticles Contrast
+// =============================================================================
+
+class MinimalFakeDomElement {
+  public readonly tagName: string;
+  public id = '';
+  public className = '';
+  public hidden = false;
+  public disabled = false;
+  public type = '';
+  public title = '';
+  public tabIndex = -1;
+  public isContentEditable = false;
+  public width = 0;
+  public height = 0;
+  public parentNode: MinimalFakeDomElement | null = null;
+  public readonly style: Record<string, string> = {};
+  public readonly dataset: Record<string, string> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: MinimalFakeDomElement[] = [];
+  private canvasRec: CanvasRecorder | null = null;
+  private _textContent = '';
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const t of tokens) if (t) this.classList.toggle(t, true);
+    },
+    remove: (...tokens: string[]): void => {
+      for (const t of tokens) if (t) this.classList.toggle(t, false);
+    },
+    contains: (token: string): boolean =>
+      this.className.split(/\s+/).filter(Boolean).includes(token),
+    toggle: (token: string, force?: boolean): boolean => {
+      const tokens = this.className.split(/\s+/).filter(Boolean);
+      const has = tokens.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) tokens.push(token);
+      if (!want && has) tokens.splice(tokens.indexOf(token), 1);
+      this.className = tokens.join(' ');
+      return want;
+    },
+  };
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._textContent;
+    return this._textContent + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(val: string) {
+    this._textContent = val;
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+  }
+
+  public appendChild<T extends MinimalFakeDomElement>(child: T): T {
+    if (child.parentNode !== null) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public removeChild(child: MinimalFakeDomElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: MinimalFakeDomElement[]): void {
+    for (const c of [...this.children]) this.removeChild(c);
+    this._textContent = '';
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+    if (name === 'id') this.id = value;
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+  public focus(): void {}
+  public blur(): void {}
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    return this.children.some((c) => c.contains(target));
+  }
+
+  public getBoundingClientRect() {
+    return { left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720 };
+  }
+
+  public getContext(): CanvasRenderingContext2D {
+    if (this.canvasRec === null) {
+      this.canvasRec = createCanvasRecorder();
+    }
+    return this.canvasRec.ctx;
+  }
+}
+
+const HOVER_DOM_GLOBALS = [
+  'document',
+  'window',
+  'localStorage',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+let activeHoverRestore: (() => void) | null = null;
+
+afterEach(() => {
+  if (activeHoverRestore !== null) {
+    activeHoverRestore();
+    activeHoverRestore = null;
+  }
+});
+
+interface HeadlessHoverScene {
+  runState: RunState | null;
+  stageDungeonView: DungeonRenderView;
+  stageDirty: boolean;
+  reducedMotion: boolean;
+  reducedStimulus: boolean;
+  exploreHoverKind: 'none' | 'safe' | 'interact' | 'hazard';
+  exploreHoverPathLen: number;
+  exploreHoverStepX: Int16Array;
+  exploreHoverStepY: Int16Array;
+  create(): void;
+  dispose(): void;
+  refreshViewModel(): void;
+  redrawStage(): void;
+  clearExploreHoverPreview(markDirty?: boolean, clearCursor?: boolean): void;
+  handleStagePointerMove(pointer: {
+    x: number;
+    y: number;
+    event?: { target?: unknown };
+  } | null): void;
+}
+
+function mountHeadlessHoverScene(): {
+  readonly scene: HeadlessHoverScene;
+  readonly rec: CanvasRecorder;
+} {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of HOVER_DOM_GLOBALS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  phaserHoverState.exists = false;
+  phaserHoverState.nextCtx = null;
+  mockHoverCanvasStyle.cursor = '';
+
+  const host = new MinimalFakeDomElement('div');
+  const storage = new Map<string, string>();
+  const storageApi = {
+    get length() {
+      return storage.size;
+    },
+    key: (i: number) => [...storage.keys()][i] ?? null,
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storage.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      storage.delete(k);
+    },
+    clear: () => {
+      storage.clear();
+    },
+  } as Storage;
+
+  const doc = {
+    activeElement: null as MinimalFakeDomElement | null,
+    visibilityState: 'visible',
+    body: host,
+    createElement: (tag: string) => new MinimalFakeDomElement(tag),
+    getElementById: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    location: { search: '?new=1&seed=7301&trap=1' },
+    localStorage: storageApi,
+    matchMedia: () => ({
+      matches: false,
+      media: '',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const setGlobal = (k: string, v: unknown) => {
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  };
+  setGlobal('Node', MinimalFakeDomElement);
+  setGlobal('Element', MinimalFakeDomElement);
+  setGlobal('HTMLElement', MinimalFakeDomElement);
+  setGlobal('HTMLButtonElement', MinimalFakeDomElement);
+  setGlobal('document', doc);
+  setGlobal('window', win);
+  setGlobal('localStorage', storageApi);
+
+  const rec = createCanvasRecorder();
+  phaserHoverState.nextCtx = rec.ctx;
+  const scene = new ExploreScene({
+    uiContainer: host as unknown as HTMLElement,
+  }) as unknown as HeadlessHoverScene;
+  scene.create();
+
+  activeHoverRestore = () => {
+    try {
+      scene.dispose();
+    } finally {
+      phaserHoverState.exists = false;
+      phaserHoverState.nextCtx = null;
+      mockHoverCanvasStyle.cursor = '';
+      disposeTileCaches();
+      for (const key of HOVER_DOM_GLOBALS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    }
+  };
+
+  return { scene, rec };
+}
+
+function buildHoverTestRunState(): RunState {
+  const base = createRun(7301, {
+    content: CONTENT_PACK,
+    starterParty: [{ speciesId: CONTENT_PACK.species[0]!.id }],
+    shrineChoiceMode: true,
+    trapMode: true,
+  });
+  const width = 11;
+  const height = 7;
+  const tiles: TileKind[] = new Array(width * height).fill('wall');
+  for (let y = 1; y <= height - 2; y += 1) {
+    for (let x = 1; x <= width - 2; x += 1) {
+      tiles[y * width + x] = 'floor';
+    }
+  }
+  const stairsPos: Point = { x: width - 2, y: height - 2 };
+  tiles[stairsPos.y * width + stairsPos.x] = 'stairs_down';
+  const playerPos: Point = { x: 1, y: 3 };
+  const room: Room = {
+    id: 0,
+    x: 1,
+    y: 1,
+    width: width - 2,
+    height: height - 2,
+    center: { x: 5, y: 3 },
+    kind: 'spawn',
+  };
+  const trap: TrapNode = {
+    id: 'trap_r7_hover',
+    kind: 'spike_plate',
+    pos: { x: 5, y: 4 },
+    triggered: false,
+    disarmed: false,
+    visible: true,
+  };
+  const floor: DungeonFloor = {
+    width,
+    height,
+    floorIndex: 1,
+    isBossFloor: false,
+    stairsUnlocked: true,
+    tiles,
+    rooms: [room],
+    playerPos,
+    stairsPos,
+    encounters: [],
+    shrines: [{ id: 'shrine_r7_hover', pos: { x: 5, y: 2 }, claimed: false }],
+    sanctuaries: [],
+    vaults: [],
+    altars: [],
+    eliteTrials: [],
+    traps: [trap],
+    secretRooms: [],
+    visionRadius: 12,
+    explored: new Array<boolean>(width * height).fill(true),
+    visible: new Array<boolean>(width * height).fill(true),
+  };
+  return {
+    ...base,
+    phase: 'explore',
+    battle: null,
+    dungeon: floor,
+  };
+}
+
+function resolveHoverTileMetrics(view: DungeonRenderView, tileX: number, tileY: number) {
+  const rawTileSize = Math.floor(
+    Math.min((VIEWPORT.width * 0.72) / view.width, (VIEWPORT.height * 0.76) / view.height),
+  );
+  const tileSize = Math.max(48, Math.min(64, rawTileSize));
+  const originX = Math.round(VIEWPORT.width * 0.5 - (view.playerX + 0.5) * tileSize);
+  const originY = Math.round(VIEWPORT.height * 0.5 - (view.playerY + 0.5) * tileSize);
+  return {
+    x: originX + (tileX + 0.5) * tileSize,
+    y: originY + (tileY + 0.5) * tileSize,
+    tileSize,
+    originX,
+    originY,
+  };
+}
+
+describe('Stage 5 R7 Part B — 5. Explore Hover Pathfinding Dots & Reticles Contrast (ExploreScene.ts)', () => {
+  it('captures real Pass A1.5b Canvas2D ops for safe/interact/hazard in full & calm modes, verifies upgraded alphas/radii/strokes + zero withAlpha churn, and clears WCAG 2.1 AA + Machado P/D/T CVD across 1F–5F dark explored & brightest lit floor tiles', () => {
+    const { scene, rec } = mountHeadlessHoverScene();
+    scene.runState = buildHoverTestRunState();
+    scene.refreshViewModel();
+
+    const kindCases = [
+      { kind: 'safe' as const, tileX: 6, tileY: 3, expectedHex: PALETTE.amberPrimary },
+      { kind: 'interact' as const, tileX: 5, tileY: 2, expectedHex: PALETTE.amberBright },
+      { kind: 'hazard' as const, tileX: 5, tileY: 4, expectedHex: PALETTE.dangerCoral },
+    ] as const;
+
+    const motionCases = [
+      { label: 'full', reducedMotion: false, reducedStimulus: false, calm: false },
+      { label: 'reducedMotion', reducedMotion: true, reducedStimulus: false, calm: true },
+      { label: 'reducedStimulus', reducedMotion: false, reducedStimulus: true, calm: true },
+    ] as const;
+
+    const capturedFullAlphas = new Map<
+      string,
+      { readonly dotInk: number; readonly dotFg: number; readonly retInk: number; readonly retFg: number }
+    >();
+
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    try {
+      for (const mc of motionCases) {
+        scene.reducedMotion = mc.reducedMotion;
+        scene.reducedStimulus = mc.reducedStimulus;
+        scene.clearExploreHoverPreview();
+
+        // Warm static viewport cache first, then capture cleared baseline ops & withAlpha count
+        scene.redrawStage();
+        rec.reset();
+        withAlphaSpy.mockClear();
+        scene.redrawStage();
+        expect(rec.getSaveDepth()).toBe(0);
+        const baseWithAlphaCalls = withAlphaSpy.mock.calls.length;
+        const baseTwelvePointStrokes = rec.pathPaints.filter(
+          (p) => p.kind === 'stroke' && !p.closed && p.pointCount === 12 && p.arcCount === 0,
+        ).length;
+
+        for (const kc of kindCases) {
+          const target = resolveHoverTileMetrics(scene.stageDungeonView, kc.tileX, kc.tileY);
+          scene.handleStagePointerMove({
+            x: target.x,
+            y: target.y,
+            event: { target: mockHoverCanvasObj },
+          });
+          expect(scene.exploreHoverKind, `${mc.label} ${kc.kind}: hover kind`).toBe(kc.kind);
+          expect(scene.exploreHoverPathLen, `${mc.label} ${kc.kind}: path length`).toBe(5);
+
+          rec.reset();
+          withAlphaSpy.mockClear();
+          scene.redrawStage();
+          expect(rec.getSaveDepth(), `${mc.label} ${kc.kind}: balanced save/restore`).toBe(0);
+          expect(rec.getMinSaveDepth(), `${mc.label} ${kc.kind}: no negative saveDepth`).toBe(0);
+
+          // Zero per-frame WITH_ALPHA_CACHE / withAlpha churn in Pass A1.5b
+          expect(
+            withAlphaSpy.mock.calls.length,
+            `${mc.label} ${kc.kind}: Pass A1.5b must add 0 withAlpha() calls`,
+          ).toBe(baseWithAlphaCalls);
+
+          // Extract Pass A1.5b intermediate path dots centered at step 0 (tx, ty)
+          const step0X = scene.exploreHoverStepX[0]!;
+          const step0Y = scene.exploreHoverStepY[0]!;
+          const step0Cx = target.originX + (step0X + 0.5) * target.tileSize;
+          const step0Cy = target.originY + (step0Y + 0.5) * target.tileSize;
+          const step0ArcFills = rec.pathPaints.filter(
+            (p) =>
+              p.kind === 'fill' &&
+              p.arcCount === 1 &&
+              Math.abs(p.lastArcCx - step0Cx) < 0.01 &&
+              Math.abs(p.lastArcCy - step0Cy) < 0.01,
+          );
+          expect(
+            step0ArcFills,
+            `${mc.label} ${kc.kind}: expected ${mc.calm ? 2 : 3} dot arc fills at step 0`,
+          ).toHaveLength(mc.calm ? 2 : 3);
+
+          const haloOp = mc.calm ? null : step0ArcFills[0]!;
+          const dotInkOp = mc.calm ? step0ArcFills[0]! : step0ArcFills[1]!;
+          const dotFgOp = mc.calm ? step0ArcFills[1]! : step0ArcFills[2]!;
+
+          expect(matchesHexRgb(dotInkOp.style, PALETTE.inkDeep)).toBe(true);
+          expect(matchesHexRgb(dotFgOp.style, kc.expectedHex)).toBe(true);
+
+          // Upgraded dot geometry & high-contrast alpha floor checks
+          expect(
+            dotFgOp.lastArcRadius / target.tileSize,
+            `${mc.label} ${kc.kind}: dotR / tileSize >= 0.05`,
+          ).toBeGreaterThanOrEqual(0.05 - 1e-6);
+          expect(
+            dotInkOp.lastArcRadius / target.tileSize,
+            `${mc.label} ${kc.kind}: inkR / tileSize >= 0.074`,
+          ).toBeGreaterThanOrEqual(0.074 - 1e-6);
+          expect(dotInkOp.lastArcRadius).toBeGreaterThan(dotFgOp.lastArcRadius);
+
+          const dotInkColor = parseCanvasColor(dotInkOp.style);
+          const dotFgColor = parseCanvasColor(dotFgOp.style);
+          const dotHaloColor = haloOp !== null ? parseCanvasColor(haloOp.style) : null;
+          const dotInkAlpha = dotInkColor.a * dotInkOp.globalAlpha;
+          const dotFgAlpha = dotFgColor.a * dotFgOp.globalAlpha;
+          const dotHaloAlpha = dotHaloColor !== null && haloOp !== null ? dotHaloColor.a * haloOp.globalAlpha : 0;
+
+          expect(dotInkAlpha, `${mc.label} ${kc.kind}: dot ink alpha >= 0.88`).toBeGreaterThanOrEqual(0.88 - 1e-6);
+          expect(dotFgAlpha, `${mc.label} ${kc.kind}: dot fg alpha >= 0.82`).toBeGreaterThanOrEqual(0.82 - 1e-6);
+
+          // Extract Pass A1.5b destination corner bracket strokes (12-point open path: ink backing + foreground)
+          const reticleStrokes = rec.pathPaints
+            .filter((p) => p.kind === 'stroke' && !p.closed && p.pointCount === 12 && p.arcCount === 0)
+            .slice(baseTwelvePointStrokes);
+          expect(reticleStrokes, `${mc.label} ${kc.kind}: expected 2 reticle bracket strokes`).toHaveLength(2);
+
+          const retInkOp = reticleStrokes[0]!;
+          const retFgOp = reticleStrokes[1]!;
+          expect(matchesHexRgb(retInkOp.style, PALETTE.inkDeep)).toBe(true);
+          expect(matchesHexRgb(retFgOp.style, kc.expectedHex)).toBe(true);
+          expect(retInkOp.lineWidth, `${mc.label} ${kc.kind}: reticle ink lineWidth >= 3.0`).toBeGreaterThanOrEqual(3.0);
+          expect(retFgOp.lineWidth, `${mc.label} ${kc.kind}: reticle fg lineWidth >= 1.5`).toBeGreaterThanOrEqual(1.5);
+          expect(retInkOp.lineWidth).toBeGreaterThan(retFgOp.lineWidth);
+
+          const retInkColor = parseCanvasColor(retInkOp.style);
+          const retFgColor = parseCanvasColor(retFgOp.style);
+          const retInkAlpha = retInkColor.a * retInkOp.globalAlpha;
+          const retFgAlpha = retFgColor.a * retFgOp.globalAlpha;
+
+          expect(retInkAlpha, `${mc.label} ${kc.kind}: reticle ink alpha >= 0.88`).toBeGreaterThanOrEqual(0.88 - 1e-6);
+          expect(retFgAlpha, `${mc.label} ${kc.kind}: reticle fg alpha >= 0.82`).toBeGreaterThanOrEqual(0.82 - 1e-6);
+
+          // Reticle interior wash (present in full mode, absent in calm mode)
+          const fx = target.originX + kc.tileX * target.tileSize;
+          const fy = target.originY + kc.tileY * target.tileSize;
+          const inset = target.tileSize * 0.14;
+          const washSize = target.tileSize - inset * 2;
+          const reticleWashOps = rec.fillRects.filter(
+            (r) =>
+              Math.abs(r.x - (fx + inset)) < 0.01 &&
+              Math.abs(r.y - (fy + inset)) < 0.01 &&
+              Math.abs(r.w - washSize) < 0.01 &&
+              Math.abs(r.h - washSize) < 0.01 &&
+              matchesHexRgb(r.style, kc.expectedHex),
+          );
+          if (mc.calm) {
+            expect(reticleWashOps, `${mc.label} ${kc.kind}: calm mode omits reticle wash`).toHaveLength(0);
+          } else {
+            expect(reticleWashOps, `${mc.label} ${kc.kind}: full mode paints reticle wash`).toHaveLength(1);
+          }
+          const retWashOp = reticleWashOps[0] ?? null;
+          const retWashColor = retWashOp !== null ? parseCanvasColor(retWashOp.style) : null;
+          const retWashAlpha = retWashColor !== null && retWashOp !== null ? retWashColor.a * retWashOp.globalAlpha : 0;
+
+          if (!mc.calm) {
+            capturedFullAlphas.set(kc.kind, {
+              dotInk: dotInkAlpha,
+              dotFg: dotFgAlpha,
+              retInk: retInkAlpha,
+              retFg: retFgAlpha,
+            });
+          } else {
+            const full = capturedFullAlphas.get(kc.kind)!;
+            expect(dotFgAlpha, `${mc.label} ${kc.kind}: calm dot alpha < full`).toBeLessThan(full.dotFg);
+            expect(retFgAlpha, `${mc.label} ${kc.kind}: calm reticle alpha < full`).toBeLessThan(full.retFg);
+            expect(dotInkAlpha, `${mc.label} ${kc.kind}: calm dot ink alpha < full`).toBeLessThan(full.dotInk);
+            expect(retInkAlpha, `${mc.label} ${kc.kind}: calm reticle ink alpha < full`).toBeLessThan(full.retInk);
+          }
+
+          // Exact WCAG 2.1 + Machado P/D/T composited contrast across ALL 5 floors (1F–5F)
+          const amberPrimaryRgb = rgbFromHex(PALETTE.amberPrimary);
+          const amberBrightRgb = rgbFromHex(PALETTE.amberBright);
+          for (const floor of ALL_FLOORS) {
+            const fp = FLOOR_THEMES[floor].palette;
+            const darkExplored = compositeOver(
+              rgbFromHex(fp.abyssBg),
+              rgbFromHex(fp.floorBase),
+              EXPLORED_FLOOR_FOG_ALPHA,
+            );
+            const floorWash = rgbFromHex(fp.floorWash);
+            const litFloorPrimary = compositeLighter(floorWash, amberPrimaryRgb, 0.209);
+            const litFloorBright = compositeLighter(floorWash, amberBrightRgb, 0.209);
+
+            const floorSubstrates = [
+              { name: 'darkExplored', bg: darkExplored, isDark: true, checkTileDirect3: true },
+              { name: 'floorWash', bg: floorWash, isDark: false, checkTileDirect3: true },
+              { name: 'litFloorPrimary', bg: litFloorPrimary, isDark: false, checkTileDirect3: true },
+              { name: 'litFloorBright', bg: litFloorBright, isDark: false, checkTileDirect3: false },
+            ] as const;
+
+            for (const sub of floorSubstrates) {
+              const elements = [
+                {
+                  part: 'dot',
+                  underColor: dotHaloColor,
+                  underAlpha: dotHaloAlpha,
+                  inkColor: dotInkColor,
+                  inkAlpha: dotInkAlpha,
+                  fgColor: dotFgColor,
+                  fgAlpha: dotFgAlpha,
+                },
+                {
+                  part: 'reticle',
+                  underColor: retWashColor,
+                  underAlpha: retWashAlpha,
+                  inkColor: retInkColor,
+                  inkAlpha: retInkAlpha,
+                  fgColor: retFgColor,
+                  fgAlpha: retFgAlpha,
+                },
+              ] as const;
+
+              for (const el of elements) {
+                const afterUnder =
+                  el.underColor !== null && el.underAlpha > 0
+                    ? compositeOver(el.underColor, sub.bg, el.underAlpha)
+                    : sub.bg;
+                const inkBacking = compositeOver(el.inkColor, afterUnder, el.inkAlpha);
+                const fgComposited = compositeOver(el.fgColor, inkBacking, el.fgAlpha);
+
+                // Adjacent ink-backed edge contrast (Normal >= 4.5:1 AA, full dark >= 7.0:1 AAA; all P/D/T >= 4.5:1)
+                const normalVsInk = wcagContrastRatio(fgComposited, inkBacking, 'normal');
+                const minNormalVsInk = !mc.calm && sub.isDark ? 7.0 : 4.5;
+                expect(
+                  normalVsInk,
+                  `${mc.label} ${kc.kind} ${el.part} on ${floor}F ${sub.name} [normal] vsInk CR=${normalVsInk.toFixed(2)} >= ${minNormalVsInk}`,
+                ).toBeGreaterThanOrEqual(minNormalVsInk);
+
+                for (const mode of CVD_MODES) {
+                  const cvdVsInk = wcagContrastRatio(fgComposited, inkBacking, mode);
+                  expect(
+                    cvdVsInk,
+                    `${mc.label} ${kc.kind} ${el.part} on ${floor}F ${sub.name} [${mode}] vsInk CR=${cvdVsInk.toFixed(2)} >= 4.5:1`,
+                  ).toBeGreaterThanOrEqual(4.5);
+                }
+
+                // Direct foreground vs surrounding floor tile contrast (ignoring ink moat)
+                if (sub.checkTileDirect3) {
+                  for (const mode of ALL_VISION_MODES) {
+                    const crVsTile = wcagContrastRatio(fgComposited, sub.bg, mode);
+                    const minVsTile = sub.name === 'litFloorPrimary' ? 3.0 : !mc.calm && sub.isDark && mode === 'normal' ? 7.0 : 4.5;
+                    expect(
+                      crVsTile,
+                      `${mc.label} ${kc.kind} ${el.part} on ${floor}F ${sub.name} [${mode}] vsTile CR=${crVsTile.toFixed(2)} >= ${minVsTile}`,
+                    ).toBeGreaterThanOrEqual(minVsTile);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      withAlphaSpy.mockRestore();
     }
   });
 });
