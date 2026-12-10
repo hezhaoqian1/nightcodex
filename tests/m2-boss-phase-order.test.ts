@@ -1,0 +1,827 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import {
+  createRun,
+  step,
+  type BossBattleState,
+  type BossChargeState,
+  type ContentPack,
+  type CreatureInstance,
+  type RunState,
+  type SkillDef,
+} from '../src/sim/index';
+
+function makeUnit(
+  overrides: Partial<CreatureInstance> & Pick<CreatureInstance, 'uid' | 'speciesId'>,
+): CreatureInstance {
+  const species = CONTENT_PACK.species.find((s) => s.id === overrides.speciesId);
+  return {
+    uid: overrides.uid,
+    speciesId: overrides.speciesId,
+    element: overrides.element ?? species?.element ?? 'fire',
+    clan: overrides.clan ?? species?.clan ?? 'corrode',
+    row: overrides.row ?? 'front',
+    level: overrides.level ?? 4,
+    hp: overrides.hp ?? 180,
+    maxHp: overrides.maxHp ?? Math.max(180, overrides.hp ?? 180),
+    shield: overrides.shield ?? 0,
+    atk: overrides.atk ?? 24,
+    def: overrides.def ?? 8,
+    spd: overrides.spd ?? 12,
+    charge: overrides.charge ?? 0,
+    maxCharge: overrides.maxCharge ?? 4,
+    weakness: overrides.weakness ?? 0,
+    hostility: overrides.hostility ?? 20,
+    skillIds: overrides.skillIds ?? species?.skillIds ?? ['basic_strike'],
+    affixes: overrides.affixes ?? [],
+    statuses: overrides.statuses ?? [],
+    powerScaleBp: overrides.powerScaleBp ?? 10000,
+  };
+}
+
+function makeSkill(overrides: Partial<SkillDef> & Pick<SkillDef, 'id'>): SkillDef {
+  return {
+    name: overrides.id,
+    description: overrides.id,
+    element: 'fire',
+    target: 'enemy_active',
+    effect: 'damage',
+    power: 0,
+    cost: { type: 'none', amount: 0 },
+    trigger: 'active',
+    ...overrides,
+  };
+}
+
+function withCustomSkills(extraSkills: readonly SkillDef[]): ContentPack {
+  return {
+    ...CONTENT_PACK,
+    skills: [...CONTENT_PACK.skills, ...extraSkills],
+  };
+}
+
+function makeCharge(overrides: Partial<BossChargeState> = {}): BossChargeState {
+  return {
+    ultimateId: overrides.ultimateId ?? 'fume_blight',
+    element: overrides.element ?? 'fire',
+    targetRow: overrides.targetRow ?? 'all',
+    basePower: overrides.basePower ?? 90,
+    pierceShield: overrides.pierceShield ?? false,
+    remainingTurns: overrides.remainingTurns ?? 2,
+    totalTurns: overrides.totalTurns ?? 2,
+    interruptKinds: overrides.interruptKinds ?? ['charge_lock'],
+    backlashDamageBp: overrides.backlashDamageBp ?? 1200,
+    backlashWeakness: overrides.backlashWeakness ?? 2,
+    backlashVulnerable: overrides.backlashVulnerable ?? 2,
+  };
+}
+
+function makeBossState(
+  bossUid: string,
+  overrides: Partial<BossBattleState> = {},
+): BossBattleState {
+  return {
+    archetypeId: overrides.archetypeId ?? 'f3_abyss',
+    bossUid,
+    phase: overrides.phase ?? 1,
+    maxPhases: overrides.maxPhases ?? 2,
+    phaseThresholdsBp: overrides.phaseThresholdsBp ?? [5000],
+    turnsSinceCharge: overrides.turnsSinceCharge ?? 0,
+    summonCount: overrides.summonCount ?? 0,
+    charge: overrides.charge ?? null,
+  };
+}
+
+function makeBattleRun(opts: {
+  readonly party: readonly CreatureInstance[];
+  readonly activeIndex?: number;
+  readonly enemies: readonly CreatureInstance[];
+  readonly bossState: BossBattleState;
+  readonly encounterId?: string;
+  readonly turn?: number;
+  readonly floor?: number;
+}): RunState {
+  const base = createRun(20261210, {
+    starterParty: [{ speciesId: 'seal_stele' }],
+    content: CONTENT_PACK,
+    maxFloors: 5,
+  });
+  const firstLiving = opts.enemies.find((e) => e.hp > 0) ?? opts.enemies[0] ?? null;
+  return {
+    ...base,
+    floor: opts.floor ?? 3,
+    phase: 'battle',
+    party: {
+      ...base.party,
+      members: opts.party,
+      activeIndex: opts.activeIndex ?? 0,
+    },
+    battle: {
+      encounterId: opts.encounterId ?? 'enc_f3_boss_abyss',
+      isBoss: true,
+      turn: opts.turn ?? 2,
+      enemies: opts.enemies,
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: firstLiving?.uid ?? null,
+      pactFactors: {
+        weakness: firstLiving?.weakness ?? 0,
+        sameClanCount: 0,
+        hostility: 20,
+        chanceBp: 2500,
+        breakdown: {
+          baseBp: 3000,
+          weaknessBp: 0,
+          sameClanBp: 0,
+          hostilityPenaltyBp: 500,
+        },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      bossState: opts.bossState,
+    },
+  };
+}
+
+describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT status decay order', () => {
+  it('1. runs boss phase transition BEFORE incoming on_enter when switch dischargePendingEcho crosses P2 threshold', () => {
+    const waitSkill = makeSkill({
+      id: 'test_m2c_boss_wait',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const enterDebuffStrike = makeSkill({
+      id: 'test_m2c_enter_strike',
+      element: 'earth',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 120,
+      effects: [
+        { kind: 'damage', power: 120 },
+        { kind: 'apply_status', statusId: 'vulnerable', stacks: 2, target: 'target' },
+      ],
+    });
+    const pack = withCustomSkills([waitSkill, enterDebuffStrike]);
+
+    const outgoing = makeUnit({
+      uid: 'ally_out',
+      speciesId: 'echo_bell',
+      element: 'wood',
+      row: 'front',
+      hp: 180,
+      maxHp: 180,
+      spd: 30,
+      statuses: [{ id: 'pending_echo', stacks: 40, duration: 2 }],
+      skillIds: ['basic_strike'],
+    });
+    const incoming = makeUnit({
+      uid: 'ally_in',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 180,
+      maxHp: 180,
+      atk: 30,
+      spd: 25,
+      skillIds: ['basic_strike', enterDebuffStrike.id],
+    });
+    const boss = makeUnit({
+      uid: 'boss_abyss_1',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      def: 6,
+      spd: 5,
+      skillIds: [waitSkill.id],
+    });
+
+    const run = makeBattleRun({
+      party: [outgoing, incoming],
+      activeIndex: 0,
+      enemies: [boss],
+      bossState: makeBossState(boss.uid, { archetypeId: 'f3_abyss', phase: 1, phaseThresholdsBp: [5000] }),
+    });
+
+    const next = step(run, { type: 'switch_active', memberIndex: 1 }, pack);
+    const phaseIdx = next.lastEvents.findIndex(
+      (e) => e.type === 'boss_phase_changed' && e.bossUid === boss.uid && e.toPhase === 2,
+    );
+    const enterAtkIdx = next.lastEvents.findIndex(
+      (e) => e.type === 'attack_resolved' && e.skillId === enterDebuffStrike.id,
+    );
+
+    expect(phaseIdx).toBeGreaterThanOrEqual(0);
+    expect(enterAtkIdx).toBeGreaterThan(phaseIdx);
+
+    const bossAfter = next.battle?.enemies.find((e) => e.uid === boss.uid);
+    expect(bossAfter).toBeDefined();
+    // Incoming on_enter struck P2's 84 shield (rather than being wasted against P1 HP floor)
+    expect(bossAfter!.shield).toBeLessThan(84);
+    // Vulnerable(2) applied by incoming on_enter survived P2 cleanseDebuffs -> decayed 2 -> 1 at EOT
+    const vulnAfter = bossAfter!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0;
+    expect(vulnAfter).toBe(1);
+  });
+
+  it('2. runs boss phase transition BEFORE replacement on_enter after counter-kill, while party wipe emits zero phase transition', () => {
+    const heavyStrike = makeSkill({
+      id: 'test_m2c_heavy_strike',
+      element: 'earth',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 140,
+      effects: [{ kind: 'damage', power: 140 }],
+    });
+    const bossLethalCounter = makeSkill({
+      id: 'test_m2c_boss_counter',
+      element: 'water',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 400,
+      effects: [{ kind: 'damage', power: 400 }],
+    });
+    const bossWait = makeSkill({
+      id: 'test_m2c_boss_wait2',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const replacementEnter = makeSkill({
+      id: 'test_m2c_repl_enter',
+      element: 'earth',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 120,
+      effects: [
+        { kind: 'damage', power: 120 },
+        { kind: 'apply_status', statusId: 'vulnerable', stacks: 2, target: 'target' },
+      ],
+    });
+    const pack = withCustomSkills([heavyStrike, bossLethalCounter, bossWait, replacementEnter]);
+
+    const glassAlly = makeUnit({
+      uid: 'ally_glass',
+      speciesId: 'ember_candle',
+      element: 'earth',
+      row: 'front',
+      hp: 10,
+      maxHp: 120,
+      atk: 30,
+      def: 0,
+      spd: 30,
+      skillIds: [heavyStrike.id],
+    });
+    const replacementAlly = makeUnit({
+      uid: 'ally_repl',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 220,
+      maxHp: 220,
+      atk: 30,
+      def: 10,
+      spd: 20,
+      skillIds: [bossWait.id, replacementEnter.id],
+    });
+    const boss = makeUnit({
+      uid: 'boss_abyss_2',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      atk: 40,
+      def: 4,
+      spd: 5,
+      skillIds: [bossWait.id, bossLethalCounter.id],
+    });
+
+    // 2A: 2 allies -> active dies to boss counter after pushing P2 -> P2 MUST precede replacement on_enter
+    const run2A = makeBattleRun({
+      party: [glassAlly, replacementAlly],
+      activeIndex: 0,
+      enemies: [boss],
+      bossState: makeBossState(boss.uid, { archetypeId: 'f3_abyss', phase: 1, phaseThresholdsBp: [5000] }),
+    });
+    const next2A = step(run2A, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    const phaseIdx = next2A.lastEvents.findIndex(
+      (e) => e.type === 'boss_phase_changed' && e.bossUid === boss.uid && e.toPhase === 2,
+    );
+    const replAtkIdx = next2A.lastEvents.findIndex(
+      (e) => e.type === 'attack_resolved' && e.skillId === replacementEnter.id,
+    );
+    expect(phaseIdx).toBeGreaterThanOrEqual(0);
+    expect(replAtkIdx).toBeGreaterThan(phaseIdx);
+    const bossAfter2A = next2A.battle?.enemies.find((e) => e.uid === boss.uid);
+    expect(bossAfter2A!.shield).toBeLessThan(84);
+    expect(bossAfter2A!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(1);
+
+    // 2B: solo ally dies to boss counter -> gameover with ZERO boss_phase_changed / boss_summoned
+    const run2B = makeBattleRun({
+      party: [glassAlly],
+      activeIndex: 0,
+      enemies: [boss],
+      bossState: makeBossState(boss.uid, { archetypeId: 'f3_abyss', phase: 1, phaseThresholdsBp: [5000] }),
+    });
+    const next2B = step(run2B, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(next2B.phase).toBe('gameover');
+    expect(next2B.lastEvents.some((e) => e.type === 'boss_phase_changed')).toBe(false);
+    expect(next2B.lastEvents.some((e) => e.type === 'boss_summoned')).toBe(false);
+  });
+
+  it('3. runs enemy EOT runBossPostAction BEFORE decayEnemyTransientStatusesForBoss so EOT charge_lock:1 interrupts charging Boss', () => {
+    const waitSkill = makeSkill({
+      id: 'test_m2c_wait3',
+      element: 'fire',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const bossEotPoke = makeSkill({
+      id: 'test_m2c_boss_eot_poke',
+      element: 'fire',
+      trigger: 'on_turn_end',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 40,
+      effects: [{ kind: 'damage', power: 40 }],
+    });
+    const allyOnHitChargeLock = makeSkill({
+      id: 'test_m2c_ally_on_hit_lock',
+      element: 'water',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 20,
+      effects: [
+        { kind: 'damage', power: 20 },
+        { kind: 'apply_status', statusId: 'charge_lock', stacks: 1, target: 'target' },
+      ],
+    });
+    const pack = withCustomSkills([waitSkill, bossEotPoke, allyOnHitChargeLock]);
+
+    const ally = makeUnit({
+      uid: 'ally_lock3',
+      speciesId: 'seal_stele',
+      element: 'water',
+      row: 'front',
+      hp: 240,
+      maxHp: 240,
+      spd: 30,
+      skillIds: [waitSkill.id, allyOnHitChargeLock.id],
+    });
+    const boss = makeUnit({
+      uid: 'boss_fume_3',
+      speciesId: 'corrode_fume',
+      element: 'fire',
+      row: 'front',
+      hp: 260,
+      maxHp: 260,
+      shield: 0,
+      spd: 5,
+      skillIds: [waitSkill.id, bossEotPoke.id],
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [boss],
+      encounterId: 'enc_f3_boss_fume',
+      bossState: makeBossState(boss.uid, {
+        archetypeId: 'f3_fume',
+        charge: makeCharge({ interruptKinds: ['charge_lock'], backlashVulnerable: 2 }),
+      }),
+    });
+
+    const next = step(run, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(
+      next.lastEvents.some(
+        (e) =>
+          e.type === 'boss_charge_interrupted' &&
+          e.bossUid === boss.uid &&
+          e.reason === 'charge_lock',
+      ),
+    ).toBe(true);
+    expect(next.battle?.bossState?.charge).toBeNull();
+    const bossAfter = next.battle?.enemies.find((e) => e.uid === boss.uid);
+    expect(bossAfter).toBeDefined();
+    // Backlash vulnerable(2) preserved through EOT decay; charge_lock(1) decayed to 0
+    expect(bossAfter!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(2);
+    expect(bossAfter!.statuses.find((s) => s.id === 'charge_lock')?.stacks ?? 0).toBe(0);
+  });
+
+  it('4. clears bossInterruptVulnProtected when a subsequent phase transition cleanses debuffs so later non-interrupt vulnerable decays normally', () => {
+    const breakAndPushP2 = makeSkill({
+      id: 'test_m2c_break_and_p2',
+      element: 'earth',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 15,
+      effects: [{ kind: 'damage', power: 15 }],
+    });
+    const bossWait4 = makeSkill({
+      id: 'test_m2c_boss_wait4',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const bossEotPoke4 = makeSkill({
+      id: 'test_m2c_boss_eot_poke4',
+      element: 'water',
+      trigger: 'on_turn_end',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 35,
+      effects: [{ kind: 'damage', power: 35 }],
+    });
+    // Ally on_hit applies vulnerable: 2 + enough damage to push Boss into P2 during EOT?
+    // Even cleaner: Player action interrupts charging Boss (shield_break -> vuln=2, protected=2),
+    // Boss's own active action takes corrode? No: Player action interrupts Boss (hp 150 -> 120, still P1 > 100),
+    // then Boss has corrode: 30 at EOT pushing Boss 120 -> 100 (P2 cleanseDebuffs -> vuln cleared to 0!),
+    // then Boss's own on_turn_end pokes ally -> ally's on_hit applies fresh non-interrupt vulnerable: 2!
+    // At end of enemy EOT, fresh vulnerable: 2 MUST decay 2 -> 1 (NOT stay protected at 2!).
+    const allyOnHitVuln = makeSkill({
+      id: 'test_m2c_ally_on_hit_vuln',
+      element: 'wood',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 15,
+      effects: [
+        { kind: 'damage', power: 15 },
+        { kind: 'apply_status', statusId: 'vulnerable', stacks: 2, target: 'target' },
+      ],
+    });
+    const pack = withCustomSkills([breakAndPushP2, bossWait4, bossEotPoke4, allyOnHitVuln]);
+
+    const ally = makeUnit({
+      uid: 'ally_vuln4',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'front',
+      hp: 240,
+      maxHp: 240,
+      atk: 18,
+      def: 10,
+      spd: 30,
+      skillIds: [breakAndPushP2.id, allyOnHitVuln.id],
+    });
+    // Boss maxHp=200, P2 threshold=100. Shield=5 -> ally breaks shield -> interrupt backlash 12% (24 dmg)
+    // leaving boss around ~115 HP (still P1, bossInterruptVulnProtected=2).
+    // Corrode stacks=40 ticks at enemy EOT -> clamps boss to 100 HP -> P2 cleanseDebuffs clears vuln!
+    // Then boss on_turn_end pokes ally -> ally on_hit applies fresh vulnerable: 2!
+    const boss = makeUnit({
+      uid: 'boss_abyss_4',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 180,
+      maxHp: 200,
+      shield: 5,
+      atk: 18,
+      def: 8,
+      spd: 5,
+      statuses: [{ id: 'corrode', stacks: 30, duration: 2 }],
+      skillIds: [bossWait4.id, bossEotPoke4.id],
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [boss],
+      bossState: makeBossState(boss.uid, {
+        archetypeId: 'f3_abyss',
+        phase: 1,
+        phaseThresholdsBp: [5000],
+        charge: makeCharge({
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 1200,
+          backlashVulnerable: 2,
+        }),
+      }),
+    });
+
+    const next = step(run, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    const interruptIdx = next.lastEvents.findIndex(
+      (e) => e.type === 'boss_charge_interrupted' && e.bossUid === boss.uid,
+    );
+    const phaseIdx = next.lastEvents.findIndex(
+      (e) => e.type === 'boss_phase_changed' && e.bossUid === boss.uid && e.toPhase === 2,
+    );
+    expect(interruptIdx).toBeGreaterThanOrEqual(0);
+    expect(phaseIdx).toBeGreaterThan(interruptIdx);
+
+    const bossAfter = next.battle?.enemies.find((e) => e.uid === boss.uid);
+    expect(bossAfter).toBeDefined();
+    // Fresh non-interrupt vulnerable(2) applied AFTER P2 cleanse MUST decay 2 -> 1!
+    expect(bossAfter!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(1);
+  });
+
+  it('5. triggers clear_adds interrupt when sole add faints from EOT corrode and preserves backlash vulnerable', () => {
+    const waitSkill5 = makeSkill({
+      id: 'test_m2c_wait5',
+      element: 'fire',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const pack = withCustomSkills([waitSkill5]);
+
+    const ally = makeUnit({
+      uid: 'ally_5',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'front',
+      hp: 240,
+      maxHp: 240,
+      spd: 30,
+      skillIds: [waitSkill5.id],
+    });
+    const boss = makeUnit({
+      uid: 'boss_fume_5',
+      speciesId: 'corrode_fume',
+      element: 'fire',
+      row: 'front',
+      hp: 260,
+      maxHp: 260,
+      shield: 0,
+      spd: 5,
+      skillIds: [waitSkill5.id],
+    });
+    const dyingAdd = makeUnit({
+      uid: 'add_corrode_5',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      row: 'back',
+      hp: 3,
+      maxHp: 60,
+      shield: 0,
+      spd: 4,
+      statuses: [{ id: 'corrode', stacks: 3, duration: 2 }],
+      skillIds: [waitSkill5.id],
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [boss, dyingAdd],
+      encounterId: 'enc_f3_boss_fume',
+      bossState: makeBossState(boss.uid, {
+        archetypeId: 'f3_fume',
+        charge: makeCharge({ interruptKinds: ['clear_adds'], backlashVulnerable: 2 }),
+      }),
+    });
+
+    const next = step(run, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    expect(
+      next.lastEvents.some(
+        (e) =>
+          e.type === 'boss_charge_interrupted' &&
+          e.bossUid === boss.uid &&
+          e.reason === 'clear_adds',
+      ),
+    ).toBe(true);
+    expect(next.battle?.bossState?.charge).toBeNull();
+    const bossAfter = next.battle?.enemies.find((e) => e.uid === boss.uid);
+    expect(bossAfter!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(2);
+  });
+
+  it('6. [Audit c910e9b2 P1-A] runs boss phase transition BEFORE replacement on_enter inside enemy structured skill onImmediateBreakOrHit and recaptures enemyBossSnap', () => {
+    const allyWait6 = makeSkill({
+      id: 'test_m2c_wait6',
+      element: 'earth',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const bossHpCostKill = makeSkill({
+      id: 'test_m2c_boss_hpcost_kill',
+      element: 'water',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 120,
+      cost: { type: 'hp_pct', amount: 1000 },
+      effects: [{ kind: 'damage', power: 120 }],
+    });
+    const replEnter6 = makeSkill({
+      id: 'test_m2c_repl_enter6',
+      element: 'earth',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 120,
+      effects: [
+        { kind: 'damage', power: 120 },
+        { kind: 'apply_status', statusId: 'vulnerable', stacks: 2, target: 'target' },
+      ],
+    });
+    const pack = withCustomSkills([allyWait6, bossHpCostKill, replEnter6]);
+
+    // Front ally has shield: 4 & hp: 5 so enemy structured skill triggers onImmediateBreakOrHit -> promoteReplacementIfNeeded
+    // Boss hp: 105/200 -> 10% hp_pct cost (20) clamps boss to P2 floor 100 BEFORE hitting front ally!
+    const front6 = makeUnit({
+      uid: 'ally_front6',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'front',
+      hp: 5,
+      maxHp: 120,
+      shield: 4,
+      def: 2,
+      spd: 5,
+      skillIds: [allyWait6.id],
+    });
+    const repl6 = makeUnit({
+      uid: 'ally_repl6',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 220,
+      maxHp: 220,
+      atk: 30,
+      def: 10,
+      spd: 5,
+      skillIds: [allyWait6.id, replEnter6.id],
+    });
+    const boss6 = makeUnit({
+      uid: 'boss_abyss_6',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      atk: 40,
+      def: 6,
+      spd: 30,
+      skillIds: [bossHpCostKill.id],
+    });
+
+    const run6 = makeBattleRun({
+      party: [front6, repl6],
+      activeIndex: 0,
+      enemies: [boss6],
+      bossState: makeBossState(boss6.uid, { archetypeId: 'f3_abyss', phase: 1, phaseThresholdsBp: [5000] }),
+    });
+
+    const next6 = step(run6, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack);
+    const phaseIdx = next6.lastEvents.findIndex(
+      (e) => e.type === 'boss_phase_changed' && e.bossUid === boss6.uid && e.toPhase === 2,
+    );
+    const replAtkIdx = next6.lastEvents.findIndex(
+      (e) => e.type === 'attack_resolved' && e.skillId === replEnter6.id,
+    );
+    expect(phaseIdx).toBeGreaterThanOrEqual(0);
+    expect(replAtkIdx).toBeGreaterThan(phaseIdx);
+    const bossAfter6 = next6.battle?.enemies.find((e) => e.uid === boss6.uid);
+    expect(bossAfter6).toBeDefined();
+    expect(bossAfter6!.shield).toBeLessThan(84);
+    expect(bossAfter6!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(1);
+  });
+
+  it('7. [Audit c910e9b2 P1-B] preserves advanced rngState and summoned species codex on gameover during handleBattleSwitch chain replacement', () => {
+    const enterStrike7 = makeSkill({
+      id: 'test_m2c_enter_strike7',
+      element: 'earth',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 120,
+      effects: [{ kind: 'damage', power: 120, pierceShield: true }],
+    });
+    const enterAoeStrike7 = makeSkill({
+      id: 'test_m2c_enter_aoe_strike7',
+      element: 'earth',
+      trigger: 'on_enter',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 60,
+      effects: [{ kind: 'damage', power: 60, pierceShield: true }],
+    });
+    const bossLethalCounter7 = makeSkill({
+      id: 'test_m2c_boss_counter7',
+      element: 'water',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 500,
+      effects: [{ kind: 'damage', power: 500 }],
+    });
+    const bossWait7 = makeSkill({
+      id: 'test_m2c_boss_wait7',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const pack = withCustomSkills([enterStrike7, enterAoeStrike7, bossLethalCounter7, bossWait7]);
+
+    // Slot 0 already fainted (triggers forced switch path handleBattleSwitch);
+    // Slot 1 enters -> pushes Boss to P2 (summons corrode_silt -> updates rngState & codex) & dies to boss counter;
+    // Slot 2 chain-enters with AoE -> hits escort7 -> escort7 counters & kills Slot 2 -> party wipe gameover!
+    const dead0 = makeUnit({
+      uid: 'ally_dead0',
+      speciesId: 'seal_stele',
+      row: 'front',
+      hp: 0,
+      maxHp: 120,
+      skillIds: [bossWait7.id],
+    });
+    const fragile1 = makeUnit({
+      uid: 'ally_fragile1',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 10,
+      maxHp: 120,
+      atk: 30,
+      def: 0,
+      skillIds: [bossWait7.id, enterStrike7.id],
+    });
+    const fragile2 = makeUnit({
+      uid: 'ally_fragile2',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 10,
+      maxHp: 120,
+      atk: 30,
+      def: 0,
+      skillIds: [bossWait7.id, enterAoeStrike7.id],
+    });
+    const boss7 = makeUnit({
+      uid: 'boss_abyss_7',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      atk: 45,
+      def: 4,
+      skillIds: [bossWait7.id, bossLethalCounter7.id],
+    });
+    const escort7 = makeUnit({
+      uid: 'escort_abyss_7',
+      speciesId: 'seal_stele',
+      element: 'water',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 45,
+      def: 4,
+      skillIds: [bossWait7.id, bossLethalCounter7.id],
+    });
+
+    const baseRun7 = makeBattleRun({
+      party: [dead0, fragile1, fragile2],
+      activeIndex: 0,
+      enemies: [boss7, escort7],
+      bossState: makeBossState(boss7.uid, { archetypeId: 'f3_abyss', phase: 1, phaseThresholdsBp: [5000] }),
+    });
+    // Ensure corrode_silt is NOT yet marked seen in codex before the forced switch
+    const { corrode_silt: _omitted, ...restEntries } = baseRun7.codex.entries;
+    const run7: RunState = {
+      ...baseRun7,
+      codex: {
+        ...baseRun7.codex,
+        entries: restEntries,
+      },
+    };
+
+    const next7 = step(run7, { type: 'switch_active', memberIndex: 1 }, pack);
+    expect(next7.phase).toBe('gameover');
+    expect(
+      next7.lastEvents.some(
+        (e) => e.type === 'boss_summoned' && e.speciesId === 'corrode_silt',
+      ),
+    ).toBe(true);
+    // rngState MUST reflect the summon RNG draw (not stale pre-switch state!)
+    expect(next7.rngState).not.toEqual(run7.rngState);
+    // codex MUST include summoned corrode_silt as seen
+    expect(next7.codex.entries['corrode_silt']?.seenCount ?? 0).toBeGreaterThanOrEqual(1);
+  });
+});
