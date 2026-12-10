@@ -14253,6 +14253,7 @@ export class ExploreScene extends Phaser.Scene {
       let playedUnlockChimeInStep = false;
       let playedVictoryFanfare = false;
       let playedDefeatStinger = false;
+      let clearedPendingBossCeremoniesInStep = false;
       let maxDefeatDelayMs = 0;
       let bindSuccessDelayMs = 0;
       let maxStepMotionDelayMs = 0;
@@ -14426,7 +14427,10 @@ export class ExploreScene extends Phaser.Scene {
           }
           if (hasRenderableEvents) {
             this.vfx.beginTurnStep();
+          }
+          if (hasRenderableEvents || hasBattleFainted) {
             this.clearPendingBossCeremonies();
+            clearedPendingBossCeremoniesInStep = true;
           }
           const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
@@ -15345,10 +15349,28 @@ export class ExploreScene extends Phaser.Scene {
             const ev = lastEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
               const delayMs = this.scratchDefeatDelayByUid.get(ev.uid) ?? 0;
+              const defeatAudioDelaySec = delayMs > 0 ? Math.min(0.85, delayMs / 1000) : 0;
               this.audio?.playCue?.(
                 'unit-defeat',
-                delayMs > 0 ? { delaySec: Math.min(0.85, delayMs / 1000) } : undefined,
+                defeatAudioDelaySec > 0 ? { delaySec: defeatAudioDelaySec } : undefined,
               );
+              if (defeatAudioDelaySec > 0.02 + 1e-6) {
+                const ownedBySlainBossDefeatCeremony =
+                  hasBossStageEvents &&
+                  state.phase !== 'gameover' &&
+                  lastEvents.some(
+                    (e) =>
+                      e != null &&
+                      e.type === 'boss_defeated' &&
+                      e.outcome === 'slain' &&
+                      e.bossUid === ev.uid,
+                  );
+                if (!ownedBySlainBossDefeatCeremony) {
+                  this.scheduleDelayedBossAudio(defeatAudioDelaySec, (nextDelaySec) => {
+                    this.audio?.playCue?.('unit-defeat', { delaySec: nextDelaySec });
+                  });
+                }
+              }
             }
           }
         }
@@ -15599,7 +15621,11 @@ export class ExploreScene extends Phaser.Scene {
         }
       } else if (hasBossStageEvents) {
         // Cancel any un-fired prior-turn ceremonies and advance stepGen before scheduling this turn's ceremonies.
-        this.clearPendingBossCeremonies();
+        // Skip re-clearing if this step already cleared prior-turn ceremonies before queuing unit-defeat audio.
+        if (!clearedPendingBossCeremoniesInStep) {
+          this.clearPendingBossCeremonies();
+          clearedPendingBossCeremoniesInStep = true;
+        }
         this.bossStageDirector.beginStep();
         let maxFoeHitDelayMs = 0;
         const partyMembers = Array.isArray(state.party?.members) ? state.party.members : null;

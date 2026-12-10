@@ -153,6 +153,7 @@ const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
 
 const BIND_CONVERGE_MS = 420;
 const REDUCED_BIND_DELAY_CAP_MS = 160;
+const REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS = 280;
 const BIND_DISSOLVE_HOLD_TOTAL_MS = 880;
 const DEFEAT_COLLAPSE_MS = 380;
 const DEFEAT_HOLD_TOTAL_MS = 900;
@@ -2764,16 +2765,19 @@ export class BattleVfxDirector {
       // Purge all active & queued impact_flash stage effects and pending external flash clocks
       // in-place (zero allocations) and stamp suppressCoreFlare on surviving stage effects so
       // toggling reducedMotion false->true->false never resurrects #FFF6DF core flares or poisons <3Hz clocks.
-      // Also re-time queued bind_success / bind_fail_rage VFX, clear timers, dissolve/rage motions,
-      // and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS (160ms) so live reduced-motion toggles stay
-      // synchronized with ExploreScene's 0.16s converge clamp and 0.62s outro window.
+      // Also re-time queued bind_success / bind_fail_rage / defeat_ring VFX, clear timers,
+      // dissolve/rage/defeat motions, and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS (160ms)
+      // so live reduced-motion toggles stay synchronized with ExploreScene's 0.16s converge clamp
+      // and 0.42s/0.62s outro windows.
       let stageWrite = 0;
       for (let i = 0; i < this.stageEffects.length; i += 1) {
         const fx = this.stageEffects[i];
         if (fx !== undefined && fx.kind !== 'impact_flash') {
           fx.suppressCoreFlare = true;
           if (
-            (fx.kind === 'bind_success' || fx.kind === 'bind_fail_rage') &&
+            (fx.kind === 'bind_success' ||
+              fx.kind === 'bind_fail_rage' ||
+              fx.kind === 'defeat_ring') &&
             fx.ageMs < -REDUCED_BIND_DELAY_CAP_MS
           ) {
             const prevRemainingMs = -fx.ageMs;
@@ -2822,7 +2826,7 @@ export class BattleVfxDirector {
         const m = this.unitMotions[i];
         if (
           m !== undefined &&
-          m.kind === 'bind_dissolve' &&
+          (m.kind === 'bind_dissolve' || m.kind === 'defeat_fade') &&
           m.ageMs < m.delayMs &&
           m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS
         ) {
@@ -2869,10 +2873,49 @@ export class BattleVfxDirector {
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
       this.pendingDroppedGlobalFlashClocksMs.length = 0;
+      // Under OS reducedStimulus (reducedMotion: false), clamp queued defeat visuals & matching
+      // defeat ash particles to <= REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS (280ms) so live toggles stay
+      // 0ms-synced with ExploreScene's 0.28s unit-defeat SFX replay and 0.56s outro clamp.
+      const clampDefeatForReducedStimulus = !this.reducedMotion;
       for (let i = 0; i < this.stageEffects.length; i++) {
         const fx = this.stageEffects[i];
         if (fx !== undefined) {
           fx.suppressCoreFlare = true;
+          if (
+            clampDefeatForReducedStimulus &&
+            fx.kind === 'defeat_ring' &&
+            fx.ageMs < -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
+          ) {
+            const prevAgeMs = fx.ageMs;
+            fx.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+            if (this.activeParticleCount > 0) {
+              for (let pIdx = 0; pIdx < this.particleCapacity; pIdx += 1) {
+                const p = this.particles[pIdx];
+                if (
+                  p !== undefined &&
+                  p.active &&
+                  p.ageMs === prevAgeMs &&
+                  (p.kind === 'shard' || p.kind === 'ink_drop') &&
+                  Math.hypot(p.x - fx.x, p.y - fx.y) <= 80
+                ) {
+                  p.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (clampDefeatForReducedStimulus) {
+        for (let i = 0; i < this.unitMotions.length; i += 1) {
+          const m = this.unitMotions[i];
+          if (
+            m !== undefined &&
+            m.kind === 'defeat_fade' &&
+            m.ageMs < m.delayMs &&
+            m.delayMs - m.ageMs > REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
+          ) {
+            m.delayMs = m.ageMs + REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+          }
         }
       }
       for (let i = 0; i < this.particles.length; i++) {
