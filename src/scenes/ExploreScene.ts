@@ -149,6 +149,8 @@ import {
   observeRunStartForFunnel,
   observeRunStepForFunnel,
   saveOnboardingFunnel,
+  summarizeOnboardingFunnel,
+  type OnboardingFunnelReport,
   type OnboardingFunnelState,
 } from '../save/onboardingFunnel';
 import {
@@ -4698,6 +4700,8 @@ export class ExploreScene extends Phaser.Scene {
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
   private onboardingFunnel: OnboardingFunnelState | null = null;
+  private cachedOnboardingFunnelReportSource: OnboardingFunnelState | null = null;
+  private cachedOnboardingFunnelReport: OnboardingFunnelReport | null = null;
   private preRunBestFloor: number | null = null;
   private preRunUnlockedRelicIds: readonly string[] | null = null;
   private preRunUnboundStarterIds: readonly string[] = [];
@@ -9027,6 +9031,7 @@ export class ExploreScene extends Phaser.Scene {
       this.chronicleModal.update(this.getChronicleSummaryForModal(), {
         isPreview: this.isPreview,
         speciesNameById: SPECIES_NAME_BY_ID,
+        onboardingFunnel: this.getOnboardingFunnelReportForChronicle(),
       });
     }
     this.syncBattleStageHoverValidity();
@@ -9172,6 +9177,7 @@ export class ExploreScene extends Phaser.Scene {
     this.chronicleModal.open(this.getChronicleSummaryForModal(), {
       isPreview: this.isPreview,
       speciesNameById: SPECIES_NAME_BY_ID,
+      onboardingFunnel: this.getOnboardingFunnelReportForChronicle(),
     });
     this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });
@@ -9297,6 +9303,13 @@ export class ExploreScene extends Phaser.Scene {
       this.onboardingFunnel = next;
       // Optional local telemetry: never set `this.saveWriteFailed` on funnel storage failure.
       saveOnboardingFunnel(next);
+      if (this.chronicleModal?.isOpen()) {
+        this.chronicleModal.update(this.getChronicleSummaryForModal(), {
+          isPreview: this.isPreview,
+          speciesNameById: SPECIES_NAME_BY_ID,
+          onboardingFunnel: this.getOnboardingFunnelReportForChronicle(),
+        });
+      }
     }
   }
 
@@ -9352,6 +9365,24 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     return this.ensureOnboardingFunnelLoaded();
+  }
+
+  private getOnboardingFunnelReportForChronicle(): OnboardingFunnelReport | null {
+    if (!this.canTrackOnboardingFunnel()) {
+      return null;
+    }
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return null;
+    }
+    if (
+      this.cachedOnboardingFunnelReportSource !== funnel ||
+      this.cachedOnboardingFunnelReport === null
+    ) {
+      this.cachedOnboardingFunnelReport = summarizeOnboardingFunnel(funnel);
+      this.cachedOnboardingFunnelReportSource = funnel;
+    }
+    return this.cachedOnboardingFunnelReport;
   }
 
   private openBaseCampFromSettlement(): void {
@@ -19568,6 +19599,8 @@ export class ExploreScene extends Phaser.Scene {
       this.cancelPendingRunSave();
     }
     this.onboardingFunnel = null;
+    this.cachedOnboardingFunnelReportSource = null;
+    this.cachedOnboardingFunnelReport = null;
 
     if (this.cleanedUp) {
       this.sceneCreated = false;
