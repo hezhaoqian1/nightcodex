@@ -8101,14 +8101,31 @@ export class ExploreScene extends Phaser.Scene {
     this.battleSpotlightCanvas = null;
     const canvas = reuse ?? document.createElement('canvas');
     if (canvas == null || typeof canvas.getContext !== 'function') {
+      if (canvas != null && typeof canvas === 'object') {
+        try {
+          canvas.width = 0;
+        } catch {
+          // Ignore cleanup errors on hostile/read-only canvas stubs
+        }
+        try {
+          canvas.height = 0;
+        } catch {
+          // Ignore cleanup errors on hostile/read-only canvas stubs
+        }
+      }
       return null;
     }
     let baked = false;
     try {
-      canvas.width = width;
-      canvas.height = height;
-      const sCtx = canvas.getContext('2d');
-      if (sCtx === null) {
+      let sCtx: CanvasRenderingContext2D | null = null;
+      try {
+        canvas.width = width;
+        canvas.height = height;
+        sCtx = canvas.getContext('2d');
+      } catch {
+        sCtx = null;
+      }
+      if (sCtx == null) {
         return null;
       }
       sCtx.save();
@@ -8180,6 +8197,10 @@ export class ExploreScene extends Phaser.Scene {
       if (!baked) {
         try {
           canvas.width = 0;
+        } catch {
+          // Ignore cleanup errors on hostile/read-only canvas stubs
+        }
+        try {
           canvas.height = 0;
         } catch {
           // Ignore cleanup errors on hostile/read-only canvas stubs
