@@ -889,11 +889,10 @@ function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
     : 1;
 }
 
-function measureTextWidthSafe(
+function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
   text: string,
-  fontSize: number,
-): number {
+): number | null {
   if (typeof ctx.measureText === 'function') {
     try {
       const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
@@ -909,6 +908,10 @@ function measureTextWidthSafe(
       // Degrade cleanly on restricted/mock Canvas2D contexts.
     }
   }
+  return null;
+}
+
+function estimateTextWidthFallback(text: string, fontSize: number): number {
   let units = 0;
   for (let i = 0; i < text.length; i++) {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
@@ -12833,10 +12836,18 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
-        effect.cachedBadgeWidth = badgeTextW;
-        effect.cachedBadgeFont = badgeFont;
-        effect.cachedBadgeCtx = ctx;
+        const measuredBadgeW = measureTextWidthExact(ctx, badgeText);
+        if (measuredBadgeW !== null) {
+          badgeTextW = measuredBadgeW;
+          effect.cachedBadgeWidth = measuredBadgeW;
+          effect.cachedBadgeFont = badgeFont;
+          effect.cachedBadgeCtx = ctx;
+        } else {
+          badgeTextW = estimateTextWidthFallback(badgeText, badgeFontSize);
+          effect.cachedBadgeWidth = undefined;
+          effect.cachedBadgeFont = undefined;
+          effect.cachedBadgeCtx = undefined;
+        }
       }
       const badgeW = Math.max(82, Math.round(badgeTextW + 22));
       const badgeH = 24;
@@ -13026,11 +13037,20 @@ export class BattleVfxDirector {
         callout.cachedFont !== font ||
         callout.cachedCtx !== ctx
       ) {
-        textW = measureTextWidthSafe(ctx, callout.text, fontSize);
-        callout.cachedTextWidth = textW;
-        callout.cachedText = callout.text;
-        callout.cachedFont = font;
-        callout.cachedCtx = ctx;
+        const measuredTextW = measureTextWidthExact(ctx, callout.text);
+        if (measuredTextW !== null) {
+          textW = measuredTextW;
+          callout.cachedTextWidth = measuredTextW;
+          callout.cachedText = callout.text;
+          callout.cachedFont = font;
+          callout.cachedCtx = ctx;
+        } else {
+          textW = estimateTextWidthFallback(callout.text, fontSize);
+          callout.cachedTextWidth = undefined;
+          callout.cachedText = undefined;
+          callout.cachedFont = undefined;
+          callout.cachedCtx = undefined;
+        }
       }
       const padX = 18;
       const calloutElement: ElementId | null = isValidElementId(callout.element)

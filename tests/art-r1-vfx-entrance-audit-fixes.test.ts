@@ -5,6 +5,7 @@ import {
   type BattleEntranceStartOptions,
 } from '../src/render/battleEntrance';
 import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { PALETTE } from '../src/render/palette';
 import {
   drawUnitStatusAuras,
   type UnitStatusAuraInput,
@@ -2089,6 +2090,181 @@ describe('Deep Audit f3be14ab Fixes — vfx.ts, battleEntrance.ts, statusAura.ts
         expect(bindMin.getMinSaveDepth()).toBe(0);
         expect(bindMin.getLastDash()).toEqual([]);
         expect(bindMin.ctx.globalAlpha).toBeCloseTo(0.7, 6);
+      }
+    });
+  });
+
+  describe('[e72b-P2-7] vfx.ts drawBossIntro & drawCallout do not poison cachedBadgeWidth / cachedTextWidth on transient measureText failure', () => {
+    const transientFaults: ReadonlyArray<{
+      readonly label: string;
+      readonly fail: () => unknown;
+    }> = [
+      {
+        label: 'throws Error',
+        fail: () => {
+          throw new Error('transient measureText failure');
+        },
+      },
+      { label: 'returns null', fail: () => null },
+      { label: 'returns zero width', fail: () => ({ width: 0 }) },
+      { label: 'returns negative width', fail: () => ({ width: -90 }) },
+      { label: 'returns NaN width', fail: () => ({ width: Number.NaN }) },
+    ];
+
+    it('recovers drawBossIntro cachedBadgeWidth after frame-1 measureText failure and caches genuine width on frame 2+', () => {
+      setGlobalDocument(null);
+
+      for (const fault of transientFaults) {
+        let shouldFail = true;
+        const recoveredBadgeTextW = 132;
+        const dir = new BattleVfxDirector();
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.5);
+
+        const rec = createRecordingMock({
+          initialAlpha: 0.8,
+          restoreAlpha: false,
+          measureTextImpl: () => (shouldFail ? fault.fail() : { width: recoveredBadgeTextW }),
+        });
+
+        // Frame 1: transient measureText fault -> uses deterministic fallback (badgeW = max(82, round(56 + 22)) = 82)
+        expect(
+          () => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay'),
+          `bossIntro frame 1 (${fault.label})`,
+        ).not.toThrow();
+        expect(rec.getMeasureTextCalls(), `bossIntro frame 1 (${fault.label})`).toBe(1);
+        const frame1Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame1Badges, `bossIntro frame 1 badge (${fault.label})`).toHaveLength(1);
+        expect(frame1Badges[0]!.rectW, `bossIntro frame 1 fallback badgeW (${fault.label})`).toBe(82);
+
+        // Frame 2: measureText recovers -> MUST re-measure and expand badgeW to round(132 + 22) = 154
+        shouldFail = false;
+        rec.ops.length = 0;
+        dir.update(0.016);
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          rec.getMeasureTextCalls(),
+          `bossIntro frame 2 must re-measure after transient fault (${fault.label})`,
+        ).toBe(2);
+        const frame2Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame2Badges, `bossIntro frame 2 badge (${fault.label})`).toHaveLength(1);
+        expect(frame2Badges[0]!.rectW, `bossIntro frame 2 recovered badgeW (${fault.label})`).toBe(
+          Math.round(recoveredBadgeTextW + 22),
+        );
+
+        // Frame 3: steady-state cache hit -> zero additional measureText calls, badgeW stays 154
+        rec.ops.length = 0;
+        dir.update(0.016);
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          rec.getMeasureTextCalls(),
+          `bossIntro frame 3 hits cached genuine badge width (${fault.label})`,
+        ).toBe(2);
+        const frame3Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame3Badges[0]!.rectW, `bossIntro frame 3 cached badgeW (${fault.label})`).toBe(
+          Math.round(recoveredBadgeTextW + 22),
+        );
+      }
+    });
+
+    it('recovers drawCallout cachedTextWidth on both banner and pill callouts after frame-1 measureText failure and caches genuine width on frame 2+', () => {
+      for (const fault of transientFaults) {
+        // 1) Banner callout (via triggerLevelUp; pass empty statsNote for single clean banner or track exact callout count)
+        let shouldFail = true;
+        const recoveredBannerTextW = 224;
+        const bannerDir = new BattleVfxDirector();
+        bannerDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '');
+        bannerDir.update(0.15);
+
+        const bannerRec = createRecordingMock({
+          initialAlpha: 0.75,
+          restoreAlpha: false,
+          measureTextImpl: () => (shouldFail ? fault.fail() : { width: recoveredBannerTextW }),
+        });
+
+        bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        const frame1BannerCalls = bannerRec.getMeasureTextCalls();
+        expect(frame1BannerCalls, `banner frame 1 (${fault.label})`).toBeGreaterThanOrEqual(1);
+        const frame1Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(frame1Rects.length, `banner frame 1 rect (${fault.label})`).toBeGreaterThanOrEqual(1);
+        expect(frame1Rects[0]!.rectW, `banner frame 1 fallback width (${fault.label})`).not.toBe(
+          recoveredBannerTextW + 36,
+        );
+
+        shouldFail = false;
+        bannerRec.ops.length = 0;
+        bannerDir.update(0.016);
+        bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          bannerRec.getMeasureTextCalls(),
+          `banner frame 2 must re-measure after transient fault (${fault.label})`,
+        ).toBe(frame1BannerCalls * 2);
+        const frame2Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(frame2Rects[0]!.rectW, `banner frame 2 recovered boxW (${fault.label})`).toBe(
+          recoveredBannerTextW + 36,
+        );
+
+        bannerRec.ops.length = 0;
+        bannerDir.update(0.016);
+        bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          bannerRec.getMeasureTextCalls(),
+          `banner frame 3 hits cached genuine width (${fault.label})`,
+        ).toBe(frame1BannerCalls * 2);
+        const frame3Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(frame3Rects[0]!.rectW, `banner frame 3 cached boxW (${fault.label})`).toBe(
+          recoveredBannerTextW + 36,
+        );
+
+        // 2) Standard damage pill callout
+        let pillFail = true;
+        const pillDir = new BattleVfxDirector();
+        pillDir.trigger(
+          {
+            id: `ev_callout_recover_${fault.label}`,
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 38,
+            effectiveness: 'neutral',
+            label: '',
+          },
+          makeVfxContext({ element: 'fire', skillTier: 'light' }),
+        );
+        pillDir.update(0.08);
+
+        const pillRec = createRecordingMock({
+          measureTextImpl: () => (pillFail ? fault.fail() : { width: 148 }),
+        });
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(pillRec.getMeasureTextCalls(), `pill frame 1 (${fault.label})`).toBe(1);
+
+        pillFail = false;
+        pillDir.update(0.016);
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          pillRec.getMeasureTextCalls(),
+          `pill frame 2 must re-measure after transient fault (${fault.label})`,
+        ).toBe(2);
+
+        pillDir.update(0.016);
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          pillRec.getMeasureTextCalls(),
+          `pill frame 3 hits cached genuine width (${fault.label})`,
+        ).toBe(2);
       }
     });
   });

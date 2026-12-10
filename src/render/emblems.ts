@@ -445,7 +445,6 @@ function drawCachedEmblem<T extends string>(
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
-  resetEmblemOffscreenInitFailures(offscreenCtor);
 
   let rendered = false;
   try {
@@ -474,6 +473,7 @@ function drawCachedEmblem<T extends string>(
     rendered = false;
   }
   if (!rendered) {
+    recordEmblemOffscreenInitFailure(offscreenCtor);
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
@@ -488,10 +488,12 @@ function drawCachedEmblem<T extends string>(
       logicalBox,
     );
   } catch {
+    recordEmblemOffscreenInitFailure(offscreenCtor);
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
+  resetEmblemOffscreenInitFailures(offscreenCtor);
 
   const existing = EMBLEM_BITMAP_CACHE.get(key);
   if (existing !== undefined) {
