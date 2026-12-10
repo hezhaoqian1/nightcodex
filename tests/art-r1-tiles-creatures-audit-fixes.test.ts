@@ -6,13 +6,14 @@ import {
   prewarmCreatureRenderer,
   type CreatureRenderSpec,
 } from '../src/render/creatures';
-import type { FloorNumber } from '../src/render/floorThemes';
+import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import { PALETTE } from '../src/render/palette';
 import {
   disposeTileCaches,
   drawCorridorDepthPass,
   drawDungeonTile,
   drawDungeonViewport,
+  drawPatrolLanternBeacon,
   drawPlayerToken,
   type DungeonRenderCell,
   type DungeonRenderView,
@@ -1871,7 +1872,15 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
           expect(c.height).toBe(0);
         }
 
-        // 2) Omitting each individual vector primitive required on staticCtx
+        // 2) Omitting each individual vector/transform/strokeRect primitive required on staticCtx
+        //    (dungeon includes walls + explored lantern so static pass exercises wall strokeRect & explored sconce ellipse/transform)
+        const staticProbeCells: DungeonRenderCell[] = makeSmallDungeon(1, false).cells.map((cell) =>
+          cell.x === 1 && cell.y === 2 ? { ...cell, fog: 'explored', hasLantern: true } : cell,
+        );
+        const staticProbeDun: DungeonRenderView = {
+          ...makeSmallDungeon(1, false),
+          cells: staticProbeCells,
+        };
         const requiredStaticPrimitives = [
           'beginPath',
           'moveTo',
@@ -1880,6 +1889,9 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
           'fill',
           'stroke',
           'arc',
+          'translate',
+          'scale',
+          'strokeRect',
         ] as const;
         for (const missingKey of requiredStaticPrimitives) {
           disposeTileCaches();
@@ -1901,7 +1913,7 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
           });
           const rec = createAuditCanvasMock();
           expect(
-            () => drawDungeonViewport(rec.ctx, dun, 640, 480, 0.2),
+            () => drawDungeonViewport(rec.ctx, staticProbeDun, 640, 480, 0.2),
             `staticCtx missing ${missingKey} must not throw`,
           ).not.toThrow();
           expect(createdOne[0]!.width, `staticCtx missing ${missingKey}: static canvas zeroed`).toBe(0);
@@ -2151,6 +2163,174 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
           expect(drawImageAlphas[1]).toBeCloseTo(0.95, 6);
           expect(base.getSaveDepth()).toBe(0);
         }
+      });
+
+      it('[e72b-R2 P1-1] fresh-build ctx.drawImage throw after irregular-grid dimension change preserves aliased cellLookup so 3F patrol lanterns and 4F corrodeTide match direct no-document render', () => {
+        const makeIrregularDungeon = (
+          dim: number,
+          floor: FloorNumber,
+          extra?: Partial<DungeonRenderView>,
+        ): DungeonRenderView => {
+          const cells: DungeonRenderCell[] = [
+            // Out-of-bounds cell forces !validGrid so cachedStaticDungeon stores a PackedCellLookup
+            { x: -1, y: 0, walkable: false, fog: 'hidden', marker: 'none', hasLantern: false },
+          ];
+          for (let y = 0; y < dim; y += 1) {
+            for (let x = 0; x < dim; x += 1) {
+              const isWall = x === 0 || y === 0 || x === dim - 1 || y === dim - 1;
+              cells.push({
+                x,
+                y,
+                walkable: !isWall,
+                fog: 'visible',
+                marker: x === 2 && y === 2 ? 'sanctuary' : 'none',
+                hasLantern: x === 1 && y === 1,
+              });
+            }
+          }
+          return {
+            width: dim,
+            height: dim,
+            floor,
+            playerX: 2,
+            playerY: 3,
+            cells,
+            ...extra,
+          };
+        };
+
+        const frame1Irregular5x5 = makeIrregularDungeon(5, 1);
+        const frame2Configs: readonly { readonly label: string; readonly view: DungeonRenderView }[] = [
+          {
+            label: '3F patrolLanterns (6x6 irregular)',
+            view: makeIrregularDungeon(6, 3, {
+              patrolLanterns: [
+                { x: 2, y: 2, lightRadius: 2.6 },
+                { x: 3, y: 2, lightRadius: 2.6 },
+              ],
+            }),
+          },
+          {
+            label: '4F corrodeTide surge (6x6 irregular)',
+            view: makeIrregularDungeon(6, 4, {
+              corrodeTide: {
+                phase: 'surge',
+                floodedMask: Array.from(
+                  { length: 36 },
+                  (_, idx) => idx === 2 * 6 + 2 || idx === 2 * 6 + 3 || idx === 3 * 6 + 2,
+                ),
+              },
+            }),
+          },
+        ];
+
+        const normalizeFillStyles = (styles: readonly unknown[]): string[] =>
+          styles.map((s) => (typeof s === 'string' ? s : '<gradient>'));
+
+        for (const cfg of frame2Configs) {
+          // 1) Reference direct no-document render
+          disposeTileCaches();
+          installDocument(null);
+          const refMain = createAuditCanvasMock();
+          drawDungeonViewport(refMain.ctx, cfg.view, 640, 480, 0.4);
+          expect(refMain.getSaveDepth()).toBe(0);
+
+          // 2) Frame 1 (5x5 irregular -> caches prevCache.cellLookup) -> Frame 2 (6x6 irregular -> reuseSource === null,
+          //    aliases prevCache.cellLookup, then fresh-build ctx.drawImage throws!)
+          disposeTileCaches();
+          const created: TrackedMockCanvas[] = [];
+          installDocument({
+            createElement: () => {
+              const offMock = createAuditCanvasMock();
+              const c: TrackedMockCanvas = {
+                width: 0,
+                height: 0,
+                getContext: (kind: string) => (kind === '2d' ? offMock.ctx : null),
+              };
+              created.push(c);
+              return c;
+            },
+          });
+
+          const goodMain = createAuditCanvasMock();
+          drawDungeonViewport(goodMain.ctx, frame1Irregular5x5, 640, 480, 0.2);
+          const staticCanvas0 = created[0]!;
+          expect(staticCanvas0.width).toBeGreaterThan(640);
+
+          const badMain = createAuditCanvasMock({ throwOnDrawImage: true });
+          expect(
+            () => drawDungeonViewport(badMain.ctx, cfg.view, 640, 480, 0.4),
+            `${cfg.label}: throwing fresh-build drawImage must not throw`,
+          ).not.toThrow();
+          expect(staticCanvas0.width, `${cfg.label}: failed static canvas zeroed`).toBe(0);
+          expect(staticCanvas0.height, `${cfg.label}: failed static canvas zeroed`).toBe(0);
+          expect(badMain.getSaveDepth()).toBe(0);
+          expect(badMain.drawOps, `${cfg.label}: fallback ops must match direct no-document render`).toEqual(
+            refMain.drawOps,
+          );
+          expect(
+            normalizeFillStyles(badMain.fillStyles),
+            `${cfg.label}: fallback fillStyles must match direct no-document render`,
+          ).toEqual(normalizeFillStyles(refMain.fillStyles));
+        }
+      });
+
+      it('[5f42-P1-3] public tiles.ts entry points cleanly no-op before ctx.save() on primitive, nullish, and { save, restore }-only stub contexts', () => {
+        const dun = makeSmallDungeon(3, false);
+        const sampleTile = {
+          floor: 1 as const,
+          gridX: 1,
+          gridY: 1,
+          walkable: true,
+          fog: 'visible' as const,
+          marker: 'exit' as const,
+          hasLantern: true,
+        };
+
+        const invalidPrimitives: readonly unknown[] = [null, undefined, 'bad', 42, true, {}];
+        for (const bad of invalidPrimitives) {
+          const badCtx = bad as CanvasRenderingContext2D;
+          expect(() => drawDungeonTile(badCtx, sampleTile, 0, 0, 48, 0.2)).not.toThrow();
+          expect(() => drawPlayerToken(badCtx, 100, 100, 48, 0.2)).not.toThrow();
+          expect(() => drawPatrolLanternBeacon(badCtx, 100, 100, 48, FLOOR_THEMES[3], 0.2, 0, 1)).not.toThrow();
+          expect(() => drawDungeonViewport(badCtx, dun, 640, 480, 0.2)).not.toThrow();
+        }
+
+        const makeSaveRestoreOnlyStub = () => {
+          let saves = 0;
+          let restores = 0;
+          const ctx = {
+            save() {
+              saves += 1;
+            },
+            restore() {
+              restores += 1;
+            },
+          } as unknown as CanvasRenderingContext2D;
+          return { ctx, getSaves: () => saves, getRestores: () => restores };
+        };
+
+        const tileStub = makeSaveRestoreOnlyStub();
+        expect(() => drawDungeonTile(tileStub.ctx, sampleTile, 0, 0, 48, 0.2)).not.toThrow();
+        expect(tileStub.getSaves()).toBe(0);
+        expect(tileStub.getRestores()).toBe(0);
+
+        const tokenStub = makeSaveRestoreOnlyStub();
+        expect(() => drawPlayerToken(tokenStub.ctx, 100, 100, 48, 0.2)).not.toThrow();
+        expect(tokenStub.getSaves()).toBe(0);
+        expect(tokenStub.getRestores()).toBe(0);
+
+        const beaconStub = makeSaveRestoreOnlyStub();
+        expect(() =>
+          drawPatrolLanternBeacon(beaconStub.ctx, 100, 100, 48, FLOOR_THEMES[3], 0.2, 0, 1),
+        ).not.toThrow();
+        expect(beaconStub.getSaves()).toBe(0);
+        expect(beaconStub.getRestores()).toBe(0);
+
+        const vpStub = makeSaveRestoreOnlyStub();
+        expect(() => drawDungeonViewport(vpStub.ctx, dun, 640, 480, 0.2)).not.toThrow();
+        expect(vpStub.getSaves()).toBe(0);
+        expect(vpStub.getRestores()).toBe(0);
       });
     });
   });

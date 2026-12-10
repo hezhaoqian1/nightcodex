@@ -1472,6 +1472,22 @@ function drawLanternSconce(
   ctx.fill();
 }
 
+function hasBasicCanvas2DPrimitives(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx == null || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.fill === 'function'
+  );
+}
+
 function drawDungeonTileInternal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
@@ -1482,8 +1498,8 @@ function drawDungeonTileInternal(
   suppressWallCapReliefOverride: boolean,
 ): void {
   if (
-    ctx == null ||
-    typeof ctx !== 'object' ||
+    !hasBasicCanvas2DPrimitives(ctx) ||
+    typeof ctx.fillRect !== 'function' ||
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
@@ -1607,8 +1623,11 @@ export function drawPlayerToken(
   timeSec?: number,
 ): void {
   if (
-    ctx == null ||
-    typeof ctx !== 'object' ||
+    !hasBasicCanvas2DPrimitives(ctx) ||
+    typeof ctx.closePath !== 'function' ||
+    typeof ctx.arc !== 'function' ||
+    typeof ctx.translate !== 'function' ||
+    (typeof ctx.ellipse !== 'function' && typeof ctx.scale !== 'function') ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(size) ||
@@ -5753,6 +5772,9 @@ function hasStaticTileDrawPrimitives(ctx: unknown): ctx is CanvasRenderingContex
     typeof c.save === 'function' &&
     typeof c.restore === 'function' &&
     typeof c.fillRect === 'function' &&
+    typeof c.strokeRect === 'function' &&
+    typeof c.translate === 'function' &&
+    typeof c.scale === 'function' &&
     typeof c.beginPath === 'function' &&
     typeof c.moveTo === 'function' &&
     typeof c.lineTo === 'function' &&
@@ -6244,7 +6266,6 @@ function drawCorrodeTideOverlayInternal(
     typeof ctx.save !== 'function' ||
     typeof ctx.restore !== 'function' ||
     typeof ctx.beginPath !== 'function' ||
-    typeof ctx.closePath !== 'function' ||
     typeof ctx.moveTo !== 'function' ||
     typeof ctx.lineTo !== 'function' ||
     typeof ctx.stroke !== 'function' ||
@@ -7022,8 +7043,11 @@ export function drawPatrolLanternBeacon(
   beaconScale = 1,
 ): void {
   if (
-    ctx == null ||
-    typeof ctx !== 'object' ||
+    !hasBasicCanvas2DPrimitives(ctx) ||
+    typeof ctx.closePath !== 'function' ||
+    typeof ctx.arc !== 'function' ||
+    (typeof ctx.ellipse !== 'function' &&
+      (typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function')) ||
     theme == null ||
     typeof theme !== 'object' ||
     theme.palette == null ||
@@ -7419,8 +7443,8 @@ export function drawDungeonViewport(
   options?: DungeonViewportOptions,
 ): void {
   if (
-    ctx == null ||
-    typeof ctx !== 'object' ||
+    !hasBasicCanvas2DPrimitives(ctx) ||
+    typeof ctx.fillRect !== 'function' ||
     !Number.isFinite(width) ||
     !Number.isFinite(height) ||
     width <= 0 ||
@@ -8043,6 +8067,9 @@ export function drawDungeonViewport(
             recordTileOffscreenFailure(staticDungeonOffscreenFailures, staticCreateElement);
           }
           if (prevCache !== null && reuseSource === null) {
+            if (prevCache.cellLookup === cellLookup) {
+              prevCache.cellLookup = null;
+            }
             releaseStaticDungeonCache(prevCache);
           }
           releaseCanvasBacking(staticCanvas);
