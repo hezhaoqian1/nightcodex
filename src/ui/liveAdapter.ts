@@ -12900,6 +12900,7 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
     return null;
   }
   const floorReached = safeNonNegInt(input.floorReached, 1);
+  const cappedFloor = Math.min(99, floorReached);
   const pactsAttempted = safeNonNegInt(input.pactsAttempted, 0);
   const pactsSucceeded = safeNonNegInt(input.pactsSucceeded, 0);
   const relicsCollected = safeNonNegInt(input.relicsCollected, 0);
@@ -12960,7 +12961,15 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
     return '复盘：第 2 层敌兽攻势陡增。建议第 1 层拿齐遗物再踩石阶升级回血，战中留意五行克制并用 [1/2/3] 换阵避开重击。';
   }
 
-  // Case 6: Fallback defeat on Floor 1 or Floor 3+
+  // Case 5b: Defeated on Floor 3+ while under-equipped (1-2 relics)
+  if (floorReached >= 3 && relicsCollected <= 2) {
+    if (enemyName !== null) {
+      return `复盘：第 ${cappedFloor} 层仅 ${relicsCollected} 件遗物，先探祭坛神龛与火盆；面对「${enemyName}」借五行克制按 [1/2/3] 换阵。`;
+    }
+    return `复盘：第 ${cappedFloor} 层仅 ${relicsCollected} 件遗物，先探祭坛神龛与火盆休整；遇强敌可借五行克制按 [1/2/3] 换阵。`;
+  }
+
+  // Case 6: Fallback defeat on Floor 1 or well-equipped Floor 3+
   if (enemyName !== null) {
     return `复盘：面对「${enemyName}」可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换人并借神龛整备续航。`;
   }
