@@ -310,7 +310,7 @@ describe('Audit R9 — Defect #1 [P1 · Class 5]: Valid-Hash Save-Tamper Bypasse
       // wait 1 turn via switch_active so we deterministically sample a genuine P3 rem=1 state before interrupt!
       const bsNow = f5Walk.battle?.bossState;
       let action = decideBossBattleAction(f5Walk, f5Mirror).simInput;
-      if (bsNow?.phase === 3 && bsNow.charge?.remainingTurns === 2) {
+      if (bsNow?.phase === 3 && (bsNow.charge === null || bsNow.charge.remainingTurns === 2)) {
         const benchIdx = f5Walk.party.members.findIndex(
           (m, idx) => idx !== f5Walk.party.activeIndex && m.hp > 0,
         );

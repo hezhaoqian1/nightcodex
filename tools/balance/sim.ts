@@ -101,13 +101,37 @@ const MAX_SIM_FLOOR = 100;
 const MIN_CODEX_COMPLETION_BONUS = 0;
 const MAX_CODEX_COMPLETION_BONUS = 10;
 
+function safeFormatValue(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'number' ||
+    typeof val === 'boolean' ||
+    typeof val === 'bigint' ||
+    val === null ||
+    val === undefined
+  ) {
+    return String(val);
+  }
+  if (typeof val === 'symbol') return val.toString();
+  if (typeof val === 'object') {
+    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+  }
+  return typeof val;
+}
+
+function assertValidDatasetObject(dataset: unknown): void {
+  if (dataset === null || typeof dataset !== 'object' || Array.isArray(dataset)) {
+    throw new RangeError('Invalid dataset: expected a non-null CodexDataset object.');
+  }
+}
+
 export function createSeedRange(start: number, count: number): number[] {
   if (!Number.isSafeInteger(start)) {
-    throw new RangeError(`Invalid startSeed: ${String(start)}. Expected a safe integer.`);
+    throw new RangeError(`Invalid startSeed: ${safeFormatValue(start)}. Expected a safe integer.`);
   }
   if (!Number.isInteger(count) || count < 0 || count > MAX_SEED_RANGE_COUNT) {
     throw new RangeError(
-      `Invalid count: ${String(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
+      `Invalid count: ${safeFormatValue(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
     );
   }
   if (count > 0 && start > Number.MAX_SAFE_INTEGER - (count - 1)) {
@@ -739,7 +763,7 @@ interface DatasetIndex {
   readonly floorBuckets: Map<number, FloorEncounterBuckets>;
 }
 
-const datasetIndexCache = new WeakMap<CodexDataset, DatasetIndex>();
+let canonicalDatasetIndex: DatasetIndex | undefined;
 
 function buildFloorEncounterBuckets(
   dataset: CodexDataset,
@@ -768,16 +792,16 @@ function buildFloorEncounterBuckets(
   return { covering, normals, elites, nonBosses, bosses };
 }
 
-function isCacheableImmutableDataset(dataset: CodexDataset): boolean {
-  if (dataset === CODEX_DATASET) {
-    return true;
+export function usesCanonicalIndexedTables(dataset: CodexDataset): boolean {
+  if (dataset === null || typeof dataset !== 'object' || Array.isArray(dataset)) {
+    return false;
   }
   return (
-    Object.isFrozen(dataset) &&
-    Object.isFrozen(dataset.species) &&
-    Object.isFrozen(dataset.skills) &&
-    Object.isFrozen(dataset.relics) &&
-    Object.isFrozen(dataset.encounters)
+    dataset === CODEX_DATASET ||
+    (dataset.species === CODEX_DATASET.species &&
+      dataset.skills === CODEX_DATASET.skills &&
+      dataset.relics === CODEX_DATASET.relics &&
+      dataset.encounters === CODEX_DATASET.encounters)
   );
 }
 
@@ -785,15 +809,21 @@ function buildDatasetIndex(dataset: CodexDataset): DatasetIndex {
   const datasetMaxFloor = getDatasetMaxFloor(dataset);
   const speciesMap = new Map<string, SpeciesDef>();
   for (const sp of dataset.species) {
-    speciesMap.set(sp.id, sp);
+    if (!speciesMap.has(sp.id)) {
+      speciesMap.set(sp.id, sp);
+    }
   }
   const skillMap = new Map<string, SkillDef>();
   for (const sk of dataset.skills) {
-    skillMap.set(sk.id, sk);
+    if (!skillMap.has(sk.id)) {
+      skillMap.set(sk.id, sk);
+    }
   }
   const relicMap = new Map<string, RelicDef>();
   for (const r of dataset.relics) {
-    relicMap.set(r.id, r);
+    if (!relicMap.has(r.id)) {
+      relicMap.set(r.id, r);
+    }
   }
   return {
     datasetMaxFloor,
@@ -805,16 +835,13 @@ function buildDatasetIndex(dataset: CodexDataset): DatasetIndex {
 }
 
 function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
-  if (!isCacheableImmutableDataset(dataset)) {
+  if (!usesCanonicalIndexedTables(dataset)) {
     return buildDatasetIndex(dataset);
   }
-  const cached = datasetIndexCache.get(dataset);
-  if (cached !== undefined) {
-    return cached;
+  if (canonicalDatasetIndex === undefined) {
+    canonicalDatasetIndex = buildDatasetIndex(CODEX_DATASET);
   }
-  const index = buildDatasetIndex(dataset);
-  datasetIndexCache.set(dataset, index);
-  return index;
+  return canonicalDatasetIndex;
 }
 
 function getFloorEncounterBuckets(
@@ -844,7 +871,9 @@ function draftStartingSquad(
     } else {
       const built = new Map<string, SpeciesDef>();
       for (const sp of dataset.species) {
-        built.set(sp.id, sp);
+        if (!built.has(sp.id)) {
+          built.set(sp.id, sp);
+        }
       }
       byId = built;
     }
@@ -852,7 +881,7 @@ function draftStartingSquad(
     for (const id of startingIds) {
       const sp = byId.get(id);
       if (sp === undefined) {
-        throw new Error(`Unknown starting species ID "${id}".`);
+        throw new Error(`Unknown starting species ID "${String(id)}".`);
       }
       resolved.push(sp);
     }
@@ -997,6 +1026,7 @@ interface BattleContext {
   readonly skillDamageDealt: Record<string, number>;
   bondAttempts: number;
   bondSuccesses: number;
+  enemyAdvantageHits: number;
   readonly bondedSpecies: SpeciesDef[];
 }
 
@@ -1145,6 +1175,9 @@ function applyDamageHit(
 
   const finalDamage = Math.max(1, Math.floor((scaled + 5000) / 10000));
   defender.hitByElements.add(skill.element);
+  if (defender.side === 'enemy' && wuxingBp > 10000) {
+    ctx.enemyAdvantageHits += 1;
+  }
 
   const hadShield = defender.shield > 0;
   let remaining = finalDamage;
@@ -2097,13 +2130,19 @@ export function computeEvadeDecisionThreshold(evadeCostDelta: number): {
 
 function validateSimRunOptions(options?: SimRunOptions): void {
   if (
+    options !== undefined &&
+    (options === null || typeof options !== 'object' || Array.isArray(options))
+  ) {
+    throw new RangeError('Invalid options: expected an object or undefined.');
+  }
+  if (
     options?.maxFloor !== undefined &&
     (!Number.isInteger(options.maxFloor) ||
       options.maxFloor < 1 ||
       options.maxFloor > MAX_SIM_FLOOR)
   ) {
     throw new RangeError(
-      `Invalid maxFloor: ${String(options.maxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+      `Invalid maxFloor: ${safeFormatValue(options.maxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
     );
   }
   if (
@@ -2114,8 +2153,38 @@ function validateSimRunOptions(options?: SimRunOptions): void {
       options.codexCompletionBonus > MAX_CODEX_COMPLETION_BONUS)
   ) {
     throw new RangeError(
-      `Invalid codexCompletionBonus: ${String(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
+      `Invalid codexCompletionBonus: ${safeFormatValue(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
     );
+  }
+  if (options?.startingSpeciesIds !== undefined) {
+    const ids = options.startingSpeciesIds;
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 3) {
+      throw new RangeError(
+        `Invalid startingSpeciesIds: expected an array of 1..3 species IDs.`,
+      );
+    }
+    for (let i = 0; i < ids.length; i += 1) {
+      if (!(i in ids) || typeof ids[i] !== 'string' || ids[i]!.length === 0) {
+        throw new RangeError(
+          `Invalid startingSpeciesIds[${String(i)}]: expected a non-empty string.`,
+        );
+      }
+    }
+  }
+  if (options?.startingRelicIds !== undefined) {
+    const rIds = options.startingRelicIds;
+    if (!Array.isArray(rIds) || rIds.length > 10_000) {
+      throw new RangeError(
+        `Invalid startingRelicIds: expected a dense array of relic ID strings.`,
+      );
+    }
+    for (let i = 0; i < rIds.length; i += 1) {
+      if (!(i in rIds) || typeof rIds[i] !== 'string') {
+        throw new RangeError(
+          `Invalid startingRelicIds[${String(i)}]: expected a string.`,
+        );
+      }
+    }
   }
 }
 
@@ -2133,14 +2202,23 @@ function resolveEffectiveMaxFloor(datasetMaxFloor: number, options?: SimRunOptio
   return effectiveMaxFloor;
 }
 
+function normalizeValidSeed(seed: number, label = 'seed'): number {
+  if (typeof seed !== 'number' || !Number.isSafeInteger(seed)) {
+    throw new RangeError(`Invalid ${label}: ${safeFormatValue(seed)}. Expected a safe integer.`);
+  }
+  return seed === 0 ? 0 : seed;
+}
+
 export function simulateRun(
   dataset: CodexDataset,
   seed: number,
   options?: SimRunOptions,
 ): RunResult {
+  assertValidDatasetObject(dataset);
+  const validSeed = normalizeValidSeed(seed);
   validateSimRunOptions(options);
   const index = getDatasetIndex(dataset);
-  return simulateRunWithIndex(dataset, seed, options, index);
+  return simulateRunWithIndex(dataset, validSeed, options, index);
 }
 
 function simulateRunWithIndex(
@@ -2290,7 +2368,7 @@ function simulateRunWithIndex(
     let evadesUsedOnFloor = 0;
     let floorEvadeHostility = 0;
 
-    for (const enc of roomEncounters) {
+    for (const [roomIdx, enc] of roomEncounters.entries()) {
       // Decide evade on non-boss rooms if squad HP is low (max 1 evade per floor)
       const livingSquad = playerSquad.filter(isAlive);
       const avgHpRatio =
@@ -2375,6 +2453,7 @@ function simulateRunWithIndex(
         skillDamageDealt,
         bondAttempts: 0,
         bondSuccesses: 0,
+        enemyAdvantageHits: 0,
         bondedSpecies: [],
       };
 
@@ -2433,9 +2512,11 @@ function simulateRunWithIndex(
         break;
       }
 
-      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss; Floor 4+ normal rooms yield no free relics)
-      const isFinalBoss = floor === effectiveMaxFloor && enc.kind === 'boss';
-      if (!isFinalBoss && enc.rewardRelicChoices > 0 && (floor < 4 || enc.kind !== 'normal')) {
+      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss or terminal room; Floor 4+ normal rooms yield no free relics)
+      const isFinalGuardian =
+        floor === effectiveMaxFloor &&
+        (enc.kind === 'boss' || roomIdx === roomEncounters.length - 1);
+      if (!isFinalGuardian && enc.rewardRelicChoices > 0 && (floor < 4 || enc.kind !== 'normal')) {
         awardRelicChoices(enc.rewardRelicChoices);
       }
     }
@@ -2498,16 +2579,22 @@ function simulateRunWithIndex(
   };
 }
 
-export function runBatchSimulation(
-  dataset: CodexDataset,
-  seeds: readonly number[],
-  options?: SimRunOptions,
-): BatchReport {
-  validateSimRunOptions(options);
-  const index = buildDatasetIndex(dataset);
-  const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
-  const seedCount = seeds.length;
+export interface BatchSimulationAccumulator {
+  readonly count: number;
+  addRun(res: RunResult): void;
+  buildReport(): BatchReport;
+}
 
+export function createBatchSimulationAccumulator(
+  dataset: CodexDataset,
+  options?: SimRunOptions,
+): BatchSimulationAccumulator {
+  assertValidDatasetObject(dataset);
+  validateSimRunOptions(options);
+  const index = getDatasetIndex(dataset);
+  const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
+
+  let seedCount = 0;
   let clearedCount = 0;
   let diedInFirst3Count = 0;
   let totalFloorReached = 0;
@@ -2538,10 +2625,9 @@ export function runBatchSimulation(
   const skillDmg = new Map<string, number>();
 
   const runHashes: string[] = [];
-  const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
 
-  for (const seed of seeds) {
-    const res = simulateRunWithIndex(dataset, seed, batchRunOptions, index);
+  const addRun = (res: RunResult): void => {
+    seedCount += 1;
     runHashes.push(res.runHash);
 
     for (let floor = 1; floor <= Math.min(effectiveMaxFloor, res.floorReached); floor += 1) {
@@ -2614,213 +2700,248 @@ export function runBatchSimulation(
     for (const [skId, dmg] of Object.entries(res.skillDamageDealt)) {
       skillDmg.set(skId, (skillDmg.get(skId) ?? 0) + dmg);
     }
-  }
+  };
 
-  const safeDiv = (num: number, den: number): number => (den > 0 ? num / den : 0);
-  const clearRate = safeDiv(clearedCount, seedCount);
-  const starterOnFieldBaselineWinRate = safeDiv(totalStarterOnFieldWins, totalStarterOnFieldRuns);
-  const relicCohortClearRate = safeDiv(clearsWithRelic, runsWithRelic);
-  const floor3MortalityRate = safeDiv(diedInFirst3Count, seedCount);
-  const avgFloorReached = safeDiv(totalFloorReached, seedCount);
-  const avgTurnsPerBattle = safeDiv(totalTurns, totalCombatBattles);
-  const bondAttemptRate = safeDiv(runsWithBondAttempt, seedCount);
-  const bondSuccessRate = safeDiv(totalBondSuccesses, totalBondAttempts);
+  const buildReport = (): BatchReport => {
+    const safeDiv = (num: number, den: number): number => (den > 0 ? num / den : 0);
+    const clearRate = safeDiv(clearedCount, seedCount);
+    const starterOnFieldBaselineWinRate = safeDiv(totalStarterOnFieldWins, totalStarterOnFieldRuns);
+    const relicCohortClearRate = safeDiv(clearsWithRelic, runsWithRelic);
+    const floor3MortalityRate = safeDiv(diedInFirst3Count, seedCount);
+    const avgFloorReached = safeDiv(totalFloorReached, seedCount);
+    const avgTurnsPerBattle = safeDiv(totalTurns, totalCombatBattles);
+    const bondAttemptRate = safeDiv(runsWithBondAttempt, seedCount);
+    const bondSuccessRate = safeDiv(totalBondSuccesses, totalBondAttempts);
 
-  const floorStats: FloorReportRow[] = [];
-  for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
-    const enteredRuns = floorEntered.get(floor) ?? 0;
-    const deathsOnFloor = floorDeaths.get(floor) ?? 0;
-    const survivedAfterFloor = Math.max(0, enteredRuns - deathsOnFloor);
-    floorStats.push({
-      floor,
-      enteredRuns,
-      deathsOnFloor,
-      floorMortalityRate: safeDiv(deathsOnFloor, enteredRuns),
-      cumulativeSurvivalRate: safeDiv(survivedAfterFloor, seedCount),
+    const floorStats: FloorReportRow[] = [];
+    for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
+      const enteredRuns = floorEntered.get(floor) ?? 0;
+      const deathsOnFloor = floorDeaths.get(floor) ?? 0;
+      const survivedAfterFloor = Math.max(0, enteredRuns - deathsOnFloor);
+      floorStats.push({
+        floor,
+        enteredRuns,
+        deathsOnFloor,
+        floorMortalityRate: safeDiv(deathsOnFloor, enteredRuns),
+        cumulativeSurvivalRate: safeDiv(survivedAfterFloor, seedCount),
+      });
+    }
+
+    const speciesStats: SpeciesReportRow[] = dataset.species.map((sp) => {
+      const picks = speciesPicks.get(sp.id) ?? 0;
+      const wins = speciesWins.get(sp.id) ?? 0;
+      const winRate = safeDiv(wins, picks);
+      const dmg = speciesDmg.get(sp.id) ?? 0;
+      const onFieldRuns = speciesOnFieldRuns.get(sp.id) ?? 0;
+      const onFieldWins = speciesOnFieldWins.get(sp.id) ?? 0;
+      const onFieldWinRate = safeDiv(onFieldWins, onFieldRuns);
+      const totalActiveTurns = speciesActiveTurnTotal.get(sp.id) ?? 0;
+      return {
+        id: sp.id,
+        name: sp.name,
+        clan: sp.clan,
+        rarity: sp.rarity,
+        picks,
+        pickRate: safeDiv(picks, seedCount),
+        wins,
+        winRate,
+        winRateDelta: picks > 0 ? winRate - clearRate : 0,
+        onFieldRuns,
+        onFieldRate: safeDiv(onFieldRuns, seedCount),
+        onFieldWins,
+        onFieldWinRate,
+        onFieldWinContrib: onFieldRuns > 0 ? onFieldWinRate - starterOnFieldBaselineWinRate : 0,
+        avgOnFieldTurns: safeDiv(totalActiveTurns, onFieldRuns),
+        avgDamageDealt: safeDiv(dmg, picks),
+      };
     });
-  }
 
-  const speciesStats: SpeciesReportRow[] = dataset.species.map((sp) => {
-    const picks = speciesPicks.get(sp.id) ?? 0;
-    const wins = speciesWins.get(sp.id) ?? 0;
-    const winRate = safeDiv(wins, picks);
-    const dmg = speciesDmg.get(sp.id) ?? 0;
-    const onFieldRuns = speciesOnFieldRuns.get(sp.id) ?? 0;
-    const onFieldWins = speciesOnFieldWins.get(sp.id) ?? 0;
-    const onFieldWinRate = safeDiv(onFieldWins, onFieldRuns);
-    const totalActiveTurns = speciesActiveTurnTotal.get(sp.id) ?? 0;
-    return {
-      id: sp.id,
-      name: sp.name,
-      clan: sp.clan,
-      rarity: sp.rarity,
-      picks,
-      pickRate: safeDiv(picks, seedCount),
-      wins,
-      winRate,
-      winRateDelta: picks > 0 ? winRate - clearRate : 0,
-      onFieldRuns,
-      onFieldRate: safeDiv(onFieldRuns, seedCount),
-      onFieldWins,
-      onFieldWinRate,
-      onFieldWinContrib: onFieldRuns > 0 ? onFieldWinRate - starterOnFieldBaselineWinRate : 0,
-      avgOnFieldTurns: safeDiv(totalActiveTurns, onFieldRuns),
-      avgDamageDealt: safeDiv(dmg, picks),
-    };
-  });
+    const rawRelics = dataset.relics.map((r) => {
+      const picks = relicPicks.get(r.id) ?? 0;
+      const wins = relicWins.get(r.id) ?? 0;
+      const winRate = safeDiv(wins, picks);
+      return {
+        id: r.id,
+        name: r.name,
+        category: r.category,
+        picks,
+        pickRate: safeDiv(picks, seedCount),
+        wins,
+        winRate,
+        winRateDelta: picks > 0 ? winRate - relicCohortClearRate : 0,
+      };
+    });
 
-  const rawRelics = dataset.relics.map((r) => {
-    const picks = relicPicks.get(r.id) ?? 0;
-    const wins = relicWins.get(r.id) ?? 0;
-    const winRate = safeDiv(wins, picks);
-    return {
-      id: r.id,
-      name: r.name,
-      category: r.category,
-      picks,
-      pickRate: safeDiv(picks, seedCount),
-      wins,
-      winRate,
-      winRateDelta: picks > 0 ? winRate - relicCohortClearRate : 0,
-    };
-  });
+    const pickedDeltas = rawRelics
+      .filter((r) => r.picks > 0)
+      .map((r) => r.winRateDelta)
+      .sort((a, b) => a - b);
 
-  const pickedDeltas = rawRelics
-    .filter((r) => r.picks > 0)
-    .map((r) => r.winRateDelta)
-    .sort((a, b) => a - b);
+    const relicStats: RelicReportRow[] = rawRelics.map((r) => {
+      let percentile = 0;
+      if (r.picks > 0 && pickedDeltas.length > 0) {
+        const belowOrEqual = pickedDeltas.filter((d) => d <= r.winRateDelta).length;
+        percentile = Math.round((belowOrEqual / pickedDeltas.length) * 100);
+      }
+      return {
+        ...r,
+        percentile,
+      };
+    });
 
-  const relicStats: RelicReportRow[] = rawRelics.map((r) => {
-    let percentile = 0;
-    if (r.picks > 0 && pickedDeltas.length > 0) {
-      const belowOrEqual = pickedDeltas.filter((d) => d <= r.winRateDelta).length;
-      percentile = Math.round((belowOrEqual / pickedDeltas.length) * 100);
-    }
-    return {
-      ...r,
-      percentile,
-    };
-  });
+    const skillStats: SkillReportRow[] = dataset.skills.map((sk) => {
+      const useCount = skillUses.get(sk.id) ?? 0;
+      const dmg = skillDmg.get(sk.id) ?? 0;
+      return {
+        id: sk.id,
+        name: sk.name,
+        clan: sk.clan,
+        useCount,
+        avgDamage: safeDiv(dmg, useCount),
+      };
+    });
 
-  const skillStats: SkillReportRow[] = dataset.skills.map((sk) => {
-    const useCount = skillUses.get(sk.id) ?? 0;
-    const dmg = skillDmg.get(sk.id) ?? 0;
-    return {
-      id: sk.id,
-      name: sk.name,
-      clan: sk.clan,
-      useCount,
-      avgDamage: safeDiv(dmg, useCount),
-    };
-  });
+    const bottomSpecies: readonly SpeciesReportRow[] = [...speciesStats]
+      .sort((a, b) => {
+        if (a.winRateDelta !== b.winRateDelta) {
+          return a.winRateDelta - b.winRateDelta;
+        }
+        if (a.onFieldWinContrib !== b.onFieldWinContrib) {
+          return a.onFieldWinContrib - b.onFieldWinContrib;
+        }
+        if (a.pickRate !== b.pickRate) {
+          return a.pickRate - b.pickRate;
+        }
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      })
+      .slice(0, 3);
 
-  const bottomSpecies: readonly SpeciesReportRow[] = [...speciesStats]
-    .sort((a, b) => {
-      if (a.winRateDelta !== b.winRateDelta) {
-        return a.winRateDelta - b.winRateDelta;
-      }
-      if (a.onFieldWinContrib !== b.onFieldWinContrib) {
-        return a.onFieldWinContrib - b.onFieldWinContrib;
-      }
-      if (a.pickRate !== b.pickRate) {
-        return a.pickRate - b.pickRate;
-      }
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    })
-    .slice(0, 3);
+    const bottomRelics: readonly RelicReportRow[] = [...relicStats]
+      .sort((a, b) => {
+        if (a.winRateDelta !== b.winRateDelta) {
+          return a.winRateDelta - b.winRateDelta;
+        }
+        if (a.pickRate !== b.pickRate) {
+          return a.pickRate - b.pickRate;
+        }
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      })
+      .slice(0, 3);
 
-  const bottomRelics: readonly RelicReportRow[] = [...relicStats]
-    .sort((a, b) => {
-      if (a.winRateDelta !== b.winRateDelta) {
-        return a.winRateDelta - b.winRateDelta;
+    const flags: BalanceFlag[] = [];
+    if (seedCount >= 50) {
+      for (const sp of speciesStats) {
+        if (sp.picks === 0) {
+          flags.push({
+            kind: 'unused_species',
+            targetId: sp.id,
+            message: `Species ${sp.name} (${sp.id}) was never picked across ${seedCount} runs.`,
+          });
+        } else if (sp.winRate - clearRate > 0.18) {
+          flags.push({
+            kind: 'dominant_species',
+            targetId: sp.id,
+            message: `Species ${sp.name} (${sp.id}) winRate ${(sp.winRate * 100).toFixed(1)}% exceeds baseline by >18pp.`,
+          });
+        }
+        if (seedCount >= 200 && sp.picks >= 20 && sp.winRateDelta < -0.06) {
+          flags.push({
+            kind: 'weak_species',
+            targetId: sp.id,
+            message: `Species ${sp.name} (${sp.id}) starter winRateDelta ${signedPp(sp.winRateDelta)} (${sp.picks} picks, on-field ${signedPp(sp.onFieldWinContrib)} across ${sp.onFieldRuns} runs) is >6pp below baseline.`,
+          });
+        }
       }
-      if (a.pickRate !== b.pickRate) {
-        return a.pickRate - b.pickRate;
+      for (const r of relicStats) {
+        if (r.picks === 0) {
+          flags.push({
+            kind: 'unused_relic',
+            targetId: r.id,
+            message: `Relic ${r.name} (${r.id}) was never acquired across ${seedCount} runs.`,
+          });
+        } else if (r.winRateDelta > 0.15) {
+          flags.push({
+            kind: 'dominant_relic',
+            targetId: r.id,
+            message: `Relic ${r.name} (${r.id}) winRateDelta +${(r.winRateDelta * 100).toFixed(1)}pp is potentially over-tuned.`,
+          });
+        }
+        if (seedCount >= 200 && r.picks >= 20 && r.winRateDelta < -0.08) {
+          flags.push({
+            kind: 'weak_relic',
+            targetId: r.id,
+            message: `Relic ${r.name} (${r.id}) winRateDelta ${(r.winRateDelta * 100).toFixed(1)}pp (${r.picks} picks) is >8pp below baseline.`,
+          });
+        }
       }
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    })
-    .slice(0, 3);
-
-  const flags: BalanceFlag[] = [];
-  if (seedCount >= 50) {
-    for (const sp of speciesStats) {
-      if (sp.picks === 0) {
-        flags.push({
-          kind: 'unused_species',
-          targetId: sp.id,
-          message: `Species ${sp.name} (${sp.id}) was never picked across ${seedCount} runs.`,
-        });
-      } else if (sp.winRate - clearRate > 0.18) {
-        flags.push({
-          kind: 'dominant_species',
-          targetId: sp.id,
-          message: `Species ${sp.name} (${sp.id}) winRate ${(sp.winRate * 100).toFixed(1)}% exceeds baseline by >18pp.`,
-        });
-      }
-      if (seedCount >= 200 && sp.picks >= 20 && sp.winRateDelta < -0.06) {
-        flags.push({
-          kind: 'weak_species',
-          targetId: sp.id,
-          message: `Species ${sp.name} (${sp.id}) starter winRateDelta ${signedPp(sp.winRateDelta)} (${sp.picks} picks, on-field ${signedPp(sp.onFieldWinContrib)} across ${sp.onFieldRuns} runs) is >6pp below baseline.`,
-        });
-      }
-    }
-    for (const r of relicStats) {
-      if (r.picks === 0) {
-        flags.push({
-          kind: 'unused_relic',
-          targetId: r.id,
-          message: `Relic ${r.name} (${r.id}) was never acquired across ${seedCount} runs.`,
-        });
-      } else if (r.winRateDelta > 0.15) {
-        flags.push({
-          kind: 'dominant_relic',
-          targetId: r.id,
-          message: `Relic ${r.name} (${r.id}) winRateDelta +${(r.winRateDelta * 100).toFixed(1)}pp is potentially over-tuned.`,
-        });
-      }
-      if (seedCount >= 200 && r.picks >= 20 && r.winRateDelta < -0.08) {
-        flags.push({
-          kind: 'weak_relic',
-          targetId: r.id,
-          message: `Relic ${r.name} (${r.id}) winRateDelta ${(r.winRateDelta * 100).toFixed(1)}pp (${r.picks} picks) is >8pp below baseline.`,
-        });
+      for (const sk of skillStats) {
+        if (sk.useCount === 0) {
+          flags.push({
+            kind: 'unused_skill',
+            targetId: sk.id,
+            message: `Skill ${sk.name} (${sk.id}) was never triggered across ${seedCount} runs.`,
+          });
+        }
       }
     }
-    for (const sk of skillStats) {
-      if (sk.useCount === 0) {
-        flags.push({
-          kind: 'unused_skill',
-          targetId: sk.id,
-          message: `Skill ${sk.name} (${sk.id}) was never triggered across ${seedCount} runs.`,
-        });
-      }
-    }
-  }
 
-  const resultHash = fnv1aHash(
-    `${seedCount}|${effectiveMaxFloor}|${clearRate.toFixed(6)}|${floor3MortalityRate.toFixed(6)}|${runHashes.join(',')}`,
-  );
+    const resultHash = fnv1aHash(
+      `${seedCount}|${effectiveMaxFloor}|${clearRate.toFixed(6)}|${floor3MortalityRate.toFixed(6)}|${runHashes.join(',')}`,
+    );
+
+    return {
+      seedCount,
+      maxFloor: effectiveMaxFloor,
+      resultHash,
+      floor3MortalityRate,
+      clearRate,
+      starterOnFieldBaselineWinRate,
+      avgFloorReached,
+      avgTurnsPerBattle,
+      bondAttemptRate,
+      bondSuccessRate,
+      floorStats,
+      speciesStats,
+      relicStats,
+      skillStats,
+      bottomSpecies,
+      bottomRelics,
+      flags,
+    };
+  };
 
   return {
-    seedCount,
-    maxFloor: effectiveMaxFloor,
-    resultHash,
-    floor3MortalityRate,
-    clearRate,
-    starterOnFieldBaselineWinRate,
-    avgFloorReached,
-    avgTurnsPerBattle,
-    bondAttemptRate,
-    bondSuccessRate,
-    floorStats,
-    speciesStats,
-    relicStats,
-    skillStats,
-    bottomSpecies,
-    bottomRelics,
-    flags,
+    get count() {
+      return seedCount;
+    },
+    addRun,
+    buildReport,
   };
+}
+
+export function runBatchSimulation(
+  dataset: CodexDataset,
+  seeds: readonly number[],
+  options?: SimRunOptions,
+): BatchReport {
+  assertValidDatasetObject(dataset);
+  validateSimRunOptions(options);
+  if (!Array.isArray(seeds)) {
+    throw new RangeError('seeds must be an array of safe integers.');
+  }
+  const normalizedSeeds: number[] = [];
+  for (let i = 0; i < seeds.length; i += 1) {
+    normalizedSeeds.push(normalizeValidSeed(seeds[i]!, `seeds[${String(i)}]`));
+  }
+  const index = getDatasetIndex(dataset);
+  const acc = createBatchSimulationAccumulator(dataset, options);
+  const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
+
+  for (const seed of normalizedSeeds) {
+    acc.addRun(simulateRunWithIndex(dataset, seed, batchRunOptions, index));
+  }
+
+  return acc.buildReport();
 }
 
 function pct(v: number): string {
@@ -3048,8 +3169,51 @@ export function runStandaloneBattleTrace(
   dataset: CodexDataset,
   config: StandaloneBattleTraceConfig,
 ): StandaloneBattleTrace {
-  if (config.starterSpeciesIds.length === 0) {
-    throw new Error('runStandaloneBattleTrace requires at least one starterSpeciesId.');
+  assertValidDatasetObject(dataset);
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw new RangeError('Invalid config: expected a non-null plain object.');
+  }
+  const validSeed = normalizeValidSeed(config.seed, 'config.seed');
+  if (!Number.isInteger(config.floor) || config.floor < 1 || config.floor > MAX_SIM_FLOOR) {
+    throw new RangeError(
+      `Invalid config.floor: ${safeFormatValue(config.floor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+    );
+  }
+  if (
+    !Array.isArray(config.starterSpeciesIds) ||
+    config.starterSpeciesIds.length === 0 ||
+    config.starterSpeciesIds.length > 3
+  ) {
+    throw new RangeError('runStandaloneBattleTrace requires starterSpeciesIds as an array of 1..3 species IDs.');
+  }
+  for (let i = 0; i < config.starterSpeciesIds.length; i += 1) {
+    if (
+      !(i in config.starterSpeciesIds) ||
+      typeof config.starterSpeciesIds[i] !== 'string' ||
+      config.starterSpeciesIds[i]!.length === 0
+    ) {
+      throw new RangeError(`Invalid starterSpeciesIds[${String(i)}]: expected a non-empty string.`);
+    }
+  }
+  if (typeof config.enemySpeciesId !== 'string' || config.enemySpeciesId.length === 0) {
+    throw new RangeError(`Invalid enemySpeciesId: expected a non-empty string.`);
+  }
+  if (!Array.isArray(config.actions) || config.actions.length > 10_000) {
+    throw new RangeError('Invalid config.actions: expected a dense array of action objects.');
+  }
+  for (let i = 0; i < config.actions.length; i += 1) {
+    const act = config.actions[i];
+    if (
+      !(i in config.actions) ||
+      act === null ||
+      typeof act !== 'object' ||
+      Array.isArray(act) ||
+      (act.type !== 'use_skill' && act.type !== 'switch_active' && act.type !== 'attempt_pact')
+    ) {
+      throw new RangeError(
+        `Invalid config.actions[${String(i)}]: expected action type in ('use_skill', 'switch_active', 'attempt_pact').`,
+      );
+    }
   }
 
   const { speciesMap, skillMap } = getDatasetIndex(dataset);
@@ -3058,17 +3222,17 @@ export function runStandaloneBattleTrace(
   for (const id of config.starterSpeciesIds) {
     const sp = speciesMap.get(id);
     if (sp === undefined) {
-      throw new Error(`Unknown starter species ID "${id}" in runStandaloneBattleTrace.`);
+      throw new Error(`Unknown starter species ID "${String(id)}" in runStandaloneBattleTrace.`);
     }
     starterSpecies.push(sp);
   }
 
   const enemySpecies = speciesMap.get(config.enemySpeciesId);
   if (enemySpecies === undefined) {
-    throw new Error(`Unknown enemy species ID "${config.enemySpeciesId}" in runStandaloneBattleTrace.`);
+    throw new Error(`Unknown enemy species ID "${String(config.enemySpeciesId)}" in runStandaloneBattleTrace.`);
   }
 
-  const rng = createRng(config.seed);
+  const rng = createRng(validSeed);
   const relicAgg = aggregateRelics([]);
 
   let playerSquad: CombatUnit[];
@@ -3160,6 +3324,7 @@ export function runStandaloneBattleTrace(
     skillDamageDealt: createCounterRecord(),
     bondAttempts: 0,
     bondSuccesses: 0,
+    enemyAdvantageHits: 0,
     bondedSpecies: [],
   };
 
@@ -3174,7 +3339,6 @@ export function runStandaloneBattleTrace(
   }
 
   let turn = 1;
-  let enemyAdvantageHits = 0;
 
   const resolvePhase = (): 'battle' | 'explore' | 'gameover' => {
     if (!ctx.playerSquad.some(isAlive)) {
@@ -3218,7 +3382,7 @@ export function runStandaloneBattleTrace(
       activeIndex: ctx.activePlayerIndex,
       floorHostility: 0,
       enemyShieldBroken: ctx.enemies.some((e) => e.shieldBroken),
-      enemyAdvantageHits,
+      enemyAdvantageHits: ctx.enemyAdvantageHits,
       pactChanceBp,
       pactConditionMet,
       party: ctx.playerSquad.map(snapshotCombatUnit),
@@ -3291,7 +3455,12 @@ export function runStandaloneBattleTrace(
           actionRejectedReason = 'no_active_creature';
           break;
         }
-        const skill = active.skills[action.skillIndex];
+        const skillIdx = action.skillIndex;
+        if (!Number.isInteger(skillIdx) || skillIdx < 0 || skillIdx >= active.skills.length) {
+          actionRejectedReason = 'skill_index_out_of_bounds';
+          break;
+        }
+        const skill = active.skills[skillIdx];
         if (skill === undefined) {
           actionRejectedReason = 'skill_index_out_of_bounds';
           break;
@@ -3333,24 +3502,6 @@ export function runStandaloneBattleTrace(
         }
 
         if (isAlive(active) && resolvePhase() === 'battle') {
-          const liveOppsAfterFast = ctx.enemies.filter(isAlive);
-          const frontAfterFast =
-            liveOppsAfterFast.find((e) => e.row === 'front') ?? liveOppsAfterFast[0];
-          const backAfterFast = liveOppsAfterFast.find((e) => e.row === 'back') ?? frontAfterFast;
-          const oppAfterFast = skill.target === 'enemy_back' ? backAfterFast : frontAfterFast;
-          const isOffensiveSkill = skill.effects.some(
-            (eff) =>
-              eff.kind === 'damage' ||
-              eff.kind === 'strip_shield' ||
-              eff.kind === 'detonate_status',
-          );
-          if (
-            isOffensiveSkill &&
-            oppAfterFast !== undefined &&
-            getElementMultiplier(skill.element, oppAfterFast.species.element) > 1.0
-          ) {
-            enemyAdvantageHits += 1;
-          }
           executeSkill(ctx, active, skill, 0);
         }
         actionConsumedTurn = true;
@@ -3367,22 +3518,39 @@ export function runStandaloneBattleTrace(
           actionRejectedReason = 'member_already_active';
           break;
         }
+        const outgoing = ctx.playerSquad[ctx.activePlayerIndex];
+        if (outgoing === undefined || !isAlive(outgoing)) {
+          actionRejectedReason = 'no_active_creature';
+          break;
+        }
         const incoming = ctx.playerSquad[targetIdx];
         if (incoming === undefined || !isAlive(incoming)) {
           actionRejectedReason = 'member_fainted';
           break;
         }
-        const outgoing = ctx.playerSquad[ctx.activePlayerIndex];
-        if (outgoing !== undefined) {
-          dischargeEcho(ctx, outgoing, 0);
+        const { faster, slower } = splitEnemiesBySpd(effectiveSpd(outgoing));
+        slowerEnemies = slower;
+        if (faster.length > 0) {
+          runEnemyList(faster);
         }
-        ctx.activePlayerIndex = targetIdx;
-        for (const [idx, member] of ctx.playerSquad.entries()) {
-          member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
-        }
-        triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
-        slowerEnemies = ctx.enemies.filter(isAlive);
         actionConsumedTurn = true;
+        if (isAlive(outgoing) && isAlive(incoming) && resolvePhase() === 'battle') {
+          dischargeEcho(ctx, outgoing, 0);
+          if (isAlive(incoming)) {
+            ctx.activePlayerIndex = targetIdx;
+            for (const [idx, member] of ctx.playerSquad.entries()) {
+              member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+            }
+            if (ctx.enemies.some(isAlive)) {
+              triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
+            }
+          }
+        } else if (!isAlive(outgoing) && resolvePhase() === 'battle') {
+          getActivePlayer(ctx);
+          for (const [idx, member] of ctx.playerSquad.entries()) {
+            member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+          }
+        }
         break;
       }
 
@@ -3499,7 +3667,7 @@ export function runStandaloneBattleTrace(
   const traceHash = fnv1aHash(
     JSON.stringify({
       mode: config.mode,
-      seed: config.seed,
+      seed: validSeed,
       floor: config.floor,
       encounterId: resolvedEncounterId,
       frameHashes: frames.map((f) => f.frameHash),
@@ -3509,7 +3677,7 @@ export function runStandaloneBattleTrace(
 
   return {
     mode: config.mode,
-    seed: config.seed,
+    seed: validSeed,
     floor: config.floor,
     encounterId: resolvedEncounterId,
     frames,

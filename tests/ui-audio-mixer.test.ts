@@ -1436,8 +1436,14 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(popover.hidden).toBe(false);
 
       const mWithVisibleSibling = activeDom.dispatchWindowKey('m', { target: modalBtn });
+      expect(mWithVisibleSibling.prevented).toBe(false);
       expect(mWithVisibleSibling.immediateStopped).toBe(false);
       expect(mWithVisibleSibling.stopped).toBe(false);
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      const cWithVisibleSibling = activeDom.dispatchWindowKey('c', { target: modalBtn });
+      expect(cWithVisibleSibling.prevented).toBe(false);
+      expect(onOpenCodex).toHaveBeenCalledTimes(2);
 
       // Next hud.update() while another visible [role="dialog"] (e.g. Pact-Replace) is mounted also auto-closes mixer without stealing focus
       hud.update(dungeonSnap, { isPreview: false });
@@ -2379,8 +2385,11 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
 
   it('R3-5a (P2): detects visible [role="dialog"] nested 5 levels under container (auto-closes mixer & yields Tab/Escape/M) with 0 querySelectorAll calls', () => {
     activeDom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const onOpenCodex = vi.fn();
     const hud = mountHud(activeDom.host as unknown as HTMLElement, {
-      onToggleMute: vi.fn(),
+      onToggleMute,
+      onOpenCodex,
       onUiSound: vi.fn(),
     });
 
@@ -2440,8 +2449,14 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(popover.hidden).toBe(false);
 
       const mVisible = activeDom.dispatchWindowKey('m', { target: deepBtn });
+      expect(mVisible.prevented).toBe(false);
       expect(mVisible.stopped).toBe(false);
       expect(mVisible.immediateStopped).toBe(false);
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      const cVisible = activeDom.dispatchWindowKey('c', { target: deepBtn });
+      expect(cVisible.prevented).toBe(false);
+      expect(onOpenCodex).not.toHaveBeenCalled();
 
       // Next hud.update() auto-closes open mixer without stealing focus and with 0 querySelectorAll calls
       hud.update(dungeonSnap, { isPreview: false });
@@ -2593,6 +2608,569 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(activeDom.docState.activeElement).toBe(externalBtn);
     } finally {
       hud.destroy();
+    }
+  });
+
+  it('R5-B #1 (P1): detects visible [role="dialog"] siblings mounted AFTER a >=64-node visible sibling (fair round-robin scan, 0 querySelectorAll)', () => {
+    activeDom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const onOpenCodex = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onOpenCodex,
+      onUiSound: vi.fn(),
+    });
+    try {
+      const dungeonSnap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(dungeonSnap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+
+      // Mount a huge visible non-dialog sibling (120 children) BEFORE the modal backdrop
+      const bigSibling = new FakeElement('div');
+      for (let i = 0; i < 120; i += 1) {
+        bigSibling.appendChild(new FakeElement('div'));
+      }
+      activeDom.host.appendChild(bigSibling);
+
+      // Mount a modal backdrop (like codexModal/chronicleModal) AFTER bigSibling
+      const modalBackdrop = new FakeElement('div');
+      modalBackdrop.className = 'nc-codex-backdrop';
+      const modalDialog = new FakeElement('div');
+      modalDialog.setAttribute('role', 'dialog');
+      const modalBtn = new FakeButtonElement();
+      modalDialog.appendChild(modalBtn);
+      modalBackdrop.appendChild(modalDialog);
+      modalBackdrop.hidden = true;
+      activeDom.host.appendChild(modalBackdrop);
+
+      const qsaSpy = vi.spyOn(activeDom.host, 'querySelectorAll');
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+
+      // Reveal modalBackdrop mounted after the 120-node sibling
+      modalBackdrop.hidden = false;
+      modalBtn.focus();
+      qsaSpy.mockClear();
+
+      const tabRes = activeDom.dispatchWindowKey('Tab', { target: modalBtn });
+      expect(tabRes.prevented).toBe(false);
+      expect(tabRes.immediateStopped).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(modalBtn);
+
+      const escRes = activeDom.dispatchWindowKey('Escape', { target: modalBtn });
+      expect(escRes.prevented).toBe(false);
+      expect(escRes.immediateStopped).toBe(false);
+
+      const mRes = activeDom.dispatchWindowKey('m', { target: modalBtn });
+      expect(mRes.prevented).toBe(false);
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      const cRes = activeDom.dispatchWindowKey('c', { target: modalBtn });
+      expect(cRes.prevented).toBe(false);
+      expect(onOpenCodex).not.toHaveBeenCalled();
+
+      hud.update(dungeonSnap, { isPreview: false });
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(modalBtn);
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+
+      // Also detects a 5-level deep visible dialog mounted AFTER the 120-node sibling
+      modalBackdrop.hidden = true;
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      const w1 = new FakeElement('div');
+      const w2 = new FakeElement('div');
+      const w3 = new FakeElement('div');
+      const w4 = new FakeElement('div');
+      const w5 = new FakeElement('div');
+      const deepDialog = new FakeElement('div');
+      deepDialog.setAttribute('role', 'dialog');
+      const deepBtn = new FakeButtonElement();
+      deepDialog.appendChild(deepBtn);
+      w5.appendChild(deepDialog);
+      w4.appendChild(w5);
+      w3.appendChild(w4);
+      w2.appendChild(w3);
+      w1.appendChild(w2);
+      activeDom.host.appendChild(w1);
+      deepBtn.focus();
+      qsaSpy.mockClear();
+
+      const deepTabRes = activeDom.dispatchWindowKey('Tab', { target: deepBtn });
+      expect(deepTabRes.prevented).toBe(false);
+      hud.update(dungeonSnap, { isPreview: false });
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(deepBtn);
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R5-B #6 (P2): mute/mixer toggle/close click handlers do not crash on minimal stub DOMs omitting .blur()', () => {
+    activeDom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onUiSound,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const topRight = activeDom.host.findByClass('nc-topbar-right')!;
+      const muteBtn = topRight.children.find((el) => el.textContent.includes('[M]'))!;
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const closeBtn = activeDom.host.findByClass('nc-audio-mixer-close')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+
+      // Shadow .blur with undefined to mimic minimal stub DOMs
+      Object.defineProperty(muteBtn, 'blur', { value: undefined, configurable: true });
+      Object.defineProperty(toggleBtn, 'blur', { value: undefined, configurable: true });
+      Object.defineProperty(closeBtn, 'blur', { value: undefined, configurable: true });
+
+      expect(() => muteBtn.dispatch('click')).not.toThrow();
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+      expect(() => toggleBtn.dispatch('click')).not.toThrow();
+      expect(popover.hidden).toBe(false);
+
+      expect(() => closeBtn.dispatch('click')).not.toThrow();
+      expect(popover.hidden).toBe(true);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R83-6 HUD hook: invokes onCommitAudioPreferences on slider change and open->closed popover close, never on rapid input drags', () => {
+    activeDom = installFakeDom();
+    const onSetMasterVolume = vi.fn();
+    const onCommitAudioPreferences = vi.fn();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onSetMasterVolume,
+      onCommitAudioPreferences,
+      onUiSound,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const closeBtn = activeDom.host.findByClass('nc-audio-mixer-close')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      toggleBtn.dispatch('click');
+      expect(onCommitAudioPreferences).not.toHaveBeenCalled();
+
+      // Rapid slider input drag must NOT commit preferences yet
+      for (const pct of ['60', '62', '65', '70']) {
+        masterSlider!.value = pct;
+        masterSlider!.dispatch('input');
+      }
+      expect(onSetMasterVolume).toHaveBeenLastCalledWith(0.7);
+      expect(onCommitAudioPreferences).not.toHaveBeenCalled();
+
+      // Slider change commits once
+      masterSlider!.dispatch('change');
+      expect(onCommitAudioPreferences).toHaveBeenCalledTimes(1);
+
+      // Closing open popover commits once
+      closeBtn.dispatch('click');
+      expect(onCommitAudioPreferences).toHaveBeenCalledTimes(2);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R5-Fix Batch1 Verifier #1/#2 (P2/P3): zero DOM dialog scans on unrelated/repeat/editable keydowns when mixer is closed, and 64x64 non-dialog trees + throwing children getter stay bounded & leak-free', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      // Mount a visible 2-level 64x64 sibling subtree and spy on hidden/getAttribute/children reads
+      const gridRoot = new FakeElement('div');
+      let rootReads = 0;
+      let childListReads = 0;
+      const origRootGetAttr = gridRoot.getAttribute.bind(gridRoot);
+      gridRoot.getAttribute = (name: string) => {
+        rootReads += 1;
+        return origRootGetAttr(name);
+      };
+      for (let i = 0; i < 64; i += 1) {
+        const row = new FakeElement('div');
+        const rowChildren: FakeElement[] = [];
+        for (let j = 0; j < 64; j += 1) {
+          rowChildren.push(new FakeElement('div'));
+        }
+        Object.defineProperty(row, 'children', {
+          configurable: true,
+          get() {
+            childListReads += 1;
+            return rowChildren;
+          },
+        });
+        gridRoot.appendChild(row);
+      }
+      activeDom.host.appendChild(gridRoot);
+
+      // 1. When mixer is closed: WASD, Arrow repeat, Space, Tab, Escape, and typing in input incur ZERO DOM scans
+      rootReads = 0;
+      childListReads = 0;
+      const inputEl = new FakeElement('input');
+      activeDom.dispatchWindowKey('w');
+      activeDom.dispatchWindowKey('ArrowRight', { repeat: true });
+      activeDom.dispatchWindowKey('1');
+      activeDom.dispatchWindowKey('Space');
+      activeDom.dispatchWindowKey('Tab');
+      activeDom.dispatchWindowKey('Escape');
+      activeDom.dispatchWindowKey('m', { target: inputEl });
+      activeDom.dispatchWindowKey('c', { target: inputEl });
+      expect(rootReads).toBe(0);
+      expect(childListReads).toBe(0);
+
+      // 2. When mixer is open: 64x64 sibling tree skips .children reads on all 63 rows once backlog >= remaining
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      toggleBtn.dispatch('click');
+      rootReads = 0;
+      childListReads = 0;
+      hud.update(snap, { isPreview: false });
+      expect(rootReads).toBe(2); // 1 visit of gridRoot: aria-hidden + role
+      expect(childListReads).toBe(0); // backlog (63) === remaining (63) -> 0 unreachable grandchild queues
+
+      // 3. R6 #6: throwing .children getter during scan cleans up dialogScanBranches in finally and recovers cleanly
+      const hostileSibling = new FakeElement('div');
+      let shouldThrow = true;
+      Object.defineProperty(hostileSibling, 'children', {
+        configurable: true,
+        get() {
+          if (shouldThrow) {
+            shouldThrow = false;
+            throw new Error('Injected hostile children getter');
+          }
+          return [];
+        },
+      });
+      activeDom.host.appendChild(hostileSibling);
+      expect(() => hud.update(snap, { isPreview: false })).toThrow('Injected hostile children getter');
+
+      // After throw, mounting a visible dialog detects it cleanly without leaked/corrupted scratch state
+      const afterThrowBackdrop = new FakeElement('div');
+      const afterThrowDialog = new FakeElement('div');
+      afterThrowDialog.setAttribute('role', 'dialog');
+      afterThrowBackdrop.appendChild(afterThrowDialog);
+      activeDom.host.appendChild(afterThrowBackdrop);
+      hud.update(snap, { isPreview: false });
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      expect(popover.hidden).toBe(true);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R6 #3 (P2) & R86-Play-2 (P2): survives undefined event.key (Chromium autofill) on keydown, and pointer click on close (detail >= 1) does not leave focus stuck on mixer toggle while keyboard click (detail === 0) restores focus', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      // 1. R6 #3: keydown with event.key === undefined inside input & with mixer closed/open must NOT throw TypeError
+      const inputEl = new FakeElement('input');
+      expect(() =>
+        activeDom!.dispatchWindowKey(undefined as unknown as string, { target: inputEl }),
+      ).not.toThrow();
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const closeBtn = activeDom.host.findByClass('nc-audio-mixer-close')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(() =>
+        activeDom!.dispatchWindowKey(undefined as unknown as string, { target: inputEl }),
+      ).not.toThrow();
+
+      // 2. R86-Play-2: pointer click on × (detail === 1) closes WITHOUT restoring focus onto toggleBtn
+      const focusBeforePointerClose = toggleBtn.focusCalls;
+      closeBtn.focus();
+      closeBtn.dispatch('click', { detail: 1 });
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.focusCalls).toBe(focusBeforePointerClose);
+      expect(activeDom.docState.activeElement).not.toBe(toggleBtn);
+
+      // 3. Keyboard activation on × (detail === 0) STILL restores focus onto toggleBtn
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      const focusBeforeKeyClose = toggleBtn.focusCalls;
+      closeBtn.dispatch('click', { detail: 0 });
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.focusCalls).toBe(focusBeforeKeyClose + 1);
+      expect(activeDom.docState.activeElement).toBe(toggleBtn);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R7 #3 (P2): refuses to open mixerPopover or steal focus while another visible role=dialog modal is open', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const modal = new FakeElement('div');
+      modal.setAttribute('role', 'dialog');
+      const modalBtn = new FakeElement('button');
+      modal.appendChild(modalBtn);
+      activeDom.host.appendChild(modal);
+      modalBtn.focus();
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      onUiSound.mockClear();
+
+      // Clicking toggle while a blocking dialog is visible must NOT open popover or steal focus
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(activeDom.docState.activeElement).toBe(modalBtn);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Once the blocking dialog hides, toggle opens mixer cleanly
+      modal.hidden = true;
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(onUiSound).toHaveBeenCalledWith('focus');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R8 #3 (P2): exposes silent closeMixer() for modal-open synchronization and suppresses onDocumentPointerDown sound when another visible dialog is open', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const onCommitAudioPreferences = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound,
+      onCommitAudioPreferences,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+
+      // 1. closeMixer() closes an open mixer silently while still committing dirty prefs
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onCommitAudioPreferences.mockClear();
+      expect(typeof hud.closeMixer).toBe('function');
+      hud.closeMixer?.();
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(onUiSound).not.toHaveBeenCalled();
+      expect(onCommitAudioPreferences).toHaveBeenCalledTimes(1);
+
+      // 2. If mixer was already open when a blocking modal appeared without hud.update(),
+      //    clicking inside that modal closes mixer WITHOUT firing extra onUiSound('focus')
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      const modal = new FakeElement('div');
+      modal.setAttribute('role', 'dialog');
+      const modalBtn = new FakeElement('button');
+      modal.appendChild(modalBtn);
+      activeDom.host.appendChild(modal);
+
+      onUiSound.mockClear();
+      activeDom.dispatchDocumentPointerDown(modalBtn);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R92-Play-1 (P1): [C] opens codex & silently closes mixer while focus is on mixer range sliders, and pointerdown on codex/motion/mute topbar buttons suppresses duplicate close click', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const onOpenCodex = vi.fn();
+    const onToggleMute = vi.fn();
+    const onToggleMotionMode = vi.fn();
+    const onCommitAudioPreferences = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onOpenCodex,
+      onToggleMotionMode,
+      onUiSound,
+      onCommitAudioPreferences,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const sliders = popover.findAll((el) => el.tagName === 'INPUT');
+      expect(sliders).toHaveLength(3);
+      const [masterSlider, sfxSlider, ambienceSlider] = sliders;
+
+      // 1. Open mixer (auto-focuses masterSlider <input type="range">) -> pressing [C] on each slider closes mixer silently and opens codex!
+      for (const slider of [masterSlider!, sfxSlider!, ambienceSlider!]) {
+        toggleBtn.dispatch('click');
+        expect(popover.hidden).toBe(false);
+        onUiSound.mockClear();
+        onOpenCodex.mockClear();
+        onCommitAudioPreferences.mockClear();
+
+        const ev = activeDom.dispatchWindowKey('c', { target: slider });
+        expect(ev.prevented).toBe(true);
+        expect(ev.stopped).toBe(true);
+        expect(ev.immediateStopped).toBe(true);
+        expect(popover.hidden).toBe(true);
+        expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+        expect(onOpenCodex).toHaveBeenCalledTimes(1);
+        expect(onCommitAudioPreferences).toHaveBeenCalledTimes(1);
+        expect(onUiSound).not.toHaveBeenCalled();
+      }
+
+      // 2. External <input type="text"> outside mixer MUST still block [C]
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onOpenCodex.mockClear();
+      const extInput = new FakeElement('input');
+      extInput.type = 'text';
+      activeDom.host.appendChild(extInput);
+      const extEv = activeDom.dispatchWindowKey('c', { target: extInput });
+      expect(extEv.prevented).toBe(false);
+      expect(popover.hidden).toBe(false);
+      expect(onOpenCodex).not.toHaveBeenCalled();
+
+      // 3. Another visible [role="dialog"] blocks [C] even when target is slider inside mixer
+      const modal = new FakeElement('div');
+      modal.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(modal);
+      const modalEv = activeDom.dispatchWindowKey('c', { target: masterSlider });
+      expect(modalEv.prevented).toBe(false);
+      expect(onOpenCodex).not.toHaveBeenCalled();
+      modal.hidden = true;
+
+      // 4. Clicking topbar codexBtn (or child span), motionBtn, or muteBtn while mixer is open:
+      //    pointerdown closes mixer SILENTLY (zero duplicate close-click sound before button click!)
+      const codexBtn = activeDom.host.findByClass('nc-codex-btn')!;
+      const codexChildSpan = codexBtn.children[0] ?? codexBtn;
+      const motionBtn = activeDom.host.findByClass('nc-motion-btn')!;
+      const topRightButtons = activeDom.host
+        .findAll((el) => el.tagName === 'BUTTON')
+        .filter((b) => b.className === 'nc-btn');
+      const muteBtn = topRightButtons[topRightButtons.length - 1]!;
+
+      // 4a. codexBtn child span mousedown -> click
+      onUiSound.mockClear();
+      onOpenCodex.mockClear();
+      onCommitAudioPreferences.mockClear();
+      activeDom.dispatchDocumentPointerDown(codexChildSpan);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+      expect(onCommitAudioPreferences).toHaveBeenCalledTimes(1);
+      codexBtn.dispatch('click');
+      expect(onOpenCodex).toHaveBeenCalledTimes(1);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // 4b. motionBtn mousedown -> click
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onToggleMotionMode.mockClear();
+      activeDom.dispatchDocumentPointerDown(motionBtn);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+      motionBtn.dispatch('click');
+      expect(onToggleMotionMode).toHaveBeenCalledTimes(1);
+
+      // 4c. muteBtn mousedown -> click
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onToggleMute.mockClear();
+      activeDom.dispatchDocumentPointerDown(muteBtn);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+      muteBtn.dispatch('click');
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+      // 4d. Clicking empty outside space STILL plays single 'focus' close click
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      activeDom.dispatchDocumentPointerDown(activeDom.host);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+    } finally {
+      hud.destroy();
+    }
+
+    // 5. isGlobalHotkeyBlocked('m' | 'c') yields both keys while mixer is open (without muting, closing mixer, or opening codex)
+    let blockKeys = true;
+    const onBlockedMute = vi.fn();
+    const onBlockedCodex = vi.fn();
+    const blockedHud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: onBlockedMute,
+      onOpenCodex: onBlockedCodex,
+      isGlobalHotkeyBlocked: () => blockKeys,
+    });
+    try {
+      blockedHud.update(createPreviewViewModelSource('dungeon').getSnapshot(), { isPreview: false });
+      const bToggle = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const bPopover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const bSlider = bPopover.findAll((el) => el.tagName === 'INPUT')[0]!;
+      bToggle.dispatch('click');
+      expect(bPopover.hidden).toBe(false);
+
+      const mEv = activeDom.dispatchWindowKey('m', { target: bSlider });
+      const cEv = activeDom.dispatchWindowKey('c', { target: bSlider });
+      expect(mEv.prevented).toBe(false);
+      expect(cEv.prevented).toBe(false);
+      expect(bPopover.hidden).toBe(false);
+      expect(onBlockedMute).not.toHaveBeenCalled();
+      expect(onBlockedCodex).not.toHaveBeenCalled();
+
+      blockKeys = false;
+      const mAllowed = activeDom.dispatchWindowKey('m', { target: bSlider });
+      expect(mAllowed.prevented).toBe(true);
+      expect(onBlockedMute).toHaveBeenCalledTimes(1);
+      const cAllowed = activeDom.dispatchWindowKey('c', { target: bSlider });
+      expect(cAllowed.prevented).toBe(true);
+      expect(bPopover.hidden).toBe(true);
+      expect(onBlockedCodex).toHaveBeenCalledTimes(1);
+    } finally {
+      blockedHud.destroy();
     }
   });
 });

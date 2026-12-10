@@ -114,17 +114,15 @@ function isRenderableSlot(
   );
 }
 
-function hasAnyFiniteBaseStat(stats: unknown): stats is PactReplaceTargetBaseStats {
-  if (stats == null || typeof stats !== 'object' || Array.isArray(stats)) {
-    return false;
+function isBaseStatsObject(stats: unknown): stats is Partial<PactReplaceTargetBaseStats> {
+  return stats != null && typeof stats === 'object' && !Array.isArray(stats);
+}
+
+function resolveOptionalStatInt(value: unknown, min: number): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min) {
+    return null;
   }
-  const candidate = stats as Partial<PactReplaceTargetBaseStats>;
-  return (
-    (typeof candidate.maxHp === 'number' && Number.isFinite(candidate.maxHp)) ||
-    (typeof candidate.atk === 'number' && Number.isFinite(candidate.atk)) ||
-    (typeof candidate.def === 'number' && Number.isFinite(candidate.def)) ||
-    (typeof candidate.spd === 'number' && Number.isFinite(candidate.spd))
-  );
+  return Math.round(value);
 }
 
 function resolveUnitHpState(unit: UnitView): {
@@ -158,8 +156,10 @@ function drawMiniSprite(
   const target = Math.max(1, Math.round(cssSize * dpr));
   canvas.width = target;
   canvas.height = target;
-  canvas.style.width = `${cssSize}px`;
-  canvas.style.height = `${cssSize}px`;
+  if (canvas.style) {
+    canvas.style.width = `${cssSize}px`;
+    canvas.style.height = `${cssSize}px`;
+  }
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
@@ -348,6 +348,74 @@ const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
   ]),
 );
 
+const SUBTITLE_PRIMARY_PREFIX = '结契成功后将替换所选席位（失败不替换）';
+const SUBTITLE_DEFAULT_PRIMARY_LINE = `${SUBTITLE_PRIMARY_PREFIX}· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消`;
+
+interface SlotStatDisplay {
+  readonly text: string;
+  readonly title: string;
+}
+
+function formatSubtitlePrimaryLine(
+  slots: readonly PactReplaceSlotOption[],
+  isCodexOnlyRecommended: boolean,
+): string {
+  const selectableKeys: string[] = [];
+  const maxHotkeySlots = Math.min(slots.length, 3);
+  for (let displayIdx = 0; displayIdx < maxHotkeySlots; displayIdx += 1) {
+    const slot = slots[displayIdx];
+    if (!isRenderableSlot(slot) || Boolean(slot.isLivingActive)) {
+      continue;
+    }
+    selectableKeys.push(`[${displayIdx + 1}]`);
+  }
+  const confirmCue = isCodexOnlyRecommended
+    ? '[Enter]/[P] 确认仅入谱'
+    : '[Enter]/[P] 确认推荐位';
+  if (selectableKeys.length === 0) {
+    return `${SUBTITLE_PRIMARY_PREFIX}· ${confirmCue} · [Esc] 取消`;
+  }
+  return `${SUBTITLE_PRIMARY_PREFIX}· 按 ${selectableKeys.join('/')} 直选 · ${confirmCue} · [Esc] 取消`;
+}
+
+function resolveSlotStatDisplay(
+  unit: UnitView,
+  safeUnitClan: ClanId | null,
+): SlotStatDisplay | null {
+  const speciesId = typeof unit.speciesId === 'string' ? unit.speciesId.trim() : '';
+  const speciesPreview = speciesId.length > 0 ? SPECIES_PREVIEW_BY_ID.get(speciesId) : undefined;
+  const resolvedClan = safeUnitClan ?? speciesPreview?.clan;
+  const roleShort =
+    resolvedClan !== undefined &&
+    Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
+      ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
+      : '';
+  const unitSpd = resolveOptionalStatInt(unit.spd, 1);
+
+  if (speciesPreview !== undefined) {
+    const atk = safeInt(speciesPreview.atk, 1);
+    const def = safeInt(speciesPreview.def, 0);
+    const baseSpd = safeInt(speciesPreview.spd, 1);
+    const text = `基础：攻 ${atk} · 防 ${def} · 速 ${baseSpd}`;
+    const liveSpdNote =
+      unitSpd !== null && unitSpd !== baseSpd ? `（当前速 ${unitSpd}）` : '';
+    const title =
+      roleShort.length > 0
+        ? `定位：${roleShort} · 种族基础 攻 ${atk} · 防 ${def} · 速 ${baseSpd}${liveSpdNote}`
+        : `种族基础 攻 ${atk} · 防 ${def} · 速 ${baseSpd}${liveSpdNote}`;
+    return { text, title };
+  }
+
+  if (unitSpd !== null) {
+    const text = `速 ${unitSpd}`;
+    const title =
+      roleShort.length > 0 ? `定位：${roleShort} · 当前速 ${unitSpd}` : `当前速 ${unitSpd}`;
+    return { text, title };
+  }
+
+  return null;
+}
+
 const CODEX_ONLY_DEFAULT_LABEL = '[0] 仅结契入谱（保留当前三兽）';
 const CODEX_ONLY_RECOMMENDED_LABEL = '◆ 推荐仅入谱 · [0] 仅结契入谱（保留当前三兽）';
 const CODEX_ONLY_DEFAULT_TITLE =
@@ -406,7 +474,7 @@ function resolvePactReplaceRecommendation(
     safeSlots.some(
       (s) =>
         isRenderableSlot(s) &&
-        (Boolean(s.isLivingActive) || (typeof s.unit.hp === 'number' && s.unit.hp > 0)) &&
+        !resolveUnitHpState(s.unit).isFainted &&
         typeof s.unit.speciesId === 'string' &&
         s.unit.speciesId.trim() === normalizedTargetSpeciesId,
     );
@@ -495,13 +563,8 @@ export function mountPactReplaceModal(
   titleRow.appendChild(targetMetaBadge);
 
   const subtitleEl = createEl('p', 'nc-pact-replace-subtitle');
-  subtitleEl.appendChild(
-    createEl(
-      'span',
-      undefined,
-      '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
-    ),
-  );
+  const subtitlePrimaryLineEl = createEl('span', undefined, SUBTITLE_DEFAULT_PRIMARY_LINE);
+  subtitleEl.appendChild(subtitlePrimaryLineEl);
   subtitleEl.appendChild(document.createElement('br'));
   subtitleEl.appendChild(
     createEl(
@@ -521,13 +584,6 @@ export function mountPactReplaceModal(
 
   const guidanceNoteEl = createEl('p', 'nc-pact-replace-guidance', '');
   guidanceNoteEl.hidden = true;
-  guidanceNoteEl.style.margin = '0';
-  guidanceNoteEl.style.padding = '4px 9px';
-  guidanceNoteEl.style.borderRadius = 'var(--nc-radius)';
-  guidanceNoteEl.style.fontSize = 'var(--nc-fs-xs)';
-  guidanceNoteEl.style.fontWeight = '500';
-  guidanceNoteEl.style.lineHeight = '1.35';
-  guidanceNoteEl.style.color = 'var(--nc-text-primary)';
 
   const recommendNoteEl = createEl('p', 'nc-pact-replace-recommend-note', '');
   recommendNoteEl.hidden = true;
@@ -608,8 +664,13 @@ export function mountPactReplaceModal(
     guidanceNoteEl.hidden = true;
     guidanceNoteEl.textContent = '';
     delete guidanceNoteEl.dataset.guidanceTone;
+    guidanceNoteEl.classList.remove(
+      'nc-pact-replace-guidance--new-species',
+      'nc-pact-replace-guidance--general',
+    );
     recommendNoteEl.hidden = true;
     recommendNoteEl.textContent = '';
+    subtitlePrimaryLineEl.textContent = SUBTITLE_DEFAULT_PRIMARY_LINE;
     releaseRenderedCanvases();
     restoreFocus();
   }
@@ -967,21 +1028,29 @@ export function mountPactReplaceModal(
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
-    const rawBaseStats = hasAnyFiniteBaseStat(request.targetBaseStats)
+    const rawBaseStats = isBaseStatsObject(request.targetBaseStats)
       ? request.targetBaseStats
       : undefined;
-    const baseStats = rawBaseStats ?? speciesPreview;
     const statParts: string[] = [];
     if (roleShort.length > 0) {
       statParts.push(`定位：${roleShort}`);
     }
-    if (baseStats !== undefined) {
+    if (speciesPreview !== undefined) {
       statParts.push(
-        `气血 ${safeInt(baseStats.maxHp, 1, speciesPreview?.maxHp ?? 1)}`,
-        `攻 ${safeInt(baseStats.atk, 1, speciesPreview?.atk ?? 1)}`,
-        `防 ${safeInt(baseStats.def, 0, speciesPreview?.def ?? 0)}`,
-        `速 ${safeInt(baseStats.spd, 1, speciesPreview?.spd ?? 1)}`,
+        `气血 ${resolveOptionalStatInt(rawBaseStats?.maxHp, 1) ?? safeInt(speciesPreview.maxHp, 1)}`,
+        `攻 ${resolveOptionalStatInt(rawBaseStats?.atk, 1) ?? safeInt(speciesPreview.atk, 1)}`,
+        `防 ${resolveOptionalStatInt(rawBaseStats?.def, 0) ?? safeInt(speciesPreview.def, 0)}`,
+        `速 ${resolveOptionalStatInt(rawBaseStats?.spd, 1) ?? safeInt(speciesPreview.spd, 1)}`,
       );
+    } else if (rawBaseStats !== undefined) {
+      const maxHp = resolveOptionalStatInt(rawBaseStats.maxHp, 1);
+      const atk = resolveOptionalStatInt(rawBaseStats.atk, 1);
+      const def = resolveOptionalStatInt(rawBaseStats.def, 0);
+      const spd = resolveOptionalStatInt(rawBaseStats.spd, 1);
+      if (maxHp !== null) statParts.push(`气血 ${maxHp}`);
+      if (atk !== null) statParts.push(`攻 ${atk}`);
+      if (def !== null) statParts.push(`防 ${def}`);
+      if (spd !== null) statParts.push(`速 ${spd}`);
     }
     if (statParts.length > 0) {
       targetStatsText.hidden = false;
@@ -1021,6 +1090,10 @@ export function mountPactReplaceModal(
     effectiveRecommendedSlot = recommendation.effectiveRecommendedSlot;
     const isCodexOnlyRecommended = recommendation.isCodexOnlyRecommended;
     const guidanceNote = resolvePactReplaceGuidanceNote(request);
+    subtitlePrimaryLineEl.textContent = formatSubtitlePrimaryLine(
+      safeSlots,
+      isCodexOnlyRecommended,
+    );
 
     if (isCodexOnlyRecommended) {
       codexOnlyBtn.classList.add('nc-pact-replace-codex-btn--recommended');
@@ -1032,6 +1105,10 @@ export function mountPactReplaceModal(
       guidanceNoteEl.hidden = true;
       guidanceNoteEl.textContent = '';
       delete guidanceNoteEl.dataset.guidanceTone;
+      guidanceNoteEl.classList.remove(
+        'nc-pact-replace-guidance--new-species',
+        'nc-pact-replace-guidance--general',
+      );
     } else {
       codexOnlyBtn.classList.remove('nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.removeAttribute?.('aria-current');
@@ -1041,16 +1118,14 @@ export function mountPactReplaceModal(
       recommendNoteEl.textContent = '';
       guidanceNoteEl.hidden = guidanceNote.length === 0;
       guidanceNoteEl.textContent = guidanceNote;
-      if (request.targetAlreadyInCodex === false) {
-        guidanceNoteEl.dataset.guidanceTone = 'new-species';
-        guidanceNoteEl.style.background = 'rgba(16, 38, 42, 0.92)';
-        guidanceNoteEl.style.border = '1px solid var(--nc-ally-teal)';
-      } else {
-        guidanceNoteEl.dataset.guidanceTone =
-          request.targetAlreadyInCodex === true ? 'already-bound' : 'general';
-        guidanceNoteEl.style.background = 'var(--nc-ink-deep)';
-        guidanceNoteEl.style.border = '1px solid var(--nc-border-strong)';
-      }
+      const isNewSpecies = request.targetAlreadyInCodex === false;
+      guidanceNoteEl.dataset.guidanceTone = isNewSpecies
+        ? 'new-species'
+        : request.targetAlreadyInCodex === true
+          ? 'already-bound'
+          : 'general';
+      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--new-species', isNewSpecies);
+      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--general', !isNewSpecies);
     }
 
     renderedSlotButtons = [];
@@ -1086,9 +1161,12 @@ export function mountPactReplaceModal(
         btn.classList.add('nc-pact-replace-slot--fainted');
       }
 
-      // Top row: hotkey badge + state tag
+      // Top row: positional hotkey badge ([1]..[3] only; omit unreachable [4+] badges) + state tag
       const topRow = createEl('div', 'nc-pact-replace-slot-top');
-      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
+      if (displayIdx < 3) {
+        const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
+        topRow.appendChild(keyBadge);
+      }
       const isDuplicateRecommended =
         isRecommended &&
         normalizedTargetSpeciesId.length > 0 &&
@@ -1116,7 +1194,6 @@ export function mountPactReplaceModal(
         badgeEl.title = dupTip;
         btn.title = dupTip;
       }
-      topRow.appendChild(keyBadge);
       topRow.appendChild(badgeEl);
       btn.appendChild(topRow);
 
@@ -1175,10 +1252,33 @@ export function mountPactReplaceModal(
           ? 'nc-pact-replace-bar-fill nc-pact-replace-bar-fill--empty'
           : 'nc-pact-replace-bar-fill',
       );
-      barFill.style.width = `${hpPct}%`;
+      if (barFill.style) {
+        barFill.style.width = `${hpPct}%`;
+      }
       barTrack.appendChild(barFill);
       hpWrap.appendChild(barTrack);
       btn.appendChild(hpWrap);
+
+      // Symmetric species base stats line (攻/防/速) directly below HP bar for at-a-glance comparison
+      const slotStatDisplay = resolveSlotStatDisplay(unit, safeUnitClan);
+      if (slotStatDisplay !== null) {
+        const slotStatsEl = createEl(
+          'div',
+          'nc-pact-replace-slot-stats nc-num',
+          slotStatDisplay.text,
+        );
+        slotStatsEl.title = slotStatDisplay.title;
+        if (slotStatsEl.style) {
+          slotStatsEl.style.fontSize = 'var(--nc-fs-xs)';
+          slotStatsEl.style.lineHeight = '1.3';
+          slotStatsEl.style.color = 'var(--nc-text-primary)';
+          slotStatsEl.style.fontWeight = '500';
+          slotStatsEl.style.whiteSpace = 'nowrap';
+          slotStatsEl.style.overflow = 'hidden';
+          slotStatsEl.style.textOverflow = 'ellipsis';
+        }
+        btn.appendChild(slotStatsEl);
+      }
 
       // Affix pills (colorblind-safe polarity glyphs + descriptive tooltips matching hud.ts)
       const affixRow = createEl('div', 'nc-pact-replace-affixes');
@@ -1230,18 +1330,22 @@ export function mountPactReplaceModal(
       if (affixSummaryEntries.length > 0) {
         const summaryEl = createEl('div', 'nc-pact-replace-affix-summary');
         // Override CSS -webkit-box 2-line clamp so 2-affix allies render every affix on its own readable line.
-        summaryEl.style.display = 'flex';
-        summaryEl.style.flexDirection = 'column';
-        summaryEl.style.gap = '2px';
-        summaryEl.style.overflow = 'visible';
-        summaryEl.style.webkitLineClamp = 'unset';
+        if (summaryEl.style) {
+          summaryEl.style.display = 'flex';
+          summaryEl.style.flexDirection = 'column';
+          summaryEl.style.gap = '2px';
+          summaryEl.style.overflow = 'visible';
+          summaryEl.style.webkitLineClamp = 'unset';
+        }
         for (let i = 0; i < affixSummaryEntries.length; i += 1) {
           const entry = affixSummaryEntries[i];
           if (!entry) continue;
           const lineText =
             i < affixSummaryEntries.length - 1 ? `${entry.compactLine}\n` : entry.compactLine;
           const lineEl = createEl('div', 'nc-pact-replace-affix-line', lineText);
-          lineEl.style.lineHeight = '1.3';
+          if (lineEl.style) {
+            lineEl.style.lineHeight = '1.3';
+          }
           lineEl.title = entry.fullLine;
           summaryEl.appendChild(lineEl);
         }
@@ -1251,11 +1355,12 @@ export function mountPactReplaceModal(
         btn.appendChild(summaryEl);
       }
 
+      const statsAriaSuffix = slotStatDisplay !== null ? `，${slotStatDisplay.text}` : '';
       btn.setAttribute(
         'aria-label',
         isLivingActive
-          ? `席位 ${displaySlotNumber} ${safeUnitName}，当前主战不可替换`
-          : `替换席位 ${displaySlotNumber} ${safeUnitName}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}`,
+          ? `席位 ${displaySlotNumber} ${safeUnitName}，当前主战不可替换${statsAriaSuffix}`
+          : `替换席位 ${displaySlotNumber} ${safeUnitName}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${statsAriaSuffix}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}`,
       );
 
       renderedSlotButtons.push({

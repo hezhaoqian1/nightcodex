@@ -1753,6 +1753,8 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     });
 
     // 1b. Partial offCtx (has save/restore/translate/scale, omits beginPath) -> releases offCanvas & falls back to direct ctx draw
+    // Reset after 1a's 5 consecutive throws so this separate partial-offCtx probe runs against a fresh unlatched constructor.
+    disposeEmblemCaches();
     const canvasesBeforePartial = activeOffscreenStub.canvases.length;
     activeOffscreenStub.setOffscreenCtxOptions({ omitBeginPath: true });
     const partialOffDest = createMockCanvas2D();
@@ -2031,5 +2033,536 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
         Object.defineProperty(globalThis, 'document', prevDocDesc);
       }
     }
+  });
+
+  it('[R84-3] guards minimal save/restore-only and incomplete vector ctx stubs across all 5 emblem entry points without throwing, calling save/restore, or mutating cache stats', () => {
+    const requiredVectorMethods = [
+      'save',
+      'restore',
+      'translate',
+      'beginPath',
+      'moveTo',
+      'lineTo',
+      'closePath',
+      'stroke',
+      'fill',
+      'arc',
+    ] as const;
+
+    const makeStub = (
+      included: readonly string[],
+      extra?: Record<string, unknown>,
+    ): {
+      readonly ctx: CanvasRenderingContext2D;
+      readonly getSaveCalls: () => number;
+      readonly getRestoreCalls: () => number;
+    } => {
+      let saveCalls = 0;
+      let restoreCalls = 0;
+      const noop = (): void => {};
+      const obj: Record<string, unknown> = { ...(extra ?? {}) };
+      for (const method of included) {
+        if (method === 'save') {
+          obj.save = () => {
+            saveCalls += 1;
+          };
+        } else if (method === 'restore') {
+          obj.restore = () => {
+            restoreCalls += 1;
+          };
+        } else {
+          obj[method] = noop;
+        }
+      }
+      return {
+        ctx: obj as unknown as CanvasRenderingContext2D,
+        getSaveCalls: () => saveCalls,
+        getRestoreCalls: () => restoreCalls,
+      };
+    };
+
+    const callAllFive = (ctx: CanvasRenderingContext2D, bypassCache = false): void => {
+      const opts = bypassCache ? { bypassCache: true } : undefined;
+      drawClanEmblem(ctx, 'corrode', 32, 32, 24, opts);
+      drawClanEmblem(ctx, 'seal', 32, 32, 24, opts);
+      drawElementEmblem(ctx, 'fire', 32, 32, 24, opts);
+      drawRoomMarker(ctx, 'boss', 32, 32, 24, opts);
+      drawRoomMarker(ctx, 'vault', 32, 32, 24, opts);
+      drawStatusGlyph(ctx, 'shield', 32, 32, 24, opts);
+      drawRelicCategoryEmblem(ctx, 'dungeon', 32, 32, 24, opts);
+      drawRelicCategoryEmblem(ctx, 'pact', 32, 32, 24, opts);
+    };
+
+    const buildInvalidStubs = () => [
+      { label: 'save/restore only', stub: makeStub(['save', 'restore']) },
+      {
+        label: 'save/restore + drawImage only',
+        stub: makeStub(['save', 'restore'], { drawImage: () => {} }),
+      },
+      { label: 'save/restore/translate only', stub: makeStub(['save', 'restore', 'translate']) },
+      ...requiredVectorMethods.map((missing) => ({
+        label: `missing ${missing}`,
+        stub: makeStub(requiredVectorMethods.filter((m) => m !== missing)),
+      })),
+    ];
+
+    // 1. OffscreenCanvas mode (cold & bypassCache)
+    activeOffscreenStub = installOffscreenCanvasStub();
+    for (const { label, stub } of buildInvalidStubs()) {
+      expect(() => callAllFive(stub.ctx, false), `OffscreenCanvas mode (${label})`).not.toThrow();
+      expect(() => callAllFive(stub.ctx, true), `bypassCache mode (${label})`).not.toThrow();
+      expect(stub.getSaveCalls(), `saveCalls (${label})`).toBe(0);
+      expect(stub.getRestoreCalls(), `restoreCalls (${label})`).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length).toBe(0);
+    expect(getEmblemCacheStats()).toEqual({
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    });
+
+    // 2. Partial offCtx lacking a required core vector method (e.g. arc) is rejected cleanly before offCtx.save()
+    const partialOffDest = createMockCanvas2D();
+    const prevOffDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    let partialOffSaveCalls = 0;
+    let partialOffZeroed = false;
+    class PartialOffCtxCanvas {
+      private _w: number;
+      private _h: number;
+      constructor(w: number, h: number) {
+        this._w = w;
+        this._h = h;
+      }
+      get width() {
+        return this._w;
+      }
+      set width(v: number) {
+        this._w = v;
+        if (v === 0 && this._h === 0) partialOffZeroed = true;
+      }
+      get height() {
+        return this._h;
+      }
+      set height(v: number) {
+        this._h = v;
+        if (this._w === 0 && v === 0) partialOffZeroed = true;
+      }
+      getContext(type: string) {
+        if (type !== '2d') return null;
+        return {
+          save: () => {
+            partialOffSaveCalls += 1;
+          },
+          restore: () => {},
+          translate: () => {},
+          scale: () => {},
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          stroke: () => {},
+          fill: () => {},
+          // Intentionally omits required core method `arc`
+          fillRect: () => {},
+          strokeRect: () => {},
+        };
+      }
+    }
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: PartialOffCtxCanvas,
+    });
+    try {
+      expect(() => drawClanEmblem(partialOffDest.ctx, 'seal', 32, 32, 24)).not.toThrow();
+      expect(partialOffSaveCalls).toBe(0);
+      expect(partialOffZeroed).toBe(true);
+      expect(partialOffDest.paintOps.length).toBeGreaterThan(0);
+      expect(partialOffDest.drawImages.length).toBe(0);
+      expect(partialOffDest.getSaveDepth()).toBe(0);
+      expect(getEmblemCacheStats().size).toBe(0);
+    } finally {
+      if (prevOffDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffDesc);
+      }
+    }
+
+    // 3. Direct vector mode (OffscreenCanvas === null)
+    activeOffscreenStub.restore();
+    activeOffscreenStub = null;
+    const prevNullDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: null,
+    });
+    try {
+      for (const { label, stub } of buildInvalidStubs()) {
+        expect(() => callAllFive(stub.ctx), `OffscreenCanvas=null (${label})`).not.toThrow();
+        expect(stub.getSaveCalls(), `saveCalls null-offscreen (${label})`).toBe(0);
+        expect(stub.getRestoreCalls(), `restoreCalls null-offscreen (${label})`).toBe(0);
+      }
+    } finally {
+      if (prevNullDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevNullDesc);
+      }
+    }
+  });
+
+  it('[R85-7] latches degraded OffscreenCanvas constructors after consecutive init failures while allowing single transient recovery & dispose reset', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+
+    // 1) Single transient null-context failure recovers on the same constructor WITHOUT disposeEmblemCaches()
+    activeOffscreenStub.setReturnNullContext(true);
+    const transientRec = createMockCanvas2D();
+    drawClanEmblem(transientRec.ctx, 'corrode', 32, 32, 24);
+    expect(transientRec.paintOps.length).toBeGreaterThan(0);
+    expect(transientRec.drawImages.length).toBe(0);
+
+    activeOffscreenStub.setReturnNullContext(false);
+    const recoveredRec = createMockCanvas2D();
+    drawClanEmblem(recoveredRec.ctx, 'corrode', 32, 32, 24);
+    expect(recoveredRec.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 2) Permanently degraded OffscreenCanvas (null getContext) latches and stops allocating canvases
+    disposeEmblemCaches();
+    activeOffscreenStub.setReturnNullContext(true);
+    const startCanvases = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 20; i += 1) {
+      const rec = createMockCanvas2D();
+      drawElementEmblem(rec.ctx, 'fire', 32, 32, 20 + (i % 4), { color: `#${(0x304050 + i * 0x010203).toString(16).slice(0, 6)}` });
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+    const allocatedDuringBurst = activeOffscreenStub.canvases.length - startCanvases;
+    expect(allocatedDuringBurst).toBeGreaterThanOrEqual(3);
+    expect(allocatedDuringBurst).toBeLessThanOrEqual(5);
+
+    // Subsequent calls while latched allocate strictly 0 new OffscreenCanvas instances
+    const latchedCount = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 10; i += 1) {
+      const rec = createMockCanvas2D();
+      drawRoomMarker(rec.ctx, 'boss', 32, 32, 24);
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length).toBe(latchedCount);
+    expect(getEmblemCacheStats().size).toBe(0);
+
+    // 3) disposeEmblemCaches() clears the latch so a recovered constructor caches again
+    activeOffscreenStub.setReturnNullContext(false);
+    disposeEmblemCaches();
+    const afterDisposeRec = createMockCanvas2D();
+    drawStatusGlyph(afterDisposeRec.ctx, 'shield', 32, 32, 24);
+    expect(afterDisposeRec.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 4) Permanently throwing constructor also latches after bounded probes
+    disposeEmblemCaches();
+    let ctorCalls = 0;
+    const savedCtor = globalThis.OffscreenCanvas;
+    class AlwaysThrowEmblemOffscreen {
+      constructor() {
+        ctorCalls += 1;
+        throw new Error('permanently broken emblem OffscreenCanvas');
+      }
+    }
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: AlwaysThrowEmblemOffscreen,
+    });
+    try {
+      for (let i = 0; i < 15; i += 1) {
+        const rec = createMockCanvas2D();
+        expect(() => drawRelicCategoryEmblem(rec.ctx, 'combat', 32, 32, 24)).not.toThrow();
+        expect(rec.paintOps.length).toBeGreaterThan(0);
+      }
+      expect(ctorCalls).toBeGreaterThanOrEqual(3);
+      expect(ctorCalls).toBeLessThanOrEqual(5);
+    } finally {
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: savedCtor,
+      });
+    }
+  });
+
+  it('[83b670dd P1-5a] quantizes cached emblem box sizing & offscreen renderVector to canonical sizeBucket/lwBucket for call-order independence while preserving LOD boundaries and direct fallback exactness', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+
+    const runOrder = (
+      firstSize: number,
+      firstLw: number,
+      secondSize: number,
+      secondLw: number,
+    ) => {
+      disposeEmblemCaches();
+      const dest = createMockCanvas2D();
+      drawClanEmblem(dest.ctx, 'seal', 48, 56, firstSize, { lineWidth: firstLw });
+      drawClanEmblem(dest.ctx, 'seal', 48, 56, secondSize, { lineWidth: secondLw });
+      expect(dest.drawImages.length).toBe(2);
+      const first = dest.drawImages[0]!;
+      const second = dest.drawImages[1]!;
+      return {
+        sharedBitmap: first.image === second.image,
+        width: first.image.width,
+        height: first.image.height,
+        dx: first.dx,
+        dy: first.dy,
+        dw: first.dw,
+        dh: first.dh,
+        minCoord: first.image.ctxRecord.getMinPaintedCoord(),
+        maxCoord: first.image.ctxRecord.getMaxPaintedCoord(),
+        paintOps: [...first.image.ctxRecord.paintOps],
+      };
+    };
+
+    // 24.0 (lw=2.01) vs 24.2 (lw=2.04) share sizeBucket=48, lodTier=3, lwBucket=20 ->
+    // box dimensions & offscreen vector coords MUST be identical regardless of call order.
+    const orderA = runOrder(24.0, 2.01, 24.2, 2.04);
+    const orderB = runOrder(24.2, 2.04, 24.0, 2.01);
+    expect(orderA.sharedBitmap).toBe(true);
+    expect(orderB.sharedBitmap).toBe(true);
+    expect(orderB.width).toBe(orderA.width);
+    expect(orderB.height).toBe(orderA.height);
+    expect(orderB.dw).toBe(orderA.dw);
+    expect(orderB.dh).toBe(orderA.dh);
+    expect(orderB.dx).toBe(orderA.dx);
+    expect(orderB.dy).toBe(orderA.dy);
+    expect(orderB.minCoord).toBeCloseTo(orderA.minCoord, 6);
+    expect(orderB.maxCoord).toBeCloseTo(orderA.maxCoord, 6);
+    expect(orderB.paintOps).toEqual(orderA.paintOps);
+
+    // Sub-bucket quantization around lodTier boundaries preserves distinct LOD semantics:
+    // 1) 11.8 (lodTier=1, isCompact=true) vs 11.9 (lodTier=1) share key & stay identical across order,
+    //    and remain strictly distinct from 12.0 (lodTier=2, isCompact=false).
+    const runRoomOrder = (a: number, b: number) => {
+      disposeEmblemCaches();
+      const dest = createMockCanvas2D();
+      drawRoomMarker(dest.ctx, 'vault', 32, 32, a);
+      drawRoomMarker(dest.ctx, 'vault', 32, 32, b);
+      const first = dest.drawImages[0]!;
+      const second = dest.drawImages[1]!;
+      return {
+        sharedBitmap: first.image === second.image,
+        width: first.image.width,
+        dw: first.dw,
+        minCoord: first.image.ctxRecord.getMinPaintedCoord(),
+        maxCoord: first.image.ctxRecord.getMaxPaintedCoord(),
+      };
+    };
+    const compactA = runRoomOrder(11.8, 11.9);
+    const compactB = runRoomOrder(11.9, 11.8);
+    expect(compactA.sharedBitmap).toBe(true);
+    expect(compactB.sharedBitmap).toBe(true);
+    expect(compactB.width).toBe(compactA.width);
+    expect(compactB.dw).toBe(compactA.dw);
+    expect(compactB.minCoord).toBeCloseTo(compactA.minCoord, 6);
+    expect(compactB.maxCoord).toBeCloseTo(compactA.maxCoord, 6);
+
+    // 2) 18.55 (lodTier=2, r<7.8 -> 1 stroke on water) vs 18.6 (lodTier=3, r>=7.8 -> 2 strokes on water)
+    //    both round to sizeBucket=37; canonical renderSize clamp keeps lodTier=2 at 18.5 and lodTier=3 at 19.
+    disposeEmblemCaches();
+    const waterDest = createMockCanvas2D();
+    drawElementEmblem(waterDest.ctx, 'water', 32, 32, 18.55);
+    drawElementEmblem(waterDest.ctx, 'water', 32, 32, 18.6);
+    expect(waterDest.drawImages[0]!.image).not.toBe(waterDest.drawImages[1]!.image);
+    const waterLowStrokes = waterDest.drawImages[0]!.image.ctxRecord.paintOps.filter(
+      (op) => op === 'stroke',
+    ).length;
+    const waterHighStrokes = waterDest.drawImages[1]!.image.ctxRecord.paintOps.filter(
+      (op) => op === 'stroke',
+    ).length;
+    expect(waterLowStrokes).toBe(1);
+    expect(waterHighStrokes).toBe(2);
+
+    // 3) 7.8 (lodTier=0) vs 8.0 (lodTier=1) remain distinct and stay within [0, width]
+    disposeEmblemCaches();
+    const tinyDest = createMockCanvas2D();
+    drawRoomMarker(tinyDest.ctx, 'entrance', 32, 32, 7.8);
+    drawRoomMarker(tinyDest.ctx, 'entrance', 32, 32, 8.0);
+    expect(tinyDest.drawImages[0]!.image).not.toBe(tinyDest.drawImages[1]!.image);
+    expect(tinyDest.drawImages[0]!.image.ctxRecord.getMinPaintedCoord()).toBeGreaterThanOrEqual(0);
+    expect(tinyDest.drawImages[0]!.image.ctxRecord.getMaxPaintedCoord()).toBeLessThanOrEqual(
+      tinyDest.drawImages[0]!.image.width,
+    );
+
+    // 4) Direct fallback (bypassCache: true) still uses caller's exact unquantized size and lineWidth
+    const directA = createMockCanvas2D();
+    const directB = createMockCanvas2D();
+    drawClanEmblem(directA.ctx, 'corrode', 40, 40, 24.0, { lineWidth: 2.01, bypassCache: true });
+    drawClanEmblem(directB.ctx, 'corrode', 40, 40, 24.2, { lineWidth: 2.04, bypassCache: true });
+    expect(directA.drawImages.length).toBe(0);
+    expect(directB.drawImages.length).toBe(0);
+    expect(directB.getMaxPaintedCoord()).toBeGreaterThan(directA.getMaxPaintedCoord());
+  });
+
+  it('[e72b-P1-3] latches OffscreenCanvas circuit breaker after 5 consecutive renderVector or drawImage failures while preserving 1-4 transient failure recovery and dispose reset', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+
+    // 1) 4 consecutive renderVector(offCtx) throws still recover on call 5 WITHOUT disposeEmblemCaches(), resetting failure count
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
+    for (let i = 0; i < 4; i += 1) {
+      const rec = createMockCanvas2D();
+      expect(() => drawClanEmblem(rec.ctx, 'corrode', 32, 32, 24)).not.toThrow();
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length).toBe(4);
+    for (const c of activeOffscreenStub.canvases) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+    expect(getEmblemCacheStats().size).toBe(0);
+
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    const recoveredAfterRender = createMockCanvas2D();
+    drawClanEmblem(recoveredAfterRender.ctx, 'corrode', 32, 32, 24);
+    expect(recoveredAfterRender.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // Confirm failure counter reset on success: another 4 transient throws + recovery still succeeds without disposeEmblemCaches()
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
+    for (let i = 0; i < 4; i += 1) {
+      const rec = createMockCanvas2D();
+      drawElementEmblem(rec.ctx, 'fire', 32, 32, 24);
+      expect(rec.drawImages.length).toBe(0);
+    }
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    const recoveredSecondWave = createMockCanvas2D();
+    drawElementEmblem(recoveredSecondWave.ctx, 'fire', 32, 32, 24);
+    expect(recoveredSecondWave.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(2);
+
+    // 2) 5 consecutive renderVector(offCtx) throws latch circuit breaker -> frames 6..20 allocate strictly 0 OffscreenCanvas instances
+    disposeEmblemCaches();
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
+    const startRenderBurst = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 20; i += 1) {
+      const rec = createMockCanvas2D();
+      expect(() =>
+        drawElementEmblem(rec.ctx, 'metal', 32, 32, 20 + (i % 4), {
+          color: `#${(0x314159 + i * 0x010101).toString(16).slice(0, 6)}`,
+        }),
+      ).not.toThrow();
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+    const renderBurstAllocations = activeOffscreenStub.canvases.length - startRenderBurst;
+    expect(renderBurstAllocations).toBe(5);
+    for (let i = startRenderBurst; i < activeOffscreenStub.canvases.length; i += 1) {
+      expect(activeOffscreenStub.canvases[i]!.width).toBe(0);
+      expect(activeOffscreenStub.canvases[i]!.height).toBe(0);
+    }
+    expect(getEmblemCacheStats().size).toBe(0);
+
+    // Even if offCtx recovers, latched constructor allocates 0 canvases until disposeEmblemCaches()
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    const latchedRenderCount = activeOffscreenStub.canvases.length;
+    const stillLatchedRec = createMockCanvas2D();
+    drawRoomMarker(stillLatchedRec.ctx, 'boss', 32, 32, 24);
+    expect(stillLatchedRec.drawImages.length).toBe(0);
+    expect(stillLatchedRec.paintOps.length).toBeGreaterThan(0);
+    expect(activeOffscreenStub.canvases.length).toBe(latchedRenderCount);
+
+    disposeEmblemCaches();
+    const unlatchedAfterRender = createMockCanvas2D();
+    drawRoomMarker(unlatchedAfterRender.ctx, 'boss', 32, 32, 24);
+    expect(unlatchedAfterRender.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 3) 4 consecutive ctx.drawImage throws on cache miss recover on call 5 WITHOUT disposeEmblemCaches()
+    disposeEmblemCaches();
+    const startDrawImageTransient = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 4; i += 1) {
+      const badBlit = createMockCanvas2D({ throwOnDrawImage: true });
+      expect(() => drawStatusGlyph(badBlit.ctx, 'shield', 32, 32, 24)).not.toThrow();
+      expect(badBlit.paintOps.length).toBeGreaterThan(0);
+      expect(badBlit.drawImages.length).toBe(0);
+      expect(badBlit.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length - startDrawImageTransient).toBe(4);
+
+    const healthyAfterBlitFault = createMockCanvas2D();
+    drawStatusGlyph(healthyAfterBlitFault.ctx, 'shield', 32, 32, 24);
+    expect(healthyAfterBlitFault.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 4) 5 consecutive ctx.drawImage throws on cache miss latch circuit breaker -> frames 6..20 allocate strictly 0 OffscreenCanvas instances
+    disposeEmblemCaches();
+    const startDrawImageBurst = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 20; i += 1) {
+      const badBlit = createMockCanvas2D({ throwOnDrawImage: true });
+      expect(() =>
+        drawRelicCategoryEmblem(badBlit.ctx, 'combat', 32, 32, 20 + (i % 4), {
+          color: `#${(0x415161 + i * 0x010101).toString(16).slice(0, 6)}`,
+        }),
+      ).not.toThrow();
+      expect(badBlit.paintOps.length).toBeGreaterThan(0);
+      expect(badBlit.drawImages.length).toBe(0);
+      expect(badBlit.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length - startDrawImageBurst).toBe(5);
+    for (let i = startDrawImageBurst; i < activeOffscreenStub.canvases.length; i += 1) {
+      expect(activeOffscreenStub.canvases[i]!.width).toBe(0);
+      expect(activeOffscreenStub.canvases[i]!.height).toBe(0);
+    }
+    expect(getEmblemCacheStats().size).toBe(0);
+
+    // While latched, even a healthy ctx performs 0 OffscreenCanvas allocations until disposeEmblemCaches()
+    const latchedBlitCount = activeOffscreenStub.canvases.length;
+    const healthyWhileLatched = createMockCanvas2D();
+    drawClanEmblem(healthyWhileLatched.ctx, 'seal', 32, 32, 24);
+    expect(healthyWhileLatched.drawImages.length).toBe(0);
+    expect(healthyWhileLatched.paintOps.length).toBeGreaterThan(0);
+    expect(activeOffscreenStub.canvases.length).toBe(latchedBlitCount);
+
+    disposeEmblemCaches();
+    const unlatchedAfterBlit = createMockCanvas2D();
+    drawClanEmblem(unlatchedAfterBlit.ctx, 'seal', 32, 32, 24);
+    expect(unlatchedAfterBlit.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 5) Mixed consecutive failures (2 null getContext + 2 renderVector throws + 1 drawImage throw = 5) latch without premature reset before renderVector/drawImage
+    disposeEmblemCaches();
+    const startMixed = activeOffscreenStub.canvases.length;
+    activeOffscreenStub.setReturnNullContext(true);
+    for (let i = 0; i < 2; i += 1) {
+      drawClanEmblem(createMockCanvas2D().ctx, 'echo', 32, 32, 24);
+    }
+    activeOffscreenStub.setReturnNullContext(false);
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
+    for (let i = 0; i < 2; i += 1) {
+      drawClanEmblem(createMockCanvas2D().ctx, 'echo', 32, 32, 24);
+    }
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    drawClanEmblem(createMockCanvas2D({ throwOnDrawImage: true }).ctx, 'echo', 32, 32, 24);
+    expect(activeOffscreenStub.canvases.length - startMixed).toBe(5);
+
+    // Frame 6 on healthy ctx must see the latched breaker (0 allocations) until disposeEmblemCaches()
+    const afterMixedCount = activeOffscreenStub.canvases.length;
+    const healthyAfterMixed = createMockCanvas2D();
+    drawClanEmblem(healthyAfterMixed.ctx, 'echo', 32, 32, 24);
+    expect(healthyAfterMixed.drawImages.length).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(afterMixedCount);
+
+    disposeEmblemCaches();
+    const recoveredAfterMixed = createMockCanvas2D();
+    drawClanEmblem(recoveredAfterMixed.ctx, 'echo', 32, 32, 24);
+    expect(recoveredAfterMixed.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
   });
 });

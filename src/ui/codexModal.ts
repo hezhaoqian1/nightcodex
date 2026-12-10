@@ -393,6 +393,72 @@ function safeInt(value: number, min = 0, fallback = min): number {
   return Math.max(min, Math.round(value));
 }
 
+const DETAIL_SIG_FIELD = '\u001f';
+const DETAIL_SIG_RECORD = '\u001e';
+
+function isNodeLike(value: unknown): value is Node {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof Node === 'function') {
+    return value instanceof Node;
+  }
+  const candidate = value as { readonly nodeType?: unknown; readonly tagName?: unknown };
+  return typeof candidate.nodeType === 'number' || typeof candidate.tagName === 'string';
+}
+
+function isElementLike(value: unknown): value is Element {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof Element === 'function') {
+    return value instanceof Element;
+  }
+  const candidate = value as { readonly tagName?: unknown; readonly closest?: unknown };
+  return typeof candidate.tagName === 'string' && typeof candidate.closest === 'function';
+}
+
+function isHtmlElementLike(value: unknown): value is HTMLElement {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof HTMLElement === 'function') {
+    return value instanceof HTMLElement;
+  }
+  const candidate = value as { readonly tagName?: unknown };
+  return typeof candidate.tagName === 'string';
+}
+
+function isButtonElementLike(value: unknown): value is HTMLButtonElement {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  if (typeof HTMLButtonElement === 'function') {
+    return value instanceof HTMLButtonElement;
+  }
+  const candidate = value as { readonly tagName?: unknown; readonly dataset?: unknown };
+  return (
+    typeof candidate.tagName === 'string' &&
+    candidate.tagName.toUpperCase() === 'BUTTON' &&
+    candidate.dataset !== null &&
+    typeof candidate.dataset === 'object'
+  );
+}
+
+function mountEmblemCanvasBeforeLabel(
+  tagEl: HTMLSpanElement,
+  canvas: HTMLCanvasElement,
+  labelEl: HTMLSpanElement,
+): void {
+  if (typeof tagEl.insertBefore === 'function') {
+    tagEl.insertBefore(canvas, labelEl);
+  } else if (typeof tagEl.replaceChildren === 'function') {
+    tagEl.replaceChildren(canvas, labelEl);
+  } else {
+    tagEl.appendChild(canvas);
+  }
+}
+
 let nextCodexInstanceId = 1;
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
@@ -498,6 +564,7 @@ export function mountCodexModal(
   let cachedCardGeometry: CachedCardGeometry[] | null = null;
   let cachedCardGeometrySource: readonly HTMLButtonElement[] | null = null;
   let detailCanvases: HTMLCanvasElement[] = [];
+  let lastDetailRenderSignature = '';
 
   function invalidateCardGeometryCache(): void {
     cachedCardGeometry = null;
@@ -508,9 +575,13 @@ export function mountCodexModal(
     readonly key: string;
     readonly button: HTMLButtonElement;
     readonly portraitCanvas: HTMLCanvasElement;
-    readonly clanCanvas: HTMLCanvasElement;
-    readonly elCanvas: HTMLCanvasElement;
-    readonly canvases: readonly HTMLCanvasElement[];
+    readonly clanTagEl: HTMLSpanElement;
+    readonly clanLabelEl: HTMLSpanElement;
+    readonly elTagEl: HTMLSpanElement;
+    readonly elLabelEl: HTMLSpanElement;
+    clanCanvas: HTMLCanvasElement | null;
+    elCanvas: HTMLCanvasElement | null;
+    readonly canvases: HTMLCanvasElement[];
     entry: CodexEntryView;
     revealed: boolean;
     portraitDrawn: boolean;
@@ -557,6 +628,26 @@ export function mountCodexModal(
 
   function paintCachedCardCanvases(cached: CachedCodexCard): void {
     cached.portraitDrawn = true;
+    if (cached.clanCanvas === null) {
+      const clanCanvas = createEl('canvas', 'nc-canvas-icon');
+      clanCanvas.width = 0;
+      clanCanvas.height = 0;
+      clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+      clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+      mountEmblemCanvasBeforeLabel(cached.clanTagEl, clanCanvas, cached.clanLabelEl);
+      cached.clanCanvas = clanCanvas;
+      cached.canvases.push(clanCanvas);
+    }
+    if (cached.elCanvas === null) {
+      const elCanvas = createEl('canvas', 'nc-canvas-icon');
+      elCanvas.width = 0;
+      elCanvas.height = 0;
+      elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+      elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+      mountEmblemCanvasBeforeLabel(cached.elTagEl, elCanvas, cached.elLabelEl);
+      cached.elCanvas = elCanvas;
+      cached.canvases.push(elCanvas);
+    }
     drawEntryCreature(cached.portraitCanvas, cached.entry, SPRITE_SIZES.card);
     const safeClan = resolveSafeClanId(cached.entry.clan);
     const clanCtx = prepareCanvas(cached.clanCanvas, SPRITE_SIZES.emblemSmall);
@@ -1072,7 +1163,71 @@ export function mountCodexModal(
     queueDetailScrollCue();
   };
 
+  function computeDetailRenderSignature(entry: CodexEntryView | null): string {
+    if (!entry) {
+      return '__EMPTY__';
+    }
+    const boundCount = safeInt(entry.boundCount, 0);
+    const revealed = entry.discovered || boundCount > 0;
+    const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
+    const dpr = getHiDpiRatio();
+    const baseStatsSig =
+      entry.baseStats != null &&
+      typeof entry.baseStats === 'object' &&
+      !Array.isArray(entry.baseStats)
+        ? `${safeInt(entry.baseStats.maxHp, 1)}/${safeInt(entry.baseStats.atk, 1)}/${safeInt(entry.baseStats.def, 0)}/${safeInt(entry.baseStats.spd, 1)}`
+        : '';
+    const skillsSig = Array.isArray(entry.skills)
+      ? entry.skills
+          .filter((sk): sk is NonNullable<CodexEntryView['skills']>[number] => sk != null)
+          .map(
+            (sk) =>
+              `${sk.id}${DETAIL_SIG_FIELD}${sk.name}${DETAIL_SIG_FIELD}${sk.trigger}${DETAIL_SIG_FIELD}${sk.rowTarget ?? ''}${DETAIL_SIG_FIELD}${sk.costTag ?? ''}${DETAIL_SIG_FIELD}${typeof sk.description === 'string' ? sk.description : ''}`,
+          )
+          .join(DETAIL_SIG_RECORD)
+      : '';
+    const affixesSig = Array.isArray(entry.signatureAffixes)
+      ? entry.signatureAffixes
+          .filter(
+            (
+              a: CodexEntryView['signatureAffixes'][number],
+            ): a is CodexEntryView['signatureAffixes'][number] => a != null,
+          )
+          .map(
+            (a) =>
+              `${a.id}${DETAIL_SIG_FIELD}${a.name}${DETAIL_SIG_FIELD}${a.polarity}${DETAIL_SIG_FIELD}${a.summary}`,
+          )
+          .join(DETAIL_SIG_RECORD)
+      : '';
+    return [
+      entry.speciesId,
+      revealed ? '1' : '0',
+      entry.discovered ? '1' : '0',
+      String(boundCount),
+      isSkipped ? '1' : '0',
+      String(dpr),
+      typeof entry.name === 'string' ? entry.name : '',
+      String(entry.clan ?? ''),
+      String(entry.element ?? ''),
+      String(entry.rarity ?? ''),
+      typeof entry.habitatLabel === 'string' ? entry.habitatLabel : '',
+      typeof entry.bondHint === 'string' ? entry.bondHint : '',
+      typeof entry.weaknessNote === 'string' ? entry.weaknessNote : '',
+      typeof entry.playstyleTip === 'string' ? entry.playstyleTip : '',
+      typeof entry.lore === 'string' ? entry.lore : '',
+      baseStatsSig,
+      skillsSig,
+      affixesSig,
+    ].join(DETAIL_SIG_FIELD);
+  }
+
   function renderDetailPanel(entry: CodexEntryView | null): void {
+    const nextDetailSig = computeDetailRenderSignature(entry);
+    if (nextDetailSig === lastDetailRenderSignature && (detailPane.children?.length ?? 0) > 0) {
+      return;
+    }
+    lastDetailRenderSignature = nextDetailSig;
+
     lastSkillCardEl = null;
     releaseCanvases(detailCanvases);
     detailCanvases = [];
@@ -1631,26 +1786,34 @@ export function mountCodexModal(
     // Name
     card.appendChild(createEl('span', 'nc-codex-card-name', displayName));
 
-    // 16px Clan & Element emblems
+    // 16px Clan & Element emblems (deferred cards mount emblem <canvas> lazily in paintCachedCardCanvases)
     const metaRow = createEl('div', 'nc-codex-card-meta');
 
     const clanTag = createEl('span', 'nc-emblem-tag');
-    const clanCanvas = createEl('canvas', 'nc-canvas-icon');
-    clanCanvas.width = 0;
-    clanCanvas.height = 0;
-    clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-    clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
-    clanTag.appendChild(clanCanvas);
-    clanTag.appendChild(createEl('span', undefined, cardClanMeta.short));
+    const clanLabel = createEl('span', undefined, cardClanMeta.short);
+    let clanCanvas: HTMLCanvasElement | null = null;
+    if (drawPortraitSync) {
+      clanCanvas = createEl('canvas', 'nc-canvas-icon');
+      clanCanvas.width = 0;
+      clanCanvas.height = 0;
+      clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+      clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+      clanTag.appendChild(clanCanvas);
+    }
+    clanTag.appendChild(clanLabel);
 
     const elTag = createEl('span', 'nc-emblem-tag');
-    const elCanvas = createEl('canvas', 'nc-canvas-icon');
-    elCanvas.width = 0;
-    elCanvas.height = 0;
-    elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-    elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
-    elTag.appendChild(elCanvas);
-    elTag.appendChild(createEl('span', undefined, cardElementLabel));
+    const elLabel = createEl('span', undefined, cardElementLabel);
+    let elCanvas: HTMLCanvasElement | null = null;
+    if (drawPortraitSync) {
+      elCanvas = createEl('canvas', 'nc-canvas-icon');
+      elCanvas.width = 0;
+      elCanvas.height = 0;
+      elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+      elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+      elTag.appendChild(elCanvas);
+    }
+    elTag.appendChild(elLabel);
 
     metaRow.appendChild(clanTag);
     metaRow.appendChild(elTag);
@@ -1679,14 +1842,25 @@ export function mountCodexModal(
     if (cached) {
       releaseCanvases(cached.canvases);
     }
+    const cardCanvases: HTMLCanvasElement[] = [creatureCanvas];
+    if (clanCanvas !== null) {
+      cardCanvases.push(clanCanvas);
+    }
+    if (elCanvas !== null) {
+      cardCanvases.push(elCanvas);
+    }
     const nextCached: CachedCodexCard = {
       speciesId: entry.speciesId,
       key: cacheKey,
       button: card,
       portraitCanvas: creatureCanvas,
+      clanTagEl: clanTag,
+      clanLabelEl: clanLabel,
+      elTagEl: elTag,
+      elLabelEl: elLabel,
       clanCanvas,
       elCanvas,
-      canvases: [creatureCanvas, clanCanvas, elCanvas],
+      canvases: cardCanvases,
       entry,
       revealed,
       portraitDrawn: false,
@@ -1721,7 +1895,8 @@ export function mountCodexModal(
     }
 
     const activeCardSpeciesId =
-      document.activeElement instanceof HTMLButtonElement &&
+      isButtonElementLike(document.activeElement) &&
+      typeof gridContainer.contains === 'function' &&
       gridContainer.contains(document.activeElement)
         ? (document.activeElement.dataset.speciesId ?? null)
         : null;
@@ -1969,7 +2144,7 @@ export function mountCodexModal(
       const cardToRefocus = renderedCardButtons.find(
         (card) => card.dataset.speciesId === activeCardSpeciesId,
       );
-      cardToRefocus?.focus();
+      cardToRefocus?.focus?.();
     }
 
     if (pendingPortraitQueue.length > 0) {
@@ -1983,11 +2158,11 @@ export function mountCodexModal(
   // Event Delegation & Keyboard Handling
   // =========================================================================
   const onFilterClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element)) {
+    if (!isElementLike(event.target)) {
       return;
     }
     const btn = event.target.closest('button[data-filter-kind]');
-    if (!(btn instanceof HTMLButtonElement)) {
+    if (!isButtonElementLike(btn)) {
       return;
     }
     const kind = btn.dataset.filterKind;
@@ -2044,16 +2219,16 @@ export function mountCodexModal(
     }
     setSearchQuery('');
     renderCodexView();
-    searchInput.focus();
+    searchInput.focus?.();
     options?.onUiSound?.('focus');
   };
 
   const onDetailClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element)) {
+    if (!isElementLike(event.target)) {
       return;
     }
     const btn = event.target.closest('button[data-skip-species-id]');
-    if (!(btn instanceof HTMLButtonElement)) {
+    if (!isButtonElementLike(btn)) {
       return;
     }
     const spId = btn.dataset.skipSpeciesId?.trim() ?? '';
@@ -2070,20 +2245,20 @@ export function mountCodexModal(
     }
     renderCodexView();
     const replacementSkipBtn = detailPane.querySelector?.('button[data-skip-species-id]');
-    if (replacementSkipBtn instanceof HTMLButtonElement) {
-      replacementSkipBtn.focus();
+    if (isButtonElementLike(replacementSkipBtn)) {
+      replacementSkipBtn.focus?.();
     } else {
-      closeBtn.focus();
+      closeBtn.focus?.();
     }
     options?.onUiSound?.('confirm');
   };
 
   const onGridClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element)) {
+    if (!isElementLike(event.target)) {
       return;
     }
     const resetBtn = event.target.closest('button[data-reset-filters]');
-    if (resetBtn instanceof HTMLButtonElement) {
+    if (isButtonElementLike(resetBtn)) {
       floorFilter = 'all';
       clanFilter = 'all';
       elementFilter = 'all';
@@ -2092,23 +2267,23 @@ export function mountCodexModal(
       setSearchQuery('');
       renderCodexView();
       const focusTarget = renderedCardButtons[0] ?? searchInput;
-      focusTarget.focus();
+      focusTarget.focus?.();
       options?.onUiSound?.('focus');
       return;
     }
     const toggleBtn = event.target.closest('button[data-toggle-undiscovered]');
-    if (toggleBtn instanceof HTMLButtonElement) {
+    if (isButtonElementLike(toggleBtn)) {
       undiscoveredCollapsed = !undiscoveredCollapsed;
       renderCodexView();
       const replacementToggle = gridContainer.querySelector?.('button[data-toggle-undiscovered]');
-      if (replacementToggle instanceof HTMLButtonElement) {
-        replacementToggle.focus();
+      if (isButtonElementLike(replacementToggle)) {
+        replacementToggle.focus?.();
       }
       options?.onUiSound?.('focus');
       return;
     }
     const card = event.target.closest('button[data-species-id]');
-    if (!(card instanceof HTMLButtonElement)) {
+    if (!isButtonElementLike(card)) {
       return;
     }
     const speciesId = card.dataset.speciesId ?? null;
@@ -2275,7 +2450,7 @@ export function mountCodexModal(
     if (target === searchInput) {
       return true;
     }
-    if (!(target instanceof HTMLElement)) {
+    if (!isHtmlElementLike(target)) {
       return false;
     }
     const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
@@ -2303,11 +2478,11 @@ export function mountCodexModal(
         renderCodexView();
         if (
           prevActive === searchClearBtn ||
-          (prevActive instanceof Node &&
-            (!modal.contains(prevActive) ||
-              (prevActive instanceof HTMLElement && prevActive.hidden)))
+          (isNodeLike(prevActive) &&
+            ((typeof modal.contains === 'function' && !modal.contains(prevActive)) ||
+              (isHtmlElementLike(prevActive) && prevActive.hidden)))
         ) {
-          searchInput.focus();
+          searchInput.focus?.();
         }
         options?.onUiSound?.('focus');
         return;
@@ -2329,7 +2504,7 @@ export function mountCodexModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      searchInput.focus();
+      searchInput.focus?.();
       searchInput.select?.();
       return;
     }
@@ -2349,12 +2524,17 @@ export function mountCodexModal(
       if (isEditableElement(activeEl) || isEditableElement(event.target)) {
         return;
       }
-      if (activeEl instanceof Node && detailPane.contains(activeEl)) {
+      if (
+        isNodeLike(activeEl) &&
+        typeof detailPane.contains === 'function' &&
+        detailPane.contains(activeEl)
+      ) {
         return;
       }
       if (
         (event.key === 'Home' || event.key === 'End') &&
-        activeEl instanceof Node &&
+        isNodeLike(activeEl) &&
+        typeof filterBar.contains === 'function' &&
         filterBar.contains(activeEl)
       ) {
         return;
@@ -2384,7 +2564,7 @@ export function mountCodexModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        modal.focus();
+        modal.focus?.();
         return;
       }
       const first = focusables[0];
@@ -2393,13 +2573,14 @@ export function mountCodexModal(
         return;
       }
       const active = document.activeElement;
-      const insideModal = active instanceof Node && modal.contains(active);
+      const insideModal =
+        isNodeLike(active) && typeof modal.contains === 'function' && modal.contains(active);
       if (event.shiftKey) {
         if (!insideModal || active === first || active === modal) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          last.focus?.();
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -2408,7 +2589,7 @@ export function mountCodexModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        first.focus?.();
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -2462,7 +2643,10 @@ export function mountCodexModal(
             .join(',')
         : '';
       const floorsSig = Array.isArray(e.floors) ? e.floors.join(',') : '';
-      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}`;
+      const nameSig = typeof e.name === 'string' ? e.name : '';
+      const minFloorSig =
+        typeof e.minFloor === 'number' && Number.isFinite(e.minFloor) ? String(e.minFloor) : '';
+      sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}:${nameSig}:${minFloorSig}`;
     }
     return sig;
   }
@@ -2501,6 +2685,7 @@ export function mountCodexModal(
     }
     detailPane.replaceChildren();
     gridContainer.replaceChildren();
+    lastDetailRenderSignature = '';
     lastCodexSignature = '';
     currentCodex = null;
   }
@@ -2533,8 +2718,9 @@ export function mountCodexModal(
     const codexChanged = pruned || nextSig !== lastCodexSignature;
     currentCodex = codex;
     if (wasClosed) {
-      previouslyFocused =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      previouslyFocused = isHtmlElementLike(document.activeElement)
+        ? document.activeElement
+        : null;
       openState = true;
       backdrop.hidden = false;
       invalidateCardGeometryCache();
@@ -2547,9 +2733,11 @@ export function mountCodexModal(
       scheduleDetailScrollCue();
     }
     const focusInsideModal =
-      document.activeElement instanceof Node && modal.contains(document.activeElement);
+      isNodeLike(document.activeElement) &&
+      typeof modal.contains === 'function' &&
+      modal.contains(document.activeElement);
     if (wasClosed || !focusInsideModal) {
-      closeBtn.focus();
+      closeBtn.focus?.();
     }
   }
 
@@ -2582,7 +2770,7 @@ export function mountCodexModal(
     cancelDetailScrollRaf();
     backdrop.hidden = true;
     if (previouslyFocused && previouslyFocused.isConnected) {
-      previouslyFocused.focus();
+      previouslyFocused.focus?.();
     }
     previouslyFocused = null;
     scheduleClosedRelease();
@@ -2625,6 +2813,7 @@ export function mountCodexModal(
     renderedCardButtons = [];
     invalidateCardGeometryCache();
     lastSkillCardEl = null;
+    lastDetailRenderSignature = '';
     detailPane.replaceChildren();
     gridContainer.replaceChildren();
     backdrop.remove();

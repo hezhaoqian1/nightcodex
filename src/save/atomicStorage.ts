@@ -57,6 +57,20 @@ export interface AtomicStorageLike {
   removeItem(key: string): void;
 }
 
+function isAtomicStorageLike(candidate: unknown): candidate is AtomicStorageLike {
+  try {
+    return (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      typeof (candidate as AtomicStorageLike).getItem === 'function' &&
+      typeof (candidate as AtomicStorageLike).setItem === 'function' &&
+      typeof (candidate as AtomicStorageLike).removeItem === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function getBackupStorageKey(primaryKey: string): string {
   return `${primaryKey}${BACKUP_KEY_SUFFIX}`;
 }
@@ -249,16 +263,18 @@ function isPrimaryPayloadTorn(
   if (nowVal === preExisting || nowVal === nextPayload) {
     return false;
   }
-  const nowBlank =
-    nowVal === null ||
-    nowVal.length === 0 ||
-    (nowVal.length <= MAX_BASIC_JSON_OBJECT_CHARS && nowVal.trim().length === 0);
-  if (nowBlank) {
-    return (
-      preExisting !== null &&
-      preExisting.length > 0 &&
-      (preExisting.length > MAX_BASIC_JSON_OBJECT_CHARS || preExisting.trim().length > 0)
-    );
+  const preExistingNonEmpty =
+    preExisting !== null &&
+    preExisting.length > 0 &&
+    (preExisting.length > MAX_BASIC_JSON_OBJECT_CHARS || preExisting.trim().length > 0);
+  if (nowVal === null || nowVal.length === 0) {
+    return preExistingNonEmpty;
+  }
+  if (nowVal.length > MAX_BASIC_JSON_OBJECT_CHARS) {
+    return true;
+  }
+  if (nowVal.trim().length === 0) {
+    return preExistingNonEmpty;
   }
   const validator = validateExisting ?? isBasicValidJsonObjectPayload;
   return !safeCallValidator(validator, nowVal);
@@ -301,8 +317,19 @@ export type AtomicWriteResult =
     };
 
 export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): AtomicWriteResult {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return {
+      ok: false,
+      reason: 'unavailable',
+      preservedExistingPrimary: false,
+    };
+  }
   const { storage, primaryKey, nextPayload, validateExistingPrimary } = options;
-  if (storage === null || storage === undefined || !isValidStorageKey(primaryKey)) {
+  if (
+    !isAtomicStorageLike(storage) ||
+    !isValidStorageKey(primaryKey) ||
+    typeof nextPayload !== 'string'
+  ) {
     return {
       ok: false,
       reason: 'unavailable',
@@ -316,14 +343,16 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
 
   const existingRead = safeGetStorageItem(storage, primaryKey);
   const existingPrimary = existingRead.ok ? existingRead.value : null;
-  const hasNonEmptyExisting =
-    existingPrimary !== null &&
-    existingPrimary.length > 0 &&
-    (existingPrimary.length > MAX_BASIC_JSON_OBJECT_CHARS || existingPrimary.trim().length > 0);
 
   // Contract #1: First write into an empty slot MUST NOT create `.bak`.
+  // Enforce size cap BEFORE `.trim()` and validator invocation so oversized whitespace
+  // bombs cannot trigger expensive trims or rotate into `.bak`.
   const existingPrimaryValid =
-    hasNonEmptyExisting && safeCallValidator(effectiveValidator, existingPrimary);
+    existingPrimary !== null &&
+    existingPrimary.length > 0 &&
+    existingPrimary.length <= MAX_BASIC_JSON_OBJECT_CHARS &&
+    existingPrimary.trim().length > 0 &&
+    safeCallValidator(effectiveValidator, existingPrimary);
 
   // Contract #2: Rotate ONLY when overwriting a distinct valid primary payload.
   // Never rotate an invalid/corrupted primary over an older valid `.bak`.
@@ -344,7 +373,7 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
   // vs was mutated/torn before throwing.
   const afterFailPrimaryRead = safeGetStorageItem(storage, primaryKey);
   const primaryStillIntact =
-    hasNonEmptyExisting &&
+    existingPrimaryValid &&
     afterFailPrimaryRead.ok &&
     afterFailPrimaryRead.value === existingPrimary;
 
@@ -358,7 +387,12 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
     const backupRead = safeGetStorageItem(storage, backupKey);
     const backupExists = backupRead.ok && backupRead.value !== null;
     if (backupExists) {
-      const backupIsCorruptGarbage = !safeCallValidator(effectiveValidator, backupRead.value!);
+      const backupRaw = backupRead.value!;
+      const backupIsCorruptGarbage =
+        backupRaw.length === 0 ||
+        backupRaw.length > MAX_BASIC_JSON_OBJECT_CHARS ||
+        backupRaw.trim().length === 0 ||
+        !safeCallValidator(effectiveValidator, backupRaw);
       const safeToReclaimBackup =
         (primaryStillIntact && existingPrimaryValid) || backupIsCorruptGarbage;
 
@@ -419,6 +453,9 @@ export interface LoadWithShadowBackupOptions<TResult> {
   readonly extractCorruptionReason?: (result: NoInfer<TResult>) => string | undefined;
   readonly unavailableResult?: NoInfer<TResult>;
   readonly notFoundResult?: NoInfer<TResult>;
+  readonly oversizedResult?: NoInfer<TResult>;
+  readonly parseErrorResult?: NoInfer<TResult>;
+  readonly maxPayloadChars?: number;
   readonly healPrimaryOnRecovery?: boolean;
 }
 
@@ -495,18 +532,39 @@ export function loadWithShadowBackupFallback<TResult>(
     extractCorruptionReason,
     unavailableResult,
     notFoundResult,
+    oversizedResult,
+    parseErrorResult,
   } = options;
   const healPrimaryOnRecovery = options.healPrimaryOnRecovery !== false;
+  const effectiveMaxChars =
+    options.maxPayloadChars !== undefined &&
+    isSafeInt(options.maxPayloadChars) &&
+    options.maxPayloadChars > 0
+      ? options.maxPayloadChars
+      : MAX_BASIC_JSON_OBJECT_CHARS;
 
-  if (storage === null || storage === undefined || !isValidStorageKey(primaryKey)) {
-    const fallback =
-      unavailableResult !== undefined
-        ? unavailableResult
-        : notFoundResult !== undefined
-          ? notFoundResult
-          : parseAndValidate('');
+  const resolveParseErrorResult = (): TResult =>
+    parseErrorResult !== undefined
+      ? parseErrorResult
+      : ({ status: 'corrupted', reason: 'parse_error' } as unknown as TResult);
+
+  const resolveSafeFallbackResult = (fallbackReason: string): TResult => {
+    if (unavailableResult !== undefined) {
+      return unavailableResult;
+    }
+    if (notFoundResult !== undefined) {
+      return notFoundResult;
+    }
+    try {
+      return parseAndValidate('');
+    } catch {
+      return { status: 'corrupted', reason: fallbackReason } as unknown as TResult;
+    }
+  };
+
+  if (!isAtomicStorageLike(storage) || !isValidStorageKey(primaryKey)) {
     return {
-      result: fallback,
+      result: resolveSafeFallbackResult('storage_unavailable'),
       recoveredFromBackup: false,
       primaryHealed: false,
       primaryClassification: 'storage_unavailable',
@@ -515,14 +573,8 @@ export function loadWithShadowBackupFallback<TResult>(
 
   const primaryRead = safeGetStorageItem(storage, primaryKey);
   if (!primaryRead.ok) {
-    const fallback =
-      unavailableResult !== undefined
-        ? unavailableResult
-        : notFoundResult !== undefined
-          ? notFoundResult
-          : parseAndValidate('');
     return {
-      result: fallback,
+      result: resolveSafeFallbackResult('storage_unavailable'),
       recoveredFromBackup: false,
       primaryHealed: false,
       primaryClassification: 'storage_unavailable',
@@ -540,8 +592,8 @@ export function loadWithShadowBackupFallback<TResult>(
       backupRead.ok &&
       backupRead.value !== null &&
       backupRead.value.length > 0 &&
-      (backupRead.value.length > MAX_BASIC_JSON_OBJECT_CHARS ||
-        backupRead.value.trim().length > 0)
+      backupRead.value.length <= effectiveMaxChars &&
+      backupRead.value.trim().length > 0
     ) {
       let backupResult: TResult;
       let backupClassification: ShadowBackupClassification;
@@ -579,42 +631,70 @@ export function loadWithShadowBackupFallback<TResult>(
     };
   };
 
-  // Missing primary slot (`null`): eligible for `.bak` fallback.
-  if (primaryRead.value === null) {
-    const primaryResult = notFoundResult !== undefined ? notFoundResult : parseAndValidate('');
-    return tryRecoverFromBackup(primaryResult, 'empty', 'missing_primary');
+  // Missing (`null`) or 0-byte primary slot: eligible for `.bak` fallback without `.trim()`.
+  if (primaryRead.value === null || primaryRead.value.length === 0) {
+    const fallbackReason = primaryRead.value === null ? 'missing_primary' : 'empty_primary';
+    let primaryResult: TResult;
+    if (notFoundResult !== undefined) {
+      primaryResult = notFoundResult;
+    } else {
+      try {
+        primaryResult = parseAndValidate('');
+      } catch {
+        return {
+          result: resolveParseErrorResult(),
+          recoveredFromBackup: false,
+          primaryHealed: false,
+          primaryClassification: 'non_recoverable_corruption',
+        };
+      }
+    }
+    return tryRecoverFromBackup(primaryResult, 'empty', fallbackReason);
   }
 
-  // Blank/whitespace primary slot: parse via caller (or `notFoundResult`) and check `.bak`.
-  if (
-    primaryRead.value.length <= MAX_BASIC_JSON_OBJECT_CHARS &&
-    primaryRead.value.trim().length === 0
-  ) {
-    const primaryResult =
-      notFoundResult !== undefined ? notFoundResult : parseAndValidate(primaryRead.value);
-    const classification =
-      notFoundResult !== undefined ? 'empty' : classifyResult(primaryResult);
-    if (classification === 'empty' || classification === 'recoverable_corruption') {
-      return tryRecoverFromBackup(primaryResult, classification, 'empty_primary');
-    }
+  // Enforce payload size cap strictly BEFORE `.trim()` or parser invocation so oversized
+  // whitespace bombs are rejected fail-closed and NEVER fall back to `.bak`.
+  if (primaryRead.value.length > effectiveMaxChars) {
+    const fallbackOversized =
+      oversizedResult !== undefined
+        ? oversizedResult
+        : ({ status: 'corrupted', reason: 'oversized_payload' } as unknown as TResult);
+    return {
+      result: fallbackOversized,
+      recoveredFromBackup: false,
+      primaryHealed: false,
+      primaryClassification: 'non_recoverable_corruption',
+    };
+  }
+
+  // Non-empty bounded primary payload: delegate directly to caller's `parseAndValidate` and
+  // `classifyResult` inside `try/catch` so caller-specific size caps (e.g. 256KB meta cap)
+  // are enforced BEFORE blank-string classification and exceptions fail closed safely.
+  let primaryResult: TResult;
+  try {
+    primaryResult = parseAndValidate(primaryRead.value);
+  } catch {
+    return {
+      result: resolveParseErrorResult(),
+      recoveredFromBackup: false,
+      primaryHealed: false,
+      primaryClassification: 'non_recoverable_corruption',
+    };
+  }
+
+  let primaryClassification: ShadowBackupClassification;
+  try {
+    primaryClassification = classifyResult(primaryResult);
+  } catch {
     return {
       result: primaryResult,
       recoveredFromBackup: false,
       primaryHealed: false,
-      primaryClassification: classification,
+      primaryClassification: 'non_recoverable_corruption',
     };
   }
 
-  // Non-empty primary payload: parse and classify strictly per Contract #3.
-  const primaryResult = parseAndValidate(primaryRead.value);
-  const primaryClassification = classifyResult(primaryResult);
-
-  if (
-    primaryClassification === 'ok' ||
-    primaryClassification === 'version_mismatch' ||
-    primaryClassification === 'terminal' ||
-    primaryClassification === 'non_recoverable_corruption'
-  ) {
+  if (primaryClassification !== 'recoverable_corruption' && primaryClassification !== 'empty') {
     // STRICT CONTRACT #3: NEVER fall back to `.bak` and NEVER touch primary or `.bak`.
     return {
       result: primaryResult,
@@ -646,7 +726,7 @@ export function removeSlotWithBackup(
   primaryKey: string,
   options?: RemoveSlotOptions,
 ): RemoveSlotResult {
-  if (storage === null || storage === undefined || !isValidStorageKey(primaryKey)) {
+  if (!isAtomicStorageLike(storage) || !isValidStorageKey(primaryKey)) {
     return { primaryRemoved: false, backupRemoved: false };
   }
   const backupKey = getBackupStorageKey(primaryKey);
@@ -974,7 +1054,7 @@ export function executeTransactionalSettlement<TMeta = undefined>(
   }
 
   const { storage, metaKey, runKey, metaPayload } = options;
-  if (storage === null || storage === undefined) {
+  if (!isAtomicStorageLike(storage)) {
     return failEarly('unavailable');
   }
 
@@ -1293,7 +1373,20 @@ function safeInspectMeta(
   metaKey: string,
 ): MetaInspection {
   try {
-    return fn(storage, metaKey);
+    const res = fn(storage, metaKey);
+    if (
+      typeof res !== 'object' ||
+      res === null ||
+      (res.status !== 'ok' &&
+        res.status !== 'empty' &&
+        res.status !== 'version_mismatch' &&
+        res.status !== 'recoverable_corrupted' &&
+        res.status !== 'unreadable') ||
+      (res.status === 'ok' && typeof res.metaHash !== 'string')
+    ) {
+      return { status: 'unreadable' };
+    }
+    return res;
   } catch {
     return { status: 'unreadable' };
   }
@@ -1309,7 +1402,27 @@ function safeInspectRun(
   runKey: string,
 ): InternalRunInspection {
   try {
-    return fn(storage, runKey);
+    const res = fn(storage, runKey) as unknown;
+    if (typeof res !== 'object' || res === null) {
+      return { exists: false, stateHash: null, unreadable: true };
+    }
+    const rec = res as {
+      readonly exists?: unknown;
+      readonly stateHash?: unknown;
+      readonly isTerminal?: unknown;
+    };
+    if (
+      typeof rec.exists !== 'boolean' ||
+      (rec.stateHash !== null && typeof rec.stateHash !== 'string') ||
+      (rec.isTerminal !== undefined && typeof rec.isTerminal !== 'boolean')
+    ) {
+      return { exists: false, stateHash: null, unreadable: true };
+    }
+    return {
+      exists: rec.exists,
+      stateHash: rec.stateHash,
+      ...(rec.isTerminal !== undefined ? { isTerminal: rec.isTerminal } : {}),
+    };
   } catch {
     return { exists: false, stateHash: null, unreadable: true };
   }
@@ -1320,7 +1433,15 @@ function safeValidatePendingMeta(
   raw: string,
 ): PendingMetaValidationResult {
   try {
-    return fn(raw);
+    const res = fn(raw) as unknown;
+    if (typeof res !== 'object' || res === null) {
+      return { ok: false };
+    }
+    const rec = res as { readonly ok?: unknown; readonly metaHash?: unknown };
+    if (rec.ok === true && typeof rec.metaHash === 'string' && rec.metaHash.length > 0) {
+      return { ok: true, metaHash: rec.metaHash };
+    }
+    return { ok: false };
   } catch {
     return { ok: false };
   }
@@ -1400,7 +1521,7 @@ export function recoverPendingSettlementTxn(
   const txnKey = options.txnKey ?? SETTLEMENT_TXN_STORAGE_KEY;
   const { storage, metaKey, runKey } = options;
 
-  if (storage === null || storage === undefined) {
+  if (!isAtomicStorageLike(storage)) {
     return { status: 'none', reason: 'storage_unavailable' };
   }
   if (!areSettlementKeysValidAndDistinct(metaKey, runKey, txnKey)) {
@@ -1492,10 +1613,25 @@ export function recoverPendingSettlementTxn(
     };
   }
 
+  // Fail closed when `inspectCurrentMeta` threw or reported `unreadable` (e.g. transient
+  // `metaKey` read failure or non-recoverable corruption): preserve `metaKey`, `runKey`, and
+  // `txnKey` untouched for next boot retry (symmetric with `safeInspectRun`).
+  if (currentMeta.status === 'unreadable') {
+    return {
+      status: 'rolled_back_stale',
+      txnId: txn.txnId,
+      metaWritten: false,
+      runCleared: false,
+      txnCleared: false,
+      reason: 'meta_unreadable',
+    };
+  }
+
   // Case C: `phase === 'prepared'` where meta has NOT advanced beyond `metaHashBefore`
-  // (including a torn first meta write with no `.bak` reported as `recoverable_corrupted`).
+  // (including a missing/0-byte torn meta write or torn JSON with no `.bak`, reported as
+  // `empty` or `recoverable_corrupted`).
   const metaEligibleForRollForward =
-    (currentMeta.status === 'empty' && txn.metaHashBefore === null) ||
+    currentMeta.status === 'empty' ||
     (currentMeta.status === 'ok' && currentMeta.metaHash === txn.metaHashBefore) ||
     currentMeta.status === 'recoverable_corrupted';
 
@@ -1667,9 +1803,7 @@ export function recoverPendingSettlementTxn(
     currentMeta.metaHash !== txn.metaHashBefore &&
     currentMeta.metaHash !== txn.metaHashAfter
       ? 'meta_diverged'
-      : currentMeta.status === 'unreadable'
-        ? 'meta_unreadable'
-        : 'no_pending_payload';
+      : 'no_pending_payload';
 
   const txnCleared = safeRemoveStorageItem(storage, txnKey);
   return {

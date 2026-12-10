@@ -121,3 +121,11 @@ export {
   type RelicStatusBonusEntry,
   type RelicStatusOp,
 } from './relics';
+
+export {
+  MAX_HOSTILITY_RELIEF,
+  MAX_SAFE_ENEMY_HOSTILITY,
+  applyEnemyHostilityDelta,
+  initHostilityReliefByUid,
+  serializeHostilityReliefByUid,
+} from './hostilityRelief';

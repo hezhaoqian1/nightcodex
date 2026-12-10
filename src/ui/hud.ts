@@ -62,6 +62,7 @@ export interface HudController {
   setBattleHudAlpha?(alpha: number): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
+  closeMixer?(): void;
   destroy(): void;
 }
 
@@ -1226,7 +1227,14 @@ function resolveBattleMatchupContext(
   let targetIsNonDefaultBack = false;
   const binding = battle.binding;
   if (binding != null && typeof binding === 'object') {
-    const matched = foes.find((f) => f != null && f.instanceId === binding.targetInstanceId);
+    const targetId =
+      typeof binding.targetInstanceId === 'string' && binding.targetInstanceId.length > 0
+        ? binding.targetInstanceId
+        : null;
+    const matched =
+      targetId !== null
+        ? foes.find((f) => f != null && typeof f === 'object' && f.instanceId === targetId)
+        : undefined;
     if (matched !== undefined) {
       if (safeInt(matched.hp, 0) > 0 && isValidElementId(matched.element)) {
         targetElement = matched.element;
@@ -1349,20 +1357,16 @@ function computePartyAffixPopoverLeft(
   slotIndex: number,
   slotWrap: HTMLElement | undefined,
   stripEl: HTMLElement,
-  popoverEl: HTMLElement,
 ): string {
   const safeIdx = Math.max(0, Math.min(PARTY_SLOT_COUNT - 1, Math.floor(slotIndex)));
-  const stripWidth = Number.isFinite(stripEl.clientWidth) ? stripEl.clientWidth : 0;
-  const rawPopW =
-    Number.isFinite(popoverEl.offsetWidth) && popoverEl.offsetWidth > 0
-      ? popoverEl.offsetWidth
-      : Number.isFinite(popoverEl.clientWidth)
-        ? popoverEl.clientWidth
-        : 0;
+  const rawStripW = stripEl.clientWidth;
+  const stripWidth = Number.isFinite(rawStripW) ? rawStripW : 0;
   if (stripWidth > 0) {
-    const popWidth = rawPopW > 0 ? rawPopW : Math.min(368, stripWidth);
-    const slotLeft =
-      slotWrap !== undefined && Number.isFinite(slotWrap.offsetLeft) ? slotWrap.offsetLeft : 0;
+    // Explore-mode .nc-party-affix-popover has deterministic CSS width: min(368px, 100%).
+    // Avoid reading hidden popoverEl.offsetWidth/clientWidth (always 0 while display:none).
+    const popWidth = Math.min(368, stripWidth);
+    const rawSlotLeft = slotWrap !== undefined ? slotWrap.offsetLeft : 0;
+    const slotLeft = Number.isFinite(rawSlotLeft) ? rawSlotLeft : 0;
     const maxLeft = Math.max(0, stripWidth - popWidth);
     const clamped = Math.round(Math.max(0, Math.min(maxLeft, slotLeft)));
     return `${clamped}px`;
@@ -1602,8 +1606,16 @@ function updatePartySlot(
   const activeMatchupTooltip = activeMatchup !== null ? activeMatchup.tip : '';
   const activeMatchupAria = activeMatchupTooltip.length > 0 ? `，${activeMatchupTooltip}` : '';
   const eotWarning = !isFainted ? unit.eotWarning : undefined;
-  const eotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
-  const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
+  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
+  const rawEotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
+  const hasValidEot =
+    eotWarning != null &&
+    rawEotLabel.length > 0 &&
+    Number.isFinite(eotWarning.totalDamage) &&
+    eotWarning.totalDamage > 0;
+  const resolvedEotTip =
+    hasValidEot && eotWarning != null ? formatEotBadgeTooltip(eotWarning, rawEotTooltip) : '';
+  const eotSummaryAria = resolvedEotTip.length > 0 ? `，${resolvedEotTip}` : '';
   const baseTitle =
     affixDetails.length > 0
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
@@ -1615,8 +1627,8 @@ function updatePartySlot(
   if (forecastTooltip.length > 0) {
     titleParts.push(forecastTooltip);
   }
-  if (eotTooltip.length > 0) {
-    titleParts.push(eotTooltip);
+  if (resolvedEotTip.length > 0) {
+    titleParts.push(resolvedEotTip);
   }
   slot.button.setAttribute(
     'aria-label',
@@ -1752,6 +1764,9 @@ function updatePartySlot(
             : 'nc-affix-chip nc-affix-chip--more nc-num',
           `+${extraCount}词`,
         );
+        if (hasHiddenCursed) {
+          moreChip.dataset.cursedGlyph = '▼';
+        }
         moreChip.title = fullTooltip;
         moreChip.setAttribute(
           'aria-label',
@@ -1900,15 +1915,8 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
-  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
-  if (
-    eotWarning != null &&
-    rawEotLabel.length > 0 &&
-    Number.isFinite(eotWarning.totalDamage) &&
-    eotWarning.totalDamage > 0
-  ) {
+  if (hasValidEot && eotWarning != null) {
     const isEotLethal = eotWarning.lethalRisk === true;
-    const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
     const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
     if (slot.eotWarningKey !== nextEotKey) {
       slot.eotWarningKey = nextEotKey;
@@ -2155,6 +2163,10 @@ export function hashMinimapCells(
       return h >>> 0;
     }
   }
+  // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
+  // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
+  // packs both coordinates losslessly into one 32-bit FNV-1a mix.
+  const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (
@@ -2180,19 +2192,24 @@ export function hashMinimapCells(
       ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
-    const xLo = c.x | 0;
-    const yLo = c.y | 0;
-    h ^= xLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.x !== xLo) {
-      h ^= Math.floor(c.x / 0x100000000) | 0;
+    if (bounded16) {
+      h ^= (c.x << 16) | c.y;
       h = Math.imul(h, 0x01000193);
-    }
-    h ^= yLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.y !== yLo) {
-      h ^= Math.floor(c.y / 0x100000000) | 0;
+    } else {
+      const xLo = c.x | 0;
+      const yLo = c.y | 0;
+      h ^= xLo;
       h = Math.imul(h, 0x01000193);
+      if (c.x !== xLo) {
+        h ^= Math.floor(c.x / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
+      h ^= yLo;
+      h = Math.imul(h, 0x01000193);
+      if (c.y !== yLo) {
+        h ^= Math.floor(c.y / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
     }
     h ^= flags;
     h = Math.imul(h, 0x01000193);
@@ -2716,48 +2733,12 @@ export function mountHud(
 
   const MAX_OTHER_DIALOG_SCAN_DEPTH = 8;
   const MAX_OTHER_DIALOG_SCAN_NODES = 64;
-  let dialogScanBudgetRemaining = 0;
-
-  function hasVisibleDialogInBranch(node: unknown, maxDepth: number): boolean {
-    if (dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    if (node === null || node === undefined || typeof node !== 'object') {
-      return false;
-    }
-    if (node === root || node === relicToastLayer || node === mixerPopover) {
-      return false;
-    }
-    dialogScanBudgetRemaining -= 1;
-    if (isNodeSelfHidden(node)) {
-      return false;
-    }
-    const candidate = node as {
-      getAttribute?: unknown;
-      children?: unknown;
-    };
-    if (
-      typeof candidate.getAttribute === 'function' &&
-      (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
-    ) {
-      return true;
-    }
-    if (maxDepth <= 0 || dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    const branchChildren = candidate.children;
-    if (isIndexableCollection(branchChildren)) {
-      for (let i = 0; i < branchChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          return false;
-        }
-        if (hasVisibleDialogInBranch(branchChildren[i], maxDepth - 1)) {
-          return true;
-        }
-      }
-    }
-    return false;
+  interface DialogScanBranch {
+    readonly nodes: unknown[];
+    readonly depths: number[];
+    head: number;
   }
+  const dialogScanBranches: DialogScanBranch[] = [];
 
   function isDialogElementHidden(el: HTMLElement): boolean {
     if (isNodeSelfHidden(el)) {
@@ -2787,20 +2768,107 @@ export function mountHud(
   function hasOtherVisibleDialog(): boolean {
     const containerChildren = (container as { children?: unknown }).children;
     if (isIndexableCollection(containerChildren) && containerChildren.length > 0) {
-      dialogScanBudgetRemaining = MAX_OTHER_DIALOG_SCAN_NODES;
-      for (let i = 0; i < containerChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          break;
+      let activeBranchCount = 0;
+      try {
+        for (
+          let i = 0;
+          i < containerChildren.length && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
+          i += 1
+        ) {
+          const child = containerChildren[i];
+          if (
+            child === null ||
+            child === undefined ||
+            typeof child !== 'object' ||
+            child === root ||
+            child === relicToastLayer ||
+            child === mixerPopover
+          ) {
+            continue;
+          }
+          let branch = dialogScanBranches[activeBranchCount];
+          if (branch === undefined) {
+            branch = { nodes: [], depths: [], head: 0 };
+            dialogScanBranches[activeBranchCount] = branch;
+          } else {
+            branch.nodes.length = 0;
+            branch.depths.length = 0;
+            branch.head = 0;
+          }
+          branch.nodes.push(child);
+          branch.depths.push(0);
+          activeBranchCount += 1;
         }
-        const child = containerChildren[i];
-        if (child === root || child === relicToastLayer || child === mixerPopover) {
-          continue;
+        if (activeBranchCount === 0) {
+          return false;
         }
-        if (hasVisibleDialogInBranch(child, MAX_OTHER_DIALOG_SCAN_DEPTH)) {
-          return true;
+        let remaining = MAX_OTHER_DIALOG_SCAN_NODES;
+        let hasActiveBranch = true;
+        while (remaining > 0 && hasActiveBranch) {
+          hasActiveBranch = false;
+          for (let b = 0; b < activeBranchCount && remaining > 0; b += 1) {
+            const branch = dialogScanBranches[b]!;
+            if (branch.head >= branch.nodes.length) {
+              continue;
+            }
+            const node = branch.nodes[branch.head];
+            const depth = branch.depths[branch.head]!;
+            branch.nodes[branch.head] = undefined;
+            branch.head += 1;
+            remaining -= 1;
+
+            if (!isNodeSelfHidden(node)) {
+              const candidate = node as {
+                getAttribute?: unknown;
+                children?: unknown;
+              };
+              if (
+                typeof candidate.getAttribute === 'function' &&
+                (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
+              ) {
+                return true;
+              }
+              if (
+                depth < MAX_OTHER_DIALOG_SCAN_DEPTH &&
+                branch.nodes.length - branch.head < remaining
+              ) {
+                const branchChildren = candidate.children;
+                if (isIndexableCollection(branchChildren)) {
+                  for (
+                    let c = 0;
+                    c < branchChildren.length && branch.nodes.length - branch.head < remaining;
+                    c += 1
+                  ) {
+                    const childNode = branchChildren[c];
+                    if (
+                      childNode !== null &&
+                      childNode !== undefined &&
+                      typeof childNode === 'object' &&
+                      childNode !== root &&
+                      childNode !== relicToastLayer &&
+                      childNode !== mixerPopover
+                    ) {
+                      branch.nodes.push(childNode);
+                      branch.depths.push(depth + 1);
+                    }
+                  }
+                }
+              }
+            }
+            if (branch.head < branch.nodes.length) {
+              hasActiveBranch = true;
+            }
+          }
+        }
+        return false;
+      } finally {
+        for (let b = 0; b < activeBranchCount; b += 1) {
+          const branch = dialogScanBranches[b]!;
+          branch.nodes.length = 0;
+          branch.depths.length = 0;
+          branch.head = 0;
         }
       }
-      return false;
     }
     if (typeof container.querySelectorAll !== 'function') {
       return false;
@@ -2822,10 +2890,16 @@ export function mountHud(
     if (mixerOpen === nextOpen) {
       return;
     }
+    if (nextOpen && hasOtherVisibleDialog()) {
+      return;
+    }
     mixerOpen = nextOpen;
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
     syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
+    if (!nextOpen) {
+      handlers?.onCommitAudioPreferences?.();
+    }
     if (opts?.playSound === true) {
       handlers?.onUiSound?.('focus');
     }
@@ -3703,8 +3777,57 @@ export function mountHud(
     partyStrip.appendChild(slot.wrap);
   }
 
+  function hasFullClassList(el: HTMLElement): boolean {
+    const cl = el.classList;
+    return (
+      cl != null &&
+      typeof cl.contains === 'function' &&
+      typeof cl.add === 'function' &&
+      typeof cl.remove === 'function'
+    );
+  }
+
+  function hasElementClass(el: HTMLElement, token: string): boolean {
+    if (hasFullClassList(el)) {
+      return el.classList.contains(token);
+    }
+    return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+  }
+
+  function setElementClass(el: HTMLElement, token: string, enabled: boolean): void {
+    if (hasFullClassList(el)) {
+      if (enabled) {
+        el.classList.add(token);
+      } else {
+        el.classList.remove(token);
+      }
+      return;
+    }
+    const parts =
+      typeof el.className === 'string'
+        ? el.className.split(/\s+/).filter((p) => p.length > 0 && p !== token)
+        : [];
+    if (enabled) {
+      parts.push(token);
+    }
+    el.className = parts.join(' ');
+  }
+
+  function syncInspectedPartySlotClass(activeIdx: number | null): void {
+    const token = 'nc-party-slot--affix-inspected';
+    for (let i = 0; i < partySlots.length; i += 1) {
+      const wrap = partySlots[i]!.wrap;
+      const shouldHave = activeIdx === i;
+      const hasClass = hasElementClass(wrap, token);
+      if (shouldHave !== hasClass) {
+        setElementClass(wrap, token, shouldHave);
+      }
+    }
+  }
+
   function closePartyAffixPopover(): void {
     inspectedPartySlot = null;
+    syncInspectedPartySlotClass(null);
     lastPartyAffixAnchorKey = '';
     if (lastPartyAffixPopLeft !== '') {
       lastPartyAffixPopLeft = '';
@@ -3714,7 +3837,7 @@ export function mountHud(
       lastPartyAffixPopoverKey = '';
       partyAffixPopover.hidden = true;
       partyAffixPopList.replaceChildren();
-      root.classList.remove('nc-hud--party-affix-open');
+      setElementClass(root, 'nc-hud--party-affix-open', false);
     }
   }
 
@@ -3736,6 +3859,30 @@ export function mountHud(
       closePartyAffixPopover();
       return;
     }
+
+    // Phase 1 (Pure Reads): measure anchor geometry BEFORE any DOM writes so the browser
+    // never suffers a Write -> Sync-Read -> Write forced layout reflow in the same frame.
+    const viewportW =
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? Math.round(window.innerWidth)
+        : 1280;
+    const isBattleDocked = !bindingBar.hidden;
+    const shouldAnchor = viewportW > 960 && !isBattleDocked;
+    const nextAnchorKey = shouldAnchor
+      ? `${inspectedPartySlot}@${viewportW}`
+      : 'docked';
+    const anchorChanged = lastPartyAffixAnchorKey !== nextAnchorKey;
+    const nextLeft = anchorChanged
+      ? shouldAnchor
+        ? computePartyAffixPopoverLeft(
+            inspectedPartySlot,
+            partySlots[inspectedPartySlot]?.wrap,
+            partyStrip,
+          )
+        : ''
+      : lastPartyAffixPopLeft;
+
+    // Phase 2 (Batched Writes): apply popover content, visibility, slot highlight, and CSS var.
     const isFainted = safeInt(unit.hp, 0) <= 0;
     const nextPopKey =
       `${inspectedPartySlot}\u0000${unit.instanceId}\u0000${unit.name}\u0000${isFainted ? 1 : 0}\u0000` +
@@ -3782,27 +3929,11 @@ export function mountHud(
     }
     if (partyAffixPopover.hidden) {
       partyAffixPopover.hidden = false;
-      root.classList.add('nc-hud--party-affix-open');
+      setElementClass(root, 'nc-hud--party-affix-open', true);
     }
-    const viewportW =
-      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
-        ? Math.round(window.innerWidth)
-        : 1280;
-    const isBattleDocked = !bindingBar.hidden;
-    const shouldAnchor = viewportW > 960 && !isBattleDocked;
-    const nextAnchorKey = shouldAnchor
-      ? `${inspectedPartySlot}@${viewportW}`
-      : 'docked';
-    if (lastPartyAffixAnchorKey !== nextAnchorKey) {
+    syncInspectedPartySlotClass(inspectedPartySlot);
+    if (anchorChanged) {
       lastPartyAffixAnchorKey = nextAnchorKey;
-      const nextLeft = shouldAnchor
-        ? computePartyAffixPopoverLeft(
-            inspectedPartySlot,
-            partySlots[inspectedPartySlot]?.wrap,
-            partyStrip,
-            partyAffixPopover,
-          )
-        : '';
       if (lastPartyAffixPopLeft !== nextLeft) {
         lastPartyAffixPopLeft = nextLeft;
         setCssCustomProperty(partyStrip, '--nc-party-pop-left', nextLeft);
@@ -3854,6 +3985,10 @@ export function mountHud(
   popDownsideRow.appendChild(popDownsideTag);
   popDownsideRow.appendChild(popDownsideDesc);
 
+  const popDownsideLedgerList = createEl('ul', 'nc-downside-ledger-list');
+  popDownsideLedgerList.setAttribute('aria-label', '累计遗物代价明细');
+  popDownsideLedgerList.hidden = true;
+
   const popFoot = createEl('div', 'nc-relic-pop-foot nc-num');
   const popChargeInfo = createEl('span');
   const popStateInfo = createEl('span');
@@ -3863,6 +3998,7 @@ export function mountHud(
   relicPopover.appendChild(popHead);
   relicPopover.appendChild(popUpsideRow);
   relicPopover.appendChild(popDownsideRow);
+  relicPopover.appendChild(popDownsideLedgerList);
   relicPopover.appendChild(popFoot);
 
   relicPanel.appendChild(relicPopover);
@@ -3975,6 +4111,11 @@ export function mountHud(
       popName.textContent = relic.name;
       popCat.textContent = getSafeRelicCategoryLabel(relic.category);
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+      relicPopover.classList.remove('nc-relic-popover--downside-grid');
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
@@ -4016,6 +4157,11 @@ export function mountHud(
       popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
       popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+      relicPopover.classList.remove('nc-relic-popover--downside-grid');
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
         typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
@@ -4048,10 +4194,28 @@ export function mountHud(
       popName.textContent = '▼ 遗物代价总览';
       popCat.textContent = `生效 ${count} 项`;
       popUpsideRow.hidden = true;
+      popDownsideRow.hidden = true;
+      popDownsideLedgerList.hidden = false;
+      relicPopover.classList.add('nc-relic-popover--downside-ledger');
+      if (count >= 4) {
+        relicPopover.classList.add('nc-relic-popover--downside-grid');
+      } else {
+        relicPopover.classList.remove('nc-relic-popover--downside-grid');
+      }
+      const ledgerItems: HTMLLIElement[] = [];
+      const summaryParts: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const activeRelic = currentActiveDownsides[i]!;
+        const downsideText = activeRelic.downside.trim();
+        summaryParts.push(`「${activeRelic.name}」${downsideText}`);
+        const row = createEl('li', 'nc-downside-ledger-item');
+        row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeRelic.name}」`));
+        row.appendChild(createEl('span', 'nc-downside-ledger-desc', downsideText));
+        ledgerItems.push(row);
+      }
+      popDownsideLedgerList.replaceChildren(...ledgerItems);
       popDownsideTag.textContent = '▼ 累计代价';
-      popDownsideDesc.textContent = currentActiveDownsides
-        .map((r) => `「${r.name}」${r.downside.trim()}`)
-        .join('；');
+      popDownsideDesc.textContent = summaryParts.join('；');
       popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
       popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
       if (inspectedSkillSlot !== null) {
@@ -4070,6 +4234,11 @@ export function mountHud(
     }
 
     popUpsideRow.hidden = false;
+    popDownsideRow.hidden = false;
+    popDownsideLedgerList.replaceChildren();
+    popDownsideLedgerList.hidden = true;
+    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+    relicPopover.classList.remove('nc-relic-popover--downside-grid');
     relicPopover.hidden = true;
     root.classList.remove('nc-hud--relic-open');
     lastRenderedRelicPopoverId = null;
@@ -4100,8 +4269,6 @@ export function mountHud(
     return `${count}@${dpr}${itemsSig}`;
   }
 
-  const SYNERGY_OVERFLOW_PAD_RIGHT_PX = 20;
-
   function cancelPendingSynergyOverflowRaf(): void {
     if (pendingSynergyOverflowRafId !== null) {
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
@@ -4109,6 +4276,28 @@ export function mountHud(
       }
       pendingSynergyOverflowRafId = null;
     }
+  }
+
+  function isSynergyStripAncestorHidden(): boolean {
+    if (
+      container.hidden ||
+      root.hidden ||
+      bottomRegion.hidden ||
+      bottomDock.hidden ||
+      relicPanel.hidden
+    ) {
+      return true;
+    }
+    let cur: unknown = container.parentNode;
+    let hops = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
+      if ((cur as { hidden?: unknown }).hidden === true) {
+        return true;
+      }
+      cur = (cur as { parentNode?: unknown }).parentNode;
+      hops += 1;
+    }
+    return false;
   }
 
   function syncSynergyStripOverflow(): void {
@@ -4122,6 +4311,10 @@ export function mountHud(
         lastSynergyStripOverflow = false;
         synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
       }
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      lastSynergyStripWasUnmeasured = true;
       return;
     }
     let hasRightOverflow: boolean | null = null;
@@ -4159,19 +4352,9 @@ export function mountHud(
       const scrollL = typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
       const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
       lastSynergyStripWasUnmeasured = isHeadlessUnmeasured;
-      let activePadRight = 0;
-      if (lastSynergyStripOverflow) {
-        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-          const parsedPad = Number.parseFloat(window.getComputedStyle(synergyStrip).paddingRight);
-          activePadRight = Number.isFinite(parsedPad) && parsedPad > 0 ? parsedPad : 0;
-        } else {
-          activePadRight = SYNERGY_OVERFLOW_PAD_RIGHT_PX;
-        }
-      }
-      const effectiveScrollW = Math.max(0, scrollW - activePadRight);
       hasRightOverflow = isHeadlessUnmeasured
         ? currentActiveSynergies.length >= 5
-        : effectiveScrollW - clientW - scrollL > 2;
+        : scrollW - clientW - scrollL > 2;
     }
     if (lastSynergyStripOverflow !== hasRightOverflow) {
       lastSynergyStripOverflow = hasRightOverflow;
@@ -4185,6 +4368,11 @@ export function mountHud(
     }
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
       syncSynergyStripOverflow();
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      cancelPendingSynergyOverflowRaf();
+      lastSynergyStripWasUnmeasured = true;
       return;
     }
     const canDeferMeasuredSync =
@@ -4262,7 +4450,11 @@ export function mountHud(
       nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
-      if (lastSynergyStripWasUnmeasured && !synergyStrip.hidden) {
+      if (
+        lastSynergyStripWasUnmeasured &&
+        !synergyStrip.hidden &&
+        !isSynergyStripAncestorHidden()
+      ) {
         scheduleSynergyStripOverflowSync();
       }
       if (clearedStaleSynergy) {
@@ -5253,6 +5445,7 @@ export function mountHud(
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
+            btn.classList.remove('nc-battle-action-btn--structured');
             btn.textContent = '';
             btn.title = '';
             btn.removeAttribute('aria-description');
@@ -5298,30 +5491,53 @@ export function mountHud(
           lastSkillSlotKeys[i] = nextSlotKey;
           wrap.hidden = false;
           btn.hidden = false;
-          btn.textContent =
-            crossEl !== null
-              ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
-              : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
           btn.disabled = blocked;
           if (skillEl !== undefined) {
             btn.dataset.skillElement = skillEl;
           } else {
             delete btn.dataset.skillElement;
           }
-          if (crossEl !== null) {
-            btn.dataset.crossElement = crossEl;
-            const elTag = createEl(
-              'span',
-              `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
-              `·${ELEMENT_LABELS[crossEl]}`,
-            );
-            elTag.dataset.skillElement = crossEl;
-            btn.appendChild(elTag);
+          const hasStructuredTags = costSuffix.length > 0 || blocked;
+          btn.classList.toggle('nc-battle-action-btn--structured', hasStructuredTags);
+          if (hasStructuredTags) {
+            btn.textContent = '';
+            btn.appendChild(createEl('span', 'nc-skill-key', `[${keyLabel}] `));
+            btn.appendChild(createEl('span', 'nc-skill-name', nameLabel));
+            if (backSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-meta', backSuffix));
+            }
+            if (costSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-cost', costSuffix));
+            }
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
             if (blocked) {
               btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
             }
           } else {
-            delete btn.dataset.crossElement;
+            btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}`;
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
           }
           wrap.classList.toggle('nc-skill-slot--disabled', blocked);
           let impactTip = '';
@@ -5526,12 +5742,16 @@ export function mountHud(
   };
 
   const onMuteClick = (): void => {
-    muteBtn.blur();
+    if (typeof muteBtn.blur === 'function') {
+      muteBtn.blur();
+    }
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
-    mixerToggleBtn.blur();
+    if (typeof mixerToggleBtn.blur === 'function') {
+      mixerToggleBtn.blur();
+    }
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
@@ -5539,9 +5759,12 @@ export function mountHud(
     handlers?.onToggleMute?.();
   };
 
-  const onMixerCloseClick = (): void => {
-    mixerCloseBtn.blur();
-    setMixerOpen(false, { playSound: true, restoreFocus: true });
+  const onMixerCloseClick = (event?: MouseEvent): void => {
+    if (typeof mixerCloseBtn.blur === 'function') {
+      mixerCloseBtn.blur();
+    }
+    const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
+    setMixerOpen(false, { playSound: true, restoreFocus });
   };
 
   const onMasterSliderInput = (): void => {
@@ -5572,6 +5795,7 @@ export function mountHud(
   };
 
   const onMixerSliderChange = (): void => {
+    handlers?.onCommitAudioPreferences?.();
     handlers?.onUiSound?.('focus');
   };
 
@@ -5654,10 +5878,44 @@ export function mountHud(
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
+  const isInsideBadgeTooltipTarget = (target: EventTarget | null): boolean => {
+    if (target === null || target === undefined || typeof target !== 'object') {
+      return false;
+    }
+    const duck = target as {
+      readonly closest?: unknown;
+      readonly parentElement?: { readonly closest?: unknown } | null;
+    };
+    let el: { readonly closest?: (selector: string) => unknown } | null = null;
+    if (
+      (typeof Element !== 'undefined' && target instanceof Element) ||
+      typeof duck.closest === 'function'
+    ) {
+      el = duck as { readonly closest: (selector: string) => unknown };
+    } else if (typeof Node !== 'undefined' && target instanceof Node) {
+      el = target.parentElement;
+    } else if (
+      duck.parentElement !== null &&
+      duck.parentElement !== undefined &&
+      typeof duck.parentElement === 'object' &&
+      typeof duck.parentElement.closest === 'function'
+    ) {
+      el = duck.parentElement as { readonly closest: (selector: string) => unknown };
+    }
+    if (!el || typeof el.closest !== 'function') {
+      return false;
+    }
+    return el.closest('.nc-eot-badge') != null || el.closest('.nc-switch-badge') != null;
+  };
+
   const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
     isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -5674,6 +5932,10 @@ export function mountHud(
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -5796,7 +6058,13 @@ export function mountHud(
         isTargetContainedIn(mixerPopover, event.target) ||
         isTargetContainedIn(mixerToggleBtn, event.target);
       if (!clickedInsideMixer) {
-        setMixerOpen(false, { playSound: true });
+        const clickedOwnSoundTopbarBtn =
+          isTargetContainedIn(codexBtn, event.target) ||
+          isTargetContainedIn(motionBtn, event.target) ||
+          isTargetContainedIn(muteBtn, event.target);
+        setMixerOpen(false, {
+          playSound: !clickedOwnSoundTopbarBtn && !hasOtherVisibleDialog(),
+        });
       }
     }
     if (!hasPinnedRelicPopover) {
@@ -5821,8 +6089,14 @@ export function mountHud(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const mixerInteractive = mixerOpen && !hasOtherVisibleDialog();
-    if (mixerInteractive && event.key === 'Tab') {
+    let cachedOtherDialogOpen: boolean | null = null;
+    const isOtherDialogOpen = (): boolean => {
+      if (cachedOtherDialogOpen === null) {
+        cachedOtherDialogOpen = hasOtherVisibleDialog();
+      }
+      return cachedOtherDialogOpen;
+    };
+    if (mixerOpen && event.key === 'Tab' && !isOtherDialogOpen()) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -5859,7 +6133,12 @@ export function mountHud(
     if (event.repeat) {
       return;
     }
-    if (mixerInteractive) {
+    const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+    if (
+      mixerOpen &&
+      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c') &&
+      !isOtherDialogOpen()
+    ) {
       const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
       if (
         event.key === 'Escape' &&
@@ -5873,12 +6152,29 @@ export function mountHud(
       }
       if (
         (targetInMixer || !isEditableEventTarget(event.target)) &&
-        event.key.toLowerCase() === 'm'
+        keyLower === 'm'
       ) {
+        if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         handlers?.onToggleMute?.();
+        return;
+      }
+      if (
+        (targetInMixer || !isEditableEventTarget(event.target)) &&
+        keyLower === 'c'
+      ) {
+        if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        setMixerOpen(false);
+        handlers?.onOpenCodex?.();
         return;
       }
     }
@@ -5924,14 +6220,16 @@ export function mountHud(
       return;
     }
 
-    const keyLower = event.key.toLowerCase();
     if (keyLower === 'c') {
-      event.preventDefault();
-      if (mixerOpen) {
-        setMixerOpen(false);
+      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+        return;
       }
+      event.preventDefault();
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
+      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+        return;
+      }
       event.preventDefault();
       handlers?.onToggleMute?.();
     }
@@ -5998,7 +6296,11 @@ export function mountHud(
       syncPartyAffixPopover();
     }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
-      syncSynergyStripOverflow();
+      if (isSynergyStripAncestorHidden()) {
+        lastSynergyStripWasUnmeasured = true;
+      } else {
+        syncSynergyStripOverflow();
+      }
     }
     if (
       mmSize.w === lastMinimapW &&
@@ -6025,7 +6327,17 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    const synergyNeedsOverflowCheck = currentActiveSynergies.length > 0 && !synergyStrip.hidden;
+    const synergyAncestorHidden =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      isSynergyStripAncestorHidden();
+    if (synergyAncestorHidden) {
+      lastSynergyStripWasUnmeasured = true;
+    }
+    const synergyNeedsOverflowCheck =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      !synergyAncestorHidden;
     const partyPopoverNeedsReanchor = inspectedPartySlot !== null;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
@@ -6757,6 +7069,10 @@ export function mountHud(
     currentActiveDownsides = [];
     lastRelicDownsideKey = 'hidden';
     relicDownsideBadge.hidden = true;
+    popDownsideLedgerList.replaceChildren();
+    popDownsideLedgerList.hidden = true;
+    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+    relicPopover.classList.remove('nc-relic-popover--downside-grid');
     relicPanel.classList.remove('nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;
@@ -6777,7 +7093,7 @@ export function mountHud(
     lastAudioMuted = false;
     mixerOpen = false;
     mixerPopover.hidden = true;
-    root.classList.remove('nc-hud--mixer-open');
+    setElementClass(root, 'nc-hud--mixer-open', false);
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
     lastBindingHeaderKey = '';
@@ -6843,5 +7159,9 @@ export function mountHud(
     root.remove();
   }
 
-  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, destroy };
+  function closeMixer(): void {
+    setMixerOpen(false);
+  }
+
+  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, closeMixer, destroy };
 }

@@ -21,6 +21,7 @@ import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
+  resolveEffectiveMeasuredHz,
   sleep,
   type BrowserErrorEvent,
   type CdpBrowserClient,
@@ -28,6 +29,7 @@ import {
   type PlaytestEnvironmentInfo,
 } from './cdp';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   deduplicateBrowserErrors,
   installPassiveProbe,
   markGameplayReadyAndAnchor,
@@ -749,6 +751,18 @@ async function verifySettlementAndStorage(
   };
 }
 
+export async function clickSavePillAndBlur(
+  page: Pick<CdpPage, 'clickSelector' | 'evaluate'>,
+): Promise<boolean> {
+  const clicked = await page.clickSelector('.nc-save-pill');
+  if (clicked) {
+    await page.evaluate<void>(
+      '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
+    );
+  }
+  return clicked;
+}
+
 /**
  * Executes a real-browser persistent 2-run campaign on ONE `CdpPage` starting from clean `localStorage`:
  * Run 1 (seed 20261128) -> Settlement -> [B] Base Camp -> Loadout Edit -> F5 Reload in Base Camp ->
@@ -770,15 +784,27 @@ export function resolveCampaignMeasuredHz(
   };
   for (const run of runs) {
     if (run == null) continue;
-    pushPositive(run.framePacing.effectiveHz);
-    pushPositive(run.reloadSegments?.preReload.effectiveHz);
-    pushPositive(run.reloadSegments?.postReload.effectiveHz);
+    pushPositive(resolveEffectiveMeasuredHz(run.framePacing));
+    if (run.reloadSegments !== undefined) {
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.preReload));
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.postReload));
+    }
     for (const entry of run.battleEntries ?? []) {
-      pushPositive(entry.segmentEffectiveHz);
-      if (entry.segmentMedianMs !== undefined) {
-        pushPositive(effectiveHzFromMedianMs(entry.segmentMedianMs));
+      pushPositive(
+        resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        }),
+      );
+      if (
+        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
+        Number.isFinite(entry.medianMs) &&
+        entry.medianMs > 0
+      ) {
+        pushPositive(
+          resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz }),
+        );
       }
-      pushPositive(effectiveHzFromMedianMs(entry.medianMs));
     }
   }
   return positiveHz.length > 0 ? Math.min(...positiveHz) : null;
@@ -1516,8 +1542,9 @@ export async function runBaseCampCampaign(
       midRunReloadOnce: async ({ shadow, trigger, capturePreReloadSegment }) => {
         const reloadErrors: string[] = [];
         const expectedHash = hashShadow(shadow);
-        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); wait briefly for the
-        // debounced auto-save timer to flush `expectedHash` before reading pre-F5 storage.
+        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); keep perf recording
+        // unpaused while waiting for the debounced auto-save timer to flush `expectedHash` so
+        // debounced serialization/localStorage write LongTasks stay budgeted under gameplay.
         const preReloadSave =
           trigger === 'explore_checkpoint'
             ? await pollUntil(
@@ -1565,10 +1592,12 @@ export async function runBaseCampCampaign(
 
         // Capture pre-reload telemetry immediately before page.reload() so zero probe errors/frames are dropped.
         await capturePreReloadSegment();
+        const reloadWallStart = Date.now();
         await page.reload();
         let resumedDom: DomSnapshot | null = null;
         let resumedWithoutBaseCamp = false;
         let domSyncedAfterReload = false;
+        let exactReloadPausedMs: number | null = null;
 
         try {
           const readyDom = await waitForAppReady(page, 15000);
@@ -1595,6 +1624,7 @@ export async function runBaseCampCampaign(
           // ExploreScene.manualSave() serialization + localStorage write + HUD redraw are budgeted
           // under gameplay (never leaked into unbudgeted `boot`).
           const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
+          exactReloadPausedMs = Math.max(0, Date.now() - reloadWallStart);
           if (!anchoredPostF5) {
             reloadErrors.push(
               `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 manual save`,
@@ -1604,7 +1634,7 @@ export async function runBaseCampCampaign(
           // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
           // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
           await sleep(10);
-          const clickedSavePill = await page.clickSelector('.nc-save-pill');
+          const clickedSavePill = await clickSavePillAndBlur(page);
           const postReloadSave = clickedSavePill
             ? await pollUntil(
                 async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
@@ -1634,7 +1664,10 @@ export async function runBaseCampCampaign(
           reloadErrors.push(`[${label}-run2/midRunF5/${trigger}] Reload readiness failed: ${msg}`);
         }
 
-        await sleep(60);
+        const finalReloadPausedMs =
+          exactReloadPausedMs !== null
+            ? exactReloadPausedMs
+            : Math.max(0, Date.now() - reloadWallStart);
 
         midRunCheck = {
           triggered: true,
@@ -1659,6 +1692,7 @@ export async function runBaseCampCampaign(
           passed: midRunCheck.passed,
           errors: reloadErrors,
           resumedDom,
+          reloadPausedMs: finalReloadPausedMs,
         };
       },
     });
@@ -1695,51 +1729,54 @@ export async function runBaseCampCampaign(
     const campaignHzSamples: MeasuredHzSample[] = [];
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
       for (const entry of run.battleEntries) {
-        if (entry.frameCount >= 1) {
-          const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+        if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
+          const ownHz =
+            Number.isFinite(entry.medianMs) && entry.medianMs > 0
+              ? resolveEffectiveMeasuredHz({
+                  medianMs: entry.medianMs,
+                  effectiveHz: entry.effectiveHz,
+                })
+              : 0;
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}`,
             effectiveHz: ownHz,
           });
         }
-        if (
-          entry.segmentEffectiveHz !== undefined &&
-          Number.isFinite(entry.segmentEffectiveHz) &&
-          entry.segmentEffectiveHz > 0
-        ) {
+        const segHz = resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        });
+        if (segHz > 0) {
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: Math.round(entry.segmentEffectiveHz),
-          });
-        } else if (
-          entry.segmentMedianMs !== undefined &&
-          Number.isFinite(entry.segmentMedianMs) &&
-          entry.segmentMedianMs > 0
-        ) {
-          campaignHzSamples.push({
-            label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+            effectiveHz: segHz,
           });
         }
       }
     };
     if (run1 !== null) {
-      campaignHzSamples.push({ label: run1.runLabel, effectiveHz: run1.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run1.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run1.framePacing),
+      });
       pushBattleEntryHzSamples(run1);
     }
     if (run2.reloadSegments !== undefined) {
       campaignHzSamples.push(
         {
           label: `${run2.runLabel}/preReload`,
-          effectiveHz: run2.reloadSegments.preReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.preReload),
         },
         {
           label: `${run2.runLabel}/postReload`,
-          effectiveHz: run2.reloadSegments.postReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.postReload),
         },
       );
     } else {
-      campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run2.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run2.framePacing),
+      });
     }
     pushBattleEntryHzSamples(run2);
     failureReasons.push(

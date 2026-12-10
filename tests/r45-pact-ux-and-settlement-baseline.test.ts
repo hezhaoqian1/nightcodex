@@ -1237,7 +1237,6 @@ describe('R45-C: Full-party [Shift+P] instant codex-only pact & plain [P] modal 
       // Find a deterministic failed codex-only [Shift+P] battle where giving the active party member
       // 1 shield causes the enemy's same-tick counterattack to emit `shield_broken` AFTER `pact_resolved`!
       const baseFailBattle = findDeterministicPactBattle(false);
-      const leadAlly = baseFailBattle.party.members[baseFailBattle.party.activeIndex]!;
       const battleWithFragileLeadShield: RunState = {
         ...baseFailBattle,
         party: {
@@ -1260,34 +1259,39 @@ describe('R45-C: Full-party [Shift+P] instant codex-only pact & plain [P] modal 
       expect(scene.pactCodexRetryHintActive).toBe(true);
       expect(scene.pactCodexFailedNoAttemptsLeft).toBe(false);
 
-      // Verify raw projected snapshot really had `shield_broken` overwriting `结契未果` (live bug repro!)
+      // With [R90-Play-2], same-tick `shield_broken` no longer overwrites `pact_resolved` in liveAdapter!
       const rawSnapshot = projectRunStateToViewModel(scene.runState!, {
         content: CONTENT_PACK,
         selectedTargetIndex: 0,
       });
-      const enemyOverwrotePact =
-        typeof rawSnapshot.latestEventLine === 'string' &&
-        !rawSnapshot.latestEventLine.includes('结契未果');
+      expect(rawSnapshot.latestEventLine ?? '').toContain('结契未果');
+      expect(rawSnapshot.latestEventLine ?? '').not.toContain('护盾碎裂');
+      expect(scene.currentVm.latestEventLine ?? '').toContain('结契未果');
+      expect(scene.currentVm.latestEventLine ?? '').toContain('按 [Shift+P] 可直接仅入谱再试');
 
-      if (!enemyOverwrotePact) {
-        // Fallback: explicitly inject same-tick enemy shield_broken event after pact_resolved to test overwrite path
-        scene.runState = {
-          ...scene.runState!,
-          tick: 14,
-          lastEvents: [
-            ...scene.runState!.lastEvents,
-            {
-              type: 'shield_broken',
-              targetUid: leadAlly.uid,
-            },
-          ],
-        };
-        scene.refreshViewModel();
-      }
+      // Explicitly inject a higher-priority primary headline event (`boss_phase_changed`) after `pact_resolved`
+      // to exercise ExploreScene's overwritten-whisper preservation path
+      scene.runState = {
+        ...scene.runState!,
+        tick: 14,
+        lastEvents: [
+          ...scene.runState!.lastEvents,
+          {
+            type: 'boss_phase_changed',
+            bossUid: scene.runState!.battle!.enemies[0]!.uid,
+            archetypeId: 'f3_kiln',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 10,
+            spdDelta: 1,
+          },
+        ],
+      };
+      scene.refreshViewModel();
 
       const overwrittenRetryWhisper = scene.currentVm.latestEventLine ?? '';
       expect(overwrittenRetryWhisper).toMatch(/^#\d+\s+结契未果（按 \[Shift\+P\] 仅入谱再试）· /);
-      expect(overwrittenRetryWhisper).toContain('护盾碎裂');
+      expect(overwrittenRetryWhisper).toContain('镇守转入第 2 阶');
       expect(findForbiddenTerm(overwrittenRetryWhisper)).toBeNull();
 
       // Null/empty snapshot whisper while retry hint is active still surfaces clean fallback
@@ -1324,31 +1328,33 @@ describe('R45-C: Full-party [Shift+P] instant codex-only pact & plain [P] modal 
         content: CONTENT_PACK,
         selectedTargetIndex: 0,
       });
-      if (
-        typeof rawLastAttemptSnapshot.latestEventLine === 'string' &&
-        rawLastAttemptSnapshot.latestEventLine.includes('结契未果')
-      ) {
-        // When NOT overwritten, keep the existing 结契未果 line without duplicate prefix or [Shift+P] retry hint
-        expect(scene.currentVm.latestEventLine).toBe(rawLastAttemptSnapshot.latestEventLine);
-        expect(scene.currentVm.latestEventLine ?? '').not.toContain('Shift+P');
-        // Now inject same-tick enemy headline event after pact_resolved to test the overwritten 3/3 path
-        scene.runState = {
-          ...scene.runState!,
-          tick: 15,
-          lastEvents: [
-            ...scene.runState!.lastEvents,
-            {
-              type: 'shield_broken',
-              targetUid: leadAlly.uid,
-            },
-          ],
-        };
-        scene.refreshViewModel();
-      }
+      expect(rawLastAttemptSnapshot.latestEventLine ?? '').toContain('结契未果');
+      expect(rawLastAttemptSnapshot.latestEventLine ?? '').not.toContain('护盾碎裂');
+      // When NOT overwritten, keep the existing 结契未果 line without duplicate prefix or [Shift+P] retry hint
+      expect(scene.currentVm.latestEventLine).toBe(rawLastAttemptSnapshot.latestEventLine);
+      expect(scene.currentVm.latestEventLine ?? '').not.toContain('Shift+P');
+      // Now inject a higher-priority primary headline event after pact_resolved to test the overwritten 3/3 path
+      scene.runState = {
+        ...scene.runState!,
+        tick: 15,
+        lastEvents: [
+          ...scene.runState!.lastEvents,
+          {
+            type: 'boss_phase_changed',
+            bossUid: scene.runState!.battle!.enemies[0]!.uid,
+            archetypeId: 'f3_kiln',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 10,
+            spdDelta: 1,
+          },
+        ],
+      };
+      scene.refreshViewModel();
 
       const overwrittenFinalWhisper = scene.currentVm.latestEventLine ?? '';
       expect(overwrittenFinalWhisper).toMatch(/^#\d+\s+结契未果（次数已尽）· /);
-      expect(overwrittenFinalWhisper).toContain('护盾碎裂');
+      expect(overwrittenFinalWhisper).toContain('镇守转入第 2 阶');
       expect(overwrittenFinalWhisper).not.toContain('Shift+P');
       expect(findForbiddenTerm(overwrittenFinalWhisper)).toBeNull();
 

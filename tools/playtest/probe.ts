@@ -1,4 +1,10 @@
-import { CANONICAL_MIN_60HZ, sleep, type BrowserErrorEvent, type CdpPage } from './cdp';
+import {
+  CANONICAL_MIN_60HZ,
+  resolveEffectiveMeasuredHz,
+  sleep,
+  type BrowserErrorEvent,
+  type CdpPage,
+} from './cdp';
 
 export interface FramePacingSummary {
   readonly totalFrames: number;
@@ -52,6 +58,8 @@ export interface BlitStatus {
   readonly lastMoveRafSeq: number;
 }
 
+export const MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ = 1;
+
 export interface BattleEntryMetric {
   readonly battleIndex: number;
   readonly segmentBattleIndex?: number;
@@ -66,6 +74,7 @@ export interface BattleEntryMetric {
   readonly entranceDurationMs: number;
   readonly frameCount: number;
   readonly medianMs: number;
+  readonly effectiveHz?: number;
   readonly maxFrameMs: number;
   readonly p95FrameMs: number;
   readonly droppedFramesVsMedian: number;
@@ -104,7 +113,8 @@ export interface UiLayoutOverflowSample {
     | 'whisper_overflow'
     | 'synergy_strip_overflow'
     | 'pact_replace_affix_clipped'
-    | 'floor_chip_overflow';
+    | 'floor_chip_overflow'
+    | 'topbar_overflow';
   readonly selector: string;
   readonly axis: 'x' | 'y';
   readonly scrollPx: number;
@@ -319,6 +329,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
   // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
   let trackedStaticCanvas = null;
+  let sawConnectedViewportCanvas = false;
   let cacheShiftX = 0;
   let cacheShiftY = 0;
   let pendingFullRebuild = false;
@@ -353,6 +364,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           targetCanvas.height === 720 &&
           arguments.length === 3
         ) {
+          if (targetCanvas.isConnected === true) {
+            sawConnectedViewportCanvas = true;
+          } else if (targetCanvas.isConnected === false && sawConnectedViewportCanvas) {
+            return origDrawImage.apply(this, arguments);
+          }
           const dx = Number(arguments[1]);
           const dy = Number(arguments[2]);
           if (Number.isFinite(dx) && Number.isFinite(dy)) {
@@ -984,6 +1000,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const cEl = chipEls[i];
         checkOverflowEl('floor_chip_overflow', '.nc-floor-chip', cEl, 'x', cEl.textContent);
       }
+    }
+    const topbarEl = document.querySelector('.nc-topbar');
+    const topbarVisible = Boolean(
+      topbarEl &&
+        !topbarEl.hidden &&
+        !(typeof topbarEl.closest === 'function' && topbarEl.closest('[hidden]')),
+    );
+    if (topbarVisible && topbarEl) {
+      checkOverflowEl('topbar_overflow', '.nc-topbar', topbarEl, 'x', topbarEl.textContent);
     }
     return uiLayoutOverflows;
   };
@@ -1789,6 +1814,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         ),
         frameCount: deltas.length,
         medianMs: round2(medianMs),
+        effectiveHz: medianMs > 0.5 ? Math.round(1000 / medianMs) : 0,
         maxFrameMs: round2(maxFrameMs),
         p95FrameMs: round2(percentile(sorted, 0.95)),
         droppedFramesVsMedian,
@@ -2404,10 +2430,12 @@ export function aggregateProbeTelemetry(
       Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
         ? sole.framePacing.effectiveHz
         : undefined;
+    const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
     const soleUnmeasured =
       sole.framePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
-      segEffectiveHz === undefined;
+      segEffectiveHz === undefined ||
+      soleResolvedHz <= 0;
     const soleWarning = soleUnmeasured
       ? `Segment telemetry incomplete: 1/1 segment recorded ${sole.framePacing.totalFrames} frames / ${Number.isFinite(sole.framePacing.effectiveHz) ? `${sole.framePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${sole.framePacing.medianMs}ms)`
       : undefined;
@@ -2462,18 +2490,27 @@ export function aggregateProbeTelemetry(
     warnings.push(...seg.warnings);
     gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
     bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    const segMedianValid =
+      Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0;
+    const segEffectiveValid =
+      Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
+    const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
       seg.framePacing.totalFrames > 0 &&
-      Number.isFinite(seg.framePacing.effectiveHz) &&
-      seg.framePacing.effectiveHz > 0
+      segMedianValid &&
+      segEffectiveValid &&
+      segResolvedHz > 0
     ) {
-      positiveSegmentHz.push(seg.framePacing.effectiveHz);
+      positiveSegmentHz.push(segResolvedHz);
     } else {
       const hzLabel = Number.isFinite(seg.framePacing.effectiveHz)
         ? `${seg.framePacing.effectiveHz}Hz`
         : 'NaNHz';
+      const medianLabel = Number.isFinite(seg.framePacing.medianMs)
+        ? `${seg.framePacing.medianMs}ms`
+        : 'NaNms';
       unmeasuredSegmentDetails.push(
-        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel}`,
+        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel} (medianMs=${medianLabel})`,
       );
     }
 
@@ -2531,7 +2568,7 @@ export function aggregateProbeTelemetry(
     }
   }
   if (unmeasuredSegmentDetails.length > 0) {
-    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded 0 frames / 0Hz (${unmeasuredSegmentDetails.join(', ')})`;
+    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded incomplete frame pacing (${unmeasuredSegmentDetails.join(', ')})`;
     segmentHzDriftWarning = segmentHzDriftWarning
       ? `${segmentHzDriftWarning}; ${unmeasuredWarning}`
       : unmeasuredWarning;

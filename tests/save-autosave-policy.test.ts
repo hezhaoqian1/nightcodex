@@ -586,7 +586,7 @@ describe('classifyAutosaveStep — full classification matrix', () => {
     const prev = makeState({ phase: 'explore', floor: 1 });
     const input: Input = { type: 'move', dir: 'down' };
 
-    const expectedUnconditionalEvents = [
+    const expectedUnconditionalEvents: readonly SimEvent['type'][] = [
       'shrine_claimed',
       'sanctuary_entered',
       'sanctuary_resolved',
@@ -602,10 +602,29 @@ describe('classifyAutosaveStep — full classification matrix', () => {
       'floor_descended',
       'pact_resolved',
       'boss_defeated',
-      'relic_gained',
-    ] as const;
+    ];
 
-    expect([...CRITICAL_AUTOSAVE_EVENT_TYPES]).toEqual([...expectedUnconditionalEvents]);
+    // Compile-time enforcement that exported event arrays strictly contain valid SimEvent['type'] values
+    const typedCriticalEvents: readonly SimEvent['type'][] = CRITICAL_AUTOSAVE_EVENT_TYPES;
+    const typedSecretRoomEvents: readonly SimEvent['type'][] = SECRET_ROOM_AUTOSAVE_EVENT_TYPES;
+    expect([...typedCriticalEvents]).toEqual([...expectedUnconditionalEvents]);
+    expect([...typedSecretRoomEvents]).toEqual(['secret_room_revealed', 'secret_room_claimed']);
+    expect((CRITICAL_AUTOSAVE_EVENT_TYPES as readonly string[]).includes('relic_gained')).toBe(
+      false,
+    );
+
+    // Phantom non-SimEvent type must NOT trigger immediate critical_event flush
+    const phantomNext = makeState({
+      phase: 'explore',
+      floor: 1,
+      secretRoomMode: false,
+      lastEvents: [{ type: 'relic_gained' } as unknown as SimEvent],
+    });
+    expect(classifyAutosaveStep(prev, phantomNext, input)).toEqual({
+      kind: 'debounced',
+      reason: 'explore_step',
+      isTerminalTransition: false,
+    });
 
     for (const eventType of expectedUnconditionalEvents) {
       const syntheticEvent = { type: eventType } as unknown as SimEvent;

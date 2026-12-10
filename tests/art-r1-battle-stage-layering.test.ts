@@ -61,6 +61,29 @@ vi.mock('../src/render/tiles', async (importOriginal) => {
       recordedPlayerTokenCalls += 1;
       return actual.drawPlayerToken(...args);
     }),
+    disposeTileCaches: vi.fn((...args: Parameters<typeof actual.disposeTileCaches>) =>
+      actual.disposeTileCaches(...args),
+    ),
+  };
+});
+
+vi.mock('../src/render/creatures', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/creatures')>();
+  return {
+    ...actual,
+    disposeCreatureCaches: vi.fn((...args: Parameters<typeof actual.disposeCreatureCaches>) =>
+      actual.disposeCreatureCaches(...args),
+    ),
+  };
+});
+
+vi.mock('../src/render/emblems', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/emblems')>();
+  return {
+    ...actual,
+    disposeEmblemCaches: vi.fn((...args: Parameters<typeof actual.disposeEmblemCaches>) =>
+      actual.disposeEmblemCaches(...args),
+    ),
   };
 });
 
@@ -69,8 +92,11 @@ import { findForbiddenTerm } from '../src/data/index';
 import { VIEWPORT } from '../src/render/coords';
 import * as paletteModule from '../src/render/palette';
 import { PALETTE, withAlpha } from '../src/render/palette';
+import { disposeCreatureCaches } from '../src/render/creatures';
+import { disposeEmblemCaches } from '../src/render/emblems';
 import { disposeTileCaches } from '../src/render/tiles';
 import { ExploreScene } from '../src/scenes/ExploreScene';
+import type { NearbyRoamerScoutView } from '../src/scenes/sceneHelpers';
 import { createRun, type DungeonFloor, type EncounterTier, type Point, type RunState } from '../src/sim/index';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import type { BattleView, UiViewModel, UnitView } from '../src/ui/viewModel';
@@ -112,12 +138,34 @@ interface RecordedGradient {
 interface CanvasRecorderOptions {
   readonly omitEllipse?: boolean;
   readonly omitSetLineDash?: boolean;
+  readonly omitDrawImage?: boolean;
+  readonly omitClearRect?: boolean;
+  readonly omitMeasureText?: boolean;
+  readonly omitTranslate?: boolean;
+  readonly throwOnTranslate?: boolean;
+  readonly measureTextImpl?: (text: string) => unknown;
+  readonly nullLinearGradient?: boolean;
+  readonly brokenRadialGradient?: boolean;
+  readonly initialGlobalAlphaUndefined?: boolean;
+  readonly nonStackingSaveRestore?: boolean;
+  readonly throwOnDrawImage?: boolean | ((src: unknown) => boolean);
   readonly throwOnSetLineDash?: 'never' | 'always' | 'nonEmpty';
+  readonly throwOnStrokeAtCall?: number;
+  readonly throwOnStrokePredicate?: (info: {
+    readonly strokeStyle: string;
+    readonly lineWidth: number;
+    readonly lineDash: readonly number[];
+    readonly arc: { readonly cx: number; readonly cy: number; readonly r: number } | null;
+    readonly pathPoints: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+  }) => boolean;
+  readonly throwOnDashedStroke?: boolean;
+  readonly throwOnStrokeText?: boolean;
 }
 
 interface CanvasRecorder {
   readonly ctx: CanvasRenderingContext2D;
   readonly fills: RecordedFill[];
+  readonly fillRects: Array<{ readonly fillStyle: string; readonly w: number; readonly h: number }>;
   readonly strokes: RecordedStroke[];
   readonly gradients: RecordedGradient[];
   readonly ellipseCalls: Array<{
@@ -138,11 +186,17 @@ interface CanvasRecorder {
   readonly nonFinite: string[];
   readonly saveDepth: () => number;
   readonly maxShadowBlur: () => number;
+  readonly currentLineDash: () => readonly number[];
+  readonly bezierCalls: () => number;
+  readonly measureTextCalls: () => number;
+  readonly translateCalls: Array<{ readonly x: number; readonly y: number }>;
+  readonly drawImageSources: unknown[];
   readonly reset: () => void;
 }
 
 function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   const fills: RecordedFill[] = [];
+  const fillRects: Array<{ readonly fillStyle: string; readonly w: number; readonly h: number }> = [];
   const strokes: RecordedStroke[] = [];
   const gradients: RecordedGradient[] = [];
   const ellipseCalls: Array<{
@@ -166,10 +220,15 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   let fillStyle: string = PALETTE.inkDeep;
   let strokeStyle: string = PALETTE.inkDeep;
   let lineWidth = 1;
-  let globalAlpha = 1;
+  let globalAlpha: number | undefined = options?.initialGlobalAlphaUndefined ? undefined : 1;
   let shadowBlur = 0;
   let maxShadow = 0;
   let lineDash: number[] = [];
+  let strokeAttemptCount = 0;
+  let curveCount = 0;
+  let measureTextCount = 0;
+  const translateCalls: Array<{ readonly x: number; readonly y: number }> = [];
+  const drawImageSources: unknown[] = [];
   let lastEllipse: {
     readonly cx: number;
     readonly cy: number;
@@ -180,7 +239,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   } | null = null;
   let lastArc: { readonly cx: number; readonly cy: number; readonly r: number } | null = null;
   let currentPathPoints: Array<{ readonly x: number; readonly y: number }> = [];
-  const stack: Array<{ readonly alpha: number; readonly dash: number[] }> = [];
+  const stack: Array<{ readonly alpha: number | undefined; readonly dash: number[] }> = [];
 
   const check = (op: string, vals: readonly number[]): void => {
     for (const v of vals) {
@@ -210,8 +269,8 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       check('lineWidth', [v]);
       lineWidth = v;
     },
-    get globalAlpha() {
-      return globalAlpha;
+    get globalAlpha(): number {
+      return globalAlpha as number;
     },
     set globalAlpha(v: number) {
       check('globalAlpha', [v]);
@@ -233,32 +292,31 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     globalCompositeOperation: 'source-over',
     save() {
       depth += 1;
-      stack.push({ alpha: globalAlpha, dash: [...lineDash] });
+      if (options?.nonStackingSaveRestore !== true) {
+        stack.push({ alpha: globalAlpha, dash: [...lineDash] });
+      }
     },
     restore() {
       depth -= 1;
-      const prev = stack.pop();
-      if (prev !== undefined) {
-        globalAlpha = prev.alpha;
-        lineDash = prev.dash;
+      if (options?.nonStackingSaveRestore !== true) {
+        const prev = stack.pop();
+        if (prev !== undefined) {
+          globalAlpha = prev.alpha;
+          lineDash = prev.dash;
+        }
       }
     },
     setTransform() {},
     resetTransform() {},
-    translate(x: number, y: number) {
-      check('translate', [x, y]);
-    },
     scale(x: number, y: number) {
       check('scale', [x, y]);
     },
     rotate(a: number) {
       check('rotate', [a]);
     },
-    clearRect(x: number, y: number, w: number, h: number) {
-      check('clearRect', [x, y, w, h]);
-    },
     fillRect(x: number, y: number, w: number, h: number) {
       check('fillRect', [x, y, w, h]);
+      fillRects.push({ fillStyle, w, h });
     },
     strokeRect(x: number, y: number, w: number, h: number) {
       check('strokeRect', [x, y, w, h]);
@@ -279,9 +337,11 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     quadraticCurveTo(cpx: number, cpy: number, x: number, y: number) {
       check('quadraticCurveTo', [cpx, cpy, x, y]);
+      curveCount += 1;
     },
     bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number) {
       check('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
+      curveCount += 1;
     },
     arc(x: number, y: number, r: number, start: number, end: number) {
       check('arc', [x, y, r, start, end]);
@@ -298,7 +358,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     fill() {
       fills.push({
         fillStyle,
-        globalAlpha,
+        globalAlpha: globalAlpha as number,
         ellipse: lastEllipse
           ? { cx: lastEllipse.cx, cy: lastEllipse.cy, rx: lastEllipse.rx, ry: lastEllipse.ry }
           : null,
@@ -306,10 +366,35 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       });
     },
     stroke() {
+      strokeAttemptCount += 1;
+      if (
+        options?.throwOnDashedStroke === true &&
+        lineDash.length > 0
+      ) {
+        throw new Error('Synthetic dashed stroke failure');
+      }
+      if (
+        options?.throwOnStrokeAtCall !== undefined &&
+        strokeAttemptCount === options.throwOnStrokeAtCall
+      ) {
+        throw new Error(`Synthetic stroke failure at call ${strokeAttemptCount}`);
+      }
+      if (
+        options?.throwOnStrokePredicate !== undefined &&
+        options.throwOnStrokePredicate({
+          strokeStyle,
+          lineWidth,
+          lineDash: [...lineDash],
+          arc: lastArc ? { ...lastArc } : null,
+          pathPoints: [...currentPathPoints],
+        })
+      ) {
+        throw new Error('Synthetic predicate stroke failure');
+      }
       strokes.push({
         strokeStyle,
         lineWidth,
-        globalAlpha,
+        globalAlpha: globalAlpha as number,
         lineDash: [...lineDash],
         ellipse: lastEllipse ? { ...lastEllipse } : null,
         arc: lastArc ? { ...lastArc } : null,
@@ -321,13 +406,15 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     strokeText(_text: string, x: number, y: number) {
       check('strokeText', [x, y]);
+      if (options?.throwOnStrokeText === true) {
+        throw new Error('Synthetic strokeText failure');
+      }
     },
-    measureText(text: string) {
-      return { width: String(text).length * 7.5 };
-    },
-    drawImage() {},
     createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
       check('createLinearGradient', [x0, y0, x1, y1]);
+      if (options?.nullLinearGradient === true) {
+        return null;
+      }
       const g: RecordedGradient = { kind: 'linear', args: [x0, y0, x1, y1], stops: [] };
       gradients.push(g);
       return {
@@ -339,6 +426,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) {
       check('createRadialGradient', [x0, y0, r0, x1, y1, r1]);
+      if (options?.brokenRadialGradient === true) {
+        return {};
+      }
       const g: RecordedGradient = { kind: 'radial', args: [x0, y0, r0, x1, y1, r1], stops: [] };
       gradients.push(g);
       return {
@@ -349,6 +439,45 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       };
     },
   };
+
+  if (options?.omitTranslate !== true) {
+    ctxObj.translate = (x: number, y: number) => {
+      check('translate', [x, y]);
+      if (options?.throwOnTranslate === true) {
+        throw new Error('Synthetic translate failure');
+      }
+      translateCalls.push({ x, y });
+    };
+  }
+
+  if (options?.omitMeasureText !== true) {
+    ctxObj.measureText = (text: string) => {
+      measureTextCount += 1;
+      if (options?.measureTextImpl !== undefined) {
+        return options.measureTextImpl(text);
+      }
+      return { width: String(text).length * 7.5 };
+    };
+  }
+
+  if (options?.omitClearRect !== true) {
+    ctxObj.clearRect = (x: number, y: number, w: number, h: number) => {
+      check('clearRect', [x, y, w, h]);
+    };
+  }
+
+  if (options?.omitDrawImage !== true) {
+    ctxObj.drawImage = (src: unknown) => {
+      const shouldThrow =
+        typeof options?.throwOnDrawImage === 'function'
+          ? options.throwOnDrawImage(src)
+          : options?.throwOnDrawImage === true;
+      if (shouldThrow) {
+        throw new Error('Synthetic drawImage failure');
+      }
+      drawImageSources.push(src);
+    };
+  }
 
   if (options?.omitEllipse !== true) {
     ctxObj.ellipse = (
@@ -382,6 +511,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   return {
     ctx: ctxObj as unknown as CanvasRenderingContext2D,
     fills,
+    fillRects,
     strokes,
     gradients,
     ellipseCalls,
@@ -389,13 +519,24 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     nonFinite,
     saveDepth: () => depth,
     maxShadowBlur: () => maxShadow,
+    currentLineDash: () => [...lineDash],
+    bezierCalls: () => curveCount,
+    measureTextCalls: () => measureTextCount,
+    translateCalls,
+    drawImageSources,
     reset: () => {
       fills.length = 0;
+      fillRects.length = 0;
       strokes.length = 0;
       gradients.length = 0;
       ellipseCalls.length = 0;
       arcCalls.length = 0;
       nonFinite.length = 0;
+      strokeAttemptCount = 0;
+      curveCount = 0;
+      measureTextCount = 0;
+      translateCalls.length = 0;
+      drawImageSources.length = 0;
     },
   };
 }
@@ -454,6 +595,9 @@ class FakeElement {
   }
   public removeAttribute(k: string): void {
     this.attrs.delete(k);
+  }
+  public getAttributeNames(): string[] {
+    return [...this.attrs.keys()];
   }
   public addEventListener(): void {}
   public removeEventListener(): void {}
@@ -572,12 +716,60 @@ interface SceneAccess {
   battleSpotlightCanvas: FakeElement | null;
   battleBackdropCanvas: FakeElement | null;
   battleBackdropKey: string;
+  battleBackdropDungeonRef: UiViewModel['dungeon'] | null;
+  battleBackdropSeed: number | string;
+  battleBackdropWidth: number;
+  battleBackdropHeight: number;
+  battleBackdropSecretBits: number;
   settlementBackdropCanvas: FakeElement | null;
   settlementBackdropKey: string;
+  stageTextWidthCache: Map<string, Map<string, number>>;
+  stageTextWidthCtx: CanvasRenderingContext2D | null;
   settlementOverlay: unknown;
+  gpuWarmupCanvas: FakeElement | null;
+  gpuWarmupReleaseFrames: number;
+  fontAtlasPrewarmed: boolean;
+  prewarmedFloorTag: string;
+  railSpriteCache: Map<string, FakeElement>;
+  battleOutroView: BattleView | null;
+  battleOutroRemainingSec: number;
+  bossStageDirector: { reset(): void };
+  vfx: { setBossHudActive(active: boolean): void; clear(dispose?: boolean): void };
+  audio: { dispose(): void; stopAmbience(): void; stopAllSfx?(): void };
+  baseCampOpen: boolean;
+  secretRevealBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
+  stageImage: { destroy(): void } | null;
+  textures: { exists(key: string): boolean; remove(key: string): void };
   chasingTrails: Map<string, Point[]>;
+  playerGlideFrom: { x: number; y: number } | null;
+  playerGlideTo: Point | null;
+  playerGlideElapsedSec: number;
+  playerGlideDurationSec: number;
+  shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
+  stageCtx: CanvasRenderingContext2D | null;
+  stageTexture: { refresh(): void } | null;
+  battleEntrance: {
+    getSnapshot(): Record<string, unknown>;
+    drawOverlay(ctx: CanvasRenderingContext2D, w: number, h: number): void;
+  };
+  redrawStage(): void;
+  prewarmFloorAssets(): void;
+  dispatch(input: { readonly type: string; readonly [k: string]: unknown }): void;
   ensureBattleSpotlightCanvas(width: number, height: number): FakeElement | null;
-  bakeBattleBackdropCanvas(width: number, height: number): void;
+  bakeBattleBackdropCanvas(width: number, height: number): boolean;
+  updatePresentationState(
+    input: { readonly type: string; readonly [k: string]: unknown },
+    prevState: RunState,
+    nextState: RunState,
+    prevBattleView: BattleView | null,
+    glideCarryoverSec?: number,
+  ): void;
+  triggerFeedbackForStep(
+    state: RunState,
+    vm: UiViewModel,
+    prevBattleView: BattleView | null,
+    isDeferredBattleStartFlush?: boolean,
+  ): void;
   drawCachedBattleBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void;
   renderBattleStage(
     ctx: CanvasRenderingContext2D,
@@ -585,7 +777,7 @@ interface SceneAccess {
     width: number,
     height: number,
     hidePrimaryFoePlate?: boolean,
-    entrance?: null,
+    entrance?: Record<string, unknown> | null,
     isWarmup?: boolean,
   ): void;
   renderExploreStage(
@@ -622,7 +814,7 @@ interface SceneAccess {
       readonly size: number;
       readonly isFront: boolean;
     },
-    entrance?: null,
+    entrance?: Record<string, unknown> | null,
   ): void;
   drawTargetLockReticle(
     ctx: CanvasRenderingContext2D,
@@ -654,6 +846,44 @@ interface SceneAccess {
       readonly isFront: boolean;
     },
   ): void;
+  drawFixedTurnOrderRail(
+    ctx: CanvasRenderingContext2D,
+    battle: BattleView,
+    primaryFoe: UnitView | null,
+    isWarmup?: boolean,
+  ): void;
+  measureFontCeilWidth(ctx: CanvasRenderingContext2D, font: string, text: string): number;
+  measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number;
+  drawSanctuaryPromptPill(ctx: CanvasRenderingContext2D, width: number): void;
+  drawAltarPromptPill(ctx: CanvasRenderingContext2D, width: number): void;
+  drawVaultPromptPill(ctx: CanvasRenderingContext2D, width: number): void;
+  drawEncounterStatusPill(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    topY: number,
+    label: string,
+    chasing: boolean,
+    viewportWidth: number,
+  ): void;
+  drawRoamerScoutPill(
+    ctx: CanvasRenderingContext2D,
+    scout: NearbyRoamerScoutView,
+    playerPos: Point,
+    roamerCenterX: number,
+    roamerCenterY: number,
+    tileSize: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    hasTopBanner: boolean,
+    hasBottomPromptPill: boolean,
+    hasRelicToast?: boolean,
+  ): void;
+  drawStairsPromptPill(ctx: CanvasRenderingContext2D, width: number, unlocked: boolean): void;
+  releaseGpuWarmupCanvas(): void;
+  releaseSettlementBackdropCanvas(): void;
+  openBaseCampFromSettlement(): void;
+  launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
+  teardownResources(disposeAudio: boolean): void;
   dispose(): void;
 }
 
@@ -1512,6 +1742,11 @@ describe('Art R1 #6 (Batch 1 P2-2): Direct ExploreScene battle render with spars
         foes: sparseFoes as unknown as readonly UnitView[],
       });
 
+      // Exercise live battle phase so livingFoeCount & target-reticle selection run end-to-end
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: mixedMalformedBattle };
+      const targetReticleSpy = vi.spyOn(access, 'drawTargetLockReticle');
+      const backSnipeSpy = vi.spyOn(access, 'drawBackSnipeIndicator');
+
       const rec = createCanvasRecorder();
       expect(() => {
         access.renderBattleStage(rec.ctx, mixedMalformedBattle, VIEWPORT.width, VIEWPORT.height, false);
@@ -1519,16 +1754,48 @@ describe('Art R1 #6 (Batch 1 P2-2): Direct ExploreScene battle render with spars
       expect(rec.saveDepth()).toBe(0);
       expect(rec.maxShadowBlur()).toBe(0);
       expect(rec.nonFinite).toEqual([]);
-      // Valid living & fainted units still rendered (both faction rim backlight and cracked-seal fainted plinths)
+      // livingFoeCount MUST exclude infHpFoe -> single finite living foe gets NO spurious dual-foe reticle
+      expect(targetReticleSpy).not.toHaveBeenCalled();
+      expect(backSnipeSpy).not.toHaveBeenCalled();
+      // Valid living front units get faction rim backlights; infHp back-row units do NOT (treated as fainted)
       expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.13))).toBe(true);
       expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.14))).toBe(true);
-      expect(rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.55))).toBe(true);
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.09))).toBe(false);
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.09))).toBe(false);
+      // All 4 non-living units (infHpAlly, faintedAlly, infHpFoe, faintedFoe) render fainted plinths
+      expect(
+        rec.strokes.filter((s) => s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.55)),
+      ).toHaveLength(4);
+
+      // Positive control: adding a 2nd finite living foe DOES engage the dual-foe target reticle
+      const secondLivingFoe = makeUnit({
+        instanceId: 'foe_ok_back',
+        speciesId: 'seal_stele',
+        clan: 'seal',
+        element: 'earth',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        hp: 45,
+        maxHp: 70,
+      });
+      const dualLivingBattle = makeBattleView({
+        allies: sparseAllies as unknown as readonly UnitView[],
+        foes: [...sparseFoes, secondLivingFoe] as unknown as readonly UnitView[],
+      });
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: dualLivingBattle };
+      const recDual = createCanvasRecorder();
+      access.renderBattleStage(recDual.ctx, dualLivingBattle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(targetReticleSpy).toHaveBeenCalledTimes(1);
+      expect(recDual.saveDepth()).toBe(0);
+      expect(recDual.nonFinite).toEqual([]);
 
       // Edge case: ONLY malformed / non-object entries in both allies & foes
       const allMalformedBattle = makeBattleView({
         allies: [null, undefined, 7, 'x', []] as unknown as readonly UnitView[],
         foes: [undefined, null, 'y', 0, ['z']] as unknown as readonly UnitView[],
       });
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: allMalformedBattle };
       const recOnlyBad = createCanvasRecorder();
       expect(() => {
         access.renderBattleStage(recOnlyBad.ctx, allMalformedBattle, VIEWPORT.width, VIEWPORT.height, false);
@@ -1543,10 +1810,2497 @@ describe('Art R1 #6 (Batch 1 P2-2): Direct ExploreScene battle render with spars
 });
 
 // =============================================================================
-// 7. Static Art-Direction Redlines
+// 7. Spot-Check Hardening Regressions (d98432a6: P1-A/B/C, P2-A/B)
 // =============================================================================
 
-describe('Art R1 #7: Static redlines across ExploreScene.ts & new test suite', () => {
+describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation, try/finally unwinding & unconditional ellipse-safe creatures', () => {
+  it('[P1-A] handles omitDrawImage cleanly under fake DOM across bakeBattleBackdropCanvas, renderBattleStage (normal & warmup), and renderSettlementStage', () => {
+    activeDom = installFakeDom({
+      search: '?new=1&seed=91021',
+      canvasOptions: { omitDrawImage: true },
+    });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+
+      // (a) Offscreen backdrop bake whose cacheCtx omits drawImage must fall back without throwing
+      access.battleBackdropCanvas = null;
+      access.battleBackdropKey = '';
+      expect(() => {
+        access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      }).not.toThrow();
+
+      // (b) Target ctx omitting drawImage on normal battle render, warmup battle render, and settlement render
+      const noDrawImgRec = createCanvasRecorder({ omitDrawImage: true });
+      access.settlementOverlay = null;
+      expect(() => {
+        access.renderBattleStage(
+          noDrawImgRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          false,
+        );
+        access.renderBattleStage(
+          noDrawImgRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          true,
+        );
+        access.renderSettlementStage(
+          noDrawImgRec.ctx,
+          { ...access.currentVm, phase: 'victory' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(noDrawImgRec.saveDepth()).toBe(0);
+      expect(noDrawImgRec.maxShadowBlur()).toBe(0);
+      expect(noDrawImgRec.nonFinite).toEqual([]);
+
+      // (c) Warmup path must NOT blit a mismatched-size battleSpotlightCanvas
+      const normalRec = createCanvasRecorder();
+      const mismatchedSpotlight = new FakeElement('canvas');
+      mismatchedSpotlight.width = 640;
+      mismatchedSpotlight.height = 360;
+      access.battleSpotlightCanvas = mismatchedSpotlight;
+      access.renderBattleStage(
+        normalRec.ctx,
+        battle,
+        VIEWPORT.width,
+        VIEWPORT.height,
+        false,
+        null,
+        true,
+      );
+      expect(normalRec.drawImageSources).not.toContain(mismatchedSpotlight);
+      expect(normalRec.saveDepth()).toBe(0);
+
+      // (d) [P1-2] Throwing drawImage falls back cleanly across all 4 backdrop/spotlight sites
+      //     (bakeBattleBackdropCanvas, drawCachedBattleBackdrop, renderBattleStage warmup, renderSettlementStage)
+      access.battleSpotlightCanvas = null;
+      const validSpotlight = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(validSpotlight).not.toBeNull();
+
+      // Offscreen backdrop canvas whose cacheCtx.drawImage throws when blitting spotlightOverlay
+      const origCreate = document.createElement.bind(document);
+      const throwingBackdropCanvas = new FakeElement('canvas', {
+        throwOnDrawImage: (src) => src === validSpotlight,
+      });
+      const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+        tag.toLowerCase() === 'canvas'
+          ? (throwingBackdropCanvas as unknown as HTMLElement)
+          : origCreate(tag),
+      );
+      try {
+        access.battleBackdropCanvas = null;
+        access.battleBackdropKey = '';
+        expect(() => {
+          access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+        }).not.toThrow();
+        expect(access.battleBackdropCanvas).toBe(throwingBackdropCanvas);
+        expect(
+          throwingBackdropCanvas.recorder!.fills.length +
+            (throwingBackdropCanvas.recorder!.ctx.fillStyle === withAlpha(PALETTE.bgAbyss, 0.82) ? 1 : 0),
+        ).toBeGreaterThan(0);
+      } finally {
+        createSpy.mockRestore();
+      }
+
+      // Pre-bake valid settlementBackdropCanvas so settlement blit attempts drawImage
+      const seedRec = createCanvasRecorder();
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      access.settlementOverlay = null;
+      access.renderSettlementStage(
+        seedRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      expect(access.settlementBackdropCanvas).not.toBeNull();
+
+      const throwDrawImgRec = createCanvasRecorder({
+        throwOnDrawImage: (src) =>
+          src === access.battleBackdropCanvas ||
+          src === access.battleSpotlightCanvas ||
+          src === access.settlementBackdropCanvas,
+      });
+      expect(() => {
+        access.drawCachedBattleBackdrop(throwDrawImgRec.ctx, VIEWPORT.width, VIEWPORT.height);
+        access.renderBattleStage(
+          throwDrawImgRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          true,
+        );
+        access.renderSettlementStage(
+          throwDrawImgRec.ctx,
+          { ...access.currentVm, phase: 'victory' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(throwDrawImgRec.saveDepth()).toBe(0);
+      expect(throwDrawImgRec.nonFinite).toEqual([]);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-B] detaches & zeroes battleSpotlightCanvas and battleBackdropCanvas when resize getContext(2d) returns null so next call re-bakes instead of returning a blank canvas', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91022' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // (a) ensureBattleSpotlightCanvas resize + null context invalidation
+      access.battleSpotlightCanvas = null;
+      const spot1 = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(spot1).not.toBeNull();
+      expect(spot1!.recorder!.fills.length).toBeGreaterThan(0);
+
+      spot1!.getContext = () => null;
+      const failedSpot = access.ensureBattleSpotlightCanvas(1024, 640);
+      expect(failedSpot).toBeNull();
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(spot1!.width).toBe(0);
+      expect(spot1!.height).toBe(0);
+
+      // Subsequent call at 1024x640 must allocate & bake a fresh non-blank spotlight canvas
+      const recoveredSpot = access.ensureBattleSpotlightCanvas(1024, 640);
+      expect(recoveredSpot).not.toBeNull();
+      expect(recoveredSpot).not.toBe(spot1);
+      expect(recoveredSpot!.width).toBe(1024);
+      expect(recoveredSpot!.height).toBe(640);
+      expect(recoveredSpot!.recorder!.fills.length).toBeGreaterThan(0);
+
+      // (b) bakeBattleBackdropCanvas resize + null context invalidation
+      const readBackdrop = (): FakeElement | null => access.battleBackdropCanvas;
+      access.battleBackdropCanvas = null;
+      access.battleBackdropKey = '';
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const bg1 = readBackdrop();
+      expect(bg1).not.toBeNull();
+
+      bg1!.getContext = () => null;
+      access.bakeBattleBackdropCanvas(1024, 640);
+      expect(readBackdrop()).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(bg1!.width).toBe(0);
+      expect(bg1!.height).toBe(0);
+
+      // Subsequent call at 1024x640 must allocate & bake a fresh non-blank backdrop canvas
+      access.bakeBattleBackdropCanvas(1024, 640);
+      const recoveredBg = readBackdrop();
+      expect(recoveredBg).not.toBeNull();
+      expect(recoveredBg).not.toBe(bg1);
+      expect(recoveredBg!.width).toBe(1024);
+      expect(recoveredBg!.height).toBe(640);
+
+      // (c) [P2-1] Stale battleBackdropCanvas must NOT be blitted when document disappears & size differs
+      const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+      try {
+        Object.defineProperty(globalThis, 'document', {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+        const staleRec = createCanvasRecorder();
+        access.drawCachedBattleBackdrop(staleRec.ctx, VIEWPORT.width, VIEWPORT.height);
+        expect(staleRec.drawImageSources).not.toContain(recoveredBg);
+        expect(staleRec.saveDepth()).toBe(0);
+      } finally {
+        if (savedDoc !== undefined) {
+          Object.defineProperty(globalThis, 'document', savedDoc);
+        }
+      }
+
+      // (d) [P2-1] settlementBackdropCanvas resize + null-context + degenerate dimensions (0,0 / NaN,720)
+      const readSettlement = (): FakeElement | null => access.settlementBackdropCanvas;
+      const setRec = createCanvasRecorder();
+      access.settlementOverlay = null;
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      access.renderSettlementStage(
+        setRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const s1 = readSettlement();
+      expect(s1).not.toBeNull();
+      expect(s1!.width).toBe(VIEWPORT.width);
+      expect(s1!.height).toBe(VIEWPORT.height);
+
+      s1!.getContext = () => null;
+      access.renderSettlementStage(
+        setRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        1024,
+        640,
+      );
+      expect(readSettlement()).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(s1!.width).toBe(0);
+      expect(s1!.height).toBe(0);
+
+      // Re-bake recovers cleanly at 1024x640
+      access.renderSettlementStage(
+        setRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        1024,
+        640,
+      );
+      const s2 = readSettlement();
+      expect(s2).not.toBeNull();
+      expect(s2).not.toBe(s1);
+      expect(s2!.width).toBe(1024);
+      expect(s2!.height).toBe(640);
+
+      // Degenerate dimensions (0, 0) & (NaN, 720) must detach/zero cached canvas with zero non-finite ops
+      const degSetRec = createCanvasRecorder();
+      access.renderSettlementStage(
+        degSetRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        0,
+        0,
+      );
+      expect(readSettlement()).toBeNull();
+      expect(s2!.width).toBe(0);
+      expect(s2!.height).toBe(0);
+      access.renderSettlementStage(
+        degSetRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        Number.NaN,
+        720,
+      );
+      expect(degSetRec.nonFinite).toEqual([]);
+      expect(degSetRec.saveDepth()).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-C] unwinds saveDepth === 0 and resets lineDash === [] on mid-draw stroke() throws in reticles, drawEncounterFloorRing (plus tileSize <= 0 guard), and renderBattleStage', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91023' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const foeEntry = {
+        unit: battle.foes[0]!,
+        slotIndex: 0,
+        pos: { x: 790, y: 312 },
+        size: 112,
+        isFront: true,
+      };
+      const backAllyEntry = {
+        unit: battle.allies[1]!,
+        slotIndex: 1,
+        pos: { x: 256, y: 334 },
+        size: 84,
+        isFront: false,
+      };
+
+      // (a) Reticles throw mid-stroke on solid stroke #1 (drawCornerBrackets) AND while dashed lineDash is active
+      for (const invoke of [
+        (ctx: CanvasRenderingContext2D) => access.drawTargetLockReticle(ctx, foeEntry),
+        (ctx: CanvasRenderingContext2D) => access.drawBackAllyHoverReticle(ctx, backAllyEntry),
+        (ctx: CanvasRenderingContext2D) => access.drawBackSnipeIndicator(ctx, foeEntry),
+      ] as const) {
+        const solidThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+        expect(() => invoke(solidThrowRec.ctx)).toThrow('Synthetic stroke failure');
+        expect(solidThrowRec.saveDepth()).toBe(0);
+        expect(solidThrowRec.currentLineDash()).toEqual([]);
+
+        const dashThrowRec = createCanvasRecorder({ throwOnDashedStroke: true });
+        expect(() => invoke(dashThrowRec.ctx)).toThrow('Synthetic dashed stroke failure');
+        expect(dashThrowRec.saveDepth()).toBe(0);
+        expect(dashThrowRec.currentLineDash()).toEqual([]);
+      }
+
+      // (b) drawEncounterFloorRing degenerate bounds (tileSize <= 0 / NaN) + mid-draw stroke throw
+      const degRec = createCanvasRecorder();
+      access.drawEncounterFloorRing(degRec.ctx, 240, 192, 0, 'common', false);
+      access.drawEncounterFloorRing(degRec.ctx, 240, 192, -12, 'boss', true);
+      access.drawEncounterFloorRing(degRec.ctx, Number.NaN, 192, 48, 'common', false);
+      access.drawEncounterFloorRing(degRec.ctx, 240, Number.POSITIVE_INFINITY, 48, 'common', false);
+      expect(degRec.fills).toHaveLength(0);
+      expect(degRec.strokes).toHaveLength(0);
+      expect(degRec.nonFinite).toEqual([]);
+      expect(degRec.saveDepth()).toBe(0);
+
+      const ringThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      expect(() => {
+        access.drawEncounterFloorRing(ringThrowRec.ctx, 240, 192, 48, 'common', false);
+      }).toThrow('Synthetic stroke failure');
+      expect(ringThrowRec.saveDepth()).toBe(0);
+
+      // (c) renderBattleStage mid-draw throws across outer world & nested entrance-reticle/plate scopes
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle };
+      const stageThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      expect(() => {
+        access.renderBattleStage(
+          stageThrowRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          false,
+        );
+      }).toThrow('Synthetic stroke failure');
+      expect(stageThrowRec.saveDepth()).toBe(0);
+
+      const activeEntrance = {
+        active: true,
+        phase: 'settle',
+        allySlideX: 0,
+        allyBackSlideX: 0,
+        foeSlideX: 0,
+        foeBackSlideX: 0,
+        unitAlpha: 1,
+        plateAlpha: 1,
+        plateOffsetY: 0,
+      };
+      const entranceDashThrowRec = createCanvasRecorder({ throwOnDashedStroke: true });
+      expect(() => {
+        access.renderBattleStage(
+          entranceDashThrowRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          activeEntrance,
+          false,
+        );
+      }).toThrow('Synthetic dashed stroke failure');
+      expect(entranceDashThrowRec.saveDepth()).toBe(0);
+      expect(entranceDashThrowRec.currentLineDash()).toEqual([]);
+
+      // (d) [P1-1] Mid-stage throws inside drawFixedTurnOrderRail (outer + inner slot saves),
+      //     pills / ribbon / halo text, and renderSettlementStage canvas tablet all unwind to saveDepth === 0
+      const richBattle = makeBattleView({
+        allies: [
+          {
+            ...battle.allies[0]!,
+            clanTelemetry: {
+              corrodeStacks: 0,
+              corrodeDefShred: 0,
+              corrodeEotDamage: 0,
+              sealStacks: 0,
+              sealSlow: 0,
+              echoStacks: 1,
+              pendingEcho: 12,
+              emberStacks: 2,
+              emberBonusPct: 16,
+            },
+          },
+          battle.allies[1]!,
+        ],
+        foes: [
+          {
+            ...battle.foes[0]!,
+            clanTelemetry: {
+              corrodeStacks: 2,
+              corrodeDefShred: 2,
+              corrodeEotDamage: 14,
+              sealStacks: 0,
+              sealSlow: 0,
+              echoStacks: 0,
+              pendingEcho: 0,
+              emberStacks: 0,
+              emberBonusPct: 0,
+            },
+          },
+          battle.foes[1]!,
+        ],
+      });
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: richBattle };
+
+      // Throws on stroke #1, #2, #3 inside drawFixedTurnOrderRail hit outer + both per-slot ctx.save() frames
+      for (const callIdx of [1, 2, 3] as const) {
+        const railThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: callIdx });
+        expect(() => {
+          access.drawFixedTurnOrderRail(railThrowRec.ctx, richBattle, richBattle.foes[0]!, true);
+        }).toThrow('Synthetic stroke failure');
+        expect(railThrowRec.saveDepth()).toBe(0);
+      }
+
+      // Throw on strokeText hits drawHaloText inside back-ally key badge / pills / ribbon during renderBattleStage
+      const haloThrowRec = createCanvasRecorder({ throwOnStrokeText: true });
+      expect(() => {
+        access.renderBattleStage(
+          haloThrowRec.ctx,
+          richBattle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          false,
+        );
+      }).toThrow('Synthetic strokeText failure');
+      expect(haloThrowRec.saveDepth()).toBe(0);
+
+      // Throw on stroke inside renderSettlementStage canvas tablet fallback (pre-baked backdrop isolates tablet strokes)
+      const warmSetRec = createCanvasRecorder();
+      access.settlementOverlay = null;
+      access.renderSettlementStage(
+        warmSetRec.ctx,
+        { ...access.currentVm, phase: 'gameover' },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const tabletThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      expect(() => {
+        access.renderSettlementStage(
+          tabletThrowRec.ctx,
+          { ...access.currentVm, phase: 'gameover' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).toThrow('Synthetic stroke failure');
+      expect(tabletThrowRec.saveDepth()).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-A] renders full procedural creature geometry (not a single fallback ink oval) in drawBattleUnitWithPedestal when ctx.ellipse is omitted', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91024' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const noEllipseRec = createCanvasRecorder({ omitEllipse: true });
+      access.drawBattleUnitWithPedestal(noEllipseRec.ctx, {
+        unit: battle.allies[0]!,
+        slotIndex: 0,
+        pos: { x: 420, y: 312 },
+        size: 112,
+        isFront: true,
+      });
+
+      expect(noEllipseRec.ellipseCalls).toHaveLength(0);
+      expect(noEllipseRec.saveDepth()).toBe(0);
+      expect(noEllipseRec.maxShadowBlur()).toBe(0);
+      expect(noEllipseRec.nonFinite).toEqual([]);
+      // Procedural creature renderer produces curved silhouette geometry & multi-part fills/strokes
+      expect(noEllipseRec.bezierCalls()).toBeGreaterThan(0);
+      expect(noEllipseRec.fills.length).toBeGreaterThanOrEqual(10);
+      expect(noEllipseRec.strokes.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1a] handles bossStage === null/primitive across renderBattleStage, drawBattleDuelingDais & redrawStage without throwing or drawing boss altar crest', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91025' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const bossAltarCrestStroke = withAlpha(PALETTE.amberMuted, 0.28);
+      const bossChargeHaloStroke = withAlpha(PALETTE.dangerCoral, 0.14);
+
+      for (const badBossStage of [null, 'none', 0, []] as const) {
+        const badBossBattle = makeBattleView({
+          isBoss: false,
+          bossStage: badBossStage as unknown as BattleView['bossStage'],
+        });
+        const rec = createCanvasRecorder();
+        expect(() => {
+          access.renderBattleStage(rec.ctx, badBossBattle, VIEWPORT.width, VIEWPORT.height, false);
+        }).not.toThrow();
+        expect(rec.strokes.some((s) => s.strokeStyle === bossAltarCrestStroke)).toBe(false);
+        expect(rec.strokes.some((s) => s.strokeStyle === bossChargeHaloStroke)).toBe(false);
+        expect(rec.saveDepth()).toBe(0);
+        expect(rec.nonFinite).toEqual([]);
+      }
+
+      // redrawStage with active 'arrive' entrance & bannerAlpha > 0.01 must NOT throw on bossStage: null
+      const nullBossBattle = makeBattleView({
+        isBoss: false,
+        bossStage: null as unknown as BattleView['bossStage'],
+      });
+      const redrawRec = createCanvasRecorder();
+      let refreshed = 0;
+      const origEntrance = access.battleEntrance;
+      access.stageCtx = redrawRec.ctx;
+      access.stageTexture = {
+        refresh() {
+          refreshed += 1;
+        },
+      };
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: nullBossBattle };
+      access.battleEntrance = {
+        getSnapshot: () => ({
+          active: true,
+          renderScene: 'battle',
+          phase: 'arrive',
+          bannerAlpha: 0.85,
+          plateAlpha: 1,
+          plateOffsetY: 0,
+          unitAlpha: 1,
+          allySlideX: 0,
+          allyBackSlideX: 0,
+          foeSlideX: 0,
+          foeBackSlideX: 0,
+          cameraZoom: 1,
+          cameraFocusX: 0,
+          cameraFocusY: 0,
+          enemyWorldPos: { x: 0, y: 0 },
+        }),
+        drawOverlay: () => {},
+      };
+      try {
+        expect(() => access.redrawStage()).not.toThrow();
+      } finally {
+        access.battleEntrance = origEntrance;
+      }
+      expect(refreshed).toBe(1);
+      expect(redrawRec.strokes.some((s) => s.strokeStyle === bossAltarCrestStroke)).toBe(false);
+      expect(redrawRec.saveDepth()).toBe(0);
+      expect(redrawRec.nonFinite).toEqual([]);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1b] rejects charging bossStage.hp === Infinity/NaN for dais charge halo and sanitizes non-finite animTimeSec without NaN globalAlpha', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91027' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const bossChargeHaloStroke = withAlpha(PALETTE.dangerCoral, 0.14);
+      const bossFront = makeUnit({
+        instanceId: 'foe_boss_p1_1',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 180,
+        maxHp: 220,
+      });
+      const chargingBossStageBase = {
+        archetypeId: 'f3_abyss' as const,
+        bossName: '渊蚀兽',
+        bossTitle: '渊蚀守坛',
+        clan: 'corrode' as const,
+        element: 'water' as const,
+        hp: 180,
+        maxHp: 220,
+        shield: 10,
+        phase: 2 as const,
+        maxPhases: 2 as const,
+        phaseTitle: '渊潮凝盾',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 20,
+        charge: {
+          ultimateId: 'abyss_deluge',
+          ultimateName: '渊潮覆坛',
+          element: 'water' as const,
+          remainingTurns: 1,
+          interruptLabel: '打断：击破护盾',
+          targetSummary: '全阵',
+          estimatedPower: 26,
+        },
+        intentSummary: null,
+      };
+
+      const controlChargingBattle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: chargingBossStageBase,
+      });
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.elapsedSec = 0.5;
+      const controlRec = createCanvasRecorder();
+      access.renderBattleStage(controlRec.ctx, controlChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(controlRec.strokes.some((s) => s.strokeStyle === bossChargeHaloStroke)).toBe(true);
+
+      for (const nonFiniteHp of [Number.POSITIVE_INFINITY, Number.NaN, Number.NEGATIVE_INFINITY]) {
+        const badHpBattle = makeBattleView({
+          isBoss: true,
+          foes: [bossFront],
+          bossStage: { ...chargingBossStageBase, hp: nonFiniteHp },
+        });
+        const badHpRec = createCanvasRecorder();
+        access.renderBattleStage(badHpRec.ctx, badHpBattle, VIEWPORT.width, VIEWPORT.height, false);
+        expect(badHpRec.strokes.some((s) => s.strokeStyle === bossChargeHaloStroke)).toBe(false);
+        expect(badHpRec.saveDepth()).toBe(0);
+        expect(badHpRec.nonFinite).toEqual([]);
+      }
+
+      for (const badTime of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        access.reducedMotion = false;
+        access.reducedStimulus = false;
+        access.elapsedSec = badTime;
+        const badTimeRec = createCanvasRecorder();
+        access.renderBattleStage(badTimeRec.ctx, controlChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+        const haloStroke = badTimeRec.strokes.find((s) => s.strokeStyle === bossChargeHaloStroke);
+        expect(haloStroke).toBeDefined();
+        expect(Number.isFinite(haloStroke!.globalAlpha)).toBe(true);
+        expect(haloStroke!.globalAlpha).toBeGreaterThan(0);
+        expect(haloStroke!.globalAlpha).toBeLessThanOrEqual(1);
+        expect(badTimeRec.saveDepth()).toBe(0);
+        expect(badTimeRec.nonFinite).toEqual([]);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1c] composes finite baseAlpha=1 without NaN in drawBattleDuelingDais & renderBattleStage entrance plates when ctx.globalAlpha === undefined (even on non-stacking mocks)', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91028' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const bossChargeHaloStroke = withAlpha(PALETTE.dangerCoral, 0.14);
+      const bossFront = makeUnit({
+        instanceId: 'foe_boss_p1_1c',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 180,
+        maxHp: 220,
+      });
+      const chargingBattle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: {
+          archetypeId: 'f3_abyss' as const,
+          bossName: '渊蚀兽',
+          bossTitle: '渊蚀守坛',
+          clan: 'corrode' as const,
+          element: 'water' as const,
+          hp: 180,
+          maxHp: 220,
+          shield: 10,
+          phase: 2 as const,
+          maxPhases: 2 as const,
+          phaseTitle: '渊潮凝盾',
+          phaseThresholdsBp: [5000],
+          weakness: 0,
+          enrageStacks: 0,
+          effectiveHostility: 20,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            ultimateName: '渊潮覆坛',
+            element: 'water' as const,
+            remainingTurns: 1,
+            interruptLabel: '打断：击破护盾',
+            targetSummary: '全阵',
+            estimatedPower: 26,
+          },
+          intentSummary: null,
+        },
+      });
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.elapsedSec = 0.4;
+      const undefAlphaRec = createCanvasRecorder({
+        initialGlobalAlphaUndefined: true,
+        nonStackingSaveRestore: true,
+      });
+      const activeEntrance = {
+        active: true,
+        phase: 'settle',
+        allySlideX: 0,
+        allyBackSlideX: 0,
+        foeSlideX: 0,
+        foeBackSlideX: 0,
+        unitAlpha: 0.8,
+        plateAlpha: 0.65,
+        plateOffsetY: 6,
+      };
+      access.renderBattleStage(
+        undefAlphaRec.ctx,
+        chargingBattle,
+        VIEWPORT.width,
+        VIEWPORT.height,
+        false,
+        activeEntrance,
+        false,
+      );
+      const haloUndef = undefAlphaRec.strokes.find((s) => s.strokeStyle === bossChargeHaloStroke);
+      expect(haloUndef).toBeDefined();
+      expect(Number.isFinite(haloUndef!.globalAlpha)).toBe(true);
+      expect(undefAlphaRec.nonFinite).toEqual([]);
+      expect(undefAlphaRec.saveDepth()).toBe(0);
+      expect(undefAlphaRec.ctx.globalAlpha).toBe(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1a] guards drawBattleUnitWithPedestal against size <= 0, NaN, non-finite pos, and malformed unit/entry with zero draw ops & zero NaN', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91026' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const validUnit = makeUnit({
+        ...battle.allies[0]!,
+        shield: 18,
+      });
+
+      const invalidEntries: ReadonlyArray<unknown> = [
+        null,
+        undefined,
+        { unit: null, slotIndex: 0, pos: { x: 420, y: 312 }, size: 112, isFront: true },
+        { unit: 'bad-unit', slotIndex: 0, pos: { x: 420, y: 312 }, size: 112, isFront: true },
+        { unit: [], slotIndex: 0, pos: { x: 420, y: 312 }, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: null, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: Number.NaN, y: 312 }, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: Number.POSITIVE_INFINITY }, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: 0, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: -32, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: Number.NaN, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: Number.POSITIVE_INFINITY, isFront: true },
+      ];
+
+      for (const badEntry of invalidEntries) {
+        const rec = createCanvasRecorder();
+        expect(() => {
+          access.drawBattleUnitWithPedestal(
+            rec.ctx,
+            badEntry as Parameters<SceneAccess['drawBattleUnitWithPedestal']>[1],
+          );
+        }).not.toThrow();
+        expect(rec.fills).toHaveLength(0);
+        expect(rec.strokes).toHaveLength(0);
+        expect(rec.nonFinite).toEqual([]);
+        expect(rec.saveDepth()).toBe(0);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1b] composes finite baseAlpha=1 in drawBattleUnitWithPedestal across underlay aura, body & overlay aura when ctx.globalAlpha === undefined', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91029' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const shieldedUnit = makeUnit({
+        ...battle.allies[0]!,
+        shield: 18,
+      });
+
+      const undefAlphaRec = createCanvasRecorder({
+        initialGlobalAlphaUndefined: true,
+        nonStackingSaveRestore: true,
+      });
+      access.drawBattleUnitWithPedestal(undefAlphaRec.ctx, {
+        unit: shieldedUnit,
+        slotIndex: 0,
+        pos: { x: 420, y: 312 },
+        size: 112,
+        isFront: true,
+      });
+      expect(undefAlphaRec.nonFinite).toEqual([]);
+      expect(undefAlphaRec.saveDepth()).toBe(0);
+      expect(undefAlphaRec.fills.length).toBeGreaterThan(0);
+      expect(undefAlphaRec.strokes.length).toBeGreaterThan(0);
+      expect(undefAlphaRec.ctx.globalAlpha).toBe(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[62ab881f P2-1] handles undefined/throwing getContext, null createElement & degraded spotlight gradients across all 5 cache helpers', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91030' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const origCreate = document.createElement.bind(document);
+
+      // (a) ensureBattleSpotlightCanvas: undefined getContext, throwing getContext, & degraded ctx (no clearRect, null linear, broken radial)
+      for (const mode of ['undef', 'throw'] as const) {
+        const badSpot = new FakeElement('canvas');
+        badSpot.getContext = (
+          mode === 'undef'
+            ? () => undefined
+            : () => {
+                throw new Error('Synthetic spotlight getContext failure');
+              }
+        ) as unknown as FakeElement['getContext'];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+          tag.toLowerCase() === 'canvas' ? (badSpot as unknown as HTMLElement) : origCreate(tag),
+        );
+        try {
+          access.battleSpotlightCanvas = null;
+          let result: FakeElement | null = badSpot;
+          expect(() => {
+            result = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+          }).not.toThrow();
+          expect(result).toBeNull();
+          expect(access.battleSpotlightCanvas).toBeNull();
+          expect(badSpot.width).toBe(0);
+          expect(badSpot.height).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      const degradedSpot = new FakeElement('canvas', {
+        omitClearRect: true,
+        nullLinearGradient: true,
+        brokenRadialGradient: true,
+      });
+      const degradedSpotSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+        tag.toLowerCase() === 'canvas' ? (degradedSpot as unknown as HTMLElement) : origCreate(tag),
+      );
+      try {
+        access.battleSpotlightCanvas = null;
+        let result: FakeElement | null = null;
+        expect(() => {
+          result = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+        }).not.toThrow();
+        expect(result).toBe(degradedSpot);
+        expect(degradedSpot.recorder!.saveDepth()).toBe(0);
+        expect(
+          degradedSpot.recorder!.fillRects.some(
+            (r) => r.fillStyle === withAlpha(PALETTE.bgAbyss, 0.82),
+          ),
+        ).toBe(true);
+      } finally {
+        degradedSpotSpy.mockRestore();
+      }
+
+      // Hostile width setter throwing on 0 during cleanup must still zero height via independent try/catch
+      const hostileSpot = new FakeElement('canvas');
+      let hostileW = 0;
+      Object.defineProperty(hostileSpot, 'width', {
+        get: () => hostileW,
+        set: (v: number) => {
+          if (v === 0) throw new Error('Hostile width=0 setter');
+          hostileW = v;
+        },
+        configurable: true,
+      });
+      hostileSpot.getContext = (() => undefined) as unknown as FakeElement['getContext'];
+      const hostileSpotSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+        tag.toLowerCase() === 'canvas' ? (hostileSpot as unknown as HTMLElement) : origCreate(tag),
+      );
+      try {
+        access.battleSpotlightCanvas = null;
+        expect(() => access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+        expect(hostileSpot.height).toBe(0);
+      } finally {
+        hostileSpotSpy.mockRestore();
+      }
+
+      // (b) prewarmFloorAssets: undefined getContext, throwing getContext, & null createElement (with prewarmedFloorTag reset so Steps 3 & 4 execute)
+      for (const mode of ['undef', 'throw', 'nullEl'] as const) {
+        const madeCanvases: FakeElement[] = [];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          if (mode === 'nullEl') return null as unknown as HTMLElement;
+          const el = new FakeElement('canvas');
+          el.getContext = (
+            mode === 'undef'
+              ? () => undefined
+              : () => {
+                  throw new Error('Synthetic prewarm getContext failure');
+                }
+          ) as unknown as FakeElement['getContext'];
+          madeCanvases.push(el);
+          return el as unknown as HTMLElement;
+        });
+        try {
+          access.stageCtx = null;
+          access.battleSpotlightCanvas = null;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          access.gpuWarmupCanvas = null;
+          access.fontAtlasPrewarmed = false;
+          access.prewarmedFloorTag = '';
+          access.railSpriteCache.clear();
+          expect(() => access.prewarmFloorAssets()).not.toThrow();
+          expect(access.battleBackdropCanvas).toBeNull();
+          expect(access.fontAtlasPrewarmed).toBe(true);
+          if (mode !== 'nullEl') {
+            expect(madeCanvases.length).toBeGreaterThanOrEqual(4);
+          }
+          for (const el of madeCanvases) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (c) bakeBattleBackdropCanvas + drawCachedBattleBackdrop fallback on undefined / throwing getContext
+      for (const mode of ['undef', 'throw'] as const) {
+        const badBg = new FakeElement('canvas');
+        badBg.getContext = (
+          mode === 'undef'
+            ? () => undefined
+            : () => {
+                throw new Error('Synthetic backdrop getContext failure');
+              }
+        ) as unknown as FakeElement['getContext'];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+          tag.toLowerCase() === 'canvas' ? (badBg as unknown as HTMLElement) : origCreate(tag),
+        );
+        try {
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          let baked = true;
+          expect(() => {
+            baked = access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+          }).not.toThrow();
+          expect(baked).toBe(false);
+          expect(access.battleBackdropCanvas).toBeNull();
+          expect(badBg.width).toBe(0);
+          expect(badBg.height).toBe(0);
+
+          const fallbackRec = createCanvasRecorder();
+          expect(() => {
+            access.drawCachedBattleBackdrop(fallbackRec.ctx, VIEWPORT.width, VIEWPORT.height);
+          }).not.toThrow();
+          expect(
+            fallbackRec.fillRects.some((r) => r.fillStyle === withAlpha(PALETTE.bgAbyss, 0.82)),
+          ).toBe(true);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (d) drawFixedTurnOrderRail: null createElement, undefined getContext, & throwing getContext zero badgeCanvas & fall back to direct drawCreatureScratch
+      for (const mode of ['nullEl', 'undef', 'throw'] as const) {
+        const madeBadges: FakeElement[] = [];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          if (mode === 'nullEl') return null as unknown as HTMLElement;
+          const badge = new FakeElement('canvas');
+          badge.getContext = (
+            mode === 'undef'
+              ? () => undefined
+              : () => {
+                  throw new Error('Synthetic rail badge getContext failure');
+                }
+          ) as unknown as FakeElement['getContext'];
+          madeBadges.push(badge);
+          return badge as unknown as HTMLElement;
+        });
+        try {
+          access.railSpriteCache.clear();
+          const railRec = createCanvasRecorder();
+          expect(() => {
+            access.drawFixedTurnOrderRail(railRec.ctx, battle, battle.foes[0]!, false);
+          }).not.toThrow();
+          expect(access.railSpriteCache.size).toBe(0);
+          expect(railRec.bezierCalls()).toBeGreaterThan(0);
+          expect(railRec.saveDepth()).toBe(0);
+          for (const badge of madeBadges) {
+            expect(badge.width).toBe(0);
+            expect(badge.height).toBe(0);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (e) renderSettlementStage: undefined & throwing getContext zero offscreen cache & fall back to direct viewport + SETTLEMENT_VEIL_FILL
+      const settlementVeilFill = withAlpha(PALETTE.bgAbyss, 0.78);
+      for (const mode of ['undef', 'throw'] as const) {
+        const badSet = new FakeElement('canvas');
+        badSet.getContext = (
+          mode === 'undef'
+            ? () => undefined
+            : () => {
+                throw new Error('Synthetic settlement getContext failure');
+              }
+        ) as unknown as FakeElement['getContext'];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+          tag.toLowerCase() === 'canvas' ? (badSet as unknown as HTMLElement) : origCreate(tag),
+        );
+        try {
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          const setRec = createCanvasRecorder();
+          expect(() => {
+            access.renderSettlementStage(
+              setRec.ctx,
+              { ...access.currentVm, phase: 'victory' },
+              VIEWPORT.width,
+              VIEWPORT.height,
+            );
+          }).not.toThrow();
+          expect(access.settlementBackdropCanvas).toBeNull();
+          expect(badSet.width).toBe(0);
+          expect(badSet.height).toBe(0);
+          expect(setRec.fillRects.some((r) => r.fillStyle === settlementVeilFill)).toBe(true);
+          expect(setRec.saveDepth()).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[62ab881f P2-3] unwinds redrawStage outer & GPU-warmup ctx.save() blocks and contains throwing warmup drawImage without leaking globalAlpha or saveDepth', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91031' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const warmCanvas = new FakeElement('canvas');
+      warmCanvas.width = 640;
+      warmCanvas.height = 360;
+      const bgCanvas = new FakeElement('canvas');
+      bgCanvas.width = VIEWPORT.width;
+      bgCanvas.height = VIEWPORT.height;
+      const spotCanvas = new FakeElement('canvas');
+      spotCanvas.width = VIEWPORT.width;
+      spotCanvas.height = VIEWPORT.height;
+
+      // (a) Throwing drawImage during gpuWarmupReleaseFrames > 0 must not abort frame, leak saveDepth, or leak globalAlpha=0.01
+      for (const nonStacking of [false, true] as const) {
+        const warmupThrowRec = createCanvasRecorder({
+          nonStackingSaveRestore: nonStacking,
+          throwOnDrawImage: (src) => src === warmCanvas || src === bgCanvas || src === spotCanvas,
+        });
+        let refreshed = 0;
+        access.stageCtx = warmupThrowRec.ctx;
+        access.stageTexture = {
+          refresh() {
+            refreshed += 1;
+          },
+        };
+        access.gpuWarmupCanvas = warmCanvas;
+        access.battleBackdropCanvas = bgCanvas;
+        access.battleSpotlightCanvas = spotCanvas;
+        access.gpuWarmupReleaseFrames = 2;
+        access.currentVm = { ...access.currentVm, phase: 'explore' };
+
+        let alphaAtExploreEntry = -1;
+        const origRenderExplore = access.renderExploreStage.bind(scene);
+        const exploreSpy = vi
+          .spyOn(access, 'renderExploreStage')
+          .mockImplementation((ctx, vm, w, h) => {
+            alphaAtExploreEntry = ctx.globalAlpha;
+            origRenderExplore(ctx, vm, w, h);
+          });
+        try {
+          expect(() => access.redrawStage()).not.toThrow();
+        } finally {
+          exploreSpy.mockRestore();
+        }
+        expect(refreshed).toBe(1);
+        expect(warmupThrowRec.saveDepth()).toBe(0);
+        expect(alphaAtExploreEntry).toBe(1);
+        if (!nonStacking) {
+          expect(warmupThrowRec.ctx.globalAlpha).toBe(1);
+        }
+      }
+
+      // (b) Mid-stage throw inside renderBattleStage unwinds outer redrawStage ctx.save() to saveDepth === 0
+      const outerThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      access.stageCtx = outerThrowRec.ctx;
+      access.stageTexture = { refresh() {} };
+      access.gpuWarmupReleaseFrames = 0;
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle };
+
+      expect(() => access.redrawStage()).toThrow('Synthetic stroke failure');
+      expect(outerThrowRec.saveDepth()).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[74b47c4e] maintains bossStage: null/malformed parity in updatePresentationState outro view and triggerFeedbackForStep', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91032' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const baseRun =
+        access.runState ??
+        createRun(91032, {
+          starterParty: [{ speciesId: 'echo_eave' }],
+          content: CONTENT_PACK,
+        });
+
+      // (a) updatePresentationState outro view with prevBattleView.bossStage === null / 'none' & fainted foe
+      for (const badBossStage of [null, 'none', []] as const) {
+        const prevBattleView = makeBattleView({
+          isBoss: false,
+          bossStage: badBossStage as unknown as BattleView['bossStage'],
+        });
+        const prevState: RunState = {
+          ...baseRun,
+          phase: 'battle',
+        };
+        const nextState: RunState = {
+          ...baseRun,
+          phase: 'explore',
+          pendingBattleReward: undefined,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'ally_front',
+              targetUid: 'foe_front',
+              skillId: 'strike',
+              damage: 72,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'unit_fainted',
+              uid: 'foe_front',
+              side: 'enemy',
+            },
+          ],
+        };
+
+        access.battleOutroView = null;
+        expect(() => {
+          access.updatePresentationState(
+            { type: 'use_skill', skillIndex: 0 },
+            prevState,
+            nextState,
+            prevBattleView,
+          );
+        }).not.toThrow();
+        expect(access.battleOutroView).not.toBeNull();
+        expect(access.battleOutroView!.bossStage).toBeUndefined();
+      }
+
+      // (b) triggerFeedbackForStep with bossStage === null / 'none' / non-finite hp must not throw and sets bossHudActive === false
+      const bossHudSpy = vi.spyOn(access.vfx, 'setBossHudActive');
+      try {
+        for (const badBossStage of [null, 'none', []] as const) {
+          bossHudSpy.mockClear();
+          const badBattle = makeBattleView({
+            isBoss: false,
+            bossStage: badBossStage as unknown as BattleView['bossStage'],
+          });
+          const stepVm: UiViewModel = {
+            ...access.currentVm,
+            phase: 'battle',
+            battle: badBattle,
+          };
+          expect(() => {
+            access.triggerFeedbackForStep(
+              { ...baseRun, phase: 'battle', lastEvents: [] },
+              stepVm,
+              null,
+            );
+          }).not.toThrow();
+          expect(bossHudSpy).toHaveBeenCalledWith(false);
+        }
+
+        // Non-finite bossStage.hp with non-boss primaryFoe matches renderBattleStage showBossHudBar === false
+        bossHudSpy.mockClear();
+        const nonFiniteHpBattle = makeBattleView({
+          isBoss: false,
+          bossStage: {
+            archetypeId: 'f3_abyss',
+            bossName: '渊蚀兽',
+            bossTitle: '渊蚀守坛',
+            clan: 'corrode',
+            element: 'water',
+            hp: Number.POSITIVE_INFINITY,
+            maxHp: 220,
+            shield: 0,
+            phase: 1,
+            maxPhases: 2,
+            phaseTitle: '渊潮凝盾',
+            phaseThresholdsBp: [5000],
+            weakness: 0,
+            enrageStacks: 0,
+            effectiveHostility: 0,
+            charge: null,
+            intentSummary: null,
+          },
+        });
+        expect(() => {
+          access.triggerFeedbackForStep(
+            { ...baseRun, phase: 'battle', lastEvents: [] },
+            { ...access.currentVm, phase: 'battle', battle: nonFiniteHpBattle },
+            null,
+          );
+        }).not.toThrow();
+        expect(bossHudSpy).toHaveBeenCalledWith(false);
+      } finally {
+        bossHudSpy.mockRestore();
+      }
+
+      // (c) dispatch() preserveBossVictoryOutro treats malformed battleOutroView.bossStage (null/'none') as non-boss and resets bossStageDirector
+      const resetSpy = vi.spyOn(access.bossStageDirector, 'reset');
+      try {
+        for (const badBossStage of [null, 'none'] as const) {
+          resetSpy.mockClear();
+          access.runState = { ...baseRun, phase: 'explore', lastEvents: [] };
+          access.battleOutroView = makeBattleView({
+            isBoss: false,
+            bossStage: badBossStage as unknown as BattleView['bossStage'],
+          });
+          access.battleOutroRemainingSec = 0.5;
+          expect(() => access.dispatch({ type: 'move', dir: 'right' })).not.toThrow();
+          expect(resetSpy).toHaveBeenCalled();
+        }
+      } finally {
+        resetSpy.mockRestore();
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[83b670dd P2-1a] hardens measureFontCeilWidth against empty strings, missing/throwing/null/non-finite/non-positive measureText without leaking ctx.font or caching 0', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91033' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // (a) Empty string returns 0 immediately BEFORE touching ctx.measureText (even if measureText throws)
+      const emptyThrowRec = createCanvasRecorder({
+        measureTextImpl: () => {
+          throw new Error('Should not invoke measureText on empty string');
+        },
+      });
+      emptyThrowRec.ctx.font = '700 22px serif';
+      expect(access.measureFontCeilWidth(emptyThrowRec.ctx, '600 13px monospace', '')).toBe(0);
+      expect(access.measureMono12CeilWidth(emptyThrowRec.ctx, '')).toBe(0);
+      expect(emptyThrowRec.measureTextCalls()).toBe(0);
+      expect(emptyThrowRec.ctx.font).toBe('700 22px serif');
+
+      // (b) Throwing measureText degrades cleanly to positive fallback (text.length * 10), restores ctx.font, and lets prompt pills draw cleanly
+      const throwingRec = createCanvasRecorder({
+        measureTextImpl: () => {
+          throw new Error('Synthetic measureText throw');
+        },
+      });
+      throwingRec.ctx.font = '700 22px serif';
+      const label = '镇守封印';
+      expect(() => {
+        const w = access.measureFontCeilWidth(throwingRec.ctx, '600 13px monospace', label);
+        expect(w).toBe(label.length * 10);
+      }).not.toThrow();
+      expect(throwingRec.ctx.font).toBe('700 22px serif');
+
+      expect(() => {
+        access.drawStairsPromptPill(throwingRec.ctx, VIEWPORT.width, true);
+        access.drawSanctuaryPromptPill(throwingRec.ctx, VIEWPORT.width);
+      }).not.toThrow();
+      expect(throwingRec.nonFinite).toEqual([]);
+      expect(throwingRec.saveDepth()).toBe(0);
+
+      // (c) Missing or non-function measureText degrades cleanly to positive fallback
+      const omittedRec = createCanvasRecorder({ omitMeasureText: true });
+      const omitText = '启炉休整';
+      expect(access.measureFontCeilWidth(omittedRec.ctx, '600 13px monospace', omitText)).toBe(
+        omitText.length * 10,
+      );
+      const nonFnMeasureCtx = {
+        font: '600 13px monospace',
+        measureText: 42,
+      } as unknown as CanvasRenderingContext2D;
+      expect(access.measureFontCeilWidth(nonFnMeasureCtx, '600 13px monospace', omitText)).toBe(
+        omitText.length * 10,
+      );
+      expect(() => {
+        access.drawVaultPromptPill(omittedRec.ctx, VIEWPORT.width);
+      }).not.toThrow();
+      expect(omittedRec.nonFinite).toEqual([]);
+      expect(omittedRec.saveDepth()).toBe(0);
+
+      // (d) Null / undefined / missing-width / zero / negative / non-finite measureText results for non-empty strings fall back to positive width and never cache 0
+      const degenerateCases: ReadonlyArray<{ readonly label: string; readonly result: unknown }> = [
+        { label: 'null', result: null },
+        { label: 'undefined', result: undefined },
+        { label: 'missing-width', result: {} },
+        { label: 'zero-width', result: { width: 0 } },
+        { label: 'negative-width', result: { width: -4 } },
+        { label: 'nan-width', result: { width: Number.NaN } },
+        { label: 'neg-inf-width', result: { width: Number.NEGATIVE_INFINITY } },
+      ];
+      for (const cfg of degenerateCases) {
+        const rec = createCanvasRecorder({
+          measureTextImpl: () => cfg.result,
+        });
+        rec.ctx.font = '500 14px sans-serif';
+        const sample = '破开暗室';
+        const first = access.measureFontCeilWidth(rec.ctx, '600 13px monospace', sample);
+        expect(first, cfg.label).toBe(sample.length * 10);
+        expect(first, cfg.label).toBeGreaterThan(0);
+        expect(rec.ctx.font, `${cfg.label} font restored`).toBe('500 14px sans-serif');
+        // Repeat lookup on same ctx must never return a cached 0/invalid width
+        const second = access.measureFontCeilWidth(rec.ctx, '600 13px monospace', sample);
+        expect(second, `${cfg.label} cached`).toBe(sample.length * 10);
+      }
+
+      // (e) Transient-failure recovery: throwing or zero-width call 1 must NOT poison cache so call 2 recovers & caches real width for call 3
+      for (const mode of ['throw', 'zero'] as const) {
+        let attempt = 0;
+        const recoveryRec = createCanvasRecorder({
+          measureTextImpl: () => {
+            attempt += 1;
+            if (attempt === 1) {
+              if (mode === 'throw') {
+                throw new Error('Transient measureText failure');
+              }
+              return { width: 0 };
+            }
+            return { width: 52.2 };
+          },
+        });
+        const sample = '启封宝匣';
+        const w1 = access.measureFontCeilWidth(recoveryRec.ctx, '600 13px monospace', sample);
+        expect(w1, `${mode} call 1 fallback`).toBe(sample.length * 10);
+        expect(recoveryRec.measureTextCalls(), `${mode} call 1 count`).toBe(1);
+
+        const w2 = access.measureFontCeilWidth(recoveryRec.ctx, '600 13px monospace', sample);
+        expect(w2, `${mode} call 2 recovered`).toBe(53);
+        expect(recoveryRec.measureTextCalls(), `${mode} call 2 count`).toBe(2);
+
+        const w3 = access.measureFontCeilWidth(recoveryRec.ctx, '600 13px monospace', sample);
+        expect(w3, `${mode} call 3 cached`).toBe(53);
+        expect(recoveryRec.measureTextCalls(), `${mode} call 3 cache hit`).toBe(2);
+      }
+
+      // (f) Null/undefined ctx returns fallback width and measureText-less mocks must NOT evict an existing valid ctx's cached entry
+      const validRec = createCanvasRecorder({
+        measureTextImpl: () => ({ width: 61.4 }),
+      });
+      const cachedLabel = '镇守封印';
+      expect(access.measureFontCeilWidth(validRec.ctx, '600 13px monospace', cachedLabel)).toBe(62);
+      expect(validRec.measureTextCalls()).toBe(1);
+
+      expect(
+        access.measureFontCeilWidth(
+          null as unknown as CanvasRenderingContext2D,
+          '600 13px monospace',
+          cachedLabel,
+        ),
+      ).toBe(cachedLabel.length * 10);
+      expect(
+        access.measureFontCeilWidth(
+          undefined as unknown as CanvasRenderingContext2D,
+          '600 13px monospace',
+          cachedLabel,
+        ),
+      ).toBe(cachedLabel.length * 10);
+      expect(access.measureFontCeilWidth(omittedRec.ctx, '600 13px monospace', cachedLabel)).toBe(
+        cachedLabel.length * 10,
+      );
+      expect(access.measureFontCeilWidth(nonFnMeasureCtx, '600 13px monospace', cachedLabel)).toBe(
+        cachedLabel.length * 10,
+      );
+
+      // Valid ctx's cached entry must still be intact with zero extra measureText calls
+      expect(access.measureFontCeilWidth(validRec.ctx, '600 13px monospace', cachedLabel)).toBe(62);
+      expect(validRec.measureTextCalls()).toBe(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[83b670dd P2-1b] unwinds ctx.save()/ctx.restore() to saveDepth === 0 when draw ops throw inside locked-stairs ward ring, Pass C, Pass C2, and all 6 explore prompt/status pills', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91034' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const run = access.runState!;
+      const dungeon = run.dungeon;
+      const playerX = dungeon.playerPos.x;
+      const playerY = dungeon.playerPos.y;
+      const stairsIdx = dungeon.stairsPos.y * dungeon.width + dungeon.stairsPos.x;
+
+      // (a) Locked-stairs ward ring (renderExploreStage L15115-L15122): must unwind saveDepth & reset lineDash on throw
+      const visibleWithStairs = [...dungeon.visible];
+      visibleWithStairs[stairsIdx] = true;
+      access.runState = {
+        ...run,
+        dungeon: {
+          ...dungeon,
+          stairsUnlocked: false,
+          visible: visibleWithStairs,
+        },
+      };
+      const lockedStairsStroke = withAlpha(PALETTE.dangerCoral, 0.85);
+      const stairsRingRec = createCanvasRecorder({
+        nonStackingSaveRestore: true,
+        throwOnStrokePredicate: (info) =>
+          info.arc !== null &&
+          info.lineDash.length > 0 &&
+          info.strokeStyle === lockedStairsStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(stairsRingRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(stairsRingRec.saveDepth()).toBe(0);
+      expect(stairsRingRec.currentLineDash()).toEqual([]);
+
+      // Unlock stairs on snapshot so subsequent Pass C / Pass C2 renders reach Pass C/C2 cleanly
+      access.runState = {
+        ...run,
+        dungeon: {
+          ...dungeon,
+          stairsUnlocked: true,
+        },
+      };
+
+      // (b) Pass C: player step-glide wake (L15523-L15531)
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.shrineBurst = null;
+      access.playerGlideFrom = { x: playerX - 1, y: playerY };
+      access.playerGlideTo = { x: playerX, y: playerY };
+      access.playerGlideElapsedSec = 0.01;
+      access.playerGlideDurationSec = 0.2;
+      const expectedWakeAlpha = 0.34 * (1 - 0.01 / 0.2);
+      const expectedWakeStroke = withAlpha(PALETTE.amberBright, expectedWakeAlpha);
+      const passCRec = createCanvasRecorder({
+        throwOnStrokePredicate: (info) =>
+          info.arc === null &&
+          info.pathPoints.length === 2 &&
+          info.strokeStyle === expectedWakeStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(passCRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(passCRec.saveDepth()).toBe(0);
+
+      // (c) Pass C2: shrine burst — both reducedStimulus (L15543-L15554) and animated (L15560-L15571)
+      access.playerGlideFrom = null;
+      access.playerGlideTo = null;
+      access.shrineBurst = { x: playerX, y: playerY, elapsedSec: 0.05, durationSec: 0.5 };
+
+      access.reducedMotion = false;
+      access.reducedStimulus = true;
+      const calmShrineStroke = withAlpha(PALETTE.jadeBright, 0.62);
+      const passC2CalmRec = createCanvasRecorder({
+        throwOnStrokePredicate: (info) =>
+          info.arc !== null && info.strokeStyle === calmShrineStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(passC2CalmRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(passC2CalmRec.saveDepth()).toBe(0);
+
+      access.reducedStimulus = false;
+      const animShrineAlpha = (1 - 0.05 / 0.5) * 0.88;
+      const animShrineStroke = withAlpha(PALETTE.jadeBright, animShrineAlpha);
+      const passC2AnimRec = createCanvasRecorder({
+        throwOnStrokePredicate: (info) =>
+          info.arc !== null && info.strokeStyle === animShrineStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(passC2AnimRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(passC2AnimRec.saveDepth()).toBe(0);
+
+      // Restore original runState snapshot
+      access.shrineBurst = null;
+      access.runState = run;
+
+      // (d) All 6 explore prompt/status pill draw helpers must unwind ctx.save() when stroke() or strokeText() throws
+      const sampleScout: NearbyRoamerScoutView = {
+        encounterId: 'enc_scout_test',
+        speciesId: 'corrode_moss',
+        pos: { x: playerX + 1, y: playerY },
+        distance: 1,
+        tier: 'common',
+        isBoss: false,
+        isChasing: true,
+        discovered: true,
+        displayName: '蚀苔兽',
+        element: 'water',
+        elementLabel: '水',
+        matchup: 'advantage',
+        tone: 'advantage',
+        counterSlotNumber: null,
+        matchupTag: '克制',
+        label: '蚀苔兽 · 水 · 克制',
+      };
+
+      const pillInvokers: ReadonlyArray<{
+        readonly name: string;
+        readonly draw: (ctx: CanvasRenderingContext2D) => void;
+      }> = [
+        {
+          name: 'drawSanctuaryPromptPill',
+          draw: (ctx) => access.drawSanctuaryPromptPill(ctx, VIEWPORT.width),
+        },
+        {
+          name: 'drawAltarPromptPill',
+          draw: (ctx) => access.drawAltarPromptPill(ctx, VIEWPORT.width),
+        },
+        {
+          name: 'drawVaultPromptPill',
+          draw: (ctx) => access.drawVaultPromptPill(ctx, VIEWPORT.width),
+        },
+        {
+          name: 'drawEncounterStatusPill',
+          draw: (ctx) => access.drawEncounterStatusPill(ctx, 420, 200, '追击 · 距2', true, VIEWPORT.width),
+        },
+        {
+          name: 'drawRoamerScoutPill',
+          draw: (ctx) =>
+            access.drawRoamerScoutPill(
+              ctx,
+              sampleScout,
+              { x: playerX, y: playerY },
+              420,
+              260,
+              48,
+              VIEWPORT.width,
+              VIEWPORT.height,
+              false,
+              false,
+              false,
+            ),
+        },
+        {
+          name: 'drawStairsPromptPill',
+          draw: (ctx) => access.drawStairsPromptPill(ctx, VIEWPORT.width, true),
+        },
+      ];
+
+      for (const pill of pillInvokers) {
+        const strokeThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+        expect(() => pill.draw(strokeThrowRec.ctx), `${pill.name} throw on stroke`).toThrow(
+          'Synthetic stroke failure',
+        );
+        expect(strokeThrowRec.saveDepth(), `${pill.name} saveDepth after stroke throw`).toBe(0);
+
+        const textThrowRec = createCanvasRecorder({ throwOnStrokeText: true });
+        expect(() => pill.draw(textThrowRec.ctx), `${pill.name} throw on strokeText`).toThrow(
+          'Synthetic strokeText failure',
+        );
+        expect(textThrowRec.saveDepth(), `${pill.name} saveDepth after strokeText throw`).toBe(0);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[e72b-P1-1] routes all 6 canvas cleanup paths through zeroCanvasSafe so hostile throwing setters never abort teardown or leave dangling refs', () => {
+    const createHostileCanvas = (label: string, mode: 'both' | 'widthOnly' = 'both') => {
+      const tracker = { widthSetCalls: 0, heightSetCalls: 0, heightValue: 64 };
+      const canvas: Record<string, unknown> = {
+        getContext: () => null,
+      };
+      Object.defineProperty(canvas, 'width', {
+        configurable: true,
+        get: () => 64,
+        set: () => {
+          tracker.widthSetCalls += 1;
+          throw new Error(`Hostile width setter (${label})`);
+        },
+      });
+      Object.defineProperty(canvas, 'height', {
+        configurable: true,
+        get: () => tracker.heightValue,
+        set: (value: number) => {
+          tracker.heightSetCalls += 1;
+          if (mode === 'both') {
+            throw new Error(`Hostile height setter (${label})`);
+          }
+          tracker.heightValue = value;
+        },
+      });
+      return {
+        canvas: canvas as unknown as FakeElement,
+        tracker,
+      };
+    };
+
+    const createValidCanvas = (w = 28, h = 28): FakeElement => {
+      const el = new FakeElement('canvas');
+      el.width = w;
+      el.height = h;
+      return el;
+    };
+
+    activeDom = installFakeDom({ search: '?new=1&seed=91035' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // (a) releaseGpuWarmupCanvas: hostile .width/.height setters must not throw and must null field & reset frame counter
+      const hostileWarmup = createHostileCanvas('gpuWarmup-direct', 'widthOnly');
+      access.gpuWarmupCanvas = hostileWarmup.canvas;
+      access.gpuWarmupReleaseFrames = 3;
+      expect(() => access.releaseGpuWarmupCanvas()).not.toThrow();
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+      expect(hostileWarmup.tracker.widthSetCalls).toBe(1);
+      expect(hostileWarmup.tracker.heightSetCalls).toBe(1);
+      expect(hostileWarmup.tracker.heightValue).toBe(0);
+
+      // (b) releaseSettlementBackdropCanvas: hostile .width/.height setters must not throw and must null field & key
+      const hostileSettlementDirect = createHostileCanvas('settlement-direct', 'both');
+      access.settlementBackdropCanvas = hostileSettlementDirect.canvas;
+      access.settlementBackdropKey = 'settlement-key-1';
+      expect(() => access.releaseSettlementBackdropCanvas()).not.toThrow();
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(hostileSettlementDirect.tracker.widthSetCalls).toBe(1);
+      expect(hostileSettlementDirect.tracker.heightSetCalls).toBe(1);
+
+      // (c) openBaseCampFromSettlement: hostile railSpriteCache + settlementBackdropCanvas must not throw, clear map, zero sibling valid badge, and open base camp
+      const hostileBaseCampBadge = createHostileCanvas('basecamp-rail', 'both');
+      const validBaseCampBadge = createValidCanvas(28, 28);
+      const hostileBaseCampSettlement = createHostileCanvas('basecamp-settlement', 'both');
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_basecamp_key', hostileBaseCampBadge.canvas);
+      access.railSpriteCache.set('valid_basecamp_key', validBaseCampBadge);
+      access.settlementBackdropCanvas = hostileBaseCampSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-basecamp';
+      access.baseCampOpen = false;
+      expect(() => access.openBaseCampFromSettlement()).not.toThrow();
+      expect(access.railSpriteCache.size).toBe(0);
+      expect(validBaseCampBadge.width).toBe(0);
+      expect(validBaseCampBadge.height).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(access.baseCampOpen).toBe(true);
+
+      // (d) launchHubRun: hostile railSpriteCache + settlementBackdropCanvas must not throw, evict hostile entry, zero sibling valid badge, and start new run
+      const hostileLaunchBadge = createHostileCanvas('launch-rail', 'both');
+      const validLaunchBadge = createValidCanvas(28, 28);
+      const hostileLaunchSettlement = createHostileCanvas('launch-settlement', 'both');
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_launch_key', hostileLaunchBadge.canvas);
+      access.railSpriteCache.set('valid_launch_key', validLaunchBadge);
+      access.settlementBackdropCanvas = hostileLaunchSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-launch';
+      expect(() => access.launchHubRun({ seedOverride: 91036 })).not.toThrow();
+      expect(access.railSpriteCache.has('hostile_launch_key')).toBe(false);
+      expect(access.railSpriteCache.has('valid_launch_key')).toBe(false);
+      expect(validLaunchBadge.width).toBe(0);
+      expect(validLaunchBadge.height).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.runState?.seed).toBe(91036);
+
+      // (e) updatePresentationState (floor_descended): hostile railSpriteCache + settlementBackdropCanvas must not throw, clear hostile entry, and zero sibling valid badge
+      const prevRun = access.runState!;
+      const nextRun: RunState = {
+        ...prevRun,
+        floor: prevRun.floor + 1,
+        lastEvents: [
+          {
+            type: 'floor_descended',
+            floor: prevRun.floor + 1,
+            isBossFloor: false,
+          },
+        ],
+      };
+      const hostileDescendBadge = createHostileCanvas('descend-rail', 'both');
+      const validDescendBadge = createValidCanvas(28, 28);
+      const hostileDescendSettlement = createHostileCanvas('descend-settlement', 'both');
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_descend_key', hostileDescendBadge.canvas);
+      access.railSpriteCache.set('valid_descend_key', validDescendBadge);
+      access.settlementBackdropCanvas = hostileDescendSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-descend';
+      access.secretRevealBurst = { x: 1, y: 1, elapsedSec: 0.02, durationSec: 0.4 };
+      expect(() =>
+        access.updatePresentationState({ type: 'descend' }, prevRun, nextRun, null),
+      ).not.toThrow();
+      expect(access.railSpriteCache.has('hostile_descend_key')).toBe(false);
+      expect(access.railSpriteCache.has('valid_descend_key')).toBe(false);
+      expect(validDescendBadge.width).toBe(0);
+      expect(validDescendBadge.height).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.secretRevealBurst).toBeNull();
+
+      // (f) teardownResources(true): hostile canvases on ALL 5 fields must never throw and MUST reach audio.dispose, dispose*Caches, vfx.clear(true), stageImage.destroy, and textures.remove
+      const hostileTeardownBadge = createHostileCanvas('teardown-rail', 'both');
+      const validTeardownBadge = createValidCanvas(28, 28);
+      const hostileBackdrop = createHostileCanvas('teardown-backdrop', 'both');
+      const hostileSpotlight = createHostileCanvas('teardown-spotlight', 'both');
+      const hostileTeardownWarmup = createHostileCanvas('teardown-warmup', 'both');
+      const hostileTeardownSettlement = createHostileCanvas('teardown-settlement', 'both');
+
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_teardown_key', hostileTeardownBadge.canvas);
+      access.railSpriteCache.set('valid_teardown_key', validTeardownBadge);
+      access.battleBackdropCanvas = hostileBackdrop.canvas;
+      access.battleBackdropKey = 'battle-bg-teardown';
+      access.battleSpotlightCanvas = hostileSpotlight.canvas;
+      access.gpuWarmupCanvas = hostileTeardownWarmup.canvas;
+      access.gpuWarmupReleaseFrames = 2;
+      access.settlementBackdropCanvas = hostileTeardownSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-bg-teardown';
+
+      const stageImageDestroySpy = vi.fn();
+      access.stageImage = { destroy: stageImageDestroySpy };
+      const texturesExistsSpy = vi.spyOn(access.textures, 'exists').mockReturnValue(true);
+      const texturesRemoveSpy = vi.spyOn(access.textures, 'remove');
+      const audioDisposeSpy = vi.spyOn(access.audio, 'dispose');
+      const vfxClearSpy = vi.spyOn(access.vfx, 'clear');
+
+      const tileDisposeMock = vi.mocked(disposeTileCaches);
+      const creatureDisposeMock = vi.mocked(disposeCreatureCaches);
+      const emblemDisposeMock = vi.mocked(disposeEmblemCaches);
+      tileDisposeMock.mockClear();
+      creatureDisposeMock.mockClear();
+      emblemDisposeMock.mockClear();
+
+      expect(() => access.teardownResources(true)).not.toThrow();
+
+      // All 5 canvas caches detached/cleared and valid sibling badge zeroed
+      expect(access.railSpriteCache.size).toBe(0);
+      expect(validTeardownBadge.width).toBe(0);
+      expect(validTeardownBadge.height).toBe(0);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+
+      // Downstream resource teardown MUST have executed completely
+      expect(audioDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(tileDisposeMock).toHaveBeenCalledTimes(1);
+      expect(creatureDisposeMock).toHaveBeenCalledTimes(1);
+      expect(emblemDisposeMock).toHaveBeenCalledTimes(1);
+      expect(vfxClearSpy).toHaveBeenCalledWith(true);
+      expect(stageImageDestroySpy).toHaveBeenCalledTimes(1);
+      expect(access.stageImage).toBeNull();
+      expect(texturesExistsSpy).toHaveBeenCalledWith('nightcodex-stage');
+      expect(texturesRemoveSpy).toHaveBeenCalledWith('nightcodex-stage');
+
+      // (g) Static guard: zero raw canvas .width = 0 or .height = 0 outside zeroCanvasSafe in ExploreScene.ts
+      // (exclude non-canvas EncounterStatusBadgeSlot `slot.width = 0` layout resets from [R75-Play-7])
+      const sceneSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+        'utf8',
+      );
+      const rawWidthZeroMatches = sceneSrc.match(/(?<!\bslot)\.width\s*=\s*0\b/g) ?? [];
+      const rawHeightZeroMatches = sceneSrc.match(/(?<!\bslot)\.height\s*=\s*0\b/g) ?? [];
+      expect(rawWidthZeroMatches).toHaveLength(1);
+      expect(rawHeightZeroMatches).toHaveLength(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[e72b-P2-6] unwinds renderExploreStage secretRevealBurst ctx.save()/ctx.restore() to saveDepth === 0 when ctx.translate throws or is missing', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91037' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const dungeon = access.runState!.dungeon;
+      const playerX = dungeon.playerPos.x;
+      const playerY = dungeon.playerPos.y;
+
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.secretRevealBurst = {
+        x: playerX,
+        y: playerY,
+        elapsedSec: 0.04,
+        durationSec: 0.4,
+      };
+
+      // (a) Throwing ctx.translate must still execute finally { ctx.restore(); } so saveDepth === 0
+      recordedViewportCalls.length = 0;
+      const throwingTranslateRec = createCanvasRecorder({ throwOnTranslate: true });
+      expect(() => {
+        access.renderExploreStage(
+          throwingTranslateRec.ctx,
+          access.currentVm,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).toThrow('Synthetic translate failure');
+      expect(recordedViewportCalls).toHaveLength(0);
+      expect(throwingTranslateRec.saveDepth()).toBe(0);
+
+      // (b) Missing ctx.translate must skip the shake translate cleanly (reaching drawDungeonViewport) and keep saveDepth === 0 even if downstream throws
+      recordedViewportCalls.length = 0;
+      const omittedTranslateRec = createCanvasRecorder({ omitTranslate: true });
+      try {
+        access.renderExploreStage(
+          omittedTranslateRec.ctx,
+          access.currentVm,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      } catch {
+        // Downstream tile/creature renderers may require ctx.translate; outer shake save must still unwind
+      }
+      expect(recordedViewportCalls.length).toBeGreaterThanOrEqual(1);
+      expect(omittedTranslateRec.saveDepth()).toBe(0);
+      expect(omittedTranslateRec.nonFinite).toEqual([]);
+
+      // (c) Normal ctx.translate receives finite shake offsets and balances save/restore
+      const normalTranslateRec = createCanvasRecorder();
+      expect(() => {
+        access.renderExploreStage(
+          normalTranslateRec.ctx,
+          access.currentVm,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(normalTranslateRec.saveDepth()).toBe(0);
+      expect(normalTranslateRec.nonFinite).toEqual([]);
+      const firstTranslate = normalTranslateRec.translateCalls[0];
+      expect(firstTranslate).toBeDefined();
+      expect(
+        Math.abs(firstTranslate?.x ?? 0) + Math.abs(firstTranslate?.y ?? 0),
+      ).toBeGreaterThan(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[5f42-P1-2] trips 5-failure offscreen circuit breakers across all 4 runtime cache sites, preserves 1-4 transient recovery, and resets on factory change and teardownResources', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91038' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const origCreate = document.createElement.bind(document);
+      const battleVeilFill = withAlpha(PALETTE.bgAbyss, 0.82);
+      const settlementVeilFill = withAlpha(PALETTE.bgAbyss, 0.78);
+
+      // (a) Permanently degraded getContext('2d') => null / throwing / missing getContext across 15 frames on all 4 sites:
+      //     strictly <= 5 allocations (exact 5), 0 allocations after trip, all failed canvases zeroed.
+      for (const failMode of ['nullCtx', 'throwCtx', 'missingGetContext'] as const) {
+        let canvasAllocCount = 0;
+        const allocated: FakeElement[] = [];
+        const degradedFactory = (tag: string): HTMLElement => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          canvasAllocCount += 1;
+          const el = new FakeElement('canvas');
+          if (failMode === 'nullCtx') {
+            el.getContext = () => null;
+          } else if (failMode === 'throwCtx') {
+            el.getContext = () => {
+              throw new Error(`Synthetic degraded ${failMode}`);
+            };
+          } else {
+            (el as unknown as { getContext: unknown }).getContext = undefined;
+          }
+          allocated.push(el);
+          return el as unknown as HTMLElement;
+        };
+        const spy = vi.spyOn(document, 'createElement').mockImplementation(degradedFactory);
+
+        try {
+          // Site 1: ensureBattleSpotlightCanvas
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.battleSpotlightCanvas = null;
+          for (let frame = 0; frame < 15; frame += 1) {
+            expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          }
+          expect(canvasAllocCount, `spotlight ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `spotlight ${failMode} exact threshold`).toBe(5);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+
+          // Site 2: bakeBattleBackdropCanvas / drawCachedBattleBackdrop
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          const backdropRec = createCanvasRecorder();
+          for (let frame = 0; frame < 15; frame += 1) {
+            access.drawCachedBattleBackdrop(backdropRec.ctx, VIEWPORT.width, VIEWPORT.height);
+          }
+          expect(canvasAllocCount, `backdrop ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `backdrop ${failMode} exact threshold`).toBe(5);
+          expect(backdropRec.saveDepth()).toBe(0);
+          expect(backdropRec.fillRects.filter((r) => r.fillStyle === battleVeilFill).length).toBe(15);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+
+          // Site 3: drawFixedTurnOrderRail
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.railSpriteCache.clear();
+          const railRec = createCanvasRecorder();
+          for (let frame = 0; frame < 15; frame += 1) {
+            access.drawFixedTurnOrderRail(railRec.ctx, battle, battle.foes[0]!, false);
+          }
+          expect(canvasAllocCount, `rail ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `rail ${failMode} exact threshold`).toBe(5);
+          expect(access.railSpriteCache.size).toBe(0);
+          expect(railRec.bezierCalls()).toBeGreaterThan(0);
+          expect(railRec.saveDepth()).toBe(0);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+
+          // Site 4: renderSettlementStage
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          const setRec = createCanvasRecorder();
+          const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+          for (let frame = 0; frame < 15; frame += 1) {
+            access.renderSettlementStage(setRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          }
+          expect(canvasAllocCount, `settlement ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `settlement ${failMode} exact threshold`).toBe(5);
+          expect(access.settlementBackdropCanvas).toBeNull();
+          expect(setRec.saveDepth()).toBe(0);
+          expect(setRec.fillRects.filter((r) => r.fillStyle === settlementVeilFill).length).toBe(15);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (b) Transient 1-4 failure recovery WITHOUT teardownResources() and on the SAME createElement factory ref:
+      //     4 consecutive failures followed by 1 healthy canvas must recover, cache, AND reset consecutive failure counter.
+      {
+        let remainingFailures = 0;
+        const transientFactory = (tag: string): HTMLElement => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          const el = new FakeElement('canvas');
+          if (remainingFailures > 0) {
+            remainingFailures -= 1;
+            el.getContext = () => null;
+          }
+          return el as unknown as HTMLElement;
+        };
+        const spy = vi.spyOn(document, 'createElement').mockImplementation(transientFactory);
+        try {
+          // Site 1: ensureBattleSpotlightCanvas
+          remainingFailures = 4;
+          access.battleSpotlightCanvas = null;
+          for (let i = 0; i < 4; i += 1) {
+            expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          }
+          const recoveredSpot = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+          expect(recoveredSpot).not.toBeNull();
+          expect(access.battleSpotlightCanvas).toBe(recoveredSpot);
+          // Counter must have reset on success: another 4 transient failures still recover on attempt 5
+          remainingFailures = 4;
+          access.battleSpotlightCanvas = null;
+          for (let i = 0; i < 4; i += 1) {
+            expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          }
+          expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toBeNull();
+
+          // Site 2: bakeBattleBackdropCanvas
+          remainingFailures = 4;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          for (let i = 0; i < 4; i += 1) {
+            expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(false);
+          }
+          expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+          expect(access.battleBackdropCanvas).not.toBeNull();
+
+          // Site 3: drawFixedTurnOrderRail (4 transient badge failures then healthy badges cache cleanly)
+          remainingFailures = 4;
+          access.railSpriteCache.clear();
+          const transientRailRec = createCanvasRecorder();
+          access.drawFixedTurnOrderRail(transientRailRec.ctx, battle, battle.foes[0]!, false);
+          access.drawFixedTurnOrderRail(transientRailRec.ctx, battle, battle.foes[0]!, false);
+          expect(access.railSpriteCache.size).toBeGreaterThan(0);
+
+          // Site 4: renderSettlementStage
+          remainingFailures = 4;
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          const transientSetRec = createCanvasRecorder();
+          const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+          for (let i = 0; i < 4; i += 1) {
+            access.renderSettlementStage(transientSetRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+            expect(access.settlementBackdropCanvas).toBeNull();
+          }
+          access.renderSettlementStage(transientSetRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          expect(access.settlementBackdropCanvas).not.toBeNull();
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (c) Factory change AND teardownResources() reset tripped breakers:
+      //     Use a single stable toggleable factory reference so recovery AFTER teardownResources(false)
+      //     proves teardownResources explicitly cleared all 4 breakers (not just a factory ref swap).
+      {
+        let degraded = true;
+        let allocs = 0;
+        const toggleFactory = (tag: string): HTMLElement => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          allocs += 1;
+          const el = new FakeElement('canvas');
+          if (degraded) {
+            el.getContext = () => null;
+          }
+          return el as unknown as HTMLElement;
+        };
+        const spy = vi.spyOn(document, 'createElement').mockImplementation(toggleFactory);
+        try {
+          const rec = createCanvasRecorder();
+          const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+
+          // Trip all 4 breakers while degraded === true
+          access.battleSpotlightCanvas = null;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          access.railSpriteCache.clear();
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+
+          for (let i = 0; i < 6; i += 1) {
+            access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+            access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          }
+
+          // Flip degraded -> false WITHOUT swapping factory ref: all 4 breakers remain tripped (0 allocs)
+          degraded = false;
+          allocs = 0;
+          expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(false);
+          access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+          access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          expect(allocs).toBe(0);
+          expect(access.railSpriteCache.size).toBe(0);
+          expect(access.settlementBackdropCanvas).toBeNull();
+
+          // Calling teardownResources(false) MUST reset all 4 breakers so the SAME factory ref recovers immediately
+          access.teardownResources(false);
+          allocs = 0;
+          expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toBeNull();
+          expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+          access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+          access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          expect(allocs).toBeGreaterThanOrEqual(4);
+          expect(access.battleSpotlightCanvas).not.toBeNull();
+          expect(access.battleBackdropCanvas).not.toBeNull();
+          expect(access.railSpriteCache.size).toBeGreaterThan(0);
+          expect(access.settlementBackdropCanvas).not.toBeNull();
+
+          // Re-trip all 4 breakers on toggleFactory, then swap to a fresh healthy factory WITHOUT teardownResources():
+          // factory-ref change alone MUST reset all 4 breakers immediately.
+          degraded = true;
+          access.battleSpotlightCanvas = null;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          access.railSpriteCache.clear();
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          for (let i = 0; i < 6; i += 1) {
+            access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+            access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+
+        // Restored original document.createElement is a distinct healthy factory ref -> recovers without teardown
+        const swapRec = createCanvasRecorder();
+        const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+        expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toBeNull();
+        expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+        access.drawFixedTurnOrderRail(swapRec.ctx, battle, battle.foes[0]!, false);
+        access.renderSettlementStage(swapRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+        expect(access.railSpriteCache.size).toBeGreaterThan(0);
+        expect(access.settlementBackdropCanvas).not.toBeNull();
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[5f42-P2-4] guards measureFontCeilWidth with fontReady so read-only/throwing ctx.font never invokes measureText or poisons stageTextWidthCache, and recovers when writable', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91039' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const sample = '镇守大印';
+      const smallFont = '500 10px sans-serif';
+      const largeFont = '700 24px serif';
+
+      // (a) Read-only throwing ctx.font locked at 10px with font-dependent measureText:
+      //     - matching 10px font succeeds and caches 10px width
+      //     - mismatched 24px font skips measureText, returns uncached fallback (len * 10), and does NOT poison cache
+      //     - once ctx.font becomes writable on the same ctx, 24px call measures true 24px width & caches it
+      let fontValue = smallFont;
+      let fontWritable = false;
+      let measureCalls = 0;
+      const measuredFonts: string[] = [];
+
+      const toggleFontCtx: Record<string, unknown> = {
+        measureText(text: string) {
+          measureCalls += 1;
+          measuredFonts.push(fontValue);
+          const scale = fontValue.includes('24px') ? 16 : 5;
+          return { width: text.length * scale };
+        },
+      };
+      Object.defineProperty(toggleFontCtx, 'font', {
+        configurable: true,
+        get: () => fontValue,
+        set: (next: string) => {
+          if (!fontWritable) {
+            throw new Error('Read-only ctx.font');
+          }
+          fontValue = next;
+        },
+      });
+      const ctx = toggleFontCtx as unknown as CanvasRenderingContext2D;
+
+      // Matching currentFont (10px) is already ready -> measures & caches 10px metric
+      expect(access.measureFontCeilWidth(ctx, smallFont, sample)).toBe(sample.length * 5);
+      expect(measureCalls).toBe(1);
+      expect(access.stageTextWidthCache.get(smallFont)?.get(sample)).toBe(sample.length * 5);
+
+      // Mismatched 24px font while read-only -> MUST NOT invoke measureText, returns fallbackWidth, MUST NOT populate 24px cache
+      measureCalls = 0;
+      const fallback24 = access.measureFontCeilWidth(ctx, largeFont, sample);
+      expect(fallback24).toBe(sample.length * 10);
+      expect(measureCalls).toBe(0);
+      expect(access.stageTextWidthCache.get(largeFont)).toBeUndefined();
+
+      // Now make ctx.font writable on the exact same ctx -> MUST measure true 24px width, restore 10px font, and cache cleanly
+      fontWritable = true;
+      const real24 = access.measureFontCeilWidth(ctx, largeFont, sample);
+      expect(real24).toBe(sample.length * 16);
+      expect(measureCalls).toBe(1);
+      expect(measuredFonts[measuredFonts.length - 1]).toBe(largeFont);
+      expect(fontValue).toBe(smallFont);
+      expect(access.stageTextWidthCache.get(largeFont)?.get(sample)).toBe(sample.length * 16);
+
+      // Repeat 24px lookup hits cache with 0 extra measureText calls
+      measureCalls = 0;
+      expect(access.measureFontCeilWidth(ctx, largeFont, sample)).toBe(sample.length * 16);
+      expect(measureCalls).toBe(0);
+
+      // (b) Strict getter-only (no setter) ctx.font & throwing ctx.font getter also skip measureText and stay uncached
+      let getterOnlyCalls = 0;
+      const getterOnlyCtx: Record<string, unknown> = {
+        measureText(text: string) {
+          getterOnlyCalls += 1;
+          return { width: text.length * 4 };
+        },
+      };
+      Object.defineProperty(getterOnlyCtx, 'font', {
+        configurable: true,
+        get: () => smallFont,
+      });
+      expect(
+        access.measureFontCeilWidth(
+          getterOnlyCtx as unknown as CanvasRenderingContext2D,
+          largeFont,
+          sample,
+        ),
+      ).toBe(sample.length * 10);
+      expect(getterOnlyCalls).toBe(0);
+      expect(access.stageTextWidthCache.get(largeFont)).toBeUndefined();
+
+      let throwingGetterCalls = 0;
+      const throwingGetterCtx: Record<string, unknown> = {
+        measureText(text: string) {
+          throwingGetterCalls += 1;
+          return { width: text.length * 4 };
+        },
+      };
+      Object.defineProperty(throwingGetterCtx, 'font', {
+        configurable: true,
+        get: () => {
+          throw new Error('Blocked ctx.font getter');
+        },
+      });
+      expect(
+        access.measureFontCeilWidth(
+          throwingGetterCtx as unknown as CanvasRenderingContext2D,
+          largeFont,
+          sample,
+        ),
+      ).toBe(sample.length * 10);
+      expect(throwingGetterCalls).toBe(0);
+      expect(access.stageTextWidthCache.get(largeFont)).toBeUndefined();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[5f42-P2-5] zeroes detached reused 1280x720 canvases missing getContext across all 4 sites and zeroes stale battleBackdropCanvas on document == null invalidation', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91040' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    const makeDetachedBrokenCanvas = (
+      w: number = VIEWPORT.width,
+      h: number = VIEWPORT.height,
+    ): FakeElement => {
+      const el = new FakeElement('canvas');
+      el.width = w;
+      el.height = h;
+      (el as unknown as { getContext: unknown }).getContext = undefined;
+      return el;
+    };
+
+    try {
+      // (a) ensureBattleSpotlightCanvas: detached reused 1280x720 canvas with getContext = undefined
+      const brokenSpot = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      access.battleSpotlightCanvas = brokenSpot;
+      expect(access.ensureBattleSpotlightCanvas(1024, 640)).toBeNull();
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(brokenSpot.width).toBe(0);
+      expect(brokenSpot.height).toBe(0);
+
+      // (b) prewarmFloorAssets: detached reused mismatched battleBackdropCanvas with getContext = undefined
+      const brokenPrewarmBg = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height - 1);
+      access.battleBackdropCanvas = brokenPrewarmBg;
+      access.battleBackdropKey = 'stale-prewarm-key';
+      expect(() => access.prewarmFloorAssets()).not.toThrow();
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(brokenPrewarmBg.width).toBe(0);
+      expect(brokenPrewarmBg.height).toBe(0);
+
+      // (c) bakeBattleBackdropCanvas: detached reused 1280x720 canvas with getContext = undefined
+      const brokenBackdrop = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      access.battleBackdropCanvas = brokenBackdrop;
+      access.battleBackdropKey = 'stale-backdrop-key';
+      expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(false);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(brokenBackdrop.width).toBe(0);
+      expect(brokenBackdrop.height).toBe(0);
+
+      // (d) renderSettlementStage: detached reused 1280x720 canvas with getContext = undefined
+      const brokenSettlement = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      access.settlementOverlay = null;
+      access.settlementBackdropCanvas = brokenSettlement;
+      access.settlementBackdropKey = 'stale-settlement-key';
+      const setRec = createCanvasRecorder();
+      expect(() => {
+        access.renderSettlementStage(
+          setRec.ctx,
+          { ...access.currentVm, phase: 'victory' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(brokenSettlement.width).toBe(0);
+      expect(brokenSettlement.height).toBe(0);
+      expect(setRec.saveDepth()).toBe(0);
+
+      // (e) Hostile throwing .width setter on detached reused getContext = undefined canvas still zeroes .height via zeroCanvasSafe
+      const hostileBroken = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      let hostileH: number = VIEWPORT.height;
+      Object.defineProperty(hostileBroken, 'width', {
+        configurable: true,
+        get: () => VIEWPORT.width,
+        set: () => {
+          throw new Error('Hostile width setter on detached canvas');
+        },
+      });
+      Object.defineProperty(hostileBroken, 'height', {
+        configurable: true,
+        get: () => hostileH,
+        set: (v: number) => {
+          hostileH = v;
+        },
+      });
+      access.battleBackdropCanvas = hostileBroken;
+      access.battleBackdropKey = 'stale-hostile-key';
+      expect(() => access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(hostileH).toBe(0);
+
+      // (f) bakeBattleBackdropCanvas: document == null AND non-function document.createElement invalidate & zero stale cached 1280x720 backdrop
+      const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+      const nullDocCases: ReadonlyArray<{
+        readonly label: string;
+        readonly badDoc: unknown;
+        readonly reqWidth: number;
+        readonly reqHeight: number;
+        readonly invalidateFloorRef: boolean;
+      }> = [
+        {
+          label: 'document === null on floor change',
+          badDoc: null,
+          reqWidth: VIEWPORT.width,
+          reqHeight: VIEWPORT.height,
+          invalidateFloorRef: true,
+        },
+        {
+          label: 'missing createElement on resize',
+          badDoc: { createElement: undefined },
+          reqWidth: 1024,
+          reqHeight: 640,
+          invalidateFloorRef: false,
+        },
+      ];
+      for (const cfg of nullDocCases) {
+        // First bake a real 1280x720 backdrop while document is healthy
+        if (savedDoc !== undefined) {
+          Object.defineProperty(globalThis, 'document', savedDoc);
+        }
+        access.battleBackdropCanvas = null;
+        access.battleBackdropKey = '';
+        expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+        const staleCanvas = access.battleBackdropCanvas!;
+        expect(staleCanvas).not.toBeNull();
+        expect(staleCanvas.width).toBe(VIEWPORT.width);
+        expect(staleCanvas.height).toBe(VIEWPORT.height);
+
+        // Simulate either floor/dungeon change or viewport resize, then drop document to null / missing createElement
+        if (cfg.invalidateFloorRef) {
+          access.battleBackdropDungeonRef = null;
+          access.battleBackdropKey = 'stale-key-before-null-doc';
+        }
+        try {
+          Object.defineProperty(globalThis, 'document', {
+            value: cfg.badDoc,
+            configurable: true,
+            writable: true,
+          });
+          expect(access.bakeBattleBackdropCanvas(cfg.reqWidth, cfg.reqHeight), cfg.label).toBe(false);
+          expect(access.battleBackdropCanvas, cfg.label).toBeNull();
+          expect(access.battleBackdropKey, cfg.label).toBe('');
+          expect(access.battleBackdropDungeonRef, cfg.label).toBeNull();
+          expect(access.battleBackdropSeed, cfg.label).toBe('');
+          expect(access.battleBackdropWidth, cfg.label).toBe(0);
+          expect(access.battleBackdropHeight, cfg.label).toBe(0);
+          expect(access.battleBackdropSecretBits, cfg.label).toBe(0);
+          expect(staleCanvas.width, cfg.label).toBe(0);
+          expect(staleCanvas.height, cfg.label).toBe(0);
+        } finally {
+          if (savedDoc !== undefined) {
+            Object.defineProperty(globalThis, 'document', savedDoc);
+          }
+        }
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 8. Static Art-Direction Redlines
+// =============================================================================
+
+describe('Art R1 #8: Static redlines across ExploreScene.ts & new test suite', () => {
   it('maintains zero shadowBlur, zero Math.random, zero pure black/white hex, and zero forbidden terms', () => {
     const sceneSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),

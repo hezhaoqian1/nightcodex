@@ -438,7 +438,7 @@ describe('Vault (藏器宝库) Core Sim Contract, Determinism & Save Hardening',
       },
     ]);
 
-    // When all common relics are already held, skim falls back to any remaining unowned relic
+    // When all common relics are already held, skim falls back to remaining unowned uncommon relics (never rare)
     const allCommonHeld = CONTENT_PACK.relics
       .filter((r) => r.rarity === 'common')
       .map((r) => ({
@@ -460,12 +460,14 @@ describe('Vault (藏器宝库) Core Sim Contract, Determinism & Save Hardening',
     expect(skimFallbackRelic.relics).toHaveLength(allCommonHeld.length + 1);
     const nonCommonPickedId = skimFallbackRelic.relics[allCommonHeld.length]!.id;
     expect(allCommonHeld.some((r) => r.id === nonCommonPickedId)).toBe(false);
+    expect(CONTENT_PACK.relics.find((r) => r.id === nonCommonPickedId)?.rarity).toBe('uncommon');
 
     // Pickup maxHp / visionRadius bonus applies cleanly on vault relic pickup
     const maxHpAndVisionRelic = CONTENT_PACK.relics.find(
       (r) =>
-        r.effects.some((e) => e.op.op === 'modify_max_hp_bp') ||
-        (r.downside !== undefined && r.downside.op.op === 'modify_max_hp_bp'),
+        (r.rarity === 'common' || r.rarity === 'uncommon') &&
+        (r.effects.some((e) => e.op.op === 'modify_max_hp_bp') ||
+          (r.downside !== undefined && r.downside.op.op === 'modify_max_hp_bp')),
     );
     const visionRelic = CONTENT_PACK.relics.find(
       (r) => (r.dungeonMod?.visionRadiusDelta ?? 0) !== 0,

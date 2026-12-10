@@ -380,12 +380,13 @@ interface InstalledEnv {
   readonly host: FakeElement;
   readonly storage: MemoryStorage;
   readonly doc: {
-    visibilityState: string;
+    visibilityState: string | undefined;
     hidden: boolean | undefined;
   };
   readonly windowListeners: ListenerEntry[];
   readonly documentListeners: ListenerEntry[];
   readonly fireDocumentEvent: (type: string, event?: Record<string, unknown>) => void;
+  readonly fireWindowEvent: (type: string, event?: Record<string, unknown>) => void;
   readonly fireWindowKey: (code: string, key?: string) => void;
   readonly restore: () => void;
 }
@@ -515,6 +516,13 @@ function installEnv(options: EnvOptions = {}): InstalledEnv {
         }
       }
     },
+    fireWindowEvent: (type, event = {}) => {
+      for (const entry of [...windowListeners]) {
+        if (entry.type === type) {
+          entry.listener(event);
+        }
+      }
+    },
     fireWindowKey: (code, key = code) => {
       let stopped = false;
       const ev = {
@@ -573,6 +581,15 @@ interface SceneInternals {
   audioDisposed: boolean;
   runState: RunState | null;
   currentVm: UiViewModel;
+  stageDirty: boolean;
+  usingDirectGameCanvas: boolean;
+  pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null;
+  shrineOfferModal: { update: (offer: unknown) => void; isOpen: () => boolean } | null;
+  chronicleModal: { isOpen: () => boolean; close: () => void } | null;
+  altarOfferModal: { isOpen: () => boolean } | null;
+  codexModal: { isOpen: () => boolean; close: () => void } | null;
+  syncMotionStimulusMode(): void;
+  toggleMotionMode(): void;
   suppressNextEliteTrialLeaveClick: boolean;
   baseCampOpen: boolean;
   create(): void;
@@ -580,15 +597,19 @@ interface SceneInternals {
   readSnapshot(): UiViewModel;
   refreshViewModel(): void;
   toggleMute(): void;
-  setMasterVolume(volume: number): void;
-  setSfxVolume(volume: number): void;
-  setAmbienceVolume(volume: number): void;
+  toggleCodex(): void;
+  selectBattleTarget(targetIndex: number): void;
+  setMasterVolume(volume: number, deferPersist?: boolean): void;
+  setSfxVolume(volume: number, deferPersist?: boolean): void;
+  setAmbienceVolume(volume: number, deferPersist?: boolean): void;
   syncAmbience(): void;
+  handlePageHide(): void;
   handleVisibilityChange(): void;
   handleWindowBlur(): void;
   handleSceneShutdown(): void;
   handleSceneDestroy(): void;
   handleEliteTrialChoice(choice: 'accept' | 'leave'): void;
+  onKeyDown(event: KeyboardEvent): void;
   openChronicle(): void;
   clearTransientFloorAndBattleRefs(): void;
   teardownResources(disposeAudio: boolean): void;
@@ -783,9 +804,11 @@ describe('Track 1.3 — ExploreScene HUD mixer callbacks & modal onUiSound wirin
       expect(unlockSpy).toHaveBeenCalled();
       expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
 
-      // 2. Dragging all 3 range sliders updates scene.audio, live ViewModel, and localStorage
+      // 2. Rapid slider 'input' drags update scene.audio & live ViewModel with ZERO localStorage writes and keep stageDirty === false
       isUnlockedSpy.mockReturnValue(true);
       playCueSpy.mockClear();
+      storage.clearSpyCalls();
+      scene.stageDirty = false;
       const sliders = popover!.findAll((el) => el.tagName === 'INPUT');
       expect(sliders).toHaveLength(3);
       const [masterSlider, sfxSlider, ambienceSlider] = sliders;
@@ -805,17 +828,120 @@ describe('Track 1.3 — ExploreScene HUD mixer callbacks & modal onUiSound wirin
         sfxVolume: 0.64,
         ambienceVolume: 0.3,
       });
+      // Coalesced during drag: 0 localStorage writes AND stageDirty stays false
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+      // Slider drag input does NOT spam ui-click; change commit flushes localStorage & fires onUiSound('focus') once
+      expect(playCueSpy).not.toHaveBeenCalled();
+      masterSlider!.dispatch('change');
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
       expect(loadStoredAudioPreferences(storage)).toEqual({
         muted: false,
         masterVolume: 0.72,
         sfxVolume: 0.64,
         ambienceVolume: 0.3,
       });
-      // Slider drag input does NOT spam ui-click; change commit fires onUiSound('focus') once
-      expect(playCueSpy).not.toHaveBeenCalled();
-      masterSlider!.dispatch('change');
-      expect(playCueSpy).toHaveBeenCalledTimes(1);
-      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+      expect(scene.stageDirty).toBe(false);
+
+      // 2b. R6 #4 & NaN guard: NaN does NOT call audio setter, while repeated same-value STILL forwards to audio setter
+      //     (preserving NightcodexAudio desync-recovery retries) with ZERO localStorage writes & stageDirty === false
+      const setMasterSpy = vi.spyOn(scene.audio, 'setMasterVolume');
+      storage.clearSpyCalls();
+      scene.stageDirty = false;
+      scene.setMasterVolume(Number.NaN);
+      expect(setMasterSpy).not.toHaveBeenCalled();
+      masterSlider!.value = '72';
+      masterSlider!.dispatch('input');
+      expect(setMasterSpy).toHaveBeenCalledTimes(1);
+      expect(setMasterSpy).toHaveBeenCalledWith(0.72);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(0.72, 5);
+
+      // Same-value retry on setSfxVolume(0) / setAmbienceVolume(0.3) also forwards to NightcodexAudio without storage/redraw churn
+      const setSfxSpy = vi.spyOn(scene.audio, 'setSfxVolume');
+      const setAmbSpy = vi.spyOn(scene.audio, 'setAmbienceVolume');
+      scene.setSfxVolume(0);
+      setSfxSpy.mockClear();
+      storage.clearSpyCalls();
+      scene.stageDirty = false;
+      scene.setSfxVolume(0);
+      expect(setSfxSpy).toHaveBeenCalledTimes(1);
+      expect(setSfxSpy).toHaveBeenCalledWith(0);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+
+      setAmbSpy.mockClear();
+      scene.setAmbienceVolume(0.3);
+      expect(setAmbSpy).toHaveBeenCalledTimes(1);
+      expect(setAmbSpy).toHaveBeenCalledWith(0.3);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+
+      // 2c. Popover close, pagehide, visibilitychange(hidden), and dispose() each flush pending dirty audio preferences immediately
+      storage.clearSpyCalls();
+      sfxSlider!.value = '55';
+      sfxSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      // Closing popover flushes via onCommitAudioPreferences
+      toggleBtn!.dispatch('click');
+      expect(popover!.hidden).toBe(true);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.sfxVolume).toBeCloseTo(0.55, 5);
+
+      // Re-open popover and test pagehide flush
+      toggleBtn!.dispatch('click');
+      storage.clearSpyCalls();
+      ambienceSlider!.value = '44';
+      ambienceSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      env.fireWindowEvent('pagehide');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.ambienceVolume).toBeCloseTo(0.44, 5);
+
+      // Test visibilitychange(hidden) flush
+      storage.clearSpyCalls();
+      masterSlider!.value = '81';
+      masterSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      env.doc.visibilityState = 'hidden';
+      env.doc.hidden = true;
+      env.fireDocumentEvent('visibilitychange');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.masterVolume).toBeCloseTo(0.81, 5);
+      env.doc.visibilityState = 'visible';
+      env.doc.hidden = false;
+      env.fireDocumentEvent('visibilitychange');
+
+      // Test toggleMute keeps stageDirty === false and flushes immediately
+      scene.stageDirty = false;
+      storage.clearSpyCalls();
+      sfxSlider!.value = '33';
+      sfxSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      scene.toggleMute();
+      expect(scene.stageDirty).toBe(false);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: true,
+        masterVolume: 0.81,
+        sfxVolume: 0.33,
+        ambienceVolume: 0.44,
+      });
+
+      // Test dispose() flushes pending dirty audio preferences BEFORE disposing audio
+      storage.clearSpyCalls();
+      ambienceSlider!.value = '19';
+      ambienceSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      scene.dispose();
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.ambienceVolume).toBeCloseTo(0.19, 5);
+
+      // Recreate so step 3 runs against a live scene
+      scene.create();
 
       // 3. Live ViewModel getAudioMixer safely tolerates a partial scene.audio stub
       const origAudio = scene.audio;
@@ -1165,6 +1291,32 @@ describe('Track 1.2 — handleVisibilityChange audio suspension vs handleWindowB
       scene.dispose();
     }
   });
+
+  it('marks direct-canvas stageDirty=true and resumes audio when document.hidden flips true->false with visibilityState=undefined (R5-B Known B)', () => {
+    const env = installEnv({
+      initialVisibilityState: 'visible',
+      initialHidden: false,
+    });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      scene.usingDirectGameCanvas = true;
+      scene.stageDirty = false;
+      env.doc.visibilityState = undefined;
+
+      env.doc.hidden = true;
+      env.fireDocumentEvent('visibilitychange');
+      expect(scene.audio.isBackgroundSuspended()).toBe(true);
+      expect(scene.stageDirty).toBe(false);
+
+      env.doc.hidden = false;
+      env.fireDocumentEvent('visibilitychange');
+      expect(scene.audio.isBackgroundSuspended()).toBe(false);
+      expect(scene.stageDirty).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -1427,6 +1579,390 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
       if (typeof scene.audio?.dispose !== 'function') {
         scene.audio = origAudio;
       }
+      scene.dispose();
+    }
+  });
+
+  it('survives empty {} scene.audio stub across triggerFeedbackForStep, teardownResources(false), and scene.dispose() without restoring origAudio (R5-B Fresh #2)', () => {
+    const env = installEnv();
+    const scene = createScene(env);
+    scene.create();
+    const base = createRun(8811, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      floorThemeMode: true,
+      trapMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      secretRoomMode: true,
+      battleRewardMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+    });
+
+    // Replace audio with completely empty {} stub and NEVER restore origAudio
+    scene.audio = {} as unknown as NightcodexAudio;
+    expect(() => {
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 12,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'moved', from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, dir: 'right' },
+            { type: 'shrine_claimed', shrineId: 's1', healed: 10 },
+            { type: 'battle_reward_claimed', choiceIndex: 0, kind: 'heal' },
+            { type: 'sanctuary_resolved', sanctuaryId: 'san1', choice: 'kindle' },
+            { type: 'vault_resolved', vaultId: 'v1', choice: 'skim', healed: 5 },
+            { type: 'altar_resolved', altarId: 'al1', kind: 'vitality_pact', effect: 'left' },
+            { type: 'secret_room_revealed', roomId: 'sr1', pos: { x: 1, y: 1 } },
+            { type: 'secret_room_claimed', roomId: 'sr1', healAmount: 8 },
+            { type: 'trap_triggered', trapId: 'tr1', kind: 'spike_plate', pos: { x: 1, y: 0 }, damage: 4 },
+            { type: 'corrode_tide_surge', pos: { x: 1, y: 0 }, damage: 3 },
+            { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+            { type: 'floor_descended', floor: 3, isBossFloor: true },
+            { type: 'fled', succeeded: true },
+            { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+            { type: 'encounter_triggered', encounterId: 'e1', tier: 'normal' },
+            { type: 'run_restarted', seed: 99 },
+            { type: 'action_ignored', reason: 'pact_condition_not_met' },
+          ] as unknown as readonly SimEvent[],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+    }).not.toThrow();
+    expect(() => scene.teardownResources(false)).not.toThrow();
+    expect(() => scene.dispose()).not.toThrow();
+
+    // Also verify direct scene.dispose() on a non-cleaned-up scene with empty {} stub
+    const scene2 = createScene(env);
+    scene2.create();
+    scene2.audio = {} as unknown as NightcodexAudio;
+    expect(() => scene2.dispose()).not.toThrow();
+
+    // 2aa77424 #1 & R6 #7: empty {} audio stub injected BEFORE create() must survive create() (prewarmFloorAssets), syncMotionStimulusMode(), toggleMotionMode(), and dispose()
+    const scene3 = createScene(env);
+    scene3.audio = {} as unknown as NightcodexAudio;
+    expect(() => scene3.create()).not.toThrow();
+    expect(() => scene3.syncMotionStimulusMode()).not.toThrow();
+    expect(() => scene3.toggleMotionMode()).not.toThrow();
+    expect(() => scene3.dispose()).not.toThrow();
+  });
+
+  it('2aa77424 #3 (P2): 150ms debounce timer writes to storage, skips modal .update(), flushes on same-value direct call, and never arms timers after dispose()', () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      vi.spyOn(scene.audio, 'isUnlocked').mockReturnValue(true);
+      const shrineUpdateSpy = scene.shrineOfferModal
+        ? vi.spyOn(scene.shrineOfferModal, 'update')
+        : null;
+
+      // 1. Deferred drag skips modal.update(), waits 150ms, then flushes exactly once
+      storage.clearSpyCalls();
+      shrineUpdateSpy?.mockClear();
+      scene.setMasterVolume(0.66, true);
+      expect(shrineUpdateSpy?.mock.calls.length ?? 0).toBe(0);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      vi.advanceTimersByTime(149);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.masterVolume).toBeCloseTo(0.66, 5);
+
+      // 2. Direct synchronous same-value call while dirty flushes pending drag immediately
+      storage.clearSpyCalls();
+      scene.setSfxVolume(0.42, true);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      scene.setSfxVolume(0.42, false);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.sfxVolume).toBeCloseTo(0.42, 5);
+
+      // 3. Post-dispose deferred volume calls must NOT arm any 150ms timer or leak writes
+      scene.dispose();
+      storage.clearSpyCalls();
+      scene.setAmbienceVolume(0.22, true);
+      expect(scene.pendingAudioPrefsTimer).toBeNull();
+      vi.advanceTimersByTime(500);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+    } finally {
+      scene.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('R7 #1 (P1): KeyM yields while blocking modals (altarOfferModal, chronicleModal, baseCampOverlay) are open and toggles mute when clear', () => {
+    const env = installEnv();
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(scene.audio.isMuted()).toBe(false);
+
+      const baseRun = createRun(9071, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        altarMode: true,
+        eliteTrialMode: true,
+      });
+
+      // 1. altarOfferModal open -> KeyM must NOT toggle mute
+      const altarNode: AltarNode = {
+        id: 'altar_keym_1',
+        kind: 'vitality_pact',
+        pos: { ...baseRun.dungeon.playerPos },
+        used: false,
+        hpCostPct: 20,
+      };
+      scene.runState = {
+        ...baseRun,
+        phase: 'explore',
+        altarMode: true,
+        pendingAltarId: altarNode.id,
+        dungeon: { ...baseRun.dungeon, altars: [altarNode] },
+      };
+      scene.refreshViewModel();
+      expect(scene.altarOfferModal?.isOpen()).toBe(true);
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // Clear altar modal before testing chronicleModal
+      scene.runState = {
+        ...baseRun,
+        phase: 'explore',
+        altarMode: false,
+        pendingAltarId: undefined,
+      };
+      scene.refreshViewModel();
+      expect(scene.altarOfferModal?.isOpen()).toBe(false);
+
+      // 2. chronicleModal open -> KeyM must NOT toggle mute
+      scene.openChronicle();
+      expect(scene.chronicleModal?.isOpen()).toBe(true);
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(false);
+      scene.chronicleModal?.close();
+      expect(scene.chronicleModal?.isOpen()).toBe(false);
+
+      // 3. baseCampOverlay open -> KeyM must NOT toggle mute
+      scene.baseCampOpen = true;
+      scene.refreshViewModel();
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // 4. Close all modals -> KeyM toggles mute on and off cleanly
+      scene.baseCampOpen = false;
+      scene.refreshViewModel();
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(true);
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R7 #6a (P2): openChronicle(), toggleCodex(), and selectBattleTarget() survive empty {} scene.audio stub without throwing', () => {
+    const env = installEnv();
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const baseRun = createRun(9076, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+      });
+      const sampleEnemy = {
+        ...baseRun.party.members[0]!,
+        uid: 'foe_stub_0',
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+      };
+
+      // Inject empty {} audio stub and exercise every previously unguarded UI cue path
+      scene.audio = {} as unknown as NightcodexAudio;
+
+      expect(() => scene.openChronicle()).not.toThrow();
+      expect(scene.chronicleModal?.isOpen()).toBe(true);
+      scene.chronicleModal?.close();
+
+      expect(() => scene.toggleCodex()).not.toThrow();
+      expect(scene.codexModal?.isOpen()).toBe(true);
+      expect(() => scene.toggleCodex()).not.toThrow();
+      expect(scene.codexModal?.isOpen()).toBe(false);
+
+      scene.runState = {
+        ...baseRun,
+        phase: 'battle',
+        battle: {
+          encounterId: 'enc_stub_audio',
+          turn: 1,
+          awaitingAction: 'player',
+          enemies: [sampleEnemy],
+          enemyIntents: [],
+          isBoss: false,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          enemyEnrageStacks: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: sampleEnemy.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: {
+              baseBp: 2500,
+              weaknessBp: 0,
+              sameClanBp: 0,
+              hostilityPenaltyBp: 0,
+            },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          allowEvade: true,
+        },
+      };
+      expect(() => scene.selectBattleTarget(0)).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R8 #3 (P2): opening chronicleModal or codexModal while audio mixer is open immediately closes mixerPopover silently without extra pointer sound', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const toggleBtn = env.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = env.host.findByClass('nc-audio-mixer-popover')!;
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+
+      // 1. Open mixer popover -> then openChronicle() must close popover immediately
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      playCueSpy.mockClear();
+
+      scene.openChronicle();
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      // Only confirm sound from openChronicle, NO extra focus click from mixer close
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'confirm' });
+
+      // Close chronicle, re-open mixer -> then toggleCodex() must also close popover immediately
+      env.fireWindowKey('Escape', 'Escape');
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      playCueSpy.mockClear();
+
+      scene.toggleCodex();
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'confirm' });
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R9 #5 / R90-5 (P2): KeyM yields when non-elite pending offers (pendingShrineOffer / pendingBattleReward) are active even before DOM modal opens', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(scene.audio.isMuted()).toBe(false);
+      const firstRelic = CONTENT_PACK.relics[0]!;
+
+      // 1. Real window KeyM with pendingShrineOffer set on runState BEFORE DOM modal mounts -> BOTH hud.ts and ExploreScene yield
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'explore',
+        pendingShrineOffer: {
+          shrineId: 'sh_r90_5',
+          relicIds: [firstRelic.id],
+        },
+      };
+      expect(scene.shrineOfferModal).not.toBeNull();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(false);
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // 2. Full window KeyM once refreshViewModel() opens shrineOfferModal -> BOTH hud.ts and ExploreScene yield
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(true);
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // 3. Clear pendingShrineOffer & refresh -> KeyM toggles mute cleanly again
+      scene.runState = {
+        ...scene.runState!,
+        pendingShrineOffer: null,
+      };
+      scene.refreshViewModel();
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R10 #1 (P1): real window KeyM during battleEntrance input lock skips entrance instead of muting via hud.ts', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(scene.audio.isMuted()).toBe(false);
+
+      const internals = scene as unknown as {
+        battleEntrance: {
+          isInputLocked: () => boolean;
+          isActive: () => boolean;
+          getSnapshot: () => { phase: string };
+          reset: () => void;
+          skip: () => void;
+        };
+        skipBattleEntrance: () => void;
+      };
+      let locked = true;
+      let skipCalls = 0;
+      internals.battleEntrance = {
+        isInputLocked: () => locked,
+        isActive: () => locked,
+        getSnapshot: () => ({ phase: locked ? 'intro' : 'done' }),
+        reset: () => {
+          locked = false;
+        },
+        skip: () => {
+          locked = false;
+        },
+      };
+      const origSkip = internals.skipBattleEntrance.bind(scene);
+      internals.skipBattleEntrance = () => {
+        skipCalls += 1;
+        locked = false;
+        origSkip();
+      };
+
+      // Dispatch real window KeyM while battleEntrance input is locked
+      env.fireWindowKey('KeyM', 'm');
+      expect(skipCalls).toBe(1);
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // Once entrance finishes, window KeyM toggles mute normally
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(true);
+    } finally {
       scene.dispose();
     }
   });

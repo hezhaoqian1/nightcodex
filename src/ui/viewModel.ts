@@ -354,6 +354,7 @@ export interface VaultPromptView {
   readonly alertRadius: number;
   readonly nearbyAlertableCount: number;
   readonly hasUnownedHighTierRelic: boolean;
+  readonly hasUnownedUncommonRelic?: boolean;
   readonly hasUnownedCommonRelic: boolean;
   readonly plunderFallbackTotalHeal: number;
   readonly skimFallbackHeal: number;
@@ -382,6 +383,7 @@ export interface AltarOfferView {
   readonly blessingHeadline: string;
   readonly blessingDetail: string;
   readonly fallbackNote?: string | null;
+  readonly offerBlockedReason?: string | null;
 }
 
 export interface EliteTrialOfferView {
@@ -628,6 +630,8 @@ export interface UiActionHandlers {
   readonly onSetMasterVolume?: (volume: number) => void;
   readonly onSetSfxVolume?: (volume: number) => void;
   readonly onSetAmbienceVolume?: (volume: number) => void;
+  readonly onCommitAudioPreferences?: () => void;
+  readonly isGlobalHotkeyBlocked?: (key: 'm' | 'c') => boolean;
   readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
   readonly onToggleMotionMode?: () => void;
   readonly onSelectRelic?: (relicId: string) => void;

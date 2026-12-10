@@ -154,6 +154,10 @@ class StubElement extends StubNode {
     return this.attributes.get(name) ?? null;
   }
 
+  public getAttributeNames(): string[] {
+    return Array.from(this.attributes.keys());
+  }
+
   public removeAttribute(name: string): void {
     this.attributes.delete(name);
   }
@@ -596,9 +600,14 @@ describe('PactReplaceModal first-night clarity DOM presentation & non-breaking c
       expect(guidance).not.toBeNull();
       expect(guidance.hidden).toBe(false);
       expect(guidance.dataset.guidanceTone).toBe('new-species');
+      expect(guidance.classList.contains('nc-pact-replace-guidance--new-species')).toBe(true);
+      expect(guidance.classList.contains('nc-pact-replace-guidance--general')).toBe(false);
       expect(guidance.textContent).toBe(resolvePactReplaceGuidanceNote(firstReq));
-      expect(guidance.style.fontSize).toBe('var(--nc-fs-xs)');
-      expect(guidance.style.border).toContain('var(--nc-ally-teal)');
+      expect(guidance.style.background).toBeUndefined();
+      expect(guidance.style.border).toBeUndefined();
+      expect(guidance.style.padding).toBeUndefined();
+      expect(guidance.style.fontSize).toBeUndefined();
+      expect(Object.keys(guidance.style)).toHaveLength(0);
       assertCleanPlayerCopy(guidance.textContent, 'mounted new-species guidance');
 
       // Existing R53/R63 contract preserved 100%: recommendNote stays hidden on normal slot recommendations
@@ -622,8 +631,10 @@ describe('PactReplaceModal first-night clarity DOM presentation & non-breaking c
       modal.open(boundReq);
       expect(guidance.hidden).toBe(false);
       expect(guidance.dataset.guidanceTone).toBe('already-bound');
+      expect(guidance.classList.contains('nc-pact-replace-guidance--general')).toBe(true);
+      expect(guidance.classList.contains('nc-pact-replace-guidance--new-species')).toBe(false);
       expect(guidance.textContent).toBe(resolvePactReplaceGuidanceNote(boundReq));
-      expect(guidance.style.border).toContain('var(--nc-border-strong)');
+      expect(Object.keys(guidance.style)).toHaveLength(0);
       expect(recommendNote.hidden).toBe(true);
       expect(codexBtn.title).toContain('该异兽已入兽谱');
       expect(codexBtn.title).toContain('[Shift+P]');
@@ -642,6 +653,8 @@ describe('PactReplaceModal first-night clarity DOM presentation & non-breaking c
       expect(guidance.hidden).toBe(true);
       expect(guidance.textContent).toBe('');
       expect(guidance.dataset.guidanceTone).toBeUndefined();
+      expect(guidance.classList.contains('nc-pact-replace-guidance--new-species')).toBe(false);
+      expect(guidance.classList.contains('nc-pact-replace-guidance--general')).toBe(false);
       expect(recommendNote.hidden).toBe(false);
       expect(recommendNote.textContent).toBe('◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位');
       expect(codexBtn.classList.contains('nc-pact-replace-codex-btn--recommended')).toBe(true);
@@ -652,6 +665,8 @@ describe('PactReplaceModal first-night clarity DOM presentation & non-breaking c
       expect(modal.isOpen()).toBe(false);
       expect(guidance.hidden).toBe(true);
       expect(guidance.textContent).toBe('');
+      expect(guidance.classList.contains('nc-pact-replace-guidance--new-species')).toBe(false);
+      expect(guidance.classList.contains('nc-pact-replace-guidance--general')).toBe(false);
       expect(recommendNote.hidden).toBe(true);
       expect(recommendNote.textContent).toBe('');
     } finally {
@@ -897,6 +912,10 @@ describe('PactReplaceModal malformed, null, sparse & NaN/Infinity boundary harde
       // Only the 2 renderable slots (slotIndex 1 & slotIndex 3) are rendered; null & NaN slotIndex skipped
       const slotBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
       expect(slotBtns).toHaveLength(2);
+      // [#6b] displayIdx=1 renders positional [2]; displayIdx=3 omits phantom unreachable [4] badge
+      expect(slotBtns[0]!.findByClass('nc-pact-replace-key')?.textContent).toBe('[2]');
+      expect(slotBtns[1]!.findByClass('nc-pact-replace-key')).toBeNull();
+      expect(slotBtns[1]!.textContent).not.toContain('[4]');
       // Slot 1 had hp: NaN -> treated consistently as fainted (已力竭 0/1)
       expect(slotBtns[0]!.textContent).toContain('已力竭');
       expect(slotBtns[0]!.textContent).toContain('0/1');
@@ -966,6 +985,296 @@ describe('PactReplaceModal malformed, null, sparse & NaN/Infinity boundary harde
       modal.destroy();
     }
   });
+
+  it('[#6a] unknown species emits ONLY individually valid finite stats and hides stats bar when none are valid (never fabricating 1/1/0/1)', () => {
+    activeHarness = installDomHarness();
+    const modal = mountPactReplaceModal(activeHarness.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+    });
+
+    try {
+      // Partial valid finite stats on unknown species: only maxHp (96) and def (17) are valid
+      modal.open({
+        targetIndex: 0,
+        targetName: '玄影兽',
+        targetSpeciesId: 'unknown_species_partial',
+        targetBaseStats: {
+          maxHp: 96,
+          atk: Number.NaN,
+          def: 17,
+          spd: Number.POSITIVE_INFINITY,
+        },
+        chancePct: 62,
+        slots: makeStarterSlots(),
+        recommendedSlotIndex: 2,
+      });
+      const statsBar = activeHarness.host.findByClass('nc-pact-replace-target-stats')!;
+      const statsText = activeHarness.host.findByClass('nc-pact-replace-target-stats-text')!;
+      expect(statsBar.hidden).toBe(false);
+      expect(statsText.hidden).toBe(false);
+      expect(statsText.textContent).toBe('气血 96 · 防 17');
+      expect(statsText.textContent).not.toContain('攻 1');
+      expect(statsText.textContent).not.toContain('速 1');
+      assertCleanPlayerCopy(statsText.textContent, 'unknown species partial stats');
+
+      // All invalid / below-minimum stats on unknown species: hides stats bar cleanly
+      for (const invalidStats of [
+        { maxHp: -5, atk: Number.NaN, def: Number.NaN, spd: Number.NaN },
+        { maxHp: 0, atk: 0.4, def: -1, spd: 0 },
+      ]) {
+        modal.open({
+          targetIndex: 0,
+          targetName: '玄影兽',
+          targetSpeciesId: 'unknown_species_invalid',
+          targetBaseStats: invalidStats,
+          chancePct: 50,
+          slots: makeStarterSlots(),
+          recommendedSlotIndex: 2,
+        });
+        expect(statsText.hidden).toBe(true);
+        expect(statsText.textContent).toBe('');
+        expect(statsBar.hidden).toBe(true);
+      }
+
+      // Single valid zero def (def >= 0 is valid) emits ONLY 防 0
+      modal.open({
+        targetIndex: 0,
+        targetName: '玄影兽',
+        targetSpeciesId: 'unknown_species_zero_def',
+        targetBaseStats: {
+          maxHp: -10,
+          atk: Number.NaN,
+          def: 0,
+          spd: Number.NEGATIVE_INFINITY,
+        },
+        chancePct: 55,
+        slots: makeStarterSlots(),
+        recommendedSlotIndex: 2,
+      });
+      expect(statsBar.hidden).toBe(false);
+      expect(statsText.hidden).toBe(false);
+      expect(statsText.textContent).toBe('防 0');
+
+      // Known species with negative/NaN stats still falls back to exact CONTENT_PACK speciesPreview
+      const stele = CONTENT_PACK.species.find((s) => s.id === 'seal_stele')!;
+      modal.open({
+        targetIndex: 0,
+        targetName: '碑印兽',
+        targetSpeciesId: 'seal_stele',
+        targetClan: 'seal',
+        targetElement: 'earth',
+        targetBaseStats: {
+          maxHp: -5,
+          atk: Number.NaN,
+          def: -2,
+          spd: 0,
+        },
+        chancePct: 70,
+        slots: makeStarterSlots(),
+        recommendedSlotIndex: 2,
+      });
+      expect(statsText.textContent).toBe(
+        `定位：叠印·厚盾 · 气血 ${stele.baseStats.maxHp} · 攻 ${stele.baseStats.atk} · 防 ${stele.baseStats.def} · 速 ${stele.baseStats.spd}`,
+      );
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[#6b] omits phantom [4] hotkey badge for displayIdx >= 3 on both sparse and 4-valid-slot arrays while preserving positional Digit1..Digit3 and click/Enter reachability', () => {
+    activeHarness = installDomHarness();
+    const onSelectSlot = vi.fn();
+    const modal = mountPactReplaceModal(activeHarness.host as unknown as HTMLElement, {
+      onSelectSlot,
+    });
+
+    const fourthUnit = makeUnit({
+      speciesId: 'seal_stele',
+      name: '碑印兽',
+      clan: 'seal',
+      element: 'earth',
+      row: 'back',
+      hp: 66,
+      maxHp: 104,
+    });
+
+    try {
+      // Case 1: Sparse 4-slot array [null, slot1, NaN-slot, slot3]
+      const sparseFourReq = {
+        targetIndex: 1,
+        targetName: '雾狐',
+        targetSpeciesId: 'echo_eave',
+        chancePct: 64,
+        slots: [
+          null,
+          makeStarterSlots()[1]!,
+          { slotIndex: Number.NaN, unit: fourthUnit, isLivingActive: false, isRecommended: false },
+          { slotIndex: 3, unit: fourthUnit, isLivingActive: false, isRecommended: false },
+        ],
+      } as unknown as PactReplaceRequest;
+      modal.open(sparseFourReq);
+
+      const sparseBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
+      expect(sparseBtns).toHaveLength(2);
+      expect(sparseBtns[0]!.findByClass('nc-pact-replace-key')?.textContent).toBe('[2]');
+      expect(sparseBtns[1]!.findByClass('nc-pact-replace-key')).toBeNull();
+      expect(activeHarness.host.textContent).not.toContain('[4]');
+
+      // Digit1 (null hole) and Digit3 (NaN hole) are safe no-ops
+      activeHarness.dispatchKeyDown({ code: 'Digit1', key: '1' });
+      activeHarness.dispatchKeyDown({ code: 'Digit3', key: '3' });
+      expect(onSelectSlot).not.toHaveBeenCalled();
+
+      // Digit2 selects positional slot1 (slotIndex 1)
+      activeHarness.dispatchKeyDown({ code: 'Digit2', key: '2' });
+      expect(onSelectSlot).toHaveBeenCalledTimes(1);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 1);
+
+      // Reopen: slot3 (displayIdx=3, no [4] badge) remains selectable via click and keyboard focus+Enter
+      modal.open(sparseFourReq);
+      const reopenedSparseBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
+      reopenedSparseBtns[1]!.click();
+      expect(onSelectSlot).toHaveBeenCalledTimes(2);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 3);
+
+      modal.open(sparseFourReq);
+      const focusSparseBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
+      focusSparseBtns[1]!.focus();
+      activeHarness.dispatchKeyDown({ code: 'Enter', key: 'Enter' });
+      expect(onSelectSlot).toHaveBeenCalledTimes(3);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 3);
+
+      // Case 2: 4 valid slots [s0, s1, s2, s3] -> badges [1], [2], [3], NONE (never [4]!)
+      onSelectSlot.mockClear();
+      const fourValidReq: PactReplaceRequest = {
+        targetIndex: 2,
+        targetName: '碑印兽',
+        targetSpeciesId: 'seal_stele',
+        chancePct: 75,
+        recommendedSlotIndex: 2,
+        slots: [
+          ...makeStarterSlots(),
+          { slotIndex: 3, unit: fourthUnit, isLivingActive: false, isRecommended: false },
+        ],
+      };
+      modal.open(fourValidReq);
+
+      const fourBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
+      expect(fourBtns).toHaveLength(4);
+      expect(fourBtns[0]!.findByClass('nc-pact-replace-key')?.textContent).toBe('[1]');
+      expect(fourBtns[1]!.findByClass('nc-pact-replace-key')?.textContent).toBe('[2]');
+      expect(fourBtns[2]!.findByClass('nc-pact-replace-key')?.textContent).toBe('[3]');
+      expect(fourBtns[3]!.findByClass('nc-pact-replace-key')).toBeNull();
+      expect(activeHarness.host.textContent).not.toContain('[4]');
+
+      // Digit1 (living active s0 -> focus only), Digit2 -> slot 1, Digit3 -> slot 2
+      activeHarness.dispatchKeyDown({ code: 'Digit1', key: '1' });
+      expect(onSelectSlot).not.toHaveBeenCalled();
+      activeHarness.dispatchKeyDown({ code: 'Digit2', key: '2' });
+      expect(onSelectSlot).toHaveBeenLastCalledWith(2, 1);
+
+      modal.open(fourValidReq);
+      activeHarness.dispatchKeyDown({ code: 'Digit3', key: '3' });
+      expect(onSelectSlot).toHaveBeenLastCalledWith(2, 2);
+
+      // 4th slot remains clickable without a phantom [4] hotkey badge
+      modal.open(fourValidReq);
+      const freshFourBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
+      freshFourBtns[3]!.click();
+      expect(onSelectSlot).toHaveBeenLastCalledWith(2, 3);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[#6c] hasMatchingLivingSlot agrees 100% with resolveUnitHpState().isFainted (hp: 0.4 and isLivingActive:true with hp: NaN/0 are NOT living duplicates)', () => {
+    activeHarness = installDomHarness();
+    const modal = mountPactReplaceModal(activeHarness.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+    });
+
+    const cases = [
+      { label: 'fractional hp 0.4 (rounds to 0/40 fainted)', hp: 0.4, isLivingActive: false },
+      { label: 'isLivingActive true with hp NaN', hp: Number.NaN, isLivingActive: true },
+      { label: 'isLivingActive true with hp 0', hp: 0, isLivingActive: true },
+    ] as const;
+
+    try {
+      for (const c of cases) {
+        const req = makeFirstNightRequest({
+          targetName: '檐鸣兽',
+          targetSpeciesId: 'echo_eave',
+          targetClan: 'echo',
+          targetElement: 'water',
+          targetAlreadyInCodex: true,
+          recommendedSlotIndex: -1,
+          slots: [
+            {
+              slotIndex: 0,
+              unit: makeUnit({
+                speciesId: 'echo_eave',
+                name: '檐鸣兽',
+                clan: 'echo',
+                element: 'water',
+                isActive: c.isLivingActive,
+                hp: c.hp,
+                maxHp: 40,
+              }),
+              isLivingActive: c.isLivingActive,
+              isRecommended: false,
+            },
+            makeStarterSlots()[1]!,
+            makeStarterSlots()[2]!,
+          ],
+        });
+
+        const note = resolvePactReplaceGuidanceNote(req);
+        expect(note, c.label).toBe('◆ 当前无建议替换席位，推荐 [0] 仅结契入谱');
+        expect(note, c.label).not.toContain('队内已有同名夜兽');
+
+        modal.open(req);
+        const slotBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
+        expect(slotBtns[0]!.textContent, `${c.label} renders fainted`).toContain('已力竭');
+        expect(slotBtns[0]!.textContent, `${c.label} renders 0/40`).toContain('0/40');
+        const recommendNote = activeHarness.host.findByClass('nc-pact-replace-recommend-note')!;
+        expect(recommendNote.hidden).toBe(false);
+        expect(recommendNote.textContent, c.label).toBe('◆ 当前无建议替换席位，推荐 [0] 仅结契入谱');
+      }
+
+      // Contrast: hp: 0.6 rounds to 1/40 (living) -> IS treated as a living duplicate
+      const livingFractionReq = makeFirstNightRequest({
+        targetName: '檐鸣兽',
+        targetSpeciesId: 'echo_eave',
+        targetClan: 'echo',
+        targetElement: 'water',
+        targetAlreadyInCodex: true,
+        recommendedSlotIndex: -1,
+        slots: [
+          {
+            slotIndex: 0,
+            unit: makeUnit({
+              speciesId: 'echo_eave',
+              name: '檐鸣兽',
+              clan: 'echo',
+              element: 'water',
+              isActive: true,
+              hp: 0.6,
+              maxHp: 40,
+            }),
+            isLivingActive: true,
+            isRecommended: false,
+          },
+          makeStarterSlots()[1]!,
+          makeStarterSlots()[2]!,
+        ],
+      });
+      expect(resolvePactReplaceGuidanceNote(livingFractionReq)).toBe(
+        '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位',
+      );
+    } finally {
+      modal.destroy();
+    }
+  });
 });
 
 // =============================================================================
@@ -984,5 +1293,53 @@ describe('PactReplaceModal source hygiene & Nightcodex hard redlines', () => {
     expect(src).not.toContain('★');
     expect(src).not.toContain('Math.' + 'random');
     expect(src).not.toMatch(/from\s+['"]\.\.\/sim\/(?!index['"])[^'"]+['"]/);
+  });
+
+  it('[#8b] & [616788b4 P2-2] styles.css owns .nc-pact-replace-guidance classes + compact media override with zero inline guidance style, and collapses duplicate .nc-basecamp-harvest rule', () => {
+    const modalSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'src/ui/pactReplaceModal.ts'),
+      'utf8',
+    );
+    expect(modalSrc).not.toContain('guidanceNoteEl.style.');
+
+    const rawCss = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'src/ui/styles.css'),
+      'utf8',
+    );
+    const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    // 1. Base & tone classes for .nc-pact-replace-guidance exist in styles.css
+    const baseRule = /(?:^|\})\s*\.nc-pact-replace-guidance\s*\{([^}]*)\}/.exec(css);
+    expect(baseRule, 'Missing .nc-pact-replace-guidance base rule').not.toBeNull();
+    expect(baseRule![1]).toMatch(/font-size:\s*var\(--nc-fs-xs\)/);
+    expect(baseRule![1]).toMatch(/padding:\s*4px\s+9px/);
+
+    const newSpeciesRule =
+      /(?:^|\})\s*\.nc-pact-replace-guidance--new-species\s*\{([^}]*)\}/.exec(css);
+    expect(newSpeciesRule, 'Missing .nc-pact-replace-guidance--new-species rule').not.toBeNull();
+    expect(newSpeciesRule![1]).toContain('var(--nc-ally-teal)');
+
+    const generalRule = /(?:^|\})\s*\.nc-pact-replace-guidance--general\s*\{([^}]*)\}/.exec(css);
+    expect(generalRule, 'Missing .nc-pact-replace-guidance--general rule').not.toBeNull();
+    expect(generalRule![1]).toContain('var(--nc-border-strong)');
+
+    // 2. Compact viewport media query includes .nc-pact-replace-guidance alongside .nc-pact-replace-recommend-note
+    const compactMediaIdx = css.indexOf('@media (max-width: 1240px), (max-height: 680px)');
+    expect(compactMediaIdx).toBeGreaterThan(-1);
+    const compactSlice = css.slice(compactMediaIdx, compactMediaIdx + 5500);
+    expect(compactSlice).toMatch(
+      /\.nc-pact-replace-guidance[\s\S]{0,120}\.nc-pact-replace-recommend-note\s*\{[^}]*padding:\s*3px\s+8px/,
+    );
+
+    // 3. [616788b4 P2-2] Single .nc-basecamp-harvest rule inside @media (max-width: 1120px), (max-height: 680px)
+    const basecampCompactStart = css.indexOf(
+      '@media (max-width: 1120px), (max-height: 680px) {\n  .nc-basecamp-backdrop',
+    );
+    expect(basecampCompactStart).toBeGreaterThan(-1);
+    const basecampCompactSlice = css.slice(basecampCompactStart, basecampCompactStart + 1500);
+    const harvestRuleMatches = basecampCompactSlice.match(/\.nc-basecamp-harvest\s*\{[^}]*\}/g);
+    expect(harvestRuleMatches).toHaveLength(1);
+    expect(harvestRuleMatches![0]).toMatch(/padding:\s*2px\s+12px/);
+    expect(harvestRuleMatches![0]).toMatch(/gap:\s*2px/);
   });
 });

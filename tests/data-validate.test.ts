@@ -4997,4 +4997,515 @@ describe('CodexDataset static validation', () => {
     expect(hostileRes?.ok).toBe(false);
     expect(hostileRes?.errors.some((e) => e.message.includes('[Unprintable Object]'))).toBe(true);
   });
+
+  it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
+    // 1. Sparse skill.effects at index 50_000_000
+    const sparseEffDs = cloneDataset(CODEX_DATASET);
+    const sparseEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    sparseEffects[50_000_000] = sparseEffDs.skills[0]!.effects[0]!;
+    sparseEffDs.skills[0] = { ...sparseEffDs.skills[0]!, effects: sparseEffects };
+    const tEff0 = performance.now();
+    const sparseEffRes = validateDataset(sparseEffDs);
+    const effElapsedMs = performance.now() - tEff0;
+    expect(effElapsedMs).toBeLessThan(100);
+    expect(sparseEffRes.ok).toBe(false);
+    expect(
+      sparseEffRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'skills[0].effects' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+
+    // 2. Sparse top-level dataset.skills at index 50_000_000
+    const sparseSkillsDs = cloneDataset(CODEX_DATASET);
+    const sparseSkills: CodexDataset['skills'][number][] = [];
+    sparseSkills[50_000_000] = sparseSkillsDs.skills[0]!;
+    sparseSkillsDs.skills = sparseSkills;
+    const tSkills0 = performance.now();
+    const sparseSkillsRes = validateDataset(sparseSkillsDs);
+    const skillsElapsedMs = performance.now() - tSkills0;
+    expect(skillsElapsedMs).toBeLessThan(100);
+    expect(sparseSkillsRes.ok).toBe(false);
+    expect(
+      sparseSkillsRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'skills' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+
+    // 3. Remaining 6 schema-validated arrays (species, relics, affixes, encounters, species[0].skillIds, encounters[0].enemies)
+    //    plus sparse array WITH expando properties (Object.keys(arr).length >= arr.length)
+    const sparseOtherDs = cloneDataset(CODEX_DATASET);
+    const sparseSpecies: CodexDataset['species'][number][] = [];
+    sparseSpecies[50_000_000] = sparseOtherDs.species[0]!;
+    const sparseRelics: CodexDataset['relics'][number][] = [];
+    sparseRelics[50_000_000] = sparseOtherDs.relics[0]!;
+    const sparseAffixes: CodexDataset['affixes'][number][] = [];
+    sparseAffixes[50_000_000] = sparseOtherDs.affixes[0]!;
+    const sparseEncounters: CodexDataset['encounters'][number][] = [];
+    sparseEncounters[50_000_000] = sparseOtherDs.encounters[0]!;
+    sparseOtherDs.species = sparseSpecies;
+    sparseOtherDs.relics = sparseRelics;
+    sparseOtherDs.affixes = sparseAffixes;
+    sparseOtherDs.encounters = sparseEncounters;
+    const tOther0 = performance.now();
+    const sparseOtherRes = validateDataset(sparseOtherDs);
+    expect(performance.now() - tOther0).toBeLessThan(100);
+    expect(sparseOtherRes.ok).toBe(false);
+    for (const col of ['species', 'relics', 'affixes', 'encounters'] as const) {
+      expect(
+        sparseOtherRes.errors.some(
+          (e) => e.code === 'INVALID_ENTRY' && e.path === col && /sparse/i.test(e.message),
+        ),
+        `Expected sparse INVALID_ENTRY for ${col}`,
+      ).toBe(true);
+    }
+
+    const sparseNestedDs = cloneDataset(CODEX_DATASET);
+    const sparseSkillIds: string[] = [];
+    sparseSkillIds[50_000_000] = sparseNestedDs.species[0]!.skillIds[0]!;
+    sparseNestedDs.species[0] = {
+      ...sparseNestedDs.species[0]!,
+      skillIds: sparseSkillIds as unknown as CodexDataset['species'][number]['skillIds'],
+    };
+    const sparseEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    sparseEnemies[50_000_000] = sparseNestedDs.encounters[0]!.enemies[0]!;
+    sparseNestedDs.encounters[0] = { ...sparseNestedDs.encounters[0]!, enemies: sparseEnemies };
+    // Also attach expando properties to a sparse effects array so keys.length >= arr.length
+    const expandoSparseEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    expandoSparseEffects[1] = sparseNestedDs.skills[0]!.effects[0]!;
+    (expandoSparseEffects as unknown as Record<string, unknown>).expandoA = 'a';
+    (expandoSparseEffects as unknown as Record<string, unknown>).expandoB = 'b';
+    sparseNestedDs.skills[0] = { ...sparseNestedDs.skills[0]!, effects: expandoSparseEffects };
+    const tNested0 = performance.now();
+    const sparseNestedRes = validateDataset(sparseNestedDs);
+    expect(performance.now() - tNested0).toBeLessThan(100);
+    expect(sparseNestedRes.ok).toBe(false);
+    expect(
+      sparseNestedRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'species[0].skillIds' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+    expect(
+      sparseNestedRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'encounters[0].enemies' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+    expect(
+      sparseNestedRes.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path === 'skills[0].effects' && /sparse/i.test(e.message),
+      ),
+    ).toBe(true);
+  });
+
+  it('[Q6 P2-5] refuses to register empty or whitespace-only IDs into skillMap and speciesRarityById', () => {
+    for (const badId of ['', '   '] as const) {
+      const ds = cloneDataset(CODEX_DATASET);
+      const activeZeroIdx = ds.skills.findIndex(
+        (s) => s.trigger === 'active' && s.cost.type === 'none',
+      );
+      expect(activeZeroIdx).toBeGreaterThanOrEqual(0);
+      ds.skills[activeZeroIdx] = { ...ds.skills[activeZeroIdx]!, id: badId };
+      ds.species[0] = {
+        ...ds.species[0]!,
+        id: badId,
+        skillIds: [badId, badId, badId],
+      };
+
+      const res = validateDataset(ds);
+      expect(res.ok).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'EMPTY_ID' && e.path === `skills[${String(activeZeroIdx)}].id`,
+        ),
+        `badId=${JSON.stringify(badId)} must emit EMPTY_ID on skill`,
+      ).toBe(true);
+      expect(
+        res.errors.some((e) => e.code === 'EMPTY_ID' && e.path === 'species[0].id'),
+        `badId=${JSON.stringify(badId)} must emit EMPTY_ID on species`,
+      ).toBe(true);
+      expect(
+        res.errors.some((e) => e.code === 'BROKEN_SKILL_REF' && e.path === 'species[0].skillIds[0]'),
+        `badId=${JSON.stringify(badId)} must emit BROKEN_SKILL_REF (not resolved via skillMap)`,
+      ).toBe(true);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'SPECIES_INSUFFICIENT_ACTIVE_SKILLS' && e.path === 'species[0].skillIds',
+        ),
+        `badId=${JSON.stringify(badId)} must emit SPECIES_INSUFFICIENT_ACTIVE_SKILLS`,
+      ).toBe(true);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'SPECIES_NO_ZERO_COST_ACTIVE' && e.path === 'species[0].skillIds',
+        ),
+        `badId=${JSON.stringify(badId)} must emit SPECIES_NO_ZERO_COST_ACTIVE`,
+      ).toBe(true);
+    }
+  });
+
+  it('[Q6 RT P2] emits SHADOWED_ENCOUNTER when two anonymous empty-ID encounters collide on all selected slots', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const ds = cloneDataset(CODEX_DATASET);
+    const encIdxA = ds.encounters.length;
+    const encIdxB = ds.encounters.length + 1;
+    ds.encounters.push(
+      {
+        id: '',
+        name: '匿名首遇',
+        floorMin: 1,
+        floorMax: 5,
+        kind: 'normal',
+        weight: 10,
+        enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+        allowEvade: true,
+        rewardRelicChoices: 1,
+      },
+      {
+        id: '',
+        name: '匿名被遮遇',
+        floorMin: 1,
+        floorMax: 5,
+        kind: 'normal',
+        weight: 20,
+        enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+        allowEvade: false,
+        rewardRelicChoices: 1,
+      },
+    );
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.path === `encounters[${String(encIdxB)}]`,
+      ),
+      'Second colliding empty-ID encounter must trigger SHADOWED_ENCOUNTER (matching unmergeable content-pack.ts)',
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.path === `encounters[${String(encIdxA)}]`,
+      ),
+    ).toBe(false);
+  });
+
+  it('[Q7-1] rejects unbounded 1e308/1e305 hits, power, levelScale, and relic multipliers that hang sim.ts or overflow content-pack.ts', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const dmgSkillIdx = ds.skills.findIndex((s) => s.effects.some((e) => e.kind === 'damage'));
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    ds.skills[dmgSkillIdx] = {
+      ...ds.skills[dmgSkillIdx]!,
+      effects: [{ kind: 'damage', power: 1e308, hits: 1e308 }],
+    };
+    ds.encounters[0] = {
+      ...ds.encounters[0]!,
+      enemies: ds.encounters[0]!.enemies.map((slot, idx) =>
+        idx === 0 ? { ...slot, levelScale: 1e305 } : slot,
+      ),
+    };
+    ds.relics[0] = {
+      ...ds.relics[0]!,
+      benefit: { type: 'damage_mult', value: 1e305 },
+    };
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_EFFECT_POWER' && e.path === `skills[${String(dmgSkillIdx)}].effects[0].power`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_EFFECT_HITS' && e.path === `skills[${String(dmgSkillIdx)}].effects[0].hits`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_LEVEL_SCALE' && e.path === 'encounters[0].enemies[0].levelScale'),
+    ).toBe(true);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_RELIC_MODIFIER_VALUE' && e.path === 'relics[0].benefit.value'),
+    ).toBe(true);
+  });
+
+  it('[Q7 RT P1-4] rejects unbounded 1e308/1e305 affix statMods/statPctMods, skill chargeGain/costs, species startingShield/min_weakness stacks, and encounter rewardRelicChoices', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const minWeakIdx = ds.species.findIndex((s) => s.bondCondition?.type === 'min_weakness');
+    expect(minWeakIdx).toBeGreaterThanOrEqual(0);
+    ds.affixes[0] = {
+      ...ds.affixes[0]!,
+      statMods: { hp: 1e308 },
+      statPctMods: { hp: 1e305, spd: 1e308 },
+    };
+    ds.skills[0] = {
+      ...ds.skills[0]!,
+      chargeGain: 1e308,
+      cost: { type: 'charge', value: 1e308 },
+    };
+    ds.skills[1] = {
+      ...ds.skills[1]!,
+      cost: { type: 'cooldown', value: 1e308 },
+    };
+    ds.skills[2] = {
+      ...ds.skills[2]!,
+      cost: { type: 'stacks', statusId: 'corrode', from: 'target', value: 1e308 },
+    };
+    ds.species[0] = {
+      ...ds.species[0]!,
+      startingShield: 1e308,
+    };
+    const minWeakSp = ds.species[minWeakIdx]!;
+    if (minWeakSp.bondCondition?.type === 'min_weakness') {
+      ds.species[minWeakIdx] = {
+        ...minWeakSp,
+        bondCondition: { ...minWeakSp.bondCondition, stacks: 1e308 },
+      };
+    }
+    ds.encounters[0] = {
+      ...ds.encounters[0]!,
+      rewardRelicChoices: 1e308,
+    };
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statMods.hp')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statPctMods.hp')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statPctMods.spd')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_CHARGE_GAIN' && e.path === 'skills[0].chargeGain')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_CHARGE_COST' && e.path === 'skills[0].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_COOLDOWN_COST' && e.path === 'skills[1].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STACKS_COST' && e.path === 'skills[2].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STARTING_SHIELD' && e.path === 'species[0].startingShield')).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_BOND_CONDITION' && e.path === `species[${String(minWeakIdx)}].bondCondition.stacks`,
+      ),
+    ).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_REWARD_CHOICES' && e.path === 'encounters[0].rewardRelicChoices')).toBe(true);
+  });
+
+  it('[Q7-4] rejects start_shield, start_charge, and weakness_on_break relic drawbacks with UNSUPPORTED_RELIC_DRAWBACK', () => {
+    for (const badType of ['start_shield', 'start_charge', 'weakness_on_break'] as const) {
+      const ds = cloneDataset(CODEX_DATASET);
+      ds.relics[0] = {
+        ...ds.relics[0]!,
+        drawback: { type: badType, value: -3 },
+      };
+      const res = validateDataset(ds);
+      expect(res.ok).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'UNSUPPORTED_RELIC_DRAWBACK' && e.path === 'relics[0].drawback',
+        ),
+        `Relic drawback type "${badType}" must emit UNSUPPORTED_RELIC_DRAWBACK`,
+      ).toBe(true);
+    }
+  });
+
+  it('[Q7-5a] catches hostile throwing enumerable getters during string scanning and emits INVALID_ENTRY instead of crashing', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const hostilePayload = {};
+    Object.defineProperty(hostilePayload, 'boom', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_GETTER');
+      },
+    });
+    (ds.species[0] as unknown as Record<string, unknown>).hostileGetterPayload = hostilePayload;
+
+    let res: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res = validateDataset(ds);
+    }).not.toThrow();
+    expect(res?.ok).toBe(false);
+    expect(
+      res?.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('species[0].hostileGetterPayload'),
+      ),
+    ).toBe(true);
+  });
+
+  it('[Q9-2] mirrors content-pack.ts named-slot filtering so null/whitespace lead slots in elite encounters still detect SHADOWED_ENCOUNTER', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const enc0 = ds.encounters[0]!;
+    ds.encounters.push(
+      {
+        ...enc0,
+        id: 'enc_null_lead_elite',
+        name: '空首槽精锐',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          null as unknown as typeof enc0.enemies[number],
+          { speciesId: 'corrode_moss', row: 'back', levelScale: 0.5 },
+        ],
+      },
+      {
+        ...enc0,
+        id: 'enc_shadowed_by_null_lead',
+        name: '被遮蔽精锐',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+      },
+      {
+        ...enc0,
+        id: 'enc_ws_lead_elite',
+        name: '空白首槽精锐',
+        floorMin: 2,
+        floorMax: 2,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          { speciesId: '   ', row: 'front', levelScale: 0.5 },
+          { speciesId: 'corrode_moss', row: 'back', levelScale: 0.5 },
+        ],
+      },
+      {
+        ...enc0,
+        id: 'enc_shadowed_by_ws_lead',
+        name: '被空白首槽遮蔽精锐',
+        floorMin: 2,
+        floorMax: 2,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+      },
+    );
+    const res = validateDataset(ds);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_shadowed_by_null_lead'),
+      ),
+      'Second elite encounter shadowed by first encounter after null-slot filtering must emit SHADOWED_ENCOUNTER',
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_shadowed_by_ws_lead'),
+      ),
+      'Second elite encounter shadowed by first encounter after whitespace-slot filtering must emit SHADOWED_ENCOUNTER',
+    ).toBe(true);
+  });
+
+  it('[Q9-8b] isolates hostile throwing getters on real schema fields (species.lore, skills.name, encounters.floorMin, dataset.relics) into INVALID_ENTRY instead of crashing', () => {
+    const ds1 = cloneDataset(CODEX_DATASET);
+    const sp0 = { ...ds1.species[0]! };
+    Object.defineProperty(sp0, 'lore', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_LORE');
+      },
+    });
+    ds1.species[0] = sp0;
+
+    const sk0 = { ...ds1.skills[0]! };
+    Object.defineProperty(sk0, 'name', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_SKILL_NAME');
+      },
+    });
+    ds1.skills[0] = sk0;
+
+    const enc0 = { ...ds1.encounters[0]! };
+    Object.defineProperty(enc0, 'floorMin', {
+      enumerable: true,
+      get(): number {
+        throw new Error('BOOM_FLOOR_MIN');
+      },
+    });
+    ds1.encounters[0] = enc0;
+
+    let res1: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res1 = validateDataset(ds1);
+    }).not.toThrow();
+    expect(res1?.ok).toBe(false);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('species[0]'))).toBe(true);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('skills[0]'))).toBe(true);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('encounters[0]'))).toBe(true);
+
+    const ds2 = cloneDataset(CODEX_DATASET);
+    Object.defineProperty(ds2, 'relics', {
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_TOP_RELICS');
+      },
+    });
+    let res2: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res2 = validateDataset(ds2);
+    }).not.toThrow();
+    expect(res2?.ok).toBe(false);
+    expect(res2?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'relics')).toBe(true);
+
+    // [Q9 RT P1-1] Throwing array-index slot getter on top-level collection & Proxy ownKeys trap
+    const ds3 = cloneDataset(CODEX_DATASET);
+    Object.defineProperty(ds3.species, '0', {
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_SPECIES_SLOT_0');
+      },
+    });
+    let res3: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res3 = validateDataset(ds3);
+    }).not.toThrow();
+    expect(res3?.ok).toBe(false);
+    expect(res3?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'species[0]')).toBe(true);
+  });
+
+  it('[Q10-2] keeps speciesRarityById strictly first-wins even when the first duplicate species has an invalid rarity (no false SHADOWED_ENCOUNTER vs CONTENT_PACK)', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const moss = ds.species.find((s) => s.id === 'corrode_moss')!;
+    const echoEave = ds.species.find((s) => s.id === 'echo_eave')!;
+    const enc0 = ds.encounters[0]!;
+    const customDs: CodexDataset = {
+      ...ds,
+      species: [
+        { ...moss, rarity: 'invalid_rarity' as unknown as typeof moss.rarity },
+        { ...moss, rarity: 'rare' },
+        echoEave,
+      ],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_dup_inv_rarity_1',
+          name: '非法稀有重复精锐甲',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: 'echo_eave', row: 'front', levelScale: 0.5 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 0.45 },
+          ],
+        },
+        {
+          ...enc0,
+          id: 'enc_dup_inv_rarity_2',
+          name: '非法稀有重复精锐乙',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+        },
+      ],
+    };
+    const res = validateDataset(customDs);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_dup_inv_rarity_2'),
+      ),
+      'Second encounter is NOT dropped from CONTENT_PACK because first-wins duplicate has non-rare rarity',
+    ).toBe(false);
+  });
 });

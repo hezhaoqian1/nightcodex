@@ -60,7 +60,7 @@ import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
 import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
 import {
   auditStylesCssRedlines,
-  checkCssBraceBalance,
+  checkStrippedCssBraceBalance,
   stripCssCommentsAndStrings,
 } from './helpers/stylesCssRedlines';
 import type {
@@ -1422,7 +1422,7 @@ describe('R65-C CSS structural integrity & redlines', () => {
   it('preserves balanced CSS braces, media query ordering, >=12px floor, and zero forbidden visual tokens', () => {
     const css = readWorkspaceFile('src/ui/styles.css');
     const strippedCss = stripCssCommentsAndStrings(css);
-    const braceCheck = checkCssBraceBalance(css);
+    const braceCheck = checkStrippedCssBraceBalance(strippedCss);
     expect(braceCheck.balanced, braceCheck.reason ?? 'Unbalanced CSS braces').toBe(true);
     expect(braceCheck.finalDepth, 'Unclosed CSS brace').toBe(0);
 
@@ -1432,7 +1432,7 @@ describe('R65-C CSS structural integrity & redlines', () => {
     expect(first660).toBeGreaterThan(-1);
     expect(last780).toBeLessThan(first660);
 
-    const audit = auditStylesCssRedlines(css);
+    const audit = auditStylesCssRedlines(css, strippedCss);
     expect(audit.fontScaleTokenCount, 'Expected --nc-fs-* typography tokens in src/ui/styles.css').toBeGreaterThan(0);
     expect(audit.fontSizeDeclCount, 'Expected font-size declarations in src/ui/styles.css').toBeGreaterThan(0);
     expect(audit.violations).toEqual([]);

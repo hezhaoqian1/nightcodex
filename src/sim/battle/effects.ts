@@ -12,6 +12,7 @@ import {
   ENEMY_ALL_BACK_ROW_BP,
   computeIntegerSkillDamage,
 } from './damage';
+import { MAX_SAFE_ENEMY_HOSTILITY, applyEnemyHostilityDelta } from './hostilityRelief';
 import {
   consumeRelicStatusBonus,
   markOnceKeysConsumed,
@@ -92,6 +93,7 @@ export interface StructuredSkillParams {
   readonly triggeredOnceKeys?: Set<string>;
   readonly brokenEnemyUids?: Set<string>;
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
+  readonly hostilityReliefByUid?: Map<string, number>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
   readonly bossHpFloor?: BossHpFloor;
@@ -1074,10 +1076,18 @@ export function executeStructuredSkillEffects(
         for (const oppIdx of calmIndices) {
           const opp = opponents[oppIdx];
           if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
-            opponents[oppIdx] = {
-              ...opp,
-              hostility: Math.max(0, opp.hostility - reduction),
-            };
+            opponents[oppIdx] =
+              params.casterSide === 'player'
+                ? applyEnemyHostilityDelta(
+                    opp,
+                    -reduction,
+                    params.hostilityReliefByUid,
+                    MAX_SAFE_ENEMY_HOSTILITY,
+                  )
+                : {
+                    ...opp,
+                    hostility: Math.max(0, opp.hostility - reduction),
+                  };
           }
         }
         break;

@@ -1422,3 +1422,532 @@ describe('[R66] Hard CSS & source redlines', () => {
     }
   });
 });
+
+// =============================================================================
+// [R66-R2 Audit 853555ef] Verified HUD Fixes (P1 + P2-1/P2-2/P2-3)
+// =============================================================================
+
+describe('[R66-R2 Audit 853555ef] HUD synergy overflow stability, hidden-ancestor rAF guard, matchup guard & EOT parity', () => {
+  const makeSynergySet = (count: number) => {
+    const tags = ['corrode', 'seal', 'echo', 'ember', 'bond', 'sustain'] as const;
+    const labels = ['蚀渊', '刻印', '幽鸣', '残薪', '灵契', '续命'] as const;
+    return Array.from({ length: count }, (_, i) => ({
+      tag: tags[i % tags.length]!,
+      label: labels[i % labels.length]!,
+      count: 2,
+      tier: 1 as const,
+      nextThreshold: 3 as const,
+      pillLabel: `✦ ${labels[i % labels.length]!} 2件`,
+      activeBonusSummary: '测试 +5%',
+      nextBonusSummary: null,
+      tooltip: '测试共鸣',
+    }));
+  };
+
+  it('[P1] keeps (2, 22]px synergy strip overflow stably true across scroll/resize/getComputedStyle=null and unmeasured->measured transitions', () => {
+    activeDom = installFakeDom(1280, 720);
+    const getComputedStyleSpy = vi.fn(() => null as unknown as CSSStyleDeclaration);
+    const winWithStyle = globalThis.window as unknown as {
+      getComputedStyle?: (el: unknown) => CSSStyleDeclaration | null;
+    };
+    winWithStyle.getComputedStyle = getComputedStyleSpy;
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const fiveSynergies = makeSynergySet(5);
+      const fourSynergies = makeSynergySet(4);
+      const strip = activeDom.host.findByClass('nc-synergy-strip')! as unknown as FakeElement & {
+        scrollWidth: number;
+        scrollLeft: number;
+      };
+
+      // (a) Direct measured (2, 22]px overflow: clientWidth=300, scrollWidth=315, scrollLeft=0
+      strip.clientWidth = 300;
+      strip.scrollWidth = 315;
+      strip.scrollLeft = 0;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      // Repeated scroll & resize syncs MUST stay stably true (no flip-flop from stale 20px discount)
+      strip.dispatchEvent({ type: 'scroll' });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      strip.dispatchEvent({ type: 'scroll' });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      activeDom.win.dispatchResize();
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      expect(getComputedStyleSpy).not.toHaveBeenCalled();
+
+      // Same stability when window.getComputedStyle is undefined (headless DOM)
+      delete winWithStyle.getComputedStyle;
+      strip.dispatchEvent({ type: 'scroll' });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      activeDom.win.dispatchResize();
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      // Scrolling to right edge clears to false; backing off by 3px (>2) turns ON and stays ON
+      strip.scrollLeft = 15;
+      strip.dispatchEvent({ type: 'scroll' });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
+      strip.scrollLeft = 12;
+      strip.dispatchEvent({ type: 'scroll' });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      strip.dispatchEvent({ type: 'scroll' });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      // (b1) Unmeasured (0/0) -> measured (300/315) stays overflow === true
+      strip.clientWidth = 0;
+      strip.scrollWidth = 0;
+      strip.scrollLeft = 0;
+      hud.update({ ...baseBattle, relicSynergies: fourSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      strip.clientWidth = 300;
+      strip.scrollWidth = 315;
+      strip.scrollLeft = 0;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      strip.dispatchEvent({ type: 'scroll' });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      // (b2) Unmeasured (0/0) -> measured (400/280) clears cleanly to false
+      strip.clientWidth = 0;
+      strip.scrollWidth = 0;
+      strip.scrollLeft = 0;
+      hud.update({ ...baseBattle, relicSynergies: fourSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      strip.clientWidth = 400;
+      strip.scrollWidth = 280;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[P2-1] schedules 0 rAFs and 0 layout reads while root.hidden or relicPanel.hidden is true, and re-measures once when visible again', () => {
+    activeDom = installFakeDom(1280, 720);
+    const pendingRafs = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    let rafScheduledCount = 0;
+    const winRaf = globalThis.window as unknown as {
+      requestAnimationFrame: (cb: FrameRequestCallback) => number;
+      cancelAnimationFrame: (id: number) => void;
+    };
+    winRaf.requestAnimationFrame = (cb: FrameRequestCallback): number => {
+      rafScheduledCount += 1;
+      const id = nextRafId++;
+      pendingRafs.set(id, cb);
+      return id;
+    };
+    winRaf.cancelAnimationFrame = (id: number): void => {
+      pendingRafs.delete(id);
+    };
+    const flushRafs = (): number => {
+      let ran = 0;
+      while (pendingRafs.size > 0 && ran < 20) {
+        const entries = [...pendingRafs.entries()];
+        pendingRafs.clear();
+        for (const [, cb] of entries) {
+          cb(16.7 * (ran + 1));
+          ran += 1;
+        }
+      }
+      return ran;
+    };
+
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const fiveSynergies = makeSynergySet(5);
+      const sixSynergies = makeSynergySet(6);
+      const hudRoot = activeDom.host.findByClass('nc-hud')!;
+      const relicPanel = activeDom.host.findByClass('nc-relic-panel')!;
+      const strip = activeDom.host.findByClass('nc-synergy-strip')!;
+
+      let simClientW = 0;
+      let simScrollW = 0;
+      let layoutReadCount = 0;
+      Object.defineProperty(strip, 'clientWidth', {
+        configurable: true,
+        get() {
+          layoutReadCount += 1;
+          return simClientW;
+        },
+        set(v: number) {
+          simClientW = v;
+        },
+      });
+      Object.defineProperty(strip, 'scrollWidth', {
+        configurable: true,
+        get() {
+          layoutReadCount += 1;
+          return simScrollW;
+        },
+        set(v: number) {
+          simScrollW = v;
+        },
+      });
+      const origRect = strip.getBoundingClientRect.bind(strip);
+      strip.getBoundingClientRect = () => {
+        layoutReadCount += 1;
+        return origRect();
+      };
+
+      // 1. root.hidden = true: initial render + repeated identical hud.update() schedule 0 rAFs & 0 layout reads
+      hudRoot.hidden = true;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(0);
+      expect(layoutReadCount).toBe(0);
+
+      // Unhiding root triggers single re-measure on first visible update, then 0 rAFs/reads on steady frames
+      hudRoot.hidden = false;
+      simClientW = 300;
+      simScrollW = 315;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(1);
+      expect(flushRafs()).toBe(1);
+      expect(layoutReadCount).toBeGreaterThan(0);
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      rafScheduledCount = 0;
+      layoutReadCount = 0;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(0);
+      expect(layoutReadCount).toBe(0);
+
+      // 2. Starting from unmeasured 0x0 (lastSynergyStripWasUnmeasured = true), hiding relicPanel halts rAF loop
+      simClientW = 0;
+      simScrollW = 0;
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      expect(flushRafs()).toBe(1);
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      relicPanel.hidden = true;
+      rafScheduledCount = 0;
+      layoutReadCount = 0;
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(0);
+      expect(layoutReadCount).toBe(0);
+
+      // Unhiding relicPanel re-measures once and clears overflow accurately
+      relicPanel.hidden = false;
+      simClientW = 400;
+      simScrollW = 280;
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(1);
+      expect(flushRafs()).toBe(1);
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
+
+      rafScheduledCount = 0;
+      layoutReadCount = 0;
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(0);
+      expect(layoutReadCount).toBe(0);
+
+      // 3. Pending rAF queued while visible, then root.hidden = true before flush -> 0 layout reads & re-measures once unhidden
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(1);
+      hudRoot.hidden = true;
+      layoutReadCount = 0;
+      expect(flushRafs()).toBe(1);
+      expect(layoutReadCount).toBe(0);
+
+      rafScheduledCount = 0;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(0);
+      expect(layoutReadCount).toBe(0);
+
+      hudRoot.hidden = false;
+      simClientW = 300;
+      simScrollW = 315;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(1);
+      expect(flushRafs()).toBe(1);
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      // 4. Public mount host (`container.hidden = true`) + outer ancestor hidden + resize while hidden -> 0 rAFs / 0 layout reads, re-measures once unhidden
+      const outerWrapper = new FakeElement('div');
+      outerWrapper.appendChild(activeDom.host);
+      activeDom.host.hidden = true;
+      rafScheduledCount = 0;
+      layoutReadCount = 0;
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      activeDom.win.dispatchResize();
+      expect(rafScheduledCount).toBe(0);
+      expect(layoutReadCount).toBe(0);
+
+      activeDom.host.hidden = false;
+      outerWrapper.hidden = true;
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      activeDom.win.dispatchResize();
+      expect(rafScheduledCount).toBe(0);
+      expect(layoutReadCount).toBe(0);
+
+      outerWrapper.hidden = false;
+      simClientW = 420;
+      simScrollW = 280;
+      hud.update({ ...baseBattle, relicSynergies: sixSynergies }, { isPreview: false });
+      expect(rafScheduledCount).toBe(1);
+      expect(flushRafs()).toBe(1);
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[P2-2] resolveBattleMatchupContext does not match undefined===undefined or non-object foes when targetInstanceId is missing', () => {
+    activeDom = installFakeDom(1280, 720);
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const baseFoe = baseBattle.battle!.foes[0]!;
+      const woodActive: UnitView = {
+        ...baseBattle.party[0]!,
+        element: 'wood',
+        isActive: true,
+        row: 'front',
+        hp: 70,
+        maxHp: 70,
+        switchForecast: undefined,
+      };
+      const livingWoodFoeMissingId = {
+        ...baseFoe,
+        instanceId: undefined as unknown as string,
+        element: 'wood' as const,
+        row: 'front' as const,
+        hp: 60,
+        maxHp: 60,
+      };
+      const deadMetalFoeMissingId = {
+        ...baseFoe,
+        instanceId: undefined as unknown as string,
+        element: 'metal' as const,
+        row: 'front' as const,
+        hp: 0,
+        maxHp: 60,
+      };
+
+      // Case A: Non-object foe entry + living neutral foe missing instanceId + binding.targetInstanceId: undefined
+      // Must fall back to valid binding.targetElement ('earth') instead of matching undefined === undefined -> 'wood'!
+      expect(() =>
+        hud.update(
+          {
+            ...baseBattle,
+            phase: 'battle',
+            party: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+            battle: {
+              ...(baseBattle.battle as BattleView),
+              allies: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+              foes: ['non-object-foe' as unknown as UnitView, livingWoodFoeMissingId],
+              binding: {
+                ...baseBattle.battle!.binding!,
+                targetInstanceId: undefined as unknown as string,
+                targetElement: 'earth',
+                targetHp: 55,
+              },
+              hasExplicitTarget: true,
+            },
+          },
+          { isPreview: false, battleHudAlpha: 1 },
+        ),
+      ).not.toThrow();
+
+      const activeBadge0 = activeDom.host.findAllByClass('nc-party-slot')[0]!.findByClass('nc-active-matchup-badge')!;
+      expect(activeBadge0.hidden).toBe(false);
+      expect(activeBadge0.textContent).toBe('克敌 ▲');
+
+      // Case B: Dead foe missing instanceId + binding.targetInstanceId: undefined + valid binding.targetElement ('earth')
+      // Must NOT falsely match the dead foe and drop binding.targetElement!
+      hud.update(
+        {
+          ...baseBattle,
+          phase: 'battle',
+          party: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+          battle: {
+            ...(baseBattle.battle as BattleView),
+            allies: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+            foes: [deadMetalFoeMissingId],
+            binding: {
+              ...baseBattle.battle!.binding!,
+              targetInstanceId: undefined as unknown as string,
+              targetElement: 'earth',
+              targetHp: 50,
+            },
+            hasExplicitTarget: true,
+          },
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(activeBadge0.hidden).toBe(false);
+      expect(activeBadge0.textContent).toBe('克敌 ▲');
+
+      // Case C: Empty-string targetInstanceId ('') does NOT match foe with instanceId: ''
+      hud.update(
+        {
+          ...baseBattle,
+          phase: 'battle',
+          party: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+          battle: {
+            ...(baseBattle.battle as BattleView),
+            allies: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+            foes: [{ ...livingWoodFoeMissingId, instanceId: '' }],
+            binding: {
+              ...baseBattle.battle!.binding!,
+              targetInstanceId: '',
+              targetElement: 'earth',
+              targetHp: 50,
+            },
+            hasExplicitTarget: true,
+          },
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(activeBadge0.hidden).toBe(false);
+      expect(activeBadge0.textContent).toBe('克敌 ▲');
+
+      // Case D: Valid targetInstanceId still resolves cleanly even when foes contains non-object entries
+      hud.update(
+        {
+          ...baseBattle,
+          phase: 'battle',
+          party: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+          battle: {
+            ...(baseBattle.battle as BattleView),
+            allies: [woodActive, baseBattle.party[1]!, baseBattle.party[2]!],
+            foes: [
+              42 as unknown as UnitView,
+              { ...baseFoe, instanceId: 'foe_metal_real', element: 'metal', row: 'front', hp: 50, maxHp: 50 },
+            ],
+            binding: {
+              ...baseBattle.battle!.binding!,
+              targetInstanceId: 'foe_metal_real',
+              targetElement: 'earth',
+              targetHp: 50,
+            },
+            hasExplicitTarget: true,
+          },
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(activeBadge0.hidden).toBe(false);
+      expect(activeBadge0.textContent).toBe('遭克 ▼');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[P2-3] unifies EOT validation & resolved fallback tooltip between slot.button and slot.eotBadge', () => {
+    activeDom = installFakeDom(1280, 720);
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const activeAlly: UnitView = {
+        ...baseBattle.party[0]!,
+        hp: 50,
+        maxHp: 80,
+        shield: 1,
+        isActive: true,
+      };
+
+      // (a) Empty eotWarning.tooltip: '' propagates source breakdown tooltip to BOTH eotBadge AND slot.button title/aria-label
+      hud.update(
+        {
+          ...baseBattle,
+          party: [
+            {
+              ...activeAlly,
+              eotWarning: {
+                corrodeDamage: 3,
+                echoDamage: 2,
+                totalDamage: 5,
+                netHpDamage: 4,
+                lethalRisk: false,
+                badgeLabel: '末-5',
+                tooltip: '',
+              },
+            },
+            baseBattle.party[1]!,
+            baseBattle.party[2]!,
+          ],
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      const slotBtn0 = activeDom.host.findAllByClass('nc-party-slot')[0]!;
+      const eotBadge0 = slotBtn0.findByClass('nc-eot-badge')!;
+      expect(eotBadge0.hidden).toBe(false);
+      expect(eotBadge0.title).toContain('侵蚀 3');
+      expect(eotBadge0.title).toContain('敌方余响 2');
+      expect(eotBadge0.title).toContain('护盾抵消 1');
+      expect(eotBadge0.title).toContain('净损 4 气血');
+      expect(slotBtn0.title).toContain(eotBadge0.title);
+      expect(slotBtn0.getAttribute('aria-label')).toContain(eotBadge0.title);
+
+      // (b) Invalid totalDamage: Infinity with non-empty tooltip suppresses BOTH eotBadge AND slot.button title/aria-label
+      const leakedTip = '非法无限持续伤害提示';
+      hud.update(
+        {
+          ...baseBattle,
+          party: [
+            {
+              ...activeAlly,
+              eotWarning: {
+                corrodeDamage: 0,
+                echoDamage: 0,
+                totalDamage: Number.POSITIVE_INFINITY,
+                netHpDamage: Number.POSITIVE_INFINITY,
+                lethalRisk: true,
+                badgeLabel: '末-∞',
+                tooltip: leakedTip,
+              },
+            },
+            baseBattle.party[1]!,
+            baseBattle.party[2]!,
+          ],
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(eotBadge0.hidden).toBe(true);
+      expect(slotBtn0.title).not.toContain(leakedTip);
+      expect(slotBtn0.getAttribute('aria-label')).not.toContain(leakedTip);
+
+      // (c) Whitespace-only badgeLabel or zero totalDamage with non-empty tooltip also suppresses BOTH badge & button
+      const emptyLabelTip = '空标签残留提示';
+      hud.update(
+        {
+          ...baseBattle,
+          party: [
+            {
+              ...activeAlly,
+              eotWarning: {
+                corrodeDamage: 4,
+                echoDamage: 0,
+                totalDamage: 4,
+                netHpDamage: 4,
+                lethalRisk: false,
+                badgeLabel: '   ',
+                tooltip: emptyLabelTip,
+              },
+            },
+            baseBattle.party[1]!,
+            baseBattle.party[2]!,
+          ],
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(eotBadge0.hidden).toBe(true);
+      expect(slotBtn0.title).not.toContain(emptyLabelTip);
+      expect(slotBtn0.getAttribute('aria-label')).not.toContain(emptyLabelTip);
+    } finally {
+      hud.destroy();
+    }
+  });
+});

@@ -52,9 +52,9 @@ const DASH_WEAKNESS_CROWN: readonly number[] = Object.freeze([6, 4]);
 const DASH_LOW_HP_CRISIS: readonly number[] = Object.freeze([8, 5]);
 
 // Fixed pre-quantized PALETTE styles for Low-HP Crisis Aura (zero per-frame withAlpha churn).
-const CRISIS_INK_BACKING_STYLE = withAlpha(PALETTE.inkDeep, 0.72);
+const CRISIS_INK_BACKING_STYLE = withAlpha(PALETTE.inkDeep, 0.78);
 const CRISIS_RING_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.88);
-const CRISIS_RING_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.76);
+const CRISIS_RING_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.80);
 const CRISIS_CHEVRON_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.88);
 const CRISIS_CHEVRON_INK_CALM_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.76);
 const CRISIS_CHEVRON_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.92);
@@ -439,32 +439,33 @@ function drawLowHpCrisisUnderlay(
   const prevGlobalAlpha = hasGlobalAlpha ? ctx.globalAlpha : 1;
   if (!calmMotion && hasGlobalAlpha) {
     // Gentle low-frequency breath (~0.35 Hz, zero flashing, zero animated withAlpha floats)
-    const breathAlpha = 0.74 + 0.26 * (0.5 + 0.5 * Math.sin(animTime * 2.2));
+    const breathAlpha = 0.86 + 0.14 * (0.5 + 0.5 * Math.sin(animTime * 2.2));
     ctx.globalAlpha = clamp(prevGlobalAlpha * breathAlpha, 0, 1);
   }
+  try {
+    ctx.lineCap = 'round';
+    safeSetLineDash(ctx, DASH_LOW_HP_CRISIS);
 
-  ctx.lineCap = 'round';
-  safeSetLineDash(ctx, DASH_LOW_HP_CRISIS);
+    // Dark ink contrast backing
+    ctx.strokeStyle = CRISIS_INK_BACKING_STYLE;
+    ctx.lineWidth = inkW;
+    traceEllipseArc(ctx, plinthX, plinthY, rx, ry, rightStart, rightEnd);
+    ctx.stroke();
+    traceEllipseArc(ctx, plinthX, plinthY, rx, ry, leftStart, leftEnd);
+    ctx.stroke();
 
-  // Dark ink contrast backing
-  ctx.strokeStyle = CRISIS_INK_BACKING_STYLE;
-  ctx.lineWidth = inkW;
-  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, rightStart, rightEnd);
-  ctx.stroke();
-  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, leftStart, leftEnd);
-  ctx.stroke();
-
-  // Broken dangerCoral crisis ring
-  ctx.strokeStyle = dense ? CRISIS_RING_CORAL_DENSE_STYLE : CRISIS_RING_CORAL_STYLE;
-  ctx.lineWidth = coralW;
-  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, rightStart, rightEnd);
-  ctx.stroke();
-  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, leftStart, leftEnd);
-  ctx.stroke();
-
-  safeSetLineDash(ctx, DASH_EMPTY);
-  if (!calmMotion && hasGlobalAlpha) {
-    ctx.globalAlpha = prevGlobalAlpha;
+    // Broken dangerCoral crisis ring
+    ctx.strokeStyle = dense ? CRISIS_RING_CORAL_DENSE_STYLE : CRISIS_RING_CORAL_STYLE;
+    ctx.lineWidth = coralW;
+    traceEllipseArc(ctx, plinthX, plinthY, rx, ry, rightStart, rightEnd);
+    ctx.stroke();
+    traceEllipseArc(ctx, plinthX, plinthY, rx, ry, leftStart, leftEnd);
+    ctx.stroke();
+  } finally {
+    safeSetLineDash(ctx, DASH_EMPTY);
+    if (!calmMotion && hasGlobalAlpha) {
+      ctx.globalAlpha = prevGlobalAlpha;
+    }
   }
 }
 
@@ -486,39 +487,40 @@ function drawLowHpCrisisOverlay(
   const hasGlobalAlpha = typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha);
   const prevGlobalAlpha = hasGlobalAlpha ? ctx.globalAlpha : 1;
   if (!calmMotion && hasGlobalAlpha) {
-    const breathAlpha = 0.76 + 0.24 * (0.5 + 0.5 * breath);
+    const breathAlpha = 0.86 + 0.14 * (0.5 + 0.5 * breath);
     ctx.globalAlpha = clamp(prevGlobalAlpha * breathAlpha, 0, 1);
   }
+  try {
+    const armX = r * 0.13;
+    const armY = r * 0.14;
+    const inkW = Math.max(1.3, (isFront ? 4.0 : 2.9) * sizeFactor);
+    const coralW = Math.max(0.85, (isFront ? 2.0 : 1.45) * sizeFactor);
 
-  const armX = r * 0.13;
-  const armY = r * 0.14;
-  const inkW = Math.max(1.3, (isFront ? 4.0 : 2.9) * sizeFactor);
-  const coralW = Math.max(0.85, (isFront ? 2.0 : 1.45) * sizeFactor);
+    ctx.lineJoin = 'miter';
+    ctx.lineCap = 'square';
 
-  ctx.lineJoin = 'miter';
-  ctx.lineCap = 'square';
+    // Two crisp CVD-safe shoulder fracture/warning chevron ticks strictly outside 0.75 * r face core
+    for (let side = -1; side <= 1; side += 2) {
+      const sx = cx + side * (r * 0.78 + drift);
+      const sy = cy - r * 0.5;
 
-  // Two crisp CVD-safe shoulder fracture/warning chevron ticks strictly outside 0.75 * r face core
-  for (let side = -1; side <= 1; side += 2) {
-    const sx = cx + side * (r * 0.78 + drift);
-    const sy = cy - r * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(sx - side * armX * 0.65, sy - armY);
+      ctx.lineTo(sx + side * armX, sy - armY * 0.15);
+      ctx.lineTo(sx + side * armX * 0.15, sy + armY);
 
-    ctx.beginPath();
-    ctx.moveTo(sx - side * armX * 0.65, sy - armY);
-    ctx.lineTo(sx + side * armX, sy - armY * 0.15);
-    ctx.lineTo(sx + side * armX * 0.15, sy + armY);
+      ctx.strokeStyle = calmDense ? CRISIS_CHEVRON_INK_CALM_DENSE_STYLE : CRISIS_CHEVRON_INK_STYLE;
+      ctx.lineWidth = inkW;
+      ctx.stroke();
 
-    ctx.strokeStyle = calmDense ? CRISIS_CHEVRON_INK_CALM_DENSE_STYLE : CRISIS_CHEVRON_INK_STYLE;
-    ctx.lineWidth = inkW;
-    ctx.stroke();
-
-    ctx.strokeStyle = calmDense ? CRISIS_CHEVRON_CORAL_CALM_DENSE_STYLE : CRISIS_CHEVRON_CORAL_STYLE;
-    ctx.lineWidth = coralW;
-    ctx.stroke();
-  }
-
-  if (!calmMotion && hasGlobalAlpha) {
-    ctx.globalAlpha = prevGlobalAlpha;
+      ctx.strokeStyle = calmDense ? CRISIS_CHEVRON_CORAL_CALM_DENSE_STYLE : CRISIS_CHEVRON_CORAL_STYLE;
+      ctx.lineWidth = coralW;
+      ctx.stroke();
+    }
+  } finally {
+    if (!calmMotion && hasGlobalAlpha) {
+      ctx.globalAlpha = prevGlobalAlpha;
+    }
   }
 }
 
@@ -668,7 +670,7 @@ function drawShieldBarrierUnderlay(
   ctx.lineCap = 'round';
   ctx.strokeStyle = withAlpha(
     PALETTE.elWater,
-    calmDense ? 0.56 + strength * 0.2 : 0.64 + strength * 0.26 + shimmer * 0.06,
+    calmDense ? 0.68 + strength * 0.12 : 0.64 + strength * 0.26 + shimmer * 0.06,
   );
   ctx.lineWidth = Math.max(0.8, (isFront ? 2.2 : 1.5) * sizeFactor);
   traceHexagon(ctx, cx, cy, hexR);
@@ -1329,54 +1331,55 @@ function drawVulnerableBreachMarks(
     // Attenuate composite chevron alpha to <= 0.82 (0.96 * 0.85 = 0.816) without altering stroke palette token
     ctx.globalAlpha = clamp(prevGlobalAlpha * 0.85, 0, 1);
   }
+  try {
+    ctx.lineJoin = 'miter';
+    ctx.lineCap = 'square';
 
-  ctx.lineJoin = 'miter';
-  ctx.lineCap = 'square';
+    // Left (dir = +1, `>` pointing inward right) and Right (dir = -1, `<` pointing inward left)
+    for (let dir = -1; dir <= 1; dir += 2) {
+      const tipX = cx - dir * (r * 0.74 - pinch);
 
-  // Left (dir = +1, `>` pointing inward right) and Right (dir = -1, `<` pointing inward left)
-  for (let dir = -1; dir <= 1; dir += 2) {
-    const tipX = cx - dir * (r * 0.74 - pinch);
-
-    // Primary sharp jagged armor-breach chevron
-    ctx.beginPath();
-    ctx.moveTo(tipX - dir * wx, centerY - wy);
-    ctx.lineTo(tipX - dir * wx * 0.36, centerY - wy * 0.3);
-    ctx.lineTo(tipX - dir * wx * 0.58, centerY - wy * 0.2);
-    ctx.lineTo(tipX, centerY);
-    ctx.lineTo(tipX - dir * wx * 0.58, centerY + wy * 0.2);
-    ctx.lineTo(tipX - dir * wx * 0.36, centerY + wy * 0.3);
-    ctx.lineTo(tipX - dir * wx, centerY + wy);
-
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.78 : 0.92);
-    ctx.lineWidth = backW;
-    ctx.stroke();
-
-    ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.96);
-    ctx.lineWidth = coralW;
-    ctx.stroke();
-
-    // Secondary crisp outer breach chevron reinforcing split-armor silhouette (trimmed in dense 3+ stacks)
-    if (!dense) {
-      const outerTipX = tipX - dir * (r * 0.17);
-      const owx = wx * 0.65;
-      const owy = wy * 0.62;
+      // Primary sharp jagged armor-breach chevron
       ctx.beginPath();
-      ctx.moveTo(outerTipX - dir * owx, centerY - owy);
-      ctx.lineTo(outerTipX, centerY);
-      ctx.lineTo(outerTipX - dir * owx, centerY + owy);
+      ctx.moveTo(tipX - dir * wx, centerY - wy);
+      ctx.lineTo(tipX - dir * wx * 0.36, centerY - wy * 0.3);
+      ctx.lineTo(tipX - dir * wx * 0.58, centerY - wy * 0.2);
+      ctx.lineTo(tipX, centerY);
+      ctx.lineTo(tipX - dir * wx * 0.58, centerY + wy * 0.2);
+      ctx.lineTo(tipX - dir * wx * 0.36, centerY + wy * 0.3);
+      ctx.lineTo(tipX - dir * wx, centerY + wy);
 
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.85);
-      ctx.lineWidth = echoBackW;
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.78 : 0.92);
+      ctx.lineWidth = backW;
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, vulnerableStacks >= 2 ? 0.92 : 0.72);
-      ctx.lineWidth = echoCoralW;
+      ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.96);
+      ctx.lineWidth = coralW;
       ctx.stroke();
+
+      // Secondary crisp outer breach chevron reinforcing split-armor silhouette (trimmed in dense 3+ stacks)
+      if (!dense) {
+        const outerTipX = tipX - dir * (r * 0.17);
+        const owx = wx * 0.65;
+        const owy = wy * 0.62;
+        ctx.beginPath();
+        ctx.moveTo(outerTipX - dir * owx, centerY - owy);
+        ctx.lineTo(outerTipX, centerY);
+        ctx.lineTo(outerTipX - dir * owx, centerY + owy);
+
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.85);
+        ctx.lineWidth = echoBackW;
+        ctx.stroke();
+
+        ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, vulnerableStacks >= 2 ? 0.92 : 0.72);
+        ctx.lineWidth = echoCoralW;
+        ctx.stroke();
+      }
     }
-  }
-
-  if (calmDense && hasGlobalAlpha) {
-    ctx.globalAlpha = prevGlobalAlpha;
+  } finally {
+    if (calmDense && hasGlobalAlpha) {
+      ctx.globalAlpha = prevGlobalAlpha;
+    }
   }
 }
 
@@ -1502,6 +1505,22 @@ function drawWeaknessCrown(
   }
 }
 
+function hasStatusAuraCanvasContext(
+  ctx: CanvasRenderingContext2D | null | undefined,
+): ctx is CanvasRenderingContext2D {
+  return (
+    ctx != null &&
+    typeof ctx === 'object' &&
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.moveTo === 'function' &&
+    typeof ctx.lineTo === 'function' &&
+    typeof ctx.closePath === 'function' &&
+    typeof ctx.stroke === 'function' &&
+    typeof ctx.fill === 'function' &&
+    typeof ctx.arc === 'function'
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Public Entry Point
 // ---------------------------------------------------------------------------
@@ -1510,7 +1529,7 @@ export function drawUnitStatusAuras(
   ctx: CanvasRenderingContext2D,
   input: UnitStatusAuraInput,
 ): void {
-  if (!ctx || !input) {
+  if (!hasStatusAuraCanvasContext(ctx) || input == null || typeof input !== 'object') {
     return;
   }
   const size = input.size;
@@ -1616,9 +1635,10 @@ export function drawUnitStatusAuras(
     (hasVulnerable ? 1 : 0) +
     (hasChargeLock ? 1 : 0) +
     (hasSeal ? 1 : 0) +
-    (hasEcho ? 1 : 0);
+    (hasEcho ? 1 : 0) +
+    (hasLowHpCrisis ? 1 : 0);
 
-  if (activeCount === 0 && !hasLowHpCrisis) {
+  if (activeCount === 0) {
     return;
   }
 
@@ -1670,7 +1690,14 @@ export function drawUnitStatusAuras(
   const r = size * 0.46;
   const sizeFactor = clamp(size / (isFront ? 128 : 86), 0.35, 1.8);
 
-  ctx.save();
+  const hasSaveRestore =
+    typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+  const hasFiniteInitialAlpha =
+    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha);
+  const initialGlobalAlpha = hasFiniteInitialAlpha ? clamp(ctx.globalAlpha, 0, 1) : 1;
+  if (hasSaveRestore) {
+    ctx.save();
+  }
   try {
     if (typeof ctx.globalAlpha === 'number') {
       if (!Number.isFinite(ctx.globalAlpha)) {
@@ -1881,8 +1908,13 @@ export function drawUnitStatusAuras(
       }
     }
   } finally {
-    // Ensure dash state is reset cleanly even on minimal mocks that don't snapshot lineDash.
+    // Ensure dash and alpha state are reset cleanly even on minimal mocks that don't snapshot them.
     safeSetLineDash(ctx, DASH_EMPTY);
-    ctx.restore();
+    if (hasFiniteInitialAlpha) {
+      ctx.globalAlpha = initialGlobalAlpha;
+    }
+    if (hasSaveRestore) {
+      ctx.restore();
+    }
   }
 }

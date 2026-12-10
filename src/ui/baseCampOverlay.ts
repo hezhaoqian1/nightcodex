@@ -66,6 +66,8 @@ const HARVEST_PORTRAIT_BATCH_SIZE = 12;
 const MAX_HARVEST_TIMER_BUCKETS = 32;
 const UNLOCK_DING_POST_FLIP_MS = 220;
 const UNLOCK_DETAIL_MAX_CHARS = 18;
+const UNLOCK_DETAIL_MAX_CHARS_PAIR = 25;
+const UNLOCK_DETAIL_MAX_CHARS_SINGLE = 32;
 
 export interface BaseCampHarvestSchedule {
   readonly cardDelaysMs: readonly number[];
@@ -119,7 +121,7 @@ export function computeBaseCampHarvestSchedule(cardCount: number): BaseCampHarve
 
 /**
  * Resolves the canonical ordered list of visible squad starter IDs for a `BaseCampView`:
- * deduplicated, filtered to species present in live `starters`, and capped to `maxPartySize`.
+ * deduplicated, filtered to unlocked species present in live `starters`, and capped to `maxPartySize`.
  */
 export function resolveVisibleSelectedStarterIds(
   view: unknown,
@@ -136,7 +138,12 @@ export function resolveVisibleSelectedStarterIds(
   const liveIds = new Set<string>();
   for (let i = 0; i < liveStarters.length; i += 1) {
     const s = liveStarters[i];
-    if (isRecord(s) && typeof s.speciesId === 'string' && s.speciesId.length > 0) {
+    if (
+      isRecord(s) &&
+      s.state !== 'locked' &&
+      typeof s.speciesId === 'string' &&
+      s.speciesId.length > 0
+    ) {
       liveIds.add(s.speciesId);
     }
   }
@@ -264,6 +271,43 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
     el.textContent = text;
   }
   return el;
+}
+
+function setDatasetValue(
+  el: HTMLElement,
+  datasetKey: string,
+  attrName: string,
+  value: string,
+): void {
+  if (el.dataset) {
+    el.dataset[datasetKey] = value;
+  } else {
+    el.setAttribute?.(attrName, value);
+  }
+}
+
+function deleteDatasetValue(
+  el: HTMLElement,
+  datasetKey: string,
+  attrName: string,
+): void {
+  if (el.dataset) {
+    delete el.dataset[datasetKey];
+  } else {
+    el.removeAttribute?.(attrName);
+  }
+}
+
+function readDatasetValue(
+  el: HTMLElement,
+  datasetKey: string,
+  attrName: string,
+): string | undefined {
+  if (el.dataset && typeof el.dataset[datasetKey] === 'string') {
+    return el.dataset[datasetKey];
+  }
+  const attr = typeof el.getAttribute === 'function' ? el.getAttribute(attrName) : null;
+  return typeof attr === 'string' ? attr : undefined;
 }
 
 function addClass(el: HTMLElement, token: string): void {
@@ -680,7 +724,28 @@ function isButtonOrLinkElement(target: unknown): boolean {
   return tag === 'BUTTON' || tag === 'A';
 }
 
-function formatConciseUnlockDetail(
+const UNLOCK_NOTICE_PREFIX_RE = /^[◎✦❖◈]/;
+
+function formatOverlayUnlockTitle(
+  kind: 'starter' | 'resonance' | 'milestone',
+  rawTitle: string,
+): string {
+  const trimmed = rawTitle.trim();
+  if (kind === 'resonance' && !UNLOCK_NOTICE_PREFIX_RE.test(trimmed)) {
+    if (trimmed.length === 0) {
+      return '◎ 共鸣';
+    }
+    return trimmed.startsWith('共鸣·') ? `◎ ${trimmed}` : `◎ 共鸣·${trimmed}`;
+  }
+  return rawTitle;
+}
+
+/**
+ * Formats a concise harvest unlock pill subtitle while preserving the actual
+ * post-colon payload (beast / relic / difficulty effect) and appending `…`
+ * whenever text is truncated. Full untruncated detail stays in `pill.title`.
+ */
+export function formatConciseUnlockDetail(
   rawDetail: unknown,
   maxChars = UNLOCK_DETAIL_MAX_CHARS,
 ): string {
@@ -688,24 +753,51 @@ function formatConciseUnlockDetail(
     return '';
   }
   const trimmed = rawDetail.trim();
-  if (trimmed.length <= maxChars) {
+  const safeMax = Number.isFinite(maxChars)
+    ? Math.max(1, Math.floor(maxChars))
+    : UNLOCK_DETAIL_MAX_CHARS;
+  if (trimmed.length <= safeMax) {
     return trimmed;
   }
+  let source = trimmed;
   const colonIdx = trimmed.search(/[：:]/);
-  if (colonIdx >= 4 && colonIdx <= maxChars) {
-    return trimmed.slice(0, colonIdx).trim();
+  if (colonIdx >= 0) {
+    const prefix = trimmed.slice(0, colonIdx);
+    if (!/[，,；;。、/｜|]/.test(prefix)) {
+      const afterColon = trimmed.slice(colonIdx + 1).trim();
+      if (afterColon.length >= 4) {
+        source = afterColon;
+      }
+    }
   }
+  if (source.length <= safeMax) {
+    return source;
+  }
+  if (safeMax === 1) {
+    return '…';
+  }
+  const limit = Math.max(1, safeMax - 1);
+  const minStop = Math.max(4, Math.ceil(limit * 0.65));
   let bestStop = -1;
-  for (let i = 4; i <= maxChars && i < trimmed.length; i += 1) {
-    const ch = trimmed[i];
-    if (ch === '，' || ch === '；' || ch === '。' || ch === ',' || ch === ';') {
+  let parenDepth = 0;
+  for (let i = 0; i <= limit && i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '（' || ch === '(') {
+      parenDepth += 1;
+    } else if ((ch === '）' || ch === ')') && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (
+      i >= minStop &&
+      parenDepth === 0 &&
+      (ch === '，' || ch === '；' || ch === '。' || ch === '、' || ch === ',' || ch === ';')
+    ) {
       bestStop = i;
     }
   }
-  if (bestStop >= 4) {
-    return trimmed.slice(0, bestStop).trim();
-  }
-  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+  const rawHead = bestStop >= minStop ? source.slice(0, bestStop) : source.slice(0, limit);
+  const cleanedHead = rawHead.replace(/[\s，,；;、：:。]+$/u, '');
+  const finalHead = cleanedHead.length > 0 ? cleanedHead : rawHead.trimEnd();
+  return `${finalHead}…`;
 }
 
 function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undefined): string | null {
@@ -1277,8 +1369,8 @@ export function mountBaseCampOverlay(
     const initialText = val === 'all' ? '全部 (0)' : val === 'unlocked' ? '可选 (0)' : '未解锁 (0)';
     const btn = createEl('button', 'nc-filter-chip', initialText);
     btn.type = 'button';
-    btn.dataset.filterKind = 'availability';
-    btn.dataset.filterValue = val;
+    setDatasetValue(btn, 'filterKind', 'data-filter-kind', 'availability');
+    setDatasetValue(btn, 'filterValue', 'data-filter-value', val);
     btn.setAttribute('aria-pressed', String(val === availabilityFilter));
     if (val === availabilityFilter) {
       addClass(btn, 'nc-filter-chip--active');
@@ -1313,8 +1405,8 @@ export function mountBaseCampOverlay(
   for (const opt of CLAN_FILTER_OPTIONS) {
     const btn = createEl('button', 'nc-filter-chip', opt.label);
     btn.type = 'button';
-    btn.dataset.filterKind = 'clan';
-    btn.dataset.filterValue = opt.value;
+    setDatasetValue(btn, 'filterKind', 'data-filter-kind', 'clan');
+    setDatasetValue(btn, 'filterValue', 'data-filter-value', opt.value);
     btn.setAttribute('aria-pressed', String(opt.value === clanFilter));
     if (opt.value === clanFilter) {
       addClass(btn, 'nc-filter-chip--active');
@@ -1329,7 +1421,9 @@ export function mountBaseCampOverlay(
       }
       syncFilterChipStates();
       if (currentView !== null) {
-        renderRoster(currentView, currentIsPreview);
+        const starters = safeStarters(currentView);
+        syncRosterSummaryAndFilterHints(currentView, starters);
+        renderRoster(currentView, currentIsPreview, starters);
       } else {
         queueRosterScrollCue();
       }
@@ -1605,6 +1699,18 @@ export function mountBaseCampOverlay(
     }
   }
 
+  function setTitleAndAriaLabelIfChanged(el: HTMLElement | undefined, next: string): void {
+    if (!el) {
+      return;
+    }
+    if (el.title !== next) {
+      el.title = next;
+    }
+    if (el.getAttribute('aria-label') !== next) {
+      el.setAttribute('aria-label', next);
+    }
+  }
+
   function updateAvailabilityCounts(view: BaseCampView, startersCount: number): void {
     const allBtn = availabilityButtons.get('all');
     const unlockedBtn = availabilityButtons.get('unlocked');
@@ -1621,6 +1727,68 @@ export function mountBaseCampOverlay(
     if (lockedBtn && lockedBtn.textContent !== nextLockedText) {
       lockedBtn.textContent = nextLockedText;
     }
+  }
+
+  function syncRosterSummaryAndFilterHints(
+    view: BaseCampView,
+    starters: readonly BaseCampStarterOptionView[],
+  ): void {
+    const globalTotal = starters.length;
+    const globalUnlocked = safeInt(view.unlockedCount, 0);
+    const globalLocked = safeInt(view.lockedCount, 0);
+
+    updateAvailabilityCounts(view, globalTotal);
+
+    const allBtn = availabilityButtons.get('all');
+    const unlockedBtn = availabilityButtons.get('unlocked');
+    const lockedBtn = availabilityButtons.get('locked');
+
+    if (clanFilter === 'all') {
+      const nextSummary = `已解锁 ${globalUnlocked}/${globalTotal} · 未解锁 ${globalLocked}`;
+      if (rosterSummaryEl.textContent !== nextSummary) {
+        rosterSummaryEl.textContent = nextSummary;
+      }
+      setTitleAndAriaLabelIfChanged(allBtn, `全部夜兽：共 ${globalTotal} 种`);
+      setTitleAndAriaLabelIfChanged(unlockedBtn, `可选夜兽：已解锁 ${globalUnlocked} 种`);
+      setTitleAndAriaLabelIfChanged(lockedBtn, `未解锁夜兽：尚缺 ${globalLocked} 种`);
+      return;
+    }
+
+    let clanTotal = 0;
+    let clanUnlocked = 0;
+    let clanLocked = 0;
+    for (let i = 0; i < starters.length; i += 1) {
+      const starter = starters[i]!;
+      if (starter.clan !== clanFilter) {
+        continue;
+      }
+      clanTotal += 1;
+      if (starter.state === 'locked') {
+        clanLocked += 1;
+      } else {
+        clanUnlocked += 1;
+      }
+    }
+
+    const clanName =
+      CLAN_FILTER_OPTIONS.find((opt) => opt.value === clanFilter)?.label ??
+      getSafeClanMeta(clanFilter).name.replace(/族$/, '');
+    const nextSummary = `${clanName}：可选 ${clanUnlocked}/${clanTotal} · 未解锁 ${clanLocked}（全局 ${globalUnlocked}/${globalTotal}）`;
+    if (rosterSummaryEl.textContent !== nextSummary) {
+      rosterSummaryEl.textContent = nextSummary;
+    }
+    setTitleAndAriaLabelIfChanged(
+      allBtn,
+      `全部夜兽：当前${clanName}共 ${clanTotal} 种（全局 ${globalTotal} 种）`,
+    );
+    setTitleAndAriaLabelIfChanged(
+      unlockedBtn,
+      `可选夜兽：当前${clanName}可选 ${clanUnlocked} 种（全局 ${globalUnlocked} 种）`,
+    );
+    setTitleAndAriaLabelIfChanged(
+      lockedBtn,
+      `未解锁夜兽：当前${clanName}未解锁 ${clanLocked} 种（全局 ${globalLocked} 种）`,
+    );
   }
 
   // =========================================================================
@@ -1699,6 +1867,7 @@ export function mountBaseCampOverlay(
       clearElementChildren(unlockStripEl);
     }
     removeClass(unlockStripEl, 'nc-basecamp-unlock-strip--ding');
+    deleteDatasetValue(unlockStripEl, 'unlockCount', 'data-unlock-count');
     if (!unlockStripEl.hidden) {
       unlockStripEl.hidden = true;
     }
@@ -1834,8 +2003,8 @@ export function mountBaseCampOverlay(
           ? 'nc-basecamp-harvest-card nc-basecamp-harvest-card--revealed'
           : 'nc-basecamp-harvest-card nc-basecamp-harvest-card--sealed',
       );
-      cardEl.dataset.speciesId = beast.speciesId;
-      cardEl.dataset.revealIndex = String(i);
+      setDatasetValue(cardEl, 'speciesId', 'data-species-id', beast.speciesId);
+      setDatasetValue(cardEl, 'revealIndex', 'data-reveal-index', String(i));
 
       const tagEl = createEl('span', 'nc-basecamp-harvest-tag', '✦ 新入谱');
       const portrait = createEl('canvas', 'nc-canvas-icon nc-basecamp-harvest-portrait');
@@ -1888,6 +2057,13 @@ export function mountBaseCampOverlay(
     const unlockOverflowCount = notices.length - shownNotices.length;
     unlockTotalCount = notices.length;
     unlockStripEl.hidden = shownNotices.length === 0;
+    setDatasetValue(unlockStripEl, 'unlockCount', 'data-unlock-count', String(shownNotices.length));
+    const detailMaxChars =
+      shownNotices.length <= 1
+        ? UNLOCK_DETAIL_MAX_CHARS_SINGLE
+        : shownNotices.length === 2
+          ? UNLOCK_DETAIL_MAX_CHARS_PAIR
+          : UNLOCK_DETAIL_MAX_CHARS;
     for (let i = 0; i < shownNotices.length; i += 1) {
       const notice = shownNotices[i]!;
       const safeKind =
@@ -1898,15 +2074,17 @@ export function mountBaseCampOverlay(
         'div',
         `nc-basecamp-unlock-pill nc-basecamp-unlock-pill--${safeKind}`,
       );
-      pill.dataset.unlockId = notice.id;
+      setDatasetValue(pill, 'unlockId', 'data-unlock-id', notice.id);
+      setDatasetValue(pill, 'unlockKind', 'data-unlock-kind', safeKind);
       if (typeof notice.speciesId === 'string' && notice.speciesId.length > 0) {
-        pill.dataset.speciesId = notice.speciesId;
+        setDatasetValue(pill, 'speciesId', 'data-species-id', notice.speciesId);
       }
+      const displayTitle = formatOverlayUnlockTitle(safeKind, notice.title);
       const fullDetail = safeString(notice.detail).trim();
-      pill.title = fullDetail.length > 0 ? `${notice.title}：${fullDetail}` : notice.title;
-      pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', notice.title));
+      pill.title = fullDetail.length > 0 ? `${displayTitle}：${fullDetail}` : displayTitle;
+      pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', displayTitle));
       if (fullDetail.length > 0) {
-        const conciseDetail = formatConciseUnlockDetail(fullDetail);
+        const conciseDetail = formatConciseUnlockDetail(fullDetail, detailMaxChars);
         pill.appendChild(createEl('span', 'nc-basecamp-unlock-detail', conciseDetail));
       }
       unlockPills.push(pill);
@@ -2052,8 +2230,8 @@ export function mountBaseCampOverlay(
             ? 'nc-basecamp-slot nc-basecamp-slot--filled nc-basecamp-slot--lead'
             : 'nc-basecamp-slot nc-basecamp-slot--filled',
         );
-        slotEl.dataset.slotNumber = String(slotNumber);
-        slotEl.dataset.speciesId = member.speciesId;
+        setDatasetValue(slotEl, 'slotNumber', 'data-slot-number', String(slotNumber));
+        setDatasetValue(slotEl, 'speciesId', 'data-species-id', member.speciesId);
 
         const slotHeader = createEl('div', 'nc-basecamp-slot-head');
         slotHeader.appendChild(createEl('span', 'nc-basecamp-slot-badge', roleLabel));
@@ -2105,8 +2283,8 @@ export function mountBaseCampOverlay(
         if (slotIdx > 0) {
           const promoteBtn = createEl('button', 'nc-btn nc-basecamp-promote-btn', '设为主战');
           promoteBtn.type = 'button';
-          promoteBtn.dataset.action = 'promote';
-          promoteBtn.dataset.speciesId = member.speciesId;
+          setDatasetValue(promoteBtn, 'action', 'data-action', 'promote');
+          setDatasetValue(promoteBtn, 'speciesId', 'data-species-id', member.speciesId);
           promoteBtn.disabled = isPreview || handlers?.onPromoteLead === undefined;
           const speciesId = member.speciesId;
           const onPromote = (): void => {
@@ -2121,8 +2299,8 @@ export function mountBaseCampOverlay(
         const isSoleMember = selectedOptions.length <= 1;
         const removeBtn = createEl('button', 'nc-btn nc-basecamp-remove-btn', '移出');
         removeBtn.type = 'button';
-        removeBtn.dataset.action = 'remove';
-        removeBtn.dataset.speciesId = member.speciesId;
+        setDatasetValue(removeBtn, 'action', 'data-action', 'remove');
+        setDatasetValue(removeBtn, 'speciesId', 'data-species-id', member.speciesId);
         removeBtn.disabled = isPreview || isSoleMember || handlers?.onToggleStarter === undefined;
         if (isSoleMember) {
           removeBtn.title = '至少保留 1 只夜兽出征';
@@ -2140,7 +2318,7 @@ export function mountBaseCampOverlay(
         squadSlotsEl.appendChild(slotEl);
       } else {
         const emptySlot = createEl('div', 'nc-basecamp-slot nc-basecamp-slot--empty');
-        emptySlot.dataset.slotNumber = String(slotNumber);
+        setDatasetValue(emptySlot, 'slotNumber', 'data-slot-number', String(slotNumber));
         emptySlot.appendChild(createEl('span', 'nc-basecamp-slot-badge', roleLabel));
         emptySlot.appendChild(
           createEl('span', 'nc-basecamp-slot-empty-text', '空位 · 从右侧可选夜兽点选入队'),
@@ -2373,7 +2551,7 @@ export function mountBaseCampOverlay(
           .join(' ');
         const btn = createEl('button', cls, label);
         btn.type = 'button';
-        btn.dataset.difficultyId = diff.id;
+        setDatasetValue(btn, 'difficultyId', 'data-difficulty-id', diff.id);
         btn.setAttribute('aria-pressed', String(diff.selected));
         const baseInfoText = diff.unlocked
           ? `${diff.name}：${diff.description}`
@@ -2473,7 +2651,7 @@ export function mountBaseCampOverlay(
         '轻装无遗物',
       );
       noneBtn.type = 'button';
-      noneBtn.dataset.relicId = '';
+      setDatasetValue(noneBtn, 'relicId', 'data-relic-id', '');
       noneBtn.setAttribute('aria-pressed', String(noneSelected));
       const noneInfo = '轻装无遗物：不携带开局遗物，规避一切遗物代价词条。';
       const noneDetail = makeDetailContent([{ text: noneInfo, tone: 'summary' }]);
@@ -2520,7 +2698,7 @@ export function mountBaseCampOverlay(
           .join(' ');
         const btn = createEl('button', cls, label);
         btn.type = 'button';
-        btn.dataset.relicId = relic.id;
+        setDatasetValue(btn, 'relicId', 'data-relic-id', relic.id);
         btn.setAttribute('aria-pressed', String(relic.selected));
         const infoDetail = relic.unlocked
           ? makeDetailContent([
@@ -2616,8 +2794,8 @@ export function mountBaseCampOverlay(
 
     const card = createEl('div', 'nc-starter-card nc-starter-card--locked');
     card.setAttribute('aria-disabled', 'true');
-    card.dataset.speciesId = starter.speciesId;
-    card.dataset.starterState = 'locked';
+    setDatasetValue(card, 'speciesId', 'data-species-id', starter.speciesId);
+    setDatasetValue(card, 'starterState', 'data-starter-state', 'locked');
 
     const topRow = createEl('div', 'nc-starter-card-top');
     topRow.appendChild(createEl('span', 'nc-starter-badge nc-starter-badge--locked', '◇ 未解锁'));
@@ -2686,7 +2864,7 @@ export function mountBaseCampOverlay(
 
     const btn = createEl('button', 'nc-starter-card');
     btn.type = 'button';
-    btn.dataset.speciesId = starter.speciesId;
+    setDatasetValue(btn, 'speciesId', 'data-species-id', starter.speciesId);
 
     const topRow = createEl('div', 'nc-starter-card-top');
     const badgeEl = createEl('span', 'nc-starter-badge', '');
@@ -2870,7 +3048,7 @@ export function mountBaseCampOverlay(
         const starterName = safeString(starter.name, starter.speciesId);
         const fullTitle = lockProgress ? `${lockCond}（${lockProgress}）` : lockCond;
         entry.el.title = fullTitle;
-        entry.el.dataset.starterState = 'locked';
+        setDatasetValue(entry.el, 'starterState', 'data-starter-state', 'locked');
         entry.habitatEl.textContent = habitatLabel;
         entry.nameEl.textContent = starter.discovered ? starterName : '未知之兽';
         const lockedClanMeta = getSafeClanMeta(starter.clan);
@@ -2920,11 +3098,16 @@ export function mountBaseCampOverlay(
         }
       }
       entry.el.className = classes.join(' ');
-      entry.el.dataset.starterState = isSelected ? 'selected' : 'unlocked';
+      setDatasetValue(
+        entry.el,
+        'starterState',
+        'data-starter-state',
+        isSelected ? 'selected' : 'unlocked',
+      );
       if (isQuickSwap) {
-        entry.el.dataset.quickSwap = 'true';
+        setDatasetValue(entry.el, 'quickSwap', 'data-quick-swap', 'true');
       } else {
-        delete entry.el.dataset.quickSwap;
+        deleteDatasetValue(entry.el, 'quickSwap', 'data-quick-swap');
       }
       entry.el.setAttribute('aria-pressed', String(isSelected));
 
@@ -3306,12 +3489,8 @@ export function mountBaseCampOverlay(
       resetBtn.disabled = nextResetDisabled;
     }
 
-    // Roster summary & availability tab counts
-    const nextRosterSummary = `已解锁 ${safeInt(view.unlockedCount, 0)}/${starters.length} · 未解锁 ${safeInt(view.lockedCount, 0)}`;
-    if (rosterSummaryEl.textContent !== nextRosterSummary) {
-      rosterSummaryEl.textContent = nextRosterSummary;
-    }
-    updateAvailabilityCounts(view, starters.length);
+    // Roster summary & availability tab counts / clan-scoped hints
+    syncRosterSummaryAndFilterHints(view, starters);
     syncFilterChipStates();
 
     // Capture focused control identity before DOM reconciliation so keyboard focus never drops to body (R39 P2-10)
@@ -3324,15 +3503,18 @@ export function mountBaseCampOverlay(
     if (wasOpen && typeof document !== 'undefined') {
       const active = document.activeElement as HTMLElement | null;
       if (active !== null && shell.contains(active)) {
-        const ds = active.dataset;
-        if (ds?.difficultyId !== undefined) {
-          prevFocusKey = { kind: 'difficulty', difficultyId: ds.difficultyId };
-        } else if (ds?.relicId !== undefined) {
-          prevFocusKey = { kind: 'relic', relicId: ds.relicId };
-        } else if (ds?.action && ds?.speciesId) {
-          prevFocusKey = { kind: 'squad', action: ds.action, speciesId: ds.speciesId };
-        } else if (ds?.speciesId) {
-          prevFocusKey = { kind: 'starter', speciesId: ds.speciesId };
+        const difficultyId = readDatasetValue(active, 'difficultyId', 'data-difficulty-id');
+        const relicId = readDatasetValue(active, 'relicId', 'data-relic-id');
+        const action = readDatasetValue(active, 'action', 'data-action');
+        const speciesId = readDatasetValue(active, 'speciesId', 'data-species-id');
+        if (difficultyId !== undefined) {
+          prevFocusKey = { kind: 'difficulty', difficultyId };
+        } else if (relicId !== undefined) {
+          prevFocusKey = { kind: 'relic', relicId };
+        } else if (action && speciesId) {
+          prevFocusKey = { kind: 'squad', action, speciesId };
+        } else if (speciesId) {
+          prevFocusKey = { kind: 'starter', speciesId };
         }
       }
     }
@@ -3369,20 +3551,20 @@ export function mountBaseCampOverlay(
         const targetBtn = buttons.find((b) => {
           if (b.disabled || b.hidden) return false;
           if (prevFocusKey.kind === 'difficulty') {
-            return b.dataset.difficultyId === prevFocusKey.difficultyId;
+            return readDatasetValue(b, 'difficultyId', 'data-difficulty-id') === prevFocusKey.difficultyId;
           }
           if (prevFocusKey.kind === 'relic') {
-            return b.dataset.relicId === prevFocusKey.relicId;
+            return readDatasetValue(b, 'relicId', 'data-relic-id') === prevFocusKey.relicId;
           }
           if (prevFocusKey.kind === 'squad') {
             return (
-              b.dataset.action === prevFocusKey.action &&
-              b.dataset.speciesId === prevFocusKey.speciesId
+              readDatasetValue(b, 'action', 'data-action') === prevFocusKey.action &&
+              readDatasetValue(b, 'speciesId', 'data-species-id') === prevFocusKey.speciesId
             );
           }
           return (
             b.classList.contains('nc-starter-card') &&
-            b.dataset.speciesId === prevFocusKey.speciesId
+            readDatasetValue(b, 'speciesId', 'data-species-id') === prevFocusKey.speciesId
           );
         });
         if (targetBtn) {

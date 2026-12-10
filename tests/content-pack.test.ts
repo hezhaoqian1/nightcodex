@@ -44,6 +44,79 @@ import {
   simulateLiveRun,
 } from '../tools/balance/live-sim-bench';
 
+function getRelicBenefitMagnitude(r: (typeof CODEX_DATASET.relics)[number]): number {
+  if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
+    return Math.round((r.benefit.value - 1) * 100);
+  }
+  if (r.benefit.type === 'echo_ratio_bonus') {
+    return Math.round(r.benefit.value * 100);
+  }
+  return Math.abs(r.benefit.value);
+}
+
+function verifyCodexRelicLadderClaims(
+  sectionLabel: string,
+  tableRows: readonly string[],
+  relicById: ReadonlyMap<string, (typeof CODEX_DATASET.relics)[number]>,
+  relicByName: ReadonlyMap<string, (typeof CODEX_DATASET.relics)[number]>,
+): { readonly checkedClaims: number; readonly claimErrors: string[] } {
+  const claimErrors: string[] = [];
+  let checkedClaims = 0;
+
+  for (const line of tableRows) {
+    const cells = line.split('|').map((c) => c.trim());
+    const id = cells[1]!.replace(/`/g, '');
+    const selfRelic = relicById.get(id);
+    if (selfRelic === undefined) {
+      claimErrors.push(`${id}: unresolved self relic ID in ${sectionLabel}`);
+      continue;
+    }
+    const selfMag = getRelicBenefitMagnitude(selfRelic);
+    const positioning = cells[7] ?? '';
+    let prevPeerName: string | undefined;
+    let prevPeerMag: number | undefined;
+    let prevMatchEnd = -1;
+
+    for (const m of positioning.matchAll(
+      /([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{2,6})(?:\s*([+-]?\d+)%?)?/g,
+    )) {
+      const op = m[1]!;
+      const peerName = m[2]!;
+      const citedNumStr = m[3];
+      const matchStart = m.index ?? 0;
+      const matchEnd = matchStart + m[0].length;
+      const peer = relicByName.get(peerName);
+      if (peer === undefined) {
+        claimErrors.push(`${id}: unresolved peer relic name "${peerName}" in ${sectionLabel}`);
+        prevPeerName = undefined;
+        prevPeerMag = undefined;
+        prevMatchEnd = -1;
+        continue;
+      }
+      checkedClaims += 1;
+      const peerMag = getRelicBenefitMagnitude(peer);
+      if (citedNumStr !== undefined && Math.abs(Number(citedNumStr)) !== peerMag) {
+        claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
+      }
+      const between = prevMatchEnd >= 0 ? positioning.slice(prevMatchEnd, matchStart) : undefined;
+      const continuesChain = between !== undefined && /^\s*$/.test(between);
+      const lhsLabel = continuesChain && prevPeerName !== undefined ? prevPeerName : id;
+      const lhsMag = continuesChain && prevPeerMag !== undefined ? prevPeerMag : selfMag;
+      if (op === '>' && !(lhsMag > peerMag)) {
+        claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims > ${peerName}(${String(peerMag)})`);
+      }
+      if (op === '<' && !(lhsMag < peerMag)) {
+        claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims < ${peerName}(${String(peerMag)})`);
+      }
+      prevPeerName = peerName;
+      prevPeerMag = peerMag;
+      prevMatchEnd = matchEnd;
+    }
+  }
+
+  return { checkedClaims, claimErrors };
+}
+
 function collectNonIntegerNumbers(value: unknown, path = 'CONTENT_PACK'): string[] {
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || !Number.isInteger(value) || Object.is(value, -0)) {
@@ -3132,8 +3205,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 0db0e0522fe37217 Part 1 hash').not.toContain('0db0e0522fe37217');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 492/492 Part 1 frame count').not.toContain('492/492');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 55f5fe4a776249b1 Part 1 hash').not.toContain('55f5fe4a776249b1');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 684b82708e4eb98d Part 1 hash').not.toContain('684b82708e4eb98d');
     expect(parityDoc, 'docs/PARITY.md must cite current 493/493 Part 1 frame count').toContain('493/493');
-    expect(parityDoc, 'docs/PARITY.md must cite current 684b82708e4eb98d Part 1 hash').toContain('684b82708e4eb98d');
+    expect(parityDoc, 'docs/PARITY.md must cite current 16600d11f8f4c962 Part 1 hash').toContain('16600d11f8f4c962');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3594,8 +3668,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('8d9a85ae');
-    expect(parityDoc).toContain('8d9a85ae');
+    expect(balanceDoc).toContain('4edf72f1');
+    expect(parityDoc).toContain('4edf72f1');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3672,7 +3746,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', '8d9a85ae', '9b7361de', '54cdd7b6b5105e92', 'b37b5b9da6e21e7d', '81ad26c1b7889bfb', '42cf4da424331bcc'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '4edf72f1', '0121af30', '0f6cbb61e4568091', 'e05502977c5e958b', 'abbdbc3fc964904d', '2dfbdad6a0abb994'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3751,8 +3825,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('9b7361de');
-    expect(parityDoc).toContain('9b7361de');
+    expect(balanceDoc).toContain('0121af30');
+    expect(parityDoc).toContain('0121af30');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4248,59 +4322,42 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       .filter((line) => line.startsWith('| `relic_'));
     expect(sec18Lines).toHaveLength(12);
 
-    const benefitMagnitude = (r: (typeof CODEX_DATASET.relics)[number]): number => {
-      if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
-        return Math.round((r.benefit.value - 1) * 100);
-      }
-      if (r.benefit.type === 'echo_ratio_bonus') {
-        return Math.round(r.benefit.value * 100);
-      }
-      return Math.abs(r.benefit.value);
-    };
-
-    const claimErrors: string[] = [];
     for (const line of sec18Lines) {
       const cells = line.split('|').map((c) => c.trim());
       const id = cells[1]!.replace(/`/g, '');
-      const selfRelic = relicById.get(id)!;
-      const selfMag = benefitMagnitude(selfRelic);
       const positioning = cells[7] ?? '';
 
       // Must never falsely assert `< 罕见 余烬灯芯` when both share +1 ember stack
       if (id === 'relic_ash_tinder') {
         expect(positioning, 'relic_ash_tinder must not falsely claim < 罕见 余烬灯芯').not.toMatch(/<\s*罕见\s*余烬灯芯/);
       }
-
-      // Check every explicit `< [稀有度] <遗物名>` or `> [稀有度] <遗物名>` comparison in the positioning cell
-      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{4})(?:\s*([+-]?\d+)%?)?/g)) {
-        const op = m[1]!;
-        const peerName = m[2]!;
-        const citedNumStr = m[3];
-        const peer = relicByName.get(peerName);
-        if (peer === undefined) continue;
-        const peerMag = benefitMagnitude(peer);
-        if (citedNumStr !== undefined) {
-          const citedMag = Math.abs(Number(citedNumStr));
-          if (citedMag !== peerMag) {
-            claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
-          }
-        }
-        // Only check direct comparison vs self (skip chained comparisons like `< B < C` for C unless checking B < C)
-        const prefixBeforeMatch = positioning.slice(0, m.index ?? 0);
-        const lastOpenParen = Math.max(prefixBeforeMatch.lastIndexOf('（'), prefixBeforeMatch.lastIndexOf('('));
-        const segmentSinceParen = lastOpenParen >= 0 ? prefixBeforeMatch.slice(lastOpenParen + 1) : prefixBeforeMatch;
-        const isFirstInChain = !/[<>]/.test(segmentSinceParen);
-        if (isFirstInChain) {
-          if (op === '>' && !(selfMag > peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims > ${peerName}(${String(peerMag)})`);
-          }
-          if (op === '<' && !(selfMag < peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims < ${peerName}(${String(peerMag)})`);
-          }
-        }
-      }
     }
-    expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §18.1 must hold against src/data/relics.ts').toEqual([]);
+
+    const sec18Result = verifyCodexRelicLadderClaims('docs/CODEX.md §18.1', sec18Lines, relicById, relicByName);
+    expect(
+      sec18Result.checkedClaims,
+      'Must inspect all >= 19 inline > / < numeric claims in docs/CODEX.md §18.1 (including chained links & multi-clause rows)',
+    ).toBeGreaterThanOrEqual(19);
+    expect(
+      sec18Result.claimErrors,
+      'All inline > / < numeric claims in docs/CODEX.md §18.1 must hold against src/data/relics.ts',
+    ).toEqual([]);
+
+    // [Q6 P1-3] Negative self-check: shared chain-tracking verifier must catch broken chained links, comma-separated second clauses, and unresolved peers
+    const syntheticBrokenRows = [
+      '| `relic_bronze_arrow` | 青铜战镞 | 战斗 | 普通 | +4% | +10 | （`< 罕见 素玉佩玦 +12% < 稀有 青铜兵符 +6%`） |',
+      '| `relic_basalt_cuirass` | 磐石护铠 | 地牢 | 罕见 | +13% | +37 | （`> 普通 负石行囊 +12%`，`< 罕见 负石行囊 +12%`） |',
+      '| `relic_ash_tinder` | 残炭火折 | 战斗 | 普通 | +1 | -6% | （`< 稀有 虚构遗物 +2`） |',
+    ];
+    const syntheticResult = verifyCodexRelicLadderClaims(
+      'synthetic-test',
+      syntheticBrokenRows,
+      relicById,
+      relicByName,
+    );
+    expect(syntheticResult.claimErrors.some((e) => e.includes('素玉佩玦(12) claims < 青铜兵符(6)'))).toBe(true);
+    expect(syntheticResult.claimErrors.some((e) => e.includes('relic_basalt_cuirass(13) claims < 负石行囊(12)'))).toBe(true);
+    expect(syntheticResult.claimErrors.some((e) => e.includes('unresolved peer relic name "虚构遗物"'))).toBe(true);
   });
 
   // =========================================================================
@@ -4467,66 +4524,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       .filter((line) => line.startsWith('| `relic_'));
     expect(sec20Lines).toHaveLength(12);
 
-    const benefitMagnitude = (r: (typeof CODEX_DATASET.relics)[number]): number => {
-      if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
-        return Math.round((r.benefit.value - 1) * 100);
-      }
-      if (r.benefit.type === 'echo_ratio_bonus') {
-        return Math.round(r.benefit.value * 100);
-      }
-      return Math.abs(r.benefit.value);
-    };
-
-    const claimErrors: string[] = [];
-    let checkedClaims = 0;
-    for (const line of sec20Lines) {
-      const cells = line.split('|').map((c) => c.trim());
-      const id = cells[1]!.replace(/`/g, '');
-      const selfRelic = relicById.get(id)!;
-      const selfMag = benefitMagnitude(selfRelic);
-      const positioning = cells[7] ?? '';
-      let prevPeerName: string | undefined;
-      let prevPeerMag: number | undefined;
-      let prevMatchEnd = -1;
-      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{2,6})(?:\s*([+-]?\d+)%?)?/g)) {
-        const op = m[1]!;
-        const peerName = m[2]!;
-        const citedNumStr = m[3];
-        const matchStart = m.index ?? 0;
-        const matchEnd = matchStart + m[0].length;
-        const peer = relicByName.get(peerName);
-        if (peer === undefined) {
-          claimErrors.push(`${id}: unresolved peer relic name "${peerName}" in docs/CODEX.md §20.1`);
-          prevPeerName = undefined;
-          prevPeerMag = undefined;
-          prevMatchEnd = -1;
-          continue;
-        }
-        checkedClaims += 1;
-        const peerMag = benefitMagnitude(peer);
-        if (citedNumStr !== undefined && Math.abs(Number(citedNumStr)) !== peerMag) {
-          claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
-        }
-        const between = prevMatchEnd >= 0 ? positioning.slice(prevMatchEnd, matchStart) : undefined;
-        const continuesChain = between !== undefined && /^\s*$/.test(between);
-        const lhsLabel = continuesChain && prevPeerName !== undefined ? prevPeerName : id;
-        const lhsMag = continuesChain && prevPeerMag !== undefined ? prevPeerMag : selfMag;
-        if (op === '>' && !(lhsMag > peerMag)) {
-          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims > ${peerName}(${String(peerMag)})`);
-        }
-        if (op === '<' && !(lhsMag < peerMag)) {
-          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims < ${peerName}(${String(peerMag)})`);
-        }
-        prevPeerName = peerName;
-        prevPeerMag = peerMag;
-        prevMatchEnd = matchEnd;
-      }
-    }
+    const sec20Result = verifyCodexRelicLadderClaims('docs/CODEX.md §20.1', sec20Lines, relicById, relicByName);
     expect(
-      checkedClaims,
-      'Must inspect > 0 inline > / < numeric claims in docs/CODEX.md §20.1 (prevent vacuous pass)',
-    ).toBeGreaterThan(0);
-    expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §20.1 must hold against src/data/relics.ts').toEqual([]);
+      sec20Result.checkedClaims,
+      'Must inspect all >= 22 inline > / < numeric claims in docs/CODEX.md §20.1 (prevent vacuous pass)',
+    ).toBeGreaterThanOrEqual(22);
+    expect(
+      sec20Result.claimErrors,
+      'All inline > / < numeric claims in docs/CODEX.md §20.1 must hold against src/data/relics.ts',
+    ).toEqual([]);
   });
 
   it('[R56 P1-0/P1-1/P1-2] enforces relic_ash_ladle 0.65x lock and prevents BALANCE.md §11.49 stale watch_clapper & self-contradictory 0-alert claims', () => {
@@ -5090,5 +5096,556 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(entry1?.enemySlots).toHaveLength(2);
     expect(entry1?.weight).toBe(20);
     expect(entry1?.allowEvade).toBe(false);
+  });
+
+  it('[Q6 P1-2] treats empty-ID encounters as unmergeable and prevents anonymous partnerSpeciesId bleed onto 1-slot entries', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sp1 = CODEX_DATASET.species[1]!;
+    const pack = buildContentPack({
+      species: [sp0, sp1],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: '',
+          name: '无名单兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: '',
+          name: '无名双兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 20,
+          enemies: [
+            { speciesId: sp0.id, row: 'front', levelScale: 0.5 },
+            { speciesId: sp1.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    const entry0 = pack.encounters.find((e) => e.speciesId === sp0.id);
+    expect(entry0).toBeDefined();
+    expect(entry0?.encounterId).toBeUndefined();
+    expect(entry0?.weight).toBe(10);
+    expect(entry0?.partnerSpeciesId).toBeUndefined();
+    expect(entry0?.enemySlots).toHaveLength(1);
+    expect(entry0?.allowEvade).toBeUndefined();
+
+    const entry1 = pack.encounters.find((e) => e.speciesId === sp1.id);
+    expect(entry1).toBeDefined();
+    expect(entry1?.encounterId).toBeUndefined();
+    expect(entry1?.weight).toBe(20);
+    expect(entry1?.partnerSpeciesId).toBe(sp0.id);
+    expect(entry1?.enemySlots).toHaveLength(2);
+    expect(entry1?.allowEvade).toBe(false);
+  });
+
+  it('[Q7-1b] clamps scaled overflow (levelScale/damage_mult 1e305, power 1e308) to MAX_SAFE_INTEGER instead of collapsing to 0/1', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const pack = buildContentPack({
+      species: [sp0],
+      skills: [
+        {
+          ...sk0,
+          id: 'sk_overflow_test',
+          effects: [{ kind: 'damage', power: 1e308 }],
+        },
+      ],
+      relics: [
+        {
+          ...rl0,
+          id: 'rl_overflow_test',
+          benefit: { type: 'damage_mult', value: 1e305 },
+        },
+      ],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_overflow_test',
+          name: '溢出测试',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 1e305 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    expect(pack.skills[0]?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.encounters[0]?.enemySlots?.[0]?.levelScaleBp).toBe(Number.MAX_SAFE_INTEGER);
+    const dmgHook = pack.relics[0]?.effects.find((e) => e.op.op === 'add_damage_bp');
+    expect(dmgHook?.op.op === 'add_damage_bp' ? dmgHook.op.value : undefined).toBe(
+      Number.MAX_SAFE_INTEGER,
+    );
+  });
+
+  it('[Q7 RT P1-3] saturates sibling overflow paths (basePower, shield/heal/gain_charge sums, evade_cost_delta, affix spdFlat) instead of collapsing to 0/1', () => {
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+    const pack = buildContentPack({
+      species: [],
+      skills: [
+        { ...sk0, id: 'sk_multi_dmg_ovf', effects: [{ kind: 'damage', power: 1e308, hits: 2 }] },
+        {
+          ...sk0,
+          id: 'sk_shield_ovf',
+          target: 'self',
+          effects: [
+            { kind: 'shield', power: 1e308 },
+            { kind: 'shield', power: 1e308 },
+          ],
+        },
+        {
+          ...sk0,
+          id: 'sk_heal_ovf',
+          target: 'self',
+          effects: [
+            { kind: 'heal', power: 1e308 },
+            { kind: 'heal', power: 1e308 },
+          ],
+        },
+        {
+          ...sk0,
+          id: 'sk_charge_ovf',
+          target: 'self',
+          effects: [
+            { kind: 'gain_charge', chargeGain: 1e308 },
+            { kind: 'gain_charge', chargeGain: 1e308 },
+          ],
+        },
+      ],
+      relics: [
+        {
+          ...rl0,
+          id: 'rl_evade_ovf',
+          benefit: { type: 'evade_cost_delta', value: -1e308 },
+          drawback: { type: 'evade_cost_delta', value: 1e308 },
+        },
+      ],
+      affixes: [
+        {
+          ...af0,
+          id: 'af_spd_ovf',
+          statMods: {},
+          statPctMods: { spd: 1e308 },
+        },
+      ],
+      encounters: [],
+    });
+
+    const multiDmg = pack.skills.find((s) => s.id === 'sk_multi_dmg_ovf');
+    expect(multiDmg?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(multiDmg?.basePower).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.skills.find((s) => s.id === 'sk_shield_ovf')?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.skills.find((s) => s.id === 'sk_heal_ovf')?.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(pack.skills.find((s) => s.id === 'sk_charge_ovf')?.power).toBe(Number.MAX_SAFE_INTEGER);
+
+    const evadeRelic = pack.relics[0];
+    const evadeBen = evadeRelic?.effects[0]?.op;
+    const evadeDraw = evadeRelic?.downside?.op;
+    expect(evadeBen?.op === 'modify_evade_cost_bp' ? evadeBen.value : undefined).toBe(-10000);
+    expect(evadeDraw?.op === 'modify_evade_cost_bp' ? evadeDraw.value : undefined).toBe(10000);
+    expect(pack.affixes[0]?.statMod?.spdFlat).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('[Q7-2] handles sparse dataset.species/skills/relics/affixes without TypeError and outputs dense arrays', () => {
+    const sparseSpecies: CodexDataset['species'][number][] = [];
+    sparseSpecies[5] = CODEX_DATASET.species[0]!;
+    const sparseSkills: CodexDataset['skills'][number][] = [];
+    sparseSkills[3] = CODEX_DATASET.skills[0]!;
+    const sparseRelics: CodexDataset['relics'][number][] = [];
+    sparseRelics[4] = CODEX_DATASET.relics[0]!;
+    const sparseAffixes: CodexDataset['affixes'][number][] = [];
+    sparseAffixes[2] = CODEX_DATASET.affixes[0]!;
+
+    let pack: ReturnType<typeof buildContentPack> | undefined;
+    expect(() => {
+      pack = buildContentPack({
+        species: sparseSpecies,
+        skills: sparseSkills,
+        relics: sparseRelics,
+        affixes: sparseAffixes,
+        encounters: [],
+      });
+    }).not.toThrow();
+
+    expect(pack).toBeDefined();
+    expect(pack!.species).toHaveLength(1);
+    expect(Object.keys(pack!.species)).toHaveLength(1);
+    expect(pack!.skills).toHaveLength(1);
+    expect(Object.keys(pack!.skills)).toHaveLength(1);
+    expect(pack!.relics).toHaveLength(1);
+    expect(Object.keys(pack!.relics)).toHaveLength(1);
+    expect(pack!.affixes).toHaveLength(1);
+    expect(Object.keys(pack!.affixes)).toHaveLength(1);
+  });
+
+  it('[Q8-1] handles 50M dictionary-sparse and 5M holey-sparse nested arrays (skillIds, synergyTags, effects, enemies) without undefined-hole materialization', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const enc0 = CODEX_DATASET.encounters[0]!;
+
+    // 1. Dictionary-sparse (50M length, 1 populated entry at 50_000_000): must finish in < 50ms
+    const dictSkillIds: string[] = [];
+    dictSkillIds[50_000_000] = sp0.skillIds[0]!;
+    const dictSynergyTags: string[] = [];
+    dictSynergyTags[50_000_000] = rl0.synergyTags[0]!;
+    const dictEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    dictEffects[50_000_000] = sk0.effects[0]!;
+    const dictEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    dictEnemies[50_000_000] = enc0.enemies[0]!;
+
+    const tDict0 = performance.now();
+    const dictPack = buildContentPack({
+      species: [{ ...sp0, skillIds: dictSkillIds as unknown as typeof sp0.skillIds }],
+      skills: [{ ...sk0, effects: dictEffects }],
+      relics: [{ ...rl0, synergyTags: dictSynergyTags as unknown as typeof rl0.synergyTags }],
+      affixes: [],
+      encounters: [{ ...enc0, enemies: dictEnemies }],
+    });
+    expect(performance.now() - tDict0).toBeLessThan(50);
+    expect(dictPack.species[0]?.skillIds).toEqual([sp0.skillIds[0]!]);
+    expect(dictPack.relics[0]?.synergyTags).toEqual([rl0.synergyTags[0]!]);
+    expect(dictPack.skills[0]?.effects).toHaveLength(1);
+    expect(dictPack.encounters[0]?.enemySlots).toHaveLength(1);
+
+    // 2. Holey-sparse (length=5_000_000, populated at [0]): must produce dense length-1 arrays without materializing 5M undefined holes
+    const holeySkillIds: string[] = [];
+    holeySkillIds.length = 5_000_000;
+    holeySkillIds[0] = sp0.skillIds[0]!;
+    const holeySynergyTags: string[] = [];
+    holeySynergyTags.length = 5_000_000;
+    holeySynergyTags[0] = rl0.synergyTags[0]!;
+    const holeyEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    holeyEffects.length = 5_000_000;
+    holeyEffects[0] = sk0.effects[0]!;
+    const holeyEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    holeyEnemies.length = 5_000_000;
+    holeyEnemies[0] = enc0.enemies[0]!;
+
+    const holeyPack = buildContentPack({
+      species: [{ ...sp0, skillIds: holeySkillIds as unknown as typeof sp0.skillIds }],
+      skills: [{ ...sk0, effects: holeyEffects }],
+      relics: [{ ...rl0, synergyTags: holeySynergyTags as unknown as typeof rl0.synergyTags }],
+      affixes: [],
+      encounters: [{ ...enc0, enemies: holeyEnemies }],
+    });
+    expect(holeyPack.species[0]?.skillIds).toEqual([sp0.skillIds[0]!]);
+    expect(holeyPack.relics[0]?.synergyTags).toEqual([rl0.synergyTags[0]!]);
+    expect(holeyPack.skills[0]?.effects).toHaveLength(1);
+    expect(holeyPack.encounters[0]?.enemySlots).toHaveLength(1);
+  });
+
+  it('[Q8-4] deduplicates species.id when computing clanSpeciesCounts so duplicate species never emit unachievable clan_bound_count unlock rules', () => {
+    const byId = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const echoEave = byId.get('echo_eave')!;
+    const echoWell = byId.get('echo_well')!;
+    const corrodeMoss = byId.get('corrode_moss')!;
+    const emberCandle = byId.get('ember_candle')!;
+
+    // Only 2 distinct echo species (echo_eave duplicated) -> starter_echo_well (requires clan_bound_count=3) must NOT be emitted
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      species: [echoEave, echoEave, echoWell, corrodeMoss, emberCandle],
+    });
+    expect(pack.unlockRules?.some((r) => r.id === 'starter_echo_well') ?? false).toBe(false);
+  });
+
+  it('[Q9-2] filters whitespace-only encounter slots before selecting elite/boss lead slots in buildContentPack', () => {
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      encounters: [
+        {
+          id: 'enc_ws_elite',
+          name: '空白首槽精锐',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: '   ', row: 'front', levelScale: 1 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 1 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_ws_boss',
+          name: '空白首槽首领',
+          floorMin: 3,
+          floorMax: 3,
+          kind: 'boss',
+          weight: 10,
+          enemies: [
+            { speciesId: '\t ', row: 'front', levelScale: 1 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 1 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    });
+    expect(pack.encounters.map((e) => `${e.encounterId}:${e.speciesId}`)).toEqual([
+      'enc_ws_elite:corrode_moss',
+      'enc_ws_boss:corrode_moss',
+    ]);
+  });
+
+  it('[Q9-3] enforces first-wins species.id deduplication across both pack.species and mapEncounters rarity lookup', () => {
+    const byId = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const corrodeMoss = byId.get('corrode_moss')!;
+    const echoEave = byId.get('echo_eave')!;
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      species: [
+        corrodeMoss,
+        { ...corrodeMoss, rarity: 'rare' },
+        echoEave,
+      ],
+      encounters: [
+        {
+          id: 'enc_dup_rarity_elite',
+          name: '重复物种精锐',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: 'echo_eave', row: 'front', levelScale: 0.5 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 0.45 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    expect(pack.species).toHaveLength(2);
+    expect(pack.species.find((s) => s.id === 'corrode_moss')?.rarity).toBe('common');
+    // First-wins rarity is common -> corrode_moss sidekick must NOT be elevated to elite co-guardian
+    expect(pack.encounters.map((e) => e.speciesId)).toEqual(['echo_eave']);
+  });
+
+  it('[Q9-7] handles NaN relic modifiers without negative-branch inversion, saturates summed safe integers, and guards missing subfields without TypeError', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+
+    // 1. NaN in signed relic modifiers must stay on the non-negative 0 branch (never emit drain_hp_bp/charge_lock/self-weakness)
+    const nanRelicPack = buildContentPack({
+      species: [],
+      skills: [],
+      affixes: [],
+      encounters: [],
+      relics: [
+        {
+          ...rl0,
+          id: 'relic_nan_1',
+          benefit: { type: 'start_shield', value: Number.NaN },
+          drawback: { type: 'start_charge', value: Number.NaN },
+        },
+        {
+          ...rl0,
+          id: 'relic_nan_2',
+          benefit: { type: 'weakness_on_break', value: Number.NaN },
+          drawback: { type: 'heal_between_floors', value: Number.NaN },
+        },
+        {
+          ...rl0,
+          id: 'relic_nan_3',
+          benefit: { type: 'clan_status_bonus', clan: 'corrode', statusId: 'corrode', value: Number.NaN },
+          drawback: { type: 'clan_status_bonus', clan: 'corrode', statusId: 'corrode', value: Number.NEGATIVE_INFINITY },
+        },
+      ],
+    });
+    expect(nanRelicPack.relics[0]?.effects[0]?.op).toEqual({
+      op: 'add_shield',
+      amount: 0,
+      target: 'ally_active',
+    });
+    expect(nanRelicPack.relics[0]?.downside?.op).toEqual({
+      op: 'gain_charge',
+      amount: 0,
+      target: 'self',
+    });
+    expect(nanRelicPack.relics[1]?.effects[0]?.op).toEqual({
+      op: 'apply_weakness',
+      stacks: 0,
+      target: 'enemy',
+    });
+    expect(nanRelicPack.relics[1]?.downside?.op).toEqual({
+      op: 'heal_hp_bp',
+      value: 0,
+      target: 'party',
+    });
+    expect(nanRelicPack.relics[2]?.effects[0]?.op).toEqual({
+      op: 'apply_status',
+      statusId: 'corrode',
+      stacks: 0,
+      duration: 3,
+      target: 'enemy',
+    });
+    expect(nanRelicPack.relics[2]?.downside?.op).toEqual({
+      op: 'apply_status',
+      statusId: 'corrode',
+      stacks: 0,
+      duration: 3,
+      target: 'enemy',
+    });
+
+    // 2. Summed hostility_delta & stacked apply_status must saturate to safe integers
+    const satPack = buildContentPack({
+      species: [],
+      affixes: [],
+      encounters: [],
+      relics: [
+        {
+          ...rl0,
+          id: 'relic_sat_hostility',
+          benefit: { type: 'hostility_delta', value: Number.MAX_SAFE_INTEGER },
+          drawback: { type: 'hostility_delta', value: Number.MAX_SAFE_INTEGER },
+        },
+      ],
+      skills: [
+        {
+          ...sk0,
+          id: 'skill_sat_stacks',
+          effects: [
+            { kind: 'apply_status', status: { statusId: 'weakness', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'weakness', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'corrode', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'corrode', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+          ],
+        },
+      ],
+    });
+    expect(Number.isSafeInteger(satPack.relics[0]?.dungeonMod?.floorHostilityDelta)).toBe(true);
+    expect(satPack.relics[0]?.dungeonMod?.floorHostilityDelta).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(satPack.skills[0]?.weaknessStacks)).toBe(true);
+    expect(satPack.skills[0]?.weaknessStacks).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(satPack.skills[0]?.statusStacks)).toBe(true);
+    expect(satPack.skills[0]?.statusStacks).toBe(Number.MAX_SAFE_INTEGER);
+
+    // 3. Missing nested subfields and null dataset must not crash with uncaught TypeError
+    expect(() => buildContentPack(null as unknown as CodexDataset)).not.toThrow();
+    expect(() =>
+      buildContentPack({
+        species: [
+          {
+            ...sp0,
+            id: undefined as unknown as string,
+            weaknessNote: undefined as unknown as string,
+            stats: undefined as unknown as typeof sp0.stats,
+          },
+        ],
+        skills: [{ ...sk0, cost: undefined as unknown as typeof sk0.cost }],
+        relics: [
+          {
+            ...rl0,
+            benefit: undefined as unknown as typeof rl0.benefit,
+            drawback: undefined as unknown as typeof rl0.drawback,
+          },
+        ],
+        affixes: [{ ...af0, statMods: undefined as unknown as typeof af0.statMods }],
+        encounters: [],
+      }),
+    ).not.toThrow();
+  });
+
+  it('[Q10-7] blocks Object.prototype leakage in mapSpecies title and avoids TypeError on null-prototype/Symbol clan, role, or element', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const protoPack = buildContentPack({
+      species: [
+        {
+          ...sp0,
+          id: 'sp_proto_leak',
+          clan: 'toString' as unknown as typeof sp0.clan,
+          role: 'constructor' as unknown as typeof sp0.role,
+          element: 'valueOf' as unknown as typeof sp0.element,
+        },
+      ],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [],
+    });
+    expect(protoPack.species[0]?.title).not.toContain('function');
+    expect(protoPack.species[0]?.title).not.toContain('native code');
+
+    expect(() =>
+      buildContentPack({
+        species: [
+          {
+            ...sp0,
+            id: 'sp_null_proto_fields',
+            clan: Object.create(null) as unknown as typeof sp0.clan,
+            role: Object.create(null) as unknown as typeof sp0.role,
+            element: Symbol('el') as unknown as typeof sp0.element,
+          },
+        ],
+        skills: [],
+        relics: [],
+        affixes: [],
+        encounters: [],
+      }),
+    ).not.toThrow();
+  });
+
+  it('[Q10c-6] handles Symbol, null-prototype, BigInt, and numeric-string mod.value in mapRelicModifierToEffect without TypeError or string coercion', () => {
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const multTypes = [
+      'damage_mult',
+      'incoming_damage_mult',
+      'max_hp_mult',
+      'self_hp_cost_mult',
+    ] as const;
+    const badValues: readonly unknown[] = [
+      Symbol('bad'),
+      Object.create(null),
+      2n,
+      '2',
+    ];
+    for (const type of multTypes) {
+      for (const badVal of badValues) {
+        let pack: ReturnType<typeof buildContentPack> | undefined;
+        expect(() => {
+          pack = buildContentPack({
+            species: [],
+            skills: [],
+            affixes: [],
+            encounters: [],
+            relics: [
+              {
+                ...rl0,
+                id: `relic_bad_${type}`,
+                benefit: { type, value: badVal as number },
+                drawback: { type: 'bond_rate_bonus', value: badVal as number },
+              },
+            ],
+          });
+        }).not.toThrow();
+        const op = pack?.relics[0]?.effects[0]?.op;
+        expect(op && 'value' in op ? op.value : undefined).toBe(0);
+      }
+    }
   });
 });

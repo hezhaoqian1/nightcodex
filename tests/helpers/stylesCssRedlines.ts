@@ -89,11 +89,9 @@ export function stripCssCommentsAndStrings(css: string): string {
 }
 
 /**
- * Checks CSS brace balance on comment-and-string-stripped CSS so braces inside
- * comments or quoted strings (e.g. `content: "}"`) do not confuse balance checking.
+ * Checks CSS brace balance on an already comment-and-string-stripped CSS string.
  */
-export function checkCssBraceBalance(css: string): CssBraceBalanceResult {
-  const stripped = stripCssCommentsAndStrings(css);
+export function checkStrippedCssBraceBalance(stripped: string): CssBraceBalanceResult {
   let depth = 0;
   for (let i = 0; i < stripped.length; i += 1) {
     const ch = stripped[i];
@@ -127,8 +125,36 @@ export function checkCssBraceBalance(css: string): CssBraceBalanceResult {
   };
 }
 
-function selectorTargetsRoot(selectorList: string): boolean {
-  const parts = selectorList.split(',');
+/**
+ * Checks CSS brace balance on comment-and-string-stripped CSS so braces inside
+ * comments or quoted strings (e.g. `content: "}"`) do not confuse balance checking.
+ */
+export function checkCssBraceBalance(css: string): CssBraceBalanceResult {
+  return checkStrippedCssBraceBalance(stripCssCommentsAndStrings(css));
+}
+
+function splitTopLevelSelectorList(selectorList: string): readonly string[] {
+  const parts: string[] = [];
+  let depthParen = 0;
+  let depthBracket = 0;
+  let start = 0;
+  for (let i = 0; i < selectorList.length; i += 1) {
+    const ch = selectorList[i]!;
+    if (ch === '(') depthParen += 1;
+    else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
+    else if (ch === '[') depthBracket += 1;
+    else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
+    else if (ch === ',' && depthParen === 0 && depthBracket === 0) {
+      parts.push(selectorList.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(selectorList.slice(start));
+  return parts;
+}
+
+function selectorTargetsRoot(selectorList: string, parentIsRoot = false): boolean {
+  const parts = splitTopLevelSelectorList(selectorList);
   for (const rawPart of parts) {
     const part = rawPart.trim();
     if (part.length === 0 || part.startsWith('@')) {
@@ -148,11 +174,71 @@ function selectorTargetsRoot(selectorList: string): boolean {
       }
     }
     const subject = part.slice(lastCombinatorIdx + 1).trim();
+    if (subject.length === 0) {
+      continue;
+    }
+
+    let topLevelSubject = '';
+    const nestedPseudoArgs: string[] = [];
+    let pDepth = 0;
+    let bDepth = 0;
+    let i = 0;
+    while (i < subject.length) {
+      const ch = subject[i]!;
+      if (pDepth === 0 && bDepth === 0) {
+        if (ch === ':' && (i === 0 || subject[i - 1] !== ':')) {
+          const pseudoMatch = /^:(?:is|where|matches)\(/i.exec(subject.slice(i));
+          if (pseudoMatch) {
+            const argStart = i + pseudoMatch[0].length;
+            let scan = argStart;
+            let nestedParen = 1;
+            while (scan < subject.length && nestedParen > 0) {
+              const innerCh = subject[scan]!;
+              if (innerCh === '(') nestedParen += 1;
+              else if (innerCh === ')') nestedParen -= 1;
+              scan += 1;
+            }
+            const argEnd = nestedParen === 0 ? scan - 1 : scan;
+            nestedPseudoArgs.push(subject.slice(argStart, argEnd));
+            topLevelSubject += `${pseudoMatch[0]})`;
+            i = scan;
+            continue;
+          }
+        }
+        if (ch === '(') {
+          pDepth = 1;
+          topLevelSubject += '(';
+        } else if (ch === '[') {
+          bDepth = 1;
+          topLevelSubject += '[';
+        } else {
+          topLevelSubject += ch;
+        }
+      } else {
+        if (ch === '(') pDepth += 1;
+        else if (ch === ')') {
+          pDepth = Math.max(0, pDepth - 1);
+          if (pDepth === 0 && bDepth === 0) topLevelSubject += ')';
+        } else if (ch === '[') bDepth += 1;
+        else if (ch === ']') {
+          bDepth = Math.max(0, bDepth - 1);
+          if (pDepth === 0 && bDepth === 0) topLevelSubject += ']';
+        }
+      }
+      i += 1;
+    }
+
     if (
-      /^html(?=$|[.#:[])/i.test(subject) ||
-      /(?:^|[^a-z0-9_-]):root(?=$|[.#:[])/i.test(subject)
+      /^html(?=$|[.#:\[)])/i.test(topLevelSubject) ||
+      /(?:^|[^:]):root(?=$|[.#:\[)])/i.test(topLevelSubject) ||
+      (parentIsRoot && topLevelSubject.includes('&'))
     ) {
       return true;
+    }
+    for (const innerArg of nestedPseudoArgs) {
+      if (selectorTargetsRoot(innerArg, parentIsRoot)) {
+        return true;
+      }
     }
   }
   return false;
@@ -173,7 +259,8 @@ function parseDeclarations(strippedCss: string): readonly ParsedCssDeclaration[]
     if (colonIdx <= 0) {
       return;
     }
-    const prop = trimmed.slice(0, colonIdx).trim().toLowerCase();
+    const rawProp = trimmed.slice(0, colonIdx).trim();
+    const prop = rawProp.startsWith('--') ? rawProp : rawProp.toLowerCase();
     const rawValue = trimmed.slice(colonIdx + 1).trim();
     const top = blockStack[blockStack.length - 1];
     declarations.push({
@@ -203,7 +290,11 @@ function parseDeclarations(strippedCss: string): readonly ParsedCssDeclaration[]
     }
     if (ch === '{' && parenDepth === 0) {
       const header = buffer.trim();
-      blockStack.push({ isRootRule: !header.startsWith('@') && selectorTargetsRoot(header) });
+      const parentIsRoot = blockStack[blockStack.length - 1]?.isRootRule ?? false;
+      const isRootRule = header.startsWith('@')
+        ? parentIsRoot && /^@(?:media|supports|layer|container|starting-style)\b/i.test(header)
+        : selectorTargetsRoot(header, parentIsRoot);
+      blockStack.push({ isRootRule });
       buffer = '';
       continue;
     }
@@ -237,12 +328,12 @@ function extractFontShorthandSizeToken(rawExpr: string): string | null {
   return rawSizeToken.split('/')[0] ?? '';
 }
 
-export function auditStylesCssRedlines(css: string): CssRedlineAuditResult {
+export function auditStylesCssRedlines(css: string, preStripped?: string): CssRedlineAuditResult {
   const violations: string[] = [];
-  const stripped = stripCssCommentsAndStrings(css);
+  const stripped = preStripped ?? stripCssCommentsAndStrings(css);
 
   // 0. Brace balance on comment-and-string-stripped CSS
-  const braceCheck = checkCssBraceBalance(css);
+  const braceCheck = checkStrippedCssBraceBalance(stripped);
   if (!braceCheck.balanced && braceCheck.reason !== null) {
     violations.push(braceCheck.reason);
   }
@@ -298,7 +389,7 @@ export function auditStylesCssRedlines(css: string): CssRedlineAuditResult {
       violations.push(`Unsupported or unchecked ${context}: ${rawValue}`);
       return;
     }
-    const tokenName = varMatch[1]!.toLowerCase();
+    const tokenName = varMatch[1]!;
     if (!fontScaleTokenMinPx.has(tokenName)) {
       violations.push(`Unchecked ${context} token var(${varMatch[1]!}): ${rawValue}`);
     }
@@ -335,7 +426,7 @@ export function auditStylesCssRedlines(css: string): CssRedlineAuditResult {
       violations.push(`Unsupported or unchecked root ${context}: ${rawValue}`);
       return;
     }
-    const tokenName = varMatch[1]!.toLowerCase();
+    const tokenName = varMatch[1]!;
     const tokenMinPx = fontScaleTokenMinPx.get(tokenName);
     if (tokenMinPx === undefined) {
       violations.push(`Unchecked root ${context} token var(${varMatch[1]!}): ${rawValue}`);

@@ -101,7 +101,7 @@ const ELITE_TRIAL_REWARD_META: Readonly<Record<EliteTrialRewardKind, EliteTrialR
   },
   high_bond_sigil: {
     label: '高契符印',
-    headline: '战中缔契率 +15% · 胜出全队回血 +20% 且本层敌意 -15',
+    headline: '战中结契率 +15% · 胜出全队回血 +20% 且本层敌意 -15',
     detail: '高契符印加持整场试炼战（结契率 +15%），凯旋后存活全队额外回血 +20% 并令本层敌意 -15。',
   },
 };
@@ -219,10 +219,31 @@ export function mountEliteTrialModal(
   let currentOptionButtons: HTMLButtonElement[] = [];
   let previouslyFocused: FocusableLike | null = null;
 
+  const isElementVisible = (el: unknown): boolean => {
+    if (typeof el !== 'object' || el === null) {
+      return false;
+    }
+    const candidate = el as {
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    if (candidate.hidden === true) {
+      return false;
+    }
+    if (typeof candidate.closest === 'function' && candidate.closest('[hidden]') !== null) {
+      return false;
+    }
+    return true;
+  };
+
   const restoreFocus = (): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+    if (
+      target !== null &&
+      (target.isConnected === undefined || target.isConnected) &&
+      isElementVisible(target)
+    ) {
       target.focus?.();
     }
   };
@@ -282,6 +303,7 @@ export function mountEliteTrialModal(
     '[0] / [S] / [Esc] 暂离试炼坛（保留未启，稍后可回）',
   );
   leaveBtn.type = 'button';
+  leaveBtn.title = '与 [2] 暂离保留等效：保留本座精锐试炼坛，稍后可返';
   dialog.appendChild(leaveBtn);
 
   backdrop.appendChild(dialog);
@@ -315,33 +337,46 @@ export function mountEliteTrialModal(
 
   function hasHigherOpenDialog(): boolean {
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== dialog) {
-        return true;
-      }
-    }
+    const activeDialog =
+      active !== null && typeof (active as Element).closest === 'function'
+        ? ((active as Element).closest('[role="dialog"]') as HTMLElement | null)
+        : null;
     if (typeof container.querySelectorAll === 'function') {
       const dialogs = container.querySelectorAll('[role="dialog"]');
-      let seenSelf = false;
+      let selfIdx = -1;
+      let activeDialogIdx = -1;
       for (let i = 0; i < dialogs.length; i += 1) {
         const dlg = dialogs[i] as HTMLElement | undefined;
         if (!dlg) {
           continue;
         }
         if (dlg === dialog) {
-          seenSelf = true;
-          continue;
+          selfIdx = i;
         }
-        if (!seenSelf) {
-          continue;
-        }
-        const hiddenAncestor =
-          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
+        if (activeDialog !== null && dlg === activeDialog) {
+          activeDialogIdx = i;
         }
       }
+      if (selfIdx >= 0) {
+        for (let i = selfIdx + 1; i < dialogs.length; i += 1) {
+          const dlg = dialogs[i] as HTMLElement | undefined;
+          if (dlg && isElementVisible(dlg)) {
+            return true;
+          }
+        }
+        if (
+          activeDialog !== null &&
+          activeDialog !== dialog &&
+          activeDialogIdx < 0 &&
+          isElementVisible(activeDialog)
+        ) {
+          return true;
+        }
+        return false;
+      }
+    }
+    if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+      return true;
     }
     return false;
   }
@@ -600,7 +635,7 @@ export function mountEliteTrialModal(
       createEl(
         'p',
         'nc-elite-trial-modifier-detail',
-        '暂不启战本座精锐试炼坛，稍后重返此格可按 [E] 再次迎战。',
+        '暂缓本场试炼（与底部 [0]/[S]/[Esc] 等效），重返此格按 [E] 即可启战。',
       ),
     );
     downsideBox.appendChild(
@@ -631,7 +666,11 @@ export function mountEliteTrialModal(
       backdrop.hidden = true;
       lastRenderSignature = null;
       if (wasOpen) {
-        restoreFocus();
+        if (!hasHigherOpenDialog()) {
+          restoreFocus();
+        } else {
+          previouslyFocused = null;
+        }
       }
       return;
     }
@@ -640,7 +679,7 @@ export function mountEliteTrialModal(
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
-      previouslyFocused = isFocusableLike(active) ? active : null;
+      previouslyFocused = !hasHigherOpenDialog() && isFocusableLike(active) ? active : null;
     }
 
     openState = true;
@@ -681,14 +720,16 @@ export function mountEliteTrialModal(
     optionsWrap.appendChild(acceptBtn);
     optionsWrap.appendChild(leaveCardBtn);
 
-    if (!wasOpen) {
-      (currentOptionButtons[0] ?? leaveBtn).focus?.();
-    } else if (!hadFocusOnLeave) {
-      const clampedIdx =
-        prevFocusedIdx >= 0
-          ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
-          : 0;
-      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+    if (!hasHigherOpenDialog()) {
+      if (!wasOpen) {
+        (currentOptionButtons[0] ?? leaveBtn).focus?.();
+      } else if (!hadFocusOnLeave) {
+        const clampedIdx =
+          prevFocusedIdx >= 0
+            ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
+            : 0;
+        (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+      }
     }
   }
 
@@ -701,6 +742,7 @@ export function mountEliteTrialModal(
       return;
     }
     const wasOpen = openState;
+    const higherOpen = wasOpen && hasHigherOpenDialog();
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
@@ -711,7 +753,11 @@ export function mountEliteTrialModal(
     }
     backdrop.remove();
     if (wasOpen) {
-      restoreFocus();
+      if (!higherOpen) {
+        restoreFocus();
+      } else {
+        previouslyFocused = null;
+      }
     }
   }
 
