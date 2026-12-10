@@ -164,8 +164,13 @@ function computeStrikeElevationTilt(effect: ElementalEffectView): number {
   return Math.atan2(sinA, Math.max(0.001, Math.abs(cosA))) * 0.25;
 }
 
-function resolveStrikeTiltOffset(effect: ElementalEffectView): number {
+function resolveStrikeTiltOffset(
+  effect: ElementalEffectView,
+  opts: ElementalDrawOptions,
+): number {
   if (
+    opts.reducedMotion ||
+    opts.reducedStimulus ||
     effect.strikeTiltOffsetRad === undefined ||
     !Number.isFinite(effect.strikeTiltOffsetRad)
   ) {
@@ -2179,7 +2184,7 @@ export function drawFireStrike(
   const tongueCount = isUltimate ? 5 : effect.isHeavy || effect.skillTier === 'heavy' ? 4 : 3;
   const hasBezier = typeof ctx.bezierCurveTo === 'function';
   const motionTime = calm ? 0 : safeT;
-  const tilt = resolveStrikeTiltOffset(effect);
+  const tilt = resolveStrikeTiltOffset(effect, opts);
   const hasTilt = Math.abs(tilt) > 0.0001;
   if (hasTilt) {
     ctx.save();
@@ -2363,7 +2368,7 @@ export function drawWaterStrike(
   ctx.rotate(
     computeStrikeElevationTilt(effect) -
       0.18 +
-      resolveStrikeTiltOffset(effect) * (backRow ? 0.35 : 1),
+      resolveStrikeTiltOffset(effect, opts) * (backRow ? 0.35 : 1),
   );
   const span = Math.min(backRow ? 46 : 74, (40 + 18 * safeE) * s);
   const archH = Math.min(backRow ? 38 : 60, (30 + 12 * safeE) * s);
@@ -2505,7 +2510,7 @@ export function drawWoodStrike(
 
   ctx.save();
   try {
-  ctx.rotate(computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect));
+  ctx.rotate(computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect, opts));
 
   for (let v = 0; v < lashCount; v++) {
     const yShift = (v - (lashCount - 1) * 0.5) * 18 * sClamp;
@@ -2618,7 +2623,8 @@ export function drawMetalStrike(
   const s = effect.scale;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, s);
-  const angle = (Number.isFinite(effect.angle) ? effect.angle : 0) + resolveStrikeTiltOffset(effect);
+  const angle =
+    (Number.isFinite(effect.angle) ? effect.angle : 0) + resolveStrikeTiltOffset(effect, opts);
   const resisted = isResistedStrike(effect);
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
@@ -2776,7 +2782,7 @@ export function drawEarthStrike(
   const slamW = Math.min(backRow ? 32 : 44, (24 + 6 * (1 - geomT)) * s * monoMul);
   const slamH = Math.min(backRow ? 38 : 74, (40 + 10 * (1 - geomT)) * s * monoMul);
   const monoLw = Math.max(1.6, (isUltimate ? 3.2 : 2.6) * sStrokeClamp * (1 - geomT * 0.35));
-  const tilt = resolveStrikeTiltOffset(effect);
+  const tilt = resolveStrikeTiltOffset(effect, opts);
   const hasTilt = Math.abs(tilt) > 0.0001;
   if (hasTilt) {
     ctx.save();
