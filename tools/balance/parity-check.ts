@@ -239,6 +239,19 @@ export function verifyLiveBenchLockstep(
   seeds: readonly number[],
   maxFloors?: number,
 ): LiveLockstepReport {
+  if (!Array.isArray(seeds) || seeds.length === 0) {
+    throw new RangeError('seeds must be a non-empty array of uint32 integers.');
+  }
+  const normalizedSeeds: number[] = [];
+  for (let i = 0; i < seeds.length; i += 1) {
+    const raw = seeds[i];
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0 || raw > 0xffffffff) {
+      throw new RangeError(
+        `Invalid seed at index ${String(i)}: ${String(raw)}. Expected an integer in [0, 4294967295].`,
+      );
+    }
+    normalizedSeeds.push(raw === 0 ? 0 : raw);
+  }
   if (
     maxFloors !== undefined &&
     (!Number.isInteger(maxFloors) || maxFloors < 1 || maxFloors > MAX_PARITY_FLOORS)
@@ -255,7 +268,7 @@ export function verifyLiveBenchLockstep(
   let firstDivergenceSeed: number | null = null;
   const seedResults: LiveLockstepSeedResult[] = [];
 
-  for (const seed of seeds) {
+  for (const seed of normalizedSeeds) {
     const benchResult = simulateLiveRun(seed, {
       maxFloors: effectiveMaxFloors,
       starterSpeciesIds: DEFAULT_STARTER_SPECIES_IDS,
@@ -1609,10 +1622,10 @@ export function parseParityCliArgs(args: readonly string[]): ParityCliParseResul
         if (typeof parsed === 'string') {
           return { kind: 'error', message: parsed };
         }
-        if (parsed < 0) {
+        if (parsed < 0 || parsed > 0xffffffff) {
           return {
             kind: 'error',
-            message: `Invalid value for --seeds: ${String(parsed)}. Expected non-negative integer seed(s).`,
+            message: `Invalid value for --seeds: ${String(parsed)}. Expected integer seed(s) in [0, 4294967295].`,
           };
         }
         parsedSeeds.push(parsed);

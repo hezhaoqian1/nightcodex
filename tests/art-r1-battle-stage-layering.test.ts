@@ -113,6 +113,8 @@ interface CanvasRecorderOptions {
   readonly omitEllipse?: boolean;
   readonly omitSetLineDash?: boolean;
   readonly omitDrawImage?: boolean;
+  readonly initialGlobalAlphaUndefined?: boolean;
+  readonly nonStackingSaveRestore?: boolean;
   readonly throwOnDrawImage?: boolean | ((src: unknown) => boolean);
   readonly throwOnSetLineDash?: 'never' | 'always' | 'nonEmpty';
   readonly throwOnStrokeAtCall?: number;
@@ -174,7 +176,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   let fillStyle: string = PALETTE.inkDeep;
   let strokeStyle: string = PALETTE.inkDeep;
   let lineWidth = 1;
-  let globalAlpha = 1;
+  let globalAlpha: number | undefined = options?.initialGlobalAlphaUndefined ? undefined : 1;
   let shadowBlur = 0;
   let maxShadow = 0;
   let lineDash: number[] = [];
@@ -191,7 +193,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   } | null = null;
   let lastArc: { readonly cx: number; readonly cy: number; readonly r: number } | null = null;
   let currentPathPoints: Array<{ readonly x: number; readonly y: number }> = [];
-  const stack: Array<{ readonly alpha: number; readonly dash: number[] }> = [];
+  const stack: Array<{ readonly alpha: number | undefined; readonly dash: number[] }> = [];
 
   const check = (op: string, vals: readonly number[]): void => {
     for (const v of vals) {
@@ -221,8 +223,8 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       check('lineWidth', [v]);
       lineWidth = v;
     },
-    get globalAlpha() {
-      return globalAlpha;
+    get globalAlpha(): number {
+      return globalAlpha as number;
     },
     set globalAlpha(v: number) {
       check('globalAlpha', [v]);
@@ -244,14 +246,18 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     globalCompositeOperation: 'source-over',
     save() {
       depth += 1;
-      stack.push({ alpha: globalAlpha, dash: [...lineDash] });
+      if (options?.nonStackingSaveRestore !== true) {
+        stack.push({ alpha: globalAlpha, dash: [...lineDash] });
+      }
     },
     restore() {
       depth -= 1;
-      const prev = stack.pop();
-      if (prev !== undefined) {
-        globalAlpha = prev.alpha;
-        lineDash = prev.dash;
+      if (options?.nonStackingSaveRestore !== true) {
+        const prev = stack.pop();
+        if (prev !== undefined) {
+          globalAlpha = prev.alpha;
+          lineDash = prev.dash;
+        }
       }
     },
     setTransform() {},
@@ -311,7 +317,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     fill() {
       fills.push({
         fillStyle,
-        globalAlpha,
+        globalAlpha: globalAlpha as number,
         ellipse: lastEllipse
           ? { cx: lastEllipse.cx, cy: lastEllipse.cy, rx: lastEllipse.rx, ry: lastEllipse.ry }
           : null,
@@ -335,7 +341,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       strokes.push({
         strokeStyle,
         lineWidth,
-        globalAlpha,
+        globalAlpha: globalAlpha as number,
         lineDash: [...lineDash],
         ellipse: lastEllipse ? { ...lastEllipse } : null,
         arc: lastArc ? { ...lastArc } : null,
@@ -626,6 +632,13 @@ interface SceneAccess {
   settlementBackdropKey: string;
   settlementOverlay: unknown;
   chasingTrails: Map<string, Point[]>;
+  stageCtx: CanvasRenderingContext2D | null;
+  stageTexture: { refresh(): void } | null;
+  battleEntrance: {
+    getSnapshot(): Record<string, unknown>;
+    drawOverlay(ctx: CanvasRenderingContext2D, w: number, h: number): void;
+  };
+  redrawStage(): void;
   ensureBattleSpotlightCanvas(width: number, height: number): FakeElement | null;
   bakeBattleBackdropCanvas(width: number, height: number): void;
   drawCachedBattleBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void;
@@ -672,7 +685,7 @@ interface SceneAccess {
       readonly size: number;
       readonly isFront: boolean;
     },
-    entrance?: null,
+    entrance?: Record<string, unknown> | null,
   ): void;
   drawTargetLockReticle(
     ctx: CanvasRenderingContext2D,
@@ -2140,6 +2153,353 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
       expect(noEllipseRec.bezierCalls()).toBeGreaterThan(0);
       expect(noEllipseRec.fills.length).toBeGreaterThanOrEqual(10);
       expect(noEllipseRec.strokes.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1a] handles bossStage === null/primitive across renderBattleStage, drawBattleDuelingDais & redrawStage without throwing or drawing boss altar crest', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91025' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const bossAltarCrestStroke = withAlpha(PALETTE.amberMuted, 0.28);
+      const bossChargeHaloStroke = withAlpha(PALETTE.dangerCoral, 0.14);
+
+      for (const badBossStage of [null, 'none', 0, []] as const) {
+        const badBossBattle = makeBattleView({
+          isBoss: false,
+          bossStage: badBossStage as unknown as BattleView['bossStage'],
+        });
+        const rec = createCanvasRecorder();
+        expect(() => {
+          access.renderBattleStage(rec.ctx, badBossBattle, VIEWPORT.width, VIEWPORT.height, false);
+        }).not.toThrow();
+        expect(rec.strokes.some((s) => s.strokeStyle === bossAltarCrestStroke)).toBe(false);
+        expect(rec.strokes.some((s) => s.strokeStyle === bossChargeHaloStroke)).toBe(false);
+        expect(rec.saveDepth()).toBe(0);
+        expect(rec.nonFinite).toEqual([]);
+      }
+
+      // redrawStage with active 'arrive' entrance & bannerAlpha > 0.01 must NOT throw on bossStage: null
+      const nullBossBattle = makeBattleView({
+        isBoss: false,
+        bossStage: null as unknown as BattleView['bossStage'],
+      });
+      const redrawRec = createCanvasRecorder();
+      let refreshed = 0;
+      const origEntrance = access.battleEntrance;
+      access.stageCtx = redrawRec.ctx;
+      access.stageTexture = {
+        refresh() {
+          refreshed += 1;
+        },
+      };
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: nullBossBattle };
+      access.battleEntrance = {
+        getSnapshot: () => ({
+          active: true,
+          renderScene: 'battle',
+          phase: 'arrive',
+          bannerAlpha: 0.85,
+          plateAlpha: 1,
+          plateOffsetY: 0,
+          unitAlpha: 1,
+          allySlideX: 0,
+          allyBackSlideX: 0,
+          foeSlideX: 0,
+          foeBackSlideX: 0,
+          cameraZoom: 1,
+          cameraFocusX: 0,
+          cameraFocusY: 0,
+          enemyWorldPos: { x: 0, y: 0 },
+        }),
+        drawOverlay: () => {},
+      };
+      try {
+        expect(() => access.redrawStage()).not.toThrow();
+      } finally {
+        access.battleEntrance = origEntrance;
+      }
+      expect(refreshed).toBe(1);
+      expect(redrawRec.strokes.some((s) => s.strokeStyle === bossAltarCrestStroke)).toBe(false);
+      expect(redrawRec.saveDepth()).toBe(0);
+      expect(redrawRec.nonFinite).toEqual([]);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1b] rejects charging bossStage.hp === Infinity/NaN for dais charge halo and sanitizes non-finite animTimeSec without NaN globalAlpha', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91027' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const bossChargeHaloStroke = withAlpha(PALETTE.dangerCoral, 0.14);
+      const bossFront = makeUnit({
+        instanceId: 'foe_boss_p1_1',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 180,
+        maxHp: 220,
+      });
+      const chargingBossStageBase = {
+        archetypeId: 'f3_abyss' as const,
+        bossName: '渊蚀兽',
+        bossTitle: '渊蚀守坛',
+        clan: 'corrode' as const,
+        element: 'water' as const,
+        hp: 180,
+        maxHp: 220,
+        shield: 10,
+        phase: 2 as const,
+        maxPhases: 2 as const,
+        phaseTitle: '渊潮凝盾',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 20,
+        charge: {
+          ultimateId: 'abyss_deluge',
+          ultimateName: '渊潮覆坛',
+          element: 'water' as const,
+          remainingTurns: 1,
+          interruptLabel: '打断：击破护盾',
+          targetSummary: '全阵',
+          estimatedPower: 26,
+        },
+        intentSummary: null,
+      };
+
+      const controlChargingBattle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: chargingBossStageBase,
+      });
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.elapsedSec = 0.5;
+      const controlRec = createCanvasRecorder();
+      access.renderBattleStage(controlRec.ctx, controlChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(controlRec.strokes.some((s) => s.strokeStyle === bossChargeHaloStroke)).toBe(true);
+
+      for (const nonFiniteHp of [Number.POSITIVE_INFINITY, Number.NaN, Number.NEGATIVE_INFINITY]) {
+        const badHpBattle = makeBattleView({
+          isBoss: true,
+          foes: [bossFront],
+          bossStage: { ...chargingBossStageBase, hp: nonFiniteHp },
+        });
+        const badHpRec = createCanvasRecorder();
+        access.renderBattleStage(badHpRec.ctx, badHpBattle, VIEWPORT.width, VIEWPORT.height, false);
+        expect(badHpRec.strokes.some((s) => s.strokeStyle === bossChargeHaloStroke)).toBe(false);
+        expect(badHpRec.saveDepth()).toBe(0);
+        expect(badHpRec.nonFinite).toEqual([]);
+      }
+
+      for (const badTime of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        access.reducedMotion = false;
+        access.reducedStimulus = false;
+        access.elapsedSec = badTime;
+        const badTimeRec = createCanvasRecorder();
+        access.renderBattleStage(badTimeRec.ctx, controlChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+        const haloStroke = badTimeRec.strokes.find((s) => s.strokeStyle === bossChargeHaloStroke);
+        expect(haloStroke).toBeDefined();
+        expect(Number.isFinite(haloStroke!.globalAlpha)).toBe(true);
+        expect(haloStroke!.globalAlpha).toBeGreaterThan(0);
+        expect(haloStroke!.globalAlpha).toBeLessThanOrEqual(1);
+        expect(badTimeRec.saveDepth()).toBe(0);
+        expect(badTimeRec.nonFinite).toEqual([]);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1c] composes finite baseAlpha=1 without NaN in drawBattleDuelingDais & renderBattleStage entrance plates when ctx.globalAlpha === undefined (even on non-stacking mocks)', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91028' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const bossChargeHaloStroke = withAlpha(PALETTE.dangerCoral, 0.14);
+      const bossFront = makeUnit({
+        instanceId: 'foe_boss_p1_1c',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 180,
+        maxHp: 220,
+      });
+      const chargingBattle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: {
+          archetypeId: 'f3_abyss' as const,
+          bossName: '渊蚀兽',
+          bossTitle: '渊蚀守坛',
+          clan: 'corrode' as const,
+          element: 'water' as const,
+          hp: 180,
+          maxHp: 220,
+          shield: 10,
+          phase: 2 as const,
+          maxPhases: 2 as const,
+          phaseTitle: '渊潮凝盾',
+          phaseThresholdsBp: [5000],
+          weakness: 0,
+          enrageStacks: 0,
+          effectiveHostility: 20,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            ultimateName: '渊潮覆坛',
+            element: 'water' as const,
+            remainingTurns: 1,
+            interruptLabel: '打断：击破护盾',
+            targetSummary: '全阵',
+            estimatedPower: 26,
+          },
+          intentSummary: null,
+        },
+      });
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.elapsedSec = 0.4;
+      const undefAlphaRec = createCanvasRecorder({
+        initialGlobalAlphaUndefined: true,
+        nonStackingSaveRestore: true,
+      });
+      const activeEntrance = {
+        active: true,
+        phase: 'settle',
+        allySlideX: 0,
+        allyBackSlideX: 0,
+        foeSlideX: 0,
+        foeBackSlideX: 0,
+        unitAlpha: 0.8,
+        plateAlpha: 0.65,
+        plateOffsetY: 6,
+      };
+      access.renderBattleStage(
+        undefAlphaRec.ctx,
+        chargingBattle,
+        VIEWPORT.width,
+        VIEWPORT.height,
+        false,
+        activeEntrance,
+        false,
+      );
+      const haloUndef = undefAlphaRec.strokes.find((s) => s.strokeStyle === bossChargeHaloStroke);
+      expect(haloUndef).toBeDefined();
+      expect(Number.isFinite(haloUndef!.globalAlpha)).toBe(true);
+      expect(undefAlphaRec.nonFinite).toEqual([]);
+      expect(undefAlphaRec.saveDepth()).toBe(0);
+      expect(undefAlphaRec.ctx.globalAlpha).toBe(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1a] guards drawBattleUnitWithPedestal against size <= 0, NaN, non-finite pos, and malformed unit/entry with zero draw ops & zero NaN', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91026' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const validUnit = makeUnit({
+        ...battle.allies[0]!,
+        shield: 18,
+      });
+
+      const invalidEntries: ReadonlyArray<unknown> = [
+        null,
+        undefined,
+        { unit: null, slotIndex: 0, pos: { x: 420, y: 312 }, size: 112, isFront: true },
+        { unit: 'bad-unit', slotIndex: 0, pos: { x: 420, y: 312 }, size: 112, isFront: true },
+        { unit: [], slotIndex: 0, pos: { x: 420, y: 312 }, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: null, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: Number.NaN, y: 312 }, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: Number.POSITIVE_INFINITY }, size: 112, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: 0, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: -32, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: Number.NaN, isFront: true },
+        { unit: validUnit, slotIndex: 0, pos: { x: 420, y: 312 }, size: Number.POSITIVE_INFINITY, isFront: true },
+      ];
+
+      for (const badEntry of invalidEntries) {
+        const rec = createCanvasRecorder();
+        expect(() => {
+          access.drawBattleUnitWithPedestal(
+            rec.ctx,
+            badEntry as Parameters<SceneAccess['drawBattleUnitWithPedestal']>[1],
+          );
+        }).not.toThrow();
+        expect(rec.fills).toHaveLength(0);
+        expect(rec.strokes).toHaveLength(0);
+        expect(rec.nonFinite).toEqual([]);
+        expect(rec.saveDepth()).toBe(0);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1b] composes finite baseAlpha=1 in drawBattleUnitWithPedestal across underlay aura, body & overlay aura when ctx.globalAlpha === undefined', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91029' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const shieldedUnit = makeUnit({
+        ...battle.allies[0]!,
+        shield: 18,
+      });
+
+      const undefAlphaRec = createCanvasRecorder({
+        initialGlobalAlphaUndefined: true,
+        nonStackingSaveRestore: true,
+      });
+      access.drawBattleUnitWithPedestal(undefAlphaRec.ctx, {
+        unit: shieldedUnit,
+        slotIndex: 0,
+        pos: { x: 420, y: 312 },
+        size: 112,
+        isFront: true,
+      });
+      expect(undefAlphaRec.nonFinite).toEqual([]);
+      expect(undefAlphaRec.saveDepth()).toBe(0);
+      expect(undefAlphaRec.fills.length).toBeGreaterThan(0);
+      expect(undefAlphaRec.strokes.length).toBeGreaterThan(0);
+      expect(undefAlphaRec.ctx.globalAlpha).toBe(1);
     } finally {
       scene.dispose();
     }

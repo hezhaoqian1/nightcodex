@@ -39,6 +39,7 @@ interface MinimalCanvasOptions {
   readonly omitQuadraticCurveTo?: boolean;
   readonly omitBezierCurveTo?: boolean;
   readonly omitRect?: boolean;
+  readonly omitStrokeRect?: boolean;
   readonly omitClip?: boolean;
   readonly throwOnSetLineDash?: boolean;
   readonly throwOnMethod?: 'stroke' | 'fill' | 'arc' | 'translate' | 'rotate';
@@ -161,11 +162,6 @@ function createMinimalCanvas(opts: MinimalCanvasOptions = {}): MinimalCanvasHand
       ops.push('fillRect');
       drawOps.push('fillRect');
     },
-    strokeRect(x: number, y: number, w: number, h: number): void {
-      checkFinite('strokeRect', [x, y, w, h]);
-      ops.push('strokeRect');
-      drawOps.push('strokeRect');
-    },
     createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient {
       checkFinite('createLinearGradient', [x0, y0, x1, y1]);
       return {
@@ -238,6 +234,13 @@ function createMinimalCanvas(opts: MinimalCanvasOptions = {}): MinimalCanvasHand
     raw.rect = (x: number, y: number, w: number, h: number): void => {
       checkFinite('rect', [x, y, w, h]);
       ops.push('rect');
+    };
+  }
+  if (!opts.omitStrokeRect) {
+    raw.strokeRect = (x: number, y: number, w: number, h: number): void => {
+      checkFinite('strokeRect', [x, y, w, h]);
+      ops.push('strokeRect');
+      drawOps.push('strokeRect');
     };
   }
   if (!opts.omitClip) {
@@ -527,6 +530,76 @@ describe('[P1-3] floorThemes.ts: ctx guards & rect-free minimal Canvas2D fallbac
         expect(rec.nonFinite).toEqual([]);
         expect(rec.drawOps.length).toBeGreaterThan(0);
       }
+    }
+  });
+
+  it('[P2-3] falls back cleanly via traceRectPath + stroke on 4F aqueduct iron-grate tiles when ctx.strokeRect is omitted, while preserving strokeRect when present', () => {
+    const theme4 = getFloorTheme(4);
+    const control = createMinimalCanvas();
+    const grateTiles: Array<{ readonly gx: number; readonly gy: number; readonly baselineStrokes: number }> = [];
+
+    for (let gy = 0; gy < 6; gy += 1) {
+      for (let gx = 0; gx < 6; gx += 1) {
+        control.reset();
+        drawThemedFloorSurface(control.ctx, theme4, gx, gy, gx * 48, gy * 48, 48, 'none');
+        const strokeRectCount = control.ops.filter((op) => op === 'strokeRect').length;
+        if (strokeRectCount > 0) {
+          grateTiles.push({
+            gx,
+            gy,
+            baselineStrokes: control.ops.filter((op) => op === 'stroke').length,
+          });
+        }
+      }
+    }
+
+    // Non-vacuous: Floor 4 must emit iron-grate tiles via strokeRect on standard Canvas2D
+    expect(grateTiles.length).toBeGreaterThan(0);
+
+    // (a) Omitting strokeRect (with rect present): falls back to beginPath -> traceRectPath(rect) -> stroke
+    const noStrokeRect = createMinimalCanvas({ omitStrokeRect: true });
+    // (b) Omitting BOTH strokeRect & rect: falls back to beginPath -> traceRectPath(moveTo/lineTo/closePath) -> stroke
+    const noStrokeOrRect = createMinimalCanvas({ omitStrokeRect: true, omitRect: true });
+
+    for (const tile of grateTiles) {
+      noStrokeRect.reset();
+      expect(() =>
+        drawThemedFloorSurface(
+          noStrokeRect.ctx,
+          theme4,
+          tile.gx,
+          tile.gy,
+          tile.gx * 48,
+          tile.gy * 48,
+          48,
+          'none',
+        ),
+      ).not.toThrow();
+      expect(noStrokeRect.getSaveDepth()).toBe(0);
+      expect(noStrokeRect.nonFinite).toEqual([]);
+      expect(noStrokeRect.ops).not.toContain('strokeRect');
+      expect(noStrokeRect.ops).toContain('rect');
+      expect(noStrokeRect.ops.filter((op) => op === 'stroke').length).toBe(tile.baselineStrokes + 1);
+
+      noStrokeOrRect.reset();
+      expect(() =>
+        drawThemedFloorSurface(
+          noStrokeOrRect.ctx,
+          theme4,
+          tile.gx,
+          tile.gy,
+          tile.gx * 48,
+          tile.gy * 48,
+          48,
+          'none',
+        ),
+      ).not.toThrow();
+      expect(noStrokeOrRect.getSaveDepth()).toBe(0);
+      expect(noStrokeOrRect.nonFinite).toEqual([]);
+      expect(noStrokeOrRect.ops).not.toContain('strokeRect');
+      expect(noStrokeOrRect.ops).not.toContain('rect');
+      expect(noStrokeOrRect.ops).toContain('closePath');
+      expect(noStrokeOrRect.ops.filter((op) => op === 'stroke').length).toBe(tile.baselineStrokes + 1);
     }
   });
 });

@@ -10,6 +10,7 @@ import {
   type CdpPage,
 } from './cdp';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   aggregateProbeTelemetry,
   beginBattleEntry,
   collectProbeTelemetrySegment,
@@ -311,6 +312,21 @@ export interface MidRunReloadHookResult {
   readonly passed: boolean;
   readonly errors: readonly string[];
   readonly resumedDom: DomSnapshot | null;
+  readonly reloadPausedMs?: number;
+}
+
+export function resolveReloadPausedMs(
+  hookReloadPausedMs: number | undefined,
+  fallbackElapsedMs: number,
+): number {
+  if (
+    typeof hookReloadPausedMs === 'number' &&
+    Number.isFinite(hookReloadPausedMs) &&
+    hookReloadPausedMs >= 0
+  ) {
+    return hookReloadPausedMs;
+  }
+  return Number.isFinite(fallbackElapsedMs) ? Math.max(0, fallbackElapsedMs) : 0;
 }
 
 export interface PlayRunOnPageOptions {
@@ -357,9 +373,9 @@ export function computeBaseCampRevealTimeoutMs(
   const safeCards = Number.isFinite(totalHarvestCards) && totalHarvestCards > 0
     ? Math.floor(totalHarvestCards)
     : 0;
-  // BaseCampOverlay staggers harvest cards linearly at 260ms/card + post-flip unlock ding delay.
-  // Scale reveal wait budget proportionally (320ms/card + 2000ms headroom) so 20-30+ card 5F runs
-  // never prematurely time out mid-reveal.
+  // `baseCampOverlay.ts` now compresses >6 harvest cards into a fixed 1600ms/1820ms reveal window,
+  // while keeping the generous linear fallback margin (320ms/card + 2000ms headroom) so slow
+  // machines and legacy mock tests that stagger cards linearly never prematurely time out mid-reveal.
   return Math.max(safeBase, safeCards * 320 + 2000);
 }
 
@@ -831,7 +847,9 @@ export function validateBattleEntries(
         Number.isFinite(entry.segmentMedianMs) &&
         entry.segmentMedianMs > 0;
       const hasOwnEntryMedian =
-        Number.isFinite(entry.medianMs) && entry.medianMs > 0 && entry.frameCount > 0;
+        Number.isFinite(entry.medianMs) &&
+        entry.medianMs > 0 &&
+        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
       const entryMedianMs = hasSegmentMedian
         ? entry.segmentMedianMs!
         : runMedianMs > 0
@@ -867,7 +885,7 @@ export function validateBattleEntries(
       if (Number.isFinite(entryMedianMs) && entryMedianMs > 0) {
         presetMedianSamples[run.motion].push(entryMedianMs);
       }
-      if (hasOwnEntryMedian && entry.frameCount >= 1) {
+      if (hasOwnEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
         presetMedianSamples[run.motion].push(entry.medianMs);
       }
       const baselineMedianMs = hasSegmentMedian ? entry.segmentMedianMs! : runMedianMs;
@@ -875,7 +893,7 @@ export function validateBattleEntries(
         hasOwnEntryMedian &&
         Number.isFinite(baselineMedianMs) &&
         baselineMedianMs > 0 &&
-        entry.frameCount >= 1
+        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ
       ) {
         const ownHz = effectiveHzFromMedianMs(entry.medianMs);
         const baselineHz = effectiveHzFromMedianMs(baselineMedianMs);
@@ -1551,16 +1569,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
-    if (settleBeforeMs > 0) {
-      await sleep(settleBeforeMs);
-    }
     const shotStart = Date.now();
     const outPath = await captureTaggedScreenshot(
       page,
       options.screenshotsDir,
       options.runLabel,
       tag,
-      0,
+      settleBeforeMs,
     );
     screenshotPausedMs += Math.max(0, Date.now() - shotStart);
     if (outPath !== null) {
@@ -1775,7 +1790,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       actionsTaken,
       capturePreReloadSegment,
     });
-    reloadPausedMs += Math.max(0, Date.now() - reloadStart);
+    reloadPausedMs += resolveReloadPausedMs(hookResult.reloadPausedMs, Date.now() - reloadStart);
     battleCadence.reset();
     cachedStartupRafPeriodMs = null;
     if (!capturedPreReload) {

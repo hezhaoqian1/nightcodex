@@ -2163,6 +2163,10 @@ export function hashMinimapCells(
       return h >>> 0;
     }
   }
+  // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
+  // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
+  // packs both coordinates losslessly into one 32-bit FNV-1a mix.
+  const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (
@@ -2188,19 +2192,24 @@ export function hashMinimapCells(
       ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
-    const xLo = c.x | 0;
-    const yLo = c.y | 0;
-    h ^= xLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.x !== xLo) {
-      h ^= Math.floor(c.x / 0x100000000) | 0;
+    if (bounded16) {
+      h ^= (c.x << 16) | c.y;
       h = Math.imul(h, 0x01000193);
-    }
-    h ^= yLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.y !== yLo) {
-      h ^= Math.floor(c.y / 0x100000000) | 0;
+    } else {
+      const xLo = c.x | 0;
+      const yLo = c.y | 0;
+      h ^= xLo;
       h = Math.imul(h, 0x01000193);
+      if (c.x !== xLo) {
+        h ^= Math.floor(c.x / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
+      h ^= yLo;
+      h = Math.imul(h, 0x01000193);
+      if (c.y !== yLo) {
+        h ^= Math.floor(c.y / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
     }
     h ^= flags;
     h = Math.imul(h, 0x01000193);
@@ -2724,48 +2733,12 @@ export function mountHud(
 
   const MAX_OTHER_DIALOG_SCAN_DEPTH = 8;
   const MAX_OTHER_DIALOG_SCAN_NODES = 64;
-  let dialogScanBudgetRemaining = 0;
-
-  function hasVisibleDialogInBranch(node: unknown, maxDepth: number): boolean {
-    if (dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    if (node === null || node === undefined || typeof node !== 'object') {
-      return false;
-    }
-    if (node === root || node === relicToastLayer || node === mixerPopover) {
-      return false;
-    }
-    dialogScanBudgetRemaining -= 1;
-    if (isNodeSelfHidden(node)) {
-      return false;
-    }
-    const candidate = node as {
-      getAttribute?: unknown;
-      children?: unknown;
-    };
-    if (
-      typeof candidate.getAttribute === 'function' &&
-      (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
-    ) {
-      return true;
-    }
-    if (maxDepth <= 0 || dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    const branchChildren = candidate.children;
-    if (isIndexableCollection(branchChildren)) {
-      for (let i = 0; i < branchChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          return false;
-        }
-        if (hasVisibleDialogInBranch(branchChildren[i], maxDepth - 1)) {
-          return true;
-        }
-      }
-    }
-    return false;
+  interface DialogScanBranch {
+    readonly nodes: unknown[];
+    readonly depths: number[];
+    head: number;
   }
+  const dialogScanBranches: DialogScanBranch[] = [];
 
   function isDialogElementHidden(el: HTMLElement): boolean {
     if (isNodeSelfHidden(el)) {
@@ -2795,20 +2768,107 @@ export function mountHud(
   function hasOtherVisibleDialog(): boolean {
     const containerChildren = (container as { children?: unknown }).children;
     if (isIndexableCollection(containerChildren) && containerChildren.length > 0) {
-      dialogScanBudgetRemaining = MAX_OTHER_DIALOG_SCAN_NODES;
-      for (let i = 0; i < containerChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          break;
+      let activeBranchCount = 0;
+      try {
+        for (
+          let i = 0;
+          i < containerChildren.length && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
+          i += 1
+        ) {
+          const child = containerChildren[i];
+          if (
+            child === null ||
+            child === undefined ||
+            typeof child !== 'object' ||
+            child === root ||
+            child === relicToastLayer ||
+            child === mixerPopover
+          ) {
+            continue;
+          }
+          let branch = dialogScanBranches[activeBranchCount];
+          if (branch === undefined) {
+            branch = { nodes: [], depths: [], head: 0 };
+            dialogScanBranches[activeBranchCount] = branch;
+          } else {
+            branch.nodes.length = 0;
+            branch.depths.length = 0;
+            branch.head = 0;
+          }
+          branch.nodes.push(child);
+          branch.depths.push(0);
+          activeBranchCount += 1;
         }
-        const child = containerChildren[i];
-        if (child === root || child === relicToastLayer || child === mixerPopover) {
-          continue;
+        if (activeBranchCount === 0) {
+          return false;
         }
-        if (hasVisibleDialogInBranch(child, MAX_OTHER_DIALOG_SCAN_DEPTH)) {
-          return true;
+        let remaining = MAX_OTHER_DIALOG_SCAN_NODES;
+        let hasActiveBranch = true;
+        while (remaining > 0 && hasActiveBranch) {
+          hasActiveBranch = false;
+          for (let b = 0; b < activeBranchCount && remaining > 0; b += 1) {
+            const branch = dialogScanBranches[b]!;
+            if (branch.head >= branch.nodes.length) {
+              continue;
+            }
+            const node = branch.nodes[branch.head];
+            const depth = branch.depths[branch.head]!;
+            branch.nodes[branch.head] = undefined;
+            branch.head += 1;
+            remaining -= 1;
+
+            if (!isNodeSelfHidden(node)) {
+              const candidate = node as {
+                getAttribute?: unknown;
+                children?: unknown;
+              };
+              if (
+                typeof candidate.getAttribute === 'function' &&
+                (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
+              ) {
+                return true;
+              }
+              if (
+                depth < MAX_OTHER_DIALOG_SCAN_DEPTH &&
+                branch.nodes.length - branch.head < remaining
+              ) {
+                const branchChildren = candidate.children;
+                if (isIndexableCollection(branchChildren)) {
+                  for (
+                    let c = 0;
+                    c < branchChildren.length && branch.nodes.length - branch.head < remaining;
+                    c += 1
+                  ) {
+                    const childNode = branchChildren[c];
+                    if (
+                      childNode !== null &&
+                      childNode !== undefined &&
+                      typeof childNode === 'object' &&
+                      childNode !== root &&
+                      childNode !== relicToastLayer &&
+                      childNode !== mixerPopover
+                    ) {
+                      branch.nodes.push(childNode);
+                      branch.depths.push(depth + 1);
+                    }
+                  }
+                }
+              }
+            }
+            if (branch.head < branch.nodes.length) {
+              hasActiveBranch = true;
+            }
+          }
+        }
+        return false;
+      } finally {
+        for (let b = 0; b < activeBranchCount; b += 1) {
+          const branch = dialogScanBranches[b]!;
+          branch.nodes.length = 0;
+          branch.depths.length = 0;
+          branch.head = 0;
         }
       }
-      return false;
     }
     if (typeof container.querySelectorAll !== 'function') {
       return false;
@@ -2834,6 +2894,9 @@ export function mountHud(
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
     syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
+    if (!nextOpen) {
+      handlers?.onCommitAudioPreferences?.();
+    }
     if (opts?.playSound === true) {
       handlers?.onUiSound?.('focus');
     }
@@ -5557,12 +5620,16 @@ export function mountHud(
   };
 
   const onMuteClick = (): void => {
-    muteBtn.blur();
+    if (typeof muteBtn.blur === 'function') {
+      muteBtn.blur();
+    }
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
-    mixerToggleBtn.blur();
+    if (typeof mixerToggleBtn.blur === 'function') {
+      mixerToggleBtn.blur();
+    }
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
@@ -5571,7 +5638,9 @@ export function mountHud(
   };
 
   const onMixerCloseClick = (): void => {
-    mixerCloseBtn.blur();
+    if (typeof mixerCloseBtn.blur === 'function') {
+      mixerCloseBtn.blur();
+    }
     setMixerOpen(false, { playSound: true, restoreFocus: true });
   };
 
@@ -5603,6 +5672,7 @@ export function mountHud(
   };
 
   const onMixerSliderChange = (): void => {
+    handlers?.onCommitAudioPreferences?.();
     handlers?.onUiSound?.('focus');
   };
 
@@ -5852,8 +5922,14 @@ export function mountHud(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const mixerInteractive = mixerOpen && !hasOtherVisibleDialog();
-    if (mixerInteractive && event.key === 'Tab') {
+    let cachedOtherDialogOpen: boolean | null = null;
+    const isOtherDialogOpen = (): boolean => {
+      if (cachedOtherDialogOpen === null) {
+        cachedOtherDialogOpen = hasOtherVisibleDialog();
+      }
+      return cachedOtherDialogOpen;
+    };
+    if (mixerOpen && event.key === 'Tab' && !isOtherDialogOpen()) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -5890,7 +5966,8 @@ export function mountHud(
     if (event.repeat) {
       return;
     }
-    if (mixerInteractive) {
+    const keyLower = event.key.toLowerCase();
+    if (mixerOpen && (event.key === 'Escape' || keyLower === 'm') && !isOtherDialogOpen()) {
       const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
       if (
         event.key === 'Escape' &&
@@ -5904,7 +5981,7 @@ export function mountHud(
       }
       if (
         (targetInMixer || !isEditableEventTarget(event.target)) &&
-        event.key.toLowerCase() === 'm'
+        keyLower === 'm'
       ) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -5955,14 +6032,19 @@ export function mountHud(
       return;
     }
 
-    const keyLower = event.key.toLowerCase();
     if (keyLower === 'c') {
+      if (isOtherDialogOpen()) {
+        return;
+      }
       event.preventDefault();
       if (mixerOpen) {
         setMixerOpen(false);
       }
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
+      if (isOtherDialogOpen()) {
+        return;
+      }
       event.preventDefault();
       handlers?.onToggleMute?.();
     }

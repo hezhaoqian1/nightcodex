@@ -47,6 +47,7 @@ import {
   type PlaythroughSummary,
 } from './playthrough';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   beginWalkSession,
   collectProbeTelemetry,
   endWalkSession,
@@ -924,7 +925,10 @@ export function hasConstituentLowHz(
     const segHz =
       entry.segmentEffectiveHz ??
       (entry.segmentMedianMs !== undefined ? effectiveHzFromMedianMs(entry.segmentMedianMs) : 0);
-    const ownHz = effectiveHzFromMedianMs(entry.medianMs);
+    const ownHz =
+      entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ
+        ? effectiveHzFromMedianMs(entry.medianMs)
+        : 0;
     if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {
       return true;
     }
@@ -1072,7 +1076,7 @@ export function collectSuiteHzSamples(
       samples.push({ label: r.runLabel, effectiveHz: r.framePacing.effectiveHz });
     }
     for (const entry of r.battleEntries ?? []) {
-      if (entry.frameCount >= 1) {
+      if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
         const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}`,

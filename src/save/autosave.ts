@@ -121,7 +121,7 @@ export const CRITICAL_AUTOSAVE_INPUT_TYPES: readonly Input['type'][] = Object.fr
   'choose_elite_trial',
 ]);
 
-export const CRITICAL_AUTOSAVE_EVENT_TYPES: readonly string[] = Object.freeze([
+export const CRITICAL_AUTOSAVE_EVENT_TYPES: readonly SimEvent['type'][] = Object.freeze([
   'shrine_claimed',
   'sanctuary_entered',
   'sanctuary_resolved',
@@ -137,10 +137,9 @@ export const CRITICAL_AUTOSAVE_EVENT_TYPES: readonly string[] = Object.freeze([
   'floor_descended',
   'pact_resolved',
   'boss_defeated',
-  'relic_gained',
 ]);
 
-export const SECRET_ROOM_AUTOSAVE_EVENT_TYPES: readonly string[] = Object.freeze([
+export const SECRET_ROOM_AUTOSAVE_EVENT_TYPES: readonly SimEvent['type'][] = Object.freeze([
   'secret_room_revealed',
   'secret_room_claimed',
 ]);

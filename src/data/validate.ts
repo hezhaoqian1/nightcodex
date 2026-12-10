@@ -169,8 +169,28 @@ function safeDisplay(value: unknown): string {
   }
 }
 
+function isSparseArray(arr: readonly unknown[]): boolean {
+  const len = arr.length;
+  if (len === 0) {
+    return false;
+  }
+  const keys = Object.keys(arr);
+  if (keys.length < len) {
+    return true;
+  }
+  // ES OrdinaryOwnPropertyKeys orders all integer array indices (< 2^32 - 1) first in ascending numeric
+  // order before expando keys. Since keys.length >= len here, this loop is O(populated keys) and also
+  // catches sparse arrays padded with expando properties.
+  for (let i = 0; i < len; i += 1) {
+    if (keys[i] !== String(i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasOnlyNonEmptyStrings(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0) {
+  if (!Array.isArray(value) || value.length === 0 || isSparseArray(value)) {
     return false;
   }
   for (let k = 0; k < value.length; k += 1) {
@@ -305,35 +325,75 @@ function scanStringsRecursively(
       if (Array.isArray(value)) {
         // Iterate only populated own keys via Object.keys to avoid O(array.length) sparse-array CPU DoS.
         // Push in reverse order so DFS traversal preserves left-to-right ordering.
-        const keys = Object.keys(value);
+        let keys: string[];
+        try {
+          keys = Object.keys(value);
+        } catch {
+          addError('INVALID_ENTRY', path, `Failed to enumerate array keys at ${path}.`);
+          continue;
+        }
         for (let k = keys.length - 1; k >= 0; k -= 1) {
           const key = keys[k]!;
-          const elem: unknown = Reflect.get(value, key);
           const nextPath = ARRAY_INDEX_KEY_RE.test(key)
             ? `${path}[${key}]`
             : path.length > 0
               ? `${path}.${key}`
               : key;
+          let elem: unknown;
+          try {
+            elem = Reflect.get(value, key);
+          } catch {
+            addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
+            continue;
+          }
           stack.push({ value: elem, path: nextPath });
         }
         continue;
       }
-      const entries = Object.entries(value);
-      for (let k = entries.length - 1; k >= 0; k -= 1) {
-        const [key, entry] = entries[k]!;
+      let keys: string[];
+      try {
+        keys = Object.keys(value);
+      } catch {
+        addError('INVALID_ENTRY', path, `Failed to enumerate object keys at ${path}.`);
+        continue;
+      }
+      for (let k = keys.length - 1; k >= 0; k -= 1) {
+        const key = keys[k]!;
         const nextPath = path.length > 0 ? `${path}.${key}` : key;
+        let entry: unknown;
+        try {
+          entry = Reflect.get(value, key);
+        } catch {
+          addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
+          continue;
+        }
         stack.push({ value: entry, path: nextPath });
       }
     }
   }
 }
 
+const MAX_SKILL_POWER = 10_000;
+const MAX_SKILL_HITS = 20;
+const MAX_LEVEL_SCALE = 100;
+const MAX_RELIC_MODIFIER_ABS = 10_000;
+const MAX_AFFIX_STAT_MOD_ABS = 10_000;
+const MAX_AFFIX_STAT_PCT_ABS = 100;
+const MAX_REWARD_RELIC_CHOICES = 20;
+
+const UNSUPPORTED_RELIC_DRAWBACK_TYPES: ReadonlySet<string> = new Set([
+  'clan_status_bonus',
+  'start_shield',
+  'start_charge',
+  'weakness_on_break',
+]);
+
 function isPositiveFinite(n: number): boolean {
   return typeof n === 'number' && Number.isFinite(n) && n > 0;
 }
 
 function isPositiveInteger(n: number): boolean {
-  return Number.isInteger(n) && n > 0;
+  return Number.isSafeInteger(n) && n > 0;
 }
 
 function validateRelicModifier(
@@ -368,11 +428,17 @@ function validateRelicModifier(
     return;
   }
 
-  if (RELIC_INTEGER_MODIFIER_TYPES.has(mod.type) && !Number.isInteger(mod.value)) {
+  if (RELIC_INTEGER_MODIFIER_TYPES.has(mod.type) && !Number.isSafeInteger(mod.value)) {
     addError(
       'INVALID_RELIC_MODIFIER_VALUE',
       `${path}.${role}.value`,
-      `Relic ${role} "${mod.type}" value must be an integer (got ${safeDisplay(mod.value)}).`,
+      `Relic ${role} "${mod.type}" value must be a safe integer (got ${safeDisplay(mod.value)}).`,
+    );
+  } else if (Math.abs(mod.value) > MAX_RELIC_MODIFIER_ABS) {
+    addError(
+      'INVALID_RELIC_MODIFIER_VALUE',
+      `${path}.${role}.value`,
+      `Relic ${role} "${mod.type}" magnitude must be <= ${String(MAX_RELIC_MODIFIER_ABS)} (got ${safeDisplay(mod.value)}).`,
     );
   }
 
@@ -426,11 +492,11 @@ function validateRelicModifier(
       `Relic benefit "clan_status_bonus" requires an explicit statusId to prevent sim/content-pack wildcard divergence.`,
     );
   }
-  if (mod.type === 'clan_status_bonus' && role === 'drawback') {
+  if (role === 'drawback' && UNSUPPORTED_RELIC_DRAWBACK_TYPES.has(mod.type)) {
     addError(
       'UNSUPPORTED_RELIC_DRAWBACK',
       `${path}.${role}`,
-      `Relic drawback "clan_status_bonus" is disallowed because sim.ts and content-pack.ts diverge semantically.`,
+      `Relic drawback "${mod.type}" is disallowed because sim.ts and content-pack.ts diverge semantically.`,
     );
   }
   const allowedScopes =
@@ -490,6 +556,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_ENTRY', name, `Dataset.${name} must be an array.`);
       return [];
     }
+    if (isSparseArray(value)) {
+      addError('INVALID_ENTRY', name, `Sparse array is not allowed at ${name}.`);
+      return [];
+    }
     return value;
   };
   const skills = readCollection('skills', dataset.skills);
@@ -543,7 +613,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const skillIdLabel = safeDisplay(skill.id);
     registerId('skills', skillIdSet, skill.id, `${basePath}.id`);
-    if (typeof skill.id === 'string' && !skillMap.has(skill.id)) {
+    if (typeof skill.id === 'string' && skill.id.trim().length > 0 && !skillMap.has(skill.id)) {
       skillMap.set(skill.id, skill);
     }
 
@@ -580,11 +650,14 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (!hasOnlyNonEmptyStrings(skill.tags)) {
       addError('MISSING_SKILL_TAGS', `${basePath}.tags`, `Skill "${skillIdLabel}" must have >= 1 non-empty tags.`);
     }
-    if (skill.chargeGain !== undefined && (!Number.isInteger(skill.chargeGain) || skill.chargeGain < 0)) {
+    if (
+      skill.chargeGain !== undefined &&
+      (!Number.isSafeInteger(skill.chargeGain) || skill.chargeGain < 0 || skill.chargeGain > MAX_SKILL_HITS)
+    ) {
       addError(
         'INVALID_CHARGE_GAIN',
         `${basePath}.chargeGain`,
-        `Skill "${skillIdLabel}" chargeGain must be a non-negative integer, got ${safeDisplay(skill.chargeGain)}.`,
+        `Skill "${skillIdLabel}" chargeGain must be an integer in [0, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.chargeGain)}.`,
       );
     }
 
@@ -605,20 +678,20 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           }
           break;
         case 'charge':
-          if (!Number.isInteger(skill.cost.value) || skill.cost.value < 1) {
+          if (!Number.isSafeInteger(skill.cost.value) || skill.cost.value < 1 || skill.cost.value > MAX_SKILL_HITS) {
             addError(
               'INVALID_CHARGE_COST',
               `${basePath}.cost.value`,
-              `Skill "${skillIdLabel}" charge cost must be an integer >= 1, got ${safeDisplay(skill.cost.value)}.`,
+              `Skill "${skillIdLabel}" charge cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.cost.value)}.`,
             );
           }
           break;
         case 'cooldown':
-          if (!Number.isInteger(skill.cost.value) || skill.cost.value < 1) {
+          if (!Number.isSafeInteger(skill.cost.value) || skill.cost.value < 1 || skill.cost.value > MAX_SKILL_HITS) {
             addError(
               'INVALID_COOLDOWN_COST',
               `${basePath}.cost.value`,
-              `Skill "${skillIdLabel}" cooldown cost must be an integer >= 1, got ${safeDisplay(skill.cost.value)}.`,
+              `Skill "${skillIdLabel}" cooldown cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.cost.value)}.`,
             );
           }
           break;
@@ -630,11 +703,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
               `Skill "${skillIdLabel}" stacks cost has invalid statusId "${safeDisplay(skill.cost.statusId)}".`,
             );
           }
-          if (!Number.isInteger(skill.cost.value) || skill.cost.value < 1) {
+          if (!Number.isSafeInteger(skill.cost.value) || skill.cost.value < 1 || skill.cost.value > MAX_SKILL_HITS) {
             addError(
               'INVALID_STACKS_COST',
               `${basePath}.cost.value`,
-              `Skill "${skillIdLabel}" stacks cost must be an integer >= 1, got ${safeDisplay(skill.cost.value)}.`,
+              `Skill "${skillIdLabel}" stacks cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.cost.value)}.`,
             );
           }
           if (!DETONATE_FROM_SET.has(skill.cost.from)) {
@@ -659,6 +732,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('EMPTY_SKILL_EFFECTS', `${basePath}.effects`, `Skill "${skillIdLabel}" must define at least 1 effect.`);
       continue;
     }
+    if (isSparseArray(skill.effects)) {
+      addError('INVALID_ENTRY', `${basePath}.effects`, `Sparse array is not allowed at ${basePath}.effects.`);
+      continue;
+    }
 
     for (const [j, eff] of skill.effects.entries()) {
       const effPath = `${basePath}.effects[${j}]`;
@@ -680,18 +757,24 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           `Effect "${eff.kind}" requires positive integer power.`,
         );
       }
-      if (eff.power !== undefined && (!Number.isInteger(eff.power) || eff.power < 1)) {
+      if (
+        eff.power !== undefined &&
+        (!Number.isSafeInteger(eff.power) || eff.power < 1 || eff.power > MAX_SKILL_POWER)
+      ) {
         addError(
           'INVALID_EFFECT_POWER',
           `${effPath}.power`,
-          `Effect power must be an integer >= 1, got ${safeDisplay(eff.power)}.`,
+          `Effect power must be an integer in [1, ${String(MAX_SKILL_POWER)}], got ${safeDisplay(eff.power)}.`,
         );
       }
-      if (eff.hits !== undefined && (!Number.isInteger(eff.hits) || eff.hits < 1)) {
+      if (
+        eff.hits !== undefined &&
+        (!Number.isSafeInteger(eff.hits) || eff.hits < 1 || eff.hits > MAX_SKILL_HITS)
+      ) {
         addError(
           'INVALID_EFFECT_HITS',
           `${effPath}.hits`,
-          `Effect hits must be an integer >= 1, got ${safeDisplay(eff.hits)}.`,
+          `Effect hits must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(eff.hits)}.`,
         );
       }
       if (eff.pierceShield !== undefined && typeof eff.pierceShield !== 'boolean') {
@@ -714,22 +797,28 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       if (eff.kind === 'calm_hostility') {
         if (
           eff.hostilityDelta === undefined ||
-          !Number.isInteger(eff.hostilityDelta) ||
-          eff.hostilityDelta >= 0
+          !Number.isSafeInteger(eff.hostilityDelta) ||
+          eff.hostilityDelta >= 0 ||
+          eff.hostilityDelta < -MAX_SKILL_POWER
         ) {
           addError(
             'INVALID_HOSTILITY_DELTA',
             `${effPath}.hostilityDelta`,
-            `calm_hostility effect requires integer hostilityDelta < 0, got ${safeDisplay(eff.hostilityDelta)}.`,
+            `calm_hostility effect requires integer hostilityDelta in [${String(-MAX_SKILL_POWER)}, -1], got ${safeDisplay(eff.hostilityDelta)}.`,
           );
         }
       }
       if (eff.kind === 'gain_charge') {
-        if (eff.chargeGain === undefined || !Number.isInteger(eff.chargeGain) || eff.chargeGain < 1) {
+        if (
+          eff.chargeGain === undefined ||
+          !Number.isSafeInteger(eff.chargeGain) ||
+          eff.chargeGain < 1 ||
+          eff.chargeGain > MAX_SKILL_HITS
+        ) {
           addError(
             'INVALID_CHARGE_GAIN',
             `${effPath}.chargeGain`,
-            `gain_charge effect requires integer chargeGain >= 1, got ${safeDisplay(eff.chargeGain)}.`,
+            `gain_charge effect requires integer chargeGain in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(eff.chargeGain)}.`,
           );
         }
       }
@@ -740,8 +829,16 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           if (!STATUS_SET.has(eff.status.statusId)) {
             addError('INVALID_STATUS', `${effPath}.status.statusId`, `Invalid status "${safeDisplay(eff.status.statusId)}".`);
           }
-          if (!Number.isInteger(eff.status.stacks) || eff.status.stacks < 1) {
-            addError('INVALID_STATUS_STACKS', `${effPath}.status.stacks`, `Status stacks must be an integer >= 1.`);
+          if (
+            !Number.isSafeInteger(eff.status.stacks) ||
+            eff.status.stacks < 1 ||
+            eff.status.stacks > MAX_SKILL_HITS
+          ) {
+            addError(
+              'INVALID_STATUS_STACKS',
+              `${effPath}.status.stacks`,
+              `Status stacks must be an integer in [1, ${String(MAX_SKILL_HITS)}].`,
+            );
           }
           if (!STATUS_TARGET_SET.has(eff.status.target)) {
             addError('INVALID_STATUS_TARGET', `${effPath}.status.target`, `Invalid status target "${safeDisplay(eff.status.target)}".`);
@@ -759,11 +856,15 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
               `Invalid detonate status "${safeDisplay(eff.detonate.statusId)}".`,
             );
           }
-          if (!Number.isInteger(eff.detonate.powerPerStack) || eff.detonate.powerPerStack < 1) {
+          if (
+            !Number.isSafeInteger(eff.detonate.powerPerStack) ||
+            eff.detonate.powerPerStack < 1 ||
+            eff.detonate.powerPerStack > MAX_SKILL_POWER
+          ) {
             addError(
               'INVALID_DETONATE_POWER',
               `${effPath}.detonate.powerPerStack`,
-              `Detonate powerPerStack must be an integer >= 1, got ${safeDisplay(eff.detonate.powerPerStack)}.`,
+              `Detonate powerPerStack must be an integer in [1, ${String(MAX_SKILL_POWER)}], got ${safeDisplay(eff.detonate.powerPerStack)}.`,
             );
           }
           if (
@@ -797,7 +898,12 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const spIdLabel = safeDisplay(sp.id);
     registerId('species', speciesIdSet, sp.id, `${basePath}.id`);
-    if (typeof sp.id === 'string' && RARITY_SET.has(sp.rarity) && !speciesRarityById.has(sp.id)) {
+    if (
+      typeof sp.id === 'string' &&
+      sp.id.trim().length > 0 &&
+      RARITY_SET.has(sp.rarity) &&
+      !speciesRarityById.has(sp.id)
+    ) {
       speciesRarityById.set(sp.id, sp.rarity);
     }
 
@@ -914,11 +1020,14 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       }
     }
 
-    if (sp.startingShield !== undefined && (!Number.isInteger(sp.startingShield) || sp.startingShield < 0)) {
+    if (
+      sp.startingShield !== undefined &&
+      (!Number.isSafeInteger(sp.startingShield) || sp.startingShield < 0 || sp.startingShield > MAX_SKILL_POWER)
+    ) {
       addError(
         'INVALID_STARTING_SHIELD',
         `${basePath}.startingShield`,
-        `Species "${spIdLabel}" startingShield must be an integer >= 0, got ${safeDisplay(sp.startingShield)}.`,
+        `Species "${spIdLabel}" startingShield must be an integer in [0, ${String(MAX_SKILL_POWER)}], got ${safeDisplay(sp.startingShield)}.`,
       );
     }
 
@@ -946,9 +1055,15 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         }
         if (
           sp.bondCondition.type === 'min_weakness' &&
-          (!Number.isInteger(sp.bondCondition.stacks) || sp.bondCondition.stacks < 1)
+          (!Number.isSafeInteger(sp.bondCondition.stacks) ||
+            sp.bondCondition.stacks < 1 ||
+            sp.bondCondition.stacks > MAX_SKILL_HITS)
         ) {
-          addError('INVALID_BOND_CONDITION', `${basePath}.bondCondition.stacks`, `min_weakness stacks must be an integer >= 1.`);
+          addError(
+            'INVALID_BOND_CONDITION',
+            `${basePath}.bondCondition.stacks`,
+            `min_weakness stacks must be an integer in [1, ${String(MAX_SKILL_HITS)}].`,
+          );
         }
         if (
           sp.bondCondition.type === 'hp_below_pct' &&
@@ -978,6 +1093,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
 
     // Validate species skill references and anti-deadlock invariant
     const skillIdsArr = Array.isArray(sp.skillIds) ? sp.skillIds : null;
+    const skillIdsSparse = skillIdsArr !== null && isSparseArray(skillIdsArr);
+    if (skillIdsSparse) {
+      addError('INVALID_ENTRY', `${basePath}.skillIds`, `Sparse array is not allowed at ${basePath}.skillIds.`);
+    }
     if (skillIdsArr === null || skillIdsArr.length !== 3) {
       addError(
         'INVALID_SKILL_COUNT',
@@ -989,7 +1108,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     let hasZeroCostActive = false;
     let activeSkillCount = 0;
 
-    for (const [s, skillId] of (skillIdsArr ?? []).entries()) {
+    for (const [s, skillId] of (skillIdsSparse ? [] : (skillIdsArr ?? [])).entries()) {
       const skillRefLabel = safeDisplay(skillId);
       if (localSkills.has(skillId)) {
         addError(
@@ -1152,11 +1271,14 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           );
           continue;
         }
-        if (val !== undefined && (typeof val !== 'number' || !Number.isInteger(val))) {
+        if (
+          val !== undefined &&
+          (typeof val !== 'number' || !Number.isSafeInteger(val) || Math.abs(val) > MAX_AFFIX_STAT_MOD_ABS)
+        ) {
           addError(
             'INVALID_AFFIX_STAT_MOD',
             `${basePath}.statMods.${statKey}`,
-            `Affix "${affixIdLabel}" statMods.${statKey} must be an integer, got ${safeDisplay(val)}.`,
+            `Affix "${affixIdLabel}" statMods.${statKey} must be an integer within [-${String(MAX_AFFIX_STAT_MOD_ABS)}, ${String(MAX_AFFIX_STAT_MOD_ABS)}], got ${safeDisplay(val)}.`,
           );
         }
       }
@@ -1174,11 +1296,14 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
             );
             continue;
           }
-          if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val))) {
+          if (
+            val !== undefined &&
+            (typeof val !== 'number' || !Number.isFinite(val) || Math.abs(val) > MAX_AFFIX_STAT_PCT_ABS)
+          ) {
             addError(
               'INVALID_AFFIX_STAT_MOD',
               `${basePath}.statPctMods.${statKey}`,
-              `Affix "${affixIdLabel}" statPctMods.${statKey} must be a finite number, got ${safeDisplay(val)}.`,
+              `Affix "${affixIdLabel}" statPctMods.${statKey} must be a finite number within [-${String(MAX_AFFIX_STAT_PCT_ABS)}, ${String(MAX_AFFIX_STAT_PCT_ABS)}], got ${safeDisplay(val)}.`,
             );
           }
         }
@@ -1269,15 +1394,23 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Encounter "${encIdLabel}" allowEvade must be a boolean, got ${safeDisplay(enc.allowEvade)}.`,
       );
     }
-    if (!Number.isInteger(enc.rewardRelicChoices) || enc.rewardRelicChoices < 0) {
+    if (
+      !Number.isSafeInteger(enc.rewardRelicChoices) ||
+      enc.rewardRelicChoices < 0 ||
+      enc.rewardRelicChoices > MAX_REWARD_RELIC_CHOICES
+    ) {
       addError(
         'INVALID_REWARD_CHOICES',
         `${basePath}.rewardRelicChoices`,
-        `Encounter "${encIdLabel}" rewardRelicChoices must be an integer >= 0, got ${safeDisplay(enc.rewardRelicChoices)}.`,
+        `Encounter "${encIdLabel}" rewardRelicChoices must be an integer in [0, ${String(MAX_REWARD_RELIC_CHOICES)}], got ${safeDisplay(enc.rewardRelicChoices)}.`,
       );
     }
     if (!Array.isArray(enc.enemies) || enc.enemies.length === 0) {
       addError('EMPTY_ENCOUNTER_ENEMIES', `${basePath}.enemies`, `Encounter "${encIdLabel}" must have >= 1 enemy.`);
+      continue;
+    }
+    if (isSparseArray(enc.enemies)) {
+      addError('INVALID_ENTRY', `${basePath}.enemies`, `Sparse array is not allowed at ${basePath}.enemies.`);
       continue;
     }
 
@@ -1297,14 +1430,21 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       if (!ROW_SET.has(slot.row)) {
         addError('INVALID_ROW', `${slotPath}.row`, `Invalid encounter slot row "${safeDisplay(slot.row)}".`);
       }
-      if (!isPositiveFinite(slot.levelScale)) {
-        addError('INVALID_LEVEL_SCALE', `${slotPath}.levelScale`, `Encounter slot levelScale must be > 0.`);
+      if (!isPositiveFinite(slot.levelScale) || slot.levelScale > MAX_LEVEL_SCALE) {
+        addError(
+          'INVALID_LEVEL_SCALE',
+          `${slotPath}.levelScale`,
+          `Encounter slot levelScale must be in (0, ${String(MAX_LEVEL_SCALE)}], got ${safeDisplay(slot.levelScale)}.`,
+        );
       }
-      if (slot.extraShield !== undefined && (!Number.isInteger(slot.extraShield) || slot.extraShield < 0)) {
+      if (
+        slot.extraShield !== undefined &&
+        (!Number.isSafeInteger(slot.extraShield) || slot.extraShield < 0 || slot.extraShield > MAX_SKILL_POWER)
+      ) {
         addError(
           'INVALID_EXTRA_SHIELD',
           `${slotPath}.extraShield`,
-          `Encounter slot extraShield must be an integer >= 0, got ${safeDisplay(slot.extraShield)}.`,
+          `Encounter slot extraShield must be an integer in [0, ${String(MAX_SKILL_POWER)}], got ${safeDisplay(slot.extraShield)}.`,
         );
       }
     }
@@ -1337,7 +1477,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           if (owner === undefined) {
             claimedSlotOwner.set(key, encId);
             claimedAny = true;
-          } else if (owner === encId) {
+          } else if (owner.length > 0 && owner === encId) {
             claimedAny = true;
           }
         }

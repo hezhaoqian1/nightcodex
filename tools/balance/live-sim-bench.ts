@@ -2018,6 +2018,12 @@ export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliPars
       if (typeof parsed === 'string') {
         return { kind: 'error', message: parsed };
       }
+      if (parsed < 0 || parsed > 0xffffffff) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --seed: ${String(parsed)}. Expected an integer in [0, 4294967295].`,
+        };
+      }
       startSeed = parsed;
       continue;
     }
@@ -2082,10 +2088,10 @@ export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliPars
     }
   }
 
-  if (startSeed > Number.MAX_SAFE_INTEGER - (runs - 1)) {
+  if (startSeed > 0xffffffff - (runs - 1)) {
     return {
       kind: 'error',
-      message: `Seed range starting at ${String(startSeed)} with count ${String(runs)} exceeds safe integer bounds.`,
+      message: `Seed range starting at ${String(startSeed)} with count ${String(runs)} exceeds uint32 bounds (4294967295).`,
     };
   }
 
