@@ -80,7 +80,11 @@ let emblemCacheMisses = 0;
 let emblemCacheAccessTick = 0;
 
 const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+const MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES = 5;
 let emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+let emblemGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
+let emblemCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
+let emblemCtxGlobalDrawImageStrikes = new WeakSet<CanvasRenderingContext2D>();
 
 function recordEmblemOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
   const next = (emblemOffscreenInitFailures.get(ctor) ?? 0) + 1;
@@ -90,6 +94,28 @@ function recordEmblemOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
 function resetEmblemOffscreenInitFailures(ctor: typeof OffscreenCanvas): void {
   if (emblemOffscreenInitFailures.has(ctor)) {
     emblemOffscreenInitFailures.delete(ctor);
+  }
+}
+
+function recordEmblemGlobalDrawImageFailure(ctor: typeof OffscreenCanvas): void {
+  const next = (emblemGlobalDrawImageFailures.get(ctor) ?? 0) + 1;
+  emblemGlobalDrawImageFailures.set(ctor, next);
+}
+
+function resetEmblemGlobalDrawImageFailures(ctor: typeof OffscreenCanvas): void {
+  if (emblemGlobalDrawImageFailures.has(ctor)) {
+    emblemGlobalDrawImageFailures.delete(ctor);
+  }
+}
+
+function recordEmblemCtxDrawImageFailure(ctx: CanvasRenderingContext2D): void {
+  const next = (emblemCtxDrawImageFailures.get(ctx) ?? 0) + 1;
+  emblemCtxDrawImageFailures.set(ctx, next);
+}
+
+function resetEmblemCtxDrawImageFailures(ctx: CanvasRenderingContext2D): void {
+  if (emblemCtxDrawImageFailures.has(ctx)) {
+    emblemCtxDrawImageFailures.delete(ctx);
   }
 }
 
@@ -119,6 +145,9 @@ export function disposeEmblemCaches(): void {
   emblemCacheMisses = 0;
   emblemCacheAccessTick = 0;
   emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+  emblemGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
+  emblemCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
+  emblemCtxGlobalDrawImageStrikes = new WeakSet<CanvasRenderingContext2D>();
 }
 
 /**
@@ -305,10 +334,16 @@ function traceDiamond(
   ctx.closePath();
 }
 
-function resolveCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
+function resolveCacheScaleFactor(
+  ctx: CanvasRenderingContext2D,
+  offscreenCtor: typeof OffscreenCanvas,
+): number {
+  const totalGlobalFailures =
+    (emblemOffscreenInitFailures.get(offscreenCtor) ?? 0) +
+    (emblemGlobalDrawImageFailures.get(offscreenCtor) ?? 0);
   if (
-    typeof OffscreenCanvas !== 'function' ||
-    (emblemOffscreenInitFailures.get(OffscreenCanvas) ?? 0) >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
+    totalGlobalFailures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
+    (emblemCtxDrawImageFailures.get(ctx) ?? 0) >= MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES ||
     typeof ctx.drawImage !== 'function'
   ) {
     return 0;
@@ -354,11 +389,12 @@ function drawCachedEmblem<T extends string>(
   bypassCache: boolean,
   renderVector: EmblemVectorRenderer<T>,
 ): void {
-  if (bypassCache) {
+  if (bypassCache || typeof OffscreenCanvas !== 'function') {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
-  const scaleFactor = resolveCacheScaleFactor(ctx);
+  const offscreenCtor = OffscreenCanvas;
+  const scaleFactor = resolveCacheScaleFactor(ctx, offscreenCtor);
   if (scaleFactor === 0) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
@@ -412,9 +448,13 @@ function drawCachedEmblem<T extends string>(
         cached.logicalBox,
       );
     } catch {
+      // Target ctx failed to blit an already-validated cached bitmap: isolate failure to this ctx only.
+      recordEmblemCtxDrawImageFailure(ctx);
       renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
       return;
     }
+    resetEmblemCtxDrawImageFailures(ctx);
+    resetEmblemGlobalDrawImageFailures(offscreenCtor);
     if (EMBLEM_BITMAP_CACHE.get(key) === cached) {
       cached.lastUsed = ++emblemCacheAccessTick;
     }
@@ -422,7 +462,6 @@ function drawCachedEmblem<T extends string>(
     return;
   }
 
-  const offscreenCtor = OffscreenCanvas;
   let offCanvas: EmblemCacheSurface | null = null;
   let offCtx: EmblemDrawContext | null = null;
   try {
@@ -488,11 +527,22 @@ function drawCachedEmblem<T extends string>(
       logicalBox,
     );
   } catch {
-    recordEmblemOffscreenInitFailure(offscreenCtor);
+    // Isolate target-ctx drawImage failures in emblemCtxDrawImageFailures so one broken/flaky
+    // target ctx latches itself after 5 consecutive failures without tripping the global breaker.
+    // Record at most 1 global drawImage strike per distinct ctx (deduplicated via WeakSet, cleared
+    // on ANY drawImage(OffscreenCanvas) success across hit or miss) so runtimes where
+    // OffscreenCanvas is universally rejected across 5 distinct contexts still latch cleanly.
+    recordEmblemCtxDrawImageFailure(ctx);
+    if (!emblemCtxGlobalDrawImageStrikes.has(ctx)) {
+      emblemCtxGlobalDrawImageStrikes.add(ctx);
+      recordEmblemGlobalDrawImageFailure(offscreenCtor);
+    }
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
+  resetEmblemCtxDrawImageFailures(ctx);
+  resetEmblemGlobalDrawImageFailures(offscreenCtor);
   resetEmblemOffscreenInitFailures(offscreenCtor);
 
   const existing = EMBLEM_BITMAP_CACHE.get(key);
