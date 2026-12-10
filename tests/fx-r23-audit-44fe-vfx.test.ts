@@ -1150,4 +1150,50 @@ describe('R23 Track A — AUD-F2 [P1]: Live setReducedMotion(true) re-timing of 
       'REV-A2: same-beat damage callout is not spuriously clamped by bind re-timing',
     ).toBe(-440);
   });
+
+  it('f80fc018 P2-2: never clamps unrelated same-beat miss ("闪避") callouts on the same targetId when bind_fail_rage or bind_success re-times under setReducedMotion(true)', () => {
+    const failDir = new BattleVfxDirector({ maxParticles: 80 });
+    const failInt = getInternals(failDir);
+    failDir.trigger(
+      makeEvent({ id: 'p22_miss_fail', kind: 'miss', targetId: 'foe_1', value: 0 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        delayMs: 440,
+      },
+    );
+    failDir.trigger(
+      makeEvent({ id: 'p22_bind_fail', kind: 'bind_fail_rage', targetId: 'foe_1', value: 45 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 440 },
+    );
+    failDir.setReducedMotion(true);
+
+    expect(failInt.callouts.find((c) => c.text === '结契失败 · 激怒')?.ageMs).toBe(-160);
+    expect(
+      failInt.callouts.find((c) => c.text === '闪避')?.ageMs,
+      'f80fc018 P2-2: same-beat miss callout is not spuriously clamped by bind_fail_rage re-timing',
+    ).toBe(-440);
+
+    const successDir = new BattleVfxDirector({ maxParticles: 80 });
+    const successInt = getInternals(successDir);
+    successDir.trigger(
+      makeEvent({ id: 'p22_miss_success', kind: 'miss', targetId: 'foe_1', value: 0 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        delayMs: 440,
+      },
+    );
+    successDir.trigger(
+      makeEvent({ id: 'p22_bind_success', kind: 'bind_success', targetId: 'foe_1', value: 90 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 440 },
+    );
+    successDir.setReducedMotion(true);
+
+    expect(successInt.callouts.find((c) => c.text === '结契成功 · 入谱')?.ageMs).toBe(-160);
+    expect(
+      successInt.callouts.find((c) => c.text === '闪避')?.ageMs,
+      'f80fc018 P2-2: same-beat miss callout is not spuriously clamped by bind_success re-timing',
+    ).toBe(-440);
+  });
 });

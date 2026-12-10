@@ -89,17 +89,21 @@ browserModes.ts  (仅依赖 ../sim 类型)
     "unlockedRelicIds": ["<relicId>"],
     "unboundStarterIds": ["<speciesId>"]
   },
-  "baselineHash": "<16位十六进制 FNV-1a 64-bit>"
+  "baselineHash": "<16位十六进制 FNV-1a 64-bit>",
+  "migratedLegacyFields": ["pact_bonus_bp"]
 }
 ```
+
+- `migratedLegacyFields?: readonly string[]`：仅在 `loadRunSave` 内存升级旧版省略字段（如 `pact_bonus_bp`）时附加于返回对象，不写入持久化 JSON。
 
 #### 校验顺序（Fail-Closed）
 1. 体积限制（`<= 1 MiB`）与 JSON 解析。
 2. `schemaVersion === 1` 校验（数字/字符串不匹配返回 `version_mismatch`，缺失或非法类型返回 `corrupted / missing_schema_version`）。
-3. 危险键递归扫描（`containsUnsafeOwnKey`）。
-4. `isValidRunStateShape` 全字段结构、地图可达性、迷雾（`visible ⊆ explored`）、队伍前排唯一性、战斗首领阶段/蓄力/打断/结契因子/事件白名单与反篡改校验。
+3. 危险键递归扫描（`containsUnsafeOwnKey`）及 `options.content` 完整性预检（畸形或含空洞的内容包数组直接 fail-closed，不抛出异常、不误删本地存档）。
+4. `isValidRunStateShape` 全字段结构、地图可达性、迷雾（`visible ⊆ explored`）、队伍前排唯一性、自定义 `ContentPack` 物种/词条/遗物/遭遇（含 `allowEvade`）/非标难度校验、战斗首领阶段/蓄力/打断/结契因子/事件白名单与反篡改校验。
 5. `stateHash(rawState) === payload.stateHash` 校验；若带 `preRunBaseline`，同时校验 `computePreRunBaselineHash(computedHash, preRunBaseline) === payload.baselineHash`。
 6. `isResumablePhase(rawState.phase)` 校验（仅允许 `'explore'` 与 `'battle'`）。
+7. **旧版局内战斗字段无缝升级**：在原始 `stateHash`/`baselineHash` 校验通过后，若旧版战斗档省略了 `pactFactors.breakdown.bonusBp` 且按当前内容包计算的非零期望值不为 `0`，`loadRunSave` 在内存中补齐 `bonusBp`、重算 `stateHash` 与 `baselineHash` 并标记 `migratedLegacyFields: ['pact_bonus_bp']`，使续玩后的立即重存严格满足 `requireExplicitPactBonusBp: true`。
 
 ### 3.3 跨设备便携备份码（`NC1`）
 
@@ -115,9 +119,10 @@ browserModes.ts  (仅依赖 ../sim 类型)
 
 ## 4. 版本迁移规则与启动恢复决策
 
-### 4.1 Meta v1 -> v2 无损迁移
-- 读取 `schemaVersion: 1` 的合法 `nightcodex.meta.v1` 时，`loadMetaSave` 保留全部 v1 进度（`codex`、`unlockedRelicIds`、`bestFloor`、`runsCompleted`、`runsAttempted`），规范化排序 `unlockedRelicIds`，重新计算权威解锁集合，初始化据点默认编队与标准难度，生成有效 `metaHash` 并标记 `migratedFromVersion: 1`。
+### 4.1 Meta v1 -> v2 无损迁移与启动持久化
+- 读取 `schemaVersion: 1` 的合法 `nightcodex.meta.v1` 时，`loadMetaSave` 保留全部 v1 进度（`codex` 原分母与计数、`unlockedRelicIds`、`bestFloor`、`runsCompleted`、`runsAttempted`），对 `codex.entries` 键名、每条 `discoveredAffixes` 与 `unlockedRelicIds` 按规范码位排序（`canonicalizeCodexEntriesPreservingTotals`），重新计算权威解锁集合，初始化据点默认编队与标准难度，生成稳定无漂移的 `metaHash` 并标记 `migratedFromVersion: 1`。
 - `resolveBootPlan` 根据传入的 `authoritativeTotalSpecies` 自动修正过旧的 `codex.totalSpeciesCount` 并重算 `globalBonusBp`。
+- `ExploreScene` 在非隔离启动（`persistMeta && bootPlan.metaLoaded`）读入 v1→v2 迁移结果后，无论原 `totalSpeciesCount` 是否已等于当前物种数，都会立即将 v2 载荷落盘并在 HUD 显示迁移提示（展示实际落盘的兽谱计数）；续玩读入带 `migratedLegacyFields` 的旧版局内档时同样立即回写升级后的局内槽，写盘失败时如实切换为存储不可用告警。
 
 ### 4.2 启动 URL 参数优先级（`parseBootQuery` + `resolveBootPlan`）
 
@@ -134,10 +139,9 @@ browserModes.ts  (仅依赖 ../sim 类型)
 
 ---
 
-## 5. 演进路线（规划中）
+## 5. 演进路线
 
-当前文档对应基线状态；后续按存档组路线图依次补齐：
-1. 修复遗留迁移与自定义内容包校验缺口（v1 `discoveredAffixes` 规范化、旧版省略 `pactFactors.breakdown.bonusBp` 续玩升级、自定义 `ContentPack` 物种/词条校验）。
-2. 原子写入与影备槽（`.bak`）损坏自动回滚、崩溃安全结算事务日志（`nightcodex.txn.v1`）及玩家回滚提示。
-3. 确定性回放模块（`src/save/replay.ts` / `NCR1` 便携回放码）及平衡模拟复现接口。
-4. 三档位档案槽管理（`src/save/slots.ts`）与策略化自动存档模块（`src/save/autosave.ts`）。
+- **阶段一（已落地）**：完成存储规范文档、v1→v2 `discoveredAffixes`/键名规范化与启动立即持久化/HUD 提示、旧版省略 `pactFactors.breakdown.bonusBp` 续玩升级、全链路自定义 `ContentPack`（含 `allowEvade`、非标难度与畸形包防崩溃）校验、首领战反篡改加固及损坏/旧版专项测试网。
+- **阶段二（下一阶段）**：原子写入与影备槽（`.bak`）损坏自动回滚、崩溃安全结算事务日志（`nightcodex.txn.v1`）及玩家回滚提示。
+- **阶段三**：确定性回放模块（`src/save/replay.ts` / `NCR1` 便携回放码）及平衡模拟复现接口。
+- **阶段四**：三档位档案槽管理（`src/save/slots.ts`）、策略化自动存档模块（`src/save/autosave.ts`）与端口 `16804` 浏览器实机验收。

@@ -2561,11 +2561,17 @@ describe('R70 Audit Regression Fixes ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [
           rightButtonDown: () => false,
           event: { target: mockCanvasObj },
         });
+        expect(scene.hasActiveExploreAutoWalk(), `${label} autowalk active after click`).toBe(true);
+        expect(scene.trapBurst, `${label} no trapBurst on pointer down`).toBeNull();
         let now = 200;
         for (let i = 0; i < 12 && scene.hasActiveExploreAutoWalk(); i += 1) {
           now += 50;
           scene.update(now, 50);
+          expect(scene.trapBurst, `${label} no trapBurst during autowalk`).toBeNull();
         }
+        expect(scene.hasActiveExploreAutoWalk(), `${label} autowalk completed`).toBe(false);
+        expect(scene.runState?.dungeon.playerPos, `${label} arrived on (3,2)`).toEqual({ x: 3, y: 2 });
+        expect(scene.trapBurst, `${label} no trapBurst immediately after arrival`).toBeNull();
         // Let step glide and click-tap feedback decay naturally to a clean resting frame
         for (let i = 0; i < 12; i += 1) {
           now += 50;
