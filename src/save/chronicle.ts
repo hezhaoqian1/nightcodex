@@ -151,6 +151,9 @@ export type MetaBackupImportMode = 'replace' | 'merge';
 export interface MetaBackupImportOptions {
   readonly mode?: MetaBackupImportMode;
   readonly content?: ContentPack;
+  readonly knownSpeciesIds?: ReadonlySet<string>;
+  readonly knownAffixIds?: ReadonlySet<string>;
+  readonly knownRelicIds?: ReadonlySet<string>;
 }
 
 export type MetaBackupImportErrorReason =
@@ -178,6 +181,16 @@ export interface ValidateMetaProgressOptions {
   readonly knownAffixIds?: ReadonlySet<string>;
   readonly knownRelicIds?: ReadonlySet<string>;
   readonly allowSavePayloadWrapper?: boolean;
+}
+
+const VALIDATED_META_KNOWN_SETS_BRAND: unique symbol = Symbol('ValidatedMetaKnownSets');
+
+export interface ValidatedMetaKnownSets {
+  readonly [VALIDATED_META_KNOWN_SETS_BRAND]: true;
+  readonly pack: ContentPack;
+  readonly knownSpeciesIds: ReadonlySet<string> | undefined;
+  readonly knownAffixIds: ReadonlySet<string>;
+  readonly knownRelicIds: ReadonlySet<string>;
 }
 
 const SAVE_SCHEMA_VERSION_SUPPORTED = 1 as const;
@@ -273,10 +286,19 @@ export function summarizeMetaChronicle(
   meta: MetaProgress | null | undefined,
   content?: ContentPack,
 ): MetaChronicleSummary {
-  const pack = content ?? CONTENT_PACK;
   const safeMeta = isPlainRecord(meta) ? (meta as unknown as MetaProgress) : null;
-  const evaluated = evaluateMetaProgress(safeMeta, pack);
-  const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
+  let unlockedDifficultySet: ReadonlySet<string>;
+  try {
+    const resolved = tryResolveEffectiveKnownSets({ content });
+    if (resolved === null) {
+      unlockedDifficultySet = new Set<string>(['standard']);
+    } else {
+      const evaluated = evaluateMetaProgress(safeMeta, resolved.pack);
+      unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
+    }
+  } catch {
+    unlockedDifficultySet = new Set<string>(['standard']);
+  }
 
   const totalRuns = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(safeMeta?.runsAttempted));
   const totalVictories = Math.min(totalRuns, safeNonNegInt(safeMeta?.runsCompleted));
@@ -382,8 +404,14 @@ const VALID_ELEMENT_SET_FOR_META: ReadonlySet<string> = new Set([
   'water',
 ]);
 
-function isDenseArrayForPack(value: unknown): value is readonly unknown[] {
-  if (!Array.isArray(value)) {
+const MAX_PACK_TOP_SECTION_LEN = 4096 as const;
+const MAX_PACK_NESTED_ARRAY_LEN = 64 as const;
+
+function isDenseArrayForPack(
+  value: unknown,
+  maxLen: number = MAX_PACK_TOP_SECTION_LEN,
+): value is readonly unknown[] {
+  if (!Array.isArray(value) || value.length > maxLen) {
     return false;
   }
   for (let i = 0; i < value.length; i += 1) {
@@ -457,9 +485,21 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
       !Number.isFinite(baseStats['def']) ||
       typeof baseStats['spd'] !== 'number' ||
       !Number.isFinite(baseStats['spd']) ||
-      !isDenseArrayForPack(sp['skillIds'])
+      (sp['basePactBp'] !== undefined &&
+        (typeof sp['basePactBp'] !== 'number' || !Number.isFinite(sp['basePactBp']))) ||
+      !isDenseArrayForPack(sp['skillIds'], MAX_PACK_NESTED_ARRAY_LEN)
     ) {
       return false;
+    }
+    if (sp['bondCondition'] !== undefined) {
+      const bc = sp['bondCondition'];
+      if (
+        !isPlainRecord(bc) ||
+        typeof bc['kind'] !== 'string' ||
+        (bc['value'] !== undefined && (typeof bc['value'] !== 'number' || !Number.isFinite(bc['value'])))
+      ) {
+        return false;
+      }
     }
     for (const skillId of sp['skillIds']) {
       if (typeof skillId !== 'string') {
@@ -487,7 +527,7 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
       return false;
     }
     if (skill['effects'] !== undefined) {
-      if (!isDenseArrayForPack(skill['effects'])) {
+      if (!isDenseArrayForPack(skill['effects'], MAX_PACK_NESTED_ARRAY_LEN)) {
         return false;
       }
       for (const eff of skill['effects']) {
@@ -520,8 +560,8 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
     if (
       !isPlainRecord(relic) ||
       typeof relic['id'] !== 'string' ||
-      !isDenseArrayForPack(relic['effects']) ||
-      !isDenseArrayForPack(relic['synergyTags'])
+      !isDenseArrayForPack(relic['effects'], MAX_PACK_NESTED_ARRAY_LEN) ||
+      !isDenseArrayForPack(relic['synergyTags'], MAX_PACK_NESTED_ARRAY_LEN)
     ) {
       return false;
     }
@@ -538,13 +578,30 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
     if (relic['downside'] !== undefined && !isValidTriggeredEffectForPack(relic['downside'])) {
       return false;
     }
+    if (relic['dungeonMod'] !== undefined) {
+      const dm = relic['dungeonMod'];
+      if (
+        !isPlainRecord(dm) ||
+        (dm['visionRadiusDelta'] !== undefined &&
+          (typeof dm['visionRadiusDelta'] !== 'number' ||
+            !Number.isFinite(dm['visionRadiusDelta']))) ||
+        (dm['extraShrines'] !== undefined &&
+          (typeof dm['extraShrines'] !== 'number' || !Number.isFinite(dm['extraShrines']))) ||
+        (dm['floorHostilityDelta'] !== undefined &&
+          (typeof dm['floorHostilityDelta'] !== 'number' ||
+            !Number.isFinite(dm['floorHostilityDelta']))) ||
+        (dm['revealStairsOnEnter'] !== undefined && typeof dm['revealStairsOnEnter'] !== 'boolean')
+      ) {
+        return false;
+      }
+    }
   }
   for (const affix of rawAffixes) {
     if (!isPlainRecord(affix) || typeof affix['id'] !== 'string') {
       return false;
     }
     if (affix['effects'] !== undefined) {
-      if (!isDenseArrayForPack(affix['effects'])) {
+      if (!isDenseArrayForPack(affix['effects'], MAX_PACK_NESTED_ARRAY_LEN)) {
         return false;
       }
       for (const eff of affix['effects']) {
@@ -556,8 +613,29 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
     if (affix['downside'] !== undefined && !isValidTriggeredEffectForPack(affix['downside'])) {
       return false;
     }
-    if (affix['statMod'] !== undefined && !isPlainRecord(affix['statMod'])) {
-      return false;
+    if (affix['statMod'] !== undefined) {
+      const sm = affix['statMod'];
+      if (
+        !isPlainRecord(sm) ||
+        (sm['maxHpBp'] !== undefined &&
+          (typeof sm['maxHpBp'] !== 'number' || !Number.isFinite(sm['maxHpBp']))) ||
+        (sm['atkBp'] !== undefined &&
+          (typeof sm['atkBp'] !== 'number' || !Number.isFinite(sm['atkBp']))) ||
+        (sm['defBp'] !== undefined &&
+          (typeof sm['defBp'] !== 'number' || !Number.isFinite(sm['defBp']))) ||
+        (sm['hpFlat'] !== undefined &&
+          (typeof sm['hpFlat'] !== 'number' || !Number.isFinite(sm['hpFlat']))) ||
+        (sm['atkFlat'] !== undefined &&
+          (typeof sm['atkFlat'] !== 'number' || !Number.isFinite(sm['atkFlat']))) ||
+        (sm['defFlat'] !== undefined &&
+          (typeof sm['defFlat'] !== 'number' || !Number.isFinite(sm['defFlat']))) ||
+        (sm['spdFlat'] !== undefined &&
+          (typeof sm['spdFlat'] !== 'number' || !Number.isFinite(sm['spdFlat']))) ||
+        (sm['pactBonusBp'] !== undefined &&
+          (typeof sm['pactBonusBp'] !== 'number' || !Number.isFinite(sm['pactBonusBp'])))
+      ) {
+        return false;
+      }
     }
   }
   for (const enc of rawEncounters) {
@@ -578,7 +656,7 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
       return false;
     }
     if (enc['enemySlots'] !== undefined) {
-      if (!isDenseArrayForPack(enc['enemySlots'])) {
+      if (!isDenseArrayForPack(enc['enemySlots'], MAX_PACK_NESTED_ARRAY_LEN)) {
         return false;
       }
       for (const slot of enc['enemySlots']) {
@@ -632,7 +710,7 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
     }
   }
   if (pack['defaultStarterSpeciesIds'] !== undefined) {
-    if (!isDenseArrayForPack(pack['defaultStarterSpeciesIds'])) {
+    if (!isDenseArrayForPack(pack['defaultStarterSpeciesIds'], MAX_PACK_NESTED_ARRAY_LEN)) {
       return false;
     }
     for (const starterId of pack['defaultStarterSpeciesIds']) {
@@ -644,22 +722,40 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
   return true;
 }
 
-function tryResolveEffectiveKnownSets(options?: ValidateMetaProgressOptions): {
-  readonly pack: ContentPack;
-  readonly knownSpeciesIds: ReadonlySet<string> | undefined;
-  readonly knownAffixIds: ReadonlySet<string>;
-  readonly knownRelicIds: ReadonlySet<string>;
-} | null {
+export function resolveValidatedMetaKnownSets(
+  options?: ValidateMetaProgressOptions,
+): ValidatedMetaKnownSets | null {
   try {
     if (options?.content !== undefined && options.content !== CONTENT_PACK) {
       if (!isValidCustomContentPackStructure(options.content)) {
         return null;
       }
     }
-    return resolveEffectiveKnownSets(options);
+    const resolved = resolveEffectiveKnownSets(options);
+    return {
+      [VALIDATED_META_KNOWN_SETS_BRAND]: true,
+      pack: resolved.pack,
+      knownSpeciesIds: resolved.knownSpeciesIds,
+      knownAffixIds: resolved.knownAffixIds,
+      knownRelicIds: resolved.knownRelicIds,
+    };
   } catch {
     return null;
   }
+}
+
+function isBrandedValidatedMetaKnownSets(value: unknown): value is ValidatedMetaKnownSets {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as { readonly [VALIDATED_META_KNOWN_SETS_BRAND]?: unknown })[
+      VALIDATED_META_KNOWN_SETS_BRAND
+    ] === true
+  );
+}
+
+function tryResolveEffectiveKnownSets(options?: ValidateMetaProgressOptions): ValidatedMetaKnownSets | null {
+  return resolveValidatedMetaKnownSets(options);
 }
 
 export function resolveEffectiveKnownSets(options?: ValidateMetaProgressOptions): {
@@ -674,13 +770,29 @@ export function resolveEffectiveKnownSets(options?: ValidateMetaProgressOptions)
     options?.knownSpeciesIds !== undefined
       ? options.knownSpeciesIds
       : hasCustomContent
-        ? new Set(pack.species.map((s) => s.id))
+        ? (() => {
+            const set = new Set<string>();
+            for (const s of pack.species) {
+              if (isValidNonEmptyId(s.id)) {
+                set.add(s.id);
+              }
+            }
+            return set;
+          })()
         : undefined;
   const knownAffixIds: ReadonlySet<string> =
     options?.knownAffixIds !== undefined
       ? options.knownAffixIds
       : hasCustomContent
-        ? new Set(pack.affixes.map((a) => a.id))
+        ? (() => {
+            const set = new Set<string>();
+            for (const a of pack.affixes) {
+              if (isValidNonEmptyId(a.id)) {
+                set.add(a.id);
+              }
+            }
+            return set;
+          })()
         : KNOWN_AFFIX_IDS;
   const knownRelicIds: ReadonlySet<string> =
     options?.knownRelicIds !== undefined
@@ -957,17 +1069,35 @@ export function isValidMetaProgress(
   value: unknown,
   options?: ValidateMetaProgressOptions,
 ): value is MetaProgress {
+  const resolvedKnown = tryResolveEffectiveKnownSets(options);
+  if (resolvedKnown === null) {
+    return false;
+  }
+  return isValidMetaProgressWithValidatedSets(
+    value,
+    resolvedKnown,
+    options?.allowSavePayloadWrapper === true,
+  );
+}
+
+export function isValidMetaProgressWithValidatedSets(
+  value: unknown,
+  validatedKnown: ValidatedMetaKnownSets,
+  allowSavePayloadWrapper = false,
+): value is MetaProgress {
+  if (!isBrandedValidatedMetaKnownSets(validatedKnown)) {
+    return false;
+  }
   if (!isPlainRecord(value) || containsUnsafeOwnKey(value)) {
     return false;
   }
-  const allowedKeys =
-    options?.allowSavePayloadWrapper === true
-      ? VALID_META_SAVE_WRAPPER_KEYS
-      : VALID_META_PROGRESS_KEYS;
+  const allowedKeys = allowSavePayloadWrapper
+    ? VALID_META_SAVE_WRAPPER_KEYS
+    : VALID_META_PROGRESS_KEYS;
   if (!hasOnlyAllowedKeys(value, allowedKeys)) {
     return false;
   }
-  if (options?.allowSavePayloadWrapper === true) {
+  if (allowSavePayloadWrapper) {
     const schemaVersion = value['schemaVersion'];
     const savedAt = value['savedAt'];
     const metaHash = value['metaHash'];
@@ -985,11 +1115,7 @@ export function isValidMetaProgress(
     }
   }
 
-  const resolvedKnown = tryResolveEffectiveKnownSets(options);
-  if (resolvedKnown === null) {
-    return false;
-  }
-  const { pack, knownSpeciesIds, knownAffixIds, knownRelicIds } = resolvedKnown;
+  const { pack, knownSpeciesIds, knownAffixIds, knownRelicIds } = validatedKnown;
   const codex = value['codex'];
   const unlockedRelicIds = value['unlockedRelicIds'];
   const bestFloor = value['bestFloor'];
@@ -1934,6 +2060,35 @@ export function importMetaBackupCode(
   existingMeta?: MetaProgress,
   options?: MetaBackupImportOptions,
 ): MetaBackupImportResult {
+  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
+  return importMetaBackupCodeCore(code, existingMeta, mode, () =>
+    resolveValidatedMetaKnownSets({
+      content: options?.content,
+      knownSpeciesIds: options?.knownSpeciesIds,
+      knownAffixIds: options?.knownAffixIds,
+      knownRelicIds: options?.knownRelicIds,
+    }),
+  );
+}
+
+export function importMetaBackupCodeWithValidatedSets(
+  code: string,
+  existingMeta: MetaProgress | undefined,
+  validatedKnown: ValidatedMetaKnownSets,
+  mode: MetaBackupImportMode = 'merge',
+): MetaBackupImportResult {
+  if (!isBrandedValidatedMetaKnownSets(validatedKnown)) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+  return importMetaBackupCodeCore(code, existingMeta, mode, () => validatedKnown);
+}
+
+function importMetaBackupCodeCore(
+  code: string,
+  existingMeta: MetaProgress | undefined,
+  mode: MetaBackupImportMode,
+  resolveKnown: () => ValidatedMetaKnownSets | null,
+): MetaBackupImportResult {
   // Step 1: Type + hard DoS length cap before trimming or allocating
   if (typeof code !== 'string') {
     return { ok: false, reason: 'invalid_format' };
@@ -1994,31 +2149,25 @@ export function importMetaBackupCode(
     return { ok: false, reason: 'invalid_payload' };
   }
 
-  // Step 6: Strict `isValidMetaProgress` + key whitelist + anti-tamper semantic checks
-  if (
-    !isValidMetaProgress(parsed, {
-      content: options?.content,
-      allowSavePayloadWrapper: false,
-    })
-  ) {
+  // Step 6: Validate custom ContentPack once (via unforgeable branded ValidatedMetaKnownSets),
+  // then validate + normalize incoming backup payload.
+  const resolvedKnown = resolveKnown();
+  if (resolvedKnown === null) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+  if (!isValidMetaProgressWithValidatedSets(parsed, resolvedKnown, false)) {
     return { ok: false, reason: 'invalid_meta' };
   }
 
-  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
   let normalizedIncoming: MetaProgress;
   try {
-    normalizedIncoming = normalizeValidatedMetaProgress(parsed, options?.content);
+    normalizedIncoming = normalizeValidatedMetaProgress(parsed, resolvedKnown.pack);
   } catch {
     return { ok: false, reason: 'invalid_meta' };
   }
 
   if (mode === 'replace' || existingMeta === undefined) {
-    if (
-      !isValidMetaProgress(normalizedIncoming, {
-        content: options?.content,
-        allowSavePayloadWrapper: false,
-      })
-    ) {
+    if (!isValidMetaProgressWithValidatedSets(normalizedIncoming, resolvedKnown, false)) {
       return { ok: false, reason: 'invalid_meta' };
     }
     return {
@@ -2028,32 +2177,22 @@ export function importMetaBackupCode(
     };
   }
 
-  if (
-    !isValidMetaProgress(existingMeta, {
-      content: options?.content,
-      allowSavePayloadWrapper: true,
-    })
-  ) {
+  if (!isValidMetaProgressWithValidatedSets(existingMeta, resolvedKnown, true)) {
     return { ok: false, reason: 'invalid_meta' };
   }
 
   let merged: MetaProgress;
   try {
-    const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, options?.content);
+    const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, resolvedKnown.pack);
     merged = mergeMetaProgressMonotonic(
       normalizedExisting,
       normalizedIncoming,
-      options?.content,
+      resolvedKnown.pack,
     );
   } catch {
     return { ok: false, reason: 'invalid_meta' };
   }
-  if (
-    !isValidMetaProgress(merged, {
-      content: options?.content,
-      allowSavePayloadWrapper: false,
-    })
-  ) {
+  if (!isValidMetaProgressWithValidatedSets(merged, resolvedKnown, false)) {
     return { ok: false, reason: 'invalid_meta' };
   }
   return {

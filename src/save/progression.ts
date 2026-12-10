@@ -518,11 +518,17 @@ export function resolvePackUnlockRules(content?: ContentPack): readonly UnlockRu
   return deduped;
 }
 
-export function evaluateMetaProgress(
-  meta: MetaProgress | null,
-  content?: ContentPack,
-): MetaEvaluationResult {
-  const pack = content ?? CONTENT_PACK;
+interface ProgressionPackTables {
+  readonly knownSpeciesById: ReadonlyMap<string, SpeciesDef>;
+  readonly clanTotalCount: Readonly<Record<Clan, number>>;
+  readonly knownRelicIds: ReadonlySet<string>;
+  readonly difficulties: readonly DifficultyDef[];
+  readonly knownDifficultyIds: ReadonlySet<string>;
+  readonly rules: readonly UnlockRuleDef[];
+  readonly defaultStarterSpeciesIds: readonly string[];
+}
+
+function buildProgressionPackTables(pack: ContentPack): ProgressionPackTables {
   const knownSpeciesById = new Map<string, SpeciesDef>();
   const clanTotalCount: Record<Clan, number> = {
     corrode: 0,
@@ -538,9 +544,43 @@ export function evaluateMetaProgress(
     clanTotalCount[sp.clan] += 1;
   }
 
-  const knownRelicIds = new Set(pack.relics.map((r) => r.id));
+  const knownRelicIds = new Set<string>();
+  for (const relic of pack.relics) {
+    if (typeof relic.id !== 'string') {
+      continue;
+    }
+    const trimmed = relic.id.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
+      knownRelicIds.add(trimmed);
+    }
+  }
   const difficulties = resolvePackDifficulties(pack);
   const knownDifficultyIds = new Set(difficulties.map((d) => d.id));
+  const rules = resolvePackUnlockRules(pack);
+  const defaultStarterSpeciesIds = resolveDefaultStarterSpeciesIds(pack);
+
+  return {
+    knownSpeciesById,
+    clanTotalCount,
+    knownRelicIds,
+    difficulties,
+    knownDifficultyIds,
+    rules,
+    defaultStarterSpeciesIds,
+  };
+}
+
+const DEFAULT_PROGRESSION_PACK_TABLES: ProgressionPackTables =
+  buildProgressionPackTables(CONTENT_PACK);
+
+export function evaluateMetaProgress(
+  meta: MetaProgress | null,
+  content?: ContentPack,
+): MetaEvaluationResult {
+  const pack = content ?? CONTENT_PACK;
+  const tables =
+    pack === CONTENT_PACK ? DEFAULT_PROGRESSION_PACK_TABLES : buildProgressionPackTables(pack);
+  const { knownSpeciesById, clanTotalCount, knownRelicIds, knownDifficultyIds } = tables;
 
   const boundSpeciesIds = new Set<string>();
   const clanBoundCount: Record<Clan, number> = {
@@ -584,10 +624,10 @@ export function evaluateMetaProgress(
   const bestFloor = safeNonNegInt(meta?.bestFloor);
   const runsCompleted = safeNonNegInt(meta?.runsCompleted);
 
-  const rules = resolvePackUnlockRules(pack);
+  const rules = tables.rules;
   const evaluatedRules: EvaluatedUnlockRule[] = [];
 
-  const unlockedStarterIds: string[] = [...resolveDefaultStarterSpeciesIds(pack)];
+  const unlockedStarterIds: string[] = [...tables.defaultStarterSpeciesIds];
   const unlockedStarterSet = new Set<string>(unlockedStarterIds);
   const unlockedStartingRelicIds: string[] = [];
   const unlockedStartingRelicSet = new Set<string>();

@@ -20,6 +20,7 @@ import {
   resolveBootPlan,
   saveMetaProgress,
   saveRunState,
+  summarizeMetaChronicle,
   type MetaHashInput,
   type MetaProgress,
   type RunPreRunBaseline,
@@ -621,7 +622,8 @@ describe('Save Migration, Custom ContentPack Round-Trip & Corrupted Save Hardeni
             r.downside?.hook !== 'on_pact_calc',
         )
         .slice(0, 3);
-      if (bondRelics.length === 3) {
+      expect(bondRelics.length).toBe(3);
+      {
         const synRun = createRun(9409, {
           starterParty: [{ speciesId: 'echo_eave' }],
           relicSynergyMode: true,
@@ -3097,6 +3099,481 @@ describe('Save Migration, Custom ContentPack Round-Trip & Corrupted Save Hardeni
         status: 'corrupted',
         reason: 'invalid_run_fields',
       });
+    });
+
+    it('[420a1e5 Deep Audit P1-2..P1-5 & P2-6] closes getter crashes, slotless allowEvade bypass, custom-pack boss summon fallback, redundant backup scans, and validator drift', () => {
+      // --- P1-2: Uncaught exceptions on getter-trapped / malformed custom ContentPack in saveRunState, loadRunSave, summarizeMetaChronicle ---
+      const baseExplore = createRun(31001, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const baseWithRelic: RunState = {
+        ...baseExplore,
+        relics: [
+          {
+            id: CONTENT_PACK.relics[0]!.id,
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ],
+      };
+      const dungeonModGetterRelic = { ...CONTENT_PACK.relics[0]! };
+      Object.defineProperty(dungeonModGetterRelic, 'dungeonMod', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error('dungeonMod_getter_boom');
+        },
+      });
+      const hostileRelicPack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: [dungeonModGetterRelic, ...CONTENT_PACK.relics.slice(1)],
+      };
+      const storeHostile = new MemoryStorage();
+      expect(saveRunState(baseWithRelic, storeHostile, () => 1798000200000)).toEqual({ ok: true });
+      const rawBeforeHostile = storeHostile.getItem(RUN_STORAGE_KEY)!;
+
+      expect(() =>
+        saveRunState(baseWithRelic, new MemoryStorage(), () => 1798000200001, {
+          content: hostileRelicPack,
+        }),
+      ).not.toThrow();
+      expect(
+        saveRunState(baseWithRelic, new MemoryStorage(), () => 1798000200001, {
+          content: hostileRelicPack,
+        }),
+      ).toEqual({ ok: false, reason: 'invalid_run_fields' });
+
+      expect(() => loadRunSave(storeHostile, { content: hostileRelicPack })).not.toThrow();
+      expect(loadRunSave(storeHostile, { content: hostileRelicPack })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+      // Malformed custom ContentPack must NOT wipe a valid stored run save!
+      expect(storeHostile.getItem(RUN_STORAGE_KEY)).toBe(rawBeforeHostile);
+
+      // summarizeMetaChronicle must fail closed safely without throwing on empty/malformed ContentPack
+      expect(() => summarizeMetaChronicle(null, {} as unknown as ContentPack)).not.toThrow();
+      expect(() => summarizeMetaChronicle(null, hostileRelicPack)).not.toThrow();
+
+      // --- P1-3: Slotless custom-pack encounter with allowEvade: false MUST reject stripped allowEvade ---
+      const spA = CONTENT_PACK.species[0]!;
+      const spB = CONTENT_PACK.species[1]!;
+      const slotlessNoEvadeEnc: FloorEncounterEntry = {
+        floorMin: 1,
+        floorMax: 5,
+        speciesId: spA.id,
+        partnerSpeciesId: spB.id,
+        tier: 'common',
+        weight: 10,
+        allowEvade: false,
+      };
+      const slotlessPack: ContentPack = {
+        ...CONTENT_PACK,
+        encounters: [slotlessNoEvadeEnc],
+      };
+      const slRun = createRun(31002, {
+        starterParty: [{ speciesId: spA.id }],
+        maxFloors: 5,
+        content: slotlessPack,
+      });
+      const slEnc = slRun.dungeon.encounters.find((e) => !e.resolved && e.tier === 'common')!;
+      expect(slEnc).toBeDefined();
+      const slAdj = findAdjacentMoveToTarget(slRun.dungeon, slEnc.pos);
+      const slEntered = step(
+        {
+          ...slRun,
+          dungeon: updateFloorVisibility({
+            ...slRun.dungeon,
+            playerPos: slAdj.from,
+            encounters: slRun.dungeon.encounters.map((e) =>
+              e.id === slEnc.id ? { ...e, speciesId: spA.id, aiState: 'idle' as const } : e,
+            ),
+          }),
+        },
+        { type: 'move', dir: slAdj.dir },
+        slotlessPack,
+      );
+      expect(slEntered.phase).toBe('battle');
+      expect(slEntered.battle?.allowEvade).toBe(false);
+      // Tamper: strip allowEvade from battle while recomputing valid stateHash
+      const { allowEvade: _strippedEvade, ...strippedBattle } = slEntered.battle!;
+      const forgedSlotless: RunState = {
+        ...slEntered,
+        battle: strippedBattle,
+      };
+      const slStore = new MemoryStorage();
+      writeRawRunPayload(slStore, forgedSlotless);
+      expect(loadRunSave(slStore, { content: slotlessPack })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+      expect(
+        saveRunState(forgedSlotless, new MemoryStorage(), () => 1798000201000, {
+          content: slotlessPack,
+        }),
+      ).toEqual({ ok: false, reason: 'invalid_run_fields' });
+
+      // --- P1-4: Custom-pack Phase >= 2 registered boss when spec.summonSpeciesId is omitted from pack.species ---
+      const fumeSpec = BOSS_ARCHETYPE_REGISTRY['f3_fume']!;
+      expect(fumeSpec).toBeDefined();
+      const fumeLeadId = fumeSpec.leadSpeciesIds[0]!;
+      const fumeSummonId = fumeSpec.phaseTransitions?.[0]?.summon?.speciesId;
+      expect(fumeSummonId).toBe('corrode_moss');
+      const noSummonSpeciesPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: CONTENT_PACK.species.filter((s) => s.id !== fumeSummonId),
+      };
+      const bossBase = createRun(31003, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        maxFloors: 5,
+        content: noSummonSpeciesPack,
+      });
+      // Advance directly to Floor 3 to enter f3_fume boss battle
+      let f3Run = bossBase;
+      for (let f = 1; f < 3; f += 1) {
+        f3Run = step(
+          {
+            ...f3Run,
+            dungeon: {
+              ...f3Run.dungeon,
+              playerPos: f3Run.dungeon.stairsPos,
+              stairsUnlocked: true,
+              encounters: f3Run.dungeon.encounters.map((e) =>
+                e.tier === 'boss' ? { ...e, resolved: true } : e,
+              ),
+            },
+          },
+          { type: 'interact' },
+          noSummonSpeciesPack,
+        );
+      }
+      expect(f3Run.floor).toBe(3);
+      const f3BossNode = f3Run.dungeon.encounters.find((e) => e.tier === 'boss')!;
+      expect(f3BossNode).toBeDefined();
+      const f3BossAdj = findAdjacentMoveToTarget(f3Run.dungeon, f3BossNode.pos);
+      const f3BossStart = step(
+        {
+          ...f3Run,
+          dungeon: updateFloorVisibility({
+            ...f3Run.dungeon,
+            playerPos: f3BossAdj.from,
+            encounters: f3Run.dungeon.encounters.map((e) =>
+              e.id === f3BossNode.id
+                ? { ...e, speciesId: fumeLeadId, aiState: 'idle' as const }
+                : e,
+            ),
+          }),
+        },
+        { type: 'move', dir: f3BossAdj.dir },
+        noSummonSpeciesPack,
+      );
+      expect(f3BossStart.phase).toBe('battle');
+      expect(f3BossStart.battle?.bossState?.archetypeId).toBe('f3_fume');
+      // Drop boss HP just above P2 threshold (50%) and strike with basic skill so real sim transitions to Phase 2 with fallbackAllShield & summonCount === 0
+      const bossIdx = f3BossStart.battle!.enemies.findIndex(
+        (e) => e.uid === f3BossStart.battle!.bossState!.bossUid,
+      );
+      const bossEnemy = f3BossStart.battle!.enemies[bossIdx]!;
+      const nearP2Hp = Math.max(2, Math.floor((bossEnemy.maxHp * 51) / 100));
+      const primedBoss: RunState = {
+        ...f3BossStart,
+        party: {
+          ...f3BossStart.party,
+          members: f3BossStart.party.members.map((m, idx) =>
+            idx === f3BossStart.party.activeIndex
+              ? { ...m, hp: 500, maxHp: 500, atk: 30, spd: 999 }
+              : m,
+          ),
+        },
+        battle: {
+          ...f3BossStart.battle!,
+          enemies: f3BossStart.battle!.enemies.map((e, idx) =>
+            idx === bossIdx ? { ...e, hp: nearP2Hp, shield: 0 } : e,
+          ),
+        },
+      };
+      const f3Phase2 = step(
+        primedBoss,
+        { type: 'use_skill', skillIndex: 0, targetIndex: bossIdx },
+        noSummonSpeciesPack,
+      );
+      expect(f3Phase2.phase).toBe('battle');
+      expect(f3Phase2.battle?.bossState?.phase).toBeGreaterThanOrEqual(2);
+      expect(f3Phase2.battle?.bossState?.summonCount).toBe(0);
+      expect(f3Phase2.battle!.enemies.length).toBeLessThan(3);
+      const noSummonStore = new MemoryStorage();
+      expect(
+        saveRunState(f3Phase2, noSummonStore, () => 1798000202000, {
+          content: noSummonSpeciesPack,
+        }),
+      ).toEqual({ ok: true });
+      expect(loadRunSave(noSummonStore, { content: noSummonSpeciesPack }).status).toBe('ok');
+
+      // --- P1-5: importMetaBackupToStorage merge validates custom ContentPack ONCE (NOT 8x!) and caps huge dense arrays ---
+      let skillsReads = 0;
+      const countedPack: ContentPack = {
+        ...CONTENT_PACK,
+        get skills(): readonly SkillDef[] {
+          skillsReads += 1;
+          return CONTENT_PACK.skills;
+        },
+      };
+      const metaA: MetaProgress = {
+        codex: {
+          entries: {
+            [spA.id]: { speciesId: spA.id, seenCount: 2, pactedCount: 1, discoveredAffixes: [] },
+          },
+          pactedSpeciesCount: 1,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: Math.floor(1000 / CONTENT_PACK.species.length),
+        },
+        unlockedRelicIds: [],
+        bestFloor: 2,
+        runsCompleted: 0,
+        runsAttempted: 1,
+      };
+      const codeA = exportMetaBackupCode(metaA);
+      expect(codeA.ok).toBe(true);
+      if (codeA.ok) {
+        const mergeStore = new MemoryStorage();
+        expect(saveMetaProgress(metaA, mergeStore, () => 1798000203000)).toEqual({ ok: true });
+        skillsReads = 0;
+        const mergeRes = importMetaBackupToStorage(codeA.code, mergeStore, {
+          mode: 'merge',
+          content: countedPack,
+          now: () => 1798000203100,
+        });
+        expect(mergeRes).toEqual(expect.objectContaining({ ok: true }));
+        // Previously 8x full-pack scans triggered 9+ skills reads; single pack validation reads skills === 1!
+        expect(skillsReads).toBe(1);
+
+        // [R2 P1-A] External caller passing forged `prevalidatedContent: true` MUST NOT bypass structural validation!
+        const malformedPackForBypass = {
+          ...CONTENT_PACK,
+          skills: null,
+          encounters: null,
+        } as unknown as ContentPack;
+        expect(
+          isValidMetaProgress(metaA, {
+            content: malformedPackForBypass,
+            prevalidatedContent: true,
+          } as unknown as Parameters<typeof isValidMetaProgress>[1]),
+        ).toBe(false);
+        expect(
+          importMetaBackupCode(codeA.code, undefined, {
+            mode: 'replace',
+            content: malformedPackForBypass,
+            prevalidatedContent: true,
+          } as unknown as Parameters<typeof importMetaBackupCode>[2]).ok,
+        ).toBe(false);
+        expect(
+          loadMetaSave(mergeStore, {
+            content: malformedPackForBypass,
+            knownAffixIds: new Set(),
+            knownRelicIds: new Set(),
+            prevalidatedContent: true,
+          } as unknown as Parameters<typeof loadMetaSave>[1]),
+        ).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+
+        // [R2 P1-B] importMetaBackupToStorage MUST honor caller knownSpeciesIds / knownAffixIds / knownRelicIds allowlists!
+        const otherSpeciesId =
+          CONTENT_PACK.species.find((s) => s.id !== spA.id)?.id ?? 'echo_eave';
+        const filteredStore = new MemoryStorage();
+        expect(
+          importMetaBackupToStorage(codeA.code, filteredStore, {
+            mode: 'replace',
+            knownSpeciesIds: new Set([otherSpeciesId]),
+            knownAffixIds: new Set(),
+            knownRelicIds: new Set(),
+          } as unknown as Parameters<typeof importMetaBackupToStorage>[2]),
+        ).toEqual({ ok: false, reason: 'invalid_meta' });
+      }
+
+      // [R2 P1-C] Turn-1 on_enter Phase-2 transition on custom pack omitting spec.summonSpeciesId MUST succeed!
+      {
+        const onEnterSkill: SkillDef = {
+          ...CONTENT_PACK.skills[0]!,
+          id: 'skill_t1_p2_nuke',
+          trigger: 'on_enter',
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 5000 }],
+        };
+        const nukeStarter: SpeciesDef = {
+          ...CONTENT_PACK.species.find((s) => s.id === 'echo_eave')!,
+          id: 'nuke_enter_starter',
+          baseStats: { maxHp: 300, atk: 500, def: 20, spd: 50 },
+          skillIds: ['skill_t1_p2_nuke'],
+        };
+        const t1NoSummonPack: ContentPack = {
+          ...noSummonSpeciesPack,
+          species: [...noSummonSpeciesPack.species, nukeStarter],
+          skills: [...noSummonSpeciesPack.skills, onEnterSkill],
+        };
+        const t1BossRun = createRun(31004, {
+          starterParty: [{ speciesId: 'nuke_enter_starter' }],
+          maxFloors: 5,
+          content: t1NoSummonPack,
+        });
+        let t1F3 = t1BossRun;
+        for (let f = 1; f < 3; f += 1) {
+          t1F3 = step(
+            {
+              ...t1F3,
+              dungeon: {
+                ...t1F3.dungeon,
+                playerPos: t1F3.dungeon.stairsPos,
+                stairsUnlocked: true,
+                encounters: t1F3.dungeon.encounters.map((e) =>
+                  e.tier === 'boss' ? { ...e, resolved: true } : e,
+                ),
+              },
+            },
+            { type: 'interact' },
+            t1NoSummonPack,
+          );
+        }
+        const t1BossNode = t1F3.dungeon.encounters.find((e) => e.tier === 'boss')!;
+        const t1BossAdj = findAdjacentMoveToTarget(t1F3.dungeon, t1BossNode.pos);
+        // Tune boss maxHp huge enough so on_enter pushes it to Phase 2 (<=50%) without killing it
+        const t1Entered = step(
+          {
+            ...t1F3,
+            party: {
+              ...t1F3.party,
+              members: t1F3.party.members.map((m) => ({ ...m, atk: 12 })),
+            },
+            dungeon: updateFloorVisibility({
+              ...t1F3.dungeon,
+              playerPos: t1BossAdj.from,
+              encounters: t1F3.dungeon.encounters.map((e) =>
+                e.id === t1BossNode.id
+                  ? { ...e, speciesId: fumeLeadId, aiState: 'idle' as const }
+                  : e,
+              ),
+            }),
+          },
+          { type: 'move', dir: t1BossAdj.dir },
+          t1NoSummonPack,
+        );
+        expect(t1Entered.phase).toBe('battle');
+        expect(t1Entered.battle?.turn).toBe(1);
+        expect(t1Entered.battle?.bossState?.phase).toBe(2);
+        expect(t1Entered.battle?.bossState?.summonCount).toBe(0);
+        const t1Store = new MemoryStorage();
+        expect(
+          saveRunState(t1Entered, t1Store, () => 1798000203150, { content: t1NoSummonPack }),
+        ).toEqual({ ok: true });
+        expect(loadRunSave(t1Store, { content: t1NoSummonPack }).status).toBe('ok');
+      }
+
+      // [R2 P1-D] Padded startingRelicIds in custom ContentPack round-trips cleanly through saveRunState & loadRunSave
+      {
+        const paddedStarterRelic: RelicDef = {
+          ...CONTENT_PACK.relics[0]!,
+          id: ' padded_starter_relic ',
+        };
+        const paddedStarterPack: ContentPack = {
+          ...CONTENT_PACK,
+          relics: [...CONTENT_PACK.relics, paddedStarterRelic],
+          unlockRules: [
+            ...(CONTENT_PACK.unlockRules ?? []),
+            {
+              id: 'unlock_padded_starter_relic',
+              order: 999,
+              title: 'Padded Relic Rule',
+              conditionLabel: 'Default padded starter relic',
+              condition: { kind: 'default' },
+              reward: { kind: 'starting_relic', relicId: 'padded_starter_relic' },
+            },
+          ],
+        };
+        const paddedStarterRun = createRun(31005, {
+          starterParty: [{ speciesId: 'echo_eave' }],
+          startingRelicIds: ['padded_starter_relic'],
+          maxFloors: 5,
+          content: paddedStarterPack,
+        });
+        expect(paddedStarterRun.startingRelicIds).toEqual(['padded_starter_relic']);
+        const paddedStarterStore = new MemoryStorage();
+        expect(
+          saveRunState(paddedStarterRun, paddedStarterStore, () => 1798000203180, {
+            content: paddedStarterPack,
+          }),
+        ).toEqual({ ok: true });
+        expect(loadRunSave(paddedStarterStore, { content: paddedStarterPack }).status).toBe('ok');
+      }
+
+      // [R2 P2-1] Invalid AffixStatMod real fields (e.g. maxHpBp: NaN) rejected cleanly
+      {
+        const badStatModPack: ContentPack = {
+          ...CONTENT_PACK,
+          affixes: [
+            {
+              ...CONTENT_PACK.affixes[0]!,
+              statMod: { maxHpBp: Number.NaN },
+            },
+            ...CONTENT_PACK.affixes.slice(1),
+          ],
+        };
+        expect(
+          saveMetaProgress(metaA, new MemoryStorage(), () => 1798000203190, {
+            content: badStatModPack,
+          }),
+        ).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+      }
+
+      // Oversized dense array in custom pack (>4096 species) rejected cleanly in O(1)
+      const hugeSpeciesPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: Array.from({ length: 5000 }, (_, i) => ({
+          ...spA,
+          id: `bulk_sp_${i}`,
+        })),
+      };
+      expect(
+        saveMetaProgress(metaA, new MemoryStorage(), () => 1798000203200, {
+          content: hugeSpeciesPack,
+        }),
+      ).toEqual({ ok: false, reason: 'invalid_meta_fields' });
+
+      // --- P2-6: Validator parity on padded species IDs between saveMetaProgress/loadMetaSave and isValidMetaProgress/exportMetaBackupCode ---
+      const paddedSpPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [spA, spB, { ...spA, id: ' padded_sp_drift ' }],
+      };
+      const twoSpMeta: MetaProgress = {
+        codex: {
+          entries: {
+            [spA.id]: { speciesId: spA.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+          },
+          pactedSpeciesCount: 1,
+          totalSpeciesCount: 2,
+          globalBonusBp: 500,
+        },
+        unlockedRelicIds: [],
+        bestFloor: 1,
+        runsCompleted: 0,
+        runsAttempted: 1,
+      };
+      const driftStore = new MemoryStorage();
+      expect(
+        saveMetaProgress(twoSpMeta, driftStore, () => 1798000204000, { content: paddedSpPack }),
+      ).toEqual({ ok: true });
+      const loadedDrift = loadMetaSave(driftStore, { content: paddedSpPack });
+      expect(loadedDrift.status).toBe('ok');
+      if (loadedDrift.status === 'ok') {
+        expect(
+          isValidMetaProgress(loadedDrift.data, {
+            content: paddedSpPack,
+            allowSavePayloadWrapper: true,
+          }),
+        ).toBe(true);
+        expect(exportMetaBackupCode(loadedDrift.data, { content: paddedSpPack }).ok).toBe(true);
+      }
     });
   });
 });

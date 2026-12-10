@@ -42,6 +42,7 @@ import {
   loadMetaSave,
   loadRunSave,
   saveMetaProgress,
+  saveRunState,
   type MetaProgress,
   type RunPreRunBaseline,
 } from '../src/save/storage';
@@ -938,6 +939,86 @@ describe('ExploreScene Boot Migration Persistence & HUD Notice (Gap D)', () => {
         expect(priv.saveWriteFailed).toBe(false);
         expect(priv.metaProgress?.codex.totalSpeciesCount).toBe(expandedTotal);
         expect(priv.metaProgress?.codex.pactedSpeciesCount).toBe(4);
+        // [420a1e5 Audit P1-1 & P2-7] runState.codex MUST preserve forward-compat totalSpeciesCount (not downgrade to 84!)
+        expect(priv.runState?.codex.totalSpeciesCount).toBe(expandedTotal);
+        expect(priv.runState?.codex.globalBonusBp).toBe(
+          Math.floor((priv.runState!.codex.pactedSpeciesCount * 1000) / expandedTotal),
+        );
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // 3b. [420a1e5 Audit P1-1] Resume boot on a forward-compatible expanded-roster run save
+    //     (totalSpeciesCount = authTotal + 16, all 84 known pacted + 2 future pacted + 1 future seen-only):
+    //     MUST preserve totalSpeciesCount without downgrading or triggering saveWriteFailed!
+    {
+      const expandedTotal = authTotal + 16;
+      const expandedRunEntries: Record<string, CodexEntry> = {};
+      for (const sp of CONTENT_PACK.species) {
+        expandedRunEntries[sp.id] = {
+          speciesId: sp.id,
+          seenCount: 2,
+          pactedCount: 1,
+          discoveredAffixes: [],
+        };
+      }
+      expandedRunEntries['future_sp_alpha'] = {
+        speciesId: 'future_sp_alpha',
+        seenCount: 2,
+        pactedCount: 1,
+        discoveredAffixes: [],
+      };
+      expandedRunEntries['future_sp_beta'] = {
+        speciesId: 'future_sp_beta',
+        seenCount: 2,
+        pactedCount: 1,
+        discoveredAffixes: [],
+      };
+      expandedRunEntries['future_sp_seen_only'] = {
+        speciesId: 'future_sp_seen_only',
+        seenCount: 1,
+        pactedCount: 0,
+        discoveredAffixes: [],
+      };
+      const expandedPacted = authTotal + 2;
+      const expandedCodex: CodexSnapshot = {
+        entries: expandedRunEntries,
+        pactedSpeciesCount: expandedPacted,
+        totalSpeciesCount: expandedTotal,
+        globalBonusBp: Math.floor((expandedPacted * 1000) / expandedTotal),
+      };
+      const baseRun = createRun(77123, {
+        starterParty: [{ speciesId: DEFAULT_STARTER_SPECIES_IDS[0]! }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const forwardRun: RunState = {
+        ...baseRun,
+        codex: expandedCodex,
+      };
+      const forwardMeta: MetaProgress = {
+        codex: expandedCodex,
+        unlockedRelicIds: [],
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      };
+      const env = installTestEnv('');
+      expect(saveMetaProgress(forwardMeta, undefined, () => 1795500015000)).toEqual({ ok: true });
+      expect(saveRunState(forwardRun, undefined, () => 1795500015100)).toEqual({ ok: true });
+      const { scene, priv } = bootExploreScene();
+      try {
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(priv.runState?.codex.totalSpeciesCount).toBe(expandedTotal);
+        expect(priv.runState?.codex.globalBonusBp).toBe(
+          Math.floor((expandedPacted * 1000) / expandedTotal),
+        );
+        expect(priv.metaProgress?.codex.totalSpeciesCount).toBe(expandedTotal);
+        // Immediate re-save of resumed forward-compat run MUST still succeed cleanly!
+        expect(saveRunState(priv.runState!, undefined, () => 1795500015200)).toEqual({ ok: true });
       } finally {
         scene.dispose();
         env.restore();

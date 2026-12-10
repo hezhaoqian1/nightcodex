@@ -97,6 +97,7 @@ import {
   cloneChronicleEntries,
   cloneDifficultyRecords,
   importMetaBackupCode,
+  importMetaBackupCodeWithValidatedSets,
   isConsistentDifficultyRecords,
   isConsistentHubLastRunSummary,
   isConsistentMetaUnlockNotice,
@@ -106,10 +107,13 @@ import {
   isValidDifficultyRecords,
   isValidHubLastRunSummary,
   isValidMetaProgress,
+  isValidMetaProgressWithValidatedSets,
   isValidMetaUnlockNotice,
   isValidMetaUnlockNotices,
   isValidRunChronicle,
+  mergeMetaProgressMonotonic,
   normalizeValidatedMetaProgress,
+  resolveValidatedMetaKnownSets,
   sanitizeChronicleForMeta,
   sanitizeDifficultyRecordsForMeta,
   type DifficultyRecordsMap,
@@ -117,6 +121,7 @@ import {
   type MetaBackupImportMode,
   type MetaBackupImportOptions,
   type RunChronicleEntry,
+  type ValidatedMetaKnownSets,
 } from './chronicle';
 
 export {
@@ -1495,7 +1500,105 @@ function doesContentPackEncounterRequireNoEvade(
   }
 
   if (matchingEntries.length === 0) {
-    return false;
+    // Mirror sim/index.ts `enterBattle` slotless branch (`resolvePartnerSelection` ->
+    // `resolveMatchedEncounterEntryWithoutSlots`) so slotless `allowEvade: false`
+    // custom-pack encounters cannot be bypassed by stripping `battle.allowEvade`.
+    const exactPartnerEntries: FloorEncounterEntry[] = [];
+    const fallbackPartnerEntries: FloorEncounterEntry[] = [];
+    for (const entry of encounters) {
+      if (effectiveFloor < entry.floorMin || effectiveFloor > entry.floorMax) {
+        continue;
+      }
+      const speciesId = entry.speciesId.trim();
+      if (speciesId.length === 0 || clampEncounterEntryWeightForSave(entry.weight) <= 0) {
+        continue;
+      }
+      const candidatePartner = entry.partnerSpeciesId?.trim();
+      if (
+        candidatePartner !== undefined &&
+        candidatePartner.length > 0 &&
+        speciesId === leadSpeciesId
+      ) {
+        if (entry.tier === encounter.tier) {
+          exactPartnerEntries.push(entry);
+        } else {
+          fallbackPartnerEntries.push(entry);
+        }
+      }
+    }
+
+    let slotlessMatched: FloorEncounterEntry | undefined;
+    if (exactPartnerEntries.length > 0) {
+      const chosen = pickWeightedEncounterEntryForSave(
+        exactPartnerEntries,
+        seed,
+        floor,
+        encounter.id,
+        encounter.tier,
+      );
+      const chosenPartner = chosen?.partnerSpeciesId?.trim();
+      if (chosenPartner !== undefined && chosenPartner.length > 0) {
+        slotlessMatched = chosen;
+      }
+    }
+    if (slotlessMatched === undefined && fallbackPartnerEntries.length > 0) {
+      const chosen = pickWeightedEncounterEntryForSave(
+        fallbackPartnerEntries,
+        seed,
+        floor,
+        encounter.id,
+        encounter.tier,
+      );
+      const chosenPartner = chosen?.partnerSpeciesId?.trim();
+      if (chosenPartner !== undefined && chosenPartner.length > 0) {
+        slotlessMatched = chosen;
+      }
+    }
+    if (slotlessMatched === undefined) {
+      const activeNoSlotEntries = encounters.filter(
+        (entry) =>
+          entry.floorMin <= effectiveFloor &&
+          effectiveFloor <= entry.floorMax &&
+          entry.speciesId.trim() === leadSpeciesId &&
+          clampEncounterEntryWeightForSave(entry.weight) > 0,
+      );
+      const pickTierNoSlot = (tier: string): FloorEncounterEntry | undefined => {
+        const tierEntries = activeNoSlotEntries.filter((entry) => entry.tier === tier);
+        return pickWeightedEncounterEntryForSave(tierEntries, seed, floor, encounter.id, tier);
+      };
+      slotlessMatched = pickTierNoSlot(encounter.tier);
+      if (slotlessMatched === undefined && encounter.tier === 'boss') {
+        slotlessMatched = pickTierNoSlot('elite');
+        if (slotlessMatched === undefined) {
+          const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(
+            floor,
+            'boss',
+            encounters,
+          );
+          if (clampedBossFloor !== effectiveFloor) {
+            const clampedBossEntries = encounters.filter(
+              (entry) =>
+                entry.tier === 'boss' &&
+                entry.floorMin <= clampedBossFloor &&
+                clampedBossFloor <= entry.floorMax &&
+                entry.speciesId.trim() === leadSpeciesId &&
+                clampEncounterEntryWeightForSave(entry.weight) > 0,
+            );
+            slotlessMatched = pickWeightedEncounterEntryForSave(
+              clampedBossEntries,
+              seed,
+              floor,
+              encounter.id,
+              'boss',
+            );
+          }
+        }
+        if (slotlessMatched === undefined) {
+          slotlessMatched = pickTierNoSlot('common');
+        }
+      }
+    }
+    return slotlessMatched?.allowEvade === false;
   }
   if (matchingEntries.every((entry) => entry.allowEvade === false)) {
     return true;
@@ -1638,7 +1741,7 @@ function resolveCustomContentLookupContext(content: ContentPack): ContentLookupC
         } => rule.reward.kind === 'starting_relic',
       )
       .map((rule) => rule.reward.relicId)
-      .filter((id) => relicsById.has(id)),
+      .filter((id) => knownRelicIds.has(id)),
   );
   const nonStandardDifficultyIds = new Set(
     resolvePackDifficulties(content)
@@ -2430,7 +2533,15 @@ function isValidBossBattleStateForSave(
     return false;
   }
   const nonSummonEnemyCount = enemies.length - actualSummonCount;
-  if (phase >= 2 && maxAllowedSummons >= 1 && nonSummonEnemyCount < 3 && summonCount === 0) {
+  const summonSpeciesAvailable =
+    spec.summonSpeciesId !== undefined && speciesById.has(spec.summonSpeciesId);
+  if (
+    phase >= 2 &&
+    maxAllowedSummons >= 1 &&
+    summonSpeciesAvailable &&
+    nonSummonEnemyCount < 3 &&
+    summonCount === 0
+  ) {
     return false;
   }
 
@@ -7034,7 +7145,10 @@ function isValidRunStateShape(
         (e) => !e.uid.startsWith('enemy_summon_') && e.hp > 0,
       ).length;
       const needsP2SummonEv =
-        (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 && nonSummonLivingCount < 3;
+        (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 &&
+        activeBossSpec.summonSpeciesId !== undefined &&
+        effectiveSpeciesById.has(activeBossSpec.summonSpeciesId) &&
+        nonSummonLivingCount < 3;
       let hasValidP2SummonEv = !needsP2SummonEv;
       if (needsP2SummonEv) {
         const summonEvIdx = rawLastEvents.findIndex(
@@ -8276,7 +8390,7 @@ function isValidRunStateShape(
       startingRelicIds.length > MAX_STARTING_RELICS ||
       !startingRelicIds.every(
         (id) =>
-          effectiveRelicsById.has(id) &&
+          lookups.knownRelicIds.has(id) &&
           effectiveStartingRelicIds.has(id) &&
           seenRelicIds.has(id),
       )
@@ -9304,6 +9418,20 @@ export function loadMetaSave(
     readonly content?: ContentPack;
   },
 ): LoadResult<MetaSavePayload> {
+  return loadMetaSaveInternal(storage, () => resolveValidatedMetaKnownSets(options));
+}
+
+function loadMetaSaveWithValidatedSets(
+  storage: StorageLike | null | undefined,
+  validatedKnown: ValidatedMetaKnownSets,
+): LoadResult<MetaSavePayload> {
+  return loadMetaSaveInternal(storage, () => validatedKnown);
+}
+
+function loadMetaSaveInternal(
+  storage: StorageLike | null | undefined,
+  resolveKnown: () => ValidatedMetaKnownSets | null,
+): LoadResult<MetaSavePayload> {
   const target = getStorage(storage);
   if (target === null) {
     return { status: 'empty', reason: 'storage_unavailable' };
@@ -9353,17 +9481,14 @@ export function loadMetaSave(
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
 
-  const lookups = resolveContentLookupContext(options?.content);
-  if (lookups === null) {
+  const resolvedKnown = resolveKnown();
+  if (resolvedKnown === null) {
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
-  const pack = lookups.pack;
-  const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined =
-    options?.knownSpeciesIds !== undefined ? options.knownSpeciesIds : lookups.knownSpeciesIds;
-  const effectiveKnownAffixIds: ReadonlySet<string> =
-    options?.knownAffixIds !== undefined ? options.knownAffixIds : lookups.knownAffixIds;
-  const effectiveKnownRelicIds: ReadonlySet<string> =
-    options?.knownRelicIds !== undefined ? options.knownRelicIds : lookups.knownRelicIds;
+  const pack = resolvedKnown.pack;
+  const effectiveKnownSpeciesIds = resolvedKnown.knownSpeciesIds;
+  const effectiveKnownAffixIds = resolvedKnown.knownAffixIds;
+  const effectiveKnownRelicIds = resolvedKnown.knownRelicIds;
 
   const savedAt = parsed['savedAt'];
   const codex = parsed['codex'];
@@ -9788,49 +9913,55 @@ export function saveRunState(
   options?: { readonly preRunBaseline?: RunPreRunBaseline; readonly content?: ContentPack },
 ): SaveWriteResult {
   const target = getStorage(storage);
-  if (
-    !isPlainRecord(state) ||
-    !hasOnlyAllowedKeys(state, VALID_RUN_STATE_KEYS) ||
-    state['version'] !== 1 ||
-    typeof state['phase'] !== 'string' ||
-    !VALID_RUN_PHASES.has(state['phase']) ||
-    !isPlainRecord(state['party']) ||
-    !Array.isArray(state['party']['members']) ||
-    !isPlainRecord(state['dungeon']) ||
-    !isPlainRecord(state['codex']) ||
-    !isPlainRecord(state['stats']) ||
-    !Array.isArray(state['rngState'])
-  ) {
-    return { ok: false, reason: 'invalid_run_fields' };
-  }
-  const rawMembers = state['party']['members'];
-  for (let i = 0; i < rawMembers.length; i += 1) {
-    const member = rawMembers[i];
+  let lookups: ContentLookupContext | null;
+  let hasLivingMember: boolean;
+  try {
     if (
-      !Object.prototype.hasOwnProperty.call(rawMembers, i) ||
-      !isPlainRecord(member) ||
-      typeof member['hp'] !== 'number' ||
-      !Number.isFinite(member['hp'])
+      !isPlainRecord(state) ||
+      !hasOnlyAllowedKeys(state, VALID_RUN_STATE_KEYS) ||
+      state['version'] !== 1 ||
+      typeof state['phase'] !== 'string' ||
+      !VALID_RUN_PHASES.has(state['phase']) ||
+      !isPlainRecord(state['party']) ||
+      !Array.isArray(state['party']['members']) ||
+      !isPlainRecord(state['dungeon']) ||
+      !isPlainRecord(state['codex']) ||
+      !isPlainRecord(state['stats']) ||
+      !Array.isArray(state['rngState'])
     ) {
       return { ok: false, reason: 'invalid_run_fields' };
     }
-  }
-  const lookups = resolveContentLookupContext(options?.content);
-  if (lookups === null) {
+    const rawMembers = state['party']['members'];
+    for (let i = 0; i < rawMembers.length; i += 1) {
+      const member = rawMembers[i];
+      if (
+        !Object.prototype.hasOwnProperty.call(rawMembers, i) ||
+        !isPlainRecord(member) ||
+        typeof member['hp'] !== 'number' ||
+        !Number.isFinite(member['hp'])
+      ) {
+        return { ok: false, reason: 'invalid_run_fields' };
+      }
+    }
+    lookups = resolveContentLookupContext(options?.content);
+    if (lookups === null) {
+      return { ok: false, reason: 'invalid_run_fields' };
+    }
+    if (
+      !isValidRunStateShape(state, {
+        requireExplicitPactBonusBp: true,
+        allowAllFaintedMembers: true,
+        lookups,
+      })
+    ) {
+      return { ok: false, reason: 'invalid_run_fields' };
+    }
+    hasLivingMember =
+      state.party.members.length >= 1 &&
+      state.party.members.some((member) => member.hp > 0);
+  } catch {
     return { ok: false, reason: 'invalid_run_fields' };
   }
-  if (
-    !isValidRunStateShape(state, {
-      requireExplicitPactBonusBp: true,
-      allowAllFaintedMembers: true,
-      lookups,
-    })
-  ) {
-    return { ok: false, reason: 'invalid_run_fields' };
-  }
-  const hasLivingMember =
-    state.party.members.length >= 1 &&
-    state.party.members.some((member) => member.hp > 0);
   if (!isResumablePhase(state.phase) || !hasLivingMember) {
     if (target !== null) {
       safeRemoveItem(target, RUN_STORAGE_KEY);
@@ -9934,29 +10065,39 @@ export function loadRunSave(
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
   const rawBaselineHash = parsed['baselineHash'];
-  if (
-    !isNonNegSafeInt(savedAt) ||
-    typeof expectedHash !== 'string' ||
-    expectedHash.length === 0 ||
-    !isValidRunStateShape(rawState, { lookups }) ||
-    (rawBaseline === undefined && rawBaselineHash !== undefined) ||
-    (rawBaseline !== undefined &&
-      (!isValidRunPreRunBaseline(
-        rawBaseline,
-        rawState,
-        lookups.knownRelicIds,
-        lookups.speciesById,
-      ) ||
-        typeof rawBaselineHash !== 'string' ||
-        rawBaselineHash.length === 0))
-  ) {
+  let shapeValid: boolean;
+  try {
+    shapeValid =
+      isNonNegSafeInt(savedAt) &&
+      typeof expectedHash === 'string' &&
+      expectedHash.length > 0 &&
+      isValidRunStateShape(rawState, { lookups }) &&
+      (rawBaseline !== undefined || rawBaselineHash === undefined) &&
+      (rawBaseline === undefined ||
+        (isValidRunPreRunBaseline(
+          rawBaseline,
+          rawState,
+          lookups.knownRelicIds,
+          lookups.speciesById,
+        ) &&
+          typeof rawBaselineHash === 'string' &&
+          rawBaselineHash.length > 0));
+  } catch {
+    if (!lookups.isCustom) {
+      safeRemoveItem(target, RUN_STORAGE_KEY);
+    }
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+  if (!shapeValid) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
+  const validatedState = rawState as RunState;
+  const validatedBaseline = rawBaseline as RunPreRunBaseline | undefined;
 
   let computedHash: string;
   try {
-    computedHash = stateHash(rawState);
+    computedHash = stateHash(validatedState);
   } catch {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'corrupted', reason: 'state_hash_error' };
@@ -9967,66 +10108,73 @@ export function loadRunSave(
     return { status: 'corrupted', reason: 'state_hash_mismatch' };
   }
 
-  if (rawBaseline !== undefined) {
-    const expectedBaselineHash = computePreRunBaselineHash(computedHash, rawBaseline);
+  if (validatedBaseline !== undefined) {
+    const expectedBaselineHash = computePreRunBaselineHash(computedHash, validatedBaseline);
     if (rawBaselineHash !== expectedBaselineHash) {
       safeRemoveItem(target, RUN_STORAGE_KEY);
       return { status: 'corrupted', reason: 'baseline_hash_mismatch' };
     }
   }
 
-  if (!isResumablePhase(rawState.phase)) {
+  if (!isResumablePhase(validatedState.phase)) {
     safeRemoveItem(target, RUN_STORAGE_KEY);
     return { status: 'empty', reason: 'terminal_phase' };
   }
 
-  let resultState: RunState = rawState;
+  let resultState: RunState = validatedState;
   let resultHash = expectedHash;
   let resultBaselineHash = rawBaselineHash as string | undefined;
   let migratedLegacyFields: readonly string[] | undefined;
 
   if (
-    rawState.phase === 'battle' &&
-    rawState.battle !== null &&
-    rawState.battle.pactFactors.breakdown.bonusBp === undefined
+    validatedState.phase === 'battle' &&
+    validatedState.battle !== null &&
+    validatedState.battle.pactFactors.breakdown.bonusBp === undefined
   ) {
-    const activeMember = rawState.party.members[rawState.party.activeIndex];
-    const eliteTrialPactBonusBp =
-      rawState.battle.eliteTrialRewardKind === 'high_bond_sigil'
-        ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_SAVE
-        : 0;
-    const expectedPactBonusBp = clampSaveInt(
-      computeExpectedPactBonusBp(
-        rawState.relics,
-        activeMember,
-        rawState.relicSynergyMode === true,
-        lookups.relicsById,
-        lookups.affixesById,
-      ) + eliteTrialPactBonusBp,
-      -MAX_PACT_BONUS_BP_SAVE,
-      MAX_PACT_BONUS_BP_SAVE,
-    );
-    if (expectedPactBonusBp !== 0) {
-      const upgradedState: RunState = {
-        ...rawState,
-        battle: {
-          ...rawState.battle,
-          pactFactors: {
-            ...rawState.battle.pactFactors,
-            breakdown: {
-              ...rawState.battle.pactFactors.breakdown,
-              bonusBp: expectedPactBonusBp,
+    try {
+      const activeMember = validatedState.party.members[validatedState.party.activeIndex];
+      const eliteTrialPactBonusBp =
+        validatedState.battle.eliteTrialRewardKind === 'high_bond_sigil'
+          ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_SAVE
+          : 0;
+      const expectedPactBonusBp = clampSaveInt(
+        computeExpectedPactBonusBp(
+          validatedState.relics,
+          activeMember,
+          validatedState.relicSynergyMode === true,
+          lookups.relicsById,
+          lookups.affixesById,
+        ) + eliteTrialPactBonusBp,
+        -MAX_PACT_BONUS_BP_SAVE,
+        MAX_PACT_BONUS_BP_SAVE,
+      );
+      if (expectedPactBonusBp !== 0) {
+        const upgradedState: RunState = {
+          ...validatedState,
+          battle: {
+            ...validatedState.battle,
+            pactFactors: {
+              ...validatedState.battle.pactFactors,
+              breakdown: {
+                ...validatedState.battle.pactFactors.breakdown,
+                bonusBp: expectedPactBonusBp,
+              },
             },
           },
-        },
-      };
-      const upgradedHash = stateHash(upgradedState);
-      resultState = upgradedState;
-      resultHash = upgradedHash;
-      if (rawBaseline !== undefined) {
-        resultBaselineHash = computePreRunBaselineHash(upgradedHash, rawBaseline);
+        };
+        const upgradedHash = stateHash(upgradedState);
+        resultState = upgradedState;
+        resultHash = upgradedHash;
+        if (validatedBaseline !== undefined) {
+          resultBaselineHash = computePreRunBaselineHash(upgradedHash, validatedBaseline);
+        }
+        migratedLegacyFields = ['pact_bonus_bp'];
       }
-      migratedLegacyFields = ['pact_bonus_bp'];
+    } catch {
+      if (!lookups.isCustom) {
+        safeRemoveItem(target, RUN_STORAGE_KEY);
+      }
+      return { status: 'corrupted', reason: 'invalid_run_fields' };
     }
   }
 
@@ -10034,15 +10182,15 @@ export function loadRunSave(
     status: 'ok',
     data: {
       schemaVersion: SAVE_SCHEMA_VERSION,
-      savedAt,
+      savedAt: savedAt as number,
       stateHash: resultHash,
       state: resultState,
-      ...(rawBaseline !== undefined
+      ...(validatedBaseline !== undefined
         ? {
             preRunBaseline: {
-              bestFloor: rawBaseline.bestFloor,
-              unlockedRelicIds: [...rawBaseline.unlockedRelicIds],
-              unboundStarterIds: [...rawBaseline.unboundStarterIds],
+              bestFloor: validatedBaseline.bestFloor,
+              unlockedRelicIds: [...validatedBaseline.unlockedRelicIds],
+              unboundStarterIds: [...validatedBaseline.unboundStarterIds],
             },
             baselineHash: resultBaselineHash as string,
           }
@@ -10101,13 +10249,17 @@ function normalizeCodexTotal(
   codex: CodexSnapshot,
   authoritativeTotal: number | null,
 ): CodexSnapshot {
-  if (authoritativeTotal === null || codex.totalSpeciesCount === authoritativeTotal) {
+  if (authoritativeTotal === null) {
     return codex;
   }
   const pacted = isNonNegSafeInt(codex.pactedSpeciesCount) ? codex.pactedSpeciesCount : 0;
-  const totalSpeciesCount = Math.max(authoritativeTotal, pacted);
+  const prevTotal = isNonNegSafeInt(codex.totalSpeciesCount) ? codex.totalSpeciesCount : 0;
+  const totalSpeciesCount = Math.max(prevTotal, authoritativeTotal, pacted);
   const globalBonusBp =
     totalSpeciesCount > 0 ? Math.min(1000, Math.floor((pacted * 1000) / totalSpeciesCount)) : 0;
+  if (codex.totalSpeciesCount === totalSpeciesCount && codex.globalBonusBp === globalBonusBp) {
+    return codex;
+  }
   return {
     ...codex,
     totalSpeciesCount,
@@ -10457,14 +10609,17 @@ export function importMetaBackupToStorage(
   storage?: StorageLike | null,
   options?: MetaBackupStorageImportOptions,
 ): MetaBackupStorageImportResult {
-  if (options?.content !== undefined && resolveContentLookupContext(options.content) === null) {
+  const validatedKnown = resolveValidatedMetaKnownSets({
+    content: options?.content,
+    knownSpeciesIds: options?.knownSpeciesIds,
+    knownAffixIds: options?.knownAffixIds,
+    knownRelicIds: options?.knownRelicIds,
+  });
+  if (validatedKnown === null) {
     return { ok: false, reason: 'invalid_meta' };
   }
-  // Pre-validate backup code before touching storage at all
-  const precheck = importMetaBackupCode(code, undefined, {
-    mode: 'replace',
-    content: options?.content,
-  });
+  // Pre-validate & decode backup code ONCE before touching storage at all
+  const precheck = importMetaBackupCodeWithValidatedSets(code, undefined, validatedKnown, 'replace');
   if (!precheck.ok) {
     return { ok: false, reason: precheck.reason };
   }
@@ -10478,7 +10633,7 @@ export function importMetaBackupToStorage(
   let existingMeta: MetaProgress | undefined;
 
   if (mode === 'merge') {
-    const loadedExisting = loadMetaSave(target, { content: options?.content });
+    const loadedExisting = loadMetaSaveWithValidatedSets(target, validatedKnown);
     if (loadedExisting.status === 'ok') {
       existingMeta = loadedExisting.data;
     } else if (loadedExisting.status === 'empty') {
@@ -10490,29 +10645,21 @@ export function importMetaBackupToStorage(
     }
   }
 
-  const imported = importMetaBackupCode(code, existingMeta, {
-    mode,
-    content: options?.content,
-  });
-  if (!imported.ok) {
-    return { ok: false, reason: imported.reason };
-  }
-
   let normalized: MetaProgress;
   try {
-    normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+    if (mode === 'merge' && existingMeta !== undefined) {
+      const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, validatedKnown.pack);
+      normalized = mergeMetaProgressMonotonic(normalizedExisting, precheck.meta, validatedKnown.pack);
+    } else {
+      normalized = precheck.meta;
+    }
   } catch {
     return { ok: false, reason: 'invalid_meta' };
   }
 
   // Authoritative final validator guard (same validator family as `loadMetaSave`):
   // guarantees a backup import can NEVER write an invalid `MetaProgress` into `localStorage`.
-  if (
-    !isValidMetaProgress(normalized, {
-      content: options?.content,
-      allowSavePayloadWrapper: false,
-    })
-  ) {
+  if (!isValidMetaProgressWithValidatedSets(normalized, validatedKnown, false)) {
     return { ok: false, reason: 'invalid_meta' };
   }
 
