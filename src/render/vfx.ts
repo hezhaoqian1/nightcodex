@@ -659,9 +659,11 @@ function buildCalloutFont(
   tier: CalloutTier,
   banner: boolean,
   calloutClarity: boolean,
+  isLevelUp = false,
 ): string {
   const safeFs = safeFontSize(fontSize);
-  const fontWeight = tier === 'minor' ? (calloutClarity ? 500 : 600) : 700;
+  const fontWeight =
+    tier === 'minor' ? (isLevelUp ? 600 : calloutClarity ? 500 : 600) : 700;
   const fontStack = banner ? FONT_SERIF : FONT_CALLOUT_NUM;
   return `${fontWeight} ${safeFs}px ${fontStack}`;
 }
@@ -4088,7 +4090,7 @@ export class BattleVfxDirector {
         safeAnchor.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 28,
         trimmedNote,
         14,
-        PALETTE.jadeBright,
+        PALETTE.textPrimary,
         null,
         false,
         rng,
@@ -8243,6 +8245,7 @@ export class BattleVfxDirector {
               existing.tier,
               existing.banner,
               this.calloutClarity,
+              existing.isLevelUp === true,
             );
           }
           existing.color = nextColor;
@@ -8647,7 +8650,7 @@ export class BattleVfxDirector {
       repeatCount: 1,
       text,
       fontSize: safeFs,
-      font: buildCalloutFont(safeFs, tier, banner, this.calloutClarity),
+      font: buildCalloutFont(safeFs, tier, banner, this.calloutClarity, isLevelUp),
       color,
       element: safeElement,
       banner,
@@ -12834,6 +12837,8 @@ export class BattleVfxDirector {
     }
 
     const isMinor = callout.tier === 'minor';
+    const isLevelUpMinor = isMinor && callout.isLevelUp === true;
+    const isSubtleMinor = isMinor && !isLevelUpMinor;
     const isClimaxPop =
       callout.category === 'break' ||
       callout.damageKind === 'crit' ||
@@ -12925,21 +12930,23 @@ export class BattleVfxDirector {
       }
     }
 
-    if (isMinor) {
+    if (isSubtleMinor) {
       alpha *= this.calloutClarity ? CLARITY_MINOR_ALPHA_MUL : 0.90;
     }
 
-    const minVisibleAlpha = isMinor && this.calloutClarity ? 0.08 : 0.01;
+    const minVisibleAlpha = isSubtleMinor && this.calloutClarity ? 0.08 : 0.01;
     if (alpha <= minVisibleAlpha) {
       return;
     }
 
     const fontSize = safeFontSize(callout.fontSize);
-    const strokeWidth = isMinor
-      ? this.calloutClarity
-        ? 2.0
-        : Math.max(2.6, fontSize * 0.19)
-      : Math.max(4.4, fontSize * 0.24);
+    const strokeWidth = isLevelUpMinor
+      ? Math.max(3.4, fontSize * 0.24)
+      : isMinor
+        ? this.calloutClarity
+          ? 2.0
+          : Math.max(2.6, fontSize * 0.19)
+        : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
     const baseAlpha =
@@ -13017,27 +13024,34 @@ export class BattleVfxDirector {
           typeof ctx.lineTo === 'function' &&
           typeof ctx.closePath === 'function';
 
-        if (isMinor) {
+        if (isSubtleMinor) {
           // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
           ctx.globalAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
         }
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, isMinor ? 0.92 : 0.78);
+        ctx.fillStyle = withAlpha(
+          PALETTE.bgAbyss,
+          isLevelUpMinor ? 0.95 : isMinor ? 0.92 : 0.78,
+        );
         if (hasPathOps && typeof ctx.fill === 'function') {
           traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
           ctx.fill();
           if (typeof ctx.stroke === 'function') {
-            const rimColor = isMinor
-              ? PALETTE.borderSubtle
-              : callout.effectiveness === 'disadvantage'
-                ? PALETTE.elMetal
-                : callout.color;
-            const rimAlpha = isMinor
-              ? 0.45
-              : isClimaxPop || isAdvantagePop
-                ? 0.48
+            const rimColor = isLevelUpMinor
+              ? PALETTE.amberPrimary
+              : isMinor
+                ? PALETTE.borderSubtle
                 : callout.effectiveness === 'disadvantage'
-                  ? 0.42
-                  : 0.34;
+                  ? PALETTE.elMetal
+                  : callout.color;
+            const rimAlpha = isLevelUpMinor
+              ? 0.72
+              : isMinor
+                ? 0.45
+                : isClimaxPop || isAdvantagePop
+                  ? 0.48
+                  : callout.effectiveness === 'disadvantage'
+                    ? 0.42
+                    : 0.34;
             ctx.lineJoin = 'miter';
             ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
             ctx.lineWidth = pillRimW;
@@ -13051,7 +13065,10 @@ export class BattleVfxDirector {
               ctx.lineTo(insetX, -insetY);
               ctx.moveTo(-insetX, insetY);
               ctx.lineTo(insetX, insetY);
-              ctx.strokeStyle = withAlpha(callout.color, 0.64);
+              ctx.strokeStyle = withAlpha(
+                isLevelUpMinor ? PALETTE.jadeBright : callout.color,
+                isLevelUpMinor ? 0.78 : 0.64,
+              );
               ctx.lineWidth = pillRimW;
               ctx.stroke();
             }
@@ -13059,7 +13076,7 @@ export class BattleVfxDirector {
         } else if (typeof ctx.fillRect === 'function') {
           ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
         }
-        if (isMinor) {
+        if (isSubtleMinor) {
           ctx.globalAlpha = composedAlpha;
         }
       }
