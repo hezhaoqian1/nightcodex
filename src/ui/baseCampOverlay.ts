@@ -3270,7 +3270,20 @@ export function mountBaseCampOverlay(
       return;
     }
 
-    if (event.key === 'Tab') {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+
+    const key = event.key ?? '';
+    const code = event.code ?? '';
+
+    if (key === 'Tab' || code === 'Tab') {
       const focusables = collectFocusableButtons();
       if (focusables.length === 0) {
         event.preventDefault?.();
@@ -3284,32 +3297,33 @@ export function mountBaseCampOverlay(
       const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const activeIdx = focusables.indexOf(active as HTMLElement);
       const insideModal = activeIdx >= 0 || active === shell;
+      let targetEl: HTMLElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === shell) {
           event.preventDefault?.();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           last.focus?.();
+          targetEl = last;
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
+          targetEl = focusables[activeIdx - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         first.focus?.();
+        targetEl = first;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetEl = active === shell ? first : (focusables[activeIdx + 1] ?? null);
       }
-      return;
-    }
-
-    if (event.ctrlKey || event.metaKey || event.altKey) {
-      return;
-    }
-    if (event.isComposing === true || event.key === 'Process') {
+      if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
+        handlers?.onUiSound?.('focus');
+      }
       return;
     }
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;

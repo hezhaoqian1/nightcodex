@@ -720,7 +720,9 @@ export function mountPactReplaceModal(
     if (!codexOnlyBtn.disabled && !codexOnlyBtn.hidden) {
       out.push(codexOnlyBtn);
     }
-    out.push(cancelBtn);
+    if (!cancelBtn.disabled && !cancelBtn.hidden) {
+      out.push(cancelBtn);
+    }
     return out;
   }
 
@@ -777,11 +779,83 @@ export function mountPactReplaceModal(
     }
   };
 
+  function isElementVisible(el: unknown): boolean {
+    if (typeof el !== 'object' || el === null) {
+      return false;
+    }
+    const candidate = el as {
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    if (candidate.hidden === true) {
+      return false;
+    }
+    if (typeof candidate.closest === 'function' && candidate.closest('[hidden]') !== null) {
+      return false;
+    }
+    return true;
+  }
+
+  function hasHigherOpenDialog(): boolean {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const activeDialog =
+      active !== null && typeof (active as Element).closest === 'function'
+        ? ((active as Element).closest('[role="dialog"]') as HTMLElement | null)
+        : null;
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      let selfIdx = -1;
+      let activeDialogIdx = -1;
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === card) {
+          selfIdx = i;
+        }
+        if (activeDialog !== null && dlg === activeDialog) {
+          activeDialogIdx = i;
+        }
+      }
+      if (selfIdx >= 0) {
+        for (let i = selfIdx + 1; i < dialogs.length; i += 1) {
+          const dlg = dialogs[i] as HTMLElement | undefined;
+          if (dlg && isElementVisible(dlg)) {
+            return true;
+          }
+        }
+        if (
+          activeDialog !== null &&
+          activeDialog !== card &&
+          activeDialogIdx < 0 &&
+          isElementVisible(activeDialog)
+        ) {
+          return true;
+        }
+        return false;
+      }
+    }
+    if (activeDialog !== null && activeDialog !== card && isElementVisible(activeDialog)) {
+      return true;
+    }
+    return false;
+  }
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || currentRequest === null || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+    if (hasHigherOpenDialog()) {
       return;
     }
 
@@ -845,10 +919,14 @@ export function mountPactReplaceModal(
     }
 
     const docActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const targetIsNode =
+      typeof HTMLElement !== 'undefined'
+        ? event.target instanceof HTMLElement
+        : event.target !== null && typeof event.target === 'object';
     const activeEl =
       docActive !== null && card.contains(docActive)
         ? docActive
-        : event.target instanceof HTMLElement && card.contains(event.target)
+        : targetIsNode && card.contains(event.target as Node)
           ? event.target
           : (docActive ?? event.target);
 
@@ -902,7 +980,7 @@ export function mountPactReplaceModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        card.focus();
+        card.focus?.();
         return;
       }
       const first = focusables[0];
@@ -911,24 +989,32 @@ export function mountPactReplaceModal(
         return;
       }
       const activeIdx = focusables.indexOf(activeEl as HTMLButtonElement);
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (activeIdx <= 0) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          last.focus?.();
+          targetBtn = last;
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
+          targetBtn = focusables[activeIdx - 1] ?? null;
         }
       } else if (activeIdx === -1 || activeIdx >= focusables.length - 1) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        first.focus?.();
+        targetBtn = first;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetBtn = focusables[activeIdx + 1] ?? null;
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== activeEl)) {
+        handlers?.onUiSound?.('focus');
       }
       return;
     }
@@ -959,8 +1045,13 @@ export function mountPactReplaceModal(
         curIdx === -1
           ? 0
           : (curIdx + delta + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus();
-      handlers?.onUiSound?.('focus');
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        targetBtn.focus?.();
+        if (focusables.length > 1 || targetBtn !== activeEl) {
+          handlers?.onUiSound?.('focus');
+        }
+      }
     }
   };
 
@@ -1377,10 +1468,14 @@ export function mountPactReplaceModal(
       return;
     }
     if (!openState) {
-      previouslyFocused =
-        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const isFocusableActive =
+        typeof HTMLElement !== 'undefined'
+          ? active instanceof HTMLElement
+          : active !== null &&
+            typeof active === 'object' &&
+            typeof (active as { readonly focus?: unknown }).focus === 'function';
+      previouslyFocused = isFocusableActive ? (active as HTMLElement) : null;
     }
     currentRequest = request;
     openState = true;
@@ -1397,7 +1492,7 @@ export function mountPactReplaceModal(
           )?.button ??
           renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
           codexOnlyBtn;
-    initialFocusBtn.focus();
+    initialFocusBtn.focus?.();
   }
 
   function close(): void {
