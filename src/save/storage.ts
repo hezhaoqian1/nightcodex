@@ -1084,6 +1084,7 @@ const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'triggeredOnceKeys',
   'brokenEnemyUids',
   'enemyAdvantageHitsByUid',
+  'hostilityReliefByUid',
   'bossState',
   'eliteTrialId',
   'eliteTrialKind',
@@ -3237,6 +3238,72 @@ function clampSaveInt(value: number, min: number, max: number): number {
 
 const BOND_SYNERGY_2PC_PACT_BP_SAVE = 700;
 const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
+const BOND_SYNERGY_3PC_HOSTILITY_DELTA_SAVE = -8;
+const MAX_HOSTILITY_RELIEF_SAVE = 1000;
+
+function computeExpectedBattleStartHostilityDelta(
+  relics: readonly { readonly id: string; readonly active: boolean }[],
+  relicSynergyMode = false,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+): number {
+  let delta = 0;
+  const seenActiveRelicIds = new Set<string>();
+  let bondTagCount = 0;
+  for (const relic of relics) {
+    if (!relic.active) {
+      continue;
+    }
+    const def = relicsById.get(relic.id);
+    if (def === undefined) {
+      continue;
+    }
+    if (!seenActiveRelicIds.has(relic.id)) {
+      seenActiveRelicIds.add(relic.id);
+      if (Array.isArray(def.synergyTags) && def.synergyTags.includes('bond')) {
+        bondTagCount += 1;
+      }
+    }
+    const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
+    for (const trig of triggers) {
+      if (trig.hook === 'on_battle_start' && trig.op.op === 'modify_hostility') {
+        delta += clampSaveInt(
+          trig.op.delta,
+          -MAX_HOSTILITY_RELIEF_SAVE,
+          MAX_HOSTILITY_RELIEF_SAVE,
+        );
+      }
+    }
+  }
+  if (relicSynergyMode && bondTagCount >= 3) {
+    delta += BOND_SYNERGY_3PC_HOSTILITY_DELTA_SAVE;
+  }
+  return clampSaveInt(delta, -MAX_HOSTILITY_RELIEF_SAVE, MAX_HOSTILITY_RELIEF_SAVE);
+}
+
+function countSkillCalmHostility(skill: SkillDef): number {
+  let total = 0;
+  for (const eff of skill.effects ?? []) {
+    if (eff.kind === 'calm_hostility' && Number.isFinite(eff.delta)) {
+      total += clampSaveInt(Math.abs(eff.delta), 0, MAX_HOSTILITY_RELIEF_SAVE);
+    }
+  }
+  return clampSaveInt(total, 0, MAX_HOSTILITY_RELIEF_SAVE);
+}
+
+function partyHasCalmHostilityCapability(
+  members: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  for (const member of members) {
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill !== undefined && countSkillCalmHostility(skill) > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function computeExpectedPactBonusBp(
   relics: readonly { readonly id: string; readonly active: boolean }[],
@@ -3989,6 +4056,70 @@ function computeMaxTurn1AdvantageHits(
   }
 
   return maxHits;
+}
+
+function computeMaxTurn1PartyCalmHostility(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): number {
+  const partyOnHitAtDepth1 = anyEnemyCanDamagePartyOnEnter(enemies, skillsById);
+  const partyCanTriggerOnHit =
+    partyOnHitAtDepth1 || anyEnemyCanDamagePartyAtDepth1(partyMembers, enemies, skillsById);
+  const baseBreakScale = Math.max(1, enemies.length);
+  let maxCalm = 0;
+
+  for (const member of partyMembers) {
+    let memberCanBreakForOnBreak = false;
+    let bestOnHitCalm = 0;
+    let onHitCanBreakForOnBreak = false;
+
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter') {
+        if (skillCanBreakShield(skill)) {
+          memberCanBreakForOnBreak = true;
+        }
+        maxCalm += countSkillCalmHostility(skill);
+      } else if (partyCanTriggerOnHit && skill.trigger === 'on_hit') {
+        const calm = countSkillCalmHostility(skill);
+        if (calm > bestOnHitCalm) {
+          bestOnHitCalm = calm;
+        }
+        if (partyOnHitAtDepth1 && skillCanBreakShield(skill)) {
+          onHitCanBreakForOnBreak = true;
+        }
+      }
+    }
+
+    maxCalm += bestOnHitCalm;
+
+    if (memberCanBreakForOnBreak || onHitCanBreakForOnBreak) {
+      const memberCanBreakAfterEnemyOnEnter =
+        onHitCanBreakForOnBreak ||
+        (partyMembers.length > 1 && partyCanTriggerOnHit && memberCanBreakForOnBreak);
+      const memberBreakScale =
+        baseBreakScale +
+        computeExtraTurn1PassiveEnemyShields(
+          partyMembers,
+          enemies,
+          memberCanBreakAfterEnemyOnEnter,
+          skillsById,
+        );
+      for (const skillId of member.skillIds) {
+        const skill = skillsById.get(skillId);
+        if (skill === undefined || skill.trigger !== 'on_break') {
+          continue;
+        }
+        maxCalm += countSkillCalmHostility(skill) * memberBreakScale;
+      }
+    }
+  }
+
+  return clampSaveInt(maxCalm, 0, MAX_HOSTILITY_RELIEF_SAVE);
 }
 
 function isValidRelicInstance(
@@ -5102,6 +5233,46 @@ function isValidEnemyAdvantageHitsByUid(
   return sum === totalAdvantageHits;
 }
 
+function isValidHostilityReliefByUid(
+  value: unknown,
+  validatedEnemies: readonly ValidatedCreatureShape[],
+): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (keys.length === 0 || keys.length > MAX_BATTLE_ENEMIES) {
+    return false;
+  }
+  const livingZeroHostilityUids = new Set<string>();
+  for (const enemy of validatedEnemies) {
+    if (enemy.hp > 0 && enemy.hostility === 0) {
+      livingZeroHostilityUids.add(enemy.uid);
+    }
+  }
+  let prev = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      key.length === 0 ||
+      key !== key.trim() ||
+      isUnsafeKey(key) ||
+      !livingZeroHostilityUids.has(key)
+    ) {
+      return false;
+    }
+    if (i > 0 && !(prev < key)) {
+      return false;
+    }
+    prev = key;
+    const credit = value[key];
+    if (!isPositiveSafeInt(credit) || credit > MAX_HOSTILITY_RELIEF_SAVE) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function computeReachableTileMask(
   tiles: readonly string[],
   width: number,
@@ -5805,6 +5976,12 @@ function isValidRunStateShape(
     ) {
       return false;
     }
+    if (
+      battle['hostilityReliefByUid'] !== undefined &&
+      !isValidHostilityReliefByUid(battle['hostilityReliefByUid'], validatedEnemies)
+    ) {
+      return false;
+    }
 
     const battleTurn = battle['turn'] as number;
     const enemyShieldBroken = battle['enemyShieldBroken'] as boolean;
@@ -5813,6 +5990,87 @@ function isValidRunStateShape(
     const enemyAdvantageHitsByUid = battle['enemyAdvantageHitsByUid'] as
       | Readonly<Record<string, number>>
       | undefined;
+    const hostilityReliefByUid = battle['hostilityReliefByUid'] as
+      | Readonly<Record<string, number>>
+      | undefined;
+
+    if (hostilityReliefByUid !== undefined) {
+      const battleStartHostilityDelta = computeExpectedBattleStartHostilityDelta(
+        relics as readonly { readonly id: string; readonly active: boolean }[],
+        value['relicSynergyMode'] === true,
+        effectiveRelicsById,
+      );
+      const partyHasCalmSkill = partyHasCalmHostilityCapability(
+        validatedPartyMembers,
+        effectiveSkillsById,
+      );
+      const hadPossiblePactReplacement =
+        (battle['pactAttempts'] as number) > (battle['enemyEnrageStacks'] as number);
+      const enemyByUid = new Map<string, ValidatedCreatureShape>();
+      for (const enemy of validatedEnemies) {
+        enemyByUid.set(enemy.uid, enemy);
+      }
+
+      if (!hadPossiblePactReplacement && !partyHasCalmSkill) {
+        if (battleStartHostilityDelta >= 0) {
+          return false;
+        }
+        for (const [uid, credit] of Object.entries(hostilityReliefByUid)) {
+          const enemy = enemyByUid.get(uid);
+          if (enemy === undefined) {
+            return false;
+          }
+          const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
+          const initialEnemyHostility =
+            enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
+              ? Math.max(0, Math.floor(enemySpec.baseHostility))
+              : 0;
+          const signedAfterStart = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            initialEnemyHostility + battleStartHostilityDelta,
+          );
+          const maxReliefWithoutCalm = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            Math.max(0, -signedAfterStart),
+          );
+          if (credit > maxReliefWithoutCalm) {
+            return false;
+          }
+        }
+      }
+
+      if (battleTurn === 1) {
+        // Every turn-consuming battle action (use_skill / attempt_pact / voluntary switch) advances battle.turn >= 2.
+        // While battle.turn === 1, relief can come ONLY from battle-start relics/synergy and Turn-1 passives.
+        const maxTurn1PassiveCalm = computeMaxTurn1PartyCalmHostility(
+          validatedPartyMembers,
+          validatedEnemies,
+          effectiveSkillsById,
+        );
+        for (const [uid, credit] of Object.entries(hostilityReliefByUid)) {
+          const enemy = enemyByUid.get(uid);
+          if (enemy === undefined) {
+            return false;
+          }
+          const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
+          const initialEnemyHostility =
+            enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
+              ? Math.max(0, Math.floor(enemySpec.baseHostility))
+              : 0;
+          const signedAfterStart = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            initialEnemyHostility + battleStartHostilityDelta,
+          );
+          const maxTurn1Relief = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            Math.max(0, maxTurn1PassiveCalm - signedAfterStart),
+          );
+          if (credit > maxTurn1Relief) {
+            return false;
+          }
+        }
+      }
+    }
 
     if (enemyAdvantageHits > battleTurn * 30 * validatedEnemies.length) {
       return false;

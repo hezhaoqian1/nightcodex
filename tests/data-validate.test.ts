@@ -5321,4 +5321,142 @@ describe('CodexDataset static validation', () => {
       ),
     ).toBe(true);
   });
+
+  it('[Q9-2] mirrors content-pack.ts named-slot filtering so null/whitespace lead slots in elite encounters still detect SHADOWED_ENCOUNTER', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const enc0 = ds.encounters[0]!;
+    ds.encounters.push(
+      {
+        ...enc0,
+        id: 'enc_null_lead_elite',
+        name: '空首槽精锐',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          null as unknown as typeof enc0.enemies[number],
+          { speciesId: 'corrode_moss', row: 'back', levelScale: 0.5 },
+        ],
+      },
+      {
+        ...enc0,
+        id: 'enc_shadowed_by_null_lead',
+        name: '被遮蔽精锐',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+      },
+      {
+        ...enc0,
+        id: 'enc_ws_lead_elite',
+        name: '空白首槽精锐',
+        floorMin: 2,
+        floorMax: 2,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          { speciesId: '   ', row: 'front', levelScale: 0.5 },
+          { speciesId: 'corrode_moss', row: 'back', levelScale: 0.5 },
+        ],
+      },
+      {
+        ...enc0,
+        id: 'enc_shadowed_by_ws_lead',
+        name: '被空白首槽遮蔽精锐',
+        floorMin: 2,
+        floorMax: 2,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+      },
+    );
+    const res = validateDataset(ds);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_shadowed_by_null_lead'),
+      ),
+      'Second elite encounter shadowed by first encounter after null-slot filtering must emit SHADOWED_ENCOUNTER',
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_shadowed_by_ws_lead'),
+      ),
+      'Second elite encounter shadowed by first encounter after whitespace-slot filtering must emit SHADOWED_ENCOUNTER',
+    ).toBe(true);
+  });
+
+  it('[Q9-8b] isolates hostile throwing getters on real schema fields (species.lore, skills.name, encounters.floorMin, dataset.relics) into INVALID_ENTRY instead of crashing', () => {
+    const ds1 = cloneDataset(CODEX_DATASET);
+    const sp0 = { ...ds1.species[0]! };
+    Object.defineProperty(sp0, 'lore', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_LORE');
+      },
+    });
+    ds1.species[0] = sp0;
+
+    const sk0 = { ...ds1.skills[0]! };
+    Object.defineProperty(sk0, 'name', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_SKILL_NAME');
+      },
+    });
+    ds1.skills[0] = sk0;
+
+    const enc0 = { ...ds1.encounters[0]! };
+    Object.defineProperty(enc0, 'floorMin', {
+      enumerable: true,
+      get(): number {
+        throw new Error('BOOM_FLOOR_MIN');
+      },
+    });
+    ds1.encounters[0] = enc0;
+
+    let res1: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res1 = validateDataset(ds1);
+    }).not.toThrow();
+    expect(res1?.ok).toBe(false);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('species[0]'))).toBe(true);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('skills[0]'))).toBe(true);
+    expect(res1?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('encounters[0]'))).toBe(true);
+
+    const ds2 = cloneDataset(CODEX_DATASET);
+    Object.defineProperty(ds2, 'relics', {
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_TOP_RELICS');
+      },
+    });
+    let res2: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res2 = validateDataset(ds2);
+    }).not.toThrow();
+    expect(res2?.ok).toBe(false);
+    expect(res2?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'relics')).toBe(true);
+
+    // [Q9 RT P1-1] Throwing array-index slot getter on top-level collection & Proxy ownKeys trap
+    const ds3 = cloneDataset(CODEX_DATASET);
+    Object.defineProperty(ds3.species, '0', {
+      enumerable: true,
+      get() {
+        throw new Error('BOOM_SPECIES_SLOT_0');
+      },
+    });
+    let res3: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res3 = validateDataset(ds3);
+    }).not.toThrow();
+    expect(res3?.ok).toBe(false);
+    expect(res3?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'species[0]')).toBe(true);
+  });
 });

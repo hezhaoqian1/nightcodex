@@ -1975,6 +1975,128 @@ describe('Track 1.2 — Background Tab Suspension & Idle Muted/Zero-Ambience Bed
       audio.dispose();
     }
   });
+
+  it('releases idle ambience bed nodes & guqin timer at masterVolume === 0, stops fadeOutAmbience synchronously, skips silent ducking, and restores cleanly when raised (R7 #4)', () => {
+    vi.useFakeTimers();
+    const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { masterGain, ambienceGain } = ctx.getBusNodes();
+
+    audio.setAmbienceFloorTheme('stele_mist');
+    expect(audio.startAmbience('boss')).toBe(true);
+    expect(ctx.liveNodes.size).toBe(9);
+    expect(ctx.runningSources.size).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 1. setMasterVolume(0) preserves 15ms masterGain ramp AND releases idle bed nodes, sources & guqin timer.
+    audio.setMasterVolume(0);
+    expect(masterGain.gain.events).toEqual([
+      { kind: 'cancelAndHoldAtTime', value: null, time: 2.0 },
+      { kind: 'setValueAtTime', value: AUDIO_GAIN_DEFAULTS.master, time: 2.0 },
+      { kind: 'linearRampToValueAtTime', value: 0, time: 2.015 },
+    ]);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(ctx.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 2. While masterVolume === 0 (and synced), duckAmbience skips unnecessary ambienceGain automation.
+    ctx.advanceTime(0.05);
+    const ambEventsBeforeSilentGong = ambienceGain.gain.events.length;
+    const oscStart = ctx.oscillators.length;
+    const bufStart = ctx.bufferSources.length;
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(ambienceGain.gain.events).toHaveLength(ambEventsBeforeSilentGong);
+    for (const src of [...ctx.oscillators.slice(oscStart), ...ctx.bufferSources.slice(bufStart)]) {
+      src.triggerEnded();
+    }
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(ctx.runningSources.size).toBe(0);
+
+    // Compound gate: mute -> unmute while masterVolume === 0 must NOT remount bed.
+    audio.setMuted(true);
+    audio.setMuted(false);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(ctx.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 3. Raising setMasterVolume(0.5) cleanly remounts the ambience bed preserving boss + stele_mist.
+    ctx.advanceTime(0.05);
+    audio.setMasterVolume(0.5);
+    expect(ctx.liveNodes.size).toBe(9);
+    expect(ctx.runningSources.size).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+    const restoredBed = getActiveAmbienceBed(ctx, ambienceGain);
+    expect(restoredBed.bedFilter.frequency.evaluateAt(ctx.currentTime)).toBeCloseTo(
+      300 * 0.78 * 1.28,
+      3,
+    );
+
+    // 4. fadeOutAmbience() while masterVolume === 0 stops synchronously with 0 dangling fade timers and no resurrection.
+    audio.setMasterVolume(0);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(vi.getTimerCount()).toBe(0);
+    audio.fadeOutAmbience(0.5);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(audio.isAmbienceRunning()).toBe(false);
+    audio.setMasterVolume(0.5);
+    expect(audio.isAmbienceRunning()).toBe(false);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(ctx.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 5. setMasterVolume(0) mid-fadeOutAmbience finishes stop cleanly without dangling timer or resurrection.
+    expect(audio.startAmbience('normal')).toBe(true);
+    ctx.advanceTime(1.0);
+    audio.fadeOutAmbience(0.5);
+    expect(vi.getTimerCount()).toBe(1);
+    audio.setMasterVolume(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(ctx.runningSources.size).toBe(0);
+    expect(audio.isAmbienceRunning()).toBe(false);
+    audio.setMasterVolume(0.5);
+    vi.advanceTimersByTime(600);
+    expect(audio.isAmbienceRunning()).toBe(false);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 6. Calling startAmbience() while already at masterVolume === 0 spawns 0 bed nodes until raised.
+    audio.setMasterVolume(0);
+    expect(audio.startAmbience('normal')).toBe(true);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(ctx.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    audio.setMasterVolume(0.5);
+    expect(ctx.liveNodes.size).toBe(9);
+    expect(ctx.runningSources.size).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // 7. Transient masterGain fault during setMasterVolume(0) still releases bed AND same-value retry recovers gain to 0.
+    ctx.advanceTime(0.05);
+    const origMasterCancel = masterGain.gain.cancelAndHoldAtTime;
+    (masterGain.gain as { cancelAndHoldAtTime?: (t: number) => MockAudioParam }).cancelAndHoldAtTime =
+      () => {
+        throw new Error('Injected masterGain fault during setMasterVolume(0)');
+      };
+    expect(() => audio.setMasterVolume(0)).not.toThrow();
+    expect(audio.getMasterVolume()).toBe(0);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(ctx.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(masterGain.gain.evaluateAt(ctx.currentTime + 0.02)).toBeCloseTo(0.5, 6);
+
+    (masterGain.gain as { cancelAndHoldAtTime?: (t: number) => MockAudioParam }).cancelAndHoldAtTime =
+      origMasterCancel;
+    audio.setMasterVolume(0);
+    expect(masterGain.gain.evaluateAt(ctx.currentTime + 0.02)).toBeCloseTo(0, 6);
+    expect(ctx.liveNodes.size).toBe(4);
+    expect(vi.getTimerCount()).toBe(0);
+
+    audio.dispose();
+    expect(ctx.liveNodes.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 // =============================================================================
@@ -2386,5 +2508,42 @@ describe('Track 2.3 & Track 3.1–3.3 — 12 Public Event Voice Methods on Night
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it('retains t = 0 OfflineAudioContext throttle stamps across 17+ staggered cues and event voices without eviction (R7 #6b)', () => {
+    const offlineCtx = new MockOfflineAudioContext({
+      initialState: 'running',
+      initialTimeSec: 0,
+    });
+    const audio = new NightcodexAudio({ createContext: () => offlineCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    // 1. Schedule 17 staggered footstep cues across [0.00..0.80s] (50ms spacing, >= 45ms throttle):
+    //    t = 0 stamp must NOT be evicted when stamps.length exceeds 16.
+    for (let i = 0; i <= 16; i += 1) {
+      expect(audio.playCue('footstep', { delaySec: i * 0.05 })).toBe(true);
+    }
+    expect(audio.playCue('footstep', { delaySec: 0 })).toBe(false);
+    expect(audio.playCue('footstep', { delaySec: 0.02 })).toBe(false);
+    // 18th valid slot at 0.85s still succeeds, and t = 0 remains throttled.
+    expect(audio.playCue('footstep', { delaySec: 0.85 })).toBe(true);
+    expect(audio.playCue('footstep', { delaySec: 0 })).toBe(false);
+
+    // 2. Schedule 17 staggered playWaitSettleSfx event voices across [0.00..1.60s] (100ms spacing, >= 90ms throttle):
+    //    t = 0 stamp must NOT be evicted.
+    for (let i = 0; i <= 16; i += 1) {
+      expect(audio.playWaitSettleSfx({ delaySec: i * 0.1 })).toBe(true);
+    }
+    expect(audio.playWaitSettleSfx({ delaySec: 0 })).toBe(false);
+    expect(audio.playWaitSettleSfx({ delaySec: 0.04 })).toBe(false);
+
+    // 3. Schedule 25 staggered playBlockedThudSfx event voices across [0.00..1.92s] (80ms spacing, >= 75ms throttle):
+    //    full MAX_EVENT_VOICE_DELAY_SEC horizon retains t = 0 stamp.
+    for (let i = 0; i <= 24; i += 1) {
+      expect(audio.playBlockedThudSfx({ delaySec: i * 0.08 })).toBe(true);
+    }
+    expect(audio.playBlockedThudSfx({ delaySec: 0 })).toBe(false);
+
+    audio.dispose();
   });
 });

@@ -8706,15 +8706,16 @@ export function generateDungeonFloor(
         }
       }
 
-      // Compact profiled doorway-threshold & point-blank rescue (Audit 6b89 #2 + c115 #1):
+      // Compact profiled doorway-threshold & point-blank rescue (Audit 6b89 #2 + c115 #1 + 4.4):
       // on compact maps (`width <= 24 && height <= 18`) under floor profiles:
       // 1) strictly prefer an unoccupied non-doorway interior floor tile inside
-      //    `chosen.room` over a corridor-adjacent doorway tile whenever one exists;
+      //    `chosen.room` over a corridor-adjacent doorway tile whenever one exists
+      //    without regressing `safeFromEnc: true -> false`;
       // 2) whenever the chosen interior Vault tile has `manhattan < 2` to an in-room
       //    non-boss encounter, deterministically nudge conflicting in-room non-boss
       //    encounters to free Turn-0-safe tiles within `chosen.room` at `manhattan >= 2`
-      //    (also keeping `manhattan >= 2` to sanctuaries/shrines and prioritizing tiles
-      //    within `vaultAlertRadius`) so the Vault stays BOTH non-doorway AND free of
+      //    (also keeping `manhattan >= 3` to sanctuaries, `>= 2` to shrines, and prioritizing
+      //    tiles within `vaultAlertRadius`) so the Vault stays BOTH non-doorway AND free of
       //    point-blank ambushes while preserving Vault guardability. Zero legacy drift
       //    and zero extra RNG.
       const extraInteriorNudges: { readonly encIndex: number; readonly dest: Point }[] = [];
@@ -8800,7 +8801,7 @@ export function generateDungeonFloor(
                 if (
                   playerDist < 2 ||
                   manhattan(dest, stairsPos) < 2 ||
-                  sanctuaryList.some((s) => manhattan(dest, s.pos) < 2) ||
+                  sanctuaryList.some((s) => manhattan(dest, s.pos) < 3) ||
                   shrines.some((sh) => manhattan(dest, sh.pos) < 2) ||
                   !isTurn0SafeRoomTile(dest, movingEnc.aggroRadius)
                 ) {
@@ -8906,15 +8907,18 @@ export function generateDungeonFloor(
 
           const firstInterior = interiorCandidates[0];
           if (firstInterior !== undefined) {
-            nextPos = firstInterior.pos;
-            nextSafe = firstInterior.safe;
-            nextNonDoorway = true;
-            if (!nextSafe) {
+            if (firstInterior.safe || !chosen.safeFromEnc) {
+              nextPos = firstInterior.pos;
+              nextSafe = firstInterior.safe;
+              nextNonDoorway = true;
+            }
+            if (!firstInterior.safe) {
               for (const cand of interiorCandidates) {
                 const plan = planInRoomEncounterNudges(cand.pos);
                 if (plan !== null) {
                   nextPos = cand.pos;
                   nextSafe = true;
+                  nextNonDoorway = true;
                   selectedNudgePlan = plan;
                   break;
                 }

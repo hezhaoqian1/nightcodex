@@ -551,22 +551,28 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     };
   }
 
-  const readCollection = <T>(name: string, value: readonly T[]): readonly T[] => {
-    if (!Array.isArray(value)) {
-      addError('INVALID_ENTRY', name, `Dataset.${name} must be an array.`);
+  const readCollection = <T>(name: keyof CodexDataset): readonly T[] => {
+    try {
+      const value: unknown = dataset[name];
+      if (!Array.isArray(value)) {
+        addError('INVALID_ENTRY', String(name), `Dataset.${String(name)} must be an array.`);
+        return [];
+      }
+      if (isSparseArray(value)) {
+        addError('INVALID_ENTRY', String(name), `Sparse array is not allowed at ${String(name)}.`);
+        return [];
+      }
+      return value as readonly T[];
+    } catch {
+      addError('INVALID_ENTRY', String(name), `Reading dataset.${String(name)} threw an error.`);
       return [];
     }
-    if (isSparseArray(value)) {
-      addError('INVALID_ENTRY', name, `Sparse array is not allowed at ${name}.`);
-      return [];
-    }
-    return value;
   };
-  const skills = readCollection('skills', dataset.skills);
-  const species = readCollection('species', dataset.species);
-  const relics = readCollection('relics', dataset.relics);
-  const affixes = readCollection('affixes', dataset.affixes);
-  const encounters = readCollection('encounters', dataset.encounters);
+  const skills = readCollection<CodexDataset['skills'][number]>('skills');
+  const species = readCollection<CodexDataset['species'][number]>('species');
+  const relics = readCollection<CodexDataset['relics'][number]>('relics');
+  const affixes = readCollection<CodexDataset['affixes'][number]>('affixes');
+  const encounters = readCollection<CodexDataset['encounters'][number]>('encounters');
 
   // Track unique IDs globally (warning on cross-collection clash) and per collection (error)
   const globalIds = new Map<string, string>();
@@ -605,8 +611,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
   const skillNameSet = new Set<string>();
   const skillMap = new Map<string, (typeof dataset.skills)[number]>();
 
-  for (const [i, skill] of skills.entries()) {
+  for (let i = 0; i < skills.length; i += 1) {
     const basePath = `skills[${i}]`;
+    try {
+    const skill = skills[i];
     if (!isRecord(skill)) {
       addError('INVALID_ENTRY', basePath, `Skill entry at ${basePath} must be a non-null object.`);
       continue;
@@ -881,6 +889,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         }
       }
     }
+    } catch {
+      addError('INVALID_ENTRY', basePath, `Skill entry at ${basePath} threw while reading properties.`);
+    }
   }
 
   // 3. Validate Species
@@ -890,8 +901,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
 
   const speciesRarityById = new Map<string, Rarity>();
 
-  for (const [i, sp] of species.entries()) {
+  for (let i = 0; i < species.length; i += 1) {
     const basePath = `species[${i}]`;
+    try {
+    const sp = species[i];
     if (!isRecord(sp)) {
       addError('INVALID_ENTRY', basePath, `Species entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1153,19 +1166,27 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Species "${spIdLabel}" must have at least 1 active skill with cost.type === "none" to prevent deadlock.`,
       );
     }
+    } catch {
+      addError('INVALID_ENTRY', basePath, `Species entry at ${basePath} threw while reading properties.`);
+    }
   }
 
   // Check for orphan skills
-  for (const [i, skill] of skills.entries()) {
-    if (!isRecord(skill) || typeof skill.id !== 'string') {
-      continue;
-    }
-    if (!referencedSkillIds.has(skill.id)) {
-      addError(
-        'ORPHAN_SKILL',
-        `skills[${i}].id`,
-        `Skill "${skill.id}" (${safeDisplay(skill.name)}) is not referenced by any species.`,
-      );
+  for (let i = 0; i < skills.length; i += 1) {
+    try {
+      const skill = skills[i];
+      if (!isRecord(skill) || typeof skill.id !== 'string') {
+        continue;
+      }
+      if (!referencedSkillIds.has(skill.id)) {
+        addError(
+          'ORPHAN_SKILL',
+          `skills[${i}].id`,
+          `Skill "${skill.id}" (${safeDisplay(skill.name)}) is not referenced by any species.`,
+        );
+      }
+    } catch {
+      addError('INVALID_ENTRY', `skills[${i}]`, `Skill entry at skills[${i}] threw while reading properties.`);
     }
   }
 
@@ -1173,8 +1194,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
   const relicIdSet = new Set<string>();
   const relicNameSet = new Set<string>();
 
-  for (const [i, relic] of relics.entries()) {
+  for (let i = 0; i < relics.length; i += 1) {
     const basePath = `relics[${i}]`;
+    try {
+    const relic = relics[i];
     if (!isRecord(relic)) {
       addError('INVALID_ENTRY', basePath, `Relic entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1218,14 +1241,19 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
 
     validateRelicModifier(relic.benefit, 'benefit', basePath, addError);
     validateRelicModifier(relic.drawback, 'drawback', basePath, addError);
+    } catch {
+      addError('INVALID_ENTRY', basePath, `Relic entry at ${basePath} threw while reading properties.`);
+    }
   }
 
   // 5. Validate Affixes
   const affixIdSet = new Set<string>();
   const affixNameSet = new Set<string>();
 
-  for (const [i, affix] of affixes.entries()) {
+  for (let i = 0; i < affixes.length; i += 1) {
     const basePath = `affixes[${i}]`;
+    try {
+    const affix = affixes[i];
     if (!isRecord(affix)) {
       addError('INVALID_ENTRY', basePath, `Affix entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1327,19 +1355,31 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Affix "${affixIdLabel}" must provide at least one non-zero stat modifier or bonusStatus.`,
       );
     }
+    } catch {
+      addError('INVALID_ENTRY', basePath, `Affix entry at ${basePath} threw while reading properties.`);
+    }
   }
 
   // 6. Validate Encounters & Floor Coverage
   const encounterIdSet = new Set<string>();
   const claimedSlotOwner = new Map<string, string>();
+  const safeFloorEncounters: {
+    readonly id: unknown;
+    readonly floorMin: number;
+    readonly floorMax: number;
+    readonly kind: unknown;
+    readonly allowEvade: unknown;
+  }[] = [];
   let maxFloor = 0;
 
   if (encounters.length === 0) {
     addError('NO_ENCOUNTERS', 'encounters', `Dataset must define at least 1 encounter.`);
   }
 
-  for (const [i, enc] of encounters.entries()) {
+  for (let i = 0; i < encounters.length; i += 1) {
     const basePath = `encounters[${i}]`;
+    try {
+    const enc = encounters[i];
     if (!isRecord(enc)) {
       addError('INVALID_ENTRY', basePath, `Encounter entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1449,25 +1489,25 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       }
     }
 
-    // Mirror content-pack.ts slot selection to detect fully shadowed encounters that would vanish from CONTENT_PACK.encounters
+    // Mirror content-pack.ts slot selection (filter named non-empty slots BEFORE index-0/lead selection)
+    // to detect fully shadowed encounters that would vanish from CONTENT_PACK.encounters
     if (floorMinValid && floorMaxValid && ENCOUNTER_KIND_SET.has(enc.kind) && weightValid) {
       const isNamedSlot = (slot: (typeof enc.enemies)[number]): boolean =>
         isRecord(slot) && typeof slot.speciesId === 'string' && slot.speciesId.trim().length > 0;
+      const namedEnemies = enc.enemies.filter(isNamedSlot);
       const isHighTierLead = (slot: (typeof enc.enemies)[number]): boolean => {
-        if (!isNamedSlot(slot)) return false;
         const rarity = speciesRarityById.get(slot.speciesId.trim());
         return rarity === 'rare' || rarity === 'boss';
       };
-      const rawSelected =
-        enc.kind === 'normal' || enc.enemies.length <= 1
-          ? enc.enemies
+      const selectedSlots =
+        enc.kind === 'normal' || namedEnemies.length <= 1
+          ? namedEnemies
           : enc.kind === 'boss'
             ? (() => {
-                const highTierLeads = enc.enemies.filter(isHighTierLead);
-                return highTierLeads.length > 0 ? highTierLeads : enc.enemies.slice(0, 1);
+                const highTierLeads = namedEnemies.filter(isHighTierLead);
+                return highTierLeads.length > 0 ? highTierLeads : namedEnemies.slice(0, 1);
               })()
-            : enc.enemies.filter((s, idx) => idx === 0 || isHighTierLead(s));
-      const selectedSlots = rawSelected.filter(isNamedSlot);
+            : namedEnemies.filter((s, idx) => idx === 0 || isHighTierLead(s));
       if (selectedSlots.length > 0) {
         const encId = typeof enc.id === 'string' ? enc.id.trim() : '';
         let claimedAny = false;
@@ -1490,11 +1530,23 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         }
       }
     }
+    if (Number.isInteger(enc.floorMin) && Number.isInteger(enc.floorMax)) {
+      safeFloorEncounters.push({
+        id: enc.id,
+        floorMin: enc.floorMin,
+        floorMax: enc.floorMax,
+        kind: enc.kind,
+        allowEvade: enc.allowEvade,
+      });
+    }
+    } catch {
+      addError('INVALID_ENTRY', basePath, `Encounter entry at ${basePath} threw while reading properties.`);
+    }
   }
 
   for (let floor = 1; floor <= maxFloor; floor += 1) {
-    const covering = encounters.filter(
-      (e) => isRecord(e) && Number.isInteger(e.floorMin) && Number.isInteger(e.floorMax) && e.floorMin <= floor && floor <= e.floorMax,
+    const covering = safeFloorEncounters.filter(
+      (e) => e.floorMin <= floor && floor <= e.floorMax,
     );
     const normals = covering.filter((e) => e.kind === 'normal');
     const nonBosses = covering.filter((e) => e.kind !== 'boss');

@@ -846,7 +846,7 @@ function draftStartingSquad(
     for (const id of startingIds) {
       const sp = byId.get(id);
       if (sp === undefined) {
-        throw new Error(`Unknown starting species ID "${id}".`);
+        throw new Error(`Unknown starting species ID "${String(id)}".`);
       }
       resolved.push(sp);
     }
@@ -2095,6 +2095,12 @@ export function computeEvadeDecisionThreshold(evadeCostDelta: number): {
 
 function validateSimRunOptions(options?: SimRunOptions): void {
   if (
+    options !== undefined &&
+    (options === null || typeof options !== 'object' || Array.isArray(options))
+  ) {
+    throw new RangeError('Invalid options: expected an object or undefined.');
+  }
+  if (
     options?.maxFloor !== undefined &&
     (!Number.isInteger(options.maxFloor) ||
       options.maxFloor < 1 ||
@@ -2115,15 +2121,35 @@ function validateSimRunOptions(options?: SimRunOptions): void {
       `Invalid codexCompletionBonus: ${String(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
     );
   }
-  if (
-    options?.startingSpeciesIds !== undefined &&
-    (!Array.isArray(options.startingSpeciesIds) ||
-      options.startingSpeciesIds.length < 1 ||
-      options.startingSpeciesIds.length > 3)
-  ) {
-    throw new RangeError(
-      `Invalid startingSpeciesIds: expected an array of 1..3 species IDs.`,
-    );
+  if (options?.startingSpeciesIds !== undefined) {
+    const ids = options.startingSpeciesIds;
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 3) {
+      throw new RangeError(
+        `Invalid startingSpeciesIds: expected an array of 1..3 species IDs.`,
+      );
+    }
+    for (let i = 0; i < ids.length; i += 1) {
+      if (!(i in ids) || typeof ids[i] !== 'string' || ids[i]!.length === 0) {
+        throw new RangeError(
+          `Invalid startingSpeciesIds[${String(i)}]: expected a non-empty string.`,
+        );
+      }
+    }
+  }
+  if (options?.startingRelicIds !== undefined) {
+    const rIds = options.startingRelicIds;
+    if (!Array.isArray(rIds) || rIds.length > 10_000) {
+      throw new RangeError(
+        `Invalid startingRelicIds: expected a dense array of relic ID strings.`,
+      );
+    }
+    for (let i = 0; i < rIds.length; i += 1) {
+      if (!(i in rIds) || typeof rIds[i] !== 'string') {
+        throw new RangeError(
+          `Invalid startingRelicIds[${String(i)}]: expected a string.`,
+        );
+      }
+    }
   }
 }
 
@@ -2450,10 +2476,10 @@ function simulateRunWithIndex(
         break;
       }
 
-      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss or terminal promoted Guardian Elite; Floor 4+ normal rooms yield no free relics)
+      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss or terminal room; Floor 4+ normal rooms yield no free relics)
       const isFinalGuardian =
         floor === effectiveMaxFloor &&
-        (enc.kind === 'boss' || (isBossFloor && roomIdx === roomEncounters.length - 1));
+        (enc.kind === 'boss' || roomIdx === roomEncounters.length - 1);
       if (!isFinalGuardian && enc.rewardRelicChoices > 0 && (floor < 4 || enc.kind !== 'normal')) {
         awardRelicChoices(enc.rewardRelicChoices);
       }
@@ -3074,14 +3100,48 @@ export function runStandaloneBattleTrace(
   dataset: CodexDataset,
   config: StandaloneBattleTraceConfig,
 ): StandaloneBattleTrace {
+  if (config === null || typeof config !== 'object' || Array.isArray(config)) {
+    throw new RangeError('Invalid config: expected a non-null plain object.');
+  }
   const validSeed = normalizeValidSeed(config.seed, 'config.seed');
   if (!Number.isInteger(config.floor) || config.floor < 1 || config.floor > MAX_SIM_FLOOR) {
     throw new RangeError(
       `Invalid config.floor: ${String(config.floor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
     );
   }
-  if (config.starterSpeciesIds.length === 0) {
-    throw new Error('runStandaloneBattleTrace requires at least one starterSpeciesId.');
+  if (
+    !Array.isArray(config.starterSpeciesIds) ||
+    config.starterSpeciesIds.length === 0 ||
+    config.starterSpeciesIds.length > 3
+  ) {
+    throw new RangeError('runStandaloneBattleTrace requires starterSpeciesIds as an array of 1..3 species IDs.');
+  }
+  for (let i = 0; i < config.starterSpeciesIds.length; i += 1) {
+    if (
+      !(i in config.starterSpeciesIds) ||
+      typeof config.starterSpeciesIds[i] !== 'string' ||
+      config.starterSpeciesIds[i]!.length === 0
+    ) {
+      throw new RangeError(`Invalid starterSpeciesIds[${String(i)}]: expected a non-empty string.`);
+    }
+  }
+  if (typeof config.enemySpeciesId !== 'string' || config.enemySpeciesId.length === 0) {
+    throw new RangeError(`Invalid enemySpeciesId: expected a non-empty string.`);
+  }
+  if (!Array.isArray(config.actions) || config.actions.length > 10_000) {
+    throw new RangeError('Invalid config.actions: expected a dense array of action objects.');
+  }
+  for (let i = 0; i < config.actions.length; i += 1) {
+    const act = config.actions[i];
+    if (
+      !(i in config.actions) ||
+      act === null ||
+      typeof act !== 'object' ||
+      Array.isArray(act) ||
+      typeof act.type !== 'string'
+    ) {
+      throw new RangeError(`Invalid config.actions[${String(i)}]: expected an action object with string type.`);
+    }
   }
 
   const { speciesMap, skillMap } = getDatasetIndex(dataset);
@@ -3090,14 +3150,14 @@ export function runStandaloneBattleTrace(
   for (const id of config.starterSpeciesIds) {
     const sp = speciesMap.get(id);
     if (sp === undefined) {
-      throw new Error(`Unknown starter species ID "${id}" in runStandaloneBattleTrace.`);
+      throw new Error(`Unknown starter species ID "${String(id)}" in runStandaloneBattleTrace.`);
     }
     starterSpecies.push(sp);
   }
 
   const enemySpecies = speciesMap.get(config.enemySpeciesId);
   if (enemySpecies === undefined) {
-    throw new Error(`Unknown enemy species ID "${config.enemySpeciesId}" in runStandaloneBattleTrace.`);
+    throw new Error(`Unknown enemy species ID "${String(config.enemySpeciesId)}" in runStandaloneBattleTrace.`);
   }
 
   const rng = createRng(validSeed);

@@ -7014,9 +7014,18 @@ function computeUnitSwitchForecast(
       ? selectedEnemy
       : null;
 
-  const frontFoe =
-    (battle.pactTargetUid !== null
+  const isSameLivingEnemy = (a: CreatureInstance, b: CreatureInstance): boolean =>
+    a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid);
+
+  const hasLivingFrontFoe = livingEnemies.some((e) => e.row === 'front');
+  const pactTargetCandidate =
+    typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0
       ? livingEnemies.find((e) => e.uid === battle.pactTargetUid)
+      : undefined;
+  const frontFoe =
+    (pactTargetCandidate !== undefined &&
+    (!hasLivingFrontFoe || pactTargetCandidate.row === 'front')
+      ? pactTargetCandidate
       : undefined) ??
     livingEnemies.find((e) => e.row === 'front') ??
     livingEnemies[0];
@@ -7029,7 +7038,9 @@ function computeUnitSwitchForecast(
   let countersEnemyElement: Element | null = null;
   let counteringFoe: CreatureInstance | undefined;
   let advantageFoe: CreatureInstance | undefined;
+  let backRowAdvantageFoe: CreatureInstance | undefined;
   let otherCounteringElement: Element | null = null;
+  let otherCounteringFoe: CreatureInstance | undefined;
   let matchup: WuXingRelation;
 
   if (explicitFocusEnemy !== null) {
@@ -7046,19 +7057,28 @@ function computeUnitSwitchForecast(
     }
     if (matchup !== 'disadvantage') {
       for (const foe of livingEnemies) {
-        if (foe.uid === explicitFocusEnemy.uid) continue;
+        if (isSameLivingEnemy(foe, explicitFocusEnemy)) continue;
         if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
           otherCounteringElement = foe.element;
+          otherCounteringFoe = foe;
           break;
         }
       }
     }
   } else {
-    for (const foe of livingEnemies) {
-      if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
-        counteredByEnemyElement = foe.element;
-        counteringFoe = foe;
-        break;
+    if (
+      frontFoe !== undefined &&
+      resolveWuXingRelationView(frontFoe.element, benchUnit.element) === 'advantage'
+    ) {
+      counteredByEnemyElement = frontFoe.element;
+      counteringFoe = frontFoe;
+    } else {
+      for (const foe of livingEnemies) {
+        if (resolveWuXingRelationView(foe.element, benchUnit.element) === 'advantage') {
+          counteredByEnemyElement = foe.element;
+          counteringFoe = foe;
+          break;
+        }
       }
     }
 
@@ -7070,11 +7090,18 @@ function computeUnitSwitchForecast(
       advantageFoe = frontFoe;
     } else {
       for (const foe of livingEnemies) {
-        if (resolveWuXingRelationView(benchUnit.element, foe.element) === 'advantage') {
-          countersEnemyElement = foe.element;
-          advantageFoe = foe;
-          break;
+        if (resolveWuXingRelationView(benchUnit.element, foe.element) !== 'advantage') {
+          continue;
         }
+        if (hasLivingFrontFoe && foe.row === 'back') {
+          if (backRowAdvantageFoe === undefined) {
+            backRowAdvantageFoe = foe;
+          }
+          continue;
+        }
+        countersEnemyElement = foe.element;
+        advantageFoe = foe;
+        break;
       }
     }
 
@@ -7171,8 +7198,11 @@ function computeUnitSwitchForecast(
           : '目标';
     const otherCounterLabel =
       otherCounteringElement !== null ? getElementLabelSafe(otherCounteringElement) : null;
+    const otherCounterScope = otherCounteringFoe?.row === 'back' ? '后排' : '场上';
     const otherCounterNote =
-      otherCounterLabel !== null ? `（另受场上${otherCounterLabel}行克制，受击 1.35×）` : '';
+      otherCounterLabel !== null
+        ? `（另受${otherCounterScope}${otherCounterLabel}行克制，受击 1.35×）`
+        : '';
     if (matchup === 'advantage') {
       matchupSummary = `对${focusTag}克制 1.35×${otherCounterNote}`;
     } else if (matchup === 'disadvantage') {
@@ -7190,8 +7220,16 @@ function computeUnitSwitchForecast(
         counteringFoe !== undefined
           ? resolveNameWithIndex(counteringFoe.speciesId, index)
           : targetName;
-      const counterPrefix =
-        counterName !== undefined
+      const isBackRowCounter =
+        counteringFoe !== undefined &&
+        frontFoe !== undefined &&
+        !isSameLivingEnemy(counteringFoe, frontFoe) &&
+        counteringFoe.row === 'back';
+      const counterPrefix = isBackRowCounter
+        ? counterName !== undefined
+          ? `受后排${counterLabel}行克制（${counterName}，×1.35）`
+          : `受后排${counterLabel}行克制（×1.35）`
+        : counterName !== undefined
           ? `遭目标「${counterName}」${counterLabel}行克制（×1.35）`
           : `遭敌方${counterLabel}行克制（×1.35）`;
       matchupSummary =
@@ -7206,7 +7244,20 @@ function computeUnitSwitchForecast(
           ? `克制敌方${advLabel}行「${advName}」（×1.35）`
           : `克制敌方${advLabel}行（×1.35）`;
     } else {
-      matchupSummary = targetName !== undefined ? `对目标「${targetName}」五行持平` : '五行持平';
+      const baseNeutral =
+        targetName !== undefined ? `对目标「${targetName}」五行持平` : '五行持平';
+      const backAdvLabel =
+        backRowAdvantageFoe !== undefined ? getElementLabelSafe(backRowAdvantageFoe.element) : null;
+      const backAdvName =
+        backRowAdvantageFoe !== undefined
+          ? resolveNameWithIndex(backRowAdvantageFoe.speciesId, index)
+          : undefined;
+      matchupSummary =
+        backAdvLabel !== null
+          ? backAdvName !== undefined
+            ? `${baseNeutral}（另克制后排${backAdvLabel}行「${backAdvName}」）`
+            : `${baseNeutral}（另克制后排${backAdvLabel}行）`
+          : baseNeutral;
     }
   }
 
@@ -12400,7 +12451,7 @@ function projectBattle(
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
   const defaultRawPactTarget =
-    (battle.pactTargetUid !== null
+    (typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0
       ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
       : undefined) ??
     rawEnemies.find((enemy) => enemy.hp > 0) ??
@@ -12529,6 +12580,8 @@ function projectBattle(
         : null;
     const pactTargetPhaseLocked =
       isRecord(battle.bossState) &&
+      typeof battle.bossState.bossUid === 'string' &&
+      battle.bossState.bossUid.length > 0 &&
       battle.bossState.bossUid === rawPactTarget.uid &&
       battle.bossState.phase < battle.bossState.maxPhases;
     const conditionMet =
@@ -12594,6 +12647,8 @@ function projectBattle(
       : null;
   const isPactTargetPhaseLocked =
     isRecord(battle.bossState) &&
+    typeof battle.bossState.bossUid === 'string' &&
+    battle.bossState.bossUid.length > 0 &&
     rawPactTarget !== null &&
     battle.bossState.bossUid === rawPactTarget.uid &&
     battle.bossState.phase < battle.bossState.maxPhases;
@@ -12891,6 +12946,31 @@ function projectBossStageView(
   const safeBossHp = safeNonNegInt(bossEnemy.hp, 0);
   const isBossPacted = bossState.bossPacted === true;
   const isBossDefeated = safeBossHp <= 0 || isBossPacted;
+  let chargeInterruptLabel = '';
+  if (!isBossDefeated && rawCharge !== null) {
+    chargeInterruptLabel = formatInterruptInstruction(
+      rawCharge.interruptKinds,
+      safeBossElement,
+      rawCharge.interruptMinWeakness,
+      hasLivingAdds,
+    );
+    const requiredWeakness =
+      rawCharge.interruptMinWeakness !== undefined &&
+      Number.isFinite(rawCharge.interruptMinWeakness)
+        ? Math.max(1, Math.min(5, Math.floor(rawCharge.interruptMinWeakness)))
+        : 2;
+    const curWeak = safeNonNegInt(bossEnemy.weakness, 0);
+    if (
+      Array.isArray(rawCharge.interruptKinds) &&
+      rawCharge.interruptKinds.includes('min_weakness') &&
+      curWeak >= requiredWeakness
+    ) {
+      chargeInterruptLabel = chargeInterruptLabel.replace(
+        `施弱至≥${requiredWeakness}`,
+        `再施弱触发(已${curWeak}/${requiredWeakness})`,
+      );
+    }
+  }
   const charge: BossStageChargeView | null =
     !isBossDefeated && rawCharge !== null
       ? {
@@ -12904,12 +12984,7 @@ function projectBossStageView(
           element: isValidElement(rawCharge.element) ? rawCharge.element : safeBossElement,
           targetRow: rawCharge.targetRow,
           remainingTurns: safeNonNegInt(rawCharge.remainingTurns, 0),
-          interruptLabel: formatInterruptInstruction(
-            rawCharge.interruptKinds,
-            safeBossElement,
-            rawCharge.interruptMinWeakness,
-            hasLivingAdds,
-          ),
+          interruptLabel: chargeInterruptLabel,
           targetSummary: formatChargeTargetSummary(rawCharge.targetRow),
           estimatedPower: computedChargePower,
           pierceShield: rawCharge.pierceShield === true,

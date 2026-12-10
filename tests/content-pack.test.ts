@@ -5369,4 +5369,205 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(pack.unlockRules?.some((r) => r.id === 'starter_echo_well') ?? false).toBe(false);
   });
+
+  it('[Q9-2] filters whitespace-only encounter slots before selecting elite/boss lead slots in buildContentPack', () => {
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      encounters: [
+        {
+          id: 'enc_ws_elite',
+          name: '空白首槽精锐',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: '   ', row: 'front', levelScale: 1 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 1 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_ws_boss',
+          name: '空白首槽首领',
+          floorMin: 3,
+          floorMax: 3,
+          kind: 'boss',
+          weight: 10,
+          enemies: [
+            { speciesId: '\t ', row: 'front', levelScale: 1 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 1 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    });
+    expect(pack.encounters.map((e) => `${e.encounterId}:${e.speciesId}`)).toEqual([
+      'enc_ws_elite:corrode_moss',
+      'enc_ws_boss:corrode_moss',
+    ]);
+  });
+
+  it('[Q9-3] enforces first-wins species.id deduplication across both pack.species and mapEncounters rarity lookup', () => {
+    const byId = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const corrodeMoss = byId.get('corrode_moss')!;
+    const echoEave = byId.get('echo_eave')!;
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      species: [
+        corrodeMoss,
+        { ...corrodeMoss, rarity: 'rare' },
+        echoEave,
+      ],
+      encounters: [
+        {
+          id: 'enc_dup_rarity_elite',
+          name: '重复物种精锐',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: 'echo_eave', row: 'front', levelScale: 0.5 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 0.45 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    expect(pack.species).toHaveLength(2);
+    expect(pack.species.find((s) => s.id === 'corrode_moss')?.rarity).toBe('common');
+    // First-wins rarity is common -> corrode_moss sidekick must NOT be elevated to elite co-guardian
+    expect(pack.encounters.map((e) => e.speciesId)).toEqual(['echo_eave']);
+  });
+
+  it('[Q9-7] handles NaN relic modifiers without negative-branch inversion, saturates summed safe integers, and guards missing subfields without TypeError', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+
+    // 1. NaN in signed relic modifiers must stay on the non-negative 0 branch (never emit drain_hp_bp/charge_lock/self-weakness)
+    const nanRelicPack = buildContentPack({
+      species: [],
+      skills: [],
+      affixes: [],
+      encounters: [],
+      relics: [
+        {
+          ...rl0,
+          id: 'relic_nan_1',
+          benefit: { type: 'start_shield', value: Number.NaN },
+          drawback: { type: 'start_charge', value: Number.NaN },
+        },
+        {
+          ...rl0,
+          id: 'relic_nan_2',
+          benefit: { type: 'weakness_on_break', value: Number.NaN },
+          drawback: { type: 'heal_between_floors', value: Number.NaN },
+        },
+        {
+          ...rl0,
+          id: 'relic_nan_3',
+          benefit: { type: 'clan_status_bonus', clan: 'corrode', statusId: 'corrode', value: Number.NaN },
+          drawback: { type: 'clan_status_bonus', clan: 'corrode', statusId: 'corrode', value: Number.NEGATIVE_INFINITY },
+        },
+      ],
+    });
+    expect(nanRelicPack.relics[0]?.effects[0]?.op).toEqual({
+      op: 'add_shield',
+      amount: 0,
+      target: 'ally_active',
+    });
+    expect(nanRelicPack.relics[0]?.downside?.op).toEqual({
+      op: 'gain_charge',
+      amount: 0,
+      target: 'self',
+    });
+    expect(nanRelicPack.relics[1]?.effects[0]?.op).toEqual({
+      op: 'apply_weakness',
+      stacks: 0,
+      target: 'enemy',
+    });
+    expect(nanRelicPack.relics[1]?.downside?.op).toEqual({
+      op: 'heal_hp_bp',
+      value: 0,
+      target: 'party',
+    });
+    expect(nanRelicPack.relics[2]?.effects[0]?.op).toEqual({
+      op: 'apply_status',
+      statusId: 'corrode',
+      stacks: 0,
+      duration: 3,
+      target: 'enemy',
+    });
+    expect(nanRelicPack.relics[2]?.downside?.op).toEqual({
+      op: 'apply_status',
+      statusId: 'corrode',
+      stacks: 0,
+      duration: 3,
+      target: 'enemy',
+    });
+
+    // 2. Summed hostility_delta & stacked apply_status must saturate to safe integers
+    const satPack = buildContentPack({
+      species: [],
+      affixes: [],
+      encounters: [],
+      relics: [
+        {
+          ...rl0,
+          id: 'relic_sat_hostility',
+          benefit: { type: 'hostility_delta', value: Number.MAX_SAFE_INTEGER },
+          drawback: { type: 'hostility_delta', value: Number.MAX_SAFE_INTEGER },
+        },
+      ],
+      skills: [
+        {
+          ...sk0,
+          id: 'skill_sat_stacks',
+          effects: [
+            { kind: 'apply_status', status: { statusId: 'weakness', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'weakness', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'corrode', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'corrode', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+          ],
+        },
+      ],
+    });
+    expect(Number.isSafeInteger(satPack.relics[0]?.dungeonMod?.floorHostilityDelta)).toBe(true);
+    expect(satPack.relics[0]?.dungeonMod?.floorHostilityDelta).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(satPack.skills[0]?.weaknessStacks)).toBe(true);
+    expect(satPack.skills[0]?.weaknessStacks).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(satPack.skills[0]?.statusStacks)).toBe(true);
+    expect(satPack.skills[0]?.statusStacks).toBe(Number.MAX_SAFE_INTEGER);
+
+    // 3. Missing nested subfields and null dataset must not crash with uncaught TypeError
+    expect(() => buildContentPack(null as unknown as CodexDataset)).not.toThrow();
+    expect(() =>
+      buildContentPack({
+        species: [
+          {
+            ...sp0,
+            id: undefined as unknown as string,
+            weaknessNote: undefined as unknown as string,
+            stats: undefined as unknown as typeof sp0.stats,
+          },
+        ],
+        skills: [{ ...sk0, cost: undefined as unknown as typeof sk0.cost }],
+        relics: [
+          {
+            ...rl0,
+            benefit: undefined as unknown as typeof rl0.benefit,
+            drawback: undefined as unknown as typeof rl0.drawback,
+          },
+        ],
+        affixes: [{ ...af0, statMods: undefined as unknown as typeof af0.statMods }],
+        encounters: [],
+      }),
+    ).not.toThrow();
+  });
 });
