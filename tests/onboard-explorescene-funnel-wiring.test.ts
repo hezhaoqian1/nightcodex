@@ -57,6 +57,7 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { disposeTileCaches } from '../src/render/tiles';
 import {
   ONBOARDING_FUNNEL_STORAGE_KEY,
+  clearOnboardingFunnel,
   loadOnboardingFunnel,
   summarizeOnboardingFunnel,
   type OnboardingFunnelState,
@@ -70,6 +71,7 @@ import {
   type Input,
   type RunState,
 } from '../src/sim/index';
+import type { UiViewModel } from '../src/ui/viewModel';
 
 // =============================================================================
 // Minimal Headless Canvas / DOM / Tracked LocalStorage Harness
@@ -418,6 +420,7 @@ function installHeadlessEnv(options?: {
 interface HeadlessExploreSceneHandle {
   create(): void;
   dispose(): void;
+  handleSceneShutdown(): void;
   dispatch(input: Input, isRepeat?: boolean, glideCarryoverSec?: number): void;
   openBaseCampFromSettlement(): void;
   embarkFromBaseCamp(): void;
@@ -425,6 +428,7 @@ interface HeadlessExploreSceneHandle {
   launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
   refreshViewModel(): void;
   getOnboardingFunnelState(): OnboardingFunnelState | null;
+  currentVm: UiViewModel;
   runState: RunState | null;
   metaProgress: MetaProgress | null;
   isPreview: boolean;
@@ -722,7 +726,15 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     expect(afterRun1End.milestones.first_run_ended).toBeDefined();
     expect(afterRun1End.firstRunOutcome).toBe('defeat');
     expect(afterRun1End.firstRunFloorReached).toBeGreaterThanOrEqual(3);
-    expect(afterRun1End.firstRunDeathCause).toBeTruthy();
+    const expectedLocalizedDeathCause = scene.currentVm?.settlement?.deathCauseName;
+    expect(typeof expectedLocalizedDeathCause).toBe('string');
+    expect(expectedLocalizedDeathCause!.trim().length).toBeGreaterThan(0);
+    expect(afterRun1End.firstRunDeathCause).toBe(expectedLocalizedDeathCause);
+    expect(afterRun1End.firstRunDeathCause).toMatch(/[\u4e00-\u9fff]/);
+    expect(afterRun1End.firstRunDeathCause).not.toMatch(/^[a-z][a-z0-9_]*$/);
+    if (scene.runState!.stats.deathCause) {
+      expect(afterRun1End.firstRunDeathCause).not.toBe(scene.runState!.stats.deathCause);
+    }
     expect(afterRun1End.milestones.first_basecamp_visited).toBeUndefined();
     expect(afterRun1End.milestones.second_night_started).toBeUndefined();
 
@@ -1053,5 +1065,73 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     expect(() => hostileScene.dispatch({ type: 'move', dir: hostileMoveDir })).not.toThrow();
     expect(() => hostileScene.openBaseCampFromSettlement()).not.toThrow();
     expect(() => hostileScene.embarkFromBaseCamp()).not.toThrow();
+  });
+
+  // ===========================================================================
+  // 6. Teardown Cache Invalidation (Shutdown / Dispose -> Clear Storage -> Re-create)
+  // ===========================================================================
+
+  it('resets cached onboardingFunnel on shutdown/dispose so a re-created scene reloads cleared storage cleanly', () => {
+    let nowMs = 1_700_030_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    const env = installHeadlessEnv({ search: '' });
+    const scene = mountScene(env);
+
+    // Boot records run1_started; first explore step records first_move
+    expect(scene.getOnboardingFunnelState()?.milestones.run1_started).toBeDefined();
+    expect(scene.getOnboardingFunnelState()?.milestones.first_move).toBeUndefined();
+
+    nowMs += 1_500;
+    scene.dispatch({ type: 'move', dir: findSafeExploreMoveDir(scene.runState!) });
+
+    const preShutdown = scene.getOnboardingFunnelState();
+    expect(preShutdown?.milestones.run1_started).toBeDefined();
+    expect(preShutdown?.milestones.first_move).toBeDefined();
+    expect(preShutdown?.milestones.first_move?.reachedAtMs).toBe(1_700_030_001_500);
+    expect(loadOnboardingFunnel(env.storage.api)).toEqual(preShutdown);
+
+    // (a) Phaser SHUTDOWN teardown -> external clearOnboardingFunnel -> re-create same scene instance
+    scene.handleSceneShutdown();
+    expect(clearOnboardingFunnel(env.storage.api)).toBe(true);
+    expect(env.storage.data.has(ONBOARDING_FUNNEL_STORAGE_KEY)).toBe(false);
+
+    nowMs += 5_000;
+    scene.create();
+
+    const afterShutdownRecreate = scene.getOnboardingFunnelState();
+    expect(afterShutdownRecreate).not.toBeNull();
+    expect(afterShutdownRecreate?.milestones.first_move).toBeUndefined();
+    expect(afterShutdownRecreate?.milestones.run1_started).toBeUndefined();
+    expect(afterShutdownRecreate?.runsObserved).toBe(0);
+    expect(afterShutdownRecreate).toEqual(loadOnboardingFunnel(env.storage.api));
+
+    // A move after re-create records against fresh storage (does NOT retain stale pre-shutdown timestamp)
+    nowMs += 1_000;
+    scene.dispatch({ type: 'move', dir: findSafeExploreMoveDir(scene.runState!) });
+    const afterFreshMove = scene.getOnboardingFunnelState();
+    expect(afterFreshMove?.milestones.first_move).toBeDefined();
+    expect(afterFreshMove?.milestones.first_move?.reachedAtMs).toBe(nowMs);
+    expect(afterFreshMove?.milestones.first_move?.reachedAtMs).not.toBe(
+      preShutdown?.milestones.first_move?.reachedAtMs,
+    );
+    expect(loadOnboardingFunnel(env.storage.api)).toEqual(afterFreshMove);
+
+    // (b) Full dispose() teardown (including after an earlier shutdown cache read) -> clear -> re-create
+    scene.handleSceneShutdown();
+    // Re-populate in-memory cache while already cleanedUp, then ensure dispose() still clears it
+    expect(scene.getOnboardingFunnelState()?.milestones.first_move).toBeDefined();
+    scene.dispose();
+    expect(clearOnboardingFunnel(env.storage.api)).toBe(true);
+
+    nowMs += 5_000;
+    scene.create();
+
+    const afterDisposeRecreate = scene.getOnboardingFunnelState();
+    expect(afterDisposeRecreate).not.toBeNull();
+    expect(afterDisposeRecreate?.milestones.first_move).toBeUndefined();
+    expect(afterDisposeRecreate?.milestones.run1_started).toBeUndefined();
+    expect(afterDisposeRecreate?.runsObserved).toBe(0);
+    expect(afterDisposeRecreate).toEqual(loadOnboardingFunnel(env.storage.api));
   });
 });

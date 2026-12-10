@@ -21771,6 +21771,7 @@ export class ExploreScene extends Phaser.Scene {
     } else {
       this.cancelPendingRunSave();
     }
+    this.onboardingFunnel = null;
 
     if (this.cleanedUp) {
       this.sceneCreated = false;

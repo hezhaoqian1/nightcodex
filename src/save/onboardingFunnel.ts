@@ -831,15 +831,23 @@ function isMemberFaintedRecord(member: unknown): boolean {
   );
 }
 
+const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
+  'echo_discharge',
+  'corrode_seep',
+  'echo_wind',
+  'seal_flutter',
+  'ember_glimmer',
+]);
+
 function computeEffectiveUnitSpd(unit: unknown): number | null {
-  if (!isPlainRecord(unit)) {
+  if (!isPlainRecord(unit) || !Object.prototype.hasOwnProperty.call(unit, 'spd')) {
     return null;
   }
   const rawSpd = unit['spd'];
-  if (typeof rawSpd !== 'number' || !Number.isFinite(rawSpd) || rawSpd <= 0) {
-    return null;
-  }
-  const baseSpd = Math.max(1, clampNonNegInt(rawSpd, 1, 1_000_000));
+  const baseSpd =
+    typeof rawSpd === 'number' && Number.isFinite(rawSpd) && rawSpd > 0
+      ? Math.max(1, clampNonNegInt(rawSpd, 1, 1_000_000))
+      : 1;
   let sealStacks = 0;
   const rawStatuses = unit['statuses'];
   if (Array.isArray(rawStatuses)) {
@@ -1140,12 +1148,14 @@ export function observeRunStepForFunnel(
   let hasIgnoredBattleAction = false;
   let prevActiveFaintedInEvents = false;
   let hasPrevActiveDirectActionBeforeFaint = false;
+  let hasPrevActiveActiveAttackBeforeFaint = false;
   let hasEnemyNonEmberStatusBeforeFaint = false;
   let prevActiveTookHpDamageBeforeFaint = false;
   let prevActiveSurvivedHpHitBeforeFaint = false;
   let prevActiveShieldConsumedBeforeFirstHpHit = 0;
   let prevActiveShieldBrokenBeforeFirstHpHit = false;
   let otherAllyFaintedBeforePrevActive = false;
+  let inPostTurnQueuePhase = false;
   let prevActiveFaintCauseKind: 'none' | 'enemy_attack' | 'end_of_turn_dot' = 'none';
   let prevActiveFaintAttackerUid: string | undefined;
   let bossUltimateUid: string | undefined;
@@ -1180,39 +1190,54 @@ export function observeRunStepForFunnel(
       case 'attack_missed':
         if (typeof ev.actorUid === 'string' && getAllyUids().has(ev.actorUid)) {
           hasAllyAttackEvent = true;
+          const isEotPassiveAttack =
+            typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
           if (
             !prevActiveFaintedInEvents &&
+            !isEotPassiveAttack &&
             (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
           ) {
             hasPrevActiveDirectActionBeforeFaint = true;
+            hasPrevActiveActiveAttackBeforeFaint = true;
           }
-        } else if (
-          ev.type === 'attack_resolved' &&
-          !prevActiveFaintedInEvents &&
-          prevActiveUid !== undefined &&
-          ev.targetUid === prevActiveUid &&
-          typeof ev.actorUid === 'string' &&
-          ev.actorUid.length > 0
-        ) {
-          prevActiveFaintCauseKind = 'enemy_attack';
-          prevActiveFaintAttackerUid = ev.actorUid;
-          const blocked =
-            typeof ev.blockedByShield === 'number' &&
-            Number.isFinite(ev.blockedByShield) &&
-            ev.blockedByShield > 0
-              ? ev.blockedByShield
-              : 0;
-          const dmg =
-            typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0
-              ? ev.damage
-              : 0;
-          if (!prevActiveTookHpDamageBeforeFaint) {
-            prevActiveShieldConsumedBeforeFirstHpHit += blocked;
-          } else {
-            prevActiveSurvivedHpHitBeforeFaint = true;
+        } else if (ev.type === 'attack_resolved') {
+          const isEotEnemyAttack =
+            typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
+          if (isEotEnemyAttack) {
+            inPostTurnQueuePhase = true;
           }
-          if (dmg > 0) {
-            prevActiveTookHpDamageBeforeFaint = true;
+          if (
+            !prevActiveFaintedInEvents &&
+            prevActiveUid !== undefined &&
+            ev.targetUid === prevActiveUid &&
+            typeof ev.actorUid === 'string' &&
+            ev.actorUid.length > 0
+          ) {
+            if (inPostTurnQueuePhase) {
+              prevActiveFaintCauseKind = 'end_of_turn_dot';
+              prevActiveFaintAttackerUid = undefined;
+            } else {
+              prevActiveFaintCauseKind = 'enemy_attack';
+              prevActiveFaintAttackerUid = ev.actorUid;
+            }
+            const blocked =
+              typeof ev.blockedByShield === 'number' &&
+              Number.isFinite(ev.blockedByShield) &&
+              ev.blockedByShield > 0
+                ? ev.blockedByShield
+                : 0;
+            const dmg =
+              typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0
+                ? ev.damage
+                : 0;
+            if (!prevActiveTookHpDamageBeforeFaint) {
+              prevActiveShieldConsumedBeforeFirstHpHit += blocked;
+            } else {
+              prevActiveSurvivedHpHitBeforeFaint = true;
+            }
+            if (dmg > 0) {
+              prevActiveTookHpDamageBeforeFaint = true;
+            }
           }
         }
         break;
@@ -1270,6 +1295,9 @@ export function observeRunStepForFunnel(
         }
         break;
       case 'status_damage':
+        if (ev.statusId !== 'ember_recoil') {
+          inPostTurnQueuePhase = true;
+        }
         if (
           !prevActiveFaintedInEvents &&
           prevActiveUid !== undefined &&
@@ -1278,15 +1306,28 @@ export function observeRunStepForFunnel(
         ) {
           prevActiveFaintCauseKind = 'end_of_turn_dot';
           prevActiveFaintAttackerUid = undefined;
-          if (typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0) {
-            if (prevActiveTookHpDamageBeforeFaint) {
-              prevActiveSurvivedHpHitBeforeFaint = true;
-            }
+          const blocked =
+            typeof ev.blockedByShield === 'number' &&
+            Number.isFinite(ev.blockedByShield) &&
+            ev.blockedByShield > 0
+              ? ev.blockedByShield
+              : 0;
+          const dmg =
+            typeof ev.damage === 'number' && Number.isFinite(ev.damage) && ev.damage > 0
+              ? ev.damage
+              : 0;
+          if (!prevActiveTookHpDamageBeforeFaint) {
+            prevActiveShieldConsumedBeforeFirstHpHit += blocked;
+          } else if (dmg > 0) {
+            prevActiveSurvivedHpHitBeforeFaint = true;
+          }
+          if (dmg > 0) {
             prevActiveTookHpDamageBeforeFaint = true;
           }
         }
         break;
       case 'boss_ultimate_unleashed':
+        inPostTurnQueuePhase = true;
         if (typeof ev.bossUid === 'string' && ev.bossUid.length > 0) {
           bossUltimateUid = ev.bossUid;
         }
@@ -1451,11 +1492,9 @@ export function observeRunStepForFunnel(
       if (isMemberFaintedRecord(prevActiveMember)) {
         return false;
       }
-      if (hasPrevActiveDirectActionBeforeFaint || hasEnemyNonEmberStatusBeforeFaint) {
-        return true;
-      }
 
       // Compute speed-order relation between prevActive and the lethal action (matches sim turn queue)
+      // BEFORE evaluating passive-producible signals (on_hit status_applied / weakness_applied / heal_resolved).
       let wasOutspedBeforeFaint = false;
       let prevActiveActedBeforeFaintBySpeed = false;
       if (prevActiveFaintedInEvents && prevActiveFaintCauseKind !== 'none') {
@@ -1487,6 +1526,17 @@ export function observeRunStepForFunnel(
         }
       }
 
+      // If a strictly faster enemy KO'd prevActive in its turn slot before prevActive's speed slot
+      // (and prevActive did not already execute an active attack), combat.ts skips prevActive's turn;
+      // any pre-faint status/weakness/heal/charge/shield/hostility signals came from on_hit passives.
+      if (wasOutspedBeforeFaint && !hasPrevActiveActiveAttackBeforeFaint) {
+        return false;
+      }
+
+      if (hasPrevActiveDirectActionBeforeFaint || hasEnemyNonEmberStatusBeforeFaint) {
+        return true;
+      }
+
       // State-delta evidence for genuine zero-event support casts (e.g. full-HP echo_lullaby / ember_hearth_wall):
       // (a) Active skill cooldown newly added or increased for prevActiveUid (bench promotion)
       if (
@@ -1516,17 +1566,26 @@ export function observeRunStepForFunnel(
         }
       }
       if (!wasOutspedBeforeFaint && !otherAllyFaintedBeforePrevActive) {
+        const nextActiveMember =
+          !isGameoverPhase && nextActiveIndex >= 0 && nextActiveIndex < nextMembers.length
+            ? nextMembers[nextActiveIndex]
+            : undefined;
+        const nextActiveUid =
+          isPlainRecord(nextActiveMember) &&
+          typeof nextActiveMember['uid'] === 'string' &&
+          nextActiveMember['uid'].length > 0
+            ? nextActiveMember['uid']
+            : undefined;
         const prevMembers = getPrevMembers();
         for (let i = 0; i < prevMembers.length; i += 1) {
-          if (!isGameoverPhase && i === nextActiveIndex) {
-            continue;
-          }
           const prevM = prevMembers[i];
           if (
             !isPlainRecord(prevM) ||
             typeof prevM['uid'] !== 'string' ||
             prevM['uid'].length === 0 ||
             prevM['uid'] === prevActiveUid ||
+            (!isGameoverPhase &&
+              (nextActiveUid !== undefined ? prevM['uid'] === nextActiveUid : i === nextActiveIndex)) ||
             isMemberFaintedRecord(prevM)
           ) {
             continue;
@@ -1547,7 +1606,7 @@ export function observeRunStepForFunnel(
       }
 
       // (c) prevActive gained shield prior to first HP damage (e.g. ember_hearth_wall shield absorbed/broken or pierced)
-      if (!wasOutspedBeforeFaint) {
+      if (!wasOutspedBeforeFaint && !otherAllyFaintedBeforePrevActive) {
         const prevShield = readFiniteNonNegNumber(prevActiveMember, 'shield') ?? 0;
         const nextShield = readFiniteNonNegNumber(nextPrevActiveMember, 'shield') ?? 0;
         if (
