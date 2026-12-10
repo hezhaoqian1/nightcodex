@@ -44,6 +44,7 @@ export interface PassiveExecutionState {
   readonly triggeredOnceKeys?: Set<string>;
   readonly brokenEnemyUids?: Set<string>;
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
+  readonly weaknessAttemptedTargetUids?: Set<string>;
   readonly bossHpFloor?: BossHpFloor;
   readonly relicSynergyMode?: boolean;
 }
@@ -313,6 +314,9 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       ...(cur.enemyAdvantageHitsByUid !== undefined
         ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
         : {}),
+      ...(params.ownerSide === 'player' && cur.weaknessAttemptedTargetUids !== undefined
+        ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }
+        : {}),
       ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
       ...(passiveAttackerMod !== undefined
         ? {
@@ -361,6 +365,9 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             ...(cur.brokenEnemyUids !== undefined ? { brokenEnemyUids: cur.brokenEnemyUids } : {}),
             ...(cur.enemyAdvantageHitsByUid !== undefined
               ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
+              : {}),
+            ...(cur.weaknessAttemptedTargetUids !== undefined
+              ? { weaknessAttemptedTargetUids: cur.weaknessAttemptedTargetUids }
               : {}),
             ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
             ...(cur.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
