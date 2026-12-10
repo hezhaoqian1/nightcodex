@@ -3867,7 +3867,13 @@ function drawAqueductFloor(
     // Crisp incised stone drainage frame border.
     ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
     ctx.lineWidth = mortarW;
-    ctx.strokeRect(fx, fy, fw, fh);
+    if (typeof ctx.strokeRect === 'function') {
+      ctx.strokeRect(fx, fy, fw, fh);
+    } else {
+      ctx.beginPath();
+      traceRectPath(ctx, fx, fy, fw, fh);
+      ctx.stroke();
+    }
 
     // Four subtle corner collar anchor rivets centered in the clear collar band between
     // 4F corrodeTide warning corner L-brackets (0.08*size) and the recessed grate frame + lip (size >= 24).
