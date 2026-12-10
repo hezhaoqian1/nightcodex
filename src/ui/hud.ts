@@ -1226,7 +1226,14 @@ function resolveBattleMatchupContext(
   let targetIsNonDefaultBack = false;
   const binding = battle.binding;
   if (binding != null && typeof binding === 'object') {
-    const matched = foes.find((f) => f != null && f.instanceId === binding.targetInstanceId);
+    const targetId =
+      typeof binding.targetInstanceId === 'string' && binding.targetInstanceId.length > 0
+        ? binding.targetInstanceId
+        : null;
+    const matched =
+      targetId !== null
+        ? foes.find((f) => f != null && typeof f === 'object' && f.instanceId === targetId)
+        : undefined;
     if (matched !== undefined) {
       if (safeInt(matched.hp, 0) > 0 && isValidElementId(matched.element)) {
         targetElement = matched.element;
@@ -1602,8 +1609,16 @@ function updatePartySlot(
   const activeMatchupTooltip = activeMatchup !== null ? activeMatchup.tip : '';
   const activeMatchupAria = activeMatchupTooltip.length > 0 ? `，${activeMatchupTooltip}` : '';
   const eotWarning = !isFainted ? unit.eotWarning : undefined;
-  const eotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
-  const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
+  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
+  const rawEotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
+  const hasValidEot =
+    eotWarning != null &&
+    rawEotLabel.length > 0 &&
+    Number.isFinite(eotWarning.totalDamage) &&
+    eotWarning.totalDamage > 0;
+  const resolvedEotTip =
+    hasValidEot && eotWarning != null ? formatEotBadgeTooltip(eotWarning, rawEotTooltip) : '';
+  const eotSummaryAria = resolvedEotTip.length > 0 ? `，${resolvedEotTip}` : '';
   const baseTitle =
     affixDetails.length > 0
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
@@ -1615,8 +1630,8 @@ function updatePartySlot(
   if (forecastTooltip.length > 0) {
     titleParts.push(forecastTooltip);
   }
-  if (eotTooltip.length > 0) {
-    titleParts.push(eotTooltip);
+  if (resolvedEotTip.length > 0) {
+    titleParts.push(resolvedEotTip);
   }
   slot.button.setAttribute(
     'aria-label',
@@ -1900,15 +1915,8 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
-  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
-  if (
-    eotWarning != null &&
-    rawEotLabel.length > 0 &&
-    Number.isFinite(eotWarning.totalDamage) &&
-    eotWarning.totalDamage > 0
-  ) {
+  if (hasValidEot && eotWarning != null) {
     const isEotLethal = eotWarning.lethalRisk === true;
-    const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
     const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
     if (slot.eotWarningKey !== nextEotKey) {
       slot.eotWarningKey = nextEotKey;
@@ -4100,8 +4108,6 @@ export function mountHud(
     return `${count}@${dpr}${itemsSig}`;
   }
 
-  const SYNERGY_OVERFLOW_PAD_RIGHT_PX = 20;
-
   function cancelPendingSynergyOverflowRaf(): void {
     if (pendingSynergyOverflowRafId !== null) {
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
@@ -4109,6 +4115,28 @@ export function mountHud(
       }
       pendingSynergyOverflowRafId = null;
     }
+  }
+
+  function isSynergyStripAncestorHidden(): boolean {
+    if (
+      container.hidden ||
+      root.hidden ||
+      bottomRegion.hidden ||
+      bottomDock.hidden ||
+      relicPanel.hidden
+    ) {
+      return true;
+    }
+    let cur: unknown = container.parentNode;
+    let hops = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
+      if ((cur as { hidden?: unknown }).hidden === true) {
+        return true;
+      }
+      cur = (cur as { parentNode?: unknown }).parentNode;
+      hops += 1;
+    }
+    return false;
   }
 
   function syncSynergyStripOverflow(): void {
@@ -4122,6 +4150,10 @@ export function mountHud(
         lastSynergyStripOverflow = false;
         synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
       }
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      lastSynergyStripWasUnmeasured = true;
       return;
     }
     let hasRightOverflow: boolean | null = null;
@@ -4159,19 +4191,9 @@ export function mountHud(
       const scrollL = typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
       const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
       lastSynergyStripWasUnmeasured = isHeadlessUnmeasured;
-      let activePadRight = 0;
-      if (lastSynergyStripOverflow) {
-        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-          const parsedPad = Number.parseFloat(window.getComputedStyle(synergyStrip).paddingRight);
-          activePadRight = Number.isFinite(parsedPad) && parsedPad > 0 ? parsedPad : 0;
-        } else {
-          activePadRight = SYNERGY_OVERFLOW_PAD_RIGHT_PX;
-        }
-      }
-      const effectiveScrollW = Math.max(0, scrollW - activePadRight);
       hasRightOverflow = isHeadlessUnmeasured
         ? currentActiveSynergies.length >= 5
-        : effectiveScrollW - clientW - scrollL > 2;
+        : scrollW - clientW - scrollL > 2;
     }
     if (lastSynergyStripOverflow !== hasRightOverflow) {
       lastSynergyStripOverflow = hasRightOverflow;
@@ -4185,6 +4207,11 @@ export function mountHud(
     }
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
       syncSynergyStripOverflow();
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      cancelPendingSynergyOverflowRaf();
+      lastSynergyStripWasUnmeasured = true;
       return;
     }
     const canDeferMeasuredSync =
@@ -4262,7 +4289,11 @@ export function mountHud(
       nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
-      if (lastSynergyStripWasUnmeasured && !synergyStrip.hidden) {
+      if (
+        lastSynergyStripWasUnmeasured &&
+        !synergyStrip.hidden &&
+        !isSynergyStripAncestorHidden()
+      ) {
         scheduleSynergyStripOverflowSync();
       }
       if (clearedStaleSynergy) {
@@ -5998,7 +6029,11 @@ export function mountHud(
       syncPartyAffixPopover();
     }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
-      syncSynergyStripOverflow();
+      if (isSynergyStripAncestorHidden()) {
+        lastSynergyStripWasUnmeasured = true;
+      } else {
+        syncSynergyStripOverflow();
+      }
     }
     if (
       mmSize.w === lastMinimapW &&
@@ -6025,7 +6060,17 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    const synergyNeedsOverflowCheck = currentActiveSynergies.length > 0 && !synergyStrip.hidden;
+    const synergyAncestorHidden =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      isSynergyStripAncestorHidden();
+    if (synergyAncestorHidden) {
+      lastSynergyStripWasUnmeasured = true;
+    }
+    const synergyNeedsOverflowCheck =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      !synergyAncestorHidden;
     const partyPopoverNeedsReanchor = inspectedPartySlot !== null;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
