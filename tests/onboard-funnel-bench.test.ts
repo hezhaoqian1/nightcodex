@@ -4851,4 +4851,455 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       '[82b90c4a P2-1] skillId at index 35 beyond MAX_SKILL_SCAN=32 must not match unitHasSkillId',
     ).toBe(true);
   });
+
+  it('[6c06064c P1-1] respects battle.triggeredOnceKeys across turns for effectIdx=0 (affix_carved_vein) and effectIdx=1 guard (affix_ancient_bulwark) affixes on real step()', () => {
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly affixId: string;
+      readonly expectedEffectIdx: 0 | 1;
+    }> = [
+      { label: 'effectIdx=0 affix_carved_vein', affixId: 'affix_carved_vein', expectedEffectIdx: 0 },
+      { label: 'effectIdx=1 guard affix_ancient_bulwark', affixId: 'affix_ancient_bulwark', expectedEffectIdx: 1 },
+    ];
+
+    for (const tc of cases) {
+      const run = createRun(20261210, {
+        starterParty: [{ speciesId: 'seal_stele', affixes: [tc.affixId] }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+      });
+      const baseLead = run.party.members[0]!;
+      const bulwarkIdx = baseLead.skillIds.indexOf('seal_bulwark');
+      expect(bulwarkIdx, `${tc.label}: seal_bulwark present`).toBeGreaterThanOrEqual(0);
+      expect(baseLead.skillIds, `${tc.label}: seal_rebound present`).toContain('seal_rebound');
+
+      const leadT1: CreatureInstance = {
+        ...baseLead,
+        hp: 31,
+        maxHp: 60,
+        shield: 0,
+        def: 10,
+        spd: 20,
+        charge: baseLead.maxCharge,
+        affixes: [tc.affixId],
+        statuses: [],
+      };
+      const enemyT1: CreatureInstance = {
+        uid: `enemy_bench_smudge_${tc.affixId}`,
+        speciesId: 'corrode_smudge_foe',
+        element: 'fire',
+        clan: 'corrode',
+        row: 'front',
+        level: 1,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        atk: 12,
+        def: 10,
+        spd: 10,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 100,
+        skillIds: ['corrode_smudge'],
+        affixes: [],
+        statuses: [],
+      };
+      const battleT1: RunState = {
+        ...run,
+        phase: 'battle',
+        relics: [],
+        party: { ...run.party, activeIndex: 0, members: [leadT1] },
+        battle: {
+          turn: 1,
+          encounterId: `enc-6c06064c-${tc.affixId}`,
+          enemies: [enemyT1],
+          enemyIntents: [],
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: enemyT1.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: enemyT1.hostility,
+            chanceBp: 500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 5000 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          awaitingAction: 'player',
+          isBoss: false,
+          triggeredOnceKeys: [],
+        },
+      };
+
+      const enemyUids = new Set([enemyT1.uid]);
+
+      // T1: failed attempt_pact -> EOT seal_rebound emits stacks=2 & consumes onceKey -> didActiveSkillExecute === false
+      const afterT1 = step(battleT1, { type: 'attempt_pact', targetIndex: 0 }, CONTENT_PACK);
+      expect(afterT1.phase, `${tc.label}: T1 stays in battle`).toBe('battle');
+      expect(
+        afterT1.lastEvents.some((e) => e.type === 'pact_resolved' && e.succeeded === false),
+        `${tc.label}: T1 attempt_pact failed`,
+      ).toBe(true);
+      expect(
+        afterT1.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === enemyT1.uid &&
+            e.statusId === 'seal' &&
+            e.stacks === 2,
+        ),
+        `${tc.label}: T1 EOT seal_rebound applied 2 seal stacks`,
+      ).toBe(true);
+      const expectedOnceKey = `${leadT1.uid}:affix:${tc.affixId}:${tc.expectedEffectIdx}`;
+      expect(
+        afterT1.battle?.triggeredOnceKeys,
+        `${tc.label}: T1 consumed ${expectedOnceKey}`,
+      ).toContain(expectedOnceKey);
+      expect(
+        didActiveSkillExecute(afterT1.lastEvents, leadT1.uid, enemyUids, battleT1, afterT1),
+        `[6c06064c P1-1] ${tc.label}: T1 failed attempt_pact + seal_rebound must return false`,
+      ).toBe(false);
+
+      // T2: seal_bulwark (+2 seal, affix already consumed) + 2-hit piercing corrode_smudge KO -> gameover -> true
+      const afterT2 = step(
+        afterT1,
+        { type: 'use_skill', skillIndex: bulwarkIdx, targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(afterT2.phase, `${tc.label}: T2 gameover`).toBe('gameover');
+      expect(afterT2.battle, `${tc.label}: T2 battle null`).toBeNull();
+      expect(
+        afterT2.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === enemyT1.uid &&
+            e.statusId === 'seal' &&
+            e.stacks === 2,
+        ),
+        `${tc.label}: T2 seal_bulwark applied 2 seal stacks`,
+      ).toBe(true);
+      const t2SmudgeHits = afterT2.lastEvents.filter(
+        (e) =>
+          e.type === 'attack_resolved' &&
+          e.actorUid === enemyT1.uid &&
+          e.targetUid === leadT1.uid &&
+          e.skillId === 'corrode_smudge' &&
+          e.damage > 0 &&
+          e.blockedByShield === 0,
+      );
+      expect(t2SmudgeHits.length, `${tc.label}: T2 2-hit piercing corrode_smudge dealt 2 HP hits`).toBe(2);
+      expect(
+        didActiveSkillExecute(afterT2.lastEvents, leadT1.uid, enemyUids, afterT1, afterT2),
+        `[6c06064c P1-1] ${tc.label}: T2 seal_bulwark KO into gameover MUST return true`,
+      ).toBe(true);
+    }
+
+    // Verify effectIdx=1 consumption vs wrong effectIdx=:0 for affix_ancient_bulwark (seal), affix_salt_crust (corrode), affix_crisp_chime (echo)
+    const guardTriplet: ReadonlyArray<{
+      readonly speciesId: string;
+      readonly affixId: string;
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly eventsForStacks2: (benchUid: string, enemyUid: string, leadUid: string) => readonly SimEvent[];
+    }> = [
+      {
+        speciesId: 'corrode_abyss',
+        affixId: 'affix_salt_crust',
+        statusId: 'corrode',
+        eventsForStacks2: (benchUid, enemyUid, leadUid) => [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'corrode', stacks: 2 },
+          {
+            type: 'attack_resolved',
+            actorUid: leadUid,
+            targetUid: enemyUid,
+            skillId: 'corrode_seep',
+            damage: 4,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+        ],
+      },
+      {
+        speciesId: 'seal_stele',
+        affixId: 'affix_ancient_bulwark',
+        statusId: 'seal',
+        eventsForStacks2: (benchUid, enemyUid) => [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'seal', stacks: 2 },
+        ],
+      },
+      {
+        speciesId: 'echo_xiao',
+        affixId: 'affix_crisp_chime',
+        statusId: 'echo',
+        eventsForStacks2: (benchUid, enemyUid) => [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'echo', stacks: 2 },
+        ],
+      },
+    ];
+    for (const gt of guardTriplet) {
+      const gtRun = createRun(20261213, {
+        starterParty: [{ speciesId: gt.speciesId, affixes: [gt.affixId] }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+      });
+      const gtLead: CreatureInstance = { ...gtRun.party.members[0]!, affixes: [gt.affixId], statuses: [] };
+      const gtBench: CreatureInstance = { ...gtRun.party.members[1]! };
+      const gtEnemy: CreatureInstance = {
+        uid: `enemy_bench_guard_${gt.affixId}`,
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'front',
+        level: 1,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        atk: 12,
+        def: 10,
+        spd: 10,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 30,
+        skillIds: ['seal_pin'],
+        affixes: [],
+        statuses: [],
+      };
+      const gtConsumedState: RunState = {
+        ...gtRun,
+        phase: 'battle',
+        relics: [],
+        party: { ...gtRun.party, activeIndex: 0, members: [gtLead, gtBench] },
+        battle: {
+          turn: 2,
+          encounterId: `enc-bench-guard-${gt.affixId}`,
+          enemies: [gtEnemy],
+          enemyIntents: [],
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: gtEnemy.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 30,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          awaitingAction: 'player',
+          isBoss: false,
+          triggeredOnceKeys: [`${gtLead.uid}:affix:${gt.affixId}:1`],
+        },
+      };
+      const gtWrongIdxState: RunState = {
+        ...gtConsumedState,
+        battle: { ...gtConsumedState.battle!, triggeredOnceKeys: [`${gtLead.uid}:affix:${gt.affixId}:0`] },
+      };
+      const evs = gt.eventsForStacks2(gtBench.uid, gtEnemy.uid, gtLead.uid);
+      const gtEnemyUids = new Set([gtEnemy.uid]);
+      expect(
+        didActiveSkillExecute(evs, gtLead.uid, gtEnemyUids, gtConsumedState, gtConsumedState),
+        `[6c06064c P1-1] bench consumed ${gt.affixId}:1 drops maxExpected to 1 -> stacks=2 returns true`,
+      ).toBe(true);
+      expect(
+        didActiveSkillExecute(evs, gtLead.uid, gtEnemyUids, gtWrongIdxState, gtWrongIdxState),
+        `[6c06064c P1-1] bench wrong index ${gt.affixId}:0 keeps maxExpected at 2 -> passive stacks=2 returns false`,
+      ).toBe(false);
+    }
+  });
+
+  it('[6c06064c P1-1] hardens bench triggeredOnceKeys against huge sparse arrays (1e7), Array.prototype[0] pollution, Object.create prototype inheritance, and 2/3-arg calls', () => {
+    const run = createRun(20261212, {
+      starterParty: [{ speciesId: 'seal_stele', affixes: ['affix_carved_vein'] }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const lead: CreatureInstance = {
+      ...run.party.members[0]!,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      spd: 5,
+      charge: 0,
+      affixes: ['affix_carved_vein'],
+      statuses: [],
+    };
+    const bench: CreatureInstance = {
+      ...run.party.members[1]!,
+      hp: 1,
+      maxHp: 40,
+      shield: 0,
+      def: 0,
+      spd: 5,
+      charge: 0,
+      affixes: [],
+      statuses: [],
+    };
+    const enemy: CreatureInstance = {
+      uid: 'enemy_bench_sparse_once',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 2,
+      hp: 500,
+      maxHp: 500,
+      shield: 50,
+      atk: 50,
+      def: 10,
+      spd: 30,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_pin'],
+      affixes: [],
+      statuses: [],
+    };
+    const baseBattle: RunState = {
+      ...run,
+      phase: 'battle',
+      relics: [],
+      party: { ...run.party, activeIndex: 0, members: [lead, bench] },
+      battle: {
+        turn: 1,
+        encounterId: 'enc-6c06064c-sparse',
+        enemies: [enemy],
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: enemy.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 30,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+      },
+    };
+    const afterRealSwitchFail = step(baseBattle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      afterRealSwitchFail.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.targetUid === enemy.uid && e.statusId === 'seal' && e.stacks === 2,
+      ),
+    ).toBe(true);
+    const enemyUids = new Set([enemy.uid]);
+    const pollutedKey = `${lead.uid}:affix:affix_carved_vein:0`;
+
+    // (a) Huge sparse array (1e7) + Array.prototype[0] pollution
+    const sparsePrev: RunState = {
+      ...baseBattle,
+      battle: {
+        ...baseBattle.battle!,
+        triggeredOnceKeys: new Array(1e7) as unknown as readonly string[],
+      },
+    };
+    Object.defineProperty(Array.prototype, '0', {
+      value: pollutedKey,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        didActiveSkillExecute(afterRealSwitchFail.lastEvents, lead.uid, enemyUids, sparsePrev, afterRealSwitchFail),
+        '[6c06064c P1-1] huge sparse triggeredOnceKeys with Array.prototype[0] must not crash or skip affix',
+      ).toBe(false);
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    // (b) Prototype-inherited battle.triggeredOnceKeys via Object.create({ triggeredOnceKeys: [...] })
+    const protoBattle = Object.assign(
+      Object.create({ triggeredOnceKeys: [pollutedKey] }),
+      baseBattle.battle!,
+    ) as NonNullable<RunState['battle']>;
+    delete (protoBattle as { triggeredOnceKeys?: readonly string[] }).triggeredOnceKeys;
+    const protoPrev: RunState = { ...baseBattle, battle: protoBattle };
+    expect(
+      didActiveSkillExecute(afterRealSwitchFail.lastEvents, lead.uid, enemyUids, protoPrev, afterRealSwitchFail),
+      '[6c06064c P1-1] Object.create({ triggeredOnceKeys }) must not skip affix',
+    ).toBe(false);
+
+    // (c) Direct Object.prototype.triggeredOnceKeys pollution on plain battle without own triggeredOnceKeys
+    const plainBattleWithoutOwn = { ...baseBattle.battle! };
+    delete (plainBattleWithoutOwn as { triggeredOnceKeys?: readonly string[] }).triggeredOnceKeys;
+    const plainPrev: RunState = { ...baseBattle, battle: plainBattleWithoutOwn };
+    Object.defineProperty(Object.prototype, 'triggeredOnceKeys', {
+      value: [pollutedKey],
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        didActiveSkillExecute(afterRealSwitchFail.lastEvents, lead.uid, enemyUids, plainPrev, afterRealSwitchFail),
+        '[6c06064c P1-1] Object.prototype.triggeredOnceKeys must not skip affix',
+      ).toBe(false);
+    } finally {
+      delete (Object.prototype as unknown as Record<string, unknown>)['triggeredOnceKeys'];
+    }
+
+    // (d) 2-arg and 3-arg calls plus null prevState/battle remain safe
+    expect(
+      didActiveSkillExecute(
+        [{ type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 2 }],
+        lead.uid,
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        [{ type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 2 }],
+        lead.uid,
+        enemyUids,
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        [{ type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 2 }],
+        lead.uid,
+        enemyUids,
+        { ...baseBattle, battle: null },
+        afterRealSwitchFail,
+      ),
+      'null prevState.battle must not throw and still treats unconsumed affix_carved_vein stacks=2 as passive',
+    ).toBe(false);
+    expect(
+      didActiveSkillExecute(
+        [{ type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 3 }],
+        lead.uid,
+        enemyUids,
+        { ...baseBattle, battle: null },
+        afterRealSwitchFail,
+      ),
+      'null prevState.battle must not throw and credits active stacks=3',
+    ).toBe(true);
+  });
 });

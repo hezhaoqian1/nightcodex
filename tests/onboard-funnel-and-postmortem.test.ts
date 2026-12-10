@@ -6239,6 +6239,427 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       '[82b90c4a P2-1] calm passive at index 35 beyond MAX_SKILL_SCAN=32 must not suppress unitHasAnySkillId',
     ).toBeDefined();
   });
+
+  it('[6c06064c P1-1] respects battle.triggeredOnceKeys across turns for effectIdx=0 (affix_carved_vein) and effectIdx=1 guard (affix_ancient_bulwark) affixes on real step()', () => {
+    // Verify CONTENT_PACK effectIdx truth for all 24 corrode/seal/echo bonusStatus affixes
+    const guardEffectIdx1Ids: string[] = [];
+    const nonGuardEffectIdx0Ids: string[] = [];
+    for (const affix of CONTENT_PACK.affixes) {
+      const effects = affix.effects ?? [];
+      for (let idx = 0; idx < effects.length; idx += 1) {
+        const eff = effects[idx];
+        if (
+          eff?.hook === 'on_hit' &&
+          eff.op.op === 'apply_status' &&
+          eff.op.target === 'enemy' &&
+          (eff.op.statusId === 'corrode' || eff.op.statusId === 'seal' || eff.op.statusId === 'echo')
+        ) {
+          expect(eff.oncePerBattle, `${affix.id} must be oncePerBattle`).toBe(true);
+          if (idx === 1) {
+            guardEffectIdx1Ids.push(affix.id);
+          } else if (idx === 0) {
+            nonGuardEffectIdx0Ids.push(affix.id);
+          }
+        }
+      }
+    }
+    expect(guardEffectIdx1Ids.sort()).toEqual([
+      'affix_ancient_bulwark',
+      'affix_crisp_chime',
+      'affix_salt_crust',
+    ]);
+    expect(nonGuardEffectIdx0Ids).toHaveLength(21);
+
+    // Cases 1 & 2: Real 2-turn createRun + step() flow for effectIdx=0 (affix_carved_vein) and effectIdx=1 (affix_ancient_bulwark):
+    // - T1: Solo seal_stele executes failed attempt_pact; EOT seal_rebound applies 2 stacks of seal and consumes
+    //   `${lead.uid}:affix:${affixId}:${effectIdx}` into battle.triggeredOnceKeys -> first_skill_cast MUST stay undefined.
+    // - T2: Solo seal_stele (at maxCharge) casts seal_bulwark (+2 seal, affix already consumed!) and is KOed into
+    //   gameover by 2-hit piercing corrode_smudge -> first_skill_cast MUST be recorded (both with & without stepInput).
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly affixId: string;
+      readonly expectedEffectIdx: 0 | 1;
+    }> = [
+      { label: 'effectIdx=0 affix_carved_vein', affixId: 'affix_carved_vein', expectedEffectIdx: 0 },
+      { label: 'effectIdx=1 guard affix_ancient_bulwark', affixId: 'affix_ancient_bulwark', expectedEffectIdx: 1 },
+    ];
+
+    for (const tc of cases) {
+      const run = createRun(20261210, {
+        starterParty: [{ speciesId: 'seal_stele', affixes: [tc.affixId] }],
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        content: CONTENT_PACK,
+      });
+      const entered = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+      const baseLead = entered.party.members[0]!;
+      const baseEnemy = entered.battle!.enemies[0]!;
+      const bulwarkIdx = baseLead.skillIds.indexOf('seal_bulwark');
+      expect(bulwarkIdx, `${tc.label}: seal_bulwark present`).toBeGreaterThanOrEqual(0);
+      expect(baseLead.skillIds, `${tc.label}: seal_rebound present`).toContain('seal_rebound');
+
+      // Calibrate HP so T1 2-hit piercing corrode_smudge leaves lead alive, and T2 2-hit piercing corrode_smudge
+      // deals 2 distinct HP hits (lead survives hit 1, faints on hit 2) -> gameover with battle: null.
+      const leadT1 = {
+        ...baseLead,
+        hp: 24,
+        maxHp: 60,
+        shield: 0,
+        def: 10,
+        spd: 20,
+        charge: baseLead.maxCharge,
+        affixes: [tc.affixId],
+        statuses: [],
+      };
+      const enemyT1 = {
+        ...baseEnemy,
+        uid: `enemy_smudge_${tc.affixId}`,
+        speciesId: 'corrode_smudge_foe',
+        element: 'fire' as const,
+        clan: 'corrode' as const,
+        row: 'front' as const,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        atk: 12,
+        def: 10,
+        spd: 10,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 100,
+        skillIds: ['corrode_smudge'],
+        affixes: [],
+        statuses: [],
+      };
+      const battleT1: RunState = {
+        ...entered,
+        relics: [],
+        party: { ...entered.party, activeIndex: 0, members: [leadT1] },
+        battle: {
+          ...entered.battle!,
+          enemies: [enemyT1],
+          triggeredOnceKeys: [],
+        },
+      };
+
+      const pactInput: Input = { type: 'attempt_pact', targetIndex: 0 };
+      const afterT1 = step(battleT1, pactInput, CONTENT_PACK);
+      expect(afterT1.phase, `${tc.label}: T1 stays in battle`).toBe('battle');
+      expect(
+        afterT1.lastEvents.some((e) => e.type === 'pact_resolved' && e.succeeded === false),
+        `${tc.label}: T1 attempt_pact failed`,
+      ).toBe(true);
+      expect(
+        afterT1.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === enemyT1.uid &&
+            e.statusId === 'seal' &&
+            e.stacks === 2,
+        ),
+        `${tc.label}: T1 EOT seal_rebound applied 2 seal stacks (1 base + 1 affix)`,
+      ).toBe(true);
+      const expectedOnceKey = `${leadT1.uid}:affix:${tc.affixId}:${tc.expectedEffectIdx}`;
+      expect(
+        afterT1.battle?.triggeredOnceKeys,
+        `${tc.label}: T1 consumed ${expectedOnceKey} into battle.triggeredOnceKeys`,
+      ).toContain(expectedOnceKey);
+
+      let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+      funnel = observeRunStepForFunnel(funnel, run, battleT1, 2_000);
+      const funnelAfterT1WithInput = observeRunStepForFunnel(funnel, battleT1, afterT1, 3_000, pactInput);
+      const funnelAfterT1NoInput = observeRunStepForFunnel(funnel, battleT1, afterT1, 3_000);
+      expect(
+        funnelAfterT1WithInput.milestones.first_skill_cast,
+        `${tc.label}: T1 failed attempt_pact + seal_rebound (with stepInput) must NOT record first_skill_cast`,
+      ).toBeUndefined();
+      expect(
+        funnelAfterT1NoInput.milestones.first_skill_cast,
+        `${tc.label}: T1 failed attempt_pact + seal_rebound (without stepInput) must NOT record first_skill_cast`,
+      ).toBeUndefined();
+
+      // T2: Cast seal_bulwark (+2 seal, affix already consumed!) and get KOed into gameover by 2-hit piercing corrode_smudge
+      const bulwarkInput: Input = { type: 'use_skill', skillIndex: bulwarkIdx, targetIndex: 0 };
+      const afterT2 = step(afterT1, bulwarkInput, CONTENT_PACK);
+      expect(afterT2.phase, `${tc.label}: T2 reaches gameover`).toBe('gameover');
+      expect(afterT2.battle, `${tc.label}: T2 battle cleared`).toBeNull();
+      expect(
+        afterT2.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === enemyT1.uid &&
+            e.statusId === 'seal' &&
+            e.stacks === 2,
+        ),
+        `${tc.label}: T2 seal_bulwark applied 2 seal stacks (affix already consumed on T1)`,
+      ).toBe(true);
+      const t2SmudgeHits = afterT2.lastEvents.filter(
+        (e) =>
+          e.type === 'attack_resolved' &&
+          e.actorUid === enemyT1.uid &&
+          e.targetUid === leadT1.uid &&
+          e.skillId === 'corrode_smudge' &&
+          e.damage > 0 &&
+          e.blockedByShield === 0,
+      );
+      expect(t2SmudgeHits.length, `${tc.label}: T2 2-hit piercing corrode_smudge dealt 2 HP hits`).toBe(2);
+
+      expect(
+        observeRunStepForFunnel(funnelAfterT1WithInput, afterT1, afterT2, 4_000, bulwarkInput)
+          .milestones.first_skill_cast,
+        `[6c06064c P1-1] ${tc.label}: T2 seal_bulwark KO into gameover MUST record first_skill_cast (with stepInput)`,
+      ).toBeDefined();
+      expect(
+        observeRunStepForFunnel(funnelAfterT1NoInput, afterT1, afterT2, 4_000).milestones
+          .first_skill_cast,
+        `[6c06064c P1-1] ${tc.label}: T2 seal_bulwark KO into gameover MUST record first_skill_cast (without stepInput)`,
+      ).toBeDefined();
+    }
+
+    // Wrong effectIdx key (:0 for guard affix_ancient_bulwark) must NOT prematurely consume the affix
+    const guardRun = createRun(20261211, {
+      starterParty: [{ speciesId: 'seal_stele', affixes: ['affix_ancient_bulwark'] }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      content: CONTENT_PACK,
+    });
+    const guardEntered = stepIntoEncounter(guardRun, guardRun.dungeon.encounters.find((e) => !e.resolved)!);
+    const guardLead = {
+      ...guardEntered.party.members[0]!,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      spd: 5,
+      charge: 0,
+      affixes: ['affix_ancient_bulwark'],
+      statuses: [],
+    };
+    const guardBench = { ...guardEntered.party.members[1]!, hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 };
+    const guardEnemy = {
+      ...guardEntered.battle!.enemies[0]!,
+      uid: 'enemy_wrong_idx_guard',
+      speciesId: 'seal_stele',
+      skillIds: ['seal_pin'],
+      hp: 500,
+      maxHp: 500,
+      spd: 30,
+      atk: 50,
+      statuses: [],
+    };
+    const wrongIdxBattle: RunState = {
+      ...guardEntered,
+      relics: [],
+      party: { ...guardEntered.party, activeIndex: 0, members: [guardLead, guardBench] },
+      battle: {
+        ...guardEntered.battle!,
+        enemies: [guardEnemy],
+        triggeredOnceKeys: [`${guardLead.uid}:affix:affix_ancient_bulwark:0`],
+      },
+    };
+    const afterWrongIdx = step(wrongIdxBattle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      afterWrongIdx.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.targetUid === guardEnemy.uid && e.statusId === 'seal' && e.stacks === 2,
+      ),
+      'wrong effectIdx :0 does not stop sim from firing affix_ancient_bulwark:1 (+2 seal)',
+    ).toBe(true);
+    let guardFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), guardRun, 0, 1_000);
+    guardFunnel = observeRunStepForFunnel(guardFunnel, guardRun, wrongIdxBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(guardFunnel, wrongIdxBattle, afterWrongIdx, 3_000).milestones.first_skill_cast,
+      '[6c06064c P1-1] wrong effectIdx :0 for guard affix_ancient_bulwark must NOT skip affix bonus',
+    ).toBeUndefined();
+
+    // Also verify the other two effectIdx=1 guard affixes (affix_salt_crust for corrode, affix_crisp_chime for echo):
+    // When `${uid}:affix:${id}:1` is already in prevBattle.triggeredOnceKeys, stacks=2 exceeds maxExpected=1 and records first_skill_cast;
+    // when wrong index `:0` is in triggeredOnceKeys, stacks=2 still matches EOT passive (undefined).
+    const otherGuardAffixes: ReadonlyArray<{
+      readonly speciesId: string;
+      readonly affixId: string;
+      readonly statusId: 'corrode' | 'echo';
+      readonly passiveSkillId: string;
+      readonly eventsForStacks2: (benchUid: string, enemyUid: string, leadUid: string) => readonly SimEvent[];
+    }> = [
+      {
+        speciesId: 'corrode_abyss',
+        affixId: 'affix_salt_crust',
+        statusId: 'corrode',
+        passiveSkillId: 'corrode_seep',
+        eventsForStacks2: (benchUid, enemyUid, leadUid) => [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'corrode', stacks: 2 },
+          {
+            type: 'attack_resolved',
+            actorUid: leadUid,
+            targetUid: enemyUid,
+            skillId: 'corrode_seep',
+            damage: 4,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+        ],
+      },
+      {
+        speciesId: 'echo_xiao',
+        affixId: 'affix_crisp_chime',
+        statusId: 'echo',
+        passiveSkillId: 'echo_xiao_lull',
+        eventsForStacks2: (benchUid, enemyUid) => [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: enemyUid, statusId: 'echo', stacks: 2 },
+        ],
+      },
+    ];
+    for (const og of otherGuardAffixes) {
+      const ogRun = createRun(20261213, {
+        starterParty: [{ speciesId: og.speciesId, affixes: [og.affixId] }, { speciesId: 'corrode_moss' }],
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        content: CONTENT_PACK,
+      });
+      const ogEntered = stepIntoEncounter(ogRun, ogRun.dungeon.encounters.find((e) => !e.resolved)!);
+      const ogLead = {
+        ...ogEntered.party.members[0]!,
+        affixes: [og.affixId],
+        statuses: [],
+      };
+      expect(ogLead.skillIds, `${og.affixId}: has ${og.passiveSkillId}`).toContain(og.passiveSkillId);
+      const ogBench = ogEntered.party.members[1]!;
+      const ogEnemy = { ...ogEntered.battle!.enemies[0]!, uid: `enemy_${og.affixId}`, statuses: [] };
+      const ogPrevConsumed: RunState = {
+        ...ogEntered,
+        relics: [],
+        party: { ...ogEntered.party, activeIndex: 0, members: [ogLead, ogBench] },
+        battle: {
+          ...ogEntered.battle!,
+          enemies: [ogEnemy],
+          triggeredOnceKeys: [`${ogLead.uid}:affix:${og.affixId}:1`],
+        },
+      };
+      const ogPrevWrongIdx: RunState = {
+        ...ogPrevConsumed,
+        battle: {
+          ...ogPrevConsumed.battle!,
+          triggeredOnceKeys: [`${ogLead.uid}:affix:${og.affixId}:0`],
+        },
+      };
+      const ogNext: RunState = {
+        ...ogPrevConsumed,
+        battle: { ...ogPrevConsumed.battle!, turn: ogPrevConsumed.battle!.turn + 1 },
+        lastEvents: og.eventsForStacks2(ogBench.uid, ogEnemy.uid, ogLead.uid),
+      };
+      let ogFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), ogRun, 0, 1_000);
+      ogFunnel = observeRunStepForFunnel(ogFunnel, ogRun, ogPrevConsumed, 2_000);
+      expect(
+        observeRunStepForFunnel(ogFunnel, ogPrevConsumed, ogNext, 3_000).milestones.first_skill_cast,
+        `[6c06064c P1-1] consumed ${og.affixId}:1 drops maxExpected to 1 so stacks=2 records first_skill_cast`,
+      ).toBeDefined();
+      expect(
+        observeRunStepForFunnel(ogFunnel, ogPrevWrongIdx, ogNext, 3_000).milestones.first_skill_cast,
+        `[6c06064c P1-1] wrong index ${og.affixId}:0 keeps maxExpected at 2 so passive stacks=2 stays undefined`,
+      ).toBeUndefined();
+    }
+  });
+
+  it('[6c06064c P1-1] hardens triggeredOnceKeys against huge sparse arrays (1e7), Array.prototype[0] pollution, and prototype-inherited triggeredOnceKeys', () => {
+    const run = createRun(20261212, {
+      starterParty: [{ speciesId: 'seal_stele', affixes: ['affix_carved_vein'] }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      content: CONTENT_PACK,
+    });
+    const entered = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const lead = {
+      ...entered.party.members[0]!,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      spd: 5,
+      charge: 0,
+      affixes: ['affix_carved_vein'],
+      statuses: [],
+    };
+    const bench = { ...entered.party.members[1]!, hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 };
+    const enemy = {
+      ...entered.battle!.enemies[0]!,
+      uid: 'enemy_sparse_once_keys',
+      speciesId: 'seal_stele',
+      skillIds: ['seal_pin'],
+      hp: 500,
+      maxHp: 500,
+      spd: 30,
+      atk: 50,
+      statuses: [],
+    };
+    const baseBattle: RunState = {
+      ...entered,
+      relics: [],
+      party: { ...entered.party, activeIndex: 0, members: [lead, bench] },
+      battle: { ...entered.battle!, enemies: [enemy] },
+    };
+    const afterRealSwitchFail = step(baseBattle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      afterRealSwitchFail.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.targetUid === enemy.uid && e.statusId === 'seal' && e.stacks === 2,
+      ),
+    ).toBe(true);
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, run, baseBattle, 2_000);
+
+    const pollutedKey = `${lead.uid}:affix:affix_carved_vein:0`;
+
+    // (a) Huge sparse array (1e7) + Array.prototype[0] pollution must neither hang/crash nor skip affix
+    const sparseOnceKeys = new Array(1e7) as unknown as readonly string[];
+    const sparsePrev: RunState = {
+      ...baseBattle,
+      battle: { ...baseBattle.battle!, triggeredOnceKeys: sparseOnceKeys },
+    };
+    Object.defineProperty(Array.prototype, '0', {
+      value: pollutedKey,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        observeRunStepForFunnel(funnel, sparsePrev, afterRealSwitchFail, 3_000).milestones.first_skill_cast,
+        '[6c06064c P1-1] huge sparse triggeredOnceKeys with Array.prototype[0] must not crash or skip affix',
+      ).toBeUndefined();
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    // (b) Prototype-inherited battle.triggeredOnceKeys via Object.create({ triggeredOnceKeys: [...] })
+    const protoBattle = Object.assign(
+      Object.create({ triggeredOnceKeys: [pollutedKey] }),
+      baseBattle.battle!,
+    ) as NonNullable<RunState['battle']>;
+    delete (protoBattle as { triggeredOnceKeys?: readonly string[] }).triggeredOnceKeys;
+    const protoPrev: RunState = { ...baseBattle, battle: protoBattle };
+    expect(
+      observeRunStepForFunnel(funnel, protoPrev, afterRealSwitchFail, 3_000).milestones.first_skill_cast,
+      '[6c06064c P1-1] Object.create({ triggeredOnceKeys }) must not be treated as own triggeredOnceKeys',
+    ).toBeUndefined();
+
+    // (c) Direct Object.prototype.triggeredOnceKeys pollution on a plain battle without own triggeredOnceKeys
+    const plainBattleWithoutOwn = { ...baseBattle.battle! };
+    delete (plainBattleWithoutOwn as { triggeredOnceKeys?: readonly string[] }).triggeredOnceKeys;
+    const plainPrev: RunState = { ...baseBattle, battle: plainBattleWithoutOwn };
+    Object.defineProperty(Object.prototype, 'triggeredOnceKeys', {
+      value: [pollutedKey],
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        observeRunStepForFunnel(funnel, plainPrev, afterRealSwitchFail, 3_000).milestones.first_skill_cast,
+        '[6c06064c P1-1] Object.prototype.triggeredOnceKeys must not skip affix',
+      ).toBeUndefined();
+    } finally {
+      delete (Object.prototype as unknown as Record<string, unknown>)['triggeredOnceKeys'];
+    }
+  });
 });
 
 // =============================================================================
