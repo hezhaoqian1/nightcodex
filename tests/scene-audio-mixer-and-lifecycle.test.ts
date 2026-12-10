@@ -380,12 +380,13 @@ interface InstalledEnv {
   readonly host: FakeElement;
   readonly storage: MemoryStorage;
   readonly doc: {
-    visibilityState: string;
+    visibilityState: string | undefined;
     hidden: boolean | undefined;
   };
   readonly windowListeners: ListenerEntry[];
   readonly documentListeners: ListenerEntry[];
   readonly fireDocumentEvent: (type: string, event?: Record<string, unknown>) => void;
+  readonly fireWindowEvent: (type: string, event?: Record<string, unknown>) => void;
   readonly fireWindowKey: (code: string, key?: string) => void;
   readonly restore: () => void;
 }
@@ -515,6 +516,13 @@ function installEnv(options: EnvOptions = {}): InstalledEnv {
         }
       }
     },
+    fireWindowEvent: (type, event = {}) => {
+      for (const entry of [...windowListeners]) {
+        if (entry.type === type) {
+          entry.listener(event);
+        }
+      }
+    },
     fireWindowKey: (code, key = code) => {
       let stopped = false;
       const ev = {
@@ -573,6 +581,12 @@ interface SceneInternals {
   audioDisposed: boolean;
   runState: RunState | null;
   currentVm: UiViewModel;
+  stageDirty: boolean;
+  usingDirectGameCanvas: boolean;
+  pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null;
+  shrineOfferModal: { update: (offer: unknown) => void } | null;
+  syncMotionStimulusMode(): void;
+  toggleMotionMode(): void;
   suppressNextEliteTrialLeaveClick: boolean;
   baseCampOpen: boolean;
   create(): void;
@@ -580,10 +594,11 @@ interface SceneInternals {
   readSnapshot(): UiViewModel;
   refreshViewModel(): void;
   toggleMute(): void;
-  setMasterVolume(volume: number): void;
-  setSfxVolume(volume: number): void;
-  setAmbienceVolume(volume: number): void;
+  setMasterVolume(volume: number, deferPersist?: boolean): void;
+  setSfxVolume(volume: number, deferPersist?: boolean): void;
+  setAmbienceVolume(volume: number, deferPersist?: boolean): void;
   syncAmbience(): void;
+  handlePageHide(): void;
   handleVisibilityChange(): void;
   handleWindowBlur(): void;
   handleSceneShutdown(): void;
@@ -783,9 +798,11 @@ describe('Track 1.3 — ExploreScene HUD mixer callbacks & modal onUiSound wirin
       expect(unlockSpy).toHaveBeenCalled();
       expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
 
-      // 2. Dragging all 3 range sliders updates scene.audio, live ViewModel, and localStorage
+      // 2. Rapid slider 'input' drags update scene.audio & live ViewModel with ZERO localStorage writes and keep stageDirty === false
       isUnlockedSpy.mockReturnValue(true);
       playCueSpy.mockClear();
+      storage.clearSpyCalls();
+      scene.stageDirty = false;
       const sliders = popover!.findAll((el) => el.tagName === 'INPUT');
       expect(sliders).toHaveLength(3);
       const [masterSlider, sfxSlider, ambienceSlider] = sliders;
@@ -805,17 +822,120 @@ describe('Track 1.3 — ExploreScene HUD mixer callbacks & modal onUiSound wirin
         sfxVolume: 0.64,
         ambienceVolume: 0.3,
       });
+      // Coalesced during drag: 0 localStorage writes AND stageDirty stays false
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+      // Slider drag input does NOT spam ui-click; change commit flushes localStorage & fires onUiSound('focus') once
+      expect(playCueSpy).not.toHaveBeenCalled();
+      masterSlider!.dispatch('change');
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
       expect(loadStoredAudioPreferences(storage)).toEqual({
         muted: false,
         masterVolume: 0.72,
         sfxVolume: 0.64,
         ambienceVolume: 0.3,
       });
-      // Slider drag input does NOT spam ui-click; change commit fires onUiSound('focus') once
-      expect(playCueSpy).not.toHaveBeenCalled();
-      masterSlider!.dispatch('change');
-      expect(playCueSpy).toHaveBeenCalledTimes(1);
-      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+      expect(scene.stageDirty).toBe(false);
+
+      // 2b. R6 #4 & NaN guard: NaN does NOT call audio setter, while repeated same-value STILL forwards to audio setter
+      //     (preserving NightcodexAudio desync-recovery retries) with ZERO localStorage writes & stageDirty === false
+      const setMasterSpy = vi.spyOn(scene.audio, 'setMasterVolume');
+      storage.clearSpyCalls();
+      scene.stageDirty = false;
+      scene.setMasterVolume(Number.NaN);
+      expect(setMasterSpy).not.toHaveBeenCalled();
+      masterSlider!.value = '72';
+      masterSlider!.dispatch('input');
+      expect(setMasterSpy).toHaveBeenCalledTimes(1);
+      expect(setMasterSpy).toHaveBeenCalledWith(0.72);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(0.72, 5);
+
+      // Same-value retry on setSfxVolume(0) / setAmbienceVolume(0.3) also forwards to NightcodexAudio without storage/redraw churn
+      const setSfxSpy = vi.spyOn(scene.audio, 'setSfxVolume');
+      const setAmbSpy = vi.spyOn(scene.audio, 'setAmbienceVolume');
+      scene.setSfxVolume(0);
+      setSfxSpy.mockClear();
+      storage.clearSpyCalls();
+      scene.stageDirty = false;
+      scene.setSfxVolume(0);
+      expect(setSfxSpy).toHaveBeenCalledTimes(1);
+      expect(setSfxSpy).toHaveBeenCalledWith(0);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+
+      setAmbSpy.mockClear();
+      scene.setAmbienceVolume(0.3);
+      expect(setAmbSpy).toHaveBeenCalledTimes(1);
+      expect(setAmbSpy).toHaveBeenCalledWith(0.3);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+
+      // 2c. Popover close, pagehide, visibilitychange(hidden), and dispose() each flush pending dirty audio preferences immediately
+      storage.clearSpyCalls();
+      sfxSlider!.value = '55';
+      sfxSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      // Closing popover flushes via onCommitAudioPreferences
+      toggleBtn!.dispatch('click');
+      expect(popover!.hidden).toBe(true);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.sfxVolume).toBeCloseTo(0.55, 5);
+
+      // Re-open popover and test pagehide flush
+      toggleBtn!.dispatch('click');
+      storage.clearSpyCalls();
+      ambienceSlider!.value = '44';
+      ambienceSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      env.fireWindowEvent('pagehide');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.ambienceVolume).toBeCloseTo(0.44, 5);
+
+      // Test visibilitychange(hidden) flush
+      storage.clearSpyCalls();
+      masterSlider!.value = '81';
+      masterSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      env.doc.visibilityState = 'hidden';
+      env.doc.hidden = true;
+      env.fireDocumentEvent('visibilitychange');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.masterVolume).toBeCloseTo(0.81, 5);
+      env.doc.visibilityState = 'visible';
+      env.doc.hidden = false;
+      env.fireDocumentEvent('visibilitychange');
+
+      // Test toggleMute keeps stageDirty === false and flushes immediately
+      scene.stageDirty = false;
+      storage.clearSpyCalls();
+      sfxSlider!.value = '33';
+      sfxSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      scene.toggleMute();
+      expect(scene.stageDirty).toBe(false);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: true,
+        masterVolume: 0.81,
+        sfxVolume: 0.33,
+        ambienceVolume: 0.44,
+      });
+
+      // Test dispose() flushes pending dirty audio preferences BEFORE disposing audio
+      storage.clearSpyCalls();
+      ambienceSlider!.value = '19';
+      ambienceSlider!.dispatch('input');
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      scene.dispose();
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.ambienceVolume).toBeCloseTo(0.19, 5);
+
+      // Recreate so step 3 runs against a live scene
+      scene.create();
 
       // 3. Live ViewModel getAudioMixer safely tolerates a partial scene.audio stub
       const origAudio = scene.audio;
@@ -1165,6 +1285,32 @@ describe('Track 1.2 — handleVisibilityChange audio suspension vs handleWindowB
       scene.dispose();
     }
   });
+
+  it('marks direct-canvas stageDirty=true and resumes audio when document.hidden flips true->false with visibilityState=undefined (R5-B Known B)', () => {
+    const env = installEnv({
+      initialVisibilityState: 'visible',
+      initialHidden: false,
+    });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      scene.usingDirectGameCanvas = true;
+      scene.stageDirty = false;
+      env.doc.visibilityState = undefined;
+
+      env.doc.hidden = true;
+      env.fireDocumentEvent('visibilitychange');
+      expect(scene.audio.isBackgroundSuspended()).toBe(true);
+      expect(scene.stageDirty).toBe(false);
+
+      env.doc.hidden = false;
+      env.fireDocumentEvent('visibilitychange');
+      expect(scene.audio.isBackgroundSuspended()).toBe(false);
+      expect(scene.stageDirty).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -1428,6 +1574,120 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
         scene.audio = origAudio;
       }
       scene.dispose();
+    }
+  });
+
+  it('survives empty {} scene.audio stub across triggerFeedbackForStep, teardownResources(false), and scene.dispose() without restoring origAudio (R5-B Fresh #2)', () => {
+    const env = installEnv();
+    const scene = createScene(env);
+    scene.create();
+    const base = createRun(8811, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      floorThemeMode: true,
+      trapMode: true,
+      altarMode: true,
+      eliteTrialMode: true,
+      secretRoomMode: true,
+      battleRewardMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+    });
+
+    // Replace audio with completely empty {} stub and NEVER restore origAudio
+    scene.audio = {} as unknown as NightcodexAudio;
+    expect(() => {
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          tick: 12,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'moved', from: { x: 0, y: 0 }, to: { x: 1, y: 0 }, dir: 'right' },
+            { type: 'shrine_claimed', shrineId: 's1', healed: 10 },
+            { type: 'battle_reward_claimed', choiceIndex: 0, kind: 'heal' },
+            { type: 'sanctuary_resolved', sanctuaryId: 'san1', choice: 'kindle' },
+            { type: 'vault_resolved', vaultId: 'v1', choice: 'skim', healed: 5 },
+            { type: 'altar_resolved', altarId: 'al1', kind: 'vitality_pact', effect: 'left' },
+            { type: 'secret_room_revealed', roomId: 'sr1', pos: { x: 1, y: 1 } },
+            { type: 'secret_room_claimed', roomId: 'sr1', healAmount: 8 },
+            { type: 'trap_triggered', trapId: 'tr1', kind: 'spike_plate', pos: { x: 1, y: 0 }, damage: 4 },
+            { type: 'corrode_tide_surge', pos: { x: 1, y: 0 }, damage: 3 },
+            { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+            { type: 'floor_descended', floor: 3, isBossFloor: true },
+            { type: 'fled', succeeded: true },
+            { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+            { type: 'encounter_triggered', encounterId: 'e1', tier: 'normal' },
+            { type: 'run_restarted', seed: 99 },
+            { type: 'action_ignored', reason: 'pact_condition_not_met' },
+          ] as unknown as readonly SimEvent[],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+    }).not.toThrow();
+    expect(() => scene.teardownResources(false)).not.toThrow();
+    expect(() => scene.dispose()).not.toThrow();
+
+    // Also verify direct scene.dispose() on a non-cleaned-up scene with empty {} stub
+    const scene2 = createScene(env);
+    scene2.create();
+    scene2.audio = {} as unknown as NightcodexAudio;
+    expect(() => scene2.dispose()).not.toThrow();
+
+    // 2aa77424 #1 & R6 #7: empty {} audio stub injected BEFORE create() must survive create() (prewarmFloorAssets), syncMotionStimulusMode(), toggleMotionMode(), and dispose()
+    const scene3 = createScene(env);
+    scene3.audio = {} as unknown as NightcodexAudio;
+    expect(() => scene3.create()).not.toThrow();
+    expect(() => scene3.syncMotionStimulusMode()).not.toThrow();
+    expect(() => scene3.toggleMotionMode()).not.toThrow();
+    expect(() => scene3.dispose()).not.toThrow();
+  });
+
+  it('2aa77424 #3 (P2): 150ms debounce timer writes to storage, skips modal .update(), flushes on same-value direct call, and never arms timers after dispose()', () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      vi.spyOn(scene.audio, 'isUnlocked').mockReturnValue(true);
+      const shrineUpdateSpy = scene.shrineOfferModal
+        ? vi.spyOn(scene.shrineOfferModal, 'update')
+        : null;
+
+      // 1. Deferred drag skips modal.update(), waits 150ms, then flushes exactly once
+      storage.clearSpyCalls();
+      shrineUpdateSpy?.mockClear();
+      scene.setMasterVolume(0.66, true);
+      expect(shrineUpdateSpy?.mock.calls.length ?? 0).toBe(0);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      vi.advanceTimersByTime(149);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.masterVolume).toBeCloseTo(0.66, 5);
+
+      // 2. Direct synchronous same-value call while dirty flushes pending drag immediately
+      storage.clearSpyCalls();
+      scene.setSfxVolume(0.42, true);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      scene.setSfxVolume(0.42, false);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(1);
+      expect(loadStoredAudioPreferences(storage)?.sfxVolume).toBeCloseTo(0.42, 5);
+
+      // 3. Post-dispose deferred volume calls must NOT arm any 150ms timer or leak writes
+      scene.dispose();
+      storage.clearSpyCalls();
+      scene.setAmbienceVolume(0.22, true);
+      expect(scene.pendingAudioPrefsTimer).toBeNull();
+      vi.advanceTimersByTime(500);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+    } finally {
+      scene.dispose();
+      vi.useRealTimers();
     }
   });
 });

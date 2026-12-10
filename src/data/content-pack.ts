@@ -109,6 +109,29 @@ function collectDenseRecords<T>(arr: readonly T[] | undefined): T[] {
   return result;
 }
 
+function collectDenseStrings(arr: readonly string[] | undefined): string[] {
+  if (!Array.isArray(arr)) {
+    return [];
+  }
+  const result: string[] = [];
+  const keys = Object.keys(arr);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) {
+      continue;
+    }
+    const idx = Number(key);
+    if (idx >= arr.length) {
+      continue;
+    }
+    const item = arr[idx];
+    if (typeof item === 'string') {
+      result.push(item);
+    }
+  }
+  return result;
+}
+
 function toInt(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
@@ -203,7 +226,7 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
     },
     ...(startingShield > 0 ? { startingShield } : {}),
     basePactBp: Math.max(0, toBp(species.baseBondRate)),
-    skillIds: [...species.skillIds],
+    skillIds: collectDenseStrings(species.skillIds),
     baseHostility: Math.max(0, toInt(species.baseHostility)),
     visualSeed: computeVisualSeed(species.id),
     silhouetteId: `${species.clan}_${species.role}`,
@@ -259,13 +282,13 @@ function mapSkillCost(cost: DataSkillCost): SimSkillCost {
   }
 }
 
-function mapSkillEffects(effects: readonly DataSkillEffect[]): readonly SimSkillEffect[] {
+function mapSkillEffects(
+  effects: readonly DataSkillEffect[],
+  alreadyDense = false,
+): readonly SimSkillEffect[] {
   const mapped: SimSkillEffect[] = [];
-  const safeEffects: readonly DataSkillEffect[] = Array.isArray(effects) ? effects : [];
+  const safeEffects = alreadyDense ? effects : collectDenseRecords(effects);
   for (const eff of safeEffects) {
-    if (!isRecord(eff)) {
-      continue;
-    }
     switch (eff.kind) {
       case 'damage': {
         const effHits =
@@ -364,12 +387,9 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
   const finiteNonNeg = (value: number | undefined): number =>
     value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
 
-  const rawEffects: readonly DataSkillEffect[] = Array.isArray(skill.effects) ? skill.effects : [];
+  const rawEffects = collectDenseRecords(skill.effects);
 
   for (const eff of rawEffects) {
-    if (!isRecord(eff)) {
-      continue;
-    }
     switch (eff.kind) {
       case 'strip_shield':
         stripShieldPower += finiteNonNeg(eff.power);
@@ -509,7 +529,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
       : effect === 'damage'
         ? Math.max(1, toSaturatedInt(rawDamageTotal))
         : undefined;
-  const mappedEffects = mapSkillEffects(rawEffects);
+  const mappedEffects = mapSkillEffects(rawEffects, true);
   const mappedChargeGain =
     skill.chargeGain !== undefined && Number.isFinite(skill.chargeGain)
       ? toInt(skill.chargeGain)
@@ -762,7 +782,7 @@ function mapRelic(relic: DataRelicDef): SimRelicDef {
     description: relic.lore,
     category: mapRelicCategory(relic.category),
     rarity: relic.rarity,
-    synergyTags: [...relic.synergyTags],
+    synergyTags: collectDenseStrings(relic.synergyTags),
     upsideSummary: relic.benefitText,
     downsideSummary: relic.drawbackText,
     effects: [primaryEffect],
@@ -877,11 +897,12 @@ interface MutableEncounterEntry {
 
 function mapEncounterEnemySlots(
   enemies: readonly DataEncounterDef['enemies'][number][],
+  alreadyDense = false,
 ): readonly FloorEncounterEnemySlot[] {
-  const safeEnemies: readonly DataEncounterDef['enemies'][number][] = Array.isArray(enemies) ? enemies : [];
+  const safeEnemies = alreadyDense ? enemies : collectDenseRecords(enemies);
   const slots: FloorEncounterEnemySlot[] = [];
   for (const slot of safeEnemies) {
-    if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
+    if (typeof slot.speciesId !== 'string') {
       continue;
     }
     const speciesId = slot.speciesId.trim();
@@ -909,14 +930,12 @@ function isHighTierLeadRarity(rarity: DataSpeciesDef['rarity'] | undefined): boo
 function selectEncounterSlotsForTier(
   enc: DataEncounterDef,
   rarityById: ReadonlyMap<string, DataSpeciesDef['rarity']>,
+  denseEnemies?: readonly DataEncounterDef['enemies'][number][],
 ): readonly DataEncounterDef['enemies'][number][] {
-  const safeEnemies: readonly DataEncounterDef['enemies'][number][] = Array.isArray(enc.enemies)
-    ? enc.enemies
-    : [];
+  const safeEnemies = denseEnemies ?? collectDenseRecords(enc.enemies);
   const validEnemies: DataEncounterDef['enemies'][number][] = [];
-  for (let i = 0; i < safeEnemies.length; i += 1) {
-    const slot = safeEnemies[i];
-    if (isRecord(slot) && typeof slot.speciesId === 'string') {
+  for (const slot of safeEnemies) {
+    if (typeof slot.speciesId === 'string') {
       validEnemies.push(slot);
     }
   }
@@ -960,22 +979,18 @@ function mapEncounters(
     const floorMax = Math.max(floorMin, toInt(enc.floorMax));
     const tier = mapEncounterTier(enc.kind);
     const weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
-    const authoredSlots = mapEncounterEnemySlots(enc.enemies);
+    const denseEnemies = collectDenseRecords(enc.enemies);
+    const authoredSlots = mapEncounterEnemySlots(denseEnemies, true);
     const encounterId = typeof enc.id === 'string' ? enc.id.trim() : '';
     if (encounterId.length > 0 && !authoredWeightById.has(encounterId)) {
       authoredWeightById.set(encounterId, weight);
     }
-    const validEnemyIds = Array.isArray(enc.enemies)
-      ? enc.enemies
-          .filter(
-            (other): other is DataEncounterDef['enemies'][number] =>
-              isRecord(other) && typeof other.speciesId === 'string',
-          )
-          .map((other) => other.speciesId.trim())
-          .filter((otherId) => otherId.length > 0)
-      : [];
+    const validEnemyIds = denseEnemies
+      .filter((other) => typeof other.speciesId === 'string')
+      .map((other) => other.speciesId.trim())
+      .filter((otherId) => otherId.length > 0);
 
-    for (const slot of selectEncounterSlotsForTier(enc, rarityById)) {
+    for (const slot of selectEncounterSlotsForTier(enc, rarityById, denseEnemies)) {
       if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
         continue;
       }
@@ -1179,13 +1194,17 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
   const safeRelics = collectDenseRecords(dataset.relics);
   const safeEncounters = collectDenseRecords(dataset.encounters);
 
-  const speciesIdSet = new Set(safeSpecies.map((s) => s.id));
-  const relicIdSet = new Set(safeRelics.map((r) => r.id));
-  const difficultyIdSet = new Set(SANCTUARY_DIFFICULTIES.map((d) => d.id));
+  const speciesIdSet = new Set<string>();
   const clanSpeciesCounts = new Map<string, number>();
   for (const sp of safeSpecies) {
+    if (typeof sp.id !== 'string' || sp.id.length === 0 || speciesIdSet.has(sp.id)) {
+      continue;
+    }
+    speciesIdSet.add(sp.id);
     clanSpeciesCounts.set(sp.clan, (clanSpeciesCounts.get(sp.clan) ?? 0) + 1);
   }
+  const relicIdSet = new Set(safeRelics.map((r) => r.id));
+  const difficultyIdSet = new Set(SANCTUARY_DIFFICULTIES.map((d) => d.id));
 
   const validDefaults = SANCTUARY_DEFAULT_STARTER_SPECIES_IDS.filter((id) => speciesIdSet.has(id));
   const validUnlockRules =

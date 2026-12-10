@@ -330,13 +330,48 @@ function normalizeTime(timeSec?: number): number {
 }
 
 function hasBasicCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
   return (
-    ctx !== null &&
-    ctx !== undefined &&
-    typeof ctx === 'object' &&
-    typeof (ctx as CanvasRenderingContext2D).save === 'function' &&
-    typeof (ctx as CanvasRenderingContext2D).restore === 'function'
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function' &&
+    typeof c.fillRect === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    typeof c.fill === 'function' &&
+    typeof c.stroke === 'function'
   );
+}
+
+function hasPathArcCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (!hasBasicCanvasCtx(ctx)) {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return typeof c.closePath === 'function' && typeof c.arc === 'function';
+}
+
+function strokeRectOrPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.strokeRect === 'function') {
+    ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
 }
 
 type VisualPhaseTag = 'marker' | 'lantern';
@@ -377,6 +412,12 @@ function fillScaledEllipse(
   ry: number,
 ): void {
   if (rx <= 0 || ry <= 0) {
+    return;
+  }
+  if (typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') {
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.min(rx, ry), 0, Math.PI * 2);
+    ctx.fill();
     return;
   }
   ctx.save();
@@ -1030,14 +1071,7 @@ export function drawFloorCoupledSealPedestal(
   tileSize: number,
 ): void {
   if (
-    !hasBasicCanvasCtx(ctx) ||
-    typeof ctx.beginPath !== 'function' ||
-    typeof ctx.moveTo !== 'function' ||
-    typeof ctx.lineTo !== 'function' ||
-    typeof ctx.closePath !== 'function' ||
-    typeof ctx.arc !== 'function' ||
-    typeof ctx.fill !== 'function' ||
-    typeof ctx.stroke !== 'function' ||
+    !hasPathArcCanvasCtx(ctx) ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(tileSize) ||
@@ -1463,8 +1497,10 @@ function drawFloorRoomSeal(
     if (style.glowColor !== undefined && isVisible) {
       const auraR = Math.max(1, size * (0.41 + 0.05 * pulse));
       const cachedGlow =
-        style.glowColor === PALETTE.amberPrimary ? getLanternGlowSprite() : null;
-      if (cachedGlow !== null && typeof ctx.drawImage === 'function') {
+        style.glowColor === PALETTE.amberPrimary && typeof ctx.drawImage === 'function'
+          ? getLanternGlowSprite()
+          : null;
+      if (cachedGlow !== null) {
         ctx.globalAlpha = sealBaseAlpha * (0.42 + 0.34 * pulse);
         ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
         ctx.globalAlpha = sealBaseAlpha;
@@ -1592,7 +1628,12 @@ function drawFloorRoomSeal(
         : size < 30
           ? Math.max(0.9, 1.7 * scale)
           : Math.max(1.35, 1.7 * scale);
-    drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+    if (
+      typeof ctx.translate === 'function' &&
+      (tile.marker !== 'vault' || typeof ctx.strokeRect === 'function')
+    ) {
+      drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+    }
   } finally {
     ctx.restore();
   }
@@ -1677,8 +1718,10 @@ function drawWallRoomSeal(
       const auraR = size * (0.21 + 0.02 * pulse);
       if (auraR > 0.5) {
         const cachedGlow =
-          style.glowColor === PALETTE.amberPrimary ? getLanternGlowSprite() : null;
-        if (cachedGlow !== null && typeof ctx.drawImage === 'function') {
+          style.glowColor === PALETTE.amberPrimary && typeof ctx.drawImage === 'function'
+            ? getLanternGlowSprite()
+            : null;
+        if (cachedGlow !== null) {
           ctx.globalAlpha = baseAlpha * (0.42 + 0.34 * pulse);
           ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
           ctx.globalAlpha = baseAlpha;
@@ -1816,7 +1859,12 @@ function drawWallRoomSeal(
         ? Math.max(0.62, 1.4 * scale)
         : Math.max(0.85, 1.4 * scale)
       : Math.max(1.0, 1.4 * scale);
-    drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+    if (
+      typeof ctx.translate === 'function' &&
+      (tile.marker !== 'vault' || typeof ctx.strokeRect === 'function')
+    ) {
+      drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
+    }
   } finally {
     ctx.restore();
   }
@@ -1876,14 +1924,14 @@ function drawLanternSconce(
   ctx.fillRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
   ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.72);
   ctx.lineWidth = housingLw;
-  ctx.strokeRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
+  strokeRectOrPath(ctx, lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
 
   // Carved stone lantern housing box (uses raised wallCap on Floors 2-5 for crisp relief against south wallFace).
   ctx.fillStyle = floor === 1 ? PALETTE.bgElevated : p.wallCap;
   ctx.fillRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
   ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.75);
   ctx.lineWidth = housingLw;
-  ctx.strokeRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
+  strokeRectOrPath(ctx, lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
 
   // Miniature upturned Eastern stone pavilion eaves cap.
   ctx.fillStyle = p.wallCap;
@@ -1938,10 +1986,10 @@ function drawDungeonTileInternal(
   y: number,
   size: number,
   timeSec: number | undefined,
-  suppressWallCapReliefOverride: boolean,
+  deferWallSeal: boolean,
 ): void {
   if (
-    !hasBasicCanvasCtx(ctx) ||
+    !hasPathArcCanvasCtx(ctx) ||
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
@@ -1957,7 +2005,7 @@ function drawDungeonTileInternal(
   const floor = resolveFloorNumber(tile.floor);
   const theme = getFloorTheme(floor);
   const hasMarker = hasKnownRoomMarkerStyle(tile.marker);
-  const suppressWallCapRelief = suppressWallCapReliefOverride || hasMarker;
+  const suppressWallCapRelief = deferWallSeal || hasMarker;
 
   ctx.save();
   try {
@@ -1976,16 +2024,25 @@ function drawDungeonTileInternal(
     }
 
     if (tile.walkable) {
-      drawThemedFloorSurface(
-        ctx,
-        theme,
-        tile.gridX,
-        tile.gridY,
-        x,
-        y,
-        size,
-        tile.corridorAxis ?? 'none',
-      );
+      if (
+        typeof ctx.translate === 'function' &&
+        typeof ctx.scale === 'function' &&
+        typeof ctx.strokeRect === 'function'
+      ) {
+        drawThemedFloorSurface(
+          ctx,
+          theme,
+          tile.gridX,
+          tile.gridY,
+          x,
+          y,
+          size,
+          tile.corridorAxis ?? 'none',
+        );
+      } else {
+        ctx.fillStyle = theme.palette.floorBase;
+        ctx.fillRect(x, y, size, size);
+      }
     } else if (floor === 1) {
       drawCarvedRuinWall(ctx, tile, x, y, size, suppressWallCapRelief);
     } else {
@@ -2001,7 +2058,7 @@ function drawDungeonTileInternal(
       if (tile.fog === 'explored') {
         ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
         ctx.fillRect(x, y, size, size);
-        if (hasMarker) {
+        if (hasMarker && !deferWallSeal) {
           ctx.save();
           try {
             const baseAlpha =
@@ -2012,7 +2069,7 @@ function drawDungeonTileInternal(
             ctx.restore();
           }
         }
-      } else if (hasMarker) {
+      } else if (hasMarker && !deferWallSeal) {
         drawWallRoomSeal(ctx, tile, x, y, size, t);
       }
     } else if (tile.fog === 'explored') {
@@ -2065,7 +2122,7 @@ export function drawPlayerToken(
   timeSec?: number,
 ): void {
   if (
-    !hasBasicCanvasCtx(ctx) ||
+    !hasPathArcCanvasCtx(ctx) ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(size) ||
@@ -2090,8 +2147,8 @@ export function drawPlayerToken(
 
     // Soft immediate warm lantern aura grounding the bearer on the floor (reuses cached glow sprite when available).
     const auraR = Math.max(1, radius * (1.18 + 0.06 * pulse));
-    const glowSprite = getLanternGlowSprite();
-    if (glowSprite !== null && typeof ctx.drawImage === 'function') {
+    const glowSprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
+    if (glowSprite !== null) {
       ctx.globalAlpha = tokenBaseAlpha * (0.62 + 0.1 * pulse);
       ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
       ctx.globalAlpha = tokenBaseAlpha;
@@ -2157,28 +2214,36 @@ export function drawPlayerToken(
     const waistRelY = radius * 0.18;
     const botRelY = radius * 0.7;
 
+    const canTranslate = typeof ctx.translate === 'function';
+    const ox = canTranslate ? 0 : cx;
+    const oy = canTranslate ? 0 : bodyCy;
+
     ctx.save();
     try {
-      ctx.translate(cx, bodyCy);
-      const cloakGrad = getCachedPlayerCloakGradient(ctx, topRelY, botRelY);
+      if (canTranslate) {
+        ctx.translate(cx, bodyCy);
+      }
+      const cloakGrad = canTranslate
+        ? getCachedPlayerCloakGradient(ctx, topRelY, botRelY)
+        : PALETTE.bgPanel;
 
       ctx.beginPath();
-      ctx.moveTo(0, topRelY);
-      ctx.lineTo(radius * 0.42, shoulderRelY);
-      ctx.lineTo(radius * 0.6, waistRelY);
-      ctx.lineTo(0, botRelY);
-      ctx.lineTo(-radius * 0.6, waistRelY);
-      ctx.lineTo(-radius * 0.42, shoulderRelY);
+      ctx.moveTo(ox, oy + topRelY);
+      ctx.lineTo(ox + radius * 0.42, oy + shoulderRelY);
+      ctx.lineTo(ox + radius * 0.6, oy + waistRelY);
+      ctx.lineTo(ox, oy + botRelY);
+      ctx.lineTo(ox - radius * 0.6, oy + waistRelY);
+      ctx.lineTo(ox - radius * 0.42, oy + shoulderRelY);
       ctx.closePath();
       ctx.fillStyle = cloakGrad ?? PALETTE.bgPanel;
       ctx.fill();
 
       // Inner hooded lapel facet for crisp geometric structure.
       ctx.beginPath();
-      ctx.moveTo(0, -radius * 0.56);
-      ctx.lineTo(radius * 0.34, radius * 0.04);
-      ctx.lineTo(0, radius * 0.48);
-      ctx.lineTo(-radius * 0.34, radius * 0.04);
+      ctx.moveTo(ox, oy - radius * 0.56);
+      ctx.lineTo(ox + radius * 0.34, oy + radius * 0.04);
+      ctx.lineTo(ox, oy + radius * 0.48);
+      ctx.lineTo(ox - radius * 0.34, oy + radius * 0.04);
       ctx.closePath();
       ctx.fillStyle = withAlpha(PALETTE.inkWash, 0.72);
       ctx.fill();
@@ -2188,12 +2253,12 @@ export function drawPlayerToken(
 
       // Bright warm amber outer silhouette border.
       ctx.beginPath();
-      ctx.moveTo(0, topRelY);
-      ctx.lineTo(radius * 0.42, shoulderRelY);
-      ctx.lineTo(radius * 0.6, waistRelY);
-      ctx.lineTo(0, botRelY);
-      ctx.lineTo(-radius * 0.6, waistRelY);
-      ctx.lineTo(-radius * 0.42, shoulderRelY);
+      ctx.moveTo(ox, oy + topRelY);
+      ctx.lineTo(ox + radius * 0.42, oy + shoulderRelY);
+      ctx.lineTo(ox + radius * 0.6, oy + waistRelY);
+      ctx.lineTo(ox, oy + botRelY);
+      ctx.lineTo(ox - radius * 0.6, oy + waistRelY);
+      ctx.lineTo(ox - radius * 0.42, oy + shoulderRelY);
       ctx.closePath();
       ctx.strokeStyle = PALETTE.amberBright;
       ctx.lineWidth = Math.max(1.5, 1.9 * scale);
@@ -2632,7 +2697,11 @@ function traceChamferedThresholdPath(
   thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth);
   thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, depth);
   thresholdLineTo(ctx, tx, ty, tileSize, edge, u0, depth - chamfer);
-  ctx.closePath();
+  if (typeof ctx.closePath === 'function') {
+    ctx.closePath();
+  } else {
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0, 0);
+  }
 }
 
 function drawDoorwayThresholdSill(
@@ -4078,7 +4147,7 @@ function fillLocalLinearGradientRect(
   rh: number,
   grad: CanvasGradient | null,
 ): void {
-  if (grad === null) {
+  if (grad === null || typeof ctx.translate !== 'function') {
     return;
   }
   ctx.save();
@@ -4463,15 +4532,28 @@ function resolveTileCorridorAxis(
   let hasEast = false;
   let idx = 0;
   if (gridCells !== null) {
-    idx = cell.y * gridWidth + cell.x;
-    hasNorth = cell.y > 0;
-    hasSouth = cell.y + 1 < gridHeight;
-    hasWest = cell.x > 0;
-    hasEast = cell.x + 1 < gridWidth;
-    north = hasNorth ? gridCells[idx - gridWidth] : undefined;
-    south = hasSouth ? gridCells[idx + gridWidth] : undefined;
-    west = hasWest ? gridCells[idx - 1] : undefined;
-    east = hasEast ? gridCells[idx + 1] : undefined;
+    if (
+      Number.isInteger(gridWidth) &&
+      Number.isInteger(gridHeight) &&
+      gridWidth > 0 &&
+      gridHeight > 0 &&
+      Number.isInteger(cell.x) &&
+      Number.isInteger(cell.y) &&
+      cell.x >= 0 &&
+      cell.x < gridWidth &&
+      cell.y >= 0 &&
+      cell.y < gridHeight
+    ) {
+      idx = cell.y * gridWidth + cell.x;
+      hasNorth = cell.y > 0;
+      hasSouth = cell.y + 1 < gridHeight;
+      hasWest = cell.x > 0;
+      hasEast = cell.x + 1 < gridWidth;
+      north = hasNorth ? gridCells[idx - gridWidth] : undefined;
+      south = hasSouth ? gridCells[idx + gridWidth] : undefined;
+      west = hasWest ? gridCells[idx - 1] : undefined;
+      east = hasEast ? gridCells[idx + 1] : undefined;
+    }
   } else if (cellLookup !== null) {
     north = getCellFromLookup(cellLookup, cell.x, cell.y - 1);
     south = getCellFromLookup(cellLookup, cell.x, cell.y + 1);
@@ -5225,6 +5307,58 @@ function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
   );
 }
 
+export function drawStaticDungeonPass(
+  ctx: CanvasRenderingContext2D,
+  cellsToDraw: readonly DungeonRenderCell[],
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: ReadonlyMap<string, DungeonRenderCell> | null,
+  drawOriginX: number,
+  drawOriginY: number,
+  tileSize: number,
+  floor: FloorNumber = 1,
+): void {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    cellsToDraw === null ||
+    cellsToDraw === undefined ||
+    typeof cellsToDraw.length !== 'number' ||
+    !Number.isFinite(drawOriginX) ||
+    !Number.isFinite(drawOriginY) ||
+    !Number.isFinite(tileSize) ||
+    tileSize <= 0
+  ) {
+    return;
+  }
+  const hasValidGrid =
+    gridCells !== null &&
+    gridCells !== undefined &&
+    typeof gridCells.length === 'number' &&
+    Number.isInteger(gridWidth) &&
+    Number.isInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0;
+  const validCellLookup =
+    cellLookup !== null &&
+    cellLookup !== undefined &&
+    typeof cellLookup.get === 'function'
+      ? cellLookup
+      : null;
+  renderStaticTilesToContext(
+    ctx,
+    cellsToDraw,
+    hasValidGrid ? gridCells : null,
+    hasValidGrid ? gridWidth : 0,
+    hasValidGrid ? gridHeight : 0,
+    hasValidGrid ? null : validCellLookup,
+    drawOriginX,
+    drawOriginY,
+    tileSize,
+    resolveFloorNumber(floor),
+  );
+}
+
 function renderStaticTilesToContext(
   targetCtx: CanvasRenderingContext2D,
   cellsToDraw: readonly DungeonRenderCell[],
@@ -5248,6 +5382,9 @@ function renderStaticTilesToContext(
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      continue;
+    }
     const hasWallSeal = !cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
     if (hasWallSeal && !isDynamicWallSealCell(cell)) {
       hasStaticWallSeal = true;
@@ -5261,7 +5398,7 @@ function renderStaticTilesToContext(
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
     SCRATCH_TILE_INPUT.fog = cell.fog;
-    SCRATCH_TILE_INPUT.marker = deferFloorSeal || hasWallSeal ? 'none' : cell.marker;
+    SCRATCH_TILE_INPUT.marker = deferFloorSeal ? 'none' : cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
     SCRATCH_TILE_INPUT.corridorAxis = cell.walkable
       ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
@@ -5302,6 +5439,9 @@ function renderStaticTilesToContext(
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
+      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+        continue;
+      }
       targetCtx.save();
       try {
         if (typeof targetCtx.rect === 'function' && typeof targetCtx.clip === 'function') {
@@ -5966,18 +6106,23 @@ function tryIncrementalStaticPatch(
             }
           }
           staticCtx.clip();
-          staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+          if (typeof staticCtx.clearRect === 'function') {
+            staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+          }
           staticCtx.fillStyle = abyssBg;
           staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
         } else {
           staticCtx.fillStyle = abyssBg;
+          const canClearRect = typeof staticCtx.clearRect === 'function';
           for (let gy = minGy; gy <= maxGy; gy += 1) {
             const rowOffset = gy * gridWidth;
             const ty = effDrawOriginY + gy * tileSize;
             for (let gx = minGx; gx <= maxGx; gx += 1) {
               if (dirtyFlags[rowOffset + gx] !== 0) {
                 const tx = effDrawOriginX + gx * tileSize;
-                staticCtx.clearRect(tx, ty, tileSize, tileSize);
+                if (canClearRect) {
+                  staticCtx.clearRect(tx, ty, tileSize, tileSize);
+                }
                 staticCtx.fillRect(tx, ty, tileSize, tileSize);
               }
             }
@@ -7467,7 +7612,7 @@ export function drawPatrolLanternBeacon(
   beaconScale = 1,
 ): void {
   if (
-    !hasBasicCanvasCtx(ctx) ||
+    !hasPathArcCanvasCtx(ctx) ||
     theme == null ||
     typeof theme !== 'object' ||
     theme.palette == null ||
@@ -7860,7 +8005,7 @@ export function drawDungeonViewport(
   options?: DungeonViewportOptions,
 ): void {
   if (
-    !hasBasicCanvasCtx(ctx) ||
+    !hasPathArcCanvasCtx(ctx) ||
     !Number.isFinite(width) ||
     !Number.isFinite(height) ||
     width <= 0 ||
@@ -8042,14 +8187,7 @@ export function drawDungeonViewport(
         staticCanvas = null;
         staticCtx = null;
       }
-      if (
-        staticCanvas !== null &&
-        staticCtx != null &&
-        typeof staticCtx === 'object' &&
-        typeof staticCtx.save === 'function' &&
-        typeof staticCtx.restore === 'function' &&
-        typeof staticCtx.fillRect === 'function'
-      ) {
+      if (staticCanvas !== null && hasPathArcCanvasCtx(staticCtx)) {
         pad = candidatePad;
         bufW = candidateW;
         bufH = candidateH;

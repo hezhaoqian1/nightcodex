@@ -390,7 +390,7 @@ export function verifyLiveBenchLockstep(
   );
 
   return {
-    seeds: [...seeds],
+    seeds: normalizedSeeds,
     maxFloors: effectiveMaxFloors,
     totalFrames,
     matchedFrames,

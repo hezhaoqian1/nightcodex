@@ -4371,21 +4371,20 @@ export function generateDungeonFloor(
     if (stairsTiles.length > 0) {
       shuffleInPlace(stairsTiles, rng);
       const bossAggroRadius = aggroRadiusForTier('boss');
-      // Zero-RNG Turn-1 echo safety masks solely on bell_echo floors (initialEchoVisible !== null):
-      // prevent compact-grid 5F Boss placement from waking invisibly when the player takes
+      // Zero-RNG Turn-1 spawn-step safety masks on profiled floors (profile !== null):
+      // prevent Boss placement (3F, 5F, and +vision 5F) from waking when the player takes
       // a single cardinal step while still inside `spawnRoom`.
-      const turn1SpawnStepEchoMasks: readonly {
+      const turn1SpawnStepMasks: readonly {
         readonly pos: Point;
         readonly visible: readonly boolean[];
       }[] = (() => {
-        if (
-          initialEchoVisible === null ||
-          profile === null ||
-          bossAggroRadius <= visionRadius
-        ) {
+        if (profile === null) {
           return [];
         }
-        const echoLosRadius = visionRadius + profile.aggroRadiusDelta;
+        const stepLosRadius =
+          initialEchoVisible !== null && bossAggroRadius > visionRadius
+            ? visionRadius + profile.aggroRadiusDelta
+            : visionRadius;
         const masks: { readonly pos: Point; readonly visible: readonly boolean[] }[] = [];
         for (const dir of CARDINAL_DIRS) {
           const sx = playerPos.x + dir.x;
@@ -4401,19 +4400,34 @@ export function generateDungeonFloor(
           if (stepTile === undefined || stepTile === 'wall') {
             continue;
           }
+          const minRoomDx =
+            sx < stairsRoom.x
+              ? stairsRoom.x - sx
+              : sx >= stairsRoom.x + stairsRoom.width
+                ? sx - (stairsRoom.x + stairsRoom.width - 1)
+                : 0;
+          const minRoomDy =
+            sy < stairsRoom.y
+              ? stairsRoom.y - sy
+              : sy >= stairsRoom.y + stairsRoom.height
+                ? sy - (stairsRoom.y + stairsRoom.height - 1)
+                : 0;
+          if (minRoomDx + minRoomDy > bossAggroRadius) {
+            continue;
+          }
           masks.push({
             pos: stepPos,
-            visible: computeVisible(width, height, tiles, stepPos, echoLosRadius),
+            visible: computeVisible(width, height, tiles, stepPos, stepLosRadius),
           });
         }
         return masks;
       })();
       const isTurn1SpawnStepSafeForBoss = (p: Point): boolean => {
-        if (turn1SpawnStepEchoMasks.length === 0) {
+        if (turn1SpawnStepMasks.length === 0) {
           return true;
         }
         const idx = p.y * width + p.x;
-        for (const step of turn1SpawnStepEchoMasks) {
+        for (const step of turn1SpawnStepMasks) {
           if (
             manhattan(p, step.pos) <= bossAggroRadius &&
             step.visible[idx] === true
@@ -4426,7 +4440,7 @@ export function generateDungeonFloor(
       if (lockedBossHallRoom !== undefined) {
         // Ceremonial axis boss staging: prefer approach side of stairsPos at
         // Manhattan distance 2 (falling back to 1..3), never on stairs or pillars,
-        // and never triggering a Turn-0 ambush (+1000) or Turn-1 spawn-step echo ambush (+500).
+        // and never triggering a Turn-0 ambush (+1000) or Turn-1 spawn-step ambush (+500).
         const isVerticalAxis =
           bossHallAnchorSide === 'north' || bossHallAnchorSide === 'south';
         const approachSign = isVerticalAxis
@@ -8692,90 +8706,278 @@ export function generateDungeonFloor(
         }
       }
 
-      // Compact profiled doorway-threshold rescue (Audit 6b89 #2):
-      // on compact maps (`width <= 24 && height <= 18`) under floor profiles,
-      // strictly prefer an unoccupied non-doorway interior floor tile inside
-      // `chosen.room` over a corridor-adjacent doorway tile whenever one exists,
-      // while preserving Vault guardability (in-room guard, default-radius
-      // external guard, or minimum expanded `vaultAlertRadius`). Zero legacy
-      // `useFloorProfile: false` drift and zero extra RNG.
+      // Compact profiled doorway-threshold & point-blank rescue (Audit 6b89 #2 + c115 #1 + 4.4):
+      // on compact maps (`width <= 24 && height <= 18`) under floor profiles:
+      // 1) strictly prefer an unoccupied non-doorway interior floor tile inside
+      //    `chosen.room` over a corridor-adjacent doorway tile whenever one exists
+      //    without regressing `safeFromEnc: true -> false`;
+      // 2) whenever the chosen interior Vault tile has `manhattan < 2` to an in-room
+      //    non-boss encounter, deterministically nudge conflicting in-room non-boss
+      //    encounters to free Turn-0-safe tiles within `chosen.room` at `manhattan >= 2`
+      //    (also keeping `manhattan >= 3` to sanctuaries, `>= 2` to shrines, and prioritizing
+      //    tiles within `vaultAlertRadius`) so the Vault stays BOTH non-doorway AND free of
+      //    point-blank ambushes while preserving Vault guardability. Zero legacy drift
+      //    and zero extra RNG.
+      const extraInteriorNudges: { readonly encIndex: number; readonly dest: Point }[] = [];
       if (
         profile !== null &&
         compactMap &&
-        isAdjacentToCorridor(chosen.pos)
+        (isAdjacentToCorridor(chosen.pos) || !chosen.safeFromEnc)
       ) {
         const room = chosen.room;
         const relocEncIdx = chosenRelocation !== null ? chosenRelocation.encIndex : -1;
         const relocOrigPos =
           relocEncIdx >= 0 ? encounters[relocEncIdx]?.pos : undefined;
         const relocDestPos = chosenRelocation !== null ? chosenRelocation.dest : undefined;
-        let bestInteriorPos: Point | undefined;
-        let bestInteriorSafe = false;
-        let bestInteriorCenterDist = Number.MAX_SAFE_INTEGER;
-        let bestInteriorEncDist = -1;
-        for (let y = room.y; y < room.y + room.height; y += 1) {
-          for (let x = room.x; x < room.x + room.width; x += 1) {
-            const idx = y * width + x;
-            if (tiles[idx] !== 'floor' || (distFromSpawn[idx] ?? -1) < 0) {
-              continue;
-            }
-            const vacatedByReloc =
-              relocOrigPos !== undefined &&
-              relocOrigPos.x === x &&
-              relocOrigPos.y === y;
-            const claimedByReloc =
-              relocDestPos !== undefined &&
-              relocDestPos.x === x &&
-              relocDestPos.y === y;
-            if (claimedByReloc || (occupied[idx] !== 0 && !vacatedByReloc)) {
-              continue;
-            }
-            const p: Point = { x, y };
-            if (isAdjacentToCorridor(p)) {
-              continue;
-            }
-            let encDist = Number.MAX_SAFE_INTEGER;
-            for (let ei = 0; ei < encounters.length; ei += 1) {
-              const enc = encounters[ei];
-              if (enc === undefined || enc.resolved) continue;
-              const ePos = ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
-              const d = manhattan(p, ePos);
-              if (d < encDist) encDist = d;
-            }
-            const safe = encDist >= 2;
-            const centerDist = manhattan(p, room.center);
-            if (
-              bestInteriorPos === undefined ||
-              (safe && !bestInteriorSafe) ||
-              (safe === bestInteriorSafe &&
-                (centerDist < bestInteriorCenterDist ||
-                  (centerDist === bestInteriorCenterDist && encDist > bestInteriorEncDist)))
-            ) {
-              bestInteriorPos = p;
-              bestInteriorSafe = safe;
-              bestInteriorCenterDist = centerDist;
-              bestInteriorEncDist = encDist;
+        const preNudgeEncPos = (ei: number): Point | undefined => {
+          const enc = encounters[ei];
+          if (enc === undefined || enc.resolved) return undefined;
+          return ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
+        };
+        const isFreePreNudge = (x: number, y: number): boolean => {
+          const idx = y * width + x;
+          if (tiles[idx] !== 'floor' || (distFromSpawn[idx] ?? -1) < 0) {
+            return false;
+          }
+          const vacatedByReloc =
+            relocOrigPos !== undefined &&
+            relocOrigPos.x === x &&
+            relocOrigPos.y === y;
+          const claimedByReloc =
+            relocDestPos !== undefined &&
+            relocDestPos.x === x &&
+            relocDestPos.y === y;
+          return !claimedByReloc && (occupied[idx] === 0 || vacatedByReloc);
+        };
+        const planInRoomEncounterNudges = (
+          targetPos: Point,
+        ): readonly { readonly encIndex: number; readonly dest: Point }[] | null => {
+          const conflicting: number[] = [];
+          for (let ei = 0; ei < encounters.length; ei += 1) {
+            const enc = encounters[ei];
+            const ePos = preNudgeEncPos(ei);
+            if (enc === undefined || ePos === undefined) continue;
+            if (manhattan(targetPos, ePos) < 2) {
+              if (enc.tier === 'boss' || !pointInRoom(ePos, room)) {
+                return null;
+              }
+              conflicting.push(ei);
             }
           }
+          if (conflicting.length === 0) {
+            return [];
+          }
+
+          const plan: { readonly encIndex: number; readonly dest: Point }[] = [];
+          const claimedTileIndices = new Set<number>();
+
+          for (const ci of conflicting) {
+            const movingEnc = encounters[ci];
+            if (movingEnc === undefined) {
+              return null;
+            }
+            let bestDest: Point | undefined;
+            let bestDestDoorRank = 2;
+            let bestDestOtherRank = 2;
+            let bestDestAlertRank = 2;
+            let bestDestVaultDist = -1;
+            let bestDestPlayerDist = -1;
+
+            for (let ty = room.y; ty < room.y + room.height; ty += 1) {
+              for (let tx = room.x; tx < room.x + room.width; tx += 1) {
+                if (tx === targetPos.x && ty === targetPos.y) {
+                  continue;
+                }
+                const tIdx = ty * width + tx;
+                if (claimedTileIndices.has(tIdx) || !isFreePreNudge(tx, ty)) {
+                  continue;
+                }
+                const dest: Point = { x: tx, y: ty };
+                const vaultDist = manhattan(dest, targetPos);
+                if (vaultDist < 2) {
+                  continue;
+                }
+                const playerDist = manhattan(dest, playerPos);
+                if (
+                  playerDist < 2 ||
+                  manhattan(dest, stairsPos) < 2 ||
+                  sanctuaryList.some((s) => manhattan(dest, s.pos) < 3) ||
+                  shrines.some((sh) => manhattan(dest, sh.pos) < 2) ||
+                  !isTurn0SafeRoomTile(dest, movingEnc.aggroRadius)
+                ) {
+                  continue;
+                }
+
+                let minOtherDist = Number.MAX_SAFE_INTEGER;
+                for (let oj = 0; oj < encounters.length; oj += 1) {
+                  if (oj === ci) continue;
+                  const planned = plan.find((entry) => entry.encIndex === oj);
+                  const otherPos =
+                    planned !== undefined ? planned.dest : preNudgeEncPos(oj);
+                  if (otherPos === undefined) continue;
+                  const d = manhattan(dest, otherPos);
+                  if (d < minOtherDist) minOtherDist = d;
+                }
+                const doorRank = isAdjacentToCorridor(dest) ? 1 : 0;
+                const otherRank = minOtherDist >= 2 ? 0 : 1;
+                const alertRank = vaultDist <= vaultAlertRadius ? 0 : 1;
+                if (
+                  bestDest === undefined ||
+                  doorRank < bestDestDoorRank ||
+                  (doorRank === bestDestDoorRank &&
+                    (otherRank < bestDestOtherRank ||
+                      (otherRank === bestDestOtherRank &&
+                        (alertRank < bestDestAlertRank ||
+                          (alertRank === bestDestAlertRank &&
+                            (vaultDist > bestDestVaultDist ||
+                              (vaultDist === bestDestVaultDist &&
+                                playerDist > bestDestPlayerDist)))))))
+                ) {
+                  bestDest = dest;
+                  bestDestDoorRank = doorRank;
+                  bestDestOtherRank = otherRank;
+                  bestDestAlertRank = alertRank;
+                  bestDestVaultDist = vaultDist;
+                  bestDestPlayerDist = playerDist;
+                }
+              }
+            }
+
+            if (bestDest === undefined) {
+              return null;
+            }
+            claimedTileIndices.add(bestDest.y * width + bestDest.x);
+            plan.push({ encIndex: ci, dest: bestDest });
+          }
+
+          return plan;
+        };
+
+        let nextPos: Point | undefined;
+        let nextSafe = chosen.safeFromEnc;
+        let nextNonDoorway = chosen.nonDoorway;
+        let selectedNudgePlan: readonly {
+          readonly encIndex: number;
+          readonly dest: Point;
+        }[] = [];
+
+        if (isAdjacentToCorridor(chosen.pos)) {
+          interface InteriorVaultTileCandidate {
+            readonly pos: Point;
+            readonly safe: boolean;
+            readonly centerDist: number;
+            readonly encDist: number;
+          }
+          const interiorCandidates: InteriorVaultTileCandidate[] = [];
+          for (let y = room.y; y < room.y + room.height; y += 1) {
+            for (let x = room.x; x < room.x + room.width; x += 1) {
+              if (!isFreePreNudge(x, y)) {
+                continue;
+              }
+              const p: Point = { x, y };
+              if (isAdjacentToCorridor(p)) {
+                continue;
+              }
+              let encDist = Number.MAX_SAFE_INTEGER;
+              for (let ei = 0; ei < encounters.length; ei += 1) {
+                const ePos = preNudgeEncPos(ei);
+                if (ePos === undefined) continue;
+                const d = manhattan(p, ePos);
+                if (d < encDist) encDist = d;
+              }
+              interiorCandidates.push({
+                pos: p,
+                safe: encDist >= 2,
+                centerDist: manhattan(p, room.center),
+                encDist,
+              });
+            }
+          }
+          interiorCandidates.sort((a, b) => {
+            const safeDiff = (a.safe ? 0 : 1) - (b.safe ? 0 : 1);
+            if (safeDiff !== 0) return safeDiff;
+            const centerDiff = a.centerDist - b.centerDist;
+            if (centerDiff !== 0) return centerDiff;
+            const encDiff = b.encDist - a.encDist;
+            if (encDiff !== 0) return encDiff;
+            const yDiff = a.pos.y - b.pos.y;
+            if (yDiff !== 0) return yDiff;
+            return a.pos.x - b.pos.x;
+          });
+
+          const firstInterior = interiorCandidates[0];
+          if (firstInterior !== undefined) {
+            if (firstInterior.safe || !chosen.safeFromEnc) {
+              nextPos = firstInterior.pos;
+              nextSafe = firstInterior.safe;
+              nextNonDoorway = true;
+            }
+            if (!firstInterior.safe) {
+              for (const cand of interiorCandidates) {
+                const plan = planInRoomEncounterNudges(cand.pos);
+                if (plan !== null) {
+                  nextPos = cand.pos;
+                  nextSafe = true;
+                  nextNonDoorway = true;
+                  selectedNudgePlan = plan;
+                  break;
+                }
+              }
+            }
+          } else if (!chosen.safeFromEnc) {
+            const plan = planInRoomEncounterNudges(chosen.pos);
+            if (plan !== null && plan.length > 0) {
+              nextPos = chosen.pos;
+              nextSafe = true;
+              selectedNudgePlan = plan;
+            }
+          }
+        } else if (!chosen.safeFromEnc) {
+          const plan = planInRoomEncounterNudges(chosen.pos);
+          if (plan !== null && plan.length > 0) {
+            nextPos = chosen.pos;
+            nextSafe = true;
+            selectedNudgePlan = plan;
+          }
         }
-        if (bestInteriorPos !== undefined) {
-          const interiorPos = bestInteriorPos;
+
+        if (nextPos !== undefined) {
+          const interiorPos = nextPos;
+          for (const nudge of selectedNudgePlan) {
+            if (nudge.encIndex === relocEncIdx && chosenRelocation !== null) {
+              chosenRelocation = {
+                ...chosenRelocation,
+                dest: nudge.dest,
+              };
+            } else {
+              extraInteriorNudges.push(nudge);
+            }
+          }
+          const finalRelocDestPos =
+            chosenRelocation !== null ? chosenRelocation.dest : undefined;
+          const postNudgeEncPos = (ei: number): Point | undefined => {
+            const enc = encounters[ei];
+            if (enc === undefined || enc.resolved) return undefined;
+            if (ei === relocEncIdx && finalRelocDestPos !== undefined) {
+              return finalRelocDestPos;
+            }
+            const nudged = extraInteriorNudges.find((entry) => entry.encIndex === ei);
+            return nudged !== undefined ? nudged.dest : enc.pos;
+          };
+
           chosen = {
             ...chosen,
             pos: interiorPos,
             centerFree:
               interiorPos.x === room.center.x && interiorPos.y === room.center.y,
-            safeFromEnc: bestInteriorSafe,
-            nonDoorway: true,
+            safeFromEnc: nextSafe,
+            nonDoorway: nextNonDoorway,
             cachedDistFromVault: null,
           };
           let hasPostInRoom = false;
           for (let ei = 0; ei < encounters.length; ei += 1) {
-            const enc = encounters[ei];
-            if (enc === undefined || enc.resolved) continue;
-            const ePos =
-              ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
-            if (pointInRoom(ePos, room)) {
+            const ePos = postNudgeEncPos(ei);
+            if (ePos !== undefined && pointInRoom(ePos, room)) {
               hasPostInRoom = true;
               break;
             }
@@ -8798,8 +9000,8 @@ export function generateDungeonFloor(
               ) {
                 continue;
               }
-              const ePos =
-                ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
+              const ePos = postNudgeEncPos(ei);
+              if (ePos === undefined) continue;
               const walkDist = distFromInterior[ePos.y * width + ePos.x] ?? -1;
               if (walkDist < 0) continue;
               const neededRadius = Math.max(
@@ -8842,6 +9044,17 @@ export function generateDungeonFloor(
           encounters[chosenRelocation.encIndex] = {
             ...movingEnc,
             pos: chosenRelocation.dest,
+          };
+        }
+      }
+      for (const nudge of extraInteriorNudges) {
+        const movingEnc = encounters[nudge.encIndex];
+        if (movingEnc !== undefined) {
+          occupied[movingEnc.pos.y * width + movingEnc.pos.x] = 0;
+          occupied[nudge.dest.y * width + nudge.dest.x] = 1;
+          encounters[nudge.encIndex] = {
+            ...movingEnc,
+            pos: nudge.dest,
           };
         }
       }
@@ -10409,13 +10622,22 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
 
   trapCandidates.sort(compareTrapCandidates);
 
-  // Profiled Vault-to-sentinel direct chase corridor protection (Audit 6b89 #1 + Audit D-3):
+  // Profiled Vault-to-sentinel direct chase corridor protection (Audit 6b89 #1 + Audit D-3 + c115 #3):
   // single 2-BFS initialization (no duplicate initial `fullEpoch` or `computeGridDistances`),
-  // early-exit BFS once all sentinels are reached, and per-candidate policy evaluation cache
-  // across `'strict'` / `'no_sever'` / `'non_breaking'` passes (invalidated on trap commit).
-  type VaultTrapPolicy = 'unrestricted' | 'strict' | 'no_sever' | 'non_breaking';
+  // early-exit BFS once all sentinels are reached, and per-candidate 4-bit policy evaluation cache
+  // across `'strict'` / `'no_sever'` / `'no_spike'` / `'non_breaking'` passes (invalidated on trap commit),
+  // trying clean multi-door Altar fallbacks before inflating Vault chase corridors, strictly
+  // forbidding breaking a Vault's last direct sentinel OR last external direct sentinel, and
+  // minimizing chase inflation under compact fallback. Zero legacy drift and zero extra RNG.
+  type VaultTrapPolicy =
+    | 'unrestricted'
+    | 'strict'
+    | 'no_sever'
+    | 'no_spike'
+    | 'non_breaking';
   interface VaultSentinelChaseEntry {
     readonly encIdx: number;
+    readonly inRoom: boolean;
     readonly rawWalkDist: number;
     readonly baseFullSafeWalkDist: number;
     readonly hadDirectFullSafe: boolean;
@@ -10721,7 +10943,11 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
       }
       // Single initial trap-free BFS (replaces separate `computeGridDistances` + duplicate `refreshVaultChasePaths`).
       const rawEpoch = runBoundedVaultBfs(vaultIdx, maxWalk, -1, false, true, null);
-      const rawEntries: { readonly encIdx: number; readonly rawWalkDist: number }[] = [];
+      const rawEntries: {
+        readonly encIdx: number;
+        readonly inRoom: boolean;
+        readonly rawWalkDist: number;
+      }[] = [];
       let maxRaw = 0;
       for (const enc of encounters) {
         if (enc.resolved || enc.tier === 'boss' || enc.aiState !== 'idle') {
@@ -10734,7 +10960,11 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
         const d =
           vaultBfsStamp[encIdx] === rawEpoch ? (vaultBfsDist[encIdx] ?? -1) : -1;
         if (d >= 0 && d <= maxWalk) {
-          rawEntries.push({ encIdx, rawWalkDist: d });
+          rawEntries.push({
+            encIdx,
+            inRoom: vaultRoom !== undefined && pointInRoom(enc.pos, vaultRoom),
+            rawWalkDist: d,
+          });
           if (d > maxRaw) maxRaw = d;
         }
       }
@@ -10776,6 +11006,7 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
         }
         return {
           encIdx: entry.encIdx,
+          inRoom: entry.inRoom,
           rawWalkDist: entry.rawWalkDist,
           baseFullSafeWalkDist: baseFull,
           hadDirectFullSafe: baseFull >= 0 && baseFull <= maxWalk,
@@ -10821,9 +11052,19 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
       return true;
     }
 
-    // Policy bitmask hierarchy: bit0 = breaksLast, bit1 = severOrSpike, bit2 = inflated.
+    // 4-bit policy bitmask hierarchy:
+    // bit0 (1) = breaksLast (last direct sentinel when inRoomSentinels===0 OR last external direct sentinel),
+    // bit1 (2) = anySpike (>= +10 chase spike),
+    // bit2 (4) = anySever (exceeds maxWalk),
+    // bit3 (8) = anyInflated (exceeds baseline walk dist).
     const failMask =
-      policy === 'strict' ? 7 : policy === 'no_sever' ? 3 : 1;
+      policy === 'strict'
+        ? 15
+        : policy === 'no_sever'
+          ? 7
+          : policy === 'no_spike'
+            ? 3
+            : 1;
 
     if (vaultTrapVer[candIdx] !== vaultChaseVersion) {
       let tFlags = 0;
@@ -10838,12 +11079,18 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
         );
         let prevTrapDirect = 0;
         let nextTrapDirect = 0;
-        let anySeverOrSpike = false;
+        let prevExtTrapDirect = 0;
+        let nextExtTrapDirect = 0;
+        let anySpike = false;
+        let anySever = false;
         let anyInflated = false;
 
         for (const s of ctx.sentinels) {
           if (s.curTrapSafe >= 0 && s.curTrapSafe <= ctx.maxWalk) {
             prevTrapDirect += 1;
+            if (!s.inRoom) {
+              prevExtTrapDirect += 1;
+            }
           }
           const nextTrap =
             vaultBfsStamp[s.encIdx] === trapEpoch
@@ -10851,24 +11098,33 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
               : -1;
           if (nextTrap >= 0 && nextTrap <= ctx.maxWalk) {
             nextTrapDirect += 1;
+            if (!s.inRoom) {
+              nextExtTrapDirect += 1;
+            }
           } else {
-            anySeverOrSpike = true;
+            anySever = true;
           }
           if (nextTrap < 0 || nextTrap >= s.rawWalkDist + 10) {
-            anySeverOrSpike = true;
+            anySpike = true;
           }
           if (nextTrap < 0 || nextTrap > s.rawWalkDist) {
             anyInflated = true;
           }
         }
-        if (ctx.inRoomSentinels === 0 && prevTrapDirect > 0 && nextTrapDirect === 0) {
+        if (
+          (ctx.inRoomSentinels === 0 && prevTrapDirect > 0 && nextTrapDirect === 0) ||
+          (prevExtTrapDirect > 0 && nextExtTrapDirect === 0)
+        ) {
           tFlags |= 1;
         }
-        if (anySeverOrSpike) {
+        if (anySpike) {
           tFlags |= 2;
         }
-        if (anyInflated) {
+        if (anySever) {
           tFlags |= 4;
+        }
+        if (anyInflated) {
+          tFlags |= 8;
         }
       }
       vaultTrapVer[candIdx] = vaultChaseVersion;
@@ -10892,12 +11148,18 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
         );
         let prevFullDirect = 0;
         let nextFullDirect = 0;
-        let anySeverOrSpike = false;
+        let prevExtFullDirect = 0;
+        let nextExtFullDirect = 0;
+        let anySpike = false;
+        let anySever = false;
         let anyInflated = false;
         for (const s of ctx.sentinels) {
           if (!s.hadDirectFullSafe) continue;
           if (s.curFullSafe >= 0 && s.curFullSafe <= ctx.maxWalk) {
             prevFullDirect += 1;
+            if (!s.inRoom) {
+              prevExtFullDirect += 1;
+            }
           }
           const nextFull =
             vaultBfsStamp[s.encIdx] === fullEpoch
@@ -10905,24 +11167,33 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
               : -1;
           if (nextFull >= 0 && nextFull <= ctx.maxWalk) {
             nextFullDirect += 1;
+            if (!s.inRoom) {
+              nextExtFullDirect += 1;
+            }
           } else {
-            anySeverOrSpike = true;
+            anySever = true;
           }
           if (nextFull < 0 || nextFull >= s.rawWalkDist + 10) {
-            anySeverOrSpike = true;
+            anySpike = true;
           }
           if (nextFull < 0 || nextFull > s.baseFullSafeWalkDist) {
             anyInflated = true;
           }
         }
-        if (ctx.inRoomSentinels === 0 && prevFullDirect > 0 && nextFullDirect === 0) {
+        if (
+          (ctx.inRoomSentinels === 0 && prevFullDirect > 0 && nextFullDirect === 0) ||
+          (prevExtFullDirect > 0 && nextExtFullDirect === 0)
+        ) {
           fFlags |= 1;
         }
-        if (anySeverOrSpike) {
+        if (anySpike) {
           fFlags |= 2;
         }
-        if (anyInflated) {
+        if (anySever) {
           fFlags |= 4;
+        }
+        if (anyInflated) {
+          fFlags |= 8;
         }
       }
       vaultFullVer[candIdx] = vaultChaseVersion;
@@ -10930,6 +11201,81 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
     }
 
     return ((vaultFullFlags[candIdx] ?? 0) & failMask) === 0;
+  };
+
+  const sortCandidatesByMinVaultInflation = (
+    list: readonly TrapCandidate[],
+  ): readonly TrapCandidate[] => {
+    if (
+      list.length <= 1 ||
+      vaultChaseContexts.length === 0 ||
+      vaultPathMask === null ||
+      vaultBfsStamp === null ||
+      vaultBfsDist === null
+    ) {
+      return list;
+    }
+    const scored = list.map((cand) => {
+      if (vaultPathMask[cand.idx] === 0) {
+        return { cand, maxTrapInfl: 0, maxFullInfl: 0 };
+      }
+      let maxTrapInfl = 0;
+      let maxFullInfl = 0;
+      for (const ctx of vaultChaseContexts) {
+        const trapEpoch = runBoundedVaultBfs(
+          ctx.vaultIdx,
+          totalTiles,
+          cand.idx,
+          false,
+          false,
+          ctx.uniqueSentinelIndices,
+        );
+        for (const s of ctx.sentinels) {
+          const nextTrap =
+            vaultBfsStamp[s.encIdx] === trapEpoch
+              ? (vaultBfsDist[s.encIdx] ?? -1)
+              : -1;
+          const infl =
+            nextTrap < 0
+              ? Number.MAX_SAFE_INTEGER
+              : Math.max(0, nextTrap - s.rawWalkDist);
+          if (infl > maxTrapInfl) {
+            maxTrapInfl = infl;
+          }
+        }
+        const fullEpoch = runBoundedVaultBfs(
+          ctx.vaultIdx,
+          totalTiles,
+          cand.idx,
+          true,
+          false,
+          ctx.uniqueSentinelIndices,
+        );
+        for (const s of ctx.sentinels) {
+          if (!s.hadDirectFullSafe) continue;
+          const nextFull =
+            vaultBfsStamp[s.encIdx] === fullEpoch
+              ? (vaultBfsDist[s.encIdx] ?? -1)
+              : -1;
+          const infl =
+            nextFull < 0
+              ? Number.MAX_SAFE_INTEGER
+              : Math.max(0, nextFull - s.baseFullSafeWalkDist);
+          if (infl > maxFullInfl) {
+            maxFullInfl = infl;
+          }
+        }
+      }
+      return { cand, maxTrapInfl, maxFullInfl };
+    });
+    scored.sort((a, b) => {
+      const trapDiff = a.maxTrapInfl - b.maxTrapInfl;
+      if (trapDiff !== 0) return trapDiff;
+      const fullDiff = a.maxFullInfl - b.maxFullInfl;
+      if (fullDiff !== 0) return fullDiff;
+      return compareTrapCandidates(a.cand, b.cand);
+    });
+    return scored.map((entry) => entry.cand);
   };
 
   const tryCommitCandidatesFrom = (
@@ -11044,41 +11390,111 @@ function placeStep10CorridorTraps(params: Step10TrapParams): readonly TrapNode[]
     }
   }
 
-  // Pass 2.5: Zero-trap Vault fallback when no non-severing candidate exists anywhere in
-  // Passes 1-2: allows at most 1 trap that inflates a secondary sentinel while still
-  // strictly forbidding breaking a Vault's last direct sentinel (`non_breaking`).
-  if (hasVaultChaseGuard && placedTraps.length === 0) {
-    tryCommitCandidatesFrom(
-      trapCandidates,
-      5,
-      Number.MAX_SAFE_INTEGER,
-      1,
-      'non_breaking',
-    );
-    if (placedTraps.length === 0) {
-      tryCommitCandidatesFrom(trapCandidates, 3, 4, 1, 'non_breaking');
+  // Zero-trap fallback cascade when Pass 1 + Pass 2 placed 0 traps (Audit c115 #3):
+  // When `hasVaultChaseGuard` is active, prefer clean multi-door Altar corridors
+  // (`Pass 3 ['strict', 'no_sever']`) before any Vault-chase-inflating candidate,
+  // then enforce `'no_spike'` (`Pass 2.5 ['no_spike']` -> `Pass 3 ['no_spike']`)
+  // sorted by minimal max chase inflation, and finally allow `'non_breaking'`
+  // (`Pass 2.5 ['non_breaking']` -> `Pass 3 ['non_breaking']`) sorted by minimal
+  // max chase inflation on compact maps only (still strictly forbidding breaking
+  // a Vault's last direct sentinel or last external direct sentinel).
+  if (placedTraps.length === 0) {
+    if (multiDoorAltarFallbackCandidates.length > 0) {
+      multiDoorAltarFallbackCandidates.sort(compareTrapCandidates);
     }
-  }
-
-  // Pass 3: Zero-trap emergency fallback ONLY when Pass 1 + Pass 2 placed 0 traps.
-  if (placedTraps.length === 0 && multiDoorAltarFallbackCandidates.length > 0) {
-    multiDoorAltarFallbackCandidates.sort(compareTrapCandidates);
     if (hasVaultChaseGuard) {
-      const policies: readonly VaultTrapPolicy[] = ['strict', 'no_sever', 'non_breaking'];
-      for (const policy of policies) {
-        if (placedTraps.length > 0) break;
+      if (multiDoorAltarFallbackCandidates.length > 0) {
+        const cleanAltarPolicies: readonly VaultTrapPolicy[] = ['strict', 'no_sever'];
+        for (const policy of cleanAltarPolicies) {
+          if (placedTraps.length > 0) break;
+          tryCommitCandidatesFrom(
+            multiDoorAltarFallbackCandidates,
+            5,
+            Number.MAX_SAFE_INTEGER,
+            1,
+            policy,
+          );
+          if (placedTraps.length === 0) {
+            tryCommitCandidatesFrom(
+              multiDoorAltarFallbackCandidates,
+              3,
+              4,
+              1,
+              policy,
+            );
+          }
+        }
+      }
+
+      if (placedTraps.length === 0) {
+        const minInflTrapCandidates =
+          sortCandidatesByMinVaultInflation(trapCandidates);
+
+        // Pass 2.5 ['no_spike']
         tryCommitCandidatesFrom(
-          multiDoorAltarFallbackCandidates,
+          minInflTrapCandidates,
           5,
           Number.MAX_SAFE_INTEGER,
           1,
-          policy,
+          'no_spike',
         );
         if (placedTraps.length === 0) {
-          tryCommitCandidatesFrom(multiDoorAltarFallbackCandidates, 3, 4, 1, policy);
+          tryCommitCandidatesFrom(minInflTrapCandidates, 3, 4, 1, 'no_spike');
+        }
+
+        // Compute `minInflAltarCandidates` lazily only when Pass 2.5 ['no_spike'] placed 0 traps.
+        const minInflAltarCandidates =
+          placedTraps.length === 0 && multiDoorAltarFallbackCandidates.length > 0
+            ? sortCandidatesByMinVaultInflation(multiDoorAltarFallbackCandidates)
+            : [];
+
+        // Pass 3 ['no_spike']
+        if (placedTraps.length === 0 && minInflAltarCandidates.length > 0) {
+          tryCommitCandidatesFrom(
+            minInflAltarCandidates,
+            5,
+            Number.MAX_SAFE_INTEGER,
+            1,
+            'no_spike',
+          );
+          if (placedTraps.length === 0) {
+            tryCommitCandidatesFrom(minInflAltarCandidates, 3, 4, 1, 'no_spike');
+          }
+        }
+
+        // Pass 2.5 ['non_breaking'] -> Pass 3 ['non_breaking'] on compact maps only.
+        if (isCompactMap && placedTraps.length === 0) {
+          tryCommitCandidatesFrom(
+            minInflTrapCandidates,
+            5,
+            Number.MAX_SAFE_INTEGER,
+            1,
+            'non_breaking',
+          );
+          if (placedTraps.length === 0) {
+            tryCommitCandidatesFrom(minInflTrapCandidates, 3, 4, 1, 'non_breaking');
+          }
+          if (placedTraps.length === 0 && minInflAltarCandidates.length > 0) {
+            tryCommitCandidatesFrom(
+              minInflAltarCandidates,
+              5,
+              Number.MAX_SAFE_INTEGER,
+              1,
+              'non_breaking',
+            );
+            if (placedTraps.length === 0) {
+              tryCommitCandidatesFrom(
+                minInflAltarCandidates,
+                3,
+                4,
+                1,
+                'non_breaking',
+              );
+            }
+          }
         }
       }
-    } else {
+    } else if (multiDoorAltarFallbackCandidates.length > 0) {
       tryCommitCandidatesFrom(
         multiDoorAltarFallbackCandidates,
         5,
@@ -11315,6 +11731,9 @@ function placeStep97SecretRooms(
         if ((mainCode !== 1 && mainCode !== 2) || safeReachable[mainIdx] !== 1) {
           continue;
         }
+        if (numRooms >= 2 && occupied[mainIdx] !== 0) {
+          continue;
+        }
         const mainRoomIdx = staticRoomIdxByTile[mainIdx] ?? -1;
         const mainRoom = mainRoomIdx >= 0 ? outputRooms[mainRoomIdx] : undefined;
         if (
@@ -11387,8 +11806,8 @@ function placeStep97SecretRooms(
         const depthTier: 0 | 1 =
           walkDist >= minIdealWalk && walkDist <= maxIdealWalk ? 0 : 1;
         const tier5 =
-          (outsideSpawnAndStairs << 4) |
-          (entryUnoccupied << 3) |
+          (entryUnoccupied << 4) |
+          (outsideSpawnAndStairs << 3) |
           (safeFromEnc << 2) |
           (hiddenAtTurn0 << 1) |
           depthTier;

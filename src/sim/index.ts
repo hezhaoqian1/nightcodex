@@ -2113,7 +2113,10 @@ function collectVaultRelicCandidates(
   }
   if (choice === 'skim') {
     const common = allUnowned.filter((r) => r.rarity === 'common').map((r) => r.id);
-    return common.length > 0 ? common : allUnowned.map((r) => r.id);
+    if (common.length > 0) {
+      return common;
+    }
+    return allUnowned.filter((r) => r.rarity === 'uncommon').map((r) => r.id);
   }
   const rare = allUnowned.filter((r) => r.rarity === 'rare').map((r) => r.id);
   if (rare.length > 0) {
@@ -2450,6 +2453,9 @@ function handleChooseAltar(
     hpSacrificed += actualLoss;
     return actualLoss > 0 ? { ...member, hp: nextHp } : member;
   });
+  if (hpSacrificed <= 0) {
+    return withIgnored(state, nextTick, input, 'insufficient_hp');
+  }
   const nextStats =
     hpSacrificed > 0
       ? {
@@ -2796,6 +2802,11 @@ function handleChooseAltar(
         markNodeExplored(anchor);
       }
     }
+  }
+
+  const visionGain = Math.max(0, boostedVision - currentVision);
+  if (visionGain === 0 && revealedTraps === 0 && revealedNodes === 0) {
+    return withIgnored(state, nextTick, input, 'sight_pact_no_effect');
   }
 
   const finalDungeon: DungeonFloor =
@@ -6964,15 +6975,6 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               revealResult.secretRoomId,
             );
             if (revealedRoom !== undefined) {
-              const effectiveRevealedFloor =
-                state.floorThemeMode === true &&
-                state.floorTheme?.ruleId === 'patrol_lantern' &&
-                state.floorTheme.patrolLanterns !== undefined
-                  ? applyPatrolLanternVisibility(
-                      revealResult.floor,
-                      state.floorTheme.patrolLanterns,
-                    )
-                  : revealResult.floor;
               const revealedEvent: SimEvent = {
                 type: 'secret_room_revealed',
                 secretRoomId: revealedRoom.id,
@@ -6983,13 +6985,14 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
                 },
                 pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
               };
+              const themeStep = advanceFloorThemeStep(state, revealResult.floor);
               return advanceEncountersAndMaybeEngage(
-                state,
-                effectiveRevealedFloor,
+                themeStep.state,
+                themeStep.dungeon,
                 state.rngState,
                 nextTick,
-                state.stats.stepsTaken,
-                [revealedEvent],
+                state.stats.stepsTaken + 1,
+                [revealedEvent, ...themeStep.events],
                 content,
               );
             }

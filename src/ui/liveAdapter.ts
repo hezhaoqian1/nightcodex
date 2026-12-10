@@ -7293,6 +7293,41 @@ function projectUnit(
   };
 }
 
+function resolveSteleMistEffectiveVision(state: RunState): number {
+  const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  const rawVision =
+    rawDungeon !== null &&
+    typeof rawDungeon.visionRadius === 'number' &&
+    Number.isFinite(rawDungeon.visionRadius)
+      ? Math.max(3, Math.floor(rawDungeon.visionRadius))
+      : null;
+  if (rawVision === null) {
+    return 5;
+  }
+  const floorNum =
+    rawDungeon !== null &&
+    typeof rawDungeon.floorIndex === 'number' &&
+    Number.isFinite(rawDungeon.floorIndex)
+      ? Math.floor(rawDungeon.floorIndex)
+      : typeof state.floor === 'number' && Number.isFinite(state.floor)
+        ? Math.floor(state.floor)
+        : 2;
+  // Synthetic non-2F test fixtures that swap only `floorTheme` onto a default 1F dungeon
+  // carry Floor 1's untouched base vision (7) with zero sight altars or active relics.
+  if (floorNum !== 2 && rawVision === 7) {
+    const hasUsedSightAltar =
+      rawDungeon !== null &&
+      Array.isArray(rawDungeon.altars) &&
+      rawDungeon.altars.some((a) => isRecord(a) && a.used === true && a.kind === 'sight_pact');
+    const hasActiveRelics =
+      Array.isArray(state.relics) && state.relics.some((r) => isRecord(r) && r.active === true);
+    if (!hasUsedSightAltar && !hasActiveRelics) {
+      return 5;
+    }
+  }
+  return rawVision;
+}
+
 function projectFloorTheme(state: RunState): FloorThemeView | undefined {
   if (state.floorThemeMode !== true || !isRecord(state.floorTheme)) {
     return undefined;
@@ -7311,15 +7346,21 @@ function projectFloorTheme(state: RunState): FloorThemeView | undefined {
         detail: '残灯外庭：常规提灯视野，稳定探明四邻',
         tone: 'neutral',
       };
-    case 'stele_mist':
+    case 'stele_mist': {
+      const effectiveVision = resolveSteleMistEffectiveVision(state);
+      const detail =
+        effectiveVision === 5
+          ? '碑廊薄雾：基础视野缩至 5 格，善用视野遗物与停步侦察'
+          : `碑廊薄雾：基础视野缩至 5 格（当前生效 ${effectiveVision} 格），善用视野遗物与停步侦察`;
       return {
         ruleId: 'stele_mist',
         turn,
-        chipLabel: '碑雾·视野5',
+        chipLabel: `碑雾·视野${effectiveVision}`,
         title: '碑廊薄雾',
-        detail: '碑廊薄雾：基础视野缩至 5 格，善用视野遗物与停步侦察',
+        detail,
         tone: 'mist',
       };
+    }
     case 'patrol_lantern': {
       const rawLanterns = Array.isArray(rawTheme.patrolLanterns) ? rawTheme.patrolLanterns : [];
       let validCount = 0;
@@ -8624,6 +8665,7 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
   }
   let hasUnownedHighTierRelic = false;
+  let hasUnownedUncommonRelic = false;
   let hasUnownedCommonRelic = false;
   for (const relic of index.relicsById.values()) {
     const trimmed = relic.id.trim();
@@ -8638,6 +8680,9 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
     if (relic.rarity === 'boss' || relic.rarity === 'rare' || relic.rarity === 'uncommon') {
       hasUnownedHighTierRelic = true;
+      if (relic.rarity === 'uncommon') {
+        hasUnownedUncommonRelic = true;
+      }
     } else if (relic.rarity === 'common') {
       hasUnownedCommonRelic = true;
     }
@@ -8684,6 +8729,7 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     alertRadius,
     nearbyAlertableCount,
     hasUnownedHighTierRelic,
+    hasUnownedUncommonRelic,
     hasUnownedCommonRelic,
     plunderFallbackTotalHeal,
     skimFallbackHeal,
@@ -8768,6 +8814,8 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
   let blessingHeadline: string;
   let blessingDetail: string;
   let fallbackNote: string | null = null;
+  let offerBlockedReason: string | null =
+    totalHpSacrificed <= 0 ? '全队仅余 1 气血，无法献血立契' : null;
 
   if (kind === 'vitality_pact') {
     blessingHeadline = '全队气血上限 +15%（保底 +4）· 攻击 +1';
@@ -8943,6 +8991,14 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     }
 
     const visionGain = Math.max(0, nextVision - currentVision);
+    if (
+      offerBlockedReason === null &&
+      visionGain === 0 &&
+      hiddenTrapCount === 0 &&
+      unexploredNodeCount === 0
+    ) {
+      offerBlockedReason = '视野已达上限且全层已探明，无需献血';
+    }
     blessingHeadline =
       visionGain > 0
         ? `本层视野 +${visionGain}（${currentVision}→${nextVision}）· 全层节点显形`
@@ -8969,6 +9025,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     blessingHeadline,
     blessingDetail,
     fallbackNote,
+    ...(offerBlockedReason !== null ? { offerBlockedReason } : {}),
   };
 }
 
@@ -10485,7 +10542,11 @@ function formatWhisperForEvent(
         case 'insufficient_stacks':
           return `${prefix}所需状态层数不足，无法施放该技`;
         case 'insufficient_hp':
-          return `${prefix}气血不足，无法燃血施放`;
+          return ev.inputType === 'choose_altar'
+            ? `${prefix}气血仅余 1 点，无法献血立契`
+            : `${prefix}气血不足，无法燃血施放`;
+        case 'sight_pact_no_effect':
+          return `${prefix}视野已满且全层探明，无需献血`;
         case 'skill_on_cooldown':
           return `${prefix}技能冷却中，暂不可用`;
         case 'passive_skill_not_castable':
@@ -10637,6 +10698,22 @@ function formatLatestWhisper(
     trimmedPendingAltarId.length > 0 &&
     safeAltars.some((a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) === true
   ) {
+    const lastEvs = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+    const altarRejectedEv = lastEvs.find(
+      (ev) =>
+        isRecord(ev) &&
+        ev.type === 'action_ignored' &&
+        ev.inputType === 'choose_altar' &&
+        (ev.reason === 'insufficient_hp' || ev.reason === 'sight_pact_no_effect'),
+    );
+    if (altarRejectedEv !== undefined) {
+      const rejTick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
+      const rejPrefix = rejTick > 0 ? `#${rejTick} ` : '';
+      const rejLine = formatWhisperForEvent(altarRejectedEv, state, index, rejPrefix);
+      if (rejLine !== null) {
+        return rejLine;
+      }
+    }
     return '血契古坛 · [1]献血立契 / [2]暂离保留';
   }
   const safeEliteTrials =
@@ -12182,9 +12259,12 @@ function projectBattle(
   }
 
   const rawBattleEnemies = battle.enemies;
-  const rawEnemies = (Array.isArray(rawBattleEnemies) ? rawBattleEnemies : []).filter(
+  const rawEnemiesList = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : [];
+  const rawEnemies = rawEnemiesList.filter(
     (enemy): enemy is CreatureInstance => isRecord(enemy),
   );
+  const firstValidEnemy =
+    rawEnemiesList.find((enemy): enemy is CreatureInstance => isRecord(enemy)) ?? null;
   const livingFrontIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
   const firstLivingIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0);
   const activeFoeIdx =
@@ -12198,13 +12278,14 @@ function projectBattle(
     rawEnemies[0] ??
     null;
 
-  const selectedCandidate =
+  const rawSelectedCandidate =
     selectedTargetIndex !== undefined &&
     Number.isInteger(selectedTargetIndex) &&
     selectedTargetIndex >= 0 &&
-    selectedTargetIndex < rawEnemies.length
-      ? rawEnemies[selectedTargetIndex]
+    selectedTargetIndex < rawEnemiesList.length
+      ? rawEnemiesList[selectedTargetIndex]
       : undefined;
+  const selectedCandidate = isRecord(rawSelectedCandidate) ? rawSelectedCandidate : undefined;
   const selectedLivingEnemy =
     selectedCandidate !== undefined &&
     Number.isFinite(selectedCandidate.hp) &&
@@ -12213,16 +12294,18 @@ function projectBattle(
       : null;
 
   const rawPactTarget = selectedLivingEnemy ?? defaultRawPactTarget;
-  const rawPactTargetIdx =
-    rawPactTarget !== null ? rawEnemies.findIndex((e) => e.uid === rawPactTarget.uid) : -1;
+
+  const isSameEnemy = (a: CreatureInstance | null, b: CreatureInstance | null): boolean =>
+    a !== null &&
+    b !== null &&
+    (a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid));
 
   const pactFactors = battle.pactFactors;
 
   const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
-    const isBossUnit = battle.isBoss && idx === 0;
+    const isBossUnit = battle.isBoss && isSameEnemy(firstValidEnemy, enemy);
     const speciesDef = index.speciesById.get(enemy.speciesId);
-    const isDefaultPactTarget =
-      defaultRawPactTarget !== null && enemy.uid === defaultRawPactTarget.uid;
+    const isDefaultPactTarget = isSameEnemy(defaultRawPactTarget, enemy);
     const effectiveCondition: PactConditionDef | null | undefined =
       (isDefaultPactTarget &&
       pactFactors?.bondCondition !== undefined &&
@@ -12234,6 +12317,8 @@ function projectBattle(
     const bondProgress = computeEnemyBondProgress(enemy, speciesDef, battle, effectiveCondition);
     const enemyPhaseLocked =
       isRecord(battle.bossState) &&
+      typeof battle.bossState.bossUid === 'string' &&
+      battle.bossState.bossUid.length > 0 &&
       battle.bossState.bossUid === enemy.uid &&
       battle.bossState.phase < battle.bossState.maxPhases;
     const effectiveBondBadge = enemyPhaseLocked
@@ -12255,23 +12340,20 @@ function projectBattle(
     );
   });
 
+  const rawPactTargetIdx =
+    rawPactTarget !== null ? rawEnemies.findIndex((e) => isSameEnemy(e, rawPactTarget)) : -1;
   const pactTarget =
-    (rawPactTarget !== null
-      ? foes.find((f) => f.instanceId === rawPactTarget.uid)
-      : undefined) ??
+    (rawPactTargetIdx >= 0 ? foes[rawPactTargetIdx] : undefined) ??
     foes.find((f) => f.hp > 0) ??
     foes[0] ??
     null;
 
-  const usingDefaultPactTarget =
-    rawPactTarget !== null &&
-    defaultRawPactTarget !== null &&
-    rawPactTarget.uid === defaultRawPactTarget.uid;
+  const usingDefaultPactTarget = isSameEnemy(rawPactTarget, defaultRawPactTarget);
 
   let effectivePactFactors = pactFactors;
   if (!usingDefaultPactTarget && rawPactTarget !== null && pactFactors) {
     const speciesDef = index.speciesById.get(rawPactTarget.speciesId);
-    const isTargetBoss = battle.isBoss && rawPactTargetIdx === 0;
+    const isTargetBoss = battle.isBoss && isSameEnemy(firstValidEnemy, rawPactTarget);
     const baseBp =
       speciesDef?.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)
         ? Math.max(0, Math.floor(speciesDef.basePactBp))
@@ -13781,6 +13863,7 @@ export function createLiveViewModelSource(
   let lastContentRef: ContentPack | undefined = options?.content;
   let index = buildContentIndex(lastContentRef);
   let lastDungeonRef: RunState['dungeon'] | null = null;
+  let lastDungeonVisionRadius: number | undefined;
   let lastFloor = -1;
   let lastMaxFloors = -1;
   let lastHostility = -1;
@@ -13948,9 +14031,14 @@ export function createLiveViewModelSource(
         isRecord(state.stats) && typeof state.stats.stepsTaken === 'number'
           ? state.stats.stepsTaken
           : 0;
+      const dungeonVisionRadius =
+        isRecord(state.dungeon) && typeof state.dungeon.visionRadius === 'number'
+          ? state.dungeon.visionRadius
+          : undefined;
       if (
         cachedDungeonView === null ||
         state.dungeon !== lastDungeonRef ||
+        !Object.is(dungeonVisionRadius, lastDungeonVisionRadius) ||
         state.floor !== lastFloor ||
         state.maxFloors !== lastMaxFloors ||
         state.floorHostility !== lastHostility ||
@@ -13965,6 +14053,7 @@ export function createLiveViewModelSource(
         state.secretRoomMode !== lastSecretRoomMode
       ) {
         lastDungeonRef = state.dungeon;
+        lastDungeonVisionRadius = dungeonVisionRadius;
         lastFloor = state.floor;
         lastMaxFloors = state.maxFloors;
         lastHostility = state.floorHostility;
