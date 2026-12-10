@@ -9966,8 +9966,10 @@ export class BattleVfxDirector {
         default: {
           // Fallback calligraphic dark-ink slash arc
           const fallbackTilt =
-            effect.strikeTiltOffsetRad !== undefined && Number.isFinite(effect.strikeTiltOffsetRad)
-              ? effect.strikeTiltOffsetRad
+            !calm &&
+            effect.strikeTiltOffsetRad !== undefined &&
+            Number.isFinite(effect.strikeTiltOffsetRad)
+              ? clamp(effect.strikeTiltOffsetRad, -Math.PI * 0.5, Math.PI * 0.5)
               : 0;
           ctx.save();
           try {
