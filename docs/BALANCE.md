@@ -1622,3 +1622,17 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=4000` 样本外 `50001`（`13d76a5a27abac5c`）：F1–3 **`29.3%`** / 5 层通关 **`19.6%`** / 均层 `4.31` / 均回合 `5.64` / 结契 `81.7%`（成功 `54.1%`） / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（全量 Balance Flags：1 条 `[dominant_species]` `炉烬兽 42.3%`、9 条 `[weak_species]` `碑印兽 -6.8pp` / `檐鸣兽 -7.2pp` / `烛烬兽 -7.0pp` / `淤蚀兽 -9.4pp` / `钟鸣兽 -6.4pp` / `漆印兽 -8.8pp` / `灰蚀兽 -6.4pp` / `钉印兽 -7.4pp` / `桑烬兽 -6.1pp`）；
    - `sim.ts N=8000` 大样本 `10001`（`4da5313cc86f8466`）：F1–3 **`29.7%`** / 5 层通关 **`20.3%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.5%`（成功 `53.4%`） / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（全量 Balance Flags：7 条 `[weak_species]` `苔蚀兽 -6.1pp` / `碑印兽 -6.1pp` / `檐鸣兽 -7.0pp` / `烛烬兽 -7.8pp` / `漆印兽 -6.4pp` / `链烬兽 -6.6pp` / `燧鸣兽 -6.2pp`）；
    - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（50% 图谱基准，`61e229b52dfe7b4f`）：F1–3 **`13.9%`** / 5 层通关 **`41.3%`** / 均层 `4.66` / 均回合 `5.55` / 结契 `79.8%`（成功 `53.0%`）。
+
+### 11.56 R61 独立只读五类深审（`bcb8ec6b`）标签矛盾与 7 类引擎封顶全披露 RED-FIRST 零扰动收口
+
+针对独立只读五类全量审计 `bcb8ec6b` 检出的 `2 P1 + 1 P2` 结构与文案缺陷，按 **RED-FIRST** 流程先在 `tests/data-validate.test.ts` 新增 `[R61 P1-1/P1-2/P2-1]` 复现测试并实证未修复前失败（`R61_RED_EXIT=1`），随后执行零数值扰动修复并转全绿（零改动全部数值、Boss 锁定物种/遗物与跨组测试锁）：
+
+1. **`[R61 P1-1]` 清除矛盾规范共鸣标签**：移除减过层回血遗物 `relic_dark_iron_bell`（玄铁古钟）的矛盾 `'sustain'` 标签（保留跨组锁定的 `'ember'`），移除纯防开场护盾遗物 `relic_jade_bi`（寒玉残璧）的矛盾 `'burst'` 标签（保留 `'sustain'`）。
+2. **`[R61 P1-2]` 补齐全部 7 类引擎硬上限与缓冲机制披露**：在 `src/data/relics.ts`、`src/data/unlocks.ts`、`docs/UNLOCKS.md` 与 `docs/CODEX.md`（`§9.5` 60 件总览 + `§10/§12/§14/§18/§20` 扩编表）同步补齐全部 6/6 `start_charge`（`4/4` 封顶）、6/6 正向 `bond_rate_bonus`（`+50%` 叠加封顶与最终 `5%–95%` 钳制）、6/6 `incoming_damage_mult` 减伤（`-75% / ×0.25` 叠加封顶）、4/4 负向 `hostility_delta`（`至多等效提高…` 与 `敌意最低降至 0，溢出减免转存缓冲可抵消后续结契失败激怒`，对齐 `src/sim/battle/hostilityRelief.ts`）、以及剩余 8/18 `weakness` 遗物（`「虚弱」上限 5 层`）的完整明示。
+3. **`[R61 P2-1]` 修正 `docs/CODEX.md §9.5` 章节引用笔误**：将错误引用的 `§15`（Batch 7A 遭遇表）修正为 `§14`（Batch 6B 遗物表），即 `§10、§12、§14、§18、§20`。
+4. **`[R61-R2]` 闭环独立只读严审 `6d59f621` 拦截项 + 3 项新增五类真问题（RED-FIRST `R61R2_RED_EXIT=1` → GREEN）**：
+   - 补齐 `docs/CODEX.md` `§10/§12/§14/§18` 剩余 5 行虚弱遗物（`relic_seal_signet`、`relic_ember_tassel`、`relic_chime_cord`、`relic_abyss_cord`、`relic_ember_cord`）核心增益列 `（5 层上限）` 披露，并在 `tests/data-validate.test.ts` `[R61-R2]` 对全 120 件遗物的全部 7 类封顶机制加装 `docs/CODEX.md` 逐行自动守卫；
+   - 修正 `docs/CODEX.md:193` 对 `ember` 层数上限的不实表述（明确区分被动 `+6%/层` 增伤按 `5` 层封顶 `+30%` vs 实际可叠至 `99` 层供引爆全量消耗，对齐 `statuses.ts`/`damage.ts`/`effects.ts`）；
+   - 于 `docs/PARITY.md §5` 透明披露实机 `hostilityRelief` 溢出减免缓冲 vs `tools/balance/sim.ts` 零截断轻量近似边界；
+   - 为全池仅有的 3 个无耗零蓄能主动技（`ember_knead`、`ember_snuff`、`ember_boil_wave`）在 `src/data/skills.ts` 与 `docs/CODEX.md` 同步明示 `无耗（不蓄能）`。
+5. **全量验证零漂移**：`tsc=0`、`validate.ts PASS (84/180/120/96/150, 0/0)`、`parity --strict EXIT 0`（`493/493 16600d11f8f4c962` + `7/7 ZERO-DIFF 253a4a01b3122e4e`）、`boss-bench.ts`（默认 `3315ea40` / `--synergy` `e26074af`，`300` 战零漂移）、`live-sim-bench.ts`（`N=200` `36a22d4a`、`N=1000` `2db500f6`）以及全部 6 组 `sim.ts` 哈希（`be6de5e6fd45145c` / `cbf1b2dad291d834` / `1a109861ed67f957` / `13d76a5a27abac5c` / `4da5313cc86f8466` / `61e229b52dfe7b4f`）均 **100% 字节一致零漂移**。

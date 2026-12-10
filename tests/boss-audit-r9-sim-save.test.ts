@@ -728,7 +728,7 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     expect(s.phase).toBe('explore');
   }, 20_000);
 
-  it('3.3: collapses surviving escort shields to 0 and applies vulnerable >= 2 at turn end once the boss is defeated (events: [])', () => {
+  it('3.3: collapses surviving escort shields to 0 and applies vulnerable >= 2 at turn end once the boss is defeated with shield_broken & status_applied events', () => {
     // Unit verification of advanceBossTurnEnd boss-defeated escort shield collapse
     const f5Entry = CONTENT_PACK.encounters.find(
       (enc) => enc.encounterId === 'enc_f5_elite_warden_brazier',
@@ -766,7 +766,16 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
       enemies: deepFreeze([deadBoss, shieldedEscort, highVulnEscort, deadEscort]),
       battleTurn: 11,
     });
-    expect(res.events).toEqual([]);
+    expect(res.events).toEqual([
+      { type: 'shield_broken', targetUid: shieldedEscort.uid },
+      {
+        type: 'status_applied',
+        targetUid: shieldedEscort.uid,
+        statusId: STATUS_VULNERABLE,
+        stacks: 2,
+      },
+      { type: 'shield_broken', targetUid: highVulnEscort.uid },
+    ]);
     expect(res.enemies[1]!.shield).toBe(0);
     expect(getStatusStacks(res.enemies[1]!, STATUS_VULNERABLE)).toBe(2);
     expect(res.enemies[2]!.shield).toBe(0);

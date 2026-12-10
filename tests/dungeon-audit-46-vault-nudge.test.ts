@@ -465,8 +465,10 @@ describe('[WORLD-AUD-4.6][P1] Compact 2F Vault Nudge alertRank Priority & hasPos
       const gridWidth = 14;
       const gridHeight = 14;
       const distFromVault = new Int32Array(gridWidth * gridHeight).fill(-1);
+      distFromVault[vault.pos.y * gridWidth + vault.pos.x] = 0;
       const extPos: Point = { x: 1, y: 7 }; // manhattan = 6 <= 9, inside extGuardRoom
       distFromVault[extPos.y * gridWidth + extPos.x] = 6;
+      distFromVault[3 * gridWidth + 8] = 9; // inRadiusInRoom at { x: 8, y: 3 }
 
       const ctx: DownstreamVaultGuardContext = {
         vault,

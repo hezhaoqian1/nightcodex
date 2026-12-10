@@ -296,7 +296,8 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       const rec1280 = createMockCanvas();
       drawBossEntranceWarning(rec1280.ctx, arch, 0.5, false, 1280, 720);
       expect(rec1280.minY).toBeGreaterThanOrEqual(324);
-      expect(rec1280.maxY).toBeLessThanOrEqual(388);
+      // Strictly above drawTargetLockPill (actual pillY = 397 at 1280x720) & binding dock (Y >= 424)
+      expect(rec1280.maxY).toBeLessThanOrEqual(396);
       assertArtCompliance(rec1280);
 
       const rec1024 = createMockCanvas();

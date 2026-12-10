@@ -428,6 +428,30 @@ describe('[WORLD-AUD-4.7][P2] Close validator.ts Turn-0 fairness blind spots', (
       expect(
         validateDungeonFloor(triggered, { requireTrapSafeVaultGuard: true }).ok,
       ).toBe(true);
+
+      // [WORLD-AUD-4.13][P1]: When validating profiled floors (`requireBossHall: true`),
+      // `requireTrapSafeVaultGuard` MUST default to `true` (matching runtime `alertEncountersNear`
+      // default `avoidTraps = true`) so trap-sealed 0-alert freebie Vaults never slip through
+      // unless callers explicitly opt out with `requireTrapSafeVaultGuard: false`.
+      const profiledTrapBlockedRes = validateDungeonFloor(legacyFloor, {
+        requireBossHall: true,
+      });
+      expect(profiledTrapBlockedRes.ok).toBe(false);
+      expect(
+        profiledTrapBlockedRes.errors.some((e) => e.toLowerCase().includes('vault')),
+        `Expected trap-blocked Vault error by default under requireBossHall: true, got: ${profiledTrapBlockedRes.errors.join(' | ')}`,
+      ).toBe(true);
+
+      // Explicit opt-out (`requireTrapSafeVaultGuard: false`) suppresses the trap-safe Vault error
+      // (while preserving other boss-hall checks).
+      const optOutRes = validateDungeonFloor(legacyFloor, {
+        requireBossHall: true,
+        requireTrapSafeVaultGuard: false,
+      });
+      expect(
+        optOutRes.errors.some((e) => e.toLowerCase().includes('vault')),
+        `Explicit requireTrapSafeVaultGuard: false must not report trap-blocked Vault error, got: ${optOutRes.errors.join(' | ')}`,
+      ).toBe(false);
     });
   });
 
