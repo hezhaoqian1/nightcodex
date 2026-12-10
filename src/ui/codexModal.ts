@@ -373,6 +373,80 @@ function safeInt(value: number, min = 0, fallback = min): number {
   return Math.max(min, Math.round(value));
 }
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = Object.freeze({ preventScroll: true });
+
+interface FocusableLike {
+  focus?: (options?: FocusOptions) => void;
+  readonly isConnected?: boolean;
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
+}
+
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
+    return false;
+  }
+  return (
+    (document.body != null && value === document.body) ||
+    (document.documentElement != null && value === document.documentElement)
+  );
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (!isFocusableLike(target) || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 let nextCodexInstanceId = 1;
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
@@ -381,7 +455,7 @@ function getFocusableElements(root: HTMLElement): HTMLElement[] {
   );
   const result: HTMLElement[] = [];
   for (const el of nodes) {
-    if (!el.hidden && el.getClientRects().length > 0) {
+    if (!el.hidden && (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0)) {
       result.push(el);
     }
   }
@@ -456,7 +530,7 @@ export function mountCodexModal(
   let weaknessOnly = false;
   let searchQuery = '';
   let selectedSpeciesId: string | null = null;
-  let previouslyFocused: HTMLElement | null = null;
+  let previouslyFocused: FocusableLike | null = null;
   let undiscoveredCollapsed = false;
   let renderedCardButtons: HTMLButtonElement[] = [];
   interface CachedCardGeometry {
@@ -1638,10 +1712,11 @@ export function mountCodexModal(
       }
     }
 
+    const activeEl: unknown =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     const activeCardSpeciesId =
-      document.activeElement instanceof HTMLButtonElement &&
-      gridContainer.contains(document.activeElement)
-        ? (document.activeElement.dataset.speciesId ?? null)
+      activeEl !== null && isNodeInside(gridContainer, activeEl)
+        ? ((activeEl as { readonly dataset?: DOMStringMap }).dataset?.speciesId ?? null)
         : null;
 
     // Header telemetry
@@ -1887,7 +1962,7 @@ export function mountCodexModal(
       const cardToRefocus = renderedCardButtons.find(
         (card) => card.dataset.speciesId === activeCardSpeciesId,
       );
-      cardToRefocus?.focus();
+      focusElementSafely(cardToRefocus);
     }
 
     if (pendingPortraitQueue.length > 0) {
@@ -1962,7 +2037,7 @@ export function mountCodexModal(
     }
     setSearchQuery('');
     renderCodexView();
-    searchInput.focus();
+    focusElementSafely(searchInput);
     options?.onUiSound?.('focus');
   };
 
@@ -1988,10 +2063,10 @@ export function mountCodexModal(
     }
     renderCodexView();
     const replacementSkipBtn = detailPane.querySelector?.('button[data-skip-species-id]');
-    if (replacementSkipBtn instanceof HTMLButtonElement) {
-      replacementSkipBtn.focus();
+    if (isFocusableLike(replacementSkipBtn)) {
+      focusElementSafely(replacementSkipBtn);
     } else {
-      closeBtn.focus();
+      focusElementSafely(closeBtn);
     }
     options?.onUiSound?.('confirm');
   };
@@ -2010,7 +2085,7 @@ export function mountCodexModal(
       setSearchQuery('');
       renderCodexView();
       const focusTarget = renderedCardButtons[0] ?? searchInput;
-      focusTarget.focus();
+      focusElementSafely(focusTarget);
       options?.onUiSound?.('focus');
       return;
     }
@@ -2019,8 +2094,8 @@ export function mountCodexModal(
       undiscoveredCollapsed = !undiscoveredCollapsed;
       renderCodexView();
       const replacementToggle = gridContainer.querySelector?.('button[data-toggle-undiscovered]');
-      if (replacementToggle instanceof HTMLButtonElement) {
-        replacementToggle.focus();
+      if (isFocusableLike(replacementToggle)) {
+        focusElementSafely(replacementToggle);
       }
       options?.onUiSound?.('focus');
       return;
@@ -2216,16 +2291,19 @@ export function mountCodexModal(
       event.stopImmediatePropagation?.();
       const rawVal = typeof searchInput.value === 'string' ? searchInput.value : '';
       if (searchQuery.length > 0 || rawVal.length > 0) {
-        const prevActive = document.activeElement;
+        const prevActive: unknown =
+          typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
         setSearchQuery('');
         renderCodexView();
+        const prevHidden =
+          prevActive !== null &&
+          typeof prevActive === 'object' &&
+          (prevActive as { readonly hidden?: boolean }).hidden === true;
         if (
           prevActive === searchClearBtn ||
-          (prevActive instanceof Node &&
-            (!modal.contains(prevActive) ||
-              (prevActive instanceof HTMLElement && prevActive.hidden)))
+          (prevActive !== null && (!isNodeInside(modal, prevActive) || prevHidden))
         ) {
-          searchInput.focus();
+          focusElementSafely(searchInput);
         }
         options?.onUiSound?.('focus');
         return;
@@ -2247,7 +2325,7 @@ export function mountCodexModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      searchInput.focus();
+      focusElementSafely(searchInput);
       searchInput.select?.();
       return;
     }
@@ -2263,18 +2341,15 @@ export function mountCodexModal(
         event.key === 'End') &&
       renderedCardButtons.length > 0
     ) {
-      const activeEl = document.activeElement;
+      const activeEl: unknown =
+        typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       if (isEditableElement(activeEl) || isEditableElement(event.target)) {
         return;
       }
-      if (activeEl instanceof Node && detailPane.contains(activeEl)) {
+      if (isNodeInside(detailPane, activeEl)) {
         return;
       }
-      if (
-        (event.key === 'Home' || event.key === 'End') &&
-        activeEl instanceof Node &&
-        filterBar.contains(activeEl)
-      ) {
+      if ((event.key === 'Home' || event.key === 'End') && isNodeInside(filterBar, activeEl)) {
         return;
       }
       const curIdx = renderedCardButtons.findIndex(
@@ -2291,7 +2366,7 @@ export function mountCodexModal(
           syncSelectedCardInPlace();
           options?.onUiSound?.('focus');
         }
-        nextCard.focus?.();
+        focusElementSafely(nextCard);
         nextCard.scrollIntoView?.({ block: 'nearest' });
       }
       return;
@@ -2302,7 +2377,7 @@ export function mountCodexModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        modal.focus();
+        focusElementSafely(modal);
         return;
       }
       const first = focusables[0];
@@ -2310,14 +2385,15 @@ export function mountCodexModal(
       if (!first || !last) {
         return;
       }
-      const active = document.activeElement;
-      const insideModal = active instanceof Node && modal.contains(active);
+      const active: unknown =
+        typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      const insideModal = isNodeInside(modal, active);
       if (event.shiftKey) {
         if (!insideModal || active === first || active === modal) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          focusElementSafely(last);
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -2326,7 +2402,7 @@ export function mountCodexModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        focusElementSafely(first);
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -2423,6 +2499,23 @@ export function mountCodexModal(
     releaseClosedResources();
   }
 
+  function captureShouldRestoreFocusBeforeClose(): boolean {
+    if (typeof document === 'undefined') {
+      return true;
+    }
+    const active: unknown = document.activeElement ?? null;
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  }
+
+  function restoreFocus(shouldRestore: boolean): void {
+    const target = previouslyFocused;
+    previouslyFocused = null;
+    if (!shouldRestore || !isFocusableLike(target) || isDocumentRootElement(target)) {
+      return;
+    }
+    focusElementSafely(target);
+  }
+
   function open(codex: CodexView): void {
     if (destroyed) {
       return;
@@ -2434,8 +2527,14 @@ export function mountCodexModal(
     const codexChanged = pruned || nextSig !== lastCodexSignature;
     currentCodex = codex;
     if (wasClosed) {
+      const activeBeforeOpen: unknown =
+        typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       previouslyFocused =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        isFocusableLike(activeBeforeOpen) &&
+        !isDocumentRootElement(activeBeforeOpen) &&
+        !isNodeInside(backdrop, activeBeforeOpen)
+          ? activeBeforeOpen
+          : null;
       openState = true;
       backdrop.hidden = false;
       invalidateCardGeometryCache();
@@ -2447,10 +2546,11 @@ export function mountCodexModal(
       resumePendingRenderedPortraits();
       scheduleDetailScrollCue();
     }
-    const focusInsideModal =
-      document.activeElement instanceof Node && modal.contains(document.activeElement);
+    const activeAfterOpen: unknown =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const focusInsideModal = isNodeInside(modal, activeAfterOpen);
     if (wasClosed || !focusInsideModal) {
-      closeBtn.focus();
+      focusElementSafely(closeBtn);
     }
   }
 
@@ -2477,15 +2577,13 @@ export function mountCodexModal(
     if (destroyed || !openState) {
       return;
     }
+    const shouldRestore = captureShouldRestoreFocusBeforeClose();
     openState = false;
     invalidateCardGeometryCache();
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     backdrop.hidden = true;
-    if (previouslyFocused && previouslyFocused.isConnected) {
-      previouslyFocused.focus();
-    }
-    previouslyFocused = null;
+    restoreFocus(shouldRestore);
     scheduleClosedRelease();
     onClose?.();
   }
@@ -2498,10 +2596,11 @@ export function mountCodexModal(
     if (destroyed) {
       return;
     }
+    const wasOpen = openState;
+    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
     destroyed = true;
     openState = false;
     cancelClosedReleaseTimer();
-    previouslyFocused = null;
     currentCodex = null;
     filterBar.removeEventListener('click', onFilterClick);
     searchInput.removeEventListener('input', onSearchInput);
@@ -2529,6 +2628,11 @@ export function mountCodexModal(
     detailPane.replaceChildren();
     gridContainer.replaceChildren();
     backdrop.remove();
+    if (wasOpen) {
+      restoreFocus(shouldRestore);
+    } else {
+      previouslyFocused = null;
+    }
   }
 
   return { open, update, close, isOpen, destroy, releaseClosedCache };
