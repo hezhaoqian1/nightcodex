@@ -1260,6 +1260,144 @@ const MIN_PACT_BP_SAVE = 500;
 const MAX_PACT_BP_SAVE = 9500;
 const MAX_PACT_BONUS_BP_SAVE = 5000;
 
+function isValidIdRecord<T extends { readonly id: string }>(item: unknown): item is T {
+  if (item === null || item === undefined || typeof item !== 'object' || Array.isArray(item)) {
+    return false;
+  }
+  const id = (item as { readonly id?: unknown }).id;
+  return typeof id === 'string' && id.trim().length > 0;
+}
+
+function buildSafeIdSet<T extends { readonly id: string }>(
+  items: readonly T[] | undefined,
+): Set<string> {
+  const out = new Set<string>();
+  if (!Array.isArray(items)) {
+    return out;
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    if (!(i in items)) {
+      continue;
+    }
+    const item = items[i];
+    if (isValidIdRecord<T>(item)) {
+      out.add(item.id);
+    }
+  }
+  return out;
+}
+
+function buildSafeIdMap<T extends { readonly id: string }>(
+  items: readonly T[] | undefined,
+): Map<string, T> {
+  const out = new Map<string, T>();
+  if (!Array.isArray(items)) {
+    return out;
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    if (!(i in items)) {
+      continue;
+    }
+    const item = items[i];
+    if (isValidIdRecord<T>(item)) {
+      out.set(item.id, item);
+    }
+  }
+  return out;
+}
+
+function filterValidIdItems<T extends { readonly id: string }>(
+  items: readonly T[] | undefined,
+): readonly T[] {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+  const out: T[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (!(i in items)) {
+      continue;
+    }
+    const item = items[i];
+    if (isValidIdRecord<T>(item)) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function filterValidEncounterEntries(
+  items: readonly FloorEncounterEntry[] | undefined,
+): readonly FloorEncounterEntry[] {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+  const out: FloorEncounterEntry[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (!(i in items)) {
+      continue;
+    }
+    const item = items[i];
+    if (
+      item !== null &&
+      item !== undefined &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      typeof item.speciesId === 'string' &&
+      item.speciesId.trim().length > 0
+    ) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function isCustomContentPack(content: ContentPack | undefined): content is ContentPack {
+  return (
+    content !== undefined &&
+    content !== null &&
+    typeof content === 'object' &&
+    !Array.isArray(content) &&
+    content !== CONTENT_PACK
+  );
+}
+
+function sanitizeContentPackForStorage(content: ContentPack): ContentPack {
+  if (content === CONTENT_PACK) {
+    return CONTENT_PACK;
+  }
+  return {
+    ...content,
+    species: filterValidIdItems(content.species),
+    skills: filterValidIdItems(content.skills),
+    relics: filterValidIdItems(content.relics),
+    affixes: filterValidIdItems(content.affixes),
+    encounters: filterValidEncounterEntries(content.encounters),
+    ...(content.defaultStarterSpeciesIds !== undefined
+      ? {
+          defaultStarterSpeciesIds: Array.isArray(content.defaultStarterSpeciesIds)
+            ? content.defaultStarterSpeciesIds
+            : [],
+        }
+      : {}),
+    ...(content.difficulties !== undefined
+      ? { difficulties: filterValidIdItems(content.difficulties) }
+      : {}),
+    ...(content.unlockRules !== undefined
+      ? {
+          unlockRules: filterValidIdItems(content.unlockRules).filter(
+            (rule) =>
+              rule.condition !== null &&
+              rule.condition !== undefined &&
+              typeof rule.condition === 'object' &&
+              rule.reward !== null &&
+              rule.reward !== undefined &&
+              typeof rule.reward === 'object',
+          ),
+        }
+      : {}),
+  };
+}
+
 const KNOWN_SPECIES_BY_ID: ReadonlyMap<string, SpeciesDef> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp]),
 );
@@ -4164,6 +4302,9 @@ function deriveExpectedBattleRewardRelicIds(
 ): readonly string[] {
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of relicsList) {
+    if (!isValidIdRecord<RelicDef>(relic)) {
+      continue;
+    }
     const trimmed = relic.id.trim();
     if (trimmed.length === 0 || isUnsafeKey(trimmed) || heldRelicIds.has(trimmed)) {
       continue;
@@ -4491,19 +4632,21 @@ function isValidRunStateShape(
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
   }
-  const hasCustomContent =
-    options?.content !== undefined && options.content !== CONTENT_PACK;
+  const hasCustomContent = isCustomContentPack(options?.content);
+  const safeCustomContent = hasCustomContent
+    ? sanitizeContentPackForStorage(options!.content!)
+    : undefined;
   const effectiveSkillsById: ReadonlyMap<string, SkillDef> = hasCustomContent
-    ? new Map(options.content!.skills.map((s) => [s.id, s]))
+    ? buildSafeIdMap(options!.content!.skills)
     : KNOWN_SKILLS_BY_ID;
   const effectiveRelicsById: ReadonlyMap<string, RelicDef> = hasCustomContent
-    ? new Map(options.content!.relics.map((r) => [r.id, r]))
+    ? buildSafeIdMap(options!.content!.relics)
     : KNOWN_RELICS_BY_ID;
   const effectiveAffixesById: ReadonlyMap<string, AffixDef> = hasCustomContent
-    ? new Map(options.content!.affixes.map((a) => [a.id, a]))
+    ? buildSafeIdMap(options!.content!.affixes)
     : KNOWN_AFFIXES_BY_ID;
   const effectiveSpeciesById: ReadonlyMap<string, SpeciesDef> = hasCustomContent
-    ? new Map(options.content!.species.map((s) => [s.id, s]))
+    ? buildSafeIdMap(options!.content!.species)
     : KNOWN_SPECIES_BY_ID;
   const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined = hasCustomContent
     ? new Set(effectiveSpeciesById.keys())
@@ -4512,21 +4655,21 @@ function isValidRunStateShape(
     ? new Set(effectiveAffixesById.keys())
     : undefined;
   const effectiveEncounters: readonly FloorEncounterEntry[] = hasCustomContent
-    ? options.content!.encounters
+    ? safeCustomContent!.encounters
     : CONTENT_PACK.encounters;
   const effectiveNonStandardDifficultyIds: ReadonlySet<string> = hasCustomContent
     ? new Set(
-        resolvePackDifficulties(options.content!)
+        resolvePackDifficulties(safeCustomContent!)
           .map((d) => d.id)
           .filter((id) => id !== 'standard'),
       )
     : KNOWN_NON_STANDARD_DIFFICULTY_IDS;
   const effectiveRelicsList: readonly RelicDef[] = hasCustomContent
-    ? options.content!.relics
+    ? safeCustomContent!.relics
     : CONTENT_PACK.relics;
   const effectiveStartingRelicIds: ReadonlySet<string> = hasCustomContent
     ? new Set(
-        [...resolvePackUnlockRules(options.content!), ...DEFAULT_UNLOCK_RULES]
+        [...resolvePackUnlockRules(safeCustomContent!), ...DEFAULT_UNLOCK_RULES]
           .filter(
             (
               rule,
@@ -8845,16 +8988,16 @@ export function saveMetaProgress(
   if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
     return { ok: false, reason: 'invalid_meta_fields' };
   }
-  const pack = options?.content ?? CONTENT_PACK;
-  const hasCustomContent = options?.content !== undefined && options.content !== CONTENT_PACK;
+  const hasCustomContent = isCustomContentPack(options?.content);
+  const pack = hasCustomContent ? sanitizeContentPackForStorage(options!.content!) : CONTENT_PACK;
   const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined = hasCustomContent
-    ? new Set(pack.species.map((s) => s.id))
+    ? buildSafeIdSet(options!.content!.species)
     : undefined;
   const effectiveKnownAffixIds: ReadonlySet<string> = hasCustomContent
-    ? new Set(pack.affixes.map((a) => a.id))
+    ? buildSafeIdSet(options!.content!.affixes)
     : KNOWN_AFFIX_IDS;
   const effectiveKnownRelicIds: ReadonlySet<string> = hasCustomContent
-    ? new Set(pack.relics.map((r) => r.id))
+    ? buildSafeIdSet(options!.content!.relics)
     : KNOWN_RELIC_IDS;
 
   const unlockedRelicIds: string[] = [];
@@ -9145,24 +9288,25 @@ export function loadMetaSave(
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
 
-  const pack = options?.content ?? CONTENT_PACK;
+  const hasCustomContent = isCustomContentPack(options?.content);
+  const pack = hasCustomContent ? sanitizeContentPackForStorage(options!.content!) : CONTENT_PACK;
   const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined =
     options?.knownSpeciesIds !== undefined
       ? options.knownSpeciesIds
-      : options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.species.map((s) => s.id))
+      : hasCustomContent
+        ? buildSafeIdSet(options!.content!.species)
         : undefined;
   const effectiveKnownAffixIds: ReadonlySet<string> =
     options?.knownAffixIds !== undefined
       ? options.knownAffixIds
-      : options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.affixes.map((a) => a.id))
+      : hasCustomContent
+        ? buildSafeIdSet(options!.content!.affixes)
         : KNOWN_AFFIX_IDS;
   const effectiveKnownRelicIds: ReadonlySet<string> =
     options?.knownRelicIds !== undefined
       ? options.knownRelicIds
-      : options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.relics.map((r) => r.id))
+      : hasCustomContent
+        ? buildSafeIdSet(options!.content!.relics)
         : KNOWN_RELIC_IDS;
 
   const savedAt = parsed['savedAt'];
@@ -9427,21 +9571,24 @@ export function commitSettledRunToStorage(
   now?: () => number,
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): CommitSettledRunResult {
+  const safeContent = isCustomContentPack(content)
+    ? sanitizeContentPackForStorage(content)
+    : content;
   if (
     !isPlainRecord(terminalState) ||
     (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
   ) {
-    const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, content, options);
+    const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, safeContent, options);
     return {
       meta: normalizedPrevMeta,
       metaWrite: { ok: false, reason: 'invalid_phase' },
     };
   }
-  const settled = settleRunToMeta(prevMeta, terminalState, content, options);
-  let metaWrite = saveMetaProgress(settled, storage, now, { content });
+  const settled = settleRunToMeta(prevMeta, terminalState, safeContent, options);
+  let metaWrite = saveMetaProgress(settled, storage, now, { content: safeContent });
   if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error') {
     clearRunSave(storage);
-    metaWrite = saveMetaProgress(settled, storage, now, { content });
+    metaWrite = saveMetaProgress(settled, storage, now, { content: safeContent });
   } else if (metaWrite.ok) {
     clearRunSave(storage);
   }
@@ -9627,13 +9774,12 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
-    const hasCustomContent =
-      options?.content !== undefined && options.content !== CONTENT_PACK;
+    const hasCustomContent = isCustomContentPack(options?.content);
     const baselineAllowedRelicIds = hasCustomContent
-      ? new Set(options.content!.relics.map((r) => r.id))
+      ? buildSafeIdSet(options!.content!.relics)
       : KNOWN_RELIC_IDS;
     const baselineAllowedSpeciesIds = hasCustomContent
-      ? new Set(options.content!.species.map((s) => s.id))
+      ? buildSafeIdSet(options!.content!.species)
       : KNOWN_SPECIES_IDS;
     const cleanBaseline = sanitizeRunPreRunBaseline(
       options?.preRunBaseline,
@@ -9719,13 +9865,12 @@ export function loadRunSave(
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
   const rawBaselineHash = parsed['baselineHash'];
-  const hasCustomContent =
-    options?.content !== undefined && options.content !== CONTENT_PACK;
+  const hasCustomContent = isCustomContentPack(options?.content);
   const baselineAllowedRelicIds = hasCustomContent
-    ? new Set(options.content!.relics.map((r) => r.id))
+    ? buildSafeIdSet(options!.content!.relics)
     : KNOWN_RELIC_IDS;
   const baselineAllowedSpeciesIds = hasCustomContent
-    ? new Set(options.content!.species.map((s) => s.id))
+    ? buildSafeIdSet(options!.content!.species)
     : KNOWN_SPECIES_IDS;
   if (
     !isNonNegSafeInt(savedAt) ||
@@ -9944,7 +10089,10 @@ export function mergeMetaFromRun(
     prev?.unlockedStartingRelicIds !== undefined ||
     prev?.unlockedDifficultyIds !== undefined ||
     prev?.unlockedRuleIds !== undefined;
-  const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, options?.content) : null;
+  const safeContent = isCustomContentPack(options?.content)
+    ? sanitizeContentPackForStorage(options!.content!)
+    : options?.content;
+  const evaluated = hasV2UnlockFields ? evaluateMetaProgress(mergedBase, safeContent) : null;
 
   return {
     ...mergedBase,
@@ -10025,9 +10173,12 @@ function isRunStateUnlockedByMeta(
   if (!hasNonStandardDifficulty && !hasStartingRelics) {
     return true;
   }
+  const safeContent = isCustomContentPack(content)
+    ? sanitizeContentPackForStorage(content)
+    : content;
   const baselineMeta =
-    metaResult.status === 'ok' ? metaResult.data : createDefaultMetaProgress(content);
-  const evaluated = evaluateMetaProgress(baselineMeta, content);
+    metaResult.status === 'ok' ? metaResult.data : createDefaultMetaProgress(safeContent);
+  const evaluated = evaluateMetaProgress(baselineMeta, safeContent);
   if (
     hasNonStandardDifficulty &&
     !evaluated.unlockedDifficultyIds.includes(state.difficultyId!)
@@ -10202,10 +10353,13 @@ export function importMetaBackupToStorage(
   storage?: StorageLike | null,
   options?: MetaBackupStorageImportOptions,
 ): MetaBackupStorageImportResult {
+  const safeContent = isCustomContentPack(options?.content)
+    ? sanitizeContentPackForStorage(options!.content!)
+    : options?.content;
   // Pre-validate backup code before touching storage at all
   const precheck = importMetaBackupCode(code, undefined, {
     mode: 'replace',
-    content: options?.content,
+    content: safeContent,
   });
   if (!precheck.ok) {
     return { ok: false, reason: precheck.reason };
@@ -10220,7 +10374,7 @@ export function importMetaBackupToStorage(
   let existingMeta: MetaProgress | undefined;
 
   if (mode === 'merge') {
-    const loadedExisting = loadMetaSave(target, { content: options?.content });
+    const loadedExisting = loadMetaSave(target, { content: safeContent });
     if (loadedExisting.status === 'ok') {
       existingMeta = loadedExisting.data;
     } else if (loadedExisting.status === 'empty') {
@@ -10234,19 +10388,19 @@ export function importMetaBackupToStorage(
 
   const imported = importMetaBackupCode(code, existingMeta, {
     mode,
-    content: options?.content,
+    content: safeContent,
   });
   if (!imported.ok) {
     return { ok: false, reason: imported.reason };
   }
 
-  const normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+  const normalized = normalizeValidatedMetaProgress(imported.meta, safeContent);
 
   // Authoritative final validator guard (same validator family as `loadMetaSave`):
   // guarantees a backup import can NEVER write an invalid `MetaProgress` into `localStorage`.
   if (
     !isValidMetaProgress(normalized, {
-      content: options?.content,
+      content: safeContent,
       allowSavePayloadWrapper: false,
     })
   ) {

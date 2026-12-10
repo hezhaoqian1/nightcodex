@@ -27,8 +27,13 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   RUN_STORAGE_KEY,
   SAVE_SCHEMA_VERSION,
+  createDefaultMetaProgress,
+  loadMetaSave,
   loadRunSave,
+  saveMetaProgress,
   saveRunState,
+  type MetaProgress,
+  type RunPreRunBaseline,
   type StorageLike,
 } from '../src/save/storage';
 import { ExploreScene } from '../src/scenes/ExploreScene';
@@ -41,7 +46,16 @@ import {
   resolveBossVictoryRewards,
   resolveEliteTrialVictoryRewards,
 } from '../src/sim/battle/combat';
-import { computeFleeHostilityDelta } from '../src/sim/battle/relics';
+import {
+  applyActiveRelicMaxHpMods,
+  applyBattleStartRelicAndAffixHooks,
+  applyRelicPickupMaxHpMod,
+  collectCreatureAffixOnHitOps,
+  computeFleeHostilityDelta,
+  computeRelicCombatProfile,
+  resolveAttackerRelicModifiers,
+  rollDeterministicAffixes,
+} from '../src/sim/battle/relics';
 import { isBossPhaseLockedForPact } from '../src/sim/boss/mechanics';
 import { BOSS_ARCHETYPE_REGISTRY } from '../src/sim/boss/registry';
 import {
@@ -3198,5 +3212,463 @@ describe('[R71] core audit fixes: custom ContentPack save validation + relic com
     }).not.toThrow();
     expect(shrineDirectRes?.relics.map((r) => r.id)).toEqual(['relic_fracture_mirror']);
     expect(shrineChoiceRes?.pendingShrineOffer?.relicIds).toEqual(['relic_fracture_mirror']);
+  });
+});
+
+// =============================================================================
+// [R71-#3][P1] Sparse / null / non-string-id custom ContentPack safety
+//   in src/sim/battle/relics.ts and src/save/storage.ts
+// =============================================================================
+
+describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in relics.ts and storage.ts', () => {
+  function withMalformedPrefix<T>(validItems: readonly T[]): readonly T[] {
+    const arr = new Array<T>(3 + validItems.length);
+    arr[0] = null as unknown as T;
+    // index 1 intentionally left as sparse hole
+    arr[2] = { id: 123 } as unknown as T;
+    for (let i = 0; i < validItems.length; i += 1) {
+      arr[3 + i] = validItems[i]!;
+    }
+    return arr;
+  }
+
+  function makeOnlyMalformedArray<T>(): readonly T[] {
+    const arr = new Array<T>(3);
+    arr[0] = null as unknown as T;
+    // index 1 intentionally left as sparse hole
+    arr[2] = { id: 123 } as unknown as T;
+    return arr;
+  }
+
+  it('[#3a][P1] relics.ts 4 core exported functions tolerate sparse/null/non-string-id relics & affixes and non-array effects without throwing TypeError', () => {
+    const validOffenseRelic: RelicDef = {
+      id: 'relic_r71_bug3_offense',
+      name: 'Audit Blade',
+      description: '+15% damage on hit.',
+      category: 'combat',
+      rarity: 'common',
+      synergyTags: ['burst'],
+      upsideSummary: '+15% damage',
+      downsideSummary: 'none',
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'add_damage_bp', value: 1500 },
+        },
+      ],
+    };
+    const validMaxHpRelic: RelicDef = {
+      id: 'relic_r71_bug3_maxhp',
+      name: 'Audit Vessel',
+      description: '+20% max HP.',
+      category: 'combat',
+      rarity: 'uncommon',
+      synergyTags: ['sustain'],
+      upsideSummary: '+20% max HP',
+      downsideSummary: 'none',
+      effects: [
+        {
+          hook: 'on_floor_enter',
+          op: { op: 'modify_max_hp_bp', value: 2000 },
+        },
+      ],
+    };
+    const brokenEffectsRelic: RelicDef = {
+      id: 'relic_r71_bug3_bad_effects',
+      name: 'Broken Effects Relic',
+      description: 'Malformed non-array effects.',
+      category: 'combat',
+      rarity: 'common',
+      synergyTags: [],
+      upsideSummary: 'none',
+      downsideSummary: 'none',
+      effects: null as unknown as RelicDef['effects'],
+    };
+    const validBondAndOnHitAffix: AffixDef = {
+      id: 'affix_r71_bug3_combo',
+      name: 'Audit Combo',
+      description: '+5% pact and +1 corrode on hit.',
+      rarity: 'common',
+      statMod: { pactBonusBp: 500 },
+      effects: [
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' },
+        },
+      ],
+    };
+
+    const malformedPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: withMalformedPrefix([validOffenseRelic, validMaxHpRelic, brokenEffectsRelic]),
+      affixes: withMalformedPrefix([validBondAndOnHitAffix]),
+    };
+
+    const nonArrayPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: null as unknown as ContentPack['relics'],
+      affixes: null as unknown as ContentPack['affixes'],
+    };
+
+    const run = createRun(71310, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const baseMember = run.party.members[0]!;
+    const partyWithAffix = {
+      ...run.party,
+      members: [{ ...baseMember, maxHp: 100, hp: 100, affixes: [validBondAndOnHitAffix.id] }],
+    };
+    const activeRelics: readonly RelicInstance[] = [
+      { id: validOffenseRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: validMaxHpRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: brokenEffectsRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ];
+
+    // 1. computeRelicCombatProfile
+    let profile: ReturnType<typeof computeRelicCombatProfile> | undefined;
+    expect(() => {
+      profile = computeRelicCombatProfile(activeRelics, partyWithAffix, malformedPack, true);
+    }).not.toThrow();
+    expect(profile?.hasActiveEffects).toBe(true);
+    expect(profile?.offenseBp).toBe(11500);
+    expect(profile?.pactBonusBp).toBe(500);
+    expect(() => computeRelicCombatProfile(activeRelics, partyWithAffix, nonArrayPack, true)).not.toThrow();
+
+    // 2. resolveAttackerRelicModifiers
+    let attackerMods: ReturnType<typeof resolveAttackerRelicModifiers> | undefined;
+    expect(() => {
+      attackerMods = resolveAttackerRelicModifiers(
+        activeRelics,
+        partyWithAffix.members[0],
+        'fire',
+        malformedPack,
+        undefined,
+        true,
+      );
+    }).not.toThrow();
+    expect(attackerMods?.offenseBp).toBe(11500);
+    expect(attackerMods?.onHitStatusOps).toHaveLength(1);
+    expect(attackerMods?.onHitStatusOps[0]?.statusId).toBe('corrode');
+    expect(() =>
+      resolveAttackerRelicModifiers(activeRelics, partyWithAffix.members[0], 'fire', nonArrayPack),
+    ).not.toThrow();
+
+    // 3. applyRelicPickupMaxHpMod
+    let boostedParty: ReturnType<typeof applyRelicPickupMaxHpMod> | undefined;
+    expect(() => {
+      boostedParty = applyRelicPickupMaxHpMod(partyWithAffix, validMaxHpRelic.id, malformedPack);
+    }).not.toThrow();
+    expect(boostedParty?.members[0]?.maxHp).toBe(120);
+    expect(() =>
+      applyRelicPickupMaxHpMod(partyWithAffix, brokenEffectsRelic.id, malformedPack),
+    ).not.toThrow();
+    expect(() =>
+      applyRelicPickupMaxHpMod(partyWithAffix, validMaxHpRelic.id, nonArrayPack),
+    ).not.toThrow();
+
+    // 4. applyActiveRelicMaxHpMods
+    let scaledMaxHp: number | undefined;
+    expect(() => {
+      scaledMaxHp = applyActiveRelicMaxHpMods(100, activeRelics, malformedPack);
+    }).not.toThrow();
+    expect(scaledMaxHp).toBe(120);
+    expect(applyActiveRelicMaxHpMods(100, activeRelics, nonArrayPack)).toBe(100);
+  });
+
+  it('[#3b][P1] relics.ts affix & battle-start exports (collectCreatureAffixOnHitOps, rollDeterministicAffixes, applyBattleStartRelicAndAffixHooks, computeFleeHostilityDelta) tolerate malformed ContentPack', () => {
+    const shieldAndHitAffix: AffixDef = {
+      id: 'affix_r71_bug3_shield_hit',
+      name: 'Audit Ward',
+      description: '+6 battle-start shield and +1 burn on hit.',
+      rarity: 'rare',
+      effects: [
+        {
+          hook: 'on_battle_start',
+          op: { op: 'add_shield', amount: 6, target: 'self' },
+        },
+        {
+          hook: 'on_hit',
+          op: { op: 'apply_status', statusId: 'burn', stacks: 1, duration: 2, target: 'enemy' },
+        },
+      ],
+    };
+    const evadeRelic: RelicDef = {
+      id: 'relic_r71_bug3_evade',
+      name: 'Audit Veil',
+      description: '-20% flee hostility.',
+      category: 'dungeon',
+      rarity: 'common',
+      synergyTags: ['bond'],
+      upsideSummary: '-20% flee hostility',
+      downsideSummary: 'none',
+      effects: [
+        {
+          hook: 'on_floor_enter',
+          op: { op: 'modify_evade_cost_bp', value: -2000 },
+        },
+      ],
+    };
+    const malformedPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: withMalformedPrefix([evadeRelic]),
+      affixes: withMalformedPrefix([shieldAndHitAffix]),
+    };
+    const nonArrayPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: null as unknown as ContentPack['relics'],
+      affixes: null as unknown as ContentPack['affixes'],
+    };
+
+    const battleRun = enterFirstNormalBattle(71311);
+    const partyWithAffix = {
+      ...battleRun.party,
+      members: battleRun.party.members.map((m, idx) =>
+        idx === 0 ? { ...m, shield: 0, affixes: [shieldAndHitAffix.id] } : m,
+      ),
+    };
+    const activeRelics: readonly RelicInstance[] = [
+      { id: evadeRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ];
+
+    // collectCreatureAffixOnHitOps
+    let ops: ReturnType<typeof collectCreatureAffixOnHitOps> | undefined;
+    expect(() => {
+      ops = collectCreatureAffixOnHitOps(partyWithAffix.members[0]!, malformedPack);
+    }).not.toThrow();
+    expect(ops).toHaveLength(1);
+    expect(ops?.[0]?.statusId).toBe('burn');
+    expect(collectCreatureAffixOnHitOps(partyWithAffix.members[0]!, nonArrayPack)).toEqual([]);
+
+    // rollDeterministicAffixes
+    let rolled: readonly string[] | undefined;
+    expect(() => {
+      rolled = rollDeterministicAffixes(malformedPack, () => 9999);
+    }).not.toThrow();
+    expect(rolled).toEqual([shieldAndHitAffix.id]);
+    expect(rollDeterministicAffixes(nonArrayPack, () => 9999)).toEqual([]);
+
+    // applyBattleStartRelicAndAffixHooks
+    const events: SimEvent[] = [];
+    let battleStartRes: ReturnType<typeof applyBattleStartRelicAndAffixHooks> | undefined;
+    expect(() => {
+      battleStartRes = applyBattleStartRelicAndAffixHooks({
+        party: partyWithAffix,
+        enemies: battleRun.battle!.enemies,
+        relics: activeRelics,
+        events,
+        content: malformedPack,
+      });
+    }).not.toThrow();
+    expect(battleStartRes?.party.members[0]?.shield).toBe(6);
+    expect(() =>
+      applyBattleStartRelicAndAffixHooks({
+        party: partyWithAffix,
+        enemies: battleRun.battle!.enemies,
+        relics: activeRelics,
+        events: [],
+        content: nonArrayPack,
+      }),
+    ).not.toThrow();
+
+    // computeFleeHostilityDelta
+    expect(computeFleeHostilityDelta(10, activeRelics, malformedPack)).toBe(8);
+    expect(computeFleeHostilityDelta(10, activeRelics, nonArrayPack)).toBe(10);
+  });
+
+  it('[#3c][P1] storage.ts saveMetaProgress and loadMetaSave survive malformed sparse/null/non-string-id options.content and preserve valid entries', () => {
+    const validSpecies = CONTENT_PACK.species.find((s) => s.id === 'echo_eave')!;
+    const validAffix = CONTENT_PACK.affixes[0]!;
+    const validRelic = CONTENT_PACK.relics[0]!;
+
+    const malformedMetaPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: withMalformedPrefix(CONTENT_PACK.species),
+      skills: withMalformedPrefix(CONTENT_PACK.skills),
+      relics: withMalformedPrefix(CONTENT_PACK.relics),
+      affixes: withMalformedPrefix(CONTENT_PACK.affixes),
+      ...(CONTENT_PACK.difficulties !== undefined
+        ? { difficulties: withMalformedPrefix(CONTENT_PACK.difficulties) }
+        : {}),
+      ...(CONTENT_PACK.unlockRules !== undefined
+        ? { unlockRules: withMalformedPrefix(CONTENT_PACK.unlockRules) }
+        : {}),
+    };
+
+    const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const metaToSave: MetaProgress = {
+      ...baseMeta,
+      unlockedRelicIds: [validRelic.id],
+      bestFloor: 2,
+      runsCompleted: 1,
+      runsAttempted: 1,
+      codex: {
+        ...baseMeta.codex,
+        pactedSpeciesCount: 1,
+        entries: {
+          [validSpecies.id]: {
+            speciesId: validSpecies.id,
+            seenCount: 2,
+            pactedCount: 1,
+            discoveredAffixes: [validAffix.id],
+          },
+        },
+      },
+    };
+
+    // 1. Pre-written valid meta save loaded via malformed options.content (directly exercises loadMetaSave)
+    const prewrittenStore = new MemoryStorage();
+    expect(saveMetaProgress(metaToSave, prewrittenStore, () => 1796101200000)).toEqual({ ok: true });
+    let loadedPrewritten: ReturnType<typeof loadMetaSave> | undefined;
+    expect(() => {
+      loadedPrewritten = loadMetaSave(prewrittenStore, { content: malformedMetaPack });
+    }).not.toThrow();
+    expect(loadedPrewritten?.status).toBe('ok');
+    if (loadedPrewritten?.status === 'ok') {
+      expect(loadedPrewritten.data.unlockedRelicIds).toEqual([validRelic.id]);
+      expect(loadedPrewritten.data.codex.entries[validSpecies.id]?.discoveredAffixes).toEqual([
+        validAffix.id,
+      ]);
+    }
+
+    // 2. saveMetaProgress + loadMetaSave round-trip with malformed options.content
+    const roundTripStore = new MemoryStorage();
+    let saveRes: ReturnType<typeof saveMetaProgress> | undefined;
+    expect(() => {
+      saveRes = saveMetaProgress(metaToSave, roundTripStore, () => 1796101200000, {
+        content: malformedMetaPack,
+      });
+    }).not.toThrow();
+    expect(saveRes).toEqual({ ok: true });
+
+    let loadedRoundTrip: ReturnType<typeof loadMetaSave> | undefined;
+    expect(() => {
+      loadedRoundTrip = loadMetaSave(roundTripStore, { content: malformedMetaPack });
+    }).not.toThrow();
+    expect(loadedRoundTrip?.status).toBe('ok');
+    if (loadedRoundTrip?.status === 'ok') {
+      expect(loadedRoundTrip.data.unlockedRelicIds).toEqual([validRelic.id]);
+      expect(loadedRoundTrip.data.codex.entries[validSpecies.id]?.pactedCount).toBe(1);
+    }
+
+    // 3. All-garbage pack (zero valid items) never throws TypeError
+    const garbageMetaPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: makeOnlyMalformedArray(),
+      affixes: makeOnlyMalformedArray(),
+      relics: makeOnlyMalformedArray(),
+      skills: makeOnlyMalformedArray(),
+    };
+    const garbageStore = new MemoryStorage();
+    expect(() =>
+      saveMetaProgress(metaToSave, garbageStore, () => 1796101200000, { content: garbageMetaPack }),
+    ).not.toThrow();
+    expect(() => loadMetaSave(prewrittenStore, { content: garbageMetaPack })).not.toThrow();
+  });
+
+  it('[#3d][P1] storage.ts isValidRunStateShape, saveRunState, and loadRunSave survive malformed sparse/null/non-string-id options.content', () => {
+    const malformedRunPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: withMalformedPrefix(CONTENT_PACK.species),
+      skills: withMalformedPrefix(CONTENT_PACK.skills),
+      relics: withMalformedPrefix(CONTENT_PACK.relics),
+      affixes: withMalformedPrefix(CONTENT_PACK.affixes),
+      encounters: withMalformedPrefix(CONTENT_PACK.encounters),
+      ...(CONTENT_PACK.difficulties !== undefined
+        ? { difficulties: withMalformedPrefix(CONTENT_PACK.difficulties) }
+        : {}),
+      ...(CONTENT_PACK.unlockRules !== undefined
+        ? { unlockRules: withMalformedPrefix(CONTENT_PACK.unlockRules) }
+        : {}),
+    };
+    const malformedSkillsAffixesOnlyPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: withMalformedPrefix(CONTENT_PACK.skills),
+      affixes: withMalformedPrefix(CONTENT_PACK.affixes),
+    };
+    const garbageRunPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: makeOnlyMalformedArray(),
+      skills: makeOnlyMalformedArray(),
+      relics: makeOnlyMalformedArray(),
+      affixes: makeOnlyMalformedArray(),
+      encounters: makeOnlyMalformedArray(),
+    };
+
+    const run = createRun(71312, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const validRelicId = CONTENT_PACK.relics[0]!.id;
+    const baseline: RunPreRunBaseline = {
+      bestFloor: 1,
+      unlockedRelicIds: [validRelicId],
+      unboundStarterIds: ['echo_eave'],
+    };
+
+    // 1. Pre-written valid run save loaded via malformedRunPack (hits loadRunSave L9725-9729 + isValidRunStateShape)
+    const prewrittenStore = new MemoryStorage();
+    expect(
+      saveRunState(run, prewrittenStore, () => 1796101200000, { preRunBaseline: baseline }),
+    ).toEqual({ ok: true });
+    let loadedFullMalformed: ReturnType<typeof loadRunSave> | undefined;
+    expect(() => {
+      loadedFullMalformed = loadRunSave(prewrittenStore, { content: malformedRunPack });
+    }).not.toThrow();
+    expect(loadedFullMalformed?.status).toBe('ok');
+    if (loadedFullMalformed?.status === 'ok') {
+      expect(loadedFullMalformed.data.preRunBaseline).toEqual(baseline);
+    }
+
+    // 2. Pre-written valid run save loaded via malformedSkillsAffixesOnlyPack (passes L9725-9729, hits isValidRunStateShape L4497-4507)
+    const prewrittenStore2 = new MemoryStorage();
+    expect(
+      saveRunState(run, prewrittenStore2, () => 1796101200000, { preRunBaseline: baseline }),
+    ).toEqual({ ok: true });
+    let loadedSkillsMalformed: ReturnType<typeof loadRunSave> | undefined;
+    expect(() => {
+      loadedSkillsMalformed = loadRunSave(prewrittenStore2, {
+        content: malformedSkillsAffixesOnlyPack,
+      });
+    }).not.toThrow();
+    expect(loadedSkillsMalformed?.status).toBe('ok');
+
+    // 3. saveRunState + loadRunSave round-trip with malformedRunPack (hits isValidRunStateShape + saveRunState L9633-9637 + loadRunSave)
+    const roundTripStore = new MemoryStorage();
+    let saveRunRes: ReturnType<typeof saveRunState> | undefined;
+    expect(() => {
+      saveRunRes = saveRunState(run, roundTripStore, () => 1796101200000, {
+        content: malformedRunPack,
+        preRunBaseline: baseline,
+      });
+    }).not.toThrow();
+    expect(saveRunRes).toEqual({ ok: true });
+
+    let loadRoundTripRes: ReturnType<typeof loadRunSave> | undefined;
+    expect(() => {
+      loadRoundTripRes = loadRunSave(roundTripStore, { content: malformedRunPack });
+    }).not.toThrow();
+    expect(loadRoundTripRes?.status).toBe('ok');
+    if (loadRoundTripRes?.status === 'ok') {
+      expect(loadRoundTripRes.data.preRunBaseline).toEqual(baseline);
+    }
+
+    // 4. All-garbage pack returns structured rejection without throwing TypeError
+    const garbageStore = new MemoryStorage();
+    let garbageSaveRes: ReturnType<typeof saveRunState> | undefined;
+    expect(() => {
+      garbageSaveRes = saveRunState(run, garbageStore, () => 1796101200000, {
+        content: garbageRunPack,
+      });
+    }).not.toThrow();
+    expect(garbageSaveRes).toEqual({ ok: false, reason: 'invalid_run_fields' });
+
+    const prewrittenForGarbage = new MemoryStorage();
+    expect(saveRunState(run, prewrittenForGarbage, () => 1796101200000)).toEqual({ ok: true });
+    let garbageLoadRes: ReturnType<typeof loadRunSave> | undefined;
+    expect(() => {
+      garbageLoadRes = loadRunSave(prewrittenForGarbage, { content: garbageRunPack });
+    }).not.toThrow();
+    expect(garbageLoadRes).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
   });
 });
