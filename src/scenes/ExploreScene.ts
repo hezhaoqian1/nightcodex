@@ -15868,8 +15868,10 @@ export class ExploreScene extends Phaser.Scene {
         const SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS = 260;
         const phaseDelayByEvIdx = new Map<number, number>();
         let phaseCeremonyCount = 0;
+        let firstPhaseVisualDelayMs = -1;
         let lastPhaseCeremonyDelayMs = -1;
         let shiftCeremonyCount = 0;
+        let firstShiftVisualDelayMs = -1;
         let lastShiftCeremonyDelayMs = -1;
         const findNearestPrecedingPhaseEntry = (
           beforeIdx: number,
@@ -15906,6 +15908,8 @@ export class ExploreScene extends Phaser.Scene {
                   ? Math.max(basePhaseDelayMs, lastPhaseCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS)
                   : basePhaseDelayMs;
               phaseDelayByEvIdx.set(evIdx, bossPhaseDelayMs);
+              if (firstPhaseVisualDelayMs < 0) firstPhaseVisualDelayMs = bossPhaseDelayMs;
+              const phaseVisualDelayMs = firstPhaseVisualDelayMs;
               lastPhaseCeremonyDelayMs = bossPhaseDelayMs;
               const phaseSeedSalt =
                 phaseCeremonyCount > 0 ? Math.imul(phaseCeremonyCount, 0x9e3779b9) : 0;
@@ -15923,7 +15927,7 @@ export class ExploreScene extends Phaser.Scene {
               const phaseAudioDelaySec =
                 bossPhaseDelayMs > 0 ? Math.min(0.85, bossPhaseDelayMs / 1000) : 0;
               this.scheduleBossCeremony(
-                bossPhaseDelayMs,
+                phaseVisualDelayMs,
                 () => {
                   this.bossStageDirector.triggerPhaseChange(phasePayload);
                 },
@@ -16163,6 +16167,7 @@ export class ExploreScene extends Phaser.Scene {
                 ultimateName: meta.ultimateName,
                 ultimateId: ev.ultimateId,
                 archetypeId: archId,
+                phase,
                 element: ev.element,
                 totalDamage: ev.totalDamage,
                 targetsHit: ev.targetsHit,
@@ -16264,6 +16269,8 @@ export class ExploreScene extends Phaser.Scene {
                 lastShiftCeremonyDelayMs >= 0 && baseShiftDelayMs <= lastShiftCeremonyDelayMs
                   ? lastShiftCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS
                   : baseShiftDelayMs;
+              if (firstShiftVisualDelayMs < 0) firstShiftVisualDelayMs = shiftDelayMs;
+              const shiftVisualDelayMs = firstShiftVisualDelayMs;
               lastShiftCeremonyDelayMs = shiftDelayMs;
               const shiftSeedSalt =
                 shiftCeremonyCount > 0 ? Math.imul(shiftCeremonyCount, 0x9e3779b9) : 0;
@@ -16277,24 +16284,35 @@ export class ExploreScene extends Phaser.Scene {
               const shiftToElem = isValidElementId(ev.toElement) ? ev.toElement : undefined;
               const shiftAudioDelaySec =
                 shiftDelayMs > 0 ? Math.min(0.85, shiftDelayMs / 1000) : 0;
+              const shiftRescheduleAudio = (nextDelaySec: number): void => {
+                this.audio?.playBossElementShiftSfx?.({
+                  ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
+                  delaySec: nextDelaySec,
+                });
+              };
+              const shiftAudioStaggeredPastVisual = shiftDelayMs > shiftVisualDelayMs;
               this.scheduleBossCeremony(
-                shiftDelayMs,
+                shiftVisualDelayMs,
                 () => {
                   this.bossStageDirector.triggerElementShift(shiftPayload);
                 },
-                shiftDelayMs > 0
+                shiftDelayMs > 0 && !shiftAudioStaggeredPastVisual
                   ? {
                       ...(!playedBossGong ? { audioCue: 'boss-gong' as const } : {}),
                       audioDelaySec: shiftAudioDelaySec,
-                      rescheduleAudio: (nextDelaySec) => {
-                        this.audio?.playBossElementShiftSfx?.({
-                          ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
-                          delaySec: nextDelaySec,
-                        });
-                      },
+                      rescheduleAudio: shiftRescheduleAudio,
                     }
                   : undefined,
               );
+              if (shiftAudioStaggeredPastVisual && shiftAudioDelaySec > 0) {
+                const playShiftGong = !playedBossGong;
+                this.scheduleDelayedBossAudio(shiftAudioDelaySec, (nextDelaySec) => {
+                  if (playShiftGong) {
+                    this.audio?.playCue?.('boss-gong', { delaySec: nextDelaySec });
+                  }
+                  shiftRescheduleAudio(nextDelaySec);
+                });
+              }
               if (!playedBossGong) {
                 if (shiftDelayMs > 0) {
                   this.audio?.playCue?.('boss-gong', {
