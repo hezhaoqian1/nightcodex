@@ -3015,4 +3015,162 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud.destroy();
     }
   });
+
+  it('R92-Play-1 (P1): [C] opens codex & silently closes mixer while focus is on mixer range sliders, and pointerdown on codex/motion/mute topbar buttons suppresses duplicate close click', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const onOpenCodex = vi.fn();
+    const onToggleMute = vi.fn();
+    const onToggleMotionMode = vi.fn();
+    const onCommitAudioPreferences = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onOpenCodex,
+      onToggleMotionMode,
+      onUiSound,
+      onCommitAudioPreferences,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const sliders = popover.findAll((el) => el.tagName === 'INPUT');
+      expect(sliders).toHaveLength(3);
+      const [masterSlider, sfxSlider, ambienceSlider] = sliders;
+
+      // 1. Open mixer (auto-focuses masterSlider <input type="range">) -> pressing [C] on each slider closes mixer silently and opens codex!
+      for (const slider of [masterSlider!, sfxSlider!, ambienceSlider!]) {
+        toggleBtn.dispatch('click');
+        expect(popover.hidden).toBe(false);
+        onUiSound.mockClear();
+        onOpenCodex.mockClear();
+        onCommitAudioPreferences.mockClear();
+
+        const ev = activeDom.dispatchWindowKey('c', { target: slider });
+        expect(ev.prevented).toBe(true);
+        expect(ev.stopped).toBe(true);
+        expect(ev.immediateStopped).toBe(true);
+        expect(popover.hidden).toBe(true);
+        expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+        expect(onOpenCodex).toHaveBeenCalledTimes(1);
+        expect(onCommitAudioPreferences).toHaveBeenCalledTimes(1);
+        expect(onUiSound).not.toHaveBeenCalled();
+      }
+
+      // 2. External <input type="text"> outside mixer MUST still block [C]
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onOpenCodex.mockClear();
+      const extInput = new FakeElement('input');
+      extInput.type = 'text';
+      activeDom.host.appendChild(extInput);
+      const extEv = activeDom.dispatchWindowKey('c', { target: extInput });
+      expect(extEv.prevented).toBe(false);
+      expect(popover.hidden).toBe(false);
+      expect(onOpenCodex).not.toHaveBeenCalled();
+
+      // 3. Another visible [role="dialog"] blocks [C] even when target is slider inside mixer
+      const modal = new FakeElement('div');
+      modal.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(modal);
+      const modalEv = activeDom.dispatchWindowKey('c', { target: masterSlider });
+      expect(modalEv.prevented).toBe(false);
+      expect(onOpenCodex).not.toHaveBeenCalled();
+      modal.hidden = true;
+
+      // 4. Clicking topbar codexBtn (or child span), motionBtn, or muteBtn while mixer is open:
+      //    pointerdown closes mixer SILENTLY (zero duplicate close-click sound before button click!)
+      const codexBtn = activeDom.host.findByClass('nc-codex-btn')!;
+      const codexChildSpan = codexBtn.children[0] ?? codexBtn;
+      const motionBtn = activeDom.host.findByClass('nc-motion-btn')!;
+      const topRightButtons = activeDom.host
+        .findAll((el) => el.tagName === 'BUTTON')
+        .filter((b) => b.className === 'nc-btn');
+      const muteBtn = topRightButtons[topRightButtons.length - 1]!;
+
+      // 4a. codexBtn child span mousedown -> click
+      onUiSound.mockClear();
+      onOpenCodex.mockClear();
+      onCommitAudioPreferences.mockClear();
+      activeDom.dispatchDocumentPointerDown(codexChildSpan);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+      expect(onCommitAudioPreferences).toHaveBeenCalledTimes(1);
+      codexBtn.dispatch('click');
+      expect(onOpenCodex).toHaveBeenCalledTimes(1);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // 4b. motionBtn mousedown -> click
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onToggleMotionMode.mockClear();
+      activeDom.dispatchDocumentPointerDown(motionBtn);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+      motionBtn.dispatch('click');
+      expect(onToggleMotionMode).toHaveBeenCalledTimes(1);
+
+      // 4c. muteBtn mousedown -> click
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      onToggleMute.mockClear();
+      activeDom.dispatchDocumentPointerDown(muteBtn);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+      muteBtn.dispatch('click');
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+      // 4d. Clicking empty outside space STILL plays single 'focus' close click
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      onUiSound.mockClear();
+      activeDom.dispatchDocumentPointerDown(activeDom.host);
+      expect(popover.hidden).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+    } finally {
+      hud.destroy();
+    }
+
+    // 5. isGlobalHotkeyBlocked('m' | 'c') yields both keys while mixer is open (without muting, closing mixer, or opening codex)
+    let blockKeys = true;
+    const onBlockedMute = vi.fn();
+    const onBlockedCodex = vi.fn();
+    const blockedHud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: onBlockedMute,
+      onOpenCodex: onBlockedCodex,
+      isGlobalHotkeyBlocked: () => blockKeys,
+    });
+    try {
+      blockedHud.update(createPreviewViewModelSource('dungeon').getSnapshot(), { isPreview: false });
+      const bToggle = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const bPopover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const bSlider = bPopover.findAll((el) => el.tagName === 'INPUT')[0]!;
+      bToggle.dispatch('click');
+      expect(bPopover.hidden).toBe(false);
+
+      const mEv = activeDom.dispatchWindowKey('m', { target: bSlider });
+      const cEv = activeDom.dispatchWindowKey('c', { target: bSlider });
+      expect(mEv.prevented).toBe(false);
+      expect(cEv.prevented).toBe(false);
+      expect(bPopover.hidden).toBe(false);
+      expect(onBlockedMute).not.toHaveBeenCalled();
+      expect(onBlockedCodex).not.toHaveBeenCalled();
+
+      blockKeys = false;
+      const mAllowed = activeDom.dispatchWindowKey('m', { target: bSlider });
+      expect(mAllowed.prevented).toBe(true);
+      expect(onBlockedMute).toHaveBeenCalledTimes(1);
+      const cAllowed = activeDom.dispatchWindowKey('c', { target: bSlider });
+      expect(cAllowed.prevented).toBe(true);
+      expect(bPopover.hidden).toBe(true);
+      expect(onBlockedCodex).toHaveBeenCalledTimes(1);
+    } finally {
+      blockedHud.destroy();
+    }
+  });
 });

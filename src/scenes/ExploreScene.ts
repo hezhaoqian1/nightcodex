@@ -8373,6 +8373,28 @@ export class ExploreScene extends Phaser.Scene {
         onCommitAudioPreferences: () => {
           this.flushPendingAudioPreferences();
         },
+        isGlobalHotkeyBlocked: (key) => {
+          if (this.isBattleEntranceInputLocked()) {
+            return true;
+          }
+          if (key === 'm') {
+            return this.isAnyModalOrPendingChoiceOpen();
+          }
+          return (
+            this.shrineOfferModal?.isOpen() === true ||
+            this.hasPendingRewardOffer() ||
+            this.sanctuaryModal?.isOpen() === true ||
+            this.hasPendingSanctuaryOffer() ||
+            this.vaultOfferModal?.isOpen() === true ||
+            this.hasPendingVaultOffer() ||
+            this.altarOfferModal?.isOpen() === true ||
+            this.hasPendingAltarOffer() ||
+            this.eliteTrialModal?.isOpen() === true ||
+            this.hasPendingEliteTrialOffer() ||
+            this.pactReplaceModal?.isOpen() === true ||
+            this.chronicleModal?.isOpen() === true
+          );
+        },
         onUiSound: (variant: 'focus' | 'confirm') => {
           this.unlockAudioIfNeeded();
           this.audio?.playCue?.('ui-click', { variant });

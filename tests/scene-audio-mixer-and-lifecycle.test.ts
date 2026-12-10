@@ -584,7 +584,7 @@ interface SceneInternals {
   stageDirty: boolean;
   usingDirectGameCanvas: boolean;
   pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null;
-  shrineOfferModal: { update: (offer: unknown) => void } | null;
+  shrineOfferModal: { update: (offer: unknown) => void; isOpen: () => boolean } | null;
   chronicleModal: { isOpen: () => boolean; close: () => void } | null;
   altarOfferModal: { isOpen: () => boolean } | null;
   codexModal: { isOpen: () => boolean; close: () => void } | null;
@@ -1883,7 +1883,7 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
       expect(scene.audio.isMuted()).toBe(false);
       const firstRelic = CONTENT_PACK.relics[0]!;
 
-      // 1. Direct ExploreScene.onKeyDown with pendingShrineOffer set on runState (before DOM modal mounts) -> yields via isAnyModalOrPendingChoiceOpen()
+      // 1. Real window KeyM with pendingShrineOffer set on runState BEFORE DOM modal mounts -> BOTH hud.ts and ExploreScene yield
       scene.runState = {
         ...scene.runState!,
         phase: 'explore',
@@ -1893,17 +1893,13 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
         },
       };
       expect(scene.shrineOfferModal).not.toBeNull();
-      scene.onKeyDown({
-        code: 'KeyM',
-        key: 'm',
-        repeat: false,
-        defaultPrevented: false,
-        preventDefault: () => {},
-      } as unknown as KeyboardEvent);
+      expect(scene.shrineOfferModal?.isOpen()).toBe(false);
+      env.fireWindowKey('KeyM', 'm');
       expect(scene.audio.isMuted()).toBe(false);
 
       // 2. Full window KeyM once refreshViewModel() opens shrineOfferModal -> BOTH hud.ts and ExploreScene yield
       scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(true);
       env.fireWindowKey('KeyM', 'm');
       expect(scene.audio.isMuted()).toBe(false);
 
@@ -1913,6 +1909,57 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
         pendingShrineOffer: null,
       };
       scene.refreshViewModel();
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R10 #1 (P1): real window KeyM during battleEntrance input lock skips entrance instead of muting via hud.ts', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(scene.audio.isMuted()).toBe(false);
+
+      const internals = scene as unknown as {
+        battleEntrance: {
+          isInputLocked: () => boolean;
+          isActive: () => boolean;
+          getSnapshot: () => { phase: string };
+          reset: () => void;
+          skip: () => void;
+        };
+        skipBattleEntrance: () => void;
+      };
+      let locked = true;
+      let skipCalls = 0;
+      internals.battleEntrance = {
+        isInputLocked: () => locked,
+        isActive: () => locked,
+        getSnapshot: () => ({ phase: locked ? 'intro' : 'done' }),
+        reset: () => {
+          locked = false;
+        },
+        skip: () => {
+          locked = false;
+        },
+      };
+      const origSkip = internals.skipBattleEntrance.bind(scene);
+      internals.skipBattleEntrance = () => {
+        skipCalls += 1;
+        locked = false;
+        origSkip();
+      };
+
+      // Dispatch real window KeyM while battleEntrance input is locked
+      env.fireWindowKey('KeyM', 'm');
+      expect(skipCalls).toBe(1);
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // Once entrance finishes, window KeyM toggles mute normally
       env.fireWindowKey('KeyM', 'm');
       expect(scene.audio.isMuted()).toBe(true);
     } finally {
