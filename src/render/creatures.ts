@@ -3442,19 +3442,7 @@ function buildCreatureAffixKey(
 
 let sharedFlashScratch: HTMLCanvasElement | null = null;
 
-/**
- * Releases all cached offscreen creature sprite bitmaps, gradient caches, and hit-flash scratch buffers on scene teardown.
- */
-export function disposeCreatureCaches(): void {
-  for (const entry of CREATURE_BITMAP_CACHE.values()) {
-    releaseOffscreenCanvas(entry.canvas);
-  }
-  CREATURE_BITMAP_CACHE.clear();
-  creatureCacheBytes = 0;
-  creatureCacheHits = 0;
-  creatureCacheMisses = 0;
-  creatureCacheAccessTick = 0;
-  gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+function releaseFlashScratch(): void {
   if (sharedFlashScratch !== null) {
     try {
       sharedFlashScratch.width = 0;
@@ -3468,6 +3456,22 @@ export function disposeCreatureCaches(): void {
     }
     sharedFlashScratch = null;
   }
+}
+
+/**
+ * Releases all cached offscreen creature sprite bitmaps, gradient caches, and hit-flash scratch buffers on scene teardown.
+ */
+export function disposeCreatureCaches(): void {
+  for (const entry of CREATURE_BITMAP_CACHE.values()) {
+    releaseOffscreenCanvas(entry.canvas);
+  }
+  CREATURE_BITMAP_CACHE.clear();
+  creatureCacheBytes = 0;
+  creatureCacheHits = 0;
+  creatureCacheMisses = 0;
+  creatureCacheAccessTick = 0;
+  gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+  releaseFlashScratch();
 }
 
 function renderCreatureLayers(
@@ -3544,17 +3548,48 @@ function tryDrawWithSourceAtopFlash(
     }
   }
 
-  const logicalDim = Math.max(2, Math.ceil((m.size * 1.08) / 2) * 2);
+  const rimPad = Math.ceil(Math.max(3, m.size * 0.05) + m.rimWidth * 1.15);
+  const logicalDim = Math.max(
+    2,
+    Math.ceil((m.size * 1.08) / 2) * 2,
+    (Math.ceil(m.size * 0.5) + rimPad) * 2,
+  );
   const pixelDim = Math.max(2, Math.ceil(logicalDim * scaleFactor));
 
   if (!sharedFlashScratch) {
-    sharedFlashScratch = document.createElement('canvas');
+    let created: HTMLCanvasElement | null = null;
+    try {
+      created = document.createElement('canvas');
+    } catch {
+      return false;
+    }
+    if (created == null || typeof created.getContext !== 'function') {
+      return false;
+    }
+    sharedFlashScratch = created;
   }
   const scratch = sharedFlashScratch;
+  if (typeof scratch.getContext !== 'function') {
+    releaseFlashScratch();
+    return false;
+  }
   // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
-  if (scratch.width < pixelDim || scratch.height < pixelDim) {
-    scratch.width = Math.max(scratch.width, pixelDim);
-    scratch.height = Math.max(scratch.height, pixelDim);
+  let clearW = pixelDim;
+  let clearH = pixelDim;
+  try {
+    const curW =
+      typeof scratch.width === 'number' && Number.isFinite(scratch.width) ? scratch.width : 0;
+    const curH =
+      typeof scratch.height === 'number' && Number.isFinite(scratch.height) ? scratch.height : 0;
+    if (curW < pixelDim || curH < pixelDim) {
+      scratch.width = Math.max(curW, pixelDim);
+      scratch.height = Math.max(curH, pixelDim);
+    }
+    clearW = Math.max(curW, pixelDim);
+    clearH = Math.max(curH, pixelDim);
+  } catch {
+    releaseFlashScratch();
+    return false;
   }
 
   let sCtx: CanvasRenderingContext2D | null = null;
@@ -3563,46 +3598,67 @@ function tryDrawWithSourceAtopFlash(
   } catch {
     sCtx = null;
   }
-  if (!sCtx || typeof sCtx.setTransform !== 'function') {
-    scratch.width = 0;
-    scratch.height = 0;
-    sharedFlashScratch = null;
+  if (
+    sCtx == null ||
+    typeof sCtx !== 'object' ||
+    typeof sCtx.save !== 'function' ||
+    typeof sCtx.restore !== 'function' ||
+    typeof sCtx.clearRect !== 'function' ||
+    typeof sCtx.fillRect !== 'function' ||
+    typeof sCtx.translate !== 'function' ||
+    typeof sCtx.setTransform !== 'function'
+  ) {
+    releaseFlashScratch();
     return false;
   }
 
-  sCtx.save();
   try {
-    sCtx.setTransform(1, 0, 0, 1, 0, 0);
-    sCtx.clearRect(0, 0, scratch.width, scratch.height);
-    sCtx.setTransform(scaleFactor, 0, 0, scaleFactor, 0, 0);
-    sCtx.translate(logicalDim / 2, logicalDim / 2);
-
-    renderCreatureLayers(sCtx, spec, genome, m, bodyScale, bodyOffsetY, basePass);
-
-    sCtx.globalCompositeOperation = 'source-atop';
     sCtx.save();
     try {
-      sCtx.globalAlpha *= m.flash;
-      sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
-      sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
+      sCtx.setTransform(1, 0, 0, 1, 0, 0);
+      sCtx.clearRect(0, 0, clearW, clearH);
+      sCtx.setTransform(scaleFactor, 0, 0, scaleFactor, 0, 0);
+      sCtx.translate(logicalDim / 2, logicalDim / 2);
+      sCtx.globalCompositeOperation = 'source-over';
+      sCtx.globalAlpha = 1;
+      safeSetLineDash(sCtx, DASH_EMPTY);
+
+      renderCreatureLayers(sCtx, spec, genome, m, bodyScale, bodyOffsetY, basePass);
+
+      sCtx.globalCompositeOperation = 'source-atop';
+      sCtx.save();
+      try {
+        sCtx.globalAlpha *= m.flash;
+        sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
+        sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
+      } finally {
+        sCtx.restore();
+      }
     } finally {
+      sCtx.globalCompositeOperation = 'source-over';
+      sCtx.globalAlpha = 1;
       sCtx.restore();
     }
-  } finally {
-    sCtx.restore();
+  } catch {
+    releaseFlashScratch();
+    return false;
   }
 
-  ctx.drawImage(
-    scratch,
-    0,
-    0,
-    pixelDim,
-    pixelDim,
-    -logicalDim / 2,
-    -logicalDim / 2,
-    logicalDim,
-    logicalDim,
-  );
+  try {
+    ctx.drawImage(
+      scratch,
+      0,
+      0,
+      pixelDim,
+      pixelDim,
+      -logicalDim / 2,
+      -logicalDim / 2,
+      logicalDim,
+      logicalDim,
+    );
+  } catch {
+    return false;
+  }
   return true;
 }
 
@@ -4011,7 +4067,15 @@ export function prewarmCreatureRenderer(
     }
   }
   const dim = Math.max(32, Math.ceil(minimalSize * 1.15));
-  const scratch = document.createElement('canvas');
+  let scratch: HTMLCanvasElement | null = null;
+  try {
+    scratch = document.createElement('canvas');
+  } catch {
+    return 0;
+  }
+  if (scratch == null || typeof scratch.getContext !== 'function') {
+    return 0;
+  }
   scratch.width = dim;
   scratch.height = dim;
 
@@ -4038,7 +4102,9 @@ export function prewarmCreatureRenderer(
       seen.add(key);
       const warmSpec =
         spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
-      ctx.clearRect(0, 0, dim, dim);
+      if (typeof ctx.clearRect === 'function') {
+        ctx.clearRect(0, 0, dim, dim);
+      }
       drawCreatureDirect(ctx, warmSpec, dim / 2, dim / 2, minimalSize, 0);
       warmed += 1;
     }
@@ -4047,8 +4113,16 @@ export function prewarmCreatureRenderer(
     if (ctx) {
       gradientCacheByCtx.delete(ctx);
     }
-    scratch.width = 0;
-    scratch.height = 0;
+    try {
+      scratch.width = 0;
+    } catch {
+      // Ignore cleanup errors on hostile canvas stubs.
+    }
+    try {
+      scratch.height = 0;
+    } catch {
+      // Ignore cleanup errors on hostile canvas stubs.
+    }
   }
   return warmed;
 }
