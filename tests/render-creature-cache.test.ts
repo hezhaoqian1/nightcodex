@@ -2807,4 +2807,166 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
       }
     }
   });
+
+  it('14. [A9B-4] latches tryDrawWithSourceAtopFlash circuit breaker and releases 0x0 scratch on throwing ctx.drawImage (<= 5 offscreen bakes across 15 frames), preserving transient recovery and mixed-failure accumulation', () => {
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const flashSpec: CreatureRenderSpec = {
+      speciesId: 'a9b_4_drawimage_flash',
+      clan: 'corrode',
+      element: 'water',
+      facing: 'right',
+      hitFlash: 0.8,
+    };
+
+    try {
+      // 1) Permanently throwing ctx.drawImage across 15 hitFlash frames:
+      //    must perform <= 5 offscreen bakes (no repeated double-rendering on frames 6..15),
+      //    release every failed scratch canvas to 0x0, and recover after disposeCreatureCaches().
+      disposeCreatureCaches();
+      let createCalls = 0;
+      let offscreenBakes = 0;
+      const createdScratches: Array<{ width: number; height: number }> = [];
+      const makeTrackedCreateElement = (returnNullCtx?: () => boolean) => () => {
+        createCalls += 1;
+        const scratchRec = createMockCanvas2D();
+        const rawScratch = scratchRec.ctx as unknown as Record<string, unknown>;
+        const origFillRect = rawScratch.fillRect as (x: number, y: number, w: number, h: number) => void;
+        rawScratch.fillRect = (x: number, y: number, w: number, h: number) => {
+          offscreenBakes += 1;
+          origFillRect(x, y, w, h);
+        };
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: (kind: string) => {
+            if (kind !== '2d') return null;
+            if (returnNullCtx?.()) return null;
+            return scratchRec.ctx;
+          },
+        };
+        createdScratches.push(canvas);
+        return canvas;
+      };
+
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: { createElement: makeTrackedCreateElement() },
+      });
+
+      for (let i = 0; i < 15; i += 1) {
+        const badDest = createMockCanvas2D({ throwOnDrawImage: true });
+        expect(() => drawCreature(badDest.ctx, flashSpec, 64, 64, 96, i * 0.1)).not.toThrow();
+        expect(badDest.drawImages).toHaveLength(0);
+        expect(badDest.paintOps.length).toBeGreaterThan(5);
+        expect(badDest.getSaveDepth()).toBe(0);
+      }
+
+      expect(offscreenBakes, 'throwing drawImage must latch at <= 5 offscreen bakes across 15 frames').toBeLessThanOrEqual(5);
+      expect(offscreenBakes, 'throwing drawImage should probe 5 times before latching').toBe(5);
+      expect(createCalls, 'latched drawImage must not allocate beyond 5 probes').toBe(5);
+      for (const c of createdScratches) {
+        expect(c.width, 'failed flash scratch width released to 0').toBe(0);
+        expect(c.height, 'failed flash scratch height released to 0').toBe(0);
+      }
+
+      // Healthy ctx while still latched: 0 extra allocations/bakes until disposeCreatureCaches()
+      const stillLatchedDest = createMockCanvas2D();
+      drawCreature(stillLatchedDest.ctx, flashSpec, 64, 64, 96, 1.6);
+      expect(stillLatchedDest.drawImages).toHaveLength(0);
+      expect(stillLatchedDest.paintOps.length).toBeGreaterThan(5);
+      expect(offscreenBakes).toBe(5);
+      expect(createCalls).toBe(5);
+
+      // disposeCreatureCaches() clears the latch and restores source-atop flash
+      disposeCreatureCaches();
+      const recoveredAfterDispose = createMockCanvas2D();
+      drawCreature(recoveredAfterDispose.ctx, flashSpec, 64, 64, 96, 1.7);
+      expect(recoveredAfterDispose.drawImages).toHaveLength(1);
+      expect(recoveredAfterDispose.getSaveDepth()).toBe(0);
+
+      // 2) 4 transient ctx.drawImage throws followed by healthy frame 5 recover and reset failure counter
+      disposeCreatureCaches();
+      createCalls = 0;
+      offscreenBakes = 0;
+      createdScratches.length = 0;
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: { createElement: makeTrackedCreateElement() },
+      });
+
+      for (let i = 0; i < 4; i += 1) {
+        const badDest = createMockCanvas2D({ throwOnDrawImage: true });
+        drawCreature(badDest.ctx, flashSpec, 64, 64, 96, i * 0.1);
+        expect(badDest.drawImages).toHaveLength(0);
+        expect(badDest.paintOps.length).toBeGreaterThan(5);
+      }
+      expect(offscreenBakes).toBe(4);
+      for (const c of createdScratches) {
+        expect(c.width).toBe(0);
+        expect(c.height).toBe(0);
+      }
+
+      const healthyFrame5 = createMockCanvas2D();
+      drawCreature(healthyFrame5.ctx, flashSpec, 64, 64, 96, 0.5);
+      expect(healthyFrame5.drawImages).toHaveLength(1);
+      expect(healthyFrame5.getSaveDepth()).toBe(0);
+
+      // Because frame 5 succeeded and reset the failure count, another 4 throwing frames + healthy frame 10 must also recover
+      for (let i = 0; i < 4; i += 1) {
+        const badDest = createMockCanvas2D({ throwOnDrawImage: true });
+        drawCreature(badDest.ctx, flashSpec, 64, 64, 96, 0.6 + i * 0.1);
+        expect(badDest.drawImages).toHaveLength(0);
+      }
+      const healthyFrame10 = createMockCanvas2D();
+      drawCreature(healthyFrame10.ctx, flashSpec, 64, 64, 96, 1.0);
+      expect(healthyFrame10.drawImages).toHaveLength(1);
+
+      // 3) Mixed consecutive failures (4 null getContext + 1 drawImage throw = 5) must latch
+      //    (proves resetFlashScratchInitFailures is NOT called before ctx.drawImage succeeds!)
+      disposeCreatureCaches();
+      createCalls = 0;
+      offscreenBakes = 0;
+      createdScratches.length = 0;
+      let forceNullCtx = true;
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: { createElement: makeTrackedCreateElement(() => forceNullCtx) },
+      });
+
+      for (let i = 0; i < 4; i += 1) {
+        drawCreature(createMockCanvas2D().ctx, flashSpec, 64, 64, 96, i * 0.1);
+      }
+      expect(createCalls).toBe(4);
+      expect(offscreenBakes).toBe(0);
+
+      // 5th consecutive failure: getContext succeeds and sCtx renders, then ctx.drawImage throws -> total 5 failures -> latched!
+      forceNullCtx = false;
+      const mixedThrowDest = createMockCanvas2D({ throwOnDrawImage: true });
+      drawCreature(mixedThrowDest.ctx, flashSpec, 64, 64, 96, 0.5);
+      expect(mixedThrowDest.drawImages).toHaveLength(0);
+      expect(createCalls).toBe(5);
+      expect(offscreenBakes).toBe(1);
+      for (const c of createdScratches) {
+        expect(c.width).toBe(0);
+        expect(c.height).toBe(0);
+      }
+
+      // 6th call with healthy ctx must see latch active (0 new allocations or bakes)
+      const afterMixedHealthy = createMockCanvas2D();
+      drawCreature(afterMixedHealthy.ctx, flashSpec, 64, 64, 96, 0.6);
+      expect(afterMixedHealthy.drawImages).toHaveLength(0);
+      expect(createCalls).toBe(5);
+      expect(offscreenBakes).toBe(1);
+    } finally {
+      disposeCreatureCaches();
+      if (prevDocDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
+  });
 });

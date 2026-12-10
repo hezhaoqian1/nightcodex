@@ -661,4 +661,86 @@ describe('Deep Audit e72b8f8a + FX-AUD-F6 — bossStage.ts measurePx & trimShard
       expect(activeRec.fillTexts.some((t) => t.includes('绝技倾泻 · 承伤 36'))).toBe(true);
     });
   });
+
+  describe('[A9B-5][P2] bossStage.ts triggerUltimateUnleashed caps delayMs when reducedStimulus is already enabled', () => {
+    it('caps delayMs to 280ms when setReducedStimulus(true) is called before triggerUltimateUnleashed (matching mid-delay order-independence)', () => {
+      for (const initMode of ['setter', 'constructor'] as const) {
+        const dir =
+          initMode === 'constructor'
+            ? new BossStageDirector({ reducedMotion: false, reducedStimulus: true })
+            : new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+        if (initMode === 'setter') {
+          dir.setReducedStimulus(true);
+        }
+
+        dir.triggerUltimateUnleashed({
+          archetypeId: 'f3_abyss',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 48,
+          targetsHit: 3,
+          delayMs: 650,
+        });
+
+        // Just before 280ms cap: banner remains hidden
+        const beforeRec = createBossMock();
+        dir.update(270);
+        dir.drawOverlay(beforeRec.ctx, VIEWPORT.width, VIEWPORT.height);
+        expect(
+          beforeRec.fillTexts.some((t) => t.includes('绝技倾泻')),
+          `${initMode}: unleash banner stays hidden before 280ms cap`,
+        ).toBe(false);
+
+        // Advance to 300ms (past 280ms cap; would still be hidden under 650ms): banner reveals!
+        const afterRec = createBossMock();
+        dir.update(30);
+        dir.drawOverlay(afterRec.ctx, VIEWPORT.width, VIEWPORT.height);
+        expect(
+          afterRec.fillTexts.some((t) => t.includes('绝技倾泻 · 承伤 48')),
+          `${initMode}: unleash banner reveals once update passes 280ms reducedStimulus cap`,
+        ).toBe(true);
+
+        const shake = dir.getShakeOffset();
+        expect(Math.abs(shake.x), `${initMode}: shake x capped <= 1`).toBeLessThanOrEqual(1);
+        expect(Math.abs(shake.y), `${initMode}: shake y capped <= 1`).toBeLessThanOrEqual(1);
+      }
+    });
+
+    it('preserves shorter delays (<= 280ms) under pre-existing reducedStimulus and keeps 0ms under reducedMotion', () => {
+      const shortDir = new BossStageDirector({ reducedMotion: false, reducedStimulus: true });
+      shortDir.triggerUltimateUnleashed({
+        archetypeId: 'f3_kiln',
+        ultimateId: 'kiln_inferno',
+        element: 'fire',
+        totalDamage: 40,
+        targetsHit: 2,
+        delayMs: 180,
+      });
+
+      const beforeRec = createBossMock();
+      shortDir.update(170);
+      shortDir.drawOverlay(beforeRec.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(beforeRec.fillTexts.some((t) => t.includes('绝技倾泻'))).toBe(false);
+
+      const afterRec = createBossMock();
+      shortDir.update(30); // total 200ms -> 20ms past 180ms
+      shortDir.drawOverlay(afterRec.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(afterRec.fillTexts.some((t) => t.includes('绝技倾泻 · 承伤 40'))).toBe(true);
+
+      // reducedMotion + reducedStimulus together still clamps initial delayMs to 0
+      const rmDir = new BossStageDirector({ reducedMotion: true, reducedStimulus: true });
+      rmDir.triggerUltimateUnleashed({
+        archetypeId: 'f3_abyss',
+        ultimateId: 'abyss_deluge',
+        element: 'water',
+        totalDamage: 36,
+        targetsHit: 3,
+        delayMs: 650,
+      });
+      rmDir.update(20);
+      const rmRec = createBossMock();
+      rmDir.drawOverlay(rmRec.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(rmRec.fillTexts.some((t) => t.includes('绝技倾泻 · 承伤 36'))).toBe(true);
+    });
+  });
 });
