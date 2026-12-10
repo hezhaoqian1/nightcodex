@@ -4,7 +4,9 @@ import type { RunState } from '../../src/sim/index';
 import {
   CANONICAL_MIN_60HZ,
   effectiveHzFromMedianMs,
+  isLowHzFramePacing,
   isLowHzMedianMs,
+  resolveEffectiveMeasuredHz,
   sleep,
   type BrowserErrorEvent,
   type CdpPage,
@@ -230,7 +232,8 @@ export interface BattleEntryValidationTarget {
   readonly runLabel: string;
   readonly motion: MotionPreset;
   readonly battleEntries: readonly BattleEntryMetric[];
-  readonly framePacing?: Pick<FramePacingSummary, 'medianMs'>;
+  readonly framePacing?: Pick<FramePacingSummary, 'medianMs'> &
+    Partial<Pick<FramePacingSummary, 'effectiveHz'>>;
   readonly screenshotsEnabled?: boolean;
 }
 
@@ -296,6 +299,7 @@ export interface PlaythroughSummary {
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
   readonly uiLayoutWarnings?: readonly UiLayoutWarning[];
+  readonly uiLayoutCheckpointsSampled?: readonly string[];
   readonly screenshotsEnabled: boolean;
   readonly screenshots: readonly string[];
 }
@@ -706,34 +710,37 @@ export function validateRunPerfBudget(
     );
   }
   const fp = run.framePacing;
+  const fpResolvedHz = resolveEffectiveMeasuredHz(fp);
   const fpUnmeasured =
     fp.totalFrames <= 0 ||
     !Number.isFinite(fp.medianMs) ||
     fp.medianMs <= 0 ||
     !Number.isFinite(fp.effectiveHz) ||
-    fp.effectiveHz <= 0;
+    fp.effectiveHz <= 0 ||
+    fpResolvedHz <= 0;
   if (fpUnmeasured) {
     errors.push(
       `${run.runLabel}: unmeasured frame pacing (frames=${fp.totalFrames}, medianMs=${fp.medianMs}ms, effectiveHz=${fp.effectiveHz}Hz)`,
     );
   } else {
-    const measuredLowHz = isLowHzMedianMs(fp.medianMs) || fp.effectiveHz < CANONICAL_MIN_60HZ;
+    const measuredLowHz = isLowHzFramePacing(fp);
     if (requireCanonical60Hz && measuredLowHz) {
       errors.push(
-        `${run.runLabel}: canonical 60Hz run degraded to ${fp.effectiveHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${fp.medianMs}ms)`,
+        `${run.runLabel}: canonical 60Hz run degraded to ${fpResolvedHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${fp.medianMs}ms)`,
       );
     }
-    const allowLowHzRelaxation = !requireCanonical60Hz && isLowHzMedianMs(fp.medianMs);
+    const allowLowHzRelaxation = !requireCanonical60Hz && measuredLowHz;
     if (allowLowHzRelaxation) {
-      const stallThresholdMs = Math.round(Math.max(50, fp.medianMs * 2.5) * 100) / 100;
-      if (fp.maxFrameMs > stallThresholdMs) {
+      const rawThresholdMs = Math.max(50, fp.medianMs * 2.5);
+      if (fp.maxFrameMs > rawThresholdMs) {
+        const stallThresholdMs = Math.round(rawThresholdMs * 100) / 100;
         errors.push(
-          `${run.runLabel}: gameplay maxFrameMs=${fp.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${fp.medianMs}ms)`,
+          `${run.runLabel}: gameplay maxFrameMs=${fp.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${fp.medianMs}ms, ${fpResolvedHz}Hz)`,
         );
       }
     } else if (fp.over50ms > 0) {
       errors.push(
-        `${run.runLabel}: had ${fp.over50ms} gameplay frame(s) > 50ms at ${fp.effectiveHz}Hz (max=${fp.maxFrameMs}ms)`,
+        `${run.runLabel}: had ${fp.over50ms} gameplay frame(s) > 50ms at ${fpResolvedHz}Hz (max=${fp.maxFrameMs}ms)`,
       );
     }
   }
@@ -745,43 +752,42 @@ export function validateRunPerfBudget(
     ];
     for (const [segName, seg] of segments) {
       const segLabel = `${run.runLabel}/${segName}`;
+      const segResolvedHz = resolveEffectiveMeasuredHz(seg);
       const unmeasured =
-        seg.frames <= 0 || !Number.isFinite(seg.effectiveHz) || seg.effectiveHz <= 0;
+        seg.frames <= 0 ||
+        !Number.isFinite(seg.medianMs) ||
+        seg.medianMs <= 0 ||
+        !Number.isFinite(seg.effectiveHz) ||
+        seg.effectiveHz <= 0 ||
+        segResolvedHz <= 0;
       if (unmeasured) {
         errors.push(
-          `${segLabel}: unmeasured reload segment (frames=${seg.frames}, effectiveHz=${seg.effectiveHz}Hz)`,
+          `${segLabel}: unmeasured reload segment (frames=${seg.frames}, medianMs=${seg.medianMs}ms, effectiveHz=${seg.effectiveHz}Hz)`,
         );
       }
       if (seg.gameplayLongTasks > 0) {
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
-        const segBelowCanonical =
-          seg.effectiveHz < CANONICAL_MIN_60HZ ||
-          (Number.isFinite(seg.medianMs) && seg.medianMs > 0 && isLowHzMedianMs(seg.medianMs));
+        const segBelowCanonical = isLowHzFramePacing(seg);
         if (requireCanonical60Hz && segBelowCanonical) {
           errors.push(
-            `${segLabel}: canonical 60Hz reload segment degraded to ${seg.effectiveHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${seg.medianMs}ms)`,
+            `${segLabel}: canonical 60Hz reload segment degraded to ${segResolvedHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${seg.medianMs}ms)`,
           );
         }
-        if (!segBelowCanonical || requireCanonical60Hz) {
-          if (seg.over50ms > 0) {
-            errors.push(
-              `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${seg.effectiveHz}Hz (max=${seg.maxFrameMs}ms)`,
-            );
-          }
-        } else {
-          const segMedian =
-            Number.isFinite(seg.medianMs) && seg.medianMs > 0
-              ? seg.medianMs
-              : 1000 / seg.effectiveHz;
-          const rawThresholdMs = Math.max(50, segMedian * 2.5);
+        const allowLowHzRelaxation = !requireCanonical60Hz && segBelowCanonical;
+        if (allowLowHzRelaxation) {
+          const rawThresholdMs = Math.max(50, seg.medianMs * 2.5);
           if (seg.maxFrameMs > rawThresholdMs) {
             const stallThresholdMs = Math.round(rawThresholdMs * 100) / 100;
             errors.push(
-              `${segLabel}: gameplay maxFrameMs=${seg.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${seg.medianMs}ms, ${seg.effectiveHz}Hz)`,
+              `${segLabel}: gameplay maxFrameMs=${seg.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${seg.medianMs}ms, ${segResolvedHz}Hz)`,
             );
           }
+        } else if (seg.over50ms > 0) {
+          errors.push(
+            `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${segResolvedHz}Hz (max=${seg.maxFrameMs}ms)`,
+          );
         }
       }
     }
@@ -829,7 +835,7 @@ export function validateBattleEntries(
     'os-reduced': 0,
     'ui-reduced': 0,
   };
-  const presetMedianSamples: Record<MotionPreset, number[]> = {
+  const presetHzSamples: Record<MotionPreset, number[]> = {
     normal: [],
     'os-reduced': [],
     'ui-reduced': [],
@@ -837,9 +843,16 @@ export function validateBattleEntries(
 
   for (const run of runs) {
     presentModes.add(run.motion);
-    const runMedianMs = run.framePacing?.medianMs ?? 0;
-    if (Number.isFinite(runMedianMs) && runMedianMs > 0) {
-      presetMedianSamples[run.motion].push(runMedianMs);
+    const rawRunMedianMs = run.framePacing?.medianMs;
+    const hasRunMedian =
+      typeof rawRunMedianMs === 'number' && Number.isFinite(rawRunMedianMs) && rawRunMedianMs > 0;
+    const runMedianMs = hasRunMedian ? rawRunMedianMs : 0;
+    const runEffectiveHz =
+      hasRunMedian && run.framePacing !== undefined
+        ? resolveEffectiveMeasuredHz(run.framePacing)
+        : 0;
+    if (runEffectiveHz > 0) {
+      presetHzSamples[run.motion].push(runEffectiveHz);
     }
 
     for (const entry of run.battleEntries) {
@@ -853,46 +866,85 @@ export function validateBattleEntries(
         hasPositiveEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
       const entryMedianMs = hasSegmentMedian
         ? entry.segmentMedianMs!
-        : runMedianMs > 0
+        : hasRunMedian
           ? runMedianMs
           : hasOwnEntryMedian
             ? entry.medianMs
             : 0;
+      const baselineMedianMs = hasSegmentMedian ? entry.segmentMedianMs! : runMedianMs;
+      const baselineReportedHz = hasSegmentMedian
+        ? entry.segmentEffectiveHz
+        : hasRunMedian
+          ? run.framePacing?.effectiveHz
+          : undefined;
+      const entryReportedHz = hasSegmentMedian
+        ? entry.segmentEffectiveHz
+        : hasRunMedian
+          ? run.framePacing?.effectiveHz
+          : hasOwnEntryMedian
+            ? entry.effectiveHz
+            : undefined;
+      const entryResolvedHz = resolveEffectiveMeasuredHz({
+        medianMs: entryMedianMs,
+        effectiveHz: entryReportedHz,
+      });
+      const ownReportedHz =
+        entry.effectiveHz !== undefined
+          ? entry.effectiveHz
+          : hasOwnEntryMedian &&
+              Number.isFinite(baselineMedianMs) &&
+              baselineMedianMs > 0 &&
+              entry.medianMs === baselineMedianMs
+            ? baselineReportedHz
+            : undefined;
+      const ownResolvedHz = hasOwnEntryMedian
+        ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: ownReportedHz })
+        : 0;
       if (entry.frameCount > 0 && (!hasPositiveEntryMedian || entryMedianMs <= 0)) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${entryMedianMs}ms)`,
         );
       }
-      // For stall thresholding, use the faster (stricter) of battle-entry median vs segment median
+      // For stall thresholding, use the faster (stricter) of battle-entry vs segment/run pacing
       // so a 60Hz battle stall (>50ms) can NEVER hide behind a later 24Hz segment degradation!
       const stallMedianMs =
         hasOwnEntryMedian && entryMedianMs > 0
           ? Math.min(entry.medianMs, entryMedianMs)
-          : hasOwnEntryMedian
-            ? entry.medianMs
-            : entryMedianMs;
-      const measuredLowHz = isLowHzMedianMs(entryMedianMs);
-      const measuredLowHzForStall = isLowHzMedianMs(stallMedianMs);
+          : entryMedianMs;
+      const measuredLowHz = isLowHzFramePacing({
+        medianMs: entryMedianMs,
+        effectiveHz: entryReportedHz,
+      });
+      const fastestStallHz = Math.max(ownResolvedHz, entryResolvedHz);
+      const measuredLowHzForStall = fastestStallHz > 0 && fastestStallHz < CANONICAL_MIN_60HZ;
       if (requireCanonical60Hz) {
-        const checkMedian = hasOwnEntryMedian ? Math.max(entry.medianMs, entryMedianMs) : entryMedianMs;
-        if (Number.isFinite(checkMedian) && checkMedian > 0 && isLowHzMedianMs(checkMedian)) {
+        const canonicalWorstHz =
+          ownResolvedHz > 0 && entryResolvedHz > 0
+            ? Math.min(ownResolvedHz, entryResolvedHz)
+            : ownResolvedHz > 0
+              ? ownResolvedHz
+              : entryResolvedHz;
+        if (canonicalWorstHz > 0 && canonicalWorstHz < CANONICAL_MIN_60HZ) {
+          const worstMedian = hasOwnEntryMedian ? Math.max(entry.medianMs, entryMedianMs) : entryMedianMs;
           errors.push(
-            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) canonical 60Hz degraded to ${effectiveHzFromMedianMs(checkMedian)}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${round2(checkMedian)}ms)`,
+            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) canonical 60Hz degraded to ${canonicalWorstHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${round2(worstMedian)}ms)`,
           );
         }
       }
       const isLowHz = !requireCanonical60Hz && measuredLowHz;
       const isLowHzForStall = !requireCanonical60Hz && measuredLowHzForStall;
-      if (Number.isFinite(entryMedianMs) && entryMedianMs > 0) {
-        presetMedianSamples[run.motion].push(entryMedianMs);
+      if (entryResolvedHz > 0) {
+        presetHzSamples[run.motion].push(entryResolvedHz);
       }
-      if (hasOwnEntryMedian) {
-        presetMedianSamples[run.motion].push(entry.medianMs);
+      if (ownResolvedHz > 0) {
+        presetHzSamples[run.motion].push(ownResolvedHz);
       }
-      const baselineMedianMs = hasSegmentMedian ? entry.segmentMedianMs! : runMedianMs;
       if (hasOwnEntryMedian && Number.isFinite(baselineMedianMs) && baselineMedianMs > 0) {
-        const ownHz = effectiveHzFromMedianMs(entry.medianMs);
-        const baselineHz = effectiveHzFromMedianMs(baselineMedianMs);
+        const ownHz = ownResolvedHz;
+        const baselineHz = resolveEffectiveMeasuredHz({
+          medianMs: baselineMedianMs,
+          effectiveHz: baselineReportedHz,
+        });
         if (ownHz > 0 && baselineHz > 0) {
           const maxPair = Math.max(ownHz, baselineHz);
           const minPair = Math.min(ownHz, baselineHz);
@@ -979,9 +1031,7 @@ export function validateBattleEntries(
       readonly hasLowHz: boolean;
       readonly hasHighHz: boolean;
     } | null => {
-      const samples = presetMedianSamples[preset].filter((v) => Number.isFinite(v) && v > 0.5);
-      if (samples.length === 0) return null;
-      const hzVals = samples.map((m) => effectiveHzFromMedianMs(m)).filter((hz) => hz > 0);
+      const hzVals = presetHzSamples[preset].filter((hz) => Number.isFinite(hz) && hz > 0);
       if (hzVals.length === 0) return null;
       return {
         minHz: Math.min(...hzVals),
@@ -1043,6 +1093,20 @@ export function validateBattleEntries(
       poolLabel: 'normal' | 'boss',
     ): void => {
       if (pool.normal.length === 0) {
+        if (presentModes.has('normal') && !isCooldownOnlyMode('normal')) {
+          const otherPoolCounts: string[] = [];
+          if (pool['ui-reduced'].length > 0) {
+            otherPoolCounts.push(`ui-reduced=${pool['ui-reduced'].length}`);
+          }
+          if (pool['os-reduced'].length > 0) {
+            otherPoolCounts.push(`os-reduced=${pool['os-reduced'].length}`);
+          }
+          if (otherPoolCounts.length > 0) {
+            errors.push(
+              `motion=both: normal had 0 comparable ${poolLabel} battle entries to compare against other motion presets (${otherPoolCounts.join(', ')})`,
+            );
+          }
+        }
         return;
       }
       const normalMean = mean(pool.normal);
@@ -1620,10 +1684,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       readonly sampleText: string;
     }
   >();
+  const uiLayoutCheckpointsSampled: string[] = [];
   const recordUiLayoutOverflows = (
     checkpoint: string,
     samples: readonly UiLayoutOverflowSample[] | undefined,
   ): void => {
+    uiLayoutCheckpointsSampled.push(checkpoint);
     if (!samples || samples.length === 0) {
       return;
     }
@@ -2456,6 +2522,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     ...(uiLayoutWarningMap.size > 0
       ? { uiLayoutWarnings: Array.from(uiLayoutWarningMap.values()) }
       : {}),
+    uiLayoutCheckpointsSampled,
     screenshotsEnabled: options.screenshotsDir !== null,
     screenshots,
   };

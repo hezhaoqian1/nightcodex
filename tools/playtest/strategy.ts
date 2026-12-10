@@ -3551,22 +3551,78 @@ export function decideExploreAction(
     }
   }
   const tideFirstStepGuard = surgeAvoidFirstSteps.size > 0 ? surgeAvoidFirstSteps : undefined;
+  const encounterSet = new Set<string>(unresolvedEncounters.map((e) => pointKey(e.pos)));
+  const armedTrapSet = new Set<string>();
+  if (state.trapMode === true && Array.isArray(dungeon.traps)) {
+    for (const trap of dungeon.traps) {
+      if (
+        trap != null &&
+        !trap.triggered &&
+        !trap.disarmed &&
+        trap.visible !== false &&
+        hasValidPoint(trap.pos)
+      ) {
+        armedTrapSet.add(pointKey(trap.pos));
+      }
+    }
+  }
 
   const moveStepFromPath = (pathDirs: readonly Direction[], reason: string): BotActionPlan => {
     const dir = pathDirs[0]!;
-    if (
-      stepsOnFloor < 120 &&
-      standingOnDryBeforeSurge &&
-      !adjacentEnemyThreat &&
-      tideFirstStepGuard !== undefined
-    ) {
+    if (stepsOnFloor < 120 && tideFirstStepGuard !== undefined) {
       const vec = DIR_VEC[dir];
-      if (tideFirstStepGuard.has(`${pos.x + vec.dx},${pos.y + vec.dy}`)) {
-        return {
-          keys: ['Space'],
-          simInput: { type: 'wait' },
-          reason: 'wait_4f_tide_surge',
-        };
+      const plannedNextX = pos.x + vec.dx;
+      const plannedNextY = pos.y + vec.dy;
+      const plannedNextKey = `${plannedNextX},${plannedNextY}`;
+      if (tideFirstStepGuard.has(plannedNextKey)) {
+        if (standingOnDryBeforeSurge && !adjacentEnemyThreat) {
+          return {
+            keys: ['Space'],
+            simInput: { type: 'wait' },
+            reason: 'wait_4f_tide_surge',
+          };
+        }
+        if (!standingOnDryBeforeSurge) {
+          let targetX = pos.x;
+          let targetY = pos.y;
+          for (const stepDir of pathDirs) {
+            const sv = DIR_VEC[stepDir];
+            targetX += sv.dx;
+            targetY += sv.dy;
+          }
+          let bestEscapeDir: Direction | null = null;
+          let bestTargetDist = Number.POSITIVE_INFINITY;
+          let bestNextDist = Number.POSITIVE_INFINITY;
+          for (const candDir of DIRECTIONS) {
+            const candVec = DIR_VEC[candDir];
+            const nx = pos.x + candVec.dx;
+            const ny = pos.y + candVec.dy;
+            if (!isWalkable(dungeon, nx, ny)) {
+              continue;
+            }
+            const nKey = `${nx},${ny}`;
+            if (tideFirstStepGuard.has(nKey) || armedTrapSet.has(nKey) || encounterSet.has(nKey)) {
+              continue;
+            }
+            const targetDist = Math.abs(nx - targetX) + Math.abs(ny - targetY);
+            const nextDist = Math.abs(nx - plannedNextX) + Math.abs(ny - plannedNextY);
+            if (
+              targetDist < bestTargetDist ||
+              (targetDist === bestTargetDist && nextDist < bestNextDist)
+            ) {
+              bestEscapeDir = candDir;
+              bestTargetDist = targetDist;
+              bestNextDist = nextDist;
+            }
+          }
+          if (bestEscapeDir !== null) {
+            return {
+              keys: [DIR_TO_KEY[bestEscapeDir]],
+              simInput: { type: 'move', dir: bestEscapeDir },
+              reason: 'escape_4f_tide_surge_to_dry',
+            };
+          }
+        }
       }
     }
     return {
