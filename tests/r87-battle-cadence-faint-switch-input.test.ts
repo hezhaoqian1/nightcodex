@@ -58,10 +58,13 @@ interface ExploreSceneR87Access {
   deferredBattleTurnAction: DeferredBattleTurnAction | null;
   lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null;
   lastDispatchedBattleActorUid: string | null;
+  lastDispatchedPactAttemptConsumed: boolean;
   selectedTargetIndex: number;
   hasManualTargetSelection: boolean;
   reducedMotion: boolean;
   codexModal: { isOpen(): boolean; close?(): void; destroy?(): void } | null;
+  getActiveLivingBattleActorUid(state?: RunState | null): string | null;
+  syncBattleTurnCadenceStateValidity(): void;
   onKeyDown(ev: KeyboardEvent): void;
   onKeyUp(ev: KeyboardEvent): void;
   handleWindowBlur(): void;
@@ -659,59 +662,225 @@ describe('R87 — Battle Cadence Faint Forced-Substitution & Party-Slot Switch I
     }
   });
 
-  it('clears lastDispatchedBattleActorUid alongside lastDispatchedBattleTurnAction on target change, Escape, blur, visibilitychange(hidden), modal open, and dispose()', () => {
+  it('clears lastDispatchedBattleActorUid & lastDispatchedPactAttemptConsumed alongside lastDispatchedBattleTurnAction on target change, cadence expiry, blur, visibilitychange(hidden), modal open, and dispose()', () => {
     installGlobals();
     const scene = new ExploreScene() as unknown as ExploreSceneR87Access;
     try {
       enterUnlockedBattle(scene);
       const ally0Uid = scene.runState!.party.members[0]!.uid;
 
-      // Target change clears both
+      // Target change clears all three
       scene.onKeyDown(makeKey('KeyJ'));
+      scene.lastDispatchedPactAttemptConsumed = true;
       expect(scene.lastDispatchedBattleActorUid).toBe(ally0Uid);
       scene.selectBattleTarget(1);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
       expect(scene.lastDispatchedBattleActorUid).toBeNull();
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
 
-      // Cadence expiry clears both
+      // Cadence expiry clears all three
       stepFrames(scene, 200, 20);
       scene.onKeyDown(makeKey('KeyJ'));
+      scene.lastDispatchedPactAttemptConsumed = true;
       expect(scene.lastDispatchedBattleActorUid).toBe(ally0Uid);
       stepFrames(scene, 200, 20);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
       expect(scene.lastDispatchedBattleActorUid).toBeNull();
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
 
-      // Blur clears both
+      // Blur clears all three
       scene.onKeyDown(makeKey('KeyJ'));
+      scene.lastDispatchedPactAttemptConsumed = true;
       expect(scene.lastDispatchedBattleActorUid).toBe(ally0Uid);
       scene.handleWindowBlur();
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
       expect(scene.lastDispatchedBattleActorUid).toBeNull();
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
 
-      // visibilitychange(hidden) clears both
+      // visibilitychange(hidden) clears all three
       scene.onKeyDown(makeKey('KeyJ'));
+      scene.lastDispatchedPactAttemptConsumed = true;
       expect(scene.lastDispatchedBattleActorUid).toBe(ally0Uid);
       fakeVisibilityState = 'hidden';
       scene.handleVisibilityChange();
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
       expect(scene.lastDispatchedBattleActorUid).toBeNull();
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
       fakeVisibilityState = 'visible';
 
-      // Modal open clears both on next tick
+      // Modal open clears all three on next tick
       scene.onKeyDown(makeKey('KeyJ'));
+      scene.lastDispatchedPactAttemptConsumed = true;
       expect(scene.lastDispatchedBattleActorUid).toBe(ally0Uid);
       scene.codexModal = { isOpen: () => true, close: () => {}, destroy: () => {} };
       stepFrames(scene, 40, 20);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
       expect(scene.lastDispatchedBattleActorUid).toBeNull();
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
       scene.codexModal = null;
 
-      // dispose() clears both
+      // dispose() clears all three
       scene.onKeyDown(makeKey('KeyJ'));
+      scene.lastDispatchedPactAttemptConsumed = true;
       expect(scene.lastDispatchedBattleActorUid).toBe(ally0Uid);
       scene.dispose();
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
       expect(scene.lastDispatchedBattleActorUid).toBeNull();
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R87-R1-P2-1/P2-2] handles Object.create stubs safely without throwing and fails closed when actor UID is null/missing', () => {
+    // P2-1: Object.create(ExploreScene.prototype) stub with undefined fields
+    const stub = Object.create(ExploreScene.prototype) as ExploreSceneR87Access;
+    expect(stub.getActiveLivingBattleActorUid()).toBeNull();
+    expect(
+      stub.getActiveLivingBattleActorUid({ phase: 'battle', battle: undefined } as unknown as RunState),
+    ).toBeNull();
+    expect(() => stub.syncBattleTurnCadenceStateValidity()).not.toThrow();
+
+    // P2-2: Fail-closed dedup when lastDispatchedBattleActorUid is null or current active unit has missing UID
+    installGlobals();
+    const scene = new ExploreScene() as unknown as ExploreSceneR87Access;
+    try {
+      enterUnlockedBattle(scene);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
+
+      // (a) Null lastDispatchedBattleActorUid fails closed -> duplicate [J] is STILL absorbed
+      scene.lastDispatchedBattleActorUid = null;
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      stepFrames(scene, 160, 20);
+      expect(scene.runState!.battle!.turn).toBe(2);
+
+      // (b) Missing/empty UID on active unit also fails closed -> duplicate [J] is STILL absorbed
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.runState!.battle!.turn).toBe(3);
+      const b = scene.runState!.battle!;
+      scene.runState = {
+        ...scene.runState!,
+        party: {
+          ...scene.runState!.party,
+          members: scene.runState!.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, uid: '' } : m,
+          ),
+        },
+        battle: b,
+      };
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      stepFrames(scene, 160, 20);
+      expect(scene.runState!.battle!.turn).toBe(3);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R87-R1-P2-3] absorbs duplicate [P] bounce after fast-ally failed pact + retaliation KO (0 burned 2nd attempt), while still queuing [P] when prior [P] was preempted before executing', () => {
+    installGlobals();
+    const scene = new ExploreScene() as unknown as ExploreSceneR87Access;
+    try {
+      // Part A: Fast Ally 0 executes [P] -> fails (pactAttempts 0 -> 1) -> enemy retaliation KOs Ally 0 -> Ally 1 substitutes.
+      // Duplicate [P] inside 180ms MUST still be absorbed so no 2nd scarce pact attempt is burned!
+      enterUnlockedBattle(scene, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        ally0Hp: 1,
+        ally0Spd: 40,
+        enemyAtk: 120,
+        enemySpd: 10,
+      });
+      const b0 = scene.runState!.battle!;
+      const foe0Uid = b0.enemies[0]!.uid;
+      scene.runState = {
+        ...scene.runState!,
+        floorHostility: 250,
+        battle: {
+          ...b0,
+          maxPactAttempts: 3,
+          pactAttempts: 0,
+          enemyShieldBroken: true,
+          brokenEnemyUids: [foe0Uid],
+          enemyAdvantageHits: 5,
+          enemyAdvantageHitsByUid: { [foe0Uid]: 3 },
+          enemies: b0.enemies.map((e, idx) =>
+            idx === 0
+              ? { ...e, hp: 300, maxHp: 300, shield: 0, weakness: 5, hostility: 100, atk: 120, spd: 10 }
+              : { ...e, hp: 0, maxHp: 300, shield: 0 },
+          ),
+        },
+      };
+      scene.selectedTargetIndex = 0;
+      scene.refreshViewModel();
+
+      scene.onKeyDown(makeKey('KeyP'));
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
+      expect(scene.runState!.party.activeIndex).toBe(1);
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(true);
+
+      // Accidental duplicate [P] at +60ms MUST be absorbed!
+      stepFrames(scene, 60, 20);
+      scene.onKeyDown(makeKey('KeyP'));
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      stepFrames(scene, 140, 20);
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
+
+      // Part B: Slow Ally 0 presses [P], but faster enemy KOs Ally 0 BEFORE [P] executes (pactAttempts stays 0) -> Ally 1 substitutes.
+      // Because prior [P] was preempted (lastDispatchedPactAttemptConsumed === false), pressing [P] at +60ms MUST queue & execute!
+      enterUnlockedBattle(scene, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        ally0Hp: 1,
+        ally0Spd: 5,
+        enemyAtk: 120,
+        enemySpd: 40,
+      });
+      const b1 = scene.runState!.battle!;
+      const foe1Uid = b1.enemies[0]!.uid;
+      scene.runState = {
+        ...scene.runState!,
+        floorHostility: 250,
+        battle: {
+          ...b1,
+          maxPactAttempts: 3,
+          pactAttempts: 0,
+          enemyShieldBroken: true,
+          brokenEnemyUids: [foe1Uid],
+          enemyAdvantageHits: 5,
+          enemyAdvantageHitsByUid: { [foe1Uid]: 3 },
+          enemies: b1.enemies.map((e, idx) =>
+            idx === 0
+              ? { ...e, hp: 300, maxHp: 300, shield: 0, weakness: 5, hostility: 100, atk: 120, spd: 40 }
+              : { ...e, hp: 0, maxHp: 300, shield: 0 },
+          ),
+        },
+      };
+      scene.selectedTargetIndex = 0;
+      scene.refreshViewModel();
+
+      scene.onKeyDown(makeKey('KeyP'));
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.runState!.battle!.pactAttempts).toBe(0);
+      expect(scene.runState!.party.activeIndex).toBe(1);
+      expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
+
+      // Pressing [P] at +60ms queues cleanly and executes at 180ms!
+      stepFrames(scene, 60, 20);
+      scene.onKeyDown(makeKey('KeyP'));
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'pact' });
+
+      stepFrames(scene, 120, 20);
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
     } finally {
       scene.dispose();
     }
