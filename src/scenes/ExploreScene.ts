@@ -8932,6 +8932,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             !this.isBaseCampBlocking() &&
             !this.codexModal?.isOpen() &&
+            !this.chronicleModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
             !this.hasPendingRewardOffer() &&
             !this.sanctuaryModal?.isOpen() &&
@@ -9060,13 +9061,23 @@ export class ExploreScene extends Phaser.Scene {
       this.settlementOverlay = mountSettlementOverlay(this.uiContainer, {
         onRestartRun: () => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.isBaseCampBlocking() && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.isBaseCampBlocking() &&
+            !this.codexModal?.isOpen() &&
+            !this.chronicleModal?.isOpen()
+          ) {
             this.handleRestartRequest();
           }
         },
         onReturnToBaseCamp: () => {
           this.unlockAudioIfNeeded();
-          if (!this.isPreview && !this.isBaseCampBlocking() && !this.codexModal?.isOpen()) {
+          if (
+            !this.isPreview &&
+            !this.isBaseCampBlocking() &&
+            !this.codexModal?.isOpen() &&
+            !this.chronicleModal?.isOpen()
+          ) {
             this.openBaseCampFromSettlement();
           }
         },
@@ -13742,7 +13753,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (pactReplaceOpen) {
+    if (pactReplaceOpen && !higherOverlayOpen) {
       if (
         isKeyC ||
         event.code === 'Digit0' ||

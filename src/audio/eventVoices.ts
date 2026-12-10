@@ -135,6 +135,12 @@ export interface BossSummonVoiceOptions {
   readonly gainScale?: number;
 }
 
+export interface SteleBrazierIgniteVoiceOptions {
+  readonly alertedEnemies?: boolean;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
 // =============================================================================
 // Musical Tuning & WuXing Spectral Profiles
 // =============================================================================
@@ -3151,6 +3157,182 @@ export function buildBossSummonVoice(
       output: summonLp,
     }),
   );
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 18. Stele Brazier Ignite (`buildSteleBrazierIgniteVoice`)
+// =============================================================================
+
+/**
+ * 残碑引雾灯 (2F Stele Mist-Brazier Ignition):
+ * Nocturnal Eastern stone-hearth ignition & mist-clearing jade-lantern chime for
+ * `stele_brazier_ignited` (~455ms quiet / ~473ms alerted, restrained headroom `<= 0.25`):
+ * - Quiet (`alertedEnemies: false`): soft cinder-flare bandpass noise burst
+ *   (`pinkNoiseBuffer` preferred, sweeping `1320 -> 520Hz`, ~160ms), warm stone-hearth
+ *   rising low-mid triangle bloom (`D3 146.83Hz -> A3 220Hz`), and mist-clearing
+ *   D-pentatonic jade-lantern chime (`D4 293.66Hz` + `A4 440Hz` + subtle `D5 587.33Hz` air).
+ * - Alerted (`alertedEnemies: true`): adds a brighter flame flare (`1520 -> 580Hz` BP & brighter
+ *   master LP), a low `A2` (`110Hz`) resonant patrol-tension pulse, and a minor-second-free dark
+ *   bronze warning shimmer (`E4 329.63Hz` + `E5 659.26Hz`) for immediate tactical contrast.
+ * - `reducedStimulus: true`: softens peak gain (`0.55x–0.70x`), lowers master LP (`< 0.8x`),
+ *   deeply trims upper `D5` and bronze warning overtones (`< 0.5x`), and attenuates cinder-flare
+ *   noise while preserving clear quiet-vs-alerted distinction.
+ */
+export function buildSteleBrazierIgniteVoice(
+  resources: ProceduralVoiceResources,
+  opts?: SteleBrazierIgniteVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const alertedEnemies = opts?.alertedEnemies === true;
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const brazierLp = createTrackedFilter(
+    ctx,
+    nodes,
+    'lowpass',
+    (alertedEnemies ? 2920 : 2550) * filterMul,
+    isCalm ? (alertedEnemies ? 0.82 : 0.78) : alertedEnemies ? 1.04 : 0.94,
+    t,
+  );
+  expRampParam(
+    brazierLp.frequency,
+    sanitizeFrequency((alertedEnemies ? 1420 : 1280) * filterMul, ctx.sampleRate),
+    t + (alertedEnemies ? 0.45 : 0.43),
+  );
+  brazierLp.connect(dest);
+
+  let maxEnd = t;
+
+  // Soft cinder-flare bandpass noise burst (pinkNoise preferred, 1320 -> 520Hz quiet / 1520 -> 580Hz alerted, ~160ms)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleFilteredNoiseLayer(resources, {
+      buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+      startSec: t,
+      filterType: 'bandpass',
+      bpStartHz: (alertedEnemies ? 1520 : 1320) * filterMul,
+      bpEndHz: (alertedEnemies ? 580 : 520) * filterMul,
+      q: isCalm ? (alertedEnemies ? 1.55 : 1.45) : alertedEnemies ? 2.05 : 1.85,
+      attackSec: (alertedEnemies ? 0.01 : 0.012) + atkPad,
+      decaySec: (alertedEnemies ? 0.148 : 0.142) * noiseDurMul,
+      peakGain: (alertedEnemies ? 0.058 : 0.052) * effGain * noiseGainMul * (isCalm ? 0.82 : 1.0),
+      output: brazierLp,
+    }),
+  );
+
+  // Warm stone-hearth rising low-mid triangle bloom (D3 146.83Hz -> A3 220Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.008,
+      freqHz: PENTA_D.D3,
+      endFreqHz: PENTA_D.A3,
+      freqRampSec: 0.24,
+      attackSec: 0.024 + atkPad,
+      decaySec: 0.34,
+      peakGain: (alertedEnemies ? 0.072 : 0.084) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  if (alertedEnemies) {
+    // Low A2 (110Hz) resonant bronze patrol-tension pulse
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.026,
+        freqHz: PENTA_A.A2,
+        endFreqHz: 106.5,
+        freqRampSec: 0.36,
+        attackSec: 0.024 + atkPad,
+        decaySec: 0.385,
+        peakGain: 0.068 * effGain,
+        output: brazierLp,
+      }),
+    );
+  }
+
+  // Mist-clearing D-pentatonic jade-lantern chime: D4 (293.66Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.048,
+      freqHz: PENTA_D.D4,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.35,
+      peakGain: (alertedEnemies ? 0.072 : 0.084) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  // Mist-clearing jade-lantern fifth: A4 (440Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.092,
+      freqHz: PENTA_D.A4,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.335,
+      peakGain: (alertedEnemies ? 0.078 : 0.092) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  // Subtle D5 (587.33Hz) mist-clearing air overtone (deeply trimmed in reducedStimulus)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.132,
+      freqHz: PENTA_D.D5,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.285,
+      peakGain: (alertedEnemies ? 0.034 : 0.044) * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+      output: brazierLp,
+    }),
+  );
+
+  if (alertedEnemies) {
+    // Dark bronze warning shimmer lower partial (E4 329.63Hz, minor-second-free)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.118,
+        freqHz: PENTA_A.E4,
+        endFreqHz: 326.0,
+        freqRampSec: 0.31,
+        attackSec: 0.018 + atkPad,
+        decaySec: 0.32,
+        peakGain: 0.044 * effGain * (isCalm ? 0.72 : 1.0),
+        output: brazierLp,
+      }),
+    );
+
+    // Eerie A-minor bronze warning upper partial (E5 659.26Hz, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.148,
+        freqHz: PENTA_A.E5,
+        endFreqHz: 651.0,
+        freqRampSec: 0.28,
+        attackSec: 0.016 + atkPad,
+        decaySec: 0.295,
+        peakGain: 0.034 * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
+        output: brazierLp,
+      }),
+    );
+  }
 
   return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
 }
