@@ -845,6 +845,49 @@ const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
 
 const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
 const MAX_STATUS_STACKS = 99;
+const MAX_RELIC_SCAN = 128;
+
+const RELIC_ENEMY_STATUS_BONUS_MAP: Readonly<
+  Record<string, { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }>
+> = Object.freeze({
+  relic_corrode_censer: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  relic_still_incense: Object.freeze({ statusId: 'corrode', stacks: 2 }),
+  relic_brine_jar: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  relic_seal_shackle: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  relic_seal_tablet: Object.freeze({ statusId: 'seal', stacks: 2 }),
+  relic_seal_scepter: Object.freeze({ statusId: 'seal', stacks: 3 }),
+  relic_bamboo_reed: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  relic_bone_flute: Object.freeze({ statusId: 'echo', stacks: 2 }),
+  relic_bronze_chimes: Object.freeze({ statusId: 'echo', stacks: 3 }),
+});
+
+function getMaxExpectedPassiveStatusStacks(
+  relics: unknown,
+  statusId: 'corrode' | 'seal' | 'echo',
+): number {
+  if (!Array.isArray(relics) || relics.length === 0) {
+    return 1;
+  }
+  const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
+  let bonus = 0;
+  for (let i = 0; i < scanLimit; i += 1) {
+    const r = relics[i];
+    if (!isPlainRecord(r) || r['active'] === false) {
+      continue;
+    }
+    const id = r['id'];
+    if (
+      typeof id === 'string' &&
+      Object.prototype.hasOwnProperty.call(RELIC_ENEMY_STATUS_BONUS_MAP, id)
+    ) {
+      const entry = RELIC_ENEMY_STATUS_BONUS_MAP[id];
+      if (entry !== undefined && entry.statusId === statusId) {
+        bonus += entry.stacks;
+      }
+    }
+  }
+  return Math.min(MAX_STATUS_STACKS, 1 + bonus);
+}
 
 const PASSIVE_ON_HIT_OR_EOT_CALM_SKILL_IDS: ReadonlySet<string> = new Set([
   'uni_tide_calm',
@@ -959,12 +1002,14 @@ function isCorrodeSeepPreAttackStatus(
   targetUid: string,
   allyUids: ReadonlySet<string>,
   appliedStacks = 1,
+  maxExpectedStacks = 1,
   prevEnemyCorrodeStacks?: ReadonlyMap<string, number>,
+  allowCappedActiveAttribution = false,
 ): boolean {
-  if (appliedStacks !== 1) {
+  if (appliedStacks < 1 || appliedStacks > maxExpectedStacks) {
     return false;
   }
-  if (prevEnemyCorrodeStacks !== undefined) {
+  if (allowCappedActiveAttribution && prevEnemyCorrodeStacks !== undefined) {
     const prevCorrode = prevEnemyCorrodeStacks.get(targetUid);
     if (prevCorrode !== undefined && prevCorrode + appliedStacks >= MAX_STATUS_STACKS) {
       return false;
@@ -983,7 +1028,8 @@ function isCorrodeSeepPreAttackStatus(
           : 0;
       if (
         nextEv.statusId !== 'corrode' ||
-        nextStacks !== 1 ||
+        nextStacks < 1 ||
+        nextStacks > maxExpectedStacks ||
         typeof nextEv.targetUid !== 'string' ||
         nextEv.targetUid.length === 0 ||
         allyUids.has(nextEv.targetUid) ||
@@ -1570,6 +1616,7 @@ export function observeRunStepForFunnel(
             typeof ev.stacks === 'number' && Number.isFinite(ev.stacks)
               ? Math.floor(ev.stacks)
               : 0;
+          const activeRelicsSource = safePrev !== null ? safePrev.relics : nextState.relics;
           if (
             ev.statusId === 'corrode' &&
             isCorrodeSeepPreAttackStatus(
@@ -1578,7 +1625,9 @@ export function observeRunStepForFunnel(
               ev.targetUid,
               getAllyUids(),
               appliedStacks,
+              getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'corrode'),
               getPrevEnemyCorrodeStacks(),
+              stepInput?.type === 'use_skill',
             )
           ) {
             inPostTurnQueuePhase = true;
@@ -1589,7 +1638,8 @@ export function observeRunStepForFunnel(
             let matchesNonAttackEotStatus = false;
             if (
               ev.statusId === 'seal' &&
-              appliedStacks === 1 &&
+              appliedStacks >= 1 &&
+              appliedStacks <= getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'seal') &&
               passiveSealReboundStatusMatches === 0 &&
               unitHasSkillId(eotStatusOwner, 'seal_rebound')
             ) {
@@ -1598,7 +1648,8 @@ export function observeRunStepForFunnel(
               hasAllyNonAttackEotPassiveEvent = true;
             } else if (
               ev.statusId === 'echo' &&
-              appliedStacks === 1 &&
+              appliedStacks >= 1 &&
+              appliedStacks <= getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'echo') &&
               passiveEchoXiaoLullStatusMatches === 0 &&
               unitHasSkillId(eotStatusOwner, 'echo_xiao_lull')
             ) {
@@ -2052,27 +2103,27 @@ export function observeRunStepForFunnel(
           const damageIncreasedInBattle =
             clampNonNegInt(nextStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT) >
             clampNonNegInt(prevStats?.damageDealt, 0, MAX_BOUNDED_FUNNEL_INT);
+          const prevActiveMember = getPrevActiveMember();
+          const nextMembers = getNextMembers();
+          const nextPrevActiveMember =
+            prevActiveUid !== undefined
+              ? findUnitByUid(nextMembers, prevActiveUid)
+              : prevActiveIndex >= 0 && prevActiveIndex < nextMembers.length
+                ? nextMembers[prevActiveIndex]
+                : undefined;
+          const prevCharge = readFiniteNonNegNumber(prevActiveMember, 'charge');
+          const nextCharge = readFiniteNonNegNumber(nextPrevActiveMember, 'charge');
+          const hasChargeSpend =
+            prevCharge !== null && nextCharge !== null && nextCharge < prevCharge;
+          const hasCooldownGain =
+            nextBattle !== null &&
+            prevActiveUid !== undefined &&
+            hasCooldownIncreaseForActor(
+              prevBattle?.skillCooldowns,
+              nextBattle.skillCooldowns,
+              prevActiveUid,
+            );
           if (otherAllyFaintedBeforePrevActive) {
-            const prevActiveMember = getPrevActiveMember();
-            const nextMembers = getNextMembers();
-            const nextPrevActiveMember =
-              prevActiveUid !== undefined
-                ? findUnitByUid(nextMembers, prevActiveUid)
-                : prevActiveIndex >= 0 && prevActiveIndex < nextMembers.length
-                  ? nextMembers[prevActiveIndex]
-                  : undefined;
-            const prevCharge = readFiniteNonNegNumber(prevActiveMember, 'charge');
-            const nextCharge = readFiniteNonNegNumber(nextPrevActiveMember, 'charge');
-            const hasChargeSpend =
-              prevCharge !== null && nextCharge !== null && nextCharge < prevCharge;
-            const hasCooldownGain =
-              nextBattle !== null &&
-              prevActiveUid !== undefined &&
-              hasCooldownIncreaseForActor(
-                prevBattle?.skillCooldowns,
-                nextBattle.skillCooldowns,
-                prevActiveUid,
-              );
             skillCastDuringBattle =
               hasAllyAttackEvent ||
               hasCooldownGain ||
@@ -2084,6 +2135,8 @@ export function observeRunStepForFunnel(
           } else {
             skillCastDuringBattle =
               hasAllyAttackEvent ||
+              hasCooldownGain ||
+              hasChargeSpend ||
               battleTurnAdvanced ||
               damageIncreasedInBattle ||
               ((isInBattle || isGameoverPhase) && hasAllyHealEvent) ||

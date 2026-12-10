@@ -5311,17 +5311,31 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       tick: prevCappedBattle.tick + 1,
       lastEvents: cappedEvents,
     };
+    // [860338e7 G2-R2 P1-2] Omitted stepInput with zero active state delta is indistinguishable from failed switch_active at 98 corrode -> MUST NOT falsely record first_skill_cast!
     expect(
       observeRunStepForFunnel(funnel, prevCappedBattle, nextCappedUnchanged, 3_000).milestones
         .first_skill_cast,
-      '98->99 capped corrode status_applied before corrode_seep MUST NOT be swallowed (omitted stepInput)',
-    ).toBeDefined();
+      '98->99 corrode status_applied before corrode_seep with zero state delta & omitted stepInput MUST NOT falsely record first_skill_cast',
+    ).toBeUndefined();
+    // Explicit use_skill OR real cooldown/shield state delta MUST record first_skill_cast
     expect(
       observeRunStepForFunnel(funnel, prevCappedBattle, nextCappedUnchanged, 3_000, {
         type: 'use_skill',
         skillIndex: 0,
       }).milestones.first_skill_cast,
       '98->99 capped corrode status_applied before corrode_seep MUST NOT be swallowed (explicit use_skill)',
+    ).toBeDefined();
+    const nextCappedWithCooldown: RunState = {
+      ...nextCappedUnchanged,
+      battle: {
+        ...prevCappedBattle.battle!,
+        skillCooldowns: { [`${lead.uid}:corrode_distill`]: 2 },
+      },
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevCappedBattle, nextCappedWithCooldown, 3_000).milestones
+        .first_skill_cast,
+      '98->99 capped corrode with real active skill cooldown delta MUST record first_skill_cast (omitted stepInput)',
     ).toBeDefined();
 
     // (2) Multi-stack active corrode (stacks: 2, 97->99 or 5->7) before corrode_seep MUST NOT be swallowed
@@ -5618,17 +5632,134 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       'real step() corrode_abyss 98->99 corrode_distill + corrode_seep MUST record first_skill_cast',
     ).toBeDefined();
 
-    // Also verify with real step()'s exact lastEvents on an unchanged-turn / zero-cooldown snapshot (isolating isCorrodeSeepPreAttackStatus)
-    const isolatedReal98Next: RunState = {
-      ...abyssBattle98,
-      tick: abyssBattle98.tick + 1,
-      lastEvents: afterAbyss98.lastEvents.slice(0, seepIdx + 1),
+    // [860338e7 G2-R2 P1-2] Real step() failed switch_active at 98 corrode (corrode_abyss + 1-HP bench killed by fast enemy -> EOT corrode_seep pushes 98 -> 99) MUST NOT falsely record first_skill_cast!
+    const fastSwitchEnemy98 = {
+      ...abyssEnemy98,
+      uid: 'enemy_fast_switch_98',
+      speciesId: 'seal_stele',
+      skillIds: ['seal_pin'],
+      spd: 30,
+      atk: 50,
+      statuses: [{ id: 'corrode', stacks: 98, duration: 0 }],
     };
+    const abyssFailedSwitch98State: RunState = {
+      ...abyssBattle98,
+      battle: { ...abyssBattle98.battle!, enemies: [fastSwitchEnemy98] },
+    };
+    const afterFailedSwitch98 = step(
+      abyssFailedSwitch98State,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterFailedSwitch98.phase).toBe('battle');
     expect(
-      observeRunStepForFunnel(abyssFunnel, abyssBattle98, isolatedReal98Next, 3_000).milestones
+      afterFailedSwitch98.lastEvents.some(
+        (e) => e.type === 'attack_resolved' && e.actorUid === abyssLead.uid && e.skillId === 'corrode_seep',
+      ),
+      'real step() failed switch_active at 98 corrode must fire EOT corrode_seep',
+    ).toBe(true);
+    let abyssSwitchFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), abyssRun, 0, 1_000);
+    abyssSwitchFunnel = observeRunStepForFunnel(abyssSwitchFunnel, abyssRun, abyssFailedSwitch98State, 2_000);
+    expect(
+      observeRunStepForFunnel(abyssSwitchFunnel, abyssFailedSwitch98State, afterFailedSwitch98, 3_000).milestones
         .first_skill_cast,
-      'real step() 98->99 status_applied immediately before corrode_seep MUST NOT be swallowed when battle turn/cooldowns are omitted',
-    ).toBeDefined();
+      '[860338e7 G2-R2 P1-2] real step() failed switch_active at 98 corrode MUST NOT record first_skill_cast (omitted stepInput)',
+    ).toBeUndefined();
+
+    // [860338e7 G2-R2 P1-1] Real step() with clan status-bonus relics (relic_corrode_censer +1, relic_seal_shackle +1, relic_bone_flute +2) MUST still filter EOT passives!
+    const relicBonusCases: ReadonlyArray<{
+      readonly label: string;
+      readonly relicId: string;
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly expectedStacks: number;
+      readonly leadSpeciesId: string;
+      readonly leadSkillIds: readonly string[];
+      readonly enemySpeciesId: string;
+    }> = [
+      {
+        label: 'relic_corrode_censer + corrode_seep (stacks: 2)',
+        relicId: 'relic_corrode_censer',
+        statusId: 'corrode',
+        expectedStacks: 2,
+        leadSpeciesId: 'corrode_abyss',
+        leadSkillIds: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+        enemySpeciesId: 'seal_stele',
+      },
+      {
+        label: 'relic_seal_shackle + seal_rebound (stacks: 2)',
+        relicId: 'relic_seal_shackle',
+        statusId: 'seal',
+        expectedStacks: 2,
+        leadSpeciesId: 'seal_stele',
+        leadSkillIds: ['seal_pin', 'seal_bulwark', 'seal_rebound'],
+        enemySpeciesId: 'seal_stele',
+      },
+      {
+        label: 'relic_bone_flute + echo_xiao_lull (stacks: 3)',
+        relicId: 'relic_bone_flute',
+        statusId: 'echo',
+        expectedStacks: 3,
+        leadSpeciesId: 'echo_xiao',
+        leadSkillIds: ['echo_strike', 'echo_lullaby', 'echo_xiao_lull'],
+        enemySpeciesId: 'seal_stele',
+      },
+    ];
+    for (const rc of relicBonusCases) {
+      const rRun = createRun(20261229, {
+        starterParty: [{ speciesId: rc.leadSpeciesId }, { speciesId: 'corrode_moss' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const rEntered = stepIntoEncounter(rRun, rRun.dungeon.encounters.find((e) => !e.resolved)!);
+      const rLead = {
+        ...rEntered.party.members[0]!,
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+        charge: 0,
+        skillIds: [...rc.leadSkillIds],
+        statuses: [],
+      };
+      const rBench = { ...rEntered.party.members[1]!, hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 };
+      const rEnemy = {
+        ...rEntered.battle!.enemies[0]!,
+        uid: `enemy_relic_${rc.relicId}`,
+        speciesId: rc.enemySpeciesId,
+        skillIds: ['seal_pin'],
+        row: 'front' as const,
+        hp: 500,
+        maxHp: 500,
+        shield: 50,
+        spd: 30,
+        atk: 50,
+        hostility: 30,
+        statuses: [],
+      };
+      const rState: RunState = {
+        ...rEntered,
+        relics: [{ id: rc.relicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+        party: { ...rEntered.party, activeIndex: 0, members: [rLead, rBench] },
+        battle: { ...rEntered.battle!, enemies: [rEnemy] },
+      };
+      const rAfter = step(rState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(
+        rAfter.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === rEnemy.uid &&
+            e.statusId === rc.statusId &&
+            e.stacks === rc.expectedStacks,
+        ),
+        `${rc.label}: real step() must emit status_applied(${rc.statusId}, stacks=${rc.expectedStacks})`,
+      ).toBe(true);
+      let rFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), rRun, 0, 1_000);
+      rFunnel = observeRunStepForFunnel(rFunnel, rRun, rState, 2_000);
+      expect(
+        observeRunStepForFunnel(rFunnel, rState, rAfter, 3_000).milestones.first_skill_cast,
+        `[860338e7 G2-R2 P1-1] ${rc.label} failed switch_active MUST NOT falsely record first_skill_cast`,
+      ).toBeUndefined();
+    }
 
     // Real step() positive controls: corrode_spore & uni_moss_dew
     const sporeRes = step(abyssBattle98, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }, CONTENT_PACK);

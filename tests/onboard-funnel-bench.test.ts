@@ -4056,10 +4056,18 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       },
     });
 
-    // (1) Enemy at 98 corrode stacks: active skill caps 98 -> 99 (stacks: 1), then corrode_seep emits NO 2nd status_applied -> MUST return true!
+    // (1) Enemy at 98 corrode stacks: active skill with real cooldown delta caps 98 -> 99 before corrode_seep -> true!
     const enemy98 = makeEnemy('enemy_bench_corrode_98', 98);
     const prevState98 = makeState(enemy98);
-    const nextState98: RunState = {
+    const nextState98Active: RunState = {
+      ...prevState98,
+      party: { ...prevState98.party, activeIndex: 1, members: [{ ...lead, hp: 0 }, bench] },
+      battle: {
+        ...prevState98.battle!,
+        skillCooldowns: { [`${lead.uid}:corrode_distill`]: 2 },
+      },
+    };
+    const nextState98ZeroDelta: RunState = {
       ...prevState98,
       party: { ...prevState98.party, activeIndex: 1, members: [{ ...lead, hp: 0 }, bench] },
     };
@@ -4078,9 +4086,13 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       { type: 'unit_fainted', uid: lead.uid, side: 'player' },
     ];
     expect(
-      didActiveSkillExecute(events98, lead.uid, new Set([enemy98.uid]), prevState98, nextState98),
-      '98->99 capped corrode status_applied before corrode_seep MUST return true',
+      didActiveSkillExecute(events98, lead.uid, new Set([enemy98.uid]), prevState98, nextState98Active),
+      '98->99 active skill with cooldown delta before corrode_seep MUST return true',
     ).toBe(true);
+    expect(
+      didActiveSkillExecute(events98, lead.uid, new Set([enemy98.uid]), prevState98, nextState98ZeroDelta),
+      '[860338e7 G2-R2 P1-2] 98->99 pure EOT corrode_seep with zero active state delta MUST return false',
+    ).toBe(false);
 
     // (2) Negative contrast: uncapped enemy (prevCorrode = 5, 5 + 1 < 99) -> corrode_seep pre-attack status STILL returns false!
     const enemy5 = makeEnemy('enemy_bench_corrode_5', 5);
@@ -4337,27 +4349,130 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       (e) => e.type === 'attack_resolved' && e.actorUid === abyssLead.uid && e.skillId === 'corrode_seep',
     );
     expect(seepIdx).toBeGreaterThan(0);
-    // Feed the real step() prefix (status_applied 98->99 + attack_resolved corrode_seep) + faint without cooldowns to isolate isCorrodeSeepPreAttackStatus
-    const isolatedEvents98: readonly SimEvent[] = [
-      ...afterAbyss98.lastEvents.slice(0, seepIdx + 1),
-      { type: 'unit_fainted', uid: abyssLead.uid, side: 'player' },
-    ];
     expect(
       didActiveSkillExecute(
-        isolatedEvents98,
+        afterAbyss98.lastEvents,
         abyssLead.uid,
         new Set(['enemy_bench_real_abyss_98']),
         abyssState,
-        {
-          ...abyssState,
-          party: {
-            ...abyssState.party,
-            activeIndex: 1,
-            members: [{ ...abyssLead, hp: 0 }, abyssState.party.members[1]!],
-          },
-        },
+        afterAbyss98,
       ),
-      'real step() corrode_abyss 98->99 status_applied before corrode_seep must return true',
+      'real step() corrode_abyss 98->99 corrode_distill + corrode_seep must return true',
+    ).toBe(true);
+
+    // (3b) [860338e7 G2-R2 P1-2] Real step() failed switch_active at 98 corrode -> EOT corrode_seep 98->99 -> MUST return false!
+    const abyssFailedSwitchState = makeRealBattle(
+      ['corrode_abyss', 'corrode_moss'],
+      {
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+        charge: 0,
+        skillIds: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+      },
+      { hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 },
+      {
+        uid: 'enemy_bench_real_switch_98',
+        speciesId: 'seal_stele',
+        skillIds: ['seal_pin'],
+        hp: 500,
+        maxHp: 500,
+        shield: 50,
+        spd: 30,
+        atk: 50,
+        statuses: [{ id: 'corrode', stacks: 98, duration: 0 }],
+      },
+    );
+    const abyssSwitchLead = abyssFailedSwitchState.party.members[0]!;
+    const afterBenchSwitch98 = step(
+      abyssFailedSwitchState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(
+      didActiveSkillExecute(
+        afterBenchSwitch98.lastEvents,
+        abyssSwitchLead.uid,
+        new Set(['enemy_bench_real_switch_98']),
+        abyssFailedSwitchState,
+        afterBenchSwitch98,
+      ),
+      '[860338e7 G2-R2 P1-2] real step() failed switch_active at 98 corrode must return false',
+    ).toBe(false);
+
+    // (3c) [860338e7 G2-R2 P1-1] Real step() with clan status-bonus relics (relic_corrode_censer, relic_seal_shackle, relic_bone_flute) on failed switch_active -> MUST return false!
+    const relicCases = [
+      {
+        relicId: 'relic_corrode_censer',
+        party: ['corrode_abyss', 'corrode_moss'] as readonly [string, string],
+        skills: ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+      },
+      {
+        relicId: 'relic_seal_shackle',
+        party: ['seal_stele', 'corrode_moss'] as readonly [string, string],
+        skills: ['seal_pin', 'seal_bulwark', 'seal_rebound'],
+      },
+      {
+        relicId: 'relic_bone_flute',
+        party: ['echo_xiao', 'corrode_moss'] as readonly [string, string],
+        skills: ['echo_strike', 'echo_lullaby', 'echo_xiao_lull'],
+      },
+    ];
+    for (const rc of relicCases) {
+      const baseB = makeRealBattle(
+        rc.party,
+        { hp: 100, maxHp: 100, shield: 0, spd: 5, charge: 0, skillIds: rc.skills },
+        { hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 },
+        {
+          uid: `enemy_bench_relic_${rc.relicId}`,
+          speciesId: 'seal_stele',
+          skillIds: ['seal_pin'],
+          hp: 500,
+          maxHp: 500,
+          shield: 50,
+          spd: 30,
+          atk: 50,
+          statuses: [],
+        },
+      );
+      const relicBattle: RunState = {
+        ...baseB,
+        relics: [{ id: rc.relicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      };
+      const rLead = relicBattle.party.members[0]!;
+      const rAfter = step(relicBattle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(
+        didActiveSkillExecute(
+          rAfter.lastEvents,
+          rLead.uid,
+          new Set([`enemy_bench_relic_${rc.relicId}`]),
+          relicBattle,
+          rAfter,
+        ),
+        `[860338e7 G2-R2 P1-1] real step() failed switch_active with ${rc.relicId} must return false`,
+      ).toBe(false);
+    }
+
+    // (3d) [860338e7 G2-R2 P2-1] 2/3-arg didActiveSkillExecute (omitting prevState/nextState) for self-shield/buff active skill + enemy corrode status_damage MUST return true!
+    const selfBuffPlusEnemyDot: readonly SimEvent[] = [
+      {
+        type: 'status_damage',
+        targetUid: 'enemy_dot_p2_1',
+        statusId: 'corrode',
+        damage: 5,
+        blockedByShield: 0,
+        remainingHp: 195,
+        stacks: 1,
+      },
+    ];
+    expect(
+      didActiveSkillExecute(selfBuffPlusEnemyDot, 'ally_lead_p2_1'),
+      '[860338e7 G2-R2 P2-1] 2-arg didActiveSkillExecute for self-shield/buff + enemy status_damage must return true',
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(selfBuffPlusEnemyDot, 'ally_lead_p2_1', new Set(['enemy_dot_p2_1'])),
+      '[860338e7 G2-R2 P2-1] 3-arg didActiveSkillExecute for self-shield/buff + enemy status_damage must return true',
     ).toBe(true);
 
     // (4) Deterministic 20-run benchmark reportHash parity across two independent runs

@@ -3084,6 +3084,63 @@ function isEnemyTargetInStates(
 
 const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
 const MAX_STATUS_STACKS = 99;
+const MAX_RELIC_SCAN = 128;
+
+const BENCH_RELIC_ENEMY_STATUS_BONUS: ReadonlyMap<
+  string,
+  readonly { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }[]
+> = (() => {
+  const map = new Map<
+    string,
+    { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }[]
+  >();
+  for (const relic of CONTENT_PACK.relics) {
+    const entries: { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }[] = [];
+    for (const eff of relic.effects ?? []) {
+      if (
+        eff?.hook === 'on_hit' &&
+        eff.op?.op === 'apply_status' &&
+        eff.op.target === 'enemy' &&
+        (eff.op.statusId === 'corrode' || eff.op.statusId === 'seal' || eff.op.statusId === 'echo') &&
+        typeof eff.op.stacks === 'number' &&
+        Number.isFinite(eff.op.stacks) &&
+        eff.op.stacks > 0
+      ) {
+        entries.push({ statusId: eff.op.statusId, stacks: Math.floor(eff.op.stacks) });
+      }
+    }
+    if (entries.length > 0) {
+      map.set(relic.id, entries);
+    }
+  }
+  return map;
+})();
+
+function getMaxExpectedPassiveStatusStacksBench(
+  relics: readonly ({ readonly id?: unknown; readonly active?: unknown } | null | undefined)[] | undefined,
+  statusId: 'corrode' | 'seal' | 'echo',
+): number {
+  if (!Array.isArray(relics) || relics.length === 0) {
+    return 1;
+  }
+  const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
+  let bonus = 0;
+  for (let i = 0; i < scanLimit; i += 1) {
+    const r = relics[i];
+    if (r == null || typeof r !== 'object' || r.active === false || typeof r.id !== 'string') {
+      continue;
+    }
+    const entries = BENCH_RELIC_ENEMY_STATUS_BONUS.get(r.id);
+    if (entries !== undefined) {
+      for (let j = 0; j < entries.length; j += 1) {
+        if (entries[j]!.statusId === statusId) {
+          bonus += entries[j]!.stacks;
+        }
+      }
+    }
+  }
+  return Math.min(MAX_STATUS_STACKS, 1 + bonus);
+}
 
 function collectEnemyCorrodeStacks(
   enemies: readonly (CreatureInstance | null | undefined)[] | undefined,
@@ -3136,16 +3193,10 @@ function isCorrodeSeepPreAttackStatus(
   prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
   nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
   appliedStacks = 1,
-  prevEnemyCorrodeStacks?: ReadonlyMap<string, number>,
+  maxExpectedStacks = 1,
 ): boolean {
-  if (appliedStacks !== 1) {
+  if (appliedStacks < 1 || appliedStacks > maxExpectedStacks) {
     return false;
-  }
-  if (prevEnemyCorrodeStacks !== undefined) {
-    const prevCorrode = prevEnemyCorrodeStacks.get(targetUid);
-    if (prevCorrode !== undefined && prevCorrode + appliedStacks >= MAX_STATUS_STACKS) {
-      return false;
-    }
   }
   const lookaheadEnd = Math.min(events.length, index + 1 + MAX_CORRODE_SEEP_LOOKAHEAD);
   for (let j = index + 1; j < lookaheadEnd; j += 1) {
@@ -3160,7 +3211,8 @@ function isCorrodeSeepPreAttackStatus(
           : 0;
       if (
         nextEv.statusId !== 'corrode' ||
-        nextStacks !== 1 ||
+        nextStacks < 1 ||
+        nextStacks > maxExpectedStacks ||
         typeof nextEv.targetUid !== 'string' ||
         nextEv.targetUid.length === 0 ||
         nextEv.targetUid === targetUid ||
@@ -3632,6 +3684,11 @@ export function didActiveSkillExecute(
             typeof ev.stacks === 'number' && Number.isFinite(ev.stacks)
               ? Math.floor(ev.stacks)
               : 0;
+          const activeRelics = Array.isArray(prevState?.relics)
+            ? prevState.relics
+            : Array.isArray(nextState?.relics)
+              ? nextState.relics
+              : undefined;
           if (
             ev.statusId === 'corrode' &&
             typeof ev.targetUid === 'string' &&
@@ -3644,13 +3701,14 @@ export function didActiveSkillExecute(
               prevPartyMembers,
               nextPartyMembers,
               appliedStacks,
-              getPrevEnemyCorrodeStacks(),
+              getMaxExpectedPassiveStatusStacksBench(activeRelics, 'corrode'),
             )
           ) {
             inPostTurnQueuePhase = true;
           } else if (
             ev.statusId === 'seal' &&
-            appliedStacks === 1 &&
+            appliedStacks >= 1 &&
+            appliedStacks <= getMaxExpectedPassiveStatusStacksBench(activeRelics, 'seal') &&
             passiveSealReboundStatusMatches === 0 &&
             unitHasSkillId(activePassiveOwner, 'seal_rebound')
           ) {
@@ -3658,7 +3716,8 @@ export function didActiveSkillExecute(
             hasAllyNonAttackEotPassiveEvent = true;
           } else if (
             ev.statusId === 'echo' &&
-            appliedStacks === 1 &&
+            appliedStacks >= 1 &&
+            appliedStacks <= getMaxExpectedPassiveStatusStacksBench(activeRelics, 'echo') &&
             passiveEchoXiaoLullStatusMatches === 0 &&
             unitHasSkillId(activePassiveOwner, 'echo_xiao_lull')
           ) {
@@ -3741,7 +3800,16 @@ export function didActiveSkillExecute(
     ) {
       return true;
     }
-    if (hasAllyNonAttackEotPassiveEvent || inPostTurnQueuePhase || otherAllyFaintedInEvents) {
+    const hasStateSnapshots =
+      prevState != null &&
+      nextState != null &&
+      typeof prevState === 'object' &&
+      typeof nextState === 'object';
+    if (
+      hasAllyNonAttackEotPassiveEvent ||
+      otherAllyFaintedInEvents ||
+      (hasStateSnapshots && inPostTurnQueuePhase)
+    ) {
       return false;
     }
     return hasValidEvent;
