@@ -465,8 +465,10 @@ describe('[R75-2][P1] tightens hadPossiblePartyReplacement against unbroken P2 s
     writeHashValidSave(store3, deadWithShield);
     expect(loadRunSave(store3).status).toBe('corrupted');
 
-    // 3. Positive control: legitimate pacted non-boss escort (hp=0, shield=0, codex pactedCount>=1) MUST load 'ok'
-    const legitimateAddPactReplace = buildSynthesizedF5AbyssFumeTurn2P3Save(start3, {
+    // 3. Positive control: legitimate pacted non-boss escort replacement (dead escort hp=0/shield=0,
+    //    codex pactedCount>=1, replaced beast_* party member at floor level & hostility=0,
+    //    damageTaken>0, creaturesLost>=1, and pacted echo_torch passive pierce-shield species in codex) MUST load 'ok'
+    const baseLegit = buildSynthesizedF5AbyssFumeTurn2P3Save(start3, {
       damageDealt: 120,
       enemyShieldBroken: false,
       pactAttempts: 1,
@@ -477,6 +479,80 @@ describe('[R75-2][P1] tightens hadPossiblePartyReplacement against unbroken P2 s
       escortShield: 0,
       escortCodexPactedCount: 1,
     });
+    const deadEscort = baseLegit.battle!.enemies[1]!;
+    const replacedMembers = baseLegit.party.members.map((m, idx) =>
+      idx === 2
+        ? {
+            ...deadEscort,
+            uid: 'beast_0000cafe',
+            row: 'back' as const,
+            level: baseLegit.floor,
+            hp: Math.max(1, deadEscort.maxHp),
+            shield: 0,
+            hostility: 0,
+            weakness: 0,
+            statuses: [],
+          }
+        : m,
+    );
+    const nextParty = { ...baseLegit.party, members: replacedMembers };
+    const nextEntries = {
+      ...baseLegit.codex.entries,
+      echo_torch: {
+        speciesId: 'echo_torch',
+        seenCount: Math.max(1, baseLegit.codex.entries['echo_torch']?.seenCount ?? 0),
+        pactedCount: Math.max(1, baseLegit.codex.entries['echo_torch']?.pactedCount ?? 0),
+        discoveredAffixes: baseLegit.codex.entries['echo_torch']?.discoveredAffixes ?? [],
+      },
+    };
+    const nextPactedCount = Object.values(nextEntries).filter((e) => e.pactedCount > 0).length;
+    const nextGlobalBonusBp =
+      baseLegit.codex.totalSpeciesCount > 0
+        ? Math.min(1000, Math.floor((nextPactedCount * 1000) / baseLegit.codex.totalSpeciesCount))
+        : 0;
+    const legitimateAddPactReplace: RunState = {
+      ...baseLegit,
+      party: nextParty,
+      codex: {
+        ...baseLegit.codex,
+        entries: nextEntries,
+        pactedSpeciesCount: nextPactedCount,
+        globalBonusBp: nextGlobalBonusBp,
+      },
+      stats: {
+        ...baseLegit.stats,
+        damageTaken: Math.max(10, baseLegit.stats.damageTaken),
+        creaturesLost: Math.max(1, baseLegit.stats.creaturesLost),
+      },
+      battle: {
+        ...baseLegit.battle!,
+        enemyIntents: buildEnemyIntents(
+          baseLegit.battle!.enemies,
+          nextParty.members[nextParty.activeIndex],
+          2,
+          CONTENT_PACK,
+          {},
+          3,
+          nextParty.members,
+          0,
+          baseLegit.battle!.bossState,
+        ),
+        pactFactors: computePactFactors(
+          baseLegit.battle!.enemies[0]!,
+          nextParty,
+          baseLegit.floorHostility,
+          true,
+          false,
+          baseLegit.battle!.enemies.filter((e) => e.hp > 0).length,
+          CONTENT_PACK,
+          0,
+          0,
+          [],
+          {},
+          isBossPhaseLockedForPact(baseLegit.battle!.bossState, baseLegit.battle!.enemies[0]!),
+        ),
+      },
+    };
     const okStore = new MemoryStorage();
     writeHashValidSave(okStore, legitimateAddPactReplace);
     expect(loadRunSave(okStore).status).toBe('ok');

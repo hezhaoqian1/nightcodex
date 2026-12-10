@@ -585,6 +585,65 @@ describe('[R72-4][P2] CombatBurstLimiter.pruneAfter cutoff edge semantics', () =
     expect(followUpEmpty.allowed).toBe(true);
     expect(followUpEmpty.gainScale).toBeLessThan(1.0);
   });
+
+  it('[R78-1][P2] treats non-number runtime cutoffs (undefined, null, string, object) as strict no-ops', () => {
+    const nonNumberCutoffs: readonly number[] = [
+      undefined as unknown as number,
+      null as unknown as number,
+      '1' as unknown as number,
+      {} as unknown as number,
+    ];
+
+    for (const badCutoff of nonNumberCutoffs) {
+      // 1. Active elemental entries (> '10.000001' so string '1' + 1e-6 cannot mask the bug),
+      //    accent entries, and gainScale remain completely intact.
+      const limiter = new CombatBurstLimiter({
+        windowSec: 0.085,
+        maxSameElementInWindow: 2,
+        maxTotalCombatInWindow: 4,
+      });
+
+      expect(limiter.tryAcquire('fire', 12.0, 'normal', 12.0).allowed).toBe(true);
+      expect(limiter.tryAcquire('fire', 12.01, 'normal', 12.0).allowed).toBe(true);
+      limiter.recordAccent(12.02, 12.0);
+
+      const prePruneAccentScale = limiter.getAccentGainScale(12.02, 12.0);
+      expect(prePruneAccentScale).toBeCloseTo(1 / Math.sqrt(1 + 3 * 1.65), 6);
+
+      limiter.pruneAfter(badCutoff);
+
+      expect(limiter.getAccentGainScale(12.02, 12.0)).toBeCloseTo(prePruneAccentScale, 6);
+      expect(limiter.tryAcquire('fire', 12.015, 'normal', 12.0).allowed).toBe(false);
+
+      const next = limiter.tryAcquire('water', 12.015, 'normal', 11.6);
+      expect(next.allowed).toBe(true);
+      expect(next.gainScale).toBeCloseTo(1 / Math.sqrt(1 + 2 * 0.75 + 1.45), 6);
+      expect(next.pitchDetuneRatio).not.toBe(1.0);
+
+      // 2. High-water lastSeenSec remains intact (not clamped to 0 or reset to null).
+      const clockLimiter = new CombatBurstLimiter({
+        windowSec: 0.085,
+        maxSameElementInWindow: 2,
+        maxTotalCombatInWindow: 4,
+      });
+      expect(clockLimiter.tryAcquire('fire', 0, 'normal', 0).allowed).toBe(true);
+      clockLimiter.recordAccent(0, 0);
+      // Advance lastSeenSec to 12.6 while pruneRefSec=min(0, 12.6)=0 keeps t=0 entries active
+      expect(clockLimiter.getAccentGainScale(0, 12.6)).toBeCloseTo(
+        1 / Math.sqrt(1 + 2 * 1.65),
+        6,
+      );
+
+      clockLimiter.pruneAfter(badCutoff);
+
+      // If lastSeenSec stayed 12.6, baseClockSec=0 (< 12.6 - 0.5) triggers clock-reset and clears t=0 entries.
+      // If null or '1' clobbered lastSeenSec down to 0, clock-reset would NOT fire and gainScale would stay < 1.0.
+      const clockResetCheck = clockLimiter.tryAcquire('water', 0.01, 'normal', 0);
+      expect(clockResetCheck.allowed).toBe(true);
+      expect(clockResetCheck.gainScale).toBe(1.0);
+      expect(clockResetCheck.pitchDetuneRatio).toBe(1.0);
+    }
+  });
 });
 
 // =============================================================================

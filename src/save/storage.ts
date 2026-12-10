@@ -20,6 +20,7 @@ import {
   type BossBattleState,
   type BossChargeState,
   type BossInterruptKind,
+  type CodexEntry,
   type CodexSnapshot,
   type ContentPack,
   type CorrodeTidePhase,
@@ -101,6 +102,7 @@ import {
   isConsistentMetaUnlockNotice,
   isConsistentRunChronicle,
   isValidCodexSnapshot,
+  isValidCustomContentPackStructure,
   isValidDifficultyRecords,
   isValidHubLastRunSummary,
   isValidMetaProgress,
@@ -184,6 +186,7 @@ export interface RunSavePayload {
   readonly state: RunState;
   readonly preRunBaseline?: RunPreRunBaseline;
   readonly baselineHash?: string;
+  readonly migratedLegacyFields?: readonly string[];
 }
 
 export type LoadResult<T> =
@@ -1327,9 +1330,10 @@ function clampEncounterEntryWeightForSave(weight: number): number {
 function resolveContentPackEffectiveEncounterFloorForSave(
   floorIndex: number,
   tierFilter?: string,
+  encounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
 ): number {
   let maxEncounterFloor = -Infinity;
-  for (const entry of CONTENT_PACK.encounters) {
+  for (const entry of encounters) {
     if (tierFilter !== undefined && entry.tier !== tierFilter) {
       continue;
     }
@@ -1476,10 +1480,15 @@ function doesContentPackEncounterRequireNoEvade(
   seed: number,
   encounter: { readonly id: string; readonly speciesId: string; readonly tier: string },
   enemies: readonly { readonly uid: string; readonly speciesId: string }[],
+  encounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
 ): boolean {
   const leadSpeciesId = encounter.speciesId.trim();
-  const effectiveFloor = resolveContentPackEffectiveEncounterFloorForSave(floor);
-  const activeWithSlots = CONTENT_PACK.encounters.filter(
+  const effectiveFloor = resolveContentPackEffectiveEncounterFloorForSave(
+    floor,
+    undefined,
+    encounters,
+  );
+  const activeWithSlots = encounters.filter(
     (entry) =>
       entry.floorMin <= effectiveFloor &&
       effectiveFloor <= entry.floorMax &&
@@ -1497,9 +1506,13 @@ function doesContentPackEncounterRequireNoEvade(
       matchedTier = 'elite';
       matchingEntries = eliteFallback;
     } else {
-      const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(floor, 'boss');
+      const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(
+        floor,
+        'boss',
+        encounters,
+      );
       if (clampedBossFloor !== effectiveFloor) {
-        const clampedBossEntries = CONTENT_PACK.encounters.filter(
+        const clampedBossEntries = encounters.filter(
           (entry) =>
             entry.tier === 'boss' &&
             entry.floorMin <= clampedBossFloor &&
@@ -1574,6 +1587,125 @@ const KNOWN_STARTING_RELIC_IDS: ReadonlySet<string> = new Set(
     .map((rule) => rule.reward.relicId)
     .filter((id) => KNOWN_RELICS_BY_ID.has(id)),
 );
+
+interface ContentLookupContext {
+  readonly isCustom: boolean;
+  readonly pack: ContentPack;
+  readonly skillsById: ReadonlyMap<string, SkillDef>;
+  readonly relicsById: ReadonlyMap<string, RelicDef>;
+  readonly affixesById: ReadonlyMap<string, AffixDef>;
+  readonly speciesById: ReadonlyMap<string, SpeciesDef>;
+  readonly knownSpeciesIds: ReadonlySet<string> | undefined;
+  readonly knownAffixIds: ReadonlySet<string>;
+  readonly knownRelicIds: ReadonlySet<string>;
+  readonly knownBattleRewardRelicIds: ReadonlySet<string>;
+  readonly relicsList: readonly RelicDef[];
+  readonly encountersList: readonly FloorEncounterEntry[];
+  readonly startingRelicIds: ReadonlySet<string>;
+  readonly nonStandardDifficultyIds: ReadonlySet<string>;
+}
+
+const DEFAULT_CONTENT_LOOKUPS: ContentLookupContext = {
+  isCustom: false,
+  pack: CONTENT_PACK,
+  skillsById: KNOWN_SKILLS_BY_ID,
+  relicsById: KNOWN_RELICS_BY_ID,
+  affixesById: KNOWN_AFFIXES_BY_ID,
+  speciesById: KNOWN_SPECIES_BY_ID,
+  knownSpeciesIds: undefined,
+  knownAffixIds: KNOWN_AFFIX_IDS,
+  knownRelicIds: KNOWN_RELIC_IDS,
+  knownBattleRewardRelicIds: KNOWN_RELIC_IDS,
+  relicsList: CONTENT_PACK.relics,
+  encountersList: CONTENT_PACK.encounters,
+  startingRelicIds: KNOWN_STARTING_RELIC_IDS,
+  nonStandardDifficultyIds: KNOWN_NON_STANDARD_DIFFICULTY_IDS,
+};
+
+function buildSafeIdMap<T extends { readonly id: string }>(
+  rawList: readonly T[],
+): ReadonlyMap<string, T> {
+  const map = new Map<string, T>();
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i]!;
+    // Match sim/progression first-wins parity on duplicate IDs
+    if (isValidNonEmptyId(item.id) && !map.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  return map;
+}
+
+function resolveContentLookupContext(content?: ContentPack): ContentLookupContext | null {
+  if (content === undefined || content === CONTENT_PACK) {
+    return DEFAULT_CONTENT_LOOKUPS;
+  }
+  try {
+    return resolveCustomContentLookupContext(content);
+  } catch {
+    return null;
+  }
+}
+
+function resolveCustomContentLookupContext(content: ContentPack): ContentLookupContext | null {
+  // Single-source structural validation shared with chronicle.ts (zero validator drift)
+  if (!isValidCustomContentPackStructure(content)) {
+    return null;
+  }
+  const skillsById = buildSafeIdMap<SkillDef>(content.skills);
+  const relicsById = buildSafeIdMap<RelicDef>(content.relics);
+  const affixesById = buildSafeIdMap<AffixDef>(content.affixes);
+  const speciesById = buildSafeIdMap<SpeciesDef>(content.species);
+
+  const knownSpeciesIds = new Set(speciesById.keys());
+  const knownAffixIds = new Set(affixesById.keys());
+  // Mirror sim/index.ts buildBattleRewardRelicIds (.trim() + highest-rarity-wins on raw content.relics)
+  const knownBattleRewardRelicIds = new Set<string>();
+  for (const relic of content.relics) {
+    const trimmed = relic.id.trim();
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
+      knownBattleRewardRelicIds.add(trimmed);
+    }
+  }
+  const knownRelicIds = new Set<string>(relicsById.keys());
+  for (const id of knownBattleRewardRelicIds) {
+    knownRelicIds.add(id);
+  }
+  const startingRelicIds = new Set(
+    [...resolvePackUnlockRules(content), ...DEFAULT_UNLOCK_RULES]
+      .filter(
+        (
+          rule,
+        ): rule is UnlockRuleDef & {
+          readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
+        } => rule.reward.kind === 'starting_relic',
+      )
+      .map((rule) => rule.reward.relicId)
+      .filter((id) => relicsById.has(id)),
+  );
+  const nonStandardDifficultyIds = new Set(
+    resolvePackDifficulties(content)
+      .map((d) => d.id)
+      .filter((id) => id !== 'standard'),
+  );
+
+  return {
+    isCustom: true,
+    pack: content,
+    skillsById,
+    relicsById,
+    affixesById,
+    speciesById,
+    knownSpeciesIds,
+    knownAffixIds,
+    knownRelicIds,
+    knownBattleRewardRelicIds,
+    relicsList: content.relics,
+    encountersList: content.encounters,
+    startingRelicIds,
+    nonStandardDifficultyIds,
+  };
+}
 const FALLBACK_STARTER_SPECIES_IDS: ReadonlySet<string> = new Set([
   'starter_echo',
   'starter_corrode',
@@ -1793,6 +1925,7 @@ interface ValidatedCreatureShape {
   readonly def: number;
   readonly spd: number;
   readonly row: string;
+  readonly level: number;
   readonly weakness: number;
   readonly hostility: number;
   readonly skillIds: readonly string[];
@@ -1807,6 +1940,8 @@ function isValidCreatureInstance(
   allowFallbackEncounters = false,
   allowedElements?: ReadonlySet<string>,
   skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): value is ValidatedCreatureShape {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CREATURE_KEYS)) {
     return false;
@@ -1829,7 +1964,7 @@ function isValidCreatureInstance(
   if (
     !isValidNonEmptyId(value['uid']) ||
     !isValidNonEmptyId(speciesId) ||
-    (!KNOWN_SPECIES_IDS.has(speciesId) && !isFallbackStarter && !isFallbackEncounter) ||
+    (!speciesById.has(speciesId) && !isFallbackStarter && !isFallbackEncounter) ||
     typeof value['element'] !== 'string' ||
     !VALID_ELEMENTS.has(value['element']) ||
     typeof value['clan'] !== 'string' ||
@@ -1861,13 +1996,13 @@ function isValidCreatureInstance(
           !value['skillIds'].every((id) => id === 'basic_strike' || skillsById.has(id))) ||
     !isValidSafeIdArray(value['affixes'], true) ||
     (isFallbackEncounter && value['affixes'].length !== 0) ||
-    !value['affixes'].every((id) => KNOWN_AFFIX_IDS.has(id)) ||
+    !value['affixes'].every((id) => affixesById.has(id)) ||
     !Array.isArray(value['statuses']) ||
     value['statuses'].length > MAX_UNIT_STATUSES
   ) {
     return false;
   }
-  const knownSpec = KNOWN_SPECIES_BY_ID.get(speciesId);
+  const knownSpec = speciesById.get(speciesId);
   if (knownSpec !== undefined) {
     const element = value['element'];
     const elementAllowed =
@@ -2693,6 +2828,7 @@ function isValidBossBattleStateForSave(
   battleTurn: number,
   rawLastEvents?: unknown,
   hasCustomContent = false,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -2763,7 +2899,7 @@ function isValidBossBattleStateForSave(
   }
 
   const activePhaseTr = phase >= 2 ? spec.phaseTransitions?.[phase as 2 | 3] : undefined;
-  const bossSpeciesDef = KNOWN_SPECIES_BY_ID.get(bossEnemy.speciesId);
+  const bossSpeciesDef = speciesById.get(bossEnemy.speciesId);
   let overriddenPhaseSkillIds: readonly string[] | undefined;
   for (let p = phase; p >= 2; p -= 1) {
     const trSkills = spec.phaseTransitions?.[p as 2 | 3]?.phaseSkillIds;
@@ -3104,14 +3240,15 @@ const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
 
 function computeExpectedPactBonusBp(
   relics: readonly { readonly id: string; readonly active: boolean }[],
-  activeMember: ValidatedCreatureShape | undefined,
+  activeMember: { readonly hp: number; readonly affixes: readonly string[] } | undefined,
   relicSynergyMode = false,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): number {
   let pactBonusBp = 0;
   if (activeMember !== undefined && activeMember.hp > 0) {
     for (const affixId of activeMember.affixes) {
-      const bonus = KNOWN_AFFIXES_BY_ID.get(affixId)?.statMod?.pactBonusBp;
+      const bonus = affixesById.get(affixId)?.statMod?.pactBonusBp;
       if (bonus !== undefined && Number.isFinite(bonus)) {
         pactBonusBp += clampSaveInt(bonus, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
       }
@@ -3129,7 +3266,7 @@ function computeExpectedPactBonusBp(
     }
     if (!seenActiveRelicIds.has(relic.id)) {
       seenActiveRelicIds.add(relic.id);
-      if (def.synergyTags.includes('bond')) {
+      if (Array.isArray(def.synergyTags) && def.synergyTags.includes('bond')) {
         bondTagCount += 1;
       }
     }
@@ -3221,7 +3358,11 @@ function evaluateExpectedBondCondition(
 }
 
 function isWuXingAdvantageSave(attackerEl: string, defenderEl: string): boolean {
-  return WUXING_ADVANTAGE_TARGET_SAVE[attackerEl] === defenderEl;
+  return (
+    typeof attackerEl === 'string' &&
+    Object.prototype.hasOwnProperty.call(WUXING_ADVANTAGE_TARGET_SAVE, attackerEl) &&
+    WUXING_ADVANTAGE_TARGET_SAVE[attackerEl] === defenderEl
+  );
 }
 
 function skillCanBreakShield(skill: SkillDef): boolean {
@@ -3394,15 +3535,32 @@ function partyCanDamageOnEnter(
   return false;
 }
 
-function triggeredEffectCanCauseTurn1EotDamage(trig: RelicDef['effects'][number]): boolean {
-  if (trig.op.op !== 'apply_status' || trig.op.stacks <= 0) {
+function triggeredEffectCanCauseTurn1EotDamage(
+  trig: RelicDef['effects'][number],
+  source: 'relic' | 'affix',
+): boolean {
+  if (
+    trig.op.op !== 'apply_status' ||
+    typeof trig.op.stacks !== 'number' ||
+    trig.op.stacks <= 0 ||
+    typeof trig.op.statusId !== 'string'
+  ) {
     return false;
   }
-  if (trig.op.statusId === 'corrode' && trig.op.target === 'enemy') {
-    return trig.triggerStatusId !== 'corrode';
+  const isUnconditionalOnHit =
+    trig.hook === 'on_hit' &&
+    (trig.triggerStatusId === undefined ||
+      (typeof trig.triggerStatusId === 'string' && trig.triggerStatusId.trim().length === 0));
+  const isBattleStartRelic = source === 'relic' && trig.hook === 'on_battle_start';
+  if (!isUnconditionalOnHit && !isBattleStartRelic) {
+    return false;
   }
-  if (trig.op.statusId === 'pending_echo' && trig.op.target === 'self') {
-    return trig.triggerStatusId !== 'pending_echo';
+  const statusId = trig.op.statusId.trim();
+  if (statusId === 'corrode' && trig.op.target === 'enemy') {
+    return true;
+  }
+  if (statusId === 'pending_echo' && trig.op.target === 'self') {
+    return true;
   }
   return false;
 }
@@ -3414,7 +3572,12 @@ function skillCanTriggerTurn1EotDamage(skill: SkillDef): boolean {
       if (eff.kind === 'damage' && typeof eff.echoRatioBp === 'number' && eff.echoRatioBp > 0) {
         return true;
       }
-      if (eff.kind === 'apply_status' && eff.stacks > 0) {
+      if (
+        eff.kind === 'apply_status' &&
+        typeof eff.stacks === 'number' &&
+        eff.stacks > 0 &&
+        typeof eff.statusId === 'string'
+      ) {
         if (
           eff.statusId === 'corrode' &&
           (eff.target === 'target' || eff.target === 'enemy_all')
@@ -3431,7 +3594,12 @@ function skillCanTriggerTurn1EotDamage(skill: SkillDef): boolean {
     }
     return false;
   }
-  if (skill.effect === 'apply_status' && (skill.statusStacks ?? 0) > 0) {
+  if (
+    skill.effect === 'apply_status' &&
+    typeof skill.statusStacks === 'number' &&
+    skill.statusStacks > 0 &&
+    typeof skill.statusId === 'string'
+  ) {
     if (
       skill.statusId === 'corrode' &&
       skill.target !== 'self' &&
@@ -3484,10 +3652,7 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
       if (affix === undefined) {
         continue;
       }
-      if (affix.effects?.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig)) === true) {
-        return true;
-      }
-      if (affix.downside !== undefined && triggeredEffectCanCauseTurn1EotDamage(affix.downside)) {
+      if (affix.effects?.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'affix')) === true) {
         return true;
       }
     }
@@ -3500,12 +3665,12 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
     if (relicDef === undefined) {
       continue;
     }
-    if (relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig))) {
+    if (relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, 'relic'))) {
       return true;
     }
     if (
       relicDef.downside !== undefined &&
-      triggeredEffectCanCauseTurn1EotDamage(relicDef.downside)
+      triggeredEffectCanCauseTurn1EotDamage(relicDef.downside, 'relic')
     ) {
       return true;
     }
@@ -3829,6 +3994,7 @@ function computeMaxTurn1AdvantageHits(
 function isValidRelicInstance(
   value: unknown,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RELIC_INSTANCE_KEYS)) {
     return false;
@@ -3837,7 +4003,7 @@ function isValidRelicInstance(
   const maxCharges = value['maxCharges'];
   return (
     isValidNonEmptyId(id) &&
-    relicsById.has(id) &&
+    (relicsById.has(id) || knownBattleRewardRelicIds.has(id)) &&
     typeof value['active'] === 'boolean' &&
     isBoundedNonNegInt(value['charges']) &&
     (maxCharges === null || isBoundedNonNegInt(maxCharges)) &&
@@ -3901,13 +4067,14 @@ function isValidEncounterNode(
   height: number,
   tiles: readonly string[],
   allowFallbackEncounters = false,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): boolean {
   if (
     !isPlainRecord(value) ||
     !hasOnlyAllowedKeys(value, VALID_ENCOUNTER_NODE_KEYS) ||
     !isValidNonEmptyId(value['id']) ||
     !isValidNonEmptyId(value['speciesId']) ||
-    (!KNOWN_SPECIES_IDS.has(value['speciesId']) &&
+    (!speciesById.has(value['speciesId']) &&
       (!allowFallbackEncounters || !FALLBACK_ENCOUNTER_SPECIES_IDS.has(value['speciesId']))) ||
     !isPointInBounds(value['pos'], width, height) ||
     typeof value['tier'] !== 'string' ||
@@ -4469,6 +4636,7 @@ function isValidCanonicalOnceKeyEntry(
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): boolean {
   const parts = key.split(':');
   if (parts.length === 3) {
@@ -4510,7 +4678,7 @@ function isValidCanonicalOnceKeyEntry(
     if (ownedAffixes === undefined || !ownedAffixes.has(affixId)) {
       return false;
     }
-    const affixDef = KNOWN_AFFIXES_BY_ID.get(affixId);
+    const affixDef = affixesById.get(affixId);
     if (affixDef?.effects === undefined) {
       return false;
     }
@@ -4528,6 +4696,7 @@ function isValidCanonicalOnceKeys(
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
@@ -4537,7 +4706,13 @@ function isValidCanonicalOnceKeys(
     const key = value[i];
     if (
       !isValidNonEmptyId(key) ||
-      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid, relicsById)
+      !isValidCanonicalOnceKeyEntry(
+        key,
+        heldRelicIds,
+        participantAffixesByUid,
+        relicsById,
+        affixesById,
+      )
     ) {
       return false;
     }
@@ -4591,6 +4766,7 @@ function isValidPendingShrineOffer(
   playerPos: { readonly x: number; readonly y: number },
   heldRelicIds: ReadonlySet<string>,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_SHRINE_OFFER_KEYS)) {
     return false;
@@ -4618,7 +4794,7 @@ function isValidPendingShrineOffer(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !relicsById.has(id)) {
+    if (heldRelicIds.has(id) || (!relicsById.has(id) && !knownBattleRewardRelicIds.has(id))) {
       return false;
     }
   }
@@ -4776,6 +4952,7 @@ function isValidPendingBattleReward(
   }[],
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
   relicsList: readonly RelicDef[] = CONTENT_PACK.relics,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): value is {
   readonly encounterId: string;
   readonly source: 'elite' | 'boss';
@@ -4834,7 +5011,7 @@ function isValidPendingBattleReward(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !relicsById.has(id)) {
+    if (heldRelicIds.has(id) || (!relicsById.has(id) && !knownBattleRewardRelicIds.has(id))) {
       return false;
     }
   }
@@ -5006,42 +5183,27 @@ function isValidRunStateShape(
     readonly requireExplicitPactBonusBp?: boolean;
     readonly allowAllFaintedMembers?: boolean;
     readonly content?: ContentPack;
+    readonly lookups?: ContentLookupContext;
   },
 ): value is RunState {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
   }
-  const hasCustomContent =
-    options?.content !== undefined && options.content !== CONTENT_PACK;
-  const effectiveSkillsById: ReadonlyMap<string, SkillDef> = hasCustomContent
-    ? new Map(options.content!.skills.map((s) => [s.id, s]))
-    : KNOWN_SKILLS_BY_ID;
-  const effectiveRelicsById: ReadonlyMap<string, RelicDef> = hasCustomContent
-    ? new Map(options.content!.relics.map((r) => [r.id, r]))
-    : KNOWN_RELICS_BY_ID;
-  const effectiveAffixesById: ReadonlyMap<string, AffixDef> = hasCustomContent
-    ? new Map(options.content!.affixes.map((a) => [a.id, a]))
-    : KNOWN_AFFIXES_BY_ID;
-  const effectiveSpeciesById: ReadonlyMap<string, SpeciesDef> = hasCustomContent
-    ? new Map(options.content!.species.map((s) => [s.id, s]))
-    : KNOWN_SPECIES_BY_ID;
-  const effectiveRelicsList: readonly RelicDef[] = hasCustomContent
-    ? options.content!.relics
-    : CONTENT_PACK.relics;
-  const effectiveStartingRelicIds: ReadonlySet<string> = hasCustomContent
-    ? new Set(
-        [...resolvePackUnlockRules(options.content!), ...DEFAULT_UNLOCK_RULES]
-          .filter(
-            (
-              rule,
-            ): rule is UnlockRuleDef & {
-              readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
-            } => rule.reward.kind === 'starting_relic',
-          )
-          .map((rule) => rule.reward.relicId)
-          .filter((id) => effectiveRelicsById.has(id)),
-      )
-    : KNOWN_STARTING_RELIC_IDS;
+  const lookups = options?.lookups ?? resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return false;
+  }
+  const hasCustomContent = lookups.isCustom;
+  const effectiveSkillsById = lookups.skillsById;
+  const effectiveRelicsById = lookups.relicsById;
+  const effectiveAffixesById = lookups.affixesById;
+  const effectiveSpeciesById = lookups.speciesById;
+  const effectiveKnownSpeciesIds = lookups.knownSpeciesIds;
+  const effectiveKnownAffixIds: ReadonlySet<string> | undefined = hasCustomContent
+    ? lookups.knownAffixIds
+    : undefined;
+  const effectiveRelicsList = lookups.relicsList;
+  const effectiveStartingRelicIds = lookups.startingRelicIds;
   if (
     value['version'] !== 1 ||
     !isNonNegSafeInt(value['seed']) ||
@@ -5152,6 +5314,7 @@ function isValidRunStateShape(
         height,
         tiles as readonly string[],
         allowFallbackEncounters,
+        effectiveSpeciesById,
       ),
     ) ||
     !Array.isArray(dungeon['shrines']) ||
@@ -5199,7 +5362,7 @@ function isValidRunStateShape(
   let hasKnownEncounterSpecies = false;
   let hasFallbackEncounterSpecies = false;
   for (const encounter of encounters) {
-    if (KNOWN_SPECIES_IDS.has(encounter.speciesId)) {
+    if (effectiveSpeciesById.has(encounter.speciesId)) {
       hasKnownEncounterSpecies = true;
     } else if (FALLBACK_ENCOUNTER_SPECIES_IDS.has(encounter.speciesId)) {
       hasFallbackEncounterSpecies = true;
@@ -5276,6 +5439,8 @@ function isValidRunStateShape(
         allowFallbackEncountersInParty,
         undefined,
         effectiveSkillsById,
+        effectiveSpeciesById,
+        effectiveAffixesById,
       )
     ) {
       return false;
@@ -5349,11 +5514,13 @@ function isValidRunStateShape(
   if (
     !Array.isArray(relics) ||
     relics.length > MAX_RELICS ||
-    !relics.every((r) => isValidRelicInstance(r, effectiveRelicsById)) ||
+    !relics.every((r) =>
+      isValidRelicInstance(r, effectiveRelicsById, lookups.knownBattleRewardRelicIds),
+    ) ||
     !isValidCodexSnapshot(
       value['codex'],
-      undefined,
-      undefined,
+      effectiveKnownSpeciesIds,
+      effectiveKnownAffixIds,
       allowedPactedFallbackSpeciesIds,
       allowFallbackEncountersInParty ? FALLBACK_ENCOUNTER_SPECIES_IDS : undefined,
     )
@@ -5433,6 +5600,8 @@ function isValidRunStateShape(
           allowFallbackBattleEnemies,
           idx === 0 ? leadBossAllowedElements : undefined,
           effectiveSkillsById,
+          effectiveSpeciesById,
+          effectiveAffixesById,
         ),
       ) ||
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
@@ -5493,6 +5662,7 @@ function isValidRunStateShape(
           seenRelicIds,
           participantAffixesByUid,
           effectiveRelicsById,
+          effectiveAffixesById,
         )
       ) {
         return false;
@@ -5545,6 +5715,7 @@ function isValidRunStateShape(
           value['seed'] as number,
           matchedEnc,
           validatedEnemies,
+          lookups.encountersList,
         )
       ) {
         return false;
@@ -5569,6 +5740,7 @@ function isValidRunStateShape(
           battle['turn'] as number,
           value['lastEvents'],
           hasCustomContent,
+          effectiveSpeciesById,
         )
       ) {
         return false;
@@ -5672,7 +5844,7 @@ function isValidRunStateShape(
         effectiveSkillsById,
       );
       for (const enemy of validatedEnemies) {
-        const enemySpec = KNOWN_SPECIES_BY_ID.get(enemy.speciesId);
+        const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
         const isBossLead = battle['isBoss'] === true && validatedEnemies[0]?.uid === enemy.uid;
         const enemyBondCond: PactConditionDef | null =
           enemySpec?.bondCondition !== undefined
@@ -5737,7 +5909,7 @@ function isValidRunStateShape(
     ) {
       return false;
     }
-    const knownTargetSpecies = KNOWN_SPECIES_BY_ID.get(pactTargetEnemy.speciesId);
+    const knownTargetSpecies = effectiveSpeciesById.get(pactTargetEnemy.speciesId);
     const isAllowedFallbackTarget =
       knownTargetSpecies === undefined &&
       allowFallbackBattleEnemies &&
@@ -5775,6 +5947,7 @@ function isValidRunStateShape(
         activeBattleMember,
         value['relicSynergyMode'] === true,
         effectiveRelicsById,
+        effectiveAffixesById,
       ) + eliteTrialPactBonusBp,
       -MAX_PACT_BONUS_BP_SAVE,
       MAX_PACT_BONUS_BP_SAVE,
@@ -5902,7 +6075,14 @@ function isValidRunStateShape(
   if (
     !Array.isArray(value['lastEvents']) ||
     value['lastEvents'].length > MAX_LAST_EVENTS ||
-    !value['lastEvents'].every((ev) => isValidSimEvent(ev, effectiveRelicsById))
+    !value['lastEvents'].every((ev) =>
+      isValidSimEvent(
+        ev,
+        effectiveRelicsById,
+        effectiveSpeciesById,
+        lookups.knownBattleRewardRelicIds,
+      ),
+    )
   ) {
     return false;
   }
@@ -5927,6 +6107,7 @@ function isValidRunStateShape(
         playerPos,
         heldRelicIds,
         effectiveRelicsById,
+        lookups.knownBattleRewardRelicIds,
       )
     ) {
       return false;
@@ -6975,6 +7156,7 @@ function isValidRunStateShape(
         validEliteTrials,
         effectiveRelicsById,
         effectiveRelicsList,
+        lookups.knownBattleRewardRelicIds,
       )
     ) {
       return false;
@@ -7578,28 +7760,116 @@ function isValidRunStateShape(
           }),
         );
         const codexRecordForP3 = value['codex'] as {
-          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
+          readonly entries: Readonly<
+            Record<
+              string,
+              { readonly pactedCount: number; readonly discoveredAffixes?: readonly string[] }
+            >
+          >;
         };
         const codexEntriesForP3 = codexRecordForP3.entries;
+        const currentFloorForP3 = value['floor'] as number;
+        const hasPactedDeadAdd =
+          validatedBattleEnemies !== undefined &&
+          validatedBattleEnemies.some(
+            (enemy) =>
+              enemy != null &&
+              enemy.uid !== validatedBossState.bossUid &&
+              enemy.hp === 0 &&
+              enemy.shield === 0 &&
+              Object.prototype.hasOwnProperty.call(codexEntriesForP3, enemy.speciesId) &&
+              (codexEntriesForP3[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
+              validatedMembersForP3.some(
+                (member) =>
+                  member.speciesId === enemy.speciesId &&
+                  member.level === currentFloorForP3 &&
+                  member.hostility === 0 &&
+                  /^beast_[0-9a-f]{8}$/.test(member.uid),
+              ),
+          );
         const hadPossiblePartyReplacement =
           validatedMembersForP3.length === 3 &&
           validatedBossState.bossPacted !== true &&
-          (battle['pactAttempts'] as number) >= 1 &&
+          hasPactedDeadAdd &&
+          (battle['pactAttempts'] as number) === 1 &&
           (stats['pactsSucceeded'] as number) >= 1 &&
-          (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number) &&
-          validatedBattleEnemies !== undefined &&
-          validatedBattleEnemies.some(
-            (e) =>
-              e != null &&
-              e.uid !== validatedBossState.bossUid &&
-              e.hp === 0 &&
-              e.shield === 0 &&
-              Object.prototype.hasOwnProperty.call(codexEntriesForP3, e.speciesId) &&
-              (codexEntriesForP3[e.speciesId]?.pactedCount ?? 0) >= 1,
-          );
+          (battle['enemyEnrageStacks'] as number) === 0 &&
+          (stats['damageTaken'] as number) > 0;
+        let codexHasPassivePierceShield = false;
+        let codexHasPassiveMultiPhase = false;
+        const hadCreatureLost = (stats['creaturesLost'] as number) >= 1;
+        if (hadPossiblePartyReplacement) {
+          for (const spId of Object.keys(codexEntriesForP3)) {
+            const entry = codexEntriesForP3[spId];
+            if (entry === undefined || entry.pactedCount < 1) {
+              continue;
+            }
+            const spDef = effectiveSpeciesById.get(spId);
+            if (spDef !== undefined) {
+              // When creaturesLost === 0, only a living bench member can be replaced by attempt_pact;
+              // it could never have fired on_enter or on_turn_end on Turn 1 (only on_hit, or on_break
+              // cascaded from its own on_hit shield-breaker).
+              const speciesHasOnHitBreak =
+                hadCreatureLost ||
+                spDef.skillIds.some((skillId) => {
+                  const sk = effectiveSkillsById.get(skillId);
+                  return sk !== undefined && sk.trigger === 'on_hit' && skillCanBreakShield(sk);
+                });
+              for (const skillId of spDef.skillIds) {
+                const skill = effectiveSkillsById.get(skillId);
+                if (skill === undefined || skill.trigger === 'active') {
+                  continue;
+                }
+                if (
+                  !hadCreatureLost &&
+                  skill.trigger !== 'on_hit' &&
+                  !(skill.trigger === 'on_break' && speciesHasOnHitBreak)
+                ) {
+                  continue;
+                }
+                const skillEffects = skill.effects ?? [];
+                if (skillEffects.some((eff) => eff.kind === 'damage' && eff.pierceShield === true)) {
+                  codexHasPassivePierceShield = true;
+                  codexHasPassiveMultiPhase = true;
+                }
+                if (
+                  !codexHasPassiveMultiPhase &&
+                  (skillCanTriggerTurn1EotDamage(skill) ||
+                    skill.effect === 'damage' ||
+                    skillEffects.some((eff) => eff.kind === 'damage' && eff.power > 0))
+                ) {
+                  codexHasPassiveMultiPhase = true;
+                }
+              }
+            }
+            if (hadCreatureLost && !codexHasPassiveMultiPhase && Array.isArray(entry.discoveredAffixes)) {
+              for (const affixId of entry.discoveredAffixes) {
+                const affixDef = effectiveAffixesById.get(affixId);
+                if (affixDef === undefined) {
+                  continue;
+                }
+                const affixTriggers = [
+                  ...(affixDef.effects ?? []),
+                  ...(affixDef.downside !== undefined ? [affixDef.downside] : []),
+                ];
+                if (
+                  affixTriggers.some((trig) =>
+                    triggeredEffectCanCauseTurn1EotDamage(trig, 'affix'),
+                  )
+                ) {
+                  codexHasPassiveMultiPhase = true;
+                  break;
+                }
+              }
+            }
+            if (codexHasPassivePierceShield && codexHasPassiveMultiPhase) {
+              break;
+            }
+          }
+        }
         const requiresP2ShieldBreak =
           p2ShieldGain > 0 &&
-          !hadPossiblePartyReplacement &&
+          !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
           !partyHasPierceShieldDamage &&
           !bossP2CanSoloReachP3ViaRecoil;
         if (
@@ -7607,6 +7877,7 @@ function isValidRunStateShape(
           (stats['damageDealt'] as number) < minPhase3DamageDealt ||
           (requiresP2ShieldBreak && !bossShieldWasBroken) ||
           (!bossP2CanSoloReachP3ViaRecoil &&
+            !(hadPossiblePartyReplacement && codexHasPassiveMultiPhase) &&
             !partyCanTriggerMultiBossPhaseOnTurn1(
               validatedMembersForP3,
               validatedBattleEnemies ?? [],
@@ -7828,7 +8099,8 @@ function isValidRunStateShape(
           battleRewardMode === true ||
           runFloor >= (value['maxFloors'] as number) ||
           typeof evRelicId !== 'string' ||
-          !effectiveRelicsById.has(evRelicId) ||
+          (!effectiveRelicsById.has(evRelicId) &&
+            !lookups.knownBattleRewardRelicIds.has(evRelicId)) ||
           !seenRelicIds.has(evRelicId)
         ) {
           return false;
@@ -8238,21 +8510,29 @@ function isValidRunStateShape(
                 (stats['pactsSucceeded'] as number) >= 1 &&
                 (stats['pactsAttempted'] as number) >= 1 &&
                 (battle['pactAttempts'] as number) >= 1 &&
+                (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number) &&
                 typeof prevEv['speciesId'] === 'string' &&
-                validatedBattleEnemies.some(
-                  (enemy) =>
-                    enemy.uid !== bossUidForInt &&
-                    enemy.hp === 0 &&
-                    enemy.shield === 0 &&
-                    enemy.speciesId === prevEv['speciesId'],
-                )
+                validatedBattleEnemies.some((enemy) => {
+                  if (
+                    enemy.uid === bossUidForInt ||
+                    enemy.hp !== 0 ||
+                    enemy.shield !== 0 ||
+                    enemy.speciesId !== prevEv['speciesId'] ||
+                    prevIdx <= 0
+                  ) {
+                    return false;
+                  }
+                  const attEv = priorEvents[prevIdx - 1];
+                  return (
+                    attEv !== undefined &&
+                    attEv['type'] === 'pact_attempted' &&
+                    attEv['speciesId'] === prevEv['speciesId'] &&
+                    attEv['targetUid'] === enemy.uid &&
+                    attEv['chanceBp'] === prevEv['chanceBp']
+                  );
+                })
               ) {
                 const spId = prevEv['speciesId'];
-                const hasPriorPactAttempt = priorEvents
-                  .slice(0, prevIdx)
-                  .some(
-                    (paEv) => paEv['type'] === 'pact_attempted' && paEv['speciesId'] === spId,
-                  );
                 const codexEntry =
                   codexEntries !== undefined &&
                   Object.prototype.hasOwnProperty.call(codexEntries, spId) &&
@@ -8263,7 +8543,7 @@ function isValidRunStateShape(
                   codexEntry !== undefined && typeof codexEntry['pactedCount'] === 'number'
                     ? (codexEntry['pactedCount'] as number)
                     : 0;
-                return hasPriorPactAttempt && pactedCount >= 1;
+                return pactedCount >= 1;
               }
               return false;
             });
@@ -8598,7 +8878,8 @@ function isValidRunStateShape(
               if (
                 battleRewardMode === true ||
                 typeof evRelicId !== 'string' ||
-                !effectiveRelicsById.has(evRelicId) ||
+                (!effectiveRelicsById.has(evRelicId) &&
+                  !lookups.knownBattleRewardRelicIds.has(evRelicId)) ||
                 !seenRelicIds.has(evRelicId)
               ) {
                 return false;
@@ -8919,7 +9200,7 @@ function isValidRunStateShape(
   const difficultyId = value['difficultyId'];
   if (
     difficultyId !== undefined &&
-    (!isValidNonEmptyId(difficultyId) || !KNOWN_NON_STANDARD_DIFFICULTY_IDS.has(difficultyId))
+    (!isValidNonEmptyId(difficultyId) || !lookups.nonStandardDifficultyIds.has(difficultyId))
   ) {
     return false;
   }
@@ -8947,6 +9228,8 @@ function isValidRunStateShape(
 function isValidSimEvent(
   value: unknown,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
+  knownBattleRewardRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): boolean {
   if (!isPlainRecord(value) || typeof value['type'] !== 'string') {
     return false;
@@ -9049,7 +9332,8 @@ function isValidSimEvent(
       const relicId = value['relicId'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
+        (!isValidNonEmptyId(relicId) ||
+          (!relicsById.has(relicId) && !knownBattleRewardRelicIds.has(relicId)))
       ) {
         return false;
       }
@@ -9165,7 +9449,7 @@ function isValidSimEvent(
         if (effect === 'charge_and_relic') {
           return (
             isValidNonEmptyId(relicId) &&
-            relicsById.has(relicId) &&
+            (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId)) &&
             maxHpBonus === undefined &&
             atkBonus === undefined &&
             visionRadius === undefined &&
@@ -9239,7 +9523,8 @@ function isValidSimEvent(
         }
         return (
           relicId === undefined ||
-          (isValidNonEmptyId(relicId) && relicsById.has(relicId))
+          (isValidNonEmptyId(relicId) &&
+            (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId)))
         );
       }
       return (
@@ -9282,7 +9567,8 @@ function isValidSimEvent(
       const hostilityDelta = value['hostilityDelta'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
+        (!isValidNonEmptyId(relicId) ||
+          (!relicsById.has(relicId) && !knownBattleRewardRelicIds.has(relicId)))
       ) {
         return false;
       }
@@ -9476,7 +9762,7 @@ function isValidSimEvent(
         isValidSafeIdArray(relicIds, true) &&
         relicIds.length >= 1 &&
         relicIds.length <= maxChoices &&
-        relicIds.every((id) => relicsById.has(id))
+        relicIds.every((id) => relicsById.has(id) || knownBattleRewardRelicIds.has(id))
       );
     }
     case 'battle_reward_claimed': {
@@ -9490,7 +9776,7 @@ function isValidSimEvent(
         typeof source === 'string' &&
         VALID_BATTLE_REWARD_SOURCES.has(source) &&
         isValidNonEmptyId(relicId) &&
-        relicsById.has(relicId)
+        (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId))
       );
     }
     case 'battle_reward_skipped': {
@@ -9574,7 +9860,7 @@ function isValidSimEvent(
         isValidNonEmptyId(value['bossUid']) &&
         isValidNonEmptyId(value['summonedUid']) &&
         isValidNonEmptyId(value['speciesId']) &&
-        KNOWN_SPECIES_IDS.has(value['speciesId']) &&
+        speciesById.has(value['speciesId']) &&
         value['row'] === 'back' &&
         isBoundedPositiveInt(value['scaleBp'], MAX_BOSS_POWER_SCALE_BP_SAVE)
       );
@@ -9605,7 +9891,10 @@ function isValidSimEvent(
         return false;
       }
       if (relicRewardGranted) {
-        return isValidNonEmptyId(relicId) && relicsById.has(relicId);
+        return (
+          isValidNonEmptyId(relicId) &&
+          (relicsById.has(relicId) || knownBattleRewardRelicIds.has(relicId))
+        );
       }
       return relicId === undefined;
     }
@@ -9692,17 +9981,14 @@ export function saveMetaProgress(
   if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
     return { ok: false, reason: 'invalid_meta_fields' };
   }
-  const pack = options?.content ?? CONTENT_PACK;
-  const hasCustomContent = options?.content !== undefined && options.content !== CONTENT_PACK;
-  const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined = hasCustomContent
-    ? new Set(pack.species.map((s) => s.id))
-    : undefined;
-  const effectiveKnownAffixIds: ReadonlySet<string> = hasCustomContent
-    ? new Set(pack.affixes.map((a) => a.id))
-    : KNOWN_AFFIX_IDS;
-  const effectiveKnownRelicIds: ReadonlySet<string> = hasCustomContent
-    ? new Set(pack.relics.map((r) => r.id))
-    : KNOWN_RELIC_IDS;
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
+  const pack = lookups.pack;
+  const effectiveKnownSpeciesIds = lookups.knownSpeciesIds;
+  const effectiveKnownAffixIds = lookups.knownAffixIds;
+  const effectiveKnownRelicIds = lookups.knownRelicIds;
 
   const unlockedRelicIds: string[] = [];
   if (Array.isArray(meta.unlockedRelicIds)) {
@@ -9775,12 +10061,18 @@ export function saveMetaProgress(
     runsCompleted,
     runsAttempted,
   };
-  const evaluated = evaluateMetaProgress(sanitizedForEval, pack);
+  let evaluated: MetaEvaluationResult;
+  let defaultStarters: readonly string[];
+  try {
+    evaluated = evaluateMetaProgress(sanitizedForEval, pack);
+    defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+  } catch {
+    return { ok: false, reason: 'invalid_meta_fields' };
+  }
   const unlockedStarterSet = new Set(evaluated.unlockedStarterIds);
   const unlockedStartingRelicSet = new Set(evaluated.unlockedStartingRelicIds);
   const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
   const unlockedRuleById = buildUnlockedRuleMap(evaluated);
-  const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
 
   const selectedStarterIds = resolveValidSelectedStarterIds(
     meta.selectedStarterIds,
@@ -9934,6 +10226,31 @@ export function saveMetaProgress(
   }
 }
 
+function canonicalizeCodexEntriesPreservingTotals(codex: CodexSnapshot): CodexSnapshot {
+  const entries: Record<string, CodexEntry> = {};
+  const sortedKeys = Object.keys(codex.entries).sort(compareCodeUnits);
+  for (const key of sortedKeys) {
+    const entry = Object.prototype.hasOwnProperty.call(codex.entries, key)
+      ? codex.entries[key]
+      : undefined;
+    if (entry === undefined) {
+      continue;
+    }
+    entries[key] = {
+      speciesId: entry.speciesId,
+      seenCount: entry.seenCount,
+      pactedCount: entry.pactedCount,
+      discoveredAffixes: [...entry.discoveredAffixes].sort(compareCodeUnits),
+    };
+  }
+  return {
+    entries,
+    pactedSpeciesCount: codex.pactedSpeciesCount,
+    totalSpeciesCount: codex.totalSpeciesCount,
+    globalBonusBp: codex.globalBonusBp,
+  };
+}
+
 export function loadMetaSave(
   storage?: StorageLike | null,
   options?: {
@@ -9992,25 +10309,17 @@ export function loadMetaSave(
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
 
-  const pack = options?.content ?? CONTENT_PACK;
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
+  const pack = lookups.pack;
   const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined =
-    options?.knownSpeciesIds !== undefined
-      ? options.knownSpeciesIds
-      : options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.species.map((s) => s.id))
-        : undefined;
+    options?.knownSpeciesIds !== undefined ? options.knownSpeciesIds : lookups.knownSpeciesIds;
   const effectiveKnownAffixIds: ReadonlySet<string> =
-    options?.knownAffixIds !== undefined
-      ? options.knownAffixIds
-      : options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.affixes.map((a) => a.id))
-        : KNOWN_AFFIX_IDS;
+    options?.knownAffixIds !== undefined ? options.knownAffixIds : lookups.knownAffixIds;
   const effectiveKnownRelicIds: ReadonlySet<string> =
-    options?.knownRelicIds !== undefined
-      ? options.knownRelicIds
-      : options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.relics.map((r) => r.id))
-        : KNOWN_RELIC_IDS;
+    options?.knownRelicIds !== undefined ? options.knownRelicIds : lookups.knownRelicIds;
 
   const savedAt = parsed['savedAt'];
   const codex = parsed['codex'];
@@ -10041,14 +10350,25 @@ export function loadMetaSave(
     runsCompleted,
     runsAttempted,
   };
-  const authoritative = evaluateMetaProgress(baseMeta, pack);
+  let authoritative: MetaEvaluationResult;
+  try {
+    authoritative = evaluateMetaProgress(baseMeta, pack);
+  } catch {
+    return { status: 'corrupted', reason: 'invalid_meta_fields' };
+  }
 
   // Legacy v1 -> v2 lossless migration (preserves 100% of v1 progress and derives all earned unlocks)
   if (version === SAVE_SCHEMA_VERSION) {
-    const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+    const canonicalCodex = canonicalizeCodexEntriesPreservingTotals(codex);
+    let defaultStarters: readonly string[];
+    try {
+      defaultStarters = resolveDefaultStarterSpeciesIds(pack);
+    } catch {
+      return { status: 'corrupted', reason: 'invalid_meta_fields' };
+    }
     const migratedBody: MetaHashInput = {
       schemaVersion: META_SCHEMA_VERSION,
-      codex,
+      codex: canonicalCodex,
       unlockedRelicIds: canonicalUnlockedRelicIds,
       bestFloor,
       runsCompleted,
@@ -10070,7 +10390,7 @@ export function loadMetaSave(
         savedAt,
         metaHash: computeMetaHash(migratedBody),
         migratedFromVersion: 1,
-        codex,
+        codex: canonicalCodex,
         unlockedRelicIds: canonicalUnlockedRelicIds,
         bestFloor,
         runsCompleted,
@@ -10327,6 +10647,7 @@ function isValidRunPreRunBaseline(
   value: unknown,
   state: RunState,
   allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+  allowedSpeciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): value is RunPreRunBaseline {
   if (!isPlainRecord(value)) {
     return false;
@@ -10353,7 +10674,7 @@ function isValidRunPreRunBaseline(
   }
   const codexEntries = state.codex.entries;
   return unboundStarterIds.every((sid) => {
-    if (!KNOWN_SPECIES_BY_ID.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
+    if (!allowedSpeciesById.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
       return false;
     }
     const entry = Object.prototype.hasOwnProperty.call(codexEntries, sid)
@@ -10367,6 +10688,7 @@ function sanitizeRunPreRunBaseline(
   baseline: RunPreRunBaseline | undefined,
   state: RunState,
   allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+  allowedSpeciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): RunPreRunBaseline | undefined {
   if (baseline === undefined || !isPlainRecord(baseline)) {
     return undefined;
@@ -10397,7 +10719,7 @@ function sanitizeRunPreRunBaseline(
       if (
         trimmed.length > 0 &&
         !isUnsafeKey(trimmed) &&
-        (KNOWN_SPECIES_BY_ID.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
+        (allowedSpeciesById.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
         codexEntries !== undefined &&
         Object.prototype.hasOwnProperty.call(codexEntries, trimmed) &&
         (codexEntries[trimmed]?.pactedCount ?? 0) >= 1 &&
@@ -10449,11 +10771,15 @@ export function saveRunState(
       return { ok: false, reason: 'invalid_run_fields' };
     }
   }
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
   if (
     !isValidRunStateShape(state, {
       requireExplicitPactBonusBp: true,
       allowAllFaintedMembers: true,
-      ...(options?.content !== undefined ? { content: options.content } : {}),
+      lookups,
     })
   ) {
     return { ok: false, reason: 'invalid_run_fields' };
@@ -10472,15 +10798,15 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
-    const baselineAllowedRelicIds =
-      options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.relics.map((r) => r.id))
-        : KNOWN_RELIC_IDS;
-    const cleanBaseline = sanitizeRunPreRunBaseline(
-      options?.preRunBaseline,
-      state,
-      baselineAllowedRelicIds,
-    );
+    const cleanBaseline =
+      options?.preRunBaseline !== undefined
+        ? sanitizeRunPreRunBaseline(
+            options.preRunBaseline,
+            state,
+            lookups.knownRelicIds,
+            lookups.speciesById,
+          )
+        : undefined;
     const payload: RunSavePayload = {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
@@ -10554,26 +10880,29 @@ export function loadRunSave(
     return { status: 'corrupted', reason: 'invalid_run_fields' };
   }
 
+  const lookups = resolveContentLookupContext(options?.content);
+  if (lookups === null) {
+    return { status: 'corrupted', reason: 'invalid_run_fields' };
+  }
+
   const savedAt = parsed['savedAt'];
   const expectedHash = parsed['stateHash'];
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
   const rawBaselineHash = parsed['baselineHash'];
-  const baselineAllowedRelicIds =
-    options?.content !== undefined && options.content !== CONTENT_PACK
-      ? new Set(options.content.relics.map((r) => r.id))
-      : KNOWN_RELIC_IDS;
   if (
     !isNonNegSafeInt(savedAt) ||
     typeof expectedHash !== 'string' ||
     expectedHash.length === 0 ||
-    !isValidRunStateShape(
-      rawState,
-      options?.content !== undefined ? { content: options.content } : undefined,
-    ) ||
+    !isValidRunStateShape(rawState, { lookups }) ||
     (rawBaseline === undefined && rawBaselineHash !== undefined) ||
     (rawBaseline !== undefined &&
-      (!isValidRunPreRunBaseline(rawBaseline, rawState, baselineAllowedRelicIds) ||
+      (!isValidRunPreRunBaseline(
+        rawBaseline,
+        rawState,
+        lookups.knownRelicIds,
+        lookups.speciesById,
+      ) ||
         typeof rawBaselineHash !== 'string' ||
         rawBaselineHash.length === 0))
   ) {
@@ -10607,13 +10936,63 @@ export function loadRunSave(
     return { status: 'empty', reason: 'terminal_phase' };
   }
 
+  let resultState: RunState = rawState;
+  let resultHash = expectedHash;
+  let resultBaselineHash = rawBaselineHash as string | undefined;
+  let migratedLegacyFields: readonly string[] | undefined;
+
+  if (
+    rawState.phase === 'battle' &&
+    rawState.battle !== null &&
+    rawState.battle.pactFactors.breakdown.bonusBp === undefined
+  ) {
+    const activeMember = rawState.party.members[rawState.party.activeIndex];
+    const eliteTrialPactBonusBp =
+      rawState.battle.eliteTrialRewardKind === 'high_bond_sigil'
+        ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_SAVE
+        : 0;
+    const expectedPactBonusBp = clampSaveInt(
+      computeExpectedPactBonusBp(
+        rawState.relics,
+        activeMember,
+        rawState.relicSynergyMode === true,
+        lookups.relicsById,
+        lookups.affixesById,
+      ) + eliteTrialPactBonusBp,
+      -MAX_PACT_BONUS_BP_SAVE,
+      MAX_PACT_BONUS_BP_SAVE,
+    );
+    if (expectedPactBonusBp !== 0) {
+      const upgradedState: RunState = {
+        ...rawState,
+        battle: {
+          ...rawState.battle,
+          pactFactors: {
+            ...rawState.battle.pactFactors,
+            breakdown: {
+              ...rawState.battle.pactFactors.breakdown,
+              bonusBp: expectedPactBonusBp,
+            },
+          },
+        },
+      };
+      const upgradedHash = stateHash(upgradedState);
+      resultState = upgradedState;
+      resultHash = upgradedHash;
+      if (rawBaseline !== undefined) {
+        resultBaselineHash = computePreRunBaselineHash(upgradedHash, rawBaseline);
+      }
+      migratedLegacyFields = ['pact_bonus_bp'];
+    }
+  }
+
   return {
     status: 'ok',
     data: {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt,
-      stateHash: expectedHash,
-      state: rawState,
+      stateHash: resultHash,
+      state: resultState,
       ...(rawBaseline !== undefined
         ? {
             preRunBaseline: {
@@ -10621,9 +11000,10 @@ export function loadRunSave(
               unlockedRelicIds: [...rawBaseline.unlockedRelicIds],
               unboundStarterIds: [...rawBaseline.unboundStarterIds],
             },
-            baselineHash: rawBaselineHash as string,
+            baselineHash: resultBaselineHash as string,
           }
         : {}),
+      ...(migratedLegacyFields !== undefined ? { migratedLegacyFields } : {}),
     },
   };
 }
@@ -11075,6 +11455,9 @@ export function importMetaBackupToStorage(
   storage?: StorageLike | null,
   options?: MetaBackupStorageImportOptions,
 ): MetaBackupStorageImportResult {
+  if (options?.content !== undefined && resolveContentLookupContext(options.content) === null) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
   // Pre-validate backup code before touching storage at all
   const precheck = importMetaBackupCode(code, undefined, {
     mode: 'replace',
@@ -11113,7 +11496,12 @@ export function importMetaBackupToStorage(
     return { ok: false, reason: imported.reason };
   }
 
-  const normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+  let normalized: MetaProgress;
+  try {
+    normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
 
   // Authoritative final validator guard (same validator family as `loadMetaSave`):
   // guarantees a backup import can NEVER write an invalid `MetaProgress` into `localStorage`.
