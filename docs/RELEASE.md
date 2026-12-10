@@ -86,6 +86,18 @@ npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz
 2. 解压受防炸弹上限保护（64 MiB），全部 USTAR 头部校验和有效、严格 ASCII 有序、固定 `mtime=0`、零符号链接、零路径穿越（`..` / 绝对路径）；
 3. 归档内 `build-manifest.json`、`index.html`、`.vite/manifest.json`、`.vite/license.md` 齐全，归档内全部文件的字节数与 SHA-256 与 `build-manifest.json` 及 `aggregateSha256` 100% 匹配，且通过 `DEFAULT_RELEASE_BUDGETS` 体积预算检查。
 
+### 第 4.5 步（推荐）：跨版本体积回归与预算余量对比（`diff:release`）
+
+在替换上一版本前，可对任意两个版本产物（支持 `build-manifest.json`、`dist/` 目录或 `.tar.gz` 归档任意组合，并在读取目录/归档时自动交叉核验真实文件载荷与清单一致性）执行增量与预算余量分析：
+
+```bash
+# 将上一版离线归档与当前 dist/ 对比，并启用预算与总 JS 增量硬门禁
+npm run diff:release -- --base .vite/release/nightcodex-0.1.0.tar.gz --head dist --fail-on-budget --max-js-raw-delta-kb 20 --max-js-gzip-delta-kb 8
+
+# 机器可读 JSON 输出（供 CI 评论或发布日志自动抓取）
+npm run diff:release -- .vite/release/nightcodex-0.1.0.tar.gz dist --json
+```
+
 ### 第 5 步：静态托管部署与缓存策略
 
 将校验通过的 `.tar.gz` 解压至任意静态站点根路径（`/`）或版本化子路径（如 `/nightcodex/v0.1.0/`）：

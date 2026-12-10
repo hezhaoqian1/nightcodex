@@ -390,6 +390,7 @@ describe('Package manifest and lockfile invariants', () => {
       'build:release',
       'verify:release',
       'pack:release',
+      'diff:release',
       'smoke:preview',
       'preview',
       'typecheck',
@@ -412,6 +413,8 @@ describe('Package manifest and lockfile invariants', () => {
     expect(packageJson.scripts['verify:release']).toContain('tools/release/preflight.ts');
     expect(packageJson.scripts['pack:release']).toContain('tools/balance/ts-loader.mjs');
     expect(packageJson.scripts['pack:release']).toContain('tools/release/pack.ts');
+    expect(packageJson.scripts['diff:release']).toContain('tools/balance/ts-loader.mjs');
+    expect(packageJson.scripts['diff:release']).toContain('tools/release/diff.ts');
     expect(packageJson.scripts['smoke:preview']).toContain('tools/balance/ts-loader.mjs');
     expect(packageJson.scripts['smoke:preview']).toContain('tools/release/preview-smoke.ts');
     expect(packageJson.scripts['test']).toContain('--maxWorkers=2');

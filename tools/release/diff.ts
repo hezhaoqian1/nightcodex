@@ -1,0 +1,1819 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import {
+  DEFAULT_RELEASE_BUDGETS,
+  classifyArtifactKind,
+  compareAscii,
+  evaluateBuildBudgets,
+  extractChunkNameFromPath,
+} from './build';
+import type {
+  ArtifactFileEntry,
+  ArtifactKind,
+  BuildBudgetEvaluation,
+  BuildManifest,
+  ChunkSizeBudget,
+  ReleaseBudgetConfig,
+} from './build';
+import { parseAndValidateDeterministicTarGz } from './pack';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
+
+const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+export const MAX_MANIFEST_FILE_BYTES = 4 * 1024 * 1024; // 4 MiB
+export const MAX_ARCHIVE_FILE_BYTES = 64 * 1024 * 1024; // 64 MiB
+
+const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
+  'html',
+  'js',
+  'css',
+  'manifest',
+  'license',
+  'other',
+]);
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+export type ReleaseInputKind = 'manifest-file' | 'dist-dir' | 'tar-gz';
+
+export interface LoadManifestOptions {
+  readonly maxManifestBytes?: number;
+  readonly maxArchiveBytes?: number;
+}
+
+export interface LoadedReleaseInput {
+  readonly inputPath: string;
+  readonly resolvedPath: string;
+  readonly inputKind: ReleaseInputKind;
+  readonly manifest: BuildManifest;
+}
+
+export type ChunkDiffStatus = 'added' | 'removed' | 'regressed' | 'improved' | 'unchanged';
+
+export interface ChunkSizeDiff {
+  readonly chunkName: string;
+  readonly status: ChunkDiffStatus;
+  readonly basePaths: readonly string[];
+  readonly headPaths: readonly string[];
+  readonly baseRawBytes: number;
+  readonly headRawBytes: number;
+  readonly deltaRawBytes: number;
+  readonly deltaRawDecimalKb: number;
+  readonly deltaRawPct: number | null;
+  readonly baseGzipBytes: number;
+  readonly headGzipBytes: number;
+  readonly deltaGzipBytes: number;
+  readonly deltaGzipDecimalKb: number;
+  readonly deltaGzipPct: number | null;
+  readonly rawBudgetBytes: number;
+  readonly gzipBudgetBytes: number;
+  readonly rawHeadroomBytes: number;
+  readonly gzipHeadroomBytes: number;
+  readonly rawHeadroomDecimalKb: number;
+  readonly gzipHeadroomDecimalKb: number;
+  readonly isKnownBudget: boolean;
+  readonly overBudget: boolean;
+}
+
+export type NonJsArtifactKind = Exclude<ArtifactKind, 'js'>;
+
+export interface NonJsFileDiff {
+  readonly path: string;
+  readonly kind: NonJsArtifactKind;
+  readonly status: ChunkDiffStatus;
+  readonly baseRawBytes: number;
+  readonly headRawBytes: number;
+  readonly deltaRawBytes: number;
+  readonly deltaRawDecimalKb: number;
+  readonly deltaRawPct: number | null;
+  readonly baseGzipBytes: number;
+  readonly headGzipBytes: number;
+  readonly deltaGzipBytes: number;
+  readonly deltaGzipDecimalKb: number;
+  readonly deltaGzipPct: number | null;
+}
+
+export interface CountMetricDiff {
+  readonly base: number;
+  readonly head: number;
+  readonly delta: number;
+  readonly deltaPct: number | null;
+}
+
+export interface ByteMetricDiff {
+  readonly baseBytes: number;
+  readonly headBytes: number;
+  readonly deltaBytes: number;
+  readonly baseDecimalKb: number;
+  readonly headDecimalKb: number;
+  readonly deltaDecimalKb: number;
+  readonly deltaPct: number | null;
+}
+
+export interface TotalBudgetHeadroom {
+  readonly limitBytes: number;
+  readonly limitDecimalKb: number;
+  readonly headBytes: number;
+  readonly headDecimalKb: number;
+  readonly headroomBytes: number;
+  readonly headroomDecimalKb: number;
+  readonly utilizationPct: number | null;
+  readonly overBudget: boolean;
+}
+
+export interface TotalsDiff {
+  readonly fileCount: CountMetricDiff;
+  readonly rawBytes: ByteMetricDiff;
+  readonly gzipBytes: ByteMetricDiff;
+  readonly jsRawBytes: ByteMetricDiff;
+  readonly jsGzipBytes: ByteMetricDiff;
+  readonly cssRawBytes: ByteMetricDiff;
+  readonly cssGzipBytes: ByteMetricDiff;
+  readonly htmlRawBytes: ByteMetricDiff;
+  readonly htmlGzipBytes: ByteMetricDiff;
+  readonly budgets: {
+    readonly jsRaw: TotalBudgetHeadroom;
+    readonly jsGzip: TotalBudgetHeadroom;
+    readonly cssRaw: TotalBudgetHeadroom;
+    readonly cssGzip: TotalBudgetHeadroom;
+  };
+}
+
+export interface ReleaseDiffThresholds {
+  readonly failOnBudget?: boolean;
+  readonly maxJsRawDeltaKb?: number | null;
+  readonly maxJsGzipDeltaKb?: number | null;
+}
+
+export interface ThresholdGateCheck {
+  readonly id: 'head-budget' | 'max-js-raw-delta-kb' | 'max-js-gzip-delta-kb';
+  readonly ok: boolean;
+  readonly actual: number;
+  readonly limit: number;
+  readonly unit: 'violations' | 'kB';
+  readonly message: string;
+}
+
+export interface ReleaseDiffGates {
+  readonly ok: boolean;
+  readonly checks: readonly ThresholdGateCheck[];
+  readonly failures: readonly string[];
+}
+
+export interface ReleaseDiffSummary {
+  readonly addedChunks: number;
+  readonly removedChunks: number;
+  readonly regressedChunks: number;
+  readonly improvedChunks: number;
+  readonly unchangedChunks: number;
+  readonly overBudgetChunks: number;
+}
+
+export interface ManifestMetadataSummary {
+  readonly inputPath: string | null;
+  readonly inputKind: ReleaseInputKind | null;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly base: string;
+  readonly viteVersion: string;
+  readonly phaserVersion: string;
+  readonly aggregateSha256: string;
+}
+
+export interface ReleaseDiffReport {
+  readonly ok: boolean;
+  readonly base: ManifestMetadataSummary;
+  readonly head: ManifestMetadataSummary;
+  readonly summary: ReleaseDiffSummary;
+  readonly totalsDiff: TotalsDiff;
+  readonly chunkDiffs: readonly ChunkSizeDiff[];
+  readonly nonJsFileDiffs: readonly NonJsFileDiff[];
+  readonly headBudgets: BuildBudgetEvaluation;
+  readonly gates: ReleaseDiffGates;
+}
+
+export interface DiffManifestOptions {
+  readonly budgets?: ReleaseBudgetConfig;
+  readonly thresholds?: ReleaseDiffThresholds;
+  readonly baseMeta?: {
+    readonly inputPath: string;
+    readonly inputKind: ReleaseInputKind;
+  };
+  readonly headMeta?: {
+    readonly inputPath: string;
+    readonly inputKind: ReleaseInputKind;
+  };
+}
+
+export interface DiffCliOptions {
+  readonly basePath: string | null;
+  readonly headPath: string;
+  readonly failOnBudget: boolean;
+  readonly maxJsRawDeltaKb: number | null;
+  readonly maxJsGzipDeltaKb: number | null;
+  readonly json: boolean;
+  readonly help: boolean;
+}
+
+export interface RunReleaseDiffOptions {
+  readonly basePath: string | null;
+  readonly headPath?: string;
+  readonly failOnBudget?: boolean;
+  readonly maxJsRawDeltaKb?: number | null;
+  readonly maxJsGzipDeltaKb?: number | null;
+  readonly budgets?: ReleaseBudgetConfig;
+  readonly maxManifestBytes?: number;
+  readonly maxArchiveBytes?: number;
+}
+
+interface AggregatedJsChunk {
+  readonly displayName: string;
+  rawBytes: number;
+  gzipBytes: number;
+  readonly paths: string[];
+  readonly isExtracted: boolean;
+}
+
+interface AggregatedNonJsFile {
+  kind: NonJsArtifactKind;
+  rawBytes: number;
+  gzipBytes: number;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+export function toDecimalKb(bytes: number): number {
+  return normalizeZero(Math.round((bytes / 1000) * 100) / 100);
+}
+
+export function computeDeltaPct(base: number, delta: number): number | null {
+  if (base === 0) {
+    return null;
+  }
+  return normalizeZero(Math.round((delta / base) * 10_000) / 100);
+}
+
+function sha256Hex(content: Buffer | string): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+function toPosixRelative(fromDir: string, targetPath: string): string {
+  return path.relative(fromDir, targetPath).split(path.sep).join('/');
+}
+
+function computeUtilizationPct(actual: number, limit: number): number | null {
+  if (limit <= 0) {
+    return actual === 0 ? 0 : null;
+  }
+  return normalizeZero(Math.round((actual / limit) * 10_000) / 100);
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getOwn(obj: Readonly<Record<string, unknown>>, key: string): unknown {
+  return hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function normalizeLeadingDotSlash(ref: string): string {
+  let out = ref;
+  while (out.startsWith('./')) {
+    out = out.slice(2);
+  }
+  return out;
+}
+
+function normalizePathForCompare(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const rootPrefix = path.parse(resolved).root;
+  let normalized = resolved;
+  while (normalized.length > rootPrefix.length && normalized.endsWith(path.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function safeRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+function assertPositiveSafeInt(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${label} must be a positive safe integer.`);
+  }
+  return value;
+}
+
+function assertNonNegSafeInt(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative safe integer.`);
+  }
+  return value;
+}
+
+function assertNonNegFiniteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${label} must be a finite non-negative number.`);
+  }
+  return normalizeZero(value);
+}
+
+function assertNonEmptyString(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${label} must be a non-empty string.`);
+  }
+  return value;
+}
+
+function addSafeInt(acc: number, delta: number, label: string): number {
+  const next = acc + delta;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error(`${label} overflows safe integer bounds.`);
+  }
+  return next;
+}
+
+function assertValidManifestPath(value: unknown, label: string): {
+  readonly rawPath: string;
+  readonly normalizedPath: string;
+} {
+  const str = assertNonEmptyString(value, label);
+  if (str.trim() !== str || /[\x00-\x1f\x7f]/.test(str) || str.includes('\\')) {
+    throw new Error(
+      `${label} contains forbidden leading/trailing whitespace, control characters, or backslashes.`,
+    );
+  }
+  if (str.startsWith('/') || /^[A-Za-z]:/.test(str) || str.endsWith('/')) {
+    throw new Error(`${label} "${str}" must be a relative file path without leading/trailing slash or drive prefix.`);
+  }
+  const normalizedPath = normalizeLeadingDotSlash(str);
+  if (normalizedPath.length === 0 || normalizedPath.startsWith('/') || /^[A-Za-z]:/.test(normalizedPath)) {
+    throw new Error(`${label} "${str}" normalizes to an empty or invalid path.`);
+  }
+  const segments = normalizedPath.split('/');
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === '.' || seg === '..') {
+      throw new Error(`${label} "${str}" contains invalid path segment "${seg}".`);
+    }
+  }
+  if (normalizedPath.toLowerCase() === BUILD_MANIFEST_FILENAME) {
+    throw new Error(`${label} must not declare "${BUILD_MANIFEST_FILENAME}" inside files[].`);
+  }
+  return { rawPath: str, normalizedPath };
+}
+
+export function validateBuildManifest(value: unknown, label: string = 'build-manifest.json'): BuildManifest {
+  if (!isPlainObject(value)) {
+    throw new Error(`${label} root must be a plain JSON object.`);
+  }
+  if (getOwn(value, 'schemaVersion') !== 1) {
+    throw new Error(`${label} schemaVersion must be 1.`);
+  }
+
+  const packageName = assertNonEmptyString(getOwn(value, 'packageName'), `${label} packageName`);
+  const packageVersion = assertNonEmptyString(getOwn(value, 'packageVersion'), `${label} packageVersion`);
+  const base = assertNonEmptyString(getOwn(value, 'base'), `${label} base`);
+  const phaserVersion = assertNonEmptyString(getOwn(value, 'phaserVersion'), `${label} phaserVersion`);
+  const viteVersion = assertNonEmptyString(getOwn(value, 'viteVersion'), `${label} viteVersion`);
+
+  const rawEntry = getOwn(value, 'entry');
+  if (!isPlainObject(rawEntry)) {
+    throw new Error(`${label} missing valid entry object.`);
+  }
+  if (getOwn(rawEntry, 'html') !== 'index.html') {
+    throw new Error(`${label} entry.html must be "index.html".`);
+  }
+  const validateStringArray = (rawArr: unknown, fieldLabel: string): readonly string[] => {
+    if (!Array.isArray(rawArr)) {
+      throw new Error(`${fieldLabel} must be an array of non-empty strings.`);
+    }
+    const out: string[] = [];
+    for (let i = 0; i < rawArr.length; i += 1) {
+      const item = assertNonEmptyString(rawArr[i], `${fieldLabel}[${i}]`);
+      if (item.trim() !== item || /[\x00-\x1f\x7f]/.test(item) || item.includes('\\')) {
+        throw new Error(`${fieldLabel}[${i}] contains forbidden whitespace, control chars, or backslashes.`);
+      }
+      out.push(item);
+    }
+    return out;
+  };
+  const scripts = validateStringArray(getOwn(rawEntry, 'scripts'), `${label} entry.scripts`);
+  const stylesheets = validateStringArray(getOwn(rawEntry, 'stylesheets'), `${label} entry.stylesheets`);
+
+  const rawAggregateSha = getOwn(value, 'aggregateSha256');
+  if (typeof rawAggregateSha !== 'string' || !SHA256_HEX_RE.test(rawAggregateSha)) {
+    throw new Error(`${label} missing valid 64-char lowercase hex aggregateSha256.`);
+  }
+
+  const rawTotals = getOwn(value, 'totals');
+  if (!isPlainObject(rawTotals)) {
+    throw new Error(`${label} missing plain totals object.`);
+  }
+  const totals = {
+    fileCount: assertNonNegSafeInt(getOwn(rawTotals, 'fileCount'), `${label} totals.fileCount`),
+    rawBytes: assertNonNegSafeInt(getOwn(rawTotals, 'rawBytes'), `${label} totals.rawBytes`),
+    decimalKb: assertNonNegFiniteNumber(getOwn(rawTotals, 'decimalKb'), `${label} totals.decimalKb`),
+    gzipBytes: assertNonNegSafeInt(getOwn(rawTotals, 'gzipBytes'), `${label} totals.gzipBytes`),
+    gzipDecimalKb: assertNonNegFiniteNumber(
+      getOwn(rawTotals, 'gzipDecimalKb'),
+      `${label} totals.gzipDecimalKb`,
+    ),
+    jsRawBytes: assertNonNegSafeInt(getOwn(rawTotals, 'jsRawBytes'), `${label} totals.jsRawBytes`),
+    jsGzipBytes: assertNonNegSafeInt(getOwn(rawTotals, 'jsGzipBytes'), `${label} totals.jsGzipBytes`),
+    cssRawBytes: assertNonNegSafeInt(getOwn(rawTotals, 'cssRawBytes'), `${label} totals.cssRawBytes`),
+    cssGzipBytes: assertNonNegSafeInt(getOwn(rawTotals, 'cssGzipBytes'), `${label} totals.cssGzipBytes`),
+    htmlRawBytes: assertNonNegSafeInt(getOwn(rawTotals, 'htmlRawBytes'), `${label} totals.htmlRawBytes`),
+    htmlGzipBytes: assertNonNegSafeInt(getOwn(rawTotals, 'htmlGzipBytes'), `${label} totals.htmlGzipBytes`),
+  };
+
+  const rawFiles = getOwn(value, 'files');
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw new Error(`${label} missing non-empty files[] array.`);
+  }
+
+  const files: ArtifactFileEntry[] = [];
+  const seenNormalized = new Set<string>();
+  const seenLower = new Set<string>();
+  const aggregateHasher = crypto.createHash('sha256');
+
+  let calcRawBytes = 0;
+  let calcGzipBytes = 0;
+  let calcJsRawBytes = 0;
+  let calcJsGzipBytes = 0;
+  let calcCssRawBytes = 0;
+  let calcCssGzipBytes = 0;
+  let calcHtmlRawBytes = 0;
+  let calcHtmlGzipBytes = 0;
+
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    const item: unknown = rawFiles[i];
+    if (!isPlainObject(item)) {
+      throw new Error(`${label} files[${i}] must be a plain object.`);
+    }
+    const { rawPath: filePath, normalizedPath } = assertValidManifestPath(
+      getOwn(item, 'path'),
+      `${label} files[${i}].path`,
+    );
+    const lowerNorm = normalizedPath.toLowerCase();
+    if (seenNormalized.has(normalizedPath)) {
+      throw new Error(`${label} files[${i}].path duplicates normalized path "${normalizedPath}".`);
+    }
+    if (seenLower.has(lowerNorm)) {
+      throw new Error(`${label} files[${i}].path has case-insensitive duplicate "${normalizedPath}".`);
+    }
+    seenNormalized.add(normalizedPath);
+    seenLower.add(lowerNorm);
+
+    const rawKind = getOwn(item, 'kind');
+    if (typeof rawKind !== 'string' || !VALID_ARTIFACT_KINDS.has(rawKind)) {
+      throw new Error(`${label} files[${i}].kind is invalid.`);
+    }
+    const kind = rawKind as ArtifactKind;
+    const expectedKind = classifyArtifactKind(normalizedPath);
+    if (kind !== expectedKind) {
+      throw new Error(
+        `${label} files[${i}].kind mismatch for "${filePath}": declared="${kind}", expected="${expectedKind}".`,
+      );
+    }
+
+    const rawBytes = assertNonNegSafeInt(getOwn(item, 'rawBytes'), `${label} files[${i}].rawBytes`);
+    const gzipBytes = assertNonNegSafeInt(getOwn(item, 'gzipBytes'), `${label} files[${i}].gzipBytes`);
+    const decimalKb = assertNonNegFiniteNumber(getOwn(item, 'decimalKb'), `${label} files[${i}].decimalKb`);
+    const gzipDecimalKb = assertNonNegFiniteNumber(
+      getOwn(item, 'gzipDecimalKb'),
+      `${label} files[${i}].gzipDecimalKb`,
+    );
+    const expectedDecimalKb = toDecimalKb(rawBytes);
+    if (decimalKb !== expectedDecimalKb) {
+      throw new Error(
+        `${label} files[${i}].decimalKb mismatch for "${filePath}": declared=${decimalKb}, expected=${expectedDecimalKb}.`,
+      );
+    }
+    const expectedGzipDecimalKb = toDecimalKb(gzipBytes);
+    if (gzipDecimalKb !== expectedGzipDecimalKb) {
+      throw new Error(
+        `${label} files[${i}].gzipDecimalKb mismatch for "${filePath}": declared=${gzipDecimalKb}, expected=${expectedGzipDecimalKb}.`,
+      );
+    }
+
+    const rawSha = getOwn(item, 'sha256');
+    if (typeof rawSha !== 'string' || !SHA256_HEX_RE.test(rawSha)) {
+      throw new Error(`${label} files[${i}].sha256 must be a 64-char lowercase hex string.`);
+    }
+
+    calcRawBytes = addSafeInt(calcRawBytes, rawBytes, `${label} totals.rawBytes`);
+    calcGzipBytes = addSafeInt(calcGzipBytes, gzipBytes, `${label} totals.gzipBytes`);
+    if (kind === 'js') {
+      calcJsRawBytes = addSafeInt(calcJsRawBytes, rawBytes, `${label} totals.jsRawBytes`);
+      calcJsGzipBytes = addSafeInt(calcJsGzipBytes, gzipBytes, `${label} totals.jsGzipBytes`);
+    } else if (kind === 'css') {
+      calcCssRawBytes = addSafeInt(calcCssRawBytes, rawBytes, `${label} totals.cssRawBytes`);
+      calcCssGzipBytes = addSafeInt(calcCssGzipBytes, gzipBytes, `${label} totals.cssGzipBytes`);
+    } else if (kind === 'html') {
+      calcHtmlRawBytes = addSafeInt(calcHtmlRawBytes, rawBytes, `${label} totals.htmlRawBytes`);
+      calcHtmlGzipBytes = addSafeInt(calcHtmlGzipBytes, gzipBytes, `${label} totals.htmlGzipBytes`);
+    }
+
+    aggregateHasher.update(`${filePath}\0${rawBytes}\0${rawSha}\n`, 'utf8');
+
+    files.push({
+      path: filePath,
+      kind,
+      rawBytes,
+      decimalKb,
+      gzipBytes,
+      gzipDecimalKb,
+      sha256: rawSha,
+    });
+  }
+
+  const assertTotalMatches = (field: string, declared: number, computed: number): void => {
+    if (declared !== computed) {
+      throw new Error(
+        `${label} totals.${field} mismatch: declared=${declared}, computed from files[]=${computed}.`,
+      );
+    }
+  };
+  assertTotalMatches('fileCount', totals.fileCount, files.length);
+  assertTotalMatches('rawBytes', totals.rawBytes, calcRawBytes);
+  assertTotalMatches('decimalKb', totals.decimalKb, toDecimalKb(calcRawBytes));
+  assertTotalMatches('gzipBytes', totals.gzipBytes, calcGzipBytes);
+  assertTotalMatches('gzipDecimalKb', totals.gzipDecimalKb, toDecimalKb(calcGzipBytes));
+  assertTotalMatches('jsRawBytes', totals.jsRawBytes, calcJsRawBytes);
+  assertTotalMatches('jsGzipBytes', totals.jsGzipBytes, calcJsGzipBytes);
+  assertTotalMatches('cssRawBytes', totals.cssRawBytes, calcCssRawBytes);
+  assertTotalMatches('cssGzipBytes', totals.cssGzipBytes, calcCssGzipBytes);
+  assertTotalMatches('htmlRawBytes', totals.htmlRawBytes, calcHtmlRawBytes);
+  assertTotalMatches('htmlGzipBytes', totals.htmlGzipBytes, calcHtmlGzipBytes);
+
+  const computedAggregateSha = aggregateHasher.digest('hex');
+  if (computedAggregateSha !== rawAggregateSha) {
+    throw new Error(
+      `${label} aggregateSha256 mismatch: declared=${rawAggregateSha}, computed=${computedAggregateSha}.`,
+    );
+  }
+
+  return {
+    schemaVersion: 1,
+    packageName,
+    packageVersion,
+    base,
+    phaserVersion,
+    viteVersion,
+    entry: {
+      html: 'index.html',
+      scripts,
+      stylesheets,
+    },
+    totals,
+    files,
+    aggregateSha256: rawAggregateSha,
+  };
+}
+
+interface ActualPayloadEntry {
+  readonly path: string;
+  readonly rawBytes: number;
+  readonly content: Buffer;
+  readonly sha256?: string;
+}
+
+function verifyActualEntriesAgainstManifest(
+  manifest: BuildManifest,
+  actualByPath: ReadonlyMap<string, ActualPayloadEntry>,
+  sourceLabel: string,
+): void {
+  const declaredPaths = new Set<string>();
+  let prevPath: string | null = null;
+
+  for (const file of manifest.files) {
+    const normPath = normalizeLeadingDotSlash(file.path);
+    if (file.path !== normPath) {
+      throw new Error(
+        `${sourceLabel}: build-manifest.json files[] path "${file.path}" must be canonical without leading "./".`,
+      );
+    }
+    if (prevPath !== null && compareAscii(prevPath, file.path) >= 0) {
+      throw new Error(
+        `${sourceLabel}: build-manifest.json files[] is not strictly ASCII-sorted at "${file.path}".`,
+      );
+    }
+    prevPath = file.path;
+    declaredPaths.add(file.path);
+
+    const actual = actualByPath.get(file.path);
+    if (actual === undefined) {
+      throw new Error(
+        `${sourceLabel}: file declared in build-manifest.json is missing from payload: "${file.path}".`,
+      );
+    }
+    if (actual.rawBytes !== file.rawBytes) {
+      throw new Error(
+        `${sourceLabel}: raw byte size mismatch for "${normPath}": manifest=${file.rawBytes}, actual=${actual.rawBytes}.`,
+      );
+    }
+    const actualSha = actual.sha256 ?? sha256Hex(actual.content);
+    if (actualSha !== file.sha256) {
+      throw new Error(
+        `${sourceLabel}: SHA-256 mismatch for "${normPath}": manifest=${file.sha256}, actual=${actualSha}.`,
+      );
+    }
+    const actualGzipBytes = zlib.gzipSync(actual.content, { level: 9 }).byteLength;
+    if (actualGzipBytes !== file.gzipBytes) {
+      throw new Error(
+        `${sourceLabel}: gzip9 byte size mismatch for "${normPath}": manifest=${file.gzipBytes}, actual=${actualGzipBytes}.`,
+      );
+    }
+  }
+
+  for (const actualPath of Array.from(actualByPath.keys()).sort(compareAscii)) {
+    if (actualPath === BUILD_MANIFEST_FILENAME) {
+      continue;
+    }
+    if (!declaredPaths.has(actualPath)) {
+      throw new Error(
+        `${sourceLabel}: untracked file present in payload but absent from build-manifest.json: "${actualPath}".`,
+      );
+    }
+  }
+}
+
+function collectReleaseDirPayloads(
+  resolvedDir: string,
+  maxTotalBytes: number,
+): {
+  readonly hasExactManifestName: boolean;
+  readonly entries: Map<string, ActualPayloadEntry>;
+} {
+  let hasExactManifestName = false;
+  const entries = new Map<string, ActualPayloadEntry>();
+  const seenLower = new Set<string>();
+  let cumulativeBytes = 0;
+
+  const walk = (currentDir: string, isRoot: boolean): void => {
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to read release directory "${currentDir}": ${msg}`);
+    }
+    dirEntries.sort((a, b) => compareAscii(a.name, b.name));
+
+    for (const dirent of dirEntries) {
+      const absPath = path.join(currentDir, dirent.name);
+      let entryStat: fs.Stats;
+      try {
+        entryStat = fs.lstatSync(absPath);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to inspect "${absPath}" inside release directory: ${msg}`);
+      }
+      if (entryStat.isSymbolicLink()) {
+        throw new Error(
+          `Symbolic link is forbidden inside release directory "${resolvedDir}": "${toPosixRelative(resolvedDir, absPath)}".`,
+        );
+      }
+      if (entryStat.isDirectory()) {
+        walk(absPath, false);
+        continue;
+      }
+      if (!entryStat.isFile()) {
+        throw new Error(
+          `Non-regular entry is forbidden inside release directory "${resolvedDir}": "${toPosixRelative(resolvedDir, absPath)}".`,
+        );
+      }
+
+      const relPosix = toPosixRelative(resolvedDir, absPath);
+      const lowerRel = relPosix.toLowerCase();
+      if (seenLower.has(lowerRel)) {
+        throw new Error(
+          `Case-insensitive path collision inside release directory "${resolvedDir}": "${relPosix}".`,
+        );
+      }
+      seenLower.add(lowerRel);
+
+      if (isRoot && lowerRel === BUILD_MANIFEST_FILENAME) {
+        if (dirent.name !== BUILD_MANIFEST_FILENAME) {
+          throw new Error(
+            `Release directory "${resolvedDir}" contains mis-cased "${dirent.name}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
+          );
+        }
+        hasExactManifestName = true;
+        continue;
+      }
+
+      cumulativeBytes += entryStat.size;
+      if (cumulativeBytes > maxTotalBytes) {
+        throw new Error(
+          `Release directory "${resolvedDir}" total payload (${cumulativeBytes} B) exceeds safety cap (${maxTotalBytes} B).`,
+        );
+      }
+      const content = fs.readFileSync(absPath);
+      entries.set(relPosix, {
+        path: relPosix,
+        rawBytes: content.byteLength,
+        content,
+      });
+    }
+  };
+
+  walk(resolvedDir, true);
+  return { hasExactManifestName, entries };
+}
+
+function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`${label} is not valid JSON: ${msg}`);
+  }
+  return validateBuildManifest(parsed, label);
+}
+
+export function loadManifestFromReleaseInput(
+  inputPath: string,
+  options?: LoadManifestOptions,
+): LoadedReleaseInput {
+  if (typeof inputPath !== 'string' || inputPath.trim().length === 0 || inputPath.includes('\0')) {
+    throw new Error('Release input path must be a non-empty valid path.');
+  }
+
+  const maxManifestBytes =
+    options?.maxManifestBytes !== undefined
+      ? assertPositiveSafeInt(options.maxManifestBytes, 'maxManifestBytes')
+      : MAX_MANIFEST_FILE_BYTES;
+  const maxArchiveBytes =
+    options?.maxArchiveBytes !== undefined
+      ? assertPositiveSafeInt(options.maxArchiveBytes, 'maxArchiveBytes')
+      : MAX_ARCHIVE_FILE_BYTES;
+
+  const resolvedPath = path.resolve(inputPath);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(resolvedPath);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Release input "${resolvedPath}" does not exist or cannot be inspected: ${msg}`);
+  }
+
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Release input "${resolvedPath}" must not be a symbolic link.`);
+  }
+
+  if (stat.isDirectory()) {
+    const manifestPath = path.join(resolvedPath, BUILD_MANIFEST_FILENAME);
+    let manifestStat: fs.Stats;
+    try {
+      manifestStat = fs.lstatSync(manifestPath);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        throw new Error(
+          `Release directory "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+        );
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to inspect "${manifestPath}": ${msg}`);
+    }
+    if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+      throw new Error(
+        `"${manifestPath}" inside release directory must be a regular file (symlinks are forbidden).`,
+      );
+    }
+    if (manifestStat.size <= 0 || manifestStat.size > maxManifestBytes) {
+      throw new Error(
+        `Manifest file "${manifestPath}" size ${manifestStat.size} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+      );
+    }
+
+    const { hasExactManifestName, entries } = collectReleaseDirPayloads(resolvedPath, maxArchiveBytes);
+    if (!hasExactManifestName) {
+      throw new Error(
+        `Release directory "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+      );
+    }
+
+    const manifest = parseBuildManifestJson(fs.readFileSync(manifestPath, 'utf8'), manifestPath);
+    verifyActualEntriesAgainstManifest(manifest, entries, resolvedPath);
+
+    return {
+      inputPath,
+      resolvedPath,
+      inputKind: 'dist-dir',
+      manifest,
+    };
+  }
+
+  if (!stat.isFile()) {
+    throw new Error(`Release input "${resolvedPath}" must be a regular file or directory.`);
+  }
+
+  if (resolvedPath.toLowerCase().endsWith('.tar.gz')) {
+    if (stat.size <= 0 || stat.size > maxArchiveBytes) {
+      throw new Error(
+        `Release archive "${resolvedPath}" size ${stat.size} B is outside allowed bounds (1..${maxArchiveBytes} B).`,
+      );
+    }
+    const gzBuffer = fs.readFileSync(resolvedPath);
+    const parsedArchive = parseAndValidateDeterministicTarGz(gzBuffer, maxArchiveBytes);
+    const actualByPath = new Map<string, ActualPayloadEntry>();
+    let manifestEntry: (typeof parsedArchive.files)[number] | undefined;
+
+    for (const entry of parsedArchive.files) {
+      if (entry.path.toLowerCase() === BUILD_MANIFEST_FILENAME) {
+        if (entry.path !== BUILD_MANIFEST_FILENAME) {
+          throw new Error(
+            `Release archive "${resolvedPath}" contains mis-cased "${entry.path}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
+          );
+        }
+        manifestEntry = entry;
+        continue;
+      }
+      actualByPath.set(entry.path, {
+        path: entry.path,
+        rawBytes: entry.rawBytes,
+        content: entry.content,
+        sha256: entry.sha256,
+      });
+    }
+
+    if (manifestEntry === undefined) {
+      throw new Error(
+        `Release archive "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+      );
+    }
+    if (manifestEntry.rawBytes <= 0 || manifestEntry.rawBytes > maxManifestBytes) {
+      throw new Error(
+        `Archived "${BUILD_MANIFEST_FILENAME}" inside "${resolvedPath}" size ${manifestEntry.rawBytes} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+      );
+    }
+    const manifest = parseBuildManifestJson(
+      manifestEntry.content.toString('utf8'),
+      `${resolvedPath}::${BUILD_MANIFEST_FILENAME}`,
+    );
+    verifyActualEntriesAgainstManifest(manifest, actualByPath, resolvedPath);
+    return {
+      inputPath,
+      resolvedPath,
+      inputKind: 'tar-gz',
+      manifest,
+    };
+  }
+
+  if (stat.size <= 0 || stat.size > maxManifestBytes) {
+    throw new Error(
+      `Manifest file "${resolvedPath}" size ${stat.size} B is outside allowed bounds (1..${maxManifestBytes} B).`,
+    );
+  }
+  const manifest = parseBuildManifestJson(fs.readFileSync(resolvedPath, 'utf8'), resolvedPath);
+  return {
+    inputPath,
+    resolvedPath,
+    inputKind: 'manifest-file',
+    manifest,
+  };
+}
+
+function classifyDiffStatus(
+  hasBase: boolean,
+  hasHead: boolean,
+  deltaRawBytes: number,
+  deltaGzipBytes: number,
+): ChunkDiffStatus {
+  if (!hasBase && hasHead) {
+    return 'added';
+  }
+  if (hasBase && !hasHead) {
+    return 'removed';
+  }
+  if (deltaRawBytes === 0 && deltaGzipBytes === 0) {
+    return 'unchanged';
+  }
+  if (deltaRawBytes > 0 || deltaGzipBytes > 0) {
+    return 'regressed';
+  }
+  return 'improved';
+}
+
+function buildByteMetricDiff(baseBytes: number, headBytes: number): ByteMetricDiff {
+  const deltaBytes = headBytes - baseBytes;
+  return {
+    baseBytes,
+    headBytes,
+    deltaBytes,
+    baseDecimalKb: toDecimalKb(baseBytes),
+    headDecimalKb: toDecimalKb(headBytes),
+    deltaDecimalKb: toDecimalKb(deltaBytes),
+    deltaPct: computeDeltaPct(baseBytes, deltaBytes),
+  };
+}
+
+function buildCountMetricDiff(base: number, head: number): CountMetricDiff {
+  const delta = head - base;
+  return {
+    base,
+    head,
+    delta,
+    deltaPct: computeDeltaPct(base, delta),
+  };
+}
+
+function buildTotalBudgetHeadroom(headBytes: number, limitBytes: number): TotalBudgetHeadroom {
+  const headroomBytes = limitBytes - headBytes;
+  return {
+    limitBytes,
+    limitDecimalKb: toDecimalKb(limitBytes),
+    headBytes,
+    headDecimalKb: toDecimalKb(headBytes),
+    headroomBytes,
+    headroomDecimalKb: toDecimalKb(headroomBytes),
+    utilizationPct: computeUtilizationPct(headBytes, limitBytes),
+    overBudget: headBytes > limitBytes,
+  };
+}
+
+function groupManifestArtifacts(
+  manifest: BuildManifest,
+  knownChunkNames: readonly string[] | undefined,
+): {
+  readonly jsChunks: Map<string, AggregatedJsChunk>;
+  readonly nonJsFiles: Map<string, AggregatedNonJsFile>;
+  readonly filesJsRawBytes: number;
+  readonly filesJsGzipBytes: number;
+  readonly filesCssRawBytes: number;
+  readonly filesCssGzipBytes: number;
+} {
+  const jsChunks = new Map<string, AggregatedJsChunk>();
+  const nonJsFiles = new Map<string, AggregatedNonJsFile>();
+  let filesJsRawBytes = 0;
+  let filesJsGzipBytes = 0;
+  let filesCssRawBytes = 0;
+  let filesCssGzipBytes = 0;
+
+  for (const file of manifest.files) {
+    const normalizedPath = normalizeLeadingDotSlash(file.path);
+
+    if (file.kind === 'js') {
+      filesJsRawBytes += file.rawBytes;
+      filesJsGzipBytes += file.gzipBytes;
+
+      const extracted =
+        knownChunkNames === undefined
+          ? extractChunkNameFromPath(normalizedPath)
+          : extractChunkNameFromPath(normalizedPath, knownChunkNames);
+      const isExtracted = extracted !== null;
+      const displayName = extracted ?? normalizedPath;
+      const groupKey = isExtracted ? `chunk:${displayName}` : `file:${displayName}`;
+      const existing = jsChunks.get(groupKey);
+      if (existing === undefined) {
+        jsChunks.set(groupKey, {
+          displayName,
+          rawBytes: file.rawBytes,
+          gzipBytes: file.gzipBytes,
+          paths: [normalizedPath],
+          isExtracted,
+        });
+      } else {
+        existing.rawBytes += file.rawBytes;
+        existing.gzipBytes += file.gzipBytes;
+        existing.paths.push(normalizedPath);
+      }
+      continue;
+    }
+
+    if (file.kind === 'css') {
+      filesCssRawBytes += file.rawBytes;
+      filesCssGzipBytes += file.gzipBytes;
+    }
+
+    const nonJsKind: NonJsArtifactKind = file.kind;
+    const existingNonJs = nonJsFiles.get(normalizedPath);
+    if (existingNonJs === undefined) {
+      nonJsFiles.set(normalizedPath, {
+        kind: nonJsKind,
+        rawBytes: file.rawBytes,
+        gzipBytes: file.gzipBytes,
+      });
+    } else {
+      existingNonJs.kind = nonJsKind;
+      existingNonJs.rawBytes += file.rawBytes;
+      existingNonJs.gzipBytes += file.gzipBytes;
+    }
+  }
+
+  for (const chunk of jsChunks.values()) {
+    chunk.paths.sort(compareAscii);
+  }
+
+  return {
+    jsChunks,
+    nonJsFiles,
+    filesJsRawBytes,
+    filesJsGzipBytes,
+    filesCssRawBytes,
+    filesCssGzipBytes,
+  };
+}
+
+function validateThresholds(thresholds: ReleaseDiffThresholds | undefined): {
+  readonly failOnBudget: boolean;
+  readonly maxJsRawDeltaKb: number | null;
+  readonly maxJsGzipDeltaKb: number | null;
+} {
+  const failOnBudget = thresholds?.failOnBudget === true;
+  const rawMax = thresholds?.maxJsRawDeltaKb ?? null;
+  const gzipMax = thresholds?.maxJsGzipDeltaKb ?? null;
+
+  if (rawMax !== null && (typeof rawMax !== 'number' || !Number.isFinite(rawMax) || rawMax < 0)) {
+    throw new Error(`Invalid maxJsRawDeltaKb "${String(rawMax)}" (expected finite number >= 0).`);
+  }
+  if (gzipMax !== null && (typeof gzipMax !== 'number' || !Number.isFinite(gzipMax) || gzipMax < 0)) {
+    throw new Error(`Invalid maxJsGzipDeltaKb "${String(gzipMax)}" (expected finite number >= 0).`);
+  }
+
+  return {
+    failOnBudget,
+    maxJsRawDeltaKb: rawMax === null ? null : normalizeZero(rawMax),
+    maxJsGzipDeltaKb: gzipMax === null ? null : normalizeZero(gzipMax),
+  };
+}
+
+function buildMetadataSummary(
+  manifest: BuildManifest,
+  meta?: { readonly inputPath: string; readonly inputKind: ReleaseInputKind },
+): ManifestMetadataSummary {
+  return {
+    inputPath: meta?.inputPath ?? null,
+    inputKind: meta?.inputKind ?? null,
+    packageName: manifest.packageName,
+    packageVersion: manifest.packageVersion,
+    base: manifest.base,
+    viteVersion: manifest.viteVersion,
+    phaserVersion: manifest.phaserVersion,
+    aggregateSha256: manifest.aggregateSha256,
+  };
+}
+
+export function diffReleaseManifests(
+  baseManifestInput: BuildManifest,
+  headManifestInput: BuildManifest,
+  options?: DiffManifestOptions,
+): ReleaseDiffReport {
+  const baseManifest = validateBuildManifest(baseManifestInput, 'base manifest');
+  const headManifest = validateBuildManifest(headManifestInput, 'head manifest');
+  const budgets = options?.budgets ?? DEFAULT_RELEASE_BUDGETS;
+  const normalizedThresholds = validateThresholds(options?.thresholds);
+
+  const headBudgets = evaluateBuildBudgets(headManifest, budgets);
+
+  const knownChunkNames =
+    budgets === DEFAULT_RELEASE_BUDGETS
+      ? undefined
+      : Array.from(new Set<string>([...budgets.requiredChunks, ...Object.keys(budgets.chunkBudgets)]))
+          .filter((name) => name.length > 0)
+          .sort((a, b) => b.length - a.length || compareAscii(a, b));
+
+  const unknownChunkBudget: ChunkSizeBudget = {
+    maxRawBytes: budgets.maxUnknownJsChunkRawBytes,
+    maxGzipBytes: budgets.maxUnknownJsChunkGzipBytes,
+  };
+
+  const baseGrouped = groupManifestArtifacts(baseManifest, knownChunkNames);
+  const headGrouped = groupManifestArtifacts(headManifest, knownChunkNames);
+
+  const allGroupKeys = Array.from(
+    new Set<string>([...baseGrouped.jsChunks.keys(), ...headGrouped.jsChunks.keys()]),
+  ).sort((keyA, keyB) => {
+    const entryA = headGrouped.jsChunks.get(keyA) ?? baseGrouped.jsChunks.get(keyA);
+    const entryB = headGrouped.jsChunks.get(keyB) ?? baseGrouped.jsChunks.get(keyB);
+    const nameA = entryA?.displayName ?? keyA;
+    const nameB = entryB?.displayName ?? keyB;
+    const cmp = compareAscii(nameA, nameB);
+    if (cmp !== 0) {
+      return cmp;
+    }
+    const extA = entryA?.isExtracted ?? false;
+    const extB = entryB?.isExtracted ?? false;
+    if (extA !== extB) {
+      return extA ? -1 : 1;
+    }
+    return compareAscii(keyA, keyB);
+  });
+
+  const chunkDiffs: ChunkSizeDiff[] = [];
+  let addedChunks = 0;
+  let removedChunks = 0;
+  let regressedChunks = 0;
+  let improvedChunks = 0;
+  let unchangedChunks = 0;
+  let overBudgetChunks = 0;
+
+  for (const groupKey of allGroupKeys) {
+    const baseEntry = baseGrouped.jsChunks.get(groupKey);
+    const headEntry = headGrouped.jsChunks.get(groupKey);
+    const chunkName = headEntry?.displayName ?? baseEntry?.displayName ?? groupKey;
+    const baseRawBytes = baseEntry?.rawBytes ?? 0;
+    const headRawBytes = headEntry?.rawBytes ?? 0;
+    const deltaRawBytes = headRawBytes - baseRawBytes;
+    const baseGzipBytes = baseEntry?.gzipBytes ?? 0;
+    const headGzipBytes = headEntry?.gzipBytes ?? 0;
+    const deltaGzipBytes = headGzipBytes - baseGzipBytes;
+
+    const status = classifyDiffStatus(
+      baseEntry !== undefined,
+      headEntry !== undefined,
+      deltaRawBytes,
+      deltaGzipBytes,
+    );
+
+    if (status === 'added') {
+      addedChunks += 1;
+    } else if (status === 'removed') {
+      removedChunks += 1;
+    } else if (status === 'regressed') {
+      regressedChunks += 1;
+    } else if (status === 'improved') {
+      improvedChunks += 1;
+    } else {
+      unchangedChunks += 1;
+    }
+
+    const isExtracted = headEntry !== undefined ? headEntry.isExtracted : (baseEntry?.isExtracted ?? false);
+    const isKnownBudget = isExtracted && hasOwn(budgets.chunkBudgets, chunkName);
+    const chunkBudget: ChunkSizeBudget = isKnownBudget
+      ? (budgets.chunkBudgets[chunkName] as ChunkSizeBudget)
+      : unknownChunkBudget;
+
+    const rawBudgetBytes = chunkBudget.maxRawBytes;
+    const gzipBudgetBytes = chunkBudget.maxGzipBytes;
+    const rawHeadroomBytes = rawBudgetBytes - headRawBytes;
+    const gzipHeadroomBytes = gzipBudgetBytes - headGzipBytes;
+    const overBudget = headRawBytes > rawBudgetBytes || headGzipBytes > gzipBudgetBytes;
+
+    if (overBudget) {
+      overBudgetChunks += 1;
+    }
+
+    chunkDiffs.push({
+      chunkName,
+      status,
+      basePaths: baseEntry !== undefined ? [...baseEntry.paths] : [],
+      headPaths: headEntry !== undefined ? [...headEntry.paths] : [],
+      baseRawBytes,
+      headRawBytes,
+      deltaRawBytes,
+      deltaRawDecimalKb: toDecimalKb(deltaRawBytes),
+      deltaRawPct: computeDeltaPct(baseRawBytes, deltaRawBytes),
+      baseGzipBytes,
+      headGzipBytes,
+      deltaGzipBytes,
+      deltaGzipDecimalKb: toDecimalKb(deltaGzipBytes),
+      deltaGzipPct: computeDeltaPct(baseGzipBytes, deltaGzipBytes),
+      rawBudgetBytes,
+      gzipBudgetBytes,
+      rawHeadroomBytes,
+      gzipHeadroomBytes,
+      rawHeadroomDecimalKb: toDecimalKb(rawHeadroomBytes),
+      gzipHeadroomDecimalKb: toDecimalKb(gzipHeadroomBytes),
+      isKnownBudget,
+      overBudget,
+    });
+  }
+
+  const allNonJsPaths = Array.from(
+    new Set<string>([...baseGrouped.nonJsFiles.keys(), ...headGrouped.nonJsFiles.keys()]),
+  ).sort(compareAscii);
+
+  const nonJsFileDiffs: NonJsFileDiff[] = [];
+  for (const filePath of allNonJsPaths) {
+    const baseEntry = baseGrouped.nonJsFiles.get(filePath);
+    const headEntry = headGrouped.nonJsFiles.get(filePath);
+    const baseRawBytes = baseEntry?.rawBytes ?? 0;
+    const headRawBytes = headEntry?.rawBytes ?? 0;
+    const deltaRawBytes = headRawBytes - baseRawBytes;
+    const baseGzipBytes = baseEntry?.gzipBytes ?? 0;
+    const headGzipBytes = headEntry?.gzipBytes ?? 0;
+    const deltaGzipBytes = headGzipBytes - baseGzipBytes;
+    const kind: NonJsArtifactKind = headEntry?.kind ?? baseEntry?.kind ?? 'other';
+
+    nonJsFileDiffs.push({
+      path: filePath,
+      kind,
+      status: classifyDiffStatus(
+        baseEntry !== undefined,
+        headEntry !== undefined,
+        deltaRawBytes,
+        deltaGzipBytes,
+      ),
+      baseRawBytes,
+      headRawBytes,
+      deltaRawBytes,
+      deltaRawDecimalKb: toDecimalKb(deltaRawBytes),
+      deltaRawPct: computeDeltaPct(baseRawBytes, deltaRawBytes),
+      baseGzipBytes,
+      headGzipBytes,
+      deltaGzipBytes,
+      deltaGzipDecimalKb: toDecimalKb(deltaGzipBytes),
+      deltaGzipPct: computeDeltaPct(baseGzipBytes, deltaGzipBytes),
+    });
+  }
+
+  const effectiveHeadJsRawBytes = Math.max(headManifest.totals.jsRawBytes, headGrouped.filesJsRawBytes);
+  const effectiveHeadJsGzipBytes = Math.max(headManifest.totals.jsGzipBytes, headGrouped.filesJsGzipBytes);
+  const effectiveHeadCssRawBytes = Math.max(headManifest.totals.cssRawBytes, headGrouped.filesCssRawBytes);
+  const effectiveHeadCssGzipBytes = Math.max(headManifest.totals.cssGzipBytes, headGrouped.filesCssGzipBytes);
+
+  const totalsDiff: TotalsDiff = {
+    fileCount: buildCountMetricDiff(baseManifest.totals.fileCount, headManifest.totals.fileCount),
+    rawBytes: buildByteMetricDiff(baseManifest.totals.rawBytes, headManifest.totals.rawBytes),
+    gzipBytes: buildByteMetricDiff(baseManifest.totals.gzipBytes, headManifest.totals.gzipBytes),
+    jsRawBytes: buildByteMetricDiff(baseManifest.totals.jsRawBytes, headManifest.totals.jsRawBytes),
+    jsGzipBytes: buildByteMetricDiff(baseManifest.totals.jsGzipBytes, headManifest.totals.jsGzipBytes),
+    cssRawBytes: buildByteMetricDiff(baseManifest.totals.cssRawBytes, headManifest.totals.cssRawBytes),
+    cssGzipBytes: buildByteMetricDiff(baseManifest.totals.cssGzipBytes, headManifest.totals.cssGzipBytes),
+    htmlRawBytes: buildByteMetricDiff(baseManifest.totals.htmlRawBytes, headManifest.totals.htmlRawBytes),
+    htmlGzipBytes: buildByteMetricDiff(baseManifest.totals.htmlGzipBytes, headManifest.totals.htmlGzipBytes),
+    budgets: {
+      jsRaw: buildTotalBudgetHeadroom(effectiveHeadJsRawBytes, budgets.maxTotalJsRawBytes),
+      jsGzip: buildTotalBudgetHeadroom(effectiveHeadJsGzipBytes, budgets.maxTotalJsGzipBytes),
+      cssRaw: buildTotalBudgetHeadroom(effectiveHeadCssRawBytes, budgets.maxTotalCssRawBytes),
+      cssGzip: buildTotalBudgetHeadroom(effectiveHeadCssGzipBytes, budgets.maxTotalCssGzipBytes),
+    },
+  };
+
+  const gateChecks: ThresholdGateCheck[] = [];
+  const gateFailures: string[] = [];
+
+  if (normalizedThresholds.failOnBudget) {
+    const violationCount = headBudgets.violations.length;
+    const message = headBudgets.ok
+      ? `Head build passed all release size budgets (${headBudgets.evaluatedChunkCount} JS chunks evaluated).`
+      : `Head build failed release size budgets (${violationCount} violation(s)): ${headBudgets.violations.map((v) => v.message).join('; ')}`;
+    gateChecks.push({
+      id: 'head-budget',
+      ok: headBudgets.ok,
+      actual: violationCount,
+      limit: 0,
+      unit: 'violations',
+      message,
+    });
+    if (!headBudgets.ok) {
+      gateFailures.push(message);
+    }
+  }
+
+  if (normalizedThresholds.maxJsRawDeltaKb !== null) {
+    const limitKb = normalizedThresholds.maxJsRawDeltaKb;
+    const deltaBytes = totalsDiff.jsRawBytes.deltaBytes;
+    const actualExactKb = normalizeZero(deltaBytes / 1000);
+    const passed = actualExactKb <= limitKb;
+    const signedBytes = formatSignedBytes(deltaBytes);
+    const message = passed
+      ? `Total JS raw delta ${signedBytes} (${formatSignedExactKb(actualExactKb)}) is within --max-js-raw-delta-kb ceiling (${limitKb} kB).`
+      : `Total JS raw delta ${signedBytes} (${formatSignedExactKb(actualExactKb)}) exceeds --max-js-raw-delta-kb ceiling (${limitKb} kB).`;
+    gateChecks.push({
+      id: 'max-js-raw-delta-kb',
+      ok: passed,
+      actual: actualExactKb,
+      limit: limitKb,
+      unit: 'kB',
+      message,
+    });
+    if (!passed) {
+      gateFailures.push(message);
+    }
+  }
+
+  if (normalizedThresholds.maxJsGzipDeltaKb !== null) {
+    const limitKb = normalizedThresholds.maxJsGzipDeltaKb;
+    const deltaBytes = totalsDiff.jsGzipBytes.deltaBytes;
+    const actualExactKb = normalizeZero(deltaBytes / 1000);
+    const passed = actualExactKb <= limitKb;
+    const signedBytes = formatSignedBytes(deltaBytes);
+    const message = passed
+      ? `Total JS gzip9 delta ${signedBytes} (${formatSignedExactKb(actualExactKb)}) is within --max-js-gzip-delta-kb ceiling (${limitKb} kB).`
+      : `Total JS gzip9 delta ${signedBytes} (${formatSignedExactKb(actualExactKb)}) exceeds --max-js-gzip-delta-kb ceiling (${limitKb} kB).`;
+    gateChecks.push({
+      id: 'max-js-gzip-delta-kb',
+      ok: passed,
+      actual: actualExactKb,
+      limit: limitKb,
+      unit: 'kB',
+      message,
+    });
+    if (!passed) {
+      gateFailures.push(message);
+    }
+  }
+
+  const gates: ReleaseDiffGates = {
+    ok: gateFailures.length === 0,
+    checks: gateChecks,
+    failures: gateFailures,
+  };
+
+  return {
+    ok: gates.ok,
+    base: buildMetadataSummary(baseManifest, options?.baseMeta),
+    head: buildMetadataSummary(headManifest, options?.headMeta),
+    summary: {
+      addedChunks,
+      removedChunks,
+      regressedChunks,
+      improvedChunks,
+      unchangedChunks,
+      overBudgetChunks,
+    },
+    totalsDiff,
+    chunkDiffs,
+    nonJsFileDiffs,
+    headBudgets,
+    gates,
+  };
+}
+
+function parseNonNegativeFiniteNumberArg(raw: string, flag: string): number {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected finite number >= 0).`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected finite number >= 0).`);
+  }
+  return normalizeZero(parsed);
+}
+
+function validateCliPathValue(raw: string, label: string): string {
+  if (raw.trim().length === 0 || raw.includes('\0')) {
+    throw new Error(`${label} requires a non-empty valid path.`);
+  }
+  return path.resolve(process.cwd(), raw);
+}
+
+export function parseDiffCliArgs(
+  argv: readonly string[],
+  repoRoot: string = REPO_ROOT,
+): DiffCliOptions {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  let basePath: string | null = null;
+  let headPath: string | null = null;
+  let failOnBudget = false;
+  let maxJsRawDeltaKb: number | null = null;
+  let maxJsGzipDeltaKb: number | null = null;
+  let json = false;
+  let help = false;
+  const positionals: string[] = [];
+
+  const consumePathFlag = (
+    flag: string,
+    idx: number,
+  ): { readonly resolved: string; readonly nextIdx: number } => {
+    const next = argv[idx + 1];
+    if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+      throw new Error(`Option ${flag} requires a non-empty path.`);
+    }
+    return {
+      resolved: path.resolve(process.cwd(), next),
+      nextIdx: idx + 1,
+    };
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--fail-on-budget') {
+      failOnBudget = true;
+    } else if (arg === '--base') {
+      if (basePath !== null) {
+        throw new Error('Duplicate --base option.');
+      }
+      const { resolved, nextIdx } = consumePathFlag('--base', i);
+      basePath = resolved;
+      i = nextIdx;
+    } else if (arg.startsWith('--base=')) {
+      if (basePath !== null) {
+        throw new Error('Duplicate --base option.');
+      }
+      basePath = validateCliPathValue(arg.slice('--base='.length), 'Option --base');
+    } else if (arg === '--head') {
+      if (headPath !== null) {
+        throw new Error('Duplicate --head option.');
+      }
+      const { resolved, nextIdx } = consumePathFlag('--head', i);
+      headPath = resolved;
+      i = nextIdx;
+    } else if (arg.startsWith('--head=')) {
+      if (headPath !== null) {
+        throw new Error('Duplicate --head option.');
+      }
+      headPath = validateCliPathValue(arg.slice('--head='.length), 'Option --head');
+    } else if (arg === '--max-js-raw-delta-kb') {
+      if (maxJsRawDeltaKb !== null) {
+        throw new Error('Duplicate --max-js-raw-delta-kb option.');
+      }
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new Error('Option --max-js-raw-delta-kb requires a finite number >= 0.');
+      }
+      maxJsRawDeltaKb = parseNonNegativeFiniteNumberArg(next, '--max-js-raw-delta-kb');
+      i += 1;
+    } else if (arg.startsWith('--max-js-raw-delta-kb=')) {
+      if (maxJsRawDeltaKb !== null) {
+        throw new Error('Duplicate --max-js-raw-delta-kb option.');
+      }
+      maxJsRawDeltaKb = parseNonNegativeFiniteNumberArg(
+        arg.slice('--max-js-raw-delta-kb='.length),
+        '--max-js-raw-delta-kb',
+      );
+    } else if (arg === '--max-js-gzip-delta-kb') {
+      if (maxJsGzipDeltaKb !== null) {
+        throw new Error('Duplicate --max-js-gzip-delta-kb option.');
+      }
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new Error('Option --max-js-gzip-delta-kb requires a finite number >= 0.');
+      }
+      maxJsGzipDeltaKb = parseNonNegativeFiniteNumberArg(next, '--max-js-gzip-delta-kb');
+      i += 1;
+    } else if (arg.startsWith('--max-js-gzip-delta-kb=')) {
+      if (maxJsGzipDeltaKb !== null) {
+        throw new Error('Duplicate --max-js-gzip-delta-kb option.');
+      }
+      maxJsGzipDeltaKb = parseNonNegativeFiniteNumberArg(
+        arg.slice('--max-js-gzip-delta-kb='.length),
+        '--max-js-gzip-delta-kb',
+      );
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    } else {
+      if (arg.trim().length === 0 || arg.includes('\0')) {
+        throw new Error('Positional path argument must be a non-empty valid path.');
+      }
+      positionals.push(arg);
+    }
+  }
+
+  if (positionals.length > 2) {
+    throw new Error(`Unexpected positional argument: ${positionals[2] ?? ''}`);
+  }
+  if (positionals.length >= 1) {
+    if (basePath !== null) {
+      throw new Error(
+        `Cannot specify both --base and positional argument "${positionals[0] ?? ''}". Use --head <path> instead.`,
+      );
+    }
+    basePath = validateCliPathValue(positionals[0] ?? '', 'Base positional argument');
+  }
+  if (positionals.length === 2) {
+    if (headPath !== null) {
+      throw new Error(
+        `Cannot specify both --head and second positional argument "${positionals[1] ?? ''}".`,
+      );
+    }
+    headPath = validateCliPathValue(positionals[1] ?? '', 'Head positional argument');
+  }
+
+  if (!help && basePath === null) {
+    throw new Error('Missing required base release input (--base <path> or first positional argument).');
+  }
+
+  return {
+    basePath,
+    headPath: headPath ?? path.join(resolvedRepoRoot, 'dist'),
+    failOnBudget,
+    maxJsRawDeltaKb,
+    maxJsGzipDeltaKb,
+    json,
+    help,
+  };
+}
+
+export function runReleaseDiff(
+  options: RunReleaseDiffOptions | DiffCliOptions,
+  repoRoot: string = REPO_ROOT,
+): ReleaseDiffReport {
+  if (options.basePath === null || options.basePath.trim().length === 0) {
+    throw new Error('Missing required base release input (--base <path>).');
+  }
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const headPath = options.headPath ?? path.join(resolvedRepoRoot, 'dist');
+  const maxManifestBytes =
+    'maxManifestBytes' in options ? options.maxManifestBytes : undefined;
+  const maxArchiveBytes =
+    'maxArchiveBytes' in options ? options.maxArchiveBytes : undefined;
+  const loadOpts: LoadManifestOptions = {
+    ...(maxManifestBytes !== undefined ? { maxManifestBytes } : {}),
+    ...(maxArchiveBytes !== undefined ? { maxArchiveBytes } : {}),
+  };
+
+  const baseLoaded = loadManifestFromReleaseInput(options.basePath, loadOpts);
+  const headLoaded = loadManifestFromReleaseInput(headPath, loadOpts);
+  const budgets =
+    'budgets' in options && options.budgets !== undefined
+      ? options.budgets
+      : DEFAULT_RELEASE_BUDGETS;
+
+  return diffReleaseManifests(baseLoaded.manifest, headLoaded.manifest, {
+    budgets,
+    thresholds: {
+      failOnBudget: options.failOnBudget ?? false,
+      maxJsRawDeltaKb: options.maxJsRawDeltaKb ?? null,
+      maxJsGzipDeltaKb: options.maxJsGzipDeltaKb ?? null,
+    },
+    baseMeta: {
+      inputPath: baseLoaded.resolvedPath,
+      inputKind: baseLoaded.inputKind,
+    },
+    headMeta: {
+      inputPath: headLoaded.resolvedPath,
+      inputKind: headLoaded.inputKind,
+    },
+  });
+}
+
+function formatSignedBytes(bytes: number): string {
+  if (bytes > 0) {
+    return `+${bytes} B`;
+  }
+  return `${bytes} B`;
+}
+
+function formatSignedDecimalKb(kb: number): string {
+  const fixed = kb.toFixed(2);
+  if (kb > 0) {
+    return `+${fixed}`;
+  }
+  return fixed;
+}
+
+function formatSignedExactKb(kb: number): string {
+  const prefix = kb > 0 ? '+' : '';
+  return `${prefix}${kb} kB`;
+}
+
+function formatSignedPct(pct: number | null): string {
+  if (pct === null) {
+    return 'n/a';
+  }
+  const fixed = pct.toFixed(2);
+  if (pct > 0) {
+    return `+${fixed}%`;
+  }
+  return `${fixed}%`;
+}
+
+function formatSignedCount(delta: number): string {
+  if (delta > 0) {
+    return `+${delta}`;
+  }
+  return String(delta);
+}
+
+function formatUtilizationPct(pct: number | null): string {
+  return pct === null ? 'n/a' : `${pct.toFixed(2)}%`;
+}
+
+export function formatDiffUsage(): string {
+  return [
+    'Usage:',
+    '  node --import ./tools/balance/ts-loader.mjs tools/release/diff.ts --base <path> [--head <path>] [options]',
+    '  node --import ./tools/balance/ts-loader.mjs tools/release/diff.ts <base-path> [<head-path>] [options]',
+    '',
+    'Inputs (<base-path> and <head-path> each accept):',
+    '  - Regular build-manifest.json file (<= 4 MiB)',
+    '  - Regular release directory containing build-manifest.json (e.g. ./dist)',
+    '  - Regular deterministic .tar.gz release archive (<= 64 MiB)',
+    '',
+    'Options:',
+    '  --base <path>                    Baseline release input (manifest JSON, dist dir, or .tar.gz)',
+    '  --head <path>                    Target release input (default: <repoRoot>/dist)',
+    '  --fail-on-budget                 Exit 1 if head build violates any release size budget',
+    '  --max-js-raw-delta-kb <kB>       Exit 1 if total JS raw delta exceeds <kB> (finite >= 0)',
+    '  --max-js-gzip-delta-kb <kB>      Exit 1 if total JS gzip9 delta exceeds <kB> (finite >= 0)',
+    '  --json                           Emit machine-readable ReleaseDiffReport JSON to stdout',
+    '  -h, --help                       Show this help message',
+  ].join('\n');
+}
+
+export function formatDiffHumanReport(report: ReleaseDiffReport): string {
+  const lines: string[] = [];
+  lines.push(`Nightcodex Release Size & Budget Diff — ${report.ok ? 'PASS' : 'FAIL'}`);
+  lines.push(
+    `Base : ${report.base.packageName}@${report.base.packageVersion} (${report.base.inputKind ?? 'manifest'}: ${report.base.inputPath ?? 'in-memory'}) [${report.base.aggregateSha256.slice(0, 16)}]`,
+  );
+  lines.push(
+    `Head : ${report.head.packageName}@${report.head.packageVersion} (${report.head.inputKind ?? 'manifest'}: ${report.head.inputPath ?? 'in-memory'}) [${report.head.aggregateSha256.slice(0, 16)}]`,
+  );
+  lines.push('');
+
+  const { totalsDiff } = report;
+  lines.push('Totals Diff (decimal kB = B/1000):');
+  lines.push(
+    `  Files     : ${totalsDiff.fileCount.base} -> ${totalsDiff.fileCount.head} (${formatSignedCount(totalsDiff.fileCount.delta)}, ${formatSignedPct(totalsDiff.fileCount.deltaPct)})`,
+  );
+  lines.push(
+    `  Total Raw : ${totalsDiff.rawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.rawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.rawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.rawBytes.deltaPct)})`,
+  );
+  lines.push(
+    `  Total Gz9 : ${totalsDiff.gzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.gzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.gzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.gzipBytes.deltaPct)})`,
+  );
+  lines.push(
+    `  JS Raw    : ${totalsDiff.jsRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.jsRawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.jsRawBytes.deltaPct)}) | Budget ${totalsDiff.budgets.jsRaw.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.jsRaw.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.jsRaw.utilizationPct)}${totalsDiff.budgets.jsRaw.overBudget ? ' OVER' : ''})`,
+  );
+  lines.push(
+    `  JS Gzip9  : ${totalsDiff.jsGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.jsGzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.jsGzipBytes.deltaPct)}) | Budget ${totalsDiff.budgets.jsGzip.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.jsGzip.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.jsGzip.utilizationPct)}${totalsDiff.budgets.jsGzip.overBudget ? ' OVER' : ''})`,
+  );
+  lines.push(
+    `  CSS Raw   : ${totalsDiff.cssRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.cssRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.cssRawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.cssRawBytes.deltaPct)}) | Budget ${totalsDiff.budgets.cssRaw.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.cssRaw.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.cssRaw.utilizationPct)}${totalsDiff.budgets.cssRaw.overBudget ? ' OVER' : ''})`,
+  );
+  lines.push(
+    `  CSS Gzip9 : ${totalsDiff.cssGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.cssGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.cssGzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.cssGzipBytes.deltaPct)}) | Budget ${totalsDiff.budgets.cssGzip.limitDecimalKb.toFixed(2)} kB | Headroom ${formatSignedDecimalKb(totalsDiff.budgets.cssGzip.headroomDecimalKb)} kB (${formatUtilizationPct(totalsDiff.budgets.cssGzip.utilizationPct)}${totalsDiff.budgets.cssGzip.overBudget ? ' OVER' : ''})`,
+  );
+  lines.push(
+    `  HTML Raw  : ${totalsDiff.htmlRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.htmlRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.htmlRawBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.htmlRawBytes.deltaPct)})`,
+  );
+  lines.push(
+    `  HTML Gz9  : ${totalsDiff.htmlGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.htmlGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedDecimalKb(totalsDiff.htmlGzipBytes.deltaDecimalKb)} kB, ${formatSignedPct(totalsDiff.htmlGzipBytes.deltaPct)})`,
+  );
+
+  lines.push('');
+  let chunkWidth = 5;
+  for (const chunk of report.chunkDiffs) {
+    if (chunk.chunkName.length > chunkWidth) {
+      chunkWidth = chunk.chunkName.length;
+    }
+  }
+  const chunkHeader = [
+    'Chunk'.padEnd(chunkWidth),
+    'Status'.padEnd(9),
+    'Base Raw'.padStart(10),
+    'Head Raw'.padStart(10),
+    'Delta Raw'.padStart(18),
+    'Delta Gz9'.padStart(18),
+    'Raw Headrm'.padStart(11),
+    'Gz9 Headrm'.padStart(11),
+    'Budget',
+  ].join('  ');
+  lines.push('JS Chunks:');
+  lines.push(chunkHeader);
+  lines.push('-'.repeat(chunkHeader.length));
+  for (const chunk of report.chunkDiffs) {
+    const deltaRawStr = `${formatSignedDecimalKb(chunk.deltaRawDecimalKb)} (${formatSignedPct(chunk.deltaRawPct)})`;
+    const deltaGzipStr = `${formatSignedDecimalKb(chunk.deltaGzipDecimalKb)} (${formatSignedPct(chunk.deltaGzipPct)})`;
+    lines.push(
+      [
+        chunk.chunkName.padEnd(chunkWidth),
+        chunk.status.padEnd(9),
+        toDecimalKb(chunk.baseRawBytes).toFixed(2).padStart(10),
+        toDecimalKb(chunk.headRawBytes).toFixed(2).padStart(10),
+        deltaRawStr.padStart(18),
+        deltaGzipStr.padStart(18),
+        formatSignedDecimalKb(chunk.rawHeadroomDecimalKb).padStart(11),
+        formatSignedDecimalKb(chunk.gzipHeadroomDecimalKb).padStart(11),
+        chunk.overBudget ? 'OVER' : 'OK',
+      ].join('  '),
+    );
+  }
+  lines.push('-'.repeat(chunkHeader.length));
+  lines.push(
+    `Summary: ${report.summary.addedChunks} added, ${report.summary.removedChunks} removed, ${report.summary.regressedChunks} regressed, ${report.summary.improvedChunks} improved, ${report.summary.unchangedChunks} unchanged (${report.summary.overBudgetChunks} over budget)`,
+  );
+
+  if (report.nonJsFileDiffs.length > 0) {
+    lines.push('');
+    let pathWidth = 4;
+    for (const file of report.nonJsFileDiffs) {
+      if (file.path.length > pathWidth) {
+        pathWidth = file.path.length;
+      }
+    }
+    const nonJsHeader = [
+      'Path'.padEnd(pathWidth),
+      'Kind'.padEnd(8),
+      'Status'.padEnd(9),
+      'Base Raw'.padStart(10),
+      'Head Raw'.padStart(10),
+      'Delta Raw'.padStart(18),
+      'Delta Gz9'.padStart(18),
+    ].join('  ');
+    lines.push('Non-JS Artifacts:');
+    lines.push(nonJsHeader);
+    lines.push('-'.repeat(nonJsHeader.length));
+    for (const file of report.nonJsFileDiffs) {
+      const deltaRawStr = `${formatSignedDecimalKb(file.deltaRawDecimalKb)} (${formatSignedPct(file.deltaRawPct)})`;
+      const deltaGzipStr = `${formatSignedDecimalKb(file.deltaGzipDecimalKb)} (${formatSignedPct(file.deltaGzipPct)})`;
+      lines.push(
+        [
+          file.path.padEnd(pathWidth),
+          file.kind.padEnd(8),
+          file.status.padEnd(9),
+          toDecimalKb(file.baseRawBytes).toFixed(2).padStart(10),
+          toDecimalKb(file.headRawBytes).toFixed(2).padStart(10),
+          deltaRawStr.padStart(18),
+          deltaGzipStr.padStart(18),
+        ].join('  '),
+      );
+    }
+  }
+
+  lines.push('');
+  if (report.headBudgets.ok) {
+    lines.push(
+      `Head Budgets : PASS (${report.headBudgets.evaluatedChunkCount} JS chunks + JS/CSS totals within ceilings)`,
+    );
+  } else {
+    lines.push(`Head Budgets : FAIL (${report.headBudgets.violations.length} violation(s))`);
+    for (const violation of report.headBudgets.violations) {
+      lines.push(`  - ${violation.message}`);
+    }
+  }
+
+  if (report.gates.checks.length > 0) {
+    lines.push(`Gates        : ${report.gates.ok ? 'PASS' : 'FAIL'}`);
+    for (const check of report.gates.checks) {
+      lines.push(`  - [${check.ok ? 'PASS' : 'FAIL'}] ${check.message}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  return pathsEqual(safeRealpath(entryArg), safeRealpath(THIS_FILE));
+}
+
+function runCli(): void {
+  const rawArgs = process.argv.slice(2);
+  const wantsJson = rawArgs.includes('--json');
+  try {
+    const options = parseDiffCliArgs(rawArgs, REPO_ROOT);
+    if (options.help) {
+      process.stdout.write(`${formatDiffUsage()}\n`);
+      return;
+    }
+
+    const report = runReleaseDiff(options, REPO_ROOT);
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatDiffHumanReport(report)}\n`);
+    }
+
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      process.stdout.write(
+        `${JSON.stringify({ ok: false, error: message, errors: [message] }, null, 2)}\n`,
+      );
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
+    process.exitCode = 1;
+  }
+}
+
+if (isMainModule()) {
+  runCli();
+}

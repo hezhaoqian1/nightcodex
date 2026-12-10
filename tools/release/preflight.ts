@@ -108,6 +108,7 @@ const FAST_TEST_FILES: readonly string[] = [
   'tests/release-preview-smoke.test.ts',
   'tests/release-preflight.test.ts',
   'tests/release-pack.test.ts',
+  'tests/release-diff.test.ts',
   'tests/sim-core.test.ts',
 ];
 
