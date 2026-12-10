@@ -1519,6 +1519,61 @@ export function mountPactReplaceModal(
         btn.appendChild(summaryEl);
       }
 
+      // Primary action footer CTA pinned to card bottom baseline for immediate first-glance discoverability
+      const ctaTone = isLivingActive
+        ? 'locked'
+        : isRecommended
+          ? 'recommended'
+          : 'selectable';
+      const ctaText = isLivingActive
+        ? '主战锁定 · 请选其他席位'
+        : displayIdx < 3
+          ? isRecommended
+            ? `▸ 按 [${displaySlotNumber}] 或点击确认替换`
+            : `按 [${displaySlotNumber}] 或点击确认替换`
+          : isRecommended
+            ? '▸ 点击卡片确认替换'
+            : '点击卡片确认替换';
+      const ctaEl = createEl(
+        'div',
+        `nc-pact-replace-slot-cta nc-pact-replace-slot-cta--${ctaTone} nc-num`,
+        ctaText,
+      );
+      ctaEl.title = isLivingActive
+        ? '当前出战存活兽不可替换，请择后备席位或按 [0] 仅入谱'
+        : displayIdx < 3
+          ? isRecommended
+            ? `推荐替换席位：按 [${displaySlotNumber}]、[Enter]、[P] 或点击卡片立即替换`
+            : `按 [${displaySlotNumber}] 或点击卡片立即替换`
+          : isRecommended
+            ? '推荐替换席位：按 [Enter]、[P] 或点击卡片立即替换'
+            : '点击卡片立即替换';
+      if (ctaEl.style) {
+        ctaEl.style.marginTop = 'auto';
+        ctaEl.style.padding = '4px 8px';
+        ctaEl.style.borderRadius = 'var(--nc-radius)';
+        ctaEl.style.fontSize = 'var(--nc-fs-xs)';
+        ctaEl.style.fontWeight = isRecommended ? '700' : '600';
+        ctaEl.style.lineHeight = '1.3';
+        ctaEl.style.textAlign = 'center';
+        ctaEl.style.whiteSpace = 'nowrap';
+        ctaEl.style.overflow = 'hidden';
+        ctaEl.style.textOverflow = 'ellipsis';
+        ctaEl.style.background = 'var(--nc-ink-deep)';
+        if (isLivingActive) {
+          ctaEl.style.border = '1px dashed var(--nc-border-strong)';
+          ctaEl.style.color = 'var(--nc-text-secondary)';
+        } else if (isRecommended) {
+          ctaEl.style.border = '1px solid var(--nc-amber-primary)';
+          ctaEl.style.boxShadow = 'inset 2px 0 0 var(--nc-amber-bright)';
+          ctaEl.style.color = 'var(--nc-amber-bright)';
+        } else {
+          ctaEl.style.border = '1px solid var(--nc-ally-teal)';
+          ctaEl.style.color = 'var(--nc-jade-bright)';
+        }
+      }
+      btn.appendChild(ctaEl);
+
       const statsAriaSuffix = slotStatDisplay !== null ? `，${slotStatDisplay.text}` : '';
       btn.setAttribute(
         'aria-label',

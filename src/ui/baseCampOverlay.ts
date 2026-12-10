@@ -249,13 +249,17 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
       // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
     }
   }
-  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let cur: unknown =
+    (target as { readonly parentNode?: unknown; readonly parentElement?: unknown }).parentNode ??
+    (target as { readonly parentElement?: unknown }).parentElement ??
+    null;
   let depth = 0;
   while (cur !== null && cur !== undefined && depth < 64) {
     if (cur === root) {
       return true;
     }
-    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    const curNode = cur as { readonly parentNode?: unknown; readonly parentElement?: unknown };
+    cur = curNode.parentNode ?? curNode.parentElement ?? null;
     depth += 1;
   }
   return false;
@@ -363,6 +367,14 @@ function readDatasetValue(
   }
   const attr = typeof el.getAttribute === 'function' ? el.getAttribute(attrName) : null;
   return typeof attr === 'string' ? attr : undefined;
+}
+
+function hasClass(el: HTMLElement, token: string): boolean {
+  if (!token) return false;
+  if (el.classList && typeof el.classList.contains === 'function') {
+    return el.classList.contains(token);
+  }
+  return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
 }
 
 function addClass(el: HTMLElement, token: string): void {
@@ -3691,7 +3703,7 @@ export function mountBaseCampOverlay(
             );
           }
           return (
-            b.classList.contains('nc-starter-card') &&
+            hasClass(b, 'nc-starter-card') &&
             readDatasetValue(b, 'speciesId', 'data-species-id') === prevFocusKey.speciesId
           );
         });
