@@ -66,6 +66,32 @@ const MAX_HARVEST_TIMER_BUCKETS = 32;
 const UNLOCK_DING_POST_FLIP_MS = 220;
 const UNLOCK_DETAIL_MAX_CHARS = 18;
 const MAX_BASE_CAMP_PARTY_SLOTS = 3;
+const STARTING_RELIC_GUIDE_NAME_MAX_CHARS = 12;
+const UNSAFE_RELIC_GUIDE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'undefined',
+  'null',
+  'nan',
+]);
+const UNSAFE_RELIC_GUIDE_NAME_RE =
+  /(?:__proto__|constructor|prototype|\b(?:toString|valueOf|hasOwnProperty|undefined|NaN|null)\b)/i;
+
+interface UnequippedStartingRelicState {
+  readonly hasUnlockedUnequipped: boolean;
+  readonly firstUnlockedName: string | null;
+  readonly unlockedCount: number;
+}
+
+const NO_UNEQUIPPED_STARTING_RELIC: UnequippedStartingRelicState = {
+  hasUnlockedUnequipped: false,
+  firstUnlockedName: null,
+  unlockedCount: 0,
+};
 
 export interface BaseCampHarvestSchedule {
   readonly cardDelaysMs: readonly number[];
@@ -165,6 +191,106 @@ export function resolveVisibleSelectedStarterIds(
   return out;
 }
 
+function isUnsafeRelicGuideToken(value: string): boolean {
+  return UNSAFE_RELIC_GUIDE_KEYS.has(value.toLowerCase());
+}
+
+function sanitizeStartingRelicGuideName(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    cleaned.length === 0 ||
+    isUnsafeRelicGuideToken(cleaned) ||
+    UNSAFE_RELIC_GUIDE_NAME_RE.test(cleaned)
+  ) {
+    return null;
+  }
+  if (cleaned.length <= STARTING_RELIC_GUIDE_NAME_MAX_CHARS) {
+    return cleaned;
+  }
+  const truncated = cleaned.slice(0, STARTING_RELIC_GUIDE_NAME_MAX_CHARS - 1).trimEnd();
+  if (
+    truncated.length === 0 ||
+    isUnsafeRelicGuideToken(truncated) ||
+    UNSAFE_RELIC_GUIDE_NAME_RE.test(truncated)
+  ) {
+    return null;
+  }
+  return `${truncated}…`;
+}
+
+function resolveUnequippedStartingRelic(view: BaseCampView): UnequippedStartingRelicState {
+  const rawOptions = (view as { readonly startingRelicOptions?: unknown }).startingRelicOptions;
+  if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
+    return NO_UNEQUIPPED_STARTING_RELIC;
+  }
+  const rawSelectedId = (view as { readonly selectedStartingRelicId?: unknown })
+    .selectedStartingRelicId;
+  const trimmedSelected = typeof rawSelectedId === 'string' ? rawSelectedId.trim() : '';
+  const selectedId =
+    trimmedSelected.length > 0 && !isUnsafeRelicGuideToken(trimmedSelected)
+      ? trimmedSelected
+      : null;
+
+  let firstUnlockedId: string | null = null;
+  let firstUnlockedName: string | null = null;
+  let unlockedIds: Set<string> | null = null;
+  let unlockedCount = 0;
+
+  for (let i = 0; i < rawOptions.length; i += 1) {
+    const raw = rawOptions[i];
+    if (!isRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, 'id')) {
+      continue;
+    }
+    const rawId = raw.id;
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const id = rawId.trim();
+    if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(raw, 'unlocked') || raw.unlocked !== true) {
+      continue;
+    }
+    const isSelected =
+      (Object.prototype.hasOwnProperty.call(raw, 'selected') && raw.selected === true) ||
+      (selectedId !== null && selectedId === id);
+    if (isSelected) {
+      return NO_UNEQUIPPED_STARTING_RELIC;
+    }
+    if (firstUnlockedId === null) {
+      firstUnlockedId = id;
+      unlockedCount = 1;
+    } else if (id !== firstUnlockedId) {
+      if (unlockedIds === null) {
+        unlockedIds = new Set<string>([firstUnlockedId, id]);
+        unlockedCount = 2;
+      } else if (!unlockedIds.has(id)) {
+        unlockedIds.add(id);
+        unlockedCount += 1;
+      }
+    }
+    if (firstUnlockedName === null && Object.prototype.hasOwnProperty.call(raw, 'name')) {
+      firstUnlockedName = sanitizeStartingRelicGuideName(raw.name);
+    }
+  }
+
+  if (unlockedCount === 0) {
+    return NO_UNEQUIPPED_STARTING_RELIC;
+  }
+  return {
+    hasUnlockedUnequipped: true,
+    firstUnlockedName,
+    unlockedCount,
+  };
+}
+
 function resolveBaseCampOnboardingGuideWithData(
   view: BaseCampView,
   starters: readonly BaseCampStarterOptionView[],
@@ -182,6 +308,16 @@ function resolveBaseCampOnboardingGuideWithData(
     return '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。';
   }
   if (runsAttempted >= 1) {
+    const unequippedRelic = resolveUnequippedStartingRelic(view);
+    if (unequippedRelic.hasUnlockedUnequipped) {
+      if (unequippedRelic.firstUnlockedName !== null) {
+        if (unequippedRelic.unlockedCount > 1) {
+          return `✦ 起始遗物已就绪：左侧整备栏可免费携带「${unequippedRelic.firstUnlockedName}」等已解锁遗物开局（助力 2–3 层续航），选定后按 [Enter] 出征。`;
+        }
+        return `✦ 起始遗物已就绪：左侧整备栏可免费携带「${unequippedRelic.firstUnlockedName}」开局（助力 2–3 层续航），选定后按 [Enter] 出征。`;
+      }
+      return '✦ 起始遗物已就绪：左侧整备栏可免费携带已解锁起始遗物开局（助力 2–3 层续航），选定后按 [Enter] 出征。';
+    }
     const returnLead = runsAttempted === 1 ? '初归灯台' : '再归灯台';
     const mossIdx = visibleSelectedIds.indexOf('corrode_moss');
     const pactGuide =

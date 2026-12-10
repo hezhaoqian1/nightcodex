@@ -1,0 +1,1077 @@
+/**
+ * W4 Verification Suite: BaseCamp Unlocked Starting-Relic Readiness Guide
+ *
+ * Covers:
+ * 1. Run 1 & Run 2 return with unlocked unequipped Starting Relic (pure resolver + live `buildLiveBaseCampView`).
+ * 2. Equip / unequip transitions & 0-DOM-write idempotency in `mountBaseCampOverlay`.
+ * 3. Strict priority ordering (`runsAttempted > 2` / preview -> `hasJustUnlockedStarter` -> unequipped starting relic -> standard readiness).
+ * 4. Boundary resilience (sparse arrays, blank/non-string/overlong/prototype names, inherited prototype props,
+ *    malformed `selectedStartingRelicId` pointing to locked/nonexistent relics) & copy hygiene redlines.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { createDefaultMetaProgress, type MetaProgress } from '../src/save/storage';
+import {
+  mountBaseCampOverlay,
+  resolveBaseCampOnboardingGuide,
+} from '../src/ui/baseCampOverlay';
+import {
+  buildBaseCampView,
+  buildLiveBaseCampView,
+  createPreviewBaseCampView,
+  type BaseCampLastRunView,
+  type BaseCampRelicOptionView,
+  type BaseCampView,
+} from '../src/ui/baseCampView';
+
+const WORKTREE_ROOT = path.resolve(__dirname, '..');
+const SLANG_RE =
+  /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
+const FALSE_OPTION_B_HP_RE = /(?:压低敌兽血量|血量压低|压低血量)/;
+const ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
+const LEAK_TOKEN_RE = /\b(?:undefined|NaN|null|__proto__|constructor|prototype|toString|valueOf)\b/i;
+
+function assertCleanPlayerCopy(text: string, label: string): void {
+  expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+  expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+  expect(text, `${label} contains false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+  expect(text, `${label} contains English stat abbrev`).not.toMatch(ENG_STAT_RE);
+  expect(text, `${label} contains Western star ★`).not.toContain('★');
+  expect(text, `${label} leaks runtime/prototype token`).not.toMatch(LEAK_TOKEN_RE);
+  expect(text.length, `${label} should stay concise single-line friendly`).toBeLessThanOrEqual(76);
+}
+
+// =============================================================================
+// Minimal Headless DOM Harness (tracks DOM write counts & listeners)
+// =============================================================================
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: unknown) => void;
+  readonly capture: boolean;
+}
+
+function createNoopCanvasCtx(): CanvasRenderingContext2D {
+  const noop = (): void => {};
+  return new Proxy(
+    {
+      fillStyle: '',
+      strokeStyle: '',
+      globalAlpha: 1,
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      font: '12px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+          return () => ({ addColorStop: noop });
+        }
+        if (prop === 'measureText') {
+          return (text: string) => ({ width: text.length * 7 });
+        }
+        return noop;
+      },
+      set(target, prop, value) {
+        (target as Record<PropertyKey, unknown>)[prop] = value;
+        return true;
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+}
+
+class FakeElement {
+  public readonly tagName: string;
+  public id = '';
+  public type = '';
+  public tabIndex = -1;
+  public width = 0;
+  public height = 0;
+  public scrollTop = 0;
+  public scrollHeight = 0;
+  public clientHeight = 0;
+  public isContentEditable = false;
+  public parentNode: FakeElement | null = null;
+  public readonly style: Record<string, string>;
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  public readonly listeners: ListenerEntry[] = [];
+  public writeCount = 0;
+  public readonly writeOps: string[] = [];
+  private readonly _styleStore: Record<string, string> = {};
+  private _className = '';
+  private _hidden = false;
+  private _disabled = false;
+  private _title = '';
+  private _textContent = '';
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, true);
+      }
+    },
+    remove: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, false);
+      }
+    },
+    contains: (token: string): boolean =>
+      this._className.split(/\s+/).filter(Boolean).includes(token),
+    toggle: (token: string, force?: boolean): boolean => {
+      const tokens = this._className.split(/\s+/).filter(Boolean);
+      const has = tokens.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) tokens.push(token);
+      if (!want && has) tokens.splice(tokens.indexOf(token), 1);
+      this.className = tokens.join(' ');
+      return want;
+    },
+  };
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+    this.style = new Proxy(this._styleStore, {
+      set: (target, prop, value): boolean => {
+        const key = String(prop);
+        const strVal = String(value);
+        this.writeCount += 1;
+        this.writeOps.push(`style.${key}=${strVal}`);
+        target[key] = strVal;
+        return true;
+      },
+      get: (target, prop): unknown => target[String(prop)],
+    });
+    if (this.tagName === 'CANVAS') {
+      this.width = 300;
+      this.height = 150;
+    }
+  }
+
+  public resetWritesRecursive(): void {
+    this.writeCount = 0;
+    this.writeOps.length = 0;
+    for (const child of this.children) {
+      child.resetWritesRecursive();
+    }
+  }
+
+  public totalWritesRecursive(): number {
+    let total = this.writeCount;
+    for (const child of this.children) {
+      total += child.totalWritesRecursive();
+    }
+    return total;
+  }
+
+  public get className(): string {
+    return this._className;
+  }
+
+  public set className(value: string) {
+    this.writeCount += 1;
+    this.writeOps.push(`className=${value}`);
+    this._className = value;
+  }
+
+  public get hidden(): boolean {
+    return this._hidden;
+  }
+
+  public set hidden(value: boolean) {
+    this.writeCount += 1;
+    this.writeOps.push(`hidden=${value}`);
+    this._hidden = Boolean(value);
+  }
+
+  public get disabled(): boolean {
+    return this._disabled;
+  }
+
+  public set disabled(value: boolean) {
+    this.writeCount += 1;
+    this.writeOps.push(`disabled=${value}`);
+    this._disabled = Boolean(value);
+  }
+
+  public get title(): string {
+    return this._title;
+  }
+
+  public set title(value: string) {
+    this.writeCount += 1;
+    this.writeOps.push(`title=${value}`);
+    this._title = value;
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._textContent;
+    return this._textContent + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(value: string) {
+    this.writeCount += 1;
+    this.writeOps.push(`textContent=${value}`);
+    this._textContent = value;
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children.length = 0;
+  }
+
+  public get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur === activeHost) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    if (child.parentNode !== null) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const child of [...this.children]) {
+      this.removeChild(child);
+    }
+    this._textContent = '';
+    for (const node of nodes) {
+      this.appendChild(node);
+    }
+  }
+
+  public remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.writeCount += 1;
+    this.writeOps.push(`attr:${name}=${value}`);
+    this.attributes.set(name, value);
+    if (name === 'id') this.id = value;
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  public addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void {
+    const capture =
+      typeof options === 'object' && options !== null ? Boolean(options.capture) : Boolean(options);
+    this.listeners.push({ type, listener, capture });
+  }
+
+  public removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean; passive?: boolean },
+  ): void {
+    const capture =
+      typeof options === 'object' && options !== null ? Boolean(options.capture) : Boolean(options);
+    const idx = this.listeners.findIndex(
+      (entry) => entry.type === type && entry.listener === listener && entry.capture === capture,
+    );
+    if (idx >= 0) {
+      this.listeners.splice(idx, 1);
+    }
+  }
+
+  public click(): void {
+    if (this.tagName === 'BUTTON' && this.disabled) return;
+    const event = {
+      type: 'click',
+      target: this as FakeElement,
+      currentTarget: this as FakeElement,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+    };
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      for (const entry of [...cur.listeners]) {
+        if (entry.type === 'click') {
+          event.currentTarget = cur;
+          entry.listener(event);
+        }
+      }
+      cur = cur.parentNode;
+    }
+  }
+
+  public focus(): void {
+    if (activeDoc) activeDoc.activeElement = this;
+  }
+
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    return this.children.some((c) => c.contains(target));
+  }
+
+  public matches(selector: string): boolean {
+    const sel = selector.trim();
+    if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
+    return this.tagName === sel.toUpperCase();
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    const parts = selector.split(',').map((s) => s.trim());
+    const found: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (parts.some((p) => child.matches(p))) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  public findAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+
+  public getContext(kind: string): CanvasRenderingContext2D | null {
+    return this.tagName === 'CANVAS' && kind === '2d' ? createNoopCanvasCtx() : null;
+  }
+}
+
+interface InstalledEnv {
+  readonly container: FakeElement;
+  readonly windowListeners: ListenerEntry[];
+  readonly createdCanvases: FakeElement[];
+  readonly restore: () => void;
+}
+
+const DOM_KEYS = [
+  'document',
+  'window',
+  'HTMLElement',
+  'HTMLButtonElement',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
+] as const;
+
+let activeHost: FakeElement | null = null;
+let activeDoc: { activeElement: FakeElement | null } | null = null;
+let activeEnv: InstalledEnv | null = null;
+
+function installFakeDom(): InstalledEnv {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of DOM_KEYS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+
+  const container = new FakeElement('div');
+  activeHost = container;
+  const createdCanvases: FakeElement[] = [];
+  const windowListeners: ListenerEntry[] = [];
+  let nextRafId = 1;
+  const rafs = new Map<number, FrameRequestCallback>();
+
+  const rafStub = (cb: FrameRequestCallback): number => {
+    const id = nextRafId++;
+    rafs.set(id, cb);
+    return id;
+  };
+  const cancelRafStub = (id: number): void => {
+    rafs.delete(id);
+  };
+
+  const fakeDoc = {
+    activeElement: null as FakeElement | null,
+    createElement(tag: string): FakeElement {
+      const el = new FakeElement(tag);
+      if (el.tagName === 'CANVAS') createdCanvases.push(el);
+      return el;
+    },
+  };
+  activeDoc = fakeDoc;
+
+  const fakeWin = {
+    devicePixelRatio: 1,
+    requestAnimationFrame: rafStub,
+    cancelAnimationFrame: cancelRafStub,
+    addEventListener(type: string, listener: (event: unknown) => void, capture?: boolean) {
+      windowListeners.push({ type, listener, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void, capture?: boolean) {
+      const cap = Boolean(capture);
+      const idx = windowListeners.findIndex(
+        (entry) => entry.type === type && entry.listener === listener && entry.capture === cap,
+      );
+      if (idx >= 0) windowListeners.splice(idx, 1);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'document', { value: fakeDoc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: fakeWin, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'requestAnimationFrame', { value: rafStub, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', { value: cancelRafStub, configurable: true, writable: true });
+
+  return {
+    container,
+    windowListeners,
+    createdCanvases,
+    restore() {
+      activeHost = null;
+      activeDoc = null;
+      rafs.clear();
+      for (const [key, desc] of saved.entries()) {
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (activeEnv !== null) {
+    activeEnv.restore();
+    activeEnv = null;
+  }
+});
+
+// =============================================================================
+// Fixture Helpers
+// =============================================================================
+
+function makeRelicOption(overrides: Partial<BaseCampRelicOptionView> & { readonly id: string }): BaseCampRelicOptionView {
+  return {
+    id: overrides.id,
+    name: overrides.name ?? '夜巡竹灯',
+    upside: overrides.upside ?? '探索视野 +1、撤退敌意增幅减半',
+    downside: overrides.downside ?? '入战初始敌意 +5',
+    unlocked: overrides.unlocked ?? true,
+    selected: overrides.selected ?? false,
+    conditionLabel: overrides.conditionLabel ?? '兽谱累计入谱 6 种夜兽',
+    progressLabel: overrides.progressLabel ?? null,
+  };
+}
+
+function makeRelicView(overrides: {
+  readonly runsAttempted: number;
+  readonly startingRelicOptions?: readonly BaseCampRelicOptionView[];
+  readonly selectedStartingRelicId?: string | null;
+  readonly boundSpeciesIds?: readonly string[];
+  readonly selectedStarterIds?: readonly string[];
+  readonly lastRun?: BaseCampLastRunView | null;
+}): BaseCampView {
+  const entries: Record<string, MetaProgress['codex']['entries'][string]> = {};
+  for (const id of overrides.boundSpeciesIds ?? ['seal_stele']) {
+    entries[id] = {
+      speciesId: id,
+      seenCount: 2,
+      pactedCount: 1,
+      discoveredAffixes: [],
+    };
+  }
+  const boundCount = Object.keys(entries).length;
+  const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+  const meta: MetaProgress = {
+    ...baseMeta,
+    runsAttempted: overrides.runsAttempted,
+    bestFloor: overrides.runsAttempted > 0 ? 2 : 0,
+    unlockedStarterIds: Array.from(
+      new Set([...(baseMeta.unlockedStarterIds ?? []), ...(overrides.boundSpeciesIds ?? ['seal_stele'])]),
+    ),
+    codex: {
+      entries,
+      pactedSpeciesCount: boundCount,
+      totalSpeciesCount: CONTENT_PACK.species.length,
+      globalBonusBp: Math.floor((boundCount * 1000) / CONTENT_PACK.species.length),
+    },
+  };
+  return buildBaseCampView({
+    content: CONTENT_PACK,
+    meta,
+    selectedStarterIds: overrides.selectedStarterIds ?? ['echo_eave', 'corrode_moss', 'ember_candle'],
+    startingRelicOptions: overrides.startingRelicOptions,
+    selectedStartingRelicId: overrides.selectedStartingRelicId ?? null,
+    lastRun: overrides.lastRun ?? null,
+  });
+}
+
+function makeLiveMetaWithBoundCount(
+  runsAttempted: number,
+  boundCount: number,
+  selectedStartingRelicId: string | null = null,
+): MetaProgress {
+  const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+  const speciesSlice = CONTENT_PACK.species.slice(0, boundCount);
+  const entries: Record<string, MetaProgress['codex']['entries'][string]> = {};
+  for (const sp of speciesSlice) {
+    entries[sp.id] = {
+      speciesId: sp.id,
+      seenCount: 2,
+      pactedCount: 1,
+      discoveredAffixes: [],
+    };
+  }
+  return {
+    ...baseMeta,
+    runsAttempted,
+    bestFloor: runsAttempted > 0 ? 2 : 0,
+    selectedStartingRelicId,
+    codex: {
+      entries,
+      pactedSpeciesCount: speciesSlice.length,
+      totalSpeciesCount: CONTENT_PACK.species.length,
+      globalBonusBp: Math.floor((speciesSlice.length * 1000) / CONTENT_PACK.species.length),
+    },
+  };
+}
+
+// =============================================================================
+// 1. Core Run 1 & Run 2 Unlocked Starting-Relic Readiness Guide
+// =============================================================================
+
+describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
+  it('alerts Run 1 and Run 2 returns when an unlocked starting relic is unequipped (both single & multiple relics, live buildLiveBaseCampView)', () => {
+    // Live M3 projection: 6 bound species unlocks `relic_night_lantern` (夜巡竹灯) with selectedStartingRelicId = null
+    for (const runsAttempted of [1, 2] as const) {
+      const liveView = buildLiveBaseCampView({
+        content: CONTENT_PACK,
+        meta: makeLiveMetaWithBoundCount(runsAttempted, 6, null),
+      });
+      const unlockedRelics = (liveView.startingRelicOptions ?? []).filter((r) => r.unlocked);
+      expect(unlockedRelics.length).toBe(1);
+      expect(unlockedRelics[0]!.id).toBe('relic_night_lantern');
+      expect(liveView.selectedStartingRelicId).toBeNull();
+
+      const guide = resolveBaseCampOnboardingGuide(liveView);
+      expect(guide).not.toBeNull();
+      expect(guide!).toContain('✦ 起始遗物已就绪');
+      expect(guide!).toContain('左侧整备栏');
+      expect(guide!).toContain('「夜巡竹灯」');
+      expect(guide!).not.toContain('等已解锁遗物');
+      expect(guide!).toContain('[Enter]');
+      assertCleanPlayerCopy(guide!, `live single unlocked relic (run ${runsAttempted})`);
+    }
+
+    // Multiple unlocked starting relics (10 bound species unlocks 夜巡竹灯 + 朱砂契绳)
+    const multiLiveView = buildLiveBaseCampView({
+      content: CONTENT_PACK,
+      meta: makeLiveMetaWithBoundCount(2, 10, null),
+    });
+    const multiUnlocked = (multiLiveView.startingRelicOptions ?? []).filter((r) => r.unlocked);
+    expect(multiUnlocked.length).toBeGreaterThanOrEqual(2);
+    const multiGuide = resolveBaseCampOnboardingGuide(multiLiveView);
+    expect(multiGuide).not.toBeNull();
+    expect(multiGuide!).toContain('✦ 起始遗物已就绪');
+    expect(multiGuide!).toContain(`「${multiUnlocked[0]!.name}」等已解锁遗物`);
+    expect(multiGuide!).toContain('[Enter]');
+    assertCleanPlayerCopy(multiGuide!, 'live multiple unlocked relics');
+
+    // Pre-Run 1 (runsAttempted = 0) retains fresh pre-run squad guide even if a relic option is unlocked
+    const run0View = makeRelicView({
+      runsAttempted: 0,
+      startingRelicOptions: [makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false })],
+      selectedStartingRelicId: null,
+    });
+    expect(resolveBaseCampOnboardingGuide(run0View)).toBe(
+      '出征前可调整 [1][2][3] 首发阵容（[1] 号位为开场主战）；整备完毕按 [Enter] 提灯进入第 1 层。',
+    );
+  });
+
+  it('transitions cleanly when equipping/unequipping a starting relic and performs 0 DOM writes on unchanged updates', () => {
+    const unequippedView = buildLiveBaseCampView({
+      content: CONTENT_PACK,
+      meta: makeLiveMetaWithBoundCount(1, 6, null),
+    });
+    const equippedView = buildLiveBaseCampView({
+      content: CONTENT_PACK,
+      meta: makeLiveMetaWithBoundCount(1, 6, 'relic_night_lantern'),
+    });
+
+    // Pure check: equipping suppresses relic alert and returns standard readiness copy
+    const equippedGuide = resolveBaseCampOnboardingGuide(equippedView);
+    expect(equippedGuide).toBe(
+      '兽谱共鸣已永久生效（下局全员受益）！右侧可查看新夜兽解锁进度或点击换阵，整备就绪后按 [Enter] 再潜第 1 层。',
+    );
+    assertCleanPlayerCopy(equippedGuide!, 'equipped relic fallback guide');
+
+    // Partial consistency checks: either `selectedStartingRelicId` or `r.selected === true` on ANY unlocked relic marks equipped
+    const selectedByIdOnly = resolveBaseCampOnboardingGuide(
+      makeRelicView({
+        runsAttempted: 1,
+        startingRelicOptions: [
+          makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+        ],
+        selectedStartingRelicId: 'relic_night_lantern',
+      }),
+    );
+    expect(selectedByIdOnly).not.toContain('起始遗物已就绪');
+    expect(selectedByIdOnly).toContain('兽谱共鸣已永久生效');
+
+    const selectedByFlagOnly = resolveBaseCampOnboardingGuide(
+      makeRelicView({
+        runsAttempted: 2,
+        startingRelicOptions: [
+          makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+          makeRelicOption({ id: 'relic_vermilion_cord', name: '朱砂契绳', unlocked: true, selected: true }),
+        ],
+        selectedStartingRelicId: null,
+      }),
+    );
+    expect(selectedByFlagOnly).not.toContain('起始遗物已就绪');
+    expect(selectedByFlagOnly).toContain('兽谱共鸣已永久生效');
+
+    // Live DOM mount & update lifecycle
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectStartingRelic: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      const guideEl = activeEnv.container.findByClass('nc-basecamp-first-guide')!;
+      const guideTextEl = activeEnv.container.findByClass('nc-basecamp-first-guide-text')!;
+      const dismissBtn = activeEnv.container.findByClass('nc-basecamp-first-guide-dismiss')!;
+
+      // 1. Open with unlocked unequipped relic -> renders relic prompt
+      ctrl.update(unequippedView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(false);
+      expect(dismissBtn.disabled).toBe(false);
+      expect(guideTextEl.textContent).toContain('✦ 起始遗物已就绪');
+      expect(guideTextEl.textContent).toContain('夜巡竹灯');
+
+      // 2. Unchanged update -> strictly 0 DOM writes across guide nodes & entire container
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(unequippedView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.writeCount).toBe(0);
+      expect(guideTextEl.writeCount).toBe(0);
+      expect(dismissBtn.writeCount).toBe(0);
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+
+      // 3. Equipping the starting relic -> transitions cleanly to standard readiness copy
+      ctrl.update(equippedView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(false);
+      expect(guideTextEl.textContent).not.toContain('起始遗物已就绪');
+      expect(guideTextEl.textContent).toContain('兽谱共鸣已永久生效');
+
+      // 4. Unchanged equipped update -> 0 DOM writes
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(equippedView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.writeCount).toBe(0);
+      expect(guideTextEl.writeCount).toBe(0);
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+
+      // 5. Unequipping back to null -> restores starting-relic readiness prompt
+      ctrl.update(unequippedView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(false);
+      expect(guideTextEl.textContent).toContain('✦ 起始遗物已就绪');
+      expect(guideTextEl.textContent).toContain('夜巡竹灯');
+
+      // 6. Dismissing hides guide across updates; update(null) resets dismiss state
+      dismissBtn.click();
+      expect(guideEl.hidden).toBe(true);
+      expect(dismissBtn.disabled).toBe(true);
+      ctrl.update(unequippedView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(true);
+
+      ctrl.update(null);
+      ctrl.update(unequippedView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(false);
+      expect(guideTextEl.textContent).toContain('✦ 起始遗物已就绪');
+    } finally {
+      ctrl.destroy();
+    }
+    expect(activeEnv.windowListeners).toHaveLength(0);
+    expect(activeEnv.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
+  });
+
+  it('enforces priority order: veteran/preview > hasJustUnlockedStarter > unequipped starting relic > standard readiness', () => {
+    const unlockedStarterLastRun: BaseCampLastRunView = {
+      outcome: 'defeat',
+      floorReached: 2,
+      maxFloor: 5,
+      battlesWon: 6,
+      relicsCollected: 2,
+      newlyBoundBeasts: [{ speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth' }],
+      codexBoundBefore: 5,
+      codexBoundAfter: 6,
+      codexTotal: CONTENT_PACK.species.length,
+      bonusPctAfter: 0.7,
+      bonusDeltaLabel: '+0.1%',
+      unlockNotices: [
+        {
+          id: 'starter_seal_stele',
+          kind: 'starter',
+          title: '✦ 碑印兽',
+          detail: '已解锁可编入阵容',
+          speciesId: 'seal_stele',
+        },
+        {
+          id: 'relic_start_night_lantern',
+          kind: 'milestone',
+          title: '✦ 夜巡竹灯',
+          detail: '开局遗物已解锁',
+        },
+      ],
+    };
+
+    const relicOptions = [
+      makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+    ];
+
+    // 1. Both newly unlocked unselected starter AND unlocked unequipped starting relic -> starter alert wins
+    const bothUnlockedView = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      startingRelicOptions: relicOptions,
+      selectedStartingRelicId: null,
+      lastRun: unlockedStarterLastRun,
+    });
+    expect(resolveBaseCampOnboardingGuide(bothUnlockedView)).toBe(
+      '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。',
+    );
+
+    // 2. Once newly unlocked starter is selected -> unequipped starting relic alert immediately surfaces
+    const starterSelectedView = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+      startingRelicOptions: relicOptions,
+      selectedStartingRelicId: null,
+      lastRun: unlockedStarterLastRun,
+    });
+    const afterStarterCopy = resolveBaseCampOnboardingGuide(starterSelectedView)!;
+    expect(afterStarterCopy).toContain('✦ 起始遗物已就绪');
+    expect(afterStarterCopy).toContain('夜巡竹灯');
+    assertCleanPlayerCopy(afterStarterCopy, 'after starter selected relic prompt');
+
+    // 3. Even on Run 2 return with 0 newly bound beasts in lastRun, unequipped unlocked relic still surfaces
+    const run2ZeroNewlyBoundWithRelic = makeRelicView({
+      runsAttempted: 2,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+      startingRelicOptions: relicOptions,
+      selectedStartingRelicId: null,
+      lastRun: {
+        ...unlockedStarterLastRun,
+        newlyBoundBeasts: [],
+        unlockNotices: [],
+      },
+    });
+    expect(resolveBaseCampOnboardingGuide(run2ZeroNewlyBoundWithRelic)).toContain('✦ 起始遗物已就绪');
+
+    // 4. All starting relics locked -> falls through cleanly to standard readiness
+    const allLockedRelicsView = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+      startingRelicOptions: [
+        makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: false, selected: false }),
+      ],
+      selectedStartingRelicId: null,
+    });
+    expect(resolveBaseCampOnboardingGuide(allLockedRelicsView)).toBe(
+      '兽谱共鸣已永久生效（下局全员受益）！右侧可查看新夜兽解锁进度或点击换阵，整备就绪后按 [Enter] 再潜第 1 层。',
+    );
+
+    // 5. Veterans (runsAttempted > 2) & preview mode always suppress the guide
+    for (const vetRuns of [3, 4, 99]) {
+      const vetView = makeRelicView({
+        runsAttempted: vetRuns,
+        startingRelicOptions: relicOptions,
+        selectedStartingRelicId: null,
+      });
+      expect(resolveBaseCampOnboardingGuide(vetView)).toBeNull();
+    }
+    expect(resolveBaseCampOnboardingGuide(createPreviewBaseCampView())).toBeNull();
+
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {});
+    try {
+      const guideEl = activeEnv.container.findByClass('nc-basecamp-first-guide')!;
+      const dismissBtn = activeEnv.container.findByClass('nc-basecamp-first-guide-dismiss')!;
+      ctrl.update(starterSelectedView, { isPreview: true, reducedMotion: true });
+      expect(guideEl.hidden).toBe(true);
+      expect(dismissBtn.disabled).toBe(true);
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('hardens against sparse arrays, blank/non-string/overlong/prototype names, inherited prototype fields, and malformed selectedStartingRelicId', () => {
+    const baseRun1 = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+    });
+
+    // 1. Non-array startingRelicOptions must not throw and falls back to standard guidance
+    for (const badOptions of [null, undefined, 'invalid', 123, {}]) {
+      const guide = resolveBaseCampOnboardingGuide({
+        ...baseRun1,
+        startingRelicOptions: badOptions as unknown as readonly BaseCampRelicOptionView[],
+      });
+      expect(guide).toContain('兽谱共鸣已永久生效');
+    }
+
+    // 2. Sparse [null, undefined, primitives, blank-id, proto-id] + valid unlocked relic
+    const sparseWithValid = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: [
+        null as unknown as BaseCampRelicOptionView,
+        undefined as unknown as BaseCampRelicOptionView,
+        42 as unknown as BaseCampRelicOptionView,
+        'bad' as unknown as BaseCampRelicOptionView,
+        {} as unknown as BaseCampRelicOptionView,
+        makeRelicOption({ id: '', name: '空标识遗物', unlocked: true, selected: false }),
+        makeRelicOption({ id: '   ', name: '空白标识遗物', unlocked: true, selected: false }),
+        makeRelicOption({ id: '__proto__', name: '原型键遗物', unlocked: true, selected: false }),
+        makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+      ],
+    });
+    expect(sparseWithValid).not.toBeNull();
+    expect(sparseWithValid!).toContain('✦ 起始遗物已就绪');
+    expect(sparseWithValid!).toContain('「夜巡竹灯」');
+    expect(sparseWithValid!).not.toContain('空标识遗物');
+    expect(sparseWithValid!).not.toContain('原型键遗物');
+    assertCleanPlayerCopy(sparseWithValid!, 'sparse array with valid unlocked relic');
+
+    // 3. Blank / control-only / non-string / prototype-token relic names fall back cleanly to generic copy
+    const hostileNames: readonly unknown[] = [
+      '',
+      '   ',
+      '\n\t\r',
+      null,
+      undefined,
+      123,
+      Number.NaN,
+      {},
+      ['夜巡竹灯'],
+      '__proto__',
+      'constructor',
+      'prototype',
+      'toString',
+      'valueOf',
+      'hasOwnProperty',
+      'undefined',
+      'NaN',
+      'null',
+      '__proto__ 遗物',
+      '__proto__xxxxxxxxxxxx',
+      'NaN 夜灯',
+      'undefined 契印',
+    ];
+    for (const badName of hostileNames) {
+      const guide = resolveBaseCampOnboardingGuide({
+        ...baseRun1,
+        selectedStartingRelicId: null,
+        startingRelicOptions: [
+          {
+            ...makeRelicOption({ id: 'relic_custom', unlocked: true, selected: false }),
+            name: badName as unknown as string,
+          },
+        ],
+      });
+      expect(guide, `badName=${String(badName)}`).toBe(
+        '✦ 起始遗物已就绪：左侧整备栏可免费携带已解锁起始遗物开局（助力 2–3 层续航），选定后按 [Enter] 出征。',
+      );
+      assertCleanPlayerCopy(guide!, `generic fallback for badName=${String(badName)}`);
+    }
+
+    // 4. Inherited prototype properties (name, unlocked, selected) must NOT pollute or spoof state
+    const inheritedNameRelic = Object.create({ name: '原型污染遗物' }) as BaseCampRelicOptionView;
+    Object.assign(inheritedNameRelic, {
+      id: 'relic_inherited_name',
+      upside: '增益',
+      downside: '代价',
+      unlocked: true,
+      selected: false,
+      conditionLabel: '条件',
+      progressLabel: null,
+    });
+    const inheritedNameGuide = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: [inheritedNameRelic],
+    })!;
+    expect(inheritedNameGuide).toContain('✦ 起始遗物已就绪');
+    expect(inheritedNameGuide).not.toContain('原型污染遗物');
+    assertCleanPlayerCopy(inheritedNameGuide, 'inherited prototype name rejected');
+
+    const inheritedUnlockedRelic = Object.create({
+      id: 'relic_inherited_unlocked',
+      name: '伪造解锁遗物',
+      unlocked: true,
+      selected: false,
+    }) as BaseCampRelicOptionView;
+    const inheritedUnlockedGuide = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: [inheritedUnlockedRelic],
+    })!;
+    expect(inheritedUnlockedGuide).not.toContain('起始遗物已就绪');
+    expect(inheritedUnlockedGuide).toContain('兽谱共鸣已永久生效');
+
+    const inheritedSelectedRelic = Object.create({ selected: true }) as BaseCampRelicOptionView;
+    Object.assign(inheritedSelectedRelic, {
+      id: 'relic_night_lantern',
+      name: '夜巡竹灯',
+      upside: '增益',
+      downside: '代价',
+      unlocked: true,
+      conditionLabel: '条件',
+      progressLabel: null,
+    });
+    const inheritedSelectedGuide = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: [inheritedSelectedRelic],
+    })!;
+    expect(inheritedSelectedGuide).toContain('✦ 起始遗物已就绪');
+    expect(inheritedSelectedGuide).toContain('「夜巡竹灯」');
+
+    // 5. Overlong relic name (> 12 chars) is safely truncated to <= 12 chars inside 「...」
+    const longNameGuide = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: [
+        makeRelicOption({
+          id: 'relic_long',
+          name: '一二三四五六七八九十十一十二十三',
+          unlocked: true,
+          selected: false,
+        }),
+      ],
+    })!;
+    const bracketMatch = /「([^」]+)」/.exec(longNameGuide);
+    expect(bracketMatch).not.toBeNull();
+    expect(bracketMatch![1]!.length).toBeLessThanOrEqual(12);
+    assertCleanPlayerCopy(longNameGuide, 'overlong relic name bounded');
+
+    // 6. Malformed selectedStartingRelicId pointing to a LOCKED relic (even if locked relic has selected: true),
+    //    nonexistent ID, whitespace, prototype key, or non-string MUST still detect the unequipped unlocked relic!
+    const lockedAndUnlockedOptions = [
+      makeRelicOption({ id: 'relic_locked', name: '锁封铜镜', unlocked: false, selected: true }),
+      makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+    ];
+    for (const badSelectedId of [
+      'relic_locked',
+      'relic_nonexistent',
+      '',
+      '   ',
+      '__proto__',
+      'constructor',
+      123 as unknown as string,
+      {} as unknown as string,
+    ]) {
+      const guide = resolveBaseCampOnboardingGuide({
+        ...baseRun1,
+        startingRelicOptions: lockedAndUnlockedOptions,
+        selectedStartingRelicId: badSelectedId,
+      });
+      expect(guide, `selectedStartingRelicId=${String(badSelectedId)}`).not.toBeNull();
+      expect(guide!, `selectedStartingRelicId=${String(badSelectedId)}`).toContain('✦ 起始遗物已就绪');
+      expect(guide!, `selectedStartingRelicId=${String(badSelectedId)}`).toContain('「夜巡竹灯」');
+      expect(guide!, `selectedStartingRelicId=${String(badSelectedId)}`).not.toContain('锁封铜镜');
+      assertCleanPlayerCopy(guide!, `malformed selectedStartingRelicId=${String(badSelectedId)}`);
+    }
+
+    // 7. Duplicate entries for the same unlocked relic ID deduplicate to 1 (must NOT say 等已解锁遗物);
+    //    blank first unlocked name falls forward to next unlocked relic's valid name
+    const dupSingleRelicGuide = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: [
+        makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+        makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+      ],
+    })!;
+    expect(dupSingleRelicGuide).toContain('「夜巡竹灯」开局');
+    expect(dupSingleRelicGuide).not.toContain('等已解锁遗物');
+
+    const fallbackToSecondNameGuide = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: [
+        makeRelicOption({ id: 'relic_blank', name: '   ', unlocked: true, selected: false }),
+        makeRelicOption({ id: 'relic_vermilion_cord', name: '朱砂契绳', unlocked: true, selected: false }),
+      ],
+    })!;
+    expect(fallbackToSecondNameGuide).toContain('「朱砂契绳」等已解锁遗物');
+    assertCleanPlayerCopy(fallbackToSecondNameGuide, 'fallback to second unlocked relic name');
+
+    // 8. Every authoritative starting_relic in CONTENT_PACK produces clean, concise copy
+    const relicById = new Map(CONTENT_PACK.relics.map((r) => [r.id, r] as const));
+    const startingRelicRules = (CONTENT_PACK.unlockRules ?? []).filter(
+      (rule) => rule.reward.kind === 'starting_relic',
+    );
+    expect(startingRelicRules.length).toBeGreaterThan(0);
+    for (const rule of startingRelicRules) {
+      if (rule.reward.kind !== 'starting_relic') continue;
+      const relic = relicById.get(rule.reward.relicId)!;
+      expect(relic).toBeDefined();
+      const guide = resolveBaseCampOnboardingGuide({
+        ...baseRun1,
+        selectedStartingRelicId: null,
+        startingRelicOptions: [
+          makeRelicOption({ id: relic.id, name: relic.name, unlocked: true, selected: false }),
+        ],
+      })!;
+      expect(guide).toContain(`「${relic.name}」`);
+      assertCleanPlayerCopy(guide, `CONTENT_PACK starting relic ${relic.id}`);
+    }
+  });
+
+  it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
+    const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
+    expect(src).not.toContain('Math.random');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toMatch(SLANG_RE);
+    expect(src).not.toMatch(FALSE_OPTION_B_HP_RE);
+  });
+});
