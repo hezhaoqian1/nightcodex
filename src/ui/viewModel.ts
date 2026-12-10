@@ -627,6 +627,7 @@ export interface UiActionHandlers {
   readonly onSetMasterVolume?: (volume: number) => void;
   readonly onSetSfxVolume?: (volume: number) => void;
   readonly onSetAmbienceVolume?: (volume: number) => void;
+  readonly onCommitAudioPreferences?: () => void;
   readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
   readonly onToggleMotionMode?: () => void;
   readonly onSelectRelic?: (relicId: string) => void;
