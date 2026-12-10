@@ -514,7 +514,8 @@ describe('[R75-Play-7] ExploreScene multi-chaser canvas badge vertical de-overla
         expect(b!.y).toBeGreaterThanOrEqual(ENCOUNTER_STATUS_PILL_TOP_SAFE_Y);
         expect(rectsOverlap(a!, b!)).toBe(false);
 
-        // Repeat render on same ctx must hit positive cached fallback width cleanly (never poisoned by negative/throwing measureText)
+        // Repeat render on same ctx must stay non-throwing with positive fallback widths & non-overlapping badges
+        // (5b1f1c88 P2-1 R1 intentionally does not cache transient fault fallback widths so later healthy measureText recovers)
         rec.clearRecorded();
         rec.resetMeasureCount();
         expect(() =>
@@ -524,8 +525,12 @@ describe('[R75-Play-7] ExploreScene multi-chaser canvas badge vertical de-overla
             spritesOverride: sprites,
           }),
         ).not.toThrow();
-        expect(rec.getMeasureCount()).toBe(0);
+        if (stubbedMeasureMode === 'missing') {
+          expect(rec.getMeasureCount()).toBe(0);
+        }
         expect(rec.drawnBadges).toHaveLength(2);
+        expect(rec.drawnBadges[0]!.width).toBeGreaterThan(16);
+        expect(rec.drawnBadges[1]!.width).toBeGreaterThan(16);
         expect(rectsOverlap(rec.drawnBadges[0]!, rec.drawnBadges[1]!)).toBe(false);
 
         // 2. Degenerate 0 x NaN viewport bounds degrade gracefully without throwing or leaking save depth

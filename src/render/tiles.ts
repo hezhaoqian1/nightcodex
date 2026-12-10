@@ -1496,15 +1496,22 @@ function drawFloorRoomSeal(
     // Soft pulsing aura beneath exit and boss seals (reuses cached lantern glow for amber exit seals).
     if (style.glowColor !== undefined && isVisible) {
       const auraR = Math.max(1, size * (0.41 + 0.05 * pulse));
+      const canDrawImage = typeof ctx.drawImage === 'function';
       const cachedGlow =
-        style.glowColor === PALETTE.amberPrimary && typeof ctx.drawImage === 'function'
-          ? getLanternGlowSprite()
-          : null;
-      if (cachedGlow !== null) {
+        style.glowColor === PALETTE.amberPrimary && canDrawImage ? getLanternGlowSprite() : null;
+      let drewCachedGlow = false;
+      if (cachedGlow !== null && canDrawImage) {
         ctx.globalAlpha = sealBaseAlpha * (0.42 + 0.34 * pulse);
-        ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-        ctx.globalAlpha = sealBaseAlpha;
-      } else if (typeof ctx.createRadialGradient === 'function') {
+        try {
+          ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+          drewCachedGlow = true;
+        } catch {
+          drewCachedGlow = false;
+        } finally {
+          ctx.globalAlpha = sealBaseAlpha;
+        }
+      }
+      if (!drewCachedGlow && typeof ctx.createRadialGradient === 'function') {
         const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
         if (aura != null && typeof aura.addColorStop === 'function') {
           aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
@@ -1717,15 +1724,22 @@ function drawWallRoomSeal(
     if (style.glowColor !== undefined && isVisible) {
       const auraR = size * (0.21 + 0.02 * pulse);
       if (auraR > 0.5) {
+        const canDrawImage = typeof ctx.drawImage === 'function';
         const cachedGlow =
-          style.glowColor === PALETTE.amberPrimary && typeof ctx.drawImage === 'function'
-            ? getLanternGlowSprite()
-            : null;
-        if (cachedGlow !== null) {
+          style.glowColor === PALETTE.amberPrimary && canDrawImage ? getLanternGlowSprite() : null;
+        let drewCachedGlow = false;
+        if (cachedGlow !== null && canDrawImage) {
           ctx.globalAlpha = baseAlpha * (0.42 + 0.34 * pulse);
-          ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-          ctx.globalAlpha = baseAlpha;
-        } else if (typeof ctx.createRadialGradient === 'function') {
+          try {
+            ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+            drewCachedGlow = true;
+          } catch {
+            drewCachedGlow = false;
+          } finally {
+            ctx.globalAlpha = baseAlpha;
+          }
+        }
+        if (!drewCachedGlow && typeof ctx.createRadialGradient === 'function') {
           const aura = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, auraR);
           if (aura != null && typeof aura.addColorStop === 'function') {
             aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
@@ -2147,12 +2161,21 @@ export function drawPlayerToken(
 
     // Soft immediate warm lantern aura grounding the bearer on the floor (reuses cached glow sprite when available).
     const auraR = Math.max(1, radius * (1.18 + 0.06 * pulse));
-    const glowSprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
-    if (glowSprite !== null) {
+    const canDrawImage = typeof ctx.drawImage === 'function';
+    const glowSprite = canDrawImage ? getLanternGlowSprite() : null;
+    let drewAuraSprite = false;
+    if (glowSprite !== null && canDrawImage) {
       ctx.globalAlpha = tokenBaseAlpha * (0.62 + 0.1 * pulse);
-      ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-      ctx.globalAlpha = tokenBaseAlpha;
-    } else if (typeof ctx.createRadialGradient === 'function') {
+      try {
+        ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+        drewAuraSprite = true;
+      } catch {
+        drewAuraSprite = false;
+      } finally {
+        ctx.globalAlpha = tokenBaseAlpha;
+      }
+    }
+    if (!drewAuraSprite && typeof ctx.createRadialGradient === 'function') {
       const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
       if (aura != null && typeof aura.addColorStop === 'function') {
         aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.28));
@@ -2273,12 +2296,20 @@ export function drawPlayerToken(
     const corePulse = 0.94 + 0.08 * pulse;
     const coreGlowR = Math.max(1, radius * 0.44 * corePulse);
 
+    let drewCoreSprite = false;
     if (glowSprite !== null && typeof ctx.drawImage === 'function') {
       const prevAlpha = ctx.globalAlpha;
       ctx.globalAlpha = prevAlpha * 0.95;
-      ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
-      ctx.globalAlpha = prevAlpha;
-    } else if (typeof ctx.createRadialGradient === 'function') {
+      try {
+        ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
+        drewCoreSprite = true;
+      } catch {
+        drewCoreSprite = false;
+      } finally {
+        ctx.globalAlpha = prevAlpha;
+      }
+    }
+    if (!drewCoreSprite && typeof ctx.createRadialGradient === 'function') {
       const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
       if (coreGlow != null && typeof coreGlow.addColorStop === 'function') {
         coreGlow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.65));
@@ -3429,6 +3460,8 @@ function drawCorridorDepthPassInternal(
 ): void {
   if (
     !hasBasicCanvasCtx(ctx) ||
+    typeof ctx.closePath !== 'function' ||
+    typeof ctx.translate !== 'function' ||
     onScreenCells === null ||
     onScreenCells === undefined ||
     typeof onScreenCells.length !== 'number' ||
@@ -3906,14 +3939,23 @@ function drawLanternLightPool(
   const clampedPeakAlpha = Math.min(1, peakAlpha);
   const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
   if (sprite !== null) {
+    let drewSprite = false;
     ctx.save();
     try {
       ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
-      ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+      try {
+        ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+        drewSprite = true;
+      } catch {
+        drewSprite = false;
+      }
     } finally {
+      ctx.globalAlpha = baseAlpha;
       ctx.restore();
     }
-    return;
+    if (drewSprite) {
+      return;
+    }
   }
   if (typeof ctx.createRadialGradient !== 'function') {
     return;
@@ -3934,6 +3976,7 @@ function drawLanternLightPool(
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fill();
   } finally {
+    ctx.globalAlpha = baseAlpha;
     ctx.restore();
   }
 }
@@ -4050,8 +4093,12 @@ function drawViewportVignette(
       cachedViewportVignette.height === height &&
       cachedViewportVignette.floor === floor
     ) {
-      ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
-      return;
+      try {
+        ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
+        return;
+      } catch {
+        // Fall through to direct radial gradient vignette when offscreen drawImage throws.
+      }
     }
   }
 
@@ -4433,31 +4480,32 @@ export function releaseTileContextCaches(ctx: CanvasRenderingContext2D | null | 
  * the tiny 128x128 floor-independent lantern glow sprite warm.
  */
 export function releaseTileFloorCache(): void {
-  if (cachedViewportVignette !== null) {
-    cachedViewportVignette.canvas.width = 0;
-    cachedViewportVignette.canvas.height = 0;
-    cachedViewportVignette = null;
+  const prevVignette = cachedViewportVignette;
+  const prevStaticDungeon = cachedStaticDungeon;
+  cachedViewportVignette = null;
+  cachedStaticDungeon = null;
+
+  if (prevVignette !== null) {
+    releaseCanvasBacking(prevVignette.canvas);
   }
-  if (cachedStaticDungeon !== null) {
-    if (cachedStaticDungeon.canvasCtx !== null) {
-      playerCloakGradByCtx.delete(cachedStaticDungeon.canvasCtx);
-      tileLinearGradByCtx.delete(cachedStaticDungeon.canvasCtx);
+  if (prevStaticDungeon !== null) {
+    if (prevStaticDungeon.canvasCtx !== null) {
+      playerCloakGradByCtx.delete(prevStaticDungeon.canvasCtx);
+      tileLinearGradByCtx.delete(prevStaticDungeon.canvasCtx);
     }
-    cachedStaticDungeon.canvas.width = 0;
-    cachedStaticDungeon.canvas.height = 0;
-    cachedStaticDungeon.gridCells.length = 0;
-    if (cachedStaticDungeon.cellLookup !== null) {
-      cachedStaticDungeon.cellLookup.packed.clear();
-      cachedStaticDungeon.cellLookup = null;
+    releaseCanvasBacking(prevStaticDungeon.canvas);
+    prevStaticDungeon.gridCells.length = 0;
+    if (prevStaticDungeon.cellLookup !== null) {
+      prevStaticDungeon.cellLookup.packed.clear();
+      prevStaticDungeon.cellLookup = null;
     }
-    cachedStaticDungeon.dirtyDrawCells.length = 0;
-    cachedStaticDungeon.visibleWalkableCells.length = 0;
-    cachedStaticDungeon.exploredWalkableCells.length = 0;
-    cachedStaticDungeon.visibleWallCells.length = 0;
-    cachedStaticDungeon.activeLanternCells.length = 0;
-    cachedStaticDungeon.animatedSealCells.length = 0;
-    cachedStaticDungeon.animatedLanternSconceCells.length = 0;
-    cachedStaticDungeon = null;
+    prevStaticDungeon.dirtyDrawCells.length = 0;
+    prevStaticDungeon.visibleWalkableCells.length = 0;
+    prevStaticDungeon.exploredWalkableCells.length = 0;
+    prevStaticDungeon.visibleWallCells.length = 0;
+    prevStaticDungeon.activeLanternCells.length = 0;
+    prevStaticDungeon.animatedSealCells.length = 0;
+    prevStaticDungeon.animatedLanternSconceCells.length = 0;
   }
   SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
   SCRATCH_PATROL_LANTERN_POOL.length = 0;
@@ -4483,10 +4531,10 @@ export function disposeTileCaches(): void {
   CORRIDOR_DEPTH_KEY_CACHES[3].clear();
   CORRIDOR_DEPTH_KEY_CACHES[4].clear();
   CORRIDOR_DEPTH_KEY_CACHES[5].clear();
-  if (cachedLanternGlowSprite !== null) {
-    cachedLanternGlowSprite.width = 0;
-    cachedLanternGlowSprite.height = 0;
-    cachedLanternGlowSprite = null;
+  const prevLanternGlow = cachedLanternGlowSprite;
+  cachedLanternGlowSprite = null;
+  if (prevLanternGlow !== null) {
+    releaseCanvasBacking(prevLanternGlow);
   }
 }
 
@@ -6750,6 +6798,21 @@ function drawCorrodeTideOverlayInternal(
   SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
   SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
+  if (
+    ctx === null ||
+    ctx === undefined ||
+    typeof ctx !== 'object' ||
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    typeof ctx.beginPath !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
+    typeof ctx.stroke !== 'function' ||
+    typeof ctx.fill !== 'function'
+  ) {
+    return;
+  }
   if (corrodeTide === null || corrodeTide === undefined || typeof corrodeTide !== 'object') {
     return;
   }
@@ -7843,6 +7906,7 @@ function drawLightPoolsForClip(
   intensityScale: number,
 ): void {
   if (cells.length === 0) return;
+  const prevCompositeOp = ctx.globalCompositeOperation;
   ctx.save();
   try {
     if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
@@ -7938,6 +8002,8 @@ function drawLightPoolsForClip(
       drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
     }
   } finally {
+    ctx.globalCompositeOperation =
+      typeof prevCompositeOp === 'string' ? prevCompositeOp : 'source-over';
     ctx.restore();
   }
 }

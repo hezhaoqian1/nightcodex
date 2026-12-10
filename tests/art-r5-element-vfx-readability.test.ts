@@ -60,7 +60,13 @@ interface RecordedPathOp {
   readonly lineWidth: number;
   readonly effectiveAlpha: number;
   readonly pts: readonly Point2D[];
-  readonly arcs: ReadonlyArray<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }>;
+  readonly arcs: ReadonlyArray<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }>;
   readonly ellipses: ReadonlyArray<{
     readonly worldX: number;
     readonly worldY: number;
@@ -80,7 +86,13 @@ interface R5Recorder {
   readonly worldPts: Point2D[];
   readonly quadCtrlPts: Point2D[];
   readonly bezierCtrlPts: Point2D[];
-  readonly arcs: Array<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }>;
+  readonly arcs: Array<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }>;
   readonly recordedEllipses: Array<{
     readonly worldX: number;
     readonly worldY: number;
@@ -134,7 +146,13 @@ function createR5Recorder(minimal = false): R5Recorder {
   const worldPts: Point2D[] = [];
   const quadCtrlPts: Point2D[] = [];
   const bezierCtrlPts: Point2D[] = [];
-  const arcs: Array<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }> = [];
+  const arcs: Array<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }> = [];
   const recordedEllipses: Array<{
     readonly worldX: number;
     readonly worldY: number;
@@ -151,7 +169,13 @@ function createR5Recorder(minimal = false): R5Recorder {
   let quadCount = 0;
   let pathId = 0;
   let curPathPts: Point2D[] = [];
-  let curPathArcs: Array<{ readonly worldX: number; readonly worldY: number; readonly worldR: number }> = [];
+  let curPathArcs: Array<{
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldR: number;
+    readonly sa: number;
+    readonly ea: number;
+  }> = [];
   let curPathEllipses: Array<{
     readonly worldX: number;
     readonly worldY: number;
@@ -307,7 +331,7 @@ function createR5Recorder(minimal = false): R5Recorder {
       checkFinite('arc', [x, y, r, sa, ea]);
       const c = toWorld(x, y);
       const sf = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
-      const rec = { worldX: c.x, worldY: c.y, worldR: r * sf };
+      const rec = { worldX: c.x, worldY: c.y, worldR: r * sf, sa, ea };
       arcs.push(rec);
       curPathArcs.push(rec);
       opNames.push('arc');
@@ -436,7 +460,9 @@ function geometrySignature(rec: R5Recorder): string {
     pts: rec.worldPts.map((p) => `${fmt(p.x)},${fmt(p.y)}`),
     quad: rec.quadCtrlPts.map((p) => `${fmt(p.x)},${fmt(p.y)}`),
     bez: rec.bezierCtrlPts.map((p) => `${fmt(p.x)},${fmt(p.y)}`),
-    arcs: rec.arcs.map((a) => `${fmt(a.worldX)},${fmt(a.worldY)},${fmt(a.worldR)}`),
+    arcs: rec.arcs.map(
+      (a) => `${fmt(a.worldX)},${fmt(a.worldY)},${fmt(a.worldR)},${fmt(a.sa)},${fmt(a.ea)}`,
+    ),
     ell: rec.recordedEllipses.map(
       (e) => `${fmt(e.worldX)},${fmt(e.worldY)},${fmt(e.worldRx)},${fmt(e.worldRy)}`,
     ),
@@ -1235,10 +1261,11 @@ describe('R5 Cross-Cutting Invariants — reducedStimulus freeze, minimal mocks,
       for (const opts of [optsNorm, optsStim, optsRm] as readonly ElementalDrawOptions[]) {
         for (const element of ALL_ELEMENTS) {
           for (const rel of ['neutral', 'advantage', 'resisted'] as const) {
+            const isUltimate = true;
             const eff = makeEffect(element, {
               ageMs: 140,
               durationMs: 440,
-              isHeavy: rel === 'advantage',
+              isHeavy: rel === 'advantage' || isUltimate,
               color: rel === 'advantage' ? PALETTE.amberBright : ELEMENT_COLORS[element],
               isDisadvantage: rel === 'resisted',
               skillTier: 'ultimate',
@@ -1332,6 +1359,602 @@ describe('R5 Cross-Cutting Invariants — reducedStimulus freeze, minimal mocks,
         expect(sigilOnset.paints.length).toBeGreaterThan(0);
         expect(projOnset.paints.length).toBeGreaterThan(0);
         expect(aoeOnset.paints.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('[137a93b6 P2-1/P2-2/P2-3] guards null/primitive classifier inputs, omits crit residue notches, keeps resisted_deflect & drawResistedFractureAccent mutually exclusive across tiers, and tracks arc angles in geometrySignature', () => {
+    // 1) [P2-2a] isResistedStrike & isAdvantageStrike safely return false on null, undefined, and primitives
+    for (const bad of [null, undefined, 0, 42, 'fire', true, false] as readonly unknown[]) {
+      expect(() => isResistedStrike(bad as ElementalEffectView)).not.toThrow();
+      expect(() => isAdvantageStrike(bad as ElementalEffectView)).not.toThrow();
+      expect(isResistedStrike(bad as ElementalEffectView)).toBe(false);
+      expect(isAdvantageStrike(bad as ElementalEffectView)).toBe(false);
+    }
+
+    // 2) [P2-2b] drawElementResidue omits advantage piercing notches when isCrit === true (direct & via BattleVfxDirector)
+    for (const element of ALL_ELEMENTS) {
+      for (const opts of [optsNorm, optsStim, optsRm] as readonly ElementalDrawOptions[]) {
+        const neutralRes = makeEffect(element, {
+          ageMs: 180,
+          durationMs: 440,
+          color: ELEMENT_COLORS[element],
+        });
+        const critAmberRes = makeEffect(element, {
+          ageMs: 180,
+          durationMs: 440,
+          color: PALETTE.amberBright,
+          isCrit: true,
+        });
+        const nRec = createR5Recorder();
+        const cRec = createR5Recorder();
+        drawElementResidue(nRec.ctx, neutralRes, opts);
+        drawElementResidue(cRec.ctx, critAmberRes, opts);
+        assertClean(cRec, `crit residue ${element}`);
+        expect(
+          cRec.strokes.length,
+          `${element} crit residue with amberBright must NOT emit advantage piercing notches`,
+        ).toBe(nRec.strokes.length);
+      }
+
+      // Via BattleVfxDirector.trigger({ kind: 'crit' }) -> element_residue carries isCrit and skips advantage notches
+      const critDir = new BattleVfxDirector({ maxParticles: 0 });
+      critDir.trigger(
+        makeBattleEvent({ id: `p2_crit_res_${element}`, kind: 'crit', effectiveness: 'neutral' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element,
+          skillTier: 'heavy',
+        },
+      );
+      const internals = critDir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; isCrit?: boolean }>;
+      };
+      const residues = internals.stageEffects.filter((fx) => fx.kind === 'element_residue');
+      expect(residues).toHaveLength(1);
+      expect(residues[0]!.isCrit).toBe(true);
+      internals.stageEffects = residues;
+      residues[0]!.ageMs = 180;
+      const critRec = createR5Recorder();
+      critDir.draw(critRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      const hasAdvNotch = critRec.strokes.some(
+        (s, idx) =>
+          idx > 0 &&
+          s.pathId === critRec.strokes[idx - 1]!.pathId &&
+          isHexStyle(critRec.strokes[idx - 1]!.style, PALETTE.inkDeep) &&
+          isHexStyle(s.style, PALETTE.amberBright) &&
+          s.pts.length === 6 &&
+          s.arcs.length === 0 &&
+          s.ellipses.length === 0,
+      );
+      expect(hasAdvNotch, `BattleVfxDirector crit residue (${element}) must not draw advantage notches`).toBe(false);
+    }
+
+    // 3) [P2-1] Mutual exclusion between resisted_deflect and drawResistedFractureAccent across ALL tiers
+    for (const element of ALL_ELEMENTS) {
+      // Plain light & unspecified tier elemental resisted hits -> spawn resisted_deflect, skip drawResistedFractureAccent
+      for (const tier of [undefined, 'light'] as const) {
+        const dir = new BattleVfxDirector({ maxParticles: 0 });
+        dir.trigger(
+          makeBattleEvent({
+            id: `p2_dis_${element}_${String(tier)}`,
+            kind: 'hit',
+            effectiveness: 'disadvantage',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            ...(tier !== undefined ? { skillTier: tier } : {}),
+          },
+        );
+        const internals = dir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> };
+        const deflectCount = internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect').length;
+        expect(deflectCount, `${element} tier=${String(tier)} spawns 1 resisted_deflect`).toBe(1);
+
+        const strikeFx = internals.stageEffects.filter((fx) => fx.kind === 'strike_arc');
+        expect(strikeFx).toHaveLength(1);
+        internals.stageEffects = strikeFx;
+        strikeFx[0]!.ageMs = 40;
+        const strikeRec = createR5Recorder();
+        dir.draw(strikeRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        const hasFractureAccent = strikeRec.strokes.some(
+          (s, idx) =>
+            idx > 0 &&
+            s.pathId === strikeRec.strokes[idx - 1]!.pathId &&
+            isHexStyle(strikeRec.strokes[idx - 1]!.style, PALETTE.inkDeep) &&
+            isHexStyle(s.style, PALETTE.textSecondary) &&
+            s.pts.length >= 6 &&
+            s.pts.every((pt) => pt.x < BATTLE_STAGE_SLOTS.foeFront.x - 2),
+        );
+        expect(
+          hasFractureAccent,
+          `${element} tier=${String(tier)} strike_arc must NOT double-stack drawResistedFractureAccent`,
+        ).toBe(false);
+      }
+
+      // Heavy & ultimate elemental resisted hits -> skip resisted_deflect, draw drawResistedFractureAccent on strike_arc
+      for (const tier of ['heavy', 'ultimate'] as const) {
+        const dir = new BattleVfxDirector({ maxParticles: 0 });
+        dir.trigger(
+          makeBattleEvent({
+            id: `p2_dis_${element}_${tier}`,
+            kind: 'hit',
+            effectiveness: 'disadvantage',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: tier,
+          },
+        );
+        const internals = dir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> };
+        const deflectCount = internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect').length;
+        expect(
+          deflectCount,
+          `${element} tier=${tier} must NOT spawn duplicate resisted_deflect alongside drawResistedFractureAccent`,
+        ).toBe(0);
+      }
+    }
+
+    // Same-beat coalescing of light resisted + heavy elemental resisted (both orders) leaves 0 resisted_deflect
+    for (const heavyFirst of [false, true] as const) {
+      const dir = new BattleVfxDirector({ maxParticles: 0 });
+      const firstTier = heavyFirst ? ('heavy' as const) : ('light' as const);
+      const secondTier = heavyFirst ? ('light' as const) : ('heavy' as const);
+      dir.trigger(
+        makeBattleEvent({ id: `p2_coal_1_${String(heavyFirst)}`, kind: 'hit', effectiveness: 'disadvantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'fire',
+          skillTier: firstTier,
+          delayMs: 0,
+        },
+      );
+      dir.trigger(
+        makeBattleEvent({ id: `p2_coal_2_${String(heavyFirst)}`, kind: 'hit', effectiveness: 'disadvantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'fire',
+          skillTier: secondTier,
+          delayMs: 10,
+        },
+      );
+      const internals = dir as unknown as { stageEffects: Array<{ kind: string }> };
+      expect(
+        internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect').length,
+        `coalesced light+heavy elemental resisted (heavyFirst=${String(heavyFirst)}) must leave 0 resisted_deflect`,
+      ).toBe(0);
+    }
+
+    // Untyped heavy resisted still spawns 1 resisted_deflect (no elemental fracture accent exists)
+    const untypedHeavy = new BattleVfxDirector({ maxParticles: 0 });
+    untypedHeavy.trigger(
+      makeBattleEvent({ id: 'p2_untyped_heavy_dis', kind: 'hit', effectiveness: 'disadvantage' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        skillTier: 'heavy',
+      },
+    );
+    expect(
+      (untypedHeavy as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects.filter(
+        (fx) => fx.kind === 'resisted_deflect',
+      ).length,
+    ).toBe(1);
+
+    // 4) [P2-3] geometrySignature distinguishes arcs with identical center/radius but different sa/ea
+    const arcRecA = createR5Recorder();
+    const arcRecB = createR5Recorder();
+    arcRecA.ctx.beginPath();
+    arcRecA.ctx.arc(10, 20, 15, 0, Math.PI * 0.5);
+    arcRecB.ctx.beginPath();
+    arcRecB.ctx.arc(10, 20, 15, Math.PI, Math.PI * 1.5);
+    expect(geometrySignature(arcRecA)).not.toBe(geometrySignature(arcRecB));
+  });
+
+  it('[83b670dd P1-1] plumbs event.effectiveness === disadvantage in triggerCrit without breaking normal/advantage crits or mutual exclusivity', () => {
+    interface InspectableStageEffect {
+      kind: string;
+      ageMs: number;
+      isCrit?: boolean;
+      isDisadvantage?: boolean;
+      isHeavy?: boolean;
+    }
+
+    for (const element of ALL_ELEMENTS) {
+      // 1) Resisted crit carries isDisadvantage: true on both strike_arc and element_residue
+      for (const tier of ['heavy', 'ultimate'] as const) {
+        const disCritDir = new BattleVfxDirector({ maxParticles: 0 });
+        disCritDir.trigger(
+          makeBattleEvent({
+            id: `83b6_crit_dis_${element}_${tier}`,
+            kind: 'crit',
+            effectiveness: 'disadvantage',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: tier,
+          },
+        );
+        const internals = disCritDir as unknown as { stageEffects: InspectableStageEffect[] };
+        const strikes = internals.stageEffects.filter((fx) => fx.kind === 'strike_arc');
+        const residues = internals.stageEffects.filter((fx) => fx.kind === 'element_residue');
+        const deflects = internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect');
+        expect(strikes, `${element} ${tier} resisted crit spawns 1 strike_arc`).toHaveLength(1);
+        expect(residues, `${element} ${tier} resisted crit spawns 1 element_residue`).toHaveLength(1);
+        expect(deflects, `${element} ${tier} resisted crit must spawn 0 resisted_deflect`).toHaveLength(0);
+        expect(strikes[0]!.isCrit, `${element} ${tier} resisted crit strike_arc.isCrit`).toBe(true);
+        expect(
+          strikes[0]!.isDisadvantage,
+          `${element} ${tier} resisted crit strike_arc.isDisadvantage must be true`,
+        ).toBe(true);
+        expect(residues[0]!.isCrit, `${element} ${tier} resisted crit element_residue.isCrit`).toBe(true);
+        expect(
+          residues[0]!.isDisadvantage,
+          `${element} ${tier} resisted crit element_residue.isDisadvantage must be true`,
+        ).toBe(true);
+      }
+
+      // 2) Neutral & advantage crits must NOT carry isDisadvantage: true
+      for (const effRel of ['neutral', 'advantage'] as const) {
+        const okCritDir = new BattleVfxDirector({ maxParticles: 0 });
+        okCritDir.trigger(
+          makeBattleEvent({
+            id: `83b6_crit_${effRel}_${element}`,
+            kind: 'crit',
+            effectiveness: effRel,
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: 'heavy',
+          },
+        );
+        const internals = okCritDir as unknown as { stageEffects: InspectableStageEffect[] };
+        const strike = internals.stageEffects.find((fx) => fx.kind === 'strike_arc')!;
+        const residue = internals.stageEffects.find((fx) => fx.kind === 'element_residue')!;
+        expect(strike.isCrit).toBe(true);
+        expect(strike.isDisadvantage).not.toBe(true);
+        expect(residue.isCrit).toBe(true);
+        expect(residue.isDisadvantage).not.toBe(true);
+      }
+    }
+
+    // 3) Same-beat coalescing of resisted hit + resisted crit (both orders) preserves isCrit & isDisadvantage with 0 resisted_deflect
+    for (const critFirst of [false, true] as const) {
+      const dir = new BattleVfxDirector({ maxParticles: 0 });
+      const firstKind = critFirst ? ('crit' as const) : ('hit' as const);
+      const secondKind = critFirst ? ('hit' as const) : ('crit' as const);
+      dir.trigger(
+        makeBattleEvent({
+          id: `83b6_coal_1_${String(critFirst)}`,
+          kind: firstKind,
+          effectiveness: 'disadvantage',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'fire',
+          skillTier: 'light',
+          delayMs: 0,
+        },
+      );
+      dir.trigger(
+        makeBattleEvent({
+          id: `83b6_coal_2_${String(critFirst)}`,
+          kind: secondKind,
+          effectiveness: 'disadvantage',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'fire',
+          skillTier: 'light',
+          delayMs: 10,
+        },
+      );
+      const internals = dir as unknown as { stageEffects: InspectableStageEffect[] };
+      expect(
+        internals.stageEffects.filter((fx) => fx.kind === 'resisted_deflect'),
+        `coalesced resisted hit+crit (critFirst=${String(critFirst)}) must leave 0 resisted_deflect`,
+      ).toHaveLength(0);
+      const strike = internals.stageEffects.find((fx) => fx.kind === 'strike_arc')!;
+      const residue = internals.stageEffects.find((fx) => fx.kind === 'element_residue')!;
+      expect(strike.isCrit).toBe(true);
+      expect(strike.isDisadvantage, `coalesced strike_arc preserves isDisadvantage (critFirst=${String(critFirst)})`).toBe(
+        true,
+      );
+      expect(residue.isCrit).toBe(true);
+      expect(
+        residue.isDisadvantage,
+        `coalesced element_residue preserves isDisadvantage (critFirst=${String(critFirst)})`,
+      ).toBe(true);
+    }
+  });
+
+  it('[83b670dd P1-2] attenuates resisted ultimate/detonate hits across drawStrikeArc (no bright 4-point star), drawUltimateSealRing, and drawElementResidue with 0 #FFF6DF', () => {
+    for (const element of ALL_ELEMENTS) {
+      // 1) BattleVfxDirector.drawStrikeArc: resisted ultimate/detonate must suppress #FFF6DF and omit the filled 4-point star
+      for (const isDetonate of [false, true] as const) {
+        const resDir = new BattleVfxDirector({ maxParticles: 0 });
+        resDir.trigger(
+          makeBattleEvent({
+            id: `83b6_ult_dis_${element}_${String(isDetonate)}`,
+            kind: 'hit',
+            effectiveness: 'disadvantage',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: 'ultimate',
+            isDetonate,
+          },
+        );
+        const resInternals = resDir as unknown as {
+          stageEffects: Array<
+            ElementalEffectView & { kind: string; ageMs: number; suppressCoreFlare?: boolean }
+          >;
+        };
+        const resStrikes = resInternals.stageEffects.filter((fx) => fx.kind === 'strike_arc');
+        expect(resStrikes).toHaveLength(1);
+        const resStrike = resStrikes[0]!;
+        expect(resStrike.isHeavy).toBe(true);
+        expect(resStrike.isDisadvantage).toBe(true);
+        resInternals.stageEffects = [resStrike];
+        resStrike.ageMs = 40;
+        // Exercise BOTH default suppressCoreFlare and forced suppressCoreFlare=false to prove bright filled 4-point star is suppressed
+        for (const forcedUnSuppressed of [false, true] as const) {
+          if (forcedUnSuppressed) {
+            resStrike.suppressCoreFlare = false;
+          }
+          const resRec = createR5Recorder();
+          resDir.draw(resRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+          assertClean(resRec, `director resisted ult ${element} det=${String(isDetonate)}`);
+          expect(
+            resRec.paints.filter((p) => isHexStyle(p.style, WARM_IVORY_GLOW)),
+            `director resisted ult ${element} det=${String(isDetonate)} emits 0 #FFF6DF`,
+          ).toHaveLength(0);
+
+          // Compare against direct strike + seal ring (which has NO 4-point star) -> must have exact same stroke & fill count
+          const directRec = createR5Recorder();
+          const t = resStrike.ageMs / resStrike.durationMs;
+          const e = 1 - Math.pow(1 - t, 3);
+          const alpha = 1;
+          directRec.ctx.save();
+          directRec.ctx.translate(resStrike.x, resStrike.y);
+          STRIKE_DRAWERS[element](directRec.ctx, resStrike, t, e, alpha, optsNorm);
+          drawUltimateSealRing(directRec.ctx, resStrike, t, e, alpha, optsNorm);
+          directRec.ctx.restore();
+          expect(
+            resRec.fills.length,
+            `resisted ult ${element} det=${String(isDetonate)} (forced=${String(forcedUnSuppressed)}) must NOT emit filled 4-point star`,
+          ).toBe(directRec.fills.length);
+          expect(
+            resRec.strokes.length,
+            `resisted ult ${element} det=${String(isDetonate)} (forced=${String(forcedUnSuppressed)}) must NOT emit 4-point star stroke`,
+          ).toBe(directRec.strokes.length);
+        }
+
+        // Positive control: neutral ultimate STILL emits the +1 filled 4-point star (1 extra fill & 1 extra stroke)
+        const neuDir = new BattleVfxDirector({ maxParticles: 0 });
+        neuDir.trigger(
+          makeBattleEvent({
+            id: `83b6_ult_neu_${element}_${String(isDetonate)}`,
+            kind: 'hit',
+            effectiveness: 'neutral',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: 'ultimate',
+            isDetonate,
+          },
+        );
+        const neuInternals = neuDir as unknown as {
+          stageEffects: Array<ElementalEffectView & { kind: string; ageMs: number }>;
+        };
+        const neuStrike = neuInternals.stageEffects.find((fx) => fx.kind === 'strike_arc')!;
+        neuInternals.stageEffects = [neuStrike];
+        neuStrike.ageMs = 40;
+        const neuRec = createR5Recorder();
+        neuDir.draw(neuRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        const neuDirect = createR5Recorder();
+        const nt = neuStrike.ageMs / neuStrike.durationMs;
+        const ne = 1 - Math.pow(1 - nt, 3);
+        neuDirect.ctx.save();
+        neuDirect.ctx.translate(neuStrike.x, neuStrike.y);
+        STRIKE_DRAWERS[element](neuDirect.ctx, neuStrike, nt, ne, 1, optsNorm);
+        drawUltimateSealRing(neuDirect.ctx, neuStrike, nt, ne, 1, optsNorm);
+        neuDirect.ctx.restore();
+        expect(
+          neuRec.fills.length,
+          `neutral ult ${element} det=${String(isDetonate)} preserves filled 4-point star`,
+        ).toBe(neuDirect.fills.length + 1);
+      }
+
+      // 2) drawUltimateSealRing: resisted attenuates strokes ~0.74x across all modes & suppresses #FFF6DF
+      for (const opts of [optsNorm, optsStim, optsRm] as readonly ElementalDrawOptions[]) {
+        const neutralSeal = makeEffect(element, {
+          skillTier: 'ultimate',
+          isHeavy: true,
+          isDetonate: true,
+          secondaryColor: ELEMENT_COLORS[element],
+        });
+        const resistedSeal = makeEffect(element, {
+          skillTier: 'ultimate',
+          isHeavy: true,
+          isDetonate: true,
+          isDisadvantage: true,
+          secondaryColor: ELEMENT_COLORS[element],
+        });
+        const resistedIvorySeal = makeEffect(element, {
+          skillTier: 'ultimate',
+          isHeavy: true,
+          isDetonate: true,
+          isDisadvantage: true,
+          secondaryColor: WARM_IVORY_GLOW,
+        });
+        const nsRec = createR5Recorder();
+        const rsRec = createR5Recorder();
+        const riRec = createR5Recorder();
+        drawUltimateSealRing(nsRec.ctx, neutralSeal, 0.2, 0.5, 0.9, opts);
+        drawUltimateSealRing(rsRec.ctx, resistedSeal, 0.2, 0.5, 0.9, opts);
+        drawUltimateSealRing(riRec.ctx, resistedIvorySeal, 0.2, 0.5, 0.9, opts);
+        assertClean(rsRec, `resisted seal ${element}`);
+        assertClean(riRec, `resisted ivory seal ${element}`);
+        const nsMax = Math.max(...nsRec.strokes.map((s) => s.effectiveAlpha));
+        const rsMax = Math.max(...rsRec.strokes.map((s) => s.effectiveAlpha));
+        expect(
+          rsMax,
+          `resisted drawUltimateSealRing(${element}) stroke alpha must attenuate (~0.74x)`,
+        ).toBeLessThanOrEqual(nsMax * 0.76 + 1e-4);
+        expect(
+          rsRec.paints.filter((p) => isHexStyle(p.style, WARM_IVORY_GLOW)),
+          `resisted drawUltimateSealRing(${element}) emits 0 #FFF6DF`,
+        ).toHaveLength(0);
+        expect(
+          riRec.paints.filter((p) => isHexStyle(p.style, WARM_IVORY_GLOW)),
+          `resisted drawUltimateSealRing(${element}) suppresses WARM_IVORY_GLOW secondaryColor`,
+        ).toHaveLength(0);
+      }
+
+      // 3) drawElementResidue: resisted suppresses #FFF6DF and attenuates fills (0.68x) & strokes (0.74x)
+      for (const opts of [optsNorm, optsStim, optsRm] as readonly ElementalDrawOptions[]) {
+        const neutralRes = makeEffect(element, {
+          ageMs: 140,
+          durationMs: 440,
+          skillTier: 'ultimate',
+          isHeavy: true,
+          isDetonate: true,
+          suppressCoreFlare: false,
+        });
+        const resistedRes = makeEffect(element, {
+          ageMs: 140,
+          durationMs: 440,
+          skillTier: 'ultimate',
+          isHeavy: true,
+          isDetonate: true,
+          isDisadvantage: true,
+          suppressCoreFlare: false,
+        });
+        const nrRec = createR5Recorder();
+        const rrRec = createR5Recorder();
+        drawElementResidue(nrRec.ctx, neutralRes, opts);
+        drawElementResidue(rrRec.ctx, resistedRes, opts);
+        assertClean(rrRec, `resisted residue ${element}`);
+        expect(
+          rrRec.paints.filter((p) => isHexStyle(p.style, WARM_IVORY_GLOW)),
+          `resisted drawElementResidue(${element}) must emit 0 #FFF6DF`,
+        ).toHaveLength(0);
+
+        const nrMaxStroke = Math.max(...nrRec.strokes.map((s) => s.effectiveAlpha));
+        const rrMaxStroke = Math.max(...rrRec.strokes.map((s) => s.effectiveAlpha));
+        expect(
+          rrMaxStroke,
+          `resisted drawElementResidue(${element}) peak stroke must attenuate (~0.74x)`,
+        ).toBeLessThanOrEqual(nrMaxStroke * 0.76 + 1e-4);
+
+        if (nrRec.fills.length > 0) {
+          const nrMaxFill = Math.max(...nrRec.fills.map((f) => f.effectiveAlpha));
+          const rrMaxFill = Math.max(...rrRec.fills.map((f) => f.effectiveAlpha));
+          expect(
+            rrMaxFill,
+            `resisted drawElementResidue(${element}) peak fill must attenuate (~0.68x)`,
+          ).toBeLessThanOrEqual(nrMaxFill * 0.7 + 1e-4);
+        }
+      }
+    }
+
+    // Calm metal residue monotonic decay preserved across t=0.30 -> 0.40 -> 0.75 for resisted hits too
+    const activeDur = 440 - 55;
+    const sampleMetalStimAlpha = (t: number): number => {
+      const rec = createR5Recorder();
+      drawElementResidue(
+        rec.ctx,
+        makeEffect('metal', {
+          ageMs: 55 + activeDur * t,
+          durationMs: 440,
+          isDisadvantage: true,
+        }),
+        optsStim,
+      );
+      return Math.max(...rec.strokes.map((s) => s.effectiveAlpha));
+    };
+    const m30 = sampleMetalStimAlpha(0.3);
+    const m40 = sampleMetalStimAlpha(0.4);
+    const m75 = sampleMetalStimAlpha(0.75);
+    expect(m40).toBeLessThanOrEqual(m30);
+    expect(m75).toBeLessThanOrEqual(m40);
+  });
+
+  it('[83b670dd P2-2] freezes lineWidth and metal scar color threshold via geomT under reducedStimulus in drawUltimateSealRing and drawElementResidue while keeping alpha fade', () => {
+    const activeDur = 440 - 55;
+    const strokeStyleAndWidthSig = (rec: R5Recorder): string =>
+      JSON.stringify(
+        rec.strokes.map((s) => ({
+          lw: s.lineWidth.toFixed(3),
+          rgb: parseRgb(s.style),
+        })),
+      );
+
+    for (const element of ALL_ELEMENTS) {
+      for (const rel of ['neutral', 'advantage', 'resisted'] as const) {
+        const eff = makeEffect(element, {
+          isHeavy: true,
+          color: rel === 'advantage' ? PALETTE.amberBright : ELEMENT_COLORS[element],
+          secondaryColor: ELEMENT_COLORS[element],
+          isDisadvantage: rel === 'resisted',
+          skillTier: 'ultimate',
+          isDetonate: true,
+        });
+
+        // 1) drawUltimateSealRing: geometry, lineWidth, and stroke RGB frozen between t=0.2 and t=0.7; alpha fades
+        const uEarly = createR5Recorder();
+        const uLate = createR5Recorder();
+        drawUltimateSealRing(uEarly.ctx, eff, 0.2, 0.488, 0.9, optsStim);
+        drawUltimateSealRing(uLate.ctx, eff, 0.7, 0.973, 0.45, optsStim);
+        expect(geometrySignature(uLate), `seal(${element},${rel}) geometry frozen`).toBe(
+          geometrySignature(uEarly),
+        );
+        expect(
+          strokeStyleAndWidthSig(uLate),
+          `seal(${element},${rel}) lineWidth & RGB frozen between t=0.2 and t=0.7 under reducedStimulus`,
+        ).toBe(strokeStyleAndWidthSig(uEarly));
+        expect(Math.max(...uLate.strokes.map((s) => s.effectiveAlpha))).toBeLessThan(
+          Math.max(...uEarly.strokes.map((s) => s.effectiveAlpha)),
+        );
+
+        // 2) drawElementResidue: geometry, lineWidth, and metal scar RGB frozen between t=0.2 and t=0.7 (and t=0.75); alpha fades
+        const rEarly = createR5Recorder();
+        const rLate = createR5Recorder();
+        const rVeryLate = createR5Recorder();
+        drawElementResidue(rEarly.ctx, { ...eff, ageMs: 55 + activeDur * 0.2, durationMs: 440 }, optsStim);
+        drawElementResidue(rLate.ctx, { ...eff, ageMs: 55 + activeDur * 0.7, durationMs: 440 }, optsStim);
+        drawElementResidue(rVeryLate.ctx, { ...eff, ageMs: 55 + activeDur * 0.75, durationMs: 440 }, optsStim);
+        expect(geometrySignature(rLate), `residue(${element},${rel}) geometry frozen t=0.2 vs t=0.7`).toBe(
+          geometrySignature(rEarly),
+        );
+        expect(
+          strokeStyleAndWidthSig(rLate),
+          `residue(${element},${rel}) lineWidth & RGB frozen t=0.2 vs t=0.7 under reducedStimulus`,
+        ).toBe(strokeStyleAndWidthSig(rEarly));
+        expect(
+          strokeStyleAndWidthSig(rVeryLate),
+          `residue(${element},${rel}) lineWidth & RGB frozen t=0.2 vs t=0.75 under reducedStimulus`,
+        ).toBe(strokeStyleAndWidthSig(rEarly));
+        expect(Math.max(...rLate.strokes.map((s) => s.effectiveAlpha))).toBeLessThan(
+          Math.max(...rEarly.strokes.map((s) => s.effectiveAlpha)),
+        );
       }
     }
   });
