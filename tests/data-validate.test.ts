@@ -5508,4 +5508,37 @@ describe('CodexDataset static validation', () => {
       'Second encounter is NOT dropped from CONTENT_PACK because first-wins duplicate has non-rare rarity',
     ).toBe(false);
   });
+
+  it('[Q10d-3] hardens getElementMultiplier/computeStatBudget against null-proto/Symbol/BigInt and enforces Floor 5 allowEvade=false parity in UNSOLVABLE_NON_BOSS_CHOICE', () => {
+    expect(getElementMultiplier(Object.create(null) as unknown as Parameters<typeof getElementMultiplier>[0], 'wood')).toBe(1.0);
+    expect(getElementMultiplier(Symbol('el') as unknown as Parameters<typeof getElementMultiplier>[0], 'wood')).toBe(1.0);
+    expect(() =>
+      computeStatBudget({ hp: 1n as unknown as number, atk: 10, def: 10, spd: 10 }),
+    ).not.toThrow();
+    expect(
+      Number.isNaN(computeStatBudget({ hp: 1n as unknown as number, atk: 10, def: 10, spd: 10 })),
+    ).toBe(true);
+
+    // Sole Floor 5 non-boss encounter (even via 4..5 bridge with allowEvade: true, plus a malformed-kind decoy)
+    // must emit UNSOLVABLE_NON_BOSS_CHOICE matching content-pack.ts Floor 5 allowEvade: false projection
+    const ds = cloneDataset(CODEX_DATASET);
+    const f1to4 = ds.encounters.filter((e) => e.floorMax <= 4);
+    const f5Boss = ds.encounters.find((e) => e.floorMin === 5 && e.kind === 'boss')!;
+    const f45Normal = ds.encounters.find((e) => e.floorMin === 4 && e.floorMax === 5 && e.kind === 'normal')!;
+    const customDs: CodexDataset = {
+      ...ds,
+      encounters: [
+        ...f1to4,
+        f5Boss,
+        { ...f45Normal, id: 'enc_sole_f5_bridge', allowEvade: true },
+        { ...f45Normal, id: 'enc_bad_kind_decoy', kind: 'bogus_kind' as unknown as typeof f45Normal.kind },
+      ],
+    };
+    const res = validateDataset(customDs);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'UNSOLVABLE_NON_BOSS_CHOICE' && e.message.includes('enc_sole_f5_bridge'),
+      ),
+    ).toBe(true);
+  });
 });
