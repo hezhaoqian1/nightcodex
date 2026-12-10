@@ -3998,7 +3998,16 @@ function simulateUnitSwitchIncoming(
       return true;
     };
 
+    let invokeSimBossPostAction: () => void = () => {};
+
     const promoteFrontIfFainted = (): void => {
+      if (!partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+        simFrontIdx = -1;
+        return;
+      }
+      if (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0) {
+        invokeSimBossPostAction();
+      }
       while (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0) {
         const nextIdx = partyMembers.findIndex(
           (m, idx) =>
@@ -4011,6 +4020,9 @@ function simulateUnitSwitchIncoming(
         simFrontIdx = nextIdx;
         if (simEnemies.some((e) => e.hp > 0)) {
           triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
+          if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+            invokeSimBossPostAction();
+          }
         }
       }
     };
@@ -7081,6 +7093,7 @@ function simulateUnitSwitchIncoming(
         (e) => e.unit.uid !== bs.bossUid && e.hp > 0,
       ).length;
     };
+    invokeSimBossPostAction = resolveSimBossPostAction;
 
     if (isForcedSwitch) {
       // Forced switch (combat.ts:4057-4214): no enemy actions or EOT run, but entering benchUnit's
@@ -7207,10 +7220,13 @@ function simulateUnitSwitchIncoming(
       if ((simMemberHp[benchIndex] ?? 0) <= 0) {
         promoteFrontIfFainted();
       } else if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
-        simFrontIdx = benchIndex;
-        if (simEnemies.some((e) => e.hp > 0)) {
-          triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
-          promoteFrontIfFainted();
+        resolveSimBossPostAction();
+        if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+          simFrontIdx = benchIndex;
+          if (simEnemies.some((e) => e.hp > 0)) {
+            triggerPlayerSimPassives(simFrontIdx, 'on_enter', undefined, 0);
+            promoteFrontIfFainted();
+          }
         }
       }
       resolveSimBossPostAction();
@@ -7376,6 +7392,7 @@ function simulateUnitSwitchIncoming(
             decayTransientStatusesOnMap(simMemberStatuses[idx]);
           }
         }
+        resolveSimBossPostAction();
       } else if (benchIndex < 0) {
         const fallbackBenchCorrode = readClampedStatusStacks(
           benchUnit,
@@ -7387,8 +7404,10 @@ function simulateUnitSwitchIncoming(
       }
 
       if (benchIndex >= 0 && simEnemies.some((e) => e.hp > 0)) {
-        for (const simEnemy of simEnemies) {
-          if (simEnemy.hp <= 0) {
+        const enemyEotCount = simEnemies.length;
+        for (let eIdx = 0; eIdx < enemyEotCount; eIdx += 1) {
+          const simEnemy = simEnemies[eIdx];
+          if (simEnemy === undefined || simEnemy.hp <= 0) {
             continue;
           }
           if (!partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
@@ -7401,6 +7420,14 @@ function simulateUnitSwitchIncoming(
             const prevEnemyShield = simEnemy.shield;
             const enemyBlocked = Math.min(prevEnemyShield, enemyDot);
             simEnemy.shield = prevEnemyShield - enemyBlocked;
+            if (
+              prevEnemyShield > 0 &&
+              simEnemy.shield === 0 &&
+              isRecord(battle.bossState) &&
+              simEnemy.unit.uid === battle.bossState.bossUid
+            ) {
+              bossShieldBrokenSinceCheck = true;
+            }
             simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
             if (simEnemy.hp <= 0) {
@@ -7444,33 +7471,33 @@ function simulateUnitSwitchIncoming(
               state.relicSynergyMode,
             );
             simEnemy.pendingEcho = 0;
-            if (singleEcho <= 0) {
-              continue;
-            }
-            const targetIdx = simFrontIdx;
-            const prevShield = simMemberShield[targetIdx] ?? 0;
-            const blocked = Math.min(singleEcho, prevShield);
-            simMemberShield[targetIdx] = prevShield - blocked;
-            simMemberHp[targetIdx] = Math.max(
-              0,
-              (simMemberHp[targetIdx] ?? 0) - (singleEcho - blocked),
-            );
-            const shieldBroken = prevShield > 0 && simMemberShield[targetIdx] === 0;
-            if (targetIdx === benchIndex) {
-              benchEotEchoDamage += singleEcho;
-              benchShieldAbsorbed += blocked;
-            }
-            const prevFront = simFrontIdx;
-            promoteFrontIfFainted();
-            if (shieldBroken && simEnemy.hp > 0) {
-              const effectiveBrokenIdx =
-                targetIdx === prevFront && simFrontIdx !== prevFront ? simFrontIdx : targetIdx;
-              if (effectiveBrokenIdx >= 0 && (simMemberHp[effectiveBrokenIdx] ?? 0) > 0) {
-                triggerEnemySimPassives(simEnemy, 'on_break', effectiveBrokenIdx, 1);
-                promoteFrontIfFainted();
+            if (singleEcho > 0) {
+              const targetIdx = simFrontIdx;
+              const prevShield = simMemberShield[targetIdx] ?? 0;
+              const blocked = Math.min(singleEcho, prevShield);
+              simMemberShield[targetIdx] = prevShield - blocked;
+              simMemberHp[targetIdx] = Math.max(
+                0,
+                (simMemberHp[targetIdx] ?? 0) - (singleEcho - blocked),
+              );
+              const shieldBroken = prevShield > 0 && simMemberShield[targetIdx] === 0;
+              if (targetIdx === benchIndex) {
+                benchEotEchoDamage += singleEcho;
+                benchShieldAbsorbed += blocked;
+              }
+              const prevFront = simFrontIdx;
+              promoteFrontIfFainted();
+              if (shieldBroken && simEnemy.hp > 0) {
+                const effectiveBrokenIdx =
+                  targetIdx === prevFront && simFrontIdx !== prevFront ? simFrontIdx : targetIdx;
+                if (effectiveBrokenIdx >= 0 && (simMemberHp[effectiveBrokenIdx] ?? 0) > 0) {
+                  triggerEnemySimPassives(simEnemy, 'on_break', effectiveBrokenIdx, 1);
+                  promoteFrontIfFainted();
+                }
               }
             }
           }
+          resolveSimBossPostAction();
           if (simEnemy.hp > 0) {
             decayTransientStatusesOnMap(simEnemy.statuses);
           }
