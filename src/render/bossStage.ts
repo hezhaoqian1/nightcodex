@@ -415,7 +415,12 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
   let width = -1;
-  if (typeof ctx.measureText === 'function') { const m = ctx.measureText(text); if (m && Number.isFinite(m.width) && m.width >= 0) width = m.width; }
+  if (typeof ctx.measureText === 'function') {
+    try {
+      const m = ctx.measureText(text);
+      if (m && Number.isFinite(m.width) && m.width >= 0) width = m.width;
+    } catch { /* degrade cleanly to CJK estimate on hostile/throwing stubs */ }
+  }
   if (width < 0) {
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     width = u * Math.max(VIEWPORT.minFontPx, fontPx);
@@ -466,7 +471,7 @@ const strCache = {
   hp: -1, maxHp: -1, shield: -1, weak: -1, host: -1, enrage: -1, title: '', name: '', sel: false,
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
   ultName: '', rem: -1, pow: -1, chgL: '', chgCompactL: '', rawTgt: null as string | null, tgtT: '',
-  rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制',
+  rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制', intUltraCompactT: '打断：按机制反制',
   entArch: '', entTag: '', entWarn: '',
 };
 
@@ -740,6 +745,7 @@ function drawBossChargeStrip(
       ? baseInt.replace('击破护盾', `击破护盾（余 ${bossShield}）`)
       : baseInt;
     strCache.intCompactT = strCache.intT.includes(' 或 ') ? compactMultiRouteInterruptLabel(strCache.intT) : strCache.intT;
+    strCache.intUltraCompactT = strCache.intCompactT.replace(/再施弱触发[(（]已\d+\/\d+[)）]/g, '再施弱');
   }
 
   const pulse = reducedMotion ? 0.92 : clamp(0.70 + 0.30 * (0.5 + 0.5 * Math.sin(safeTime * 4.5)), 0, 1);
@@ -767,8 +773,16 @@ function drawBossChargeStrip(
     const useCompactInt =
       strCache.intCompactT !== strCache.intT &&
       (rawIntW > maxPillW - 6 || preLeftNeeded > rawLeftLimit);
-    const intText = useCompactInt ? strCache.intCompactT : strCache.intT;
-    const intTextW = useCompactInt ? measurePx(ctx, FONT_SANS_12_B, intText, 12) : rawIntW;
+    let intText = useCompactInt ? strCache.intCompactT : strCache.intT;
+    let intTextW = useCompactInt ? measurePx(ctx, FONT_SANS_12_B, intText, 12) : rawIntW;
+    if (
+      useCompactInt &&
+      strCache.intUltraCompactT !== intText &&
+      intTextW > maxPillW - 14
+    ) {
+      intText = strCache.intUltraCompactT;
+      intTextW = measurePx(ctx, FONT_SANS_12_B, intText, 12);
+    }
     const pillW = clamp(intTextW + 18, 88, maxPillW);
     const pillX = sx + sw - 8 - pillW;
     drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, intText, PALETTE.textOnAmber, FONT_SANS_12_B, false);
@@ -913,6 +927,9 @@ export class BossStageDirector {
       this.shakeSt.active = false; this.shakeOut.x = 0; this.shakeOut.y = 0;
       for (const s of this.shards) s.active = false; this.activeShards = 0;
       this.unleash.suppressFlash = true; this.unleash.flashPending = false; this.unleash.shakePending = false;
+      if (this.unleash.active && this.unleash.ageMs < this.unleash.delayMs) {
+        this.unleash.delayMs = Math.min(this.unleash.delayMs, this.unleash.ageMs + 160);
+      }
     }
   }
 
@@ -922,6 +939,9 @@ export class BossStageDirector {
       this.shakeSt.amp = Math.min(this.shakeSt.amp, 1); this.shakeOut.x = clamp(this.shakeOut.x, -1, 1); this.shakeOut.y = clamp(this.shakeOut.y, -1, 1);
       this.trimShards(this.shardCap());
       this.unleash.suppressFlash = true; this.unleash.flashPending = false;
+      if (this.unleash.active && this.unleash.ageMs < this.unleash.delayMs) {
+        this.unleash.delayMs = Math.min(this.unleash.delayMs, this.unleash.ageMs + (this.reducedMotion ? 160 : 280));
+      }
     }
   }
 
@@ -1086,7 +1106,7 @@ export class BossStageDirector {
     }
   }
 
-  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: BossStageUltimateId; readonly archetypeId: BossStageArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number; readonly targetRow?: BattleRow | 'all'; readonly suppressFlash?: boolean }): void {
+  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: BossStageUltimateId; readonly archetypeId: BossStageArchetypeId; readonly phase?: 1 | 2 | 3; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number; readonly targetRow?: BattleRow | 'all'; readonly suppressFlash?: boolean }): void {
     if (this.isStaleBanner(this.interrupt)) this.interrupt.active = false;
     if (this.isStaleBanner(this.phase)) this.phase.active = false;
     if (this.isStaleBanner(this.elemShift)) this.elemShift.active = false;
@@ -1094,7 +1114,25 @@ export class BossStageDirector {
     const dmg = nonNegInt(p.totalDamage, 0); const hits = nonNegInt(p.targetsHit, 0);
     const delayMs = this.reducedMotion ? 0 : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, 800);
     const safeEl = normalizeElement(p.element, 'water');
-    const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, 1, p.ultimateId, safeEl).ultimateName;
+    const resolvedPhase: 1 | 2 | 3 =
+      p.phase === 1 || p.phase === 2 || p.phase === 3
+        ? p.phase
+        : p.archetypeId === 'f5_abyss_fume'
+          ? safeEl === 'wood'
+            ? 3
+            : safeEl === 'water'
+              ? 2
+              : 1
+          : p.archetypeId === 'f5_warden_brazier'
+            ? safeEl === 'earth'
+              ? 3
+              : safeEl === 'fire'
+                ? 2
+                : 1
+            : p.archetypeId === 'f3_kiln' && safeEl === 'fire'
+              ? 2
+              : 1;
+    const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, resolvedPhase, p.ultimateId, safeEl).ultimateName;
     const seed = hashVisualSeed(`ult:${p.archetypeId}:${name}:${dmg}`);
     this.unleash.active = true; this.unleash.ageMs = 0; this.unleash.durMs = UNLEASH_MS; this.unleash.delayMs = delayMs; this.unleash.gen = this.stepGen;
     this.unleash.element = safeEl; this.unleash.head = `绝技倾泻 · 承伤 ${dmg}`;
@@ -1102,7 +1140,8 @@ export class BossStageDirector {
     this.unleash.shakeSeed = seed;
     this.unleash.targetRow =
       p.targetRow ??
-      (((p.archetypeId === 'f3_fume' && p.ultimateId === 'fume_blight') ||
+      (resolvedPhase === 1 &&
+      ((p.archetypeId === 'f3_fume' && p.ultimateId === 'fume_blight') ||
         (p.archetypeId === 'f5_abyss_fume' && p.ultimateId === 'abyss_fume_cataclysm')) &&
       hits === 1
         ? 'back'
