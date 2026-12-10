@@ -22,6 +22,7 @@ import {
   loadStoredMotionMode,
   resolveEffectiveMotionMode,
 } from '../scenes/sceneHelpers';
+import { hasHigherVisibleDialog } from './dialogLayering';
 import type { AffixView, CodexEntryView, CodexView } from './viewModel';
 
 export interface CodexModalController {
@@ -2256,54 +2257,8 @@ export function mountCodexModal(
     return target.isContentEditable === true;
   };
 
-  function hasVisibleDialogAfterSelf(root: {
-    querySelectorAll?: (selector: string) => ArrayLike<Element>;
-  }): boolean {
-    if (typeof root.querySelectorAll !== 'function') {
-      return false;
-    }
-    const dialogs = root.querySelectorAll('[role="dialog"]');
-    let seenSelf = false;
-    for (let i = 0; i < dialogs.length; i += 1) {
-      const dlg = dialogs[i] as HTMLElement | undefined;
-      if (!dlg) {
-        continue;
-      }
-      if (dlg === modal) {
-        seenSelf = true;
-        continue;
-      }
-      if (!seenSelf) {
-        continue;
-      }
-      const hiddenAncestor =
-        typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-      if (!dlg.hidden && hiddenAncestor === null) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function hasHigherOpenDialog(): boolean {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]') as HTMLElement | null;
-      if (activeDialog !== null && activeDialog !== modal) {
-        const hiddenAncestor =
-          typeof activeDialog.closest === 'function' ? activeDialog.closest('[hidden]') : null;
-        if (!activeDialog.hidden && hiddenAncestor === null) {
-          return true;
-        }
-      }
-    }
-    if (hasVisibleDialogAfterSelf(container)) {
-      return true;
-    }
-    if (typeof document !== 'undefined' && hasVisibleDialogAfterSelf(document)) {
-      return true;
-    }
-    return false;
+    return hasHigherVisibleDialog(modal, container);
   }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {

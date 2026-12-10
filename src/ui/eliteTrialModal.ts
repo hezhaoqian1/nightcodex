@@ -12,6 +12,8 @@
  *   cleans up every DOM node & listener with focus restoration in `destroy()`.
  */
 
+import { hasHigherVisibleDialog } from './dialogLayering';
+
 export type EliteTrialKind = 'iron_gauntlet' | 'ember_crucible' | 'echo_duel';
 
 export type EliteTrialRewardKind = 'rare_relic' | 'high_bond_sigil';
@@ -313,36 +315,7 @@ export function mountEliteTrialModal(
   }
 
   function hasHigherOpenDialog(): boolean {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== dialog) {
-        return true;
-      }
-    }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      let seenSelf = false;
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg) {
-          continue;
-        }
-        if (dlg === dialog) {
-          seenSelf = true;
-          continue;
-        }
-        if (!seenSelf) {
-          continue;
-        }
-        const hiddenAncestor =
-          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return hasHigherVisibleDialog(dialog, container);
   }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
@@ -358,7 +331,12 @@ export function mountEliteTrialModal(
     ) {
       return;
     }
-    if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
+    const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (
+      isEditableEventTarget(event.target) ||
+      isEditableEventTarget(activeEl) ||
+      hasHigherOpenDialog()
+    ) {
       return;
     }
 

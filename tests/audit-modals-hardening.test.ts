@@ -1695,3 +1695,218 @@ describe('Audit d6da4b8e [P1-1]: chronicleModal Ctrl+Tab, hidden/lower activeDia
     shrine.destroy();
   });
 });
+
+describe('Audit 3ac64cc7 [P1-1]: unified dialogLayering across all 10 modals (deadlock prevention, hidden activeDialog, editable activeElement)', () => {
+  it('prevents double-modal keyboard deadlock when codexModal opens over visible baseCampOverlay or settlementOverlay with focus on the lower dialog', () => {
+    activeDom = installFakeDom();
+    const baseCamp = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement, {
+      onStartRun: vi.fn(),
+    });
+    const settlement = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    const onCodexClose = vi.fn();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, onCodexClose, {
+      persistSkipState: false,
+    });
+
+    // 1. baseCampOverlay visible + codexModal open on top; focus stays on lower baseCamp button
+    baseCamp.update(
+      buildBaseCampView({ content: CONTENT_PACK, meta: createDefaultMetaProgress() }),
+      { reducedMotion: true },
+    );
+    codex.open(makeCodexView());
+    const baseCampBtn = activeDom.host.findAll((el) => el.tagName === 'BUTTON')[0]!;
+    baseCampBtn.focus();
+
+    const tabOverBase = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(tabOverBase.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(baseCampBtn);
+
+    baseCampBtn.focus();
+    const escOverBase = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+    expect(escOverBase.defaultPrevented).toBe(true);
+    expect(onCodexClose).toHaveBeenCalledTimes(1);
+
+    // 2. settlementOverlay visible + codexModal open on top; focus stays on lower settlement button
+    baseCamp.update(null);
+    settlement.update(makeSettlementView(), makeCodexView(), false, { reducedMotion: true });
+    codex.open(makeCodexView());
+    const settleCard = activeDom.host.findByClass('nc-settlement-card')!;
+    const settleBtn = settleCard.findAll((el) => el.tagName === 'BUTTON')[0]!;
+    settleBtn.focus();
+
+    const escOverSettle = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+    expect(escOverSettle.defaultPrevented).toBe(true);
+    expect(onCodexClose).toHaveBeenCalledTimes(2);
+
+    codex.destroy();
+    settlement.destroy();
+    baseCamp.destroy();
+  });
+
+  it('prevents deadlock when pactReplaceModal or settlementOverlay opens over an earlier visible dialog with focus on the lower dialog', () => {
+    activeDom = installFakeDom();
+    const lowerBackdrop = new FakeElement('div');
+    const lowerDialog = new FakeElement('section');
+    lowerDialog.setAttribute('role', 'dialog');
+    const lowerBtn = new FakeElement('button');
+    lowerDialog.appendChild(lowerBtn);
+    lowerBackdrop.appendChild(lowerDialog);
+    activeDom.host.appendChild(lowerBackdrop);
+
+    const onSelectSlot = vi.fn();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel,
+    });
+    pact.open(makePactReplaceRequest());
+
+    lowerBtn.focus();
+    const digitRes = activeDom.dispatchWindowKeyDown({ key: '2', code: 'Digit2' });
+    expect(digitRes.defaultPrevented).toBe(true);
+    expect(onSelectSlot).toHaveBeenCalledWith(0, 1);
+    pact.destroy();
+
+    const settlement = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    settlement.update(makeSettlementView(), makeCodexView(), false, { reducedMotion: true });
+    lowerBtn.focus();
+    const tabRes = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(tabRes.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(lowerBtn);
+    settlement.destroy();
+  });
+
+  it('4 exploration modals (sanctuary, vault, altar, eliteTrial) ignore stale focus inside a HIDDEN [role="dialog"]', () => {
+    activeDom = installFakeDom();
+    const hiddenBackdrop = new FakeElement('div');
+    hiddenBackdrop.hidden = true;
+    const hiddenDialog = new FakeElement('section');
+    hiddenDialog.setAttribute('role', 'dialog');
+    const hiddenBtn = new FakeElement('button');
+    hiddenDialog.appendChild(hiddenBtn);
+    hiddenBackdrop.appendChild(hiddenDialog);
+    activeDom.host.appendChild(hiddenBackdrop);
+
+    // 1. sanctuaryModal
+    const onSanctuaryChoice = vi.fn();
+    const sanctuary = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onSanctuaryChoice,
+    });
+    sanctuary.update(makeSanctuaryPrompt());
+    hiddenBtn.focus();
+    expect(activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' }).defaultPrevented).toBe(true);
+    expect(onSanctuaryChoice).toHaveBeenCalledTimes(1);
+    sanctuary.destroy();
+
+    // 2. vaultOfferModal
+    const onVaultChoice = vi.fn();
+    const vault = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onVaultChoice,
+    });
+    vault.update(makeVaultPrompt());
+    hiddenBtn.focus();
+    expect(activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' }).defaultPrevented).toBe(true);
+    expect(onVaultChoice).toHaveBeenCalledTimes(1);
+    vault.destroy();
+
+    // 3. altarOfferModal
+    const onAltarChoice = vi.fn();
+    const altar = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onAltarChoice,
+    });
+    altar.update(makeAltarOffer());
+    hiddenBtn.focus();
+    expect(activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' }).defaultPrevented).toBe(true);
+    expect(onAltarChoice).toHaveBeenCalledTimes(1);
+    altar.destroy();
+
+    // 4. eliteTrialModal
+    const onTrialChoice = vi.fn();
+    const eliteTrial = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onTrialChoice,
+    });
+    eliteTrial.update(makeEliteTrial());
+    hiddenBtn.focus();
+    expect(activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' }).defaultPrevented).toBe(true);
+    expect(onTrialChoice).toHaveBeenCalledTimes(1);
+    eliteTrial.destroy();
+  });
+
+  it('4 exploration modals ignore hotkeys when document.activeElement is an editable control even if event.target is non-editable', () => {
+    activeDom = installFakeDom();
+    const input = new FakeElement('input');
+    activeDom.host.appendChild(input);
+
+    const onSanctuaryChoice = vi.fn();
+    const sanctuary = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onSanctuaryChoice,
+    });
+    sanctuary.update(makeSanctuaryPrompt());
+    input.focus();
+    expect(
+      activeDom.dispatchWindowKeyDown({
+        key: '1',
+        code: 'Digit1',
+        target: activeDom.host as unknown as EventTarget,
+      }),
+    ).toEqual(NOT_INTERCEPTED);
+    expect(onSanctuaryChoice).not.toHaveBeenCalled();
+    sanctuary.destroy();
+
+    const onVaultChoice = vi.fn();
+    const vault = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onVaultChoice,
+    });
+    vault.update(makeVaultPrompt());
+    input.focus();
+    expect(
+      activeDom.dispatchWindowKeyDown({
+        key: '1',
+        code: 'Digit1',
+        target: activeDom.host as unknown as EventTarget,
+      }),
+    ).toEqual(NOT_INTERCEPTED);
+    expect(onVaultChoice).not.toHaveBeenCalled();
+    vault.destroy();
+
+    const onAltarChoice = vi.fn();
+    const altar = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onAltarChoice,
+    });
+    altar.update(makeAltarOffer());
+    input.focus();
+    expect(
+      activeDom.dispatchWindowKeyDown({
+        key: '1',
+        code: 'Digit1',
+        target: activeDom.host as unknown as EventTarget,
+      }),
+    ).toEqual(NOT_INTERCEPTED);
+    expect(onAltarChoice).not.toHaveBeenCalled();
+    altar.destroy();
+
+    const onTrialChoice = vi.fn();
+    const eliteTrial = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onTrialChoice,
+    });
+    eliteTrial.update(makeEliteTrial());
+    input.focus();
+    expect(
+      activeDom.dispatchWindowKeyDown({
+        key: '1',
+        code: 'Digit1',
+        target: activeDom.host as unknown as EventTarget,
+      }),
+    ).toEqual(NOT_INTERCEPTED);
+    expect(onTrialChoice).not.toHaveBeenCalled();
+    eliteTrial.destroy();
+  });
+});

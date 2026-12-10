@@ -10,6 +10,7 @@
  */
 
 import type { SanctuaryChoice } from '../sim/index';
+import { hasHigherVisibleDialog } from './dialogLayering';
 import type { SanctuaryPromptView } from './viewModel';
 
 export interface SanctuaryModalCallbacks {
@@ -165,36 +166,7 @@ export function mountSanctuaryModal(
   }
 
   function hasHigherOpenDialog(): boolean {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== dialog) {
-        return true;
-      }
-    }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      let seenSelf = false;
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg) {
-          continue;
-        }
-        if (dlg === dialog) {
-          seenSelf = true;
-          continue;
-        }
-        if (!seenSelf) {
-          continue;
-        }
-        const hiddenAncestor =
-          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return hasHigherVisibleDialog(dialog, container);
   }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
@@ -210,7 +182,12 @@ export function mountSanctuaryModal(
     ) {
       return;
     }
-    if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
+    const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (
+      isEditableEventTarget(event.target) ||
+      isEditableEventTarget(activeEl) ||
+      hasHigherOpenDialog()
+    ) {
       return;
     }
 

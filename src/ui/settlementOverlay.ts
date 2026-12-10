@@ -15,6 +15,7 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
+import { hasHigherVisibleDialog } from './dialogLayering';
 import type { CodexView, SettlementView } from './viewModel';
 
 export interface SettlementOverlayHandlers {
@@ -362,35 +363,6 @@ export function mountSettlementOverlay(
     handlers?.onOpenCodex?.();
   };
 
-  function hasVisibleDialogAfterSelf(root: {
-    querySelectorAll?: (selector: string) => ArrayLike<Element>;
-  }): boolean {
-    if (typeof root.querySelectorAll !== 'function') {
-      return false;
-    }
-    const dialogs = root.querySelectorAll('[role="dialog"]');
-    let seenSelf = false;
-    for (let i = 0; i < dialogs.length; i += 1) {
-      const dlg = dialogs[i] as HTMLElement | undefined;
-      if (!dlg) {
-        continue;
-      }
-      if (dlg === card) {
-        seenSelf = true;
-        continue;
-      }
-      if (!seenSelf) {
-        continue;
-      }
-      const hiddenAncestor =
-        typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-      if (!dlg.hidden && hiddenAncestor === null) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) {
       return;
@@ -410,23 +382,10 @@ export function mountSettlementOverlay(
     if (event.key !== 'Tab' && event.code !== 'Tab') {
       return;
     }
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]') as HTMLElement | null;
-      if (activeDialog !== null && activeDialog !== card) {
-        const hiddenAncestor =
-          typeof activeDialog.closest === 'function' ? activeDialog.closest('[hidden]') : null;
-        if (!activeDialog.hidden && hiddenAncestor === null) {
-          return;
-        }
-      }
-    }
-    if (
-      hasVisibleDialogAfterSelf(container) ||
-      (typeof document !== 'undefined' && hasVisibleDialogAfterSelf(document))
-    ) {
+    if (hasHigherVisibleDialog(card, container)) {
       return;
     }
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     const focusables: HTMLButtonElement[] = [];
     if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
       focusables.push(baseCampBtn);
