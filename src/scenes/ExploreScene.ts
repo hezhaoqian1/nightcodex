@@ -16116,6 +16116,8 @@ export class ExploreScene extends Phaser.Scene {
           let lastAttackActorId: string | null = null;
           let exchangeBeat = 0;
           let bossUltExactUid: string | null = null;
+          const compactBossUltBindFail =
+            this.reducedStimulus && !this.reducedMotion && this.scratchBossUltSkillIds.size > 0;
           for (let eventIdx = 0; eventIdx < recentEvents.length; eventIdx += 1) {
             const battleEv = recentEvents[eventIdx];
             if (battleEv == null) continue;
@@ -16207,8 +16209,14 @@ export class ExploreScene extends Phaser.Scene {
             let motionDelayMs: number;
             if (battleEv.kind === 'bind_attempt') {
               motionDelayMs = 0;
-            } else if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
+            } else if (battleEv.kind === 'bind_success') {
               motionDelayMs = sawBindAttemptInStep ? (this.reducedMotion ? 160 : 440) : 0;
+            } else if (battleEv.kind === 'bind_fail_rage') {
+              motionDelayMs = sawBindAttemptInStep
+                ? this.reducedMotion || compactBossUltBindFail
+                  ? 160
+                  : 440
+                : 0;
             } else {
               motionDelayMs = Math.min(
                 800,
@@ -16357,10 +16365,10 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.targetId !== null &&
               this.scratchLastHitBeatByUid.get(battleEv.targetId) === exchangeBeat
             ) {
-              motionDelayMs = Math.min(
-                800,
-                Math.max(motionDelayMs, this.scratchLastHitDelayMsByUid.get(battleEv.targetId) ?? 0),
-              );
+              const lastHitDelayMs = this.scratchLastHitDelayMsByUid.get(battleEv.targetId);
+              if (lastHitDelayMs !== undefined) {
+                motionDelayMs = Math.min(800, lastHitDelayMs);
+              }
             }
 
             if (isDamageEvent && motionDelayMs > currentBeatMaxDelayMs) {
@@ -16384,18 +16392,12 @@ export class ExploreScene extends Phaser.Scene {
               bindSuccessDelayMs = motionDelayMs;
             }
             if (battleEv.targetId !== null && isDamageEvent) {
-              if (this.scratchLastHitBeatByUid.get(battleEv.targetId) !== exchangeBeat) {
-                this.scratchLastHitBeatByUid.set(battleEv.targetId, exchangeBeat);
-                this.scratchLastHitDelayMsByUid.set(battleEv.targetId, motionDelayMs);
-              } else {
-                this.scratchLastHitDelayMsByUid.set(
-                  battleEv.targetId,
-                  Math.max(
-                    this.scratchLastHitDelayMsByUid.get(battleEv.targetId) ?? 0,
-                    motionDelayMs,
-                  ),
-                );
-              }
+              this.scratchLastHitBeatByUid.set(battleEv.targetId, exchangeBeat);
+              const prevHitDelayMs = this.scratchLastHitDelayMsByUid.get(battleEv.targetId);
+              this.scratchLastHitDelayMsByUid.set(
+                battleEv.targetId,
+                prevHitDelayMs !== undefined ? Math.max(prevHitDelayMs, motionDelayMs) : motionDelayMs,
+              );
             }
 
             if (battleEv.sourceId !== null) {
@@ -16756,7 +16758,11 @@ export class ExploreScene extends Phaser.Scene {
             } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
               postBindDelayFloorMs = Math.min(
                 620,
-                motionDelayMs + (this.reducedMotion ? 100 : 160),
+                Math.max(
+                  postBindDelayFloorMs,
+                  motionDelayMs +
+                    (this.reducedMotion ? 100 : compactBossUltBindFail ? 120 : 160),
+                ),
               );
               hitLightBatchIdx = 0;
             }
@@ -16779,21 +16785,22 @@ export class ExploreScene extends Phaser.Scene {
                 : (this.scratchPrevPos.get(ev.uid) ??
                   this.scratchNextPos.get(ev.uid) ??
                   BATTLE_STAGE_SLOTS.foeFront);
-              const killerBeat = this.scratchLastHitBeatByUid.get(ev.uid) ?? 0;
-              const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
               const directHitDelayMs = this.scratchLastHitDelayMsByUid.get(ev.uid);
-              const isInterruptBacklashDefeat =
-                directHitDelayMs === undefined &&
-                lastEvents.some(
+              let defeatDelayMs: number;
+              if (directHitDelayMs !== undefined) {
+                defeatDelayMs = Math.min(800, directHitDelayMs + 35);
+              } else {
+                const killerBeat = this.scratchLastHitBeatByUid.get(ev.uid) ?? 0;
+                const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
+                const isInterruptBacklashDefeat = lastEvents.some(
                   (e) => e != null && e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
                 );
-              const baseHitDelayMs = isInterruptBacklashDefeat
-                ? maxStepMotionDelayMs
-                : (directHitDelayMs ?? 0);
-              const defeatDelayMs = Math.min(
-                800,
-                Math.max(beatDefeatDelayMs, baseHitDelayMs + 35),
-              );
+                const baseHitDelayMs = isInterruptBacklashDefeat ? maxStepMotionDelayMs : 0;
+                defeatDelayMs = Math.min(
+                  800,
+                  Math.max(beatDefeatDelayMs, baseHitDelayMs + 35),
+                );
+              }
               this.scratchDefeatDelayByUid.set(ev.uid, defeatDelayMs);
               if (defeatDelayMs > maxDefeatDelayMs) {
                 maxDefeatDelayMs = defeatDelayMs;
