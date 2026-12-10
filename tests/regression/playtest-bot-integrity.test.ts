@@ -8305,13 +8305,33 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         'relicSynergy=0&eliteTrial=0',
       );
 
-      // Find a deterministic default-9 seed with an Floor 1 eliteTrial node
+      // Find a deterministic default-9 seed with a live eliteTrial node (F1 across seeds 1..40,
+      // falling back to live F2 descent across seeds 1..40 if future floor-quota moves trials to F2+).
+      // Always asserts a real generated node exists so a total eliteTrial spawn regression fails loudly.
       let trialSeedState: RunState | null = null;
       for (let s = 1; s <= 40; s += 1) {
         const cand = createShadowRun(s, 5);
         if ((cand.dungeon.eliteTrials?.length ?? 0) > 0) {
           trialSeedState = cand;
           break;
+        }
+      }
+      if (trialSeedState === null) {
+        for (let s = 1; s <= 40; s += 1) {
+          const base = createShadowRun(s, 5);
+          const atStairs: RunState = {
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              playerPos: base.dungeon.stairsPos,
+              stairsUnlocked: true,
+            },
+          };
+          const f2 = stepShadow(atStairs, { type: 'interact' });
+          if (f2.floor === 2 && (f2.dungeon.eliteTrials?.length ?? 0) > 0) {
+            trialSeedState = { ...f2, floor: 1 };
+            break;
+          }
         }
       }
       expect(trialSeedState).not.toBeNull();
