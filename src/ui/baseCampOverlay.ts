@@ -61,6 +61,35 @@ const UNLOCK_DETAIL_MAX_CHARS = 18;
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
+interface FocusableLike {
+  focus?: (options?: FocusOptions) => void;
+  readonly isConnected?: boolean;
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
 
 const SQUAD_PORTRAIT_CSS_SIZE = 44;
 const ROSTER_PORTRAIT_CSS_SIZE = 48;
@@ -604,11 +633,13 @@ export function mountBaseCampOverlay(
   let availabilityFilter: AvailabilityFilter = 'all';
   let clanFilter: ClanFilter = 'all';
 
+  let lastHeaderSignature: string | null = null;
   let lastHarvestSignature: string | null = null;
   let lastHarvestBaseSignature: string | null = null;
   let lastSquadSignature: string | null = null;
   let lastLoadoutSignature: string | null = null;
   let lastRosterSignature: string | null = null;
+  let lastSyncedFilterKey = `${availabilityFilter}${SIG_FIELD}${clanFilter}`;
 
   const harvestCanvases: HTMLCanvasElement[] = [];
   const squadPortraitCache = new Map<string, SquadCanvasCacheEntry>();
@@ -1155,6 +1186,11 @@ export function mountBaseCampOverlay(
   // Filter Helpers
   // =========================================================================
   function syncFilterChipStates(): void {
+    const nextFilterKey = `${availabilityFilter}${SIG_FIELD}${clanFilter}`;
+    if (nextFilterKey === lastSyncedFilterKey) {
+      return;
+    }
+    lastSyncedFilterKey = nextFilterKey;
     for (const [val, btn] of availabilityButtons) {
       const active = val === availabilityFilter;
       toggleClass(btn, 'nc-filter-chip--active', active);
@@ -1226,14 +1262,28 @@ export function mountBaseCampOverlay(
     const nextBaseSig = computeHarvestBaseSignature(lastRun);
     const nextSig = computeHarvestSignature(lastRun, dpr);
     if (nextSig === null || nextBaseSig === null || lastRun === null) {
-      harvestSection.hidden = true;
+      if (
+        lastHarvestSignature === null &&
+        lastHarvestBaseSignature === null &&
+        harvestCards.length === 0 &&
+        unlockPills.length === 0 &&
+        pendingTimers.size === 0 &&
+        harvestSection.hidden
+      ) {
+        return;
+      }
+      if (!harvestSection.hidden) {
+        harvestSection.hidden = true;
+      }
       lastHarvestSignature = null;
       lastHarvestBaseSignature = null;
       clearHarvestDom();
       return;
     }
 
-    harvestSection.hidden = false;
+    if (harvestSection.hidden) {
+      harvestSection.hidden = false;
+    }
 
     if (nextSig === lastHarvestSignature) {
       if (instantReveal) {
@@ -2127,7 +2177,11 @@ export function mountBaseCampOverlay(
     return entry;
   }
 
-  function renderRoster(view: BaseCampView, isPreview: boolean): boolean {
+  function renderRoster(
+    view: BaseCampView,
+    isPreview: boolean,
+    deferScrollCue = false,
+  ): boolean {
     const dpr = getHiDpiRatio();
     const nextSig = computeRosterSignature(view, availabilityFilter, clanFilter, isPreview, dpr);
     if (nextSig === lastRosterSignature) {
@@ -2346,7 +2400,9 @@ export function mountBaseCampOverlay(
     }
 
     reconcileChildren(rosterGridEl, desiredNodes);
-    queueRosterScrollCue();
+    if (!deferScrollCue) {
+      queueRosterScrollCue();
+    }
     return true;
   }
 
@@ -2423,7 +2479,7 @@ export function mountBaseCampOverlay(
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        shell.focus?.();
+        focusElementSafely(shell);
         return;
       }
       const first = focusables[0]!;
@@ -2436,7 +2492,7 @@ export function mountBaseCampOverlay(
           event.preventDefault?.();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus?.();
+          focusElementSafely(last);
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -2445,7 +2501,7 @@ export function mountBaseCampOverlay(
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus?.();
+        focusElementSafely(first);
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -2526,12 +2582,33 @@ export function mountBaseCampOverlay(
     }
     const wasOpen = openState;
     if (view === null) {
+      if (
+        !wasOpen &&
+        currentView === null &&
+        availabilityFilter === 'all' &&
+        clanFilter === 'all' &&
+        lastHeaderSignature === null &&
+        lastHarvestSignature === null &&
+        lastSquadSignature === null &&
+        lastLoadoutSignature === null &&
+        lastRosterSignature === null &&
+        pendingTimers.size === 0 &&
+        rosterScrollRafId === null &&
+        !rosterScrollListenerAttached &&
+        !lastRosterHasMoreBelow &&
+        backdrop.hidden
+      ) {
+        return;
+      }
       openState = false;
       currentView = null;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       availabilityFilter = 'all';
       clanFilter = 'all';
       syncFilterChipStates();
+      lastHeaderSignature = null;
       lastHarvestSignature = null;
       lastHarvestBaseSignature = null;
       lastSquadSignature = null;
@@ -2544,7 +2621,9 @@ export function mountBaseCampOverlay(
       clearElementChildren(squadSlotsEl);
       clearLoadoutRelicRefs();
       clearElementChildren(loadoutSectionEl);
-      loadoutSectionEl.hidden = true;
+      if (!loadoutSectionEl.hidden) {
+        loadoutSectionEl.hidden = true;
+      }
       clearRosterCardCache();
       clearElementChildren(rosterGridEl);
       cancelRosterScrollRaf();
@@ -2560,45 +2639,56 @@ export function mountBaseCampOverlay(
     openState = true;
     currentView = view;
     currentIsPreview = isPreview;
-    backdrop.hidden = false;
     attachRosterScrollListener();
 
-    // Header stats & resonance meter
+    // Header stats & resonance meter (signature-gated to avoid redundant DOM writes on unchanged updates)
     const runsAttempted = safeInt(view.runsAttempted, 0);
     const runsCompleted = safeInt(view.runsCompleted, 0);
     const bestFloor = safeInt(view.bestFloor, 0);
-    careerPillEl.textContent = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
-
     const boundCount = safeInt(view.codexBoundCount, 0);
     const totalSpecies = Math.max(1, safeInt(view.codexTotalSpecies, 1));
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
     const bonusStr = formatBonusPct(view.globalBonusPct);
-    resonanceTextEl.textContent = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
-    resonanceTextEl.title = view.globalBonusSummary;
-    const completionRatio = Math.max(0, Math.min(1, completionPct / 100));
-    resonanceTrack.setAttribute('aria-valuenow', String(completionPct));
-    if (resonanceFill.style) {
-      resonanceFill.style.transform = `scaleX(${completionRatio})`;
-    }
-
     const hasChronicle = handlers?.onOpenChronicle !== undefined;
-    chronicleBtn.hidden = !hasChronicle;
-    chronicleBtn.disabled = !hasChronicle;
-    codexBtn.hidden = handlers?.onOpenCodex === undefined;
-
-    // Embark & reset CTA states
+    const codexHidden = handlers?.onOpenCodex === undefined;
     const hasSquad = view.selectedStarterIds.length > 0;
-    startBtn.disabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
-    startBtn.textContent = isPreview
-      ? '预览模式 · 出征阵容展示'
-      : hasSquad
-        ? '[Enter] 提灯出征 · 第 1 层'
-        : '请先编入至少 1 只夜兽';
-    resetBtn.disabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+    const startDisabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
+    const resetDisabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+    const safeUnlockedCount = safeInt(view.unlockedCount, 0);
+    const safeLockedCount = safeInt(view.lockedCount, 0);
+    const headerSignature =
+      `${runsAttempted}${SIG_FIELD}${runsCompleted}${SIG_FIELD}${bestFloor}` +
+      `${SIG_FIELD}${boundCount}${SIG_FIELD}${totalSpecies}${SIG_FIELD}${bonusStr}${SIG_FIELD}${view.globalBonusSummary}` +
+      `${SIG_FIELD}${hasChronicle ? '1' : '0'}${SIG_FIELD}${codexHidden ? '1' : '0'}` +
+      `${SIG_FIELD}${hasSquad ? '1' : '0'}${SIG_FIELD}${startDisabled ? '1' : '0'}${SIG_FIELD}${resetDisabled ? '1' : '0'}` +
+      `${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeUnlockedCount}${SIG_FIELD}${safeLockedCount}${SIG_FIELD}${view.starters.length}`;
 
-    // Roster summary & availability tab counts
-    rosterSummaryEl.textContent = `已解锁 ${safeInt(view.unlockedCount, 0)}/${view.starters.length} · 未解锁 ${safeInt(view.lockedCount, 0)}`;
-    updateAvailabilityCounts(view);
+    if (headerSignature !== lastHeaderSignature) {
+      lastHeaderSignature = headerSignature;
+      careerPillEl.textContent = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
+      resonanceTextEl.textContent = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
+      resonanceTextEl.title = view.globalBonusSummary;
+      const completionRatio = Math.max(0, Math.min(1, completionPct / 100));
+      resonanceTrack.setAttribute('aria-valuenow', String(completionPct));
+      if (resonanceFill.style) {
+        resonanceFill.style.transform = `scaleX(${completionRatio})`;
+      }
+
+      chronicleBtn.hidden = !hasChronicle;
+      chronicleBtn.disabled = !hasChronicle;
+      codexBtn.hidden = codexHidden;
+
+      startBtn.disabled = startDisabled;
+      startBtn.textContent = isPreview
+        ? '预览模式 · 出征阵容展示'
+        : hasSquad
+          ? '[Enter] 提灯出征 · 第 1 层'
+          : '请先编入至少 1 只夜兽';
+      resetBtn.disabled = resetDisabled;
+
+      rosterSummaryEl.textContent = `已解锁 ${safeUnlockedCount}/${view.starters.length} · 未解锁 ${safeLockedCount}`;
+      updateAvailabilityCounts(view);
+    }
     syncFilterChipStates();
 
     // Capture focused control identity before DOM reconciliation so keyboard focus never drops to body (R39 P2-10)
@@ -2609,7 +2699,7 @@ export function mountBaseCampOverlay(
       | { readonly kind: 'relic'; readonly relicId: string };
     let prevFocusKey: FocusKey | null = null;
     if (wasOpen && typeof document !== 'undefined') {
-      const active = document.activeElement as HTMLElement | null;
+      const active = (document.activeElement ?? null) as HTMLElement | null;
       if (active !== null && shell.contains(active)) {
         const ds = active.dataset;
         if (ds?.difficultyId !== undefined) {
@@ -2632,19 +2722,26 @@ export function mountBaseCampOverlay(
     if (loadoutRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen) {
       loadoutRelicScrollHintDirty = true;
     }
-    const rosterRendered = renderRoster(view, isPreview);
-    if (!rosterRendered && (loadoutRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen)) {
+    const rosterRendered = renderRoster(view, isPreview, true);
+
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
+
+    if (rosterRendered) {
+      queueRosterScrollCue(false);
+    } else if (loadoutRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen) {
       queueRosterScrollCue(true);
     }
 
     if (!wasOpen && openState) {
       if (!startBtn.disabled) {
-        startBtn.focus?.();
+        focusElementSafely(startBtn);
       } else {
-        shell.focus?.();
+        focusElementSafely(shell);
       }
     } else if (prevFocusKey !== null && typeof document !== 'undefined') {
-      const curActive = document.activeElement as HTMLElement | null;
+      const curActive = (document.activeElement ?? null) as HTMLElement | null;
       const focusLost =
         curActive === null || !curActive.isConnected || !shell.contains(curActive);
       if (focusLost && typeof shell.querySelectorAll === 'function') {
@@ -2669,11 +2766,11 @@ export function mountBaseCampOverlay(
           );
         });
         if (targetBtn) {
-          targetBtn.focus?.();
+          focusElementSafely(targetBtn);
         } else if (!startBtn.disabled) {
-          startBtn.focus?.();
+          focusElementSafely(startBtn);
         } else {
-          shell.focus?.();
+          focusElementSafely(shell);
         }
       }
     }
@@ -2690,6 +2787,7 @@ export function mountBaseCampOverlay(
     destroyed = true;
     openState = false;
     currentView = null;
+    lastHeaderSignature = null;
     if (
       hasWindowListeners &&
       typeof window !== 'undefined' &&

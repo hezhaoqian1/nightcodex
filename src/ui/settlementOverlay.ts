@@ -48,6 +48,35 @@ const UNLOCK_BANNER_POST_FLIP_DELAY_MS = 180;
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
+interface FocusableLike {
+  focus?: (options?: FocusOptions) => void;
+  readonly isConnected?: boolean;
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
 
 function resolveSafeClanId(clan: unknown): ClanId | null {
   return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, clan)
@@ -404,7 +433,7 @@ export function mountSettlementOverlay(
       event.preventDefault?.();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      card.focus?.();
+      focusElementSafely(card);
       return;
     }
     const first = focusables[0]!;
@@ -416,7 +445,7 @@ export function mountSettlementOverlay(
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        last.focus?.();
+        focusElementSafely(last);
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -425,7 +454,7 @@ export function mountSettlementOverlay(
       event.preventDefault?.();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      first.focus?.();
+      focusElementSafely(first);
     } else {
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -524,8 +553,20 @@ export function mountSettlementOverlay(
     }
     const wasOpen = openState;
     if (settlement === null) {
+      if (
+        !wasOpen &&
+        lastRenderSignature === null &&
+        lastBoundSignature === null &&
+        revealTimers.length === 0 &&
+        boundCanvases.length === 0 &&
+        backdrop.hidden
+      ) {
+        return;
+      }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       lastRenderSignature = null;
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
@@ -534,7 +575,6 @@ export function mountSettlementOverlay(
     }
 
     openState = true;
-    backdrop.hidden = false;
 
     const isVictory = settlement.outcome === 'victory';
     const floorReached = safeInt(settlement.floorReached, 1);
@@ -633,6 +673,9 @@ export function mountSettlementOverlay(
     signature += `${SIG_GROUP}${boundSignature}`;
 
     if (signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
       return;
     }
     lastRenderSignature = signature;
@@ -980,15 +1023,19 @@ export function mountSettlementOverlay(
     setClass(codexBtn, 'nc-btn--amber', codexIsPromoted);
     setClass(codexBtn, 'nc-settlement-cta--secondary', !codexIsPromoted);
 
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
+
     if (!wasOpen && openState) {
       if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
-        baseCampBtn.focus?.();
+        focusElementSafely(baseCampBtn);
       } else if (!restartBtn.disabled) {
-        restartBtn.focus?.();
+        focusElementSafely(restartBtn);
       } else if (!codexBtn.hidden) {
-        codexBtn.focus?.();
+        focusElementSafely(codexBtn);
       } else {
-        card.focus?.();
+        focusElementSafely(card);
       }
     }
   }
