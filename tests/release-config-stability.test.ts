@@ -32,6 +32,7 @@ interface PackageJsonShape {
 }
 
 interface LockfilePackageEntry {
+  readonly name?: string;
   readonly version?: string;
   readonly dependencies?: Readonly<Record<string, string>>;
   readonly devDependencies?: Readonly<Record<string, string>>;
@@ -39,6 +40,8 @@ interface LockfilePackageEntry {
 }
 
 interface PackageLockShape {
+  readonly name: string;
+  readonly version: string;
   readonly lockfileVersion: number;
   readonly packages: Readonly<Record<string, LockfilePackageEntry>>;
 }
@@ -366,6 +369,10 @@ describe('Package manifest and lockfile invariants', () => {
 
     const rootEntry = packageLock.packages[''];
     expect(rootEntry).toBeDefined();
+    expect(packageLock.name).toBe(packageJson.name);
+    expect(packageLock.version).toBe(packageJson.version);
+    expect(rootEntry?.name).toBe(packageJson.name);
+    expect(rootEntry?.version).toBe(packageJson.version);
     expect(rootEntry?.dependencies).toEqual(packageJson.dependencies);
     expect(rootEntry?.devDependencies).toEqual(packageJson.devDependencies);
 

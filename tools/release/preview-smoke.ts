@@ -386,27 +386,63 @@ function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
   const missingSegments: string[] = [];
   let cursor = resolved;
   for (;;) {
+    let ancestorStat: fs.Stats | null = null;
     try {
-      const stat = fs.lstatSync(cursor);
-      const realAncestor = safeRealpath(cursor);
-      if (stat.isSymbolicLink() && realAncestor === cursor) {
-        throw new Error(`Unresolvable symbolic link ancestor "${cursor}".`);
-      }
-      return missingSegments.length > 0
-        ? path.join(realAncestor, ...missingSegments.reverse())
-        : realAncestor;
+      ancestorStat = fs.lstatSync(cursor);
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOTDIR') {
+        throw new Error(
+          `Existing ancestor of "${inputPath}" is not a directory.`,
+        );
+      }
       if (code !== 'ENOENT') {
         throw err;
       }
-      const parent = path.dirname(cursor);
-      if (parent === cursor) {
-        return resolved;
-      }
-      missingSegments.push(path.basename(cursor));
-      cursor = parent;
     }
+
+    if (ancestorStat !== null) {
+      let realAncestor: string;
+      try {
+        realAncestor = resolveStrictRealpath(cursor);
+      } catch (err: unknown) {
+        if (ancestorStat.isSymbolicLink()) {
+          throw new Error(
+            `Unresolvable symbolic link ancestor "${cursor}" of "${inputPath}".`,
+          );
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Unable to resolve canonical path for ancestor "${cursor}" of "${inputPath}": ${msg}`,
+        );
+      }
+
+      if (missingSegments.length > 0) {
+        let realStat: fs.Stats;
+        try {
+          realStat = fs.statSync(realAncestor);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Unable to inspect resolved ancestor "${cursor}" of "${inputPath}": ${msg}`,
+          );
+        }
+        if (!realStat.isDirectory()) {
+          throw new Error(
+            `Existing ancestor "${realAncestor}" of "${inputPath}" is not a directory.`,
+          );
+        }
+        return path.join(realAncestor, ...missingSegments.reverse());
+      }
+      return realAncestor;
+    }
+
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return resolved;
+    }
+    missingSegments.push(path.basename(cursor));
+    cursor = parent;
   }
 }
 
@@ -2608,8 +2644,20 @@ export async function runPreviewSmoke(
         `Invalid screenshotsDir "${resolvedScreenshotsDir}": path already exists and is not a regular directory.`,
       );
     }
-    const canonicalDistDir = resolveCanonicalThroughExistingAncestor(distDir);
-    const canonicalScreenshotsDir = resolveCanonicalThroughExistingAncestor(resolvedScreenshotsDir);
+    let canonicalScreenshotsDir: string;
+    try {
+      canonicalScreenshotsDir = resolveCanonicalThroughExistingAncestor(resolvedScreenshotsDir);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Invalid screenshotsDir "${resolvedScreenshotsDir}": ${msg}`);
+    }
+    let canonicalDistDir: string;
+    try {
+      canonicalDistDir = resolveCanonicalThroughExistingAncestor(distDir);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Invalid distDir "${distDir}": ${msg}`);
+    }
     if (isSameOrSubpath(canonicalDistDir, canonicalScreenshotsDir)) {
       throw new Error(
         `Invalid screenshotsDir "${resolvedScreenshotsDir}": refusing to write screenshots inside distDir "${distDir}".`,
@@ -2645,14 +2693,31 @@ export async function runPreviewSmoke(
     );
   }
 
+  let distDirStat: fs.Stats | null = null;
+  try {
+    distDirStat = fs.lstatSync(options.distDir);
+  } catch {
+    distDirStat = null;
+  }
+  if (distDirStat === null) {
+    throw new Error(
+      `Missing production bundle entry "${path.join(options.distDir, 'index.html')}". Run "npm run build:release" before running preview smoke.`,
+    );
+  }
+  if (distDirStat.isSymbolicLink() || !distDirStat.isDirectory()) {
+    throw new Error(
+      `Invalid distDir "${options.distDir}": must be a regular directory (symlinks are forbidden).`,
+    );
+  }
+
   const distIndexPath = path.join(options.distDir, 'index.html');
   let indexStat: fs.Stats | null = null;
   try {
-    indexStat = fs.statSync(distIndexPath);
+    indexStat = fs.lstatSync(distIndexPath);
   } catch {
     indexStat = null;
   }
-  if (indexStat === null || !indexStat.isFile()) {
+  if (indexStat === null || indexStat.isSymbolicLink() || !indexStat.isFile()) {
     throw new Error(
       `Missing production bundle entry "${distIndexPath}". Run "npm run build:release" before running preview smoke.`,
     );

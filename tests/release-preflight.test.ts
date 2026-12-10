@@ -791,4 +791,30 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
     expect(payload.error).toMatch(/mutually exclusive/i);
     expect(payload.errors).toEqual([payload.error]);
   });
+
+  it('Cross-Commit Audit P1 #2: auditDistExternalUrls uses HTML5 scanner to catch quoted-attribute shadowing bypasses and avoid data-src false positives', () => {
+    const tmpDist = makeTempDir('nightcodex-dist-url-html5-');
+    try {
+      // 1. Benign data-src="//marker" & inline script string must NOT false-positive
+      fs.writeFileSync(
+        path.join(tmpDist, 'index.html'),
+        '<!doctype html><html><head></head><body><div data-src="//local-marker"></div><script>const s = \'data="//ok"\';</script></body></html>\n',
+        'utf8',
+      );
+      const benignRes = auditDistExternalUrls(tmpDist);
+      expect(benignRes.ok, benignRes.violations.join('\n')).toBe(true);
+
+      // 2. Quoted-attribute shadowing bypass MUST be caught
+      fs.writeFileSync(
+        path.join(tmpDist, 'index.html'),
+        '<!doctype html><html><head></head><body><img data-x="src=\'" src="//cdn.evil/beacon.png" data-y="\'"></body></html>\n',
+        'utf8',
+      );
+      const bypassRes = auditDistExternalUrls(tmpDist);
+      expect(bypassRes.ok).toBe(false);
+      expect(bypassRes.violations.some((v) => v.includes('//cdn.evil/beacon.png'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
 });

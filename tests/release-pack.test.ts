@@ -1480,4 +1480,103 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Cross-Commit Audit P1 #1 & P1 #3: accepts valid transitive split-chunk CSS and enforces build.ts HTML5 <link>/modulepreload/root-assets parity in pack & verify', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-xcommit-');
+    try {
+      // P1 #1: index.html entry omits direct css[] while statically imported chunk _ui-hud declares css[]
+      const transitiveEntries = createSyntheticReleaseFiles({
+        viteManifestMutator: (vm) => {
+          const origEntry = vm['index.html'] as Record<string, unknown>;
+          const { css: _omitted, ...entryWithoutCss } = origEntry;
+          const origUiHud = vm['_ui-hud'] as Record<string, unknown>;
+          return {
+            ...vm,
+            'index.html': entryWithoutCss,
+            '_ui-hud': { ...origUiHud, css: ['assets/index-CCC11111.css'] },
+          };
+        },
+      });
+      const transDist = path.join(tmpRoot, 'trans-dist');
+      const transOut = path.join(tmpRoot, 'trans-out');
+      writeEntriesToDir(transDist, transitiveEntries);
+      const packed = packReleaseArchive({ distDir: transDist, outDir: transOut, repoRoot: REPO_ROOT });
+      expect(packed.ok).toBe(true);
+      const verified = verifyReleaseArchive({ archivePath: packed.archivePath });
+      expect(verified.ok, verified.errors.join('\n')).toBe(true);
+
+      // P1 #1 negative: whitespace-only css: ['   '] with no transitive CSS must FAIL closed
+      const emptyCssGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          viteManifestMutator: (vm) => ({
+            ...vm,
+            'index.html': { ...(vm['index.html'] as Record<string, unknown>), css: ['   '] },
+          }),
+        }),
+      );
+      const emptyCssRes = verifyReleaseArchive(writeArchiveWithSha256(tmpRoot, 'empty-css.tar.gz', emptyCssGz));
+      expect(emptyCssRes.ok).toBe(false);
+      expect(emptyCssRes.errors.some((e) => /at least 1 CSS file/i.test(e))).toBe(true);
+
+      // P1 #3 positive: uppercase DATA: on pure icon link is valid
+      const upperDataIconGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          htmlContent: [
+            '<!doctype html><html><head>',
+            '<link rel="icon" href="DATA:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">',
+            '<link rel="stylesheet" href="./assets/index-CCC11111.css">',
+            '<script type="module" src="./assets/index-AAA11111.js"></script>',
+            '</head><body></body></html>',
+          ].join('\n'),
+        }),
+      );
+      const upperDataRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'upper-data.tar.gz', upperDataIconGz),
+      );
+      expect(upperDataRes.ok, upperDataRes.errors.join('\n')).toBe(true);
+
+      // P1 #3 negatives: rel="shortcut" data:, NBSP rel="icon\u00a0" data:, NBSP rel="stylesheet\u00a0",
+      // empty stylesheet href="", modulepreload of entry script or unimported chunk, root-absolute /assets/ on <img>
+      const p13Cases: ReadonlyArray<{ readonly id: string; readonly html: string; readonly re: RegExp }> = [
+        {
+          id: 'shortcut-data',
+          html: '<!doctype html><html><head><link rel="shortcut" href="data:text/html,evil"><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body></body></html>',
+          re: /data: URI on non-icon/i,
+        },
+        {
+          id: 'nbsp-icon-data',
+          html: '<!doctype html><html><head><link rel="icon\u00a0" href="data:text/html,evil"><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body></body></html>',
+          re: /data: URI on non-icon/i,
+        },
+        {
+          id: 'nbsp-stylesheet',
+          html: '<!doctype html><html><head><link rel="stylesheet\u00a0" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body></body></html>',
+          re: /stylesheet/i,
+        },
+        {
+          id: 'empty-href',
+          html: '<!doctype html><html><head><link rel="stylesheet" href=""><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body></body></html>',
+          re: /<link href> must start with "\.\/assets\/"/i,
+        },
+        {
+          id: 'preload-entry-self',
+          html: '<!doctype html><html><head><link rel="modulepreload" href="./assets/index-AAA11111.js"><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body></body></html>',
+          re: /modulepreload/i,
+        },
+        {
+          id: 'img-root-assets',
+          html: '<!doctype html><html><head><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body><img src="/assets/logo.png"></body></html>',
+          re: /\/assets\/logo\.png/,
+        },
+      ];
+      for (const tc of p13Cases) {
+        const gz = buildDeterministicTarGz(createSyntheticReleaseFiles({ htmlContent: tc.html }));
+        const res = verifyReleaseArchive(writeArchiveWithSha256(tmpRoot, `p13-${tc.id}.tar.gz`, gz));
+        expect(res.ok, `case ${tc.id} should fail`).toBe(false);
+        expect(res.errors.some((e) => tc.re.test(e)), `case ${tc.id}: ${res.errors.join('; ')}`).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -3025,27 +3025,67 @@ function isMainModule(): boolean {
 }
 
 async function runCli(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  const wantsJson = rawArgs.includes('--json');
+  const abortController = new AbortController();
+  let receivedSignal: NodeJS.Signals | null = null;
+  const onSigInt = (): void => {
+    receivedSignal = 'SIGINT';
+    abortController.abort();
+  };
+  const onSigTerm = (): void => {
+    receivedSignal = 'SIGTERM';
+    abortController.abort();
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+
   try {
-    const options = parseBuildCliArgs(process.argv.slice(2), REPO_ROOT);
+    const options = parseBuildCliArgs(rawArgs, REPO_ROOT);
     if (options.help) {
       process.stdout.write(`${formatUsage()}\n`);
       return;
     }
 
-    const report = await runReleaseBuild(options, REPO_ROOT);
+    const report = await runReleaseBuild(options, REPO_ROOT, abortController.signal);
     if (options.json) {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     } else {
       process.stdout.write(`${formatHumanReport(report)}\n`);
     }
 
-    if (!report.ok) {
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else if (!report.ok) {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`Error: ${message}\n`);
-    process.exitCode = 1;
+    if (wantsJson) {
+      const errorPayload: Record<string, unknown> = {
+        ok: false,
+        error: message,
+        errors: [message],
+      };
+      if (receivedSignal !== null) {
+        errorPayload['signal'] = receivedSignal;
+      }
+      process.stdout.write(`${JSON.stringify(errorPayload, null, 2)}\n`);
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else {
+      process.exitCode = 1;
+    }
+  } finally {
+    process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
   }
 }
 

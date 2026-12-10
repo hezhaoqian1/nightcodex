@@ -1237,6 +1237,19 @@ function isAllowlistedArchiveUrl(relPosixPath: string, normalizedUrl: string): b
   return false;
 }
 
+function toAsciiLower(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    out += code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : input[i]!;
+  }
+  return out;
+}
+
+function splitHtmlAsciiWhitespace(input: string): string[] {
+  return input.split(/[\t\n\f\r ]+/).filter((t) => t.length > 0);
+}
+
 interface ArchivedEntrySets {
   readonly expectedEntryScripts: ReadonlySet<string>;
   readonly expectedEntryCss: ReadonlySet<string>;
@@ -1272,7 +1285,7 @@ function verifyArchivedReleaseIntegrity(
 
   const expectedEntryScripts = new Set<string>();
   const expectedEntryCss = new Set<string>();
-  const manifestChunkFiles = new Set<string>();
+  const allowedPreloadFiles = new Set<string>();
 
   if (viteManifestObj !== null) {
     const htmlEntry = hasOwn(viteManifestObj, 'index.html') ? viteManifestObj['index.html'] : undefined;
@@ -1287,30 +1300,32 @@ function verifyArchivedReleaseIntegrity(
       } else {
         errors.push('Archived .vite/manifest.json "index.html" entry missing valid "file".');
       }
-      if (Array.isArray(htmlEntry['css']) && htmlEntry['css'].length > 0) {
+      if (Array.isArray(htmlEntry['css'])) {
         for (const cssItem of htmlEntry['css']) {
           if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
             expectedEntryCss.add(normalizeLeadingDotSlash(cssItem));
           }
         }
-      } else {
-        errors.push('Archived .vite/manifest.json "index.html" entry must declare at least 1 CSS file.');
       }
 
-      // Collect transitive static import CSS as well.
+      // Collect transitive static import CSS & allowed modulepreload chunks in O(N) via index cursor.
       const visited = new Set<string>(['index.html']);
       const queue: string[] = Array.isArray(htmlEntry['imports'])
-        ? htmlEntry['imports'].filter((k): k is string => typeof k === 'string')
+        ? htmlEntry['imports'].filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
         : [];
-      while (queue.length > 0) {
-        const key = queue.shift()!;
-        if (visited.has(key)) {
+      for (let queueHead = 0; queueHead < queue.length; queueHead += 1) {
+        const key = queue[queueHead];
+        if (key === undefined || visited.has(key)) {
           continue;
         }
         visited.add(key);
         const chunk = hasOwn(viteManifestObj, key) ? viteManifestObj[key] : undefined;
         if (!isPlainObject(chunk)) {
           continue;
+        }
+        const impFile = chunk['file'];
+        if (typeof impFile === 'string' && impFile.trim().length > 0) {
+          allowedPreloadFiles.add(normalizeLeadingDotSlash(impFile));
         }
         if (Array.isArray(chunk['css'])) {
           for (const cssItem of chunk['css']) {
@@ -1321,11 +1336,17 @@ function verifyArchivedReleaseIntegrity(
         }
         if (Array.isArray(chunk['imports'])) {
           for (const nextKey of chunk['imports']) {
-            if (typeof nextKey === 'string' && !visited.has(nextKey)) {
+            if (typeof nextKey === 'string' && nextKey.trim().length > 0 && !visited.has(nextKey)) {
               queue.push(nextKey);
             }
           }
         }
+      }
+
+      if (expectedEntryCss.size < 1) {
+        errors.push(
+          'Archived .vite/manifest.json "index.html" entry must declare at least 1 CSS file (directly or via statically imported chunks).',
+        );
       }
     }
 
@@ -1339,7 +1360,6 @@ function verifyArchivedReleaseIntegrity(
         errors.push(`Archived .vite/manifest.json entry "${chunkKey}" missing valid "file".`);
       } else {
         const normChunkFile = normalizeLeadingDotSlash(chunkFile);
-        manifestChunkFiles.add(normChunkFile);
         if (!byPath.has(normChunkFile)) {
           errors.push(`Archived .vite/manifest.json[${chunkKey}].file "${chunkFile}" is missing from archive.`);
         }
@@ -1389,10 +1409,14 @@ function verifyArchivedReleaseIntegrity(
     const htmlScripts = new Set<string>();
     const htmlStylesheets = new Set<string>();
     const htmlModulePreloads = new Set<string>();
+    const seenForbiddenTags = new Set<string>();
 
     for (const tag of tags) {
       if (FORBIDDEN_RELEASE_HTML_TAGS.has(tag.tagName)) {
-        errors.push(`Archived index.html must not contain forbidden <${tag.tagName}> tag.`);
+        if (!seenForbiddenTags.has(tag.tagName)) {
+          seenForbiddenTags.add(tag.tagName);
+          errors.push(`Archived index.html must not contain forbidden <${tag.tagName}> tag.`);
+        }
         continue;
       }
       if (tag.tagName === 'script') {
@@ -1417,9 +1441,10 @@ function verifyArchivedReleaseIntegrity(
         continue;
       }
       if (tag.tagName === 'link') {
+        // HTML5 §2.3.2: rel tokens split strictly on ASCII whitespace (never Unicode NBSP \u00A0).
         const relValues = tag.attrEntries
           .filter((a) => a.name === 'rel')
-          .map((a) => a.value.trim().toLowerCase());
+          .map((a) => toAsciiLower(a.value));
         const hrefValues = tag.attrEntries.filter((a) => a.name === 'href').map((a) => a.value.trim());
         if (relValues.length > 1) {
           errors.push('Archived index.html contains duplicate rel attribute on <link>.');
@@ -1433,14 +1458,13 @@ function verifyArchivedReleaseIntegrity(
           }
         }
         const relRaw = relValues[0] ?? '';
-        const relTokens = relRaw.split(/\s+/).filter((t) => t.length > 0);
+        const relTokens = splitHtmlAsciiWhitespace(relRaw);
         const isPureIcon =
           relValues.length === 1 &&
-          relTokens.length > 0 &&
+          relTokens.includes('icon') &&
           relTokens.every((t) => t === 'icon' || t === 'shortcut');
         for (const href of hrefValues) {
-          if (href.length === 0) continue;
-          if (href.startsWith('data:')) {
+          if (/^data:/i.test(href)) {
             if (!isPureIcon) {
               errors.push(`Archived index.html forbids data: URI on non-icon <link rel="${relRaw}">.`);
             }
@@ -1466,6 +1490,20 @@ function verifyArchivedReleaseIntegrity(
             }
             htmlModulePreloads.add(norm);
           }
+        }
+        continue;
+      }
+
+      // Reject root-absolute /assets/ references on any other HTML element (e.g., <img src="/assets/...">).
+      for (const attr of tag.attrEntries) {
+        if (attr.name !== 'src' && attr.name !== 'href') {
+          continue;
+        }
+        const val = attr.value.trim();
+        if (/^\/assets\//i.test(val)) {
+          errors.push(
+            `Archived index.html <${tag.tagName} ${attr.name}> must not use root-absolute "/assets/" path: "${val}".`,
+          );
         }
       }
     }
@@ -1497,8 +1535,8 @@ function verifyArchivedReleaseIntegrity(
         }
       }
       for (const preload of htmlModulePreloads) {
-        if (!manifestChunkFiles.has(preload)) {
-          errors.push(`Archived index.html modulepreload "${preload}" is not declared in .vite/manifest.json.`);
+        if (!allowedPreloadFiles.has(preload)) {
+          errors.push(`Archived index.html modulepreload "${preload}" is not declared in .vite/manifest.json "index.html" imports.`);
         }
       }
     }

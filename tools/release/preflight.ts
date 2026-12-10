@@ -8,6 +8,7 @@ import {
   assertSafeOutDir,
   compareAscii,
   runReleaseBuild,
+  scanHtmlStartTags,
   type ReleaseBuildReport,
 } from './build';
 
@@ -202,8 +203,14 @@ const BANNED_DIRECTIVE_PATTERNS: readonly { readonly label: string; readonly reg
 const DEEP_SIM_SUBPATH_RE = /(?:^|\/)sim\/(.+)$/i;
 const EXTERNAL_URL_RE =
   /(?:https?|wss?):\/\/(?:(?!%(?:22|27|20|3[ce]))[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-])+/gi;
-const HTML_URL_ATTR_RE =
-  /\b(src|href|srcset|poster|action|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
+  'src',
+  'href',
+  'srcset',
+  'poster',
+  'action',
+  'data',
+]);
 const CSS_PROTO_REL_URL_RE = /url\(\s*(?:['"]\s*)?(\/\/[^)'"\s]+)/gi;
 const CSS_PROTO_REL_IMPORT_RE = /@import(?:\s+url\(\s*|\s*)['"]\s*(\/\/[^'"]+)/gi;
 
@@ -917,25 +924,33 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
     }
 
     if (lowerRel.endsWith('.html')) {
-      for (const match of content.matchAll(HTML_URL_ATTR_RE)) {
-        const attrName = (match[1] ?? '').toLowerCase();
-        const rawVal = (match[2] ?? match[3] ?? match[4] ?? '').trim();
-        if (rawVal.length === 0) {
-          continue;
-        }
-        if (attrName === 'srcset') {
-          for (const candidateEntry of rawVal.split(',')) {
-            const urlToken = candidateEntry.trim().split(/\s+/)[0] ?? '';
-            if (urlToken.startsWith('//') && !seenInFile.has(urlToken)) {
-              seenInFile.add(urlToken);
-              violations.push(
-                `${relPosix}: disallowed protocol-relative external reference "${urlToken}"`,
-              );
-            }
+      const scannedHtml = scanHtmlStartTags(content);
+      for (const syntaxErr of scannedHtml.syntaxErrors) {
+        violations.push(`${relPosix}: ${syntaxErr}`);
+      }
+      for (const tag of scannedHtml.tags) {
+        for (const attr of tag.attrEntries) {
+          if (!HTML_URL_ATTR_NAMES.has(attr.name)) {
+            continue;
           }
-        } else if (rawVal.startsWith('//') && !seenInFile.has(rawVal)) {
-          seenInFile.add(rawVal);
-          violations.push(`${relPosix}: disallowed protocol-relative external reference "${rawVal}"`);
+          const rawVal = attr.value.trim();
+          if (rawVal.length === 0) {
+            continue;
+          }
+          if (attr.name === 'srcset') {
+            for (const candidateEntry of rawVal.split(',')) {
+              const urlToken = candidateEntry.trim().split(/\s+/)[0] ?? '';
+              if (urlToken.startsWith('//') && !seenInFile.has(urlToken)) {
+                seenInFile.add(urlToken);
+                violations.push(
+                  `${relPosix}: disallowed protocol-relative external reference "${urlToken}"`,
+                );
+              }
+            }
+          } else if (rawVal.startsWith('//') && !seenInFile.has(rawVal)) {
+            seenInFile.add(rawVal);
+            violations.push(`${relPosix}: disallowed protocol-relative external reference "${rawVal}"`);
+          }
         }
       }
       recordCssProtocolRelativeUrls(content, relPosix, seenInFile, violations);

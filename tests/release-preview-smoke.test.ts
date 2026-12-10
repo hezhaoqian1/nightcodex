@@ -1704,4 +1704,88 @@ describe('Deep Audit Commit 7 regressions (P1 #3b, P1 #7, P2 #8, P2 #9, P2 #10)'
       fs.rmSync(sandbox, { recursive: true, force: true });
     }
   });
+
+  it('Cross-Commit Audit P2 #4: runPreviewSmoke fails fast before launching Chrome on regular-file or dangling-symlink screenshotsDir ancestor and symlinked distDir', async () => {
+    const sandbox = makeTempDir('nightcodex-xcommit-p24-');
+    const distDir = path.join(sandbox, 'dist');
+    const blockerFile = path.join(sandbox, 'blocker.txt');
+    const distLink = path.join(sandbox, 'dist-link');
+    const danglingLink = path.join(sandbox, 'dangling-link');
+    try {
+      writeSyntheticDistFixture(distDir);
+      fs.writeFileSync(blockerFile, 'not a directory', 'utf8');
+
+      // 1. Regular-file ancestor for screenshotsDir must fail immediately (<1000ms) with /screenshotsDir/i
+      const start1 = Date.now();
+      await expect(
+        runPreviewSmoke({
+          distDir,
+          port: 19681,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: path.join(blockerFile, 'shots'),
+          skipDevParity: true,
+        }),
+      ).rejects.toThrow(/screenshotsDir/i);
+      expect(Date.now() - start1).toBeLessThan(1000);
+
+      // 2. Dangling symlink/junction ancestor for screenshotsDir must fail immediately (<1000ms) instead of swallowing ENOENT
+      let danglingCreated = true;
+      try {
+        fs.symlinkSync(
+          path.join(sandbox, 'does-not-exist'),
+          danglingLink,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      } catch {
+        danglingCreated = false;
+      }
+      expect(danglingCreated).toBe(true);
+      const ac = new AbortController();
+      const abortTimer = setTimeout(() => ac.abort(), 1500);
+      try {
+        const startDangling = Date.now();
+        await expect(
+          runPreviewSmoke({
+            distDir,
+            port: 19683,
+            seed: 42,
+            floors: 1,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: path.join(danglingLink, 'shots'),
+            skipDevParity: true,
+            signal: ac.signal,
+          }),
+        ).rejects.toThrow(/screenshotsDir.*(?:unresolvable|symbolic link|symlink)/i);
+        expect(Date.now() - startDangling).toBeLessThan(1000);
+      } finally {
+        clearTimeout(abortTimer);
+      }
+
+      // 3. Symlinked/junction distDir must fail immediately (<1000ms) before Chrome launch
+      let linkCreated = true;
+      try {
+        fs.symlinkSync(distDir, distLink, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        linkCreated = false;
+      }
+      expect(linkCreated).toBe(true);
+      const start2 = Date.now();
+      await expect(
+        runPreviewSmoke({
+          distDir: distLink,
+          port: 19682,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+        }),
+      ).rejects.toThrow(/distDir|symlink|regular directory/i);
+      expect(Date.now() - start2).toBeLessThan(1000);
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
 });

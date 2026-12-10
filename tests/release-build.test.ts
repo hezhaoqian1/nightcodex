@@ -2854,4 +2854,18 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(tmpOut, { recursive: true, force: true });
     }
   });
+
+  it('Cross-Commit Audit P2 #5: build.ts CLI emits structured JSON error payload to stdout when failing with --json', () => {
+    const proc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/build.ts', '--out-dir', 'src', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(proc.error).toBeUndefined();
+    expect(proc.status).toBe(1);
+    const payload = JSON.parse(proc.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(payload.ok).toBe(false);
+    expect(payload.error).toMatch(/Refusing unsafe outDir/i);
+    expect(payload.errors).toEqual([payload.error]);
+  });
 });
