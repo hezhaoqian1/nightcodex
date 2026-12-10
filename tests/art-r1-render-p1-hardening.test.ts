@@ -33,6 +33,7 @@ interface RecordedOp {
   readonly fillStyle: unknown;
   readonly strokeStyle: unknown;
   readonly text?: string;
+  readonly maxWidth?: number;
 }
 
 interface ClearRectRecord {
@@ -50,6 +51,8 @@ interface MockCanvasOptions {
   readonly throwOnArc?: boolean;
   readonly throwStrokeWhenDashed?: boolean;
   readonly throwOnFillTextMatch?: string;
+  readonly throwOnMeasureText?: boolean;
+  readonly measureTextWidth?: number;
   readonly omitRect?: boolean;
   readonly omitClip?: boolean;
   readonly omitCreateRadialGradient?: boolean;
@@ -95,13 +98,14 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   const noop = (): void => {};
   const grad = { addColorStop: noop };
 
-  const recordOp = (op: string, text?: string): void => {
+  const recordOp = (op: string, text?: string, maxWidth?: number): void => {
     ops.push({
       op,
       alpha: globalAlpha,
       fillStyle,
       strokeStyle,
       ...(text !== undefined ? { text } : {}),
+      ...(maxWidth !== undefined ? { maxWidth } : {}),
     });
   };
 
@@ -195,14 +199,23 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     },
     fillRect: () => recordOp('fillRect'),
     strokeRect: () => recordOp('strokeRect'),
-    fillText: (text: string) => {
+    fillText: (text: string, _x?: number, _y?: number, maxWidth?: number) => {
       if (options.throwOnFillTextMatch !== undefined && text === options.throwOnFillTextMatch) {
         throw new Error(`fillText failed for ${text}`);
       }
-      recordOp('fillText', text);
+      recordOp('fillText', text, maxWidth);
     },
-    strokeText: (text: string) => recordOp('strokeText', text),
-    measureText: (text: string) => ({ width: text.length * 10 }),
+    strokeText: (text: string, _x?: number, _y?: number, maxWidth?: number) =>
+      recordOp('strokeText', text, maxWidth),
+    measureText: (text: string) => {
+      if (options.throwOnMeasureText) {
+        throw new Error('measureText unsupported');
+      }
+      if (options.measureTextWidth !== undefined) {
+        return { width: options.measureTextWidth };
+      }
+      return { width: text.length * 10 };
+    },
   };
 
   if (!options.omitRect) {
@@ -347,7 +360,7 @@ afterEach(() => {
 });
 
 describe('Track 4 — Live Render P1/P2 Hardening', () => {
-  describe('1. bossStage.ts (P1-1, P1-2, P2-1, P2-2)', () => {
+  describe('1. bossStage.ts (P1-1, P1-2, P1-4, P2-1, P2-2, P2-3)', () => {
     it('[P1-1] preserves and multiplies caller globalAlpha across drawBossHudBar/chargeStrip, drawBossEntranceWarning, and all BossStageDirector ceremonies', () => {
       // 1a. drawBossHudBar + drawBossChargeStrip (including on lightweight mock whose restore() does not restore globalAlpha)
       const hudRec = createRecordingMock({ initialAlpha: 0.4, restoreAlpha: false });
@@ -774,6 +787,136 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       expect(() => activeDir.drawOverlay(validOverlayStub.ctx, 1280, 720)).not.toThrow();
       expect(validOverlayStub.getSaveCalls()).toBeGreaterThan(0);
       expect(validOverlayStub.getSaveCalls()).toBe(validOverlayStub.getRestoreCalls());
+    });
+
+    it('[P1-4a] measurePx degrades cleanly when ctx.measureText throws across drawBossHudBar, drawBossEntranceWarning, and BossStageDirector.drawOverlay', () => {
+      const multiRouteHud = makeBossHudView({
+        element: 'water',
+        shield: 25,
+        charge: {
+          ultimateId: 'abyss_deluge',
+          ultimateName: '渊潮覆坛',
+          element: 'water',
+          remainingTurns: 1,
+          interruptLabel: '任一打断：击破护盾 或 土行命中 或 施加封能',
+          targetSummary: '全阵',
+          estimatedPower: 26,
+        },
+      });
+
+      const activeDir = new BossStageDirector();
+      activeDir.triggerPhaseChange({
+        fromPhase: 1,
+        toPhase: 2,
+        phaseTitle: '浊渊唤潮',
+        detailTag: '唤援合围',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      activeDir.triggerElementShift({
+        fromElement: 'water',
+        toElement: 'wood',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      activeDir.triggerSummonArrival({
+        speciesName: '淤蚀兽',
+        slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+      });
+      activeDir.triggerChargeInterrupt({
+        ultimateName: '渊潮覆坛',
+        selfDamage: 20,
+        vulnerableApplied: 1,
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      activeDir.update(220);
+
+      const throwRec = createRecordingMock({ throwOnMeasureText: true });
+      expect(() => drawBossHudBar(throwRec.ctx, multiRouteHud, 0.5, false, 1280)).not.toThrow();
+      expect(() =>
+        drawBossEntranceWarning(throwRec.ctx, 'f3_abyss', 0.5, false, 1280, 720, 1),
+      ).not.toThrow();
+      expect(() => activeDir.drawOverlay(throwRec.ctx, 1280, 720)).not.toThrow();
+      expect(throwRec.getSaveDepth()).toBe(0);
+      expect(throwRec.ops.filter((op) => op.op === 'fillText').length).toBeGreaterThan(8);
+    });
+
+    it('[P1-4b] measurePx rejects width === 0 for non-empty text so multi-route charge interrupt pill switches to compact non-collapsed layout and counterW > 12', () => {
+      const multiRouteHud = makeBossHudView({
+        element: 'water',
+        shield: 25,
+        charge: {
+          ultimateId: 'abyss_deluge',
+          ultimateName: '渊潮覆坛',
+          element: 'water',
+          remainingTurns: 1,
+          interruptLabel: '任一打断：击破护盾 或 土行命中 或 施加封能',
+          targetSummary: '全阵',
+          estimatedPower: 26,
+        },
+      });
+
+      const zeroRec = createRecordingMock({ measureTextWidth: 0 });
+      drawBossHudBar(zeroRec.ctx, multiRouteHud, 0.5, false, 1280);
+      expect(zeroRec.getSaveDepth()).toBe(0);
+
+      // drawPill passes maxW = Math.max(8, w - 6): when counterW collapses to 12px, maxW is 8;
+      // with CJK heuristic fallback ('惧土' -> 24px), counterW = 36px > 12 and maxW = 30.
+      const counterOp = zeroRec.ops.find((op) => op.op === 'fillText' && op.text === '惧土');
+      expect(counterOp, 'Element counter pill must render').toBeDefined();
+      expect(counterOp!.maxWidth).toBeGreaterThan(8);
+      expect(counterOp!.maxWidth! + 6).toBeGreaterThan(12);
+
+      // With CJK/ASCII heuristic fallback, raw multi-route width exceeds maxPillW - 6 -> useCompactInt = true
+      // and pillW = clamp(intTextW + 18, 88, maxPillW) > 88 (maxW = pillW - 6 > 82).
+      const intOp = zeroRec.ops.find(
+        (op) =>
+          op.op === 'fillText' &&
+          op.text !== undefined &&
+          (op.text.startsWith('任一打断：') || op.text.startsWith('任一断：')),
+      );
+      expect(intOp, 'Multi-route charge interrupt pill must render').toBeDefined();
+      expect(intOp!.text).toBe('任一断：破盾(25)/土克/封能');
+      expect(intOp!.maxWidth).toBeGreaterThan(82);
+      expect(intOp!.maxWidth! + 6).toBeGreaterThan(88);
+    });
+
+    it('[P2-3] floors status stacks before filtering so fractional positive stacks (< 1) never render "×0" while >= 1 renders floored count', () => {
+      const fracOnlyRec = createRecordingMock();
+      drawBossHudBar(
+        fracOnlyRec.ctx,
+        makeBossHudView({
+          statuses: [{ id: 'vulnerable', label: '易伤', stacks: 0.5 }],
+        }),
+        0.5,
+        false,
+        1280,
+      );
+      expect(fracOnlyRec.getSaveDepth()).toBe(0);
+      const fracTexts = fracOnlyRec.ops
+        .filter((op) => (op.op === 'fillText' || op.op === 'strokeText') && op.text !== undefined)
+        .map((op) => op.text!);
+      expect(fracTexts.length).toBeGreaterThan(0);
+      expect(fracTexts).not.toContain('易伤×0');
+      expect(fracTexts.some((t) => t.includes('×0'))).toBe(false);
+
+      const mixedRec = createRecordingMock();
+      drawBossHudBar(
+        mixedRec.ctx,
+        makeBossHudView({
+          statuses: [
+            { id: 'vulnerable', label: '易伤', stacks: 0.5 },
+            { id: 'vulnerable', label: '易伤', stacks: 1.9 },
+          ],
+        }),
+        0.5,
+        false,
+        1280,
+      );
+      expect(mixedRec.getSaveDepth()).toBe(0);
+      const mixedFillTexts = mixedRec.ops
+        .filter((op) => op.op === 'fillText' && op.text !== undefined)
+        .map((op) => op.text!);
+      expect(mixedFillTexts).not.toContain('易伤×0');
+      expect(mixedFillTexts).toContain('易伤×1');
     });
   });
 

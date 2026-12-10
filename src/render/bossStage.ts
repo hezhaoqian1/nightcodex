@@ -376,7 +376,12 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
   let width = -1;
-  if (typeof ctx.measureText === 'function') { const m = ctx.measureText(text); if (m && Number.isFinite(m.width) && m.width >= 0) width = m.width; }
+  if (typeof ctx.measureText === 'function') {
+    try {
+      const m = ctx.measureText(text);
+      if (m != null && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) width = m.width;
+    } catch { /* degrade cleanly to deterministic width heuristic */ }
+  }
   if (width < 0) {
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     width = u * Math.max(VIEWPORT.minFontPx, fontPx);
@@ -524,9 +529,11 @@ export function drawBossHudBar(
       let drawn = 0;
       for (let i = 0; i < view.statuses.length && drawn < 3; i += 1) {
         const st = view.statuses[i];
-        if (!st || !Number.isFinite(st.stacks) || st.stacks <= 0) continue;
+        if (!st || !Number.isFinite(st.stacks)) continue;
+        const stacks = Math.floor(st.stacks);
+        if (stacks <= 0) continue;
         const stLabel = trimStr(st.label) || (st.id === 'vulnerable' ? '易伤' : st.id === 'charge_lock' ? '封能' : trimStr(st.id));
-        const text = `${stLabel}×${Math.floor(st.stacks)}`;
+        const text = `${stLabel}×${stacks}`;
         const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
         if (rightX - cw < leftX + counterW + 96) break;
         const tone = st.id === 'vulnerable' ? PALETTE.dangerCoral : st.id === 'charge_lock' ? PALETTE.weaknessViolet : PALETTE.amberBright;
