@@ -1115,27 +1115,51 @@ describe('W6.3: Flat render signature, strictly 0 DOM writes & clean reset', () 
       modal.update({ ...exhaustedRare });
       expect(activeDom.host.sumWriteCounts()).toBe(0);
 
-      // 3. Whitespace-padded rewardKind -> exact 'rare_relic' transition with hasUnownedRelic:false
-      //    must also invalidate signature (covers isExhaustedRareRelic directly)
+      // 3. [64815cff P1-3] Single source of truth for rewardKind: whitespace-padded ' rare_relic ' & undefined
+      //    both resolve to effectiveRewardKind === 'rare_relic', so hasUnownedRelic:false stays 100% consistent
+      //    across metaEl, adviceEl, and acceptBtn (zero 稀珍遗物 contradiction)
+      for (const badRareReward of [' rare_relic ', undefined, Symbol('reward')] as const) {
+        modal.update(
+          makeTrial({
+            eliteTrialId: `p1_3_unified_${String(badRareReward)}`,
+            kind: 'iron_gauntlet',
+            rewardKind: badRareReward as unknown as EliteTrialRewardKind,
+            hasUnownedRelic: false,
+          }),
+        );
+        expect(metaEl.textContent, `reward=${String(badRareReward)}`).toContain('奖赏品阶：秘藏已满');
+        expect(metaEl.textContent, `reward=${String(badRareReward)}`).not.toContain('稀珍遗物');
+        expect(adviceEl.textContent, `reward=${String(badRareReward)}`).toContain('遗物已收齐');
+        expect(adviceEl.textContent, `reward=${String(badRareReward)}`).not.toContain('稀珍遗物');
+        const btn = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+        expect(btn.textContent, `reward=${String(badRareReward)}`).toContain('秘藏已满 · 常规战后休整');
+        expect(btn.textContent, `reward=${String(badRareReward)}`).not.toContain('稀珍遗物');
+      }
+
+      // 3b. [64815cff P1-3] ' high_bond_sigil ' -> 'high_bond_sigil' MUST invalidate signature (no freeze collision)
+      //     even when kind is unknown (so adviceEl is identical generic copy for both updates)
       modal.update(
         makeTrial({
-          eliteTrialId: 'p2_1_sig_pad',
-          kind: 'iron_gauntlet',
-          rewardKind: ' rare_relic ' as unknown as EliteTrialRewardKind,
-          hasUnownedRelic: false,
+          eliteTrialId: 'p1_3_high_bond_pad',
+          kind: 'unknown_kind' as unknown as EliteTrialKind,
+          rewardKind: ' high_bond_sigil ' as unknown as EliteTrialRewardKind,
         }),
       );
       expect(metaEl.textContent).toContain('奖赏品阶：稀珍遗物');
+      expect(activeDom.host.findByClass('nc-elite-trial-reward-headline')!.textContent).toContain(
+        '稀珍遗物',
+      );
       modal.update(
         makeTrial({
-          eliteTrialId: 'p2_1_sig_pad',
-          kind: 'iron_gauntlet',
-          rewardKind: 'rare_relic',
-          hasUnownedRelic: false,
+          eliteTrialId: 'p1_3_high_bond_pad',
+          kind: 'unknown_kind' as unknown as EliteTrialKind,
+          rewardKind: 'high_bond_sigil',
         }),
       );
-      expect(metaEl.textContent).toContain('奖赏品阶：秘藏已满');
-      expect(metaEl.textContent).not.toContain('稀珍遗物');
+      expect(metaEl.textContent).toContain('奖赏品阶：高契符印');
+      expect(activeDom.host.findByClass('nc-elite-trial-reward-headline')!.textContent).toContain(
+        '战中缔契率 +15%',
+      );
 
       // 4. Explicit rewardBadge keeps priority even when hasUnownedRelic === false
       modal.update(
@@ -1542,6 +1566,63 @@ describe('W6.5: Keyboard shortcuts & focus-trap preservation with advice node mo
     } finally {
       modal.destroy();
       window.removeEventListener('keydown', downstreamSpy, true);
+    }
+  });
+
+  it('[64815cff P2-11] does not hijack focus on re-render when a higher open dialog is visible or focus is outside the trial dialog, while still restoring focus inside dialog or when disconnected', () => {
+    activeDom = installFakeDom();
+    const outsideBtn = activeDom.doc.createElement('button');
+    activeDom.host.appendChild(outsideBtn);
+
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      // 1. Open trial modal -> initial focus goes to acceptBtn
+      modal.update(makeTrial({ eliteTrialId: 'focus_guard_1', kind: 'iron_gauntlet' }));
+      const initialAccept = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      expect(activeDom.doc.activeElement).toBe(initialAccept);
+
+      // 2. Higher open sibling dialog with focus inside it -> re-render MUST NOT steal focus
+      const higherDialog = activeDom.doc.createElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      const higherBtn = activeDom.doc.createElement('button');
+      higherDialog.appendChild(higherBtn);
+      activeDom.host.appendChild(higherDialog);
+      higherBtn.focus();
+      expect(activeDom.doc.activeElement).toBe(higherBtn);
+
+      modal.update(makeTrial({ eliteTrialId: 'focus_guard_2', kind: 'ember_crucible' }));
+      expect(activeDom.doc.activeElement).toBe(higherBtn);
+
+      // 3. Higher open sibling dialog visible while activeElement is null -> re-render MUST NOT steal focus
+      activeDom.doc.activeElement = null;
+      modal.update(makeTrial({ eliteTrialId: 'focus_guard_3', kind: 'echo_duel' }));
+      expect(activeDom.doc.activeElement).toBeNull();
+
+      // 4. Higher dialog hidden, focus on connected outside element -> re-render MUST NOT steal focus
+      higherDialog.hidden = true;
+      outsideBtn.focus();
+      expect(activeDom.doc.activeElement).toBe(outsideBtn);
+      modal.update(makeTrial({ eliteTrialId: 'focus_guard_4', kind: 'iron_gauntlet' }));
+      expect(activeDom.doc.activeElement).toBe(outsideBtn);
+
+      // 5. Focus inside dialog on leaveCardBtn (index 1) -> re-render restores focus to new leaveCardBtn
+      const leaveCardBefore = activeDom.host.findByClass('nc-elite-trial-option--leave')!;
+      leaveCardBefore.focus();
+      modal.update(makeTrial({ eliteTrialId: 'focus_guard_5', kind: 'ember_crucible' }));
+      const leaveCardAfter = activeDom.host.findByClass('nc-elite-trial-option--leave')!;
+      expect(activeDom.doc.activeElement).toBe(leaveCardAfter);
+
+      // 6. Focus on a disconnected element (no higher dialog) -> re-render recovers focus to new acceptBtn
+      const detachedBtn = activeDom.doc.createElement('button');
+      detachedBtn.focus();
+      expect(detachedBtn.isConnected).toBe(false);
+      modal.update(makeTrial({ eliteTrialId: 'focus_guard_6', kind: 'echo_duel' }));
+      const acceptAfterRecovery = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      expect(activeDom.doc.activeElement).toBe(acceptAfterRecovery);
+    } finally {
+      modal.destroy();
     }
   });
 });
