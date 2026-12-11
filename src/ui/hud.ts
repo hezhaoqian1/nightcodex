@@ -1587,6 +1587,28 @@ function formatFloorHostilityTooltip(floorHostility: number): string {
   return `本层敌意 ${floorHostility}（全局警戒）：撤退脱战、破印宝库、燃灯疗伤或结契失败会抬高此值，直接叠加入战中每只夜兽的综合敌意（不等同于单只目标自身敌意；约每 2 点压低 1% 结契率，可在憩息火盆敛息降低）`;
 }
 
+function formatTurnPillTooltip(turn: number, isBattle: boolean): string {
+  if (isBattle) {
+    return `当前步数 ${turn}（战斗中：按 [J/K/L] 施技、[1/2/3] 换阵、[P] 结契、[Tab] 切目标）`;
+  }
+  return `本局已行 ${turn} 步（方向键或 WASD 探索夜墟，按 [C] 查兽谱、[1/2/3] 换领队、[E] 交互）`;
+}
+
+function formatChasingPillTooltip(chasingCount: number): string {
+  return `当前有 ${chasingCount} 处游荡夜兽正主动追击，贴近即入战；可先按 [1/2/3] 换领队迎战或拉开距离脱战。`;
+}
+
+function formatCodexButtonTooltip(
+  boundCount: number,
+  totalSpecies: number,
+  completionPct: number,
+): string {
+  if (boundCount > 0) {
+    return `打开兽谱 [C]：已收录 ${boundCount}/${totalSpecies} 种（${completionPct}%），收录夜兽永久提供下局全队共鸣并解锁更多首发、开局遗物与难度。`;
+  }
+  return `打开兽谱 [C]：已收录 0/${totalSpecies} 种；战斗中叠虚弱按 [P] 结契即可永久入谱，提供下局全队共鸣并解锁新首发与开局遗物。`;
+}
+
 function formatSwitchBadgeTooltip(
   displayBadgeLabel: string,
   tone: SwitchBadgeTone,
@@ -2249,6 +2271,7 @@ function updatePartySlot(
 interface LegendEntry {
   readonly label: string;
   readonly marker: RoomMarker | 'player' | 'vault';
+  readonly tooltip: string;
   readonly conditionalVault?: boolean;
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
@@ -2503,17 +2526,66 @@ function dungeonHasSecret(dungeon: DungeonView): boolean {
 }
 
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
-  { label: '我方', marker: 'player' },
-  { label: '遭遇', marker: 'encounter' },
-  { label: '遗物', marker: 'relic' },
-  { label: '憩息', marker: 'sanctuary' },
-  { label: '出口', marker: 'exit' },
-  { label: '首领', marker: 'boss' },
-  { label: '宝库', marker: 'vault', conditionalVault: true },
-  { label: '机关', marker: 'trap', conditionalTrap: true },
-  { label: '血契', marker: 'altar', conditionalAltar: true },
-  { label: '试炼', marker: 'elite', conditionalElite: true },
-  { label: '暗室', marker: 'secret', conditionalSecret: true },
+  {
+    label: '我方',
+    marker: 'player',
+    tooltip: '我方位置：方向键或 WASD 移动探索夜墟，走近裂墙可撞破或按 [E] 探入。',
+  },
+  {
+    label: '遭遇',
+    marker: 'encounter',
+    tooltip: '游荡夜兽：触碰入战，可用克制技击破或叠虚弱后按 [P] 结契入谱。',
+  },
+  {
+    label: '遗物',
+    marker: 'relic',
+    tooltip: '古坛遗物：踏入可三选一获取遗物，选前先核对增益与「▼ 代价」，亦可按 [0] 跳过。',
+  },
+  {
+    label: '憩息',
+    marker: 'sanctuary',
+    tooltip: '憩息火盆：燃灯大幅回复全队并复苏倒地成员（增敌意），或敛息降敌意并小幅回复。',
+  },
+  {
+    label: '出口',
+    marker: 'exit',
+    tooltip: '下层石阶：站上按 [E] 深入下一层（终层通关）；首领层需先击败或结契镇守方可开启。',
+  },
+  {
+    label: '首领',
+    marker: 'boss',
+    tooltip: '镇守强敌：第 3/5 层守关夜兽，入战前宜备足遗物并善用破盾与五行克制。',
+  },
+  {
+    label: '宝库',
+    marker: 'vault',
+    tooltip: '藏器宝库：破印取稀珍遗物会惊动周边异兽，或慎启偏匣零惊动取遗物。',
+    conditionalVault: true,
+  },
+  {
+    label: '机关',
+    marker: 'trap',
+    tooltip: '暗藏机关：踩踏损耗主战气血（最低留 1 点），部分会增敌意或充能；可绕行规避。',
+    conditionalTrap: true,
+  },
+  {
+    label: '血契',
+    marker: 'altar',
+    tooltip: '血契古坛：献存活全队气血换命脉增幅（上限与攻击）、满充能赠高阶遗物或本层视野；可按 [2] 暂留稍后再返。',
+    conditionalAltar: true,
+  },
+  {
+    label: '试炼',
+    marker: 'elite',
+    tooltip: '精锐试炼坛：迎战强化双敌且不可撤退，胜出得稀珍遗物或高契符印；可按 [2] 暂退。',
+    conditionalElite: true,
+  },
+  {
+    label: '暗室',
+    marker: 'secret',
+    tooltip: '隐藏暗室：撞破或按 [E] 启裂墙后踏入，零惊动直获遗物、全队回血或降敌意秘藏。',
+    conditionalSecret: true,
+  },
 ];
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -2546,6 +2618,8 @@ function buildMinimapLegend(): {
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
     item.dataset.legendMarker = entry.marker;
+    item.title = entry.tooltip;
+    item.setAttribute('aria-label', entry.tooltip);
     if (entry.conditionalVault) {
       item.hidden = true;
       vaultItem = item;
@@ -2677,6 +2751,9 @@ export function mountHud(
   const turnPill = createEl('span', 'nc-meta-pill');
   const turnLabel = createEl('span', undefined, '步数');
   const turnValue = createEl('strong', 'nc-num', '0');
+  const initialTurnTip = formatTurnPillTooltip(0, false);
+  turnPill.title = initialTurnTip;
+  turnPill.setAttribute('aria-label', initialTurnTip);
   turnPill.appendChild(turnLabel);
   turnPill.appendChild(turnValue);
 
@@ -2712,6 +2789,7 @@ export function mountHud(
 
   const codexBtn = createEl('button', 'nc-btn nc-btn--amber nc-codex-btn');
   codexBtn.type = 'button';
+  codexBtn.title = formatCodexButtonTooltip(0, 0, 0);
   const codexBtnText = createEl('span', undefined, '兽谱 (0/0)');
   const codexBtnPct = createEl('span', 'nc-codex-btn-pct nc-num', '0%');
   const codexBtnKey = createEl('span', 'nc-num', '[C]');
@@ -6246,9 +6324,10 @@ export function mountHud(
       // Default always stays `'full'`; OS `prefers-reduced-motion` only lowers shake/flash stimuli.
       motionMode = 'full';
     }
+    const isBattlePhase = safePhase === 'battle';
     const isReducedMode = motionMode === 'reduced';
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${safeFloorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}\u0000${safeFloorTitle}\u0000${safeTurn}\u0000${isBattlePhase ? 1 : 0}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${safeAudioMuted ? 1 : 0}`;
@@ -6257,6 +6336,9 @@ export function mountHud(
       floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
       floorTitle.textContent = safeFloorTitle;
       turnValue.textContent = String(safeTurn);
+      const turnTip = formatTurnPillTooltip(safeTurn, isBattlePhase);
+      turnPill.title = turnTip;
+      turnPill.setAttribute('aria-label', turnTip);
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
@@ -6268,7 +6350,13 @@ export function mountHud(
       }
       chasingPill.hidden = !showChasing;
       if (showChasing) {
+        const chasingTip = formatChasingPillTooltip(safeChasing);
         chasingPill.textContent = `▲ 追击 ${safeChasing} 只`;
+        chasingPill.title = chasingTip;
+        chasingPill.setAttribute('aria-label', chasingTip);
+      } else if (chasingPill.title.length > 0) {
+        chasingPill.title = '';
+        chasingPill.removeAttribute('aria-label');
       }
 
       seedPill.textContent = safeSeedLabel;
@@ -6291,6 +6379,7 @@ export function mountHud(
 
       codexBtnText.textContent = `兽谱 (${safeBoundCount}/${safeTotalSpecies})`;
       codexBtnPct.textContent = `${safeCompletionPct}%`;
+      codexBtn.title = formatCodexButtonTooltip(safeBoundCount, safeTotalSpecies, safeCompletionPct);
       codexBtn.setAttribute(
         'aria-label',
         `打开兽谱，已结契 ${safeBoundCount}/${safeTotalSpecies}，完成度 ${safeCompletionPct}%`,
