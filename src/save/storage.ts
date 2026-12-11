@@ -572,6 +572,12 @@ const VALID_BOSS_DEFEATED_EVENT_KEYS: ReadonlySet<string> = new Set([
   'relicRewardGranted',
   'relicId',
 ]);
+const VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'floor',
+  'count',
+  'encounterIds',
+]);
 const BOSS_COMPACT_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_BOSS_CHARGE_TURNS_SAVE = 20;
 const MAX_BOSS_BASE_POWER_SAVE = 10_000;
@@ -1178,6 +1184,7 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   move_blocked: new Set(['type', 'dir', 'pos']),
   encounter_moved: new Set(['type', 'encounterId', 'from', 'to', 'aiState']),
   encounter_triggered: new Set(['type', 'encounterId', 'speciesId', 'tier', 'initiatedBy']),
+  encounters_dispersed: VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS,
   shrine_claimed: new Set(['type', 'shrineId', 'pos']),
   sanctuary_entered: new Set(['type', 'sanctuaryId', 'pos']),
   sanctuary_resolved: new Set(['type', 'sanctuaryId', 'choice', 'hostilityDelta']),
@@ -8731,6 +8738,7 @@ function isValidRunStateShape(
   let steleBrazierIgnitedCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
+  let encountersDispersedCount = 0;
   let pactAttemptedCount = 0;
   let pactResolvedCount = 0;
   let lastPactAttemptedEv: Record<string, unknown> | undefined;
@@ -9240,6 +9248,8 @@ function isValidRunStateShape(
         }
       }
       let relicBattleStartShieldActive = false;
+      let relicPassiveShieldActive = false;
+      let relicReactiveShieldActive = false;
       const seenShieldRelicIds = new Set<string>();
       let sealSynergyRelicCnt = 0;
       for (const relic of validatedRelicsForP3) {
@@ -9263,15 +9273,23 @@ function isValidRunStateShape(
           hasShieldTriggerMatching(def.effects, isPassiveCombatShieldHook) ||
           hasShieldTriggerMatching(defDownside, isPassiveCombatShieldHook)
         ) {
-          extraRelicAffixShields += partyCnt;
+          relicPassiveShieldActive = true;
         }
         if (
           hasShieldTriggerMatching(def.effects, isReactiveCombatShieldHook) ||
           hasShieldTriggerMatching(defDownside, isReactiveCombatShieldHook)
         ) {
-          extraRelicAffixShields += partyCnt * 2;
+          relicReactiveShieldActive = true;
           relicOrAffixReactShield = true;
         }
+      }
+      // Multiple active relics on the same combat hook fire simultaneously and stack into one
+      // shield pool per party member rather than creating N independent breakable shields.
+      if (relicPassiveShieldActive) {
+        extraRelicAffixShields += partyCnt;
+      }
+      if (relicReactiveShieldActive) {
+        extraRelicAffixShields += partyCnt * 2;
       }
       if (relicSynergyMode === true && sealSynergyRelicCnt >= 2) {
         relicBattleStartShieldActive = true;
@@ -9312,14 +9330,21 @@ function isValidRunStateShape(
       );
       const pReactSh =
         partyReactShieldGrants > 0 || relicOrAffixReactShield || hadPossiblePartyReplacement;
-      const maxBreaks =
+      // Sim-faithful Turn-1 ceiling (combat.ts + passives.ts MAX_PASSIVE_DEPTH=2 + relics.ts):
+      // party <= 3 -> battle-start + initial active on_enter(3) + up to 2 KO promotions(6)
+      // + 1 player Turn-1 action (active / switch / pact, 3) + active-only EOT(3)
+      // + once-per-turn on_hit(9) + depth-<=2 on_break(12) = 36 max breakable shields.
+      const MAX_TURN1_BOSS_BREAKS = 36;
+      const maxBreaks = Math.min(
+        MAX_TURN1_BOSS_BREAKS,
         startingShieldedPartyCnt +
-        (hadPossiblePartyReplacement ? partyCnt : 0) +
-        partyEnterShields +
-        partyActiveShields +
-        partyEotShields +
-        (partyReactShieldGrants > 0 ? partyReactShieldGrants * 2 : 0) +
-        extraRelicAffixShields;
+          (hadPossiblePartyReplacement ? partyCnt : 0) +
+          partyEnterShields +
+          partyActiveShields +
+          partyEotShields +
+          (partyReactShieldGrants > 0 ? partyReactShieldGrants * 2 : 0) +
+          extraRelicAffixShields,
+      );
 
       // Compute concrete bounded heals matching effects.ts scaleSupportAmount & combat.ts legacy heal.
       const scaleSupportAmt = (power: number, scaleBp: number | undefined): number => {
@@ -9434,8 +9459,8 @@ function isValidRunStateShape(
       }
       let nonSummonAddsHealMax = 0;
       const summonHealProfiles: SummonHealProfile[] = [];
-      for (let i = 1; i < (validatedBattleEnemies ?? []).length; i += 1) {
-        const ally = validatedBattleEnemies![i]!;
+      for (const ally of validatedBattleEnemies ?? []) {
+        if (ally.uid === activeBossEnemy.uid) continue;
         const isSummon = ally.uid.startsWith('enemy_summon_');
         let maxActAllyHeal = 0;
         let onEnterAllyHeal = 0;
@@ -9488,9 +9513,10 @@ function isValidRunStateShape(
         } else {
           // Mid-battle P2 summons (`enemy_summon_*`) never fire `on_enter` (mechanics.ts:738-757,
           // index.ts:5374-5420) and only join Turn 1's frozen turnQueue (combat.ts:2022) if P1->P2
-          // occurred during enterBattle. Their `on_turn_end` executes at i >= 1 after Boss (i = 0)
-          // completes its own `on_turn_end` and echo (combat.ts:3621-3730), so it can only pre-heal
-          // a depth-2 Boss `on_hit` triggered via a damaging party `on_hit` counter.
+          // occurred during enterBattle. Because summons are appended after all initial enemies,
+          // their `on_turn_end` executes strictly after Boss completes its own `on_turn_end` and
+          // echo (combat.ts:3621-3730), so it can only pre-heal a depth-2 Boss `on_hit` triggered
+          // via a damaging party `on_hit` counter.
           summonHealProfiles.push({
             actHeal: maxActAllyHeal,
             onHitHeal: onHitAllyHeal,
@@ -9561,14 +9587,37 @@ function isValidRunStateShape(
         readonly hasEcho: boolean;
         readonly alwaysLegal: boolean;
       }
+      interface BossBreakRun {
+        readonly hpCost: number;
+        readonly healPower: number;
+        readonly hasEcho: boolean;
+        readonly count: number;
+      }
       interface BossPhaseProfile {
         readonly activeOptions: readonly BossActiveOpt[];
         readonly onEnterSkills: readonly BossPassiveOpt[];
         readonly onHitOptions: readonly BossPassiveOpt[];
         readonly onTurnEndSkills: readonly BossPassiveOpt[];
         readonly onBreakSkills: readonly BossPassiveOpt[];
+        readonly onBreakRuns: readonly BossBreakRun[];
         readonly onBreakCanCascade: boolean;
         readonly onBreakEcho: boolean;
+        readonly onBreakHasEffect: boolean;
+        readonly onBreakAllFree: boolean;
+        readonly onBreakPureBudgetGain: number;
+        readonly onBreakPureRecoil: boolean;
+        readonly onBreakCycleNetDrop: number;
+        readonly onBreakCycleRecoilPeak: number;
+        readonly onBreakCycleNetHealPeak: number;
+        readonly onBreakCycleHasEcho: boolean;
+        readonly maxActiveHpCost: number;
+        readonly maxOnHitHpCost: number;
+        readonly maxOnBreakHpCost: number;
+        readonly onTurnEndSumHpCost: number;
+        readonly onTurnEndSumHealPower: number;
+        readonly onBreakSumHpCost: number;
+        readonly activeHpCosts: readonly number[];
+        readonly onHitHpCosts: readonly number[];
       }
       const analyzeBossPhase = (skillIds: readonly string[]): BossPhaseProfile => {
         const activeOptions: BossActiveOpt[] = [];
@@ -9576,14 +9625,27 @@ function isValidRunStateShape(
         const onHitOptions: BossPassiveOpt[] = [];
         const onTurnEndSkills: BossPassiveOpt[] = [];
         const onBreakSkills: BossPassiveOpt[] = [];
+        const seenActiveKeys = new Set<string>();
+        const seenOnHitKeys = new Set<string>();
+        const maxChargeHealOnHitIdxByKey = new Map<string, number>();
+        const activeHpCostSet = new Set<number>();
+        const onHitHpCostSet = new Set<number>();
         let hasGuaranteedFreeActive = false;
         let onBreakCanCascade = false;
         let onBreakEcho = false;
+        let onBreakHasEffect = false;
+        let maxActiveHpCost = 0;
+        let maxOnHitHpCost = 0;
+        let onTurnEndSumHpCost = 0;
+        let onTurnEndSumHealPower = 0;
+        let onBreakSumHpCost = 0;
         for (const skillId of skillIds) {
           const sk = effectiveSkillsById.get(skillId);
           if (sk === undefined) continue;
           const hasEff = Array.isArray(sk.effects) && sk.effects.length > 0;
           const hpCost = computeHpPctCost(sk);
+          // Unpayable hp_pct skill (hp <= safeBossMaxHp <= hpCost always fails affordability).
+          if (hpCost >= safeBossMaxHp) continue;
           const healPower = computeSkillHealToBoss(sk, true, activeBossEnemy.powerScaleBp);
           const hasEcho =
             hasEff &&
@@ -9594,70 +9656,198 @@ function isValidRunStateShape(
             );
           const alwaysLegal = sk.cost.type === 'none' || sk.cost.type === 'cooldown';
           if (sk.trigger === 'active') {
-            activeOptions.push({
-              hpCost,
-              healPower,
-              breakCap: skillBreakCap(sk, false),
-              hasEcho,
-            });
+            const brkCap = skillBreakCap(sk, false);
+            const activeKey = `${hpCost}|${healPower}|${brkCap}|${hasEcho ? 1 : 0}`;
+            if (!seenActiveKeys.has(activeKey)) {
+              seenActiveKeys.add(activeKey);
+              activeOptions.push({
+                hpCost,
+                healPower,
+                breakCap: brkCap,
+                hasEcho,
+              });
+              if (hpCost > 0) {
+                activeHpCostSet.add(hpCost);
+                if (hpCost > maxActiveHpCost) maxActiveHpCost = hpCost;
+              }
+            }
             if (alwaysLegal) hasGuaranteedFreeActive = true;
           } else if (hasEff) {
             const brkCap = skillBreakCap(sk, true);
             if (sk.trigger === 'on_enter') {
               onEnterSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
             } else if (sk.trigger === 'on_hit') {
-              onHitOptions.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+              if (hpCost === 0 && !alwaysLegal) {
+                // Non-alwaysLegal hpCost===0 on_hit only adds healPower to optional budget;
+                // keep solely the maximum healPower per (breakCap, hasEcho).
+                const chKey = `${brkCap}|${hasEcho ? 1 : 0}`;
+                const prevIdx = maxChargeHealOnHitIdxByKey.get(chKey);
+                if (prevIdx === undefined) {
+                  maxChargeHealOnHitIdxByKey.set(chKey, onHitOptions.length);
+                  onHitOptions.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+                } else if (healPower > onHitOptions[prevIdx]!.healPower) {
+                  onHitOptions[prevIdx] = {
+                    hpCost,
+                    healPower,
+                    breakCap: brkCap,
+                    hasEcho,
+                    alwaysLegal,
+                  };
+                }
+              } else {
+                const onHitKey = `${hpCost}|${healPower}|${brkCap}|${hasEcho ? 1 : 0}|${alwaysLegal ? 1 : 0}`;
+                if (!seenOnHitKeys.has(onHitKey)) {
+                  seenOnHitKeys.add(onHitKey);
+                  onHitOptions.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+                  if (hpCost > 0) {
+                    onHitHpCostSet.add(hpCost);
+                    if (hpCost > maxOnHitHpCost) maxOnHitHpCost = hpCost;
+                  }
+                }
+              }
             } else if (sk.trigger === 'on_turn_end') {
               onTurnEndSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+              onTurnEndSumHpCost += hpCost;
+              onTurnEndSumHealPower = Math.min(safeBossMaxHp, onTurnEndSumHealPower + healPower);
             } else if (sk.trigger === 'on_break') {
               onBreakCanCascade ||= brkCap > 0;
+              // Pure no-op on_break skills never change hp, budget, or echoApplied.
+              if (hpCost === 0 && healPower === 0 && !hasEcho) continue;
               onBreakEcho ||= hasEcho;
+              onBreakHasEffect = true;
               onBreakSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+              onBreakSumHpCost += hpCost;
             }
           }
         }
         if (!hasGuaranteedFreeActive) {
-          activeOptions.push({
-            hpCost: 0,
-            healPower: 0,
-            breakCap: Math.min(maxBreaks, 1),
-            hasEcho: false,
-          });
+          const fallbackBreakCap = Math.min(maxBreaks, 1);
+          const fallbackKey = `0|0|${fallbackBreakCap}|0`;
+          if (!seenActiveKeys.has(fallbackKey)) {
+            seenActiveKeys.add(fallbackKey);
+            activeOptions.push({
+              hpCost: 0,
+              healPower: 0,
+              breakCap: fallbackBreakCap,
+              hasEcho: false,
+            });
+          }
         }
+        let onBreakAllFree = onBreakSkills.length > 0;
+        let onBreakPureBudgetGain = 0;
+        const onBreakCanLinearJump = onBreakSkills.length > 0;
+        let onBreakCycleNetDrop = 0;
+        let onBreakCycleRecoilPeak = 0;
+        let onBreakCycleNetHealPeak = 0;
+        let onBreakCycleHasEcho = false;
+        let maxOnBreakHpCost = 0;
+        for (const sk of onBreakSkills) {
+          if (sk.hasEcho) onBreakCycleHasEcho = true;
+          if (sk.hpCost === 0) {
+            onBreakPureBudgetGain += sk.healPower;
+          } else {
+            onBreakAllFree = false;
+            if (sk.hpCost > maxOnBreakHpCost) maxOnBreakHpCost = sk.hpCost;
+            const margin = onBreakCycleNetDrop + sk.hpCost;
+            if (sk.healPower > sk.hpCost) {
+              if (margin > onBreakCycleNetHealPeak) onBreakCycleNetHealPeak = margin;
+              onBreakPureBudgetGain += sk.healPower - sk.hpCost;
+            } else {
+              if (margin > onBreakCycleRecoilPeak) onBreakCycleRecoilPeak = margin;
+              onBreakCycleNetDrop += sk.hpCost - sk.healPower;
+            }
+          }
+        }
+        const onBreakRuns: BossBreakRun[] = [];
+        for (const sk of onBreakSkills) {
+          const last = onBreakRuns[onBreakRuns.length - 1];
+          if (
+            last !== undefined &&
+            last.hpCost === sk.hpCost &&
+            last.healPower === sk.healPower &&
+            last.hasEcho === sk.hasEcho
+          ) {
+            onBreakRuns[onBreakRuns.length - 1] = {
+              hpCost: last.hpCost,
+              healPower: last.healPower,
+              hasEcho: last.hasEcho,
+              count: last.count + 1,
+            };
+          } else {
+            onBreakRuns.push({
+              hpCost: sk.hpCost,
+              healPower: sk.healPower,
+              hasEcho: sk.hasEcho,
+              count: 1,
+            });
+          }
+        }
+        const activeHpCosts = Array.from(activeHpCostSet).sort((a, b) => a - b);
+        const onHitHpCosts = Array.from(onHitHpCostSet).sort((a, b) => a - b);
         return {
           activeOptions,
           onEnterSkills,
           onHitOptions,
           onTurnEndSkills,
           onBreakSkills,
+          onBreakRuns,
           onBreakCanCascade,
           onBreakEcho,
+          onBreakHasEffect,
+          onBreakAllFree,
+          onBreakPureBudgetGain,
+          onBreakPureRecoil: onBreakCanLinearJump,
+          onBreakCycleNetDrop,
+          onBreakCycleRecoilPeak,
+          onBreakCycleNetHealPeak,
+          onBreakCycleHasEcho,
+          maxActiveHpCost,
+          maxOnHitHpCost,
+          maxOnBreakHpCost,
+          onTurnEndSumHpCost,
+          onTurnEndSumHealPower,
+          onBreakSumHpCost,
+          activeHpCosts,
+          onHitHpCosts,
         };
       };
 
       const p1Prof = analyzeBossPhase(bossP1SkillIds);
       const p2Prof = analyzeBossPhase(bossP2SkillIds);
       const p3Prof = analyzeBossPhase(bossP3SkillIds);
-      const phaseProfs: Readonly<Record<1 | 2 | 3, BossPhaseProfile>> = {
-        1: p1Prof,
-        2: p2Prof,
-        3: p3Prof,
+
+      interface SimPhaseState {
+        minHp: number;
+        remBudget: number;
+        budgetGained: number;
+        remBreaksLeft: number;
+        breakEchoApplied: boolean;
+        onEnterEcho: boolean;
+        feasible: boolean;
+      }
+      const p1Out: SimPhaseState = {
+        minHp: 0,
+        remBudget: 0,
+        budgetGained: 0,
+        remBreaksLeft: 0,
+        breakEchoApplied: false,
+        onEnterEcho: false,
+        feasible: false,
       };
 
-      const applyOneRecoilSkill = (
-        remHp: number,
-        healBudget: number,
+      const applyRecoilToSim = (
+        out: SimPhaseState,
         hpCost: number,
         healPower: number,
         hpFloor: number,
-      ): { readonly nextHp: number; readonly nextBudget: number; readonly paid: boolean } => {
-        let hp = remHp;
-        let budget = healBudget;
+      ): boolean => {
+        let hp = out.minHp;
+        let budget = out.remBudget;
         if (hpCost > 0) {
           if (hp <= hpCost) {
             const maxReachable = Math.min(safeBossMaxHp, hp + budget);
             if (maxReachable <= hpCost) {
-              return { nextHp: hp, nextBudget: budget, paid: false };
+              return false;
             }
             const need = hpCost + 1 - hp;
             hp += need;
@@ -9669,73 +9859,327 @@ function isValidRunStateShape(
         if (healPower > 0) {
           hp = Math.min(safeBossMaxHp, hp + healPower);
         }
-        return { nextHp: hp, nextBudget: budget, paid: true };
+        out.minHp = hp;
+        out.remBudget = budget;
+        return true;
       };
 
-      const applyOnBreakPassives = (
-        remHp: number,
-        healBudget: number,
-        breakCount: number,
-        onBreakSkills: readonly BossPassiveOpt[],
+      const applyBreaksToSim = (
+        out: SimPhaseState,
+        prof: BossPhaseProfile,
         hpFloor: number,
-      ): {
-        readonly nextHp: number;
-        readonly nextBudget: number;
-        readonly triggersUsed: number;
-        readonly echoApplied: boolean;
-      } => {
-        let hp = remHp;
-        let budget = healBudget;
+        rawBreakCap: number,
+      ): void => {
+        const breaksLeft = out.remBreaksLeft;
+        const onBreakSkills = prof.onBreakSkills;
+        if (rawBreakCap <= 0 || breaksLeft <= 0 || onBreakSkills.length === 0) return;
+        const breakCount = prof.onBreakCanCascade
+          ? breaksLeft
+          : Math.min(breaksLeft, rawBreakCap);
+        if (breakCount <= 0) return;
+        let hp = out.minHp;
+        let budget = out.remBudget;
+        let budgetGained = 0;
         let triggersUsed = 0;
         let echoApplied = false;
-        if (breakCount <= 0 || onBreakSkills.length === 0) {
-          return { nextHp: hp, nextBudget: budget, triggersUsed: 0, echoApplied: false };
-        }
-        for (let b = 0; b < breakCount; b += 1) {
-          let anyChanged = false;
-          for (const sk of onBreakSkills) {
-            if (sk.hpCost === 0) {
-              if (sk.healPower > 0) {
-                const nextBudget = Math.min(safeBossMaxHp, budget + sk.healPower);
-                if (nextBudget !== budget) anyChanged = true;
-                budget = nextBudget;
-              }
-              if (sk.hasEcho && !echoApplied) {
+        if (prof.onBreakAllFree) {
+          if (prof.onBreakPureBudgetGain > 0) {
+            if (budget < safeBossMaxHp) {
+              const needed = Math.ceil((safeBossMaxHp - budget) / prof.onBreakPureBudgetGain);
+              const used = Math.min(breakCount, needed);
+              const gain = prof.onBreakPureBudgetGain * used;
+              budget = Math.min(safeBossMaxHp, budget + gain);
+              budgetGained = Math.min(safeBossMaxHp, budgetGained + gain);
+              triggersUsed = used;
+              if (prof.onBreakCycleHasEcho) echoApplied = true;
+            } else {
+              budgetGained = Math.min(
+                safeBossMaxHp,
+                budgetGained + prof.onBreakPureBudgetGain * breakCount,
+              );
+              if (prof.onBreakCycleHasEcho) {
                 echoApplied = true;
-                anyChanged = true;
+                triggersUsed = 1;
               }
-              continue;
             }
-            if (sk.healPower > sk.hpCost) {
-              if (hp > sk.hpCost || Math.min(safeBossMaxHp, hp + budget) > sk.hpCost) {
-                const nextBudget = Math.min(safeBossMaxHp, budget + (sk.healPower - sk.hpCost));
-                if (nextBudget !== budget) anyChanged = true;
-                budget = nextBudget;
-                if (sk.hasEcho && !echoApplied) {
+          } else if (prof.onBreakCycleHasEcho) {
+            echoApplied = true;
+            triggersUsed = 1;
+          }
+          out.minHp = hp;
+          out.remBudget = budget;
+          if (budgetGained > 0) {
+            out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + budgetGained);
+          }
+          if (triggersUsed > 0) out.remBreaksLeft = Math.max(0, breaksLeft - triggersUsed);
+          if (echoApplied) out.breakEchoApplied = true;
+          return;
+        }
+        if (onBreakSkills.length === 1) {
+          const sk = onBreakSkills[0]!;
+          if (sk.healPower > sk.hpCost) {
+            if (hp > sk.hpCost || Math.min(safeBossMaxHp, hp + budget) > sk.hpCost) {
+              const netGain = sk.healPower - sk.hpCost;
+              if (budget < safeBossMaxHp) {
+                const needed = Math.ceil((safeBossMaxHp - budget) / netGain);
+                const used = Math.min(breakCount, needed);
+                const gain = netGain * used;
+                budget = Math.min(safeBossMaxHp, budget + gain);
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + gain);
+                triggersUsed = used;
+                if (sk.hasEcho) echoApplied = true;
+              } else {
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + netGain * breakCount);
+                if (sk.hasEcho) {
                   echoApplied = true;
-                  anyChanged = true;
+                  triggersUsed = 1;
                 }
               }
+            }
+            out.minHp = hp;
+            out.remBudget = budget;
+            if (budgetGained > 0) {
+              out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + budgetGained);
+            }
+            if (triggersUsed > 0) out.remBreaksLeft = Math.max(0, breaksLeft - triggersUsed);
+            if (echoApplied) out.breakEchoApplied = true;
+            return;
+          }
+        }
+        // Generalized O(1) direct-HP/budget linear cycle jump for any B >= 1 on_break skills
+        // (including mixed hpCost > 0 && healPower > hpCost): net-heal skills only require
+        // hp > onBreakCycleNetHealPeak (never touching recoilFloor), while recoil skills require
+        // hp > max(1, recoilFloor) + onBreakCycleRecoilPeak; remaining edge cycles fall through.
+        if (
+          prof.onBreakPureRecoil &&
+          (prof.onBreakCycleNetDrop > 0 || prof.onBreakPureBudgetGain > 0) &&
+          hp <= safeBossMaxHp
+        ) {
+          const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+          const recoilThreshold =
+            prof.onBreakCycleRecoilPeak > 0
+              ? Math.max(1, recoilFloor) + prof.onBreakCycleRecoilPeak
+              : 0;
+          const safeThreshold = Math.max(
+            recoilThreshold,
+            prof.onBreakCycleNetHealPeak - budget,
+          );
+          if (hp > safeThreshold) {
+            const fullHpCycles =
+              prof.onBreakCycleNetDrop > 0
+                ? Math.floor((hp - safeThreshold) / prof.onBreakCycleNetDrop)
+                : breakCount;
+            const fullBudgetCycles =
+              prof.onBreakCycleNetDrop === 0 && prof.onBreakPureBudgetGain > 0
+                ? budget < safeBossMaxHp
+                  ? Math.ceil((safeBossMaxHp - budget) / prof.onBreakPureBudgetGain)
+                  : prof.onBreakCycleHasEcho && !echoApplied
+                    ? 1
+                    : 0
+                : breakCount;
+            const skipCycles = Math.min(breakCount, fullHpCycles, fullBudgetCycles);
+            if (skipCycles > 0) {
+              hp -= skipCycles * prof.onBreakCycleNetDrop;
+              const rawGain = skipCycles * prof.onBreakPureBudgetGain;
+              if (rawGain > 0) {
+                budget = Math.min(safeBossMaxHp, budget + rawGain);
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + rawGain);
+              }
+              triggersUsed = skipCycles;
+              if (prof.onBreakCycleHasEcho) echoApplied = true;
+            }
+          }
+        }
+        const onBreakRuns = prof.onBreakRuns;
+        for (let b = triggersUsed; b < breakCount; b += 1) {
+          const prevHp = hp;
+          const prevBudget = budget;
+          const prevEcho: boolean = echoApplied;
+          let spentRecoilBudget = false;
+          let minUnpaidGap = Infinity;
+          let cycleRawGain = 0;
+          let cycleCanLinearDrop = true;
+          let cycleMinMargin = Infinity;
+          for (const run of onBreakRuns) {
+            if (run.hpCost === 0) {
+              if (run.healPower > 0) {
+                cycleCanLinearDrop = false;
+                const gain = run.healPower * run.count;
+                budget = Math.min(safeBossMaxHp, budget + gain);
+                cycleRawGain = Math.min(safeBossMaxHp, cycleRawGain + gain);
+              }
+              if (run.hasEcho && !echoApplied) {
+                echoApplied = true;
+              }
               continue;
             }
-            const res = applyOneRecoilSkill(hp, budget, sk.hpCost, sk.healPower, hpFloor);
-            if (res.nextHp !== hp || res.nextBudget !== budget) {
-              anyChanged = true;
+            if (run.healPower > run.hpCost) {
+              if (hp > run.hpCost || Math.min(safeBossMaxHp, hp + budget) > run.hpCost) {
+                cycleCanLinearDrop = false;
+                const gain = (run.healPower - run.hpCost) * run.count;
+                budget = Math.min(safeBossMaxHp, budget + gain);
+                cycleRawGain = Math.min(safeBossMaxHp, cycleRawGain + gain);
+                if (run.hasEcho && !echoApplied) {
+                  echoApplied = true;
+                }
+              } else {
+                const gap = run.hpCost - (hp + budget);
+                if (gap < minUnpaidGap) minUnpaidGap = gap;
+              }
+              continue;
             }
-            if (res.paid && sk.hasEcho && !echoApplied) {
-              echoApplied = true;
-              anyChanged = true;
+            if (run.count > 1 && run.healPower === 0 && hp > run.hpCost) {
+              const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+              const stopFloor = Math.max(1, recoilFloor);
+              if (stopFloor > run.hpCost) {
+                const margin = hp - (stopFloor + run.hpCost * run.count);
+                if (margin < cycleMinMargin) cycleMinMargin = margin;
+                if (margin <= 0) cycleCanLinearDrop = false;
+                hp = Math.max(stopFloor, hp - run.hpCost * run.count);
+                if (run.hasEcho && !echoApplied) {
+                  echoApplied = true;
+                }
+                continue;
+              }
             }
-            hp = res.nextHp;
-            budget = res.nextBudget;
+            for (let r = 0; r < run.count; r += 1) {
+              let paid = true;
+              if (hp <= run.hpCost) {
+                const maxReachable = Math.min(safeBossMaxHp, hp + budget);
+                if (maxReachable <= run.hpCost) {
+                  paid = false;
+                  const gap = run.hpCost - (hp + budget);
+                  if (gap < minUnpaidGap) minUnpaidGap = gap;
+                } else {
+                  spentRecoilBudget = true;
+                  cycleCanLinearDrop = false;
+                  const need = run.hpCost + 1 - hp;
+                  hp += need;
+                  budget -= need;
+                }
+              }
+              if (paid) {
+                const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+                const stopFloor = Math.max(1, recoilFloor);
+                const margin = hp - (stopFloor + run.hpCost);
+                if (margin < cycleMinMargin) cycleMinMargin = margin;
+                if (margin <= 0) cycleCanLinearDrop = false;
+                hp = Math.max(stopFloor, hp - run.hpCost);
+                if (run.healPower > 0) {
+                  if (hp + run.healPower >= safeBossMaxHp) cycleCanLinearDrop = false;
+                  hp = Math.min(safeBossMaxHp, hp + run.healPower);
+                }
+                if (run.hasEcho && !echoApplied) {
+                  echoApplied = true;
+                }
+              } else {
+                break;
+              }
+            }
           }
-          if (!anyChanged) break;
+          if (cycleRawGain > 0) {
+            budgetGained = Math.min(safeBossMaxHp, budgetGained + cycleRawGain);
+          }
+          if (hp === prevHp && budget === prevBudget && echoApplied === prevEcho) {
+            if (cycleRawGain > 0 && budget >= safeBossMaxHp) {
+              const remCycles = breakCount - (b + 1);
+              if (remCycles > 0) {
+                budgetGained = Math.min(safeBossMaxHp, budgetGained + remCycles * cycleRawGain);
+              }
+            }
+            break;
+          }
           triggersUsed += 1;
+          // Exact O(1) constant-drop recoil cycle jump: when hp drops strictly with unchanged
+          // budget and every executed recoil step stays strictly above stopFloor + hpCost
+          // (while any unaffordable skill stays unaffordable as hp decreases).
+          if (
+            cycleCanLinearDrop &&
+            hp < prevHp &&
+            budget === prevBudget &&
+            cycleMinMargin > 1 &&
+            Number.isFinite(cycleMinMargin)
+          ) {
+            const deltaHp = prevHp - hp;
+            const remCycles = breakCount - (b + 1);
+            const jump = Math.min(remCycles, Math.floor((cycleMinMargin - 1) / deltaHp));
+            if (jump > 0) {
+              hp -= jump * deltaHp;
+              triggersUsed += jump;
+              b += jump;
+            }
+          }
+          // Exact O(1) HP-fixed-point budget jump: when hp returned to prevHp without any
+          // recoil spending budget, paid net-heal skills remain paid as budget grows, and each
+          // unpaid skill stays unpaid while budget grows by <= its exact per-skill deficit gap.
+          if (hp === prevHp && !spentRecoilBudget && budget > prevBudget) {
+            const remCycles = breakCount - (b + 1);
+            if (remCycles > 0) {
+              const deltaBudget = budget - prevBudget;
+              if (minUnpaidGap === Infinity) {
+                if (budget < safeBossMaxHp) {
+                  const needed = Math.ceil((safeBossMaxHp - budget) / deltaBudget);
+                  const jump = Math.min(remCycles, needed);
+                  budget = Math.min(safeBossMaxHp, budget + jump * deltaBudget);
+                  triggersUsed += jump;
+                }
+                if (cycleRawGain > 0) {
+                  budgetGained = Math.min(safeBossMaxHp, budgetGained + remCycles * cycleRawGain);
+                }
+                break;
+              }
+              if (minUnpaidGap >= deltaBudget) {
+                const jump = Math.min(remCycles, Math.floor(minUnpaidGap / deltaBudget));
+                if (jump > 0) {
+                  budget = Math.min(safeBossMaxHp, budget + jump * deltaBudget);
+                  if (cycleRawGain > 0) {
+                    budgetGained = Math.min(safeBossMaxHp, budgetGained + jump * cycleRawGain);
+                  }
+                  triggersUsed += jump;
+                  b += jump;
+                }
+              }
+            } else {
+              break;
+            }
+          }
         }
-        return { nextHp: hp, nextBudget: budget, triggersUsed, echoApplied };
+        out.minHp = hp;
+        out.remBudget = budget;
+        if (budgetGained > 0) {
+          out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + budgetGained);
+        }
+        if (triggersUsed > 0) out.remBreaksLeft = Math.max(0, breaksLeft - triggersUsed);
+        if (echoApplied) out.breakEchoApplied = true;
+      };
+
+      const applyHitToSim = (
+        out: SimPhaseState,
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        opt: BossPassiveOpt | null,
+        allowBreakCascade: boolean,
+      ): boolean => {
+        if (opt === null) return true;
+        if (opt.hpCost === 0) {
+          if (opt.healPower > 0) {
+            if (opt.alwaysLegal) {
+              out.minHp = Math.min(safeBossMaxHp, out.minHp + opt.healPower);
+            } else {
+              out.remBudget = Math.min(safeBossMaxHp, out.remBudget + opt.healPower);
+              out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + opt.healPower);
+            }
+          }
+          if (allowBreakCascade) applyBreaksToSim(out, prof, hpFloor, opt.breakCap);
+          return true;
+        }
+        if (!applyRecoilToSim(out, opt.hpCost, opt.healPower, hpFloor)) return false;
+        if (allowBreakCascade) applyBreaksToSim(out, prof, hpFloor, opt.breakCap);
+        return true;
       };
 
       const simulatePhase = (
+        out: SimPhaseState,
         startHp: number,
         startBudget: number,
         startBreaksLeft: number,
@@ -9749,151 +10193,52 @@ function isValidRunStateShape(
         runEot: boolean,
         branchHasEcho: boolean,
         postEotSummonHeal = 0,
-      ): {
-        readonly minHp: number;
-        readonly remBudget: number;
-        readonly remBreaksLeft: number;
-        readonly onEnterEcho: boolean;
-        readonly feasible: boolean;
-      } => {
-        let hp = startHp;
-        let budget = startBudget;
-        let breaksLeft = startBreaksLeft;
-        let breakEchoApplied = false;
-        let onEnterEcho = false;
-        const triggerBreaks = (rawBreakCap: number): void => {
-          if (rawBreakCap <= 0 || breaksLeft <= 0) return;
-          const brks = Math.min(
-            breaksLeft,
-            prof.onBreakCanCascade ? breaksLeft : Math.min(breaksLeft, rawBreakCap),
-          );
-          if (brks <= 0) return;
-          const res = applyOnBreakPassives(hp, budget, brks, prof.onBreakSkills, hpFloor);
-          if (res.triggersUsed > 0) {
-            breaksLeft = Math.max(0, breaksLeft - res.triggersUsed);
-          }
-          if (res.echoApplied) {
-            breakEchoApplied = true;
-          }
-          hp = res.nextHp;
-          budget = res.nextBudget;
-        };
-        const runAct = (): boolean => {
-          if (actOpt === null) return true;
-          const res = applyOneRecoilSkill(hp, budget, actOpt.hpCost, actOpt.healPower, hpFloor);
-          if (!res.paid) return false;
-          hp = res.nextHp;
-          budget = res.nextBudget;
-          triggerBreaks(actOpt.breakCap);
-          return true;
-        };
-        const runHit = (opt: BossPassiveOpt | null, allowBreakCascade = true): boolean => {
-          if (opt === null) return true;
-          if (opt.hpCost === 0) {
-            if (opt.healPower > 0) {
-              if (opt.alwaysLegal) {
-                hp = Math.min(safeBossMaxHp, hp + opt.healPower);
-              } else {
-                budget = Math.min(safeBossMaxHp, budget + opt.healPower);
-              }
-            }
-            if (allowBreakCascade) triggerBreaks(opt.breakCap);
-            return true;
-          }
-          const res = applyOneRecoilSkill(hp, budget, opt.hpCost, opt.healPower, hpFloor);
-          if (!res.paid) return false;
-          hp = res.nextHp;
-          budget = res.nextBudget;
-          if (allowBreakCascade) triggerBreaks(opt.breakCap);
-          return true;
-        };
+      ): SimPhaseState => {
+        out.minHp = startHp;
+        out.remBudget = startBudget;
+        out.remBreaksLeft = startBreaksLeft;
+        out.breakEchoApplied = false;
+        out.onEnterEcho = false;
+        out.feasible = false;
 
         if (runEnter) {
-          if (enterHitOpt !== null && !runHit(enterHitOpt)) {
-            return {
-              minHp: hp,
-              remBudget: budget,
-              remBreaksLeft: breaksLeft,
-              onEnterEcho: false,
-              feasible: false,
-            };
+          if (enterHitOpt !== null && !applyHitToSim(out, prof, hpFloor, enterHitOpt, true)) {
+            return out;
           }
           for (const enterSk of prof.onEnterSkills) {
             if (enterSk.hpCost === 0) {
               if (enterSk.healPower > 0) {
                 if (enterSk.alwaysLegal) {
-                  hp = Math.min(safeBossMaxHp, hp + enterSk.healPower);
+                  out.minHp = Math.min(safeBossMaxHp, out.minHp + enterSk.healPower);
                 } else {
-                  budget = Math.min(safeBossMaxHp, budget + enterSk.healPower);
+                  out.remBudget = Math.min(safeBossMaxHp, out.remBudget + enterSk.healPower);
                 }
               }
-              if (enterSk.hasEcho) onEnterEcho = true;
-              triggerBreaks(enterSk.breakCap);
-            } else {
-              const res = applyOneRecoilSkill(
-                hp,
-                budget,
-                enterSk.hpCost,
-                enterSk.healPower,
-                hpFloor,
-              );
-              hp = res.nextHp;
-              budget = res.nextBudget;
-              if (res.paid) {
-                if (enterSk.hasEcho) onEnterEcho = true;
-                triggerBreaks(enterSk.breakCap);
-              }
+              if (enterSk.hasEcho) out.onEnterEcho = true;
+              applyBreaksToSim(out, prof, hpFloor, enterSk.breakCap);
+            } else if (applyRecoilToSim(out, enterSk.hpCost, enterSk.healPower, hpFloor)) {
+              if (enterSk.hasEcho) out.onEnterEcho = true;
+              applyBreaksToSim(out, prof, hpFloor, enterSk.breakCap);
             }
           }
         }
         if (runOrder === 'hit_then_act') {
-          if (!runHit(hitOpt)) {
-            return {
-              minHp: hp,
-              remBudget: budget,
-              remBreaksLeft: breaksLeft,
-              onEnterEcho,
-              feasible: false,
-            };
-          }
-          if (!runAct()) {
-            return {
-              minHp: hp,
-              remBudget: budget,
-              remBreaksLeft: breaksLeft,
-              onEnterEcho,
-              feasible: false,
-            };
+          if (!applyHitToSim(out, prof, hpFloor, hitOpt, true)) return out;
+          if (actOpt !== null) {
+            if (!applyRecoilToSim(out, actOpt.hpCost, actOpt.healPower, hpFloor)) return out;
+            applyBreaksToSim(out, prof, hpFloor, actOpt.breakCap);
           }
         } else if (runOrder === 'eot_then_hit') {
-          if (!runAct()) {
-            return {
-              minHp: hp,
-              remBudget: budget,
-              remBreaksLeft: breaksLeft,
-              onEnterEcho,
-              feasible: false,
-            };
+          if (actOpt !== null) {
+            if (!applyRecoilToSim(out, actOpt.hpCost, actOpt.healPower, hpFloor)) return out;
+            applyBreaksToSim(out, prof, hpFloor, actOpt.breakCap);
           }
         } else {
-          if (!runAct()) {
-            return {
-              minHp: hp,
-              remBudget: budget,
-              remBreaksLeft: breaksLeft,
-              onEnterEcho,
-              feasible: false,
-            };
+          if (actOpt !== null) {
+            if (!applyRecoilToSim(out, actOpt.hpCost, actOpt.healPower, hpFloor)) return out;
+            applyBreaksToSim(out, prof, hpFloor, actOpt.breakCap);
           }
-          if (!runHit(hitOpt)) {
-            return {
-              minHp: hp,
-              remBudget: budget,
-              remBreaksLeft: breaksLeft,
-              onEnterEcho,
-              feasible: false,
-            };
-          }
+          if (!applyHitToSim(out, prof, hpFloor, hitOpt, true)) return out;
         }
         if (runEot) {
           let eotEchoEarned = branchHasEcho;
@@ -9901,54 +10246,36 @@ function isValidRunStateShape(
             if (eotSk.hpCost === 0) {
               if (eotSk.healPower > 0) {
                 if (eotSk.alwaysLegal) {
-                  hp = Math.min(safeBossMaxHp, hp + eotSk.healPower);
+                  out.minHp = Math.min(safeBossMaxHp, out.minHp + eotSk.healPower);
                 } else {
-                  budget = Math.min(safeBossMaxHp, budget + eotSk.healPower);
+                  out.remBudget = Math.min(safeBossMaxHp, out.remBudget + eotSk.healPower);
                 }
               }
               if (eotSk.hasEcho) eotEchoEarned = true;
-              triggerBreaks(eotSk.breakCap);
-            } else {
-              const res = applyOneRecoilSkill(hp, budget, eotSk.hpCost, eotSk.healPower, hpFloor);
-              hp = res.nextHp;
-              budget = res.nextBudget;
-              if (res.paid) {
-                if (eotSk.hasEcho) eotEchoEarned = true;
-                triggerBreaks(eotSk.breakCap);
-              }
+              applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
+            } else if (applyRecoilToSim(out, eotSk.hpCost, eotSk.healPower, hpFloor)) {
+              if (eotSk.hasEcho) eotEchoEarned = true;
+              applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
             }
           }
-          if (breakEchoApplied) {
+          if (out.breakEchoApplied) {
             eotEchoEarned = true;
           }
           if (eotEchoEarned) {
-            triggerBreaks(1);
+            applyBreaksToSim(out, prof, hpFloor, 1);
           }
           // Summon `on_turn_end` executes at i >= 1 strictly AFTER Boss (i = 0) finishes its
           // own `on_turn_end` and `dischargePendingEcho` (combat.ts:3621-3730), so its heal can
           // only unlock a post-EOT depth-2 Boss `on_hit` (no depth-3 `on_break` cascade).
           if (runOrder === 'eot_then_hit') {
             if (postEotSummonHeal > 0) {
-              budget = Math.min(safeBossMaxHp, budget + postEotSummonHeal);
+              out.remBudget = Math.min(safeBossMaxHp, out.remBudget + postEotSummonHeal);
             }
-            if (!runHit(hitOpt, false)) {
-              return {
-                minHp: hp,
-                remBudget: budget,
-                remBreaksLeft: breaksLeft,
-                onEnterEcho,
-                feasible: false,
-              };
-            }
+            if (!applyHitToSim(out, prof, hpFloor, hitOpt, false)) return out;
           }
         }
-        return {
-          minHp: hp,
-          remBudget: budget,
-          remBreaksLeft: breaksLeft,
-          onEnterEcho,
-          feasible: true,
-        };
+        out.feasible = true;
+        return out;
       };
 
       const p2Floor = p2ThresholdHp ?? 1;
@@ -9956,9 +10283,10 @@ function isValidRunStateShape(
       const p1EnterHitChoices: readonly (BossPassiveOpt | null)[] = partyCanEnterDmg
         ? [null, ...p1Prof.onHitOptions]
         : [null];
-      const p1UsesBreaks = p1Prof.onBreakSkills.length > 0 || p1Prof.onBreakEcho;
-      const p2UsesBreaks = p2Prof.onBreakSkills.length > 0 || p2Prof.onBreakEcho;
+      const p1UsesBreaks = p1Prof.onBreakHasEffect;
+      const p2UsesBreaks = p2Prof.onBreakHasEffect;
       const p1EnterOnlyRes = simulatePhase(
+        p1Out,
         safeBossMaxHp,
         0,
         p1UsesBreaks ? maxBreaks : 0,
@@ -9988,275 +10316,1376 @@ function isValidRunStateShape(
       }
       let hasLegalP3Branch = false;
       // Evaluate mutually exclusive Turn-1 boss timelines (1 active skill, 1 EOT phase, 1 Turn-1 on_hit),
-      // carrying remaining shield-break budget and heal budget monotonically across P1 -> P2 -> P3.
-      outer: for (const actP of [1, 2, 3] as const) {
-        if (actP === 3 && !partyCanMulti && !p1EnterSoloP2) continue;
-        const actChoices = phaseProfs[actP].activeOptions;
-        for (const actOpt of actChoices) {
-          for (const eotP of [2, 3] as const) {
-            if (
-              eotP < actP ||
-              (eotP === 2 && p3ThresholdHp !== null && activeBossEnemy.hp < p3ThresholdHp)
-            ) {
+      // factored by phase (Stage 1 P1 -> Stage 2 P2 -> Stage 3 P3 -> exact join) with exact mid-phase
+      // dominance & state deduplication so custom packs with many distinct active/on_hit/on_break skills
+      // run in O((A + H) * maxBreaks) instead of Cartesian O(A * H^2 * maxBreaks^2).
+      interface PhaseMidState {
+        hp: number;
+        budget: number;
+        maxExitBudget: number;
+        readonly remBreaksLeft: number;
+        readonly breaksUsed: number;
+        readonly flags: number;
+      }
+      interface P1ExitState {
+        readonly actInP1: boolean;
+        readonly hitInP1: boolean;
+        readonly p1Echo: boolean;
+        readonly p1SoloP2: boolean;
+        readonly d1Pos: number;
+        readonly remBudget: number;
+        readonly afterP1Breaks: number;
+        readonly isFullP1Cap: boolean;
+        minD1: number;
+      }
+      interface P2ExitState {
+        readonly p2Cap: number;
+        readonly breaksUsed: number;
+        readonly p2Echo: boolean;
+        readonly p2SoloP3: boolean;
+        readonly d2Pos: number;
+        readonly remBudget: number;
+        minD2: number;
+      }
+
+      const EMPTY_HP_COSTS: readonly number[] = [];
+      const MAX_PARETO_PER_META = 8;
+      const MAX_EXACT_PER_META = 16;
+
+      const pruneParetoBuckets = <T extends { readonly remBudget: number }>(
+        buckets: Map<number, T[]>,
+        getD: (item: T) => number,
+        makeMerged: (hiBudget: T, loD: T) => T,
+      ): T[] => {
+        const out: T[] = [];
+        for (const list of buckets.values()) {
+          if (list.length === 1) {
+            out.push(list[0]!);
+            continue;
+          }
+          list.sort((a, b) => b.remBudget - a.remBudget || getD(a) - getD(b));
+          const frontier: T[] = [];
+          let bestD = Infinity;
+          for (const item of list) {
+            const d = getD(item);
+            if (d < bestD) {
+              frontier.push(item);
+              bestD = d;
+            }
+          }
+          if (frontier.length <= MAX_PARETO_PER_META) {
+            for (const item of frontier) out.push(item);
+          } else {
+            // Conservatively merge contiguous Pareto chunks into MAX_PARETO_PER_META envelopes
+            // (max remBudget, min d within each slice) — zero false rejections.
+            const n = frontier.length;
+            for (let g = 0; g < MAX_PARETO_PER_META; g += 1) {
+              const start = Math.floor((g * n) / MAX_PARETO_PER_META);
+              const end = Math.floor(((g + 1) * n) / MAX_PARETO_PER_META) - 1;
+              out.push(
+                start === end ? frontier[start]! : makeMerged(frontier[start]!, frontier[end]!),
+              );
+            }
+          }
+        }
+        return out;
+      };
+
+      const collectPrunedMidStates = (
+        hpFloor: number,
+        remainingActionDrop: number,
+        prof: BossPhaseProfile,
+        allowRemainingBreaks: boolean,
+        nextStepThresholds: readonly number[] | null,
+        emit: (
+          push: (
+            hp: number,
+            budget: number,
+            maxExitBudget: number,
+            remBreaksLeft: number,
+            breaksUsed: number,
+            flags: number,
+          ) => void,
+        ) => void,
+        nextStepExtraBudget = 0,
+      ): PhaseMidState[] => {
+        const domMap = new Map<number, PhaseMidState>();
+        const domIntervalMap = new Map<string, PhaseMidState>();
+        const exactByHpMap = new Map<number, PhaseMidState>();
+        const exactBuckets = new Map<number, PhaseMidState[]>();
+        const outList: PhaseMidState[] = [];
+        const brkCycleCost = allowRemainingBreaks ? prof.onBreakSumHpCost : 0;
+        const floorWithBreaks = Math.max(1, hpFloor) + remainingActionDrop;
+        const push = (
+          hp: number,
+          budget: number,
+          rawMaxExitBudget: number,
+          remBreaksLeft: number,
+          breaksUsed: number,
+          flags: number,
+        ): void => {
+          const maxExitBudget = Math.min(budget, rawMaxExitBudget);
+          const meta = (remBreaksLeft << 9) | (breaksUsed << 3) | flags;
+          const hasRemainingBreakCost = remBreaksLeft > 0 && brkCycleCost > 0;
+          const breaksInvariantAboveFloor = hp >= hpFloor && hpFloor > prof.maxOnBreakHpCost;
+          if ((!hasRemainingBreakCost || breaksInvariantAboveFloor) && nextStepThresholds !== null) {
+            // Exact affordability-interval dominance for single remaining step:
+            // binary-search smallest threshold >= hp; if budget + extra cannot bridge that
+            // threshold, every hp in this interval has the exact same affordable subset & zero
+            // budget spend, and applyRecoilToSim (plus invariant breaks above hpFloor) is
+            // monotonically non-decreasing in hp.
+            let lo = 0;
+            let hi = nextStepThresholds.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >>> 1;
+              if (nextStepThresholds[mid]! < hp) {
+                lo = mid + 1;
+              } else {
+                hi = mid;
+              }
+            }
+            const canBridgeWithBudget =
+              lo < nextStepThresholds.length &&
+              nextStepThresholds[lo]! < Math.min(safeBossMaxHp, hp + budget + nextStepExtraBudget);
+            if (!canBridgeWithBudget) {
+              if (lo === nextStepThresholds.length) {
+                const domKey = budget * 32768 + meta;
+                const prev = domMap.get(domKey);
+                if (prev === undefined) {
+                  const st: PhaseMidState = {
+                    hp,
+                    budget,
+                    maxExitBudget,
+                    remBreaksLeft,
+                    breaksUsed,
+                    flags,
+                  };
+                  domMap.set(domKey, st);
+                  outList.push(st);
+                } else {
+                  if (hp < prev.hp) prev.hp = hp;
+                  if (maxExitBudget > prev.maxExitBudget) prev.maxExitBudget = maxExitBudget;
+                }
+              } else {
+                const ivKey = `${budget}|${lo}|${meta}`;
+                const prev = domIntervalMap.get(ivKey);
+                if (prev === undefined) {
+                  const st: PhaseMidState = {
+                    hp,
+                    budget,
+                    maxExitBudget,
+                    remBreaksLeft,
+                    breaksUsed,
+                    flags,
+                  };
+                  domIntervalMap.set(ivKey, st);
+                  outList.push(st);
+                } else {
+                  if (hp < prev.hp) prev.hp = hp;
+                  if (maxExitBudget > prev.maxExitBudget) prev.maxExitBudget = maxExitBudget;
+                }
+              }
+              return;
+            }
+          } else {
+            // Without remaining break cost, applyRecoilToSim is monotonic across hpFloor so
+            // hp > remainingActionDrop guarantees zero affordability failures / zero budget spend.
+            const safeDomThreshold = hasRemainingBreakCost
+              ? floorWithBreaks + remBreaksLeft * brkCycleCost
+              : remainingActionDrop;
+            if (hp > safeDomThreshold) {
+              const domKey = budget * 32768 + meta;
+              const prev = domMap.get(domKey);
+              if (prev === undefined) {
+                const st: PhaseMidState = {
+                  hp,
+                  budget,
+                  maxExitBudget,
+                  remBreaksLeft,
+                  breaksUsed,
+                  flags,
+                };
+                domMap.set(domKey, st);
+                outList.push(st);
+              } else {
+                if (hp < prev.hp) prev.hp = hp;
+                if (maxExitBudget > prev.maxExitBudget) prev.maxExitBudget = maxExitBudget;
+              }
+              return;
+            }
+          }
+          // Deduplicate exact states by (hp, meta, hpFloorSide) keeping max(budget, maxExitBudget),
+          // then bound per-(meta, hpFloorSide) bucket via conservative same-side envelope merging.
+          const bucketKey = (meta << 1) | (hp >= hpFloor ? 1 : 0);
+          const hpKey = hp * 65536 + bucketKey;
+          const prevExact = exactByHpMap.get(hpKey);
+          if (prevExact === undefined) {
+            const st: PhaseMidState = {
+              hp,
+              budget,
+              maxExitBudget,
+              remBreaksLeft,
+              breaksUsed,
+              flags,
+            };
+            exactByHpMap.set(hpKey, st);
+            let bucket = exactBuckets.get(bucketKey);
+            if (bucket === undefined) {
+              bucket = [];
+              exactBuckets.set(bucketKey, bucket);
+            }
+            bucket.push(st);
+          } else {
+            if (budget > prevExact.budget) prevExact.budget = budget;
+            if (maxExitBudget > prevExact.maxExitBudget) prevExact.maxExitBudget = maxExitBudget;
+          }
+        };
+        emit(push);
+        for (const list of exactBuckets.values()) {
+          if (list.length <= MAX_EXACT_PER_META) {
+            for (const st of list) outList.push(st);
+            continue;
+          }
+          list.sort((a, b) => a.hp - b.hp);
+          const n = list.length;
+          for (let g = 0; g < MAX_EXACT_PER_META; g += 1) {
+            const start = Math.floor((g * n) / MAX_EXACT_PER_META);
+            const end = Math.floor(((g + 1) * n) / MAX_EXACT_PER_META) - 1;
+            const first = list[start]!;
+            if (start === end) {
+              outList.push(first);
               continue;
             }
-            const p3UsesBreaks =
-              eotP === 3 && (p3Prof.onBreakSkills.length > 0 || p3Prof.onBreakEcho);
-            const p1CapMin = p1UsesBreaks && (p2UsesBreaks || p3UsesBreaks) ? 0 : p1UsesBreaks ? maxBreaks : 0;
-            const p1CapMax = p1UsesBreaks ? maxBreaks : 0;
-            for (const hitP of [0, 1, 2, 3] as const) {
+            const hpLo = first.hp;
+            let maxBudget = first.budget;
+            let maxExitBudget = first.maxExitBudget;
+            let maxReach = Math.min(safeBossMaxHp, hpLo + first.budget);
+            for (let k = start + 1; k <= end; k += 1) {
+              const item = list[k]!;
+              if (item.budget > maxBudget) maxBudget = item.budget;
+              if (item.maxExitBudget > maxExitBudget) maxExitBudget = item.maxExitBudget;
+              const reach = Math.min(safeBossMaxHp, item.hp + item.budget);
+              if (reach > maxReach) maxReach = reach;
+            }
+            // Within-phase envelope keeps hpLo (never inflates d1/d2) and conservative intra-phase
+            // budget covering maxReach, while maxExitBudget strictly clamps any synthetic delta
+            // before leaving this phase.
+            const envBudget = Math.min(safeBossMaxHp, Math.max(maxBudget, maxReach - hpLo));
+            outList.push({
+              hp: hpLo,
+              budget: envBudget,
+              maxExitBudget,
+              remBreaksLeft: first.remBreaksLeft,
+              breaksUsed: first.breaksUsed,
+              flags: first.flags,
+            });
+          }
+        }
+        return outList;
+      };
+
+      const applyEotToSim = (
+        out: SimPhaseState,
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        branchHasEcho: boolean,
+      ): void => {
+        let eotEchoEarned = branchHasEcho;
+        for (const eotSk of prof.onTurnEndSkills) {
+          if (eotSk.hpCost === 0) {
+            if (eotSk.healPower > 0) {
+              if (eotSk.alwaysLegal) {
+                out.minHp = Math.min(safeBossMaxHp, out.minHp + eotSk.healPower);
+              } else {
+                out.remBudget = Math.min(safeBossMaxHp, out.remBudget + eotSk.healPower);
+                out.budgetGained = Math.min(safeBossMaxHp, out.budgetGained + eotSk.healPower);
+              }
+            }
+            if (eotSk.hasEcho) eotEchoEarned = true;
+            applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
+          } else if (applyRecoilToSim(out, eotSk.hpCost, eotSk.healPower, hpFloor)) {
+            if (eotSk.hasEcho) eotEchoEarned = true;
+            applyBreaksToSim(out, prof, hpFloor, eotSk.breakCap);
+          }
+        }
+        if (out.breakEchoApplied) {
+          eotEchoEarned = true;
+        }
+        if (eotEchoEarned) {
+          applyBreaksToSim(out, prof, hpFloor, 1);
+        }
+      };
+
+      let phaseCapHitZeroBreaks = false;
+
+      const stepActStates = (
+        states: readonly PhaseMidState[],
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        remainingActionDropAfter: number,
+        keepBreakEcho: boolean,
+        allowRemainingBreaksAfter: boolean,
+        nextStepThresholds: readonly number[] | null,
+        nextStepExtraBudget = 0,
+      ): PhaseMidState[] =>
+        collectPrunedMidStates(
+          hpFloor,
+          remainingActionDropAfter,
+          prof,
+          allowRemainingBreaksAfter,
+          nextStepThresholds,
+          (push) => {
+            for (const s of states) {
+              for (const actOpt of prof.activeOptions) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                if (!applyRecoilToSim(p1Out, actOpt.hpCost, actOpt.healPower, hpFloor)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                applyBreaksToSim(p1Out, prof, hpFloor, actOpt.breakCap);
+                if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                const nextFlags =
+                  (s.flags & ~2) |
+                  (actOpt.hasEcho ? 1 : 0) |
+                  (keepBreakEcho && p1Out.breakEchoApplied ? 2 : 0);
+                const nextMaxExitBudget = Math.min(
+                  p1Out.remBudget,
+                  s.maxExitBudget + p1Out.budgetGained,
+                );
+                push(
+                  p1Out.minHp,
+                  p1Out.remBudget,
+                  nextMaxExitBudget,
+                  p1Out.remBreaksLeft,
+                  nextBreaksUsed,
+                  nextFlags,
+                );
+              }
+            }
+          },
+          nextStepExtraBudget,
+        );
+
+      const stepHitStates = (
+        states: readonly PhaseMidState[],
+        prof: BossPhaseProfile,
+        hpFloor: number,
+        hitChoices: readonly (BossPassiveOpt | null)[],
+        allowBreakCascade: boolean,
+        remainingActionDropAfter: number,
+        keepBreakEcho: boolean,
+        addHitEcho: boolean,
+        allowRemainingBreaksAfter: boolean,
+        nextStepThresholds: readonly number[] | null,
+      ): PhaseMidState[] =>
+        collectPrunedMidStates(
+          hpFloor,
+          remainingActionDropAfter,
+          prof,
+          allowRemainingBreaksAfter,
+          nextStepThresholds,
+          (push) => {
+            for (const s of states) {
+              for (const hitOpt of hitChoices) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                if (!applyHitToSim(p1Out, prof, hpFloor, hitOpt, allowBreakCascade)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                const nextFlags =
+                  (s.flags & ~2) |
+                  (addHitEcho && (hitOpt?.hasEcho ?? false) ? 1 : 0) |
+                  (keepBreakEcho && p1Out.breakEchoApplied ? 2 : 0);
+                const nextMaxExitBudget = Math.min(
+                  p1Out.remBudget,
+                  s.maxExitBudget + p1Out.budgetGained,
+                );
+                push(
+                  p1Out.minHp,
+                  p1Out.remBudget,
+                  nextMaxExitBudget,
+                  p1Out.remBreaksLeft,
+                  nextBreaksUsed,
+                  nextFlags,
+                );
+              }
+            }
+          },
+        );
+
+      // Stage 1 (P1): precompute minimal-d1 exit states across all 4 (actInP1, hitInP1) modes,
+      // iterating p1Cap with exact global saturation exit once no path reaches remBreaksLeft === 0.
+      const p1SplitBreaksPossible =
+        p1UsesBreaks && (p2UsesBreaks || p3Prof.onBreakHasEffect);
+      const p1CapStart = p1SplitBreaksPossible ? 0 : p1UsesBreaks ? maxBreaks : 0;
+      const p1CapEnd = p1UsesBreaks ? maxBreaks : 0;
+      const hasExactPhaseThresholds = p2ThresholdHp !== null && p3ThresholdHp !== null;
+      const p1ExitMap = new Map<number, P1ExitState>();
+      const p1ExitByMeta = new Map<number, P1ExitState[]>();
+      const p1HitChoicesAll: readonly (BossPassiveOpt | null)[] = [null, ...p1Prof.onHitOptions];
+
+      const recordP1ExitWithFullCap = (
+        actInP1: boolean,
+        hitInP1: boolean,
+        hp: number,
+        budget: number,
+        breaksUsed: number,
+        flags: number,
+        isFullP1Cap: boolean,
+      ): void => {
+        const p1PlayerHit = hitInP1 || (flags & 4) !== 0;
+        const p1SoloP2 =
+          !p1PlayerHit &&
+          p2ThresholdHp !== null &&
+          p1ToP2Gap > 0 &&
+          hp <= p2ThresholdHp;
+        if (!isNonAdvancingBossEv && !hasBossDamageBeforeP2 && !p1SoloP2) {
+          return;
+        }
+        const d1Raw = p2ThresholdHp !== null ? Math.max(0, hp - p2ThresholdHp) : 0;
+        const d1 = p1PlayerHit ? Math.max(1, d1Raw) : d1Raw;
+        if (hasExactPhaseThresholds && d1 > dmgDealtNow) {
+          return;
+        }
+        const afterP1Breaks = Math.max(0, maxBreaks - breaksUsed);
+        const p1Echo = (flags & 1) !== 0;
+        const d1Pos = d1 > 0 ? 1 : 0;
+        const meta =
+          (afterP1Breaks << 6) |
+          (actInP1 ? 32 : 0) |
+          (hitInP1 ? 16 : 0) |
+          (p1Echo ? 8 : 0) |
+          (p1SoloP2 ? 4 : 0) |
+          (d1Pos << 1) |
+          (isFullP1Cap ? 1 : 0);
+        const key = budget * 4096 + meta;
+        const prev = p1ExitMap.get(key);
+        if (prev === undefined) {
+          const entry: P1ExitState = {
+            actInP1,
+            hitInP1,
+            p1Echo,
+            p1SoloP2,
+            d1Pos,
+            remBudget: budget,
+            afterP1Breaks,
+            isFullP1Cap,
+            minD1: d1,
+          };
+          p1ExitMap.set(key, entry);
+          let bucket = p1ExitByMeta.get(meta);
+          if (bucket === undefined) {
+            bucket = [];
+            p1ExitByMeta.set(meta, bucket);
+          }
+          bucket.push(entry);
+        } else if (d1 < prev.minD1) {
+          prev.minD1 = d1;
+        }
+      };
+
+      for (let p1Cap = p1CapStart; p1Cap <= p1CapEnd; p1Cap += 1) {
+        phaseCapHitZeroBreaks = p1Cap === 0;
+        const capExitMap = new Map<
+          number,
+          {
+            readonly actInP1: boolean;
+            readonly hitInP1: boolean;
+            hp: number;
+            readonly budget: number;
+            readonly breaksUsed: number;
+            readonly flags: number;
+          }
+        >();
+        const pushCapExit = (
+          actInP1: boolean,
+          hitInP1: boolean,
+          hp: number,
+          budget: number,
+          breaksUsed: number,
+          remBreaksLeft: number,
+          flags: number,
+        ): void => {
+          if (remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+          const capMeta =
+            (breaksUsed << 5) | (flags << 2) | (actInP1 ? 2 : 0) | (hitInP1 ? 1 : 0);
+          const capKey = budget * 2048 + capMeta;
+          const prev = capExitMap.get(capKey);
+          if (prev === undefined) {
+            capExitMap.set(capKey, { actInP1, hitInP1, hp, budget, breaksUsed, flags });
+          } else if (hp < prev.hp) {
+            prev.hp = hp;
+          }
+        };
+
+        const p1PostEnterStates = collectPrunedMidStates(
+          p2Floor,
+          p1Prof.maxActiveHpCost + p1Prof.maxOnHitHpCost,
+          p1Prof,
+          true,
+          null,
+          (push) => {
+            for (const enterHitOpt of p1EnterHitChoices) {
+              const enterHitFlag = enterHitOpt !== null ? 4 : 0;
+              const enterHitEchoFlag = enterHitOpt?.hasEcho === true ? 1 : 0;
+              p1Out.minHp = safeBossMaxHp;
+              p1Out.remBudget = nonSummonAddsHealMax;
+              p1Out.budgetGained = 0;
+              p1Out.remBreaksLeft = p1Cap;
+              p1Out.breakEchoApplied = false;
+              p1Out.onEnterEcho = false;
               if (
-                hitP > eotP ||
-                (hitP === 3 && !partyCanMulti && !(p1EnterSoloP2 && actP === 2))
+                enterHitOpt !== null &&
+                !applyHitToSim(p1Out, p1Prof, p2Floor, enterHitOpt, true)
               ) {
+                if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
                 continue;
               }
-              const hitChoices: readonly (BossPassiveOpt | null)[] =
-                hitP === 0 ? [null] : [null, ...phaseProfs[hitP].onHitOptions];
-              const baseOrders: readonly ('act_then_hit' | 'hit_then_act')[] =
-                hitP === actP ? ['act_then_hit', 'hit_then_act'] : ['act_then_hit'];
-              const canEotThenHit =
-                partyHasOnHitDamage && hitP === eotP && hitP >= 2 && hasSummonEotCounter;
-              for (const hitOpt of hitChoices) {
-                const orders: readonly ('act_then_hit' | 'hit_then_act' | 'eot_then_hit')[] =
-                  canEotThenHit && hitOpt !== null && hitOpt.hpCost > 0
-                    ? [...baseOrders, 'eot_then_hit']
-                    : baseOrders;
-                for (const runOrder of orders) {
-                  const p1Order: 'act_then_hit' | 'hit_then_act' =
-                    actP === 1 && hitP === 1 && runOrder !== 'eot_then_hit'
-                      ? runOrder
-                      : 'act_then_hit';
-                  const p2Order: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit' =
-                    runOrder === 'eot_then_hit'
-                      ? eotP === 2 && hitP === 2
-                        ? 'eot_then_hit'
-                        : 'act_then_hit'
-                      : actP === 2 && hitP === 2
-                        ? runOrder
-                        : 'act_then_hit';
-                  const p3Order: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit' =
-                    runOrder === 'eot_then_hit'
-                      ? eotP === 3 && hitP === 3
-                        ? 'eot_then_hit'
-                        : 'act_then_hit'
-                      : actP === 3 && hitP === 3
-                        ? runOrder
-                        : 'act_then_hit';
-                  for (const enterHitOpt of p1EnterHitChoices) {
-                    for (let p1Cap = p1CapMin; p1Cap <= p1CapMax; p1Cap += 1) {
-                      const p1Res = simulatePhase(
+              for (const enterSk of p1Prof.onEnterSkills) {
+                if (enterSk.hpCost === 0) {
+                  if (enterSk.healPower > 0) {
+                    if (enterSk.alwaysLegal) {
+                      p1Out.minHp = Math.min(safeBossMaxHp, p1Out.minHp + enterSk.healPower);
+                    } else {
+                      p1Out.remBudget = Math.min(
                         safeBossMaxHp,
-                        nonSummonAddsHealMax,
-                        p1Cap,
-                        p2Floor,
-                        p1Prof,
-                        actP === 1 ? actOpt : null,
-                        hitP === 1 ? hitOpt : null,
-                        p1Order,
-                        enterHitOpt,
-                        true,
-                        false,
-                        false,
+                        p1Out.remBudget + enterSk.healPower,
                       );
-                      if (!p1Res.feasible) continue;
-                      const branchHasEcho =
-                        p1Res.onEnterEcho ||
-                        actOpt.hasEcho ||
-                        (runOrder !== 'eot_then_hit' && (hitOpt?.hasEcho ?? false)) ||
-                        (enterHitOpt?.hasEcho ?? false);
-                      const p1PlayerHit = hitP === 1 || enterHitOpt !== null;
-                      const p1SoloP2 =
-                        !p1PlayerHit &&
-                        p2ThresholdHp !== null &&
-                        p1ToP2Gap > 0 &&
-                        p1Res.minHp <= p2ThresholdHp;
-                      if (!isNonAdvancingBossEv && !hasBossDamageBeforeP2 && !p1SoloP2) {
+                    }
+                  }
+                  if (enterSk.hasEcho) p1Out.onEnterEcho = true;
+                  applyBreaksToSim(p1Out, p1Prof, p2Floor, enterSk.breakCap);
+                } else if (applyRecoilToSim(p1Out, enterSk.hpCost, enterSk.healPower, p2Floor)) {
+                  if (enterSk.hasEcho) p1Out.onEnterEcho = true;
+                  applyBreaksToSim(p1Out, p1Prof, p2Floor, enterSk.breakCap);
+                }
+              }
+              if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+              const breaksUsed = p1Cap - p1Out.remBreaksLeft;
+              const flags = enterHitFlag | enterHitEchoFlag | (p1Out.onEnterEcho ? 1 : 0);
+              push(
+                p1Out.minHp,
+                p1Out.remBudget,
+                p1Out.remBudget,
+                p1Out.remBreaksLeft,
+                breaksUsed,
+                flags,
+              );
+            }
+          },
+        );
+
+        for (const s of p1PostEnterStates) {
+          pushCapExit(false, false, s.hp, s.maxExitBudget, s.breaksUsed, s.remBreaksLeft, s.flags);
+        }
+        const p1AfterActStates = stepActStates(
+          p1PostEnterStates,
+          p1Prof,
+          p2Floor,
+          p1Prof.maxOnHitHpCost,
+          false,
+          true,
+          p1Prof.onHitHpCosts,
+        );
+        for (const s of p1AfterActStates) {
+          pushCapExit(true, false, s.hp, s.maxExitBudget, s.breaksUsed, s.remBreaksLeft, s.flags);
+        }
+        const p1AfterHitStates = stepHitStates(
+          p1PostEnterStates,
+          p1Prof,
+          p2Floor,
+          p1HitChoicesAll,
+          true,
+          p1Prof.maxActiveHpCost,
+          false,
+          true,
+          true,
+          p1Prof.activeHpCosts,
+        );
+        for (const s of p1AfterHitStates) {
+          pushCapExit(false, true, s.hp, s.maxExitBudget, s.breaksUsed, s.remBreaksLeft, s.flags);
+        }
+        for (const s of p1AfterActStates) {
+          for (const hitOpt of p1HitChoicesAll) {
+            p1Out.minHp = s.hp;
+            p1Out.remBudget = s.budget;
+            p1Out.budgetGained = 0;
+            p1Out.remBreaksLeft = s.remBreaksLeft;
+            p1Out.breakEchoApplied = false;
+            if (!applyHitToSim(p1Out, p1Prof, p2Floor, hitOpt, true)) {
+              if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+              continue;
+            }
+            const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+            const nextFlags = s.flags | (hitOpt?.hasEcho === true ? 1 : 0);
+            const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+            pushCapExit(
+              true,
+              true,
+              p1Out.minHp,
+              exitBudget,
+              nextBreaksUsed,
+              p1Out.remBreaksLeft,
+              nextFlags,
+            );
+          }
+        }
+        for (const s of p1AfterHitStates) {
+          for (const actOpt of p1Prof.activeOptions) {
+            p1Out.minHp = s.hp;
+            p1Out.remBudget = s.budget;
+            p1Out.budgetGained = 0;
+            p1Out.remBreaksLeft = s.remBreaksLeft;
+            p1Out.breakEchoApplied = false;
+            if (!applyRecoilToSim(p1Out, actOpt.hpCost, actOpt.healPower, p2Floor)) {
+              if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+              continue;
+            }
+            applyBreaksToSim(p1Out, p1Prof, p2Floor, actOpt.breakCap);
+            const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+            const nextFlags = s.flags | (actOpt.hasEcho ? 1 : 0);
+            const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+            pushCapExit(
+              true,
+              true,
+              p1Out.minHp,
+              exitBudget,
+              nextBreaksUsed,
+              p1Out.remBreaksLeft,
+              nextFlags,
+            );
+          }
+        }
+        const saturatedForAllHigherCaps = p1Cap > p1CapStart && !phaseCapHitZeroBreaks;
+        const isFullCap = p1Cap === p1CapEnd || saturatedForAllHigherCaps;
+        for (const ex of capExitMap.values()) {
+          recordP1ExitWithFullCap(
+            ex.actInP1,
+            ex.hitInP1,
+            ex.hp,
+            ex.budget,
+            ex.breaksUsed,
+            ex.flags,
+            isFullCap,
+          );
+        }
+        if (saturatedForAllHigherCaps) break;
+      }
+      const p1ExitList = pruneParetoBuckets(
+        p1ExitByMeta,
+        (e) => e.minD1,
+        (hi, lo) => ({ ...hi, minD1: lo.minD1 }),
+      );
+
+      // Stage 2 (P2) memoized transition builder per (p2StartBudget, p2EotSummonHeal, actInP2, hitInP2, eotInP2, p1Echo),
+      // iterating p2Cap with exact global saturation exit and indexing directly by p2Cap (0..p2CapUpper).
+      const p2StartHp = p2ThresholdHp ?? safeBossMaxHp;
+      const p2CapUpper = p2UsesBreaks ? maxBreaks : 0;
+      const p2HitChoicesAll: readonly (BossPassiveOpt | null)[] = [null, ...p2Prof.onHitOptions];
+      const p2EotHitChoices: readonly BossPassiveOpt[] = p2Prof.onHitOptions.filter(
+        (opt) => opt.hpCost > 0,
+      );
+      interface P2CapCacheEntry {
+        readonly byCap: (readonly P2ExitState[])[];
+        computedUpTo: number;
+      }
+      const p2Cache = new Map<string, P2CapCacheEntry>();
+
+      const getP2ExitsByCap = (
+        p2StartBudget: number,
+        p2EotSummonHeal: number,
+        actInP2: boolean,
+        hitInP2: boolean,
+        eotInP2: boolean,
+        p1EchoForEot: boolean,
+        maxCapNeeded: number,
+      ): readonly (readonly P2ExitState[])[] => {
+        const targetCap = Math.min(p2CapUpper, Math.max(0, maxCapNeeded));
+        const effP1Echo = eotInP2 && p1EchoForEot;
+        const allowEotThenHit =
+          eotInP2 &&
+          hitInP2 &&
+          partyHasOnHitDamage &&
+          hasSummonEotCounter &&
+          p2EotHitChoices.length > 0;
+        const effPostEotHeal = allowEotThenHit ? p2EotSummonHeal : 0;
+        const cacheKey = `${p2StartBudget}|${effPostEotHeal}|${actInP2 ? 1 : 0}|${hitInP2 ? 1 : 0}|${eotInP2 ? 1 : 0}|${effP1Echo ? 1 : 0}`;
+        let entry = p2Cache.get(cacheKey);
+        if (entry !== undefined && entry.computedUpTo >= targetCap) return entry.byCap;
+        if (entry === undefined) {
+          entry = { byCap: new Array(p2CapUpper + 1), computedUpTo: -1 };
+          p2Cache.set(cacheKey, entry);
+        }
+        const byCap = entry.byCap;
+
+        const eotDrop = eotInP2 ? p2Prof.onTurnEndSumHpCost : 0;
+        const p2EotNextThresholds =
+          !eotInP2 || p2Prof.onTurnEndSkills.length === 0 ? EMPTY_HP_COSTS : null;
+
+        for (let p2Cap = entry.computedUpTo + 1; p2Cap <= targetCap; p2Cap += 1) {
+          phaseCapHitZeroBreaks = p2Cap === 0;
+          const initStates: readonly PhaseMidState[] = [
+            {
+              hp: p2StartHp,
+              budget: p2StartBudget,
+              maxExitBudget: p2StartBudget,
+              remBreaksLeft: p2Cap,
+              breaksUsed: 0,
+              flags: 0,
+            },
+          ];
+
+          const p2ExitMap = new Map<number, P2ExitState>();
+          const p2ExitByMeta = new Map<number, P2ExitState[]>();
+          const recordP2Exit = (
+            hp: number,
+            budget: number,
+            breaksUsed: number,
+            remBreaksLeft: number,
+            p2Echo: boolean,
+          ): void => {
+            if (remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+            const p2SoloP3 =
+              !hitInP2 &&
+              p3ThresholdHp !== null &&
+              p2ToP3Gap > 0 &&
+              hp <= p3ThresholdHp;
+            if (!isNonAdvancingBossEv && !hasBossDamageInP2BeforeP3 && !p2SoloP3) {
+              return;
+            }
+            const d2Raw = p3ThresholdHp !== null ? Math.max(0, hp - p3ThresholdHp) : 0;
+            const d2 = hitInP2 ? Math.max(1, d2Raw) : d2Raw;
+            if (hasExactPhaseThresholds && d2 > dmgDealtNow) {
+              return;
+            }
+            const d2Pos = d2 > 0 ? 1 : 0;
+            const outP2Echo = !eotInP2 && p2Echo;
+            const meta =
+              (breaksUsed << 3) |
+              (outP2Echo ? 4 : 0) |
+              (p2SoloP3 ? 2 : 0) |
+              d2Pos;
+            const key = budget * 512 + meta;
+            const prev = p2ExitMap.get(key);
+            if (prev === undefined) {
+              const entry: P2ExitState = {
+                p2Cap,
+                breaksUsed,
+                p2Echo: outP2Echo,
+                p2SoloP3,
+                d2Pos,
+                remBudget: budget,
+                minD2: d2,
+              };
+              p2ExitMap.set(key, entry);
+              let bucket = p2ExitByMeta.get(meta);
+              if (bucket === undefined) {
+                bucket = [];
+                p2ExitByMeta.set(meta, bucket);
+              }
+              bucket.push(entry);
+            } else if (d2 < prev.minD2) {
+              prev.minD2 = d2;
+            }
+          };
+
+          const finalizeNormalP2States = (states: readonly PhaseMidState[]): void => {
+            for (const s of states) {
+              if (!eotInP2) {
+                recordP2Exit(
+                  s.hp,
+                  s.maxExitBudget,
+                  s.breaksUsed,
+                  s.remBreaksLeft,
+                  (s.flags & 1) !== 0,
+                );
+                continue;
+              }
+              p1Out.minHp = s.hp;
+              p1Out.remBudget = s.budget;
+              p1Out.budgetGained = 0;
+              p1Out.remBreaksLeft = s.remBreaksLeft;
+              p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+              applyEotToSim(p1Out, p2Prof, p3Floor, effP1Echo || (s.flags & 1) !== 0);
+              const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+              const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+              recordP2Exit(
+                p1Out.minHp,
+                exitBudget,
+                nextBreaksUsed,
+                p1Out.remBreaksLeft,
+                false,
+              );
+            }
+          };
+
+          let afterActForP2: readonly PhaseMidState[] = initStates;
+          if (actInP2 && hitInP2) {
+            afterActForP2 = stepActStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              p2Prof.maxOnHitHpCost + eotDrop,
+              eotInP2,
+              true,
+              eotDrop === 0 ? p2Prof.onHitHpCosts : null,
+              allowEotThenHit
+                ? Math.min(
+                    safeBossMaxHp,
+                    effPostEotHeal +
+                      p2Prof.onTurnEndSumHealPower +
+                      (p2Cap > 0 ? p2Cap * p2Prof.onBreakPureBudgetGain : 0),
+                  )
+                : 0,
+            );
+            const afterActThenHit = stepHitStates(
+              afterActForP2,
+              p2Prof,
+              p3Floor,
+              p2HitChoicesAll,
+              true,
+              eotDrop,
+              eotInP2,
+              true,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterActThenHit);
+
+            const afterHit = stepHitStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              p2HitChoicesAll,
+              true,
+              p2Prof.maxActiveHpCost + eotDrop,
+              eotInP2,
+              true,
+              true,
+              eotDrop === 0 ? p2Prof.activeHpCosts : null,
+            );
+            const afterHitThenAct = stepActStates(
+              afterHit,
+              p2Prof,
+              p3Floor,
+              eotDrop,
+              eotInP2,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterHitThenAct);
+          } else if (actInP2) {
+            afterActForP2 = stepActStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              eotDrop,
+              eotInP2,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterActForP2);
+          } else if (hitInP2) {
+            const afterHit = stepHitStates(
+              initStates,
+              p2Prof,
+              p3Floor,
+              p2HitChoicesAll,
+              true,
+              eotDrop,
+              eotInP2,
+              true,
+              true,
+              p2EotNextThresholds,
+            );
+            finalizeNormalP2States(afterHit);
+          } else {
+            finalizeNormalP2States(initStates);
+          }
+
+          if (allowEotThenHit) {
+            const postEotStates = collectPrunedMidStates(
+              p3Floor,
+              p2Prof.maxOnHitHpCost,
+              p2Prof,
+              false,
+              p2Prof.onHitHpCosts,
+              (push) => {
+                for (const s of afterActForP2) {
+                  p1Out.minHp = s.hp;
+                  p1Out.remBudget = s.budget;
+                  p1Out.budgetGained = 0;
+                  p1Out.remBreaksLeft = s.remBreaksLeft;
+                  p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                  applyEotToSim(p1Out, p2Prof, p3Floor, effP1Echo || (s.flags & 1) !== 0);
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                  const nextBudget =
+                    effPostEotHeal > 0
+                      ? Math.min(safeBossMaxHp, p1Out.remBudget + effPostEotHeal)
+                      : p1Out.remBudget;
+                  const nextMaxExitBudget = Math.min(
+                    nextBudget,
+                    s.maxExitBudget + p1Out.budgetGained + effPostEotHeal,
+                  );
+                  push(
+                    p1Out.minHp,
+                    nextBudget,
+                    nextMaxExitBudget,
+                    p1Out.remBreaksLeft,
+                    nextBreaksUsed,
+                    0,
+                  );
+                }
+              },
+            );
+            for (const s of postEotStates) {
+              for (const hitOpt of p2EotHitChoices) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = false;
+                if (!applyHitToSim(p1Out, p2Prof, p3Floor, hitOpt, false)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                const exitBudget = Math.min(p1Out.remBudget, s.maxExitBudget + p1Out.budgetGained);
+                recordP2Exit(p1Out.minHp, exitBudget, s.breaksUsed, s.remBreaksLeft, false);
+              }
+            }
+          }
+
+          const prunedCap = pruneParetoBuckets(
+            p2ExitByMeta,
+            (e) => e.minD2,
+            (hi, lo) => ({ ...hi, minD2: lo.minD2 }),
+          );
+          byCap[p2Cap] = prunedCap;
+          entry.computedUpTo = p2Cap;
+          if (p2Cap > 0 && !phaseCapHitZeroBreaks) {
+            for (let c = p2Cap + 1; c <= p2CapUpper; c += 1) {
+              byCap[c] = prunedCap;
+            }
+            entry.computedUpTo = p2CapUpper;
+            break;
+          }
+        }
+        return byCap;
+      };
+
+      // Stage 3 (P3) memoized min-HP table per (p3StartBudget, p3EotSummonHeal, actInP3, hitInP3, priorEcho) -> Int32Array[p3Cap],
+      // iterating p3Cap with exact global saturation exit.
+      const p3StartHp = p3ThresholdHp ?? safeBossMaxHp;
+      const p3CapUpper = p3Prof.onBreakHasEffect ? maxBreaks : 0;
+      const p3HitChoicesAll: readonly (BossPassiveOpt | null)[] = [null, ...p3Prof.onHitOptions];
+      const p3EotHitChoices: readonly BossPassiveOpt[] = p3Prof.onHitOptions.filter(
+        (opt) => opt.hpCost > 0,
+      );
+      interface P3CapCacheEntry {
+        readonly minHpByCap: Int32Array;
+        computedUpTo: number;
+      }
+      const p3Cache = new Map<string, P3CapCacheEntry>();
+
+      const getP3MinHpTable = (
+        p3StartBudget: number,
+        p3EotSummonHeal: number,
+        actInP3: boolean,
+        hitInP3: boolean,
+        priorEcho: boolean,
+        maxCapNeeded: number,
+      ): Int32Array => {
+        const targetCap = Math.min(p3CapUpper, Math.max(0, maxCapNeeded));
+        const allowEotThenHit =
+          hitInP3 && partyHasOnHitDamage && hasSummonEotCounter && p3EotHitChoices.length > 0;
+        const effPostEotHeal = allowEotThenHit ? p3EotSummonHeal : 0;
+        const cacheKey = `${p3StartBudget}|${effPostEotHeal}|${actInP3 ? 1 : 0}|${hitInP3 ? 1 : 0}|${priorEcho ? 1 : 0}`;
+        let entry = p3Cache.get(cacheKey);
+        if (entry !== undefined && entry.computedUpTo >= targetCap) return entry.minHpByCap;
+        if (entry === undefined) {
+          const minHpByCap = new Int32Array(p3CapUpper + 1);
+          minHpByCap.fill(-1);
+          entry = { minHpByCap, computedUpTo: -1 };
+          p3Cache.set(cacheKey, entry);
+        }
+        const minHpByCap = entry.minHpByCap;
+        const eotDrop = p3Prof.onTurnEndSumHpCost;
+        const p3EotNextThresholds = p3Prof.onTurnEndSkills.length === 0 ? EMPTY_HP_COSTS : null;
+
+        for (let p3Cap = entry.computedUpTo + 1; p3Cap <= targetCap; p3Cap += 1) {
+          phaseCapHitZeroBreaks = p3Cap === 0;
+          let capMinHp = -1;
+          const recordCapHp = (hp: number, remBreaksLeft: number): void => {
+            if (remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+            if (capMinHp === -1 || hp < capMinHp) {
+              capMinHp = hp;
+            }
+          };
+
+          const initStates: readonly PhaseMidState[] = [
+            {
+              hp: p3StartHp,
+              budget: p3StartBudget,
+              maxExitBudget: p3StartBudget,
+              remBreaksLeft: p3Cap,
+              breaksUsed: 0,
+              flags: 0,
+            },
+          ];
+          const finalizeNormalP3States = (states: readonly PhaseMidState[]): void => {
+            for (const s of states) {
+              p1Out.minHp = s.hp;
+              p1Out.remBudget = s.budget;
+              p1Out.budgetGained = 0;
+              p1Out.remBreaksLeft = s.remBreaksLeft;
+              p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+              applyEotToSim(p1Out, p3Prof, 1, priorEcho || (s.flags & 1) !== 0);
+              recordCapHp(p1Out.minHp, p1Out.remBreaksLeft);
+            }
+          };
+
+          let afterActForP3: readonly PhaseMidState[] = initStates;
+          if (actInP3 && hitInP3) {
+            afterActForP3 = stepActStates(
+              initStates,
+              p3Prof,
+              1,
+              p3Prof.maxOnHitHpCost + eotDrop,
+              true,
+              true,
+              eotDrop === 0 ? p3Prof.onHitHpCosts : null,
+              allowEotThenHit
+                ? Math.min(
+                    safeBossMaxHp,
+                    effPostEotHeal +
+                      p3Prof.onTurnEndSumHealPower +
+                      (p3Cap > 0 ? p3Cap * p3Prof.onBreakPureBudgetGain : 0),
+                  )
+                : 0,
+            );
+            const afterActThenHit = stepHitStates(
+              afterActForP3,
+              p3Prof,
+              1,
+              p3HitChoicesAll,
+              true,
+              eotDrop,
+              true,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterActThenHit);
+
+            const afterHit = stepHitStates(
+              initStates,
+              p3Prof,
+              1,
+              p3HitChoicesAll,
+              true,
+              p3Prof.maxActiveHpCost + eotDrop,
+              true,
+              true,
+              true,
+              eotDrop === 0 ? p3Prof.activeHpCosts : null,
+            );
+            const afterHitThenAct = stepActStates(
+              afterHit,
+              p3Prof,
+              1,
+              eotDrop,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterHitThenAct);
+          } else if (actInP3) {
+            afterActForP3 = stepActStates(
+              initStates,
+              p3Prof,
+              1,
+              eotDrop,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterActForP3);
+          } else if (hitInP3) {
+            const afterHit = stepHitStates(
+              initStates,
+              p3Prof,
+              1,
+              p3HitChoicesAll,
+              true,
+              eotDrop,
+              true,
+              true,
+              true,
+              p3EotNextThresholds,
+            );
+            finalizeNormalP3States(afterHit);
+          } else {
+            finalizeNormalP3States(initStates);
+          }
+
+          if (allowEotThenHit) {
+            const postEotStates = collectPrunedMidStates(
+              1,
+              p3Prof.maxOnHitHpCost,
+              p3Prof,
+              false,
+              p3Prof.onHitHpCosts,
+              (push) => {
+                for (const s of afterActForP3) {
+                  p1Out.minHp = s.hp;
+                  p1Out.remBudget = s.budget;
+                  p1Out.budgetGained = 0;
+                  p1Out.remBreaksLeft = s.remBreaksLeft;
+                  p1Out.breakEchoApplied = (s.flags & 2) !== 0;
+                  applyEotToSim(p1Out, p3Prof, 1, priorEcho || (s.flags & 1) !== 0);
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  const nextBreaksUsed = s.breaksUsed + (s.remBreaksLeft - p1Out.remBreaksLeft);
+                  const nextBudget =
+                    effPostEotHeal > 0
+                      ? Math.min(safeBossMaxHp, p1Out.remBudget + effPostEotHeal)
+                      : p1Out.remBudget;
+                  const nextMaxExitBudget = Math.min(
+                    nextBudget,
+                    s.maxExitBudget + p1Out.budgetGained + effPostEotHeal,
+                  );
+                  push(
+                    p1Out.minHp,
+                    nextBudget,
+                    nextMaxExitBudget,
+                    p1Out.remBreaksLeft,
+                    nextBreaksUsed,
+                    0,
+                  );
+                }
+              },
+            );
+            for (const s of postEotStates) {
+              for (const hitOpt of p3EotHitChoices) {
+                p1Out.minHp = s.hp;
+                p1Out.remBudget = s.budget;
+                p1Out.budgetGained = 0;
+                p1Out.remBreaksLeft = s.remBreaksLeft;
+                p1Out.breakEchoApplied = false;
+                if (!applyHitToSim(p1Out, p3Prof, 1, hitOpt, false)) {
+                  if (p1Out.remBreaksLeft === 0) phaseCapHitZeroBreaks = true;
+                  continue;
+                }
+                recordCapHp(p1Out.minHp, s.remBreaksLeft);
+              }
+            }
+          }
+
+          minHpByCap[p3Cap] = capMinHp;
+          entry.computedUpTo = p3Cap;
+          if (p3Cap > 0 && !phaseCapHitZeroBreaks) {
+            for (let c = p3Cap + 1; c <= p3CapUpper; c += 1) {
+              minHpByCap[c] = capMinHp;
+            }
+            entry.computedUpTo = p3CapUpper;
+            break;
+          }
+        }
+
+        return minHpByCap;
+      };
+
+      // Stage 4: exact join over P1 exits -> P2 cached transitions -> P3 O(1) lookup.
+      const allowEotP2 = !(p3ThresholdHp !== null && activeBossEnemy.hp < p3ThresholdHp);
+      outer: for (const p1 of p1ExitList) {
+        const summonCanJoinT1Queue =
+          (partyCanEnterDmg || p1EnterSoloP2) &&
+          (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 &&
+          !p1.actInP1 &&
+          !p1.hitInP1;
+        for (const eotP of [2, 3] as const) {
+          if (eotP === 2 && !allowEotP2) continue;
+          const p3UsesBreaks = eotP === 3 && p3Prof.onBreakHasEffect;
+          if (p1UsesBreaks && !(p2UsesBreaks || p3UsesBreaks) && !p1.isFullP1Cap) continue;
+          const actPCandidates: readonly (1 | 2 | 3)[] = p1.actInP1
+            ? [1]
+            : eotP === 2
+              ? [2]
+              : partyCanMulti || p1EnterSoloP2
+                ? [2, 3]
+                : [2];
+          for (const actP of actPCandidates) {
+            const hitPCandidates: readonly (0 | 1 | 2 | 3)[] = p1.hitInP1
+              ? [1]
+              : eotP === 2
+                ? [0, 2]
+                : partyCanMulti || (p1EnterSoloP2 && actP === 2)
+                  ? [0, 2, 3]
+                  : [0, 2];
+            for (const hitP of hitPCandidates) {
+              const summonHitModes: readonly (
+                | 'none'
+                | 'p2_only_summon'
+                | 'p2_aoe'
+                | 'p3_aoe'
+              )[] = !hasSummonOnHitHeal
+                ? ['none']
+                : partyCanMulti
+                  ? ['p2_aoe']
+                  : partyHasActiveAoeDamage
+                    ? p1.p1SoloP2
+                      ? actP === 2 && eotP === 3
+                        ? ['none', 'p2_aoe', 'p3_aoe']
+                        : ['none', 'p2_aoe']
+                      : ['none']
+                    : p1.p1SoloP2 && hitP === 0
+                      ? ['none', 'p2_only_summon']
+                      : ['none'];
+
+              const p2CapMinReq =
+                p2UsesBreaks && p3UsesBreaks
+                  ? 0
+                  : p2UsesBreaks
+                    ? p1.afterP1Breaks
+                    : 0;
+              const p2CapMaxReq = p2UsesBreaks ? p1.afterP1Breaks : 0;
+
+              for (const summonHitMode of summonHitModes) {
+                const summonHitInP2 =
+                  summonHitMode === 'p2_aoe' || summonHitMode === 'p2_only_summon';
+                const summonHitInP3 = summonHitMode === 'p3_aoe';
+                const p2SummonHealBudget = computeSummonPreBossHealBudget(
+                  summonCanJoinT1Queue,
+                  summonHitInP2,
+                );
+                const p2StartBudget = Math.min(
+                  safeBossMaxHp,
+                  p1.remBudget + p2SummonHealBudget,
+                );
+                const p2PostEotSummonHeal =
+                  eotP === 2 && hitP === 2 && partyHasOnHitDamage && hasSummonEotCounter
+                    ? computeSummonPostEotHealBudget(summonCanJoinT1Queue, summonHitInP2)
+                    : 0;
+                const p3SummonAddonHeal = summonHitInP3
+                  ? Math.max(
+                      0,
+                      computeSummonPreBossHealBudget(summonCanJoinT1Queue, true) -
+                        p2SummonHealBudget,
+                    )
+                  : 0;
+                const p3PostEotSummonHeal =
+                  eotP === 3 && hitP === 3 && partyHasOnHitDamage && hasSummonEotCounter
+                    ? computeSummonPostEotHealBudget(
+                        summonCanJoinT1Queue,
+                        summonHitInP2 || summonHitInP3,
+                      )
+                    : 0;
+
+                const p2ExitsByCap = getP2ExitsByCap(
+                  p2StartBudget,
+                  p2PostEotSummonHeal,
+                  actP === 2,
+                  hitP === 2,
+                  eotP === 2,
+                  p1.p1Echo,
+                  p2CapMaxReq,
+                );
+                for (let cap = p2CapMinReq; cap <= p2CapMaxReq; cap += 1) {
+                  const p2Exits = p2ExitsByCap[cap]!;
+                  for (const p2 of p2Exits) {
+                    if (hasExactPhaseThresholds && p1.minD1 + p2.minD2 > dmgDealtNow) {
+                      continue;
+                    }
+                    if (
+                      (!p1.p1SoloP2 && !p2.p2SoloP3 && !partyCanMulti) ||
+                      (p2ShieldGain > 0 &&
+                        !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
+                        !partyHasPierceShieldDamage &&
+                        !p2.p2SoloP3 &&
+                        !bossShieldWasBroken)
+                    ) {
+                      continue;
+                    }
+
+                    let p3MinHp = p3StartHp;
+                    if (eotP === 3) {
+                      const afterP2Breaks = Math.max(0, p1.afterP1Breaks - p2.breaksUsed);
+                      const p3StartBudget = Math.min(
+                        safeBossMaxHp,
+                        p2.remBudget + p3SummonAddonHeal,
+                      );
+                      const p3CapNeeded = p3UsesBreaks ? afterP2Breaks : 0;
+                      const p3Table = getP3MinHpTable(
+                        p3StartBudget,
+                        p3PostEotSummonHeal,
+                        actP === 3,
+                        hitP === 3,
+                        p1.p1Echo || p2.p2Echo,
+                        p3CapNeeded,
+                      );
+                      const lookedUpHp = p3Table[p3CapNeeded]!;
+                      if (lookedUpHp === -1) continue;
+                      p3MinHp = lookedUpHp;
+                    }
+
+                    const d3Gap =
+                      p3ThresholdHp !== null ? Math.max(0, p3MinHp - activeBossEnemy.hp) : 0;
+                    const d3 = hitP === 3 ? Math.max(1, d3Gap) : d3Gap;
+                    const playerHitPhaseCount = p1.d1Pos + p2.d2Pos + (d3 > 0 ? 1 : 0);
+                    const canSingleHitP3 =
+                      p1EnterSoloP2 && p1.p1SoloP2 && p2.p2SoloP3 && actP === 2 && eotP === 3;
+                    if (!partyCanMulti) {
+                      if (summonHitMode === 'p2_only_summon') {
+                        if (
+                          hitP !== 0 ||
+                          playerHitPhaseCount > 0 ||
+                          p1.minD1 > 0 ||
+                          p2.minD2 > 0 ||
+                          d3 > 0
+                        ) {
+                          continue;
+                        }
+                      } else if (summonHitMode === 'p2_aoe') {
+                        if (hitP === 3 || d3 > 0 || playerHitPhaseCount > 1) {
+                          continue;
+                        }
+                      } else if (summonHitMode === 'p3_aoe') {
+                        if (
+                          !canSingleHitP3 ||
+                          p1.minD1 > 0 ||
+                          p2.minD2 > 0 ||
+                          playerHitPhaseCount > 1
+                        ) {
+                          continue;
+                        }
+                      } else if ((d3 > 0 && !canSingleHitP3) || playerHitPhaseCount > 1) {
                         continue;
                       }
-                      const d1Raw =
-                        p2ThresholdHp !== null ? Math.max(0, p1Res.minHp - p2ThresholdHp) : 0;
-                      const d1 = p1PlayerHit ? Math.max(1, d1Raw) : d1Raw;
-                      const afterP1Breaks = Math.max(
-                        0,
-                        maxBreaks - (p1Cap - p1Res.remBreaksLeft),
-                      );
-                      const summonCanJoinT1Queue =
-                        (partyCanEnterDmg || p1EnterSoloP2) &&
-                        (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 &&
-                        actP !== 1 &&
-                        hitP !== 1;
-                      const summonHitModes: readonly (
-                        | 'none'
-                        | 'p2_only_summon'
-                        | 'p2_aoe'
-                        | 'p3_aoe'
-                      )[] = !hasSummonOnHitHeal
-                        ? ['none']
-                        : partyCanMulti
-                          ? ['p2_aoe']
-                          : partyHasActiveAoeDamage
-                            ? p1SoloP2
-                              ? actP === 2 && eotP === 3
-                                ? ['none', 'p2_aoe', 'p3_aoe']
-                                : ['none', 'p2_aoe']
-                              : ['none']
-                            : p1SoloP2 && hitP === 0
-                              ? ['none', 'p2_only_summon']
-                              : ['none'];
-
-                      const p2StartHp = p2ThresholdHp ?? safeBossMaxHp;
-                      const p2CapMin =
-                        p2UsesBreaks && p3UsesBreaks ? 0 : p2UsesBreaks ? afterP1Breaks : 0;
-                      const p2CapMax = p2UsesBreaks ? afterP1Breaks : 0;
-                      for (const summonHitMode of summonHitModes) {
-                        const summonHitInP2 =
-                          summonHitMode === 'p2_aoe' || summonHitMode === 'p2_only_summon';
-                        const summonHitInP3 = summonHitMode === 'p3_aoe';
-                        const p2SummonHealBudget = computeSummonPreBossHealBudget(
-                          summonCanJoinT1Queue,
-                          summonHitInP2,
-                        );
-                        const p2StartBudget = Math.min(
-                          safeBossMaxHp,
-                          p1Res.remBudget + p2SummonHealBudget,
-                        );
-                        const p2PostEotSummonHeal =
-                          p2Order === 'eot_then_hit'
-                            ? computeSummonPostEotHealBudget(summonCanJoinT1Queue, summonHitInP2)
-                            : 0;
-                        const p3SummonAddonHeal = summonHitInP3
-                          ? Math.max(
-                              0,
-                              computeSummonPreBossHealBudget(summonCanJoinT1Queue, true) -
-                                p2SummonHealBudget,
-                            )
-                          : 0;
-                        const p3PostEotSummonHeal =
-                          p3Order === 'eot_then_hit'
-                            ? computeSummonPostEotHealBudget(
-                                summonCanJoinT1Queue,
-                                summonHitInP2 || summonHitInP3,
-                              )
-                            : 0;
-
-                        for (let p2Cap = p2CapMin; p2Cap <= p2CapMax; p2Cap += 1) {
-                          const p2Res = simulatePhase(
-                            p2StartHp,
-                            p2StartBudget,
-                            p2Cap,
-                            p3Floor,
-                            p2Prof,
-                            actP === 2 ? actOpt : null,
-                            hitP === 2 ? hitOpt : null,
-                            p2Order,
-                            null,
-                            false,
-                            eotP === 2,
-                            eotP === 2 && branchHasEcho,
-                            p2PostEotSummonHeal,
-                          );
-                          if (!p2Res.feasible) continue;
-                          const p2PlayerHit = hitP === 2;
-                          const p2SoloP3 =
-                            !p2PlayerHit &&
-                            p3ThresholdHp !== null &&
-                            p2ToP3Gap > 0 &&
-                            p2Res.minHp <= p3ThresholdHp;
-                          if (!isNonAdvancingBossEv && !hasBossDamageInP2BeforeP3 && !p2SoloP3) {
-                            continue;
-                          }
-                          const d2Raw =
-                            p3ThresholdHp !== null ? Math.max(0, p2Res.minHp - p3ThresholdHp) : 0;
-                          const d2 = p2PlayerHit ? Math.max(1, d2Raw) : d2Raw;
-
-                          if (
-                            (!p1SoloP2 && !p2SoloP3 && !partyCanMulti) ||
-                            (p2ShieldGain > 0 &&
-                              !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
-                              !partyHasPierceShieldDamage &&
-                              !p2SoloP3 &&
-                              !bossShieldWasBroken)
-                          ) {
-                            continue;
-                          }
-
-                          const afterP2Breaks = Math.max(
-                            0,
-                            afterP1Breaks - (p2Cap - p2Res.remBreaksLeft),
-                          );
-                          const p3StartHp = p3ThresholdHp ?? safeBossMaxHp;
-                          let p3MinHp = p3StartHp;
-                          if (eotP === 3) {
-                            const p3StartBudget = Math.min(
-                              safeBossMaxHp,
-                              p2Res.remBudget + p3SummonAddonHeal,
-                            );
-                            const p3Res = simulatePhase(
-                              p3StartHp,
-                              p3StartBudget,
-                              p3UsesBreaks ? afterP2Breaks : 0,
-                              1,
-                              p3Prof,
-                              actP === 3 ? actOpt : null,
-                              hitP === 3 ? hitOpt : null,
-                              p3Order,
-                              null,
-                              false,
-                              true,
-                              branchHasEcho,
-                              p3PostEotSummonHeal,
-                            );
-                            if (!p3Res.feasible) continue;
-                            p3MinHp = p3Res.minHp;
-                          }
-
-                          const d3Gap =
-                            p3ThresholdHp !== null ? Math.max(0, p3MinHp - activeBossEnemy.hp) : 0;
-                          const d3 = hitP === 3 ? Math.max(1, d3Gap) : d3Gap;
-                          const playerHitPhaseCount =
-                            (d1 > 0 ? 1 : 0) + (d2 > 0 ? 1 : 0) + (d3 > 0 ? 1 : 0);
-                          const canSingleHitP3 =
-                            p1EnterSoloP2 && p1SoloP2 && p2SoloP3 && actP === 2 && eotP === 3;
-                          if (!partyCanMulti) {
-                            if (summonHitMode === 'p2_only_summon') {
-                              if (
-                                hitP !== 0 ||
-                                playerHitPhaseCount > 0 ||
-                                d1 > 0 ||
-                                d2 > 0 ||
-                                d3 > 0
-                              ) {
-                                continue;
-                              }
-                            } else if (summonHitMode === 'p2_aoe') {
-                              if (hitP === 3 || d3 > 0 || playerHitPhaseCount > 1) {
-                                continue;
-                              }
-                            } else if (summonHitMode === 'p3_aoe') {
-                              if (!canSingleHitP3 || d1 > 0 || d2 > 0 || playerHitPhaseCount > 1) {
-                                continue;
-                              }
-                            } else if ((d3 > 0 && !canSingleHitP3) || playerHitPhaseCount > 1) {
-                              continue;
-                            }
-                          }
-                          const summonWasHitBySingleHitParty =
-                            !partyCanMulti && summonHitMode !== 'none';
-                          const minDmg =
-                            p2ThresholdHp !== null && p3ThresholdHp !== null
-                              ? p1SoloP2 && p2SoloP3 && hitP === 0
-                                ? summonWasHitBySingleHitParty
-                                  ? Math.max(1, d3)
-                                  : d3
-                                : Math.max(1, d1 + d2 + d3)
-                              : Math.max(1, safeBossMaxHp - activeBossEnemy.hp);
-                          if (dmgDealtNow >= minDmg) {
-                            hasLegalP3Branch = true;
-                            break outer;
-                          }
-                        }
-                      }
+                    }
+                    const summonWasHitBySingleHitParty =
+                      !partyCanMulti && summonHitMode !== 'none';
+                    const minDmg =
+                      p2ThresholdHp !== null && p3ThresholdHp !== null
+                        ? p1.p1SoloP2 && p2.p2SoloP3 && hitP === 0
+                          ? summonWasHitBySingleHitParty
+                            ? Math.max(1, d3)
+                            : d3
+                          : Math.max(1, p1.minD1 + p2.minD2 + d3)
+                        : Math.max(1, safeBossMaxHp - activeBossEnemy.hp);
+                    if (dmgDealtNow >= minDmg) {
+                      hasLegalP3Branch = true;
+                      break outer;
                     }
                   }
                 }
@@ -10494,6 +11923,63 @@ function isValidRunStateShape(
           return false;
         }
       } else if (evRelicId !== undefined) {
+        return false;
+      }
+    }
+    if (evType === 'encounters_dispersed') {
+      encountersDispersedCount += 1;
+      const evEncounterIds = ev['encounterIds'];
+      const battleExitIdx = rawLastEvents.findIndex(
+        (other, idx) =>
+          idx < evIdx &&
+          other['type'] === 'phase_changed' &&
+          other['from'] === 'battle' &&
+          other['to'] === 'explore',
+      );
+      const hasFledEvent = rawLastEvents.some((other) => other['type'] === 'fled');
+      const hasResolvedBoss = encounters.some(
+        (enc) => enc.tier === 'boss' && enc.resolved === true,
+      );
+      const hasRegisteredResolvedBoss = encounters.some(
+        (enc) =>
+          enc.tier === 'boss' &&
+          enc.resolved === true &&
+          floorBossSpecs.some((spec) => spec.leadSpeciesIds.includes(enc.speciesId)),
+      );
+      const hasPriorBossDefeated =
+        battleExitIdx >= 0 &&
+        rawLastEvents.some(
+          (other, idx) => idx < battleExitIdx && other['type'] === 'boss_defeated',
+        );
+      const hasUnresolvedAny = encounters.some((enc) => !enc.resolved);
+      if (
+        encountersDispersedCount > 1 ||
+        phase !== 'explore' ||
+        (stats['battlesWon'] as number) < 1 ||
+        runFloor < (value['maxFloors'] as number) ||
+        ev['floor'] !== runFloor ||
+        dungeon['isBossFloor'] !== true ||
+        dungeon['stairsUnlocked'] !== true ||
+        battleExitIdx < 0 ||
+        hasFledEvent ||
+        !hasResolvedBoss ||
+        (hasRegisteredResolvedBoss && !hasPriorBossDefeated) ||
+        hasUnresolvedAny ||
+        !Array.isArray(evEncounterIds) ||
+        evEncounterIds.length !== ev['count'] ||
+        !evEncounterIds.every((id) => {
+          if (typeof id !== 'string') {
+            return false;
+          }
+          const matched = encounters.find((enc) => enc.id === id);
+          return (
+            matched !== undefined &&
+            matched.tier !== 'boss' &&
+            matched.resolved === true &&
+            matched.aiState === 'idle'
+          );
+        })
+      ) {
         return false;
       }
     }
@@ -12422,6 +13908,17 @@ function isValidSimEvent(
         );
       }
       return relicId === undefined;
+    }
+    case 'encounters_dispersed': {
+      const ids = value['encounterIds'];
+      return (
+        hasExactRecordKeys(value, VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS) &&
+        isBoundedPositiveInt(value['floor'], 1000) &&
+        isBoundedPositiveInt(value['count'], MAX_ENCOUNTERS) &&
+        isValidSafeIdArray(ids, true) &&
+        ids.length === value['count'] &&
+        ids.length <= MAX_ENCOUNTERS
+      );
     }
     default:
       return false;

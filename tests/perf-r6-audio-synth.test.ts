@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NightcodexAudio } from '../src/audio/synth';
 import { findForbiddenTerm } from '../src/data/index';
 import type { ElementId } from '../src/render/palette';
@@ -275,12 +275,21 @@ class TestAudioContext {
   }
 }
 
+interface TrackedVoiceInternalsView {
+  readonly borrowedStaticFilter0?: BiquadFilterNode;
+  readonly borrowedStaticFilter1?: BiquadFilterNode;
+  readonly borrowedStaticFilter2?: BiquadFilterNode;
+  readonly borrowedStaticFilter3?: BiquadFilterNode;
+  readonly borrowedStaticFiltersRest?: BiquadFilterNode[];
+}
+
 interface SynthInternalsView {
-  readonly activeVoices: ReadonlySet<unknown>;
+  readonly activeVoices: ReadonlySet<TrackedVoiceInternalsView>;
   readonly whiteNoiseBuffer: AudioBuffer | null;
   readonly pinkNoiseBuffer: AudioBuffer | null;
-  readonly staticSfxFilters?: ReadonlyMap<string, BiquadFilterNode>;
+  readonly staticSfxFilters?: Map<string, BiquadFilterNode>;
   readonly staticSfxFilterSeenKeys?: ReadonlySet<string>;
+  readonly staticSfxFilterInUse?: Map<BiquadFilterNode, number>;
   readonly pendingStaticFilterPromotions?: ReadonlyArray<{
     readonly key: string;
     readonly filter: BiquadFilterNode;
@@ -1400,6 +1409,549 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
 
     audioNested.dispose();
     audio.dispose();
+  });
+
+  it('R102-Play-3: routes static post-envelope elementSfx.ts filters through staticSfxFilters cache, slashing steady-state 5-element combat filter allocations with zero direct-source wiring or leaks', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    const flushEnded = (srcStart: number): void => {
+      for (const s of ctx.sources.slice(srcStart)) {
+        s.triggerEnded();
+      }
+    };
+
+    const warmAndMeasureSteadyFilters = (
+      params: Parameters<NightcodexAudio['playElementalCombatSfx']>[0],
+      expectedSteadyFilters: number,
+      label: string,
+    ): void => {
+      // 2 calls promote static filters (1st transient, 2nd promotes); 3rd call measures steady state.
+      for (let i = 0; i < 2; i += 1) {
+        ctx.advanceTime(0.45);
+        const s0 = ctx.sources.length;
+        expect(audio.playElementalCombatSfx(params), `${label} warm #${i + 1}`).toBe(true);
+        flushEnded(s0);
+      }
+      ctx.advanceTime(0.45);
+      const fltBefore = ctx.filters.length;
+      const srcBefore = ctx.sources.length;
+      expect(audio.playElementalCombatSfx(params), `${label} steady #3`).toBe(true);
+      const steadyDelta = ctx.filters.length - fltBefore;
+      expect(steadyDelta, `${label} steady-state new BiquadFilterNode count`).toBe(
+        expectedSteadyFilters,
+      );
+      flushEnded(srcBefore);
+    };
+
+    // Earth heavy neutral: stoneLp + crunchLp BOTH static -> drops from 2 filters/hit to 0!
+    warmAndMeasureSteadyFilters(
+      { element: 'earth', tier: 'heavy', relation: 'neutral' },
+      0,
+      'earth heavy neutral',
+    );
+    // Fire heavy neutral: hearthLp + 3x crackleBp ALL static -> drops from 5 filters/hit to 1 (swept flameLp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'fire', tier: 'heavy', relation: 'neutral' },
+      1,
+      'fire heavy neutral',
+    );
+    // Metal heavy advantage + crit: masterLp + bloomLp + critLp ALL static -> drops from 5 to 2 (scrapeHp + swept scrapeBp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'metal', tier: 'heavy', relation: 'advantage', isCrit: true },
+      2,
+      'metal heavy advantage crit',
+    );
+    // Wood heavy neutral + shieldAbsorbed: woodLp + deflectBp + sparkleLp ALL static -> drops from 4 to 1 (swept whipBp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'wood', tier: 'heavy', relation: 'neutral', shieldAbsorbed: true },
+      1,
+      'wood heavy shieldAbsorbed',
+    );
+    // Water heavy advantage + piercesShield: bloomLp + pierceLp static -> drops from 5 to 3 (waveBp + foamHp + foamLp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'water', tier: 'heavy', relation: 'advantage', piercesShield: true },
+      3,
+      'water heavy advantage pierce',
+    );
+
+    // Core invariants on every promoted elementSfx static filter:
+    // 1) Bounded <= 32, 0 AudioParam automation events, 0 disconnects while live
+    // 2) ZERO AudioScheduledSourceNode ever connected directly into any cached filter
+    const cachedFilters = [
+      ...(internals.staticSfxFilters?.values() ?? []),
+    ] as unknown as TestBiquadFilterNode[];
+    expect(cachedFilters.length).toBeGreaterThanOrEqual(10);
+    expect(cachedFilters.length).toBeLessThanOrEqual(32);
+    const cachedSet = new Set<unknown>(cachedFilters);
+    for (const f of cachedFilters) {
+      expect(f.frequency.events).toHaveLength(0);
+      expect(f.Q.events).toHaveLength(0);
+      expect(f.disconnectCount).toBe(0);
+    }
+    for (const s of ctx.sources) {
+      for (const d of s.everConnectedTo) {
+        expect(
+          cachedSet.has(d),
+          `AudioScheduledSourceNode (${s.kind}) must never connect directly to cached elementSfx filter`,
+        ).toBe(false);
+      }
+    }
+
+    // Disadvantage hits (postOnsetLpDampMul < 1.0) MUST keep damped LPs transient (never pollute cached filter params)
+    ctx.advanceTime(0.45);
+    const srcDis = ctx.sources.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'disadvantage' }),
+    ).toBe(true);
+    flushEnded(srcDis);
+    for (const f of cachedFilters) {
+      expect(f.frequency.events).toHaveLength(0);
+    }
+
+    // Dispose disconnects & clears 100% of cached elementSfx static filters
+    audio.dispose();
+    expect(internals.staticSfxFilters!.size).toBe(0);
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+  });
+
+  it('R19 #1: idle-safe LRU eviction prevents permanent cache starvation after 32 keys across mixed 5F cues, calm toggles, active-voice protection, and throwing rollbacks', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    const flushEnded = (srcStart: number): void => {
+      for (const s of ctx.sources.slice(srcStart)) {
+        s.triggerEnded();
+      }
+    };
+    const playTwiceAndFinish = (play: () => boolean): void => {
+      for (let rep = 0; rep < 2; rep += 1) {
+        ctx.advanceTime(0.4);
+        const s0 = ctx.sources.length;
+        expect(play()).toBe(true);
+        flushEnded(s0);
+      }
+    };
+
+    // 1. Fill all 32 slots with mixed normal-mode synth cues (excluding earth/fire elementSfx)
+    const elements: ReadonlyArray<ElementId | undefined> = [
+      undefined,
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+    ];
+    for (const element of elements) {
+      const opts = element !== undefined ? { element } : undefined;
+      playTwiceAndFinish(() => audio.playCue('hit-heavy', opts));
+      playTwiceAndFinish(() => audio.playCue('hit-crit', opts));
+      playTwiceAndFinish(() => audio.playCue('shield-break', opts));
+      playTwiceAndFinish(() =>
+        audio.playBattleEvent(makeTestBattleEvent('ember_recoil', '燃血 -6'), element),
+      );
+      playTwiceAndFinish(() =>
+        audio.playBattleEvent(makeTestBattleEvent('weakness_add', '印 +1'), element),
+      );
+    }
+    playTwiceAndFinish(() => audio.playCue('unit-defeat'));
+    playTwiceAndFinish(() => audio.playCue('bind-fail'));
+    playTwiceAndFinish(() => audio.playCue('card-flip'));
+    playTwiceAndFinish(() =>
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'heavy', relation: 'neutral' }),
+    );
+    playTwiceAndFinish(() =>
+      audio.playElementalCombatSfx({ element: 'wood', tier: 'heavy', relation: 'neutral' }),
+    );
+    expect(internals.staticSfxFilters!.size).toBe(32);
+
+    // 2. Now repeatedly hit earth heavy neutral (2 static filters) & fire heavy neutral (4 static filters + 1 swept)
+    //    After warming past the overflow eviction threshold (3 hits), 4th hit MUST hit cache (0 for earth, 1 for fire)
+    //    while keeping staticSfxFilters.size strictly bounded at 32!
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(
+        audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'neutral' }),
+      ).toBe(true);
+      flushEnded(s0);
+    }
+    expect(internals.staticSfxFilters!.size).toBe(32);
+    ctx.advanceTime(0.45);
+    const fltBeforeEarthSteady = ctx.filters.length;
+    const srcEarthSteady = ctx.sources.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'neutral' }),
+    ).toBe(true);
+    expect(
+      ctx.filters.length - fltBeforeEarthSteady,
+      'earth heavy neutral must reach 0 steady-state filter allocs after 32-slot LRU eviction',
+    ).toBe(0);
+    flushEnded(srcEarthSteady);
+
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(
+        audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', relation: 'neutral' }),
+      ).toBe(true);
+      flushEnded(s0);
+    }
+    expect(internals.staticSfxFilters!.size).toBe(32);
+    ctx.advanceTime(0.45);
+    const fltBeforeFireSteady = ctx.filters.length;
+    const srcFireSteady = ctx.sources.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', relation: 'neutral' }),
+    ).toBe(true);
+    expect(
+      ctx.filters.length - fltBeforeFireSteady,
+      'fire heavy neutral must reach 1 steady-state filter alloc (flameLp only) after 32-slot LRU eviction',
+    ).toBe(1);
+    flushEnded(srcFireSteady);
+
+    // 3. Active-voice protection: keep an earth voice RINGING (do not triggerEnded) while triggering LRU evictions
+    //    via calm-mode toggle -> the active earth static filters MUST NOT be disconnected while ringing!
+    ctx.advanceTime(0.45);
+    const srcRinging = ctx.sources.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'neutral' }),
+    ).toBe(true);
+    const ringingSources = ctx.sources.slice(srcRinging);
+    const activeEarthFilter = internals.staticSfxFilters!.get(
+      'lowpass|360|1',
+    ) as unknown as TestBiquadFilterNode | undefined;
+    expect(activeEarthFilter).toBeDefined();
+
+    audio.setReducedStimulus(true);
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('hit-heavy', { element: 'metal' })).toBe(true);
+      flushEnded(s0);
+    }
+    expect(activeEarthFilter!.disconnectCount).toBe(0);
+    expect(activeEarthFilter!.connections.size).toBe(1);
+
+    // 4th calm hit-heavy (metal) must now hit cache with 0 new filters!
+    ctx.advanceTime(0.45);
+    const fltBeforeCalmSteady = ctx.filters.length;
+    const srcCalmSteady = ctx.sources.length;
+    expect(audio.playCue('hit-heavy', { element: 'metal' })).toBe(true);
+    expect(
+      ctx.filters.length - fltBeforeCalmSteady,
+      'calm hit-heavy must promote via idle LRU eviction after flipping reducedStimulus(true)',
+    ).toBe(0);
+    flushEnded(srcCalmSteady);
+
+    for (const s of ringingSources) {
+      s.triggerEnded();
+    }
+
+    // 4. Mid-voice throw during an evicting promotion MUST roll back cleanly (victim stays connected, new filter disconnected)
+    audio.setReducedStimulus(true);
+    for (let rep = 0; rep < 2; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('shield-break', { element: 'fire' })).toBe(true);
+      flushEnded(s0);
+    }
+    const oldestKeyBeforeFault = internals.staticSfxFilters!.keys().next().value as string;
+    const oldestFilterBeforeFault = internals.staticSfxFilters!.get(
+      oldestKeyBeforeFault,
+    ) as unknown as TestBiquadFilterNode;
+    const fltBeforeEvictFault = ctx.filters.length;
+    ctx.advanceTime(0.45);
+    ctx.failOscillatorAfter = 0; // throws on 1st chime osc AFTER evicting softCap promotion runs
+    expect(audio.playCue('shield-break', { element: 'fire' })).toBe(false);
+    expect(internals.staticSfxFilters!.size).toBe(32);
+    expect(internals.staticSfxFilters!.get(oldestKeyBeforeFault)).toBe(oldestFilterBeforeFault);
+    expect(
+      internals.staticSfxFilters!.keys().next().value,
+      'R21-4: rolled-back victim must be restored at LRU head, not promoted to MRU tail',
+    ).toBe(oldestKeyBeforeFault);
+    expect(oldestFilterBeforeFault.disconnectCount).toBe(0);
+    expect(oldestFilterBeforeFault.connections.size).toBe(1);
+    const rolledBackFilters = ctx.filters.slice(fltBeforeEvictFault);
+    expect(rolledBackFilters).toHaveLength(2); // transient hp + rolled-back promoted softCap
+    for (const f of rolledBackFilters) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+
+    // 5. Dispose cleans up all 32 surviving filters cleanly
+    const finalCached = [...internals.staticSfxFilters!.values()] as unknown as TestBiquadFilterNode[];
+    expect(finalCached).toHaveLength(32);
+    audio.dispose();
+    expect(internals.staticSfxFilters!.size).toBe(0);
+    for (const f of finalCached) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+  });
+
+  it('R21-3/4/5: skips active LRU-head filter on eviction & falls back when all 32 are busy, preserves live nested filter on outer rollback, and avoids per-hit borrow array & MRU-tail Map churn', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    const flushEnded = (srcStart: number): void => {
+      for (const s of ctx.sources.slice(srcStart)) {
+        s.triggerEnded();
+      }
+    };
+    const playTwiceAndFinish = (play: () => boolean): void => {
+      for (let rep = 0; rep < 2; rep += 1) {
+        ctx.advanceTime(0.4);
+        const s0 = ctx.sources.length;
+        expect(play()).toBe(true);
+        flushEnded(s0);
+      }
+    };
+
+    // --- R21-3 (P1): Pin an active ringing voice specifically on slot #0 (LRU head!) ---
+    // Warm unit-defeat once and finish, then play 2nd call WITHOUT ending so 'lowpass|620|1.1' enters at slot #0 with inUse === 1
+    ctx.advanceTime(0.4);
+    const sWarm = ctx.sources.length;
+    expect(audio.playCue('unit-defeat')).toBe(true);
+    flushEnded(sWarm);
+    ctx.advanceTime(0.4);
+    const sLruPin = ctx.sources.length;
+    expect(audio.playCue('unit-defeat')).toBe(true);
+    const lruHeadSources = ctx.sources.slice(sLruPin);
+    expect(internals.staticSfxFilters!.keys().next().value).toBe('lowpass|620|1.1');
+    const lruHeadFilter = internals.staticSfxFilters!.get(
+      'lowpass|620|1.1',
+    ) as unknown as TestBiquadFilterNode;
+    expect(internals.staticSfxFilterInUse!.get(lruHeadFilter as unknown as BiquadFilterNode)).toBe(1);
+
+    // Fill the remaining 31 cache slots (without touching unit-defeat) so 'lowpass|620|1.1' stays at EXACT LRU head (slot #0)
+    const elements: ReadonlyArray<ElementId | undefined> = [
+      undefined,
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+    ];
+    for (const element of elements) {
+      const opts = element !== undefined ? { element } : undefined;
+      playTwiceAndFinish(() => audio.playCue('hit-heavy', opts));
+      playTwiceAndFinish(() => audio.playCue('hit-crit', opts));
+      playTwiceAndFinish(() => audio.playCue('shield-break', opts));
+      playTwiceAndFinish(() =>
+        audio.playBattleEvent(makeTestBattleEvent('ember_recoil', '燃血 -6'), element),
+      );
+      playTwiceAndFinish(() =>
+        audio.playBattleEvent(makeTestBattleEvent('weakness_add', '印 +1'), element),
+      );
+    }
+    playTwiceAndFinish(() => audio.playCue('bind-fail'));
+    playTwiceAndFinish(() => audio.playCue('card-flip'));
+    playTwiceAndFinish(() =>
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'heavy', relation: 'neutral' }),
+    );
+    playTwiceAndFinish(() =>
+      audio.playElementalCombatSfx({ element: 'wood', tier: 'heavy', relation: 'neutral' }),
+    );
+    playTwiceAndFinish(() =>
+      audio.playElementalCombatSfx({ element: 'water', tier: 'heavy', relation: 'neutral' }),
+    );
+    expect(internals.staticSfxFilters!.size).toBe(32);
+
+    const keysBeforeEvict = [...internals.staticSfxFilters!.keys()];
+    expect(keysBeforeEvict[0], 'slot #0 must still be the active ringing LRU head').toBe(
+      'lowpass|620|1.1',
+    );
+    const secondOldestKey = keysBeforeEvict[1]!;
+    const secondOldestFilter = internals.staticSfxFilters!.get(
+      secondOldestKey,
+    ) as unknown as TestBiquadFilterNode;
+    expect(
+      internals.staticSfxFilterInUse!.get(secondOldestFilter as unknown as BiquadFilterNode) ?? 0,
+    ).toBe(0);
+
+    // Trigger an evicting promotion via calm hit-heavy (3x): MUST skip busy slot #0 and evict idle slot #1!
+    audio.setReducedStimulus(true);
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('hit-heavy', { element: 'metal' })).toBe(true);
+      flushEnded(s0);
+    }
+    expect(internals.staticSfxFilters!.size).toBe(32);
+    expect(
+      internals.staticSfxFilters!.has('lowpass|620|1.1'),
+      'busy LRU-head slot #0 must stay cached',
+    ).toBe(true);
+    expect(lruHeadFilter.disconnectCount).toBe(0);
+    expect(lruHeadFilter.connections.size).toBe(1);
+    expect(
+      internals.staticSfxFilters!.has(secondOldestKey),
+      'idle slot #1 must be evicted when slot #0 is actively borrowed',
+    ).toBe(false);
+    expect(secondOldestFilter.disconnectCount).toBe(1);
+
+    // All-32-in-use fallback: when every cached filter has inUse > 0, overflow promotion falls back to transient
+    const syntheticPinned: BiquadFilterNode[] = [];
+    for (const f of internals.staticSfxFilters!.values()) {
+      if ((internals.staticSfxFilterInUse!.get(f) ?? 0) === 0) {
+        internals.staticSfxFilterInUse!.set(f, 1);
+        syntheticPinned.push(f);
+      }
+    }
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      const flt0 = ctx.filters.length;
+      expect(audio.playCue('hit-heavy', { element: 'earth' })).toBe(true);
+      flushEnded(s0);
+      // 3rd call cannot evict because all 32 slots are busy -> stays transient and disconnects cleanly on end
+      if (rep === 2) {
+        const transientCreated = ctx.filters.slice(flt0);
+        expect(transientCreated.length).toBeGreaterThanOrEqual(1);
+        for (const f of transientCreated) {
+          expect(f.disconnectCount).toBe(1);
+          expect(f.connections.size).toBe(0);
+        }
+      }
+    }
+    expect(internals.staticSfxFilters!.size).toBe(32);
+    for (const f of internals.staticSfxFilters!.values()) {
+      expect((f as unknown as TestBiquadFilterNode).disconnectCount).toBe(0);
+    }
+    for (const f of syntheticPinned) {
+      internals.staticSfxFilterInUse!.delete(f);
+    }
+    for (const s of lruHeadSources) {
+      s.triggerEnded();
+    }
+    expect(internals.staticSfxFilterInUse!.size).toBe(0);
+
+    // --- R21-5 (P2): Zero borrowedStaticFiltersRest heap alloc on multi-filter steady-state combat SFX + MRU-tail skip ---
+    audio.setReducedStimulus(false);
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(
+        audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'neutral' }),
+      ).toBe(true);
+      flushEnded(s0);
+    }
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(
+        audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', relation: 'neutral' }),
+      ).toBe(true);
+      flushEnded(s0);
+    }
+    ctx.advanceTime(0.45);
+    const sEarthAlloc = ctx.sources.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'neutral' }),
+    ).toBe(true);
+    ctx.advanceTime(0.45);
+    const sFireAlloc = ctx.sources.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', relation: 'neutral' }),
+    ).toBe(true);
+    expect(internals.activeVoices.size).toBe(2);
+    for (const voice of internals.activeVoices) {
+      expect(
+        voice.borrowedStaticFiltersRest,
+        'R21-5: steady-state earth (2-filter) & fire (4-filter) voices must allocate zero borrowedStaticFiltersRest arrays',
+      ).toBeUndefined();
+    }
+    flushEnded(sEarthAlloc);
+    flushEnded(sFireAlloc);
+
+    // MRU-tail skip: prime unit-defeat into cache & MRU tail first, then verify 4 repeated hits cause 0 Map.delete+set churn
+    for (let rep = 0; rep < 3; rep += 1) {
+      ctx.advanceTime(0.45);
+      const sMruPrime = ctx.sources.length;
+      expect(audio.playCue('unit-defeat')).toBe(true);
+      flushEnded(sMruPrime);
+    }
+    expect(internals.staticSfxFilters!.has('lowpass|620|1.1')).toBe(true);
+    const deleteSpy = vi.spyOn(internals.staticSfxFilters!, 'delete');
+    for (let rep = 0; rep < 4; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('unit-defeat')).toBe(true);
+      flushEnded(s0);
+    }
+    expect(
+      deleteSpy,
+      'R21-5: repeated hits on already-MRU-tail filter must skip Map.delete+set churn',
+    ).not.toHaveBeenCalled();
+    deleteSpy.mockRestore();
+
+    audio.dispose();
+
+    // --- R21-4 (P1): Nested inner voice commits on outer's newly promoted filter, then outer throws ---
+    // Outer rollback MUST NOT disconnect the live filter out from under the committed inner voice!
+    const ctxNested = new TestAudioContext(48000, 1.0);
+    const audioNested = new NightcodexAudio({ createContext: () => ctxNested.asAudioContext() });
+    expect(audioNested.unlock()).toBe(true);
+    const nestedInternals = viewInternals(audioNested);
+
+    // Warm unit-defeat once so next call promotes 'lowpass|620|1.1'
+    ctxNested.advanceTime(0.4);
+    const sN0 = ctxNested.sources.length;
+    expect(audioNested.playCue('unit-defeat')).toBe(true);
+    for (const s of ctxNested.sources.slice(sN0)) {
+      s.triggerEnded();
+    }
+    expect(nestedInternals.staticSfxFilters!.size).toBe(0);
+
+    ctxNested.advanceTime(0.4);
+    let innerCommitted: boolean | null = null;
+    let innerSources: EndedSourceNode[] = [];
+    ctxNested.onCreateOscillator = () => {
+      if (innerCommitted !== null) {
+        return;
+      }
+      ctxNested.onCreateOscillator = null;
+      // Outer has JUST promoted 'lowpass|620|1.1' into staticSfxFilters; inner now hits & borrows it!
+      ctxNested.advanceTime(0.15);
+      const innerStart = ctxNested.sources.length;
+      innerCommitted = audioNested.playCue('unit-defeat');
+      innerSources = ctxNested.sources.slice(innerStart);
+      // Now force outer to throw after inner has committed!
+      ctxNested.failOscillatorAfter = 0;
+    };
+    expect(audioNested.playCue('unit-defeat')).toBe(false);
+    ctxNested.onCreateOscillator = null;
+    expect(innerCommitted).toBe(true);
+    expect(innerSources.length).toBeGreaterThan(0);
+
+    const survivingFilter = nestedInternals.staticSfxFilters!.get(
+      'lowpass|620|1.1',
+    ) as unknown as TestBiquadFilterNode | undefined;
+    expect(
+      survivingFilter,
+      'R21-4: filter still borrowed by committed inner voice must remain cached after outer rollback',
+    ).toBeDefined();
+    expect(survivingFilter!.disconnectCount).toBe(0);
+    expect(survivingFilter!.connections.size).toBe(1);
+    expect(
+      nestedInternals.staticSfxFilterInUse!.get(survivingFilter as unknown as BiquadFilterNode),
+    ).toBe(1);
+
+    for (const s of innerSources) {
+      s.triggerEnded();
+    }
+    expect(nestedInternals.staticSfxFilterInUse!.size).toBe(0);
+    audioNested.dispose();
   });
 });
 

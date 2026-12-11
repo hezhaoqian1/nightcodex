@@ -129,6 +129,7 @@ export interface ReloadSegmentMetrics {
   readonly bootMaxFrameMs: number;
   readonly gameplayLongTasks: number;
   readonly bootLongTasks: number;
+  readonly longTasksSupported: boolean;
 }
 
 export function toReloadSegmentMetrics(
@@ -146,6 +147,7 @@ export function toReloadSegmentMetrics(
     bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
     gameplayLongTasks: seg.longTasks.gameplayCount,
     bootLongTasks: seg.longTasks.bootCount,
+    longTasksSupported: seg.longTasks.supported,
   };
 }
 
@@ -723,6 +725,11 @@ export function validateRunPerfBudget(
       `${run.runLabel}: probe pause-resume rAF drain timed out ${run.resumeTimeoutCount} time(s) (possible >=600ms post-resume stall)`,
     );
   }
+  if (run.longTasks.supported !== true) {
+    errors.push(
+      `${run.runLabel}: LongTask observer unsupported or failed (supported=${String(run.longTasks.supported)}) — cannot verify 0 gameplay LongTasks`,
+    );
+  }
   if (run.longTasks.gameplayCount > 0) {
     errors.push(
       `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
@@ -782,6 +789,11 @@ export function validateRunPerfBudget(
       if (unmeasured) {
         errors.push(
           `${segLabel}: unmeasured reload segment (frames=${seg.frames}, medianMs=${seg.medianMs}ms, effectiveHz=${seg.effectiveHz}Hz)`,
+        );
+      }
+      if (seg.longTasksSupported !== true) {
+        errors.push(
+          `${segLabel}: LongTask observer unsupported or failed on reload segment (longTasksSupported=${String(seg.longTasksSupported)})`,
         );
       }
       if (seg.gameplayLongTasks > 0) {
@@ -1278,64 +1290,10 @@ export async function settlePreGameplayReady(
 }
 
 /**
- * Returns true when an explore `RunState` has a sim-drainable non-reward pending modal (`vault`
- * or `sanctuary` with its mode flag enabled) active alongside a reward/shrine offer.
- * Note: `pendingAltarId` and `pendingEliteTrialId` are intentionally excluded because
- * `src/sim/index.ts:7360-7365` mutually deadlocks with `choose_reward` (`altar_choice_pending` /
- * `pending_elite_trial_choice` vs `battle_reward_pending` / `shrine_offer_pending`).
- */
-export function hasConcurrentNonRewardExploreOffer(
-  state: Readonly<{
-    vaultMode?: boolean;
-    sanctuaryMode?: boolean;
-    pendingVaultId?: string | null;
-    pendingSanctuaryId?: string | null;
-  }>,
-): boolean {
-  const hasNonEmpty = (id: unknown): boolean => typeof id === 'string' && id.trim().length > 0;
-  return (
-    (state.vaultMode === true && hasNonEmpty(state.pendingVaultId)) ||
-    (state.sanctuaryMode === true && hasNonEmpty(state.pendingSanctuaryId))
-  );
-}
-
-/**
- * Resolves a direct `.nc-shrine-backdrop` button selector when `choose_reward` must drain while a
- * sim-drainable lower-precedence explore modal (`vault` or `sanctuary`) is open in DOM
- * (`[QA-Scene-ExploreModalKeyOrder]`: `.nc-shrine-backdrop` has `z-index: 55` behind `z-index: 56`
- * `.nc-vault-backdrop`/`.nc-sanctuary-backdrop` and mounts earlier, causing both `hasHigherOpenDialog()`
- * and coordinate clicks to be occluded; direct DOM `.click()` invokes the React/DOM click listener
- * without coordinate hit-test occlusion or forced layout). Returns `null` for normal single-modal
- * reward offers or non-drainable `altar`/`eliteTrial` pairs.
- */
-export function resolveConcurrentShrineClickSelector(
-  simInput: SimInput,
-  dom: Pick<
-    DomSnapshot,
-    'shrineOpen' | 'vaultOpen' | 'sanctuaryOpen' | 'altarOpen' | 'eliteTrialOpen'
-  >,
-): string | null {
-  if (simInput.type !== 'choose_reward' || dom.shrineOpen !== true) {
-    return null;
-  }
-  const hasDrainableLowerModal = dom.vaultOpen === true || dom.sanctuaryOpen === true;
-  if (!hasDrainableLowerModal) {
-    return null;
-  }
-  if (simInput.optionIndex < 0) {
-    return '.nc-shrine-backdrop .nc-shrine-skip-btn';
-  }
-  if (!Number.isInteger(simInput.optionIndex)) {
-    return null;
-  }
-  return `.nc-shrine-backdrop .nc-shrine-card[data-option-index="${simInput.optionIndex}"]`;
-}
-
-/**
  * Invokes `.click()` directly on a visible, enabled button matching `selector` without calling
- * `scrollIntoView` or `getBoundingClientRect` (zero forced layout, bypasses `z-index: 56 > 55`
- * coordinate hit-test occlusion during `[QA-Scene-ExploreModalKeyOrder]` concurrent shrine+vault/sanctuary
- * states). Blurs active element afterward so subsequent keys stay routed to the stage.
+ * `scrollIntoView` or `getBoundingClientRect` (zero forced synchronous layout — used by
+ * `campaign.ts` to click `.nc-save-pill` inside budgeted gameplay without polluting frame pacing).
+ * Blurs active element afterward so subsequent keys stay routed to the stage.
  */
 export async function dispatchDirectDomClick(
   page: Pick<CdpPage, 'evaluate'>,
@@ -2219,23 +2177,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         break;
       }
     } else {
-      let dispatchedViaClick = false;
-      if (plan.simInput.type === 'choose_reward' && hasConcurrentNonRewardExploreOffer(prevShadow)) {
-        const concurrentDom = await readDomSnapshot(page);
-        const clickSelector = resolveConcurrentShrineClickSelector(plan.simInput, concurrentDom);
-        if (clickSelector !== null) {
-          dispatchedViaClick = await dispatchDirectDomClick(page, clickSelector);
-          if (dispatchedViaClick) {
-            await page.waitAnimationFrame();
-          }
-        }
-      }
-      if (!dispatchedViaClick) {
-        for (const key of plan.keys) {
-          await page.pressKey(key);
-          if (!enteringBattle) {
-            await page.waitAnimationFrame();
-          }
+      for (const key of plan.keys) {
+        await page.pressKey(key);
+        if (!enteringBattle) {
+          await page.waitAnimationFrame();
         }
       }
     }

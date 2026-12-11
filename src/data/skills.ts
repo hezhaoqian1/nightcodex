@@ -253,7 +253,8 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 1, target: 'target' } },
     ],
     tags: ['passive', 'on_turn_end', 'backline', 'echo', 'metal'],
-    description: '回合末自动触发（须主战在场）：越排全额击打敌后排（空则前排），8 点金伤、蓄 35% 余响（回合末/换阵释放）并挂 1 层「回声」；待命不触发。',
+    description:
+      '回合末自动触发（须主战在场）：越排全额击打敌后排（空则前排），8 点金伤、蓄 35% 余响（当回合末立刻结算至敌首位存活目标，不跨回合留待换阵）并挂 1 层「回声」；待命不触发。',
   },
   {
     id: 'echo_ripple',
@@ -2809,15 +2810,14 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 16 },
+      { kind: 'strip_shield', power: 13 },
       { kind: 'damage', power: 14 },
-      { kind: 'heal', power: 4 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 1, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
-    tags: ['generator', 'shield_break', 'heal', 'vulnerable', 'seal', 'metal'],
+    tags: ['generator', 'shield_break', 'vulnerable', 'seal', 'metal'],
     description:
-      '无耗、+1 充能：铁凿重劈敌前排（空顺延后排），先剥 16 盾打 14 金伤、自愈 4 血，落 1 印挂 2 易伤（次轮留 1 层）。',
+      '无耗、+1 充能：铁凿重劈敌前排（空顺延后排），先剥 13 盾打 14 金伤，落 1 印挂 2 易伤（次轮留 1 层）。',
   },
   {
     id: 'seal_carve_rift',
@@ -2829,7 +2829,7 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 16 },
+      { kind: 'strip_shield', power: 12 },
       { kind: 'damage', power: 16 },
       { kind: 'shield', power: 7 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 3, target: 'target' } },
@@ -2838,7 +2838,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['breaker', 'shield_break', 'shield', 'weakness', 'charge_lock', 'bond_setup', 'seal', 'metal'],
     description:
-      '冷却 2、+1 充能：重凿贯击单体，剥 16 盾打 16 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」（阻本回合新充能、回合末衰减）。',
+      '冷却 2、+1 充能：重凿贯击单体，剥 12 盾打 16 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」（阻本回合新充能、回合末衰减）。',
   },
 
   // --- 幽鸣族 Batch 7A (echo) — 新增 6 技 ---

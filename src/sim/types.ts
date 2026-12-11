@@ -617,6 +617,12 @@ export type SimEvent =
       readonly tier: EncounterTier;
       readonly initiatedBy: 'player' | 'enemy';
     }
+  | {
+      readonly type: 'encounters_dispersed';
+      readonly floor: number;
+      readonly count: number;
+      readonly encounterIds: readonly string[];
+    }
   | { readonly type: 'shrine_claimed'; readonly shrineId: string; readonly pos: Point }
   | { readonly type: 'sanctuary_entered'; readonly sanctuaryId: string; readonly pos: Point }
   | {

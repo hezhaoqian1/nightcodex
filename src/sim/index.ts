@@ -1227,13 +1227,105 @@ function refreshSteleBrazierVisibilityOnExploreReturn(state: RunState): RunState
   return litDungeon === state.dungeon ? state : { ...state, dungeon: litDungeon };
 }
 
+function disperseFinalFloorNonBossEncounters(state: RunState): RunState {
+  if (
+    state.phase !== 'explore' ||
+    state.battle !== null ||
+    !Number.isSafeInteger(state.floor) ||
+    !Number.isSafeInteger(state.maxFloors) ||
+    state.maxFloors <= 0 ||
+    state.floor < state.maxFloors ||
+    state.dungeon == null ||
+    state.dungeon.isBossFloor !== true ||
+    state.dungeon.stairsUnlocked !== true ||
+    !Array.isArray(state.dungeon.encounters) ||
+    state.dungeon.encounters.length === 0
+  ) {
+    return state;
+  }
+  let hasResolvedBoss = false;
+  for (const enc of state.dungeon.encounters) {
+    if (enc == null || typeof enc !== 'object') {
+      continue;
+    }
+    if (enc.tier === 'boss') {
+      if (enc.resolved !== true) {
+        return state;
+      }
+      hasResolvedBoss = true;
+    }
+  }
+  if (!hasResolvedBoss) {
+    return state;
+  }
+  const dispersedIds: string[] = [];
+  let changed = false;
+  const nextEncounters = state.dungeon.encounters.map((enc) => {
+    if (
+      enc != null &&
+      typeof enc === 'object' &&
+      typeof enc.id === 'string' &&
+      enc.id.length > 0 &&
+      enc.tier !== 'boss' &&
+      enc.resolved === false
+    ) {
+      changed = true;
+      dispersedIds.push(enc.id);
+      return {
+        ...enc,
+        resolved: true,
+        aiState: 'idle' as const,
+      };
+    }
+    return enc;
+  });
+  if (!changed || dispersedIds.length === 0) {
+    return state;
+  }
+  const dispersedEvent: SimEvent = {
+    type: 'encounters_dispersed',
+    floor: state.floor,
+    count: dispersedIds.length,
+    encounterIds: dispersedIds,
+  };
+  return {
+    ...state,
+    dungeon: {
+      ...state.dungeon,
+      encounters: nextEncounters,
+    },
+    lastEvents: [...state.lastEvents, dispersedEvent],
+  };
+}
+
+function disperseFinalFloorEncountersAfterBossVictory(
+  prevState: RunState,
+  nextState: RunState,
+): RunState {
+  if (
+    prevState.phase !== 'battle' ||
+    !isValidBattleObject(prevState.battle) ||
+    prevState.battle.isBoss !== true ||
+    prevState.battle.eliteTrialId !== undefined ||
+    nextState.phase !== 'explore' ||
+    nextState.battle !== null ||
+    nextState.stats.battlesWon <= prevState.stats.battlesWon
+  ) {
+    return nextState;
+  }
+  return disperseFinalFloorNonBossEncounters(nextState);
+}
+
 function maybeAttachBattleReward(
   prevState: RunState,
   nextState: RunState,
   content?: ContentPack,
 ): RunState {
   const canonicalNext = refreshSteleBrazierVisibilityOnExploreReturn(
-    canonicalizeResolvedBossEncounter(prevState, nextState),
+    disperseFinalFloorEncountersAfterBossVictory(
+      prevState,
+      canonicalizeResolvedBossEncounter(prevState, nextState),
+    ),
   );
   if (
     prevState.battleRewardMode !== true ||
@@ -5755,8 +5847,11 @@ function enterBattle(
       },
       lastEvents: events,
     };
+    const postBossWonState = isBoss
+      ? disperseFinalFloorNonBossEncounters(wonState)
+      : wonState;
     return attachBattleRewardForVictory(
-      refreshSteleBrazierVisibilityOnExploreReturn(wonState),
+      refreshSteleBrazierVisibilityOnExploreReturn(postBossWonState),
       encounter.id,
       content,
       eliteTrialContext?.trial.rewardKind,
@@ -7359,12 +7454,6 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (state.phase === 'explore' && !hasLivingPartyMember(state.party)) {
         return transitionExploreToPartyDefeated(state, nextTick);
       }
-      if (state.phase === 'explore' && hasPendingAltar(state)) {
-        return withIgnored(state, nextTick, input, 'altar_choice_pending');
-      }
-      if (state.phase === 'explore' && hasPendingEliteTrial(state)) {
-        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
-      }
       if (hasPendingBattleReward(state)) {
         if (state.phase !== 'explore') {
           return withIgnored(state, nextTick, input, 'not_in_explore_phase');
@@ -7461,6 +7550,12 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             },
           ],
         };
+      }
+      if (state.phase === 'explore' && hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
+      if (state.phase === 'explore' && hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
       }
       if (state.battleRewardMode === true) {
         return withIgnored(state, nextTick, input, 'no_pending_battle_reward');

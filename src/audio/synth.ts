@@ -910,6 +910,7 @@ const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
   'boss-charge',
   'boss-element-shift',
   'boss-interrupt-payoff',
+  'boss-summon',
   'victory-fanfare',
   'defeat-stinger',
 ]);
@@ -963,6 +964,11 @@ interface TrackedVoice {
   readonly startSec: number;
   remainingSources: number;
   disposed: boolean;
+  borrowedStaticFilter0?: BiquadFilterNode;
+  borrowedStaticFilter1?: BiquadFilterNode;
+  borrowedStaticFilter2?: BiquadFilterNode;
+  borrowedStaticFilter3?: BiquadFilterNode;
+  borrowedStaticFiltersRest?: BiquadFilterNode[];
 }
 
 interface ActiveSecretRevealEntry {
@@ -1446,13 +1452,24 @@ export class NightcodexAudio {
   private compressor: DynamicsCompressorNode | null = null;
   private staticSfxFilterCtx: AudioContext | null = null;
   private staticSfxFilterDest: GainNode | null = null;
+  private staticSfxFilterMruKey: string | null = null;
   private readonly staticSfxFilters = new Map<string, BiquadFilterNode>();
   private readonly staticSfxFilterSeenKeys = new Set<string>();
+  private readonly staticSfxFilterOverflowHits = new Map<string, number>();
+  private readonly staticSfxFilterInUse = new Map<BiquadFilterNode, number>();
   private pendingStaticFilterPromotions: Array<{
     readonly key: string;
     readonly filter: BiquadFilterNode;
+    readonly evictedKey?: string;
+    readonly evictedFilter?: BiquadFilterNode;
   }> | null = null;
   private pendingStaticFilterSeenKeys: string[] | null = null;
+  private pendingStaticFilterOverflowKeys: string[] | null = null;
+  private pendingBorrowedStaticFilter0: BiquadFilterNode | null = null;
+  private pendingBorrowedStaticFilter1: BiquadFilterNode | null = null;
+  private pendingBorrowedStaticFilter2: BiquadFilterNode | null = null;
+  private pendingBorrowedStaticFilter3: BiquadFilterNode | null = null;
+  private pendingBorrowedStaticFiltersRest: BiquadFilterNode[] | null = null;
   private staticFilterTxDepth = 0;
 
   private whiteNoiseBuffer: AudioBuffer | null = null;
@@ -2215,6 +2232,8 @@ export class NightcodexAudio {
           rng: this.rng,
           sources,
           nodes,
+          getStaticFilter: (type, frequencyHz, q, t) =>
+            this.getOrCreateStaticSfxFilter(ctx, voiceDest, type, frequencyHz, q, t, nodes),
           params,
           gainScale: effectiveGainScale,
           pitchDetuneRatio: acquisition.pitchDetuneRatio,
@@ -6038,6 +6057,7 @@ export class NightcodexAudio {
       key === 'boss-charge' ||
       key === 'boss-element-shift' ||
       key === 'boss-interrupt-payoff' ||
+      key === 'boss-summon' ||
       key === 'victory-fanfare' ||
       key === 'defeat-stinger'
     ) {
@@ -6136,21 +6156,52 @@ export class NightcodexAudio {
     }
     this.staticSfxFilters.clear();
     this.staticSfxFilterSeenKeys.clear();
+    this.staticSfxFilterOverflowHits.clear();
+    this.staticSfxFilterInUse.clear();
+    if (this.pendingStaticFilterPromotions !== null) {
+      for (let i = 0; i < this.pendingStaticFilterPromotions.length; i++) {
+        const entry = this.pendingStaticFilterPromotions[i];
+        if (entry?.evictedFilter !== undefined) {
+          safeDisconnect(entry.evictedFilter);
+        }
+      }
+      this.pendingStaticFilterPromotions.length = 0;
+    }
     if (this.pendingStaticFilterSeenKeys !== null) {
       this.pendingStaticFilterSeenKeys.length = 0;
     }
+    if (this.pendingStaticFilterOverflowKeys !== null) {
+      this.pendingStaticFilterOverflowKeys.length = 0;
+    }
     this.staticSfxFilterCtx = null;
     this.staticSfxFilterDest = null;
+    this.staticSfxFilterMruKey = null;
   }
 
-  private recordPendingStaticFilterPromotion(key: string, filter: BiquadFilterNode): void {
+  private recordPendingStaticFilterPromotion(
+    key: string,
+    filter: BiquadFilterNode,
+    evictedKey?: string,
+    evictedFilter?: BiquadFilterNode,
+  ): void {
     if (this.staticFilterTxDepth <= 0) {
+      if (evictedFilter !== undefined) {
+        safeDisconnect(evictedFilter);
+      }
+      this.staticSfxFilterOverflowHits.delete(key);
+      if (evictedKey !== undefined) {
+        this.recordStaticFilterOverflowHit(evictedKey, 1);
+      }
       return;
     }
     if (this.pendingStaticFilterPromotions === null) {
       this.pendingStaticFilterPromotions = [];
     }
-    this.pendingStaticFilterPromotions.push({ key, filter });
+    this.pendingStaticFilterPromotions.push(
+      evictedKey !== undefined && evictedFilter !== undefined
+        ? { key, filter, evictedKey, evictedFilter }
+        : { key, filter },
+    );
   }
 
   private recordPendingStaticFilterSeenKey(key: string): void {
@@ -6164,15 +6215,141 @@ export class NightcodexAudio {
     this.pendingStaticFilterSeenKeys.push(key);
   }
 
+  private recordStaticFilterOverflowHit(key: string, nextCount: number): void {
+    if (this.staticSfxFilterOverflowHits.has(key)) {
+      this.staticSfxFilterOverflowHits.delete(key);
+    } else if (
+      this.staticSfxFilterOverflowHits.size >= NightcodexAudio.MAX_STATIC_SFX_FILTER_SEEN_KEYS
+    ) {
+      const oldestKey = this.staticSfxFilterOverflowHits.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.staticSfxFilterOverflowHits.delete(oldestKey);
+      }
+    }
+    this.staticSfxFilterOverflowHits.set(key, nextCount);
+  }
+
+  private recordPendingStaticFilterOverflowKey(key: string): void {
+    if (this.staticFilterTxDepth <= 0) {
+      const prev = this.staticSfxFilterOverflowHits.get(key) ?? 0;
+      this.recordStaticFilterOverflowHit(key, Math.min(3, prev + 1));
+      return;
+    }
+    if (this.pendingStaticFilterOverflowKeys === null) {
+      this.pendingStaticFilterOverflowKeys = [];
+    }
+    this.pendingStaticFilterOverflowKeys.push(key);
+  }
+
+  private borrowStaticSfxFilter(filter: BiquadFilterNode): void {
+    if (this.staticFilterTxDepth <= 0) {
+      return;
+    }
+    if (
+      this.pendingBorrowedStaticFilter0 === filter ||
+      this.pendingBorrowedStaticFilter1 === filter ||
+      this.pendingBorrowedStaticFilter2 === filter ||
+      this.pendingBorrowedStaticFilter3 === filter
+    ) {
+      return;
+    }
+    if (
+      this.pendingBorrowedStaticFiltersRest !== null &&
+      this.pendingBorrowedStaticFiltersRest.includes(filter)
+    ) {
+      return;
+    }
+    this.staticSfxFilterInUse.set(filter, (this.staticSfxFilterInUse.get(filter) ?? 0) + 1);
+    if (this.pendingBorrowedStaticFilter0 === null) {
+      this.pendingBorrowedStaticFilter0 = filter;
+    } else if (this.pendingBorrowedStaticFilter1 === null) {
+      this.pendingBorrowedStaticFilter1 = filter;
+    } else if (this.pendingBorrowedStaticFilter2 === null) {
+      this.pendingBorrowedStaticFilter2 = filter;
+    } else if (this.pendingBorrowedStaticFilter3 === null) {
+      this.pendingBorrowedStaticFilter3 = filter;
+    } else {
+      if (this.pendingBorrowedStaticFiltersRest === null) {
+        this.pendingBorrowedStaticFiltersRest = [];
+      }
+      this.pendingBorrowedStaticFiltersRest.push(filter);
+    }
+  }
+
+  private restoreStaticSfxFilterAtLruHead(evictedKey: string, evictedFilter: BiquadFilterNode): void {
+    const existingEntries = Array.from(this.staticSfxFilters.entries());
+    this.staticSfxFilters.clear();
+    this.staticSfxFilters.set(evictedKey, evictedFilter);
+    let tailKey = evictedKey;
+    for (let i = 0; i < existingEntries.length; i++) {
+      const pair = existingEntries[i];
+      if (pair !== undefined && pair[0] !== evictedKey) {
+        this.staticSfxFilters.set(pair[0], pair[1]);
+        tailKey = pair[0];
+      }
+    }
+    this.staticSfxFilterMruKey = tailKey;
+  }
+
+  private releaseStaticSfxFilter(filter: BiquadFilterNode): void {
+    const prev = this.staticSfxFilterInUse.get(filter);
+    if (prev === undefined) {
+      return;
+    }
+    if (prev <= 1) {
+      this.staticSfxFilterInUse.delete(filter);
+    } else {
+      this.staticSfxFilterInUse.set(filter, prev - 1);
+    }
+  }
+
+  private findIdleLruStaticSfxFilter(): {
+    readonly key: string;
+    readonly filter: BiquadFilterNode;
+  } | null {
+    for (const [candidateKey, candidateFilter] of this.staticSfxFilters) {
+      if ((this.staticSfxFilterInUse.get(candidateFilter) ?? 0) <= 0) {
+        return { key: candidateKey, filter: candidateFilter };
+      }
+    }
+    return null;
+  }
+
   private getPendingStaticFilterPromotions(): Array<{
     readonly key: string;
     readonly filter: BiquadFilterNode;
+    readonly evictedKey?: string;
+    readonly evictedFilter?: BiquadFilterNode;
   }> | null {
     return this.pendingStaticFilterPromotions;
   }
 
   private getPendingStaticFilterSeenKeys(): string[] | null {
     return this.pendingStaticFilterSeenKeys;
+  }
+
+  private getPendingStaticFilterOverflowKeys(): string[] | null {
+    return this.pendingStaticFilterOverflowKeys;
+  }
+
+  private getPendingBorrowedStaticFilter0(): BiquadFilterNode | null {
+    return this.pendingBorrowedStaticFilter0;
+  }
+
+  private getPendingBorrowedStaticFilter1(): BiquadFilterNode | null {
+    return this.pendingBorrowedStaticFilter1;
+  }
+
+  private getPendingBorrowedStaticFilter2(): BiquadFilterNode | null {
+    return this.pendingBorrowedStaticFilter2;
+  }
+
+  private getPendingBorrowedStaticFilter3(): BiquadFilterNode | null {
+    return this.pendingBorrowedStaticFilter3;
+  }
+
+  private getPendingBorrowedStaticFiltersRest(): BiquadFilterNode[] | null {
+    return this.pendingBorrowedStaticFiltersRest;
   }
 
   private createTransientStaticFilter(
@@ -6198,10 +6375,10 @@ export class NightcodexAudio {
    * Returns a shared, strictly static (constant type/frequency/Q, zero AudioParam automation)
    * `BiquadFilterNode` bus connected once to `this.sfxGain`, bounded at `MAX_STATIC_SFX_FILTERS`.
    *
-   * Uses two-hit promotion: first use of a key uses a transient per-voice filter (preserving
-   * one-shot voice teardown & cache slot hygiene), second use promotes a persistent static bus
-   * filter, and 3rd+ uses hit the cache with zero `createBiquadFilter()` allocations.
-   * Never caches non-`sfxGain` destinations or overflow keys beyond the cap.
+   * Uses two-hit promotion while slots are available, and idle-safe LRU eviction (3rd hit while
+   * full, evicting only the oldest unused `inUse === 0` entry) so hot keys never permanently starve
+   * across multi-floor runs or mode toggles while active ringing voices are never interrupted.
+   * Never caches non-`sfxGain` destinations.
    */
   private getOrCreateStaticSfxFilter(
     ctx: AudioContext,
@@ -6228,36 +6405,71 @@ export class NightcodexAudio {
     const key = `${type}|${safeFreq}|${safeQ}`;
     const cached = this.staticSfxFilters.get(key);
     if (cached !== undefined) {
+      // Refresh LRU recency in O(1) only when not already at the MRU tail.
+      if (key !== this.staticSfxFilterMruKey) {
+        this.staticSfxFilters.delete(key);
+        this.staticSfxFilters.set(key, cached);
+        this.staticSfxFilterMruKey = key;
+      }
+      this.borrowStaticSfxFilter(cached);
       return cached;
     }
 
-    if (
-      this.staticSfxFilterSeenKeys.has(key) &&
-      this.staticSfxFilters.size < NightcodexAudio.MAX_STATIC_SFX_FILTERS
-    ) {
-      const filter = ctx.createBiquadFilter();
-      try {
-        filter.type = type;
-        filter.frequency.value = safeFreq;
-        filter.Q.value = safeQ;
-        filter.connect(dest);
-      } catch (error) {
-        safeDisconnect(filter);
-        throw error;
+    if (this.staticSfxFilters.size < NightcodexAudio.MAX_STATIC_SFX_FILTERS) {
+      if (this.staticSfxFilterSeenKeys.has(key)) {
+        const filter = ctx.createBiquadFilter();
+        try {
+          filter.type = type;
+          filter.frequency.value = safeFreq;
+          filter.Q.value = safeQ;
+          filter.connect(dest);
+        } catch (error) {
+          safeDisconnect(filter);
+          throw error;
+        }
+        this.staticSfxFilters.set(key, filter);
+        this.staticSfxFilterMruKey = key;
+        this.recordPendingStaticFilterPromotion(key, filter);
+        this.borrowStaticSfxFilter(filter);
+        return filter;
       }
-      this.staticSfxFilters.set(key, filter);
-      this.recordPendingStaticFilterPromotion(key, filter);
-      return filter;
+
+      const transient = this.createTransientStaticFilter(ctx, dest, type, safeFreq, safeQ, t, nodes);
+      if (this.staticSfxFilterSeenKeys.size < NightcodexAudio.MAX_STATIC_SFX_FILTER_SEEN_KEYS) {
+        this.recordPendingStaticFilterSeenKey(key);
+      }
+      return transient;
     }
 
-    const transient = this.createTransientStaticFilter(ctx, dest, type, safeFreq, safeQ, t, nodes);
-    if (
-      this.staticSfxFilters.size < NightcodexAudio.MAX_STATIC_SFX_FILTERS &&
-      this.staticSfxFilterSeenKeys.size < NightcodexAudio.MAX_STATIC_SFX_FILTER_SEEN_KEYS
-    ) {
-      this.recordPendingStaticFilterSeenKey(key);
+    // Cache is full (size === MAX_STATIC_SFX_FILTERS): require 3 hits (prevOverflowHits >= 2)
+    // before promoting via idle-safe LRU eviction so transient overflow bursts stay non-evicting
+    // while genuinely hot later-floor or post-toggle keys reclaim cold idle slots cleanly.
+    const prevOverflowHits = this.staticSfxFilterOverflowHits.get(key) ?? 0;
+    if (prevOverflowHits >= 2) {
+      const victim = this.findIdleLruStaticSfxFilter();
+      if (victim !== null) {
+        const filter = ctx.createBiquadFilter();
+        try {
+          filter.type = type;
+          filter.frequency.value = safeFreq;
+          filter.Q.value = safeQ;
+          filter.connect(dest);
+        } catch (error) {
+          safeDisconnect(filter);
+          throw error;
+        }
+        this.staticSfxFilters.delete(victim.key);
+        this.staticSfxFilters.set(key, filter);
+        this.staticSfxFilterMruKey = key;
+        this.recordPendingStaticFilterPromotion(key, filter, victim.key, victim.filter);
+        this.borrowStaticSfxFilter(filter);
+        return filter;
+      }
+    } else {
+      this.recordPendingStaticFilterOverflowKey(key);
     }
-    return transient;
+
+    return this.createTransientStaticFilter(ctx, dest, type, safeFreq, safeQ, t, nodes);
   }
 
   private createNoiseSource(
@@ -6358,12 +6570,90 @@ export class NightcodexAudio {
     const nodes: AudioNode[] = [];
     const prevPromotions = this.pendingStaticFilterPromotions;
     const prevSeenKeys = this.pendingStaticFilterSeenKeys;
+    const prevOverflowKeys = this.pendingStaticFilterOverflowKeys;
+    const prevBorrowed0 = this.pendingBorrowedStaticFilter0;
+    const prevBorrowed1 = this.pendingBorrowedStaticFilter1;
+    const prevBorrowed2 = this.pendingBorrowedStaticFilter2;
+    const prevBorrowed3 = this.pendingBorrowedStaticFilter3;
+    const prevBorrowedRest = this.pendingBorrowedStaticFiltersRest;
     this.pendingStaticFilterPromotions = null;
     this.pendingStaticFilterSeenKeys = null;
+    this.pendingStaticFilterOverflowKeys = null;
+    this.pendingBorrowedStaticFilter0 = null;
+    this.pendingBorrowedStaticFilter1 = null;
+    this.pendingBorrowedStaticFilter2 = null;
+    this.pendingBorrowedStaticFilter3 = null;
+    this.pendingBorrowedStaticFiltersRest = null;
     this.staticFilterTxDepth += 1;
     try {
       build(sources, nodes);
       const voice = this.trackVoice(sources, nodes, isAmbience, startSec);
+      const borrowed0 = this.getPendingBorrowedStaticFilter0();
+      const borrowed1 = this.getPendingBorrowedStaticFilter1();
+      const borrowed2 = this.getPendingBorrowedStaticFilter2();
+      const borrowed3 = this.getPendingBorrowedStaticFilter3();
+      const borrowedRest = this.getPendingBorrowedStaticFiltersRest();
+      this.pendingBorrowedStaticFilter0 = null;
+      this.pendingBorrowedStaticFilter1 = null;
+      this.pendingBorrowedStaticFilter2 = null;
+      this.pendingBorrowedStaticFilter3 = null;
+      this.pendingBorrowedStaticFiltersRest = null;
+      if (voice.disposed) {
+        if (borrowed0 !== null) {
+          this.releaseStaticSfxFilter(borrowed0);
+        }
+        if (borrowed1 !== null) {
+          this.releaseStaticSfxFilter(borrowed1);
+        }
+        if (borrowed2 !== null) {
+          this.releaseStaticSfxFilter(borrowed2);
+        }
+        if (borrowed3 !== null) {
+          this.releaseStaticSfxFilter(borrowed3);
+        }
+        if (borrowedRest !== null) {
+          for (let i = 0; i < borrowedRest.length; i++) {
+            const f = borrowedRest[i];
+            if (f !== undefined) {
+              this.releaseStaticSfxFilter(f);
+            }
+          }
+        }
+      } else {
+        if (borrowed0 !== null) {
+          voice.borrowedStaticFilter0 = borrowed0;
+        }
+        if (borrowed1 !== null) {
+          voice.borrowedStaticFilter1 = borrowed1;
+        }
+        if (borrowed2 !== null) {
+          voice.borrowedStaticFilter2 = borrowed2;
+        }
+        if (borrowed3 !== null) {
+          voice.borrowedStaticFilter3 = borrowed3;
+        }
+        if (borrowedRest !== null) {
+          voice.borrowedStaticFiltersRest = borrowedRest;
+        }
+      }
+      const promotions = this.getPendingStaticFilterPromotions();
+      if (promotions !== null) {
+        for (let i = 0; i < promotions.length; i++) {
+          const entry = promotions[i];
+          if (entry === undefined) {
+            continue;
+          }
+          if (entry.evictedFilter !== undefined) {
+            safeDisconnect(entry.evictedFilter);
+          }
+          if (!this.disposed) {
+            this.staticSfxFilterOverflowHits.delete(entry.key);
+            if (entry.evictedKey !== undefined) {
+              this.recordStaticFilterOverflowHit(entry.evictedKey, 1);
+            }
+          }
+        }
+      }
       const seenKeys = this.getPendingStaticFilterSeenKeys();
       if (!this.disposed && seenKeys !== null) {
         for (let i = 0; i < seenKeys.length; i++) {
@@ -6377,15 +6667,88 @@ export class NightcodexAudio {
           }
         }
       }
+      const overflowKeys = this.getPendingStaticFilterOverflowKeys();
+      if (!this.disposed && overflowKeys !== null) {
+        for (let i = 0; i < overflowKeys.length; i++) {
+          const key = overflowKeys[i];
+          if (key !== undefined && !this.staticSfxFilters.has(key)) {
+            const prev = this.staticSfxFilterOverflowHits.get(key) ?? 0;
+            this.recordStaticFilterOverflowHit(key, Math.min(3, prev + 1));
+          }
+        }
+      }
       return voice;
     } catch (error) {
+      const borrowed0 = this.getPendingBorrowedStaticFilter0();
+      const borrowed1 = this.getPendingBorrowedStaticFilter1();
+      const borrowed2 = this.getPendingBorrowedStaticFilter2();
+      const borrowed3 = this.getPendingBorrowedStaticFilter3();
+      const borrowedRest = this.getPendingBorrowedStaticFiltersRest();
+      this.pendingBorrowedStaticFilter0 = null;
+      this.pendingBorrowedStaticFilter1 = null;
+      this.pendingBorrowedStaticFilter2 = null;
+      this.pendingBorrowedStaticFilter3 = null;
+      this.pendingBorrowedStaticFiltersRest = null;
+      if (borrowed0 !== null) {
+        this.releaseStaticSfxFilter(borrowed0);
+      }
+      if (borrowed1 !== null) {
+        this.releaseStaticSfxFilter(borrowed1);
+      }
+      if (borrowed2 !== null) {
+        this.releaseStaticSfxFilter(borrowed2);
+      }
+      if (borrowed3 !== null) {
+        this.releaseStaticSfxFilter(borrowed3);
+      }
+      if (borrowedRest !== null) {
+        for (let i = 0; i < borrowedRest.length; i++) {
+          const f = borrowedRest[i];
+          if (f !== undefined) {
+            this.releaseStaticSfxFilter(f);
+          }
+        }
+      }
       const promotions = this.getPendingStaticFilterPromotions();
       if (promotions !== null) {
         for (let i = promotions.length - 1; i >= 0; i--) {
           const entry = promotions[i];
-          if (entry !== undefined && this.staticSfxFilters.get(entry.key) === entry.filter) {
-            this.staticSfxFilters.delete(entry.key);
-            safeDisconnect(entry.filter);
+          if (entry === undefined) {
+            continue;
+          }
+          if (this.staticSfxFilters.get(entry.key) === entry.filter) {
+            if ((this.staticSfxFilterInUse.get(entry.filter) ?? 0) > 0) {
+              // A committed nested voice is actively routing through entry.filter: keep it live
+              // and finalize the deferred eviction disconnect instead of silencing the inner voice.
+              if (entry.evictedFilter !== undefined) {
+                safeDisconnect(entry.evictedFilter);
+              }
+              if (!this.disposed) {
+                this.staticSfxFilterOverflowHits.delete(entry.key);
+                if (entry.evictedKey !== undefined) {
+                  this.recordStaticFilterOverflowHit(entry.evictedKey, 1);
+                }
+              }
+            } else {
+              this.staticSfxFilters.delete(entry.key);
+              if (this.staticSfxFilterMruKey === entry.key) {
+                this.staticSfxFilterMruKey = null;
+              }
+              safeDisconnect(entry.filter);
+              if (
+                entry.evictedKey !== undefined &&
+                entry.evictedFilter !== undefined &&
+                !this.disposed
+              ) {
+                this.restoreStaticSfxFilterAtLruHead(entry.evictedKey, entry.evictedFilter);
+              }
+            }
+          } else if (
+            entry.evictedFilter !== undefined &&
+            (entry.evictedKey === undefined ||
+              this.staticSfxFilters.get(entry.evictedKey) !== entry.evictedFilter)
+          ) {
+            safeDisconnect(entry.evictedFilter);
           }
         }
       }
@@ -6402,6 +6765,12 @@ export class NightcodexAudio {
       this.staticFilterTxDepth -= 1;
       this.pendingStaticFilterPromotions = prevPromotions;
       this.pendingStaticFilterSeenKeys = prevSeenKeys;
+      this.pendingStaticFilterOverflowKeys = prevOverflowKeys;
+      this.pendingBorrowedStaticFilter0 = prevBorrowed0;
+      this.pendingBorrowedStaticFilter1 = prevBorrowed1;
+      this.pendingBorrowedStaticFilter2 = prevBorrowed2;
+      this.pendingBorrowedStaticFilter3 = prevBorrowed3;
+      this.pendingBorrowedStaticFiltersRest = prevBorrowedRest;
     }
   }
 
@@ -6464,6 +6833,31 @@ export class NightcodexAudio {
     }
     for (const node of voice.nodes) {
       safeDisconnect(node);
+    }
+    if (voice.borrowedStaticFilter0 !== undefined) {
+      this.releaseStaticSfxFilter(voice.borrowedStaticFilter0);
+      voice.borrowedStaticFilter0 = undefined;
+    }
+    if (voice.borrowedStaticFilter1 !== undefined) {
+      this.releaseStaticSfxFilter(voice.borrowedStaticFilter1);
+      voice.borrowedStaticFilter1 = undefined;
+    }
+    if (voice.borrowedStaticFilter2 !== undefined) {
+      this.releaseStaticSfxFilter(voice.borrowedStaticFilter2);
+      voice.borrowedStaticFilter2 = undefined;
+    }
+    if (voice.borrowedStaticFilter3 !== undefined) {
+      this.releaseStaticSfxFilter(voice.borrowedStaticFilter3);
+      voice.borrowedStaticFilter3 = undefined;
+    }
+    if (voice.borrowedStaticFiltersRest !== undefined) {
+      for (let i = 0; i < voice.borrowedStaticFiltersRest.length; i++) {
+        const f = voice.borrowedStaticFiltersRest[i];
+        if (f !== undefined) {
+          this.releaseStaticSfxFilter(f);
+        }
+      }
+      voice.borrowedStaticFiltersRest = undefined;
     }
     this.activeVoices.delete(voice);
     this.ambienceVoices.delete(voice);

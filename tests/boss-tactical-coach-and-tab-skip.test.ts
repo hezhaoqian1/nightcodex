@@ -512,13 +512,22 @@ describe('Track H: Smooth Non-Swallowed [Tab]/[Q] During Battle Entrance `arrive
   it('pressing turn-consuming keys ([J]/[K]/[L]/[P]/[F]/[2]) during arrive skips entrance ONLY and never executes blind actions', () => {
     installWindow();
     const { preState, triggerDir } = findEncounterApproach(3);
+    // [R102-Play-1]: Use a 3-active-skill lead (corrode_moss) for [L] so KeyL is a real bound skill,
+    // while confirming unbound KeyL on a 2-active-skill starter (echo_eave) stays safely ignored!
+    const { preState: threeSkillPreState, triggerDir: threeSkillTriggerDir } = findEncounterApproach(3, [
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'echo_eave' },
+      { speciesId: 'ember_candle' },
+    ]);
 
     for (const code of ['KeyJ', 'KeyK', 'KeyL', 'KeyP', 'KeyF', 'Digit2'] as const) {
       const scene = new ExploreScene() as unknown as ExploreSceneTrackHAccess;
       try {
-        scene.runState = preState;
-        scene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
-        scene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));
+        const useThreeSkill = code === 'KeyL';
+        scene.runState = useThreeSkill ? threeSkillPreState : preState;
+        const dir = useThreeSkill ? threeSkillTriggerDir : triggerDir;
+        scene.onKeyDown(makeKey(DIR_TO_KEY[dir]));
+        scene.onKeyUp(makeKey(DIR_TO_KEY[dir]));
 
         let t = 1000;
         let guard = 0;
@@ -542,6 +551,28 @@ describe('Track H: Smooth Non-Swallowed [Tab]/[Q] During Battle Entrance `arrive
         expect(scene.runState!.party.activeIndex).toBe(activeIdxBefore);
         expect(scene.runState!.stats.pactsAttempted).toBe(pactsBefore);
         expect(scene.selectedTargetIndex).toBe(0);
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // Unbound KeyL on 2-active-skill lead (echo_eave) stays ignored during locked arrive without aborting entrance
+    {
+      const scene = new ExploreScene() as unknown as ExploreSceneTrackHAccess;
+      try {
+        scene.runState = preState;
+        scene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
+        scene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));
+        let t = 1000;
+        let guard = 0;
+        while (scene.battleEntrance.getSnapshot().phase !== 'arrive' && guard < 80) {
+          scene.update(t, 16.67);
+          t += 16.67;
+          guard += 1;
+        }
+        expect(scene.battleEntrance.isActive()).toBe(true);
+        scene.onKeyDown(makeKey('KeyL'));
+        expect(scene.battleEntrance.isActive()).toBe(true);
       } finally {
         scene.dispose();
       }
