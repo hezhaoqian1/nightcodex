@@ -2563,3 +2563,218 @@ describe('[W12-R2 P1-4] renderBinding top-half Symbol crash immunity & bounded f
     }
   });
 });
+
+// =============================================================================
+// [9f2edc4f P2-1 / P2-2 / P2-3] renderBinding null-fallbacks, DEFAULT_SKILL_FALLBACKS OOB & onSelectRelic rawId
+// =============================================================================
+
+describe('[9f2edc4f P2-1 / P2-2 / P2-3] enrage/flee null fallback, DEFAULT_SKILL_FALLBACKS/slot OOB guard & onSelectRelic rawId contract', () => {
+  it('[9f2edc4f P2-1] falls back to binding.enrageStacks when battle.enemyEnrageStacks is null/NaN/Symbol and defaults fleeHostilityDelta to +10 on null/NaN/Symbol while preserving 0', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+      onFlee: () => {},
+    });
+    try {
+      const baseVm = makeHudVm();
+      const baseBattle = baseVm.battle!;
+      const sym = Symbol('bad_enrage_flee');
+
+      for (const badVal of [null, Number.NaN, Number.POSITIVE_INFINITY, sym]) {
+        hud.update(
+          makeHudVm({
+            battle: {
+              ...baseBattle,
+              enemyEnrageStacks: badVal as unknown as number,
+              fleeHostilityDelta: badVal as unknown as number,
+              canFlee: true,
+              isBoss: false,
+              isEliteTrial: false,
+              foes: [baseBattle.foes[0]!],
+              binding: {
+                ...baseBattle.binding!,
+                enrageStacks: 2,
+              },
+            },
+          }),
+          { isPreview: false, battleHudAlpha: 1 },
+        );
+
+        const enragePill = activeDom.host.findByClass('nc-enrage-pill')!;
+        expect(enragePill.hidden).toBe(false);
+        expect(enragePill.textContent).toBe('▲ 激怒×2');
+
+        const fleeBtn = activeDom.host.findByClass('nc-battle-action-btn--flee')!;
+        expect(fleeBtn.textContent).toBe('[F] 撤退 (+10敌意)');
+        expect(fleeBtn.title).toContain('本层敌意 +10');
+      }
+
+      // Explicit valid 0 for fleeHostilityDelta must still render (+0敌意)
+      hud.update(
+        makeHudVm({
+          battle: {
+            ...baseBattle,
+            enemyEnrageStacks: 0,
+            fleeHostilityDelta: 0,
+            canFlee: true,
+            isBoss: false,
+            isEliteTrial: false,
+            foes: [baseBattle.foes[0]!],
+            binding: {
+              ...baseBattle.binding!,
+              enrageStacks: 3,
+            },
+          },
+        }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      const enragePillZero = activeDom.host.findByClass('nc-enrage-pill')!;
+      expect(enragePillZero.hidden).toBe(true);
+      const fleeBtnZero = activeDom.host.findByClass('nc-battle-action-btn--flee')!;
+      expect(fleeBtnZero.textContent).toBe('[F] 撤退 (+0敌意)');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[9f2edc4f P2-2] blocks Array.prototype[2] OOB crash on DEFAULT_SKILL_FALLBACKS and rejects out-of-range data-skill-slot values', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+    });
+    const arrayProto = Array.prototype as unknown as Record<number, unknown>;
+    const origProto2 = Object.getOwnPropertyDescriptor(arrayProto, 2);
+    const origProto3 = Object.getOwnPropertyDescriptor(arrayProto, 3);
+    try {
+      Object.defineProperty(arrayProto, 2, {
+        value: { key: Symbol('evil_key'), name: '污染技' },
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+      Object.defineProperty(arrayProto, 3, {
+        value: Symbol('evil_key_3'),
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+
+      const baseVm = makeHudVm();
+      const baseBattle = baseVm.battle!;
+      expect(() =>
+        hud.update(
+          makeHudVm({
+            battle: {
+              ...baseBattle,
+              activeSkills: undefined,
+            },
+          }),
+          { isPreview: false, battleHudAlpha: 1 },
+        ),
+      ).not.toThrow();
+
+      const skillSlots = activeDom.host.findAllByClass('nc-skill-slot');
+      expect(skillSlots[2]!.hidden).toBe(true);
+      expect(skillSlots[2]!.textContent).not.toContain('污染技');
+
+      // Out-of-bounds data-skill-slot (>= 3) with extra activeSkills must NOT inspect or throw on Array.prototype[3]
+      hud.update(
+        makeHudVm({
+          battle: {
+            ...baseBattle,
+            activeSkills: [
+              { id: 's0', name: '技一', keyHint: 'J', skillIndex: 0, castable: true },
+              { id: 's1', name: '技二', keyHint: 'K', skillIndex: 1, castable: true },
+              { id: 's2', name: '技三', keyHint: 'L', skillIndex: 2, castable: true },
+              { id: 's3', name: '超槽技', keyHint: '', skillIndex: 3, castable: true },
+            ],
+          },
+        }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      const battleActions = activeDom.host.findByClass('nc-battle-actions')!;
+      const oobEl = new FakeElement('button');
+      oobEl.dataset.skillSlot = '3';
+      battleActions.appendChild(oobEl);
+      expect(() =>
+        battleActions.dispatch('pointerover', { target: oobEl }),
+      ).not.toThrow();
+      const skillPopover = activeDom.host.findByClass('nc-skill-popover')!;
+      expect(skillPopover.hidden).toBe(true);
+    } finally {
+      if (origProto2 === undefined) {
+        delete arrayProto[2];
+      } else {
+        Object.defineProperty(arrayProto, 2, origProto2);
+      }
+      if (origProto3 === undefined) {
+        delete arrayProto[3];
+      } else {
+        Object.defineProperty(arrayProto, 3, origProto3);
+      }
+      hud.destroy();
+    }
+  });
+
+  it('[9f2edc4f P2-3] preserves raw RelicView.id in handlers.onSelectRelic for duplicate relics and suppresses callback for synthetic blank-id keys', () => {
+    activeDom = installFakeDom();
+    const selectedIds: string[] = [];
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onSelectRelic: (id) => selectedIds.push(id),
+    });
+    try {
+      hud.update(
+        makeHudVm({
+          relics: [
+            {
+              id: 'ember_fang',
+              name: '残薪獠牙·甲',
+              category: 'combat',
+              upside: '增伤 +10%',
+              downside: '受击 +5%',
+              charges: null,
+              active: true,
+            },
+            {
+              id: 'ember_fang',
+              name: '残薪獠牙·乙',
+              category: 'combat',
+              upside: '增伤 +12%',
+              downside: '受击 +6%',
+              charges: null,
+              active: true,
+            },
+            {
+              id: '',
+              name: '无名残器',
+              category: 'dungeon',
+              upside: '微光照明',
+              downside: '',
+              charges: null,
+              active: true,
+            },
+          ],
+        }),
+        { isPreview: false },
+      );
+
+      const relicList = activeDom.host.findByClass('nc-relic-list')!;
+      const buttons = activeDom.host.findAllByClass('nc-relic-slot');
+      expect(buttons.length).toBe(3);
+
+      // Click duplicate relic #2: internal popover renders 残薪獠牙·乙, external callback receives raw 'ember_fang' (NOT 'ember_fang#1')
+      relicList.dispatch('click', { target: buttons[1]! });
+      expect(activeDom.host.findByClass('nc-relic-pop-name')!.textContent).toBe('残薪獠牙·乙');
+      expect(selectedIds).toEqual(['ember_fang']);
+
+      // Click blank-id relic #3: internal popover opens cleanly, external callback is NOT invoked with synthetic 'relic_2'
+      relicList.dispatch('click', { target: buttons[2]! });
+      expect(activeDom.host.findByClass('nc-relic-pop-name')!.textContent).toBe('无名残器');
+      expect(selectedIds).toEqual(['ember_fang']);
+    } finally {
+      hud.destroy();
+    }
+  });
+});
