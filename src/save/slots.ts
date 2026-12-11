@@ -86,6 +86,26 @@ export interface SaveSlotSummary {
   readonly lastSavedAt: number | null;
 }
 
+export interface SaveSlotStorageUsage {
+  readonly slotId: SaveSlotId;
+  readonly metaChars: number;
+  readonly runChars: number;
+  readonly backupChars: number;
+  readonly txnChars: number;
+  readonly replayChars: number;
+  readonly totalChars: number;
+  readonly keyCount: number;
+}
+
+export interface SaveStorageUsageReport {
+  readonly available: boolean;
+  readonly activeSlotId: SaveSlotId;
+  readonly activeSlotKeyChars: number;
+  readonly slots: readonly SaveSlotStorageUsage[];
+  readonly totalChars: number;
+  readonly totalKeyCount: number;
+}
+
 export interface ListSaveSlotsOptions {
   readonly content?: ContentPack;
 }
@@ -1128,5 +1148,115 @@ export function switchSaveSlot(
     previousSlot,
     activeSlot: targetSlot,
     scopedStorage: buildSlotScopedStorage(target, targetSlot),
+  };
+}
+
+function buildEmptySlotStorageUsage(slotId: SaveSlotId): SaveSlotStorageUsage {
+  return {
+    slotId,
+    metaChars: 0,
+    runChars: 0,
+    backupChars: 0,
+    txnChars: 0,
+    replayChars: 0,
+    totalChars: 0,
+    keyCount: 0,
+  };
+}
+
+/**
+ * Strictly read-only diagnostic helper measuring exact UTF-16 character counts and
+ * present key counts across all 3 save slots (primary, `.bak`, `txn`, and `replay.v1`)
+ * plus `ACTIVE_SAVE_SLOT_KEY`.
+ *
+ * Uses only `StorageLike.getItem`, never writes or deletes any key, and fails closed
+ * with `{ available: false }` on unavailable or throwing storage.
+ */
+export function measureSaveSlotStorageUsage(
+  storage?: StorageLike | null,
+): SaveStorageUsageReport {
+  const unavailable = (): SaveStorageUsageReport => ({
+    available: false,
+    activeSlotId: 0,
+    activeSlotKeyChars: 0,
+    slots: SAVE_SLOT_IDS.map(buildEmptySlotStorageUsage),
+    totalChars: 0,
+    totalKeyCount: 0,
+  });
+
+  const target = resolveStorage(storage);
+  if (target === null) {
+    return unavailable();
+  }
+
+  const activeRes = safeGetItem(target, ACTIVE_SAVE_SLOT_KEY);
+  if (!activeRes.ok) {
+    return unavailable();
+  }
+  const activeSlotId = parseActiveSaveSlotRaw(activeRes.value);
+  const activeSlotKeyChars = activeRes.value !== null ? activeRes.value.length : 0;
+  let totalChars = activeSlotKeyChars;
+  let totalKeyCount = activeRes.value !== null ? 1 : 0;
+
+  const slots: SaveSlotStorageUsage[] = [];
+  for (let i = 0; i < SAVE_SLOT_IDS.length; i += 1) {
+    const slotId = SAVE_SLOT_IDS[i]!;
+    const keys = getSlotStorageKeys(slotId);
+    const replayKey = resolveSlotStorageKey(slotId, REPLAY_SLOT_STORAGE_KEY);
+
+    const metaRes = safeGetItem(target, keys.metaKey);
+    const runRes = safeGetItem(target, keys.runKey);
+    const metaBakRes = safeGetItem(target, keys.metaBackupKey);
+    const runBakRes = safeGetItem(target, keys.runBackupKey);
+    const txnRes = safeGetItem(target, keys.txnKey);
+    const replayRes = safeGetItem(target, replayKey);
+    if (
+      !metaRes.ok ||
+      !runRes.ok ||
+      !metaBakRes.ok ||
+      !runBakRes.ok ||
+      !txnRes.ok ||
+      !replayRes.ok
+    ) {
+      return unavailable();
+    }
+
+    const metaChars = metaRes.value !== null ? metaRes.value.length : 0;
+    const runChars = runRes.value !== null ? runRes.value.length : 0;
+    const backupChars =
+      (metaBakRes.value !== null ? metaBakRes.value.length : 0) +
+      (runBakRes.value !== null ? runBakRes.value.length : 0);
+    const txnChars = txnRes.value !== null ? txnRes.value.length : 0;
+    const replayChars = replayRes.value !== null ? replayRes.value.length : 0;
+    const slotTotal = metaChars + runChars + backupChars + txnChars + replayChars;
+    const keyCount =
+      (metaRes.value !== null ? 1 : 0) +
+      (runRes.value !== null ? 1 : 0) +
+      (metaBakRes.value !== null ? 1 : 0) +
+      (runBakRes.value !== null ? 1 : 0) +
+      (txnRes.value !== null ? 1 : 0) +
+      (replayRes.value !== null ? 1 : 0);
+
+    slots.push({
+      slotId,
+      metaChars,
+      runChars,
+      backupChars,
+      txnChars,
+      replayChars,
+      totalChars: slotTotal,
+      keyCount,
+    });
+    totalChars += slotTotal;
+    totalKeyCount += keyCount;
+  }
+
+  return {
+    available: true,
+    activeSlotId,
+    activeSlotKeyChars,
+    slots,
+    totalChars,
+    totalKeyCount,
   };
 }

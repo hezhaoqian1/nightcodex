@@ -143,6 +143,7 @@ import {
   getActiveSaveSlot,
   isValidSaveSlotId,
   listSaveSlots,
+  measureSaveSlotStorageUsage,
   switchSaveSlot,
   type CopySaveSlotOptions,
   type CopySaveSlotResult,
@@ -10602,6 +10603,7 @@ export class ExploreScene extends Phaser.Scene {
         canExportReplay: replayStatus.available,
         replayFrameCount: replayStatus.frameCount,
         replayUnavailableReason: replayStatus.reason,
+        ...this.getChronicleSlotUsageOptions(),
       });
     }
     this.syncBattleStageHoverValidity();
@@ -10869,6 +10871,26 @@ export class ExploreScene extends Phaser.Scene {
     return this.getCurrentChronicleSummary();
   }
 
+  private getChronicleSlotUsageOptions(): {
+    readonly activeSaveSlotId?: SaveSlotId;
+    readonly activeSlotStorageChars?: number;
+  } {
+    if (this.isPreview === true || this.isIsolatedBootMode === true) {
+      return {};
+    }
+    const activeSlotId = this.getActiveSaveSlotId();
+    const rawStorage = resolveDefaultStorage();
+    const report = rawStorage !== null ? measureSaveSlotStorageUsage(rawStorage) : null;
+    const slotChars =
+      report?.available === true
+        ? report.slots.find((s) => s.slotId === activeSlotId)?.totalChars
+        : undefined;
+    return {
+      activeSaveSlotId: activeSlotId,
+      ...(slotChars !== undefined ? { activeSlotStorageChars: slotChars } : {}),
+    };
+  }
+
   private openChronicle(): void {
     if (this.chronicleModal === null) {
       return;
@@ -10905,6 +10927,7 @@ export class ExploreScene extends Phaser.Scene {
       canExportReplay: replayStatus.available,
       replayFrameCount: replayStatus.frameCount,
       replayUnavailableReason: replayStatus.reason,
+      ...this.getChronicleSlotUsageOptions(),
     });
     this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });

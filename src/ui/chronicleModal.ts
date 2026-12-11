@@ -73,6 +73,8 @@ export interface ChronicleModalOpenOptions {
   readonly canExportReplay?: boolean;
   readonly replayFrameCount?: number;
   readonly replayUnavailableReason?: string | null;
+  readonly activeSaveSlotId?: 0 | 1 | 2;
+  readonly activeSlotStorageChars?: number;
 }
 
 export interface ChronicleModalController {
@@ -153,6 +155,17 @@ function formatTurnsLabel(turns: number | null): string {
     return '尚无通关';
   }
   return `${Math.floor(turns)} 回合`;
+}
+
+function formatStorageSizeLabel(chars: number): string {
+  if (!Number.isFinite(chars) || chars <= 0) {
+    return '0 B';
+  }
+  const safe = Math.floor(chars);
+  if (safe < 1024) {
+    return `${safe} B`;
+  }
+  return `${(safe / 1024).toFixed(1)} KiB`;
 }
 
 export function formatDifficultyLabel(difficultyId: string): string {
@@ -347,6 +360,8 @@ export function mountChronicleModal(
   let currentCanExportReplay = false;
   let currentReplayFrameCount: number | undefined;
   let currentReplayUnavailableReason: string | null | undefined;
+  let currentActiveSaveSlotId: 0 | 1 | 2 | undefined;
+  let currentActiveSlotStorageChars: number | undefined;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let lastRenderSignature: string | null = null;
   let lastBackupControlsPreview: boolean | null = null;
@@ -452,7 +467,8 @@ export function mountChronicleModal(
   backupSection.setAttribute('aria-label', '跨设备存档备份');
   const backupHead = createEl('div', 'nc-chronicle-section-head');
   backupHead.appendChild(createEl('h3', 'nc-chronicle-section-title', '跨设备备份码（NC1）'));
-  backupHead.appendChild(createEl('span', 'nc-chronicle-section-meta', '防篡改校验 · 本地导入导出'));
+  const backupMetaEl = createEl('span', 'nc-chronicle-section-meta', '防篡改校验 · 本地导入导出');
+  backupHead.appendChild(backupMetaEl);
   backupSection.appendChild(backupHead);
 
   const previewNoticeEl = createEl(
@@ -561,13 +577,25 @@ export function mountChronicleModal(
     canExportReplay: boolean,
     replayFrameCount?: number,
     replayUnavailableReason?: string | null,
+    activeSaveSlotId?: 0 | 1 | 2,
+    activeSlotStorageChars?: number,
   ): void => {
     const safeFrameCount =
       replayFrameCount !== undefined && Number.isFinite(replayFrameCount) && replayFrameCount >= 0
         ? Math.floor(replayFrameCount)
         : null;
+    const validSlot =
+      activeSaveSlotId === 0 || activeSaveSlotId === 1 || activeSaveSlotId === 2
+        ? activeSaveSlotId
+        : null;
+    const safeSlotChars =
+      activeSlotStorageChars !== undefined &&
+      Number.isFinite(activeSlotStorageChars) &&
+      activeSlotStorageChars >= 0
+        ? Math.floor(activeSlotStorageChars)
+        : null;
     const reasonKey = replayUnavailableReason ?? '';
-    const replayControlsKey = `${safeFrameCount ?? ''}:${reasonKey}`;
+    const replayControlsKey = `${safeFrameCount ?? ''}:${reasonKey}:${validSlot ?? ''}:${safeSlotChars ?? ''}`;
     if (
       lastBackupControlsPreview === isPreview &&
       lastReplayCanExport === canExportReplay &&
@@ -578,6 +606,14 @@ export function mountChronicleModal(
     lastBackupControlsPreview = isPreview;
     lastReplayCanExport = canExportReplay;
     lastReplayControlsKey = replayControlsKey;
+    if (validSlot !== null) {
+      backupMetaEl.textContent =
+        safeSlotChars !== null
+          ? `当前档位 ${validSlot + 1} · 占用 ${formatStorageSizeLabel(safeSlotChars)} · 防篡改校验`
+          : `当前档位 ${validSlot + 1} · 防篡改校验 · 本地导入导出`;
+    } else {
+      backupMetaEl.textContent = '防篡改校验 · 本地导入导出';
+    }
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
     backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
@@ -955,6 +991,8 @@ export function mountChronicleModal(
       currentCanExportReplay,
       currentReplayFrameCount,
       currentReplayUnavailableReason,
+      currentActiveSaveSlotId,
+      currentActiveSlotStorageChars,
     );
     const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
     if (signature === lastRenderSignature) {
@@ -1189,6 +1227,8 @@ export function mountChronicleModal(
     currentCanExportReplay = Boolean(options?.canExportReplay);
     currentReplayFrameCount = options?.replayFrameCount;
     currentReplayUnavailableReason = options?.replayUnavailableReason;
+    currentActiveSaveSlotId = options?.activeSaveSlotId;
+    currentActiveSlotStorageChars = options?.activeSlotStorageChars;
     currentSpeciesNameById = options?.speciesNameById;
 
     if (!wasOpen) {
@@ -1240,6 +1280,12 @@ export function mountChronicleModal(
         currentReplayUnavailableReason = options.replayUnavailableReason;
       }
     }
+    if (options?.activeSaveSlotId !== undefined) {
+      currentActiveSaveSlotId = options.activeSaveSlotId;
+      currentActiveSlotStorageChars = options.activeSlotStorageChars;
+    } else if (options?.activeSlotStorageChars !== undefined) {
+      currentActiveSlotStorageChars = options.activeSlotStorageChars;
+    }
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
     }
@@ -1279,6 +1325,8 @@ export function mountChronicleModal(
     openState = false;
     backupAsyncSeq += 1;
     currentSummary = null;
+    currentActiveSaveSlotId = undefined;
+    currentActiveSlotStorageChars = undefined;
     currentSpeciesNameById = undefined;
     lastRenderSignature = null;
     lastBackupControlsPreview = null;

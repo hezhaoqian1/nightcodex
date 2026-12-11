@@ -12,6 +12,7 @@ import {
 import {
   ACTIVE_SAVE_SLOT_KEY,
   META_BACKUP_STORAGE_KEY,
+  REPLAY_SLOT_STORAGE_KEY,
   RUN_BACKUP_STORAGE_KEY,
   SAVE_SLOT_COUNT,
   SAVE_SLOT_IDS,
@@ -23,6 +24,7 @@ import {
   getSlotStorageKeys,
   isValidSaveSlotId,
   listSaveSlots,
+  measureSaveSlotStorageUsage,
   resolveSlotStorageKey,
   setActiveSaveSlot,
   switchSaveSlot,
@@ -2382,6 +2384,85 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
         ok: false,
         reason: 'source_unreadable',
       });
+    });
+
+    it('[Stage 7.1] measureSaveSlotStorageUsage reports exact per-slot char & key counts read-only and fails closed on hostile/unavailable storage', () => {
+      const storage = new TrackedMemoryStorage();
+      const emptyReport = measureSaveSlotStorageUsage(storage);
+      expect(emptyReport).toEqual({
+        available: true,
+        activeSlotId: 0,
+        activeSlotKeyChars: 0,
+        slots: [
+          { slotId: 0, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+          { slotId: 1, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+          { slotId: 2, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+        ],
+        totalChars: 0,
+        totalKeyCount: 0,
+      });
+
+      const slot0Keys = getSlotStorageKeys(0);
+      const slot1Keys = getSlotStorageKeys(1);
+      const slot2ReplayKey = resolveSlotStorageKey(2, REPLAY_SLOT_STORAGE_KEY);
+      storage.store.set(ACTIVE_SAVE_SLOT_KEY, '1');
+      storage.store.set(slot0Keys.metaKey, 'meta-00000'); // 10
+      storage.store.set(slot0Keys.metaBackupKey, 'mbak-0'); // 6
+      storage.store.set(slot1Keys.runKey, 'run-11111111'); // 12
+      storage.store.set(slot1Keys.runBackupKey, 'rbak-11'); // 7
+      storage.store.set(slot1Keys.txnKey, 'txn-1'); // 5
+      storage.store.set(resolveSlotStorageKey(1, REPLAY_SLOT_STORAGE_KEY), 'NCR1-replay-slot1'); // 17
+      storage.store.set(slot2ReplayKey, 'NCR1-2'); // 6
+
+      storage.resetCounters();
+      const report = measureSaveSlotStorageUsage(storage);
+      // Strictly read-only (0 writes/deletes!)
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+      expect(report.available).toBe(true);
+      expect(report.activeSlotId).toBe(1);
+      expect(report.activeSlotKeyChars).toBe(1);
+      expect(report.slots[0]).toEqual({
+        slotId: 0,
+        metaChars: 10,
+        runChars: 0,
+        backupChars: 6,
+        txnChars: 0,
+        replayChars: 0,
+        totalChars: 16,
+        keyCount: 2,
+      });
+      expect(report.slots[1]).toEqual({
+        slotId: 1,
+        metaChars: 0,
+        runChars: 12,
+        backupChars: 7,
+        txnChars: 5,
+        replayChars: 17,
+        totalChars: 41,
+        keyCount: 4,
+      });
+      expect(report.slots[2]).toEqual({
+        slotId: 2,
+        metaChars: 0,
+        runChars: 0,
+        backupChars: 0,
+        txnChars: 0,
+        replayChars: 6,
+        totalChars: 6,
+        keyCount: 1,
+      });
+      expect(report.totalChars).toBe(1 + 16 + 41 + 6);
+      expect(report.totalKeyCount).toBe(1 + 2 + 4 + 1);
+
+      // Unavailable & throwing storage fail closed without throwing
+      expect(measureSaveSlotStorageUsage(null).available).toBe(false);
+      storage.throwOnGet = true;
+      const errReport = measureSaveSlotStorageUsage(storage);
+      storage.throwOnGet = false;
+      expect(errReport.available).toBe(false);
+      expect(errReport.totalChars).toBe(0);
+      expect(errReport.slots).toHaveLength(3);
     });
   });
 });

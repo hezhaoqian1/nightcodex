@@ -764,6 +764,26 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     crossModal.update(summary, { isPreview: false, canExportReplay: false });
     expect(crossExportBtn.title).not.toContain('尚未提灯出征');
 
+    // [Stage 7.1] Active save slot & storage footprint label renders cleanly in ChronicleModal backup header
+    const backupMetaEl = env.root.findAll((el) => el.hasClass('nc-chronicle-section-meta')).pop()!;
+    expect(backupMetaEl.textContent).toBe('防篡改校验 · 本地导入导出');
+    crossModal.update(summary, {
+      isPreview: false,
+      canExportReplay: true,
+      activeSaveSlotId: 1,
+      activeSlotStorageChars: 2560,
+    });
+    expect(backupMetaEl.textContent).toContain('当前档位 2');
+    expect(backupMetaEl.textContent).toContain('2.5 KiB');
+    crossModal.update(summary, {
+      isPreview: false,
+      canExportReplay: true,
+      activeSaveSlotId: 0,
+      activeSlotStorageChars: 512,
+    });
+    expect(backupMetaEl.textContent).toContain('当前档位 1');
+    expect(backupMetaEl.textContent).toContain('512 B');
+
     crossModal.destroy();
     expect(importMergeBtn).toBeDefined();
     expect(exportReplayBtn.listenerCount()).toBe(0);
