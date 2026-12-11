@@ -1919,18 +1919,45 @@ export function drawElementProjectile(
 
     case 'fire': {
       // Blazing sinuous flame lance with incandescent amber heart & curling flame licks
-      const plumeW = (isUlt ? 16 : isHeavyTier ? 12 : 9.5) * s * (1 - geomT * 0.3);
+      const sourceBackRow = isBackRowX(effect.sourceX);
+      const fireBackRow = backRow || sourceBackRow;
+      let fireS = fireBackRow ? Math.min(0.96, s) : s;
+      let fireCurvMul = fireBackRow ? 0.55 : 1;
+      if (fireBackRow && (effect.sourceX >= 886 || effect.x >= 886) && Math.abs(dx) > 1) {
+        const uEdge = clamp((886 - effect.sourceX) / dx, 0, 1);
+        const yEdge = effect.sourceY + dy * uEdge;
+        const yMinEnd = Math.min(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        const yMaxEnd = Math.max(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        const minHeadroom = Math.min(yMinEnd - 290, 382 - yMaxEnd);
+        if (minHeadroom > 4 && minHeadroom < 35) {
+          const corridorScale = minHeadroom / 35;
+          fireS *= corridorScale;
+          fireCurvMul *= corridorScale;
+        }
+      }
+      const plumeW = (isUlt ? 16 : isHeavyTier ? 12 : 9.5) * fireS * (1 - geomT * 0.3);
       if (hasCurvature) {
+        const fireCurv = rawCurv * fireCurvMul;
+        const fireArcY0 = arcY0 * fireCurvMul;
+        const fireArcY2 = arcY2 * fireCurvMul;
+        const fireArcCtrlY = arcCtrlY * fireCurvMul;
+        const fireArcMidY = arcMidY * fireCurvMul;
         const halfPlume = plumeW * 0.88;
         ctx.beginPath();
-        ctx.moveTo(tailX, arcY0);
+        ctx.moveTo(tailX, fireArcY0);
         if (hasQuad) {
-          ctx.quadraticCurveTo(midArcX, arcCtrlY - halfPlume, headX, arcY2);
-          ctx.quadraticCurveTo(midArcX, arcCtrlY + halfPlume, tailX, arcY0);
+          ctx.quadraticCurveTo(midArcX, fireArcCtrlY - halfPlume, headX, fireArcY2);
+          ctx.quadraticCurveTo(midArcX, fireArcCtrlY + halfPlume, tailX, fireArcY0);
         } else {
-          ctx.lineTo(midArcX, arcMidY - halfPlume);
-          ctx.lineTo(headX, arcY2);
-          ctx.lineTo(midArcX, arcMidY + halfPlume);
+          ctx.lineTo(midArcX, fireArcMidY - halfPlume);
+          ctx.lineTo(headX, fireArcY2);
+          ctx.lineTo(midArcX, fireArcMidY + halfPlume);
         }
         ctx.closePath();
         ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.84 * fillMul);
@@ -1945,12 +1972,13 @@ export function drawElementProjectile(
         const heartHeadX = tailX + Math.max(1, (headX - tailX) * 0.985);
         const heartTailFrac = clamp(heartTailX / dist, 0, 1);
         const heartHeadFrac = clamp(heartHeadX / dist, 0, 1);
-        const heartY0 = 2 * heartTailFrac * (1 - heartTailFrac) * rawCurv;
-        const heartY2 = 2 * heartHeadFrac * (1 - heartHeadFrac) * rawCurv;
-        const heartCtrlY = (heartTailFrac + heartHeadFrac - 2 * heartTailFrac * heartHeadFrac) * rawCurv;
+        const heartY0 = 2 * heartTailFrac * (1 - heartTailFrac) * fireCurv;
+        const heartY2 = 2 * heartHeadFrac * (1 - heartHeadFrac) * fireCurv;
+        const heartCtrlY =
+          (heartTailFrac + heartHeadFrac - 2 * heartTailFrac * heartHeadFrac) * fireCurv;
         const heartMidX = (heartTailX + heartHeadX) * 0.5;
         const heartUMid = (heartTailFrac + heartHeadFrac) * 0.5;
-        const heartMidY = 2 * heartUMid * (1 - heartUMid) * rawCurv;
+        const heartMidY = 2 * heartUMid * (1 - heartUMid) * fireCurv;
         ctx.beginPath();
         ctx.moveTo(heartTailX, heartY0);
         if (hasQuad) {
@@ -1969,10 +1997,10 @@ export function drawElementProjectile(
         ctx.beginPath();
         ctx.moveTo(heartTailX, heartY0 - halfPlume * 0.25);
         if (hasQuad) {
-          ctx.quadraticCurveTo(heartMidX, heartCtrlY - halfPlume * 0.88, headX, arcY2);
+          ctx.quadraticCurveTo(heartMidX, heartCtrlY - halfPlume * 0.88, headX, fireArcY2);
         } else {
           ctx.lineTo(heartMidX, heartMidY - halfPlume * 0.88);
-          ctx.lineTo(headX, arcY2);
+          ctx.lineTo(headX, fireArcY2);
         }
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.96 * strokeMul);
         ctx.lineWidth = Math.max(1.2, (isUlt ? 2.4 : 1.7) * (1 - geomT * 0.3));
@@ -1980,18 +2008,19 @@ export function drawElementProjectile(
         ctx.stroke();
 
         const lickCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
+        const curvedLickMul = fireBackRow ? 1.25 : 1.45;
         for (let k = 0; k < lickCount; k++) {
           const side = k % 2 === 0 ? -1 : 1;
           const frac = 0.26 + (k / Math.max(1, lickCount)) * 0.48;
           const u = tailFrac + (headFrac - tailFrac) * frac;
           const lx = dist * u;
-          const lyBase = 2 * u * (1 - u) * rawCurv;
-          const tipX = lx - (18 + (isUlt ? 10 : 4)) * s;
-          const tipY = lyBase + side * (halfPlume * 1.45);
+          const lyBase = 2 * u * (1 - u) * fireCurv;
+          const tipX = lx - (18 + (isUlt ? 10 : 4)) * fireS;
+          const tipY = lyBase + side * (halfPlume * curvedLickMul);
           ctx.beginPath();
-          ctx.moveTo(lx + 5 * s, lyBase + side * halfPlume * 0.35);
+          ctx.moveTo(lx + 5 * fireS, lyBase + side * halfPlume * 0.35);
           ctx.lineTo(tipX, tipY);
-          ctx.lineTo(lx - 7 * s, lyBase + side * halfPlume * 0.2);
+          ctx.lineTo(lx - 7 * fireS, lyBase + side * halfPlume * 0.2);
           ctx.closePath();
           ctx.fillStyle = withAlpha(
             k % 2 === 0 ? PALETTE.amberBright : PALETTE.elFire,
@@ -2006,17 +2035,17 @@ export function drawElementProjectile(
             : resolveIvoryAlpha(alpha * 0.92 * coreFlareMul, opts);
         if (fireCoreAlpha > 0.005) {
           ctx.beginPath();
-          ctx.moveTo(tailX, arcY0);
+          ctx.moveTo(tailX, fireArcY0);
           if (hasQuad) {
-            ctx.quadraticCurveTo(midArcX, arcCtrlY, headX, arcY2);
+            ctx.quadraticCurveTo(midArcX, fireArcCtrlY, headX, fireArcY2);
           } else {
-            ctx.lineTo(midArcX, arcMidY);
-            ctx.lineTo(headX, arcY2);
+            ctx.lineTo(midArcX, fireArcMidY);
+            ctx.lineTo(headX, fireArcY2);
           }
           ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
           ctx.lineWidth = Math.max(
             1.2,
-            (isUlt ? 4.0 : isHeavyTier ? 3.2 : 2.4) * s * (1 - geomT * 0.35),
+            (isUlt ? 4.0 : isHeavyTier ? 3.2 : 2.4) * fireS * (1 - geomT * 0.35),
           );
           ctx.lineCap = 'round';
           ctx.stroke();
@@ -2024,7 +2053,7 @@ export function drawElementProjectile(
         break;
       }
 
-      const sway = Math.sin(seedPhase + t * 8 * motionMul) * 10 * s;
+      const sway = Math.sin(seedPhase + t * 8 * motionMul) * (fireBackRow ? 7 : 10) * fireS;
       ctx.beginPath();
       ctx.moveTo(tailX, 0);
       if (hasBezier) {
@@ -2111,31 +2140,33 @@ export function drawElementProjectile(
       ctx.stroke();
 
       const lickCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
+      const straightLickMul = fireBackRow ? (isUlt ? 1.85 : 1.55) : isUlt ? 2.15 : 1.75;
+      const straightLickWobble = (fireBackRow ? 3 : 4) * fireS;
       for (let k = 0; k < lickCount; k++) {
         const side = k % 2 === 0 ? -1 : 1;
         const u = 0.26 + (k / Math.max(1, lickCount)) * 0.48;
         const lx = tailX + segLen * u;
         const ly = side * plumeW * 0.72;
-        const tipX = lx - (22 + (isUlt ? 14 : 6)) * s;
+        const tipX = lx - (22 + (isUlt ? 14 : 6)) * fireS;
         const tipY =
           side *
-          (plumeW * (isUlt ? 2.15 : 1.75) +
-            Math.sin(seedPhase + k * 2.1 + t * 6 * motionMul) * 4 * s);
+          (plumeW * straightLickMul +
+            Math.sin(seedPhase + k * 2.1 + t * 6 * motionMul) * straightLickWobble);
         ctx.beginPath();
-        ctx.moveTo(lx + 6 * s, ly * 0.55);
+        ctx.moveTo(lx + 6 * fireS, ly * 0.55);
         if (hasBezier) {
-          ctx.bezierCurveTo(lx - 4 * s, ly * 1.45, tipX + 10 * s, tipY, tipX, tipY);
+          ctx.bezierCurveTo(lx - 4 * fireS, ly * 1.45, tipX + 10 * fireS, tipY, tipX, tipY);
           ctx.bezierCurveTo(
-            tipX + 12 * s,
+            tipX + 12 * fireS,
             ly * 1.05,
-            lx - 6 * s,
+            lx - 6 * fireS,
             ly * 0.75,
-            lx - 8 * s,
+            lx - 8 * fireS,
             ly * 0.35,
           );
         } else {
           ctx.lineTo(tipX, tipY);
-          ctx.lineTo(lx - 8 * s, ly * 0.35);
+          ctx.lineTo(lx - 8 * fireS, ly * 0.35);
         }
         ctx.closePath();
         ctx.fillStyle = withAlpha(
@@ -2146,19 +2177,22 @@ export function drawElementProjectile(
       }
 
       if (isUlt) {
+        const ultRibStart = fireBackRow ? 1.15 : 1.35;
+        const ultRibPeak = fireBackRow ? 1.8 : 2.15;
+        const ultRibMid = fireBackRow ? 1.4 : 1.65;
         ctx.beginPath();
-        ctx.moveTo(tailX + segLen * 0.08, -plumeW * 1.35);
+        ctx.moveTo(tailX + segLen * 0.08, -plumeW * ultRibStart);
         if (hasBezier) {
           ctx.bezierCurveTo(
             tailX + segLen * 0.42,
-            -plumeW * 2.15 + sway,
+            -plumeW * ultRibPeak + sway,
             tailX + segLen * 0.78,
-            -plumeW * 1.65 - sway * 0.5,
-            headX + 6 * s,
+            -plumeW * ultRibMid - sway * 0.5,
+            headX + 6 * fireS,
             0,
           );
         } else {
-          ctx.lineTo(headX + 6 * s, 0);
+          ctx.lineTo(headX + 6 * fireS, 0);
         }
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84 * strokeMul);
         ctx.lineWidth = Math.max(1.2, 2.4 * (1 - geomT * 0.35));
@@ -2187,7 +2221,7 @@ export function drawElementProjectile(
         ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
         ctx.lineWidth = Math.max(
           1.2,
-          (isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.6) * s * (1 - geomT * 0.35),
+          (isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.6) * fireS * (1 - geomT * 0.35),
         );
         ctx.lineCap = 'round';
         ctx.stroke();
@@ -2281,7 +2315,7 @@ export function drawFireStrike(
   }
   try {
   if (hasTilt) {
-    ctx.rotate(tilt * 0.55);
+    ctx.rotate(tilt * (backRow ? 0.25 : 0.55));
   }
   for (let i = 0; i < tongueCount; i++) {
     const norm = (i / (tongueCount - 1)) * 2 - 1;
@@ -2609,11 +2643,14 @@ export function drawWoodStrike(
 
   ctx.save();
   try {
-  ctx.rotate(computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect, opts));
+  ctx.rotate(
+    (computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect, opts)) *
+      (backRow ? 0.35 : 0.8),
+  );
 
   for (let v = 0; v < lashCount; v++) {
     const yShift = (v - (lashCount - 1) * 0.5) * 18 * sClamp;
-    const span = Math.min(backRow ? 52 : 76, (40 + 18 * safeE) * s);
+    const span = Math.min(backRow ? 48 : 76, (40 + 18 * safeE) * s);
     const waveAmp = Math.min(backRow ? 24 : 34, (20 + 8 * safeE) * s) * (v % 2 === 0 ? 1 : -1);
     const x0 = -span;
     const y0 = yShift + waveAmp * 0.35;
@@ -2681,7 +2718,7 @@ export function drawWoodStrike(
   if (isUltimate) {
     const spinB = calm ? seedPhase + Math.PI : seedPhase - safeT * 1.4 * motionMul + Math.PI;
     ctx.beginPath();
-    ctx.arc(0, 0, Math.min(backRow ? 44 : 82, whorlR * 1.26), spinB, spinB + Math.PI * 1.15);
+    ctx.arc(0, 0, Math.min(backRow ? 43 : 68, whorlR * 1.26), spinB, spinB + Math.PI * 1.15);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.32 * resistStrokeMul : 0.78 * strokeMul));
     ctx.lineWidth = 3.8;
     ctx.stroke();
