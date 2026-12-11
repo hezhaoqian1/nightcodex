@@ -353,11 +353,25 @@ function formatScaleRatio(ratio: number): number {
   return Number(clamped.toFixed(4));
 }
 
-function safeInt(value: number, min = 0, fallback = min): number {
-  if (!Number.isFinite(value)) {
+const MAX_HUD_SAFE_INT = 999_999;
+
+function safeInt(
+  value: unknown,
+  min = 0,
+  fallback = min,
+  max = MAX_HUD_SAFE_INT,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
-  return Math.max(min, Math.round(value));
+  const rounded = Math.round(value);
+  if (rounded <= min) {
+    return min;
+  }
+  if (rounded >= max) {
+    return max;
+  }
+  return rounded === 0 ? 0 : rounded;
 }
 
 function safeSignedInt(value: number, fallback = 0): number {
@@ -1100,13 +1114,19 @@ function drawMinimapSurveyFrame(
 }
 
 function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
+  if (!isPlainHudRecord(dungeon)) {
+    return;
+  }
   const { w: minimapW, h: minimapH } = getMinimapCssSize();
   const ctx = prepareCanvas(canvas, minimapW, minimapH);
   if (!ctx) {
     return;
   }
 
-  const resolvedFloor = resolveFloorNumber(dungeon.floor);
+  const dungeonRec = dungeon as unknown as Record<string, unknown>;
+  const resolvedFloor = resolveFloorNumber(
+    typeof getOwnHudProp(dungeonRec, 'floor') === 'number' ? dungeon.floor : 1,
+  );
   const mm = getFloorMinimapPalette(resolvedFloor);
   const isFloorOne = resolvedFloor === 1;
   const bgFill = mm.bg;
@@ -1121,8 +1141,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   ctx.fillStyle = bgFill;
   ctx.fillRect(0, 0, minimapW, minimapH);
 
-  const cols = safeInt(dungeon.width, 1);
-  const rows = safeInt(dungeon.height, 1);
+  const cols = safeInt(getOwnHudProp(dungeonRec, 'width'), 1);
+  const rows = safeInt(getOwnHudProp(dungeonRec, 'height'), 1);
   const totalCells = cols * rows;
   if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
     return;
@@ -1145,11 +1165,16 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     minimapWalkableGridScratch.fill(0, 0, totalCells);
   }
   const walkableGrid = minimapWalkableGridScratch;
-  const cells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
-  for (const cell of cells) {
+  const rawCells = getOwnHudProp(dungeonRec, 'cells');
+  const cells = Array.isArray(rawCells) ? (rawCells as readonly DungeonView['cells'][number][]) : [];
+  const cellScanLimit = Math.min(cells.length, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < cellScanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+      continue;
+    }
+    const cell = cells[i];
     if (
-      cell == null ||
-      typeof cell !== 'object' ||
+      !isPlainHudRecord(cell) ||
       !Number.isInteger(cell.x) ||
       !Number.isInteger(cell.y) ||
       cell.x < 0 ||
@@ -1167,10 +1192,13 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   // Pass 1: Draw all floor/wall fills & lantern glow, collecting marked cells into reusable scratch (zero per-frame alloc)
   minimapMarkedCellsScratch.length = 0;
   try {
-    for (const cell of cells) {
+    for (let i = 0; i < cellScanLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+        continue;
+      }
+      const cell = cells[i];
       if (
-        cell == null ||
-        typeof cell !== 'object' ||
+        !isPlainHudRecord(cell) ||
         !Number.isInteger(cell.x) ||
         !Number.isInteger(cell.y) ||
         cell.x < 0 ||
@@ -2295,7 +2323,11 @@ export function hashMinimapCells(
   // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
   // packs both coordinates losslessly into one 32-bit FNV-1a mix.
   const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
-  for (let i = 0; i < cells.length; i += 1) {
+  const cellScanLimit = Math.min(cells.length, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < cellScanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+      continue;
+    }
     const c = cells[i];
     if (
       c == null ||
@@ -2346,15 +2378,23 @@ export function hashMinimapCells(
 }
 
 function dungeonHasVault(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
+  if (!isPlainHudRecord(dungeon)) {
     return false;
   }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
+  const cells = getOwnHudProp(dungeon as unknown as Record<string, unknown>, 'cells');
+  if (!Array.isArray(cells)) {
+    return false;
+  }
+  const scanLimit = Math.min(cells.length, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+      continue;
+    }
+    const cell = cells[i];
     if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'vault'
+      isPlainHudRecord(cell) &&
+      (getOwnHudProp(cell, 'fog') === 'explored' || getOwnHudProp(cell, 'fog') === 'visible') &&
+      getOwnHudProp(cell, 'marker') === 'vault'
     ) {
       return true;
     }
@@ -2363,15 +2403,23 @@ function dungeonHasVault(dungeon: DungeonView): boolean {
 }
 
 function dungeonHasTrap(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
+  if (!isPlainHudRecord(dungeon)) {
     return false;
   }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
+  const cells = getOwnHudProp(dungeon as unknown as Record<string, unknown>, 'cells');
+  if (!Array.isArray(cells)) {
+    return false;
+  }
+  const scanLimit = Math.min(cells.length, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+      continue;
+    }
+    const cell = cells[i];
     if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'trap'
+      isPlainHudRecord(cell) &&
+      (getOwnHudProp(cell, 'fog') === 'explored' || getOwnHudProp(cell, 'fog') === 'visible') &&
+      getOwnHudProp(cell, 'marker') === 'trap'
     ) {
       return true;
     }
@@ -2380,15 +2428,23 @@ function dungeonHasTrap(dungeon: DungeonView): boolean {
 }
 
 function dungeonHasAltar(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
+  if (!isPlainHudRecord(dungeon)) {
     return false;
   }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
+  const cells = getOwnHudProp(dungeon as unknown as Record<string, unknown>, 'cells');
+  if (!Array.isArray(cells)) {
+    return false;
+  }
+  const scanLimit = Math.min(cells.length, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+      continue;
+    }
+    const cell = cells[i];
     if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'altar'
+      isPlainHudRecord(cell) &&
+      (getOwnHudProp(cell, 'fog') === 'explored' || getOwnHudProp(cell, 'fog') === 'visible') &&
+      getOwnHudProp(cell, 'marker') === 'altar'
     ) {
       return true;
     }
@@ -2397,15 +2453,23 @@ function dungeonHasAltar(dungeon: DungeonView): boolean {
 }
 
 function dungeonHasElite(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
+  if (!isPlainHudRecord(dungeon)) {
     return false;
   }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
+  const cells = getOwnHudProp(dungeon as unknown as Record<string, unknown>, 'cells');
+  if (!Array.isArray(cells)) {
+    return false;
+  }
+  const scanLimit = Math.min(cells.length, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+      continue;
+    }
+    const cell = cells[i];
     if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'elite' || (cell.marker as string) === 'elite_trial')
+      isPlainHudRecord(cell) &&
+      (getOwnHudProp(cell, 'fog') === 'explored' || getOwnHudProp(cell, 'fog') === 'visible') &&
+      (getOwnHudProp(cell, 'marker') === 'elite' || getOwnHudProp(cell, 'marker') === 'elite_trial')
     ) {
       return true;
     }
@@ -2414,15 +2478,23 @@ function dungeonHasElite(dungeon: DungeonView): boolean {
 }
 
 function dungeonHasSecret(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
+  if (!isPlainHudRecord(dungeon)) {
     return false;
   }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
+  const cells = getOwnHudProp(dungeon as unknown as Record<string, unknown>, 'cells');
+  if (!Array.isArray(cells)) {
+    return false;
+  }
+  const scanLimit = Math.min(cells.length, MAX_MINIMAP_CELLS);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(cells, i)) {
+      continue;
+    }
+    const cell = cells[i];
     if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room')
+      isPlainHudRecord(cell) &&
+      (getOwnHudProp(cell, 'fog') === 'explored' || getOwnHudProp(cell, 'fog') === 'visible') &&
+      (getOwnHudProp(cell, 'marker') === 'secret' || getOwnHudProp(cell, 'marker') === 'secret_room')
     ) {
       return true;
     }
@@ -2745,14 +2817,16 @@ export function mountHud(
     telemetry: FloorTelemetryView | undefined,
     floorTheme: FloorThemeView | undefined,
   ): void {
+    const safeTelemetryRec = isPlainHudRecord(telemetry) ? telemetry : null;
+    const safeTelemetry = safeTelemetryRec as unknown as FloorTelemetryView | undefined;
+    const safeThemeRec = isPlainHudRecord(floorTheme) ? floorTheme : null;
+    const themeChipLabel = safeThemeRec !== null ? readOwnHudString(safeThemeRec, 'chipLabel') : '';
     const validTheme =
-      floorTheme != null &&
-      typeof floorTheme.chipLabel === 'string' &&
-      floorTheme.chipLabel.trim().length > 0
-        ? floorTheme
+      safeThemeRec !== null && themeChipLabel.length > 0
+        ? (safeThemeRec as unknown as FloorThemeView)
         : undefined;
 
-    if (!telemetry && !validTheme) {
+    if (!safeTelemetry && !validTheme) {
       if (
         lastFloorTelemetrySignature !== 'none' ||
         lastFloorTelemetryRef !== undefined ||
@@ -2769,54 +2843,46 @@ export function mountHud(
     }
 
     if (
-      telemetry === lastFloorTelemetryRef &&
+      safeTelemetry === lastFloorTelemetryRef &&
       validTheme === lastFloorThemeRef &&
       lastFloorTelemetrySignature !== ''
     ) {
       return;
     }
 
-    const themeChipLabel = safeTrim(validTheme?.chipLabel);
-    const themeTitle = safeTrim(validTheme?.title);
-    const themeDetail = safeTrim(validTheme?.detail);
+    const themeTitle = validTheme !== undefined && safeThemeRec !== null ? readOwnHudString(safeThemeRec, 'title') : '';
+    const themeDetail = validTheme !== undefined && safeThemeRec !== null ? readOwnHudString(safeThemeRec, 'detail') : '';
+    const rawThemeTone = validTheme !== undefined && safeThemeRec !== null ? getOwnHudProp(safeThemeRec, 'tone') : undefined;
     const themeTone: FloorThemeTone =
-      validTheme !== undefined &&
-      Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, validTheme.tone)
-        ? validTheme.tone
+      typeof rawThemeTone === 'string' &&
+      Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, rawThemeTone)
+        ? (rawThemeTone as FloorThemeTone)
         : 'neutral';
-    const themeRuleId = typeof validTheme?.ruleId === 'string' ? validTheme.ruleId : '';
-    const themeTidePhase = typeof validTheme?.tidePhase === 'string' ? validTheme.tidePhase : '';
+    const themeRuleId = validTheme !== undefined && safeThemeRec !== null ? readOwnHudString(safeThemeRec, 'ruleId') : '';
+    const themeTidePhase = validTheme !== undefined && safeThemeRec !== null ? readOwnHudString(safeThemeRec, 'tidePhase') : '';
     const themeSig =
-      validTheme !== undefined
-        ? `${themeRuleId}|${safeInt(validTheme.turn, 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
+      validTheme !== undefined && safeThemeRec !== null
+        ? `${themeRuleId}|${safeInt(getOwnHudProp(safeThemeRec, 'turn'), 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
         : 'none';
 
-    const safeExploredPct = telemetry ? clampPct(safeInt(telemetry.exploredPct, 0)) : 0;
-    const safeRoamers = telemetry ? safeInt(telemetry.remainingRoamers, 0) : 0;
-    const safeRelics = telemetry ? safeInt(telemetry.discoveredUnclaimedRelics, 0) : 0;
-    const safeSanctuaries = telemetry ? safeInt(telemetry.discoveredUnclaimedSanctuaries, 0) : 0;
-    const safeVaults =
-      telemetry?.discoveredUnopenedVaults !== undefined
-        ? safeInt(telemetry.discoveredUnopenedVaults, 0)
-        : 0;
-    const safeTraps =
-      telemetry?.discoveredActiveTraps !== undefined
-        ? safeInt(telemetry.discoveredActiveTraps, 0)
-        : 0;
-    const safeAltars =
-      telemetry?.altarUnspent !== undefined ? safeInt(telemetry.altarUnspent, 0) : 0;
-    const safeEliteTrials =
-      telemetry?.eliteTrialUnresolved !== undefined
-        ? safeInt(telemetry.eliteTrialUnresolved, 0)
-        : 0;
-    const rawSecretRooms = (
-      telemetry as (FloorTelemetryView & { readonly secretRoomUnclaimed?: number }) | undefined
-    )?.secretRoomUnclaimed;
-    const safeSecretRooms =
-      rawSecretRooms !== undefined ? safeInt(rawSecretRooms, 0) : 0;
+    const safeExploredPct = safeTelemetryRec ? clampPct(safeInt(getOwnHudProp(safeTelemetryRec, 'exploredPct'), 0)) : 0;
+    const safeRoamers = safeTelemetryRec ? safeInt(getOwnHudProp(safeTelemetryRec, 'remainingRoamers'), 0) : 0;
+    const safeRelics = safeTelemetryRec ? safeInt(getOwnHudProp(safeTelemetryRec, 'discoveredUnclaimedRelics'), 0) : 0;
+    const safeSanctuaries = safeTelemetryRec ? safeInt(getOwnHudProp(safeTelemetryRec, 'discoveredUnclaimedSanctuaries'), 0) : 0;
+    const rawVaults = safeTelemetryRec ? getOwnHudProp(safeTelemetryRec, 'discoveredUnopenedVaults') : undefined;
+    const safeVaults = rawVaults !== undefined ? safeInt(rawVaults, 0) : 0;
+    const rawTraps = safeTelemetryRec ? getOwnHudProp(safeTelemetryRec, 'discoveredActiveTraps') : undefined;
+    const safeTraps = rawTraps !== undefined ? safeInt(rawTraps, 0) : 0;
+    const rawAltars = safeTelemetryRec ? getOwnHudProp(safeTelemetryRec, 'altarUnspent') : undefined;
+    const safeAltars = rawAltars !== undefined ? safeInt(rawAltars, 0) : 0;
+    const rawEliteTrials = safeTelemetryRec ? getOwnHudProp(safeTelemetryRec, 'eliteTrialUnresolved') : undefined;
+    const safeEliteTrials = rawEliteTrials !== undefined ? safeInt(rawEliteTrials, 0) : 0;
+    const rawSecretRooms = safeTelemetryRec ? getOwnHudProp(safeTelemetryRec, 'secretRoomUnclaimed') : undefined;
+    const safeSecretRooms = rawSecretRooms !== undefined ? safeInt(rawSecretRooms, 0) : 0;
+    const rawStairsStatus = safeTelemetryRec ? getOwnHudProp(safeTelemetryRec, 'stairsStatus') : undefined;
     const stairsStatus: FloorStairsStatus =
-      telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
-        ? telemetry.stairsStatus
+      rawStairsStatus === 'locked_boss' || rawStairsStatus === 'unlocked'
+        ? rawStairsStatus
         : 'undiscovered';
     const fallbackStairsLabel =
       stairsStatus === 'unlocked'
@@ -2824,14 +2890,14 @@ export function mountHud(
         : stairsStatus === 'locked_boss'
           ? '石阶·镇守锁'
           : '石阶·未寻';
-    const rawLabel = safeTrim(telemetry?.stairsLabel);
+    const rawLabel = safeTelemetryRec ? readOwnHudString(safeTelemetryRec, 'stairsLabel') : '';
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
-    const telemetrySig = telemetry
+    const telemetrySig = safeTelemetry
       ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${safeEliteTrials}|${safeSecretRooms}|${stairsStatus}|${safeStairsLabel}`
       : 'no_telemetry';
     const nextSig = `${telemetrySig}||${themeSig}`;
-    lastFloorTelemetryRef = telemetry;
+    lastFloorTelemetryRef = safeTelemetry;
     lastFloorThemeRef = validTheme;
     if (nextSig === lastFloorTelemetrySignature) {
       return;
@@ -2842,7 +2908,7 @@ export function mountHud(
     const summaryParts: string[] = [];
     const chips: HTMLSpanElement[] = [];
 
-    if (telemetry) {
+    if (safeTelemetry) {
       summaryParts.push(
         `已探明 ${safeExploredPct}%`,
         safeRoamers > 0 ? `余异兽 ${safeRoamers} 处` : '异兽已清',
@@ -5790,17 +5856,25 @@ export function mountHud(
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
   ): string => {
-    const safeFloor = safeInt(dungeon.floor, 1);
-    const safePlayerX = safeInt(dungeon.playerX, 0);
-    const safePlayerY = safeInt(dungeon.playerY, 0);
-    const safeChasing =
-      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+    const dRec = dungeon as unknown as Record<string, unknown>;
+    const safeFloor = safeInt(getOwnHudProp(dRec, 'floor'), 1);
+    const safeW = safeInt(getOwnHudProp(dRec, 'width'), 1);
+    const safeH = safeInt(getOwnHudProp(dRec, 'height'), 1);
+    const safePlayerX = safeInt(getOwnHudProp(dRec, 'playerX'), 0);
+    const safePlayerY = safeInt(getOwnHudProp(dRec, 'playerY'), 0);
+    const rawChasing = getOwnHudProp(dRec, 'chasingCount');
+    const safeChasing = rawChasing !== undefined ? safeInt(rawChasing, 0) : 0;
+    const rawExploredPct = getOwnHudProp(dRec, 'exploredPct');
+    const safeExploredPct =
+      rawExploredPct !== undefined ? clampPct(safeInt(rawExploredPct, 0)) : '';
+    const rawCells = getOwnHudProp(dRec, 'cells');
     const cellsHash = hashMinimapCells(
-      dungeon.cells,
-      safeInt(dungeon.width, 1),
-      safeInt(dungeon.height, 1),
+      Array.isArray(rawCells) ? (rawCells as readonly DungeonView['cells'][number][]) : [],
+      safeW,
+      safeH,
     );
-    return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
+    const stairsUnlockedFlag = getOwnHudProp(dRec, 'stairsUnlocked') === false ? 0 : 1;
+    return `${safeFloor}|${safeW}x${safeH}|${safePlayerX},${safePlayerY}|${safeExploredPct}|${safeChasing}|${stairsUnlockedFlag}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
   };
 
   const syncPartySlots = (party: readonly UnitView[], dpr: number): void => {
@@ -6112,29 +6186,47 @@ export function mountHud(
   }
 
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
-    if (destroyed) {
+    if (destroyed || !isPlainHudRecord(vm)) {
       return;
     }
 
-    const safeFloor = safeInt(vm.dungeon.floor, 1);
-    const safeMaxFloor = safeInt(vm.dungeon.maxFloor, 1);
-    const safeTurn = safeInt(vm.dungeon.turn, 0);
-    const safePlayerX = safeInt(vm.dungeon.playerX, 0);
-    const safePlayerY = safeInt(vm.dungeon.playerY, 0);
-    const safeBoundCount = safeInt(vm.codex.boundSpeciesCount, 0);
-    const safeTotalSpecies = safeInt(vm.codex.totalSpecies, 0);
-    const safeCompletionPct = clampPct(safeInt(vm.codex.completionPct, 0));
+    const vmRec = vm as unknown as Record<string, unknown>;
+    const rawDungeonVal = getOwnHudProp(vmRec, 'dungeon');
+    const safeDungeonRec = isPlainHudRecord(rawDungeonVal) ? rawDungeonVal : null;
+    const safeDungeon = safeDungeonRec as unknown as DungeonView | null;
+    const rawCodexVal = getOwnHudProp(vmRec, 'codex');
+    const safeCodexRec = isPlainHudRecord(rawCodexVal) ? rawCodexVal : null;
+    const safeCodex = safeCodexRec as unknown as CodexView | null;
+    const rawPhase = getOwnHudProp(vmRec, 'phase');
+    const safePhase = typeof rawPhase === 'string' ? rawPhase : '';
+
+    const safeFloor = safeDungeonRec !== null ? safeInt(getOwnHudProp(safeDungeonRec, 'floor'), 1) : 1;
+    const safeMaxFloor = safeDungeonRec !== null ? safeInt(getOwnHudProp(safeDungeonRec, 'maxFloor'), 1) : 1;
+    const safeTurn = safeDungeonRec !== null ? safeInt(getOwnHudProp(safeDungeonRec, 'turn'), 0) : 0;
+    const safePlayerX = safeDungeonRec !== null ? safeInt(getOwnHudProp(safeDungeonRec, 'playerX'), 0) : 0;
+    const safePlayerY = safeDungeonRec !== null ? safeInt(getOwnHudProp(safeDungeonRec, 'playerY'), 0) : 0;
+    const safeFloorTitle = safeDungeonRec !== null ? readOwnHudString(safeDungeonRec, 'floorTitle') : '';
+    const safeBoundCount = safeCodexRec !== null ? safeInt(getOwnHudProp(safeCodexRec, 'boundSpeciesCount'), 0) : 0;
+    const safeTotalSpecies = safeCodexRec !== null ? safeInt(getOwnHudProp(safeCodexRec, 'totalSpecies'), 0) : 0;
+    const safeCompletionPct =
+      safeCodexRec !== null ? clampPct(safeInt(getOwnHudProp(safeCodexRec, 'completionPct'), 0)) : 0;
 
     // Top bar (memoized so identical steady frames incur 0 redundant DOM writes)
-    const safeHostility =
-      vm.dungeon.floorHostility !== undefined ? safeInt(vm.dungeon.floorHostility, 0) : null;
-    const safeChasing =
-      vm.dungeon.chasingCount !== undefined ? safeInt(vm.dungeon.chasingCount, 0) : 0;
-    const showChasing = vm.phase === 'explore' && safeChasing > 0;
+    const rawHostilityVal = safeDungeonRec !== null ? getOwnHudProp(safeDungeonRec, 'floorHostility') : undefined;
+    const safeHostility = rawHostilityVal !== undefined ? safeInt(rawHostilityVal, 0) : null;
+    const rawChasingVal = safeDungeonRec !== null ? getOwnHudProp(safeDungeonRec, 'chasingCount') : undefined;
+    const safeChasing = rawChasingVal !== undefined ? safeInt(rawChasingVal, 0) : 0;
+    const showChasing = safePhase === 'explore' && safeChasing > 0;
     const isPreviewMode = options?.isPreview === true;
-    const rawSaveLabel = typeof vm.saveStatusLabel === 'string' ? vm.saveStatusLabel : '';
-    const safeSeedLabel = typeof vm.seedLabel === 'string' ? vm.seedLabel : '';
-    const saveTone = vm.saveNotice?.tone ?? '';
+    const rawSaveLabelVal = getOwnHudProp(vmRec, 'saveStatusLabel');
+    const rawSaveLabel =
+      typeof rawSaveLabelVal === 'string' ? sanitizeHudControlChars(rawSaveLabelVal) : '';
+    const safeSeedLabel = readOwnHudString(vmRec, 'seedLabel');
+    const rawSaveNoticeVal = getOwnHudProp(vmRec, 'saveNotice');
+    const safeSaveNoticeRec = isPlainHudRecord(rawSaveNoticeVal) ? rawSaveNoticeVal : null;
+    const rawSaveToneVal = safeSaveNoticeRec !== null ? getOwnHudProp(safeSaveNoticeRec, 'tone') : undefined;
+    const saveTone = rawSaveToneVal === 'warn' ? 'warn' : rawSaveToneVal === 'saved' ? 'saved' : '';
+    const safeAudioMuted = getOwnHudProp(vmRec, 'audioMuted') === true;
     const hasExplicitMotion =
       options?.motionMode !== undefined || options?.reducedStimulus !== undefined;
     const existingDatasetMotion =
@@ -6156,14 +6248,14 @@ export function mountHud(
     }
     const isReducedMode = motionMode === 'reduced';
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}\u0000${safeFloorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
-      `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
+      `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${safeAudioMuted ? 1 : 0}`;
     if (nextTopBarKey !== lastTopBarKey) {
       lastTopBarKey = nextTopBarKey;
       floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
-      floorTitle.textContent = vm.dungeon.floorTitle;
+      floorTitle.textContent = safeFloorTitle;
       turnValue.textContent = String(safeTurn);
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
@@ -6218,33 +6310,40 @@ export function mountHud(
         wroteDatasetMotion = true;
       }
 
-      muteBtn.textContent = vm.audioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
-      muteBtn.setAttribute('aria-pressed', String(vm.audioMuted));
-      muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
+      muteBtn.textContent = safeAudioMuted ? '✕ 静音 [M]' : '♪ 音效 [M]';
+      muteBtn.setAttribute('aria-pressed', String(safeAudioMuted));
+      muteBtn.className = safeAudioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
     }
 
     const hasExploreBlockingModal =
-      vm.shrineOffer != null ||
-      vm.sanctuaryPrompt != null ||
-      vm.pendingVault != null ||
-      vm.altarOffer != null ||
-      vm.eliteTrialOffer != null;
+      getOwnHudProp(vmRec, 'shrineOffer') != null ||
+      getOwnHudProp(vmRec, 'sanctuaryPrompt') != null ||
+      getOwnHudProp(vmRec, 'pendingVault') != null ||
+      getOwnHudProp(vmRec, 'altarOffer') != null ||
+      getOwnHudProp(vmRec, 'eliteTrialOffer') != null;
     let nextWhisperKey: string;
     let nextWhisperText = '';
     let nextWhisperClass = 'nc-whisper-bar';
-    const saveNoticeText = vm.saveNotice != null ? safeTrim(vm.saveNotice.text) : '';
-    const latestEventText = safeTrim(vm.latestEventLine);
+    const rawSaveNoticeTextVal =
+      safeSaveNoticeRec !== null ? getOwnHudProp(safeSaveNoticeRec, 'text') : undefined;
+    const rawSaveNoticeText =
+      typeof rawSaveNoticeTextVal === 'string' ? sanitizeHudControlChars(rawSaveNoticeTextVal) : '';
+    const saveNoticeText = rawSaveNoticeText.trim();
+    const rawLatestEventVal = getOwnHudProp(vmRec, 'latestEventLine');
+    const rawLatestEventText =
+      typeof rawLatestEventVal === 'string' ? sanitizeHudControlChars(rawLatestEventVal) : '';
+    const latestEventText = rawLatestEventText.trim();
     if (hasExploreBlockingModal) {
       nextWhisperKey = 'hidden';
-    } else if (vm.saveNotice != null && saveNoticeText.length > 0) {
-      nextWhisperText = vm.saveNotice.text;
+    } else if (safeSaveNoticeRec !== null && saveNoticeText.length > 0) {
+      nextWhisperText = rawSaveNoticeText;
       nextWhisperClass =
-        vm.saveNotice.tone === 'warn'
+        saveTone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
           : 'nc-whisper-bar nc-whisper-bar--saved';
-      nextWhisperKey = `notice\u0000${vm.saveNotice.tone ?? ''}\u0000${nextWhisperText}`;
+      nextWhisperKey = `notice\u0000${saveTone}\u0000${nextWhisperText}`;
     } else if (latestEventText.length > 0) {
-      nextWhisperText = vm.latestEventLine as string;
+      nextWhisperText = rawLatestEventText;
       nextWhisperKey = `event\u0000${nextWhisperText}`;
     } else {
       nextWhisperKey = 'hidden';
@@ -6272,71 +6371,78 @@ export function mountHud(
     }
 
     // Auto-collapse top-right Minimap during combat & active battle outro so the stage breathes cleanly
-    const hideMinimapInBattle = vm.phase === 'battle' || options?.inBattleOutro === true;
+    const hideMinimapInBattle =
+      safeDungeon === null || safePhase === 'battle' || options?.inBattleOutro === true;
     if (lastMinimapHidden !== hideMinimapInBattle) {
       lastMinimapHidden = hideMinimapInBattle;
       minimapPanel.hidden = hideMinimapInBattle;
       root.classList.toggle('nc-hud--battle', hideMinimapInBattle);
       relicToastLayer.classList.toggle('nc-relic-toast-layer--battle', hideMinimapInBattle);
     }
-    const isVictoryRelicToast = vm.phase === 'victory';
+    const isVictoryRelicToast = safePhase === 'victory';
     if (lastRelicToastVictory !== isVictoryRelicToast) {
       lastRelicToastVictory = isVictoryRelicToast;
       relicToastLayer.classList.toggle('nc-relic-toast-layer--victory', isVictoryRelicToast);
     }
-    lastDungeonView = vm.dungeon;
-    if (hideMinimapInBattle) {
+    lastDungeonView = safeDungeon;
+    if (hideMinimapInBattle || safeDungeon === null || safeDungeonRec === null) {
       lastFloorTelemetryRef = undefined;
       lastFloorThemeRef = undefined;
     } else {
+      const rawFloorTelemetry = getOwnHudProp(safeDungeonRec, 'floorTelemetry');
+      const rawFloorTheme = getOwnHudProp(safeDungeonRec, 'floorTheme');
+      const rawExploredPctVal = getOwnHudProp(safeDungeonRec, 'exploredPct');
       const nextCoordText =
-        vm.dungeon.floorTelemetry !== undefined
+        rawFloorTelemetry !== undefined
           ? `(${safePlayerX}, ${safePlayerY})`
-          : vm.dungeon.exploredPct !== undefined
-            ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
+          : rawExploredPctVal !== undefined
+            ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(rawExploredPctVal, 0))}%`
             : `(${safePlayerX}, ${safePlayerY})`;
       if (lastMinimapCoordText !== nextCoordText) {
         lastMinimapCoordText = nextCoordText;
         minimapCoord.textContent = nextCoordText;
       }
-      renderFloorTelemetry(vm.dungeon.floorTelemetry, vm.dungeon.floorTheme);
+      renderFloorTelemetry(
+        rawFloorTelemetry as FloorTelemetryView | undefined,
+        rawFloorTheme as FloorThemeView | undefined,
+      );
       const mmSize = getMinimapCssSize();
       const sameRefAndViewport =
-        vm.dungeon === lastMinimapDungeonRef &&
+        safeDungeon === lastMinimapDungeonRef &&
         mmSize.w === lastMinimapW &&
         mmSize.h === lastMinimapH &&
         dpr === lastMinimapDpr &&
         lastMinimapSignature !== '';
       if (!sameRefAndViewport) {
-        const hasVault = dungeonHasVault(vm.dungeon);
+        const hasVault = dungeonHasVault(safeDungeon);
         if (hasVault !== lastVaultLegendVisible) {
           lastVaultLegendVisible = hasVault;
           if (vaultLegendItem !== null) {
             vaultLegendItem.hidden = !hasVault;
           }
         }
-        const hasTrap = dungeonHasTrap(vm.dungeon);
+        const hasTrap = dungeonHasTrap(safeDungeon);
         if (hasTrap !== lastTrapLegendVisible) {
           lastTrapLegendVisible = hasTrap;
           if (trapLegendItem !== null) {
             trapLegendItem.hidden = !hasTrap;
           }
         }
-        const hasAltar = dungeonHasAltar(vm.dungeon);
+        const hasAltar = dungeonHasAltar(safeDungeon);
         if (hasAltar !== lastAltarLegendVisible) {
           lastAltarLegendVisible = hasAltar;
           if (altarLegendItem !== null) {
             altarLegendItem.hidden = !hasAltar;
           }
         }
-        const hasElite = dungeonHasElite(vm.dungeon);
+        const hasElite = dungeonHasElite(safeDungeon);
         if (hasElite !== lastEliteLegendVisible) {
           lastEliteLegendVisible = hasElite;
           if (eliteLegendItem !== null) {
             eliteLegendItem.hidden = !hasElite;
           }
         }
-        const hasSecret = dungeonHasSecret(vm.dungeon);
+        const hasSecret = dungeonHasSecret(safeDungeon);
         if (hasSecret !== lastSecretLegendVisible) {
           lastSecretLegendVisible = hasSecret;
           if (secretLegendItem !== null) {
@@ -6355,57 +6461,84 @@ export function mountHud(
           lastLegendDense = isDenseLegend;
           minimapLegend.classList.toggle('nc-minimap-legend--dense', isDenseLegend);
         }
-        const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
+        const minimapSig = buildMinimapSig(safeDungeon, mmSize, dpr);
         lastMinimapW = mmSize.w;
         lastMinimapH = mmSize.h;
         lastMinimapDpr = dpr;
-        lastMinimapDungeonRef = vm.dungeon;
+        lastMinimapDungeonRef = safeDungeon;
         if (minimapSig !== lastMinimapSignature) {
           lastMinimapSignature = minimapSig;
-          renderMinimap(minimapCanvas, vm.dungeon);
+          renderMinimap(minimapCanvas, safeDungeon);
         }
       }
     }
 
     // Party 3 fixed slots (per-slot signature memoization skips redundant DOM writes when unchanged)
     hasRenderedParty = true;
-    lastPartyUnits = Array.isArray(vm.party) ? vm.party : [];
+    const rawPartyVal = getOwnHudProp(vmRec, 'party');
+    lastPartyUnits = Array.isArray(rawPartyVal) ? (rawPartyVal as readonly UnitView[]) : [];
     syncPartySlots(lastPartyUnits, dpr);
     if (inspectedPartySlot !== null) {
       syncPartyAffixPopover();
     }
 
     // Relics & Active Relic Synergy Pills (defer popover sync so both finish before a single popover update)
-    renderRelics(vm.relics, dpr, true);
-    renderRelicSynergies(vm.relicSynergies, true);
+    const rawRelicsVal = getOwnHudProp(vmRec, 'relics');
+    const rawSynergiesVal = getOwnHudProp(vmRec, 'relicSynergies');
+    renderRelics(
+      Array.isArray(rawRelicsVal) ? (rawRelicsVal as readonly RelicView[]) : undefined,
+      dpr,
+      true,
+    );
+    renderRelicSynergies(
+      Array.isArray(rawSynergiesVal) ? (rawSynergiesVal as readonly RelicSynergyBadgeView[]) : undefined,
+      true,
+    );
     syncRelicPopover();
 
     // First-minute onboarding coach strip & action button pulse highlight
+    const rawOnboardingVal = getOwnHudProp(vmRec, 'onboarding');
+    const safeOnboardingRec = isPlainHudRecord(rawOnboardingVal) ? rawOnboardingVal : null;
+    const rawOnboardingMode =
+      safeOnboardingRec !== null ? getOwnHudProp(safeOnboardingRec, 'mode') : undefined;
+    const safeOnboardingMode: 'explore' | 'battle' =
+      rawOnboardingMode === 'explore' ? 'explore' : 'battle';
     const rawOnboarding =
-      options?.isPreview === true || (hasExploreBlockingModal && vm.onboarding?.mode === 'explore')
+      options?.isPreview === true ||
+      safeOnboardingRec === null ||
+      (hasExploreBlockingModal && safeOnboardingMode === 'explore')
         ? null
-        : (vm.onboarding ?? null);
-    const onboardingText = rawOnboarding !== null ? safeTrim(rawOnboarding.text) : '';
+        : safeOnboardingRec;
+    const onboardingText = rawOnboarding !== null ? readOwnHudString(rawOnboarding, 'text') : '';
     const activeOnboarding =
       rawOnboarding !== null && onboardingText.length > 0 ? rawOnboarding : null;
-    const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
+    const isBattleCoach = activeOnboarding !== null && safeOnboardingMode !== 'explore';
 
     // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
-    renderBinding(vm.battle, isBattleCoach, vm.codex);
+    const rawBattleVal = getOwnHudProp(vmRec, 'battle');
+    renderBinding(
+      isPlainHudRecord(rawBattleVal) ? (rawBattleVal as unknown as BattleView) : null,
+      isBattleCoach,
+      safeCodex,
+    );
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
-    const rawRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
-    const activeRelicToast =
-      rawRelicToast !== null && typeof rawRelicToast === 'object' ? rawRelicToast : null;
-    const relicToastNameText = activeRelicToast !== null ? safeTrim(activeRelicToast.name) : '';
+    const rawRelicToastVal = hasExploreBlockingModal ? null : getOwnHudProp(vmRec, 'relicToast');
+    const activeRelicToast = isPlainHudRecord(rawRelicToastVal) ? rawRelicToastVal : null;
+    const relicToastNameText =
+      activeRelicToast !== null ? readOwnHudString(activeRelicToast, 'name') : '';
     const hasRelicToast = activeRelicToast !== null && relicToastNameText.length > 0;
     const safeRelicToastCategory = hasRelicToast
-      ? getSafeRelicCategory(activeRelicToast.category)
+      ? getSafeRelicCategory(getOwnHudProp(activeRelicToast, 'category'))
       : null;
-    const relicToastUpsideText = hasRelicToast ? safeTrim(activeRelicToast.upside) : '';
-    const relicToastDownsideText = hasRelicToast ? safeTrim(activeRelicToast.downside) : '';
+    const relicToastUpsideText =
+      hasRelicToast ? readOwnHudString(activeRelicToast, 'upside') : '';
+    const relicToastDownsideText =
+      hasRelicToast ? readOwnHudString(activeRelicToast, 'downside') : '';
+    const safeRelicToastTotal =
+      hasRelicToast ? safeInt(getOwnHudProp(activeRelicToast, 'totalRelics'), 1) : 1;
     const nextRelicToastKey = hasRelicToast
-      ? `${safeRelicToastCategory ?? ''}\u0000${relicToastNameText}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${relicToastUpsideText}\u0000${relicToastDownsideText}`
+      ? `${safeRelicToastCategory ?? ''}\u0000${relicToastNameText}\u0000${safeRelicToastTotal}\u0000${relicToastUpsideText}\u0000${relicToastDownsideText}`
       : 'hidden';
     if (nextRelicToastKey !== lastRelicToastKey) {
       lastRelicToastKey = nextRelicToastKey;
@@ -6417,7 +6550,7 @@ export function mountHud(
             : 'nc-relic-toast nc-panel-frame';
         relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(safeRelicToastCategory)}`;
         relicToastName.textContent = `「${relicToastNameText}」`;
-        relicToastCount.textContent = `第 ${safeInt(activeRelicToast.totalRelics, 1)} 件`;
+        relicToastCount.textContent = `第 ${safeRelicToastTotal} 件`;
         if (relicToastUpsideText.length > 0) {
           relicToastUpside.hidden = false;
           relicToastUpside.textContent = `▲ 增益：${relicToastUpsideText}`;
@@ -6439,19 +6572,17 @@ export function mountHud(
     }
 
     const onboardingStepTag =
-      activeOnboarding !== null && typeof activeOnboarding.stepTag === 'string'
-        ? activeOnboarding.stepTag
-        : '';
+      activeOnboarding !== null ? readOwnHudString(activeOnboarding, 'stepTag') : '';
     const nextCoachKey =
       activeOnboarding !== null
-        ? `${activeOnboarding.mode}\u0000${onboardingStepTag}\u0000${onboardingText}`
+        ? `${safeOnboardingMode}\u0000${onboardingStepTag}\u0000${onboardingText}`
         : 'hidden';
     if (nextCoachKey !== lastCoachKey) {
       lastCoachKey = nextCoachKey;
       if (activeOnboarding !== null) {
         coachStrip.hidden = false;
         coachStrip.className =
-          activeOnboarding.mode === 'explore'
+          safeOnboardingMode === 'explore'
             ? 'nc-coach-strip nc-coach-strip--explore'
             : 'nc-coach-strip nc-coach-strip--battle';
         coachTag.textContent = onboardingStepTag;
@@ -6461,19 +6592,22 @@ export function mountHud(
       }
       root.classList.toggle(
         'nc-hud--explore-coach-open',
-        activeOnboarding !== null && activeOnboarding.mode === 'explore',
+        activeOnboarding !== null && safeOnboardingMode === 'explore',
       );
     }
 
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
     lastIsLiveBattlePhase =
-      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
+      safePhase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
     lastBindingBaseVisible =
-      isPlainHudRecord(vm.battle) &&
-      isPlainHudRecord(getOwnHudProp(vm.battle as unknown as Record<string, unknown>, 'binding'));
+      isPlainHudRecord(rawBattleVal) &&
+      isPlainHudRecord(getOwnHudProp(rawBattleVal, 'binding'));
     lastBattleCoachBaseVisible = isBattleCoach;
-    lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
+    const rawHighlightAction =
+      activeOnboarding !== null ? getOwnHudProp(activeOnboarding, 'highlightAction') : null;
+    lastOnboardingHighlightAction =
+      typeof rawHighlightAction === 'string' ? rawHighlightAction : null;
 
     applyBattleHudAlpha(options?.battleHudAlpha);
   }

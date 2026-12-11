@@ -38,7 +38,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import { createRun, type RelicInstance, type RunState } from '../src/sim/index';
-import { mountHud } from '../src/ui/hud';
+import { hashMinimapCells, mountHud } from '../src/ui/hud';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import type {
@@ -2828,6 +2828,172 @@ describe('[9f2edc4f P2-1 / P2-2 / P2-3] enrage/flee null fallback, DEFAULT_SKILL
         winObj.devicePixelRatio = prevDpr;
       }
     } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[acf76e8f P0-2] guards top-level update(vm) null/Symbol crashes, clamps 1e25 top-bar/minimap/toast ints, and bounds sparse 1e7 dungeon.cells + Array.prototype[0] across renderMinimap/hashMinimapCells/legend', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {});
+    const arrayProto = Array.prototype as unknown as Record<number, unknown>;
+    const origProto0 = Object.getOwnPropertyDescriptor(arrayProto, 0);
+    try {
+      // 1. Null / undefined / primitive / missing dungeon or codex must NOT throw
+      expect(() => hud.update(null as unknown as UiViewModel)).not.toThrow();
+      expect(() => hud.update(undefined as unknown as UiViewModel)).not.toThrow();
+      expect(() => hud.update([] as unknown as UiViewModel)).not.toThrow();
+      const baseExplore = createPreviewViewModelSource().getSnapshot();
+      expect(() =>
+        hud.update({
+          ...baseExplore,
+          dungeon: null as unknown as UiViewModel['dungeon'],
+          codex: null as unknown as UiViewModel['codex'],
+        }),
+      ).not.toThrow();
+
+      // 2. Symbol injection across floorTitle, saveNotice.tone, dungeon width/height/exploredPct, onboarding.mode/stepTag, floorTelemetry & floorTheme + 1e25 clamping
+      expect(() =>
+        hud.update(
+          {
+            ...baseExplore,
+            phase: 'explore',
+            saveStatusLabel: Symbol('save_lbl') as unknown as string,
+            seedLabel: Symbol('seed_lbl') as unknown as string,
+            saveNotice: {
+              tone: Symbol('notice_tone') as unknown as 'saved',
+              text: '已记录残灯进度',
+            },
+            onboarding: {
+              mode: Symbol('coach_mode') as unknown as 'explore',
+              stepTag: Symbol('coach_tag') as unknown as string,
+              text: '沿石壁探索本层通路',
+              highlightAction: Symbol('coach_hl') as unknown as 'pact',
+            },
+            relicToast: {
+              id: 'relic_test_lantern',
+              category: 'combat',
+              name: '残薪测试灯',
+              upside: '增伤',
+              downside: '受击加重',
+              totalRelics: 1e25,
+            },
+            dungeon: {
+              ...baseExplore.dungeon,
+              floor: 1e25,
+              maxFloor: 1e25,
+              turn: 1e25,
+              floorHostility: 1e25,
+              chasingCount: 1e25,
+              floorTitle: Symbol('floor_title') as unknown as string,
+              width: Symbol('w') as unknown as number,
+              height: Symbol('h') as unknown as number,
+              exploredPct: Symbol('ep') as unknown as number,
+              floorTelemetry: {
+                exploredPct: 1e25,
+                remainingRoamers: 1e25,
+                discoveredUnclaimedRelics: 1e25,
+                discoveredUnclaimedSanctuaries: 1e25,
+                discoveredUnopenedVaults: 1e25,
+                discoveredActiveTraps: 1e25,
+                altarUnspent: 1e25,
+                eliteTrialUnresolved: 1e25,
+                stairsStatus: 'unlocked',
+                stairsLabel: Symbol('stairs_lbl') as unknown as string,
+              },
+              floorTheme: {
+                ruleId: Symbol('rule_id') as unknown as NonNullable<
+                  UiViewModel['dungeon']['floorTheme']
+                >['ruleId'],
+                turn: 1e25,
+                chipLabel: '迷雾主题',
+                tone: Symbol('theme_tone') as unknown as 'neutral',
+                title: Symbol('theme_title') as unknown as string,
+                detail: Symbol('theme_detail') as unknown as string,
+                tidePhase: Symbol('tide_phase') as unknown as NonNullable<
+                  UiViewModel['dungeon']['floorTheme']
+                >['tidePhase'],
+              },
+            },
+            codex: {
+              ...baseExplore.codex,
+              boundSpeciesCount: 1e25,
+              totalSpecies: 1e25,
+              completionPct: 1e25,
+            },
+          },
+          { isPreview: false },
+        ),
+      ).not.toThrow();
+
+      const domText = activeDom.host.textContent;
+      expect(domText).not.toMatch(/\d+e\+\d+/i);
+      expect(domText).not.toContain('Symbol(');
+
+      // 3. Sparse 1e7 dungeon.cells + Array.prototype[0] vault trap across renderMinimap, hashMinimapCells & legend scanners
+      Object.defineProperty(arrayProto, 0, {
+        value: {
+          x: 0,
+          y: 0,
+          walkable: true,
+          fog: 'visible',
+          marker: 'vault',
+          hasLantern: true,
+        },
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+      const validCell = {
+        x: 1,
+        y: 1,
+        walkable: true,
+        fog: 'visible' as const,
+        marker: 'none' as const,
+        hasLantern: false,
+      };
+      const sparseCells = new Array(1e7);
+      sparseCells[1] = validCell;
+
+      const tHash0 = performance.now();
+      const sparseHash = hashMinimapCells(
+        sparseCells as unknown as UiViewModel['dungeon']['cells'],
+        8,
+        8,
+      );
+      expect(performance.now() - tHash0).toBeLessThan(200);
+      expect(sparseHash).toBe(hashMinimapCells([validCell], 8, 8));
+
+      const tUpdate0 = performance.now();
+      expect(() =>
+        hud.update(
+          {
+            ...baseExplore,
+            phase: 'explore',
+            dungeon: {
+              ...baseExplore.dungeon,
+              width: 8,
+              height: 8,
+              playerX: 1,
+              playerY: 1,
+              cells: sparseCells as unknown as UiViewModel['dungeon']['cells'],
+            },
+          },
+          { isPreview: false },
+        ),
+      ).not.toThrow();
+      expect(performance.now() - tUpdate0).toBeLessThan(200);
+
+      // Array.prototype[0] vault marker MUST NOT unhide vault legend item
+      const legendItems = activeDom.host.findAllByClass('nc-legend-item');
+      const vaultLegend = legendItems.find((el) => el.textContent.includes('宝库'));
+      expect(vaultLegend).toBeDefined();
+      expect(vaultLegend!.hidden).toBe(true);
+    } finally {
+      if (origProto0 === undefined) {
+        delete arrayProto[0];
+      } else {
+        Object.defineProperty(arrayProto, 0, origProto0);
+      }
       hud.destroy();
     }
   });
