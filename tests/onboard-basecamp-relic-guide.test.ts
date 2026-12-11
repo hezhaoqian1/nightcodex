@@ -2467,6 +2467,150 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[acf76e8f P0-1] survives Symbol fields on starters/harvest, clamps 1e25 stats & bonusPct, and isolates prototype-inherited view/starter fields', () => {
+    activeEnv = installFakeDom();
+    const baseView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: createDefaultMetaProgress(CONTENT_PACK),
+    });
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      const s0 = baseView.starters[0]!;
+      const s1 = baseView.starters[1]!;
+      const symUnlockedStarter = {
+        ...s0,
+        state: 'selected' as const,
+        clan: Symbol('clan_u') as unknown as BaseCampStarterOptionView['clan'],
+        element: Symbol('el_u') as unknown as BaseCampStarterOptionView['element'],
+        rarity: Symbol('rar_u') as unknown as BaseCampStarterOptionView['rarity'],
+        selectedSlotNumber: Symbol('slot_u') as unknown as BaseCampStarterOptionView['selectedSlotNumber'],
+        habitatLabel: Symbol('hab_u') as unknown as string,
+        name: Symbol('name_u') as unknown as string,
+        roleLabel: Symbol('role_u') as unknown as string,
+        maxHp: 1e25,
+        atk: 1e25,
+        def: 1e25,
+        spd: 1e25,
+      };
+      const symLockedStarter = {
+        ...s1,
+        state: 'locked' as const,
+        discovered: true,
+        clan: Symbol('clan_l') as unknown as BaseCampStarterOptionView['clan'],
+        element: Symbol('el_l') as unknown as BaseCampStarterOptionView['element'],
+        rarity: Symbol('rar_l') as unknown as BaseCampStarterOptionView['rarity'],
+        habitatLabel: Symbol('hab_l') as unknown as string,
+        name: Symbol('name_l') as unknown as string,
+        roleLabel: Symbol('role_l') as unknown as string,
+        unlockConditionLabel: Symbol('cond_l') as unknown as string,
+        unlockProgressLabel: Symbol('prog_l') as unknown as string,
+      };
+      const symLastRun = {
+        outcome: 'defeat' as const,
+        floorReached: 1e25,
+        maxFloor: 1e25,
+        turns: 1e25,
+        battlesWon: 1e25,
+        relicsCollected: 1e25,
+        pactsAttempted: 1,
+        pactsSucceeded: 1,
+        newlyBoundSpecies: ['测试兽'],
+        newlyBoundBeasts: [
+          {
+            speciesId: s0.speciesId,
+            name: Symbol('beast_n') as unknown as string,
+            clan: Symbol('beast_c') as unknown as BaseCampStarterOptionView['clan'],
+            element: Symbol('beast_e') as unknown as BaseCampStarterOptionView['element'],
+          },
+        ],
+        unlockNotices: [],
+        codexBoundBefore: 1,
+        codexBoundAfter: 2,
+        codexTotal: 84,
+        bonusPctBefore: 0.4,
+        bonusPctAfter: 1e25,
+        bonusDeltaLabel: '+0.1%',
+      };
+
+      expect(() =>
+        ctrl.update(
+          {
+            ...baseView,
+            runsAttempted: 1e25,
+            runsCompleted: 1e25,
+            bestFloor: 1e25,
+            codexBoundCount: 1e25,
+            codexTotalSpecies: 1e25,
+            globalBonusPct: 1e25,
+            starters: [symUnlockedStarter, symLockedStarter],
+            selectedStarterIds: [s0.speciesId],
+            unlockedCount: 1,
+            lockedCount: 1,
+            lastRun: symLastRun,
+          },
+          { isPreview: false, reducedMotion: true },
+        ),
+      ).not.toThrow();
+
+      const renderedText = activeEnv.container.textContent;
+      expect(renderedText).not.toMatch(/\d+e\+\d+/i);
+      expect(renderedText).not.toContain('Symbol(');
+
+      // Prototype-inherited header stats & starter strings must NOT leak through Object.create(proto)
+      const protoStarter = Object.create({
+        name: '原型偷渡兽名',
+        habitatLabel: '原型栖息地',
+        roleLabel: '原型定位',
+        unlockConditionLabel: '原型解锁条件',
+        clan: 'echo',
+        element: 'water',
+      }) as Record<string, unknown>;
+      protoStarter.speciesId = s0.speciesId;
+      protoStarter.state = 'unlocked';
+      protoStarter.discovered = true;
+      protoStarter.maxHp = 40;
+      protoStarter.atk = 10;
+      protoStarter.def = 8;
+      protoStarter.spd = 9;
+
+      const protoView = Object.create({
+        runsAttempted: 88,
+        runsCompleted: 77,
+        bestFloor: 5,
+        codexBoundCount: 66,
+        globalBonusPct: 12.5,
+      }) as Record<string, unknown>;
+      protoView.codexTotalSpecies = 84;
+      protoView.globalBonusSummary = '全队属性 +0%';
+      protoView.maxPartySize = 3;
+      protoView.defaultStarterIds = [];
+      protoView.starters = [protoStarter];
+      protoView.selectedStarterIds = [s0.speciesId];
+      protoView.unlockedCount = 1;
+      protoView.lockedCount = 0;
+      protoView.lastRun = null;
+
+      expect(() =>
+        ctrl.update(protoView as unknown as BaseCampView, {
+          isPreview: false,
+          reducedMotion: true,
+        }),
+      ).not.toThrow();
+
+      const protoText = activeEnv.container.textContent;
+      expect(protoText).toContain('已潜 0 局 · 通关 0 局 · 最高第 0 层');
+      expect(protoText).not.toContain('已潜 88 局');
+      expect(protoText).not.toContain('原型偷渡兽名');
+      expect(protoText).not.toContain('原型栖息地');
+      expect(protoText).not.toContain('原型定位');
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');

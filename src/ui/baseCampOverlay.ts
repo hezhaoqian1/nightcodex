@@ -100,6 +100,8 @@ const MAX_DIFFICULTY_MASTERY_COUNT = 999_999;
 const MAX_DIFFICULTY_MASTERY_WIN_RATE_BP = 10_000;
 const MAX_DIFFICULTY_MASTERY_FLOOR = 99;
 const MAX_DIFFICULTY_MASTERY_TURNS = 999_999;
+const MAX_BASE_CAMP_SAFE_INT = 999_999;
+const MAX_BASE_CAMP_BONUS_PCT = 9999;
 
 interface UnequippedStartingRelicState {
   readonly hasUnlockedUnequipped: boolean;
@@ -779,17 +781,57 @@ function safeString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
-function safeInt(value: unknown, min = 0, fallback = min): number {
+function safeInt(
+  value: unknown,
+  min = 0,
+  fallback = min,
+  max = MAX_BASE_CAMP_SAFE_INT,
+): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
-  return Math.max(min, Math.round(value));
+  const rounded = Math.round(value);
+  if (rounded <= min) {
+    return min;
+  }
+  if (rounded >= max) {
+    return max;
+  }
+  return rounded === 0 ? 0 : rounded;
+}
+
+function readOwnProp(record: unknown, key: string): unknown {
+  if (!isRecord(record) || !Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  return record[key];
+}
+
+function readOwnSafeInt(
+  record: unknown,
+  key: string,
+  min = 0,
+  fallback = min,
+  max = MAX_BASE_CAMP_SAFE_INT,
+): number {
+  return safeInt(readOwnProp(record, key), min, fallback, max);
+}
+
+function readOwnBool(record: unknown, key: string): boolean {
+  return readOwnProp(record, key) === true;
+}
+
+function readOwnSafeStr(record: unknown, key: string, fallback = ''): string {
+  if (!isRecord(record)) {
+    return fallback;
+  }
+  return readOwnSafeString(record, key, fallback);
 }
 
 function resolveMaxPartySize(view: { readonly maxPartySize?: unknown }): number {
   return Math.min(
     MAX_BASE_CAMP_PARTY_SLOTS,
-    safeInt(view.maxPartySize, 1, MAX_BASE_CAMP_PARTY_SLOTS),
+    readOwnSafeInt(view, 'maxPartySize', 1, MAX_BASE_CAMP_PARTY_SLOTS),
   );
 }
 
@@ -830,7 +872,8 @@ function formatBonusPct(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     return '0';
   }
-  const rounded = Math.round(value * 10) / 10;
+  const capped = Math.min(value, MAX_BASE_CAMP_BONUS_PCT);
+  const rounded = Math.round(capped * 10) / 10;
   return Number.isInteger(rounded)
     ? String(rounded)
     : rounded.toFixed(1).replace(/\.0$/, '');
@@ -911,8 +954,8 @@ function resolveEffectiveStarterCounts(
 ): EffectiveStarterCounts {
   if (!hadDuplicates) {
     return {
-      unlockedCount: safeInt(view.unlockedCount, 0),
-      lockedCount: safeInt(view.lockedCount, 0),
+      unlockedCount: readOwnSafeInt(view, 'unlockedCount', 0),
+      lockedCount: readOwnSafeInt(view, 'lockedCount', 0),
     };
   }
   let unlockedCount = 0;
@@ -1085,12 +1128,12 @@ function drawStarterPortrait(
   if (!ctx) {
     return;
   }
-  const isUndiscovered = locked && !starter.discovered;
+  const isUndiscovered = locked && !readOwnBool(starter, 'discovered');
   const spec = {
     speciesId: starter.speciesId,
-    clan: starter.clan,
-    element: starter.element,
-    isBoss: starter.rarity === 'boss',
+    clan: resolveSafeClanId(readOwnProp(starter, 'clan')) ?? ('seal' as ClanId),
+    element: resolveSafeElementId(readOwnProp(starter, 'element')) ?? ('earth' as ElementId),
+    isBoss: readOwnProp(starter, 'rarity') === 'boss',
     undiscovered: isUndiscovered,
     facing: 'right' as const,
   };
@@ -1120,8 +1163,8 @@ function drawHarvestBeastPortrait(
     ctx,
     {
       speciesId: beast.speciesId,
-      clan: beast.clan,
-      element: beast.element,
+      clan: resolveSafeClanId(readOwnProp(beast, 'clan')) ?? ('seal' as ClanId),
+      element: resolveSafeElementId(readOwnProp(beast, 'element')) ?? ('earth' as ElementId),
       facing: 'right',
     },
     cssSize / 2,
@@ -1248,25 +1291,26 @@ function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undef
   const shownCount = Math.min(beasts.length, MAX_HARVEST_RENDER_CARDS);
   const notices = safeUnlockNotices(safeLastRun);
   const shownNoticesCount = Math.min(notices.length, MAX_HARVEST_UNLOCK_PILLS);
+  const rawBonusAfter = readOwnProp(safeLastRun, 'bonusPctAfter');
   const bonusPctAfter =
-    typeof safeLastRun.bonusPctAfter === 'number' && Number.isFinite(safeLastRun.bonusPctAfter)
-      ? safeLastRun.bonusPctAfter
+    typeof rawBonusAfter === 'number' && Number.isFinite(rawBonusAfter)
+      ? Math.min(Math.max(0, rawBonusAfter), MAX_BASE_CAMP_BONUS_PCT)
       : 0;
-  const deltaLabel = safeString(safeLastRun.bonusDeltaLabel);
+  const deltaLabel = readOwnSafeStr(safeLastRun, 'bonusDeltaLabel');
   let out =
-    `${safeString(safeLastRun.outcome, 'defeat')}${SIG_FIELD}${safeInt(safeLastRun.floorReached, 1)}${SIG_FIELD}${safeInt(safeLastRun.maxFloor, 1)}` +
-    `${SIG_FIELD}${safeInt(safeLastRun.battlesWon, 0)}${SIG_FIELD}${safeInt(safeLastRun.relicsCollected, 0)}` +
-    `${SIG_FIELD}${safeInt(safeLastRun.codexBoundBefore, 0)}${SIG_FIELD}${safeInt(safeLastRun.codexBoundAfter, 0)}` +
-    `${SIG_FIELD}${safeInt(safeLastRun.codexTotal, 1)}${SIG_FIELD}${bonusPctAfter}` +
+    `${readOwnSafeStr(safeLastRun, 'outcome', 'defeat')}${SIG_FIELD}${readOwnSafeInt(safeLastRun, 'floorReached', 1)}${SIG_FIELD}${readOwnSafeInt(safeLastRun, 'maxFloor', 1)}` +
+    `${SIG_FIELD}${readOwnSafeInt(safeLastRun, 'battlesWon', 0)}${SIG_FIELD}${readOwnSafeInt(safeLastRun, 'relicsCollected', 0)}` +
+    `${SIG_FIELD}${readOwnSafeInt(safeLastRun, 'codexBoundBefore', 0)}${SIG_FIELD}${readOwnSafeInt(safeLastRun, 'codexBoundAfter', 0)}` +
+    `${SIG_FIELD}${readOwnSafeInt(safeLastRun, 'codexTotal', 1)}${SIG_FIELD}${bonusPctAfter}` +
     `${SIG_FIELD}${deltaLabel}${SIG_GROUP}${beasts.length}`;
   for (let i = 0; i < shownCount; i += 1) {
     const b = beasts[i]!;
-    out += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${safeString(b.name, b.speciesId)}${SIG_FIELD}${safeString(b.clan)}${SIG_FIELD}${safeString(b.element)}`;
+    out += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${readOwnSafeStr(b, 'name', b.speciesId)}${SIG_FIELD}${resolveSafeClanId(readOwnProp(b, 'clan')) ?? ''}${SIG_FIELD}${resolveSafeElementId(readOwnProp(b, 'element')) ?? ''}`;
   }
   out += `${SIG_GROUP}${notices.length}`;
   for (let i = 0; i < shownNoticesCount; i += 1) {
     const n = notices[i]!;
-    out += `${SIG_RECORD}${n.id}${SIG_FIELD}${safeString(n.kind)}${SIG_FIELD}${n.title}${SIG_FIELD}${safeString(n.detail)}${SIG_FIELD}${safeString(n.speciesId)}`;
+    out += `${SIG_RECORD}${n.id}${SIG_FIELD}${readOwnSafeStr(n, 'kind')}${SIG_FIELD}${n.title}${SIG_FIELD}${readOwnSafeStr(n, 'detail')}${SIG_FIELD}${readOwnSafeStr(n, 'speciesId')}`;
   }
   return out;
 }
@@ -1290,8 +1334,8 @@ function computeSquadSignature(
     const s = starterMap.get(id);
     if (s) {
       out +=
-        `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${safeString(s.clan)}${SIG_FIELD}${safeString(s.element)}` +
-        `${SIG_FIELD}${safeInt(s.maxHp, 0)}${SIG_FIELD}${safeInt(s.atk, 0)}${SIG_FIELD}${safeInt(s.def, 0)}${SIG_FIELD}${safeInt(s.spd, 0)}${SIG_FIELD}${safeString(s.rarity)}`;
+        `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${readOwnSafeStr(s, 'name', s.speciesId)}${SIG_FIELD}${resolveSafeClanId(readOwnProp(s, 'clan')) ?? ''}${SIG_FIELD}${resolveSafeElementId(readOwnProp(s, 'element')) ?? ''}` +
+        `${SIG_FIELD}${readOwnSafeInt(s, 'maxHp', 0)}${SIG_FIELD}${readOwnSafeInt(s, 'atk', 0)}${SIG_FIELD}${readOwnSafeInt(s, 'def', 0)}${SIG_FIELD}${readOwnSafeInt(s, 'spd', 0)}${SIG_FIELD}${readOwnSafeStr(s, 'rarity')}`;
     } else {
       out += `${SIG_RECORD}${id}`;
     }
@@ -1319,11 +1363,14 @@ function computeRosterSignature(
   out += `${SIG_GROUP}${starters.length}`;
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
+    const rawSlotNum = readOwnProp(s, 'selectedSlotNumber');
+    const safeSlotNum =
+      typeof rawSlotNum === 'number' && Number.isFinite(rawSlotNum) ? Math.round(rawSlotNum) : '';
     out +=
-      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${readOwnStarterState(s)}` +
-      `${SIG_FIELD}${s.selectedSlotNumber ?? ''}${SIG_FIELD}${s.unlockedJustNow ? '1' : '0'}` +
-      `${SIG_FIELD}${s.discovered ? '1' : '0'}${SIG_FIELD}${safeString(s.unlockConditionLabel)}` +
-      `${SIG_FIELD}${safeString(s.unlockProgressLabel)}`;
+      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${readOwnSafeStr(s, 'name', s.speciesId)}${SIG_FIELD}${readOwnStarterState(s)}` +
+      `${SIG_FIELD}${safeSlotNum}${SIG_FIELD}${readOwnBool(s, 'unlockedJustNow') ? '1' : '0'}` +
+      `${SIG_FIELD}${readOwnBool(s, 'discovered') ? '1' : '0'}${SIG_FIELD}${readOwnSafeStr(s, 'unlockConditionLabel')}` +
+      `${SIG_FIELD}${readOwnSafeStr(s, 'unlockProgressLabel')}`;
   }
   return out;
 }
@@ -1458,7 +1505,10 @@ export function mountBaseCampOverlay(
   }
 
   function getSquadPortraitCacheKey(member: BaseCampStarterOptionView, dpr: number): string {
-    return `${SQUAD_PORTRAIT_CSS_SIZE}:${member.speciesId}:${member.clan}:${member.element}:${member.rarity}:unlocked:${dpr}`;
+    const safeClan = resolveSafeClanId(readOwnProp(member, 'clan')) ?? 'unknown';
+    const safeEl = resolveSafeElementId(readOwnProp(member, 'element')) ?? 'unknown';
+    const safeRarity = readOwnSafeStr(member, 'rarity', 'common');
+    return `${SQUAD_PORTRAIT_CSS_SIZE}:${member.speciesId}:${safeClan}:${safeEl}:${safeRarity}:unlocked:${dpr}`;
   }
 
   function getCachedSquadPortrait(
@@ -1483,12 +1533,13 @@ export function mountBaseCampOverlay(
   }
 
   function getCachedSquadClanEmblem(
-    clan: ClanId,
+    clan: unknown,
     occurrenceIndex: number,
     dpr: number,
     activeKeys: Set<string>,
   ): HTMLCanvasElement {
-    const cacheKey = `clan:${clan}:${occurrenceIndex}:${dpr}`;
+    const safeClan = resolveSafeClanId(clan);
+    const cacheKey = `clan:${safeClan ?? 'unknown'}:${occurrenceIndex}:${dpr}`;
     activeKeys.add(cacheKey);
     const existing = squadEmblemCache.get(cacheKey);
     if (existing && existing.dpr === dpr) {
@@ -1499,18 +1550,21 @@ export function mountBaseCampOverlay(
       squadEmblemCache.delete(cacheKey);
     }
     const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
-    drawMiniClan(canvas, clan);
+    if (safeClan !== null) {
+      drawMiniClan(canvas, safeClan);
+    }
     squadEmblemCache.set(cacheKey, { canvas, dpr });
     return canvas;
   }
 
   function getCachedSquadElementEmblem(
-    element: ElementId,
+    element: unknown,
     occurrenceIndex: number,
     dpr: number,
     activeKeys: Set<string>,
   ): HTMLCanvasElement {
-    const cacheKey = `el:${element}:${occurrenceIndex}:${dpr}`;
+    const safeElement = resolveSafeElementId(element);
+    const cacheKey = `el:${safeElement ?? 'unknown'}:${occurrenceIndex}:${dpr}`;
     activeKeys.add(cacheKey);
     const existing = squadEmblemCache.get(cacheKey);
     if (existing && existing.dpr === dpr) {
@@ -1521,7 +1575,9 @@ export function mountBaseCampOverlay(
       squadEmblemCache.delete(cacheKey);
     }
     const canvas = createEl('canvas', 'nc-canvas-icon nc-basecamp-mini-emblem');
-    drawMiniElement(canvas, element);
+    if (safeElement !== null) {
+      drawMiniElement(canvas, safeElement);
+    }
     squadEmblemCache.set(cacheKey, { canvas, dpr });
     return canvas;
   }
@@ -2570,8 +2626,8 @@ export function mountBaseCampOverlay(
     if (squadCountEl.textContent !== nextSquadCount) {
       squadCountEl.textContent = nextSquadCount;
     }
-    const usedClanCounts = new Map<ClanId, number>();
-    const usedElementCounts = new Map<ElementId, number>();
+    const usedClanCounts = new Map<string, number>();
+    const usedElementCounts = new Map<string, number>();
     const activePortraitKeys = new Set<string>();
     const activeEmblemKeys = new Set<string>();
 
@@ -2592,7 +2648,7 @@ export function mountBaseCampOverlay(
 
         const slotHeader = createEl('div', 'nc-basecamp-slot-head');
         slotHeader.appendChild(createEl('span', 'nc-basecamp-slot-badge', roleLabel));
-        slotHeader.appendChild(createEl('span', 'nc-basecamp-slot-role', safeString(member.roleLabel)));
+        slotHeader.appendChild(createEl('span', 'nc-basecamp-slot-role', readOwnSafeStr(member, 'roleLabel')));
         slotEl.appendChild(slotHeader);
 
         const slotMain = createEl('div', 'nc-basecamp-slot-main');
@@ -2600,27 +2656,31 @@ export function mountBaseCampOverlay(
         moveNodeToParent(slotMain, portrait);
 
         const info = createEl('div', 'nc-basecamp-slot-info');
-        info.appendChild(createEl('strong', 'nc-basecamp-slot-name', safeString(member.name, member.speciesId)));
+        info.appendChild(createEl('strong', 'nc-basecamp-slot-name', readOwnSafeStr(member, 'name', member.speciesId)));
 
         const pills = createEl('div', 'nc-basecamp-slot-pills');
         const clanPill = createEl('span', 'nc-basecamp-pill-clan');
-        const clanOcc = usedClanCounts.get(member.clan) ?? 0;
-        usedClanCounts.set(member.clan, clanOcc + 1);
-        const clanCanvas = getCachedSquadClanEmblem(member.clan, clanOcc, dpr, activeEmblemKeys);
+        const safeMemberClan = resolveSafeClanId(readOwnProp(member, 'clan'));
+        const clanKey = safeMemberClan ?? 'unknown';
+        const clanOcc = usedClanCounts.get(clanKey) ?? 0;
+        usedClanCounts.set(clanKey, clanOcc + 1);
+        const clanCanvas = getCachedSquadClanEmblem(safeMemberClan, clanOcc, dpr, activeEmblemKeys);
         moveNodeToParent(clanPill, clanCanvas);
-        clanPill.appendChild(createEl('span', undefined, getSafeClanMeta(member.clan).name));
+        clanPill.appendChild(createEl('span', undefined, getSafeClanMeta(safeMemberClan).name));
 
         const elPill = createEl('span', 'nc-basecamp-pill-el');
-        const elOcc = usedElementCounts.get(member.element) ?? 0;
-        usedElementCounts.set(member.element, elOcc + 1);
+        const safeMemberEl = resolveSafeElementId(readOwnProp(member, 'element'));
+        const elKey = safeMemberEl ?? 'unknown';
+        const elOcc = usedElementCounts.get(elKey) ?? 0;
+        usedElementCounts.set(elKey, elOcc + 1);
         const elCanvas = getCachedSquadElementEmblem(
-          member.element,
+          safeMemberEl,
           elOcc,
           dpr,
           activeEmblemKeys,
         );
         moveNodeToParent(elPill, elCanvas);
-        elPill.appendChild(createEl('span', undefined, `${getSafeElementLabel(member.element)}行`));
+        elPill.appendChild(createEl('span', undefined, `${getSafeElementLabel(safeMemberEl)}行`));
 
         pills.appendChild(clanPill);
         pills.appendChild(elPill);
@@ -2630,7 +2690,7 @@ export function mountBaseCampOverlay(
           createEl(
             'div',
             'nc-basecamp-stat-row nc-num',
-            `血 ${safeInt(member.maxHp, 0)} · 攻 ${safeInt(member.atk, 0)} · 防 ${safeInt(member.def, 0)} · 速 ${safeInt(member.spd, 0)}`,
+            `血 ${readOwnSafeInt(member, 'maxHp', 0)} · 攻 ${readOwnSafeInt(member, 'atk', 0)} · 防 ${readOwnSafeInt(member, 'def', 0)} · 速 ${readOwnSafeInt(member, 'spd', 0)}`,
           ),
         );
         slotMain.appendChild(info);
@@ -3146,7 +3206,10 @@ export function mountBaseCampOverlay(
       rosterCardCache.delete(oppositeKey);
     }
 
-    const portraitKey = `${starter.clan}:${starter.element}:${starter.rarity}:${starter.discovered ? 'seen' : 'unseen'}:${dpr}`;
+    const safeClan = resolveSafeClanId(readOwnProp(starter, 'clan')) ?? 'unknown';
+    const safeEl = resolveSafeElementId(readOwnProp(starter, 'element')) ?? 'unknown';
+    const safeRarity = readOwnSafeStr(starter, 'rarity', 'common');
+    const portraitKey = `${safeClan}:${safeEl}:${safeRarity}:${readOwnBool(starter, 'discovered') ? 'seen' : 'unseen'}:${dpr}`;
     const existing = rosterCardCache.get(cacheKey);
     if (existing && existing.kind === 'locked') {
       if (existing.dpr !== dpr || existing.portraitKey !== portraitKey) {
@@ -3164,7 +3227,7 @@ export function mountBaseCampOverlay(
 
     const topRow = createEl('div', 'nc-starter-card-top');
     topRow.appendChild(createEl('span', 'nc-starter-badge nc-starter-badge--locked', '◇ 未解锁'));
-    const habitatEl = createEl('span', 'nc-starter-habitat', starter.habitatLabel);
+    const habitatEl = createEl('span', 'nc-starter-habitat', readOwnSafeStr(starter, 'habitatLabel'));
     topRow.appendChild(habitatEl);
     card.appendChild(topRow);
 
@@ -3216,7 +3279,10 @@ export function mountBaseCampOverlay(
       rosterCardCache.delete(oppositeKey);
     }
 
-    const portraitKey = `${starter.clan}:${starter.element}:${starter.rarity}:${dpr}`;
+    const safeClan = resolveSafeClanId(readOwnProp(starter, 'clan')) ?? 'unknown';
+    const safeEl = resolveSafeElementId(readOwnProp(starter, 'element')) ?? 'unknown';
+    const safeRarity = readOwnSafeStr(starter, 'rarity', 'common');
+    const portraitKey = `${safeClan}:${safeEl}:${safeRarity}:${dpr}`;
     const existing = rosterCardCache.get(cacheKey);
     if (existing && existing.kind === 'interactive') {
       if (existing.dpr !== dpr || existing.portraitKey !== portraitKey) {
@@ -3233,7 +3299,7 @@ export function mountBaseCampOverlay(
 
     const topRow = createEl('div', 'nc-starter-card-top');
     const badgeEl = createEl('span', 'nc-starter-badge', '');
-    const habitatEl = createEl('span', 'nc-starter-habitat', starter.habitatLabel);
+    const habitatEl = createEl('span', 'nc-starter-habitat', readOwnSafeStr(starter, 'habitatLabel'));
     topRow.appendChild(badgeEl);
     topRow.appendChild(habitatEl);
     btn.appendChild(topRow);
@@ -3244,7 +3310,7 @@ export function mountBaseCampOverlay(
     bodyRow.appendChild(portraitCanvas);
 
     const info = createEl('div', 'nc-starter-info');
-    const nameEl = createEl('strong', 'nc-starter-name', starter.name);
+    const nameEl = createEl('strong', 'nc-starter-name', readOwnSafeStr(starter, 'name', starter.speciesId));
     const metaEl = createEl('span', 'nc-starter-meta', '');
     const statsEl = createEl('span', 'nc-starter-stats nc-num', '');
     info.appendChild(nameEl);
@@ -3418,22 +3484,21 @@ export function mountBaseCampOverlay(
       if (readOwnStarterState(starter) === 'locked') {
         const entry = getOrCreateLockedRosterCard(starter, dpr);
         activeRosterEntries.add(entry);
-        const lockCond = safeString(starter.unlockConditionLabel);
-        const lockProgress =
-          typeof starter.unlockProgressLabel === 'string' && starter.unlockProgressLabel.length > 0
-            ? starter.unlockProgressLabel
-            : null;
-        const habitatLabel = safeString(starter.habitatLabel);
-        const starterRole = safeString(starter.roleLabel);
-        const starterName = safeString(starter.name, starter.speciesId);
+        const lockCond = readOwnSafeStr(starter, 'unlockConditionLabel');
+        const rawLockProgress = readOwnSafeStr(starter, 'unlockProgressLabel');
+        const lockProgress = rawLockProgress.length > 0 ? rawLockProgress : null;
+        const habitatLabel = readOwnSafeStr(starter, 'habitatLabel');
+        const starterRole = readOwnSafeStr(starter, 'roleLabel');
+        const starterName = readOwnSafeStr(starter, 'name', starter.speciesId);
+        const isDiscovered = readOwnBool(starter, 'discovered');
         const fullTitle = lockProgress ? `${lockCond}（${lockProgress}）` : lockCond;
         entry.el.title = fullTitle;
         entry.el.dataset.starterState = 'locked';
         entry.habitatEl.textContent = habitatLabel;
-        entry.nameEl.textContent = starter.discovered ? starterName : '未知之兽';
-        const lockedClanMeta = getSafeClanMeta(starter.clan);
-        const lockedElementLabel = getSafeElementLabel(starter.element);
-        entry.metaEl.textContent = starter.discovered
+        entry.nameEl.textContent = isDiscovered ? starterName : '未知之兽';
+        const lockedClanMeta = getSafeClanMeta(readOwnProp(starter, 'clan'));
+        const lockedElementLabel = getSafeElementLabel(readOwnProp(starter, 'element'));
+        entry.metaEl.textContent = isDiscovered
           ? `${lockedClanMeta.short} · ${lockedElementLabel}行 · ${starterRole}`
           : `${lockedClanMeta.name} · ${lockedElementLabel}行 · ${habitatLabel}`;
         entry.lockTextEl.textContent = lockCond;
@@ -3500,7 +3565,7 @@ export function mountBaseCampOverlay(
       } else if (typeof entry.el.removeAttribute === 'function') {
         entry.el.removeAttribute('aria-disabled');
       }
-      const starterName = safeString(starter.name, starter.speciesId);
+      const starterName = readOwnSafeStr(starter, 'name', starter.speciesId);
       entry.el.title = isSoleSelected
         ? '出征底线（至少保留 1 只夜兽）'
         : isSelected
@@ -3521,7 +3586,7 @@ export function mountBaseCampOverlay(
             ? CARD_SLOT_BADGES[visibleSlotNumber]
             : '已编入';
         badgeClass = 'nc-starter-badge nc-starter-badge--selected';
-      } else if (starter.unlockedJustNow) {
+      } else if (readOwnBool(starter, 'unlockedJustNow')) {
         badgeText = '✦ 新解锁 · 可选';
         badgeClass = 'nc-starter-badge nc-starter-badge--just-unlocked';
       } else {
@@ -3530,12 +3595,12 @@ export function mountBaseCampOverlay(
       }
       entry.badgeEl.className = badgeClass;
       entry.badgeEl.textContent = badgeText;
-      entry.habitatEl.textContent = safeString(starter.habitatLabel);
+      entry.habitatEl.textContent = readOwnSafeStr(starter, 'habitatLabel');
       entry.nameEl.textContent = starterName;
-      const starterClanShort = getSafeClanMeta(starter.clan).short;
-      const starterElementLabel = getSafeElementLabel(starter.element);
-      entry.metaEl.textContent = `${starterClanShort} · ${starterElementLabel}行 · ${safeString(starter.roleLabel)}`;
-      entry.statsEl.textContent = `血${safeInt(starter.maxHp, 0)} 攻${safeInt(starter.atk, 0)} 防${safeInt(starter.def, 0)} 速${safeInt(starter.spd, 0)}`;
+      const starterClanShort = getSafeClanMeta(readOwnProp(starter, 'clan')).short;
+      const starterElementLabel = getSafeElementLabel(readOwnProp(starter, 'element'));
+      entry.metaEl.textContent = `${starterClanShort} · ${starterElementLabel}行 · ${readOwnSafeStr(starter, 'roleLabel')}`;
+      entry.statsEl.textContent = `血${readOwnSafeInt(starter, 'maxHp', 0)} 攻${readOwnSafeInt(starter, 'atk', 0)} 防${readOwnSafeInt(starter, 'def', 0)} 速${readOwnSafeInt(starter, 'spd', 0)}`;
 
       const actionHintText = isSoleSelected
         ? '出征底线（至少保留 1 只）'
@@ -3804,23 +3869,23 @@ export function mountBaseCampOverlay(
     const visibleSelectedIds = resolveVisibleSelectedStarterIds(view, starters);
 
     // Header stats & resonance meter (equality-guarded for 0-write idempotent updates)
-    const runsAttempted = safeInt(view.runsAttempted, 0);
-    const runsCompleted = safeInt(view.runsCompleted, 0);
-    const bestFloor = safeInt(view.bestFloor, 0);
+    const runsAttempted = readOwnSafeInt(view, 'runsAttempted', 0);
+    const runsCompleted = readOwnSafeInt(view, 'runsCompleted', 0);
+    const bestFloor = readOwnSafeInt(view, 'bestFloor', 0);
     const nextCareerText = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
     if (careerPillEl.textContent !== nextCareerText) {
       careerPillEl.textContent = nextCareerText;
     }
 
-    const boundCount = safeInt(view.codexBoundCount, 0);
-    const totalSpecies = Math.max(1, safeInt(view.codexTotalSpecies, 1));
+    const boundCount = readOwnSafeInt(view, 'codexBoundCount', 0);
+    const totalSpecies = Math.max(1, readOwnSafeInt(view, 'codexTotalSpecies', 1));
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-    const bonusStr = formatBonusPct(view.globalBonusPct);
+    const bonusStr = formatBonusPct(readOwnProp(view, 'globalBonusPct'));
     const nextResonanceText = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
     if (resonanceTextEl.textContent !== nextResonanceText) {
       resonanceTextEl.textContent = nextResonanceText;
     }
-    const nextBonusSummary = safeString(view.globalBonusSummary);
+    const nextBonusSummary = readOwnSafeStr(view, 'globalBonusSummary');
     if (resonanceTextEl.title !== nextBonusSummary) {
       resonanceTextEl.title = nextBonusSummary;
     }
