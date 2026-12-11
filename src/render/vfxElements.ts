@@ -1317,20 +1317,25 @@ export function drawElementProjectile(
         ctx.lineTo(cx, cy);
       }
     }
+    const earthResisted = isResistedStrike(effect);
+    const earthAdv = !earthResisted && effect.color === PALETTE.amberBright;
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
     ctx.lineWidth = faultLw + 2.8;
     ctx.stroke();
     ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.94 * strokeMul);
     ctx.lineWidth = faultLw;
     ctx.stroke();
-    ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.82 * strokeMul);
-    ctx.lineWidth = Math.max(0.9, faultLw * 0.42);
+    ctx.strokeStyle = withAlpha(
+      PALETTE.amberBright,
+      alpha * (earthAdv ? 0.98 : earthResisted ? 0.86 : 0.94) * strokeMul,
+    );
+    ctx.lineWidth = Math.max(1.2, faultLw * 0.58);
     ctx.stroke();
 
     // 2. Wider shock-fracture ground spur ticks branching off the fault chasm (strictly bounded in Y)
     const spurCount = isUlt ? 6 : isHeavyTier ? 4 : 2;
     const headDist = dist * headFrac;
-    const spurLw = Math.max(1.1, (isUlt ? 2.0 : 1.5) * s * (1 - geomT * 0.3));
+    const spurLw = Math.max(1.1, (isUlt ? 2.0 : isHeavyTier ? 1.75 : 1.5) * s * (1 - geomT * 0.3));
     for (let k = 0; k < spurCount; k++) {
       const frac = startFrac + ((k + 0.5) / (spurCount + 0.4)) * (0.88 - startFrac);
       if (dist * frac > headDist + 16) {
@@ -1351,6 +1356,12 @@ export function drawElementProjectile(
       ctx.stroke();
       ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.9 * strokeMul);
       ctx.lineWidth = spurLw;
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(
+        k % 2 === 0 ? PALETTE.amberBright : PALETTE.amberPrimary,
+        alpha * (earthAdv ? 0.96 : earthResisted ? 0.84 : 0.9) * strokeMul,
+      );
+      ctx.lineWidth = Math.max(0.95, spurLw * 0.56);
       ctx.stroke();
     }
 
@@ -1426,16 +1437,35 @@ export function drawElementProjectile(
       ctx.lineTo(lxBase, sy);
       ctx.closePath();
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.94 * strokeMul);
-      ctx.lineWidth = isUlt ? 2.2 : 1.8;
+      ctx.lineWidth = isUlt ? 2.2 : isHeavyTier ? 2.0 : 1.8;
       ctx.stroke();
 
-      // Crisp sunlit amber fracture rim along crown & leading edge
+      // Trailing warm ochre-gold counter-shoulder bevel lifting charcoal basalt shard off dark floor
+      // (stroked before sunlit crown rim so amberBright cleanly sits on top of amberPrimary)
       ctx.beginPath();
-      ctx.moveTo(txCrown, tyCrown);
+      ctx.moveTo(txBase, sy);
+      ctx.lineTo(txShoulder, tyShoulder);
+      ctx.lineTo(txCrown, tyCrown);
+      ctx.strokeStyle = withAlpha(
+        PALETTE.amberPrimary,
+        alpha * (earthAdv ? 0.94 : earthResisted ? 0.82 : 0.88) * strokeMul,
+      );
+      ctx.lineWidth = isUlt ? 1.6 : isHeavyTier ? 1.45 : 1.3;
+      ctx.stroke();
+
+      // Crisp sunlit amber fracture rim along crown, leading edge & central fault chisel spine
+      ctx.beginPath();
+      ctx.moveTo(txShoulder, tyShoulder);
+      ctx.lineTo(txCrown, tyCrown);
       ctx.lineTo(lxPeak, lyPeak);
       ctx.lineTo(lxShoulder, lyShoulder);
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.94 * strokeMul);
-      ctx.lineWidth = isUlt ? 1.7 : 1.3;
+      ctx.moveTo(lxPeak, lyPeak);
+      ctx.lineTo(sx, sy);
+      ctx.strokeStyle = withAlpha(
+        PALETTE.amberBright,
+        alpha * (earthAdv ? 0.98 : earthResisted ? 0.88 : 0.95) * strokeMul,
+      );
+      ctx.lineWidth = isUlt ? 2.1 : isHeavyTier ? 1.85 : 1.65;
       ctx.stroke();
     }
     } finally {
@@ -1481,12 +1511,16 @@ export function drawElementProjectile(
         const tailPy = bendY * tailRailMul;
         const headPy = bendY * headRailMul;
         const crossesBend = tailFrac < 0.5 && headFrac > 0.5;
+        const shaftHighlightAlpha = alpha * (isUlt ? 1.0 : isHeavyTier ? 0.98 : 0.96) * strokeMul;
 
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
         for (let i = 0; i < offsets.length; i++) {
           const oy = (offsets[i] ?? 0) * s * 0.28;
-          const baseW = (i === 1 && isUlt ? 5.0 : isHeavyTier ? 4.1 : 3.4) * s * (1 - geomT * 0.3);
+          const baseW =
+            (i === 1 && isUlt ? 5.8 : isUlt ? 5.0 : isHeavyTier ? 4.8 : 4.2) *
+            s *
+            (1 - geomT * 0.28);
           ctx.beginPath();
           ctx.moveTo(tailX, tailPy + oy * tailRailMul);
           if (crossesBend) {
@@ -1494,19 +1528,36 @@ export function drawElementProjectile(
           }
           ctx.lineTo(headX, headPy + oy * headRailMul);
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
-          ctx.lineWidth = Math.max(1.8, baseW + 2.2);
+          ctx.lineWidth = Math.max(2.0, baseW + 2.2);
           ctx.stroke();
 
           ctx.strokeStyle = withAlpha(
             i % 2 !== 0 ? PALETTE.amberBright : PALETTE.elMetal,
-            alpha * 0.88 * strokeMul,
+            alpha * 0.9 * strokeMul,
           );
-          ctx.lineWidth = Math.max(1.1, baseW);
+          ctx.lineWidth = Math.max(1.2, baseW);
           ctx.stroke();
 
           if (needleIvoryAlpha > 0.005) {
             ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
             ctx.lineWidth = Math.max(0.9, baseW * 0.45);
+            ctx.stroke();
+          }
+
+          if (needleIvoryAlpha <= 0.005) {
+            // Crisp stroke-only core metallic bevel spine tracing the 2-segment ricochet polyline
+            // when core ivory flare is suppressed or calm (independent pathId; 0 fills, 0 curves/arcs, 0 #FFF6DF)
+            ctx.beginPath();
+            ctx.moveTo(tailX, tailPy + oy * tailRailMul);
+            if (crossesBend) {
+              ctx.lineTo(bendX, bendY + oy);
+            }
+            ctx.lineTo(headX, headPy + oy * headRailMul);
+            ctx.strokeStyle = withAlpha(
+              i % 2 !== 0 ? PALETTE.amberBright : PALETTE.textPrimary,
+              shaftHighlightAlpha,
+            );
+            ctx.lineWidth = Math.max(1.1, baseW * 0.44);
             ctx.stroke();
           }
         }
@@ -1551,10 +1602,26 @@ export function drawElementProjectile(
         // Crisp angular geometric ricochet glint node right at the bend
         if (crossesBend) {
           const glintR = (10 + (isUlt ? 5 : isHeavyTier ? 3 : 0)) * s * (1 - geomT * 0.35);
+          const outerDiamondLw = isUlt ? 1.8 : isHeavyTier ? 1.55 : 1.35;
+          const innerDiamondLw = isUlt ? 1.45 : isHeavyTier ? 1.25 : 1.1;
+
+          // inkDeep-backed sculpted double-diamond collar (stroke-only, 0 fills, 0 curves/arcs, 0 #FFF6DF)
           ctx.beginPath();
-          traceDiamond(ctx, bendX, bendY, glintR * 0.65, glintR * 0.65);
-          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.86 * strokeMul);
-          ctx.lineWidth = 1.3;
+          traceDiamond(ctx, bendX, bendY, glintR * 0.76, glintR * 0.76);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.9 * strokeMul);
+          ctx.lineWidth = outerDiamondLw + 2.0;
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.94 * strokeMul);
+          ctx.lineWidth = outerDiamondLw;
+          ctx.stroke();
+
+          ctx.beginPath();
+          traceDiamond(ctx, bendX, bendY, glintR * 0.4, glintR * 0.4);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84 * strokeMul);
+          ctx.lineWidth = innerDiamondLw + 1.1;
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.textPrimary, shaftHighlightAlpha);
+          ctx.lineWidth = innerDiamondLw;
           ctx.stroke();
 
           ctx.beginPath();
