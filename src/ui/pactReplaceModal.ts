@@ -273,13 +273,25 @@ function focusElementSafely(target: FocusableLike | null | undefined): boolean {
   } catch {
     return false;
   }
+  let globalActive: unknown = null;
   if (typeof document !== 'undefined' && document !== null) {
     try {
-      if ((document.activeElement as unknown) === target) {
+      globalActive = document.activeElement as unknown;
+      if (globalActive === target) {
         return false;
       }
     } catch {
       // Ignore hostile document.activeElement getters.
+    }
+  }
+  if (globalActive === null || globalActive === undefined) {
+    try {
+      const ownerDoc = (target as { readonly ownerDocument?: Document | null }).ownerDocument;
+      if (ownerDoc != null && (ownerDoc.activeElement as unknown) === target) {
+        return false;
+      }
+    } catch {
+      // Ignore hostile ownerDocument/activeElement getters.
     }
   }
   try {
@@ -1271,19 +1283,23 @@ export function mountPactReplaceModal(
     }
   }
 
+  function isCssHiddenKeyword(raw: unknown, keyword: 'none' | 'hidden'): boolean {
+    return typeof raw === 'string' && raw.trim().toLowerCase() === keyword;
+  }
+
   function isComputedHidden(computed: CSSStyleDeclaration | null): boolean {
     if (computed === null) {
       return false;
     }
     try {
-      if (computed.display === 'none') {
+      if (isCssHiddenKeyword(computed.display, 'none')) {
         return true;
       }
     } catch {
       // Continue checking visibility independently.
     }
     try {
-      return computed.visibility === 'hidden';
+      return isCssHiddenKeyword(computed.visibility, 'hidden');
     } catch {
       return false;
     }
@@ -1315,14 +1331,14 @@ export function mountPactReplaceModal(
       return false;
     }
     try {
-      if (style.display === 'none') {
+      if (isCssHiddenKeyword(style.display, 'none')) {
         return true;
       }
     } catch {
       // Continue checking visibility independently.
     }
     try {
-      return style.visibility === 'hidden';
+      return isCssHiddenKeyword(style.visibility, 'hidden');
     } catch {
       return false;
     }
