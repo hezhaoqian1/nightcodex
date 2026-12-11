@@ -2636,7 +2636,11 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
         configurable: true,
       });
 
-      const hostileComputedTarget = new FakeElement('section');
+      const hostileComputedDisplay = new FakeElement('section');
+      const hostileComputedVisibility = new FakeElement('section');
+      const hostileComputedZIndex = new FakeElement('section');
+      const hostileComputedPosition = new FakeElement('section');
+      hostileComputedPosition.style.zIndex = '50';
 
       return {
         list: [
@@ -2644,11 +2648,76 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
           hostileClosest,
           hostileGetAttr,
           hostileNodeType,
-          hostileComputedTarget,
+          hostileComputedDisplay,
+          hostileComputedVisibility,
+          hostileComputedZIndex,
+          hostileComputedPosition,
         ],
-        hostileComputedTarget,
+        hostileComputedDisplay,
+        hostileComputedVisibility,
+        hostileComputedZIndex,
+        hostileComputedPosition,
       };
     };
+
+    const installSplitHostileComputedStyle = (
+      hostile: ReturnType<typeof makeHostileGetterDialogs>,
+    ) => {
+      const hits = { display: 0, visibility: 0, zIndex: 0, position: 0 };
+      (globalThis.window as unknown as { getComputedStyle?: (el: unknown) => unknown }).getComputedStyle =
+        (el: unknown) => {
+          if (el === hostile.hostileComputedDisplay) {
+            return {
+              get display() {
+                hits.display += 1;
+                throw new Error('computed.display getter boom');
+              },
+              visibility: 'visible',
+              zIndex: 'auto',
+              position: 'fixed',
+            };
+          }
+          if (el === hostile.hostileComputedVisibility) {
+            return {
+              display: 'flex',
+              get visibility() {
+                hits.visibility += 1;
+                throw new Error('computed.visibility getter boom');
+              },
+              zIndex: 'auto',
+              position: 'fixed',
+            };
+          }
+          if (el === hostile.hostileComputedZIndex) {
+            return {
+              display: 'flex',
+              visibility: 'visible',
+              get zIndex() {
+                hits.zIndex += 1;
+                throw new Error('computed.zIndex getter boom');
+              },
+              position: 'fixed',
+            };
+          }
+          if (el === hostile.hostileComputedPosition) {
+            return {
+              display: 'flex',
+              visibility: 'visible',
+              zIndex: '50',
+              get position() {
+                hits.position += 1;
+                throw new Error('computed.position getter boom');
+              },
+            };
+          }
+          return { display: 'flex', visibility: 'visible', zIndex: 'auto', position: 'fixed' };
+        };
+      return hits;
+    };
+
+    const origGetComputedStyle = (
+      globalThis.window as unknown as { getComputedStyle?: unknown }
+    ).getComputedStyle;
 
     const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
     const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
@@ -2657,7 +2726,7 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
     });
 
     try {
-      // 1a. Hostile sibling property getters (hidden, closest, getAttribute, nodeType, computed getters)
+      // 1a. Hostile sibling property getters (hidden, closest, getAttribute, nodeType, split computed getters)
       codex.open(createCodexFixture());
       const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
       const codexDialog = activeDom.host.findByClass('nc-codex-modal')!;
@@ -2666,29 +2735,7 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
       for (const el of hostile.list) {
         activeDom.host.appendChild(el);
       }
-      const origGetComputedStyle = (
-        globalThis.window as unknown as { getComputedStyle?: unknown }
-      ).getComputedStyle;
-      (globalThis.window as unknown as { getComputedStyle?: (el: unknown) => unknown }).getComputedStyle =
-        (el: unknown) => {
-          if (el === hostile.hostileComputedTarget) {
-            return {
-              get display() {
-                throw new Error('computed.display getter boom');
-              },
-              get visibility() {
-                throw new Error('computed.visibility getter boom');
-              },
-              get zIndex() {
-                throw new Error('computed.zIndex getter boom');
-              },
-              get position() {
-                throw new Error('computed.position getter boom');
-              },
-            };
-          }
-          return { display: 'flex', visibility: 'visible', zIndex: 'auto' };
-        };
+      const codexComputedHits = installSplitHostileComputedStyle(hostile);
 
       const hostileDialogList: Record<number, unknown> & { length: number } = {
         0: codexDialog,
@@ -2697,11 +2744,14 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
         3: hostile.list[2],
         4: hostile.list[3],
         5: hostile.list[4],
-        length: 7,
+        6: hostile.list[5],
+        7: hostile.list[6],
+        8: hostile.list[7],
+        length: 10,
       };
-      Object.defineProperty(hostileDialogList, 6, {
+      Object.defineProperty(hostileDialogList, 9, {
         get() {
-          throw new Error('dialogs[6] getter boom');
+          throw new Error('dialogs[9] getter boom');
         },
         configurable: true,
       });
@@ -2715,6 +2765,10 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
         expect(escEv.defaultPrevented).toBe(true);
       }).not.toThrow();
       expect(codex.isOpen()).toBe(false);
+      expect(codexComputedHits.display).toBeGreaterThan(0);
+      expect(codexComputedHits.visibility).toBeGreaterThan(0);
+      expect(codexComputedHits.zIndex).toBeGreaterThan(0);
+      expect(codexComputedHits.position).toBeGreaterThan(0);
 
       // 1b. Throwing dialogs.length getter
       codex.open(createCodexFixture());
@@ -2746,10 +2800,9 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
         expect(escEv.defaultPrevented).toBe(true);
       }).not.toThrow();
       expect(codex.isOpen()).toBe(false);
-
+    } finally {
       (globalThis.window as unknown as { getComputedStyle?: unknown }).getComputedStyle =
         origGetComputedStyle;
-    } finally {
       if (origHostQsaDesc) {
         Object.defineProperty(activeDom.host, 'querySelectorAll', origHostQsaDesc);
       } else {
@@ -2768,7 +2821,7 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
     });
 
     try {
-      // 2a. Hostile sibling property getters (hidden, closest, getAttribute, nodeType, computed getters)
+      // 2a. Hostile sibling property getters (hidden, closest, getAttribute, nodeType, split computed getters)
       pact.open(createPactReplaceFixture(false));
       const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
       const pactCard = activeDom.host.findByClass('nc-pact-replace-card')!;
@@ -2777,26 +2830,7 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
       for (const el of hostile.list) {
         activeDom.host.appendChild(el);
       }
-      (globalThis.window as unknown as { getComputedStyle?: (el: unknown) => unknown }).getComputedStyle =
-        (el: unknown) => {
-          if (el === hostile.hostileComputedTarget) {
-            return {
-              get display() {
-                throw new Error('computed.display getter boom');
-              },
-              get visibility() {
-                throw new Error('computed.visibility getter boom');
-              },
-              get zIndex() {
-                throw new Error('computed.zIndex getter boom');
-              },
-              get position() {
-                throw new Error('computed.position getter boom');
-              },
-            };
-          }
-          return { display: 'flex', visibility: 'visible', zIndex: 'auto' };
-        };
+      const pactComputedHits = installSplitHostileComputedStyle(hostile);
 
       const hostileDialogList: Record<number, unknown> & { length: number } = {
         0: pactCard,
@@ -2805,11 +2839,14 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
         3: hostile.list[2],
         4: hostile.list[3],
         5: hostile.list[4],
-        length: 7,
+        6: hostile.list[5],
+        7: hostile.list[6],
+        8: hostile.list[7],
+        length: 10,
       };
-      Object.defineProperty(hostileDialogList, 6, {
+      Object.defineProperty(hostileDialogList, 9, {
         get() {
-          throw new Error('dialogs[6] getter boom');
+          throw new Error('dialogs[9] getter boom');
         },
         configurable: true,
       });
@@ -2823,8 +2860,27 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
         expect(escEv.defaultPrevented).toBe(true);
       }).not.toThrow();
       expect(pact.isOpen()).toBe(false);
+      expect(pactComputedHits.display).toBeGreaterThan(0);
+      expect(pactComputedHits.visibility).toBeGreaterThan(0);
+      expect(pactComputedHits.zIndex).toBeGreaterThan(0);
+      expect(pactComputedHits.position).toBeGreaterThan(0);
 
-      // 2b. Throwing property getter on container.querySelectorAll
+      // 2b. Throwing dialogs.length getter
+      pact.open(createPactReplaceFixture(false));
+      activeDom.host.querySelectorAll = (() => ({
+        get length() {
+          throw new Error('dialogs.length getter boom');
+        },
+      })) as unknown as typeof activeDom.host.querySelectorAll;
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+
+      // 2c. Throwing property getter on container.querySelectorAll
       pact.open(createPactReplaceFixture(false));
       Object.defineProperty(activeDom.host, 'querySelectorAll', {
         get() {
@@ -2839,8 +2895,10 @@ describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
         expect(escEv.defaultPrevented).toBe(true);
       }).not.toThrow();
       expect(pact.isOpen()).toBe(false);
-      expect(onCancel).toHaveBeenCalledTimes(2);
+      expect(onCancel).toHaveBeenCalledTimes(3);
     } finally {
+      (globalThis.window as unknown as { getComputedStyle?: unknown }).getComputedStyle =
+        origGetComputedStyle;
       if (origHostQsaDesc) {
         Object.defineProperty(activeDom.host, 'querySelectorAll', origHostQsaDesc);
       } else {
@@ -3217,6 +3275,233 @@ describe('R17 #5: ignore explicit position: static non-flex/grid ancestor z-inde
 
       // Remove flex dialog -> Escape cancels pactReplaceModal cleanly
       flexParent.remove();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(pact.isOpen()).toBe(false);
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 6e. R17 P2 Polish Regressions (isNodeInside hostile getters + ancestor activeDialog)
+// =============================================================================
+
+describe('R17 P2: isNodeInside throwing getters when globalThis.Node is undefined & ancestor external activeDialog', () => {
+  it('P2 #1: globalThis.Node === undefined + document.activeElement with throwing nodeType/tagName getter does NOT throw on Escape (clear/close) or Arrow in CodexModal & PactReplaceModal', () => {
+    activeDom = installFakeDom();
+    Reflect.deleteProperty(globalThis, 'Node');
+    Reflect.deleteProperty(globalThis, 'HTMLButtonElement');
+
+    const hostileNodeTypeActive = {
+      get nodeType(): number {
+        throw new Error('activeElement.nodeType getter boom');
+      },
+      tagName: 'DIV',
+      parentNode: null,
+    } as unknown as FakeElement;
+
+    const hostileTagNameActive = {
+      nodeType: undefined,
+      get tagName(): string {
+        throw new Error('activeElement.tagName getter boom');
+      },
+      parentNode: null,
+    } as unknown as FakeElement;
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      for (const [label, hostileActive] of [
+        ['throwing nodeType', hostileNodeTypeActive],
+        ['throwing tagName', hostileTagNameActive],
+      ] as const) {
+        codex.open(createCodexFixture());
+        const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const arrowEv = activeDom!.dispatchWindowKeyDown({
+            key: 'ArrowRight',
+            code: 'ArrowRight',
+          });
+          expect(arrowEv.defaultPrevented, `codex ArrowRight (${label})`).toBe(true);
+        }, `codex ArrowRight should not throw (${label})`).not.toThrow();
+
+        searchInput.value = '不存在的异兽名称';
+        searchInput.dispatchEvent({ type: 'input', target: searchInput });
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const escClear = activeDom!.dispatchWindowKeyDown({
+            key: 'Escape',
+            code: 'Escape',
+          });
+          expect(escClear.defaultPrevented, `codex Escape clear (${label})`).toBe(true);
+        }, `codex Escape clear should not throw (${label})`).not.toThrow();
+        expect(searchInput.value).toBe('');
+        expect(codex.isOpen()).toBe(true);
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const escClose = activeDom!.dispatchWindowKeyDown({
+            key: 'Escape',
+            code: 'Escape',
+          });
+          expect(escClose.defaultPrevented, `codex Escape close (${label})`).toBe(true);
+        }, `codex Escape close should not throw (${label})`).not.toThrow();
+        expect(codex.isOpen()).toBe(false);
+      }
+    } finally {
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      for (const [label, hostileActive] of [
+        ['throwing nodeType', hostileNodeTypeActive],
+        ['throwing tagName', hostileTagNameActive],
+      ] as const) {
+        pact.open(createPactReplaceFixture(false));
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const arrowEv = activeDom!.dispatchWindowKeyDown({
+            key: 'ArrowRight',
+            code: 'ArrowRight',
+          });
+          expect(arrowEv.defaultPrevented, `pact ArrowRight (${label})`).toBe(true);
+        }, `pact ArrowRight should not throw (${label})`).not.toThrow();
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const escClose = activeDom!.dispatchWindowKeyDown({
+            key: 'Escape',
+            code: 'Escape',
+          });
+          expect(escClose.defaultPrevented, `pact Escape close (${label})`).toBe(true);
+        }, `pact Escape close should not throw (${label})`).not.toThrow();
+        expect(pact.isOpen()).toBe(false);
+      }
+      expect(onCancel).toHaveBeenCalledTimes(2);
+    } finally {
+      pact.destroy();
+    }
+  });
+
+  it('P2 #2: ancestor external activeDialog wrapping CodexModal / PactReplaceModal does NOT deadlock child modal with z-index: auto (selfRelZ = 0), while selfRelZ = -1 still yields', () => {
+    activeDom = installFakeDom();
+    const outerDialog = new FakeElement('section');
+    outerDialog.setAttribute('role', 'dialog');
+    outerDialog.style.position = 'relative';
+    outerDialog.style.zIndex = '10';
+    const outerBtn = new FakeElement('button');
+    outerDialog.appendChild(outerBtn);
+    outerDialog.appendChild(activeDom.host);
+    (activeDom.doc as unknown as { body: FakeElement }).body.appendChild(outerDialog);
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+
+      // z-index: auto (selfRelZ = 0) and z-index: 0 (selfRelZ = 0) paint above ancestor dialog -> NO deadlock
+      for (const nonNegZ of ['', '0'] as const) {
+        codexBackdrop.style.position = nonNegZ === '' ? '' : 'fixed';
+        codexBackdrop.style.zIndex = nonNegZ;
+        outerBtn.focus();
+        codexSound.mockClear();
+        const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, `codex Tab under ancestor dialog with z="${nonNegZ}"`).toBe(
+          true,
+        );
+        expect(codexSound).toHaveBeenCalledWith('focus');
+      }
+
+      // Negative selfRelZ (-1) paints behind ancestor dialog -> child yields cleanly
+      codexBackdrop.style.position = 'fixed';
+      codexBackdrop.style.zIndex = '-1';
+      outerBtn.focus();
+      codexSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+      expect(codexSound).not.toHaveBeenCalled();
+
+      // Restoring z-index: auto (selfRelZ = 0) -> Escape closes child modal cleanly
+      codexBackdrop.style.position = '';
+      codexBackdrop.style.zIndex = '';
+      outerBtn.focus();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+
+      // z-index: auto (selfRelZ = 0) and z-index: 0 (selfRelZ = 0) paint above ancestor dialog -> NO deadlock
+      for (const nonNegZ of ['', '0'] as const) {
+        pactBackdrop.style.position = nonNegZ === '' ? '' : 'fixed';
+        pactBackdrop.style.zIndex = nonNegZ;
+        outerBtn.focus();
+        pactSound.mockClear();
+        const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, `pact Tab under ancestor dialog with z="${nonNegZ}"`).toBe(
+          true,
+        );
+        expect(pactSound).toHaveBeenCalledWith('focus');
+      }
+
+      // Negative selfRelZ (-1) paints behind ancestor dialog -> child yields cleanly
+      pactBackdrop.style.position = 'fixed';
+      pactBackdrop.style.zIndex = '-1';
+      outerBtn.focus();
+      pactSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(pact.isOpen()).toBe(true);
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(pactSound).not.toHaveBeenCalled();
+
+      // Restoring z-index: auto (selfRelZ = 0) -> Escape cancels child modal cleanly
+      pactBackdrop.style.position = '';
+      pactBackdrop.style.zIndex = '';
+      outerBtn.focus();
       const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
       expect(closeEsc.defaultPrevented).toBe(true);
       expect(onCancel).toHaveBeenCalledTimes(1);

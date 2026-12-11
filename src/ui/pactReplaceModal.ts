@@ -1351,8 +1351,11 @@ export function mountPactReplaceModal(
       return false;
     }
     const lca = findLowestCommonAncestor(card, activeDialog);
-    const activeRelZ = lca === null ? activeRootZ : getEffectiveZIndex(activeDialog, lca);
     const selfRelZ = getEffectiveZIndex(card, lca);
+    if (lca === activeDialog) {
+      return selfRelZ < 0;
+    }
+    const activeRelZ = lca === null ? activeRootZ : getEffectiveZIndex(activeDialog, lca);
     return activeRelZ >= selfRelZ;
   }
 

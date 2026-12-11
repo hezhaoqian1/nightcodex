@@ -386,49 +386,65 @@ function isNodeLike(value: unknown): value is Node {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof Node === 'function') {
-    return value instanceof Node;
+  try {
+    if (typeof Node === 'function') {
+      return value instanceof Node;
+    }
+    const candidate = value as { readonly nodeType?: unknown; readonly tagName?: unknown };
+    return typeof candidate.nodeType === 'number' || typeof candidate.tagName === 'string';
+  } catch {
+    return false;
   }
-  const candidate = value as { readonly nodeType?: unknown; readonly tagName?: unknown };
-  return typeof candidate.nodeType === 'number' || typeof candidate.tagName === 'string';
 }
 
 function isElementLike(value: unknown): value is Element {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof Element === 'function') {
-    return value instanceof Element;
+  try {
+    if (typeof Element === 'function') {
+      return value instanceof Element;
+    }
+    const candidate = value as { readonly tagName?: unknown; readonly closest?: unknown };
+    return typeof candidate.tagName === 'string' && typeof candidate.closest === 'function';
+  } catch {
+    return false;
   }
-  const candidate = value as { readonly tagName?: unknown; readonly closest?: unknown };
-  return typeof candidate.tagName === 'string' && typeof candidate.closest === 'function';
 }
 
 function isHtmlElementLike(value: unknown): value is HTMLElement {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof HTMLElement === 'function') {
-    return value instanceof HTMLElement;
+  try {
+    if (typeof HTMLElement === 'function') {
+      return value instanceof HTMLElement;
+    }
+    const candidate = value as { readonly tagName?: unknown };
+    return typeof candidate.tagName === 'string';
+  } catch {
+    return false;
   }
-  const candidate = value as { readonly tagName?: unknown };
-  return typeof candidate.tagName === 'string';
 }
 
 function isButtonElementLike(value: unknown): value is HTMLButtonElement {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof HTMLButtonElement === 'function') {
-    return value instanceof HTMLButtonElement;
+  try {
+    if (typeof HTMLButtonElement === 'function') {
+      return value instanceof HTMLButtonElement;
+    }
+    const candidate = value as { readonly tagName?: unknown; readonly dataset?: unknown };
+    return (
+      typeof candidate.tagName === 'string' &&
+      candidate.tagName.toUpperCase() === 'BUTTON' &&
+      candidate.dataset !== null &&
+      typeof candidate.dataset === 'object'
+    );
+  } catch {
+    return false;
   }
-  const candidate = value as { readonly tagName?: unknown; readonly dataset?: unknown };
-  return (
-    typeof candidate.tagName === 'string' &&
-    candidate.tagName.toUpperCase() === 'BUTTON' &&
-    candidate.dataset !== null &&
-    typeof candidate.dataset === 'object'
-  );
 }
 
 function mountEmblemCanvasBeforeLabel(
@@ -498,12 +514,12 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
     return true;
   }
   if (typeof root.contains === 'function') {
-    if (isNodeLike(target) || !isNodeLike(root as unknown)) {
-      try {
+    try {
+      if (isNodeLike(target) || !isNodeLike(root as unknown)) {
         return root.contains(target as Node);
-      } catch {
-        // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
       }
+    } catch {
+      // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
     }
   }
   let cur: unknown = null;
@@ -2609,12 +2625,16 @@ export function mountCodexModal(
     if (target === null || target === undefined || typeof target !== 'object') {
       return false;
     }
-    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
-    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      return true;
+    try {
+      const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        return true;
+      }
+      return el.isContentEditable === true;
+    } catch {
+      return false;
     }
-    return el.isContentEditable === true;
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
@@ -2951,8 +2971,11 @@ export function mountCodexModal(
       return false;
     }
     const lca = findLowestCommonAncestor(modal, activeDialog);
-    const activeRelZ = lca === null ? activeRootZ : getEffectiveZIndex(activeDialog, lca);
     const selfRelZ = getEffectiveZIndex(modal, lca);
+    if (lca === activeDialog) {
+      return selfRelZ < 0;
+    }
+    const activeRelZ = lca === null ? activeRootZ : getEffectiveZIndex(activeDialog, lca);
     return activeRelZ >= selfRelZ;
   };
 
