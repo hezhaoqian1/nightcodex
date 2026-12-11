@@ -2518,9 +2518,69 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '暗室', marker: 'secret', conditionalSecret: true },
 ];
 
+function runBestEffort(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Best-effort teardown step.
+  }
+}
+
+function clearChildrenSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  try {
+    if (typeof el.replaceChildren === 'function') {
+      el.replaceChildren();
+      return;
+    }
+  } catch {
+    // Fall through to textContent fallback.
+  }
+  try {
+    el.textContent = '';
+  } catch {
+    // Best-effort child clearing.
+  }
+}
+
+function removeElementSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  let removed = false;
+  try {
+    if (typeof el.remove === 'function') {
+      el.remove();
+      removed = true;
+    }
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      const parent = el.parentNode;
+      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+        parent.removeChild(el);
+      }
+    } catch {
+      // Best-effort DOM removal fallback.
+    }
+  }
+}
+
 function releaseCanvas(canvas: HTMLCanvasElement): void {
-  canvas.width = 0;
-  canvas.height = 0;
+  try {
+    canvas.width = 0;
+  } catch {
+    // Best-effort canvas teardown.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Best-effort canvas teardown.
+  }
 }
 
 function buildMinimapLegend(): {
@@ -3410,7 +3470,7 @@ export function mountHud(
     nextOpen: boolean,
     opts?: { readonly playSound?: boolean; readonly restoreFocus?: boolean },
   ): void {
-    if (mixerOpen === nextOpen) {
+    if (destroyed || mixerOpen === nextOpen) {
       return;
     }
     if (nextOpen && (hasOtherVisibleDialog() || handlers?.isGlobalHotkeyBlocked?.('m') === true)) {
@@ -4305,6 +4365,9 @@ export function mountHud(
   const partySlots: PartySlotRefs[] = [];
   for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
     const slot = buildPartySlot(i, (idx) => {
+      if (destroyed) {
+        return;
+      }
       slot.button.blur();
       handlers?.onSelectPartySlot?.(idx);
     });
@@ -5025,11 +5088,20 @@ export function mountHud(
   function cancelPendingSynergyOverflowRaf(): void {
     needsSynergyOverflowSync = false;
     needsRelicOverflowSync = false;
-    if (pendingSynergyOverflowRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(pendingSynergyOverflowRafId);
+    const rafId = pendingSynergyOverflowRafId;
+    pendingSynergyOverflowRafId = null;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
       }
-      pendingSynergyOverflowRafId = null;
     }
   }
 
@@ -5508,7 +5580,7 @@ export function mountHud(
     }
     relicCanvases.length = 0;
     relicButtonById.clear();
-    relicList.replaceChildren();
+    clearChildrenSafe(relicList);
     if (!preserveMeasuredDims) {
       lastMeasuredRelicClientH = 0;
       lastMeasuredRelicScrollH = 0;
@@ -5706,6 +5778,9 @@ export function mountHud(
   }
 
   const onRelicClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5730,6 +5805,9 @@ export function mountHud(
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5741,6 +5819,9 @@ export function mountHud(
   };
 
   const onSynergyClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5764,6 +5845,9 @@ export function mountHud(
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5775,6 +5859,9 @@ export function mountHud(
   };
 
   const onSynergyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5786,7 +5873,7 @@ export function mountHud(
   };
 
   const onDownsideClick = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     pinnedRelicId = null;
@@ -5804,7 +5891,7 @@ export function mountHud(
   };
 
   const onDownsidePointerOver = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5814,7 +5901,7 @@ export function mountHud(
   };
 
   const onDownsideFocusIn = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5824,7 +5911,7 @@ export function mountHud(
   };
 
   const onRelicPanelPointerOut = (event: MouseEvent): void => {
-    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5834,6 +5921,9 @@ export function mountHud(
   };
 
   const onRelicFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5845,7 +5935,7 @@ export function mountHud(
   };
 
   const onRelicPanelFocusOut = (event: FocusEvent): void => {
-    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -6815,6 +6905,9 @@ export function mountHud(
   // Topbar, Battle Action & Global Listeners (cleaned up on destroy)
   // =========================================================================
   const onCodexClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     codexBtn.blur();
     if (mixerOpen) {
       setMixerOpen(false);
@@ -6823,31 +6916,49 @@ export function mountHud(
   };
 
   const onSaveClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     saveBtn.blur();
     handlers?.onManualSave?.();
   };
 
   const onMuteClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     blurSafe(muteBtn);
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     blurSafe(mixerToggleBtn);
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
   const onMixerMuteClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     handlers?.onToggleMute?.();
   };
 
   const onMixerCloseClick = (event?: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     blurSafe(mixerCloseBtn);
     const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
     setMixerOpen(false, { playSound: true, restoreFocus });
   };
 
   const onMasterSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(masterSliderRow.input.value, mixerMasterPct);
     mixerMasterPct = pct;
     applyMixerSliderDom(masterSliderRow, pct);
@@ -6857,6 +6968,9 @@ export function mountHud(
   };
 
   const onSfxSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(sfxSliderRow.input.value, mixerSfxPct);
     mixerSfxPct = pct;
     applyMixerSliderDom(sfxSliderRow, pct);
@@ -6866,6 +6980,9 @@ export function mountHud(
   };
 
   const onAmbienceSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(ambienceSliderRow.input.value, mixerAmbiencePct);
     mixerAmbiencePct = pct;
     applyMixerSliderDom(ambienceSliderRow, pct);
@@ -6875,6 +6992,9 @@ export function mountHud(
   };
 
   const onMixerSliderChange = (): void => {
+    if (destroyed) {
+      return;
+    }
     handlers?.onCommitAudioPreferences?.();
     handlers?.onUiSound?.('focus');
   };
@@ -6909,6 +7029,9 @@ export function mountHud(
   };
 
   const onSkillPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -6919,6 +7042,9 @@ export function mountHud(
   };
 
   const onSkillPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -6931,6 +7057,9 @@ export function mountHud(
   };
 
   const onSkillFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -6992,6 +7121,9 @@ export function mountHud(
     isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
       closePartyAffixPopover();
       return;
@@ -7005,13 +7137,16 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    if (isTargetContainedIn(partyStrip, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(partyStrip, event.relatedTarget)) {
       return;
     }
     closePartyAffixPopover();
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
       closePartyAffixPopover();
       return;
@@ -7025,6 +7160,9 @@ export function mountHud(
   };
 
   const onPartyFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const leftSlot = readInspectedPartySlot(event.target) !== null;
     const leftPopover = isInsidePartyAffixPopover(event.target);
     if (!leftSlot && !leftPopover) {
@@ -7040,7 +7178,7 @@ export function mountHud(
   };
 
   const onPartyWheel = (event: WheelEvent): void => {
-    if (partyAffixPopover.hidden) {
+    if (destroyed || partyAffixPopover.hidden) {
       return;
     }
     if (partyAffixPopover.scrollHeight <= partyAffixPopover.clientHeight) {
@@ -7058,6 +7196,9 @@ export function mountHud(
   };
 
   const onSkillFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -7070,6 +7211,9 @@ export function mountHud(
   };
 
   const onSkill0Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn0.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7077,6 +7221,9 @@ export function mountHud(
   };
 
   const onSkill1Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn1.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7084,6 +7231,9 @@ export function mountHud(
   };
 
   const onSkill2Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn2.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7091,11 +7241,17 @@ export function mountHud(
   };
 
   const onTargetClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     targetBtn.blur();
     handlers?.onCycleTarget?.();
   };
 
   const onSkillInspectClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillInspectBtn.blur();
     const hasSkills =
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
@@ -7106,28 +7262,43 @@ export function mountHud(
   };
 
   const onPactClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     pactBtn.blur();
     closeSkillPopover();
     handlers?.onAttemptPact?.();
   };
 
   const onFleeClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     fleeBtn.blur();
     closeSkillPopover();
     handlers?.onFlee?.();
   };
 
   const onCoachDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     coachDismissBtn.blur();
     handlers?.onDismissOnboarding?.();
   };
 
   const onRelicToastDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     relicToastDismissBtn.blur();
     handlers?.onDismissRelicToast?.();
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const hasPinnedRelicPopover =
       pinnedRelicId !== null || pinnedSynergyTag !== null || pinnedDownsideLedger;
     if (!mixerOpen && !hasPinnedRelicPopover) {
@@ -7163,7 +7334,7 @@ export function mountHud(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
+    if (destroyed || event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -7186,33 +7357,15 @@ export function mountHud(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       const docActive = getActiveElementSafe();
-      const hasHtmlElement = typeof HTMLElement !== 'undefined';
-      let docActiveIsHtml = false;
-      if (hasHtmlElement && docActive !== null) {
-        try {
-          docActiveIsHtml = docActive instanceof HTMLElement;
-        } catch {
-          docActiveIsHtml = false;
-        }
-      }
-      let targetIsHtml = false;
-      if (hasHtmlElement && event.target != null) {
-        try {
-          targetIsHtml = event.target instanceof HTMLElement;
-        } catch {
-          targetIsHtml = false;
-        }
-      }
-      const activeEl = docActiveIsHtml
-        ? (docActive as HTMLElement)
-        : targetIsHtml
-          ? (event.target as HTMLElement)
-          : docActive !== null && mixerFocusables.includes(docActive as HTMLElement)
-            ? (docActive as HTMLElement)
-            : event.target != null && mixerFocusables.includes(event.target as HTMLElement)
-              ? (event.target as HTMLElement)
-              : null;
-      const curIdx = activeEl !== null ? mixerFocusables.indexOf(activeEl) : -1;
+      const docIdx =
+        docActive !== null ? mixerFocusables.indexOf(docActive as HTMLElement) : -1;
+      const curIdx =
+        docIdx >= 0
+          ? docIdx
+          : event.target != null
+            ? mixerFocusables.indexOf(event.target as HTMLElement)
+            : -1;
+      const activeEl = curIdx >= 0 ? mixerFocusables[curIdx] : null;
       const count = mixerFocusables.length;
       const nextIdx = event.shiftKey
         ? curIdx <= 0
@@ -7568,6 +7721,9 @@ export function mountHud(
   };
 
   const onMotionClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     motionBtn.blur();
     handlers?.onToggleMotionMode?.();
   };
@@ -8297,83 +8453,144 @@ export function mountHud(
       return;
     }
     destroyed = true;
-    for (const slot of partySlots) {
-      slot.button.removeEventListener('click', slot.onClick);
-    }
-    codexBtn.removeEventListener('click', onCodexClick);
-    saveBtn.removeEventListener('click', onSaveClick);
-    motionBtn.removeEventListener('click', onMotionClick);
-    entranceSkipHintBtn.removeEventListener('click', onEntranceSkipHintClick);
-    muteBtn.removeEventListener('click', onMuteClick);
-    mixerToggleBtn.removeEventListener('click', onMixerToggleClick);
-    mixerMuteBtn.removeEventListener('click', onMixerMuteClick);
-    mixerCloseBtn.removeEventListener('click', onMixerCloseClick);
-    masterSliderRow.input.removeEventListener('input', onMasterSliderInput);
-    masterSliderRow.input.removeEventListener('change', onMixerSliderChange);
-    sfxSliderRow.input.removeEventListener('input', onSfxSliderInput);
-    sfxSliderRow.input.removeEventListener('change', onMixerSliderChange);
-    ambienceSliderRow.input.removeEventListener('input', onAmbienceSliderInput);
-    ambienceSliderRow.input.removeEventListener('change', onMixerSliderChange);
-    skillBtn0.removeEventListener('click', onSkill0Click);
-    skillBtn1.removeEventListener('click', onSkill1Click);
-    skillBtn2.removeEventListener('click', onSkill2Click);
-    battleActions.removeEventListener('mouseover', onSkillPointerOver);
-    battleActions.removeEventListener('mouseout', onSkillPointerOut);
-    battleActions.removeEventListener('focusin', onSkillFocusIn);
-    battleActions.removeEventListener('focusout', onSkillFocusOut);
-    partyStrip.removeEventListener('mouseover', onPartyPointerOver);
-    partyStrip.removeEventListener('mouseout', onPartyPointerOut);
-    partyStrip.removeEventListener('focusin', onPartyFocusIn);
-    partyStrip.removeEventListener('focusout', onPartyFocusOut);
-    partyStrip.removeEventListener('wheel', onPartyWheel);
-    targetBtn.removeEventListener('click', onTargetClick);
-    skillInspectBtn.removeEventListener('click', onSkillInspectClick);
-    pactBtn.removeEventListener('click', onPactClick);
-    fleeBtn.removeEventListener('click', onFleeClick);
-    coachDismissBtn.removeEventListener('click', onCoachDismissClick);
-    relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
-    relicList.removeEventListener('click', onRelicClick);
-    relicList.removeEventListener('mouseover', onRelicPointerOver);
-    relicList.removeEventListener('scroll', onRelicListScroll);
-    synergyStrip.removeEventListener('click', onSynergyClick);
-    synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
-    synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
-    synergyStrip.removeEventListener('scroll', onSynergyStripScroll);
-    relicDownsideBadge.removeEventListener('click', onDownsideClick);
-    relicDownsideBadge.removeEventListener('mouseover', onDownsidePointerOver);
-    relicDownsideBadge.removeEventListener('focusin', onDownsideFocusIn);
-    relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
-    relicList.removeEventListener('focusin', onRelicFocusIn);
-    relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
-    document.removeEventListener('mousedown', onDocumentPointerDown);
-    window.removeEventListener('keydown', onWindowKeyDown);
-    cancelPendingSynergyOverflowRaf();
-    if (pendingResizeRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(pendingResizeRafId);
+    // Detach global listeners & cancel pending RAFs FIRST inside per-call try/catch
+    // so throwing child DOM stubs or document === null never leak globals or timers.
+    try {
+      if (
+        typeof document !== 'undefined' &&
+        document !== null &&
+        typeof document.removeEventListener === 'function'
+      ) {
+        document.removeEventListener('mousedown', onDocumentPointerDown);
       }
-      pendingResizeRafId = null;
+    } catch {
+      // Best-effort global listener teardown.
     }
-    window.removeEventListener('resize', onWindowResize);
-    if (wroteDatasetMotion && container.dataset) {
-      delete container.dataset.ncMotion;
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window !== null &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('keydown', onWindowKeyDown);
+      }
+    } catch {
+      // Best-effort global listener teardown.
     }
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window !== null &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('resize', onWindowResize);
+      }
+    } catch {
+      // Best-effort global listener teardown.
+    }
+    cancelPendingSynergyOverflowRaf();
+    const resizeRafId = pendingResizeRafId;
+    pendingResizeRafId = null;
+    if (resizeRafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(resizeRafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
+      }
+    }
+    for (const slot of partySlots) {
+      runBestEffort(() => slot.button.removeEventListener?.('click', slot.onClick));
+    }
+    runBestEffort(() => codexBtn.removeEventListener?.('click', onCodexClick));
+    runBestEffort(() => saveBtn.removeEventListener?.('click', onSaveClick));
+    runBestEffort(() => motionBtn.removeEventListener?.('click', onMotionClick));
+    runBestEffort(() => entranceSkipHintBtn.removeEventListener?.('click', onEntranceSkipHintClick));
+    runBestEffort(() => muteBtn.removeEventListener?.('click', onMuteClick));
+    runBestEffort(() => mixerToggleBtn.removeEventListener?.('click', onMixerToggleClick));
+    runBestEffort(() => mixerMuteBtn.removeEventListener?.('click', onMixerMuteClick));
+    runBestEffort(() => mixerCloseBtn.removeEventListener?.('click', onMixerCloseClick));
+    runBestEffort(() => masterSliderRow.input.removeEventListener?.('input', onMasterSliderInput));
+    runBestEffort(() => masterSliderRow.input.removeEventListener?.('change', onMixerSliderChange));
+    runBestEffort(() => sfxSliderRow.input.removeEventListener?.('input', onSfxSliderInput));
+    runBestEffort(() => sfxSliderRow.input.removeEventListener?.('change', onMixerSliderChange));
+    runBestEffort(() =>
+      ambienceSliderRow.input.removeEventListener?.('input', onAmbienceSliderInput),
+    );
+    runBestEffort(() =>
+      ambienceSliderRow.input.removeEventListener?.('change', onMixerSliderChange),
+    );
+    runBestEffort(() => skillBtn0.removeEventListener?.('click', onSkill0Click));
+    runBestEffort(() => skillBtn1.removeEventListener?.('click', onSkill1Click));
+    runBestEffort(() => skillBtn2.removeEventListener?.('click', onSkill2Click));
+    runBestEffort(() => battleActions.removeEventListener?.('mouseover', onSkillPointerOver));
+    runBestEffort(() => battleActions.removeEventListener?.('mouseout', onSkillPointerOut));
+    runBestEffort(() => battleActions.removeEventListener?.('focusin', onSkillFocusIn));
+    runBestEffort(() => battleActions.removeEventListener?.('focusout', onSkillFocusOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('mouseover', onPartyPointerOver));
+    runBestEffort(() => partyStrip.removeEventListener?.('mouseout', onPartyPointerOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('focusin', onPartyFocusIn));
+    runBestEffort(() => partyStrip.removeEventListener?.('focusout', onPartyFocusOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('wheel', onPartyWheel));
+    runBestEffort(() => targetBtn.removeEventListener?.('click', onTargetClick));
+    runBestEffort(() => skillInspectBtn.removeEventListener?.('click', onSkillInspectClick));
+    runBestEffort(() => pactBtn.removeEventListener?.('click', onPactClick));
+    runBestEffort(() => fleeBtn.removeEventListener?.('click', onFleeClick));
+    runBestEffort(() => coachDismissBtn.removeEventListener?.('click', onCoachDismissClick));
+    runBestEffort(() =>
+      relicToastDismissBtn.removeEventListener?.('click', onRelicToastDismissClick),
+    );
+    runBestEffort(() => relicList.removeEventListener?.('click', onRelicClick));
+    runBestEffort(() => relicList.removeEventListener?.('mouseover', onRelicPointerOver));
+    runBestEffort(() => relicList.removeEventListener?.('scroll', onRelicListScroll));
+    runBestEffort(() => synergyStrip.removeEventListener?.('click', onSynergyClick));
+    runBestEffort(() => synergyStrip.removeEventListener?.('mouseover', onSynergyPointerOver));
+    runBestEffort(() => synergyStrip.removeEventListener?.('focusin', onSynergyFocusIn));
+    runBestEffort(() => synergyStrip.removeEventListener?.('scroll', onSynergyStripScroll));
+    runBestEffort(() => relicDownsideBadge.removeEventListener?.('click', onDownsideClick));
+    runBestEffort(() =>
+      relicDownsideBadge.removeEventListener?.('mouseover', onDownsidePointerOver),
+    );
+    runBestEffort(() => relicDownsideBadge.removeEventListener?.('focusin', onDownsideFocusIn));
+    runBestEffort(() => relicPanel.removeEventListener?.('mouseout', onRelicPanelPointerOut));
+    runBestEffort(() => relicList.removeEventListener?.('focusin', onRelicFocusIn));
+    runBestEffort(() => relicPanel.removeEventListener?.('focusout', onRelicPanelFocusOut));
+    runBestEffort(() => {
+      if (wroteDatasetMotion && container.dataset) {
+        delete container.dataset.ncMotion;
+      }
+    });
     clearRelicList();
     lastRelicSynergySignature = '';
-    synergyStrip.hidden = true;
-    setElementClass(synergyStrip, 'nc-synergy-strip--dense', false);
-    setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
-    synergyStrip.replaceChildren();
+    runBestEffort(() => {
+      synergyStrip.hidden = true;
+      setElementClass(synergyStrip, 'nc-synergy-strip--dense', false);
+      setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
+    });
+    clearChildrenSafe(synergyStrip);
     synergyButtonByTag.clear();
     currentActiveSynergies = [];
     currentActiveDownsides = [];
     lastRelicDownsideKey = 'hidden';
-    relicDownsideBadge.hidden = true;
-    popDownsideLedgerList.replaceChildren();
-    popDownsideLedgerList.hidden = true;
-    setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
-    setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
-    setElementClass(relicPanel, 'nc-relic-panel--has-synergies', false);
+    runBestEffort(() => {
+      relicDownsideBadge.hidden = true;
+    });
+    clearChildrenSafe(popDownsideLedgerList);
+    runBestEffort(() => {
+      popDownsideLedgerList.hidden = true;
+    });
+    runBestEffort(() => {
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
+    });
+    runBestEffort(() => {
+      setElementClass(relicPanel, 'nc-relic-panel--has-synergies', false);
+    });
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
@@ -8394,17 +8611,25 @@ export function mountHud(
     lastMeasuredRelicScrollH = 0;
     lastMeasuredSynergyOverflowOrigin = null;
     lastRelicListWasUnmeasured = false;
-    setElementClass(relicList, 'nc-relic-list--overflow', false);
-    relicOverflowCue.hidden = true;
-    relicOverflowCue.textContent = '';
-    relicOverflowCue.title = '';
-    relicOverflowCue.removeAttribute('aria-label');
+    runBestEffort(() => {
+      setElementClass(relicList, 'nc-relic-list--overflow', false);
+    });
+    runBestEffort(() => {
+      relicOverflowCue.hidden = true;
+      relicOverflowCue.textContent = '';
+      relicOverflowCue.title = '';
+      relicOverflowCue.removeAttribute?.('aria-label');
+    });
     lastTopBarKey = '';
     lastAudioMixerKey = '';
     lastAudioMuted = false;
     mixerOpen = false;
-    mixerPopover.hidden = true;
-    setElementClass(root, 'nc-hud--mixer-open', false);
+    runBestEffort(() => {
+      mixerPopover.hidden = true;
+    });
+    runBestEffort(() => {
+      setElementClass(root, 'nc-hud--mixer-open', false);
+    });
     lastTopBarTurn = Number.NaN;
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
@@ -8439,8 +8664,8 @@ export function mountHud(
     lastSkillSlotKeys.fill('');
     lastTargetBtnKey = 'hidden';
     lastBattleActionsDense = false;
-    applyBattleCadenceLocked(false);
-    applyBattleEntranceSkipHint(false);
+    runBestEffort(() => applyBattleCadenceLocked(false));
+    runBestEffort(() => applyBattleEntranceSkipHint(false));
     lastPactBtnKey = '';
     lastFleeBtnKey = '';
     lastBattleActionHintKey = 'hidden';
@@ -8468,9 +8693,9 @@ export function mountHud(
       releaseCanvas(canvas);
     }
     for (const slot of partySlots) {
-      clearPartySlotActiveMatchupBadge(slot);
-      clearPartySlotSwitchBadge(slot);
-      clearPartySlotEotBadge(slot);
+      runBestEffort(() => clearPartySlotActiveMatchupBadge(slot));
+      runBestEffort(() => clearPartySlotSwitchBadge(slot));
+      runBestEffort(() => clearPartySlotEotBadge(slot));
       releaseCanvas(slot.portraitCanvas);
       releaseCanvas(slot.elementCanvas);
       releaseCanvas(slot.clanCanvas);
@@ -8478,10 +8703,10 @@ export function mountHud(
       releaseCanvas(slot.weaknessCanvas);
       releaseCanvas(slot.chargeCanvas);
     }
-    closeSkillPopover();
-    closePartyAffixPopover();
-    relicToastLayer.remove();
-    root.remove();
+    runBestEffort(() => closeSkillPopover());
+    runBestEffort(() => closePartyAffixPopover());
+    removeElementSafe(relicToastLayer);
+    removeElementSafe(root);
   }
 
   function closeMixer(): void {

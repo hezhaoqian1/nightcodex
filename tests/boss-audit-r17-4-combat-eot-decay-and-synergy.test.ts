@@ -452,17 +452,15 @@ describe('R17 #4 [P2] Enemy EOT transient status decay runs AFTER runBossPostAct
     expect(getStatusStacks(bossAfter, STATUS_CHARGE_LOCK)).toBe(0);
   });
 
-  it('decays charge_lock and non-interrupt vulnerable applied to boss[0] during add[1] EOT while protecting interrupt backlash vulnerable (with deterministic stateHash)', () => {
+  it('preserves fresh charge_lock/vulnerable applied to boss[0] during add[1] EOT ([R23-1] single-pass parity) and decays them when add[0] precedes boss[1] (with deterministic stateHash)', () => {
     const content = withExtraSkills([
       TEST_GUARD_SELF,
       TEST_ENEMY_EOT_PIERCE,
       TEST_PLAYER_ON_HIT_LOCK_AND_VULN,
     ]);
-    // enemies[0] = charging boss (no EOT passive), enemies[1] = add with on_turn_end pierce passive.
-    // During add[1] EOT, player on_hit applies charge_lock=1 + vulnerable=1 to enemy_all (including boss[0]).
-    // After runBossPostAction interrupts boss (+2 backlash vuln -> 3 total, 2 protected), post-action decay MUST:
-    //   - decay boss charge_lock 1 -> 0 (fails under old pre-loop decay where boss[0] already decayed before add[1] ran!)
-    //   - decay boss unprotected vulnerable 3 -> 2 (preserving the 2 interrupt stacks, NOT leaving stale 3!)
+    // Case A: enemies = [boss[0], add[1]]. boss[0] already ran its own EOT decay at i=0;
+    // during add[1] EOT, player on_hit applies charge_lock=1 + vulnerable=1 to enemy_all and interrupts boss (+2 protected vuln).
+    // Per [R23-1] single-pass parity with non-boss EOT, boss[0] keeps fresh charge_lock=1 and vulnerable=3, while add[1] decays to 0/0.
     const boss = makeUnit({
       uid: 'boss_kiln_add_eot_order',
       speciesId: 'ember_kiln',
@@ -527,10 +525,25 @@ describe('R17 #4 [P2] Enemy EOT transient status decay runs AFTER runBossPostAct
 
     const bossAfter = runA.battle!.enemies.find((e) => e.uid === boss.uid)!;
     const addAfter = runA.battle!.enemies.find((e) => e.uid === add.uid)!;
-    expect(getStatusStacks(bossAfter, STATUS_CHARGE_LOCK)).toBe(0);
-    expect(getStatusStacks(bossAfter, STATUS_VULNERABLE)).toBe(2);
+    expect(getStatusStacks(bossAfter, STATUS_CHARGE_LOCK)).toBe(1);
+    expect(getStatusStacks(bossAfter, STATUS_VULNERABLE)).toBe(3);
     expect(getStatusStacks(addAfter, STATUS_CHARGE_LOCK)).toBe(0);
     expect(getStatusStacks(addAfter, STATUS_VULNERABLE)).toBe(0);
+
+    // Case B: enemies = [add[0], boss[1]]. add[0] EOT triggers player on_hit -> interrupts boss[1] (+2 protected vuln)
+    // BEFORE boss[1]'s i=1 EOT decay runs -> boss[1] decays charge_lock 1->0 and unprotected vulnerable 3->2 (protecting 2).
+    const startNonFirst = makeBattleRunState({
+      partyMembers: [player],
+      enemies: [{ ...add, row: 'front' }, { ...boss, row: 'back' }],
+      bossState,
+      content,
+    });
+    const runNF = step(startNonFirst, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, content);
+    expect(runNF.battle).not.toBeNull();
+    expect(runNF.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(true);
+    const bossAfterNF = runNF.battle!.enemies.find((e) => e.uid === boss.uid)!;
+    expect(getStatusStacks(bossAfterNF, STATUS_CHARGE_LOCK)).toBe(0);
+    expect(getStatusStacks(bossAfterNF, STATUS_VULNERABLE)).toBe(2);
   });
 
   it('control: runs decay BEFORE advanceBossTurnEnd so boss EOT corrode death still collapses living add to vulnerable=2 and shield=0', () => {

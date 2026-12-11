@@ -369,6 +369,7 @@ const SEED_PREFIX_COURTYARD_CORRIDOR = hashVisualSeed('floor:f1:corridor:');
 const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
 const SEED_PREFIX_STELE_CORRIDOR = hashVisualSeed('floor:f2:corridor:');
 const SEED_PREFIX_SEAL_COURT_CORRIDOR = hashVisualSeed('floor:f3:corridor:');
+const SEED_PREFIX_SEAL_COURT_PLINTH = hashVisualSeed('floor:f3:plinth:');
 const SEED_PREFIX_AQUEDUCT_CORRIDOR = hashVisualSeed('floor:f4:corridor:');
 const SEED_PREFIX_AQUEDUCT_VALVE = hashVisualSeed('floor:f4:valve:');
 const SEED_PREFIX_BELL_RING = hashVisualSeed('bell_ring:');
@@ -2700,13 +2701,353 @@ function drawSealCourtCorridor(
   }
 }
 
+function traceSealCourtChamferRect(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  ch: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x0 + ch, y0);
+  ctx.lineTo(x1 - ch, y0);
+  ctx.lineTo(x1, y0 + ch);
+  ctx.lineTo(x1, y1 - ch);
+  ctx.lineTo(x1 - ch, y1);
+  ctx.lineTo(x0 + ch, y1);
+  ctx.lineTo(x0, y1 - ch);
+  ctx.lineTo(x0, y0 + ch);
+  closeSubpathOrLineTo(ctx, x0 + ch, y0);
+}
+
+/**
+ * Draws a sparse parity-gated recessed antique-bronze ceremonial anchor inside a 3F room tile.
+ * Pure stroke-only geometry (zero extra fillRect/strokeRect/path fill ops, zero new WITH_ALPHA_CACHE keys,
+ * zero heap allocations, worst-case composited L <= 0.0210 <= 0.022 and WCAG AA + Machado CVD >= 4.72:1):
+ * - Variant 0 (`下凹古铜方印石座`): Recessed basalt square well, 4 inlaid notched bronze corner clasps,
+ *   lower-right recessed catchlight bevels, centered double-frame carved ancient seal core & 4 diagonal bronze rivets.
+ * - Variant 1 (`阴刻镇碑仪轨铭砖`): Chamfered rectangular basalt stone seat with recessed lower-right bevel,
+ *   flanking vertical antique-bronze ceremonial flutes, and centered carved twin-column seal inscription grid.
+ */
+function drawSealCourtPlinthAnchor(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+  mortarW: number,
+  variant: 0 | 1,
+): void {
+  const cx = x + size * 0.5;
+  const cy = y + size * 0.5;
+  const inset = size * 0.16;
+  const bracketLW = Math.max(0.85, 1.0 * scale);
+  const outerBound = inset + Math.max(mortarW * 0.5, bracketLW * 0.5);
+  const rimLW = Math.max(0.45, 1.0 * scale);
+  const bevLW = Math.max(0.42, 0.8 * scale);
+
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  const prevFillStyle = ctx.fillStyle;
+  try {
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+
+    if (variant === 0) {
+    // Variant A: Recessed Bronze Seal-Plinth (下凹古铜方印石座).
+    const wellPad = Math.max(size * 0.22, outerBound + rimLW * 0.5 + Math.max(0.28, 0.55 * scale));
+    const wellX0 = x + wellPad;
+    const wellY0 = y + wellPad;
+    const wellS = size - wellPad * 2;
+    const claspLW = Math.max(0.45, 1.05 * scale);
+    const claspPad = wellPad + Math.max(size * 0.032, (rimLW + claspLW) * 0.5 + 0.24);
+    const cX0 = x + claspPad;
+    const cY0 = y + claspPad;
+    const cX1 = x + size - claspPad;
+    const cY1 = y + size - claspPad;
+    const cSpan = size - claspPad * 2;
+    const arm = cSpan * 0.22;
+    const step = Math.min(size * 0.022, arm * 0.42);
+
+    // 1. Opaque deep basalt recessed well bed (solid wallShadowInk -> L = 0.00409, zero extra rgba keys).
+    ctx.strokeStyle = p.wallShadowInk;
+    ctx.lineWidth = wellS;
+    ctx.beginPath();
+    ctx.moveTo(wellX0, cy);
+    ctx.lineTo(wellX0 + wellS, cy);
+    ctx.stroke();
+
+    // 2. Crisp incised basalt square well rim groove (solid crackInk -> L = 0.00334).
+    ctx.strokeStyle = p.crackInk;
+    ctx.lineWidth = rimLW;
+    ctx.beginPath();
+    traceRectPath(ctx, wellX0, wellY0, wellS, wellS);
+    ctx.stroke();
+
+    // 3. Four inlaid notched antique-bronze corner clasps strictly inside the recessed well (accentMid@0.22).
+    ctx.strokeStyle = withAlpha(p.accentMid, 0.22);
+    ctx.lineWidth = claspLW;
+    ctx.beginPath();
+    // Top-left stepped bronze clasp
+    ctx.moveTo(cX0, cY0 + arm);
+    ctx.lineTo(cX0, cY0 + step);
+    ctx.lineTo(cX0 + step, cY0 + step);
+    ctx.lineTo(cX0 + step, cY0);
+    ctx.lineTo(cX0 + arm, cY0);
+    // Top-right stepped bronze clasp
+    ctx.moveTo(cX1 - arm, cY0);
+    ctx.lineTo(cX1 - step, cY0);
+    ctx.lineTo(cX1 - step, cY0 + step);
+    ctx.lineTo(cX1, cY0 + step);
+    ctx.lineTo(cX1, cY0 + arm);
+    // Bottom-right stepped bronze clasp
+    ctx.moveTo(cX1, cY1 - arm);
+    ctx.lineTo(cX1, cY1 - step);
+    ctx.lineTo(cX1 - step, cY1 - step);
+    ctx.lineTo(cX1 - step, cY1);
+    ctx.lineTo(cX1 - arm, cY1);
+    // Bottom-left stepped bronze clasp
+    ctx.moveTo(cX0 + arm, cY1);
+    ctx.lineTo(cX0 + step, cY1);
+    ctx.lineTo(cX0 + step, cY1 - step);
+    ctx.lineTo(cX0, cY1 - step);
+    ctx.lineTo(cX0, cY1 - arm);
+    ctx.stroke();
+
+    // 4. Lower-right recessed basalt wall catchlights centered strictly in the open clasp gaps (wallTrimSubtle@0.28).
+    const bevGap = Math.max(0.32, (claspLW + bevLW) * 0.5 + 0.28);
+    if (cSpan - (arm + bevGap) * 2 > 0.25) {
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+      ctx.lineWidth = bevLW;
+      ctx.beginPath();
+      ctx.moveTo(cX0 + arm + bevGap, cY1);
+      ctx.lineTo(cX1 - arm - bevGap, cY1);
+      ctx.moveTo(cX1, cY0 + arm + bevGap);
+      ctx.lineTo(cX1, cY1 - arm - bevGap);
+      ctx.stroke();
+    }
+
+    // 5. Centered double-frame carved ancient seal core & 4 diagonal bronze rivets (strictly gated at size >= 16).
+    if (size >= 16) {
+      const coreOuterLW = Math.max(0.42, 0.9 * scale);
+      const coreInnerLW = Math.max(0.42, 0.85 * scale);
+      const outerCoreR = size * 0.128;
+      const innerCoreR = size * 0.062;
+
+      // Subtle proud dark-basalt seal stamp block (floorWash@0.18 over wallShadowInk -> L = 0.00508).
+      ctx.strokeStyle = withAlpha(p.floorWash, 0.18);
+      ctx.lineWidth = outerCoreR * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - outerCoreR, cy);
+      ctx.lineTo(cx + outerCoreR, cy);
+      ctx.stroke();
+
+      // Outer aged-bronze seal core frame (accentDark@0.40 over core face -> L = 0.01536).
+      ctx.strokeStyle = withAlpha(p.accentDark, 0.4);
+      ctx.lineWidth = coreOuterLW;
+      ctx.beginPath();
+      traceRectPath(ctx, cx - outerCoreR, cy - outerCoreR, outerCoreR * 2, outerCoreR * 2);
+      ctx.stroke();
+
+      // Inner antique-bronze seal core frame (accentMid@0.22 over core face -> L = 0.02100 <= 0.022).
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.22);
+      ctx.lineWidth = coreInnerLW;
+      ctx.beginPath();
+      traceRectPath(ctx, cx - innerCoreR, cy - innerCoreR, innerCoreR * 2, innerCoreR * 2);
+      ctx.stroke();
+
+      // Four tiny antique-bronze rivets in the 4 diagonal corners clearing both clasps & outer seal core.
+      const claspNotchInner = claspPad + step + claspLW * 0.5;
+      const coreOuterEdge = size * 0.5 - outerCoreR - coreOuterLW * 0.5;
+      const rivetOff = (claspNotchInner + coreOuterEdge) * 0.5;
+      const rivetR = Math.min(Math.max(0.26, size * 0.017), (coreOuterEdge - claspNotchInner) * 0.3);
+      const rx0 = x + rivetOff;
+      const rx1 = x + size - rivetOff;
+      const ry0 = y + rivetOff;
+      const ry1 = y + size - rivetOff;
+
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.22);
+      ctx.lineWidth = rivetR * 2;
+      ctx.beginPath();
+      ctx.moveTo(rx0 - rivetR, ry0);
+      ctx.lineTo(rx0 + rivetR, ry0);
+      ctx.moveTo(rx1 - rivetR, ry0);
+      ctx.lineTo(rx1 + rivetR, ry0);
+      ctx.moveTo(rx0 - rivetR, ry1);
+      ctx.lineTo(rx0 + rivetR, ry1);
+      ctx.moveTo(rx1 - rivetR, ry1);
+      ctx.lineTo(rx1 + rivetR, ry1);
+      ctx.stroke();
+
+      // Crisp incised central seal cross-bar inside the inner bronze core (size >= 24).
+      if (size >= 24) {
+        const barLW = Math.max(0.42, 0.78 * scale);
+        const barArm = innerCoreR * 0.42;
+        ctx.strokeStyle = p.crackInk;
+        ctx.lineWidth = barLW;
+        ctx.beginPath();
+        ctx.moveTo(cx - barArm, cy);
+        ctx.lineTo(cx + barArm, cy);
+        ctx.moveTo(cx, cy - barArm);
+        ctx.lineTo(cx, cy + barArm);
+        ctx.stroke();
+      }
+    }
+    return;
+  }
+
+  // Variant B: Carved Ceremonial Seal-Tablet (阴刻镇碑仪轨铭砖) — landscape chamfered basalt seat,
+  // twin flanking vertical antique-bronze ceremonial flutes, and centered carved twin-column seal grid.
+  const padX = Math.max(size * 0.21, outerBound + rimLW * 0.5 + Math.max(0.28, 0.55 * scale));
+  const padY = Math.max(size * 0.255, padX + size * 0.042);
+  const tx0 = x + padX;
+  const tx1 = x + size - padX;
+  const ty0 = y + padY;
+  const ty1 = y + size - padY;
+  const tabW = size - padX * 2;
+  const tabH = size - padY * 2;
+  const ch = Math.min(tabW, tabH) * 0.19;
+
+  // 1. Opaque chamfered basalt recessed seat bed (2 orthogonal bands + 4 batched 45-degree chamfer-aligned
+  //    diagonal fill strokes for 100% solid zero-hole, zero-protrusion coverage of the 8-vertex octagon).
+  const diagHalf = ch * 0.25;
+  ctx.strokeStyle = p.wallShadowInk;
+  ctx.lineWidth = tabH - ch * 2;
+  ctx.beginPath();
+  ctx.moveTo(tx0, cy);
+  ctx.lineTo(tx1, cy);
+  ctx.stroke();
+
+  ctx.lineWidth = tabW - ch * 2;
+  ctx.beginPath();
+  ctx.moveTo(cx, ty0);
+  ctx.lineTo(cx, ty1);
+  ctx.stroke();
+
+  ctx.lineWidth = ch * Math.SQRT1_2;
+  ctx.beginPath();
+  // Top-left 45-degree chamfer fill
+  ctx.moveTo(tx0 + diagHalf, ty0 + ch + diagHalf);
+  ctx.lineTo(tx0 + ch + diagHalf, ty0 + diagHalf);
+  // Top-right 45-degree chamfer fill
+  ctx.moveTo(tx1 - ch - diagHalf, ty0 + diagHalf);
+  ctx.lineTo(tx1 - diagHalf, ty0 + ch + diagHalf);
+  // Bottom-right 45-degree chamfer fill
+  ctx.moveTo(tx1 - diagHalf, ty1 - ch - diagHalf);
+  ctx.lineTo(tx1 - ch - diagHalf, ty1 - diagHalf);
+  // Bottom-left 45-degree chamfer fill
+  ctx.moveTo(tx0 + ch + diagHalf, ty1 - diagHalf);
+  ctx.lineTo(tx0 + diagHalf, ty1 - ch - diagHalf);
+  ctx.stroke();
+
+  // 2. Crisp incised 8-vertex chamfered rectangular basalt tablet perimeter (solid crackInk).
+  ctx.strokeStyle = p.crackInk;
+  ctx.lineWidth = rimLW;
+  traceSealCourtChamferRect(ctx, tx0, ty0, tx1, ty1, ch);
+  ctx.stroke();
+
+  // 3. Lower-right recessed basalt seat catchlight bevel strictly inside the chamfered rim (wallTrimSubtle@0.28).
+  const bBevInset = Math.max(size * 0.028, (rimLW + bevLW) * 0.5 + 0.24);
+  const bBevCh = ch + bBevInset * 0.41421356;
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+  ctx.lineWidth = bevLW;
+  ctx.beginPath();
+  ctx.moveTo(tx1 - bBevInset, ty0 + bBevCh);
+  ctx.lineTo(tx1 - bBevInset, ty1 - bBevCh);
+  ctx.lineTo(tx1 - bBevCh, ty1 - bBevInset);
+  ctx.lineTo(tx0 + bBevCh, ty1 - bBevInset);
+  ctx.stroke();
+
+  // 4. Flanking twin vertical antique-bronze ceremonial groove flutes (accentMid@0.22 over wallShadowInk).
+  const fluteLW = Math.max(0.45, 1.0 * scale);
+  const fluteInsetX = bBevInset + (bevLW + fluteLW) * 0.5 + Math.max(0.24, size * 0.022);
+  const fluteL = tx0 + fluteInsetX;
+  const fluteR = tx1 - fluteInsetX;
+  const fluteYPad = Math.max(
+    ch,
+    bBevInset + (bevLW + fluteLW) * 0.5 + 0.24,
+    bBevInset + bBevCh + ((bevLW + fluteLW) * 0.5 + 0.26) * Math.SQRT2 - fluteInsetX,
+  );
+  const fluteSpanY = tabH - fluteYPad * 2;
+  const fluteY0 = ty0 + fluteYPad;
+  const fluteY1 = ty1 - fluteYPad;
+  if (fluteSpanY > 0.4) {
+    ctx.strokeStyle = withAlpha(p.accentMid, 0.22);
+    ctx.lineWidth = fluteLW;
+    ctx.beginPath();
+    ctx.moveTo(fluteL, fluteY0);
+    ctx.lineTo(fluteL, fluteY1);
+    ctx.moveTo(fluteR, fluteY0);
+    ctx.lineTo(fluteR, fluteY1);
+    ctx.stroke();
+  }
+
+  // 5. Centered carved twin-column ceremonial seal inscription register (strictly gated at size >= 16).
+  if (size >= 16) {
+    const gridLW = Math.max(0.42, 0.85 * scale);
+    const gridPadX = (fluteLW + gridLW) * 0.5 + Math.max(0.28, size * 0.032);
+    const gridPadY = bBevInset + (bevLW + gridLW) * 0.5 + Math.max(0.28, size * 0.03);
+    const gridW = tabW - (fluteInsetX + gridPadX) * 2;
+    const gridH = tabH - gridPadY * 2;
+    const gX0 = fluteL + gridPadX;
+    const gX1 = fluteR - gridPadX;
+    const gY0 = ty0 + gridPadY;
+    const gY1 = ty1 - gridPadY;
+    if (gridW > 1.2 && gridH > 1.2) {
+      const gHeadY = gY0 + gridH * 0.34;
+      ctx.strokeStyle = withAlpha(p.accentDark, 0.4);
+      ctx.lineWidth = gridLW;
+      ctx.beginPath();
+      traceRectPath(ctx, gX0, gY0, gridW, gridH);
+      ctx.moveTo(cx, gY0);
+      ctx.lineTo(cx, gY1);
+      ctx.moveTo(gX0, gHeadY);
+      ctx.lineTo(gX1, gHeadY);
+      ctx.stroke();
+
+      // Twin carved vertical seal inscription column ticks inside the lower bays (size >= 24).
+      if (size >= 24) {
+        const colLW = Math.max(0.42, 0.78 * scale);
+        const colL = (gX0 + cx) * 0.5;
+        const colR = (cx + gX1) * 0.5;
+        const colPadY = (gridLW + colLW) * 0.5 + Math.max(0.32, size * 0.025);
+        const colY0 = gHeadY + colPadY;
+        const colY1 = gY1 - colPadY;
+        const colSpanY = gridH * 0.66 - colPadY * 2;
+        if (colSpanY > 0.4) {
+          ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+          ctx.lineWidth = colLW;
+          ctx.beginPath();
+          ctx.moveTo(colL, colY0);
+          ctx.lineTo(colL, colY1);
+          ctx.moveTo(colR, colY0);
+          ctx.lineTo(colR, colY1);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+  } finally {
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
+    ctx.fillStyle = prevFillStyle;
+  }
+}
+
 /**
  * 3F · 镇碑古庭 (Warden's Seal Court — Mid Boss Floor):
  * - Rooms (`corridorAxis === 'none'`): Solemn concentric basalt-umber seal-grid flagstones with
- *   restrained checkerboard bronze corner brackets, deterministic stepped Eastern seal-stamp
- *   cartouche borders, ancient incised center seal glyphs / collared antique-bronze boss studs,
- *   weathered outer-margin basalt hairline cracks, and quiet patina flecks (keeping warm accents
- *   strictly <= 10% and worst-case luminance L <= 0.015).
+ *   restrained checkerboard bronze corner brackets, sparse parity-gated (~26%, zero cardinal adjacency)
+ *   recessed antique-bronze seal-plinth & carved ceremonial seal-tablet architectural anchors,
+ *   deterministic stepped Eastern seal-stamp cartouche borders, ancient incised center seal glyphs /
+ *   collared antique-bronze boss studs, weathered outer-margin basalt hairline cracks, and quiet
+ *   patina flecks (keeping warm accents strictly <= 10% and worst-case luminance L <= 0.022).
  * - Corridors (`horizontal` | `vertical`): Ceremonial bronze processional causeway with flanking
  *   recessed channels (with staggered curbstone cross-joints and quiet patina flecks), continuous
  *   bronze-bordered rails and double-grooved central ritual track, three deterministic per-tile
@@ -2738,6 +3079,21 @@ function drawSealCourtFloor(
   }
 
   const checker = (gridX + gridY) & 1;
+
+  // Sparse parity-gated recessed antique-bronze room anchor (~26%, zero cardinal adjacency),
+  // derived from an independent zero-allocation hash so plain-stone nextTileRng() streams stay untouched.
+  let plinthVariant: -1 | 0 | 1 = -1;
+  if (checker === 0) {
+    let plinthHash =
+      (hashGridSeed(SEED_PREFIX_SEAL_COURT_PLINTH, 'floor:f3:plinth:', gridX, gridY) + 0x6d2b79f5) >>> 0;
+    plinthHash = Math.imul(plinthHash ^ (plinthHash >>> 15), 1 | plinthHash);
+    plinthHash = (plinthHash + Math.imul(plinthHash ^ (plinthHash >>> 7), 61 | plinthHash)) ^ plinthHash;
+    plinthHash = (plinthHash ^ (plinthHash >>> 14)) >>> 0;
+    if ((plinthHash & 0xff) < 136) {
+      plinthVariant = ((plinthHash >>> 8) & 1) === 0 ? 0 : 1;
+    }
+  }
+
   const wash = checker === 0 ? 0.34 : pickWashAlpha() * 0.5;
   const cartoucheRoll = nextTileRng();
   const cartoucheVariant = nextTileRng();
@@ -2763,12 +3119,15 @@ function drawSealCourtFloor(
   ctx.fillStyle = withAlpha(p.floorWash, innerWash);
   ctx.fillRect(innerX, innerY, innerS, innerS);
 
-  // Subtle charred basalt-umber inner bevel inside the concentric seal frame.
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
-  ctx.lineWidth = Math.max(0.75, 0.85 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
-  drawSlabBevel(ctx, innerX, innerY, innerS, innerS, mortarW * 0.8);
+
+  // Subtle charred basalt-umber inner bevel inside plain concentric seal frames (replaced by recessed well on active anchors).
+  if (plinthVariant === -1 || size < 12) {
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.lineWidth = Math.max(0.75, 0.85 * scale);
+    drawSlabBevel(ctx, innerX, innerY, innerS, innerS, mortarW * 0.8);
+  }
 
   // Clean outer border mortar + concentric square groove (no cluttered diagonal X seams).
   const halfMortar = mortarW * 0.5;
@@ -2781,6 +3140,32 @@ function drawSealCourtFloor(
   ctx.lineTo(x + halfMortar, y + size);
   traceRectPath(ctx, innerX, innerY, innerS, innerS);
   ctx.stroke();
+
+  if (plinthVariant !== -1) {
+    // Restrained antique bronze ritual corner brackets on alternating checkerboard ceremony stones.
+    const tick = size * 0.1;
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+    ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+    ctx.beginPath();
+    ctx.moveTo(innerX + tick, innerY);
+    ctx.lineTo(innerX, innerY);
+    ctx.lineTo(innerX, innerY + tick);
+    ctx.moveTo(innerX + innerS - tick, innerY);
+    ctx.lineTo(innerX + innerS, innerY);
+    ctx.lineTo(innerX + innerS, innerY + tick);
+    ctx.moveTo(innerX + tick, innerY + innerS);
+    ctx.lineTo(innerX, innerY + innerS);
+    ctx.lineTo(innerX, innerY + innerS - tick);
+    ctx.moveTo(innerX + innerS - tick, innerY + innerS);
+    ctx.lineTo(innerX + innerS, innerY + innerS);
+    ctx.lineTo(innerX + innerS, innerY + innerS - tick);
+    ctx.stroke();
+
+    if (size >= 12) {
+      drawSealCourtPlinthAnchor(ctx, p, x, y, size, scale, mortarW, plinthVariant);
+    }
+    return;
+  }
 
   // 1. Stepped Eastern seal-stamp cartouche frame variation (~42% of room stones, strictly axis-aligned).
   if (size >= 12 && cartoucheRoll < 0.42) {

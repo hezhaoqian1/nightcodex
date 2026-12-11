@@ -866,6 +866,9 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       scene.runState = cycleState;
       scene.selectedTargetIndex = 0;
       scene.hasManualTargetSelection = false;
+      scene.cycleBattleTarget(); // [R105-Play-1] echo_eave front+back: 1st Tab locks front 0
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       scene.cycleBattleTarget(); // living=[0,2]: 0 -> 2
       expect(scene.selectedTargetIndex).toBe(2);
       expect(scene.hasManualTargetSelection).toBe(true);

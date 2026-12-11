@@ -6277,6 +6277,9 @@ export class NightcodexAudio {
   }
 
   private restoreStaticSfxFilterAtLruHead(evictedKey: string, evictedFilter: BiquadFilterNode): void {
+    if (this.staticSfxFilters.has(evictedKey)) {
+      return;
+    }
     const existingEntries = Array.from(this.staticSfxFilters.entries());
     this.staticSfxFilters.clear();
     this.staticSfxFilters.set(evictedKey, evictedFilter);
@@ -6587,6 +6590,9 @@ export class NightcodexAudio {
     this.staticFilterTxDepth += 1;
     try {
       build(sources, nodes);
+      if (this.disposed) {
+        throw new Error('NightcodexAudio disposed during voice construction');
+      }
       const voice = this.trackVoice(sources, nodes, isAmbience, startSec);
       const borrowed0 = this.getPendingBorrowedStaticFilter0();
       const borrowed1 = this.getPendingBorrowedStaticFilter1();
@@ -6735,12 +6741,16 @@ export class NightcodexAudio {
                 this.staticSfxFilterMruKey = null;
               }
               safeDisconnect(entry.filter);
-              if (
-                entry.evictedKey !== undefined &&
-                entry.evictedFilter !== undefined &&
-                !this.disposed
-              ) {
-                this.restoreStaticSfxFilterAtLruHead(entry.evictedKey, entry.evictedFilter);
+              if (entry.evictedKey !== undefined && entry.evictedFilter !== undefined) {
+                if (
+                  !this.disposed &&
+                  !this.staticSfxFilters.has(entry.evictedKey) &&
+                  this.staticSfxFilters.size < NightcodexAudio.MAX_STATIC_SFX_FILTERS
+                ) {
+                  this.restoreStaticSfxFilterAtLruHead(entry.evictedKey, entry.evictedFilter);
+                } else if (this.staticSfxFilters.get(entry.evictedKey) !== entry.evictedFilter) {
+                  safeDisconnect(entry.evictedFilter);
+                }
               }
             }
           } else if (

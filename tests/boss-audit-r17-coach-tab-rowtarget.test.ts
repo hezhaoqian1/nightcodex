@@ -588,8 +588,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
       expect(hintAuto).not.toBeNull();
       expect(hintAuto!.stepTag).toBe('蓄力打断');
       expect(hintAuto!.highlightAction).toBeNull();
-      expect(hintAuto!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
-      expect(hintAuto!.text).not.toContain('先按 [Tab] 锁定镇守');
+      expect(hintAuto!.text).toContain('先按 [Tab] 锁定镇守');
+      expect(hintAuto!.text).not.toContain('连按 [Tab]');
       expect(hintAuto!.text).toContain('[J]');
       expect(hintAuto!.text).toContain('暗渠喷浊');
       assertCleanCoachCopy(`${hintAuto!.stepTag} ${hintAuto!.text}`, 'LinkB active spout auto');
@@ -689,8 +689,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
       expect(hint).not.toBeNull();
       expect(hint!.stepTag).toBe('蓄力打断');
       expect(hint!.highlightAction).toBeNull();
-      expect(hint!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
-      expect(hint!.text).not.toContain('先按 [Tab] 锁定镇守');
+      expect(hint!.text).toContain('先按 [Tab] 锁定镇守');
+      expect(hint!.text).not.toContain('连按 [Tab]');
       expect(hint!.text).toContain('[J]');
       expect(hint!.text).toContain('暗渠喷浊');
       assertCleanCoachCopy(`${hint!.stepTag} ${hint!.text}`, 'LinkB active shield-pressure spout');
@@ -722,8 +722,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
       expect(hintJadeTab).not.toBeNull();
       expect(hintJadeTab!.stepTag).toBe('蓄力打断');
       expect(hintJadeTab!.highlightAction).toBeNull();
-      expect(hintJadeTab!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
-      expect(hintJadeTab!.text).not.toContain('先按 [Tab] 锁定镇守');
+      expect(hintJadeTab!.text).toContain('先按 [Tab] 锁定镇守');
+      expect(hintJadeTab!.text).not.toContain('连按 [Tab]');
       expect(hintJadeTab!.text).toContain('[J]');
       expect(hintJadeTab!.text).toContain('青竹截脉');
       assertCleanCoachCopy(`${hintJadeTab!.stepTag} ${hintJadeTab!.text}`, 'LinkB active uni_jade_bolt Tab');
@@ -790,8 +790,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
       );
       expect(hintWispTab).not.toBeNull();
       expect(hintWispTab!.highlightAction).toBeNull();
-      expect(hintWispTab!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
-      expect(hintWispTab!.text).not.toContain('先按 [Tab] 锁定镇守');
+      expect(hintWispTab!.text).toContain('先按 [Tab] 锁定镇守');
+      expect(hintWispTab!.text).not.toContain('连按 [Tab]');
       expect(hintWispTab!.text).toContain('寒磷掠影');
       assertCleanCoachCopy(`${hintWispTab!.stepTag} ${hintWispTab!.text}`, 'LinkB active ember_wisp Tab');
       generatedCopies.push({ label: 'LinkB-Active-EmberWisp-Tab', text: hintWispTab!.text });
@@ -854,8 +854,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
       expect(hintBenchBack!.highlightAction).toBeNull();
       expect(hintBenchBack!.text).toContain('[2]');
       expect(hintBenchBack!.text).toContain('淤蚀兽');
-      expect(hintBenchBack!.text).toContain('后点击镇守或连按 [Tab] 切回镇守');
-      expect(hintBenchBack!.text).not.toContain('后按 [Tab] 锁镇守');
+      expect(hintBenchBack!.text).toContain('后按 [Tab] 锁定镇守');
+      expect(hintBenchBack!.text).not.toContain('连按 [Tab]');
       expect(hintBenchBack!.text).toContain('暗渠喷浊');
       assertCleanCoachCopy(`${hintBenchBack!.stepTag} ${hintBenchBack!.text}`, 'LinkB bench spout Tab');
       generatedCopies.push({ label: 'LinkB-Bench-Spout-Tab', text: hintBenchBack!.text });
@@ -986,8 +986,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
       expect(hintBenchJade!.highlightAction).toBeNull();
       expect(hintBenchJade!.text).toContain('[2]');
       expect(hintBenchJade!.text).toContain('玉印兽');
-      expect(hintBenchJade!.text).toContain('后点击镇守或连按 [Tab] 切回镇守');
-      expect(hintBenchJade!.text).not.toContain('后按 [Tab] 锁镇守');
+      expect(hintBenchJade!.text).toContain('后按 [Tab] 锁定镇守');
+      expect(hintBenchJade!.text).not.toContain('连按 [Tab]');
       expect(hintBenchJade!.text).toContain('青竹截脉');
       assertCleanCoachCopy(`${hintBenchJade!.stepTag} ${hintBenchJade!.text}`, 'LinkB bench uni_jade_bolt Tab');
       generatedCopies.push({ label: 'LinkB-Bench-JadeBolt-Tab', text: hintBenchJade!.text });
@@ -1067,8 +1067,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
       expect(hintBenchWeak!.highlightAction).toBeNull();
       expect(hintBenchWeak!.text).toContain('[2]');
       expect(hintBenchWeak!.text).toContain('磷烬兽');
-      expect(hintBenchWeak!.text).toContain('后点击镇守或连按 [Tab] 切回镇守');
-      expect(hintBenchWeak!.text).not.toContain('后按 [Tab] 锁镇守');
+      expect(hintBenchWeak!.text).toContain('后按 [Tab] 锁定镇守');
+      expect(hintBenchWeak!.text).not.toContain('连按 [Tab]');
       expect(hintBenchWeak!.text).toContain('寒磷掠影');
       assertCleanCoachCopy(`${hintBenchWeak!.stepTag} ${hintBenchWeak!.text}`, 'LinkB bench ember_wisp Tab');
       generatedCopies.push({ label: 'LinkB-Bench-EmberWisp-Tab', text: hintBenchWeak!.text });
@@ -1142,7 +1142,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
         const h1 = resolveBossBattleTacticalHint(entry.scenario.state, vmAuto, CONTENT_PACK, false);
         expect(h1, `${entry.label} step 1`).not.toBeNull();
         expect(h1!.highlightAction).toBeNull();
-        expect(h1!.text).toContain('点击镇守或连按 [Tab] 切回镇守');
+        expect(h1!.text).toContain('先按 [Tab] 锁定镇守');
+        expect(h1!.text).not.toContain('连按 [Tab]');
         expect(h1!.text).toContain(entry.skillName);
         assertCleanCoachCopy(`${h1!.stepTag} ${h1!.text}`, `${entry.label} step 1`);
 
@@ -1289,7 +1290,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
         );
         expect(hintReadyAuto, `${mode.label} bossEcho=2 auto`).not.toBeNull();
         expect(hintReadyAuto!.highlightAction).toBeNull();
-        expect(hintReadyAuto!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
+        expect(hintReadyAuto!.text).toContain('先按 [Tab] 锁定镇守');
+        expect(hintReadyAuto!.text).not.toContain('连按 [Tab]');
         expect(hintReadyAuto!.text).toContain('断弦绝响');
         assertCleanCoachCopy(
           `${hintReadyAuto!.stepTag} ${hintReadyAuto!.text}`,
@@ -1320,7 +1322,8 @@ describe('R16 #2 [P1] Commit 17: Boss Coach [Tab] Cross-Row Target Guidance (row
         );
         expect(hintBossOnlyAuto, `${mode.label} bossEcho=2 addEcho=0 auto`).not.toBeNull();
         expect(hintBossOnlyAuto!.highlightAction).toBeNull();
-        expect(hintBossOnlyAuto!.text).toContain('先点击镇守或连按 [Tab] 切回镇守');
+        expect(hintBossOnlyAuto!.text).toContain('先按 [Tab] 锁定镇守');
+        expect(hintBossOnlyAuto!.text).not.toContain('连按 [Tab]');
         expect(hintBossOnlyAuto!.text).toContain('断弦绝响');
 
         const vmLockedBoss = projectRunStateToViewModel(readyBossOnlyCase.state, {

@@ -442,10 +442,17 @@ describe('Track H: Smooth Non-Swallowed [Tab]/[Q] During Battle Entrance `arrive
         const tickBefore = scene.runState!.tick;
         const foe1Name = scene.currentVm.battle!.foes[1]!.name;
 
-        // ONE keypress during `arrive`: skips entrance AND immediately shifts target 0 -> 1
+        // ONE keypress during `arrive`: skips entrance AND immediately forwards cycleBattleTarget:
+        // for echo_eave (`rowTarget='back'`) facing front+back foes, 1st press locks front foe 0 ([R105-Play-1]),
+        // and 2nd press shifts target 0 -> 1 with 0 turns consumed!
         scene.onKeyDown(makeKey(keyCode));
 
         expect(scene.battleEntrance.isActive()).toBe(false);
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+        expect(scene.runState!.tick).toBe(tickBefore);
+
+        scene.onKeyDown(makeKey(keyCode));
         expect(scene.selectedTargetIndex).toBe(1);
         expect(scene.hasManualTargetSelection).toBe(true);
         expect(scene.currentVm.battle?.selectedTargetName).toBe(foe1Name);
@@ -1613,7 +1620,8 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
       expect(scene.battleEntrance.isActive()).toBe(false);
       expect(scene.selectedTargetIndex).toBe(0);
 
-      // 2. Re-enter and click targetBtn during `arrive` -> skips entrance AND cycles target 0 -> 1!
+      // 2. Re-enter and click targetBtn during `arrive` -> skips entrance AND forwards cycleBattleTarget
+      //    (for echo_eave front+back, 1st click locks 0, 2nd click shifts 0 -> 1)!
       scene.runState = preState;
       scene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
       scene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));
@@ -1624,6 +1632,9 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
       expect(scene.battleEntrance.getSnapshot().phase).toBe('arrive');
       targetBtn!.dispatch('click');
       expect(scene.battleEntrance.isActive()).toBe(false);
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      targetBtn!.dispatch('click');
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.hasManualTargetSelection).toBe(true);
 
