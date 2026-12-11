@@ -124,10 +124,14 @@ import {
   type MetaChronicleSummary,
 } from '../save/chronicle';
 import {
+  clearRunReplayLog,
   createReplayRecorder,
   decodeReplayCode,
   encodeReplayCode,
+  loadRunReplayLog,
   replayRun,
+  resumeReplayRecorderFromLog,
+  saveRunReplayLog,
   type ReplayLogV1,
   type ReplayRecorder,
   type ReplayVerificationResult,
@@ -184,6 +188,7 @@ import {
 } from '../save/browserModes';
 import {
   createRun,
+  stateHash,
   step,
   type AltarChoice,
   type AltarNode,
@@ -6735,8 +6740,6 @@ export class ExploreScene extends Phaser.Scene {
       this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
 
       if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
-        this.replayRecorder = null;
-        this.replayUnavailableReason = 'resumed_mid_run';
         if (runRes.status === 'ok' && runRes.data.preRunBaseline !== undefined) {
           this.preRunBestFloor = runRes.data.preRunBaseline.bestFloor;
           this.preRunUnlockedRelicIds = [...runRes.data.preRunBaseline.unlockedRelicIds];
@@ -6745,6 +6748,7 @@ export class ExploreScene extends Phaser.Scene {
           this.preRunUnboundStarterIds = [];
         }
         this.runState = bootPlan.resumedState;
+        this.hydrateReplayRecorderForResumedRun(bootStorage, this.runState);
         this.activeBattleEncounterId = this.runState.battle?.encounterId ?? null;
         this.hasSavedProgress = true;
         const resumedHealed =
@@ -6873,6 +6877,7 @@ export class ExploreScene extends Phaser.Scene {
               preRunBaseline: this.getRunPreRunBaseline(),
             });
             if (runWrite.ok) {
+              this.syncPersistedReplayForCurrentRun(bootStorage, this.runState);
               this.hasSavedProgress = true;
             } else {
               this.runWriteFailed = true;
@@ -9023,6 +9028,74 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private hydrateReplayRecorderForResumedRun(
+    storage: StorageLike | null | undefined,
+    state: RunState,
+  ): void {
+    this.replayRecorder = null;
+    this.replayUnavailableReason = 'resumed_mid_run';
+    if (this.isPreview === true || this.isIsolatedBootMode === true || storage == null) {
+      return;
+    }
+    let expectedFinalStateHash: string;
+    try {
+      expectedFinalStateHash = stateHash(state);
+    } catch {
+      return;
+    }
+    const loaded = loadRunReplayLog(storage, {
+      content: CONTENT_PACK,
+      expectedFinalStateHash,
+      cleanupOnError: this.persistRun === true,
+    });
+    if (loaded.status !== 'ok') {
+      return;
+    }
+    try {
+      this.replayRecorder = resumeReplayRecorderFromLog(loaded.log, state, {
+        content: CONTENT_PACK,
+        now: () => Date.now(),
+      });
+      this.replayUnavailableReason = null;
+    } catch {
+      this.replayRecorder = null;
+      this.replayUnavailableReason = 'resumed_mid_run';
+      if (this.persistRun === true) {
+        clearRunReplayLog(storage);
+      }
+    }
+  }
+
+  private syncPersistedReplayForCurrentRun(
+    storage: StorageLike | null | undefined,
+    state: RunState,
+  ): void {
+    if (
+      this.isPreview === true ||
+      this.isIsolatedBootMode === true ||
+      this.persistRun !== true ||
+      storage == null
+    ) {
+      return;
+    }
+    if (state.phase === 'victory' || state.phase === 'gameover') {
+      return;
+    }
+    if (this.replayRecorder == null || this.replayRecorder.getCurrentState() !== state) {
+      clearRunReplayLog(storage);
+      return;
+    }
+    try {
+      const log = this.replayRecorder.finalize();
+      const write = saveRunReplayLog(log, storage);
+      if (!write.ok) {
+        clearRunReplayLog(storage);
+      }
+    } catch {
+      clearRunReplayLog(storage);
+    }
+  }
+
   private recordReplayTransitionAfterStep(
     prevState: RunState,
     input: Input,
@@ -9155,10 +9228,12 @@ export class ExploreScene extends Phaser.Scene {
       !this.openBaseCampOnCreate
     ) {
       this.cancelPendingRunSave();
-      const write = saveRunState(state, this.resolveActiveSlotStorage(), undefined, {
+      const activeStorage = this.resolveActiveSlotStorage();
+      const write = saveRunState(state, activeStorage, undefined, {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (write.ok) {
+        this.syncPersistedReplayForCurrentRun(activeStorage, state);
         this.autosaveController?.reset();
         this.runSaveDirty = false;
         this.runWriteFailed = false;
@@ -9386,8 +9461,6 @@ export class ExploreScene extends Phaser.Scene {
     this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
 
     if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
-      this.replayRecorder = null;
-      this.replayUnavailableReason = 'resumed_mid_run';
       if (runRes.status === 'ok' && runRes.data.preRunBaseline !== undefined) {
         this.preRunBestFloor = runRes.data.preRunBaseline.bestFloor;
         this.preRunUnlockedRelicIds = [...runRes.data.preRunBaseline.unlockedRelicIds];
@@ -9396,6 +9469,7 @@ export class ExploreScene extends Phaser.Scene {
         this.preRunUnboundStarterIds = [];
       }
       this.runState = bootPlan.resumedState;
+      this.hydrateReplayRecorderForResumedRun(slotStorage, this.runState);
       this.activeBattleEncounterId = this.runState.battle?.encounterId ?? null;
       this.hasSavedProgress = true;
       this.baseCampOpen = false;
@@ -9526,6 +9600,7 @@ export class ExploreScene extends Phaser.Scene {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
           if (runWrite.ok) {
+            this.syncPersistedReplayForCurrentRun(slotStorage, this.runState);
             this.hasSavedProgress = true;
           } else {
             this.runWriteFailed = true;
@@ -9691,6 +9766,9 @@ export class ExploreScene extends Phaser.Scene {
       return false;
     }
     this.runWriteFailed = false;
+    if (this.persistRun === true && this.isPreview !== true && this.isIsolatedBootMode !== true) {
+      clearRunReplayLog(this.resolveActiveSlotStorage());
+    }
     return true;
   }
 
@@ -9758,9 +9836,13 @@ export class ExploreScene extends Phaser.Scene {
           !this.isBaseCampBlocking() &&
           this.openBaseCampOnCreate !== true,
         persistRun: (state, trigger) => {
-          const write = saveRunState(state, this.resolveActiveSlotStorage(), undefined, {
+          const slotStorage = this.resolveActiveSlotStorage();
+          const write = saveRunState(state, slotStorage, undefined, {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
+          if (write.ok) {
+            this.syncPersistedReplayForCurrentRun(slotStorage, state);
+          }
           this.handleControllerRunWriteOutcome(write.ok, trigger);
           return write.ok;
         },
@@ -9862,10 +9944,12 @@ export class ExploreScene extends Phaser.Scene {
         }
         return;
       }
-      const write = saveRunState(state, this.resolveActiveSlotStorage(), undefined, {
+      const slotStorage = this.resolveActiveSlotStorage();
+      const write = saveRunState(state, slotStorage, undefined, {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (write.ok) {
+        this.syncPersistedReplayForCurrentRun(slotStorage, state);
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
         this.runWriteFailed = false;
@@ -10014,6 +10098,7 @@ export class ExploreScene extends Phaser.Scene {
           preRunBaseline: this.getRunPreRunBaseline(),
         });
         if (write.ok) {
+          this.syncPersistedReplayForCurrentRun(slotStorage, state);
           this.hasSavedProgress = true;
           this.runSaveDirty = false;
           this.runWriteFailed = false;
@@ -10057,7 +10142,11 @@ export class ExploreScene extends Phaser.Scene {
 
   private tryClearRunSave(): boolean {
     const storage = this.resolveActiveSlotStorage();
-    return clearRunSaveWithStatus(storage);
+    const cleared = clearRunSaveWithStatus(storage);
+    if (cleared && this.isPreview !== true && this.isIsolatedBootMode !== true) {
+      clearRunReplayLog(storage);
+    }
+    return cleared;
   }
 
   private flushSaveManually(): void {
@@ -11207,10 +11296,12 @@ export class ExploreScene extends Phaser.Scene {
     this.prewarmFloorAssets();
 
     if (this.persistRun) {
-      const runWrite = saveRunState(freshRun, this.resolveActiveSlotStorage(), undefined, {
+      const slotStorage = this.resolveActiveSlotStorage();
+      const runWrite = saveRunState(freshRun, slotStorage, undefined, {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (runWrite.ok) {
+        this.syncPersistedReplayForCurrentRun(slotStorage, freshRun);
         this.hasSavedProgress = true;
         this.runWriteFailed = false;
         anyLaunchWriteSucceeded = true;

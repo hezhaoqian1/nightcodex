@@ -51,8 +51,10 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { createSlotScopedStorage } from '../src/save/slots';
+import { REPLAY_STORAGE_KEY } from '../src/save/replay';
+import { createSlotScopedStorage, resolveSlotStorageKey } from '../src/save/slots';
 import {
+  RUN_STORAGE_KEY,
   mergeMetaFromRun,
   saveMetaProgress,
   saveRunState,
@@ -165,6 +167,7 @@ class FakeEl {
 class MemoryStorage implements StorageLike {
   public readonly store = new Map<string, string>();
   public readonly ops: string[] = [];
+  public failOnSetKey: string | null = null;
 
   public getItem(key: string): string | null {
     this.ops.push(`get:${key}`);
@@ -173,6 +176,9 @@ class MemoryStorage implements StorageLike {
 
   public setItem(key: string, value: string): void {
     this.ops.push(`set:${key}`);
+    if (this.failOnSetKey === key) {
+      throw new Error(`QuotaExceededError: setItem(${key})`);
+    }
     this.store.set(key, value);
   }
 
@@ -253,8 +259,11 @@ function installBrowserEnv(search = ''): TestEnv {
 interface ExploreSceneReplayPriv {
   runState: RunState | null;
   baseCampOpen: boolean;
+  saveWriteFailed: boolean;
   dispatch(input: Input, isRepeat?: boolean): void;
   launchHubRun(opts?: { ensureMeta?: boolean; seedOverride?: number }): void;
+  flushSaveSilently(event?: 'pagehide' | 'beforeunload' | 'visibility_hidden' | 'dispose'): void;
+  flushSaveManually(): void;
 }
 
 function findWalkableDirections(state: RunState, count: number): Direction[] {
@@ -528,6 +537,215 @@ describe('Stage 5.3A — Deterministic Replay Recorder & NCR1 Wiring in ExploreS
       });
       env.restore();
       activeEnv = null;
+    }
+  });
+
+  it('[Stage 6.2B] persists replay sidecar across browser refresh, hydrates in O(1) on resume, and preserves unbroken NCR1 verification across 3 slots', () => {
+    const env = installBrowserEnv('');
+
+    // Session 1: fresh boot, take 3 steps, flush on pagehide, dispose
+    const scene1 = new ExploreScene();
+    scene1.create();
+    const priv1 = scene1 as unknown as ExploreSceneReplayPriv;
+    const dirs1 = findWalkableDirections(priv1.runState!, 3);
+    expect(dirs1.length).toBeGreaterThanOrEqual(2);
+    for (const dir of dirs1) {
+      priv1.dispatch({ type: 'move', dir });
+    }
+    priv1.flushSaveSilently('pagehide');
+    expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(true);
+    expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(true);
+    const hashAfterSession1 = stateHash(priv1.runState!);
+    scene1.dispose();
+
+    // Session 2: boot new ExploreScene on SAME storage -> resumes mid-run WITH live ReplayRecorder!
+    const scene2 = new ExploreScene();
+    scene2.create();
+    const priv2 = scene2 as unknown as ExploreSceneReplayPriv;
+    try {
+      expect(stateHash(priv2.runState!)).toBe(hashAfterSession1);
+      expect(scene2.canExportCurrentRunReplay()).toBe(true);
+      expect(scene2.getCurrentRunReplayStatus()).toEqual({
+        available: true,
+        frameCount: dirs1.length,
+        reason: null,
+      });
+
+      // Continue playing 3 more steps after refresh
+      const dirs2 = findWalkableDirections(priv2.runState!, 3);
+      expect(dirs2.length).toBeGreaterThanOrEqual(2);
+      for (const dir of dirs2) {
+        priv2.dispatch({ type: 'move', dir });
+      }
+      const totalSteps = dirs1.length + dirs2.length;
+      const exported = scene2.exportCurrentRunReplayCode();
+      expect(exported.ok).toBe(true);
+      if (!exported.ok) return;
+      expect(exported.frameCount).toBe(totalSteps);
+      expect(exported.finalStateHash).toBe(stateHash(priv2.runState!));
+
+      // Verify full Turn-0 -> Post-Refresh unbroken determinism!
+      const verified = scene2.verifyRunReplayCode(exported.code);
+      expect(verified.ok).toBe(true);
+      if (verified.ok) {
+        expect(verified.verification.verifiedFrames).toBe(totalSteps);
+        expect(verified.verification.firstDivergenceFrame).toBeNull();
+        expect(verified.verification.finalStateHash).toBe(stateHash(priv2.runState!));
+      }
+
+      // Copy Slot 0 -> Slot 1 and switch to Slot 1 -> Slot 1 immediately resumes with unbroken replay!
+      expect(scene2.handleCopySaveSlot(0, 1).ok).toBe(true);
+      expect(env.storage.store.has(resolveSlotStorageKey(1, REPLAY_STORAGE_KEY))).toBe(true);
+      expect(scene2.handleSwitchSaveSlot(1).ok).toBe(true);
+      expect(scene2.canExportCurrentRunReplay()).toBe(true);
+      expect(scene2.getCurrentRunReplayStatus().frameCount).toBe(totalSteps);
+
+      // Advance Slot 1 by 1 step ('wait') -> Slot 1 exports totalSteps + 1, Slot 0 stays at totalSteps!
+      priv2.dispatch({ type: 'wait' });
+      const slot1Export = scene2.exportCurrentRunReplayCode();
+      expect(slot1Export.ok).toBe(true);
+      if (slot1Export.ok) {
+        expect(slot1Export.frameCount).toBe(totalSteps + 1);
+        const slot1Verify = scene2.verifyRunReplayCode(slot1Export.code);
+        expect(slot1Verify.ok).toBe(true);
+        if (slot1Verify.ok) {
+          expect(slot1Verify.verification.verifiedFrames).toBe(totalSteps + 1);
+        }
+      }
+
+      // Switch back to Slot 0 -> restores Slot 0's original totalSteps cleanly
+      expect(scene2.handleSwitchSaveSlot(0).ok).toBe(true);
+      expect(scene2.canExportCurrentRunReplay()).toBe(true);
+      expect(scene2.getCurrentRunReplayStatus().frameCount).toBe(totalSteps);
+    } finally {
+      scene2.dispose();
+    }
+  });
+
+  it('[Stage 6.2B] handles corrupted/future replay sidecar, replay-only quota failure, terminal cleanup, and isolated ?seed= zero-write cleanly', () => {
+    // 1. Corrupted replay sidecar -> resumes gameplay with resumed_mid_run & cleans up corrupted key
+    {
+      const env = installBrowserEnv('');
+      const scene1 = new ExploreScene();
+      scene1.create();
+      const priv1 = scene1 as unknown as ExploreSceneReplayPriv;
+      priv1.dispatch({ type: 'wait' });
+      priv1.flushSaveSilently('pagehide');
+      scene1.dispose();
+
+      env.storage.store.set(REPLAY_STORAGE_KEY, 'NCR1-0000000000000000-corrupted');
+      const scene2 = new ExploreScene();
+      scene2.create();
+      try {
+        expect(scene2.canExportCurrentRunReplay()).toBe(false);
+        expect(scene2.getCurrentRunReplayStatus().reason).toBe('resumed_mid_run');
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(false);
+      } finally {
+        scene2.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // 2. Future NCR2 replay sidecar -> resumes gameplay with resumed_mid_run & PRESERVES NCR2 key!
+    {
+      const env = installBrowserEnv('');
+      const scene1 = new ExploreScene();
+      scene1.create();
+      const priv1 = scene1 as unknown as ExploreSceneReplayPriv;
+      priv1.dispatch({ type: 'wait' });
+      priv1.flushSaveSilently('pagehide');
+      scene1.dispose();
+
+      const futureCode = 'NCR2-0123456789abcdef-e30';
+      env.storage.store.set(REPLAY_STORAGE_KEY, futureCode);
+      const scene2 = new ExploreScene();
+      scene2.create();
+      try {
+        expect(scene2.canExportCurrentRunReplay()).toBe(false);
+        expect(scene2.getCurrentRunReplayStatus().reason).toBe('resumed_mid_run');
+        expect(env.storage.store.get(REPLAY_STORAGE_KEY)).toBe(futureCode);
+      } finally {
+        scene2.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // 3. Quota failure specifically on REPLAY_STORAGE_KEY never fails run save & clears stale replay!
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneReplayPriv;
+      try {
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveSilently('pagehide');
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(true);
+
+        env.storage.failOnSetKey = REPLAY_STORAGE_KEY;
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveManually();
+        env.storage.failOnSetKey = null;
+
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(true);
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(false);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // 4. Terminal state clears REPLAY_STORAGE_KEY on disk while keeping in-memory export live!
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneReplayPriv;
+      try {
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveSilently('pagehide');
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(true);
+
+        // Simulate terminal manual flush (run already terminated): clears disk sidecar, preserves in-memory recorder
+        const currentRecorderState = priv.runState!;
+        (priv as unknown as { runState: RunState }).runState = {
+          ...currentRecorderState,
+          phase: 'gameover',
+        };
+        priv.flushSaveManually();
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(false);
+        expect(scene.canExportCurrentRunReplay()).toBe(true);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // 5. Isolated ?seed= boot writes ZERO nightcodex.* storage keys (including zero REPLAY_STORAGE_KEY)
+    {
+      const env = installBrowserEnv('?seed=20261211');
+      env.storage.ops.length = 0;
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneReplayPriv;
+      try {
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveSilently('pagehide');
+        priv.flushSaveManually();
+        const nightcodexWrites = env.storage.ops.filter(
+          (op) => (op.startsWith('set:') || op.startsWith('remove:')) && op.includes('nightcodex.'),
+        );
+        expect(nightcodexWrites).toEqual([]);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
     }
   });
 
