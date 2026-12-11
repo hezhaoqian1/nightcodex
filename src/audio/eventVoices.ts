@@ -416,6 +416,25 @@ function createStaticOutputFilter(
   return filter;
 }
 
+function createResourceStaticOutputFilter(
+  resources: ProceduralVoiceResources,
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+): BiquadFilterNode {
+  return createStaticOutputFilter(
+    resources.ctx,
+    resources.dest,
+    resources.nodes,
+    resources.getStaticFilter,
+    type,
+    frequencyHz,
+    q,
+    t,
+  );
+}
+
 function rollbackStandaloneVoice(
   sources: readonly AudioScheduledSourceNode[],
   nodes: readonly AudioNode[],
@@ -462,6 +481,8 @@ interface StandaloneNoiseLayerConfig {
   readonly peakGain: number;
 }
 
+const MIN_STANDALONE_NOISE_SEC = 0.001;
+
 /**
  * Schedules a post-envelope filtered noise layer (`BufferSource -> GainNode -> StaticOutputFilter`),
  * ensuring zero direct source-to-cached-static-filter connections and deterministic offset (`0`, zero RNG).
@@ -478,7 +499,7 @@ function scheduleStandaloneNoiseLayer(config: StandaloneNoiseLayerConfig): numbe
 
   const bufDur = config.buffer.duration;
   const duration = Math.min(desiredDur, bufDur);
-  if (duration <= 0) {
+  if (duration < MIN_STANDALONE_NOISE_SEC) {
     return tStart;
   }
 
@@ -765,6 +786,39 @@ function scheduleFilteredNoiseLayer(
   sources.push(source);
   source.buffer = config.buffer;
 
+  const isStaticDirectToDest =
+    config.output === resources.dest &&
+    config.bpMidHz === undefined &&
+    config.bpEndHz === undefined;
+  const safeAtk = Math.min(rawAtk, Math.max(0.001, duration * 0.35));
+  const safeDec = Math.max(0.002, Math.min(rawDec, duration - safeAtk));
+  const envEnd = tStart + safeAtk + safeDec;
+  const safePeak = Math.max(
+    MIN_EXP_GAIN * 2,
+    Number.isFinite(config.peakGain) ? config.peakGain : MIN_EXP_GAIN * 2,
+  );
+
+  if (isStaticDirectToDest) {
+    const staticFilter = createResourceStaticOutputFilter(
+      resources,
+      config.filterType ?? 'bandpass',
+      config.bpStartHz,
+      config.q,
+      tStart,
+    );
+    const gainNode = ctx.createGain();
+    nodes.push(gainNode);
+    gainNode.gain.value = MIN_EXP_GAIN;
+    setParamValue(gainNode.gain, MIN_EXP_GAIN, tStart);
+    linearRampParam(gainNode.gain, safePeak, tStart + safeAtk);
+    expRampParam(gainNode.gain, MIN_EXP_GAIN, envEnd);
+
+    source.connect(gainNode);
+    gainNode.connect(staticFilter);
+    source.start(tStart, offset, duration);
+    return tStart + duration;
+  }
+
   const filter = createTrackedFilter(
     ctx,
     nodes,
@@ -773,9 +827,6 @@ function scheduleFilteredNoiseLayer(
     config.q,
     tStart,
   );
-  const safeAtk = Math.min(rawAtk, Math.max(0.001, duration * 0.35));
-  const safeDec = Math.max(0.002, Math.min(rawDec, duration - safeAtk));
-  const envEnd = tStart + safeAtk + safeDec;
 
   if (
     config.bpMidHz !== undefined &&
@@ -795,10 +846,6 @@ function scheduleFilteredNoiseLayer(
 
   const gainNode = ctx.createGain();
   nodes.push(gainNode);
-  const safePeak = Math.max(
-    MIN_EXP_GAIN * 2,
-    Number.isFinite(config.peakGain) ? config.peakGain : MIN_EXP_GAIN * 2,
-  );
   gainNode.gain.value = MIN_EXP_GAIN;
   setParamValue(gainNode.gain, MIN_EXP_GAIN, tStart);
   linearRampParam(gainNode.gain, safePeak, tStart + safeAtk);
@@ -1654,7 +1701,7 @@ export function buildBlockedThudVoice(
   resources: ProceduralVoiceResources,
   opts?: BlockedThudVoiceOptions,
 ): EventVoiceResult {
-  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const { pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const isRejected = opts?.kind === 'rejected';
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } = resolveCalmEnvelope(
@@ -1664,8 +1711,13 @@ export function buildBlockedThudVoice(
 
   const thudBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
   const lpHz = (isRejected ? 460 : 380) * filterMul;
-  const thudLp = createTrackedFilter(ctx, nodes, 'lowpass', lpHz, isCalm ? 0.75 : 0.88, t);
-  thudLp.connect(dest);
+  const thudLp = createResourceStaticOutputFilter(
+    resources,
+    'lowpass',
+    lpHz,
+    isCalm ? 0.75 : 0.88,
+    t,
+  );
 
   let maxEnd = t;
 
@@ -2257,15 +2309,20 @@ export function buildWaitSettleVoice(
   resources: ProceduralVoiceResources,
   opts?: WaitSettleVoiceOptions,
 ): EventVoiceResult {
-  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const { pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
   const { effGain, filterMul, noiseGainMul, noiseDurMul, atkPad } = resolveCalmEnvelope(
     opts?.reducedStimulus,
     opts?.gainScale,
   );
 
-  const settleLp = createTrackedFilter(ctx, nodes, 'lowpass', 720 * filterMul, 0.75, t);
-  settleLp.connect(dest);
+  const settleLp = createResourceStaticOutputFilter(
+    resources,
+    'lowpass',
+    720 * filterMul,
+    0.75,
+    t,
+  );
 
   let maxEnd = t;
 
@@ -3592,11 +3649,15 @@ export function buildFloorDescendVoice(
 ): EventVoiceResult {
   const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const floorLevel = resolveFloorDescendLevel(opts?.floor);
+  const rawFloor = readOwnOption<unknown>(opts, 'floor');
+  const floorLevel = resolveFloorDescendLevel(typeof rawFloor === 'number' ? rawFloor : undefined);
   const depthStep = floorLevel - 2;
-  const isBossFloor = opts?.isBossFloor === true;
+  const isBossFloor = readOwnOption<unknown>(opts, 'isBossFloor') === true;
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelope(rawReduced, gainScale);
 
   const lpStartHz = (isBossFloor ? 1920 - depthStep * 110 : 2480 - depthStep * 140) * filterMul;
   const lpEndHz = (isBossFloor ? 820 - depthStep * 50 : 1160 - depthStep * 70) * filterMul;
@@ -3732,9 +3793,15 @@ export function buildEliteTrialVoice(
 ): EventVoiceResult {
   const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
   const t = sanitizeTime(resources.startTimeSec);
-  const kind = resolveEliteTrialKind(opts?.kind);
+  const rawKind = readOwnOption<unknown>(opts, 'kind');
+  const kind = resolveEliteTrialKind(
+    typeof rawKind === 'string' ? (rawKind as EliteTrialVoiceKind) : undefined,
+  );
+  const rawReduced = readOwnOption<unknown>(opts, 'reducedStimulus') === true;
+  const rawGainScale = readOwnOption<unknown>(opts, 'gainScale');
+  const gainScale = typeof rawGainScale === 'number' ? rawGainScale : undefined;
   const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
-    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+    resolveCalmEnvelope(rawReduced, gainScale);
 
   let maxEnd = t;
 

@@ -2799,6 +2799,8 @@ export class NightcodexAudio {
           rng: this.rng,
           sources,
           nodes,
+          getStaticFilter: (type, frequencyHz, q, t) =>
+            this.getOrCreateStaticSfxFilter(ctx, voiceDest, type, frequencyHz, q, t, nodes),
         });
       }, false, effectiveSec);
     } catch {
@@ -8656,15 +8658,16 @@ export class NightcodexAudio {
         source.start(t, offset, crunchDur);
       }
 
-      // 2. Muted low stone-slab thump (155Hz -> 72Hz triangle, ~120ms through warm 420Hz LP)
-      const slabLp = ctx.createBiquadFilter();
-      nodes.push(slabLp);
-      slabLp.type = 'lowpass';
-      const slabLpHz = clampFilterHz(ctx, 420 * filterCalmMul);
-      slabLp.frequency.value = slabLpHz;
-      setParamValue(slabLp.frequency, slabLpHz, t);
-      slabLp.Q.value = 0.9;
-      slabLp.connect(dest);
+      // 2. Muted low stone-slab thump (155Hz -> 72Hz triangle, ~120ms through warm 420Hz static LP)
+      const slabLp = this.getOrCreateStaticSfxFilter(
+        ctx,
+        dest,
+        'lowpass',
+        420 * filterCalmMul,
+        0.9,
+        t,
+        nodes,
+      );
 
       const slabOsc = ctx.createOscillator();
       sources.push(slabOsc);

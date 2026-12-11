@@ -2217,6 +2217,130 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       expect(g.connections.size, 'R23-2: every gain must be disconnected after re-entrant dispose').toBe(0);
     }
   });
+
+  it('R108-Play-2: pools static post-envelope eventVoices (blocked-thud, wait-settle) and secret-reveal (slabLp) filters into staticSfxFilters with zero direct-source wiring or param automation', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    const flushEnded = (srcStart: number): void => {
+      for (const s of ctx.sources.slice(srcStart)) {
+        s.triggerEnded();
+      }
+    };
+
+    const warmAndMeasureSteady = (
+      label: string,
+      play: () => boolean,
+      expectedFirstCallFilters: number,
+      expectedSteadyFilters: number,
+    ): void => {
+      let firstDelta = -1;
+      for (let i = 0; i < 2; i += 1) {
+        ctx.advanceTime(0.45);
+        const f0 = ctx.filters.length;
+        const s0 = ctx.sources.length;
+        expect(play(), `${label} warm #${i + 1}`).toBe(true);
+        if (i === 0) {
+          firstDelta = ctx.filters.length - f0;
+        }
+        flushEnded(s0);
+      }
+      expect(firstDelta, `${label} uncached 1st-call filter count`).toBe(expectedFirstCallFilters);
+
+      ctx.advanceTime(0.45);
+      const fSteady = ctx.filters.length;
+      const sSteady = ctx.sources.length;
+      expect(play(), `${label} steady #3`).toBe(true);
+      expect(
+        ctx.filters.length - fSteady,
+        `${label} steady-state new BiquadFilterNode count (1 pooled static filter saved)`,
+      ).toBe(expectedSteadyFilters);
+      flushEnded(sSteady);
+    };
+
+    // Blocked thud (wall): thudLp static -> drops from 2 filters (thudLp + bp) to 1!
+    warmAndMeasureSteady(
+      'blocked-thud(wall)',
+      () => audio.playBlockedThudSfx({ kind: 'wall' }),
+      2,
+      1,
+    );
+    // Blocked thud (rejected): thudLp static -> drops from 3 filters (thudLp + 2x bp) to 2!
+    warmAndMeasureSteady(
+      'blocked-thud(rejected)',
+      () => audio.playBlockedThudSfx({ kind: 'rejected' }),
+      3,
+      2,
+    );
+    // Wait settle: settleLp static -> drops from 2 filters (settleLp + bp) to 1!
+    warmAndMeasureSteady('wait-settle', () => audio.playWaitSettleSfx(), 2, 1);
+    // Secret reveal: slabLp static -> drops from 3 filters (crunchBp + slabLp + shimmerLp) to 2!
+    warmAndMeasureSteady('secret-reveal', () => audio.playSecretRevealSfx(), 3, 2);
+
+    // Swept eventVoices (e.g. shield-gain) MUST keep swept master LP outside staticSfxFilters
+    ctx.advanceTime(0.45);
+    const cachedBeforeShield = internals.staticSfxFilters!.size;
+    for (let i = 0; i < 3; i += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playShieldGainSfx({ element: 'wood' })).toBe(true);
+      flushEnded(s0);
+    }
+    expect(internals.staticSfxFilters!.size).toBe(cachedBeforeShield);
+
+    // Core invariants across all promoted cached filters:
+    // 0 AudioParam automation events, 0 disconnects while live, bounded <= 32, 0 direct source connections
+    const cachedFilters = [
+      ...(internals.staticSfxFilters?.values() ?? []),
+    ] as unknown as TestBiquadFilterNode[];
+    expect(cachedFilters.length).toBeGreaterThanOrEqual(4);
+    expect(cachedFilters.length).toBeLessThanOrEqual(32);
+    const cachedSet = new Set<unknown>(cachedFilters);
+    for (const f of cachedFilters) {
+      expect(f.frequency.events).toHaveLength(0);
+      expect(f.Q.events).toHaveLength(0);
+      expect(f.disconnectCount).toBe(0);
+    }
+    for (const src of ctx.sources) {
+      for (const dst of src.everConnectedTo) {
+        expect(
+          cachedSet.has(dst),
+          `AudioScheduledSourceNode (${src.kind}) must never connect directly to a cached static filter`,
+        ).toBe(false);
+      }
+    }
+
+    // Aggregate allocation savings across 20x each cue (baseline: 20*(2+3+2+3)=200 -> pooled: 20*(1+2+1+2)=120, -40%)
+    const fltBeforeRun = ctx.filters.length;
+    for (let i = 0; i < 20; i += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playBlockedThudSfx({ kind: 'wall' })).toBe(true);
+      flushEnded(s0);
+      ctx.advanceTime(0.45);
+      const s1 = ctx.sources.length;
+      expect(audio.playBlockedThudSfx({ kind: 'rejected' })).toBe(true);
+      flushEnded(s1);
+      ctx.advanceTime(0.45);
+      const s2 = ctx.sources.length;
+      expect(audio.playWaitSettleSfx()).toBe(true);
+      flushEnded(s2);
+      ctx.advanceTime(0.45);
+      const s3 = ctx.sources.length;
+      expect(audio.playSecretRevealSfx()).toBe(true);
+      flushEnded(s3);
+    }
+    expect(ctx.filters.length - fltBeforeRun).toBe(120);
+
+    audio.dispose();
+    expect(internals.staticSfxFilters!.size).toBe(0);
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+  });
 });
 
 // =============================================================================
