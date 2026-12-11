@@ -145,6 +145,7 @@ const OS_REDUCED_STIMULUS_SHAKE_FACTOR = 0.1;
 const IMPACT_FLASH_MIN_INTERVAL_MS = 334;
 const UNIT_HIT_FLASH_SAME_BEAT_MS = 30;
 const MAX_FLASH_TRACK_UNITS = 64;
+const MAX_MERGED_FLASH_SOURCES = 8;
 const MAX_CAMERA_OFFSET_PX = 6;
 const DEFAULT_CODEX_BUTTON_POS: Point2D = Object.freeze({ x: 1060, y: 24 });
 const ZERO_POINT: Point2D = Object.freeze({ x: 0, y: 0 });
@@ -329,6 +330,229 @@ type StageEffectKind =
   | 'level_up'
   | 'boss_intro';
 
+interface MergedFlashSource {
+  readonly id: string | null;
+  readonly x: number;
+  readonly y: number;
+}
+
+interface MergeableFlashSourceHolder {
+  sourceId?: string | null;
+  hasConflictingSources?: boolean;
+  mergedSources?: MergedFlashSource[];
+  sourceX?: number;
+  sourceY?: number;
+}
+
+function recordMergedFlashSource(
+  holder: MergeableFlashSourceHolder,
+  incomingId: string | null,
+  incomingX: number,
+  incomingY: number,
+): void {
+  const prevId = holder.sourceId ?? null;
+  const prevX = holder.sourceX;
+  const prevY = holder.sourceY;
+  const incomingHasPos = Number.isFinite(incomingX) && Number.isFinite(incomingY);
+  const prevHasPos =
+    prevX !== undefined && prevY !== undefined && Number.isFinite(prevX) && Number.isFinite(prevY);
+
+  // Single-caster fast path: zero heap allocation when the same caster merges again
+  if (holder.mergedSources === undefined && holder.hasConflictingSources !== true) {
+    const samePos =
+      prevHasPos &&
+      incomingHasPos &&
+      Math.abs(prevX - incomingX) < 2 &&
+      Math.abs(prevY - incomingY) < 2;
+    if (samePos) {
+      if (prevId === incomingId) {
+        return;
+      }
+      if (prevId === null && incomingId !== null) {
+        holder.sourceId = incomingId;
+        return;
+      }
+      if (prevId !== null && incomingId === null) {
+        return;
+      }
+    } else if (!prevHasPos && !incomingHasPos) {
+      if (prevId === incomingId) {
+        return;
+      }
+      if (prevId === null && incomingId !== null) {
+        holder.sourceId = incomingId;
+        return;
+      }
+      if (prevId !== null && incomingId === null) {
+        return;
+      }
+    } else if (!prevHasPos && incomingHasPos && (prevId === null || prevId === incomingId)) {
+      if (prevId === null && incomingId !== null) {
+        holder.sourceId = incomingId;
+      }
+      holder.sourceX = incomingX;
+      holder.sourceY = incomingY;
+      return;
+    } else if (prevHasPos && !incomingHasPos && (incomingId === null || prevId === incomingId)) {
+      return;
+    }
+  }
+
+  let list = holder.mergedSources;
+  if (list === undefined) {
+    list = [];
+    if (prevHasPos || prevId !== null) {
+      list.push({
+        id: prevId,
+        x: prevHasPos ? prevX : Number.NaN,
+        y: prevHasPos ? prevY : Number.NaN,
+      });
+    }
+    holder.mergedSources = list;
+  }
+
+  if (incomingHasPos || incomingId !== null) {
+    let alreadyPresent = false;
+    for (let k = 0; k < list.length; k++) {
+      const m = list[k]!;
+      const posMatch =
+        incomingHasPos &&
+        Number.isFinite(m.x) &&
+        Number.isFinite(m.y) &&
+        Math.abs(m.x - incomingX) < 2 &&
+        Math.abs(m.y - incomingY) < 2;
+      if (m.id === incomingId && (posMatch || (incomingId !== null && !incomingHasPos))) {
+        alreadyPresent = true;
+        break;
+      }
+      if (m.id === null && incomingId !== null && posMatch) {
+        list[k] = { id: incomingId, x: incomingX, y: incomingY };
+        alreadyPresent = true;
+        break;
+      }
+      if (m.id !== null && incomingId === null && posMatch) {
+        alreadyPresent = true;
+        break;
+      }
+    }
+    if (!alreadyPresent && list.length < MAX_MERGED_FLASH_SOURCES) {
+      list.push({
+        id: incomingId,
+        x: incomingHasPos ? incomingX : Number.NaN,
+        y: incomingHasPos ? incomingY : Number.NaN,
+      });
+    }
+  }
+
+  let distinctId: string | null = null;
+  let hasNullId = false;
+  let conflicting = holder.hasConflictingSources === true;
+  for (let k = 0; k < list.length; k++) {
+    const mid = list[k]!.id;
+    if (mid === null) {
+      hasNullId = true;
+    } else if (distinctId === null) {
+      distinctId = mid;
+    } else if (distinctId !== mid) {
+      conflicting = true;
+    }
+  }
+  if (incomingId !== null && ((distinctId !== null && incomingId !== distinctId) || hasNullId)) {
+    conflicting = true;
+  }
+  if (distinctId !== null && hasNullId) {
+    conflicting = true;
+  }
+
+  if (conflicting) {
+    holder.sourceId = null;
+    holder.hasConflictingSources = true;
+  } else if (distinctId !== null) {
+    holder.sourceId = distinctId;
+  }
+  if (incomingHasPos) {
+    holder.sourceX = incomingX;
+    holder.sourceY = incomingY;
+  }
+}
+
+function hasAnyNonNullMergedSourceId(
+  mergedSources: readonly MergedFlashSource[] | undefined,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  for (let i = 0; i < mergedSources.length; i++) {
+    if (mergedSources[i]!.id !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesMergedSourceId(
+  sourceId: string,
+  mergedSources: readonly MergedFlashSource[] | undefined,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  for (let i = 0; i < mergedSources.length; i++) {
+    const mid = mergedSources[i]!.id;
+    if (mid !== null && mid === sourceId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesMergedSourceExactPos(
+  x: number,
+  y: number,
+  mergedSources: readonly MergedFlashSource[] | undefined,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  for (let i = 0; i < mergedSources.length; i++) {
+    const ms = mergedSources[i]!;
+    if (
+      Number.isFinite(ms.x) &&
+      Number.isFinite(ms.y) &&
+      Math.abs(x - ms.x) < 2 &&
+      Math.abs(y - ms.y) < 2
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesMergedSourceRadius(
+  x: number,
+  y: number,
+  mergedSources: readonly MergedFlashSource[] | undefined,
+  radiusPx: number,
+  useEuclidean: boolean,
+): boolean {
+  if (mergedSources === undefined) {
+    return false;
+  }
+  const r2 = radiusPx * radiusPx;
+  for (let i = 0; i < mergedSources.length; i++) {
+    const ms = mergedSources[i]!;
+    if (!Number.isFinite(ms.x) || !Number.isFinite(ms.y)) {
+      continue;
+    }
+    const dx = x - ms.x;
+    const dy = y - ms.y;
+    if (useEuclidean ? dx * dx + dy * dy <= r2 : Math.abs(dx) <= radiusPx && Math.abs(dy) <= radiusPx) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface StageEffect {
   kind: StageEffectKind;
   ageMs: number;
@@ -351,6 +575,7 @@ interface StageEffect {
   targetId: string | null;
   sourceId?: string | null;
   hasConflictingSources?: boolean;
+  mergedSources?: MergedFlashSource[];
   label: string;
   isHeavy: boolean;
   element?: ElementId | null;
@@ -469,6 +694,8 @@ interface UnitHitFlash {
   x?: number;
   y?: number;
   sourceId?: string | null;
+  hasConflictingSources?: boolean;
+  mergedSources?: MergedFlashSource[];
   sourceX?: number;
   sourceY?: number;
 }
@@ -2149,7 +2376,6 @@ export class BattleVfxDirector {
               ? Math.max(existing.ageMs, effect.ageMs)
               : 0;
           const trackedId = existing.targetId ?? effect.targetId;
-          const trackedSourceId = existing.sourceId ?? effect.sourceId ?? null;
           if (candidateAgeMs > prevAgeMs) {
             const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAgeMs);
             if (
@@ -2184,13 +2410,6 @@ export class BattleVfxDirector {
           if (existing.targetId === null && trackedId !== null) {
             existing.targetId = trackedId;
           }
-          if (
-            existing.hasConflictingSources !== true &&
-            (existing.sourceId === undefined || existing.sourceId === null) &&
-            trackedSourceId !== null
-          ) {
-            existing.sourceId = trackedSourceId;
-          }
           if (candidateAgeMs > prevAgeMs) {
             const prevRawAgeMs =
               existing.rawDelayMs !== undefined ? -existing.rawDelayMs : prevAgeMs;
@@ -2210,6 +2429,10 @@ export class BattleVfxDirector {
               existing.ageMs - prevAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS ||
               existing.ageMs - prevRealAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS
             ) {
+              const mergedSources = existing.mergedSources;
+              const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
+              const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
+              const exHasAnySrcId = exHasSrcId || hasAnyNonNullMergedSourceId(mergedSources);
               for (let j = 0; j < this.stageEffects.length; j++) {
                 const s = this.stageEffects[j];
                 if (
@@ -2229,23 +2452,20 @@ export class BattleVfxDirector {
                 let sNear: boolean;
                 if (s.kind === 'aoe_sweep') {
                   const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
-                  const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
-                  const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
                   const sameSourceId =
                     sHasSrcId &&
                     ((exHasSrcId && s.sourceId === existing.sourceId) ||
-                      (efHasSrcId && s.sourceId === effect.sourceId));
+                      (efHasSrcId && s.sourceId === effect.sourceId) ||
+                      matchesMergedSourceId(s.sourceId!, mergedSources));
                   const sourceIdConflict =
-                    existing.hasConflictingSources !== true &&
-                    sHasSrcId &&
-                    (exHasSrcId || efHasSrcId) &&
-                    !sameSourceId;
+                    sHasSrcId && (exHasAnySrcId || efHasSrcId) && !sameSourceId;
                   const nearSourcePos =
                     !sourceIdConflict &&
                     ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
                       Math.abs(s.sourceY - existing.sourceY) < 2) ||
                       (Math.abs(s.sourceX - effect.sourceX) < 2 &&
-                        Math.abs(s.sourceY - effect.sourceY) < 2));
+                        Math.abs(s.sourceY - effect.sourceY) < 2) ||
+                      matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources));
                   const nearTargetPos =
                     !sourceIdConflict &&
                     ((Math.abs(s.x - existing.x) <= 36 && Math.abs(s.y - existing.y) <= 36) ||
@@ -2254,9 +2474,23 @@ export class BattleVfxDirector {
                         Math.abs(s.spanX - existing.x) <= 36 &&
                         Math.abs(s.spanY - existing.y) <= 36));
                   sNear = sameSourceId || nearSourcePos || nearTargetPos;
+                } else if (s.kind === 'cast_sigil') {
+                  const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+                  const sameSourceId =
+                    sHasSrcId &&
+                    ((exHasSrcId && s.sourceId === existing.sourceId) ||
+                      matchesMergedSourceId(s.sourceId!, mergedSources));
+                  const sourceIdConflict = sHasSrcId && exHasAnySrcId && !sameSourceId;
+                  const sdx = s.sourceX - existing.sourceX;
+                  const sdy = s.sourceY - existing.sourceY;
+                  const nearSourcePos =
+                    !sourceIdConflict &&
+                    (sdx * sdx + sdy * sdy <= 24 * 24 ||
+                      matchesMergedSourceRadius(s.sourceX, s.sourceY, mergedSources, 24, true));
+                  sNear = sameSourceId || nearSourcePos;
                 } else {
-                  const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
-                  const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
+                  const sdx = s.x - existing.x;
+                  const sdy = s.y - existing.y;
                   sNear = sdx * sdx + sdy * sdy <= 24 * 24;
                 }
                 const sRealAgeMs = this.resolveEffectiveStageEffectAgeMs(s);
@@ -2290,6 +2524,8 @@ export class BattleVfxDirector {
                     h.x = effect.x;
                     h.y = effect.y;
                     h.sourceId = effect.sourceId;
+                    h.hasConflictingSources = false;
+                    h.mergedSources = undefined;
                     h.sourceX = effect.sourceX;
                     h.sourceY = effect.sourceY;
                     if (h.ageMs >= 0) {
@@ -2300,6 +2536,7 @@ export class BattleVfxDirector {
               }
               existing.sourceId = effect.sourceId;
               existing.hasConflictingSources = false;
+              existing.mergedSources = undefined;
               existing.sourceX = effect.sourceX;
               existing.sourceY = effect.sourceY;
               if (this.activeParticleCount > 0) {
@@ -2336,32 +2573,22 @@ export class BattleVfxDirector {
                   }
                 }
               }
-            } else if (
-              existing.sourceId !== undefined &&
-              existing.sourceId !== null &&
-              effect.sourceId !== undefined &&
-              effect.sourceId !== null &&
-              existing.sourceId !== effect.sourceId
-            ) {
-              existing.sourceId = null;
-              existing.hasConflictingSources = true;
-              existing.sourceX = effect.sourceX;
-              existing.sourceY = effect.sourceY;
+            } else {
+              recordMergedFlashSource(
+                existing,
+                effect.sourceId ?? null,
+                effect.sourceX,
+                effect.sourceY,
+              );
             }
           } else {
             existing.ageMs = candidateAgeMs;
-            if (
-              existing.sourceId !== undefined &&
-              existing.sourceId !== null &&
-              effect.sourceId !== undefined &&
-              effect.sourceId !== null &&
-              existing.sourceId !== effect.sourceId
-            ) {
-              existing.sourceId = null;
-              existing.hasConflictingSources = true;
-              existing.sourceX = effect.sourceX;
-              existing.sourceY = effect.sourceY;
-            }
+            recordMergedFlashSource(
+              existing,
+              effect.sourceId ?? null,
+              effect.sourceX,
+              effect.sourceY,
+            );
           }
           if (prevAgeMs < 0 && existing.ageMs >= 0) {
             this.recordImpactFlashClock(trackedId, this.elapsedClockMs);
@@ -4746,6 +4973,7 @@ export class BattleVfxDirector {
     isMultiHitFollowUp = false,
     arcCurvature?: number,
     multiHitIndex?: number,
+    sourceId: string | null = null,
   ): void {
     const angle = Math.atan2(dir.y, dir.x);
     const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
@@ -4858,6 +5086,7 @@ export class BattleVfxDirector {
         seedPhase: baseSeedPhase + 2.31,
         bindChancePct: 0,
         targetId,
+        sourceId,
         label: '',
         isHeavy: isUltimate || isCrit,
         element,
@@ -5389,6 +5618,7 @@ export class BattleVfxDirector {
         isMultiHitFollowUp,
         arcCurvature,
         isMultiHit ? multiHitIndex : undefined,
+        event.sourceId,
       );
     }
 
@@ -5793,6 +6023,7 @@ export class BattleVfxDirector {
         isMultiHitFollowUp,
         arcCurvature,
         isMultiHit ? multiHitIndex : undefined,
+        event.sourceId,
       );
     }
 
@@ -7626,7 +7857,10 @@ export class BattleVfxDirector {
     sourceId?: string | null,
     sourceX?: number,
     sourceY?: number,
+    mergedSources?: readonly MergedFlashSource[],
   ): void {
+    const hasSrcId = sourceId !== undefined && sourceId !== null;
+    const hasAnySrcId = hasSrcId || hasAnyNonNullMergedSourceId(mergedSources);
     for (let j = 0; j < this.stageEffects.length; j++) {
       const s = this.stageEffects[j];
       if (
@@ -7645,15 +7879,18 @@ export class BattleVfxDirector {
       let sNear: boolean;
       if (s.kind === 'aoe_sweep') {
         const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
-        const hasSrcId = sourceId !== undefined && sourceId !== null;
-        const sameSourceId = sHasSrcId && hasSrcId && s.sourceId === sourceId;
-        const sourceIdConflict = sHasSrcId && hasSrcId && !sameSourceId;
+        const sameSourceId =
+          sHasSrcId &&
+          ((hasSrcId && s.sourceId === sourceId) ||
+            matchesMergedSourceId(s.sourceId!, mergedSources));
+        const sourceIdConflict = sHasSrcId && hasAnySrcId && !sameSourceId;
         const nearSourcePos =
           !sourceIdConflict &&
-          sourceX !== undefined &&
-          sourceY !== undefined &&
-          Math.abs(s.sourceX - sourceX) < 2 &&
-          Math.abs(s.sourceY - sourceY) < 2;
+          ((sourceX !== undefined &&
+            sourceY !== undefined &&
+            Math.abs(s.sourceX - sourceX) < 2 &&
+            Math.abs(s.sourceY - sourceY) < 2) ||
+            matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources));
         const nearTargetPos =
           !sourceIdConflict &&
           ((Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36) ||
@@ -7663,11 +7900,20 @@ export class BattleVfxDirector {
               Math.abs(s.spanY - y) <= 36));
         sNear = sameSourceId || nearSourcePos || nearTargetPos;
       } else if (s.kind === 'cast_sigil') {
-        sNear =
-          sourceX !== undefined &&
-          sourceY !== undefined &&
-          Math.abs(s.sourceX - sourceX) <= 24 &&
-          Math.abs(s.sourceY - sourceY) <= 24;
+        const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+        const sameSourceId =
+          sHasSrcId &&
+          ((hasSrcId && s.sourceId === sourceId) ||
+            matchesMergedSourceId(s.sourceId!, mergedSources));
+        const sourceIdConflict = sHasSrcId && hasAnySrcId && !sameSourceId;
+        const nearSourcePos =
+          !sourceIdConflict &&
+          ((sourceX !== undefined &&
+            sourceY !== undefined &&
+            Math.abs(s.sourceX - sourceX) <= 24 &&
+            Math.abs(s.sourceY - sourceY) <= 24) ||
+            matchesMergedSourceRadius(s.sourceX, s.sourceY, mergedSources, 24, false));
+        sNear = sameSourceId || nearSourcePos;
       } else {
         sNear = targetId === null && Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36;
       }
@@ -7954,6 +8200,7 @@ export class BattleVfxDirector {
           effect.sourceId,
           effect.sourceX,
           effect.sourceY,
+          effect.mergedSources,
         );
       }
     }
@@ -8008,6 +8255,7 @@ export class BattleVfxDirector {
           fSourceId,
           fSourceX,
           fSourceY,
+          flash.mergedSources,
         );
       }
     }
@@ -8096,6 +8344,8 @@ export class BattleVfxDirector {
           if (x !== undefined) existing.x = x;
           if (y !== undefined) existing.y = y;
           if (sourceId !== undefined) existing.sourceId = sourceId;
+          existing.hasConflictingSources = false;
+          existing.mergedSources = undefined;
           if (sourceX !== undefined) existing.sourceX = sourceX;
           if (sourceY !== undefined) existing.sourceY = sourceY;
           this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
@@ -8110,9 +8360,14 @@ export class BattleVfxDirector {
               existing.syncDelayWithHitstop = syncWithHitstop;
               if (x !== undefined) existing.x = x;
               if (y !== undefined) existing.y = y;
-              if (sourceId !== undefined) existing.sourceId = sourceId;
-              if (sourceX !== undefined) existing.sourceX = sourceX;
-              if (sourceY !== undefined) existing.sourceY = sourceY;
+              if (sourceId !== undefined || (sourceX !== undefined && sourceY !== undefined)) {
+                recordMergedFlashSource(
+                  existing,
+                  sourceId ?? null,
+                  sourceX ?? Number.NaN,
+                  sourceY ?? Number.NaN,
+                );
+              }
             }
           } else {
             existing.ageMs = candidateAge;
@@ -8122,9 +8377,14 @@ export class BattleVfxDirector {
             }
             if (existing.x === undefined && x !== undefined) existing.x = x;
             if (existing.y === undefined && y !== undefined) existing.y = y;
-            if (existing.sourceId === undefined && sourceId !== undefined) existing.sourceId = sourceId;
-            if (existing.sourceX === undefined && sourceX !== undefined) existing.sourceX = sourceX;
-            if (existing.sourceY === undefined && sourceY !== undefined) existing.sourceY = sourceY;
+            if (sourceId !== undefined || (sourceX !== undefined && sourceY !== undefined)) {
+              recordMergedFlashSource(
+                existing,
+                sourceId ?? null,
+                sourceX ?? Number.NaN,
+                sourceY ?? Number.NaN,
+              );
+            }
           }
           existing.durationMs = Math.max(existing.durationMs, durationMs);
           if ((prevAge < 0 || existing.ageMs < prevAge) && existing.ageMs >= 0) {
