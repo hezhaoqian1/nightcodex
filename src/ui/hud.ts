@@ -368,6 +368,65 @@ function safeTrim(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+const HUD_SIG_FIELD = '\u001f';
+const EMPTY_FACTOR_BONUS_KEY = `0${HUD_SIG_FIELD}0`;
+const MAX_BONUS_DETAIL_SCAN = 16;
+const MAX_HUD_PCT = 999;
+const MAX_HUD_HOSTILITY = 9999;
+const MAX_HUD_CLAN_COUNT = 9;
+
+function isPlainHudRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function getOwnHudProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(rec, key) ? rec[key] : undefined;
+}
+
+function sanitizeHudControlChars(raw: string): string {
+  return raw.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+}
+
+function readOwnHudString(rec: Record<string, unknown>, key: string): string {
+  const val = getOwnHudProp(rec, key);
+  return typeof val === 'string' ? sanitizeHudControlChars(val).trim() : '';
+}
+
+function safeBoundedHudInt(value: unknown, min: number, max: number, fallback = min): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const rounded = Math.round(value);
+  if (rounded < min) {
+    return min;
+  }
+  if (rounded > max) {
+    return max;
+  }
+  return rounded === 0 ? 0 : rounded;
+}
+
+function safeBoundedHudSignedInt(value: unknown, min: number, max: number, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const rounded = Math.round(value);
+  if (rounded < min) {
+    return min;
+  }
+  if (rounded > max) {
+    return max;
+  }
+  return rounded === 0 ? 0 : rounded;
+}
+
+function resolveSafeMatchupTone(tone: unknown): 'advantage' | 'disadvantage' | 'neutral' {
+  if (tone === 'advantage' || tone === 'disadvantage' || tone === 'neutral') {
+    return tone;
+  }
+  return 'neutral';
+}
+
 function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
@@ -2743,7 +2802,7 @@ export function mountHud(
   let lastFactorWeakKey = '';
   let lastFactorClanKey = '';
   let lastFactorHostKey = '';
-  let lastFactorBonusKey = '0|0';
+  let lastFactorBonusKey = EMPTY_FACTOR_BONUS_KEY;
   let lastWhisperKey = 'hidden';
   const lastSkillSlotKeys: string[] = ['', '', ''];
   let lastTargetBtnKey = 'hidden';
@@ -2757,7 +2816,10 @@ export function mountHud(
     const limit = Math.min(currentActiveSkills.length, skillSlotRefs.length);
     let count = 0;
     for (let i = 0; i < limit; i += 1) {
-      if (currentActiveSkills[i] != null) {
+      if (
+        Object.prototype.hasOwnProperty.call(currentActiveSkills, i) &&
+        isPlainHudRecord(currentActiveSkills[i])
+      ) {
         count += 1;
       }
     }
@@ -2767,7 +2829,10 @@ export function mountHud(
   function findNextInspectableSkillSlot(afterSlot: number): number | null {
     const limit = Math.min(currentActiveSkills.length, skillSlotRefs.length);
     for (let i = Math.max(0, afterSlot); i < limit; i += 1) {
-      if (currentActiveSkills[i] != null) {
+      if (
+        Object.prototype.hasOwnProperty.call(currentActiveSkills, i) &&
+        isPlainHudRecord(currentActiveSkills[i])
+      ) {
         return i;
       }
     }
@@ -2823,25 +2888,49 @@ export function mountHud(
       closeSkillPopover();
       return;
     }
-    const sk = currentActiveSkills[inspectedSkillSlot];
-    if (!sk) {
+    const rawSk: unknown =
+      inspectedSkillSlot >= 0 &&
+      inspectedSkillSlot < currentActiveSkills.length &&
+      Object.prototype.hasOwnProperty.call(currentActiveSkills, inspectedSkillSlot)
+        ? currentActiveSkills[inspectedSkillSlot]
+        : undefined;
+    if (!isPlainHudRecord(rawSk)) {
       closeSkillPopover();
       return;
     }
+    const sk = rawSk;
     const inspectableCount = countInspectableActiveSkills();
-    const impact = sk.impactPreview;
-    const skillEl = SKILL_ELEMENT_BY_ID.get(sk.id);
+    const rawImpact = getOwnHudProp(sk, 'impactPreview');
+    const impact = isPlainHudRecord(rawImpact) ? rawImpact : null;
+    const skId = readOwnHudString(sk, 'id');
+    const rawKeyHint = readOwnHudString(sk, 'keyHint');
+    const skKeyHint = rawKeyHint.length > 0 ? rawKeyHint : String(inspectedSkillSlot + 1);
+    const rawName = readOwnHudString(sk, 'name');
+    const skName = rawName.length > 0 ? rawName : '秘技';
+    const rawRowTarget = getOwnHudProp(sk, 'rowTarget');
+    const skRowTarget = rawRowTarget === 'front' || rawRowTarget === 'back' ? rawRowTarget : '';
+    const skCostTag = readOwnHudString(sk, 'costTag');
+    const isCastable = getOwnHudProp(sk, 'castable') !== false;
+    const skBlockedReason = readOwnHudString(sk, 'blockedReason');
+    const skDesc = readOwnHudString(sk, 'description');
+
+    const impactTargetSummary = impact !== null ? readOwnHudString(impact, 'targetSummary') : '';
+    const impactMatchupTag = impact !== null ? readOwnHudString(impact, 'matchupTag') : '';
+    const impactMatchupTone =
+      impact !== null ? resolveSafeMatchupTone(getOwnHudProp(impact, 'matchupTone')) : 'neutral';
+    const impactEffectSummary = impact !== null ? readOwnHudString(impact, 'effectSummary') : '';
+
+    const skillEl = skId.length > 0 ? SKILL_ELEMENT_BY_ID.get(skId) : undefined;
     const isCrossEl =
       skillEl !== undefined &&
-      SKILL_IS_OFFENSIVE_BY_ID.get(sk.id) === true &&
+      SKILL_IS_OFFENSIVE_BY_ID.get(skId) === true &&
       currentActiveAllyElement !== null &&
       skillEl !== currentActiveAllyElement;
     const nextPopKey =
-      `${sk.id}|${sk.keyHint}|${sk.name}|${skillEl ?? ''}|${isCrossEl ? 1 : 0}|${currentActiveAllyElement ?? ''}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
-      `${impact?.targetSummary ?? ''}|${impact?.matchupTag ?? ''}|${impact?.matchupTone ?? ''}|${impact?.effectSummary ?? ''}`;
+      `${skId}${HUD_SIG_FIELD}${skKeyHint}${HUD_SIG_FIELD}${skName}${HUD_SIG_FIELD}${skillEl ?? ''}${HUD_SIG_FIELD}${isCrossEl ? 1 : 0}${HUD_SIG_FIELD}${currentActiveAllyElement ?? ''}${HUD_SIG_FIELD}${skRowTarget}${HUD_SIG_FIELD}${skCostTag}${HUD_SIG_FIELD}${isCastable ? 1 : 0}${HUD_SIG_FIELD}${skBlockedReason}${HUD_SIG_FIELD}${skDesc}${HUD_SIG_FIELD}${currentBattleLivingFoeCount >= 2 ? 2 : 1}${HUD_SIG_FIELD}${inspectableCount > 1 ? 1 : 0}${HUD_SIG_FIELD}${impact !== null ? 1 : 0}${HUD_SIG_FIELD}${impactTargetSummary}${HUD_SIG_FIELD}${impactMatchupTag}${HUD_SIG_FIELD}${impactMatchupTone}${HUD_SIG_FIELD}${impactEffectSummary}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
-      skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
+      skillPopTitle.textContent = `[${skKeyHint}] ${skName}`;
       skillPopBadges.replaceChildren();
       if (skillEl !== undefined) {
         const elLabel = ELEMENT_LABELS[skillEl];
@@ -2859,8 +2948,8 @@ export function mountHud(
         }
         skillPopBadges.appendChild(elBadge);
       }
-      const hasCostTag = Boolean(sk.costTag && sk.costTag.trim().length > 0);
-      if (sk.rowTarget === 'back') {
+      const hasCostTag = skCostTag.length > 0;
+      if (skRowTarget === 'back') {
         const backLabel =
           currentBattleLivingFoeCount >= 2
             ? skillEl !== undefined && hasCostTag
@@ -2875,9 +2964,9 @@ export function mountHud(
           ),
         );
       }
-      if (hasCostTag && sk.costTag) {
+      if (hasCostTag) {
         skillPopBadges.appendChild(
-          createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
+          createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', skCostTag),
         );
       }
       if (inspectableCount > 1) {
@@ -2885,14 +2974,10 @@ export function mountHud(
         inspectKeyBadge.title = '按 [I] 切换招式预览，按 [Esc] 关闭';
         skillPopBadges.appendChild(inspectKeyBadge);
       }
-      const isBlockedSkill =
-        sk.castable === false &&
-        sk.blockedReason !== undefined &&
-        sk.blockedReason !== null &&
-        sk.blockedReason.trim().length > 0;
+      const isBlockedSkill = !isCastable && skBlockedReason.length > 0;
       skillPopover.classList.toggle('nc-skill-popover--blocked', isBlockedSkill);
-      if (isBlockedSkill && sk.blockedReason) {
-        const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
+      if (isBlockedSkill) {
+        const statusText = `✕ 当前不可施放：${skBlockedReason}`;
         skillPopStatus.hidden = false;
         skillPopStatus.textContent = statusText;
         skillPopStatus.title = statusText;
@@ -2901,32 +2986,31 @@ export function mountHud(
         skillPopStatus.textContent = '';
         skillPopStatus.title = '';
       }
-      if (impact !== undefined) {
+      if (impact !== null) {
         skillPopover.classList.add('nc-skill-popover--has-impact');
         skillPopImpact.hidden = false;
-        skillPopImpactTarget.textContent = impact.targetSummary;
-        const rawMatchup = impact.matchupTag?.trim() ?? '';
+        skillPopImpactTarget.textContent = impactTargetSummary;
         const impactTextLen =
-          `${impact.targetSummary}${rawMatchup}${impact.effectSummary}`.replace(/\s+/g, '').length;
+          `${impactTargetSummary}${impactMatchupTag}${impactEffectSummary}`.replace(/\s+/g, '').length;
         const impactCompact = impactTextLen <= 26;
         skillPopover.classList.toggle('nc-skill-popover--impact-compact', impactCompact);
-        if (rawMatchup.length > 0) {
+        if (impactMatchupTag.length > 0) {
           const matchupGlyph =
-            impact.matchupTone === 'advantage'
+            impactMatchupTone === 'advantage'
               ? '▲'
-              : impact.matchupTone === 'disadvantage'
+              : impactMatchupTone === 'disadvantage'
                 ? '▼'
                 : '◆';
           skillPopImpactMatchup.hidden = false;
-          skillPopImpactMatchup.className = `nc-skill-impact-matchup nc-skill-impact-matchup--${impact.matchupTone}`;
-          skillPopImpactMatchup.textContent = `${matchupGlyph} ${rawMatchup}`;
+          skillPopImpactMatchup.className = `nc-skill-impact-matchup nc-skill-impact-matchup--${impactMatchupTone}`;
+          skillPopImpactMatchup.textContent = `${matchupGlyph} ${impactMatchupTag}`;
         } else {
           skillPopImpactMatchup.hidden = true;
           skillPopImpactMatchup.className = 'nc-skill-impact-matchup';
           skillPopImpactMatchup.textContent = '';
         }
-        skillPopImpactEffect.textContent = impact.effectSummary;
-        skillPopImpactEffect.title = impact.effectSummary;
+        skillPopImpactEffect.textContent = impactEffectSummary;
+        skillPopImpactEffect.title = impactEffectSummary;
       } else {
         skillPopover.classList.remove('nc-skill-popover--has-impact');
         skillPopover.classList.remove('nc-skill-popover--impact-compact');
@@ -2938,13 +3022,16 @@ export function mountHud(
         skillPopImpactEffect.textContent = '';
         skillPopImpactEffect.title = '';
       }
-      const desc = sk.description?.trim() ?? '';
       skillPopDesc.textContent =
-        desc.length > 0
-          ? desc
-          : sk.rowTarget === 'back'
-            ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
-            : '施放当前主战夜兽的主动技。';
+        skDesc.length > 0
+          ? skDesc
+          : skRowTarget === 'back'
+            ? !isCastable
+              ? '越排直击后排敌兽；当前受限暂不可施放，可改用其他可用招式或按 [Tab] 切换目标。'
+              : '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
+            : !isCastable
+              ? '当前招式受限暂不可施放；请等待冷却或充能就绪，或改用其他可用招式。'
+              : '施放当前主战夜兽的主动技。';
     }
     // Mutually exclusive with relic, synergy & party affix popovers so they never stack
     if (inspectedPartySlot !== null) {
@@ -3900,8 +3987,8 @@ export function mountHud(
         lastBindingFactorsCompact = false;
         bindingFactors.classList.remove('nc-binding-factors--compact');
       }
-      if (lastFactorBonusKey !== '0|0') {
-        lastFactorBonusKey = '0|0';
+      if (lastFactorBonusKey !== EMPTY_FACTOR_BONUS_KEY) {
+        lastFactorBonusKey = EMPTY_FACTOR_BONUS_KEY;
         factorBonusChip.hidden = true;
         factorBonusChip.textContent = '';
         factorBonusChip.title = '';
@@ -4014,17 +4101,21 @@ export function mountHud(
     let firstBackSnipeKey = '';
     let backSnipeKeysLabel = '';
     if (activeSkillsList !== null) {
-      for (let i = 0; i < activeSkillsList.length; i += 1) {
-        const sk = activeSkillsList[i];
-        if (
-          sk != null &&
-          (sk.rowTarget === 'back' || (typeof sk.name === 'string' && sk.name.endsWith('·后')))
-        ) {
-          const rawHint = sk.keyHint?.trim();
+      const scanLimit = Math.min(activeSkillsList.length, skillSlotRefs.length);
+      for (let i = 0; i < scanLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(activeSkillsList, i)) {
+          continue;
+        }
+        const rawSk: unknown = activeSkillsList[i];
+        if (!isPlainHudRecord(rawSk)) {
+          continue;
+        }
+        const skRowTarget = getOwnHudProp(rawSk, 'rowTarget');
+        const skName = readOwnHudString(rawSk, 'name');
+        if (skRowTarget === 'back' || skName.endsWith('·后')) {
+          const rawHint = readOwnHudString(rawSk, 'keyHint');
           const hint =
-            rawHint !== undefined && rawHint.length > 0
-              ? rawHint
-              : (DEFAULT_SKILL_KEYS[i] ?? String(i + 1));
+            rawHint.length > 0 ? rawHint : (DEFAULT_SKILL_KEYS[i] ?? String(i + 1));
           const keyToken = `[${hint}]`;
           if (
             backSnipeKeysLabel !== keyToken &&
@@ -4187,10 +4278,15 @@ export function mountHud(
         : `✕ 未满足：${rawBondConditionLabel}${progressSuffix}`
       : '';
 
-    const breakdown = binding.breakdown ?? null;
+    const rawBreakdown = isPlainHudRecord(binding)
+      ? getOwnHudProp(binding, 'breakdown')
+      : undefined;
+    const breakdownRec = isPlainHudRecord(rawBreakdown) ? rawBreakdown : null;
+    const rawBonusPct =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'relicAffixBonusPct') : undefined;
     const bonusPct =
-      breakdown !== null && breakdown.relicAffixBonusPct !== undefined
-        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
+      rawBonusPct !== undefined
+        ? safeBoundedHudSignedInt(rawBonusPct, -MAX_HUD_PCT, MAX_HUD_PCT, 0)
         : 0;
     const hasBonus = bonusPct !== 0;
     const useCompactContainer = hasBonus && hasBondCondition;
@@ -4202,10 +4298,14 @@ export function mountHud(
       bindingFactors.classList.toggle('nc-binding-factors--compact', useCompactContainer);
     }
 
+    const rawBasePct =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'basePct') : undefined;
     const basePctVal =
-      breakdown !== null && breakdown.basePct !== undefined ? safeInt(breakdown.basePct, 0) : null;
+      typeof rawBasePct === 'number' && Number.isFinite(rawBasePct)
+        ? safeBoundedHudInt(rawBasePct, 0, MAX_HUD_PCT, 0)
+        : null;
     const nextFactorBaseKey =
-      basePctVal !== null ? `${basePctVal}|${useCompactLabels ? 1 : 0}` : 'hidden';
+      basePctVal !== null ? `${basePctVal}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}` : 'hidden';
     if (nextFactorBaseKey !== lastFactorBaseKey) {
       lastFactorBaseKey = nextFactorBaseKey;
       if (basePctVal !== null) {
@@ -4224,58 +4324,78 @@ export function mountHud(
       }
     }
 
-    const weakBonus = breakdown !== null ? safeSignedInt(breakdown.weaknessBonusPct, 0) : 0;
-    const sameClanCount = breakdown !== null ? safeInt(breakdown.sameClanCount, 0) : 0;
-    const sameClanBonus = breakdown !== null ? safeSignedInt(breakdown.sameClanBonusPct, 0) : 0;
-    const hostilityPenalty =
-      breakdown !== null ? Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0)) : 0;
+    const rawWeakBonus =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'weaknessBonusPct') : undefined;
+    const weakBonus = safeBoundedHudSignedInt(rawWeakBonus, -MAX_HUD_PCT, MAX_HUD_PCT, 0);
+    const rawSameClanCount =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'sameClanCount') : undefined;
+    const sameClanCount = safeBoundedHudInt(rawSameClanCount, 0, MAX_HUD_CLAN_COUNT, 0);
+    const rawSameClanBonus =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'sameClanBonusPct') : undefined;
+    const sameClanBonus = safeBoundedHudSignedInt(rawSameClanBonus, -MAX_HUD_PCT, MAX_HUD_PCT, 0);
+    const rawHostilityPenalty =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'hostilityPenaltyPct') : undefined;
+    const hostilityPenalty = Math.abs(
+      safeBoundedHudSignedInt(rawHostilityPenalty, -MAX_HUD_PCT, MAX_HUD_PCT, 0),
+    );
 
     const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
-    const nextFactorWeakKey = `${weakBonus}|${useCompactLabels ? 1 : 0}`;
+    const nextFactorWeakKey = `${weakBonus}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}`;
     if (nextFactorWeakKey !== lastFactorWeakKey) {
       lastFactorWeakKey = nextFactorWeakKey;
       factorWeakText.textContent = useCompactLabels
         ? `▲弱${weakSigned}%`
         : `▲ 虚弱 ${weakSigned}%`;
-      const weakTip = `目标虚弱结契加成（${weakSigned}%）`;
+      const weakTip =
+        weakBonus > 0
+          ? `目标虚弱结契加成（${weakSigned}%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率`
+          : weakBonus === 0
+            ? `目标虚弱结契加成（${weakSigned}%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾遗物叠层（每层 +8%）可显著提高 [P] 结契成功率`
+            : `目标虚弱结契修正（${weakSigned}%，每层虚弱 +8%）：战中切出挂弱夜兽或借破盾遗物叠层可提高 [P] 结契成功率`;
       factorWeakChip.title = weakTip;
       factorWeakChip.setAttribute('aria-label', weakTip);
     }
 
     const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
-    const nextFactorClanKey = `${sameClanCount}|${sameClanBonus}|${useCompactLabels ? 1 : 0}`;
+    const nextFactorClanKey = `${sameClanCount}${HUD_SIG_FIELD}${sameClanBonus}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}`;
     if (nextFactorClanKey !== lastFactorClanKey) {
       lastFactorClanKey = nextFactorClanKey;
       factorClanText.textContent = useCompactLabels
         ? `▲同×${sameClanCount}${clanSigned}%`
         : `▲ 同族×${sameClanCount} ${clanSigned}%`;
-      const clanTip = `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%）`;
+      const clanTip =
+        sameClanCount > 0
+          ? `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%，每名存活同族 +8%；携同族夜兽出征可共鸣提契）`
+          : `队伍同族结契加成（${clanSigned}%，每名存活同族 +8%）：携与目标同族夜兽入阵可获得额外结契加成`;
       factorClanChip.title = clanTip;
       factorClanChip.setAttribute('aria-label', clanTip);
     }
 
-    const rawFloorHostility = breakdown?.floorHostility;
-    const rawTargetHostility = breakdown?.targetHostility;
-    const hasDetailedHostility =
-      (rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)) ||
-      (rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility));
+    const rawFloorHostility =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'floorHostility') : undefined;
+    const rawTargetHostility =
+      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'targetHostility') : undefined;
+    const rawEffectiveHostility = isPlainHudRecord(binding)
+      ? getOwnHudProp(binding, 'effectiveHostility')
+      : undefined;
     const safeFloorH =
-      rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)
-        ? safeInt(rawFloorHostility, 0)
+      typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
+        ? safeBoundedHudInt(rawFloorHostility, 0, MAX_HUD_HOSTILITY, 0)
         : null;
     const safeTargetH =
-      rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility)
-        ? safeInt(rawTargetHostility, 0)
+      typeof rawTargetHostility === 'number' && Number.isFinite(rawTargetHostility)
+        ? safeBoundedHudInt(rawTargetHostility, 0, MAX_HUD_HOSTILITY, 0)
         : null;
+    const hasDetailedHostility = safeFloorH !== null || safeTargetH !== null;
     const safeEffectiveH =
-      binding.effectiveHostility !== undefined && Number.isFinite(binding.effectiveHostility)
-        ? safeInt(binding.effectiveHostility, 0)
-        : safeFloorH !== null || safeTargetH !== null
-          ? Math.max(0, (safeFloorH ?? 0) + (safeTargetH ?? 0))
+      typeof rawEffectiveHostility === 'number' && Number.isFinite(rawEffectiveHostility)
+        ? safeBoundedHudInt(rawEffectiveHostility, 0, MAX_HUD_HOSTILITY, 0)
+        : hasDetailedHostility
+          ? safeBoundedHudInt((safeFloorH ?? 0) + (safeTargetH ?? 0), 0, MAX_HUD_HOSTILITY, 0)
           : null;
     const nextFactorHostKey = hasDetailedHostility
-      ? `${hostilityPenalty}|${useCompactLabels ? 1 : 0}|d|${safeEffectiveH ?? 'n'}|${safeFloorH ?? 'n'}|${safeTargetH ?? 'n'}`
-      : `${hostilityPenalty}|${useCompactLabels ? 1 : 0}`;
+      ? `${hostilityPenalty}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}${HUD_SIG_FIELD}d${HUD_SIG_FIELD}${safeEffectiveH ?? 'n'}${HUD_SIG_FIELD}${safeFloorH ?? 'n'}${HUD_SIG_FIELD}${safeTargetH ?? 'n'}`
+      : `${hostilityPenalty}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}`;
     if (nextFactorHostKey !== lastFactorHostKey) {
       lastFactorHostKey = nextFactorHostKey;
       factorHostText.textContent = useCompactLabels
@@ -4297,28 +4417,32 @@ export function mountHud(
       factorHostChip.setAttribute('aria-label', hostTip);
     }
 
-    const rawBonusDetails =
-      breakdown !== null
-        ? (
-            breakdown as typeof breakdown & { readonly relicAffixBonusDetails?: readonly string[] }
-          ).relicAffixBonusDetails
-        : undefined;
-    const bonusDetails: string[] = [];
-    if (Array.isArray(rawBonusDetails)) {
-      for (let i = 0; i < rawBonusDetails.length; i += 1) {
-        const entry = rawBonusDetails[i];
-        if (typeof entry === 'string') {
-          const trimmed = entry.trim();
-          if (trimmed.length > 0) {
-            bonusDetails.push(trimmed);
+    let bonusDetails: string[] | null = null;
+    let nextFactorBonusKey = EMPTY_FACTOR_BONUS_KEY;
+    if (hasBonus) {
+      const rawBonusDetails =
+        breakdownRec !== null ? getOwnHudProp(breakdownRec, 'relicAffixBonusDetails') : undefined;
+      if (Array.isArray(rawBonusDetails)) {
+        const scanLimit = Math.min(rawBonusDetails.length, MAX_BONUS_DETAIL_SCAN);
+        for (let i = 0; i < scanLimit; i += 1) {
+          if (!Object.prototype.hasOwnProperty.call(rawBonusDetails, i)) {
+            continue;
+          }
+          const entry: unknown = rawBonusDetails[i];
+          if (typeof entry === 'string') {
+            const cleaned = sanitizeHudControlChars(entry).trim();
+            if (cleaned.length > 0) {
+              if (bonusDetails === null) {
+                bonusDetails = [];
+              }
+              bonusDetails.push(cleaned);
+            }
           }
         }
       }
+      const bonusDetailsKey = bonusDetails !== null ? bonusDetails.join(HUD_SIG_FIELD) : '';
+      nextFactorBonusKey = `${bonusPct}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}${HUD_SIG_FIELD}${bonusDetailsKey}`;
     }
-    const bonusDetailsKey = bonusDetails.join('|');
-    const nextFactorBonusKey = hasBonus
-      ? `${bonusPct}|${useCompactLabels ? 1 : 0}|${bonusDetailsKey}`
-      : '0|0';
     if (nextFactorBonusKey !== lastFactorBonusKey) {
       lastFactorBonusKey = nextFactorBonusKey;
       if (hasBonus) {
@@ -4336,7 +4460,7 @@ export function mountHud(
             : `▼ 契修 ${bonusPct}%`;
         const signedBonusPct = `${bonusPct > 0 ? '+' : ''}${bonusPct}`;
         const bonusTip =
-          bonusDetails.length > 0
+          bonusDetails !== null && bonusDetails.length > 0
             ? `遗物与当前主战词条净结契修正（${signedBonusPct}%）：${bonusDetails.join('、')}`
             : `遗物与当前主战词条净结契修正（${signedBonusPct}%）`;
         factorBonusChip.title = bonusTip;
@@ -4431,7 +4555,11 @@ export function mountHud(
         const slot = skillSlotRefs[i];
         if (!slot) continue;
         const { wrap, btn } = slot;
-        const sk = activeSkillsList !== null ? activeSkillsList[i] : undefined;
+        const rawSk: unknown =
+          activeSkillsList !== null && Object.prototype.hasOwnProperty.call(activeSkillsList, i)
+            ? activeSkillsList[i]
+            : undefined;
+        const sk = isPlainHudRecord(rawSk) ? rawSk : undefined;
         const fallback = hasExplicitSkills ? undefined : DEFAULT_SKILL_FALLBACKS[i];
         if (!sk && !fallback) {
           if (lastSkillSlotKeys[i] !== 'hidden') {
@@ -4454,10 +4582,13 @@ export function mountHud(
           continue;
         }
         visibleSkillCount += 1;
-        const keyLabel = sk?.keyHint ?? fallback?.key ?? String(i + 1);
-        const nameLabel = sk?.name ?? fallback?.name ?? '秘技';
-        const skillEl = sk !== undefined ? SKILL_ELEMENT_BY_ID.get(sk.id) : undefined;
-        const isOffensiveSkill = sk !== undefined && SKILL_IS_OFFENSIVE_BY_ID.get(sk.id) === true;
+        const rawKeyHint = sk !== undefined ? readOwnHudString(sk, 'keyHint') : '';
+        const rawName = sk !== undefined ? readOwnHudString(sk, 'name') : '';
+        const keyLabel = rawKeyHint.length > 0 ? rawKeyHint : (fallback?.key ?? String(i + 1));
+        const nameLabel = rawName.length > 0 ? rawName : (fallback?.name ?? '秘技');
+        const skId = sk !== undefined ? readOwnHudString(sk, 'id') : '';
+        const skillEl = skId.length > 0 ? SKILL_ELEMENT_BY_ID.get(skId) : undefined;
+        const isOffensiveSkill = skId.length > 0 && SKILL_IS_OFFENSIVE_BY_ID.get(skId) === true;
         const crossEl: ElementId | null =
           skillEl !== undefined &&
           isOffensiveSkill &&
@@ -4465,23 +4596,30 @@ export function mountHud(
           skillEl !== activeAllyElement
             ? skillEl
             : null;
-        const backSuffix =
-          sk?.rowTarget === 'back' && livingFoeCount >= 2 ? '·后' : '';
-        const costSuffix =
-          sk?.costTag !== undefined && sk.costTag !== null && sk.costTag.length > 0
-            ? `·${sk.costTag}`
-            : '';
-        const blocked = sk?.castable === false;
-        const skillDesc = sk?.description?.trim() ?? '';
-        const blockedMsg = sk?.blockedReason?.trim() ?? '';
-        const impact = sk?.impactPreview;
-        const impactTarget = impact?.targetSummary ?? '';
-        const impactMatchup = impact?.matchupTag ?? '';
-        const impactEffect = impact?.effectSummary ?? '';
-        const rowTarget = sk?.rowTarget ?? '';
-        const skillIndexStr = String(sk?.skillIndex ?? i);
+        const rawRowTarget = sk !== undefined ? getOwnHudProp(sk, 'rowTarget') : undefined;
+        const rowTarget = rawRowTarget === 'front' || rawRowTarget === 'back' ? rawRowTarget : '';
+        const backSuffix = rowTarget === 'back' && livingFoeCount >= 2 ? '·后' : '';
+        const rawCostTag = sk !== undefined ? readOwnHudString(sk, 'costTag') : '';
+        const costSuffix = rawCostTag.length > 0 ? `·${rawCostTag}` : '';
+        const blocked = sk !== undefined && getOwnHudProp(sk, 'castable') === false;
+        const skillDesc = sk !== undefined ? readOwnHudString(sk, 'description') : '';
+        const blockedMsg = sk !== undefined ? readOwnHudString(sk, 'blockedReason') : '';
+        const rawImpact = sk !== undefined ? getOwnHudProp(sk, 'impactPreview') : undefined;
+        const impact = isPlainHudRecord(rawImpact) ? rawImpact : null;
+        const impactTarget = impact !== null ? readOwnHudString(impact, 'targetSummary') : '';
+        const impactMatchup = impact !== null ? readOwnHudString(impact, 'matchupTag') : '';
+        const impactEffect = impact !== null ? readOwnHudString(impact, 'effectSummary') : '';
+        const rawSkillIndex = sk !== undefined ? getOwnHudProp(sk, 'skillIndex') : undefined;
+        const safeSkillIndex =
+          typeof rawSkillIndex === 'number' &&
+          Number.isSafeInteger(rawSkillIndex) &&
+          rawSkillIndex >= 0 &&
+          rawSkillIndex <= MAX_HUD_PCT
+            ? rawSkillIndex
+            : i;
+        const skillIndexStr = String(safeSkillIndex);
         const nextSlotKey =
-          `v\u0000${keyLabel}\u0000${nameLabel}\u0000${skillEl ?? ''}\u0000${crossEl ?? ''}\u0000${activeAllyElement ?? ''}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
+          `v${HUD_SIG_FIELD}${keyLabel}${HUD_SIG_FIELD}${nameLabel}${HUD_SIG_FIELD}${skillEl ?? ''}${HUD_SIG_FIELD}${crossEl ?? ''}${HUD_SIG_FIELD}${activeAllyElement ?? ''}${HUD_SIG_FIELD}${backSuffix}${HUD_SIG_FIELD}${costSuffix}${HUD_SIG_FIELD}${blocked ? 1 : 0}${HUD_SIG_FIELD}${skillIndexStr}${HUD_SIG_FIELD}${rowTarget}${HUD_SIG_FIELD}${blockedMsg}${HUD_SIG_FIELD}${impact !== null ? 1 : 0}${HUD_SIG_FIELD}${impactTarget}${HUD_SIG_FIELD}${impactMatchup}${HUD_SIG_FIELD}${impactEffect}${HUD_SIG_FIELD}${skillDesc}`;
         if (lastSkillSlotKeys[i] !== nextSlotKey) {
           lastSkillSlotKeys[i] = nextSlotKey;
           wrap.hidden = false;
@@ -4513,7 +4651,7 @@ export function mountHud(
           }
           wrap.classList.toggle('nc-skill-slot--disabled', blocked);
           let impactTip = '';
-          if (impact !== undefined) {
+          if (impact !== null) {
             if (impactTarget.length > 0) {
               impactTip = impactTarget;
             }
@@ -5789,7 +5927,7 @@ export function mountHud(
     lastFactorWeakKey = '';
     lastFactorClanKey = '';
     lastFactorHostKey = '';
-    lastFactorBonusKey = '0|0';
+    lastFactorBonusKey = EMPTY_FACTOR_BONUS_KEY;
     lastWhisperKey = 'hidden';
     lastSkillSlotKeys.fill('');
     lastTargetBtnKey = 'hidden';
