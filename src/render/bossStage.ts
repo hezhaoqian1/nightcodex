@@ -1040,6 +1040,10 @@ export class BossStageDirector {
     if (this.isStaleBanner(this.summon)) this.summon.active = false;
   }
 
+  public clearStaleInterruptBanner(): void {
+    if (this.isStaleBanner(this.interrupt)) this.interrupt.active = false;
+  }
+
   private isStaleBanner(sl: Slot): boolean {
     return sl.active && (sl.gen < this.stepGen || (this.stepGen === 0 && sl.ageMs > (sl.delayMs ?? 0)));
   }
