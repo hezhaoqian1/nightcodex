@@ -1717,8 +1717,14 @@ export function packReleaseArchive(options: {
       `"${BUILD_MANIFEST_FILENAME}" size ${manifestStat.size} B is outside allowed bounds (1..4194304 B).`,
     );
   }
+  const manifestBuf = fs.readFileSync(manifestDiskPath);
+  if (manifestBuf.byteLength <= 0 || manifestBuf.byteLength > 4 * 1024 * 1024) {
+    throw new Error(
+      `"${BUILD_MANIFEST_FILENAME}" size ${manifestBuf.byteLength} B is outside allowed bounds (1..4194304 B).`,
+    );
+  }
   const manifest = parseBuildManifestJson(
-    fs.readFileSync(manifestDiskPath, 'utf8'),
+    STRICT_UTF8_DECODER.decode(manifestBuf),
     BUILD_MANIFEST_FILENAME,
   );
   if (
@@ -1732,6 +1738,12 @@ export function packReleaseArchive(options: {
   }
 
   const distEntries = collectRegularDistEntries(resolvedDistDir);
+  const collectedManifestEntry = distEntries.find((entry) => entry.path === BUILD_MANIFEST_FILENAME);
+  if (collectedManifestEntry === undefined || !collectedManifestEntry.content.equals(manifestBuf)) {
+    throw new Error(
+      `Refusing to pack release archive: "${BUILD_MANIFEST_FILENAME}" bytes changed on disk during pack.`,
+    );
+  }
   const actualFileMap = buildActualFileMap(distEntries);
 
   const integrityErrors: string[] = [];

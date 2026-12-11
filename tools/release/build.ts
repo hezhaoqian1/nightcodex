@@ -1294,6 +1294,67 @@ function consumeCssStringToken(
   return { value, endIndex: i };
 }
 
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function wouldStartCssNumber(css: string, pos: number): boolean {
+  const len = css.length;
+  if (pos >= len) {
+    return false;
+  }
+  const c0 = css.charCodeAt(pos);
+  if (isAsciiDigit(c0)) {
+    return true;
+  }
+  if (c0 === 46) {
+    return pos + 1 < len && isAsciiDigit(css.charCodeAt(pos + 1));
+  }
+  if (c0 === 43 || c0 === 45) {
+    if (pos + 1 >= len) {
+      return false;
+    }
+    const c1 = css.charCodeAt(pos + 1);
+    return isAsciiDigit(c1) || (c1 === 46 && pos + 2 < len && isAsciiDigit(css.charCodeAt(pos + 2)));
+  }
+  return false;
+}
+
+function consumeCssNumber(css: string, startIndex: number): number {
+  const len = css.length;
+  let i = startIndex;
+  if (i < len && (css.charCodeAt(i) === 43 || css.charCodeAt(i) === 45)) {
+    i += 1;
+  }
+  while (i < len && isAsciiDigit(css.charCodeAt(i))) {
+    i += 1;
+  }
+  if (i + 1 < len && css.charCodeAt(i) === 46 && isAsciiDigit(css.charCodeAt(i + 1))) {
+    i += 2;
+    while (i < len && isAsciiDigit(css.charCodeAt(i))) {
+      i += 1;
+    }
+  }
+  if (i < len && (css.charCodeAt(i) === 69 || css.charCodeAt(i) === 101)) {
+    if (i + 1 < len && isAsciiDigit(css.charCodeAt(i + 1))) {
+      i += 2;
+      while (i < len && isAsciiDigit(css.charCodeAt(i))) {
+        i += 1;
+      }
+    } else if (
+      i + 2 < len &&
+      (css.charCodeAt(i + 1) === 43 || css.charCodeAt(i + 1) === 45) &&
+      isAsciiDigit(css.charCodeAt(i + 2))
+    ) {
+      i += 3;
+      while (i < len && isAsciiDigit(css.charCodeAt(i))) {
+        i += 1;
+      }
+    }
+  }
+  return i;
+}
+
 function scanCssExternalUrlTargets(
   cssText: string,
   onUrlTarget: (rawTarget: string) => void,
@@ -1343,6 +1404,28 @@ function scanCssExternalUrlTargets(
         }
       } else {
         i += 1;
+      }
+      continue;
+    }
+
+    // Hash token (§4.3.1: '#' followed by ident char or valid escape consumes the ident sequence
+    // as part of the <hash-token>, e.g. #url(...) or #image-set(...) is NOT a function/url token).
+    if (ch === 35) {
+      expectImportString = false;
+      i += 1;
+      if (i < len && (isCssIdentChar(cssText.charCodeAt(i)) || isValidCssEscapeAt(cssText, i))) {
+        i = consumeCssIdentSequence(cssText, i).endIndex;
+      }
+      continue;
+    }
+
+    // Numeric / dimension token (§4.3.3: e.g. 0url(...), .5url(...), +1e2url(...), 1image-set(...)
+    // consumes the trailing ident unit as part of <dimension-token>, NOT a function/url token).
+    if (wouldStartCssNumber(cssText, i)) {
+      expectImportString = false;
+      i = consumeCssNumber(cssText, i);
+      if (wouldStartCssIdent(cssText, i)) {
+        i = consumeCssIdentSequence(cssText, i).endIndex;
       }
       continue;
     }
@@ -1501,14 +1584,15 @@ function extractMetaRefreshUrl(decodedContent: string): string | null {
   while (pos < len && decodedContent.charCodeAt(pos) >= 48 && decodedContent.charCodeAt(pos) <= 57) {
     pos += 1;
   }
-  if (pos === digitStart) {
+  if (pos === digitStart && (pos >= len || decodedContent.charCodeAt(pos) !== 46)) {
     return null;
   }
-  if (pos < len && decodedContent.charCodeAt(pos) === 46) {
+  while (
+    pos < len &&
+    ((decodedContent.charCodeAt(pos) >= 48 && decodedContent.charCodeAt(pos) <= 57) ||
+      decodedContent.charCodeAt(pos) === 46)
+  ) {
     pos += 1;
-    while (pos < len && decodedContent.charCodeAt(pos) >= 48 && decodedContent.charCodeAt(pos) <= 57) {
-      pos += 1;
-    }
   }
   if (pos >= len) {
     return null;

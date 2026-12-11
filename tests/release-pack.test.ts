@@ -2003,4 +2003,101 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Commit 12b Audit (Finding 1, Finding 3 & Finding 4): blocks archive CSS hash/dimension & meta leading-dot bypasses and rejects mid-pack build-manifest.json mutation', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-c12b-');
+    try {
+      // 1. Archived CSS #url / 0url bypasses must fail verifyReleaseArchive
+      for (const [id, css] of [
+        ['hash-url', ":root{--a:#url(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+        ['dim-url', ":root{--a:0url(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+      ] as const) {
+        const res = verifyReleaseArchive(
+          writeArchiveWithSha256(
+            tmpRoot,
+            `c12b-${id}.tar.gz`,
+            buildDeterministicTarGz(
+              createSyntheticReleaseFiles({
+                extraFiles: [{ path: 'assets/index-CCC11111.css', content: Buffer.from(css, 'utf8') }],
+              }),
+            ),
+          ),
+        );
+        expect(res.ok, `archive CSS ${id} bypass must fail`).toBe(false);
+      }
+
+      // 2. Archived HTML <meta http-equiv="refresh" content=".5;//..."> bypass must fail verifyReleaseArchive
+      const metaRes = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'c12b-meta-dot.tar.gz',
+          buildDeterministicTarGz(
+            createSyntheticReleaseFiles({
+              htmlContent: [
+                '<!doctype html>',
+                '<html lang="zh-CN">',
+                '<head>',
+                '<meta http-equiv="refresh" content=".5;//cdn.evil/pwn">',
+                '<link rel="stylesheet" crossorigin href="./assets/index-CCC11111.css">',
+                '<script type="module" crossorigin src="./assets/index-AAA11111.js"></script>',
+                '</head>',
+                '<body><div id="app"></div></body>',
+                '</html>',
+              ].join('\n'),
+            }),
+          ),
+        ),
+      );
+      expect(metaRes.ok, 'archive leading-dot meta refresh bypass must fail').toBe(false);
+
+      // 3. Finding 4: mid-pack build-manifest.json TOCTOU mutation between first read and collectRegularDistEntries must fail closed without writing .tar.gz
+      const distDir = path.join(tmpRoot, 'dist');
+      const entries = createSyntheticReleaseFiles();
+      for (const entry of entries) {
+        const abs = path.join(distDir, ...entry.path.split('/'));
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, entry.content);
+      }
+      const manifestDiskPath = path.join(distDir, 'build-manifest.json');
+      const outArchive = path.join(tmpRoot, 'out', 'mutated-manifest.tar.gz');
+
+      const origReadFileSync = fs.readFileSync.bind(fs);
+      let manifestReadCount = 0;
+      const readSpy = vi.spyOn(fs, 'readFileSync').mockImplementation(((
+        filePath: fs.PathOrFileDescriptor,
+        options?: unknown,
+      ) => {
+        const result = origReadFileSync(
+          filePath,
+          options as Parameters<typeof fs.readFileSync>[1],
+        );
+        if (
+          typeof filePath === 'string' &&
+          path.resolve(filePath).toLowerCase() === path.resolve(manifestDiskPath).toLowerCase()
+        ) {
+          manifestReadCount += 1;
+          if (manifestReadCount === 1) {
+            fs.writeFileSync(manifestDiskPath, '{"corrupted":true}\n', 'utf8');
+          }
+        }
+        return result;
+      }) as typeof fs.readFileSync);
+
+      try {
+        expect(() =>
+          packReleaseArchive({
+            distDir,
+            outFile: outArchive,
+            repoRoot: REPO_ROOT,
+          }),
+        ).toThrow(/build-manifest\.json.*(?:changed|mismatch|mutated)/i);
+      } finally {
+        readSpy.mockRestore();
+      }
+      expect(fs.existsSync(outArchive)).toBe(false);
+      expect(fs.existsSync(`${outArchive}.sha256`)).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

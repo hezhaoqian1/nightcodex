@@ -35,6 +35,7 @@ import {
   runPreviewSmoke,
   selectCanonicalScreenshots,
   startSubpathStaticServer,
+  startViteDevServer,
   startVitePreviewServer,
   waitForPortFree,
   type PreviewPlaythroughDigest,
@@ -3251,6 +3252,82 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
         });
       }
       fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 12b Audit Finding 2: startViteDevServer passes --bypass-lock and Step 3 uses it instead of cdp.ts startViteServer so isolated-port smoke succeeds alongside live npm run dev', async () => {
+    const smokeSource = fs.readFileSync(
+      path.join(REPO_ROOT, 'tools', 'release', 'preview-smoke.ts'),
+      'utf8',
+    );
+    expect(smokeSource).toContain('startViteDevServer(');
+    expect(smokeSource).not.toMatch(/\bstartViteServer\s*\(/);
+
+    const getFreePort = (): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+          srv.close((closeErr) => (closeErr ? reject(closeErr) : resolve(port)));
+        });
+      });
+
+    const port1 = await getFreePort();
+    let port2 = await getFreePort();
+    if (port2 === port1) {
+      port2 = await getFreePort();
+    }
+
+    const viteBin = path.join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+    const firstChild = spawn(
+      process.execPath,
+      [viteBin, '--host', '127.0.0.1', '--port', String(port1), '--strictPort'],
+      { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+    );
+
+    let secondHandle: Awaited<ReturnType<typeof startViteDevServer>> | null = null;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const detector = createPreviewReadyLineDetector(port1);
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for first vite dev')), 15_000);
+        const onData = (chunk: Buffer): void => {
+          if (detector.pushChunk(chunk)) {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        firstChild.stdout?.on('data', onData);
+        firstChild.stderr?.on('data', onData);
+        firstChild.once('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`First vite dev exited early with code ${String(code)}`));
+        });
+      });
+
+      secondHandle = await startViteDevServer({
+        repoRoot: REPO_ROOT,
+        port: port2,
+      });
+      const resp = await fetch(`http://127.0.0.1:${port2}/`);
+      expect(resp.status).toBe(200);
+      const html = await resp.text();
+      expect(html.toLowerCase()).toContain('<!doctype html>');
+    } finally {
+      if (secondHandle !== null) {
+        await secondHandle.stop();
+      }
+      if (firstChild.exitCode === null) {
+        firstChild.kill();
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2000);
+          firstChild.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
     }
   });
 });

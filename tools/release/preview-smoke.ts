@@ -24,7 +24,6 @@ import {
   resolvePlaytestEnvironment,
   resolveTmpRoot,
   sleep,
-  startViteServer,
   type BrowserErrorEvent,
   type CdpBrowserClient,
   type CdpPage,
@@ -1389,45 +1388,51 @@ export function createPreviewReadyLineDetector(port: number): {
   };
 }
 
-export async function startVitePreviewServer(options: {
+async function startViteCliServer(options: {
+  readonly kind: 'preview' | 'dev';
   readonly repoRoot: string;
-  readonly distDir: string;
+  readonly distDir?: string;
   readonly port: number;
   readonly timeoutMs?: number;
   readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ViteServerHandle> {
+  const label = options.kind === 'preview' ? 'Vite preview' : 'Vite dev';
   const timeoutMs = options.timeoutMs ?? 20000;
   const viteBin = path.resolve(options.repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
   if (!fs.existsSync(viteBin)) {
     throw new Error(`Vite binary not found at "${viteBin}".`);
   }
   if (options.signal?.aborted) {
-    throw new Error('Vite preview startup aborted before spawn.');
+    throw new Error(`${label} startup aborted before spawn.`);
   }
 
   await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, options.signal);
 
   if (options.signal?.aborted) {
-    throw new Error('Vite preview startup aborted after port availability check.');
+    throw new Error(`${label} startup aborted after port availability check.`);
   }
 
   const defaultDistDir = path.resolve(options.repoRoot, 'dist');
   const args = [
     viteBin,
-    'preview',
+    ...(options.kind === 'preview' ? ['preview'] : []),
     '--host',
     '127.0.0.1',
     '--port',
     String(options.port),
     '--strictPort',
     '--bypass-lock',
-    ...(pathsEqual(options.distDir, defaultDistDir) ? [] : ['--outDir', options.distDir]),
+    ...(options.kind === 'preview' &&
+    options.distDir !== undefined &&
+    !pathsEqual(options.distDir, defaultDistDir)
+      ? ['--outDir', options.distDir]
+      : []),
   ];
 
   const logs: string[] = [];
   const readyDetector = createPreviewReadyLineDetector(options.port);
-  let previewReadyLineSeen = false;
+  let readyLineSeen = false;
 
   const child: ChildProcess = spawn(process.execPath, args, {
     cwd: options.repoRoot,
@@ -1446,8 +1451,8 @@ export async function startVitePreviewServer(options: {
     if (logs.length > 40) {
       logs.shift();
     }
-    if (isStdout && !previewReadyLineSeen) {
-      previewReadyLineSeen = readyDetector.pushChunk(chunk);
+    if (isStdout && !readyLineSeen) {
+      readyLineSeen = readyDetector.pushChunk(chunk);
     }
   };
   child.stdout?.on('data', (chunk: Buffer) => collectLog(chunk, true));
@@ -1473,17 +1478,17 @@ export async function startVitePreviewServer(options: {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       if (options.signal?.aborted) {
-        throw new Error(`Vite preview startup aborted on port ${options.port}.`);
+        throw new Error(`${label} startup aborted on port ${options.port}.`);
       }
       if (spawnState.error !== null) {
-        throw new Error(`Failed to spawn Vite preview on port ${options.port}: ${spawnState.error.message}`);
+        throw new Error(`Failed to spawn ${label} on port ${options.port}: ${spawnState.error.message}`);
       }
       if (exitedEarly || child.exitCode !== null || child.signalCode !== null) {
         throw new Error(
-          `Vite preview exited early with code ${String(exitCode ?? child.exitCode)} on port ${options.port}.\n${logs.join('')}`,
+          `${label} exited early with code ${String(exitCode ?? child.exitCode)} on port ${options.port}.\n${logs.join('')}`,
         );
       }
-      if (previewReadyLineSeen) {
+      if (readyLineSeen) {
         try {
           const fetchSignal =
             options.signal !== undefined
@@ -1507,13 +1512,13 @@ export async function startVitePreviewServer(options: {
             };
           }
         } catch {
-          // Preview socket still binding after printing banner.
+          // Server socket still binding after printing banner.
         }
       }
       await sleep(100);
     }
 
-    throw new Error(`Timed out waiting for Vite preview on ${url} after ${timeoutMs}ms.\n${logs.join('')}`);
+    throw new Error(`Timed out waiting for ${label} on ${url} after ${timeoutMs}ms.\n${logs.join('')}`);
   } catch (err) {
     try {
       await stop();
@@ -1522,6 +1527,27 @@ export async function startVitePreviewServer(options: {
     }
     throw err;
   }
+}
+
+export async function startVitePreviewServer(options: {
+  readonly repoRoot: string;
+  readonly distDir: string;
+  readonly port: number;
+  readonly timeoutMs?: number;
+  readonly portWaitTimeoutMs?: number;
+  readonly signal?: AbortSignal;
+}): Promise<ViteServerHandle> {
+  return startViteCliServer({ ...options, kind: 'preview' });
+}
+
+export async function startViteDevServer(options: {
+  readonly repoRoot: string;
+  readonly port: number;
+  readonly timeoutMs?: number;
+  readonly portWaitTimeoutMs?: number;
+  readonly signal?: AbortSignal;
+}): Promise<ViteServerHandle> {
+  return startViteCliServer({ ...options, kind: 'dev' });
 }
 
 export async function startSubpathStaticServer(options: {
@@ -3792,7 +3818,7 @@ export async function runPreviewSmoke(
     let devParityReport: DevParityVerificationReport | null = null;
     if (!options.skipDevParity) {
       checkAborted('Step 3 vite dev startup');
-      pendingViteDevLaunch = startViteServer({
+      pendingViteDevLaunch = startViteDevServer({
         repoRoot: options.repoRoot,
         port: options.port,
         signal: abortController.signal,

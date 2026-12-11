@@ -3212,4 +3212,71 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     expect(stressRes.findings).toEqual([]);
     expect(elapsedMs).toBeLessThan(250);
   });
+
+  it('Commit 12b Audit (Finding 1 & Finding 3): tokenizes CSS <hash-token>/<dimension-token> and WHATWG HTML5 leading-dot/multi-dot meta refresh delays', () => {
+    // Finding 1: #url(...) and <dimension>url(...) must NOT be misparsed as unquoted <url-token>
+    for (const [label, css] of [
+      ['hash-url-comment-quote', ":root{--a:#url(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+      ['dim-int-url-comment-quote', ":root{--a:0url(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+      ['dim-dot-url-comment-quote', ":root{--a:.5url(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+      ['dim-sci-url-comment-quote', ":root{--a:+1.2e-3url(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+      ['dim-neg-url-escaped-https', ":root{--a:-9url(/*)\"*/)}body{background:url('https:\\2f\\2f cdn.evil/bg.png')}"],
+      ['hash-escaped-url', ":root{--a:#\\75rl(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+      ['dim-escaped-url', ":root{--a:0\\75rl(/*)\"*/)}body{background:url('//cdn.evil/bg.png')}"],
+    ] as const) {
+      const cssRes = scanArtifactExternalUrls({
+        relPosixPath: 'assets/index-AAA11111.css',
+        content: css,
+      });
+      expect(cssRes.findings.length, `Finding 1 CSS bypass "${label}" must be caught`).toBeGreaterThan(0);
+      expect(cssRes.findings.some((f) => f.value.includes('cdn.evil')), label).toBe(true);
+
+      const styleRes = scanArtifactExternalUrls({
+        relPosixPath: 'index.html',
+        content: `<!doctype html><html><head><style>${css}</style></head><body></body></html>`,
+      });
+      expect(styleRes.findings.length, `Finding 1 <style> bypass "${label}" must be caught`).toBeGreaterThan(0);
+    }
+
+    // Benign hash/dimension tokens must produce 0 false positives (e.g. #image-set, 1image-set, 0url)
+    for (const benignCss of [
+      ':root{--x:#image-set("//not-a-url")}',
+      ':root{--x:1image-set("//not-a-url")}',
+      ':root{--x:0url("//not-a-url")}',
+      '.a{color:#fff;width:10px;opacity:.5;margin:-2.5rem;z-index:+1e2}',
+    ]) {
+      const okRes = scanArtifactExternalUrls({
+        relPosixPath: 'assets/index-AAA11111.css',
+        content: benignCss,
+      });
+      expect(okRes.findings, `Benign CSS must not false-positive: ${benignCss}`).toEqual([]);
+    }
+
+    // Finding 3: WHATWG HTML5 §4.2.5.3 leading-dot & multi-dot <meta http-equiv="refresh"> delays
+    for (const [label, contentAttr] of [
+      ['leading-dot-frac', '.5;//cdn.evil/pwn'],
+      ['leading-dot-only', '.;//cdn.evil/pwn'],
+      ['multi-dot-zero', '0..;//cdn.evil/pwn'],
+      ['multi-dot-ver', '0.5.1;//cdn.evil/pwn'],
+      ['leading-dot-schemeless-https', '.5;https:cdn.evil/pwn'],
+      ['leading-dot-comma-quoted', " .5 , '//cdn.evil/pwn'"],
+    ] as const) {
+      const html = `<!doctype html><html><head><meta http-equiv="refresh" content="${contentAttr}"></head><body></body></html>`;
+      const htmlRes = scanArtifactExternalUrls({
+        relPosixPath: 'index.html',
+        content: html,
+      });
+      expect(htmlRes.findings.length, `Finding 3 meta refresh "${label}" must be caught`).toBeGreaterThan(0);
+      expect(htmlRes.findings.some((f) => f.value.includes('cdn.evil')), label).toBe(true);
+    }
+
+    // Benign relative leading-dot/multi-dot refresh delays must produce 0 false positives
+    for (const benignAttr of ['.5;./next.html', '0..;url=./next.html']) {
+      const okHtml = `<!doctype html><html><head><meta http-equiv="refresh" content="${benignAttr}"></head><body></body></html>`;
+      expect(
+        scanArtifactExternalUrls({ relPosixPath: 'index.html', content: okHtml }).findings,
+        benignAttr,
+      ).toEqual([]);
+    }
+  });
 });
