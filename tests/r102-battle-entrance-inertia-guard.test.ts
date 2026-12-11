@@ -680,7 +680,8 @@ describe('R102 [R102-Play-1][P1] & [R102-Play-4][P2] — Battle Entrance Movemen
           expect(scene.selectedTargetIndex, `${code} in ${targetPhase} does not blindly shift sync`).toBe(0);
 
           scene.update(t, 16.67);
-          expect(scene.selectedTargetIndex, `${code} in ${targetPhase} shifts once on update()`).toBe(1);
+          // For echo_eave (`rowTarget='back'`) facing front+back foes, 1st flushed Tab locks front 0 ([R105-Play-1])
+          expect(scene.selectedTargetIndex, `${code} in ${targetPhase} locks front 0 once on update()`).toBe(0);
           expect(scene.hasManualTargetSelection).toBe(true);
           expect(scene.runState!.tick).toBe(tickBefore);
         } finally {
@@ -706,6 +707,9 @@ describe('R102 [R102-Play-1][P1] & [R102-Play-4][P2] — Battle Entrance Movemen
         expect(scene.selectedTargetIndex).toBe(0);
         scene.onKeyDown(makeTrackedKey(code).event);
         expect(scene.battleEntrance.isActive()).toBe(false);
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+        scene.onKeyDown(makeTrackedKey(code).event);
         expect(scene.selectedTargetIndex).toBe(1);
         expect(scene.hasManualTargetSelection).toBe(true);
       } finally {
@@ -1020,7 +1024,8 @@ describe('R102 [R102-Play-1][P1] & [R102-Play-4][P2] — Battle Entrance Movemen
         }
 
         expect(scene.battleEntrance.isActive(), `Boss arrive ${mode} skips`).toBe(false);
-        expect(scene.selectedTargetIndex, `Boss arrive ${mode} immediately forwards target cycle`).toBe(1);
+        expect(scene.hasManualTargetSelection, `Boss arrive ${mode} immediately forwards target lock`).toBe(true);
+        expect(scene.selectedTargetIndex, `Boss arrive ${mode} locks front Boss 0 ([R105-Play-1])`).toBe(0);
 
         // Same-frame KeyJ after Boss arrive Tab/Q/onCycleTarget MUST be guarded synchronously!
         scene.onKeyDown(makeTrackedKey('KeyJ').event);
@@ -1100,24 +1105,29 @@ describe('R102 [R102-Play-1][P1] & [R102-Play-4][P2] — Battle Entrance Movemen
             expect(cycleSpy).toHaveBeenCalledTimes(0);
             expect(scene.selectedTargetIndex).toBe(0);
 
-            // Same-frame Press 2: normal flushes ONCE sync (1 cycle -> idx 1); boss guards sync (0 cycles -> idx 0)
+            // Same-frame Press 2: normal flushes ONCE sync (1 lock -> idx 0, manual=true); boss guards sync (0 calls -> manual=false)
             fireOnce();
             expect(
               cycleSpy,
               `${isBoss ? 'boss' : 'normal'} ${targetPhase} ${trigger} 2nd same-frame press`,
             ).toHaveBeenCalledTimes(isBoss ? 0 : 1);
-            expect(scene.selectedTargetIndex).toBe(isBoss ? 0 : 1);
+            expect(scene.hasManualTargetSelection).toBe(!isBoss);
+            expect(scene.selectedTargetIndex).toBe(0);
 
-            // Next update(): total cycleBattleTarget calls MUST be exactly 1 (selectedTargetIndex === 1, ZERO snap-back to 0!)
+            // Next update(): total cycleBattleTarget calls MUST be exactly 1 (locked on 0, ZERO double-cycle onto 1!)
             scene.update(t, 16.67);
             expect(
               cycleSpy,
               `${isBoss ? 'boss' : 'normal'} ${targetPhase} ${trigger} must cycle exactly ONCE across same-frame double-press + update()`,
             ).toHaveBeenCalledTimes(1);
             expect(
+              scene.hasManualTargetSelection,
+              `${isBoss ? 'boss' : 'normal'} ${targetPhase} ${trigger} locks front target on single flush`,
+            ).toBe(true);
+            expect(
               scene.selectedTargetIndex,
-              `${isBoss ? 'boss' : 'normal'} ${targetPhase} ${trigger} must land on enemy 1 with 0 snap-back`,
-            ).toBe(1);
+              `${isBoss ? 'boss' : 'normal'} ${targetPhase} ${trigger} must stay locked on 0 with 0 double-cycle`,
+            ).toBe(0);
           } finally {
             scene.dispose();
           }

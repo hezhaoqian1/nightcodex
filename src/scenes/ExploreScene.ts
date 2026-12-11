@@ -1331,6 +1331,16 @@ interface StageHudRect {
 }
 
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
+const ACTIVE_BACK_SNIPE_SKILL_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.skills
+    .filter(
+      (sk) =>
+        sk.trigger === 'active' &&
+        sk.target === 'enemy_active' &&
+        sk.rowTarget === 'back',
+    )
+    .map((sk) => sk.id),
+);
 const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.skills
     .filter(
@@ -11821,6 +11831,75 @@ export class ExploreScene extends Phaser.Scene {
     return nextIdx;
   }
 
+  private hasAutoBackRowSnipeDivergence(
+    enemies: ReadonlyArray<
+      { readonly hp?: number; readonly row?: 'front' | 'back' } | null | undefined
+    >,
+    selectedIndex: number,
+  ): boolean {
+    if (this.hasManualTargetSelection) {
+      return false;
+    }
+    const currentTarget = enemies[selectedIndex];
+    if (
+      currentTarget == null ||
+      typeof currentTarget.hp !== 'number' ||
+      !Number.isFinite(currentTarget.hp) ||
+      currentTarget.hp <= 0 ||
+      currentTarget.row !== 'front'
+    ) {
+      return false;
+    }
+    let hasLivingBackEnemy = false;
+    for (let i = 0; i < enemies.length; i += 1) {
+      if (i === selectedIndex) {
+        continue;
+      }
+      const foe = enemies[i];
+      if (
+        foe != null &&
+        typeof foe.hp === 'number' &&
+        Number.isFinite(foe.hp) &&
+        foe.hp > 0 &&
+        foe.row === 'back'
+      ) {
+        hasLivingBackEnemy = true;
+        break;
+      }
+    }
+    if (!hasLivingBackEnemy) {
+      return false;
+    }
+    const members = this.runState?.party?.members;
+    const activeIdx = this.runState?.party?.activeIndex;
+    if (
+      !Array.isArray(members) ||
+      typeof activeIdx !== 'number' ||
+      !Number.isInteger(activeIdx) ||
+      activeIdx < 0 ||
+      activeIdx >= members.length
+    ) {
+      return false;
+    }
+    const activeMember = members[activeIdx];
+    if (
+      activeMember == null ||
+      typeof activeMember.hp !== 'number' ||
+      !Number.isFinite(activeMember.hp) ||
+      activeMember.hp <= 0 ||
+      !Array.isArray(activeMember.skillIds)
+    ) {
+      return false;
+    }
+    for (let i = 0; i < activeMember.skillIds.length; i += 1) {
+      const skillId = activeMember.skillIds[i];
+      if (typeof skillId === 'string' && ACTIVE_BACK_SNIPE_SKILL_IDS.has(skillId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private cycleBattleTarget(preserveSameFrameGuard = false): void {
     if (preserveSameFrameGuard) {
       this.bufferedBattleEntranceAction = null;
@@ -11849,6 +11928,17 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const curPos = livingIndices.indexOf(this.selectedTargetIndex);
+    if (
+      !this.hasManualTargetSelection &&
+      curPos >= 0 &&
+      this.hasAutoBackRowSnipeDivergence(enemies, this.selectedTargetIndex)
+    ) {
+      // [R105-Play-1]: When an unlocked front-row foe is implicitly highlighted while the active
+      // unit's `rowTarget === 'back'` skill would auto-snipe a living back-row enemy, first [Tab]
+      // locks the highlighted front-row foe in 1 keypress instead of cycling away from it.
+      this.selectBattleTarget(this.selectedTargetIndex);
+      return;
+    }
     const nextPos = curPos >= 0 ? (curPos + 1) % livingIndices.length : 0;
     const nextTargetIdx = livingIndices[nextPos];
     if (nextTargetIdx === undefined) {
