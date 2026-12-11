@@ -4770,4 +4770,769 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
       'At cap-8, ally_A NaN-coord slot MUST still upgrade in place when finite (120,240) arrives',
     ).toEqual({ id: 'ally_A', x: 120, y: 240 });
   });
+
+  it('RedTeam 4f88159d [P1 Issue #3]: multi-step <=30ms pull-forwards (270->245->220->195ms and 70->45->20->0ms) suppress orphaned choreography & #FFF6DF particles without falsely suppressing same-beat casters or Beat 2', () => {
+    const allyAPos = BATTLE_STAGE_SLOTS.allyFront;
+    const allyBPos = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+    const allyCPos = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+    const allyDPos: Point2D = { x: 165, y: 415 };
+    const allyEPos: Point2D = { x: 215, y: 440 };
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+    interface ExtendedStageEffect extends InternalStageEffect {
+      readonly sourceId?: string | null;
+      readonly sourceX: number;
+      readonly sourceY: number;
+      readonly mergedSources?: ReadonlyArray<{ readonly id: string | null; readonly x: number; readonly y: number }>;
+      readonly oldestSyncedRawDelayMs?: number;
+      readonly newestSyncedRawDelayMs?: number;
+      readonly oldestUnsyncedAgeMs?: number;
+      readonly newestUnsyncedAgeMs?: number;
+    }
+    interface ExtendedParticle {
+      readonly active: boolean;
+      readonly ageMs: number;
+      readonly color: string;
+      readonly accentColor: string;
+      readonly suppressCoreFlare: boolean;
+    }
+
+    // 1) Pure-API 4-step chain at >=180ms (270 -> 245 -> 220 -> 195ms) + unrelated Beat 2 at 650ms
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'rt4f_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: allyAPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 270,
+      },
+    );
+    // Unrelated Beat 2 on same target (650 - 270 = 380ms >= 334ms): MUST NEVER be falsely suppressed
+    dir.trigger(
+      makeEvent({ id: 'rt4f_beat2', kind: 'hit', sourceId: 'ally_E', targetId: 'foe_1', value: 48 }),
+      {
+        sourcePos: allyEPos,
+        targetPos: foe1Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 650,
+      },
+    );
+
+    const effects = getInternals(dir).stageEffects as unknown as ExtendedStageEffect[];
+    const particles = getInternals(dir).particles as unknown as ExtendedParticle[];
+    const beat1Flash = effects.find((e) => e.kind === 'impact_flash' && Math.abs(e.ageMs - -270) < 1)!;
+    expect(beat1Flash, 'precondition: Beat 1 impact_flash exists at -270ms').toBeDefined();
+    expect(beat1Flash.mergedSources, 'single-caster zero-alloc: mergedSources stays undefined').toBeUndefined();
+    expect(beat1Flash.oldestSyncedRawDelayMs, 'single-caster zero-alloc: oldestSyncedRawDelayMs stays undefined').toBeUndefined();
+    expect(beat1Flash.newestSyncedRawDelayMs, 'single-caster zero-alloc: newestSyncedRawDelayMs stays undefined').toBeUndefined();
+    expect(beat1Flash.oldestUnsyncedAgeMs, 'single-caster zero-alloc: oldestUnsyncedAgeMs stays undefined').toBeUndefined();
+    expect(beat1Flash.newestUnsyncedAgeMs, 'single-caster zero-alloc: newestUnsyncedAgeMs stays undefined').toBeUndefined();
+
+    const casterAEffects = effects.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'cast_sigil' || e.kind === 'aoe_sweep' || e.kind === 'element_projectile') &&
+        Math.abs(e.ageMs - -270) < 1,
+    );
+    expect(casterAEffects.map((e) => e.kind).sort()).toEqual([
+      'aoe_sweep',
+      'cast_sigil',
+      'element_projectile',
+      'strike_arc',
+    ]);
+    for (const fx of casterAEffects) {
+      expect(fx.suppressCoreFlare, `precondition: Caster A ${fx.kind} starts unsuppressed`).toBe(false);
+    }
+    const casterAParticles = particles.filter((p) => p.active && Math.abs(p.ageMs - -270) < 1);
+    expect(casterAParticles.some((p) => isWarmIvory(p.color) && !p.suppressCoreFlare)).toBe(true);
+
+    const beat2Strike = effects.find((e) => e.kind === 'strike_arc' && Math.abs(e.ageMs - -650) < 1)!;
+    expect(beat2Strike?.suppressCoreFlare).toBe(false);
+
+    // Step 2: Caster B hits at 245ms (-245 - (-270) = 25ms <= 30ms -> same beat, no suppression yet)
+    dir.trigger(
+      makeEvent({ id: 'rt4f_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44 }),
+      {
+        sourcePos: allyBPos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 245,
+      },
+    );
+    expect(beat1Flash.ageMs).toBeCloseTo(-245, 4);
+    for (const fx of casterAEffects) {
+      expect(fx.suppressCoreFlare, `Step 2 (25ms <= 30ms): Caster A ${fx.kind} remains same-beat`).toBe(false);
+    }
+    const casterBEffects = effects.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'cast_sigil' || e.kind === 'aoe_sweep' || e.kind === 'element_projectile') &&
+        Math.abs(e.ageMs - -245) < 1,
+    );
+    expect(casterBEffects.map((e) => e.kind).sort()).toEqual([
+      'aoe_sweep',
+      'cast_sigil',
+      'element_projectile',
+      'strike_arc',
+    ]);
+    const casterBParticles = particles.filter((p) => p.active && Math.abs(p.ageMs - -245) < 1);
+    expect(casterBParticles.some((p) => isWarmIvory(p.color) && !p.suppressCoreFlare)).toBe(true);
+
+    // Step 3: Caster C hits at 220ms (-220 - (-245) = 25ms <= 30ms step, BUT 50ms > 30ms cumulative from Caster A!)
+    dir.trigger(
+      makeEvent({ id: 'rt4f_c', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 46 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 220,
+      },
+    );
+    expect(beat1Flash.ageMs).toBeCloseTo(-220, 4);
+    for (const fx of casterAEffects) {
+      expect(
+        fx.suppressCoreFlare,
+        `Step 3 (cumulative 50ms > 30ms): Caster A ${fx.kind} at -270ms MUST be suppressed`,
+      ).toBe(true);
+    }
+    for (const p of casterAParticles) {
+      expect(p.suppressCoreFlare, 'Step 3: Caster A delayed particles MUST have suppressCoreFlare=true').toBe(true);
+      expect(isWarmIvory(p.color), `Step 3: Caster A delayed particle MUST NOT leak #FFF6DF (${p.color})`).toBe(false);
+      expect(isWarmIvory(p.accentColor), 'Step 3: Caster A particle accentColor MUST NOT leak #FFF6DF').toBe(false);
+    }
+    for (const fx of casterBEffects) {
+      expect(
+        fx.suppressCoreFlare,
+        `Step 3: Caster B ${fx.kind} at -245ms is only 25ms behind -220ms and MUST remain unsuppressed`,
+      ).toBe(false);
+    }
+    expect(beat2Strike.suppressCoreFlare, 'Step 3: Unrelated Beat 2 at -650ms MUST NOT be suppressed').toBe(false);
+
+    // Step 4: Caster D hits at 195ms (-195 - (-220) = 25ms <= 30ms step, BUT 50ms > 30ms behind Caster B!)
+    const casterCEffects = effects.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'cast_sigil' || e.kind === 'aoe_sweep' || e.kind === 'element_projectile') &&
+        Math.abs(e.ageMs - -220) < 1,
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt4f_d', kind: 'hit', sourceId: 'ally_D', targetId: 'foe_1', value: 50 }),
+      {
+        sourcePos: allyDPos,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 195,
+      },
+    );
+    expect(beat1Flash.ageMs).toBeCloseTo(-195, 4);
+    for (const fx of casterBEffects) {
+      expect(
+        fx.suppressCoreFlare,
+        `Step 4 (cumulative 50ms > 30ms behind Caster B): Caster B ${fx.kind} at -245ms MUST be suppressed`,
+      ).toBe(true);
+    }
+    for (const p of casterBParticles) {
+      expect(p.suppressCoreFlare, 'Step 4: Caster B delayed particles MUST have suppressCoreFlare=true').toBe(true);
+      expect(isWarmIvory(p.color), `Step 4: Caster B delayed particle MUST NOT leak #FFF6DF (${p.color})`).toBe(false);
+    }
+    for (const fx of casterCEffects) {
+      expect(
+        fx.suppressCoreFlare,
+        `Step 4: Caster C ${fx.kind} at -220ms is only 25ms behind -195ms and MUST remain unsuppressed`,
+      ).toBe(false);
+    }
+    expect(beat2Strike.suppressCoreFlare, 'Step 4: Unrelated Beat 2 at -650ms MUST NOT be suppressed').toBe(false);
+
+    // 2) Exact 70ms -> 45ms -> 20ms -> 0ms remaining-delay timeline via update(0.20) + Canvas #FFF6DF verification
+    const stepDir = new BattleVfxDirector();
+    stepDir.trigger(
+      makeEvent({ id: 'rt4f_70_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: allyAPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 270,
+      },
+    );
+    stepDir.trigger(
+      makeEvent({ id: 'rt4f_70_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44 }),
+      {
+        sourcePos: allyBPos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 245,
+      },
+    );
+    // Advance 200ms: Caster A is now at -70ms and Caster B is at -45ms (testing updateStageEffects oldestMergedAgeMs advance!)
+    stepDir.update(0.2);
+    const stepEffects = getInternals(stepDir).stageEffects as unknown as ExtendedStageEffect[];
+    const stepParticles = getInternals(stepDir).particles as unknown as ExtendedParticle[];
+    const stepAEffects = stepEffects.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'cast_sigil' || e.kind === 'aoe_sweep') &&
+        Math.abs(e.ageMs - -70) < 1,
+    );
+    const stepBEffects = stepEffects.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'cast_sigil' || e.kind === 'aoe_sweep') &&
+        Math.abs(e.ageMs - -45) < 1,
+    );
+    const stepAParticles = stepParticles.filter((p) => p.active && Math.abs(p.ageMs - -70) < 1);
+    const stepBParticles = stepParticles.filter((p) => p.active && Math.abs(p.ageMs - -45) < 1);
+    expect(stepAEffects).toHaveLength(3);
+    expect(stepBEffects).toHaveLength(3);
+    expect(stepAParticles.some((p) => isWarmIvory(p.color) && !p.suppressCoreFlare)).toBe(true);
+
+    // Caster C hits at delayMs = 20ms (-20 - (-45) = 25ms <= 30ms step, cumulative 50ms from Caster A at -70ms!)
+    stepDir.trigger(
+      makeEvent({ id: 'rt4f_70_c', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 46 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    for (const fx of stepAEffects) {
+      expect(fx.suppressCoreFlare, `70->45->20ms: Caster A ${fx.kind} at t=+70ms MUST be suppressed`).toBe(true);
+    }
+    for (const p of stepAParticles) {
+      expect(p.suppressCoreFlare, '70->45->20ms: Caster A particles at t=+70ms MUST be suppressed').toBe(true);
+      expect(isWarmIvory(p.color), '70->45->20ms: 0 #FFF6DF particle leak at t=+70ms').toBe(false);
+    }
+    for (const fx of stepBEffects) {
+      expect(fx.suppressCoreFlare, `70->45->20ms: Caster B ${fx.kind} at t=+45ms stays same-beat with 20ms`).toBe(false);
+    }
+
+    // Render at t = +70ms (Caster A cast_sigil origin at allyAPos must emit 0 #FFF6DF paints!)
+    // First advance to t = +70ms and check clean canvas + zero warm-ivory near Caster A's cast_sigil
+    const renderDir = new BattleVfxDirector();
+    renderDir.trigger(
+      makeEvent({ id: 'rt4f_r_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: allyAPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 270,
+      },
+    );
+    renderDir.trigger(
+      makeEvent({ id: 'rt4f_r_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44 }),
+      { sourcePos: allyBPos, targetPos: foe1Pos, skillTier: 'heavy', delayMs: 245 },
+    );
+    renderDir.update(0.2);
+    renderDir.trigger(
+      makeEvent({ id: 'rt4f_r_c', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 46 }),
+      { sourcePos: allyCPos, targetPos: foe1Pos, skillTier: 'heavy', delayMs: 20 },
+    );
+    // Advance +75ms (t = +75ms: Caster A at +5ms active, Caster B/C had no element sigil at allyAPos)
+    renderDir.update(0.075);
+    const rec75 = createRecorder();
+    renderDir.draw(rec75.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec75, '70->45->20ms render at t=+75ms');
+    const casterASigilIvoryPaints = rec75.paints.filter(
+      (p) =>
+        isWarmIvory(p.style) &&
+        Math.abs(p.worldX - allyAPos.x) <= 45 &&
+        Math.abs(p.worldY - allyAPos.y) <= 45,
+    );
+    expect(
+      casterASigilIvoryPaints,
+      '70->45->20ms render at t=+75ms: 0 #FFF6DF core flare leak from Caster A cast_sigil',
+    ).toHaveLength(0);
+
+    // Step 4 on stepDir: Caster D hits at delayMs = 0ms -> suppresses Caster B at t=+45ms!
+    stepDir.trigger(
+      makeEvent({ id: 'rt4f_70_d', kind: 'hit', sourceId: 'ally_D', targetId: 'foe_1', value: 52 }),
+      {
+        sourcePos: allyDPos,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    for (const fx of stepBEffects) {
+      expect(fx.suppressCoreFlare, `70->45->20->0ms: Caster B ${fx.kind} at t=+45ms MUST be suppressed`).toBe(true);
+    }
+    for (const p of stepBParticles) {
+      expect(p.suppressCoreFlare, '70->45->20->0ms: Caster B particles at t=+45ms MUST be suppressed').toBe(true);
+      expect(isWarmIvory(p.color), '70->45->20->0ms: 0 #FFF6DF particle leak at t=+45ms').toBe(false);
+    }
+  });
+
+  it('RedTeam 4f88159d [P1 Issue #3]: 5-step 15ms chain (270->255->240->225->210ms), later-merge pull-forward (270->295->250ms), and synced hitstop reprojection preserve oldestMergedAgeMs invariants', () => {
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+    const foe3Pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
+
+    interface ExtendedStageEffect extends InternalStageEffect {
+      readonly sourceId?: string | null;
+      readonly oldestSyncedRawDelayMs?: number;
+      readonly newestSyncedRawDelayMs?: number;
+      readonly oldestUnsyncedAgeMs?: number;
+      readonly newestUnsyncedAgeMs?: number;
+      readonly rawDelayMs?: number;
+    }
+
+    // 1) 5-step 15ms chain: 270 -> 255 -> 240 -> 225 -> 210ms
+    //    Catches naive reset `oldestMergedAgeMs = prevAgeMs`: at 225ms, A(-270) is suppressed while B(-255) & C(-240)
+    //    survive; at 210ms, B(-255) is 45ms behind -210 and MUST be suppressed!
+    const chainDir = new BattleVfxDirector();
+    const chainDelays = [270, 255, 240, 225, 210] as const;
+    const chainElems: readonly ElementId[] = ['fire', 'water', 'earth', 'wood', 'metal'];
+    for (let k = 0; k < chainDelays.length; k += 1) {
+      chainDir.trigger(
+        makeEvent({ id: `rt4f_15_${k}`, kind: 'hit', sourceId: `ally_${k}`, targetId: 'foe_1', value: 40 + k }),
+        {
+          sourcePos: { x: 140 + k * 35, y: 240 + (k % 3) * 45 },
+          targetPos: foe1Pos,
+          element: chainElems[k],
+          skillTier: 'heavy',
+          isAoe: true,
+          aoeTargetCount: 2,
+          aoeSpanPos: foe2Pos,
+          delayMs: chainDelays[k],
+        },
+      );
+      if (k === 3) {
+        // After Step 4 (225ms): A(-270) suppressed, B(-255) and C(-240) still same-beat (<=30ms)
+        const fxList = getInternals(chainDir).stageEffects as unknown as ExtendedStageEffect[];
+        for (const fx of fxList.filter((e) => e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil')) {
+          if (Math.abs(fx.ageMs - -270) < 1) {
+            expect(fx.suppressCoreFlare, `15ms chain step 4: A ${fx.kind} at -270ms MUST be suppressed`).toBe(true);
+          } else if (Math.abs(fx.ageMs - -255) < 1 || Math.abs(fx.ageMs - -240) < 1) {
+            expect(fx.suppressCoreFlare, `15ms chain step 4: ${fx.kind} at ${fx.ageMs}ms stays unsuppressed`).toBe(false);
+          }
+        }
+      }
+    }
+    const finalChainFx = getInternals(chainDir).stageEffects as unknown as ExtendedStageEffect[];
+    for (const fx of finalChainFx.filter((e) => e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil')) {
+      if (Math.abs(fx.ageMs - -270) < 1 || Math.abs(fx.ageMs - -255) < 1) {
+        expect(fx.suppressCoreFlare, `15ms chain step 5: ${fx.kind} at ${fx.ageMs}ms (>30ms behind -210ms) MUST be suppressed`).toBe(true);
+      } else if (Math.abs(fx.ageMs - -240) < 1 || Math.abs(fx.ageMs - -225) < 1 || Math.abs(fx.ageMs - -210) < 1) {
+        expect(fx.suppressCoreFlare, `15ms chain step 5: ${fx.kind} at ${fx.ageMs}ms (<=30ms from -210ms) stays unsuppressed`).toBe(false);
+      }
+    }
+
+    // 2) Later-merge then small pull-forward: 270ms -> 295ms (merges later in else branch) -> 250ms (20ms pull-forward)
+    //    Caster B at 295ms is 45ms behind 250ms -> MUST be suppressed; Caster A at 270ms is 20ms behind -> stays unsuppressed!
+    const laterDir = new BattleVfxDirector();
+    laterDir.trigger(
+      makeEvent({ id: 'rt4f_lat_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 270,
+      },
+    );
+    laterDir.trigger(
+      makeEvent({ id: 'rt4f_lat_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 295,
+      },
+    );
+    laterDir.trigger(
+      makeEvent({ id: 'rt4f_lat_c', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 46 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1],
+        targetPos: foe1Pos,
+        element: 'earth',
+        skillTier: 'heavy',
+        delayMs: 250,
+      },
+    );
+    const laterFx = getInternals(laterDir).stageEffects as unknown as ExtendedStageEffect[];
+    for (const fx of laterFx.filter((e) => e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil')) {
+      if (Math.abs(fx.ageMs - -295) < 1) {
+        expect(fx.suppressCoreFlare, `270->295->250ms: later-merged Caster B ${fx.kind} at -295ms MUST be suppressed`).toBe(true);
+      } else if (Math.abs(fx.ageMs - -270) < 1) {
+        expect(fx.suppressCoreFlare, `270->295->250ms: Caster A ${fx.kind} at -270ms (20ms behind -250ms) stays unsuppressed`).toBe(false);
+      }
+    }
+
+    // 3) Hitstop reprojection consistency: boundary-crossing 190ms (unsynced) -> 170ms (synced) followed by
+    //    hitstop shifting 170ms -> 305ms (10ms +45ms, 40ms +45ms, plus Caster A's own unsynced 190ms +45ms
+    //    hitstop once projected landing crosses 190ms) MUST suppress orphaned unsynced Caster A at 190ms (115ms split-beat!)
+    const reprojDir = new BattleVfxDirector();
+    reprojDir.trigger(
+      makeEvent({ id: 'rt4f_rp_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 190,
+      },
+    );
+    reprojDir.trigger(
+      makeEvent({ id: 'rt4f_rp_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 170,
+      },
+    );
+    // Two resisted light hits (targetId: null, no flash) at 10ms & 40ms inject 2x45ms = 90ms hitstop;
+    // because 170+90=260ms crosses Caster A's unsynced 190ms hitstop (+45ms), synced impact_flash
+    // lands at -305ms while unsynced Caster A remains at -190ms (115ms gap!)
+    reprojDir.trigger(
+      makeEvent({ id: 'rt4f_rp_h1', kind: 'hit', sourceId: 'ally_C', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 10 },
+    );
+    reprojDir.trigger(
+      makeEvent({ id: 'rt4f_rp_h2', kind: 'hit', sourceId: 'ally_C', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 40 },
+    );
+    const reprojFx = getInternals(reprojDir).stageEffects as unknown as ExtendedStageEffect[];
+    const reprojFlash = reprojFx.find((e) => e.kind === 'impact_flash')!;
+    expect(reprojFlash.ageMs).toBeCloseTo(-305, 4);
+    for (const fx of reprojFx.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil') &&
+        Math.abs(e.ageMs - -190) < 1,
+    )) {
+      expect(
+        fx.suppressCoreFlare,
+        `Hitstop reprojection (-170->-305ms): unsynced Caster A ${fx.kind} at -190ms (115ms split-beat) MUST be suppressed`,
+      ).toBe(true);
+    }
+  });
+
+  it('[RedTeam 9c82222e P1] isolates synced vs unsynced merged beat bounds across mid-gap hitstops, unsynced primaries, mixed chains, and hitstop-inverted pull-forwards', () => {
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+    const foe3Pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
+    interface ExtendedStageEffect extends InternalStageEffect {
+      readonly sourceId?: string | null;
+      readonly rawDelayMs?: number;
+    }
+
+    // Trigger 1a: mid-gap hitstop between effect.rawDelayMs (130) and oldestSyncedRawDelayMs (150)
+    // when existing (130ms) itself does not shift
+    const dir1a = new BattleVfxDirector();
+    dir1a.trigger(
+      makeEvent({ id: 'rt9c_1a_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 40 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 150,
+      },
+    );
+    dir1a.trigger(
+      makeEvent({ id: 'rt9c_1a_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 130,
+      },
+    );
+    // Mid-gap hitstop at 140ms delays Caster A (150ms -> 195ms) without moving Caster B (130ms)
+    dir1a.trigger(
+      makeEvent({ id: 'rt9c_1a_h', kind: 'hit', sourceId: 'ally_C', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 140 },
+    );
+    const fx1a = getInternals(dir1a).stageEffects as unknown as ExtendedStageEffect[];
+    const casterA1a = fx1a.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil') &&
+        Math.abs(e.ageMs - -150) < 1,
+    );
+    expect(casterA1a.length).toBeGreaterThan(0);
+    for (const fx of casterA1a) {
+      expect(fx.suppressCoreFlare, `Trigger 1a: mid-gap 140ms hitstop MUST suppress Caster A ${fx.kind} at -150ms (projected -195ms vs -130ms)`).toBe(true);
+    }
+
+    // Trigger 1c: unsynced primary (200ms) holding synced merged beat (175ms -> -220ms after 10ms hitstop),
+    // then 40ms hitstop pushes synced Caster A to -265ms (65ms behind -200ms)
+    const dir1c = new BattleVfxDirector();
+    dir1c.trigger(
+      makeEvent({ id: 'rt9c_1c_h1', kind: 'hit', sourceId: 'ally_C', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 10 },
+    );
+    dir1c.trigger(
+      makeEvent({ id: 'rt9c_1c_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 40 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 175,
+      },
+    );
+    dir1c.trigger(
+      makeEvent({ id: 'rt9c_1c_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 200,
+      },
+    );
+    dir1c.trigger(
+      makeEvent({ id: 'rt9c_1c_h2', kind: 'hit', sourceId: 'ally_C', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 40 },
+    );
+    const fx1c = getInternals(dir1c).stageEffects as unknown as ExtendedStageEffect[];
+    const casterA1c = fx1c.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil') &&
+        Math.abs(e.ageMs - -175) < 1,
+    );
+    expect(casterA1c.length).toBeGreaterThan(0);
+    for (const fx of casterA1c) {
+      expect(fx.suppressCoreFlare, `Trigger 1c: 40ms hitstop MUST suppress synced Caster A ${fx.kind} held on unsynced -200ms flash`).toBe(true);
+    }
+
+    // Trigger 2a: mixed 190(unsynced)->175(synced)->155(synced)->135(synced), then 10ms+40ms (+90ms) hitstop,
+    // then 120(synced) MUST still suppress Caster C (155ms -> -245ms, 35ms behind -210ms) without sync poisoning
+    const dir2a = new BattleVfxDirector();
+    dir2a.trigger(
+      makeEvent({ id: 'rt9c_2a_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 30 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'wood', skillTier: 'heavy', delayMs: 190 },
+    );
+    dir2a.trigger(
+      makeEvent({ id: 'rt9c_2a_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 32 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 175 },
+    );
+    dir2a.trigger(
+      makeEvent({ id: 'rt9c_2a_c', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 34 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1],
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 155,
+      },
+    );
+    dir2a.trigger(
+      makeEvent({ id: 'rt9c_2a_d', kind: 'hit', sourceId: 'ally_D', targetId: 'foe_1', value: 36 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'earth', skillTier: 'heavy', delayMs: 135 },
+    );
+    dir2a.trigger(
+      makeEvent({ id: 'rt9c_2a_h1', kind: 'hit', sourceId: 'ally_E', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe3Pos, skillTier: 'light', delayMs: 10 },
+    );
+    dir2a.trigger(
+      makeEvent({ id: 'rt9c_2a_h2', kind: 'hit', sourceId: 'ally_E', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe3Pos, skillTier: 'light', delayMs: 40 },
+    );
+    dir2a.trigger(
+      makeEvent({ id: 'rt9c_2a_e', kind: 'hit', sourceId: 'ally_F', targetId: 'foe_1', value: 38 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe1Pos, element: 'metal', skillTier: 'heavy', delayMs: 120 },
+    );
+    const fx2a = getInternals(dir2a).stageEffects as unknown as ExtendedStageEffect[];
+    const casterC2a = fx2a.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil') &&
+        Math.abs(e.ageMs - -155) < 1,
+    );
+    expect(casterC2a.length).toBeGreaterThan(0);
+    for (const fx of casterC2a) {
+      expect(fx.suppressCoreFlare, `Trigger 2a: surviving synced Caster C ${fx.kind} at -155ms (projected -245ms vs -210ms) MUST be suppressed`).toBe(true);
+    }
+
+    // Trigger 3: 170(synced) + 190(unsynced) -> 10ms hitstop shifts existing to -215 while -190 survives (25ms),
+    // then 180(unsynced) supersedes -215 while -190 survives (10ms), then 110(synced, -155ms) MUST suppress -190 (35ms)
+    const dir3 = new BattleVfxDirector();
+    dir3.trigger(
+      makeEvent({ id: 'rt9c_3_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 36 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 170 },
+    );
+    dir3.trigger(
+      makeEvent({ id: 'rt9c_3_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 38 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 190,
+      },
+    );
+    dir3.trigger(
+      makeEvent({ id: 'rt9c_3_h1', kind: 'hit', sourceId: 'ally_E', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 10 },
+    );
+    dir3.trigger(
+      makeEvent({ id: 'rt9c_3_c', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 40 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'earth', skillTier: 'heavy', delayMs: 180 },
+    );
+    dir3.trigger(
+      makeEvent({ id: 'rt9c_3_d', kind: 'hit', sourceId: 'ally_D', targetId: 'foe_1', value: 42 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe1Pos, element: 'metal', skillTier: 'heavy', delayMs: 110 },
+    );
+    const fx3 = getInternals(dir3).stageEffects as unknown as ExtendedStageEffect[];
+    const casterB3 = fx3.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil') &&
+        Math.abs(e.ageMs - -190) < 1,
+    );
+    expect(casterB3.length).toBeGreaterThan(0);
+    for (const fx of casterB3) {
+      expect(fx.suppressCoreFlare, `Trigger 3: surviving unsynced Caster B ${fx.kind} at -190ms (35ms behind -155ms) MUST be suppressed`).toBe(true);
+    }
+
+    // Trigger 1c-same-clock (exact RED->GREEN repro): active 25ms hitstop via update(0.02) aligns
+    // unsynced Caster B (200ms) and synced Caster A (175ms -> projected -200ms); subsequent 10ms hitstop
+    // pushes synced Caster A to -290ms while unsynced Caster B stays at -200ms (90ms split-beat!)
+    const dir1cExact = new BattleVfxDirector();
+    dir1cExact.trigger(
+      makeEvent({ id: 'rt9c_1ce_h0', kind: 'hit', sourceId: 'ally_E', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 0 },
+    );
+    dir1cExact.update(0.02); // 20ms elapsed -> 25ms active hitstop remaining
+    dir1cExact.trigger(
+      makeEvent({ id: 'rt9c_1ce_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 42 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 200 },
+    );
+    dir1cExact.trigger(
+      makeEvent({ id: 'rt9c_1ce_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 40 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 175,
+      },
+    );
+    // Advance 10ms inside hitstop: unsynced flash advances -200->-190ms while synced Caster A stays frozen at raw 175ms!
+    dir1cExact.update(0.01);
+    dir1cExact.trigger(
+      makeEvent({ id: 'rt9c_1ce_h1', kind: 'hit', sourceId: 'ally_E', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 10 },
+    );
+    const fx1ce = getInternals(dir1cExact).stageEffects as unknown as ExtendedStageEffect[];
+    const flash1ce = fx1ce.find((e) => e.kind === 'impact_flash')!;
+    expect(flash1ce.ageMs).toBeCloseTo(-190, 4);
+    const casterA1ce = fx1ce.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil') &&
+        Math.abs(e.ageMs - -175) < 1,
+    );
+    expect(casterA1ce.length).toBeGreaterThan(0);
+    for (const fx of casterA1ce) {
+      expect(
+        fx.suppressCoreFlare,
+        `Trigger 1c-exact: unsynced -190ms flash holding synced Caster A (raw 175ms, projected -280ms) MUST suppress ${fx.kind}`,
+      ).toBe(true);
+    }
+
+    // Trigger e36437e6 [P1 #1]: equal-ageMs synced merge when existing flash was held unshifted by <3Hz governor
+    // Beat 2 at 500ms blocks flash #2 (raw 150ms) from shifting on hitstop #1 (10ms +45ms);
+    // Event B (raw 105ms -> projected -150ms) merges at equal ageMs (-150 === -150);
+    // hitstop #2 (40ms +45ms) pushes Event B to -195ms (45ms off flash #2 at -150ms) -> Event B MUST be suppressed!
+    const dirEqSync = new BattleVfxDirector();
+    dirEqSync.trigger(
+      makeEvent({ id: 'rte3_beat2', kind: 'hit', sourceId: 'ally_D', targetId: 'foe_2', value: 45 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe2Pos, element: 'metal', skillTier: 'heavy', delayMs: 500 },
+    );
+    dirEqSync.trigger(
+      makeEvent({ id: 'rte3_a', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 40 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'fire', skillTier: 'heavy', delayMs: 150 },
+    );
+    dirEqSync.trigger(
+      makeEvent({ id: 'rte3_h1', kind: 'hit', sourceId: 'ally_E', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 10 },
+    );
+    dirEqSync.trigger(
+      makeEvent({ id: 'rte3_b', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 105,
+      },
+    );
+    dirEqSync.trigger(
+      makeEvent({ id: 'rte3_h2', kind: 'hit', sourceId: 'ally_E', targetId: null, value: 6, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe3Pos, skillTier: 'light', delayMs: 40 },
+    );
+    const fxEqSync = getInternals(dirEqSync).stageEffects as unknown as ExtendedStageEffect[];
+    const eventBEqSync = fxEqSync.filter(
+      (e) =>
+        (e.kind === 'strike_arc' || e.kind === 'aoe_sweep' || e.kind === 'cast_sigil' || e.kind === 'element_projectile') &&
+        Math.abs(e.ageMs - -105) < 1,
+    );
+    expect(eventBEqSync.length).toBeGreaterThan(0);
+    for (const fx of eventBEqSync) {
+      expect(
+        fx.suppressCoreFlare,
+        `Trigger e36437e6 #1: equal-ageMs synced Event B ${fx.kind} at -105ms (projected -195ms vs unshifted -150ms flash) MUST be suppressed`,
+      ).toBe(true);
+    }
+  });
 });
