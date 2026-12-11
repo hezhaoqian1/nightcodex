@@ -114,6 +114,41 @@ function toStyleIndex4(val: number): StyleIndex4 {
 const SPECIES_GENOME_CACHE = new Map<string, SpeciesVisualGenome>();
 const MAX_SPECIES_GENOME_CACHE = 512;
 
+/**
+ * Deterministic silhouette disambiguation overrides for specific live-playtest species pairs
+ * whose raw FNV-1a hashes collided onto the same macro bodyForm/crownStyle archetypes:
+ * - ember_shrine (龛烬兽) vs ember_candle (烛烬兽): broad architectural shrine-eaves + stepped
+ *   altar plinth vs tall slender taper-candle spire on footed chalice.
+ * - echo_cresset (燎鸣兽) vs echo_flint (燧鸣兽): wide split-crescent winged gong + horned crown +
+ *   chime pendants vs tall vertical temple-bell arch + hanging clapper.
+ */
+const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGenome>>> = {
+  ember_shrine: {
+    bodyForm: 0,
+    coreStyle: 3,
+    crownStyle: 2,
+    flankVariant: 2,
+    aspectX: 1.08,
+    aspectY: 0.91,
+  },
+  ember_candle: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 1,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 1.06,
+  },
+  echo_cresset: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 0,
+    flankVariant: 2,
+    aspectX: 1.08,
+    aspectY: 0.94,
+  },
+};
+
 function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   const safeSpeciesId = typeof speciesId === 'string' ? speciesId : '';
   const cached = SPECIES_GENOME_CACHE.get(safeSpeciesId);
@@ -125,27 +160,33 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   const archRng = createVisualRng(hashVisualSeed(`${safeSpeciesId}:arch`));
   const phase = rng() * Math.PI * 2;
   // Constrain base aspect shift to +/-9% so clan silhouettes stay anchored; bodyForm adds deliberate macro variety.
-  const aspectX = 0.91 + rng() * 0.18;
-  const aspectY = 0.91 + rng() * 0.18;
-  const crownStyle = toStyleIndex4(rng());
-  const apertureStyle = toStyleIndex4(rng());
-  const runeStyle = toStyleIndex4(rng());
-  const bodyForm = toStyleIndex4(archRng());
-  const coreStyle = toStyleIndex4(archRng());
-  const flankVariant = toStyleIndex4(archRng());
-  const poiseTilt = (rng() - 0.5) * 0.08;
+  const baseAspectX = 0.91 + rng() * 0.18;
+  const baseAspectY = 0.91 + rng() * 0.18;
+  const baseCrownStyle = toStyleIndex4(rng());
+  const baseApertureStyle = toStyleIndex4(rng());
+  const baseRuneStyle = toStyleIndex4(rng());
+  const baseBodyForm = toStyleIndex4(archRng());
+  const baseCoreStyle = toStyleIndex4(archRng());
+  const baseFlankVariant = toStyleIndex4(archRng());
+  const basePoiseTilt = (rng() - 0.5) * 0.08;
+
+  const override = Object.prototype.hasOwnProperty.call(SPECIES_GENOME_OVERRIDES, safeSpeciesId)
+    ? SPECIES_GENOME_OVERRIDES[safeSpeciesId]
+    : undefined;
 
   const genome: SpeciesVisualGenome = {
     phase,
-    aspectX,
-    aspectY,
-    bodyForm,
-    coreStyle,
-    crownStyle,
-    apertureStyle,
-    runeStyle,
-    flankVariant,
-    poiseTilt,
+    aspectX: override !== undefined && override.aspectX !== undefined ? override.aspectX : baseAspectX,
+    aspectY: override !== undefined && override.aspectY !== undefined ? override.aspectY : baseAspectY,
+    bodyForm: override !== undefined && override.bodyForm !== undefined ? override.bodyForm : baseBodyForm,
+    coreStyle: override !== undefined && override.coreStyle !== undefined ? override.coreStyle : baseCoreStyle,
+    crownStyle: override !== undefined && override.crownStyle !== undefined ? override.crownStyle : baseCrownStyle,
+    apertureStyle:
+      override !== undefined && override.apertureStyle !== undefined ? override.apertureStyle : baseApertureStyle,
+    runeStyle: override !== undefined && override.runeStyle !== undefined ? override.runeStyle : baseRuneStyle,
+    flankVariant:
+      override !== undefined && override.flankVariant !== undefined ? override.flankVariant : baseFlankVariant,
+    poiseTilt: override !== undefined && override.poiseTilt !== undefined ? override.poiseTilt : basePoiseTilt,
   };
   if (SPECIES_GENOME_CACHE.size >= MAX_SPECIES_GENOME_CACHE) {
     const oldestKey = SPECIES_GENOME_CACHE.keys().next().value;
@@ -434,6 +475,20 @@ function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function safeMultiplyGlobalAlpha(ctx: CanvasRenderingContext2D, factor: number): void {
+  const clamped = Number.isFinite(factor) ? Math.max(0, Math.min(1, factor)) : 1;
+  if (clamped >= 1) {
+    return;
+  }
+  try {
+    const cur = ctx.globalAlpha;
+    const base = typeof cur === 'number' && Number.isFinite(cur) ? cur : 1;
+    ctx.globalAlpha = base * clamped;
+  } catch {
+    // Degrade cleanly on read-only or throwing Canvas2D mocks.
+  }
+}
+
 function traceEllipseSafe(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -562,7 +617,7 @@ function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: Render
 function fillAndStrokeFlash(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
   ctx.save();
   try {
-    ctx.globalAlpha *= m.flash;
+    safeMultiplyGlobalAlpha(ctx, m.flash);
     ctx.fillStyle = makeFlashGradient(ctx, m.r);
     ctx.fill();
   } finally {
@@ -674,15 +729,25 @@ function drawCompactCoreEmblem(
   scale: number,
   elementColor: string,
   m: RenderMetrics,
+  drawBackingDisc = true,
+  maxBackingRadius?: number,
 ): void {
-  const s = Math.max(1.8, scale);
+  const s = Math.max(1.25, scale);
   ctx.save();
   try {
-    // Crisp dark-ink backing disc so elemental mineral motif pops against jade/clan plates at 22-40px
-    ctx.beginPath();
-    ctx.arc(cx, cy, s * 1.08, 0, Math.PI * 2);
-    ctx.fillStyle = PALETTE.inkDeep;
-    ctx.fill();
+    if (drawBackingDisc) {
+      // Crisp dark-ink backing disc so elemental mineral motif pops against jade/clan plates at 22-40px
+      const backingR =
+        maxBackingRadius !== undefined
+          ? Math.min(s * 0.85, maxBackingRadius)
+          : s * 1.08;
+      if (backingR > 0) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, backingR, 0, Math.PI * 2);
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fill();
+      }
+    }
 
     if (style === 0) {
       // Bold 4-point mineral crystal diamond
@@ -703,7 +768,7 @@ function drawCompactCoreEmblem(
       ctx.stroke();
     } else if (style === 2) {
       // Twin vertically stacked focal mineral beads
-      const beadR = Math.max(1.0, s * 0.42);
+      const beadR = Math.max(0.78, s * 0.42);
       const beadOff = s * 0.45;
       ctx.beginPath();
       ctx.arc(cx, cy - beadOff, beadR, 0, Math.PI * 2);
@@ -716,7 +781,7 @@ function drawCompactCoreEmblem(
     } else {
       // Hollow resonance ring with crisp apex chevron
       ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(1.15, s * 0.64), 0, Math.PI * 2);
+      ctx.arc(cx, cy, Math.max(0.95, s * 0.64), 0, Math.PI * 2);
       ctx.strokeStyle = elementColor;
       ctx.lineWidth = Math.max(1.2, m.fineStroke);
       ctx.stroke();
@@ -795,7 +860,7 @@ function drawFloatingRune(
   ctx.save();
   try {
     ctx.translate(x, y);
-    ctx.globalAlpha *= Math.max(0, Math.min(1, alphaScale));
+    safeMultiplyGlobalAlpha(ctx, alphaScale);
 
     const effectiveRad = m.isTiny ? Math.max(2.0, rad) : rad;
 
@@ -1596,9 +1661,9 @@ function drawCorrodeClan(
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
     strokeUndiscoveredHull(ctx, m);
-    traceCorrodeCoreRib(ctx, coreStyle, ax, ay, r);
-    strokeUndiscoveredInnerContour(ctx, m);
     if (!m.isTiny) {
+      traceCorrodeCoreRib(ctx, coreStyle, ax, ay, r);
+      strokeUndiscoveredInnerContour(ctx, m);
       if (coreStyle === 1) {
         traceChamferedRect(ctx, -0.34 * ax * r, -0.36 * ay * r, 0.12 * ax * r, 0.12 * ay * r, 0.03 * r);
         strokeUndiscoveredInnerContour(ctx, m);
@@ -2068,39 +2133,33 @@ function drawSealClan(
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
     strokeUndiscoveredHull(ctx, m);
-    if (coreStyle === 3) {
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.max(1.5, Math.min(jadeHalfW, jadeHalfH) * 0.94), 0, Math.PI * 2);
-      strokeUndiscoveredInnerContour(ctx, m);
-      if (!m.isTiny) {
+    if (!m.isTiny) {
+      if (coreStyle === 3) {
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(1.5, Math.min(jadeHalfW, jadeHalfH) * 0.94), 0, Math.PI * 2);
+        strokeUndiscoveredInnerContour(ctx, m);
         ctx.beginPath();
         ctx.arc(0, 0, Math.max(1.2, Math.min(apertureHalfW, apertureHalfH) * 0.96), 0, Math.PI * 2);
         ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.62);
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
         ctx.stroke();
-      }
-    } else if (coreStyle === 1) {
-      traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, Math.min(jadeHalfW, jadeHalfH) * 0.56);
-      strokeUndiscoveredInnerContour(ctx, m);
-      if (!m.isTiny) {
+      } else if (coreStyle === 1) {
+        traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, Math.min(jadeHalfW, jadeHalfH) * 0.56);
+        strokeUndiscoveredInnerContour(ctx, m);
         traceDiamond(ctx, 0, 0, apertureHalfW * 1.12, apertureHalfH * 1.12);
         ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.62);
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
         ctx.stroke();
-      }
-    } else if (coreStyle === 2) {
-      traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, chamfer * 0.4);
-      strokeUndiscoveredInnerContour(ctx, m);
-      if (!m.isTiny) {
+      } else if (coreStyle === 2) {
+        traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, chamfer * 0.4);
+        strokeUndiscoveredInnerContour(ctx, m);
         traceChamferedRect(ctx, 0, 0, apertureHalfW * 0.72, apertureHalfH * 1.25, chamfer * 0.15);
         ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.62);
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
         ctx.stroke();
-      }
-    } else {
-      traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, chamfer * 0.6);
-      strokeUndiscoveredInnerContour(ctx, m);
-      if (!m.isTiny) {
+      } else {
+        traceChamferedRect(ctx, 0, 0, jadeHalfW, jadeHalfH, chamfer * 0.6);
+        strokeUndiscoveredInnerContour(ctx, m);
         traceChamferedRect(ctx, 0, 0, apertureHalfW, apertureHalfH, chamfer * 0.25);
         ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.62);
         ctx.lineWidth = Math.max(1.0, m.fineStroke);
@@ -2263,9 +2322,10 @@ function drawSealClan(
         g.apertureStyle,
         0,
         0,
-        Math.max(1.9, Math.min(apertureHalfW, apertureHalfH) * 0.9),
+        Math.min(apertureHalfW, apertureHalfH) * 0.82,
         m.elementColor,
         m,
+        false,
       );
     } else {
       drawApertureGlyph(ctx, g.apertureStyle, 0, 0, Math.min(apertureHalfW, apertureHalfH) * 0.66, m.elementColor, PALETTE.amberBright, m);
@@ -2367,7 +2427,7 @@ function drawEchoWaveArc(
   const span = waveSpan * spanScale;
   ctx.save();
   try {
-    ctx.globalAlpha *= alphaScale;
+    safeMultiplyGlobalAlpha(ctx, alphaScale);
     ctx.beginPath();
     ctx.arc(0, waveCenterY, rad, centerAngle - span, centerAngle + span, false);
     if (pass === 'flash') {
@@ -2738,7 +2798,7 @@ function drawEchoClan(
       ctx.stroke();
       // Suspended harmonic jewel between the two tuning tines
       if (m.isTiny) {
-        drawCompactCoreEmblem(ctx, g.apertureStyle, 0, spindleBob - fh * 0.42, Math.max(1.8, fw * 0.72), m.elementColor, m);
+        drawCompactCoreEmblem(ctx, g.apertureStyle, 0, spindleBob - fh * 0.42, Math.min(fw * 0.72, fh * 0.45), m.elementColor, m, false);
       } else {
         traceDiamond(ctx, 0, spindleBob - fh * 0.56, fw * 0.34, fh * 0.28);
         ctx.fillStyle = m.elementColor;
@@ -2761,7 +2821,7 @@ function drawEchoClan(
       ctx.lineWidth = Math.max(1.15, m.isTiny ? m.rimWidth * 0.74 : m.rimWidth * 0.9);
       ctx.stroke();
       if (m.isTiny) {
-        drawCompactCoreEmblem(ctx, g.apertureStyle, 0, spindleBob, Math.max(1.9, pw * 0.92), m.elementColor, m);
+        drawCompactCoreEmblem(ctx, g.apertureStyle, 0, spindleBob, Math.min(pw * 0.78, ph * 0.62), m.elementColor, m, false);
       } else {
         drawApertureGlyph(ctx, g.apertureStyle, 0, spindleBob, pw * 0.76, m.elementColor, PALETTE.jadeBright, m);
       }
@@ -2817,7 +2877,7 @@ function drawEchoClan(
         ctx.stroke();
         if (isLower) {
           if (m.isTiny) {
-            drawCompactCoreEmblem(ctx, g.apertureStyle, 0, by, Math.max(1.8, br * 0.88), m.elementColor, m);
+            drawCompactCoreEmblem(ctx, g.apertureStyle, 0, by, br * 0.72, m.elementColor, m, false);
           } else {
             traceDiamond(ctx, 0, by, br * 0.54, br * 0.54);
             ctx.fillStyle = m.elementColor;
@@ -2843,7 +2903,7 @@ function drawEchoClan(
       ctx.stroke();
 
       if (m.isTiny) {
-        drawCompactCoreEmblem(ctx, g.apertureStyle, 0, spindleBob, Math.max(1.85, nw * 1.15), m.elementColor, m);
+        drawCompactCoreEmblem(ctx, g.apertureStyle, 0, spindleBob, Math.min(nw * 0.95, nh * 0.48), m.elementColor, m, false);
       } else {
         drawApertureGlyph(ctx, g.apertureStyle, 0, spindleBob, nw * 1.05, m.elementColor, PALETTE.jadeBright, m);
       }
@@ -3090,13 +3150,22 @@ function traceEmberSpireCrown(
   r: number,
   peakY: number,
   crownLift: number,
+  isTiny: boolean,
 ): void {
+  const apexY = peakY + crownLift;
+  // Subpixel (~0.3px) top-crest bevel on compact portraits prevents Canvas2D miter-limit spikes from kissing y=0 while preserving miter joins.
+  const apexCap = isTiny ? 0.025 * r : 0;
   if (bodyForm === 0) {
     // Wide curved tri-flame crown with sweeping flared flame wings (阔翼三峰焰)
     const sideX = Math.min(0.88 * r, 0.8 * ax * r);
     const sideY = -0.34 * ay * r + crownLift;
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     safeQuadTo(ctx, 0.18 * ax * r, -0.34 * ay * r + crownLift, 0.28 * ax * r, -0.14 * ay * r + crownLift);
     safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
     safeQuadTo(ctx, 0.68 * ax * r, 0.08 * ay * r + crownLift, 0.44 * ax * r, 0.2 * ay * r + crownLift);
@@ -3104,12 +3173,17 @@ function traceEmberSpireCrown(
     ctx.lineTo(-0.44 * ax * r, 0.2 * ay * r + crownLift);
     safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
     safeQuadTo(ctx, -0.56 * ax * r, -0.26 * ay * r + crownLift, -0.28 * ax * r, -0.14 * ay * r + crownLift);
-    safeQuadTo(ctx, -0.18 * ax * r, -0.34 * ay * r + crownLift, 0, peakY + crownLift);
+    safeQuadTo(ctx, -0.18 * ax * r, -0.34 * ay * r + crownLift, isTiny ? -apexCap : 0, apexY);
     ctx.closePath();
   } else if (bodyForm === 1) {
     // Tall narrow stepped lantern-pagoda tri-spire (高塔灯峰)
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     ctx.lineTo(0.16 * ax * r, -0.48 * ay * r + crownLift);
     ctx.lineTo(0.32 * ax * r, -0.44 * ay * r + crownLift);
     ctx.lineTo(0.24 * ax * r, -0.22 * ay * r + crownLift);
@@ -3127,25 +3201,46 @@ function traceEmberSpireCrown(
   } else if (bodyForm === 2) {
     // Twin-horn forked trident flame spire (双角分叉炬)
     const hornX = Math.min(0.76 * r, 0.68 * ax * r);
-    const hornY = Math.max(-0.76 * r, -0.62 * ay * r) + crownLift;
+    const hornY = Math.max(isTiny ? -0.62 * r : -0.76 * r, -0.62 * ay * r) + crownLift;
+    const hornCap = isTiny ? 0.02 * r : 0;
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     ctx.lineTo(0.18 * ax * r, -0.24 * ay * r + crownLift);
     ctx.lineTo(0.36 * ax * r, -0.26 * ay * r + crownLift);
-    ctx.lineTo(hornX, hornY);
+    if (isTiny) {
+      ctx.lineTo(hornX - hornCap, hornY);
+      ctx.lineTo(hornX + hornCap, hornY);
+    } else {
+      ctx.lineTo(hornX, hornY);
+    }
     ctx.lineTo(0.58 * ax * r, 0.14 * ay * r + crownLift);
     ctx.lineTo(0.26 * ax * r, 0.22 * ay * r + crownLift);
     ctx.lineTo(0, 0.26 * ay * r + crownLift);
     ctx.lineTo(-0.26 * ax * r, 0.22 * ay * r + crownLift);
     ctx.lineTo(-0.58 * ax * r, 0.14 * ay * r + crownLift);
-    ctx.lineTo(-hornX, hornY);
+    if (isTiny) {
+      ctx.lineTo(-hornX - hornCap, hornY);
+      ctx.lineTo(-hornX + hornCap, hornY);
+    } else {
+      ctx.lineTo(-hornX, hornY);
+    }
     ctx.lineTo(-0.36 * ax * r, -0.26 * ay * r + crownLift);
     ctx.lineTo(-0.18 * ax * r, -0.24 * ay * r + crownLift);
     ctx.closePath();
   } else {
     // Classic faceted tri-spire body (飞翼香炉冠 — detached wing-fins drawn alongside)
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     ctx.lineTo(0.22 * ax * r, -0.18 * ay * r + crownLift);
     ctx.lineTo(0.62 * ax * r, -0.32 * ay * r + crownLift);
     ctx.lineTo(0.46 * ax * r, 0.18 * ay * r + crownLift);
@@ -3252,7 +3347,8 @@ function drawEmberClan(
   // Three-pointed upward obsidian spire crown (4 distinct bodyForm silhouettes)
   const rawCenterPeakY =
     bodyForm === 1 ? -0.84 : bodyForm === 2 ? -0.78 : bodyForm === 0 ? -0.72 : -0.76;
-  const peakY = Math.max(-0.86 * r, rawCenterPeakY * ay * r);
+  // Clamp extreme top spire apex on compact portraits so >= 1.5px top margin remains inside [cy - r, cy + r] with zero y=0 kiss.
+  const peakY = Math.max((m.isTiny ? -0.78 : -0.86) * r, rawCenterPeakY * ay * r);
   const crownLift = -0.02 * r + Math.sin(m.timeSec * 2.4 + g.phase) * 0.02 * r;
 
   // Carved inner hearth dimensions & shape (4 distinct coreStyles)
@@ -3263,37 +3359,43 @@ function drawEmberClan(
   // Species crown variation: projects cleanly & visibly across all 4 crownStyles at compact & full sizes
   if (g.crownStyle === 3) {
     const zenithBaseY =
-      Math.max(m.isTiny ? -0.73 * r : -0.82 * r, peakY + (m.isTiny ? 0.06 : 0.02) * r) + crownLift;
+      Math.max(m.isTiny ? -0.64 * r : -0.82 * r, peakY + (m.isTiny ? 0.1 : 0.02) * r) + crownLift;
     drawCrownMod(ctx, 3, 0, zenithBaseY, r * (m.isTiny ? 0.12 : 0.135), g.phase, m, pass);
   } else {
-    const collarY =
-      (g.crownStyle === 1 ? -0.56 : g.crownStyle === 2 ? -0.46 : -0.48) * ay * r + crownLift;
+    const rawCollarY =
+      (g.crownStyle === 1 ? -0.56 : g.crownStyle === 2 ? -0.46 : -0.48) * ay * r;
+    const collarY = (m.isTiny ? Math.max(-0.56 * r, rawCollarY) : rawCollarY) + crownLift;
     drawCrownMod(ctx, g.crownStyle, 0, collarY, r * (m.isTiny ? 0.2 : 0.23), g.phase, m, pass);
   }
 
   // bodyForm === 3 detached hovering censer wing-fins (飞翼香炉冠) in all passes
   if (bodyForm === 3) {
-    for (const side of SIGN_PAIR) {
-      const innerX = side * Math.min(0.74 * r, 0.68 * ax * r);
-      const outerX = side * Math.min(m.isTiny ? 0.9 * r : 0.95 * r, 0.9 * ax * r);
-      ctx.beginPath();
-      ctx.moveTo(innerX, -0.06 * ay * r + crownLift);
-      ctx.lineTo(outerX, -0.34 * ay * r + crownLift);
-      ctx.lineTo(side * Math.min(m.isTiny ? 0.88 * r : 0.92 * r, 0.84 * ax * r), 0.14 * ay * r + crownLift);
-      ctx.lineTo(innerX, 0.22 * ay * r + crownLift);
-      ctx.closePath();
-      if (pass === 'flash') {
-        fillAndStrokeFlash(ctx, m);
-      } else if (pass === 'undiscovered') {
-        strokeUndiscoveredHull(ctx, m);
-      } else {
-        ctx.fillStyle = PALETTE.inkMid;
-        ctx.fill();
-        ctx.strokeStyle = m.clanColor;
-        ctx.lineWidth = Math.max(1.15, m.isTiny ? m.rimWidth * 0.76 : m.fineStroke * 1.15);
-        ctx.lineJoin = 'round';
-        ctx.stroke();
+    ctx.save();
+    try {
+      for (const side of SIGN_PAIR) {
+        const innerX = side * Math.min(0.74 * r, 0.68 * ax * r);
+        const outerX = side * Math.min(m.isTiny ? 0.9 * r : 0.95 * r, 0.9 * ax * r);
+        ctx.beginPath();
+        ctx.moveTo(innerX, -0.06 * ay * r + crownLift);
+        ctx.lineTo(outerX, -0.34 * ay * r + crownLift);
+        ctx.lineTo(side * Math.min(m.isTiny ? 0.88 * r : 0.92 * r, 0.84 * ax * r), 0.14 * ay * r + crownLift);
+        ctx.lineTo(innerX, 0.22 * ay * r + crownLift);
+        ctx.closePath();
+        if (pass === 'flash') {
+          fillAndStrokeFlash(ctx, m);
+        } else if (pass === 'undiscovered') {
+          strokeUndiscoveredHull(ctx, m);
+        } else {
+          ctx.fillStyle = PALETTE.inkMid;
+          ctx.fill();
+          ctx.strokeStyle = m.clanColor;
+          ctx.lineWidth = Math.max(1.15, m.isTiny ? m.rimWidth * 0.76 : m.fineStroke * 1.15);
+          ctx.lineJoin = 'round';
+          ctx.stroke();
+        }
       }
+    } finally {
+      ctx.restore();
     }
   }
 
@@ -3407,18 +3509,20 @@ function drawEmberClan(
   }
 
   // 2. Tri-Spire Obsidian Crown
-  traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift);
+  traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift, m.isTiny);
   if (pass === 'flash') {
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
     strokeUndiscoveredHull(ctx, m);
-    ctx.save();
-    try {
-      ctx.translate(0, hearthY);
-      traceEmberLocalHearth(ctx, coreStyle, hearthW, hearthH);
-      strokeUndiscoveredInnerContour(ctx, m);
-    } finally {
-      ctx.restore();
+    if (!m.isTiny) {
+      ctx.save();
+      try {
+        ctx.translate(0, hearthY);
+        traceEmberLocalHearth(ctx, coreStyle, hearthW, hearthH);
+        strokeUndiscoveredInnerContour(ctx, m);
+      } finally {
+        ctx.restore();
+      }
     }
   } else {
     strokeSilhouetteRimBacker(ctx, m, 'miter', 4);
@@ -3438,7 +3542,7 @@ function drawEmberClan(
     }
 
     // Crisp ember-amber rim outlining the sharp three-pointed spire silhouette
-    traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift);
+    traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift, m.isTiny);
     const rimBotY = 0.25 * ay * r;
     const rimCache = getOrCreateGradientCache(ctx);
     const rimKey = `erim:${m.clanColor}:${Math.round(peakY * 2)}:${Math.round(rimBotY * 2)}`;
@@ -3485,7 +3589,17 @@ function drawEmberClan(
     ctx.fill();
 
     if (m.isTiny) {
-      drawCompactCoreEmblem(ctx, g.apertureStyle, 0, hearthY, Math.max(1.85, hearthW * 0.72), m.elementColor, m);
+      drawCompactCoreEmblem(
+        ctx,
+        g.apertureStyle,
+        0,
+        hearthY,
+        Math.min(hearthW * 0.58, hearthH * 0.58),
+        m.elementColor,
+        m,
+        true,
+        Math.min(hearthW * 0.44, hearthH * 0.45),
+      );
     } else {
       drawApertureGlyph(ctx, g.apertureStyle, 0, hearthY, hearthW * 0.56, m.elementColor, PALETTE.amberBright, m);
       if (m.isLarge) {
@@ -3987,16 +4101,24 @@ function tryDrawWithSourceAtopFlash(
       sCtx.globalCompositeOperation = 'source-atop';
       sCtx.save();
       try {
-        sCtx.globalAlpha *= m.flash;
+        safeMultiplyGlobalAlpha(sCtx, m.flash);
         sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
         sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
       } finally {
         sCtx.restore();
       }
     } finally {
-      sCtx.globalCompositeOperation = 'source-over';
-      sCtx.globalAlpha = 1;
       sCtx.restore();
+      try {
+        sCtx.globalCompositeOperation = 'source-over';
+      } catch {
+        // Ignore read-only/throwing mocks; sCtx.restore() already restored saved state.
+      }
+      try {
+        sCtx.globalAlpha = 1;
+      } catch {
+        // Ignore read-only/throwing mocks; sCtx.restore() already restored saved state.
+      }
     }
   } catch {
     recordFlashScratchInitFailure(createElement);
@@ -4218,7 +4340,11 @@ export function drawCreature(
   try {
     offDrawCtx.save();
     try {
-      offDrawCtx.globalAlpha = 1;
+      try {
+        offDrawCtx.globalAlpha = 1;
+      } catch {
+        // Degrade cleanly on read-only or throwing offscreen mocks.
+      }
       if (scaleFactor !== 1) {
         offDrawCtx.scale(scaleFactor, scaleFactor);
       }

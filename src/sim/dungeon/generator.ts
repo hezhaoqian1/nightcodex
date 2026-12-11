@@ -6038,15 +6038,12 @@ export function generateDungeonFloor(
   // identifies rooms holding the sole external guard(s) of a Vault and relocates
   // resident unresolved non-boss wild encounters out of special rooms with ZERO extra
   // RNG calls while preserving vault guarding, doorway exclusions, and Turn-0 safety.
-  // Shared active static POI mask for profiled Vault guard BFS (Audit 4.5 [P1]):
+  // Shared active static POI mask for Vault guard BFS (Audit 4.5 [P1], Audit 4.12 [P2]):
   // matches `advanceEncounters` / `alertEncountersNear` `avoidStaticPois` mask
   // (`stairsPos`, unclaimed shrines, unused sanctuaries, unopened vaults, unused
-  // altars, unresolved elite trials) while returning `null` for `profile === null`
-  // to preserve 100% bit-identical legacy parity and zero extra RNG.
-  const buildActiveStaticPoiMask = (): Uint8Array | null => {
-    if (profile === null) {
-      return null;
-    }
+  // altars, unresolved elite trials) across both profiled and legacy floors with
+  // zero extra RNG and 0 perf-r4 drift.
+  const buildActiveStaticPoiMask = (): Uint8Array => {
     const mask = new Uint8Array(width * height);
     const markPos = (pos: Point): void => {
       if (pos.x >= 0 && pos.x < width && pos.y >= 0 && pos.y < height) {
@@ -6145,16 +6142,16 @@ export function generateDungeonFloor(
       encounters,
       outputRooms,
       width,
-      profile !== null,
+      true,
     );
 
   const isVaultGuardedBeforeEviction = (ctx: VaultGuardContext): boolean =>
-    isVaultGuardedBeforeEvictionFromState(ctx, encounters, width, profile !== null);
+    isVaultGuardedBeforeEvictionFromState(ctx, encounters, width, true);
 
-  // Profiled Step 9.5 / 9.6 check (Audit 4.5 [P1], Audit 4.10 [P2]): verifies
+  // Step 9.5 / 9.6 check (Audit 4.5 [P1], Audit 4.10 [P2], Audit 4.12 [P2]): verifies
   // that placing a new active static POI at `poiPos` does not sever the last
   // obstacle-safe path (within `maxWalkDist`) between a guarded Vault and its
-  // alertable sentinels.
+  // alertable sentinels (both profiled and legacy floors; zero extra RNG / perf-r4 drift).
   const doesPendingPoiBreakVaultGuard = (
     poiPos: Point,
     vaultContexts: readonly VaultGuardContext[],
@@ -6170,7 +6167,7 @@ export function generateDungeonFloor(
       tiles,
       width,
       height,
-      profile !== null,
+      true,
       tileCode,
     );
 
@@ -6432,7 +6429,7 @@ export function generateDungeonFloor(
               e.pos,
               vRoom,
               ctx.vault,
-              profile !== null,
+              true,
               ctx.distFromVault,
               width,
               ctx.maxWalkDist,
@@ -6781,7 +6778,7 @@ export function generateDungeonFloor(
             pos,
             vRoom,
             ctx.vault,
-            profile !== null,
+            true,
             ctx.distFromVault,
             width,
             ctx.maxWalkDist,
@@ -7897,18 +7894,15 @@ export function generateDungeonFloor(
           tileCode,
         );
         cachedDistFromVault = distFromVault;
-        const safeDistFromVault =
-          vaultStaticPoiMask !== null
-            ? computeGridDistances(
-                tiles,
-                width,
-                height,
-                candidatePos,
-                maxVaultAlertWalkDist,
-                tileCode,
-                vaultStaticPoiMask,
-              )
-            : distFromVault;
+        const safeDistFromVault = computeGridDistances(
+          tiles,
+          width,
+          height,
+          candidatePos,
+          maxVaultAlertWalkDist,
+          tileCode,
+          vaultStaticPoiMask,
+        );
         cachedSafeDistFromVault = safeDistFromVault;
         for (const entry of manhattanExternalGuards) {
           const eIdx = entry.enc.pos.y * width + entry.enc.pos.x;
@@ -7929,16 +7923,13 @@ export function generateDungeonFloor(
         }
       }
 
-      let hasEncounter = hasRoomEncounter;
-      if (profile !== null) {
-        const evalRes = evaluateInRoomVaultGuard(
-          room,
-          candidatePos,
-          cachedSafeDistFromVault,
-        );
-        hasEncounter = evalRes.guarded;
-        cachedSafeDistFromVault = evalRes.safeDist;
-      }
+      const evalRes = evaluateInRoomVaultGuard(
+        room,
+        candidatePos,
+        cachedSafeDistFromVault,
+      );
+      const hasEncounter = evalRes.guarded;
+      cachedSafeDistFromVault = evalRes.safeDist;
 
       const spawnDist = distFromSpawn[room.center.y * width + room.center.x] ?? 0;
 
@@ -8336,21 +8327,18 @@ export function generateDungeonFloor(
           );
           candidate.cachedDistFromVault = distFromVault;
         }
-        let safeDistFromVault: Int32Array | null = null;
-        if (vaultStaticPoiMask !== null) {
-          safeDistFromVault = candidate.cachedSafeDistFromVault;
-          if (safeDistFromVault === null) {
-            safeDistFromVault = computeGridDistances(
-              tiles,
-              width,
-              height,
-              candidate.pos,
-              maxVaultAlertWalkDist,
-              tileCode,
-              vaultStaticPoiMask,
-            );
-            candidate.cachedSafeDistFromVault = safeDistFromVault;
-          }
+        let safeDistFromVault = candidate.cachedSafeDistFromVault;
+        if (safeDistFromVault === null) {
+          safeDistFromVault = computeGridDistances(
+            tiles,
+            width,
+            height,
+            candidate.pos,
+            maxVaultAlertWalkDist,
+            tileCode,
+            vaultStaticPoiMask,
+          );
+          candidate.cachedSafeDistFromVault = safeDistFromVault;
         }
         const candidatePosIdx = candidate.pos.y * width + candidate.pos.x;
 
@@ -8360,6 +8348,7 @@ export function generateDungeonFloor(
           if (
             enc === undefined ||
             enc.resolved ||
+            (profile !== null && enc.aiState !== 'idle') ||
             (allowEliteSentinel
               ? enc.tier !== 'common' && enc.tier !== 'elite'
               : enc.tier !== 'common')
@@ -8513,11 +8502,9 @@ export function generateDungeonFloor(
             if (walkDist < 3 || walkDist > maxVaultAlertWalkDist) {
               continue;
             }
-            if (safeDistFromVault !== null) {
-              const safeWalkDist = safeDistFromVault[tIdx] ?? -1;
-              if (safeWalkDist < 3 || safeWalkDist > maxVaultAlertWalkDist) {
-                continue;
-              }
+            const safeWalkDist = safeDistFromVault[tIdx] ?? -1;
+            if (safeWalkDist < 3 || safeWalkDist > maxVaultAlertWalkDist) {
+              continue;
             }
             const tCode = tileCode[tIdx] ?? 0;
             if (compactLastResort === 'behind_wall_corridor') {
@@ -9350,18 +9337,15 @@ export function generateDungeonFloor(
                   tileCode,
                 );
                 cachedDistFromAlt = distFromAlt;
-                const safeDistFromAlt =
-                  vaultStaticPoiMask !== null
-                    ? computeGridDistances(
-                        tiles,
-                        width,
-                        height,
-                        p,
-                        maxVaultAlertWalkDist,
-                        tileCode,
-                        vaultStaticPoiMask,
-                      )
-                    : distFromAlt;
+                const safeDistFromAlt = computeGridDistances(
+                  tiles,
+                  width,
+                  height,
+                  p,
+                  maxVaultAlertWalkDist,
+                  tileCode,
+                  vaultStaticPoiMask,
+                );
                 cachedSafeDistFromAlt = safeDistFromAlt;
                 for (const entry of manhattanExt) {
                   const eIdx = entry.enc.pos.y * width + entry.enc.pos.x;
@@ -9381,16 +9365,13 @@ export function generateDungeonFloor(
                   }
                 }
               }
-              let altHasEncounter = baseCand.hasEncounter;
-              if (profile !== null) {
-                const altEval = evaluateInRoomVaultGuard(
-                  room,
-                  p,
-                  cachedSafeDistFromAlt,
-                );
-                altHasEncounter = altEval.guarded;
-                cachedSafeDistFromAlt = altEval.safeDist;
-              }
+              const altEval = evaluateInRoomVaultGuard(
+                room,
+                p,
+                cachedSafeDistFromAlt,
+              );
+              const altHasEncounter = altEval.guarded;
+              cachedSafeDistFromAlt = altEval.safeDist;
               altCandidates.push({
                 ...baseCand,
                 pos: p,
@@ -9646,20 +9627,16 @@ export function generateDungeonFloor(
         }
         chosen = bestUnguarded;
 
-        // Profiled unguarded fallback (Audit d892 #4 + R1 P1-1/P1-2/P1-3):
-        // when ALL legal non-Boss-Hall, non-doorway guard tiers (1..4.55) returned null and
-        // `bestUnguarded` has 0 in-room or default-radius sentinels, expand this VaultNode's
-        // `alertRadius` to the minimum integer >= VAULT_ALERT_RADIUS such that
-        // `alertEncountersNear` wakes at least 1 unresolved non-boss encounter on the floor
-        // (`manhattan <= r` AND `walkDist <= r + VAULT_ALERT_WALK_SLACK`), bounded by
-        // `MAX_VAULT_ALERT_RADIUS`. Zero extra RNG, zero tile mutation, zero Boss Hall wilds,
-        // zero doorway Vaults, zero 44x28 / legacy drift; Steps 9.5/9.6
+        // Unguarded fallback (profiled & legacy, Audit d892 #4 + R1 P1-1/P1-2/P1-3 + Audit 4.12 [P2]):
+        // when ALL legal non-Boss-Hall, non-doorway guard tiers returned null and
+        // `bestUnguarded` has 0 alertable in-room or default-radius sentinels, expand this
+        // VaultNode's `alertRadius` to the minimum integer >= VAULT_ALERT_RADIUS such that
+        // `alertEncountersNear` wakes at least 1 unresolved idle non-boss encounter on the
+        // floor (`manhattan <= r` AND obstacle-safe `walkDist <= r + VAULT_ALERT_WALK_SLACK`),
+        // bounded by `MAX_VAULT_ALERT_RADIUS`. Zero extra RNG, zero tile mutation, zero Boss
+        // Hall wilds, zero doorway Vaults, zero perf-r4 327/327 drift; Steps 9.5/9.6
         // `buildVaultGuardContexts` already read `vault.alertRadius` dynamically.
-        if (
-          profile !== null &&
-          !chosen.hasEncounter &&
-          !chosen.hasExternalNearbyGuard
-        ) {
+        if (!chosen.hasEncounter && !chosen.hasExternalNearbyGuard) {
           const distFromChosen = computeGridDistances(
             tiles,
             width,

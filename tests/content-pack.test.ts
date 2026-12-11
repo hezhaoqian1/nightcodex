@@ -3608,8 +3608,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
     expect(
       codexDoc,
-      'R24/R36/R54/R61 CODEX.md must sync relic_copper_gong direct-damage -12% (detonate exempt) & 4/4 cap disclosure',
-    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1`（叠加至多 `4/4`） | 全队直伤 `-12%`（引爆不受减成） |');
+      'R24/R36/R54/R61/R63 CODEX.md must sync relic_copper_gong direct-damage -12% (detonate exempt & -75%/×0.25 cap) & 4/4 cap disclosure',
+    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1`（叠加至多 `4/4`） | 全队直伤 `-12%`（引爆不受减成）（多件直伤减成叠加至多 -75% / ×0.25） |');
   });
 
   // =========================================================================
@@ -4446,7 +4446,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const bastionPct = `${String(Math.round((bastion.benefit.value - 1) * 100))}%`;
     expect(bastion.benefitText).toContain(bastionPct);
     expect(unlocksDoc).toContain(`全队最大气血上限 +${bastionPct}`);
-    expect(codexDoc).toContain(`| \`relic_bastion_mail\` | 镇关铁铠 | 地牢 | 稀有 | 全队最大气血 \`+${bastionPct}\` | 结契成功率 \`-24%\` |`);
+    expect(codexDoc).toContain(
+      `| \`relic_bastion_mail\` | 镇关铁铠 | 地牢 | 稀有 | 全队最大气血 \`+${bastionPct}\` | 结契成功率 \`-24%\`（叠加至多 -50%，最终保底 5%） |`,
+    );
     expect(basaltRow).toContain(`镇关铁铠 +${bastionPct}`);
 
     // [R36 #6] relic_jade_bi keeps start_shield: 16 locked while trimming max_hp_mult <= 0.88 to keep 200001 <= +9.0pp

@@ -124,6 +124,23 @@ export interface LandmarkRitualVoiceOptions {
   readonly gainScale?: number;
 }
 
+export interface LoreVaultChimeVoiceOptions {
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export interface BossSummonVoiceOptions {
+  readonly element?: ElementId;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export interface SteleBrazierIgniteVoiceOptions {
+  readonly alertedEnemies?: boolean;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
 // =============================================================================
 // Musical Tuning & WuXing Spectral Profiles
 // =============================================================================
@@ -499,7 +516,7 @@ function scheduleToneLayer(
 interface NoiseLayerConfig {
   readonly buffer: AudioBuffer | null;
   readonly startSec: number;
-  readonly filterType?: 'bandpass' | 'highpass';
+  readonly filterType?: 'bandpass' | 'highpass' | 'lowpass';
   readonly bpStartHz: number;
   readonly bpMidHz?: number;
   readonly bpMidTimeOffsetSec?: number;
@@ -512,7 +529,7 @@ interface NoiseLayerConfig {
 }
 
 /**
- * Schedules a bounded bandpass/highpass-filtered noise layer, safely clamping playback duration
+ * Schedules a bounded bandpass/highpass/lowpass-filtered noise layer, safely clamping playback duration
  * and envelope timing to the buffer length. No-ops gracefully when `buffer` is null.
  * Returns the scheduled end time (`startSec + duration`) or `startSec` if skipped.
  */
@@ -2913,6 +2930,406 @@ export function buildLandmarkRitualVoice(
         decaySec: 0.28 * noiseDurMul,
         peakGain: 0.04 * effGain * noiseGainMul,
         output: pactLp,
+      }),
+    );
+  }
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 16. Lore Vault Chime (`buildLoreVaultChimeVoice`)
+// =============================================================================
+
+/**
+ * 秘卷玉音 (Lore Vault Chime):
+ * Mystical jade-whisper + ancient scroll chime for hidden `secret_room_claimed` (`lore_vault`)
+ * moments (~455ms, distinctly warmer and more veiled than bright loot `unlock-chime` and plain `ui-click`):
+ * - Soft parchment/silk rustle (`pinkNoiseBuffer`, subtle bandpass `1150 -> 580Hz`, low gain).
+ * - Serene D-pentatonic jade harmonic interval (`D5` `587.33Hz` -> `A5` `880Hz`) over a warm
+ *   `A4` (`440Hz`) triangle undertone with gentle resonant tail.
+ * - `reducedStimulus: true`: softens gain (`0.55x-0.70x`), lowers LP cutoff (`< 0.8x`), and
+ *   trims the upper `A5` overtone (`< 0.5x`) and parchment noise burst cleanly.
+ */
+export function buildLoreVaultChimeVoice(
+  resources: ProceduralVoiceResources,
+  opts?: LoreVaultChimeVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const jadeLp = createTrackedFilter(
+    ctx,
+    nodes,
+    'lowpass',
+    2450 * filterMul,
+    isCalm ? 0.78 : 0.92,
+    t,
+  );
+  expRampParam(jadeLp.frequency, sanitizeFrequency(1320 * filterMul, ctx.sampleRate), t + 0.42);
+  jadeLp.connect(dest);
+
+  let maxEnd = t;
+
+  // Soft parchment / ancient scroll silk rustle (pinkNoise preferred, BP 1150 -> 580Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleFilteredNoiseLayer(resources, {
+      buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+      startSec: t,
+      filterType: 'bandpass',
+      bpStartHz: 1150 * filterMul,
+      bpEndHz: 580 * filterMul,
+      q: isCalm ? 1.45 : 1.85,
+      attackSec: 0.016 + atkPad,
+      decaySec: 0.14 * noiseDurMul,
+      peakGain: 0.032 * effGain * noiseGainMul * (isCalm ? 0.8 : 1.0),
+      output: jadeLp,
+    }),
+  );
+
+  // Warm A4 (440Hz) jade undertone anchoring the scroll reveal
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.018,
+      freqHz: PENTA_D.A4,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.36,
+      peakGain: 0.068 * effGain,
+      output: jadeLp,
+    }),
+  );
+
+  // Serene D5 (587.33Hz) jade chime body
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.024,
+      freqHz: PENTA_D.D5,
+      attackSec: 0.012 + atkPad,
+      decaySec: 0.38,
+      peakGain: 0.082 * effGain,
+      output: jadeLp,
+    }),
+  );
+
+  // Gentle staggered A5 (880Hz) jade fifth harmonic bloom (deeply trimmed in reducedStimulus)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.095,
+      freqHz: PENTA_D.A5,
+      attackSec: 0.016 + atkPad,
+      decaySec: 0.33,
+      peakGain: 0.044 * effGain * highHarmMul * (isCalm ? 0.68 : 1.0),
+      output: jadeLp,
+    }),
+  );
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 17. Boss Summon (`buildBossSummonVoice`)
+// =============================================================================
+
+/**
+ * 妖将召临 (Boss Summon):
+ * Ominous nocturnal bronze arrival weight for `boss_summoned` reinforcements (~462ms),
+ * designed with restrained headroom (`<= 0.24`) and low-mid spectral placement to layer
+ * cleanly alongside locked `unit-swap` without clipping or overlapping mud:
+ * - Deep bronze summoning rumble (`110 -> 82.4Hz`, A2 -> E2 sine drop).
+ * - Short shadowy air surge (`pinkNoiseBuffer`, lowpass `680 -> 240Hz`, subtly WuXing-tinted).
+ * - Ominous minor-sixth / fifth dark metallic chime (`A3` `220Hz` + `F4` `349.23Hz`) plus
+ *   WuXing-tinted upper metallic overtone (`resolveWuXingProfile(opts?.element)`).
+ * - `reducedStimulus: true`: softens gain, lowers LP cutoff, and attenuates the upper metallic
+ *   overtone (`< 0.5x`) while preserving the ominous rumble and dark interval identity.
+ */
+export function buildBossSummonVoice(
+  resources: ProceduralVoiceResources,
+  opts?: BossSummonVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const profile = resolveWuXingProfile(opts?.element);
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const lpStartHz = Math.min(2400, 1520 * profile.filterBias) * filterMul;
+  const lpEndHz = Math.min(1000, 620 * profile.filterBias) * filterMul;
+  const summonLp = createTrackedFilter(
+    ctx,
+    nodes,
+    'lowpass',
+    lpStartHz,
+    isCalm ? 0.84 : 1.06,
+    t,
+  );
+  expRampParam(summonLp.frequency, sanitizeFrequency(lpEndHz, ctx.sampleRate), t + 0.44);
+  summonLp.connect(dest);
+
+  let maxEnd = t;
+
+  // Deep nocturnal bronze summoning rumble (A2 110Hz -> E2 82.4Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t,
+      freqHz: PENTA_A.A2,
+      endFreqHz: 82.4,
+      freqRampSec: 0.36,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.43,
+      peakGain: 0.092 * effGain,
+      output: summonLp,
+    }),
+  );
+
+  // Short shadowy air surge (pinkNoise preferred, LP 680 -> 240Hz with subtle WuXing filter bias)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleFilteredNoiseLayer(resources, {
+      buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+      startSec: t + 0.006,
+      filterType: 'lowpass',
+      bpStartHz: 680 * profile.filterBias * filterMul,
+      bpEndHz: 240 * profile.filterBias * filterMul,
+      q: isCalm ? 0.85 : 1.15,
+      attackSec: 0.022 + atkPad,
+      decaySec: 0.21 * noiseDurMul,
+      peakGain: 0.038 * effGain * noiseGainMul,
+      output: summonLp,
+    }),
+  );
+
+  // Ominous dark metallic chime lower body (A3 220Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.032,
+      freqHz: PENTA_A.A3,
+      endFreqHz: 216.0,
+      freqRampSec: 0.34,
+      attackSec: 0.016 + atkPad,
+      decaySec: 0.38,
+      peakGain: 0.056 * effGain,
+      output: summonLp,
+    }),
+  );
+
+  // Ominous minor-sixth dark chime (F4 349.23Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.056,
+      freqHz: PENTA_D.F4,
+      endFreqHz: 344.0,
+      freqRampSec: 0.32,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.37,
+      peakGain: 0.05 * effGain,
+      output: summonLp,
+    }),
+  );
+
+  // WuXing-tinted upper dark metallic overtone (cleanly attenuated in reducedStimulus)
+  const overtoneHz = PENTA_D.F4 * profile.overtoneRatio;
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.062,
+      freqHz: overtoneHz,
+      endFreqHz: overtoneHz * 0.985,
+      freqRampSec: 0.28,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.29,
+      peakGain: 0.028 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+      output: summonLp,
+    }),
+  );
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 18. Stele Brazier Ignite (`buildSteleBrazierIgniteVoice`)
+// =============================================================================
+
+/**
+ * 残碑引雾灯 (2F Stele Mist-Brazier Ignition):
+ * Nocturnal Eastern stone-hearth ignition & mist-clearing jade-lantern chime for
+ * `stele_brazier_ignited` (~455ms quiet / ~473ms alerted, restrained headroom `<= 0.25`):
+ * - Quiet (`alertedEnemies: false`): soft cinder-flare bandpass noise burst
+ *   (`pinkNoiseBuffer` preferred, sweeping `1320 -> 520Hz`, ~160ms), warm stone-hearth
+ *   rising low-mid triangle bloom (`D3 146.83Hz -> A3 220Hz`), and mist-clearing
+ *   D-pentatonic jade-lantern chime (`D4 293.66Hz` + `A4 440Hz` + subtle `D5 587.33Hz` air).
+ * - Alerted (`alertedEnemies: true`): adds a brighter flame flare (`1520 -> 580Hz` BP & brighter
+ *   master LP), a low `A2` (`110Hz`) resonant patrol-tension pulse, and a minor-second-free dark
+ *   bronze warning shimmer (`E4 329.63Hz` + `E5 659.26Hz`) for immediate tactical contrast.
+ * - `reducedStimulus: true`: softens peak gain (`0.55x–0.70x`), lowers master LP (`< 0.8x`),
+ *   deeply trims upper `D5` and bronze warning overtones (`< 0.5x`), and attenuates cinder-flare
+ *   noise while preserving clear quiet-vs-alerted distinction.
+ */
+export function buildSteleBrazierIgniteVoice(
+  resources: ProceduralVoiceResources,
+  opts?: SteleBrazierIgniteVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const alertedEnemies = opts?.alertedEnemies === true;
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const brazierLp = createTrackedFilter(
+    ctx,
+    nodes,
+    'lowpass',
+    (alertedEnemies ? 2920 : 2550) * filterMul,
+    isCalm ? (alertedEnemies ? 0.82 : 0.78) : alertedEnemies ? 1.04 : 0.94,
+    t,
+  );
+  expRampParam(
+    brazierLp.frequency,
+    sanitizeFrequency((alertedEnemies ? 1420 : 1280) * filterMul, ctx.sampleRate),
+    t + (alertedEnemies ? 0.45 : 0.43),
+  );
+  brazierLp.connect(dest);
+
+  let maxEnd = t;
+
+  // Soft cinder-flare bandpass noise burst (pinkNoise preferred, 1320 -> 520Hz quiet / 1520 -> 580Hz alerted, ~160ms)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleFilteredNoiseLayer(resources, {
+      buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+      startSec: t,
+      filterType: 'bandpass',
+      bpStartHz: (alertedEnemies ? 1520 : 1320) * filterMul,
+      bpEndHz: (alertedEnemies ? 580 : 520) * filterMul,
+      q: isCalm ? (alertedEnemies ? 1.55 : 1.45) : alertedEnemies ? 2.05 : 1.85,
+      attackSec: (alertedEnemies ? 0.01 : 0.012) + atkPad,
+      decaySec: (alertedEnemies ? 0.148 : 0.142) * noiseDurMul,
+      peakGain: (alertedEnemies ? 0.058 : 0.052) * effGain * noiseGainMul * (isCalm ? 0.82 : 1.0),
+      output: brazierLp,
+    }),
+  );
+
+  // Warm stone-hearth rising low-mid triangle bloom (D3 146.83Hz -> A3 220Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.008,
+      freqHz: PENTA_D.D3,
+      endFreqHz: PENTA_D.A3,
+      freqRampSec: 0.24,
+      attackSec: 0.024 + atkPad,
+      decaySec: 0.34,
+      peakGain: (alertedEnemies ? 0.072 : 0.084) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  if (alertedEnemies) {
+    // Low A2 (110Hz) resonant bronze patrol-tension pulse
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.026,
+        freqHz: PENTA_A.A2,
+        endFreqHz: 106.5,
+        freqRampSec: 0.36,
+        attackSec: 0.024 + atkPad,
+        decaySec: 0.385,
+        peakGain: 0.068 * effGain,
+        output: brazierLp,
+      }),
+    );
+  }
+
+  // Mist-clearing D-pentatonic jade-lantern chime: D4 (293.66Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.048,
+      freqHz: PENTA_D.D4,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.35,
+      peakGain: (alertedEnemies ? 0.072 : 0.084) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  // Mist-clearing jade-lantern fifth: A4 (440Hz)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.092,
+      freqHz: PENTA_D.A4,
+      attackSec: 0.014 + atkPad,
+      decaySec: 0.335,
+      peakGain: (alertedEnemies ? 0.078 : 0.092) * effGain,
+      output: brazierLp,
+    }),
+  );
+
+  // Subtle D5 (587.33Hz) mist-clearing air overtone (deeply trimmed in reducedStimulus)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.132,
+      freqHz: PENTA_D.D5,
+      attackSec: 0.018 + atkPad,
+      decaySec: 0.285,
+      peakGain: (alertedEnemies ? 0.034 : 0.044) * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+      output: brazierLp,
+    }),
+  );
+
+  if (alertedEnemies) {
+    // Dark bronze warning shimmer lower partial (E4 329.63Hz, minor-second-free)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.118,
+        freqHz: PENTA_A.E4,
+        endFreqHz: 326.0,
+        freqRampSec: 0.31,
+        attackSec: 0.018 + atkPad,
+        decaySec: 0.32,
+        peakGain: 0.044 * effGain * (isCalm ? 0.72 : 1.0),
+        output: brazierLp,
+      }),
+    );
+
+    // Eerie A-minor bronze warning upper partial (E5 659.26Hz, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.148,
+        freqHz: PENTA_A.E5,
+        endFreqHz: 651.0,
+        freqRampSec: 0.28,
+        attackSec: 0.016 + atkPad,
+        decaySec: 0.295,
+        peakGain: 0.034 * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
+        output: brazierLp,
       }),
     );
   }

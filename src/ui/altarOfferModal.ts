@@ -225,7 +225,7 @@ function computeVitalityPactHealTotal(
     const nextMaxHp = Math.min(1_000_000, maxHp + rawBonus);
     const actualMaxHpBonus = Math.max(0, nextMaxHp - maxHp);
     const healBack = Math.floor(actualMaxHpBonus / 2);
-    totalHeal += Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+    totalHeal += Math.max(0, Math.min(nextMaxHp, currentHp, hpAfter + healBack) - hpAfter);
   }
   return validLivingCount > 0 ? totalHeal : null;
 }
@@ -413,7 +413,13 @@ export function mountAltarOfferModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing === true) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
@@ -441,14 +447,24 @@ export function mountAltarOfferModal(
       const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
           focusElementSafely(last);
+          targetBtn = last;
+        } else {
+          targetBtn = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         focusElementSafely(first);
+        targetBtn = first;
+      } else {
+        targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }

@@ -182,6 +182,8 @@ interface SceneInternals {
   runState: RunState | null;
   knownChasingEncounterIds: Set<string>;
   pendingNewChaseAlert: boolean;
+  trapBurst: { x: number; y: number; kind: string; elapsedSec: number; durationSec: number } | null;
+  altarBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
   uiContainer: FakeDomElement | null;
   dispatch(input: Input): void;
   onKeyDown(event: KeyboardEvent): void;
@@ -1994,6 +1996,412 @@ describe('Wave 2B Review Fixes (#1 live reward skip dedup & #3 non-explore chase
       scene.updatePresentationState({ type: 'wait' }, restoredState, nextState, null);
       scene.triggerFeedbackForStep(nextState, makeExploreVm(scene), null);
       expect(alarmSpy).not.toHaveBeenCalled();
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// Feature C: Trap Trigger & Landmark Ritual ExploreScene Wiring
+// =============================================================================
+
+describe('Feature C — ExploreScene trap_triggered & landmark ritual audio wiring', () => {
+  it('routes trap_triggered (spike_plate, ember_vent, corrode_snare) to playTrapTriggerSfx under trapMode, keeps trapBurst & wait suppression, and supports partial/empty stubs', () => {
+    const scene = createBootedScene();
+    try {
+      const trapSpy = vi.spyOn(scene.audio, 'playTrapTriggerSfx').mockReturnValue(true);
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const waitSpy = vi.spyOn(scene.audio, 'playWaitSettleSfx').mockReturnValue(true);
+      const base = makeBaseRun(13001);
+      const vm = makeExploreVm(scene);
+
+      // 1. trapMode OFF (R46 locked) -> plays NEITHER playTrapTriggerSfx NOR playCue, trapBurst stays null
+      scene.trapBurst = null;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          trapMode: false,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'trap_triggered',
+              trapId: 'tr_off',
+              kind: 'spike_plate',
+              pos: { x: 2, y: 2 },
+              actorUid: 'a0',
+              damage: 5,
+              chargeGained: 0,
+              hostilityDelta: 0,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(trapSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+      expect(scene.trapBurst).toBeNull();
+
+      // 2. trapMode ON -> all 3 trap kinds call playTrapTriggerSfx({ kind }), preserve locked playCue & trapBurst, and suppress waited
+      const trapCases: readonly {
+        readonly kind: 'spike_plate' | 'ember_vent' | 'corrode_snare';
+        readonly expectedCue: string;
+        readonly expectedElem: string;
+      }[] = [
+        { kind: 'spike_plate', expectedCue: 'hit-light', expectedElem: 'metal' },
+        { kind: 'ember_vent', expectedCue: 'hit-light', expectedElem: 'fire' },
+        { kind: 'corrode_snare', expectedCue: 'weakness-add', expectedElem: 'wood' },
+      ];
+      for (const tc of trapCases) {
+        trapSpy.mockClear();
+        cueSpy.mockClear();
+        waitSpy.mockClear();
+        scene.trapBurst = null;
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            trapMode: true,
+            phase: 'explore',
+            lastEvents: [
+              { type: 'waited', tick: 7 },
+              {
+                type: 'trap_triggered',
+                trapId: `tr_${tc.kind}`,
+                kind: tc.kind,
+                pos: { x: 3, y: 2 },
+                actorUid: 'a0',
+                damage: 6,
+                chargeGained: 0,
+                hostilityDelta: 0,
+              },
+            ],
+          },
+          vm,
+          null,
+        );
+        expect(trapSpy).toHaveBeenCalledTimes(1);
+        expect(trapSpy).toHaveBeenCalledWith({ kind: tc.kind });
+        expect(cueSpy).toHaveBeenCalledWith(tc.expectedCue, { element: tc.expectedElem });
+        expect(waitSpy).not.toHaveBeenCalled();
+        expect(scene.trapBurst).toMatchObject({ kind: tc.kind });
+      }
+
+      // 3. Legacy partial stub without playTrapTriggerSfx falls back cleanly to playCue; empty {} stub never throws
+      const legacyCueSpy = vi.fn().mockReturnValue(true);
+      scene.audio = { playCue: legacyCueSpy } as unknown as NightcodexAudio;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          trapMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'trap_triggered',
+              trapId: 'tr_legacy',
+              kind: 'ember_vent',
+              pos: { x: 2, y: 3 },
+              actorUid: 'a0',
+              damage: 4,
+              chargeGained: 0,
+              hostilityDelta: 0,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(legacyCueSpy).toHaveBeenCalledWith('hit-light', { element: 'fire' });
+
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => {
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            trapMode: true,
+            phase: 'explore',
+            lastEvents: [
+              {
+                type: 'trap_triggered',
+                trapId: 'tr_empty',
+                kind: 'corrode_snare',
+                pos: { x: 2, y: 3 },
+                actorUid: 'a0',
+                damage: 4,
+                chargeGained: 0,
+                hostilityDelta: 0,
+              },
+            ],
+          },
+          vm,
+          null,
+        );
+      }).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('routes sanctuary_entered, sanctuary_resolved (kindle/meditate/leave), vault_entered, altar_entered, and altar_resolved (blood pact + reward dedupe) cleanly with mode gates and stub fallbacks', () => {
+    const scene = createBootedScene();
+    try {
+      const ritualSpy = vi.spyOn(scene.audio, 'playLandmarkRitualSfx').mockReturnValue(true);
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const base = makeBaseRun(13002);
+      const vm = makeExploreVm(scene);
+      const firstRelic = CONTENT_PACK.relics[0]!;
+
+      // 1. Mode gates OFF -> zero calls
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          sanctuaryMode: false,
+          vaultMode: false,
+          altarMode: false,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'sanctuary_entered', sanctuaryId: 's0', pos: { x: 1, y: 1 } },
+            { type: 'sanctuary_resolved', sanctuaryId: 's0', choice: 'kindle', hostilityDelta: 0 },
+            { type: 'vault_entered', vaultId: 'v0', pos: { x: 2, y: 1 }, alertRadius: 4 },
+            { type: 'altar_entered', altarId: 'a0', kind: 'vitality_pact', pos: { x: 3, y: 1 }, hpCostPct: 20 },
+            {
+              type: 'altar_resolved',
+              altarId: 'a0',
+              kind: 'vitality_pact',
+              choice: 'offer',
+              hpSacrificed: 10,
+              effect: 'vitality_boost',
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(ritualSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // 2. sanctuary_entered -> sanctuary_enter (no redundant ui-click when playLandmarkRitualSfx exists)
+      ritualSpy.mockClear();
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          sanctuaryMode: true,
+          phase: 'explore',
+          lastEvents: [{ type: 'sanctuary_entered', sanctuaryId: 's1', pos: { x: 1, y: 1 } }],
+        },
+        vm,
+        null,
+      );
+      expect(ritualSpy).toHaveBeenCalledTimes(1);
+      expect(ritualSpy).toHaveBeenCalledWith({ kind: 'sanctuary_enter' });
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // 3. sanctuary_resolved: kindle -> sanctuary_kindle; meditate -> sanctuary_meditate; leave -> quiet (no double-fire)
+      for (const [choice, expectedKind] of [
+        ['kindle', 'sanctuary_kindle'],
+        ['meditate', 'sanctuary_meditate'],
+      ] as const) {
+        ritualSpy.mockClear();
+        cueSpy.mockClear();
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            sanctuaryMode: true,
+            phase: 'explore',
+            lastEvents: [
+              { type: 'sanctuary_resolved', sanctuaryId: 's1', choice, hostilityDelta: 0 },
+            ],
+          },
+          vm,
+          null,
+        );
+        expect(ritualSpy).toHaveBeenCalledTimes(1);
+        expect(ritualSpy).toHaveBeenCalledWith({ kind: expectedKind });
+        expect(cueSpy).not.toHaveBeenCalled();
+      }
+
+      ritualSpy.mockClear();
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          sanctuaryMode: true,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'sanctuary_resolved', sanctuaryId: 's1', choice: 'leave', hostilityDelta: 0 },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(ritualSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // 4. vault_entered -> vault_enter (no redundant ui-click when playLandmarkRitualSfx exists)
+      ritualSpy.mockClear();
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          vaultMode: true,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'vault_entered', vaultId: 'v1', pos: { x: 2, y: 1 }, alertRadius: 5 },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(ritualSpy).toHaveBeenCalledTimes(1);
+      expect(ritualSpy).toHaveBeenCalledWith({ kind: 'vault_enter' });
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // 5. altar_entered -> altar_enter AND locked ui-click focus (r52 parity)
+      ritualSpy.mockClear();
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          altarMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'altar_entered',
+              altarId: 'a1',
+              kind: 'charge_pact',
+              pos: { x: 3, y: 1 },
+              hpCostPct: 20,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(ritualSpy).toHaveBeenCalledTimes(1);
+      expect(ritualSpy).toHaveBeenCalledWith({ kind: 'altar_enter' });
+      expect(cueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // 6. altar_resolved blood pact (hpSacrificed > 0) + battle_reward_offered dedupe ->
+      //    fires altar_blood_pact + unlock-chime ONCE + altarBurst
+      ritualSpy.mockClear();
+      cueSpy.mockClear();
+      scene.altarBurst = null;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          altarMode: true,
+          battleRewardMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'altar_resolved',
+              altarId: 'a1',
+              kind: 'charge_pact',
+              choice: 'offer',
+              hpSacrificed: 12,
+              effect: 'charge_and_relic',
+              relicId: firstRelic.id,
+            },
+            {
+              type: 'battle_reward_offered',
+              encounterId: 'e_dedupe',
+              source: 'elite',
+              relicIds: [firstRelic.id],
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(ritualSpy).toHaveBeenCalledTimes(1);
+      expect(ritualSpy).toHaveBeenCalledWith({ kind: 'altar_blood_pact' });
+      expect(cueSpy.mock.calls.filter(([c]) => c === 'unlock-chime')).toHaveLength(1);
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
+      expect(scene.altarBurst).not.toBeNull();
+
+      // 7. altar_resolved leave -> ui-click focus only (NO altar_blood_pact, NO unlock-chime)
+      ritualSpy.mockClear();
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          altarMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'altar_resolved',
+              altarId: 'a1',
+              kind: 'charge_pact',
+              choice: 'leave',
+              hpSacrificed: 0,
+              effect: 'left',
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(ritualSpy).not.toHaveBeenCalled();
+      expect(cueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+      expect(cueSpy).not.toHaveBeenCalledWith('unlock-chime');
+
+      // 8. Legacy partial stub (no playLandmarkRitualSfx) falls back cleanly for sanctuary/vault/altar; empty {} never throws
+      const legacyCueSpy = vi.fn().mockReturnValue(true);
+      scene.audio = { playCue: legacyCueSpy } as unknown as NightcodexAudio;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          sanctuaryMode: true,
+          vaultMode: true,
+          altarMode: true,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'sanctuary_entered', sanctuaryId: 's2', pos: { x: 1, y: 1 } },
+            { type: 'sanctuary_resolved', sanctuaryId: 's2', choice: 'kindle', hostilityDelta: 0 },
+            { type: 'sanctuary_resolved', sanctuaryId: 's3', choice: 'meditate', hostilityDelta: -15 },
+            { type: 'vault_entered', vaultId: 'v2', pos: { x: 2, y: 1 }, alertRadius: 4 },
+            { type: 'altar_entered', altarId: 'a2', kind: 'vitality_pact', pos: { x: 3, y: 1 }, hpCostPct: 20 },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(
+        legacyCueSpy.mock.calls.filter(
+          ([cue, opts]) => cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'focus',
+        ),
+      ).toHaveLength(3);
+      expect(legacyCueSpy.mock.calls.filter(([cue]) => cue === 'heal')).toHaveLength(2);
+
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => {
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            sanctuaryMode: true,
+            vaultMode: true,
+            altarMode: true,
+            phase: 'explore',
+            lastEvents: [
+              { type: 'sanctuary_entered', sanctuaryId: 's4', pos: { x: 1, y: 1 } },
+              { type: 'sanctuary_resolved', sanctuaryId: 's4', choice: 'kindle', hostilityDelta: 0 },
+              { type: 'vault_entered', vaultId: 'v4', pos: { x: 2, y: 1 }, alertRadius: 4 },
+              { type: 'altar_entered', altarId: 'a4', kind: 'vitality_pact', pos: { x: 3, y: 1 }, hpCostPct: 20 },
+              {
+                type: 'altar_resolved',
+                altarId: 'a4',
+                kind: 'vitality_pact',
+                choice: 'offer',
+                hpSacrificed: 8,
+                effect: 'vitality_boost',
+              },
+            ],
+          },
+          vm,
+          null,
+        );
+      }).not.toThrow();
     } finally {
       scene.dispose();
     }

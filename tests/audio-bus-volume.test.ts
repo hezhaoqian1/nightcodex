@@ -4096,7 +4096,7 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
         audio.dispose();
       }
 
-      // 3. Cross-flag masterGainDesynced recovery:
+      // 3. Cross-flag masterGainDesynced recovery (genuine public fault seam, zero private field mutation):
       //    (a) setMuted(true) faults on masterGain -> setMasterVolume(0.5) recovers masterGain while STILL muted
       //        must cancel uncancelled ducks instead of replaying them!
       //    (b) setMasterVolume(0) faults on masterGain -> setMuted(false) recovers masterGain while masterVolume === 0
@@ -4112,26 +4112,52 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
         audio.startAmbience('normal');
         const { masterGain, ambienceGain } = mockCtx.getBusNodes();
         const internals = audio as unknown as {
-          masterGainDesynced: boolean;
-          ambienceGainDesynced: boolean;
-          ambienceDuckKnots: unknown[];
+          readonly masterGainDesynced: boolean;
+          readonly ambienceGainDesynced: boolean;
+          readonly ambienceDuckKnots: readonly unknown[];
         };
 
-        // Schedule a future duck while audible, then arm a masterGain fault on silencing
-        audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 });
+        // Schedule a future deep duck while audible, then trigger a genuine 1-shot ambienceGain fault
+        // via an overlapping ducking SFX so ambienceGainDesynced becomes true with live future knots.
+        expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 })).toBe(true);
         expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+        mockCtx.currentTime = 10.05;
+        const origAmbLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+        let ambFaulted = false;
+        ambienceGain.gain.linearRampToValueAtTime = (val: number, t: number) => {
+          if (!ambFaulted) {
+            ambFaulted = true;
+            throw new Error('Injected 1-shot overlapping duck ambienceGain fault');
+          }
+          return origAmbLin(val, t);
+        };
+        expect(audio.playDefeatStinger({ delaySec: 0.25 })).toBe(true);
+        ambienceGain.gain.linearRampToValueAtTime = origAmbLin;
+        expect(ambFaulted).toBe(true);
+        expect(internals.ambienceGainDesynced).toBe(true);
         expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
 
         mockCtx.currentTime = 10.1;
         const origMasterCancelHold = masterGain.gain.cancelAndHoldAtTime;
-        const origMasterCancelSched = masterGain.gain.cancelScheduledValues;
-        if (origMasterCancelHold) {
-          masterGain.gain.cancelAndHoldAtTime = () => {
-            throw new Error('transient master fault');
+        const origMasterCancelSched = masterGain.gain.cancelScheduledValues.bind(masterGain.gain);
+        let masterFaulted = false;
+        if (origMasterCancelHold !== undefined) {
+          masterGain.gain.cancelAndHoldAtTime = (t: number) => {
+            if (!masterFaulted) {
+              masterFaulted = true;
+              throw new Error('transient master fault');
+            }
+            return origMasterCancelHold.call(masterGain.gain, t);
           };
         } else {
-          masterGain.gain.cancelScheduledValues = () => {
-            throw new Error('transient master fault');
+          masterGain.gain.cancelScheduledValues = (t: number) => {
+            if (!masterFaulted) {
+              masterFaulted = true;
+              throw new Error('transient master fault');
+            }
+            return origMasterCancelSched(t);
           };
         }
 
@@ -4140,15 +4166,15 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
         } else {
           audio.setMasterVolume(0);
         }
-        expect(internals.masterGainDesynced).toBe(true);
-        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
-        internals.ambienceGainDesynced = true;
-
-        if (origMasterCancelHold) {
+        if (origMasterCancelHold !== undefined) {
           masterGain.gain.cancelAndHoldAtTime = origMasterCancelHold;
         } else {
           masterGain.gain.cancelScheduledValues = origMasterCancelSched;
         }
+        expect(masterFaulted).toBe(true);
+        expect(internals.masterGainDesynced).toBe(true);
+        expect(internals.ambienceGainDesynced).toBe(true);
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
 
         mockCtx.currentTime = 10.2;
         if (variant === 'muted-then-master') {
@@ -4159,6 +4185,530 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
         expect(internals.masterGainDesynced).toBe(false);
         expect(internals.ambienceGainDesynced).toBe(false);
         expect(internals.ambienceDuckKnots.length).toBe(0);
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base, 6);
+        audio.dispose();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'cancels future and immediate ambience ducks instead of replaying them when sfxVolume === 0 (sfxGain fault) and another setter runs (omitCancelAndHold=%s) (R15 #1/#7a)',
+    (omitCancelAndHold) => {
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      const runSfxZeroCase = (
+        setterKind:
+          | 'setMuted-false'
+          | 'setMasterVolume-0.5'
+          | 'setBackgroundSuspended-false'
+          | 'setReducedStimulus-same-false'
+          | 'setReducedStimulus-true-to-false'
+          | 'setReducedStimulus-false-to-true-immediate',
+      ): void => {
+        const mockCtx = new MockAudioContext({
+          initialState: 'running',
+          initialTimeSec: 10.0,
+          omitCancelAndHold,
+        });
+        const initialReduced = setterKind === 'setReducedStimulus-true-to-false';
+        const audio = new NightcodexAudio({
+          createContext: () => mockCtx.asAudioContext(),
+          reducedStimulus: initialReduced,
+        });
+        expect(audio.unlock()).toBe(true);
+        expect(audio.startAmbience('normal')).toBe(true);
+        const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+        const internals = audio as unknown as {
+          readonly sfxGainDesynced: boolean;
+          readonly ambienceGainDesynced: boolean;
+          readonly ambienceDuckKnots: readonly unknown[];
+        };
+
+        if (setterKind === 'setReducedStimulus-false-to-true-immediate') {
+          expect(audio.playCue('boss-gong')).toBe(true);
+          expect(ambienceGain.gain.evaluateAt(10.2)).toBeCloseTo(base * 0.5, 6);
+        } else {
+          expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 })).toBe(true);
+          expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+        }
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+        // Trigger genuine 1-shot ambienceGain fault during an overlapping ducking SFX
+        mockCtx.currentTime = 10.05;
+        const origAmbLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+        let ambFaulted = false;
+        ambienceGain.gain.linearRampToValueAtTime = (val: number, t: number) => {
+          if (!ambFaulted) {
+            ambFaulted = true;
+            throw new Error('Injected 1-shot overlapping duck ambienceGain fault');
+          }
+          return origAmbLin(val, t);
+        };
+        if (setterKind === 'setReducedStimulus-false-to-true-immediate') {
+          expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 })).toBe(true);
+        } else {
+          expect(audio.playDefeatStinger({ delaySec: 0.25 })).toBe(true);
+        }
+        ambienceGain.gain.linearRampToValueAtTime = origAmbLin;
+        expect(ambFaulted).toBe(true);
+        expect(internals.ambienceGainDesynced).toBe(true);
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+        // Silence SFX with a genuine 1-shot sfxGain fault so ducks remain uncancelled
+        mockCtx.currentTime = 10.1;
+        const origSfxHold = sfxGain.gain.cancelAndHoldAtTime;
+        const origSfxSched = sfxGain.gain.cancelScheduledValues.bind(sfxGain.gain);
+        let sfxFaulted = false;
+        if (origSfxHold !== undefined) {
+          sfxGain.gain.cancelAndHoldAtTime = (t: number) => {
+            if (!sfxFaulted) {
+              sfxFaulted = true;
+              throw new Error('Injected 1-shot sfxGain fault');
+            }
+            return origSfxHold.call(sfxGain.gain, t);
+          };
+        } else {
+          sfxGain.gain.cancelScheduledValues = (t: number) => {
+            if (!sfxFaulted) {
+              sfxFaulted = true;
+              throw new Error('Injected 1-shot sfxGain fault');
+            }
+            return origSfxSched(t);
+          };
+        }
+        audio.setSfxVolume(0);
+        if (origSfxHold !== undefined) {
+          sfxGain.gain.cancelAndHoldAtTime = origSfxHold;
+        } else {
+          sfxGain.gain.cancelScheduledValues = origSfxSched;
+        }
+        expect(sfxFaulted).toBe(true);
+        expect(audio.getSfxVolume()).toBe(0);
+        expect(internals.sfxGainDesynced).toBe(true);
+        expect(internals.ambienceGainDesynced).toBe(true);
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+        // Calling another setter while sfxVolume === 0 MUST cancel ducks, never replay them
+        mockCtx.currentTime = 10.12;
+        if (setterKind === 'setMuted-false') {
+          audio.setMuted(false);
+        } else if (setterKind === 'setMasterVolume-0.5') {
+          audio.setMasterVolume(0.5);
+        } else if (setterKind === 'setBackgroundSuspended-false') {
+          expect(audio.setBackgroundSuspended(false)).toBe(true);
+        } else if (setterKind === 'setReducedStimulus-false-to-true-immediate') {
+          audio.setReducedStimulus(true);
+        } else {
+          audio.setReducedStimulus(false);
+        }
+
+        expect(internals.ambienceDuckKnots).toHaveLength(0);
+        expect(internals.ambienceGainDesynced).toBe(false);
+        expect(ambienceGain.gain.evaluateAt(10.2)).toBeCloseTo(base, 6);
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base, 6);
+        expect(ambienceGain.gain.evaluateAt(11.6)).toBeCloseTo(base, 6);
+        audio.dispose();
+      };
+
+      runSfxZeroCase('setMuted-false');
+      runSfxZeroCase('setMasterVolume-0.5');
+      runSfxZeroCase('setBackgroundSuspended-false');
+      runSfxZeroCase('setReducedStimulus-same-false');
+      runSfxZeroCase('setReducedStimulus-true-to-false');
+      runSfxZeroCase('setReducedStimulus-false-to-true-immediate');
+    },
+  );
+
+  it.each([false, true])(
+    'cancels future ambience ducks instead of replaying them when muted === true or masterVolume === 0 (masterGain fault) and setSfxVolume or setReducedStimulus runs (omitCancelAndHold=%s) (R15 #1/#7a)',
+    (omitCancelAndHold) => {
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      for (const silenceMode of ['muted', 'master-zero'] as const) {
+        for (const setterKind of [
+          'setSfxVolume-0.5',
+          'setSfxVolume-1',
+          'setReducedStimulus-same-false',
+          'setReducedStimulus-true-to-false',
+        ] as const) {
+          const mockCtx = new MockAudioContext({
+            initialState: 'running',
+            initialTimeSec: 10.0,
+            omitCancelAndHold,
+          });
+          const initialReduced = setterKind === 'setReducedStimulus-true-to-false';
+          const audio = new NightcodexAudio({
+            createContext: () => mockCtx.asAudioContext(),
+            reducedStimulus: initialReduced,
+          });
+          expect(audio.unlock()).toBe(true);
+          expect(audio.startAmbience('normal')).toBe(true);
+          const { masterGain, ambienceGain } = mockCtx.getBusNodes();
+          const internals = audio as unknown as {
+            readonly masterGainDesynced: boolean;
+            readonly ambienceGainDesynced: boolean;
+            readonly ambienceDuckKnots: readonly unknown[];
+          };
+
+          // Schedule genuine future deep duck at 10.6..11.6, then desync ambienceGain via overlapping duck fault
+          expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 })).toBe(true);
+          expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+
+          mockCtx.currentTime = 10.05;
+          const origAmbLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+          let ambFaulted = false;
+          ambienceGain.gain.linearRampToValueAtTime = (val: number, t: number) => {
+            if (!ambFaulted) {
+              ambFaulted = true;
+              throw new Error('Injected 1-shot overlapping duck ambienceGain fault');
+            }
+            return origAmbLin(val, t);
+          };
+          expect(audio.playDefeatStinger({ delaySec: 0.25 })).toBe(true);
+          ambienceGain.gain.linearRampToValueAtTime = origAmbLin;
+          expect(ambFaulted).toBe(true);
+          expect(internals.ambienceGainDesynced).toBe(true);
+          expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+          // Silence master bus with a genuine 1-shot masterGain fault so ducks remain uncancelled
+          mockCtx.currentTime = 10.1;
+          const origMasterHold = masterGain.gain.cancelAndHoldAtTime;
+          const origMasterSched = masterGain.gain.cancelScheduledValues.bind(masterGain.gain);
+          let masterFaulted = false;
+          if (origMasterHold !== undefined) {
+            masterGain.gain.cancelAndHoldAtTime = (t: number) => {
+              if (!masterFaulted) {
+                masterFaulted = true;
+                throw new Error('Injected 1-shot masterGain fault');
+              }
+              return origMasterHold.call(masterGain.gain, t);
+            };
+          } else {
+            masterGain.gain.cancelScheduledValues = (t: number) => {
+              if (!masterFaulted) {
+                masterFaulted = true;
+                throw new Error('Injected 1-shot masterGain fault');
+              }
+              return origMasterSched(t);
+            };
+          }
+          if (silenceMode === 'muted') {
+            audio.setMuted(true);
+          } else {
+            audio.setMasterVolume(0);
+          }
+          if (origMasterHold !== undefined) {
+            masterGain.gain.cancelAndHoldAtTime = origMasterHold;
+          } else {
+            masterGain.gain.cancelScheduledValues = origMasterSched;
+          }
+          expect(masterFaulted).toBe(true);
+          expect(internals.masterGainDesynced).toBe(true);
+          expect(internals.ambienceGainDesynced).toBe(true);
+          expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+          // Calling setSfxVolume or setReducedStimulus while muted / masterVolume === 0 MUST cancel ducks
+          mockCtx.currentTime = 10.2;
+          if (setterKind === 'setSfxVolume-0.5') {
+            audio.setSfxVolume(0.5);
+          } else if (setterKind === 'setSfxVolume-1') {
+            audio.setSfxVolume(1);
+          } else {
+            audio.setReducedStimulus(false);
+          }
+
+          expect(internals.ambienceDuckKnots).toHaveLength(0);
+          expect(internals.ambienceGainDesynced).toBe(false);
+          expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base, 6);
+          expect(ambienceGain.gain.evaluateAt(11.6)).toBeCloseTo(base, 6);
+          audio.dispose();
+        }
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'cancels orphaned ambience ducks via duck-cancellation recovery when backgroundSuspended === true or resuming while sfxVolume === 0 (omitCancelAndHold=%s) (R15 #1/#7a)',
+    (omitCancelAndHold) => {
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      for (const setterKind of [
+        'setMuted-false',
+        'setMasterVolume-0.5',
+        'setSfxVolume-0.5',
+        'setReducedStimulus-same-false',
+        'setReducedStimulus-true-to-false',
+        'resume-while-sfx-zero',
+      ] as const) {
+        const mockCtx = new MockAudioContext({
+          initialState: 'running',
+          initialTimeSec: 10.0,
+          omitCancelAndHold,
+        });
+        const initialReduced = setterKind === 'setReducedStimulus-true-to-false';
+        const audio = new NightcodexAudio({
+          createContext: () => mockCtx.asAudioContext(),
+          reducedStimulus: initialReduced,
+        });
+        expect(audio.unlock()).toBe(true);
+        expect(audio.startAmbience('normal')).toBe(true);
+        const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+        const internals = audio as unknown as {
+          readonly ambienceGainDesynced: boolean;
+          readonly ambienceDuckKnots: readonly unknown[];
+          readonly lastDuckCtxSec: number;
+        };
+
+        // Schedule genuine future deep duck at 10.6..11.6
+        expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 })).toBe(true);
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+
+        // Background-suspend with a genuine 1-shot ambienceGain fault so orphaned hardware dip remains
+        mockCtx.currentTime = 10.1;
+        const origAmbHold = ambienceGain.gain.cancelAndHoldAtTime;
+        const origAmbSched = ambienceGain.gain.cancelScheduledValues.bind(ambienceGain.gain);
+        let ambFaulted = false;
+        if (origAmbHold !== undefined) {
+          ambienceGain.gain.cancelAndHoldAtTime = (t: number) => {
+            if (!ambFaulted) {
+              ambFaulted = true;
+              throw new Error('Injected 1-shot bg-suspend ambienceGain fault');
+            }
+            return origAmbHold.call(ambienceGain.gain, t);
+          };
+        } else {
+          ambienceGain.gain.cancelScheduledValues = (t: number) => {
+            if (!ambFaulted) {
+              ambFaulted = true;
+              throw new Error('Injected 1-shot bg-suspend ambienceGain fault');
+            }
+            return origAmbSched(t);
+          };
+        }
+        expect(audio.setBackgroundSuspended(true)).toBe(true);
+        if (origAmbHold !== undefined) {
+          ambienceGain.gain.cancelAndHoldAtTime = origAmbHold;
+        } else {
+          ambienceGain.gain.cancelScheduledValues = origAmbSched;
+        }
+        expect(ambFaulted).toBe(true);
+        expect(audio.isBackgroundSuspended()).toBe(true);
+        expect(internals.ambienceGainDesynced).toBe(true);
+        expect(internals.lastDuckCtxSec).toBe(0);
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+
+        if (setterKind === 'resume-while-sfx-zero') {
+          mockCtx.currentTime = 10.15;
+          const origSfxHold = sfxGain.gain.cancelAndHoldAtTime;
+          const origSfxSched = sfxGain.gain.cancelScheduledValues.bind(sfxGain.gain);
+          let sfxFaulted = false;
+          if (origSfxHold !== undefined) {
+            sfxGain.gain.cancelAndHoldAtTime = (t: number) => {
+              if (!sfxFaulted) {
+                sfxFaulted = true;
+                throw new Error('Injected 1-shot sfxGain fault during suspend');
+              }
+              return origSfxHold.call(sfxGain.gain, t);
+            };
+          } else {
+            sfxGain.gain.cancelScheduledValues = (t: number) => {
+              if (!sfxFaulted) {
+                sfxFaulted = true;
+                throw new Error('Injected 1-shot sfxGain fault during suspend');
+              }
+              return origSfxSched(t);
+            };
+          }
+          audio.setSfxVolume(0);
+          if (origSfxHold !== undefined) {
+            sfxGain.gain.cancelAndHoldAtTime = origSfxHold;
+          } else {
+            sfxGain.gain.cancelScheduledValues = origSfxSched;
+          }
+          expect(sfxFaulted).toBe(true);
+          expect(internals.ambienceGainDesynced).toBe(true);
+        }
+
+        // Calling any setter while suspended (or resuming foreground while sfxVolume === 0)
+        // MUST route through duck cancellation recovery (never duck-replay resync)
+        mockCtx.currentTime = 10.2;
+        if (setterKind === 'setMuted-false') {
+          audio.setMuted(false);
+        } else if (setterKind === 'setMasterVolume-0.5') {
+          audio.setMasterVolume(0.5);
+        } else if (setterKind === 'setSfxVolume-0.5') {
+          audio.setSfxVolume(0.5);
+        } else if (setterKind === 'resume-while-sfx-zero') {
+          expect(audio.setBackgroundSuspended(false)).toBe(true);
+        } else {
+          audio.setReducedStimulus(false);
+        }
+
+        expect(internals.ambienceDuckKnots).toHaveLength(0);
+        expect(internals.ambienceGainDesynced).toBe(false);
+        expect(internals.lastDuckCtxSec).toBe(0);
+        expect(ambienceGain.gain.evaluateAt(10.215)).toBeCloseTo(base, 6);
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base, 6);
+        expect(ambienceGain.gain.evaluateAt(11.6)).toBeCloseTo(base, 6);
+        audio.dispose();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'cancels orphaned hardware duck/ramp on clock-regressed or clock-throwing setReducedStimulus(true) while !canSfxDuckAmbience() (omitCancelAndHold=%s) (R15-V P1/P2)',
+    (omitCancelAndHold) => {
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      // 1. P1 Scenario A: future deep duck + sfxVolume(0) fault on sfxGain -> clock regresses (10.0 -> 5.0)
+      //    -> setReducedStimulus(true) MUST cancel hardware ambienceGain duck & reset lastDuckCtxSec!
+      {
+        const mockCtx = new MockAudioContext({
+          initialState: 'running',
+          initialTimeSec: 10.0,
+          omitCancelAndHold,
+        });
+        const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+        expect(audio.unlock()).toBe(true);
+        audio.startAmbience('normal');
+        const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+        const internals = audio as unknown as {
+          readonly ambienceDuckKnots: readonly unknown[];
+          readonly ambienceGainDesynced: boolean;
+          readonly lastDuckCtxSec: number;
+        };
+
+        audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 });
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+        expect(internals.ambienceGainDesynced).toBe(false);
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+
+        mockCtx.currentTime = 10.1;
+        const origSfxHold = sfxGain.gain.cancelAndHoldAtTime;
+        const origSfxSched = sfxGain.gain.cancelScheduledValues;
+        if (origSfxHold) {
+          sfxGain.gain.cancelAndHoldAtTime = () => {
+            throw new Error('1-shot sfxGain fault');
+          };
+        } else {
+          sfxGain.gain.cancelScheduledValues = () => {
+            throw new Error('1-shot sfxGain fault');
+          };
+        }
+        audio.setSfxVolume(0);
+        if (origSfxHold) {
+          sfxGain.gain.cancelAndHoldAtTime = origSfxHold;
+        } else {
+          sfxGain.gain.cancelScheduledValues = origSfxSched;
+        }
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+        expect(internals.ambienceGainDesynced).toBe(false);
+
+        // Regress clock (10.0 -> 5.0) and enter calm mode
+        mockCtx.currentTime = 5.0;
+        audio.setReducedStimulus(true);
+        expect(internals.ambienceDuckKnots).toHaveLength(0);
+        expect(internals.ambienceGainDesynced).toBe(false);
+        expect(internals.lastDuckCtxSec).toBe(0);
+        expect(ambienceGain.gain.evaluateAt(5.015)).toBeCloseTo(base, 6);
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base, 6);
+        audio.dispose();
+      }
+
+      // 2. P1 Scenario B: knots empty + active future ambienceVolumeRamp (t=10.1) + sfxVolume(0)
+      //    -> clock regresses (10.1 -> 5.0) -> setReducedStimulus(true) MUST cancel future hardware ramp!
+      {
+        const mockCtx = new MockAudioContext({
+          initialState: 'running',
+          initialTimeSec: 10.1,
+          omitCancelAndHold,
+        });
+        const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+        expect(audio.unlock()).toBe(true);
+        audio.startAmbience('normal');
+        const { ambienceGain } = mockCtx.getBusNodes();
+        const internals = audio as unknown as {
+          readonly ambienceDuckKnots: readonly unknown[];
+          readonly ambienceGainDesynced: boolean;
+        };
+
+        audio.setSfxVolume(0);
+        audio.setAmbienceVolume(0.4); // schedules ramp at 10.1..10.115 to 0.10
+        expect(internals.ambienceDuckKnots).toHaveLength(0);
+        expect(ambienceGain.gain.evaluateAt(10.115)).toBeCloseTo(base * 0.4, 6);
+
+        mockCtx.currentTime = 5.0;
+        audio.setReducedStimulus(true);
+        expect(internals.ambienceGainDesynced).toBe(false);
+        expect(ambienceGain.gain.evaluateAt(5.015)).toBeCloseTo(base * 0.4, 6);
+        expect(ambienceGain.gain.evaluateAt(10.115)).toBeCloseTo(base * 0.4, 6);
+        audio.dispose();
+      }
+
+      // 3. P2: ctx.currentTime throws during setReducedStimulus(true) (false -> true) while !canSfxDuckAmbience()
+      //    MUST clear duck queues and mark ambienceGainDesynced = true so subsequent volume restore cancels cleanly!
+      {
+        const mockCtx = new MockAudioContext({
+          initialState: 'running',
+          initialTimeSec: 10.0,
+          omitCancelAndHold,
+        });
+        const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+        expect(audio.unlock()).toBe(true);
+        audio.startAmbience('normal');
+        const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+        const internals = audio as unknown as {
+          readonly ambienceDuckKnots: readonly unknown[];
+          readonly ambienceGainDesynced: boolean;
+          readonly lastDuckCtxSec: number;
+        };
+
+        audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 });
+        expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+
+        mockCtx.currentTime = 10.1;
+        const origSfxHold = sfxGain.gain.cancelAndHoldAtTime;
+        const origSfxSched = sfxGain.gain.cancelScheduledValues;
+        if (origSfxHold) {
+          sfxGain.gain.cancelAndHoldAtTime = () => {
+            throw new Error('1-shot sfxGain fault');
+          };
+        } else {
+          sfxGain.gain.cancelScheduledValues = () => {
+            throw new Error('1-shot sfxGain fault');
+          };
+        }
+        audio.setSfxVolume(0);
+        if (origSfxHold) {
+          sfxGain.gain.cancelAndHoldAtTime = origSfxHold;
+        } else {
+          sfxGain.gain.cancelScheduledValues = origSfxSched;
+        }
+        expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+        // Inject clock throw during false -> true setReducedStimulus(true)
+        let storedTime = 10.2;
+        let failClock = true;
+        Object.defineProperty(mockCtx, 'currentTime', {
+          configurable: true,
+          get: () => {
+            if (failClock) {
+              throw new Error('transient clock throw in setReducedStimulus');
+            }
+            return storedTime;
+          },
+        });
+        expect(() => audio.setReducedStimulus(true)).not.toThrow();
+        expect(internals.ambienceDuckKnots).toHaveLength(0);
+        expect(internals.lastDuckCtxSec).toBe(0);
+        expect(internals.ambienceGainDesynced).toBe(true);
+
+        // Once clock recovers and user restores sfxVolume(0.5), orphaned hardware dip MUST be wiped cleanly!
+        failClock = false;
+        storedTime = 10.3;
+        audio.setSfxVolume(0.5);
+        expect(internals.ambienceGainDesynced).toBe(false);
+        expect(ambienceGain.gain.evaluateAt(10.315)).toBeCloseTo(base, 6);
         expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base, 6);
         audio.dispose();
       }

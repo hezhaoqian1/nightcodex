@@ -346,8 +346,8 @@ describe('R85 Core Sim World-Audit-86dc-5..8 Fixes', () => {
           { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
         ]);
 
-        // Positive control: at least 1 living member has hp >= 2 -> pays >= 1 HP, never kills, resolves cleanly
-        const payableLowHp: RunState = deepFreeze({
+        // Case C ([WORLD-AUD-CORE-1]): Partial-HP party ([2, 1, 0]) cannot bypass full sacrifice by paying 1 HP
+        const partialBypassLowHp: RunState = deepFreeze({
           ...entered,
           party: {
             ...entered.party,
@@ -361,18 +361,57 @@ describe('R85 Core Sim World-Audit-86dc-5..8 Fixes', () => {
             ),
           },
         });
+        const resPartialBypass = step(
+          partialBypassLowHp,
+          { type: 'choose_altar', choice: 'offer' },
+          CONTENT_PACK,
+        );
+        expect(resPartialBypass.pendingAltarId).toBe(altar.id);
+        expect(resPartialBypass.dungeon.altars?.find((a) => a.id === altar.id)?.used).toBe(false);
+        expect(resPartialBypass.party).toEqual(partialBypassLowHp.party);
+        expect(resPartialBypass.stats.damageTaken).toBe(partialBypassLowHp.stats.damageTaken);
+        expect(resPartialBypass.lastEvents).toEqual([
+          { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
+        ]);
+
+        // Positive control: every living member at exact minimum full-sacrifice boundary (desiredLoss + 1) resolves cleanly
+        const desiredLoss0 = Math.max(
+          1,
+          Math.floor((entered.party.members[0]!.maxHp * altar.hpCostPct) / 100),
+        );
+        const desiredLoss1 = Math.max(
+          1,
+          Math.floor((entered.party.members[1]!.maxHp * altar.hpCostPct) / 100),
+        );
+        const expectedFullSacrifice = desiredLoss0 + desiredLoss1;
+        const payableLowHp: RunState = deepFreeze({
+          ...entered,
+          party: {
+            ...entered.party,
+            activeIndex: 0,
+            members: entered.party.members.map((m, idx) =>
+              idx === 0
+                ? { ...m, hp: desiredLoss0 + 1, charge: 0, row: 'front' as const }
+                : idx === 1
+                  ? { ...m, hp: desiredLoss1 + 1, charge: 0, row: 'back' as const }
+                  : { ...m, hp: 0, charge: 0, row: 'back' as const },
+            ),
+          },
+        });
         const resPayable = step(payableLowHp, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
         expect('pendingAltarId' in resPayable).toBe(false);
         expect(resPayable.dungeon.altars?.find((a) => a.id === altar.id)?.used).toBe(true);
         expect(resPayable.party.members[0]!.hp).toBeGreaterThanOrEqual(1);
         expect(resPayable.party.members[1]!.hp).toBeGreaterThanOrEqual(1);
-        expect(resPayable.stats.damageTaken).toBe(payableLowHp.stats.damageTaken + 1);
+        expect(resPayable.stats.damageTaken).toBe(
+          payableLowHp.stats.damageTaken + expectedFullSacrifice,
+        );
         const ev = resPayable.lastEvents[0];
         expect(ev?.type).toBe('altar_resolved');
         if (ev?.type === 'altar_resolved') {
-          expect(ev.hpSacrificed).toBe(1);
+          expect(ev.hpSacrificed).toBe(expectedFullSacrifice);
         }
-        assertSaveRoundTrip(resPayable, `86dc-5 payable low-HP resolved (${kind})`);
+        assertSaveRoundTrip(resPayable, `86dc-5 payable boundary-HP resolved (${kind})`);
       }
     });
   });

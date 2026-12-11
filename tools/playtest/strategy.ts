@@ -3492,7 +3492,33 @@ export function decideExploreAction(
   const avoidEncounters = safeOptions.avoidEncounters;
   const safePartyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
-  // 1. Pending shrine relic modal
+  // Explore modal dispatch order matches `src/sim/index.ts` drainable precedence:
+  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` (`src/sim/index.ts:7228-7280`)
+  // and drains cleanly even when `pendingVaultId` or `pendingSanctuaryId` is also present (whereas
+  // `handleChooseVault`/`handleChooseSanctuary` reject while reward/shrine is pending), followed by
+  // `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` matching `ExploreScene.onKeyDown`.
+
+  // 1. Pending battle reward relic modal (`battleRewardMode: true`; consumed before shrine offer in sim)
+  if (hasActivePendingBattleReward(state)) {
+    const reward = state.pendingBattleReward!;
+    const rawIdx = chooseBestShrineOptionIndex(
+      reward.relicIds,
+      safePartyMembers,
+      undefined,
+      {
+        ownedRelics: safeRelics,
+        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
+      },
+    );
+    const optionIndex = rawIdx >= 0 && rawIdx <= 2 ? rawIdx : -1;
+    return {
+      keys: [optionIndex === -1 ? 'Digit0' : `Digit${optionIndex + 1}`],
+      simInput: { type: 'choose_reward', optionIndex },
+      reason: optionIndex === -1 ? 'battle_reward_skip' : `battle_reward_pick_${optionIndex}`,
+    };
+  }
+
+  // 2. Pending shrine relic modal
   if (hasActivePendingShrineOffer(state)) {
     const offer = state.pendingShrineOffer!;
     const bestIdx = chooseBestShrineOptionIndex(
@@ -3518,62 +3544,7 @@ export function decideExploreAction(
     };
   }
 
-  // 1b. Pending battle reward relic modal (`battleRewardMode: true`)
-  if (hasActivePendingBattleReward(state)) {
-    const reward = state.pendingBattleReward!;
-    const rawIdx = chooseBestShrineOptionIndex(
-      reward.relicIds,
-      safePartyMembers,
-      undefined,
-      {
-        ownedRelics: safeRelics,
-        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
-      },
-    );
-    const optionIndex = rawIdx >= 0 && rawIdx <= 2 ? rawIdx : -1;
-    return {
-      keys: [optionIndex === -1 ? 'Digit0' : `Digit${optionIndex + 1}`],
-      simInput: { type: 'choose_reward', optionIndex },
-      reason: optionIndex === -1 ? 'battle_reward_skip' : `battle_reward_pick_${optionIndex}`,
-    };
-  }
-
-  // 2. Pending sanctuary rest modal (`sanctuaryMode: true` + matching unused node)
-  if (hasActivePendingSanctuary(state)) {
-    const health = getPartyHealthSummary(state);
-    if (health.faintedCount > 0 || health.avgHpRatio < 0.78) {
-      return {
-        keys: ['Digit1'],
-        simInput: { type: 'choose_sanctuary', choice: 'kindle' },
-        reason: 'sanctuary_kindle',
-      };
-    }
-    return {
-      keys: ['Digit2'],
-      simInput: { type: 'choose_sanctuary', choice: 'meditate' },
-      reason: 'sanctuary_meditate',
-    };
-  }
-
-  // 2b. Pending treasure vault modal (`?vault=1` / `vaultMode: true` + matching unopened node)
-  if (hasActivePendingVault(state)) {
-    const health = getPartyHealthSummary(state);
-    const floorHostility = state.floorHostility ?? 0;
-    if (health.faintedCount === 0 && health.avgHpRatio >= 0.65 && floorHostility < 40) {
-      return {
-        keys: ['Digit1'],
-        simInput: { type: 'choose_vault', choice: 'plunder' },
-        reason: 'vault_plunder',
-      };
-    }
-    return {
-      keys: ['Digit2'],
-      simInput: { type: 'choose_vault', choice: 'skim' },
-      reason: 'vault_skim',
-    };
-  }
-
-  // 2c. Pending blood-pact altar modal (`?altar=1` / `altarMode: true` + matching unused node)
+  // 3. Pending blood-pact altar modal (`?altar=1` / `altarMode: true` + matching unused node)
   if (hasActivePendingAltar(state)) {
     const altarId = state.pendingAltarId!.trim();
     const pendingAltar = (Array.isArray(state.dungeon?.altars) ? state.dungeon.altars : []).find(
@@ -3602,7 +3573,7 @@ export function decideExploreAction(
     };
   }
 
-  // 2d. Pending elite trial modal (default 11-mode `eliteTrialMode: true` + matching unresolved node)
+  // 4. Pending elite trial modal (default 11-mode `eliteTrialMode: true` + matching unresolved node)
   if (hasActivePendingEliteTrial(state)) {
     const trialId = state.pendingEliteTrialId!.trim();
     const pendingTrial = (Array.isArray(state.dungeon?.eliteTrials) ? state.dungeon.eliteTrials : []).find(
@@ -3619,6 +3590,41 @@ export function decideExploreAction(
       keys: ['Digit2'],
       simInput: { type: 'choose_elite_trial', choice: 'leave' },
       reason: `elite_trial_leave_${pendingTrial?.kind ?? 'unknown'}`,
+    };
+  }
+
+  // 5. Pending treasure vault modal (`?vault=1` / `vaultMode: true` + matching unopened node)
+  if (hasActivePendingVault(state)) {
+    const health = getPartyHealthSummary(state);
+    const floorHostility = state.floorHostility ?? 0;
+    if (health.faintedCount === 0 && health.avgHpRatio >= 0.65 && floorHostility < 40) {
+      return {
+        keys: ['Digit1'],
+        simInput: { type: 'choose_vault', choice: 'plunder' },
+        reason: 'vault_plunder',
+      };
+    }
+    return {
+      keys: ['Digit2'],
+      simInput: { type: 'choose_vault', choice: 'skim' },
+      reason: 'vault_skim',
+    };
+  }
+
+  // 6. Pending sanctuary rest modal (`sanctuaryMode: true` + matching unused node)
+  if (hasActivePendingSanctuary(state)) {
+    const health = getPartyHealthSummary(state);
+    if (health.faintedCount > 0 || health.avgHpRatio < 0.78) {
+      return {
+        keys: ['Digit1'],
+        simInput: { type: 'choose_sanctuary', choice: 'kindle' },
+        reason: 'sanctuary_kindle',
+      };
+    }
+    return {
+      keys: ['Digit2'],
+      simInput: { type: 'choose_sanctuary', choice: 'meditate' },
+      reason: 'sanctuary_meditate',
     };
   }
 

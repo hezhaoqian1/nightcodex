@@ -63,6 +63,7 @@ export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
   setBattleHudAlpha?(alpha: number): void;
   setBattleCadenceLocked?(locked: boolean, sweepParity?: BattleCadenceSweepParity): void;
+  setBattleEntranceSkipHint?(visible: boolean, isBoss?: boolean): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
   closeMixer?(): void;
@@ -3013,6 +3014,18 @@ export function mountHud(
   coachStrip.appendChild(coachDismissBtn);
   root.appendChild(coachStrip);
 
+  // Discoverable, clickable battle-entrance fast-skip pill (standalone class, bottom-right bay, transition-only)
+  const entranceSkipHintBtn = createEl(
+    'button',
+    'nc-entrance-skip-hint',
+    '» [Space] / 点击跳过',
+  );
+  entranceSkipHintBtn.type = 'button';
+  entranceSkipHintBtn.hidden = true;
+  entranceSkipHintBtn.setAttribute('aria-label', '按 Space、Enter、Esc 或点击跳过遇敌入场动画');
+  entranceSkipHintBtn.title = '按 [Space] / [Enter] / [Esc] 或点击立刻跳过入场，再次按招式键也可立即出招';
+  root.appendChild(entranceSkipHintBtn);
+
   // =========================================================================
   // 2. Top-Right Minimap Panel
   // =========================================================================
@@ -3581,6 +3594,8 @@ export function mountHud(
   let lastBattleActionsDense = false;
   let lastBattleCadenceLocked = false;
   let lastBattleCadenceSweepParity: BattleCadenceSweepParity = 'a';
+  let lastEntranceSkipHintVisible = false;
+  let lastEntranceSkipHintBoss = false;
   let lastPactBtnKey = '';
   let lastFleeBtnKey = '';
   let lastBattleActionHintKey = 'hidden';
@@ -3980,6 +3995,118 @@ export function mountHud(
         }
       } catch {
         // Guard throwing setAttribute stubs
+      }
+    }
+  }
+
+  function applyBattleEntranceSkipHint(visible: boolean, isBoss = false): void {
+    const nextVisible = visible === true;
+    const nextBoss = nextVisible && isBoss === true;
+    if (!nextVisible) {
+      if (!lastEntranceSkipHintVisible) {
+        return;
+      }
+      lastEntranceSkipHintVisible = false;
+      lastEntranceSkipHintBoss = false;
+      try {
+        entranceSkipHintBtn.hidden = true;
+      } catch {
+        // Guard throwing hidden stubs so teardown never aborts
+      }
+      try {
+        setElementClass(root, 'nc-hud--entrance-skip-open', false);
+      } catch {
+        // Guard throwing root classList/className stubs
+      }
+      try {
+        setElementClass(entranceSkipHintBtn, 'nc-entrance-skip-hint--boss', false);
+      } catch {
+        // Guard throwing classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          delete ds.entranceSkipHint;
+          delete ds.entranceBoss;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof entranceSkipHintBtn.removeAttribute === 'function') {
+          entranceSkipHintBtn.removeAttribute('data-entrance-skip-hint');
+          entranceSkipHintBtn.removeAttribute('data-entrance-boss');
+        }
+      } catch {
+        // Guard throwing removeAttribute stubs
+      }
+      return;
+    }
+
+    if (lastEntranceSkipHintVisible && lastEntranceSkipHintBoss === nextBoss) {
+      return;
+    }
+    const wasVisible = lastEntranceSkipHintVisible;
+    const bossChanged = !wasVisible || lastEntranceSkipHintBoss !== nextBoss;
+    lastEntranceSkipHintVisible = true;
+    lastEntranceSkipHintBoss = nextBoss;
+
+    if (!wasVisible) {
+      try {
+        entranceSkipHintBtn.hidden = false;
+      } catch {
+        // Guard throwing hidden stubs
+      }
+      try {
+        setElementClass(root, 'nc-hud--entrance-skip-open', true);
+      } catch {
+        // Guard throwing root classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.entranceSkipHint = 'visible';
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof entranceSkipHintBtn.setAttribute === 'function') {
+          entranceSkipHintBtn.setAttribute('data-entrance-skip-hint', 'visible');
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
+      }
+    }
+
+    if (bossChanged) {
+      try {
+        setElementClass(entranceSkipHintBtn, 'nc-entrance-skip-hint--boss', nextBoss);
+      } catch {
+        // Guard throwing classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          if (nextBoss) {
+            ds.entranceBoss = 'true';
+          } else {
+            delete ds.entranceBoss;
+          }
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (nextBoss) {
+          if (typeof entranceSkipHintBtn.setAttribute === 'function') {
+            entranceSkipHintBtn.setAttribute('data-entrance-boss', 'true');
+          }
+        } else if (typeof entranceSkipHintBtn.removeAttribute === 'function') {
+          entranceSkipHintBtn.removeAttribute('data-entrance-boss');
+        }
+      } catch {
+        // Guard throwing attribute stubs
       }
     }
   }
@@ -6497,7 +6624,12 @@ export function mountHud(
       }
       return cachedOtherDialogOpen;
     };
-    if (mixerOpen && event.key === 'Tab' && !isOtherDialogOpen()) {
+    if (
+      mixerOpen &&
+      (event.key === 'Tab' || event.code === 'Tab') &&
+      !isOtherDialogOpen() &&
+      handlers?.isGlobalHotkeyBlocked?.('m') !== true
+    ) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -6528,6 +6660,9 @@ export function mountHud(
       const nextTarget = mixerFocusables[nextIdx];
       if (nextTarget !== undefined && typeof nextTarget.focus === 'function') {
         nextTarget.focus();
+        if (count > 1 || nextTarget !== activeEl) {
+          handlers?.onUiSound?.('focus');
+        }
       }
       return;
     }
@@ -6829,9 +6964,24 @@ export function mountHud(
     handlers?.onToggleMotionMode?.();
   };
 
+  const onEntranceSkipHintClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    try {
+      if (typeof entranceSkipHintBtn.blur === 'function') {
+        entranceSkipHintBtn.blur();
+      }
+    } catch {
+      // Guard throwing blur() stubs
+    }
+    handlers?.onSkipBattleEntrance?.();
+  };
+
   codexBtn.addEventListener('click', onCodexClick);
   saveBtn.addEventListener('click', onSaveClick);
   motionBtn.addEventListener('click', onMotionClick);
+  entranceSkipHintBtn.addEventListener('click', onEntranceSkipHintClick);
   muteBtn.addEventListener('click', onMuteClick);
   mixerToggleBtn.addEventListener('click', onMixerToggleClick);
   mixerMuteBtn.addEventListener('click', onMixerMuteClick);
@@ -6992,6 +7142,9 @@ export function mountHud(
     if (!lastIsLiveBattlePhase || hudAlpha < 1 || !actionsVisible) {
       applyBattleCadenceLocked(false);
     }
+    if (lastIsLiveBattlePhase && hudAlpha >= 1) {
+      applyBattleEntranceSkipHint(false);
+    }
     const highlightSkill0 =
       actionsVisible &&
       lastOnboardingHighlightAction === 'skill0' &&
@@ -7045,6 +7198,13 @@ export function mountHud(
       return;
     }
     applyBattleCadenceLocked(locked, sweepParity);
+  }
+
+  function setBattleEntranceSkipHint(visible: boolean, isBoss = false): void {
+    if (destroyed) {
+      return;
+    }
+    applyBattleEntranceSkipHint(visible, isBoss);
   }
 
   function clearSkillInspect(): void {
@@ -7484,6 +7644,18 @@ export function mountHud(
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
     applyBattleHudAlpha(options?.battleHudAlpha, true);
+    if (
+      options?.isPreview === true ||
+      options?.inBattleOutro === true ||
+      vm.phase === 'victory' ||
+      vm.phase === 'gameover' ||
+      (vm.phase === 'explore' &&
+        (options?.battleHudAlpha === undefined ||
+          !Number.isFinite(options.battleHudAlpha) ||
+          options.battleHudAlpha >= 1))
+    ) {
+      applyBattleEntranceSkipHint(false);
+    }
     if (inspectedPartySlot !== null) {
       syncPartyAffixPopover(premeasuredAffixAnchor);
     }
@@ -7500,6 +7672,7 @@ export function mountHud(
     codexBtn.removeEventListener('click', onCodexClick);
     saveBtn.removeEventListener('click', onSaveClick);
     motionBtn.removeEventListener('click', onMotionClick);
+    entranceSkipHintBtn.removeEventListener('click', onEntranceSkipHintClick);
     muteBtn.removeEventListener('click', onMuteClick);
     mixerToggleBtn.removeEventListener('click', onMixerToggleClick);
     mixerMuteBtn.removeEventListener('click', onMixerMuteClick);
@@ -7621,6 +7794,7 @@ export function mountHud(
     lastTargetBtnKey = 'hidden';
     lastBattleActionsDense = false;
     applyBattleCadenceLocked(false);
+    applyBattleEntranceSkipHint(false);
     lastPactBtnKey = '';
     lastFleeBtnKey = '';
     lastBattleActionHintKey = 'hidden';
@@ -7672,6 +7846,7 @@ export function mountHud(
     update,
     setBattleHudAlpha,
     setBattleCadenceLocked,
+    setBattleEntranceSkipHint,
     cycleSkillInspect,
     clearSkillInspect,
     closeMixer,
