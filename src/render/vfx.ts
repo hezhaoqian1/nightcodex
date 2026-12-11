@@ -413,20 +413,17 @@ function recordMergedFlashSource(
 
   if (incomingHasPos || incomingId !== null) {
     let alreadyPresent = false;
+    let nanIdIdx = -1;
+    let nullPosIdx = -1;
     for (let k = 0; k < list.length; k++) {
       const m = list[k]!;
+      const mHasPos = Number.isFinite(m.x) && Number.isFinite(m.y);
       const posMatch =
         incomingHasPos &&
-        Number.isFinite(m.x) &&
-        Number.isFinite(m.y) &&
+        mHasPos &&
         Math.abs(m.x - incomingX) < 2 &&
         Math.abs(m.y - incomingY) < 2;
       if (m.id === incomingId && (posMatch || (incomingId !== null && !incomingHasPos))) {
-        alreadyPresent = true;
-        break;
-      }
-      if (m.id === null && incomingId !== null && posMatch) {
-        list[k] = { id: incomingId, x: incomingX, y: incomingY };
         alreadyPresent = true;
         break;
       }
@@ -434,13 +431,34 @@ function recordMergedFlashSource(
         alreadyPresent = true;
         break;
       }
+      if (
+        nanIdIdx === -1 &&
+        incomingId !== null &&
+        m.id === incomingId &&
+        incomingHasPos &&
+        !mHasPos
+      ) {
+        nanIdIdx = k;
+      }
+      if (nullPosIdx === -1 && m.id === null && incomingId !== null && posMatch) {
+        nullPosIdx = k;
+      }
     }
-    if (!alreadyPresent && list.length < MAX_MERGED_FLASH_SOURCES) {
-      list.push({
-        id: incomingId,
-        x: incomingHasPos ? incomingX : Number.NaN,
-        y: incomingHasPos ? incomingY : Number.NaN,
-      });
+    if (!alreadyPresent) {
+      if (nanIdIdx !== -1 && nullPosIdx !== -1) {
+        list[nullPosIdx] = { id: incomingId, x: incomingX, y: incomingY };
+        list.splice(nanIdIdx, 1);
+      } else if (nanIdIdx !== -1) {
+        list[nanIdIdx] = { id: incomingId, x: incomingX, y: incomingY };
+      } else if (nullPosIdx !== -1) {
+        list[nullPosIdx] = { id: incomingId, x: incomingX, y: incomingY };
+      } else if (list.length < MAX_MERGED_FLASH_SOURCES) {
+        list.push({
+          id: incomingId,
+          x: incomingHasPos ? incomingX : Number.NaN,
+          y: incomingHasPos ? incomingY : Number.NaN,
+        });
+      }
     }
   }
 
@@ -510,12 +528,16 @@ function matchesMergedSourceExactPos(
   x: number,
   y: number,
   mergedSources: readonly MergedFlashSource[] | undefined,
+  candidateSourceId: string | null,
 ): boolean {
   if (mergedSources === undefined) {
     return false;
   }
   for (let i = 0; i < mergedSources.length; i++) {
     const ms = mergedSources[i]!;
+    if (candidateSourceId !== null && ms.id !== null && ms.id !== candidateSourceId) {
+      continue;
+    }
     if (
       Number.isFinite(ms.x) &&
       Number.isFinite(ms.y) &&
@@ -534,6 +556,7 @@ function matchesMergedSourceRadius(
   mergedSources: readonly MergedFlashSource[] | undefined,
   radiusPx: number,
   useEuclidean: boolean,
+  candidateSourceId: string | null,
 ): boolean {
   if (mergedSources === undefined) {
     return false;
@@ -541,6 +564,9 @@ function matchesMergedSourceRadius(
   const r2 = radiusPx * radiusPx;
   for (let i = 0; i < mergedSources.length; i++) {
     const ms = mergedSources[i]!;
+    if (candidateSourceId !== null && ms.id !== null && ms.id !== candidateSourceId) {
+      continue;
+    }
     if (!Number.isFinite(ms.x) || !Number.isFinite(ms.y)) {
       continue;
     }
@@ -2431,7 +2457,6 @@ export class BattleVfxDirector {
             ) {
               const mergedSources = existing.mergedSources;
               const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
-              const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
               const exHasAnySrcId = exHasSrcId || hasAnyNonNullMergedSourceId(mergedSources);
               for (let j = 0; j < this.stageEffects.length; j++) {
                 const s = this.stageEffects[j];
@@ -2451,21 +2476,19 @@ export class BattleVfxDirector {
                   trackedId !== null && s.targetId !== null && s.targetId === trackedId;
                 let sNear: boolean;
                 if (s.kind === 'aoe_sweep') {
-                  const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+                  const sSourceId = s.sourceId ?? null;
+                  const sHasSrcId = sSourceId !== null;
                   const sameSourceId =
                     sHasSrcId &&
-                    ((exHasSrcId && s.sourceId === existing.sourceId) ||
-                      (efHasSrcId && s.sourceId === effect.sourceId) ||
-                      matchesMergedSourceId(s.sourceId!, mergedSources));
-                  const sourceIdConflict =
-                    sHasSrcId && (exHasAnySrcId || efHasSrcId) && !sameSourceId;
+                    ((exHasSrcId && sSourceId === existing.sourceId) ||
+                      matchesMergedSourceId(sSourceId, mergedSources));
+                  const sourceIdConflict = sHasSrcId && exHasAnySrcId && !sameSourceId;
                   const nearSourcePos =
-                    !sourceIdConflict &&
-                    ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
-                      Math.abs(s.sourceY - existing.sourceY) < 2) ||
-                      (Math.abs(s.sourceX - effect.sourceX) < 2 &&
-                        Math.abs(s.sourceY - effect.sourceY) < 2) ||
-                      matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources));
+                    mergedSources !== undefined
+                      ? matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources, sSourceId)
+                      : !sourceIdConflict &&
+                        Math.abs(s.sourceX - existing.sourceX) < 2 &&
+                        Math.abs(s.sourceY - existing.sourceY) < 2;
                   const nearTargetPos =
                     !sourceIdConflict &&
                     ((Math.abs(s.x - existing.x) <= 36 && Math.abs(s.y - existing.y) <= 36) ||
@@ -2475,18 +2498,26 @@ export class BattleVfxDirector {
                         Math.abs(s.spanY - existing.y) <= 36));
                   sNear = sameSourceId || nearSourcePos || nearTargetPos;
                 } else if (s.kind === 'cast_sigil') {
-                  const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+                  const sSourceId = s.sourceId ?? null;
+                  const sHasSrcId = sSourceId !== null;
                   const sameSourceId =
                     sHasSrcId &&
-                    ((exHasSrcId && s.sourceId === existing.sourceId) ||
-                      matchesMergedSourceId(s.sourceId!, mergedSources));
+                    ((exHasSrcId && sSourceId === existing.sourceId) ||
+                      matchesMergedSourceId(sSourceId, mergedSources));
                   const sourceIdConflict = sHasSrcId && exHasAnySrcId && !sameSourceId;
                   const sdx = s.sourceX - existing.sourceX;
                   const sdy = s.sourceY - existing.sourceY;
                   const nearSourcePos =
-                    !sourceIdConflict &&
-                    (sdx * sdx + sdy * sdy <= 24 * 24 ||
-                      matchesMergedSourceRadius(s.sourceX, s.sourceY, mergedSources, 24, true));
+                    mergedSources !== undefined
+                      ? matchesMergedSourceRadius(
+                          s.sourceX,
+                          s.sourceY,
+                          mergedSources,
+                          24,
+                          true,
+                          sSourceId,
+                        )
+                      : !sourceIdConflict && sdx * sdx + sdy * sdy <= 24 * 24;
                   sNear = sameSourceId || nearSourcePos;
                 } else {
                   const sdx = s.x - existing.x;
@@ -7878,19 +7909,21 @@ export class BattleVfxDirector {
       const sSameUnit = targetId !== null && s.targetId !== null && s.targetId === targetId;
       let sNear: boolean;
       if (s.kind === 'aoe_sweep') {
-        const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+        const sSourceId = s.sourceId ?? null;
+        const sHasSrcId = sSourceId !== null;
         const sameSourceId =
           sHasSrcId &&
-          ((hasSrcId && s.sourceId === sourceId) ||
-            matchesMergedSourceId(s.sourceId!, mergedSources));
+          ((hasSrcId && sSourceId === sourceId) ||
+            matchesMergedSourceId(sSourceId, mergedSources));
         const sourceIdConflict = sHasSrcId && hasAnySrcId && !sameSourceId;
         const nearSourcePos =
-          !sourceIdConflict &&
-          ((sourceX !== undefined &&
-            sourceY !== undefined &&
-            Math.abs(s.sourceX - sourceX) < 2 &&
-            Math.abs(s.sourceY - sourceY) < 2) ||
-            matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources));
+          mergedSources !== undefined
+            ? matchesMergedSourceExactPos(s.sourceX, s.sourceY, mergedSources, sSourceId)
+            : !sourceIdConflict &&
+              sourceX !== undefined &&
+              sourceY !== undefined &&
+              Math.abs(s.sourceX - sourceX) < 2 &&
+              Math.abs(s.sourceY - sourceY) < 2;
         const nearTargetPos =
           !sourceIdConflict &&
           ((Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36) ||
@@ -7900,19 +7933,21 @@ export class BattleVfxDirector {
               Math.abs(s.spanY - y) <= 36));
         sNear = sameSourceId || nearSourcePos || nearTargetPos;
       } else if (s.kind === 'cast_sigil') {
-        const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+        const sSourceId = s.sourceId ?? null;
+        const sHasSrcId = sSourceId !== null;
         const sameSourceId =
           sHasSrcId &&
-          ((hasSrcId && s.sourceId === sourceId) ||
-            matchesMergedSourceId(s.sourceId!, mergedSources));
+          ((hasSrcId && sSourceId === sourceId) ||
+            matchesMergedSourceId(sSourceId, mergedSources));
         const sourceIdConflict = sHasSrcId && hasAnySrcId && !sameSourceId;
         const nearSourcePos =
-          !sourceIdConflict &&
-          ((sourceX !== undefined &&
-            sourceY !== undefined &&
-            Math.abs(s.sourceX - sourceX) <= 24 &&
-            Math.abs(s.sourceY - sourceY) <= 24) ||
-            matchesMergedSourceRadius(s.sourceX, s.sourceY, mergedSources, 24, false));
+          mergedSources !== undefined
+            ? matchesMergedSourceRadius(s.sourceX, s.sourceY, mergedSources, 24, false, sSourceId)
+            : !sourceIdConflict &&
+              sourceX !== undefined &&
+              sourceY !== undefined &&
+              Math.abs(s.sourceX - sourceX) <= 24 &&
+              Math.abs(s.sourceY - sourceY) <= 24;
         sNear = sameSourceId || nearSourcePos;
       } else {
         sNear = targetId === null && Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36;

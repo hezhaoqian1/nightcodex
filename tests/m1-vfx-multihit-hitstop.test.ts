@@ -4226,4 +4226,548 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
     expect(capFlash.hasConflictingSources).toBe(false);
     expect(capFlash.mergedSources).toBeUndefined();
   });
+
+  it('RedTeam 5640f7dd [P1 Bug 1]: pull-forward aoe_sweep suppression matches superseded existing only and never suppresses incoming Caster C unrelated delayed aoe_sweep', () => {
+    const allyAPos = BATTLE_STAGE_SLOTS.allyFront;
+    const allyCPos = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+    const foe3Pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
+
+    // 1) Named Caster C: Caster A has a delayed flash+aoe_sweep at 200ms on foe_1,
+    //    Caster C has an unrelated delayed aoe_sweep at 200ms on foe_2/foe_3,
+    //    then Caster C's earlier hit at 140ms on foe_1 pulls forward Caster A's 200ms flash by 60ms (>30ms).
+    const namedDir = new BattleVfxDirector();
+    namedDir.trigger(
+      makeEvent({ id: 'rt5640_b1_a', kind: 'crit', sourceId: 'ally_A', targetId: 'foe_1', value: 55 }),
+      {
+        sourcePos: allyAPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 200,
+      },
+    );
+    namedDir.trigger(
+      makeEvent({ id: 'rt5640_b1_c_sweep', kind: 'crit', sourceId: 'ally_C', targetId: null, value: 60 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe2Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe3Pos,
+        delayMs: 200,
+      },
+    );
+    const namedEffects = getInternals(namedDir).stageEffects as unknown as Array<{
+      kind: string;
+      sourceId?: string | null;
+      sourceX: number;
+      sourceY: number;
+      suppressCoreFlare?: boolean;
+    }>;
+    const allyASweep = namedEffects.find((e) => e.kind === 'aoe_sweep' && e.sourceId === 'ally_A')!;
+    const allyCSweep = namedEffects.find((e) => e.kind === 'aoe_sweep' && e.sourceId === 'ally_C')!;
+    expect(allyASweep, 'precondition: Caster A aoe_sweep must exist').toBeDefined();
+    expect(allyCSweep, 'precondition: Caster C unrelated aoe_sweep must exist').toBeDefined();
+    allyCSweep.suppressCoreFlare = false;
+
+    // Caster C hits foe_1 at 140ms, pulling forward Caster A's 200ms flash by 60ms (>30ms)
+    namedDir.trigger(
+      makeEvent({ id: 'rt5640_b1_c_pull', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 65 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        skillTier: 'heavy',
+        delayMs: 140,
+      },
+    );
+    expect(
+      allyCSweep.suppressCoreFlare,
+      'Caster C unrelated 200ms aoe_sweep on foe_2/foe_3 MUST NOT be suppressed when Caster C pulls forward Caster A flash on foe_1',
+    ).toBe(false);
+    expect(
+      allyASweep.suppressCoreFlare,
+      'Superseded Caster A 200ms aoe_sweep on foe_1 MUST still be suppressed',
+    ).toBe(true);
+
+    // 2) Pure public API (zero internal mutation): Caster A at 60ms on foe_1, Caster C unrelated aoe_sweep at 400ms
+    //    on foe_2/foe_3 (organically suppressCoreFlare=false since 400-60 >= 334ms), 6 resisted light hits push
+    //    Caster A's prevRealAgeMs to -375ms (within 30ms of -400ms), then Caster C hits foe_1 at 20ms.
+    const organicDir = new BattleVfxDirector();
+    organicDir.trigger(
+      makeEvent({ id: 'rt5640_b1_org_a', kind: 'crit', sourceId: 'ally_A', targetId: 'foe_1', value: 55 }),
+      {
+        sourcePos: allyAPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 60,
+      },
+    );
+    organicDir.trigger(
+      makeEvent({ id: 'rt5640_b1_org_c_sweep', kind: 'crit', sourceId: 'ally_C', targetId: null, value: 60 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe2Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe3Pos,
+        delayMs: 400,
+      },
+    );
+    for (let k = 0; k < 6; k += 1) {
+      organicDir.trigger(
+        makeEvent({
+          id: `rt5640_b1_org_res_${k}`,
+          kind: 'hit',
+          sourceId: 'ally_B',
+          targetId: null,
+          value: 6,
+          effectiveness: 'disadvantage',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+          targetPos: foe3Pos,
+          skillTier: 'light',
+          delayMs: 25 + k * 3,
+        },
+      );
+    }
+    const orgEffects = getInternals(organicDir).stageEffects as unknown as Array<{
+      kind: string;
+      sourceId?: string | null;
+      suppressCoreFlare?: boolean;
+    }>;
+    const orgCSweep = orgEffects.find((e) => e.kind === 'aoe_sweep' && e.sourceId === 'ally_C')!;
+    expect(orgCSweep, 'precondition: organic Caster C@400ms aoe_sweep must exist').toBeDefined();
+    expect(orgCSweep.suppressCoreFlare, 'precondition: organic Caster C@400ms starts unsuppressed').toBe(false);
+    organicDir.trigger(
+      makeEvent({ id: 'rt5640_b1_org_c_pull', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 65 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    expect(
+      orgCSweep.suppressCoreFlare,
+      'Organic pure-API Caster C@400ms unrelated aoe_sweep MUST NOT be suppressed when Caster C pulls forward Caster A flash',
+    ).toBe(false);
+
+    // 3) Immediate pull-forward (60ms -> 0ms) with anonymous Caster C (tests effect.sourceX/sourceY false match too)
+    const anonDir = new BattleVfxDirector();
+    anonDir.trigger(
+      makeEvent({ id: 'rt5640_b1_anon_a', kind: 'crit', sourceId: null, targetId: 'foe_1', value: 55 }),
+      {
+        sourcePos: allyAPos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 60,
+      },
+    );
+    anonDir.trigger(
+      makeEvent({ id: 'rt5640_b1_anon_c_sweep', kind: 'crit', sourceId: null, targetId: null, value: 60 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe2Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe3Pos,
+        delayMs: 60,
+      },
+    );
+    const anonEffects = getInternals(anonDir).stageEffects as unknown as Array<{
+      kind: string;
+      sourceX: number;
+      sourceY: number;
+      suppressCoreFlare?: boolean;
+    }>;
+    const anonASweep = anonEffects.find(
+      (e) => e.kind === 'aoe_sweep' && Math.abs(e.sourceX - allyAPos.x) < 2 && Math.abs(e.sourceY - allyAPos.y) < 2,
+    )!;
+    const anonCSweep = anonEffects.find(
+      (e) => e.kind === 'aoe_sweep' && Math.abs(e.sourceX - allyCPos.x) < 2 && Math.abs(e.sourceY - allyCPos.y) < 2,
+    )!;
+    expect(anonASweep).toBeDefined();
+    expect(anonCSweep).toBeDefined();
+    anonCSweep.suppressCoreFlare = false;
+
+    // Anonymous Caster C at allyCPos pulls forward Caster A's 60ms flash to 0ms
+    anonDir.trigger(
+      makeEvent({ id: 'rt5640_b1_anon_c_pull', kind: 'hit', sourceId: null, targetId: 'foe_1', value: 65 }),
+      {
+        sourcePos: allyCPos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    expect(
+      anonCSweep.suppressCoreFlare,
+      'Anonymous Caster C unrelated 60ms aoe_sweep at allyCPos MUST NOT be suppressed via effect.sourceX/Y',
+    ).toBe(false);
+    expect(
+      anonASweep.suppressCoreFlare,
+      'Superseded anonymous Caster A 60ms aoe_sweep at allyAPos MUST still be suppressed',
+    ).toBe(true);
+  });
+
+  it('RedTeam 5640f7dd [P1 Bug 2 Path A]: mixed mergedSources [named Caster A, anonymous {id: null, x: 300, y: 200}] allows positional match for ally_B at (300,200) without matching Caster A coords (100,200)', () => {
+    const posA: Point2D = { x: 100, y: 200 };
+    const posAnon: Point2D = { x: 300, y: 200 };
+    const ally3Pos = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+    const foe3Pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
+
+    // Test both merge orders ([named A, anon] and [anon, named A]) on >30ms pull-forward
+    // AND on <=30ms hitstop split-beat reprojection.
+    for (const order of ['named-first', 'anon-first'] as const) {
+      // 1) >30ms pull-forward path
+      const pullDir = new BattleVfxDirector();
+      const firstNamed = order === 'named-first';
+      if (firstNamed) {
+        pullDir.trigger(
+          makeEvent({ id: `rt5640_b2a_pf_${order}_a`, kind: 'crit', sourceId: 'ally_A', targetId: null, value: 55 }),
+          {
+            sourcePos: posA,
+            targetPos: foe1Pos,
+            element: 'metal',
+            skillTier: 'heavy',
+            isAoe: true,
+            aoeTargetCount: 2,
+            aoeSpanPos: foe2Pos,
+            delayMs: 60,
+          },
+        );
+        pullDir.trigger(
+          makeEvent({ id: `rt5640_b2a_pf_${order}_anon`, kind: 'crit', sourceId: null, targetId: null, value: 58 }),
+          {
+            sourcePos: posAnon,
+            targetPos: foe1Pos,
+            element: 'water',
+            skillTier: 'heavy',
+            delayMs: 60,
+          },
+        );
+      } else {
+        pullDir.trigger(
+          makeEvent({ id: `rt5640_b2a_pf_${order}_anon`, kind: 'crit', sourceId: null, targetId: null, value: 58 }),
+          {
+            sourcePos: posAnon,
+            targetPos: foe1Pos,
+            element: 'water',
+            skillTier: 'heavy',
+            delayMs: 60,
+          },
+        );
+        pullDir.trigger(
+          makeEvent({ id: `rt5640_b2a_pf_${order}_a`, kind: 'crit', sourceId: 'ally_A', targetId: null, value: 55 }),
+          {
+            sourcePos: posA,
+            targetPos: foe1Pos,
+            element: 'metal',
+            skillTier: 'heavy',
+            isAoe: true,
+            aoeTargetCount: 2,
+            aoeSpanPos: foe2Pos,
+            delayMs: 60,
+          },
+        );
+      }
+      // Caster B (sourceId: 'ally_B') at posAnon (300, 200) -- targets foe_2/foe_3 so ally_B is NOT in foe_1's mergedSources by ID
+      pullDir.trigger(
+        makeEvent({ id: `rt5640_b2a_pf_${order}_b`, kind: 'crit', sourceId: 'ally_B', targetId: null, value: 60 }),
+        {
+          sourcePos: posAnon,
+          targetPos: foe2Pos,
+          element: 'fire',
+          skillTier: 'heavy',
+          isAoe: true,
+          aoeTargetCount: 2,
+          aoeSpanPos: foe3Pos,
+          delayMs: 60,
+        },
+      );
+      // Unrelated Caster D (sourceId: 'ally_D') at Caster A's coordinates (100, 200), targeting foe_2 (spanning foe_1)
+      pullDir.trigger(
+        makeEvent({ id: `rt5640_b2a_pf_${order}_d`, kind: 'crit', sourceId: 'ally_D', targetId: null, value: 62 }),
+        {
+          sourcePos: posA,
+          targetPos: foe2Pos,
+          element: 'wood',
+          skillTier: 'heavy',
+          isAoe: true,
+          aoeTargetCount: 2,
+          aoeSpanPos: foe1Pos,
+          delayMs: 60,
+        },
+      );
+
+      const pullEffects = getInternals(pullDir).stageEffects as unknown as Array<{
+        kind: string;
+        sourceId?: string | null;
+        sourceX: number;
+        sourceY: number;
+        suppressCoreFlare?: boolean;
+      }>;
+      const pullAllyBSweep = pullEffects.find((e) => e.kind === 'aoe_sweep' && e.sourceId === 'ally_B')!;
+      const pullAllyBSigil = pullEffects.find((e) => e.kind === 'cast_sigil' && e.sourceId === 'ally_B')!;
+      const pullAllyDSweep = pullEffects.find((e) => e.kind === 'aoe_sweep' && e.sourceId === 'ally_D')!;
+      const pullAllyDSigil = pullEffects.find((e) => e.kind === 'cast_sigil' && e.sourceId === 'ally_D')!;
+      expect(pullAllyBSweep).toBeDefined();
+      expect(pullAllyBSigil).toBeDefined();
+      expect(pullAllyDSweep).toBeDefined();
+      expect(pullAllyDSigil).toBeDefined();
+      pullAllyBSweep.suppressCoreFlare = false;
+      pullAllyBSigil.suppressCoreFlare = false;
+      pullAllyDSweep.suppressCoreFlare = false;
+      pullAllyDSigil.suppressCoreFlare = false;
+
+      // Pull foe_1's mixed merged flash forward by 40ms (>30ms)
+      pullDir.trigger(
+        makeEvent({ id: `rt5640_b2a_pf_${order}_pull`, kind: 'hit', sourceId: 'ally_3', targetId: null, value: 65 }),
+        {
+          sourcePos: ally3Pos,
+          targetPos: foe1Pos,
+          element: 'earth',
+          skillTier: 'heavy',
+          delayMs: 20,
+        },
+      );
+      expect(
+        pullAllyBSweep.suppressCoreFlare,
+        `[${order}] pull-forward: ally_B aoe_sweep at anonymous (300,200) MUST match anonymous mergedSources entry`,
+      ).toBe(true);
+      expect(
+        pullAllyBSigil.suppressCoreFlare,
+        `[${order}] pull-forward: ally_B cast_sigil at anonymous (300,200) MUST match anonymous mergedSources entry`,
+      ).toBe(true);
+      expect(
+        pullAllyDSweep.suppressCoreFlare,
+        `[${order}] pull-forward: ally_D aoe_sweep at named ally_A coords (100,200) MUST NOT falsely match`,
+      ).toBe(false);
+      expect(
+        pullAllyDSigil.suppressCoreFlare,
+        `[${order}] pull-forward: ally_D cast_sigil at named ally_A coords (100,200) MUST NOT falsely match`,
+      ).toBe(false);
+
+      // 2) <=30ms hitstop split-beat reprojection path (suppressSplitBeatChoreographyAndParticles)
+      const splitDir = new BattleVfxDirector();
+      if (firstNamed) {
+        splitDir.trigger(
+          makeEvent({ id: `rt5640_b2a_sb_${order}_a`, kind: 'crit', sourceId: 'ally_A', targetId: null, value: 55 }),
+          {
+            sourcePos: posA,
+            targetPos: foe1Pos,
+            element: 'metal',
+            skillTier: 'heavy',
+            isAoe: true,
+            aoeTargetCount: 2,
+            aoeSpanPos: foe2Pos,
+            delayMs: 20,
+          },
+        );
+        splitDir.trigger(
+          makeEvent({ id: `rt5640_b2a_sb_${order}_anon`, kind: 'crit', sourceId: null, targetId: null, value: 58 }),
+          {
+            sourcePos: posAnon,
+            targetPos: foe1Pos,
+            element: 'water',
+            skillTier: 'heavy',
+            delayMs: 20,
+          },
+        );
+      } else {
+        splitDir.trigger(
+          makeEvent({ id: `rt5640_b2a_sb_${order}_anon`, kind: 'crit', sourceId: null, targetId: null, value: 58 }),
+          {
+            sourcePos: posAnon,
+            targetPos: foe1Pos,
+            element: 'water',
+            skillTier: 'heavy',
+            delayMs: 20,
+          },
+        );
+        splitDir.trigger(
+          makeEvent({ id: `rt5640_b2a_sb_${order}_a`, kind: 'crit', sourceId: 'ally_A', targetId: null, value: 55 }),
+          {
+            sourcePos: posA,
+            targetPos: foe1Pos,
+            element: 'metal',
+            skillTier: 'heavy',
+            isAoe: true,
+            aoeTargetCount: 2,
+            aoeSpanPos: foe2Pos,
+            delayMs: 20,
+          },
+        );
+      }
+      splitDir.trigger(
+        makeEvent({ id: `rt5640_b2a_sb_${order}_b`, kind: 'crit', sourceId: 'ally_B', targetId: null, value: 60 }),
+        {
+          sourcePos: posAnon,
+          targetPos: foe2Pos,
+          element: 'fire',
+          skillTier: 'heavy',
+          isAoe: true,
+          aoeTargetCount: 2,
+          aoeSpanPos: foe3Pos,
+          delayMs: 20,
+        },
+      );
+      splitDir.trigger(
+        makeEvent({ id: `rt5640_b2a_sb_${order}_d`, kind: 'crit', sourceId: 'ally_D', targetId: null, value: 62 }),
+        {
+          sourcePos: posA,
+          targetPos: foe2Pos,
+          element: 'wood',
+          skillTier: 'heavy',
+          isAoe: true,
+          aoeTargetCount: 2,
+          aoeSpanPos: foe1Pos,
+          delayMs: 20,
+        },
+      );
+
+      const splitEffects = getInternals(splitDir).stageEffects as unknown as Array<{
+        kind: string;
+        sourceId?: string | null;
+        suppressCoreFlare?: boolean;
+      }>;
+      const splitAllyBSweep = splitEffects.find((e) => e.kind === 'aoe_sweep' && e.sourceId === 'ally_B')!;
+      const splitAllyBSigil = splitEffects.find((e) => e.kind === 'cast_sigil' && e.sourceId === 'ally_B')!;
+      const splitAllyDSweep = splitEffects.find((e) => e.kind === 'aoe_sweep' && e.sourceId === 'ally_D')!;
+      const splitAllyDSigil = splitEffects.find((e) => e.kind === 'cast_sigil' && e.sourceId === 'ally_D')!;
+      expect(splitAllyBSweep).toBeDefined();
+      expect(splitAllyBSigil).toBeDefined();
+      expect(splitAllyDSweep).toBeDefined();
+      expect(splitAllyDSigil).toBeDefined();
+      splitAllyBSweep.suppressCoreFlare = false;
+      splitAllyBSigil.suppressCoreFlare = false;
+      splitAllyDSweep.suppressCoreFlare = false;
+      splitAllyDSigil.suppressCoreFlare = false;
+
+      // ally_3@0ms injects 75ms hitstop -> triggers split-beat suppression on foe_1's merged flash
+      splitDir.trigger(
+        makeEvent({ id: `rt5640_b2a_sb_${order}_lead`, kind: 'crit', sourceId: 'ally_3', targetId: 'foe_3', value: 85 }),
+        {
+          sourcePos: ally3Pos,
+          targetPos: foe3Pos,
+          element: 'earth',
+          skillTier: 'heavy',
+          delayMs: 0,
+        },
+      );
+      expect(
+        splitAllyBSweep.suppressCoreFlare,
+        `[${order}] split-beat: ally_B aoe_sweep at anonymous (300,200) MUST match anonymous mergedSources entry`,
+      ).toBe(true);
+      expect(
+        splitAllyBSigil.suppressCoreFlare,
+        `[${order}] split-beat: ally_B cast_sigil at anonymous (300,200) MUST match anonymous mergedSources entry`,
+      ).toBe(true);
+      expect(
+        splitAllyDSweep.suppressCoreFlare,
+        `[${order}] split-beat: ally_D aoe_sweep at named ally_A coords (100,200) MUST NOT falsely match`,
+      ).toBe(false);
+      expect(
+        splitAllyDSigil.suppressCoreFlare,
+        `[${order}] split-beat: ally_D cast_sigil at named ally_A coords (100,200) MUST NOT falsely match`,
+      ).toBe(false);
+    }
+  });
+
+  it('RedTeam 5640f7dd [P1 Bug 2 Path B]: NaN-coord mergedSources entry for ally_A upgrades in place on finite (120,240) arrival without wasting cap-8 slot', () => {
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+
+    // 1) UnitHitFlash path: setUnitHitFlash with omitted sourceX/sourceY records {id: 'ally_A', x: NaN, y: NaN},
+    //    then finite (120, 240) arrives -> MUST upgrade slot 0 in place (no duplicate slot, full 8-caster capacity preserved).
+    const dir = new BattleVfxDirector();
+    const internalDir = dir as unknown as {
+      setUnitHitFlash: (
+        unitId: string,
+        durationMs: number,
+        delayMs?: number,
+        rawDelayMs?: number,
+        x?: number,
+        y?: number,
+        sourceId?: string | null,
+        sourceX?: number,
+        sourceY?: number,
+      ) => void;
+      hitFlashes: Array<{
+        unitId: string;
+        mergedSources?: ReadonlyArray<{ readonly id: string | null; readonly x: number; readonly y: number }>;
+      }>;
+    };
+    internalDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, 'ally_A');
+    internalDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, 'ally_B', 200, 200);
+    const hf = internalDir.hitFlashes[0]!;
+    expect(hf.mergedSources).toHaveLength(2);
+    expect(hf.mergedSources![0]).toEqual({ id: 'ally_A', x: Number.NaN, y: Number.NaN });
+
+    // Finite (120, 240) for ally_A arrives -> must upgrade slot 0 in place without adding a 3rd slot
+    internalDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, 'ally_A', 120, 240);
+    expect(
+      hf.mergedSources,
+      'ally_A finite (120,240) MUST upgrade NaN slot in place instead of pushing a duplicate',
+    ).toEqual([
+      { id: 'ally_A', x: 120, y: 240 },
+      { id: 'ally_B', x: 200, y: 200 },
+    ]);
+
+    // Subsequent NaN-coord entry for ally_A must not duplicate or clobber finite coords
+    internalDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, 'ally_A');
+    expect(hf.mergedSources).toEqual([
+      { id: 'ally_A', x: 120, y: 240 },
+      { id: 'ally_B', x: 200, y: 200 },
+    ]);
+
+    // Remaining 6 distinct casters all fit within cap-8 because no duplicate slot was wasted
+    for (let c = 2; c < 8; c += 1) {
+      internalDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, `caster_${c}`, 150 + c * 20, 220);
+    }
+    expect(hf.mergedSources).toHaveLength(8);
+    expect(hf.mergedSources!.some((m) => m.id === 'caster_7')).toBe(true);
+
+    // 2) Already at cap-8 with a NaN-coord entry for ally_A: finite (120, 240) MUST STILL upgrade in place!
+    const fullDir = new BattleVfxDirector();
+    const internalFullDir = fullDir as unknown as typeof internalDir;
+    internalFullDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, 'ally_A');
+    for (let c = 1; c < 8; c += 1) {
+      internalFullDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, `caster_${c}`, 150 + c * 20, 220);
+    }
+    const fullHf = internalFullDir.hitFlashes[0]!;
+    expect(fullHf.mergedSources).toHaveLength(8);
+    expect(fullHf.mergedSources![0]).toEqual({ id: 'ally_A', x: Number.NaN, y: Number.NaN });
+
+    internalFullDir.setUnitHitFlash('foe_1', 110, 60, 60, foe1Pos.x, foe1Pos.y, 'ally_A', 120, 240);
+    expect(fullHf.mergedSources).toHaveLength(8);
+    expect(
+      fullHf.mergedSources![0],
+      'At cap-8, ally_A NaN-coord slot MUST still upgrade in place when finite (120,240) arrives',
+    ).toEqual({ id: 'ally_A', x: 120, y: 240 });
+  });
 });
