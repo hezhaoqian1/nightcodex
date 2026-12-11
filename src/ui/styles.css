@@ -503,6 +503,11 @@
   text-overflow: ellipsis;
 }
 
+/* R69-B7M Top #1: Relax non-dense battle action button horizontal padding (3px 6px -> 3px 9px) while preserving R10 baseline & dense/compact/1080p overrides */
+.nc-battle-action-btn {
+  padding: 3px 9px;
+}
+
 /* R69-B7E Visual Top #2: Elevate clickable [J]/[K]/[P]/[F] buttons above flat read-only factor chips (0,1,0 keeps --pact & --coach-pulse precedence intact) */
 .nc-battle-action-btn:where(:not(:disabled)) {
   background: var(--nc-bg-elevated);
@@ -627,15 +632,33 @@
   color: var(--nc-text-primary);
 }
 
-.nc-battle-action-btn--target {
-  border-color: var(--nc-foe-ochre);
-  color: var(--nc-amber-bright);
-  background: rgba(223, 132, 102, 0.14);
+/* R69-B7M Top #1: Deepen enabled [P] pact warm amber fill/text/top-rim pull while keeping (0,1,0) specificity below .nc-btn--coach-pulse & preserving R69-B3 baseline above */
+.nc-battle-action-btn--pact:where(:not(:disabled)) {
+  border-color: var(--nc-amber-primary);
+  background: rgba(58, 40, 18, 0.94);
+  box-shadow:
+    inset 0 1px 0 rgba(242, 197, 124, 0.28),
+    inset 0 0 0 1px rgba(242, 197, 124, 0.24);
+  color: #FCE2B0;
 }
 
-.nc-battle-action-btn--target:hover {
+.nc-battle-action-btn--pact:not(:disabled):hover {
   border-color: var(--nc-amber-bright);
-  background: rgba(226, 164, 79, 0.22);
+  background: rgba(74, 51, 22, 0.96);
+  color: var(--nc-text-primary);
+}
+
+/* R69-B7M Top #1: Separate [Tab] target cycle onto cold teal/jade palette so warm amber belongs exclusively to [P] 结契 */
+.nc-battle-action-btn--target {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  background: rgba(18, 36, 46, 0.92);
+}
+
+.nc-battle-action-btn--target:not(:disabled):hover {
+  border-color: var(--nc-jade-bright);
+  background: rgba(24, 52, 64, 0.96);
+  color: var(--nc-text-primary);
 }
 
 .nc-battle-action-btn:disabled {
@@ -1660,6 +1683,13 @@
   border-style: dashed;
   border-color: var(--nc-danger-coral);
   color: #F4B8AE;
+}
+
+/* R69-B7M Top #1: Brighten negative binding-factor chip & add subtle dark-crimson fill + left breathing room (preserves R68-B1 baseline above) */
+.nc-factor-chip--neg {
+  background: rgba(56, 22, 30, 0.88);
+  color: #FFC7BE;
+  padding-left: 9px;
 }
 
 .nc-condition-pill {
@@ -3541,6 +3571,19 @@
   padding: 12px 14px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+  /* R69-B7M Top #2: Soft 18px bottom feather prevents hard row-clip while keeping scrolled-to-bottom last row (>20px above edge) 100% crisp */
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    var(--nc-ink-deep) 0%,
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.22) 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    var(--nc-ink-deep) 0%,
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.22) 100%
+  );
 }
 
 .nc-codex-grid {
@@ -7920,6 +7963,14 @@
     0 -6px 12px rgba(11, 15, 26, 0.72);
 }
 
+/* R69-B7M Top #3: Unify sticky settlement footer surface & bottom skirt with .nc-settlement-card rgba(18, 25, 43, 0.97) (preserves R44 baseline above) */
+.nc-settlement-actions {
+  background: rgba(18, 25, 43, 0.97);
+  box-shadow:
+    0 24px 0 rgba(18, 25, 43, 0.97),
+    0 -6px 12px rgba(11, 15, 26, 0.72);
+}
+
 .nc-settlement-cta {
   min-height: 38px;
   padding: 6px 20px;
@@ -7983,6 +8034,10 @@
 
   .nc-binding-factors:not(.nc-binding-factors--compact) > .nc-factor-chip {
     padding: 2px 7px;
+  }
+
+  .nc-binding-factors:not(.nc-binding-factors--compact) > .nc-factor-chip--neg {
+    padding-left: 9px;
   }
 
   .nc-battle-action-btn {
@@ -8137,7 +8192,7 @@
   }
 
   .nc-entrance-skip-hint {
-    bottom: 142px;
+    bottom: 152px;
   }
 
   .nc-skill-popover {
@@ -8306,6 +8361,24 @@
 
   .nc-settlement-delta-chip {
     padding: 0 5px;
+  }
+
+  /* R69-B7M Top #3: Compact 720p settlement vertical rhythm so defeat postmortem clears sticky footer */
+  .nc-settlement-growth-box {
+    gap: 3px;
+  }
+
+  .nc-settlement-bound-box {
+    gap: 5px;
+  }
+
+  .nc-settlement-bound-box > .nc-settlement-unlock-banner {
+    padding: 4px 10px;
+  }
+
+  .nc-settlement-next-hook {
+    padding: 5px 10px;
+    line-height: 1.32;
   }
 
   .nc-vault-backdrop {
@@ -9647,6 +9720,24 @@
   .nc-settlement-growth-box,
   .nc-settlement-bound-box {
     padding: 7px 10px;
+  }
+
+  /* R69-B7M Top #3: Compact 1024x640 settlement vertical rhythm matching 720p postmortem clearance */
+  .nc-settlement-growth-box {
+    gap: 3px;
+  }
+
+  .nc-settlement-bound-box {
+    gap: 5px;
+  }
+
+  .nc-settlement-bound-box > .nc-settlement-unlock-banner {
+    padding: 4px 10px;
+  }
+
+  .nc-settlement-next-hook {
+    padding: 5px 10px;
+    line-height: 1.32;
   }
 
   .nc-pact-replace-backdrop {
@@ -12604,7 +12695,7 @@
   }
 
   .nc-entrance-skip-hint {
-    bottom: 132px;
+    bottom: 146px;
     max-width: 180px;
     padding: 3px 8px;
   }
@@ -12771,6 +12862,10 @@
 }
 
 @media (max-height: 680px) {
+  .nc-entrance-skip-hint {
+    bottom: 132px;
+  }
+
   .nc-relic-popover {
     max-height: 122px;
   }

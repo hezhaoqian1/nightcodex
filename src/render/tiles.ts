@@ -232,6 +232,52 @@ const SCRATCH_CHANGED_INDICES: number[] = [];
 /** Reusable scratch pixel coordinates (x0, y0, x1, y1, ...) of dirty clip tiles during incremental patching. */
 const SCRATCH_DIRTY_CLIP_XY: number[] = [];
 
+/** Maximum simultaneous 5F bell-gallery acoustic standing-wave emitters per frame. */
+const MAX_BELL_RESONANCE_EMITTERS = 6;
+/** Flat stride per emitter in SCRATCH_BELL_RESONANCE_XY: [cx, cy, phaseOffset, peakAlpha, gx, gy]. */
+const BELL_RESONANCE_STRIDE = 6;
+/** Reusable flat numeric scratch storage for 5F acoustic standing-wave emitters (zero per-frame heap allocations). */
+const SCRATCH_BELL_RESONANCE_XY: number[] = [];
+
+const BELL_RESONANCE_PERIOD_SEC = 3.6;
+/** Calibrated over 5F floorWash (#20172D) with accentBright (#8CB4EC) so blended luminance stays <= 0.032 and all foreground tokens clear >= 4.5:1 WCAG AA. */
+const BELL_RESONANCE_FOCAL_PEAK_ALPHA = 0.15;
+const BELL_RESONANCE_PLAYER_PEAK_ALPHA = 0.11;
+const BELL_RESONANCE_HARMONIC_RATIO = 0.78;
+const BELL_RESONANCE_HARMONIC_ALPHA_SCALE = 0.55;
+const PHASE_SEED_BELL_RESONANCE_STR = 'bell_res:f5:';
+const PHASE_SEED_BELL_RESONANCE = hashVisualSeed(PHASE_SEED_BELL_RESONANCE_STR);
+
+/** Precomputed 4 symmetric cardinal quarter-arcs for 5F primary acoustic standing-wave rings. */
+const BELL_PRIMARY_ARC_HALF = Math.PI * 0.175;
+const BELL_PRIMARY_ARC_START: readonly number[] = Object.freeze(
+  Array.from({ length: 4 }, (_, q) => q * (Math.PI * 0.5) - BELL_PRIMARY_ARC_HALF),
+);
+const BELL_PRIMARY_ARC_END: readonly number[] = Object.freeze(
+  Array.from({ length: 4 }, (_, q) => q * (Math.PI * 0.5) + BELL_PRIMARY_ARC_HALF),
+);
+const BELL_PRIMARY_ARC_COS: readonly number[] = Object.freeze(
+  BELL_PRIMARY_ARC_START.map((a) => Math.cos(a)),
+);
+const BELL_PRIMARY_ARC_SIN: readonly number[] = Object.freeze(
+  BELL_PRIMARY_ARC_START.map((a) => Math.sin(a)),
+);
+
+/** Precomputed 4 symmetric diagonal quarter-arcs for 5F secondary harmonic echo rings (0.78 * r). */
+const BELL_HARMONIC_ARC_HALF = Math.PI * 0.14;
+const BELL_HARMONIC_ARC_START: readonly number[] = Object.freeze(
+  Array.from({ length: 4 }, (_, q) => q * (Math.PI * 0.5) + Math.PI * 0.25 - BELL_HARMONIC_ARC_HALF),
+);
+const BELL_HARMONIC_ARC_END: readonly number[] = Object.freeze(
+  Array.from({ length: 4 }, (_, q) => q * (Math.PI * 0.5) + Math.PI * 0.25 + BELL_HARMONIC_ARC_HALF),
+);
+const BELL_HARMONIC_ARC_COS: readonly number[] = Object.freeze(
+  BELL_HARMONIC_ARC_START.map((a) => Math.cos(a)),
+);
+const BELL_HARMONIC_ARC_SIN: readonly number[] = Object.freeze(
+  BELL_HARMONIC_ARC_START.map((a) => Math.sin(a)),
+);
+
 /** Precomputed unit vertices for an 8-sided chamfered antique-bronze hanging ritual lantern. */
 const PATROL_LANTERN_OCT_X: readonly number[] = Object.freeze(
   Array.from({ length: 8 }, (_, k) => Math.cos(k * (Math.PI * 0.25) + Math.PI * 0.125)),
@@ -4916,6 +4962,7 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
   SCRATCH_CHANGED_INDICES.length = 0;
   SCRATCH_DIRTY_CLIP_XY.length = 0;
+  SCRATCH_BELL_RESONANCE_XY.length = 0;
 }
 
 /**
@@ -9717,6 +9764,338 @@ export function drawSteleBrazierBeacon(
   }
 }
 
+/**
+ * Renders 5F「幽鸣钟廊」restrained live acoustic standing-wave pulses clipped strictly
+ * to visible walkable tiles, radiating smoothly from visible acoustic focal tiles
+ * (`boss`, `exit`, `altar`) and the player's visible walkable tile with zero per-frame
+ * heap allocations and zero `withAlpha()` cache churn.
+ */
+export function drawBellGalleryResonanceOverlay(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  t: number,
+  playerX?: number,
+  playerY?: number,
+  viewportWidth?: number,
+  viewportHeight?: number,
+): void {
+  if (
+    !hasBasicCanvasCtx(ctx) ||
+    typeof ctx.arc !== 'function' ||
+    theme === null ||
+    theme === undefined ||
+    typeof theme !== 'object' ||
+    theme.floor !== 5 ||
+    theme.palette === null ||
+    theme.palette === undefined ||
+    typeof theme.palette !== 'object' ||
+    typeof theme.palette.accentBright !== 'string' ||
+    theme.palette.accentBright.length === 0 ||
+    visibleWalkableCells === null ||
+    visibleWalkableCells === undefined ||
+    typeof visibleWalkableCells.length !== 'number' ||
+    visibleWalkableCells.length === 0 ||
+    !Number.isFinite(tileSize) ||
+    tileSize < 12 ||
+    !Number.isFinite(originX) ||
+    !Number.isFinite(originY)
+  ) {
+    return;
+  }
+
+  const minR = tileSize * 0.28;
+  const maxR = tileSize * 1.55;
+  const spanR = maxR - minR;
+  const cullMargin = tileSize * 2.0;
+  if (
+    !Number.isFinite(minR) ||
+    !Number.isFinite(maxR) ||
+    !Number.isFinite(spanR) ||
+    spanR <= 0 ||
+    !Number.isFinite(cullMargin)
+  ) {
+    return;
+  }
+
+  const baseAlpha = readSafeGlobalAlpha(ctx);
+  if (baseAlpha <= 0) {
+    return;
+  }
+
+  const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
+  const safeT = rawT === 0 ? 0 : rawT;
+  const vpW =
+    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? viewportWidth
+      : 0;
+  const vpH =
+    typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : 0;
+  const hasViewportBounds = vpW > 0 && vpH > 0;
+
+  SCRATCH_BELL_RESONANCE_XY.length = 0;
+  const maxFlatLen = MAX_BELL_RESONANCE_EMITTERS * BELL_RESONANCE_STRIDE;
+
+  // 1. Prioritize visible walkable acoustic focal tiles ('boss' | 'exit' | 'altar'), deduplicated by integer (gx, gy).
+  for (
+    let i = 0;
+    i < visibleWalkableCells.length && SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen;
+    i += 1
+  ) {
+    const cell = visibleWalkableCells[i];
+    if (
+      cell === undefined ||
+      cell === null ||
+      typeof cell !== 'object' ||
+      !cell.walkable ||
+      cell.fog !== 'visible' ||
+      (cell.marker !== 'boss' && cell.marker !== 'exit' && cell.marker !== 'altar') ||
+      !Number.isFinite(cell.x) ||
+      !Number.isFinite(cell.y)
+    ) {
+      continue;
+    }
+    const gx = Math.round(cell.x);
+    const gy = Math.round(cell.y);
+    const cx = originX + (cell.x + 0.5) * tileSize;
+    const cy = originY + (cell.y + 0.5) * tileSize;
+    if (
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(cx - maxR) ||
+      !Number.isFinite(cx + maxR) ||
+      !Number.isFinite(cy - maxR) ||
+      !Number.isFinite(cy + maxR)
+    ) {
+      continue;
+    }
+    if (
+      hasViewportBounds &&
+      (cx + cullMargin <= 0 ||
+        cx - cullMargin >= vpW ||
+        cy + cullMargin <= 0 ||
+        cy - cullMargin >= vpH)
+    ) {
+      continue;
+    }
+    let duplicate = false;
+    for (let k = 0; k < SCRATCH_BELL_RESONANCE_XY.length; k += BELL_RESONANCE_STRIDE) {
+      if (SCRATCH_BELL_RESONANCE_XY[k + 4] === gx && SCRATCH_BELL_RESONANCE_XY[k + 5] === gy) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) {
+      continue;
+    }
+    const phaseOffset =
+      (hashGridSeed(PHASE_SEED_BELL_RESONANCE, PHASE_SEED_BELL_RESONANCE_STR, gx, gy) % 1000) /
+      1000;
+    SCRATCH_BELL_RESONANCE_XY.push(cx, cy, phaseOffset, BELL_RESONANCE_FOCAL_PEAK_ALPHA, gx, gy);
+  }
+
+  // 2. Include the player's visible walkable tile if on-screen and not already collected.
+  if (
+    SCRATCH_BELL_RESONANCE_XY.length < maxFlatLen &&
+    typeof playerX === 'number' &&
+    Number.isFinite(playerX) &&
+    typeof playerY === 'number' &&
+    Number.isFinite(playerY)
+  ) {
+    const pgx = Math.round(playerX);
+    const pgy = Math.round(playerY);
+    let alreadyIncluded = false;
+    for (let k = 0; k < SCRATCH_BELL_RESONANCE_XY.length; k += BELL_RESONANCE_STRIDE) {
+      if (SCRATCH_BELL_RESONANCE_XY[k + 4] === pgx && SCRATCH_BELL_RESONANCE_XY[k + 5] === pgy) {
+        alreadyIncluded = true;
+        break;
+      }
+    }
+    if (!alreadyIncluded) {
+      for (let i = 0; i < visibleWalkableCells.length; i += 1) {
+        const cell = visibleWalkableCells[i];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible' ||
+          !Number.isFinite(cell.x) ||
+          !Number.isFinite(cell.y)
+        ) {
+          continue;
+        }
+        if (Math.round(cell.x) === pgx && Math.round(cell.y) === pgy) {
+          const pcx = originX + (cell.x + 0.5) * tileSize;
+          const pcy = originY + (cell.y + 0.5) * tileSize;
+          const onScreen =
+            Number.isFinite(pcx) &&
+            Number.isFinite(pcy) &&
+            Number.isFinite(pcx - maxR) &&
+            Number.isFinite(pcx + maxR) &&
+            Number.isFinite(pcy - maxR) &&
+            Number.isFinite(pcy + maxR) &&
+            (!hasViewportBounds ||
+              (pcx + cullMargin > 0 &&
+                pcx - cullMargin < vpW &&
+                pcy + cullMargin > 0 &&
+                pcy - cullMargin < vpH));
+          if (onScreen) {
+            const phaseOffset =
+              (hashGridSeed(PHASE_SEED_BELL_RESONANCE, PHASE_SEED_BELL_RESONANCE_STR, pgx, pgy) %
+                1000) /
+              1000;
+            SCRATCH_BELL_RESONANCE_XY.push(
+              pcx,
+              pcy,
+              phaseOffset,
+              BELL_RESONANCE_PLAYER_PEAK_ALPHA,
+              pgx,
+              pgy,
+            );
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  if (SCRATCH_BELL_RESONANCE_XY.length === 0) {
+    return;
+  }
+
+  const primaryLineWidth = Math.max(1.0, (1.35 * tileSize) / TILE_METRICS.size);
+  const echoLineWidth = Math.max(0.85, (1.0 * tileSize) / TILE_METRICS.size);
+  const accentBright = theme.palette.accentBright;
+
+  ctx.save();
+  try {
+    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+      ctx.beginPath();
+      let clipRectCount = 0;
+      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible' ||
+          !Number.isFinite(cell.x) ||
+          !Number.isFinite(cell.y)
+        ) {
+          continue;
+        }
+        const rx = originX + cell.x * tileSize;
+        const ry = originY + cell.y * tileSize;
+        if (Number.isFinite(rx) && Number.isFinite(ry)) {
+          ctx.rect(rx, ry, tileSize, tileSize);
+          clipRectCount += 1;
+        }
+      }
+      if (clipRectCount === 0) {
+        return;
+      }
+      ctx.clip();
+    }
+
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = accentBright;
+
+    const timeCycle = safeT / BELL_RESONANCE_PERIOD_SEC;
+    for (let idx = 0; idx < SCRATCH_BELL_RESONANCE_XY.length; idx += BELL_RESONANCE_STRIDE) {
+      const cx = SCRATCH_BELL_RESONANCE_XY[idx];
+      const cy = SCRATCH_BELL_RESONANCE_XY[idx + 1];
+      const phaseOffset = SCRATCH_BELL_RESONANCE_XY[idx + 2];
+      const peakAlpha = SCRATCH_BELL_RESONANCE_XY[idx + 3];
+      if (
+        cx === undefined ||
+        cy === undefined ||
+        phaseOffset === undefined ||
+        peakAlpha === undefined
+      ) {
+        continue;
+      }
+
+      for (let wave = 0; wave < 2; wave += 1) {
+        const rawPhase = timeCycle + phaseOffset + wave * 0.5;
+        const p = Number.isFinite(rawPhase) ? rawPhase - Math.floor(rawPhase) : 0;
+        const sinEnv = Math.sin(p * Math.PI);
+        if (sinEnv <= 0.001) {
+          continue;
+        }
+        const env = Math.pow(sinEnv, 1.2);
+        const waveAlpha = peakAlpha * env;
+        if (waveAlpha < 0.004) {
+          continue;
+        }
+        const invP = 1 - p;
+        const easedPhase = 1 - invP * invP;
+        const r = minR + spanR * easedPhase;
+
+        // Primary cardinal acoustic standing-wave quarter-arcs.
+        writeSafeGlobalAlpha(ctx, baseAlpha * waveAlpha);
+        ctx.lineWidth = primaryLineWidth;
+        ctx.beginPath();
+        for (let q = 0; q < 4; q += 1) {
+          const aStart = BELL_PRIMARY_ARC_START[q];
+          const aEnd = BELL_PRIMARY_ARC_END[q];
+          const cStart = BELL_PRIMARY_ARC_COS[q];
+          const sStart = BELL_PRIMARY_ARC_SIN[q];
+          if (
+            aStart === undefined ||
+            aEnd === undefined ||
+            cStart === undefined ||
+            sStart === undefined
+          ) {
+            continue;
+          }
+          ctx.moveTo(cx + r * cStart, cy + r * sStart);
+          ctx.arc(cx, cy, r, aStart, aEnd);
+        }
+        ctx.stroke();
+
+        // Secondary diagonal harmonic echo ring at 0.78 * r.
+        const echoR = r * BELL_RESONANCE_HARMONIC_RATIO;
+        const echoAlpha = waveAlpha * BELL_RESONANCE_HARMONIC_ALPHA_SCALE;
+        if (echoAlpha >= 0.004 && echoR >= 2) {
+          writeSafeGlobalAlpha(ctx, baseAlpha * echoAlpha);
+          ctx.lineWidth = echoLineWidth;
+          ctx.beginPath();
+          for (let q = 0; q < 4; q += 1) {
+            const aStart = BELL_HARMONIC_ARC_START[q];
+            const aEnd = BELL_HARMONIC_ARC_END[q];
+            const cStart = BELL_HARMONIC_ARC_COS[q];
+            const sStart = BELL_HARMONIC_ARC_SIN[q];
+            if (
+              aStart === undefined ||
+              aEnd === undefined ||
+              cStart === undefined ||
+              sStart === undefined
+            ) {
+              continue;
+            }
+            ctx.moveTo(cx + echoR * cStart, cy + echoR * sStart);
+            ctx.arc(cx, cy, echoR, aStart, aEnd);
+          }
+          ctx.stroke();
+        }
+      }
+    }
+  } finally {
+    SCRATCH_BELL_RESONANCE_XY.length = 0;
+    writeSafeGlobalAlpha(ctx, baseAlpha);
+    ctx.restore();
+  }
+}
+
 function drawLightPoolsForClip(
   ctx: CanvasRenderingContext2D,
   cells: readonly DungeonRenderCell[],
@@ -11118,6 +11497,23 @@ export function drawDungeonViewport(
         ctx.restore();
       }
     }
+  }
+
+  // Dynamic Pass 2c (bell gallery resonance): 5F live acoustic standing-wave pulse clipped strictly to visible walkable tiles.
+  if (resolvedFloor === 5 && visibleWalkableCells.length > 0) {
+    drawBellGalleryResonanceOverlay(
+      ctx,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+      hasValidPlayer ? dungeon.playerX : undefined,
+      hasValidPlayer ? dungeon.playerY : undefined,
+      width,
+      height,
+    );
   }
 
   // Pass 3: Restrained warm amber atmospheric lantern pools clipped to visible tiles.

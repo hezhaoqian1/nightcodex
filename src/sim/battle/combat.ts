@@ -2026,7 +2026,7 @@ function resolveSpeedOrderedBattleTurn(
   let nextRelics: readonly RelicInstance[] = state.relics;
   const bossChargingAtStart = bossState != null && bossState.charge != null && enemies.some((e) => e != null && e.uid === bossState?.bossUid && e.hp > 0);
   const runBossPostAction = (snap: BossActionSnapshot | null): void => {
-    const weaknessAttemptedOnBoss = bossState != null && weaknessAttemptedUids.has(bossState.bossUid); weaknessAttemptedUids.clear(); const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss });
+    const weaknessAttemptedOnBoss = bossState != null && weaknessAttemptedUids.has(bossState.bossUid); weaknessAttemptedUids.clear(); const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss, protectedVulnerableStacks: bossInterruptVulnProtected });
     bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected = res.cleansedDebuffs ? res.interruptVulnerableApplied : bossInterruptVulnProtected + res.interruptVulnerableApplied;
   };
 
@@ -3015,7 +3015,7 @@ function resolveSpeedOrderedBattleTurn(
           : targetRow === 'back'
             ? [...resolveRowTargetIndices(partyMembers, spec.target, 'back')]
             : [activeIndex];
-      const res = executeStructuredSkillEffects({
+      const remappedBreakTargets = new Set<number>(); const res = executeStructuredSkillEffects({
         casterSide: 'enemy',
         casterIndex: queueActor.slotIndex,
         skillId: spec.skillId,
@@ -3064,13 +3064,13 @@ function resolveSpeedOrderedBattleTurn(
                       activeFainted: true,
                     };
                   }
-                  effectiveBroken = snap.brokenTargetIndices.map((idx) =>
-                    idx === prevActiveIndex ? activeIndex : idx,
-                  );
+                  const hadRemap = activeIndex !== prevActiveIndex && snap.brokenTargetIndices.includes(prevActiveIndex);
+                  effectiveBroken = Array.from(new Set(snap.brokenTargetIndices.map((idx) => (idx === prevActiveIndex ? activeIndex : idx))));
+                  if (hadRemap && (enemies[queueActor.slotIndex]?.hp ?? 0) > 0) remappedBreakTargets.add(activeIndex);
+                } else if (remappedBreakTargets.size > 0 && effectiveBroken.length > 0) {
+                  effectiveBroken = effectiveBroken.filter((idx) => !remappedBreakTargets.delete(idx));
                 }
-
-                const attackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
-                const brokenForCascade = attackerAlive ? effectiveBroken : [];
+                const attackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0; const brokenForCascade = attackerAlive ? effectiveBroken : [];
                 if (brokenForCascade.length === 0 && snap.damagedTargetIndices.length === 0) {
                   return {
                     partyMembers,
@@ -3370,8 +3370,8 @@ function resolveSpeedOrderedBattleTurn(
         return over;
       }
       activeFainted = false;
-      effectiveLegacyBroken = legacyEnemyBroken.map((idx) =>
-        idx === prevActiveIdxLegacy ? activeIndex : idx,
+      effectiveLegacyBroken = Array.from(
+        new Set(legacyEnemyBroken.map((idx) => (idx === prevActiveIdxLegacy ? activeIndex : idx))),
       );
     }
 
@@ -3412,14 +3412,14 @@ function resolveSpeedOrderedBattleTurn(
     if (ultRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
       const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate');
       if (over !== null) return over;
-      effectiveUltBroken = ultRes.brokenTargetIndices.map((idx) => (idx === prevUltActiveIdx ? activeIndex : idx));
+      effectiveUltBroken = Array.from(new Set(ultRes.brokenTargetIndices.map((idx) => (idx === prevUltActiveIdx ? activeIndex : idx))));
     }
     const ultBossIdx = enemies.findIndex((e) => e.uid === bossState!.bossUid);
     if (content !== undefined && ultBossIdx >= 0 && (ultRes.damagedTargetIndices.length > 0 || effectiveUltBroken.length > 0)) {
       const ultCascade = triggerHitAndBreakPassives({
         state: buildPassiveState(), attackerSide: 'enemy', attackerIndex: ultBossIdx,
         brokenTargetIndices: (enemies[ultBossIdx]?.hp ?? 0) > 0 ? effectiveUltBroken : [],
-        damagedTargetIndices: ultRes.damagedTargetIndices, depth: 0, content,
+        damagedTargetIndices: ultRes.damagedTargetIndices, depth: 1, content,
       });
       if (applyPassiveState(ultCascade) || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
         const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate');
@@ -3699,8 +3699,8 @@ function resolveSpeedOrderedBattleTurn(
             if (over !== null) {
               return over;
             }
-            effectiveEchoBroken = echoRes.brokenTargetIndices.map((idx) =>
-              idx === prevActiveIdxEot ? activeIndex : idx,
+            effectiveEchoBroken = Array.from(
+              new Set(echoRes.brokenTargetIndices.map((idx) => (idx === prevActiveIdxEot ? activeIndex : idx))),
             );
           }
 
@@ -4533,6 +4533,7 @@ interface ResolveBossPostActionParams {
   readonly floor: number;
   readonly content?: ContentPack;
   readonly weaknessAttemptedOnBoss?: boolean;
+  readonly protectedVulnerableStacks?: number;
 }
 
 interface ResolveBossPostActionResult {
@@ -4621,12 +4622,27 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
     }
   }
 
-  const preserveVulnerableStacks = interruptRes.interrupted
+  const thisCallInterruptVuln = interruptRes.interrupted
     ? interruptRes.events.reduce(
         (sum, ev) => (ev.type === 'boss_charge_interrupted' ? sum + ev.vulnerableApplied : sum),
         0,
       )
     : 0;
+  const priorProtectedVuln =
+    params.protectedVulnerableStacks !== undefined &&
+    Number.isFinite(params.protectedVulnerableStacks) &&
+    params.protectedVulnerableStacks > 0
+      ? Math.floor(params.protectedVulnerableStacks)
+      : 0;
+  const bossBeforeTransition = enemies.find((enemy) => enemy.uid === bossState!.bossUid);
+  const liveBossVulnBeforeTransition =
+    bossBeforeTransition !== undefined && bossBeforeTransition.hp > 0
+      ? getStatusStacks(bossBeforeTransition, STATUS_VULNERABLE)
+      : 0;
+  const preserveVulnerableStacks = Math.min(
+    liveBossVulnBeforeTransition,
+    priorProtectedVuln + thisCallInterruptVuln,
+  );
 
   const transitionRes = applyBossPhaseTransitionIfNeeded({
     bossState,
@@ -4665,7 +4681,7 @@ function resolveBossPostAction(params: ResolveBossPostActionParams): ResolveBoss
     rngState,
     codex,
     damageDealt,
-    interruptVulnerableApplied: preserveVulnerableStacks,
+    interruptVulnerableApplied: cleansedDebuffs ? preserveVulnerableStacks : thisCallInterruptVuln,
     cleansedDebuffs,
   };
 }

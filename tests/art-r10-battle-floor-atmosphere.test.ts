@@ -735,14 +735,13 @@ function distanceToEllipticalArc(
 ): number {
   const full = e.end - e.start >= Math.PI * 2 - 1e-6;
   let t = Math.atan2((py - e.cy) / e.ry, (px - e.cx) / e.rx);
-  if (!full && !isAngleInArc(t, e.start, e.end)) {
-    const p0x = e.cx + Math.cos(e.start) * e.rx;
-    const p0y = e.cy + Math.sin(e.start) * e.ry;
-    const p1x = e.cx + Math.cos(e.end) * e.rx;
-    const p1y = e.cy + Math.sin(e.end) * e.ry;
-    return Math.min(Math.hypot(px - p0x, py - p0y), Math.hypot(px - p1x, py - p1y));
+  if (!full) {
+    const mid = 0.5 * (e.start + e.end);
+    t = mid + Math.atan2(Math.sin(t - mid), Math.cos(t - mid));
+    if (t < e.start) t = e.start;
+    else if (t > e.end) t = e.end;
   }
-  for (let k = 0; k < 2; k += 1) {
+  for (let k = 0; k < 4; k += 1) {
     const c = Math.cos(t);
     const s = Math.sin(t);
     const ex = e.cx + e.rx * c;
@@ -753,18 +752,29 @@ function distanceToEllipticalArc(
     const ddy = ey - py;
     const f = ddx * txv + ddy * tyv;
     const fp = txv * txv + tyv * tyv + ddx * (-e.rx * c) + ddy * (-e.ry * s);
-    if (Math.abs(fp) > 1e-6) {
-      t -= f / fp;
+    if (fp > 1e-6) {
+      const step = Math.max(-0.5, Math.min(0.5, f / fp));
+      t -= step;
+      if (!full) {
+        if (t < e.start) t = e.start;
+        else if (t > e.end) t = e.end;
+      }
     }
   }
-  if (!full && !isAngleInArc(t, e.start, e.end)) {
-    const p0x = e.cx + Math.cos(e.start) * e.rx;
-    const p0y = e.cy + Math.sin(e.start) * e.ry;
-    const p1x = e.cx + Math.cos(e.end) * e.rx;
-    const p1y = e.cy + Math.sin(e.end) * e.ry;
-    return Math.min(Math.hypot(px - p0x, py - p0y), Math.hypot(px - p1x, py - p1y));
+  let best = Math.hypot(px - (e.cx + e.rx * Math.cos(t)), py - (e.cy + e.ry * Math.sin(t)));
+  if (!full) {
+    const d0 = Math.hypot(
+      px - (e.cx + e.rx * Math.cos(e.start)),
+      py - (e.cy + e.ry * Math.sin(e.start)),
+    );
+    const d1 = Math.hypot(
+      px - (e.cx + e.rx * Math.cos(e.end)),
+      py - (e.cy + e.ry * Math.sin(e.end)),
+    );
+    if (d0 < best) best = d0;
+    if (d1 < best) best = d1;
   }
-  return Math.hypot(px - (e.cx + e.rx * Math.cos(t)), py - (e.cy + e.ry * Math.sin(t)));
+  return best;
 }
 
 interface RasterLayerCompiled {
@@ -773,6 +783,8 @@ interface RasterLayerCompiled {
   readonly isRadialWash: boolean;
   readonly solidRgba: RgbaColor | null;
   readonly washStops: ReadonlyArray<{ readonly offset: number; readonly rgba: RgbaColor }> | null;
+  readonly washR0: number;
+  readonly washR1: number;
   readonly minX: number;
   readonly maxX: number;
   readonly minY: number;
@@ -786,12 +798,15 @@ function compileRasterLayers(paints: readonly RecordedPaintOp[]): RasterLayerCom
     const paint = paints[idx]!;
     const isRadialWash = isRecordedGradient(paint.style);
     const solidRgba = isRadialWash ? null : parseCanvasColor(paint.style as string);
-    const washStops = isRadialWash
-      ? (paint.style as RecordedGradient).stops.map((st) => ({
+    const washGrad = isRadialWash ? (paint.style as RecordedGradient) : null;
+    const washStops = washGrad
+      ? washGrad.stops.map((st) => ({
           offset: st.offset,
           rgba: parseCanvasColor(st.color),
         }))
       : null;
+    const washR0 = washGrad?.args[2] ?? 0.08;
+    const washR1 = washGrad?.args[5] ?? 1;
     const strokeHalf = paint.kind === 'stroke' ? paint.lineWidth * 0.5 + 0.35 : 0;
     let minX = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
@@ -812,7 +827,20 @@ function compileRasterLayers(paints: readonly RecordedPaintOp[]): RasterLayerCom
         if (sp.cy + sp.ry + strokeHalf > maxY) maxY = sp.cy + sp.ry + strokeHalf;
       }
     }
-    out.push({ idx, paint, isRadialWash, solidRgba, washStops, minX, maxX, minY, maxY, strokeHalf });
+    out.push({
+      idx,
+      paint,
+      isRadialWash,
+      solidRgba,
+      washStops,
+      washR0,
+      washR1,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      strokeHalf,
+    });
   }
   return out;
 }
@@ -829,11 +857,14 @@ function evaluateLayerAtPixel(layer: RasterLayerCompiled, px: number, py: number
     const s0 = layer.washStops[0]!;
     const s1 = layer.washStops[1]!;
     const s2 = layer.washStops[2]!;
+    const r0 = layer.washR0;
+    const r1 = layer.washR1;
+    const u = r <= r0 ? 0 : Math.min(1, (r - r0) / (r1 - r0));
     let base: RgbaColor;
-    if (r <= 0.08) {
+    if (u <= s0.offset) {
       base = s0.rgba;
-    } else if (r <= s1.offset) {
-      const t = (r - 0.08) / (s1.offset - 0.08);
+    } else if (u <= s1.offset) {
+      const t = (u - s0.offset) / (s1.offset - s0.offset);
       base = {
         r: s0.rgba.r + (s1.rgba.r - s0.rgba.r) * t,
         g: s0.rgba.g + (s1.rgba.g - s0.rgba.g) * t,
@@ -841,7 +872,7 @@ function evaluateLayerAtPixel(layer: RasterLayerCompiled, px: number, py: number
         a: s0.rgba.a + (s1.rgba.a - s0.rgba.a) * t,
       };
     } else {
-      const t = (r - s1.offset) / (1 - s1.offset);
+      const t = (u - s1.offset) / (s2.offset - s1.offset);
       base = {
         r: s1.rgba.r + (s2.rgba.r - s1.rgba.r) * t,
         g: s1.rgba.g + (s2.rgba.g - s1.rgba.g) * t,
@@ -912,16 +943,23 @@ function findMultiLayerLuminanceViolations(
   const yStart = Math.floor(minY);
   const yEnd = Math.ceil(maxY);
 
-  // Track the highest-wash-alpha pixel for every unique overlapping non-wash layer combination
-  const comboBestWash = new Map<
-    string,
-    {
-      readonly layers: RasterLayerCompiled[];
-      readonly washColor: RgbaColor | null;
-      readonly x: number;
-      readonly y: number;
-    }
-  >();
+  // Track the highest worst-substrate/CVD wash luminance per (substrate, visionMode)
+  // for every unique overlapping non-wash layer combination (so brighter mid-stops are never skipped).
+  interface BestWashSlot {
+    washLum: number;
+    washColor: RgbaColor;
+    x: number;
+    y: number;
+  }
+  interface ComboEntry {
+    readonly layers: RasterLayerCompiled[];
+    readonly hasWash: boolean;
+    readonly x: number;
+    readonly y: number;
+    readonly bestPerSubMode: Array<BestWashSlot | null> | null;
+  }
+  const slotCount = substrates.length * ALL_VISION_MODES.length;
+  const comboBestWash = new Map<string, ComboEntry>();
 
   for (let y = yStart; y <= yEnd; y += 1) {
     for (let x = xStart; x <= xEnd; x += 1) {
@@ -946,37 +984,84 @@ function findMultiLayerLuminanceViolations(
       const washColor = washLayer !== null ? evaluateLayerAtPixel(washLayer, x, y) : null;
       const key =
         (washColor !== null ? 'W+' : '') + activeNonWash.map((l) => l.idx).join('+');
-      const prev = comboBestWash.get(key);
-      const washA = washColor?.a ?? -1;
-      const prevWashA = prev?.washColor?.a ?? -1;
-      if (prev === undefined || washA > prevWashA) {
-        comboBestWash.set(key, { layers: activeNonWash, washColor, x, y });
+      let entry = comboBestWash.get(key);
+      if (washColor === null) {
+        if (entry === undefined) {
+          comboBestWash.set(key, {
+            layers: activeNonWash,
+            hasWash: false,
+            x,
+            y,
+            bestPerSubMode: null,
+          });
+        }
+        continue;
+      }
+      if (entry === undefined) {
+        entry = {
+          layers: activeNonWash,
+          hasWash: true,
+          x,
+          y,
+          bestPerSubMode: new Array<BestWashSlot | null>(slotCount).fill(null),
+        };
+        comboBestWash.set(key, entry);
+      }
+      const slots = entry.bestPerSubMode!;
+      const wa = washColor.a;
+      const invWa = 1 - wa;
+      for (let si = 0; si < substrates.length; si += 1) {
+        const subRgb = substrates[si]!.rgb;
+        const lr = srgbToLinear(washColor.r * wa + subRgb.r * invWa);
+        const lg = srgbToLinear(washColor.g * wa + subRgb.g * invWa);
+        const lb = srgbToLinear(washColor.b * wa + subRgb.b * invWa);
+        const baseIdx = si * ALL_VISION_MODES.length;
+        for (let mi = 0; mi < ALL_VISION_MODES.length; mi += 1) {
+          const m = VISION_MATRICES[ALL_VISION_MODES[mi]!];
+          const nr = Math.max(0, Math.min(1, m[0][0] * lr + m[0][1] * lg + m[0][2] * lb));
+          const ng = Math.max(0, Math.min(1, m[1][0] * lr + m[1][1] * lg + m[1][2] * lb));
+          const nb = Math.max(0, Math.min(1, m[2][0] * lr + m[2][1] * lg + m[2][2] * lb));
+          const lum = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+          const slotIdx = baseIdx + mi;
+          const prevSlot = slots[slotIdx];
+          if (prevSlot === null || prevSlot === undefined || lum > prevSlot.washLum) {
+            slots[slotIdx] = { washLum: lum, washColor, x, y };
+          }
+        }
       }
     }
   }
 
   const violations: string[] = [];
   for (const entry of comboBestWash.values()) {
-    for (const sub of substrates) {
-      let compRgb = sub.rgb;
-      if (entry.washColor !== null) {
-        compRgb = compositeOver(entry.washColor, compRgb, entry.washColor.a);
-      }
-      for (const l of entry.layers) {
-        const c = l.solidRgba!;
-        compRgb = compositeOver(c, compRgb, c.a * l.paint.globalAlpha);
-      }
-      for (const mode of ALL_VISION_MODES) {
+    for (let si = 0; si < substrates.length; si += 1) {
+      const sub = substrates[si]!;
+      for (let mi = 0; mi < ALL_VISION_MODES.length; mi += 1) {
+        const mode = ALL_VISION_MODES[mi]!;
+        let compRgb = sub.rgb;
+        let sampleX = entry.x;
+        let sampleY = entry.y;
+        if (entry.hasWash) {
+          const slot = entry.bestPerSubMode![si * ALL_VISION_MODES.length + mi];
+          if (slot === null || slot === undefined) continue;
+          compRgb = compositeOver(slot.washColor, compRgb, slot.washColor.a);
+          sampleX = slot.x;
+          sampleY = slot.y;
+        }
+        for (const l of entry.layers) {
+          const c = l.solidRgba!;
+          compRgb = compositeOver(c, compRgb, c.a * l.paint.globalAlpha);
+        }
         const lum = relativeLuminanceRgb(compRgb, mode);
         if (lum > ceiling) {
           const stackDesc = [
-            ...(entry.washColor !== null ? ['wash'] : []),
+            ...(entry.hasWash ? ['wash'] : []),
             ...entry.layers.map(
               (l) => `#${l.idx}:${l.paint.kind}(${String(l.paint.style)})`,
             ),
           ].join(' + ');
           violations.push(
-            `L=${lum.toFixed(4)} @(${entry.x},${entry.y}) [${sub.name}/${mode}] ${stackDesc}`,
+            `L=${lum.toFixed(4)} @(${sampleX},${sampleY}) [${sub.name}/${mode}] ${stackDesc}`,
           );
           break;
         }
@@ -1437,24 +1522,26 @@ describe('Art R10 #3: Strict composited background luminance ceiling (L <= 0.045
       for (const isBoss of [false, true]) {
         for (const layout of layoutSpecs) {
           for (const anim of animStates) {
-            const rec = createRecordingCtx();
-            expect(
-              drawFloorBattleDaisAtmosphere(
-                rec.ctx,
-                makeParams({
-                  ...layout.overrides,
-                  floor,
-                  isBoss,
-                  reducedMotion: anim.reducedMotion,
-                  elapsedSec: anim.elapsedSec,
-                }),
-              ),
-            ).toBe(true);
-            const violations = findMultiLayerLuminanceViolations(rec.paints, substrates, 0.045);
-            expect(
-              violations,
-              `F${floor} boss=${isBoss} ${layout.label} ${anim.label} multi-layer luminance > 0.045`,
-            ).toEqual([]);
+            for (const omitRadialGradient of [false, true]) {
+              const rec = createRecordingCtx({ omitRadialGradient });
+              expect(
+                drawFloorBattleDaisAtmosphere(
+                  rec.ctx,
+                  makeParams({
+                    ...layout.overrides,
+                    floor,
+                    isBoss,
+                    reducedMotion: anim.reducedMotion,
+                    elapsedSec: anim.elapsedSec,
+                  }),
+                ),
+              ).toBe(true);
+              const violations = findMultiLayerLuminanceViolations(rec.paints, substrates, 0.045);
+              expect(
+                violations,
+                `F${floor} boss=${isBoss} ${layout.label} ${anim.label} fallback=${omitRadialGradient} multi-layer luminance > 0.045`,
+              ).toEqual([]);
+            }
           }
         }
       }
@@ -2535,7 +2622,7 @@ describe('Art R10 #9: [Audit-5e0d2c63][P2-1] Zero multi-layer stroke intersectio
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.getNonFiniteArgs()).toEqual([]);
 
-      // Capture actual rendered Boss companion ring (1.085*outerRx / 1.26*outerRy)
+      // Capture actual rendered Boss companion ring (1.085*outerRx / 1.13*outerRy)
       const bossCompanionStroke = rec.paints.find(
         (p) =>
           p.kind === 'stroke' &&
@@ -2545,7 +2632,7 @@ describe('Art R10 #9: [Audit-5e0d2c63][P2-1] Zero multi-layer stroke intersectio
       expect(bossCompanionStroke, `${layout.label} must draw boss companion ring`).toBeDefined();
       const companion = bossCompanionStroke!.ellipses[0]!;
       expect(companion.rx).toBeCloseTo(params.outerRx * 1.085, 4);
-      expect(companion.ry).toBeCloseTo(params.outerRy * 1.26, 4);
+      expect(companion.ry).toBeCloseTo(params.outerRy * 1.13, 4);
       const companionInnerEdgeX = companion.rx - bossCompanionStroke!.lineWidth * 0.5;
       const companionInnerEdgeY = companion.ry - bossCompanionStroke!.lineWidth * 0.5;
 
@@ -2743,7 +2830,7 @@ describe('Art R10 #9: [Audit-5e0d2c63][P2-1] Zero multi-layer stroke intersectio
           const bossCompanion = concentricRings.find(
             (r) =>
               r.style === pal5.bossInnerAccent &&
-              Math.abs(r.ry - params.outerRy * 1.26) < 1e-3,
+              Math.abs(r.ry - params.outerRy * 1.13) < 1e-3,
           );
           expect(bossCompanion).toBeDefined();
           for (const tick of nsTicks) {
@@ -2755,6 +2842,334 @@ describe('Art R10 #9: [Audit-5e0d2c63][P2-1] Zero multi-layer stroke intersectio
           }
         }
       }
+    }
+  });
+});
+
+// =============================================================================
+// 13. [Audit-d1c1deba][P1-1 / P2-1 / P2-3] Boss Dais Banner/Halo Clearance,
+//     Rasterizer Exactness & Hostile Throwing-Getter ctx Safety
+// =============================================================================
+
+describe('Art R10 #10: [Audit-d1c1deba] P1-1 Boss dais bounds, P2-1 rasterizer exactness & P2-3 throwing-getter safety', () => {
+  const resolveBannerBottomY = (h: number): number =>
+    h <= 680 ? h - 252 : h <= 780 ? h - 280 : h - 356;
+
+  it('[P1-1] keeps Boss vertical rings strictly inside Phase I altar (+/-76 @720p), finials clear of Charge Halo (+/-88, lw=3.6), and ALL Boss geometry inside resolveBattleBannerBottomY(h) on 1280x720 & 1024x640', () => {
+    const layouts: ReadonlyArray<{
+      readonly label: string;
+      readonly params: Partial<BattleStageAtmosphereParams>;
+      readonly checkAltarDiamonds: boolean;
+    }> = [
+      {
+        label: '1280x720',
+        params: {
+          width: 1280,
+          height: 720,
+          daisCx: 605,
+          daisCy: 356,
+          outerRx: 330,
+          outerRy: 62,
+          innerRx: 278,
+          innerRy: 49,
+        },
+        checkAltarDiamonds: true,
+      },
+      {
+        label: '1024x640',
+        params: {
+          width: 1024,
+          height: 640,
+          daisCx: 492,
+          daisCy: 318,
+          outerRx: 264,
+          outerRy: 54,
+          innerRx: 222,
+          innerRy: 42,
+        },
+        checkAltarDiamonds: false,
+      },
+    ];
+
+    for (const layout of layouts) {
+      const bannerBottomY = resolveBannerBottomY(layout.params.height!);
+
+      for (const floor of ALL_FLOORS) {
+        const params = makeParams({
+          ...layout.params,
+          floor,
+          isBoss: true,
+          reducedMotion: true,
+        });
+        const pal = getFloorBattleAtmospherePalette(floor);
+        const rec = createRecordingCtx();
+        expect(drawFloorBattleDaisAtmosphere(rec.ctx, params), `${layout.label} F${floor}`).toBe(
+          true,
+        );
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.getNonFiniteArgs()).toEqual([]);
+
+        const isFullEllipse = (e: RecordedEllipse): boolean => e.end - e.start >= Math.PI * 2 - 1e-6;
+        const bossAura = rec.paints.find(
+          (p) =>
+            p.kind === 'stroke' &&
+            p.style === pal.bossOuterRim &&
+            p.ellipses.length === 1 &&
+            isFullEllipse(p.ellipses[0]!),
+        );
+        const bossCompanion = rec.paints.find(
+          (p) =>
+            p.kind === 'stroke' &&
+            p.style === pal.bossInnerAccent &&
+            p.ellipses.length === 1 &&
+            isFullEllipse(p.ellipses[0]!),
+        );
+        const bossFinials = rec.paints.filter(
+          (p) =>
+            p.kind === 'fill' &&
+            p.style === pal.bossFinialFill &&
+            p.pathClosed &&
+            p.pathPoints.length === 4,
+        );
+        expect(bossAura, `${layout.label} F${floor} boss aura ring`).toBeDefined();
+        expect(bossCompanion, `${layout.label} F${floor} boss companion ring`).toBeDefined();
+        expect(bossFinials.length, `${layout.label} F${floor} 4 boss finials`).toBe(4);
+
+        const auraE = bossAura!.ellipses[0]!;
+        const compE = bossCompanion!.ellipses[0]!;
+        const auraHalfLw = bossAura!.lineWidth * 0.5;
+        const compHalfLw = bossCompanion!.lineWidth * 0.5;
+
+        // Preserve Art R8-B horizontal ring radii
+        expect(compE.rx).toBeCloseTo(params.outerRx * 1.085, 4);
+        expect(auraE.rx).toBeCloseTo(params.outerRx * 1.12, 4);
+
+        // Rings & all finials must stay strictly within resolveBattleBannerBottomY(h)
+        expect(
+          params.daisCy + compE.ry + compHalfLw,
+          `${layout.label} F${floor} companion bottom <= bannerBottomY(${bannerBottomY})`,
+        ).toBeLessThanOrEqual(bannerBottomY);
+        expect(
+          params.daisCy + auraE.ry + auraHalfLw,
+          `${layout.label} F${floor} aura bottom <= bannerBottomY(${bannerBottomY})`,
+        ).toBeLessThanOrEqual(bannerBottomY);
+
+        for (const finial of bossFinials) {
+          for (const pt of finial.pathPoints) {
+            expect(
+              pt.y,
+              `${layout.label} F${floor} finial vertex y=${pt.y.toFixed(2)} <= bannerBottomY(${bannerBottomY})`,
+            ).toBeLessThanOrEqual(bannerBottomY);
+          }
+        }
+
+        if (layout.checkAltarDiamonds) {
+          // On 1280x720: Phase I altar diamond apex = +/-76 (lw=1.35 -> [75.325, 76.675]),
+          // Phase II altar diamond apex = +/-84 (lw=1.3 -> [83.35, 84.65]),
+          // Boss Charge Halo diamond apex = +/-88 (lw=3.6 -> [86.2, 89.8]).
+          expect(
+            compE.ry + compHalfLw,
+            `F${floor} companion vertical outer edge must stay strictly inside Phase I +/-76`,
+          ).toBeLessThan(75.325);
+          expect(
+            auraE.ry + auraHalfLw,
+            `F${floor} aura vertical outer edge must stay strictly inside Phase I +/-76`,
+          ).toBeLessThan(75.325);
+
+          for (const finial of bossFinials) {
+            for (const pt of finial.pathPoints) {
+              const dy = Math.abs(pt.y - params.daisCy);
+              // Must NEVER collide with Boss Charge Halo diamond apex +/-[86.2, 89.8]
+              expect(
+                dy,
+                `F${floor} finial vertex dy=${dy.toFixed(2)} must stay strictly inside Charge Halo inner edge 86.2`,
+              ).toBeLessThan(86.2);
+              // Also stay strictly inside Phase II altar stroke inner edge 83.35
+              expect(
+                dy,
+                `F${floor} finial vertex dy=${dy.toFixed(2)} must stay strictly clear of Phase II altar stroke [83.35, 84.65]`,
+              ).toBeLessThan(83.35);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('[P2-1] evaluates radial stop u=(r-0.08)/0.92 and projected Newton distanceToEllipticalArc accurately', () => {
+    // 1. Radial stop s1.offset=0.62 maps to r = 0.08 + 0.62 * 0.92 = 0.6504 (NOT r = 0.62)
+    const pal2 = getFloorBattleAtmospherePalette(2);
+    const rec = createRecordingCtx();
+    expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 2, reducedMotion: true }))).toBe(
+      true,
+    );
+    const washLayer = compileRasterLayers(rec.paints).find((l) => l.isRadialWash)!;
+    expect(washLayer).toBeDefined();
+    const sp = washLayer.paint.subpaths[0]!;
+    expect(sp.kind).toBe('ellipse');
+    if (sp.kind === 'ellipse') {
+      const s1Expected = parseCanvasColor(pal2.ambientMidFill);
+      const sampleAtMidStop = evaluateLayerAtPixel(washLayer, sp.cx + sp.rx * 0.6504, sp.cy);
+      expect(sampleAtMidStop).not.toBeNull();
+      expect(sampleAtMidStop!.r).toBeCloseTo(s1Expected.r, 3);
+      expect(sampleAtMidStop!.g).toBeCloseTo(s1Expected.g, 3);
+      expect(sampleAtMidStop!.b).toBeCloseTo(s1Expected.b, 3);
+      expect(sampleAtMidStop!.a).toBeCloseTo(s1Expected.a, 4);
+    }
+
+    // 2. Eccentric arc distance: point 1px perpendicularly inside t=0.241*pi has affine angle < 0.24*pi
+    //    yet true perpendicular distance is ~1.0px (must not early-exit to larger endpoint distance).
+    const arc = { cx: 605, cy: 356, rx: 330, ry: 62, start: Math.PI * 0.24, end: Math.PI * 0.76 };
+    const tTrue = Math.PI * 0.241;
+    const ex = arc.cx + arc.rx * Math.cos(tTrue);
+    const ey = arc.cy + arc.ry * Math.sin(tTrue);
+    const nx = arc.ry * Math.cos(tTrue);
+    const ny = arc.rx * Math.sin(tTrue);
+    const nLen = Math.hypot(nx, ny);
+    const px = ex - (nx / nLen) * 1.0;
+    const py = ey - (ny / nLen) * 1.0;
+    const affineAngle = Math.atan2((py - arc.cy) / arc.ry, (px - arc.cx) / arc.rx);
+    expect(affineAngle).toBeLessThan(arc.start);
+    const endpointDist = Math.hypot(
+      px - (arc.cx + arc.rx * Math.cos(arc.start)),
+      py - (arc.cy + arc.ry * Math.sin(arc.start)),
+    );
+    const computedDist = distanceToEllipticalArc(px, py, arc);
+    expect(computedDist).toBeCloseTo(1.0, 2);
+    expect(computedDist).toBeLessThan(endpointDist - 0.1);
+
+    // 3. comboBestWash tracks max worst-substrate/CVD luminance (NOT max wash alpha):
+    //    a lower-alpha brighter mid-stop s1 MUST NOT be skipped in favor of a higher-alpha darker s0.
+    const syntheticWashGrad: RecordedGradient = {
+      kind: 'radial',
+      args: [0, 0, 0.08, 0, 0, 1],
+      stops: [
+        { offset: 0, color: 'rgba(12, 12, 18, 0.40)' }, // higher alpha, dark
+        { offset: 0.62, color: 'rgba(220, 220, 220, 0.20)' }, // lower alpha, bright!
+        { offset: 1, color: 'rgba(12, 12, 18, 0)' },
+      ],
+      addColorStop() {},
+    };
+    const syntheticPaints: RecordedPaintOp[] = [
+      {
+        kind: 'fill',
+        style: syntheticWashGrad,
+        globalAlpha: 1,
+        lineWidth: 1,
+        dash: [],
+        pathCmdCount: 1,
+        pathClosed: true,
+        pathPoints: [],
+        pathSegments: [],
+        ellipses: [{ cx: 100, cy: 100, rx: 80, ry: 80, start: 0, end: Math.PI * 2 }],
+        subpaths: [{ kind: 'ellipse', cx: 100, cy: 100, rx: 80, ry: 80, start: 0, end: Math.PI * 2 }],
+      },
+      {
+        kind: 'stroke',
+        style: 'rgba(100, 100, 120, 0.25)',
+        globalAlpha: 1,
+        lineWidth: 2,
+        dash: [],
+        pathCmdCount: 2,
+        pathClosed: false,
+        pathPoints: [
+          { x: 100, y: 100 },
+          { x: 165, y: 100 },
+        ],
+        pathSegments: [{ x0: 100, y0: 100, x1: 165, y1: 100 }],
+        ellipses: [],
+        subpaths: [
+          {
+            kind: 'poly',
+            pts: [
+              { x: 100, y: 100 },
+              { x: 165, y: 100 },
+            ],
+            closed: false,
+          },
+        ],
+      },
+    ];
+    const syntheticViolations = findMultiLayerLuminanceViolations(
+      syntheticPaints,
+      [{ name: 'PALETTE.bgAbyss', rgb: rgbFromHex(PALETTE.bgAbyss) }],
+      0.045,
+    );
+    expect(syntheticViolations.length).toBeGreaterThan(0);
+  });
+
+  it('[P2-3] degrades cleanly with 0 throws and saveDepth===0 when ctx properties have hostile throwing getters (save, setLineDash, ellipse)', () => {
+    // 1. Throwing `save` getter: entry guard and draw call return false with 0 throws
+    const hostileSaveRec = createRecordingCtx();
+    Object.defineProperty(hostileSaveRec.ctx, 'save', {
+      configurable: true,
+      get() {
+        throw new Error('Hostile save getter');
+      },
+    });
+    expect(() => hasBattleAtmosphereDrawPrimitives(hostileSaveRec.ctx)).not.toThrow();
+    expect(hasBattleAtmosphereDrawPrimitives(hostileSaveRec.ctx)).toBe(false);
+    expect(() =>
+      drawFloorBattleDaisAtmosphere(hostileSaveRec.ctx, makeParams({ floor: 3, isBoss: true })),
+    ).not.toThrow();
+    expect(
+      drawFloorBattleDaisAtmosphere(hostileSaveRec.ctx, makeParams({ floor: 3, isBoss: true })),
+    ).toBe(false);
+    expect(hostileSaveRec.getSaveCalls()).toBe(0);
+    expect(hostileSaveRec.getSaveDepth()).toBe(0);
+
+    // 2. Throwing `setLineDash` getter: degrades cleanly across all 5 floors + Boss and never masks mid-draw errors in finally
+    for (const floor of ALL_FLOORS) {
+      const rec = createRecordingCtx();
+      Object.defineProperty(rec.ctx, 'setLineDash', {
+        configurable: true,
+        get() {
+          throw new Error('Hostile setLineDash getter');
+        },
+      });
+      expect(() =>
+        drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor, isBoss: true })),
+      ).not.toThrow();
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+    }
+
+    // Throwing `setLineDash` getter + mid-dashed-stroke throw on 2F/3F/5F: original error propagates cleanly, saveDepth === 0
+    for (const spec of [
+      { floor: 2 as FloorNumber, atCall: 7 },
+      { floor: 3 as FloorNumber, atCall: 3 },
+      { floor: 5 as FloorNumber, atCall: 3 },
+    ]) {
+      const rec = createRecordingCtx({ throwOnOp: { op: 'stroke', atCall: spec.atCall } });
+      Object.defineProperty(rec.ctx, 'setLineDash', {
+        configurable: true,
+        get() {
+          throw new Error('Hostile setLineDash getter');
+        },
+      });
+      expect(() =>
+        drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: spec.floor, isBoss: true })),
+      ).toThrow(/Injected mid-draw failure/);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+
+    // 3. Throwing `ellipse` getter: falls back cleanly to save/translate/scale/arc/restore across all 5 floors + Boss
+    for (const floor of ALL_FLOORS) {
+      const rec = createRecordingCtx();
+      Object.defineProperty(rec.ctx, 'ellipse', {
+        configurable: true,
+        get() {
+          throw new Error('Hostile ellipse getter');
+        },
+      });
+      let ok = false;
+      expect(() => {
+        ok = drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor, isBoss: true }));
+      }).not.toThrow();
+      expect(ok, `F${floor} throwing ellipse getter must degrade cleanly`).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+      expect(rec.opCounts.arc ?? 0).toBeGreaterThan(0);
     }
   });
 });
