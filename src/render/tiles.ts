@@ -9598,10 +9598,35 @@ export function drawSteleBrazierBeacon(
     ctx.lineJoin = 'round';
 
     if (state === 'unlit') {
+      const beckonPhase = t * 2.2 + idx * 1.73;
+      const beckonPulse =
+        isVisible && Number.isFinite(beckonPhase) ? 0.5 + 0.5 * Math.sin(beckonPhase) : 0;
+      const bowlY = cy - r * 0.02;
+
       // 1. Ground contact shadow under carved stele pedestal.
       writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.52);
       ctx.fillStyle = p.abyssBg;
       fillScaledEllipse(ctx, cx, cy + r * 0.92, r * 1.04, r * 0.34);
+
+      // 1b. Restrained cool silver-jade beckoning mist halo & twin contour arcs (visible fog only).
+      if (isVisible) {
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.06 + 0.07 * beckonPulse));
+        ctx.fillStyle = p.accentMid;
+        ctx.beginPath();
+        ctx.arc(cx, bowlY, r * (1.14 + 0.08 * beckonPulse), 0, Math.PI * 2);
+        ctx.fill();
+
+        const beckonArcR = r * (1.1 + 0.08 * beckonPulse);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * (0.22 + 0.2 * beckonPulse));
+        ctx.strokeStyle = p.accentBright;
+        ctx.lineWidth = fineLw;
+        ctx.beginPath();
+        ctx.arc(cx, bowlY, beckonArcR, -Math.PI * 0.74, -Math.PI * 0.26);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, bowlY, beckonArcR, Math.PI * 0.26, Math.PI * 0.74);
+        ctx.stroke();
+      }
 
       // 2. Carved notched weathered-stele basin pedestal (16-vertex stepped silhouette).
       writeSafeGlobalAlpha(ctx, effectiveAlpha);
@@ -9663,7 +9688,6 @@ export function drawSteleBrazierBeacon(
       ctx.stroke();
 
       // 3. Deep dark stone fire-bowl + crisp stone & frost-jade inner rim.
-      const bowlY = cy - r * 0.02;
       writeSafeGlobalAlpha(ctx, effectiveAlpha);
       ctx.fillStyle = p.wallShadowInk;
       ctx.beginPath();
@@ -9688,13 +9712,13 @@ export function drawSteleBrazierBeacon(
       ctx.stroke();
 
       // 4. Enlarged dormant interactive frost-jade hearth crystal + central moonlit pilot spark.
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.38);
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.32 + 0.18 * beckonPulse : 0.38));
       ctx.fillStyle = p.accentMid;
       ctx.beginPath();
       ctx.arc(cx, bowlY, r * 0.44, 0, Math.PI * 2);
       ctx.fill();
 
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.96);
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.9 + 0.1 * beckonPulse : 0.96));
       ctx.fillStyle = p.accentBright;
       ctx.beginPath();
       ctx.moveTo(cx, bowlY - r * 0.38);
@@ -9704,10 +9728,16 @@ export function drawSteleBrazierBeacon(
       ctx.closePath();
       ctx.fill();
 
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.92);
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * (isVisible ? 0.78 + 0.22 * beckonPulse : 0.92));
       ctx.fillStyle = PALETTE.textPrimary;
       ctx.beginPath();
-      ctx.arc(cx, bowlY, Math.max(0.7 * compactClamp, r * 0.11), 0, Math.PI * 2);
+      ctx.arc(
+        cx,
+        bowlY,
+        Math.max(0.7 * compactClamp, r * (isVisible ? 0.1 + 0.04 * beckonPulse : 0.11)),
+        0,
+        Math.PI * 2,
+      );
       ctx.fill();
       return;
     }
