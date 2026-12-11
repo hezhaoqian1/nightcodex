@@ -211,6 +211,8 @@
 .nc-elite-trial-leave-btn:focus-visible,
 .nc-starter-card:focus-visible,
 .nc-basecamp-loadout-chip:focus-visible,
+.nc-basecamp-saveslot-btn:focus-visible,
+.nc-basecamp-saveslot-action:focus-visible,
 .nc-basecamp-chronicle-btn:focus-visible,
 .nc-chronicle-close-btn:focus-visible,
 .nc-chronicle-backup-input:focus-visible,
@@ -10012,6 +10014,186 @@
 .nc-btn.nc-basecamp-loadout-chip--locked:focus-visible {
   border-color: var(--nc-amber-primary);
   color: var(--nc-text-primary);
+}
+
+/* Compact 3-Slot Save Switcher (inside .nc-basecamp-squad-col) */
+
+.nc-basecamp-saveslots {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid var(--nc-border-subtle);
+  padding-top: 5px;
+  flex-shrink: 0;
+}
+
+.nc-basecamp-saveslots-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nc-basecamp-saveslots-label {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.nc-basecamp-saveslots-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.nc-basecamp-saveslot-btn {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 3px 6px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--nc-ease-ink),
+    border-color 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink),
+    color 140ms var(--nc-ease-ink),
+    box-shadow 140ms var(--nc-ease-ink);
+}
+
+.nc-basecamp-saveslot-title {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.nc-basecamp-saveslot-meta {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.nc-btn.nc-basecamp-saveslot-btn:hover:not(:disabled):not(.nc-basecamp-saveslot-btn--active) {
+  border-color: var(--nc-amber-primary);
+  background: var(--nc-bg-elevated);
+}
+
+.nc-btn.nc-basecamp-saveslot-btn.nc-basecamp-saveslot-btn--active {
+  border-color: var(--nc-amber-bright);
+  background:
+    linear-gradient(90deg, rgba(226, 164, 79, 0.20) 0%, rgba(104, 195, 183, 0.14) 100%),
+    var(--nc-ink-deep);
+  color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+}
+
+.nc-btn.nc-basecamp-saveslot-btn.nc-basecamp-saveslot-btn--active .nc-basecamp-saveslot-meta {
+  color: var(--nc-text-primary);
+}
+
+.nc-btn.nc-basecamp-saveslot-btn.nc-basecamp-saveslot-btn--empty:not(.nc-basecamp-saveslot-btn--active) {
+  border-style: dashed;
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+}
+
+.nc-btn.nc-basecamp-saveslot-btn.nc-basecamp-saveslot-btn--warn {
+  border-color: var(--nc-danger-coral);
+}
+
+.nc-btn.nc-basecamp-saveslot-btn.nc-basecamp-saveslot-btn--warn .nc-basecamp-saveslot-meta {
+  color: var(--nc-danger-coral);
+}
+
+.nc-basecamp-saveslots-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.nc-basecamp-saveslot-action {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    border-color 140ms var(--nc-ease-ink),
+    background-color 140ms var(--nc-ease-ink),
+    color 140ms var(--nc-ease-ink);
+}
+
+.nc-btn.nc-basecamp-saveslot-action:hover:not(:disabled) {
+  border-color: var(--nc-amber-primary);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-text-primary);
+}
+
+.nc-btn.nc-basecamp-saveslot-action:disabled {
+  border-style: dashed;
+  border-color: var(--nc-border-subtle);
+  color: var(--nc-text-muted);
+  cursor: not-allowed;
+}
+
+.nc-btn.nc-basecamp-saveslot-action--armed {
+  border-color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.22);
+  color: var(--nc-amber-bright);
+  font-weight: 700;
+}
+
+.nc-btn.nc-basecamp-saveslot-action--danger:hover:not(:disabled),
+.nc-btn.nc-basecamp-saveslot-action--danger.nc-basecamp-saveslot-action--armed {
+  border-color: var(--nc-danger-coral);
+  background: rgba(230, 141, 128, 0.18);
+  color: var(--nc-danger-coral);
+}
+
+.nc-basecamp-saveslots-notice {
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+  padding: 3px 6px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-subtle);
+  background: var(--nc-ink-deep);
+  color: var(--nc-ally-teal);
+}
+
+.nc-basecamp-saveslots-notice--warn {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
 }
 
 .nc-basecamp-embark-bar {

@@ -212,6 +212,7 @@ import {
 import {
   buildLiveBaseCampView,
   createPreviewBaseCampView,
+  type BaseCampSaveSlotNotice,
   type BaseCampView,
 } from '../ui/baseCampView';
 import {
@@ -4841,6 +4842,8 @@ export class ExploreScene extends Phaser.Scene {
   private pactReplaceModal: PactReplaceModalController | null = null;
   private baseCampOpen = false;
   private openBaseCampOnCreate = false;
+  private baseCampSaveSlotNotice: BaseCampSaveSlotNotice | null = null;
+  private cachedBaseCampSaveSlots: readonly SaveSlotSummary[] | null = null;
   private lastRunPrevCodexCount: number | null = null;
   private lastRunRelicsCollected: number | null = null;
   private onboardingDismissed = false;
@@ -7321,6 +7324,18 @@ export class ExploreScene extends Phaser.Scene {
           this.unlockAudioIfNeeded();
           this.openChronicle();
         },
+        onSwitchSaveSlot: (slotId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampSwitchSaveSlot(slotId);
+        },
+        onCopySaveSlot: (sourceSlotId, targetSlotId, overwrite) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampCopySaveSlot(sourceSlotId, targetSlotId, overwrite);
+        },
+        onDeleteSaveSlot: (slotId) => {
+          this.unlockAudioIfNeeded();
+          this.handleBaseCampDeleteSaveSlot(slotId);
+        },
         onCardReveal: (index) => {
           if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
             return;
@@ -8870,6 +8885,10 @@ export class ExploreScene extends Phaser.Scene {
     return listSaveSlots(resolveDefaultStorage(), { content: CONTENT_PACK });
   }
 
+  private invalidateBaseCampSaveSlotsCache(): void {
+    this.cachedBaseCampSaveSlots = null;
+  }
+
   private flushActiveSlotBeforeSlotOp(): boolean {
     if (this.cleanedUp) {
       this.cancelPendingRunSave();
@@ -8985,6 +9004,7 @@ export class ExploreScene extends Phaser.Scene {
       content: options?.content ?? CONTENT_PACK,
     });
     if (result.ok) {
+      this.invalidateBaseCampSaveSlotsCache();
       if (targetSlotId === currentSlot) {
         this.reloadActiveSaveSlotFromStorage({
           stayInBaseCampWhenFresh: this.baseCampOpen || this.openBaseCampOnCreate,
@@ -9013,6 +9033,7 @@ export class ExploreScene extends Phaser.Scene {
     const previousSlot = this.getActiveSaveSlotId();
     const result = deleteSaveSlot(slotId, rawStorage, options);
     if (result.ok) {
+      this.invalidateBaseCampSaveSlotsCache();
       this.activeSaveSlotId = result.activeSlot;
       if (slotId === previousSlot || result.activeSlot !== previousSlot) {
         const deletedActiveWithoutSwitch =
@@ -9043,6 +9064,8 @@ export class ExploreScene extends Phaser.Scene {
     this.settlementMetaBlocked = false;
     this.hasSavedProgress = false;
     this.saveNotice = null;
+    this.baseCampSaveSlotNotice = null;
+    this.invalidateBaseCampSaveSlotsCache();
     this.lastRunPrevCodexCount = null;
     this.lastRunRelicsCollected = null;
     this.chronicleModal?.close();
@@ -9785,6 +9808,7 @@ export class ExploreScene extends Phaser.Scene {
           text: '隔离试玩模式（?seed=/?fresh=1，不写本地存档）',
         };
       }
+      this.invalidateBaseCampSaveSlotsCache();
       this.refreshViewModel();
       return;
     }
@@ -9836,6 +9860,7 @@ export class ExploreScene extends Phaser.Scene {
           this.saveNotice = null;
         }
       }
+      this.invalidateBaseCampSaveSlotsCache();
       this.refreshViewModel();
       return;
     }
@@ -9971,6 +9996,7 @@ export class ExploreScene extends Phaser.Scene {
         text: SAVE_WRITE_FAILED_NOTICE_TEXT,
       };
     }
+    this.invalidateBaseCampSaveSlotsCache();
     this.refreshViewModel();
   }
 
@@ -10186,6 +10212,8 @@ export class ExploreScene extends Phaser.Scene {
 
   private persistHubMetaIfAllowed(nextMeta: MetaProgress): void {
     this.metaProgress = nextMeta;
+    this.baseCampSaveSlotNotice = null;
+    this.invalidateBaseCampSaveSlotsCache();
     if (this.persistMeta && !this.isPreview) {
       const wasFailed = this.saveWriteFailed;
       const write = saveMetaProgress(nextMeta, this.resolveActiveSlotStorage(), undefined, {
@@ -10249,14 +10277,134 @@ export class ExploreScene extends Phaser.Scene {
     const existingChronicle = (
       liveView as BaseCampView & { readonly chronicle?: MetaChronicleSummary }
     ).chronicle;
-    return (
-      existingChronicle !== undefined
-        ? liveView
-        : {
-            ...liveView,
-            chronicle: buildChronicleSummaryForMeta(meta),
+    const rawStorage = !this.isIsolatedBootMode ? resolveDefaultStorage() : null;
+    if (rawStorage !== null && this.cachedBaseCampSaveSlots === null) {
+      this.cachedBaseCampSaveSlots = listSaveSlots(rawStorage, { content: CONTENT_PACK });
+    }
+    const saveSlotFields: {
+      readonly saveSlots?: readonly SaveSlotSummary[];
+      readonly activeSaveSlotId?: SaveSlotId;
+      readonly saveSlotNotice?: BaseCampSaveSlotNotice | null;
+    } =
+      rawStorage !== null && this.cachedBaseCampSaveSlots !== null
+        ? {
+            saveSlots: this.cachedBaseCampSaveSlots,
+            activeSaveSlotId: this.getActiveSaveSlotId(),
+            ...(this.baseCampSaveSlotNotice !== null
+              ? { saveSlotNotice: this.baseCampSaveSlotNotice }
+              : {}),
           }
-    ) as BaseCampView;
+        : {};
+    return {
+      ...liveView,
+      ...(existingChronicle !== undefined
+        ? {}
+        : { chronicle: buildChronicleSummaryForMeta(meta) }),
+      ...saveSlotFields,
+    } as BaseCampView;
+  }
+
+  private formatBaseCampSaveSlotError(
+    op: 'switch' | 'copy' | 'delete',
+    reason: string,
+    slotId: SaveSlotId,
+  ): string {
+    if (reason === 'quota_or_write_error') {
+      return op === 'switch'
+        ? '当前档位写入失败，已阻止切换以保护进度'
+        : `档位 ${slotId + 1} 写入受限，请检查本地存储空间`;
+    }
+    if (reason === 'source_unreadable') {
+      return '无法复制：当前档位存在未完成结算或数据异常';
+    }
+    if (reason === 'source_empty') {
+      return '当前档位为空，暂无可复制的进度';
+    }
+    if (reason === 'target_occupied') {
+      return `档位 ${slotId + 1} 已有存档，请二次确认覆盖`;
+    }
+    if (reason === 'same_slot') {
+      return '源档位与目标档位相同';
+    }
+    return '本地存储不可用，无法执行档位操作';
+  }
+
+  private handleBaseCampSwitchSaveSlot(slotId: SaveSlotId): void {
+    if (this.isPreview || this.isIsolatedBootMode || !this.baseCampOpen || this.cleanedUp) {
+      return;
+    }
+    if (slotId === this.getActiveSaveSlotId()) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return;
+    }
+    const res = this.handleSwitchSaveSlot(slotId);
+    if (res.ok) {
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+      if (this.baseCampOpen) {
+        this.baseCampSaveSlotNotice = {
+          tone: 'info',
+          text: `已切换至档位 ${slotId + 1}`,
+        };
+        this.refreshViewModel();
+      }
+    } else {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.baseCampSaveSlotNotice = {
+        tone: 'warn',
+        text: this.formatBaseCampSaveSlotError('switch', res.reason, slotId),
+      };
+      this.refreshViewModel();
+    }
+  }
+
+  private handleBaseCampCopySaveSlot(
+    sourceSlotId: SaveSlotId,
+    targetSlotId: SaveSlotId,
+    overwrite?: boolean,
+  ): void {
+    if (this.isPreview || this.isIsolatedBootMode || !this.baseCampOpen || this.cleanedUp) {
+      return;
+    }
+    const res = this.handleCopySaveSlot(sourceSlotId, targetSlotId, {
+      overwrite: overwrite === true,
+    });
+    if (res.ok) {
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+      this.baseCampSaveSlotNotice = {
+        tone: 'info',
+        text: `已复制档位 ${sourceSlotId + 1} 至档位 ${targetSlotId + 1}`,
+      };
+      this.refreshViewModel();
+    } else {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.baseCampSaveSlotNotice = {
+        tone: 'warn',
+        text: this.formatBaseCampSaveSlotError('copy', res.reason, targetSlotId),
+      };
+      this.refreshViewModel();
+    }
+  }
+
+  private handleBaseCampDeleteSaveSlot(slotId: SaveSlotId): void {
+    if (this.isPreview || this.isIsolatedBootMode || !this.baseCampOpen || this.cleanedUp) {
+      return;
+    }
+    const res = this.handleDeleteSaveSlot(slotId);
+    if (res.ok) {
+      this.audio.playCue('ui-click', { variant: 'confirm' });
+      this.baseCampSaveSlotNotice = {
+        tone: 'info',
+        text: `已清空档位 ${slotId + 1}`,
+      };
+      this.refreshViewModel();
+    } else {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.baseCampSaveSlotNotice = {
+        tone: 'warn',
+        text: this.formatBaseCampSaveSlotError('delete', res.reason, slotId),
+      };
+      this.refreshViewModel();
+    }
   }
 
   public getCurrentChronicleSummary(): MetaChronicleSummary {
@@ -10416,6 +10564,8 @@ export class ExploreScene extends Phaser.Scene {
           codex: result.meta.codex,
         };
       }
+      this.baseCampSaveSlotNotice = null;
+      this.invalidateBaseCampSaveSlotsCache();
       this.refreshViewModel();
       this.audio.playCue('unlock-chime');
     } else {
@@ -10460,6 +10610,8 @@ export class ExploreScene extends Phaser.Scene {
     this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
+    this.baseCampSaveSlotNotice = null;
+    this.invalidateBaseCampSaveSlotsCache();
     this.baseCampOpen = true;
     this.audio.playCue('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
@@ -10611,6 +10763,8 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview) {
       return;
     }
+    this.baseCampSaveSlotNotice = null;
+    this.invalidateBaseCampSaveSlotsCache();
     this.chronicleModal?.close();
     const prevState = this.runState;
     const wasAwaitingBaseCampEmbark = this.openBaseCampOnCreate === true;
@@ -12407,6 +12561,8 @@ export class ExploreScene extends Phaser.Scene {
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
+        this.baseCampSaveSlotNotice = null;
+        this.invalidateBaseCampSaveSlotsCache();
       }
       this.audio.stopAllSfx?.();
       this.battleEntrance.reset();
@@ -20685,7 +20841,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.uiContainer !== null) {
       this.uiContainer.removeEventListener('pointerdown', this.handlePointerDown);
-      this.uiContainer.classList.remove('nc-motion--reduced', 'nc-motion--full');
+      this.uiContainer.classList?.remove('nc-motion--reduced', 'nc-motion--full');
       if (this.uiContainer.dataset) {
         delete this.uiContainer.dataset.ncMotion;
       }
@@ -20719,6 +20875,8 @@ export class ExploreScene extends Phaser.Scene {
     this.baseCampOverlay?.destroy();
     this.baseCampOverlay = null;
     this.baseCampOpen = false;
+    this.baseCampSaveSlotNotice = null;
+    this.invalidateBaseCampSaveSlotsCache();
 
     this.pactReplaceModal?.destroy();
     this.pactReplaceModal = null;

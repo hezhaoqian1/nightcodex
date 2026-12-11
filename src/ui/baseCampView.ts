@@ -11,6 +11,7 @@
 
 import { CONTENT_PACK } from '../data/content-pack';
 import { CLAN_LABELS, type ClanId, type ElementId } from '../render/palette';
+import type { SaveSlotId, SaveSlotSummary } from '../save/slots';
 import {
   evaluateMetaProgress,
   resolveDefaultStarterSpeciesIds,
@@ -102,6 +103,11 @@ export interface BaseCampLastRunView {
   readonly unlockNotices: readonly BaseCampUnlockNoticeView[];
 }
 
+export interface BaseCampSaveSlotNotice {
+  readonly tone: 'info' | 'warn';
+  readonly text: string;
+}
+
 export interface BaseCampView {
   readonly codexBoundCount: number;
   readonly codexTotalSpecies: number;
@@ -122,6 +128,9 @@ export interface BaseCampView {
   readonly difficultyOptions?: readonly BaseCampDifficultyOptionView[];
   readonly selectedDifficultyId?: string;
   readonly chronicle?: MetaChronicleSummary | null;
+  readonly saveSlots?: readonly SaveSlotSummary[];
+  readonly activeSaveSlotId?: SaveSlotId;
+  readonly saveSlotNotice?: BaseCampSaveSlotNotice | null;
 }
 
 export type BaseCampMetaInput = MetaProgress & {
@@ -142,6 +151,9 @@ export interface BuildBaseCampViewInput {
   readonly selectedDifficultyId?: string;
   readonly lastRun?: BaseCampLastRunView | null;
   readonly chronicle?: MetaChronicleSummary | null;
+  readonly saveSlots?: readonly SaveSlotSummary[];
+  readonly activeSaveSlotId?: SaveSlotId;
+  readonly saveSlotNotice?: BaseCampSaveSlotNotice | null;
 }
 
 export const DEFAULT_BASE_CAMP_STARTERS = ['echo_eave', 'corrode_moss', 'ember_candle'] as const;
@@ -841,6 +853,9 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
         }
       : {}),
     ...(input.chronicle !== undefined ? { chronicle: input.chronicle } : {}),
+    ...(input.saveSlots !== undefined ? { saveSlots: input.saveSlots } : {}),
+    ...(input.activeSaveSlotId !== undefined ? { activeSaveSlotId: input.activeSaveSlotId } : {}),
+    ...(input.saveSlotNotice !== undefined ? { saveSlotNotice: input.saveSlotNotice } : {}),
   };
 }
 

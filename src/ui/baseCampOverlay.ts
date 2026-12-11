@@ -18,6 +18,7 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
+import type { SaveSlotId, SaveSlotSummary } from '../save/slots';
 import type {
   BaseCampLastRunView,
   BaseCampStarterOptionView,
@@ -35,6 +36,13 @@ export interface BaseCampOverlayHandlers {
   readonly onStartRun?: (selectedStarterIds: readonly string[]) => void;
   readonly onOpenCodex?: () => void;
   readonly onOpenChronicle?: () => void;
+  readonly onSwitchSaveSlot?: (slotId: SaveSlotId) => void;
+  readonly onCopySaveSlot?: (
+    sourceSlotId: SaveSlotId,
+    targetSlotId: SaveSlotId,
+    overwrite?: boolean,
+  ) => void;
+  readonly onDeleteSaveSlot?: (slotId: SaveSlotId) => void;
   readonly onCardReveal?: (index: number, speciesId: string) => void;
   readonly onUnlockHighlight?: (unlockCount: number) => void;
 }
@@ -53,6 +61,16 @@ export interface BaseCampOverlayController {
 type AvailabilityFilter = 'all' | 'unlocked' | 'locked';
 type ClanFilter = 'all' | ClanId;
 type DifficultyMasteryItem = NonNullable<BaseCampView['chronicle']>['difficulties'][number];
+type PendingSaveSlotConfirm =
+  | {
+      readonly kind: 'copy';
+      readonly sourceSlotId: SaveSlotId;
+      readonly targetSlotId: SaveSlotId;
+    }
+  | {
+      readonly kind: 'delete';
+      readonly slotId: SaveSlotId;
+    };
 
 const HARVEST_CARD_STAGGER_MS = 260;
 const UNLOCK_DING_POST_FLIP_MS = 220;
@@ -608,7 +626,9 @@ export function mountBaseCampOverlay(
   let lastHarvestBaseSignature: string | null = null;
   let lastSquadSignature: string | null = null;
   let lastLoadoutSignature: string | null = null;
+  let lastSaveSlotsSignature: string | null = null;
   let lastRosterSignature: string | null = null;
+  let pendingSaveSlotConfirm: PendingSaveSlotConfirm | null = null;
 
   const harvestCanvases: HTMLCanvasElement[] = [];
   const squadPortraitCache = new Map<string, SquadCanvasCacheEntry>();
@@ -624,6 +644,7 @@ export function mountBaseCampOverlay(
   const dynamicCleanupFns: Array<() => void> = [];
   const squadCleanupFns: Array<() => void> = [];
   const loadoutCleanupFns: Array<() => void> = [];
+  const saveSlotsCleanupFns: Array<() => void> = [];
 
   function runCleanup(list: Array<() => void>): void {
     for (const fn of list) {
@@ -847,6 +868,10 @@ export function mountBaseCampOverlay(
   const loadoutSectionEl = createEl('div', 'nc-basecamp-loadout-section');
   loadoutSectionEl.hidden = true;
 
+  const saveSlotsSectionEl = createEl('div', 'nc-basecamp-saveslots');
+  saveSlotsSectionEl.setAttribute('aria-label', '存档槽位管理');
+  saveSlotsSectionEl.hidden = true;
+
   const embarkBar = createEl('div', 'nc-basecamp-embark-bar');
   const startBtn = createEl(
     'button',
@@ -863,6 +888,7 @@ export function mountBaseCampOverlay(
   squadCol.appendChild(squadSlotsEl);
   squadCol.appendChild(synergyEl);
   squadCol.appendChild(loadoutSectionEl);
+  squadCol.appendChild(saveSlotsSectionEl);
   squadCol.appendChild(embarkBar);
 
   // Right Column: Starter Roster & Unlock Conditions
@@ -1951,6 +1977,382 @@ export function mountBaseCampOverlay(
     return true;
   }
 
+  function formatSaveSlotMetaLabel(slot: SaveSlotSummary): string {
+    if (slot.status === 'empty') {
+      return '空槽';
+    }
+    if (slot.status === 'version_mismatch') {
+      return '高版本锁';
+    }
+    if (slot.status === 'corrupted') {
+      return '主档异常';
+    }
+    if (slot.status === 'storage_unavailable') {
+      return '存储不可用';
+    }
+    if (slot.hasActiveRun && slot.activeRunFloor !== null) {
+      return `第${safeInt(slot.activeRunFloor, 1)}层局内`;
+    }
+    const pacted = safeInt(slot.pactedSpeciesCount, 0);
+    const total = Math.max(1, safeInt(slot.totalSpeciesCount, 1));
+    return `兽谱 ${pacted}/${total}`;
+  }
+
+  function formatSaveSlotTooltip(slot: SaveSlotSummary, isActive: boolean): string {
+    const slotTitle = `档位 ${slot.slotId + 1}${isActive ? '（当前）' : ''}`;
+    if (slot.status === 'empty') {
+      return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。`;
+    }
+    if (slot.status === 'version_mismatch') {
+      return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。`;
+    }
+    if (slot.status === 'corrupted') {
+      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。`;
+    }
+    if (slot.status === 'storage_unavailable') {
+      return `${slotTitle}：本地存储不可用。`;
+    }
+    const pacted = safeInt(slot.pactedSpeciesCount, 0);
+    const total = Math.max(1, safeInt(slot.totalSpeciesCount, 1));
+    const attempted = safeInt(slot.runsAttempted, 0);
+    const completed = safeInt(slot.runsCompleted, 0);
+    const best = safeInt(slot.bestFloor, 0);
+    const runPart =
+      slot.hasActiveRun && slot.activeRunFloor !== null
+        ? `局内第 ${safeInt(slot.activeRunFloor, 1)} 层（切换将续玩）· `
+        : '';
+    return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层`;
+  }
+
+  function renderSaveSlots(view: BaseCampView, isPreview: boolean): boolean {
+    const hasSwitch = handlers?.onSwitchSaveSlot !== undefined;
+    const hasCopy = handlers?.onCopySaveSlot !== undefined;
+    const hasDelete = handlers?.onDeleteSaveSlot !== undefined;
+    const rawSlots = view.saveSlots;
+    if ((!hasSwitch && !hasCopy && !hasDelete) || rawSlots === undefined || rawSlots.length === 0) {
+      pendingSaveSlotConfirm = null;
+      if (lastSaveSlotsSignature !== '') {
+        lastSaveSlotsSignature = '';
+        runCleanup(saveSlotsCleanupFns);
+        clearElementChildren(saveSlotsSectionEl);
+      }
+      saveSlotsSectionEl.hidden = true;
+      return false;
+    }
+
+    const slots = [...rawSlots].sort((a, b) => a.slotId - b.slotId);
+    const activeSlotId: SaveSlotId =
+      view.activeSaveSlotId === 0 || view.activeSaveSlotId === 1 || view.activeSaveSlotId === 2
+        ? view.activeSaveSlotId
+        : (slots.find((s) => s.isActive)?.slotId ?? slots[0]!.slotId);
+    const activeSummary = slots.find((s) => s.slotId === activeSlotId) ?? slots[0]!;
+    const canCopyFromActive = !isPreview && hasCopy && activeSummary.status === 'ok';
+    const canDeleteActive =
+      !isPreview &&
+      hasDelete &&
+      activeSummary.status !== 'empty' &&
+      activeSummary.status !== 'storage_unavailable';
+
+    if (pendingSaveSlotConfirm !== null) {
+      if (isPreview) {
+        pendingSaveSlotConfirm = null;
+      } else if (pendingSaveSlotConfirm.kind === 'copy') {
+        const armedSourceSlotId = pendingSaveSlotConfirm.sourceSlotId;
+        const armedTargetSlotId = pendingSaveSlotConfirm.targetSlotId;
+        const targetSummary = slots.find((s) => s.slotId === armedTargetSlotId);
+        if (
+          !canCopyFromActive ||
+          armedSourceSlotId !== activeSlotId ||
+          targetSummary === undefined ||
+          targetSummary.slotId === activeSlotId ||
+          targetSummary.status === 'empty'
+        ) {
+          pendingSaveSlotConfirm = null;
+        }
+      } else if (!canDeleteActive || pendingSaveSlotConfirm.slotId !== activeSlotId) {
+        pendingSaveSlotConfirm = null;
+      }
+    }
+
+    const notice = view.saveSlotNotice ?? null;
+    const confirmSig =
+      pendingSaveSlotConfirm === null
+        ? ''
+        : pendingSaveSlotConfirm.kind === 'copy'
+          ? `copy:${pendingSaveSlotConfirm.sourceSlotId}:${pendingSaveSlotConfirm.targetSlotId}`
+          : `delete:${pendingSaveSlotConfirm.slotId}`;
+
+    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${hasSwitch ? '1' : '0'}${hasCopy ? '1' : '0'}${hasDelete ? '1' : '0'}${SIG_FIELD}${activeSlotId}${SIG_FIELD}${confirmSig}${SIG_FIELD}${notice?.tone ?? ''}${SIG_FIELD}${notice?.text ?? ''}`;
+    for (let i = 0; i < slots.length; i += 1) {
+      const s = slots[i]!;
+      sig +=
+        `${SIG_RECORD}${s.slotId}${SIG_FIELD}${s.isActive ? '1' : '0'}${SIG_FIELD}${s.status}` +
+        `${SIG_FIELD}${s.hasMeta ? '1' : '0'}${SIG_FIELD}${s.hasActiveRun ? '1' : '0'}` +
+        `${SIG_FIELD}${s.metaStatus}${SIG_FIELD}${s.runStatus}` +
+        `${SIG_FIELD}${s.pactedSpeciesCount}/${s.totalSpeciesCount}` +
+        `${SIG_FIELD}${s.bestFloor}:${s.runsCompleted}:${s.runsAttempted}` +
+        `${SIG_FIELD}${s.activeRunFloor ?? ''}:${s.activeRunPhase ?? ''}:${s.lastSavedAt ?? ''}`;
+    }
+
+    if (sig === lastSaveSlotsSignature) {
+      return false;
+    }
+    lastSaveSlotsSignature = sig;
+    runCleanup(saveSlotsCleanupFns);
+    clearElementChildren(saveSlotsSectionEl);
+    saveSlotsSectionEl.hidden = false;
+
+    const head = createEl('div', 'nc-basecamp-saveslots-head');
+    head.appendChild(createEl('span', 'nc-basecamp-saveslots-label', '存档槽位'));
+    saveSlotsSectionEl.appendChild(head);
+
+    const pillsRow = createEl('div', 'nc-basecamp-saveslots-pills');
+    pillsRow.setAttribute('role', 'group');
+    pillsRow.setAttribute('aria-label', '存档槽位切换');
+
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      const isActive = slot.slotId === activeSlotId;
+      const isWarn = slot.status === 'corrupted' || slot.status === 'version_mismatch';
+      const cls = [
+        'nc-btn',
+        'nc-basecamp-saveslot-btn',
+        isActive ? 'nc-basecamp-saveslot-btn--active' : '',
+        slot.status === 'empty' ? 'nc-basecamp-saveslot-btn--empty' : '',
+        isWarn ? 'nc-basecamp-saveslot-btn--warn' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const btn = createEl('button', cls);
+      btn.type = 'button';
+      btn.dataset.saveSlotAction = 'switch';
+      btn.dataset.saveSlotId = String(slot.slotId);
+      btn.setAttribute('aria-pressed', String(isActive));
+      btn.title = formatSaveSlotTooltip(slot, isActive);
+      btn.setAttribute('aria-label', btn.title);
+      btn.disabled = isPreview || !hasSwitch;
+      if (btn.disabled) {
+        btn.setAttribute('aria-disabled', 'true');
+      }
+
+      const titleSpan = createEl(
+        'span',
+        'nc-basecamp-saveslot-title',
+        isActive ? `档位 ${slot.slotId + 1} · 当前` : `档位 ${slot.slotId + 1}`,
+      );
+      const metaSpan = createEl(
+        'span',
+        'nc-basecamp-saveslot-meta nc-num',
+        formatSaveSlotMetaLabel(slot),
+      );
+      btn.appendChild(titleSpan);
+      btn.appendChild(metaSpan);
+
+      const targetId = slot.slotId;
+      const onSlotClick = (): void => {
+        if (destroyed || btn.disabled) {
+          return;
+        }
+        if (targetId === activeSlotId) {
+          if (pendingSaveSlotConfirm !== null) {
+            pendingSaveSlotConfirm = null;
+            if (currentView !== null) {
+              renderSaveSlots(currentView, currentIsPreview);
+            }
+          }
+          return;
+        }
+        pendingSaveSlotConfirm = null;
+        handlers?.onSwitchSaveSlot?.(targetId);
+      };
+      btn.addEventListener('click', onSlotClick);
+      saveSlotsCleanupFns.push(() => {
+        btn.removeEventListener('click', onSlotClick);
+      });
+      pillsRow.appendChild(btn);
+    }
+    saveSlotsSectionEl.appendChild(pillsRow);
+
+    if (hasCopy || hasDelete) {
+      const actionsRow = createEl('div', 'nc-basecamp-saveslots-actions');
+      actionsRow.setAttribute('role', 'group');
+      actionsRow.setAttribute('aria-label', '当前档位复制与清空');
+
+      if (hasCopy) {
+        for (let i = 0; i < slots.length; i += 1) {
+          const target = slots[i]!;
+          if (target.slotId === activeSlotId) {
+            continue;
+          }
+          const isOccupied = target.status !== 'empty';
+          const isArmed =
+            pendingSaveSlotConfirm !== null &&
+            pendingSaveSlotConfirm.kind === 'copy' &&
+            pendingSaveSlotConfirm.sourceSlotId === activeSlotId &&
+            pendingSaveSlotConfirm.targetSlotId === target.slotId;
+          const label = isArmed
+            ? `确认覆盖档位 ${target.slotId + 1}`
+            : `复制→档位 ${target.slotId + 1}`;
+          const cls = [
+            'nc-btn',
+            'nc-basecamp-saveslot-action',
+            isArmed ? 'nc-basecamp-saveslot-action--armed' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const copyBtn = createEl('button', cls, label);
+          copyBtn.type = 'button';
+          copyBtn.dataset.saveSlotAction = 'copy';
+          copyBtn.dataset.saveSlotId = String(activeSlotId);
+          copyBtn.dataset.saveSlotTarget = String(target.slotId);
+          if (isArmed) {
+            copyBtn.setAttribute('data-confirm-armed', 'true');
+          }
+          copyBtn.disabled = !canCopyFromActive;
+          if (copyBtn.disabled) {
+            copyBtn.setAttribute('aria-disabled', 'true');
+          }
+          copyBtn.title = !canCopyFromActive
+            ? `当前档位 ${activeSlotId + 1} 暂无可复制的有效进度`
+            : isArmed
+              ? `再次点击将用档位 ${activeSlotId + 1} 覆盖档位 ${target.slotId + 1}（按 Esc 取消）`
+              : isOccupied
+                ? `复制档位 ${activeSlotId + 1} 至档位 ${target.slotId + 1}（需二次确认覆盖）`
+                : `复制档位 ${activeSlotId + 1} 至空槽档位 ${target.slotId + 1}`;
+          copyBtn.setAttribute('aria-label', copyBtn.title);
+
+          const targetSlotId = target.slotId;
+          const onCopyClick = (): void => {
+            if (destroyed || copyBtn.disabled) {
+              return;
+            }
+            if (isOccupied) {
+              const alreadyArmed =
+                pendingSaveSlotConfirm !== null &&
+                pendingSaveSlotConfirm.kind === 'copy' &&
+                pendingSaveSlotConfirm.sourceSlotId === activeSlotId &&
+                pendingSaveSlotConfirm.targetSlotId === targetSlotId;
+              if (!alreadyArmed) {
+                pendingSaveSlotConfirm = {
+                  kind: 'copy',
+                  sourceSlotId: activeSlotId,
+                  targetSlotId,
+                };
+                if (currentView !== null) {
+                  renderSaveSlots(currentView, currentIsPreview);
+                  if (typeof saveSlotsSectionEl.querySelectorAll === 'function') {
+                    const refreshed = Array.from(
+                      saveSlotsSectionEl.querySelectorAll('button'),
+                    ) as HTMLButtonElement[];
+                    const armedBtn = refreshed.find(
+                      (b) =>
+                        b.dataset.saveSlotAction === 'copy' &&
+                        b.dataset.saveSlotTarget === String(targetSlotId),
+                    );
+                    armedBtn?.focus?.();
+                  }
+                }
+                return;
+              }
+              pendingSaveSlotConfirm = null;
+              handlers?.onCopySaveSlot?.(activeSlotId, targetSlotId, true);
+              return;
+            }
+            pendingSaveSlotConfirm = null;
+            handlers?.onCopySaveSlot?.(activeSlotId, targetSlotId, false);
+          };
+          copyBtn.addEventListener('click', onCopyClick);
+          saveSlotsCleanupFns.push(() => {
+            copyBtn.removeEventListener('click', onCopyClick);
+          });
+          actionsRow.appendChild(copyBtn);
+        }
+      }
+
+      if (hasDelete) {
+        const isDeleteArmed =
+          pendingSaveSlotConfirm !== null &&
+          pendingSaveSlotConfirm.kind === 'delete' &&
+          pendingSaveSlotConfirm.slotId === activeSlotId;
+        const delCls = [
+          'nc-btn',
+          'nc-basecamp-saveslot-action',
+          'nc-basecamp-saveslot-action--danger',
+          isDeleteArmed ? 'nc-basecamp-saveslot-action--armed' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const delBtn = createEl(
+          'button',
+          delCls,
+          isDeleteArmed ? `确认清空档位 ${activeSlotId + 1}` : `清空档位 ${activeSlotId + 1}`,
+        );
+        delBtn.type = 'button';
+        delBtn.dataset.saveSlotAction = 'delete';
+        delBtn.dataset.saveSlotId = String(activeSlotId);
+        if (isDeleteArmed) {
+          delBtn.setAttribute('data-confirm-armed', 'true');
+        }
+        delBtn.disabled = !canDeleteActive;
+        if (delBtn.disabled) {
+          delBtn.setAttribute('aria-disabled', 'true');
+        }
+        delBtn.title = !canDeleteActive
+          ? `档位 ${activeSlotId + 1} 当前为空，无需清空`
+          : isDeleteArmed
+            ? `再次点击将永久清空档位 ${activeSlotId + 1} 全部进度（按 Esc 取消）`
+            : `清空档位 ${activeSlotId + 1}（需二次点击确认）`;
+        delBtn.setAttribute('aria-label', delBtn.title);
+
+        const onDeleteClick = (): void => {
+          if (destroyed || delBtn.disabled) {
+            return;
+          }
+          const alreadyArmed =
+            pendingSaveSlotConfirm !== null &&
+            pendingSaveSlotConfirm.kind === 'delete' &&
+            pendingSaveSlotConfirm.slotId === activeSlotId;
+          if (!alreadyArmed) {
+            pendingSaveSlotConfirm = { kind: 'delete', slotId: activeSlotId };
+            if (currentView !== null) {
+              renderSaveSlots(currentView, currentIsPreview);
+              if (typeof saveSlotsSectionEl.querySelectorAll === 'function') {
+                const refreshed = Array.from(
+                  saveSlotsSectionEl.querySelectorAll('button'),
+                ) as HTMLButtonElement[];
+                const armedBtn = refreshed.find((b) => b.dataset.saveSlotAction === 'delete');
+                armedBtn?.focus?.();
+              }
+            }
+            return;
+          }
+          pendingSaveSlotConfirm = null;
+          handlers?.onDeleteSaveSlot?.(activeSlotId);
+        };
+        delBtn.addEventListener('click', onDeleteClick);
+        saveSlotsCleanupFns.push(() => {
+          delBtn.removeEventListener('click', onDeleteClick);
+        });
+        actionsRow.appendChild(delBtn);
+      }
+
+      saveSlotsSectionEl.appendChild(actionsRow);
+    }
+
+    if (notice !== null && notice.text.trim().length > 0) {
+      const noticeCls =
+        notice.tone === 'warn'
+          ? 'nc-basecamp-saveslots-notice nc-basecamp-saveslots-notice--warn'
+          : 'nc-basecamp-saveslots-notice';
+      const noticeEl = createEl('div', noticeCls, notice.text);
+      noticeEl.setAttribute('role', 'status');
+      noticeEl.setAttribute('aria-live', 'polite');
+      saveSlotsSectionEl.appendChild(noticeEl);
+    }
+
+    return true;
+  }
+
   // =========================================================================
   // Right Column: Filterable Roster Grid & Unlock Conditions
   // =========================================================================
@@ -2361,8 +2763,7 @@ export function mountBaseCampOverlay(
         return true;
       }
     }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
+    const inspectDialogList = (dialogs: ArrayLike<Element>): boolean => {
       for (let i = 0; i < dialogs.length; i += 1) {
         const dlg = dialogs[i] as HTMLElement | undefined;
         if (!dlg || dlg === shell) {
@@ -2373,6 +2774,20 @@ export function mountBaseCampOverlay(
           return true;
         }
       }
+      return false;
+    };
+    if (
+      typeof container.querySelectorAll === 'function' &&
+      inspectDialogList(container.querySelectorAll('[role="dialog"]'))
+    ) {
+      return true;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.querySelectorAll === 'function' &&
+      inspectDialogList(document.querySelectorAll('[role="dialog"]'))
+    ) {
+      return true;
     }
     return false;
   }
@@ -2464,6 +2879,21 @@ export function mountBaseCampOverlay(
       return;
     }
 
+    if (event.key === 'Escape' || event.code === 'Escape') {
+      if (pendingSaveSlotConfirm !== null) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        if (!event.repeat) {
+          pendingSaveSlotConfirm = null;
+          if (currentView !== null) {
+            renderSaveSlots(currentView, currentIsPreview);
+          }
+        }
+      }
+      return;
+    }
+
     if (event.code === 'KeyC' || event.key === 'c' || event.key === 'C') {
       if (handlers?.onOpenCodex !== undefined) {
         event.preventDefault?.();
@@ -2536,15 +2966,20 @@ export function mountBaseCampOverlay(
       lastHarvestBaseSignature = null;
       lastSquadSignature = null;
       lastLoadoutSignature = null;
+      lastSaveSlotsSignature = null;
       lastRosterSignature = null;
+      pendingSaveSlotConfirm = null;
       clearHarvestDom();
       runCleanup(squadCleanupFns);
       runCleanup(loadoutCleanupFns);
+      runCleanup(saveSlotsCleanupFns);
       clearSquadCaches();
       clearElementChildren(squadSlotsEl);
       clearLoadoutRelicRefs();
       clearElementChildren(loadoutSectionEl);
       loadoutSectionEl.hidden = true;
+      clearElementChildren(saveSlotsSectionEl);
+      saveSlotsSectionEl.hidden = true;
       clearRosterCardCache();
       clearElementChildren(rosterGridEl);
       cancelRosterScrollRaf();
@@ -2606,13 +3041,22 @@ export function mountBaseCampOverlay(
       | { readonly kind: 'starter'; readonly speciesId: string }
       | { readonly kind: 'squad'; readonly action: string; readonly speciesId: string }
       | { readonly kind: 'difficulty'; readonly difficultyId: string }
-      | { readonly kind: 'relic'; readonly relicId: string };
+      | { readonly kind: 'relic'; readonly relicId: string }
+      | { readonly kind: 'saveSlotSwitch'; readonly slotId: string }
+      | { readonly kind: 'saveSlotCopy'; readonly targetSlotId: string }
+      | { readonly kind: 'saveSlotDelete'; readonly slotId: string };
     let prevFocusKey: FocusKey | null = null;
     if (wasOpen && typeof document !== 'undefined') {
       const active = document.activeElement as HTMLElement | null;
       if (active !== null && shell.contains(active)) {
         const ds = active.dataset;
-        if (ds?.difficultyId !== undefined) {
+        if (ds?.saveSlotAction === 'switch' && ds.saveSlotId !== undefined) {
+          prevFocusKey = { kind: 'saveSlotSwitch', slotId: ds.saveSlotId };
+        } else if (ds?.saveSlotAction === 'copy' && ds.saveSlotTarget !== undefined) {
+          prevFocusKey = { kind: 'saveSlotCopy', targetSlotId: ds.saveSlotTarget };
+        } else if (ds?.saveSlotAction === 'delete' && ds.saveSlotId !== undefined) {
+          prevFocusKey = { kind: 'saveSlotDelete', slotId: ds.saveSlotId };
+        } else if (ds?.difficultyId !== undefined) {
           prevFocusKey = { kind: 'difficulty', difficultyId: ds.difficultyId };
         } else if (ds?.relicId !== undefined) {
           prevFocusKey = { kind: 'relic', relicId: ds.relicId };
@@ -2624,16 +3068,20 @@ export function mountBaseCampOverlay(
       }
     }
 
-    // Render Harvest, Squad, Loadout (Difficulty & Starting Relic), and Roster
+    // Render Harvest, Squad, Loadout (Difficulty & Starting Relic), Save Slots, and Roster
     const prevHarvestSig = lastHarvestSignature;
     renderHarvest(view.lastRun, instantReveal);
     renderSquad(view, isPreview);
     const loadoutRendered = renderLoadout(view, isPreview);
-    if (loadoutRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen) {
+    const saveSlotsRendered = renderSaveSlots(view, isPreview);
+    if (loadoutRendered || saveSlotsRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen) {
       loadoutRelicScrollHintDirty = true;
     }
     const rosterRendered = renderRoster(view, isPreview);
-    if (!rosterRendered && (loadoutRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen)) {
+    if (
+      !rosterRendered &&
+      (loadoutRendered || saveSlotsRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen)
+    ) {
       queueRosterScrollCue(true);
     }
 
@@ -2651,6 +3099,24 @@ export function mountBaseCampOverlay(
         const buttons = Array.from(shell.querySelectorAll('button')) as HTMLButtonElement[];
         const targetBtn = buttons.find((b) => {
           if (b.disabled || b.hidden) return false;
+          if (prevFocusKey.kind === 'saveSlotSwitch') {
+            return (
+              b.dataset.saveSlotAction === 'switch' &&
+              b.dataset.saveSlotId === prevFocusKey.slotId
+            );
+          }
+          if (prevFocusKey.kind === 'saveSlotCopy') {
+            return (
+              b.dataset.saveSlotAction === 'copy' &&
+              b.dataset.saveSlotTarget === prevFocusKey.targetSlotId
+            );
+          }
+          if (prevFocusKey.kind === 'saveSlotDelete') {
+            return (
+              b.dataset.saveSlotAction === 'delete' &&
+              b.dataset.saveSlotId === prevFocusKey.slotId
+            );
+          }
           if (prevFocusKey.kind === 'difficulty') {
             return b.dataset.difficultyId === prevFocusKey.difficultyId;
           }
@@ -2709,11 +3175,15 @@ export function mountBaseCampOverlay(
     runCleanup(dynamicCleanupFns);
     runCleanup(squadCleanupFns);
     runCleanup(loadoutCleanupFns);
+    runCleanup(saveSlotsCleanupFns);
+    pendingSaveSlotConfirm = null;
+    lastSaveSlotsSignature = null;
     clearHarvestDom();
     clearSquadCaches();
     clearRosterCardCache();
     clearElementChildren(squadSlotsEl);
     clearElementChildren(loadoutSectionEl);
+    clearElementChildren(saveSlotsSectionEl);
     clearElementChildren(rosterGridEl);
     backdrop.remove();
   }
