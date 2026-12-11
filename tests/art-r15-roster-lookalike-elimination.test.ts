@@ -1706,4 +1706,672 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
       expect(h.getMinSaveDepth()).toBe(0);
     }
   });
+
+  it('closes P1-3: keeps all 84 species within true 28x28 (14,14) full-stroke bounds including rim-backer across peak positive and negative breath', () => {
+    const captureFullStrokeBounds = (
+      spec: CreatureRenderSpec,
+      cx: number,
+      cy: number,
+      size: number,
+      timeSec: number,
+    ): {
+      minStrokeX: number;
+      maxStrokeX: number;
+      minStrokeY: number;
+      maxStrokeY: number;
+    } => {
+      let m: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      let lineWidth = 1;
+      let lineJoin = 'miter';
+      let miterLimit = 10;
+      const stack: Array<{ m: Matrix2D; lineWidth: number; lineJoin: string; miterLimit: number }> = [];
+      let curPoints: Array<readonly [number, number]> = [];
+      let curSegs: Array<{
+        p0: readonly [number, number];
+        t0: readonly [number, number];
+        p1: readonly [number, number];
+        t1: readonly [number, number];
+      }> = [];
+      let curClosed = false;
+      let curEllipseOnly = false;
+      let curOps = 0;
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastY = 0;
+
+      let minStrokeX = Number.POSITIVE_INFINITY;
+      let maxStrokeX = Number.NEGATIVE_INFINITY;
+      let minStrokeY = Number.POSITIVE_INFINITY;
+      let maxStrokeY = Number.NEGATIVE_INFINITY;
+
+      const toWorld = (lx: number, ly: number): readonly [number, number] => [
+        m.a * lx + m.c * ly + m.e,
+        m.b * lx + m.d * ly + m.f,
+      ];
+      const pushPt = (lx: number, ly: number): void => {
+        curPoints.push(toWorld(lx, ly));
+      };
+      const recordBounds = (padX: number, padY: number, withMiter: boolean): void => {
+        if (curEllipseOnly) return;
+        for (const [px, py] of curPoints) {
+          if (px - padX < minStrokeX) minStrokeX = px - padX;
+          if (px + padX > maxStrokeX) maxStrokeX = px + padX;
+          if (py - padY < minStrokeY) minStrokeY = py - padY;
+          if (py + padY > maxStrokeY) maxStrokeY = py + padY;
+        }
+        if (withMiter && lineJoin === 'miter' && curSegs.length >= 2) {
+          const n = curSegs.length;
+          for (let i = 0; i < n; i += 1) {
+            if (!curClosed && i === n - 1) continue;
+            const segA = curSegs[i]!;
+            const segB = curSegs[(i + 1) % n]!;
+            const curr = segA.p1;
+            // Incoming vector points back along segA from curr; outgoing points forward along segB from curr
+            const v1x = segA.t1[0] - curr[0];
+            const v1y = segA.t1[1] - curr[1];
+            const v2x = segB.t0[0] - curr[0];
+            const v2y = segB.t0[1] - curr[1];
+            const l1 = Math.hypot(v1x, v1y);
+            const l2 = Math.hypot(v2x, v2y);
+            if (l1 <= 1e-4 || l2 <= 1e-4) continue;
+            const u1x = v1x / l1;
+            const u1y = v1y / l1;
+            const u2x = v2x / l2;
+            const u2y = v2y / l2;
+            const dot = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
+            const sinHalf = Math.sqrt(Math.max(1e-6, (1 - dot) * 0.5));
+            const miterRatio = 1 / sinHalf;
+            if (miterRatio <= miterLimit) {
+              const bx = -(u1x + u2x);
+              const by = -(u1y + u2y);
+              const bl = Math.hypot(bx, by);
+              if (bl > 1e-4) {
+                const spikeX = curr[0] + (bx / bl) * padX * miterRatio;
+                const spikeY = curr[1] + (by / bl) * padY * miterRatio;
+                if (spikeX < minStrokeX) minStrokeX = spikeX;
+                if (spikeX > maxStrokeX) maxStrokeX = spikeX;
+                if (spikeY < minStrokeY) minStrokeY = spikeY;
+                if (spikeY > maxStrokeY) maxStrokeY = spikeY;
+              }
+            }
+          }
+        }
+      };
+
+      const noop = (): void => {};
+      const ctx = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        lineCap: 'butt',
+        get lineWidth(): number {
+          return lineWidth;
+        },
+        set lineWidth(v: number) {
+          lineWidth = v;
+        },
+        get lineJoin(): string {
+          return lineJoin;
+        },
+        set lineJoin(v: string) {
+          lineJoin = v;
+        },
+        get miterLimit(): number {
+          return miterLimit;
+        },
+        set miterLimit(v: number) {
+          miterLimit = v;
+        },
+        save(): void {
+          stack.push({ m: { ...m }, lineWidth, lineJoin, miterLimit });
+        },
+        restore(): void {
+          const prev = stack.pop();
+          if (prev) {
+            m = prev.m;
+            lineWidth = prev.lineWidth;
+            lineJoin = prev.lineJoin;
+            miterLimit = prev.miterLimit;
+          }
+        },
+        translate(tx: number, ty: number): void {
+          m = {
+            a: m.a,
+            b: m.b,
+            c: m.c,
+            d: m.d,
+            e: m.a * tx + m.c * ty + m.e,
+            f: m.b * tx + m.d * ty + m.f,
+          };
+        },
+        scale(sx: number, sy: number): void {
+          m = { a: m.a * sx, b: m.b * sx, c: m.c * sy, d: m.d * sy, e: m.e, f: m.f };
+        },
+        rotate(rad: number): void {
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          m = {
+            a: m.a * cos + m.c * sin,
+            b: m.b * cos + m.d * sin,
+            c: -m.a * sin + m.c * cos,
+            d: -m.b * sin + m.d * cos,
+            e: m.e,
+            f: m.f,
+          };
+        },
+        setLineDash: noop,
+        beginPath(): void {
+          curPoints = [];
+          curSegs = [];
+          curClosed = false;
+          curEllipseOnly = false;
+          curOps = 0;
+        },
+        closePath(): void {
+          if (Math.hypot(lastX - startX, lastY - startY) > 1e-4) {
+            const p0 = toWorld(lastX, lastY);
+            const p1 = toWorld(startX, startY);
+            curSegs.push({ p0, t0: p1, p1, t1: p0 });
+          }
+          curClosed = true;
+        },
+        moveTo(x: number, y: number): void {
+          curOps += 1;
+          startX = x;
+          startY = y;
+          lastX = x;
+          lastY = y;
+          pushPt(x, y);
+        },
+        lineTo(x: number, y: number): void {
+          curOps += 1;
+          const p0 = toWorld(lastX, lastY);
+          const p1 = toWorld(x, y);
+          if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-4) {
+            curSegs.push({ p0, t0: p1, p1, t1: p0 });
+          }
+          lastX = x;
+          lastY = y;
+          pushPt(x, y);
+        },
+        quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+          curOps += 2;
+          const x0 = lastX;
+          const y0 = lastY;
+          const p0 = toWorld(x0, y0);
+          const cp = toWorld(cpx, cpy);
+          const p1 = toWorld(x, y);
+          curSegs.push({ p0, t0: cp, p1, t1: cp });
+          const ts = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1];
+          const denomX = x0 - 2 * cpx + x;
+          if (Math.abs(denomX) > 1e-6) {
+            const tx = (x0 - cpx) / denomX;
+            if (tx > 0 && tx < 1) ts.push(tx);
+          }
+          const denomY = y0 - 2 * cpy + y;
+          if (Math.abs(denomY) > 1e-6) {
+            const ty = (y0 - cpy) / denomY;
+            if (ty > 0 && ty < 1) ts.push(ty);
+          }
+          for (const t of ts) {
+            const mt = 1 - t;
+            pushPt(
+              mt * mt * x0 + 2 * mt * t * cpx + t * t * x,
+              mt * mt * y0 + 2 * mt * t * cpy + t * t * y,
+            );
+          }
+          lastX = x;
+          lastY = y;
+        },
+        bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void {
+          curOps += 3;
+          const x0 = lastX;
+          const y0 = lastY;
+          const p0 = toWorld(x0, y0);
+          const cp1 = toWorld(cp1x, cp1y);
+          const cp2 = toWorld(cp2x, cp2y);
+          const p1 = toWorld(x, y);
+          curSegs.push({ p0, t0: cp1, p1, t1: cp2 });
+          for (let i = 1; i <= 16; i += 1) {
+            const t = i / 16;
+            const mt = 1 - t;
+            pushPt(
+              mt * mt * mt * x0 + 3 * mt * mt * t * cp1x + 3 * mt * t * t * cp2x + t * t * t * x,
+              mt * mt * mt * y0 + 3 * mt * mt * t * cp1y + 3 * mt * t * t * cp2y + t * t * t * y,
+            );
+          }
+          lastX = x;
+          lastY = y;
+        },
+        arc(x: number, y: number, r: number, sa: number, ea: number, ccw = false): void {
+          curOps += 1;
+          const sweep = ccw ? sa - ea : ea - sa;
+          const eff = Math.abs(sweep) < 1e-6 ? Math.PI * 2 : sweep;
+          for (let i = 0; i <= 32; i += 1) {
+            const ang = ccw ? sa - (eff * i) / 32 : sa + (eff * i) / 32;
+            pushPt(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
+          }
+          lastX = x + Math.cos(ea) * r;
+          lastY = y + Math.sin(ea) * r;
+        },
+        ellipse(): void {
+          if (curOps === 0) curEllipseOnly = true;
+          curOps += 1;
+        },
+        fill(): void {
+          recordBounds(0, 0, false);
+        },
+        stroke(): void {
+          const sx = Math.hypot(m.a, m.b);
+          const sy = Math.hypot(m.c, m.d);
+          recordBounds(lineWidth * Math.max(0.001, sx) * 0.5, lineWidth * Math.max(0.001, sy) * 0.5, true);
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ ...m }),
+      } as unknown as CanvasRenderingContext2D;
+
+      drawCreature(ctx, spec, cx, cy, size, timeSec);
+      return { minStrokeX, maxStrokeX, minStrokeY, maxStrokeY };
+    };
+
+    const failures: string[] = [];
+    for (const sp of CONTENT_PACK.species) {
+      const phase = createVisualRng(hashVisualSeed(sp.id))() * Math.PI * 2;
+      const tPos = ((((Math.PI * 0.5 - phase) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / 2.1;
+      const tNeg = ((((Math.PI * 1.5 - phase) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / 2.1;
+      const spec: CreatureRenderSpec = { speciesId: sp.id, clan: sp.clan, element: sp.element };
+      for (const [label, t] of [
+        ['t=0', 0],
+        ['breath+1', tPos],
+        ['breath-1', tNeg],
+      ] as const) {
+        const b = captureFullStrokeBounds(spec, 14, 14, 28, t);
+        if (b.maxStrokeY > 26.8) {
+          failures.push(`${sp.id} (${sp.clan}) @ ${label}: maxStrokeY=${b.maxStrokeY.toFixed(3)} > 26.8`);
+        }
+        if (b.minStrokeY < 0.5) {
+          failures.push(`${sp.id} (${sp.clan}) @ ${label}: minStrokeY=${b.minStrokeY.toFixed(3)} < 0.5`);
+        }
+        if (b.minStrokeX < 0.2) {
+          failures.push(`${sp.id} (${sp.clan}) @ ${label}: minStrokeX=${b.minStrokeX.toFixed(3)} < 0.2`);
+        }
+        if (b.maxStrokeX > 27.8) {
+          failures.push(`${sp.id} (${sp.clan}) @ ${label}: maxStrokeX=${b.maxStrokeX.toFixed(3)} > 27.8`);
+        }
+      }
+    }
+
+    expect(failures).toEqual([]);
+  });
+
+  it('closes P2-1: seats circular ringForm===3 Echo crowns cleanly on -outerR without burying (echo_cymbal/echo_string) or detaching (echo_ocarina)', () => {
+    const measureRingForm3CrownSeat = (
+      spec: CreatureRenderSpec,
+      size: number,
+    ): {
+      crownBaseY: number;
+      crownTopY: number;
+      ringTopCenterY: number;
+      ringTopOuterEdgeY: number;
+      outerTotalWidthWorld: number;
+    } => {
+      let m: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      let lineWidth = 1;
+      let fillStyle: unknown = PALETTE.inkDeep;
+      let strokeStyle: unknown = PALETTE.inkDeep;
+      const stack: Array<{ m: Matrix2D; lineWidth: number; fillStyle: unknown; strokeStyle: unknown }> = [];
+      let curPoints: Array<readonly [number, number]> = [];
+      let curArc: { x: number; y: number; r: number; sa: number; ea: number } | null = null;
+
+      let crownBaseY = Number.NEGATIVE_INFINITY;
+      let crownTopY = Number.POSITIVE_INFINITY;
+      let sawMainRing = false;
+      let ringTopCenterY = Number.NaN;
+      let ringTopOuterEdgeY = Number.NaN;
+      let outerTotalWidthWorld = Number.NaN;
+
+      const toWorld = (lx: number, ly: number): readonly [number, number] => [
+        m.a * lx + m.c * ly + m.e,
+        m.b * lx + m.d * ly + m.f,
+      ];
+      const noop = (): void => {};
+      const ctx = {
+        get fillStyle(): unknown {
+          return fillStyle;
+        },
+        set fillStyle(v: unknown) {
+          fillStyle = v;
+        },
+        get strokeStyle(): unknown {
+          return strokeStyle;
+        },
+        set strokeStyle(v: unknown) {
+          strokeStyle = v;
+        },
+        get lineWidth(): number {
+          return lineWidth;
+        },
+        set lineWidth(v: number) {
+          lineWidth = v;
+        },
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save(): void {
+          stack.push({ m: { ...m }, lineWidth, fillStyle, strokeStyle });
+        },
+        restore(): void {
+          const prev = stack.pop();
+          if (prev) {
+            m = prev.m;
+            lineWidth = prev.lineWidth;
+            fillStyle = prev.fillStyle;
+            strokeStyle = prev.strokeStyle;
+          }
+        },
+        translate(tx: number, ty: number): void {
+          m = {
+            a: m.a,
+            b: m.b,
+            c: m.c,
+            d: m.d,
+            e: m.a * tx + m.c * ty + m.e,
+            f: m.b * tx + m.d * ty + m.f,
+          };
+        },
+        scale(sx: number, sy: number): void {
+          m = { a: m.a * sx, b: m.b * sx, c: m.c * sy, d: m.d * sy, e: m.e, f: m.f };
+        },
+        rotate(rad: number): void {
+          const cos = Math.cos(rad);
+          const sin = Math.sin(rad);
+          m = {
+            a: m.a * cos + m.c * sin,
+            b: m.b * cos + m.d * sin,
+            c: -m.a * sin + m.c * cos,
+            d: -m.b * sin + m.d * cos,
+            e: m.e,
+            f: m.f,
+          };
+        },
+        setLineDash: noop,
+        beginPath(): void {
+          curPoints = [];
+          curArc = null;
+        },
+        closePath: noop,
+        moveTo(x: number, y: number): void {
+          curPoints.push(toWorld(x, y));
+        },
+        lineTo(x: number, y: number): void {
+          curPoints.push(toWorld(x, y));
+        },
+        quadraticCurveTo(_cpx: number, _cpy: number, x: number, y: number): void {
+          curPoints.push(toWorld(x, y));
+        },
+        bezierCurveTo(_c1x: number, _c1y: number, _c2x: number, _c2y: number, x: number, y: number): void {
+          curPoints.push(toWorld(x, y));
+        },
+        arc(x: number, y: number, r: number, sa: number, ea: number): void {
+          curArc = { x, y, r, sa, ea };
+        },
+        ellipse: noop,
+        fill(): void {
+          // Crown polygon fills occur with fillStyle === PALETTE.inkMid BEFORE the main outer ring is stroked.
+          if (!sawMainRing && fillStyle === PALETTE.inkMid && curPoints.length > 0) {
+            for (const [, py] of curPoints) {
+              if (py > crownBaseY) crownBaseY = py;
+              if (py < crownTopY) crownTopY = py;
+            }
+          }
+        },
+        stroke(): void {
+          // Main circular outer ring halo stroke (RGBA_CLAN_ECHO_86 / 92) has curArc at (0,0) with full break arc after crown.
+          if (
+            !sawMainRing &&
+            curArc !== null &&
+            curArc.x === 0 &&
+            curArc.y === 0 &&
+            typeof strokeStyle === 'string' &&
+            strokeStyle.startsWith('rgba(') &&
+            (strokeStyle.endsWith('0.860)') ||
+              strokeStyle.endsWith('0.86)') ||
+              strokeStyle.endsWith('0.920)') ||
+              strokeStyle.endsWith('0.92)'))
+          ) {
+            const sy = Math.hypot(m.c, m.d);
+            const [, ringCy] = toWorld(0, 0);
+            const outerRWorld = curArc.r * sy;
+            outerTotalWidthWorld = lineWidth * sy;
+            ringTopCenterY = ringCy - outerRWorld;
+            ringTopOuterEdgeY = ringTopCenterY - outerTotalWidthWorld * 0.5;
+            sawMainRing = true;
+          }
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ ...m }),
+      } as unknown as CanvasRenderingContext2D;
+
+      drawCreature(ctx, spec, size * 0.5, size * 0.5, size, 0);
+      return { crownBaseY, crownTopY, ringTopCenterY, ringTopOuterEdgeY, outerTotalWidthWorld };
+    };
+
+    const ring3Cases: readonly CreatureRenderSpec[] = [
+      { speciesId: 'echo_cymbal', clan: 'echo', element: 'metal' },
+      { speciesId: 'echo_string', clan: 'echo', element: 'fire' },
+      { speciesId: 'echo_ocarina', clan: 'echo', element: 'earth' },
+      { speciesId: 'echo_sheng', clan: 'echo', element: 'wood' },
+    ];
+
+    for (const spec of ring3Cases) {
+      for (const size of [96, 28] as const) {
+        const seat = measureRingForm3CrownSeat(spec, size);
+        expect(Number.isFinite(seat.ringTopCenterY), `${spec.speciesId}@${size}px must capture outer ring`).toBe(true);
+        expect(Number.isFinite(seat.crownBaseY), `${spec.speciesId}@${size}px must capture crown`).toBe(true);
+        // 1) Crown must attach cleanly into the outer ring rim (NOT float detached above ringTopOuterEdgeY)
+        expect(
+          seat.crownBaseY,
+          `${spec.speciesId}@${size}px crown detached above outer ring edge`,
+        ).toBeGreaterThanOrEqual(seat.ringTopOuterEdgeY);
+        // 2) Crown must sit clearly above -outerR near the top rim (NOT buried 40-50% behind the ring)
+        expect(
+          seat.crownBaseY,
+          `${spec.speciesId}@${size}px crown buried behind outer ring`,
+        ).toBeLessThanOrEqual(seat.ringTopOuterEdgeY + seat.outerTotalWidthWorld * 0.2);
+        expect(
+          seat.crownBaseY,
+          `${spec.speciesId}@${size}px crown base must sit clearly above -outerR`,
+        ).toBeLessThan(seat.ringTopCenterY - seat.outerTotalWidthWorld * 0.3);
+      }
+    }
+  });
+
+  it('closes P1-4: degrades cleanly with 0 throws, saveDepth===0, and restored globalAlpha on hostile lineCap/lineJoin/miterLimit getters and setters', () => {
+    const makeHostileStrokePropCtx = (
+      prop: 'lineCap' | 'lineJoin' | 'miterLimit',
+      mode: 'get' | 'set' | 'both',
+      initialAlpha = 0.8,
+    ): {
+      ctx: CanvasRenderingContext2D;
+      getSaveDepth: () => number;
+      getMinSaveDepth: () => number;
+      getPaints: () => number;
+      getGlobalAlpha: () => number;
+      getPaintAlphas: () => readonly number[];
+    } => {
+      let saveDepth = 0;
+      let minSaveDepth = 0;
+      let paints = 0;
+      let globalAlpha = initialAlpha;
+      const paintAlphas: number[] = [];
+      let lineCap = 'butt';
+      let lineJoin = 'miter';
+      let miterLimit = 10;
+      const alphaStack: number[] = [];
+      const noop = (): void => {};
+
+      const raw: Record<string, unknown> = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        globalCompositeOperation: 'source-over',
+        get globalAlpha(): number {
+          return globalAlpha;
+        },
+        set globalAlpha(v: number) {
+          globalAlpha = v;
+        },
+        get lineCap(): string {
+          return lineCap;
+        },
+        set lineCap(v: string) {
+          lineCap = v;
+        },
+        get lineJoin(): string {
+          return lineJoin;
+        },
+        set lineJoin(v: string) {
+          lineJoin = v;
+        },
+        get miterLimit(): number {
+          return miterLimit;
+        },
+        set miterLimit(v: number) {
+          miterLimit = v;
+        },
+        save(): void {
+          saveDepth += 1;
+          alphaStack.push(globalAlpha);
+        },
+        restore(): void {
+          saveDepth -= 1;
+          if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+          const prev = alphaStack.pop();
+          if (prev !== undefined) globalAlpha = prev;
+        },
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        fill(): void {
+          paints += 1;
+          paintAlphas.push(globalAlpha);
+        },
+        stroke(): void {
+          paints += 1;
+          paintAlphas.push(globalAlpha);
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      };
+
+      const defaultValue = prop === 'lineCap' ? 'butt' : prop === 'lineJoin' ? 'miter' : 10;
+      Object.defineProperty(raw, prop, {
+        configurable: true,
+        enumerable: true,
+        get(): unknown {
+          if (mode === 'get' || mode === 'both') {
+            throw new Error(`hostile getter on ctx.${prop}`);
+          }
+          return defaultValue;
+        },
+        set(): void {
+          if (mode === 'set' || mode === 'both') {
+            throw new Error(`hostile setter on ctx.${prop}`);
+          }
+        },
+      });
+
+      return {
+        ctx: raw as unknown as CanvasRenderingContext2D,
+        getSaveDepth: () => saveDepth,
+        getMinSaveDepth: () => minSaveDepth,
+        getPaints: () => paints,
+        getGlobalAlpha: () => globalAlpha,
+        getPaintAlphas: () => paintAlphas,
+      };
+    };
+
+    // Find a real echo species with flankVariant === 0 so drawEchoWaveArc runs with alphaScale = 0.76 < 1
+    const echoFlank0 = CONTENT_PACK.species.find((sp) => {
+      if (sp.clan !== 'echo') return false;
+      const archRng = createVisualRng(hashVisualSeed(`${sp.id}:arch`));
+      archRng();
+      archRng();
+      const flank = Math.floor(archRng() * 4) % 4;
+      return flank === 0 && !['echo_cresset', 'echo_conch', 'echo_anvil', 'echo_ocarina', 'echo_torch', 'echo_string', 'echo_cymbal', 'echo_xiao', 'echo_zither', 'echo_drum', 'echo_vessel'].includes(sp.id);
+    });
+    expect(echoFlank0).toBeDefined();
+
+    const targetSpecs: readonly CreatureRenderSpec[] = [
+      { speciesId: echoFlank0!.id, clan: 'echo', element: echoFlank0!.element },
+      { speciesId: 'echo_cymbal', clan: 'echo', element: 'metal' },
+      { speciesId: 'ember_candle', clan: 'ember', element: 'fire' },
+      { speciesId: 'corrode_ash', clan: 'corrode', element: 'fire' },
+      { speciesId: 'seal_gouge', clan: 'seal', element: 'metal' },
+    ];
+
+    for (const prop of ['lineCap', 'lineJoin', 'miterLimit'] as const) {
+      for (const mode of ['get', 'set', 'both'] as const) {
+        for (const base of targetSpecs) {
+          for (const variant of [
+            base,
+            { ...base, undiscovered: true },
+            { ...base, isBoss: true },
+          ] as const) {
+            for (const size of [28, 64, 96] as const) {
+              const h = makeHostileStrokePropCtx(prop, mode, 0.8);
+              expect(
+                () => drawCreature(h.ctx, variant, size * 0.5, size * 0.5, size, 0.5),
+                `${base.speciesId}@${size}px undisc=${Boolean(variant.undiscovered)} boss=${Boolean(variant.isBoss)} hostile ${mode} on ctx.${prop}`,
+              ).not.toThrow();
+              expect(h.getSaveDepth()).toBe(0);
+              expect(h.getMinSaveDepth()).toBe(0);
+              expect(h.getPaints()).toBeGreaterThan(0);
+              expect(h.getGlobalAlpha()).toBeCloseTo(0.8, 6);
+            }
+          }
+        }
+      }
+    }
+
+    // Specifically verify drawEchoWaveArc restores globalAlpha BEFORE subsequent runes when ctx.lineCap setter throws:
+    // drawEchoWaveArc(0.76) -> restores 0.8 -> primary floating rune paints at 0.8 * 0.92 = 0.736 -> secondary rune paints at 0.8 * 0.85 = 0.68 (NOT leaked 0.8 * 0.76 * 0.92 / 0.85).
+    const echoAlphaCheck = makeHostileStrokePropCtx('lineCap', 'set', 0.8);
+    expect(() =>
+      drawCreature(
+        echoAlphaCheck.ctx,
+        { speciesId: echoFlank0!.id, clan: 'echo', element: echoFlank0!.element },
+        48,
+        48,
+        96,
+        0.5,
+      ),
+    ).not.toThrow();
+    expect(echoAlphaCheck.getSaveDepth()).toBe(0);
+    expect(echoAlphaCheck.getGlobalAlpha()).toBeCloseTo(0.8, 6);
+    const alphas = echoAlphaCheck.getPaintAlphas();
+    const waveAlphaIdx = alphas.findIndex((a) => Math.abs(a - 0.8 * 0.76) < 1e-6);
+    expect(waveAlphaIdx).toBeGreaterThan(-1);
+    // Primary floating rune right after the 0.76 wave arcs must see restored 0.8 * 0.92 = 0.736 alpha
+    expect(alphas.slice(waveAlphaIdx + 1).some((a) => Math.abs(a - 0.8 * 0.92) < 1e-6)).toBe(true);
+    // Secondary floating rune at the very end must see 0.8 * 0.85 = 0.68 (proving zero 0.76 leak)
+    expect(alphas[alphas.length - 1]).toBeCloseTo(0.8 * 0.85, 6);
+  });
 });

@@ -117,8 +117,8 @@ const MAX_SPECIES_GENOME_CACHE = 512;
 /**
  * Deterministic silhouette disambiguation overrides for same-clan species pairs whose
  * raw FNV-1a hashes collided onto the same macro bodyForm/crownStyle archetypes:
- * - ember_shrine (龛烬兽) vs ember_candle (烛烬兽): broad architectural shrine-eaves + stepped
- *   altar plinth vs tall slender taper-candle spire on footed chalice.
+ * - ember_shrine (龛烬兽) vs ember_candle (烛烬兽): broad architectural shrine-eaves + bronze
+ *   shrine brazier with chained pendants vs tall slender taper-candle spire on footed chalice.
  * - echo_cresset (燎鸣兽) vs echo_flint (燧鸣兽): wide split-crescent winged gong + horned crown +
  *   chime pendants vs tall vertical temple-bell arch + hanging clapper.
  * - ember_hearth (灶烬兽) & ember_mound (墩烬兽) vs ember_kiln (窑烬兽): broad clay cooking-hearth
@@ -143,7 +143,7 @@ const MAX_SPECIES_GENOME_CACHE = 512;
  * - echo_torch (炬鸣兽) & echo_string (弦鸣兽) vs echo_cresset (燎鸣兽): compact winged fire-torch
  *   with pagoda cap & spark-studs and compact finial-crowned harp-ring with lute bridge arcs.
  * - echo_cymbal (钹鸣兽) vs echo_cresset (燎鸣兽) & Metal-Echo siblings: compact circular bronze
- *   cymbal ring with sweeping horns & lute arcs, eliminating cross-element echo_cresset overlap.
+ *   cymbal ring with stepped eaves cap & lute arcs, eliminating cross-element echo_cresset overlap.
  * - Stage 7 R16B residual twin/triplet eliminations across all 4 clans:
  *   - seal_vermilion (朱印兽): tall sleek horned cinnabar stele with curved guard slips, separating
  *     the Fire-Seal triplet from stepped seal_lacquer & compact twin-scroll seal_wax while clearing
@@ -163,9 +163,9 @@ const MAX_SPECIES_GENOME_CACHE = 512;
 const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGenome>>> = {
   ember_shrine: {
     bodyForm: 0,
-    coreStyle: 3,
+    coreStyle: 0,
     crownStyle: 2,
-    flankVariant: 2,
+    flankVariant: 3,
     aspectX: 1.08,
     aspectY: 0.91,
   },
@@ -190,7 +190,7 @@ const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGen
     coreStyle: 2,
     crownStyle: 0,
     flankVariant: 0,
-    aspectX: 0.95,
+    aspectX: 1.04,
     aspectY: 0.91,
   },
   ember_mound: {
@@ -284,7 +284,7 @@ const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGen
   echo_cymbal: {
     bodyForm: 3,
     coreStyle: 0,
-    crownStyle: 0,
+    crownStyle: 2,
     flankVariant: 3,
     aspectX: 0.91,
     aspectY: 0.91,
@@ -957,6 +957,57 @@ function safeSetGlobalAlpha(ctx: CanvasRenderingContext2D, value: number): void 
   }
 }
 
+function safeReadLineCap(ctx: CanvasRenderingContext2D): CanvasLineCap | null {
+  try {
+    const cur = ctx.lineCap;
+    return typeof cur === 'string' ? (cur as CanvasLineCap) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetLineCap(ctx: CanvasRenderingContext2D, value: CanvasLineCap): void {
+  try {
+    ctx.lineCap = value;
+  } catch {
+    // Degrade cleanly on read-only or throwing Canvas2D mocks.
+  }
+}
+
+function safeReadLineJoin(ctx: CanvasRenderingContext2D): CanvasLineJoin | null {
+  try {
+    const cur = ctx.lineJoin;
+    return typeof cur === 'string' ? (cur as CanvasLineJoin) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetLineJoin(ctx: CanvasRenderingContext2D, value: CanvasLineJoin): void {
+  try {
+    ctx.lineJoin = value;
+  } catch {
+    // Degrade cleanly on read-only or throwing Canvas2D mocks.
+  }
+}
+
+function safeReadMiterLimit(ctx: CanvasRenderingContext2D): number | null {
+  try {
+    const cur = ctx.miterLimit;
+    return typeof cur === 'number' && Number.isFinite(cur) ? cur : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSetMiterLimit(ctx: CanvasRenderingContext2D, value: number): void {
+  try {
+    ctx.miterLimit = value;
+  } catch {
+    // Degrade cleanly on read-only or throwing Canvas2D mocks.
+  }
+}
+
 function safeMultiplyGlobalAlpha(ctx: CanvasRenderingContext2D, factor: number): void {
   const clamped = Number.isFinite(factor) ? Math.max(0, Math.min(1, factor)) : 1;
   if (clamped >= 1) {
@@ -1062,31 +1113,103 @@ function strokeSilhouetteRimBacker(
   if (m.isLarge || m.undiscovered) {
     return;
   }
-  const prevLineJoin = ctx.lineJoin;
-  const prevMiterLimit = ctx.miterLimit;
-  ctx.strokeStyle = m.isTiny ? CLAN_RIM_BACKER_TINY_RGBA[m.clan] : CLAN_RIM_BACKER_MED_RGBA[m.clan];
-  ctx.lineWidth = m.rimWidth + (m.isTiny ? 2.4 : 2.2);
-  ctx.lineJoin = lineJoin;
-  if (lineJoin === 'miter') {
-    ctx.miterLimit = miterLimit;
+  const prevLineJoin = safeReadLineJoin(ctx);
+  const prevMiterLimit = lineJoin === 'miter' ? safeReadMiterLimit(ctx) : null;
+  let prevStrokeStyle: string | CanvasGradient | CanvasPattern | undefined;
+  let hasPrevStrokeStyle = false;
+  try {
+    prevStrokeStyle = ctx.strokeStyle;
+    hasPrevStrokeStyle = true;
+  } catch {
+    hasPrevStrokeStyle = false;
   }
-  ctx.stroke();
-  ctx.lineJoin = prevLineJoin;
-  if (lineJoin === 'miter') {
-    ctx.miterLimit = prevMiterLimit;
+  let prevLineWidth: number | null = null;
+  try {
+    const curW = ctx.lineWidth;
+    if (typeof curW === 'number' && Number.isFinite(curW) && curW > 0) {
+      prevLineWidth = curW;
+    }
+  } catch {
+    prevLineWidth = null;
+  }
+  try {
+    ctx.strokeStyle = m.isTiny ? CLAN_RIM_BACKER_TINY_RGBA[m.clan] : CLAN_RIM_BACKER_MED_RGBA[m.clan];
+    ctx.lineWidth = m.rimWidth + (m.isTiny ? 2.4 : 2.2);
+    safeSetLineJoin(ctx, lineJoin);
+    if (lineJoin === 'miter') {
+      safeSetMiterLimit(ctx, miterLimit);
+    }
+    ctx.stroke();
+  } finally {
+    if (prevLineJoin !== null) {
+      safeSetLineJoin(ctx, prevLineJoin);
+    }
+    if (prevMiterLimit !== null) {
+      safeSetMiterLimit(ctx, prevMiterLimit);
+    }
+    if (prevLineWidth !== null) {
+      try {
+        ctx.lineWidth = prevLineWidth;
+      } catch {
+        // Degrade cleanly on read-only or throwing Canvas2D mocks.
+      }
+    }
+    if (hasPrevStrokeStyle && prevStrokeStyle !== undefined && prevStrokeStyle !== '') {
+      try {
+        ctx.strokeStyle = prevStrokeStyle;
+      } catch {
+        // Degrade cleanly on read-only or throwing Canvas2D mocks.
+      }
+    }
   }
 }
 
 function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
-  const prevLineJoin = ctx.lineJoin;
+  const prevLineJoin = safeReadLineJoin(ctx);
+  let prevStrokeStyle: string | CanvasGradient | CanvasPattern | undefined;
+  let hasPrevStrokeStyle = false;
+  try {
+    prevStrokeStyle = ctx.strokeStyle;
+    hasPrevStrokeStyle = true;
+  } catch {
+    hasPrevStrokeStyle = false;
+  }
+  let prevLineWidth: number | null = null;
+  try {
+    const curW = ctx.lineWidth;
+    if (typeof curW === 'number' && Number.isFinite(curW) && curW > 0) {
+      prevLineWidth = curW;
+    }
+  } catch {
+    prevLineWidth = null;
+  }
   safeSetLineDash(ctx, DASH_EMPTY);
-  ctx.strokeStyle = PALETTE.borderStrong;
-  ctx.lineWidth = m.isTiny ? Math.max(1.5, m.rimWidth * 0.92) : Math.max(1.4, m.rimWidth * 0.92);
-  ctx.lineJoin = 'round';
-  ctx.stroke();
-  ctx.lineJoin = prevLineJoin;
+  try {
+    ctx.strokeStyle = PALETTE.borderStrong;
+    ctx.lineWidth = m.isTiny ? Math.max(1.5, m.rimWidth * 0.92) : Math.max(1.4, m.rimWidth * 0.92);
+    safeSetLineJoin(ctx, 'round');
+    ctx.stroke();
+  } finally {
+    if (prevLineJoin !== null) {
+      safeSetLineJoin(ctx, prevLineJoin);
+    }
+    if (prevLineWidth !== null) {
+      try {
+        ctx.lineWidth = prevLineWidth;
+      } catch {
+        // Degrade cleanly on read-only or throwing Canvas2D mocks.
+      }
+    }
+    if (hasPrevStrokeStyle && prevStrokeStyle !== undefined && prevStrokeStyle !== '') {
+      try {
+        ctx.strokeStyle = prevStrokeStyle;
+      } catch {
+        // Degrade cleanly on read-only or throwing Canvas2D mocks.
+      }
+    }
+  }
 }
 
 function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
@@ -1253,7 +1376,7 @@ function drawCompactCoreEmblem(
       ctx.lineTo(cx + s * 0.74, cy);
       ctx.strokeStyle = elementColor;
       ctx.lineWidth = Math.max(1.0, m.fineStroke * 0.88);
-      ctx.lineCap = 'round';
+      safeSetLineCap(ctx, 'round');
       ctx.stroke();
     } else if (style === 2) {
       // Twin vertically stacked focal mineral beads
@@ -1280,8 +1403,8 @@ function drawCompactCoreEmblem(
       ctx.lineTo(cx + s * 0.54, cy - s * 0.52);
       ctx.strokeStyle = elementColor;
       ctx.lineWidth = Math.max(1.05, m.fineStroke * 0.9);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
+      safeSetLineCap(ctx, 'round');
+      safeSetLineJoin(ctx, 'round');
       ctx.stroke();
     }
   } finally {
@@ -1440,7 +1563,7 @@ function finishCrownShape(
   ctx.fill();
   ctx.strokeStyle = accentColor;
   ctx.lineWidth = Math.max(1.2, m.isTiny ? m.rimWidth * 0.8 : m.fineStroke * 1.15);
-  ctx.lineJoin = 'round';
+  safeSetLineJoin(ctx, 'round');
   ctx.stroke();
 }
 
@@ -1467,7 +1590,7 @@ function strokeCrownAccentArc(
     ctx.strokeStyle = accentColor;
     ctx.lineWidth = Math.max(1.35, m.isTiny ? m.rimWidth * 0.78 : m.fineStroke * 1.25);
   }
-  ctx.lineCap = 'round';
+  safeSetLineCap(ctx, 'round');
   ctx.stroke();
 }
 
@@ -1481,9 +1604,9 @@ function drawCrownMod(
   m: RenderMetrics,
   pass: RenderPass,
 ): void {
-  const prevLineJoin = ctx.lineJoin;
+  const prevLineJoin = safeReadLineJoin(ctx);
   const touchesCap = style === 1 || style === 3;
-  const prevLineCap = touchesCap ? ctx.lineCap : 'butt';
+  const prevLineCap = touchesCap ? safeReadLineCap(ctx) : null;
   ctx.translate(cx, baseY);
   try {
     if (style === 0) {
@@ -1546,9 +1669,11 @@ function drawCrownMod(
     }
   } finally {
     ctx.translate(-cx, -baseY);
-    ctx.lineJoin = prevLineJoin;
-    if (touchesCap) {
-      ctx.lineCap = prevLineCap;
+    if (prevLineJoin !== null) {
+      safeSetLineJoin(ctx, prevLineJoin);
+    }
+    if (prevLineCap !== null) {
+      safeSetLineCap(ctx, prevLineCap);
     }
   }
 }
@@ -1592,8 +1717,8 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   const rInner = m.r * (m.isTiny ? 0.88 : 0.86);
   const archHalfSpan = BOSS_ARCH_HALF_SPAN;
 
-  const prevLineCap = ctx.lineCap;
-  ctx.lineCap = 'butt';
+  const prevLineCap = safeReadLineCap(ctx);
+  safeSetLineCap(ctx, 'butt');
   try {
     if (pass === 'flash') {
       drawBossArchPair(
@@ -1679,7 +1804,9 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
       }
     }
   } finally {
-    ctx.lineCap = prevLineCap;
+    if (prevLineCap !== null) {
+      safeSetLineCap(ctx, prevLineCap);
+    }
   }
 }
 
@@ -1975,7 +2102,7 @@ function fillAndStrokeCorrodeFlank(
     ctx.fill();
     ctx.strokeStyle = stroke;
     ctx.lineWidth = Math.max(1.1, m.fineStroke);
-    ctx.lineJoin = 'round';
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
   }
 }
@@ -2007,8 +2134,11 @@ function drawCorrodeClan(
     bodyForm === 1 ? 0.9 : bodyForm === 2 ? 1.06 : bodyForm === 3 ? 0.94 : 0.98;
   const formScaleY =
     bodyForm === 1 ? 1.05 : bodyForm === 2 ? 0.87 : bodyForm === 3 ? 0.95 : 1.0;
-  const ax = Math.min(1.04, g.aspectX * formScaleX);
-  const ay = Math.min(1.04, g.aspectY * formScaleY);
+  const ax = Math.min(m.isTiny && bodyForm === 2 ? 1.0 : 1.04, g.aspectX * formScaleX);
+  const ay = Math.min(
+    m.isTiny ? (bodyForm === 1 ? 0.94 : bodyForm === 0 ? 0.96 : 1.04) : 1.04,
+    g.aspectY * formScaleY,
+  );
 
   // Floating erosion beads drifting out of the right-side void bite
   const bob1 = Math.sin(m.timeSec * 2.5 + g.phase) * 0.05 * r;
@@ -2053,7 +2183,7 @@ function drawCorrodeClan(
       ctx.strokeStyle = m.clanColor;
       ctx.lineWidth = Math.max(1.8, m.rimWidth * 1.2);
     }
-    ctx.lineCap = 'round';
+    safeSetLineCap(ctx, 'round');
     ctx.stroke();
   }
 
@@ -2113,27 +2243,32 @@ function drawCorrodeClan(
     // Trailing curved spore tendril arcs extending from upper/lower crescent tips
     const maxEndX = m.isTiny ? 0.89 * r : 0.92 * r;
     const maxLowX = m.isTiny ? 0.87 * r : 0.9 * r;
-    const prevLineCap = ctx.lineCap;
-    ctx.lineCap = 'round';
-    ctx.lineWidth = Math.max(1.4, m.fineStroke * 1.25);
-    ctx.strokeStyle =
-      pass === 'flash'
-        ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.86)
-        : pass === 'undiscovered'
-          ? RGBA_BORDER_STRONG_86
-          : m.isTiny
-            ? m.elementColor
-            : CLAN_RGBA_88[m.clan];
-    ctx.beginPath();
-    ctx.moveTo(0.46 * ax * r, -0.62 * ay * r);
-    safeQuadTo(ctx, Math.min(maxEndX, 0.84 * ax * r), -0.56 * ay * r, Math.min(maxEndX, 0.88 * ax * r), -0.24 * ay * r);
-    ctx.stroke();
+    const prevLineCap = safeReadLineCap(ctx);
+    safeSetLineCap(ctx, 'round');
+    try {
+      ctx.lineWidth = Math.max(1.4, m.fineStroke * 1.25);
+      ctx.strokeStyle =
+        pass === 'flash'
+          ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.86)
+          : pass === 'undiscovered'
+            ? RGBA_BORDER_STRONG_86
+            : m.isTiny
+              ? m.elementColor
+              : CLAN_RGBA_88[m.clan];
+      ctx.beginPath();
+      ctx.moveTo(0.46 * ax * r, -0.62 * ay * r);
+      safeQuadTo(ctx, Math.min(maxEndX, 0.84 * ax * r), -0.56 * ay * r, Math.min(maxEndX, 0.88 * ax * r), -0.24 * ay * r);
+      ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(0.42 * ax * r, 0.62 * ay * r);
-    safeQuadTo(ctx, Math.min(maxLowX, 0.82 * ax * r), 0.54 * ay * r, Math.min(maxLowX, 0.84 * ax * r), 0.24 * ay * r);
-    ctx.stroke();
-    ctx.lineCap = prevLineCap;
+      ctx.beginPath();
+      ctx.moveTo(0.42 * ax * r, 0.62 * ay * r);
+      safeQuadTo(ctx, Math.min(maxLowX, 0.82 * ax * r), 0.54 * ay * r, Math.min(maxLowX, 0.84 * ax * r), 0.24 * ay * r);
+      ctx.stroke();
+    } finally {
+      if (prevLineCap !== null) {
+        safeSetLineCap(ctx, prevLineCap);
+      }
+    }
   }
 
   // Main fractured ink crescent hull
@@ -2193,15 +2328,15 @@ function drawCorrodeClan(
     traceCorrodeHullPath(ctx, bodyForm, ax, ay, r);
     ctx.strokeStyle = m.isTiny ? RGBA_JADE_BRIGHT_94 : RGBA_JADE_BRIGHT_90;
     ctx.lineWidth = m.rimWidth;
-    ctx.lineJoin = 'round';
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     // High-contrast oxidized jade fracture lip lining the concave void bite
     traceCorrodeFractureLip(ctx, bodyForm, ax, ay, r);
     ctx.strokeStyle = m.clanColor;
     ctx.lineWidth = m.isTiny ? Math.max(1.8, m.rimWidth * 1.08) : Math.max(1.8, m.rimWidth * 1.15);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    safeSetLineCap(ctx, 'round');
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     // Carved celadon-jade inner spine architecture (4 distinct coreStyles at all sizes)
@@ -2666,7 +2801,7 @@ function drawSealClan(
     traceSealMonolithPath(ctx, bodyForm, halfW, halfH, chamfer, r);
     ctx.strokeStyle = m.isTiny ? RGBA_JADE_BRIGHT_94 : RGBA_JADE_BRIGHT_90;
     ctx.lineWidth = m.rimWidth;
-    ctx.lineJoin = 'miter';
+    safeSetLineJoin(ctx, 'miter');
     ctx.stroke();
 
     // Bronze-amber architectural corner brackets (medium/large)
@@ -2907,7 +3042,7 @@ function drawEchoWaveArc(
   const span = waveSpan * spanScale;
   const clampedAlpha = Number.isFinite(alphaScale) ? Math.max(0, Math.min(1, alphaScale)) : 1;
   const prevAlpha = clampedAlpha < 1 ? safeReadGlobalAlpha(ctx) : null;
-  const prevLineCap = ctx.lineCap;
+  const prevLineCap = safeReadLineCap(ctx);
   if (clampedAlpha < 1) {
     safeMultiplyGlobalAlpha(ctx, clampedAlpha);
   }
@@ -2924,10 +3059,12 @@ function drawEchoWaveArc(
       ctx.strokeStyle = m.clanColor;
       ctx.lineWidth = Math.max(1.5, m.rimWidth * 0.9);
     }
-    ctx.lineCap = 'round';
+    safeSetLineCap(ctx, 'round');
     ctx.stroke();
   } finally {
-    ctx.lineCap = prevLineCap;
+    if (prevLineCap !== null) {
+      safeSetLineCap(ctx, prevLineCap);
+    }
     if (prevAlpha !== null) {
       safeSetGlobalAlpha(ctx, prevAlpha);
     }
@@ -2948,7 +3085,8 @@ function drawEchoClan(
   const echoFormScaleY = ringForm === 0 ? 1.04 : 1;
   const ringScale = m.isTiny ? 0.87 + (g.aspectX - 0.91) * 0.68 : 0.86 + (g.aspectX - 0.91) * 0.8;
   const ringScaleY = Math.min(1.06, Math.max(0.88, g.aspectY * echoFormScaleY));
-  const ringRadialScale = ringForm === 3 ? ringScale * 0.85 + ringScaleY * 0.15 : ringScale;
+  const ringRadialScale =
+    ringForm === 3 ? ringScale * (0.96 + (g.aspectY - 0.91) * 0.45) : ringScale;
   const outerR = (m.isTiny ? 0.65 : 0.68) * ringRadialScale * r;
   const outerBand = (m.isTiny ? 0.092 : 0.128) * r;
   const outerRimExtra = m.isTiny ? Math.max(1.4, m.rimWidth * 0.9) : m.rimWidth * 1.35;
@@ -2995,20 +3133,24 @@ function drawEchoClan(
   if (pass === 'full' && !m.isTiny) {
     const ghostShiftX = Math.sin(m.timeSec * 1.9 + g.phase - 0.55) * 0.055 * r;
     const ghostShiftY = Math.cos(m.timeSec * 1.9 + g.phase - 0.55) * 0.035 * r;
-    const prevLineCap = ctx.lineCap;
-    const prevLineJoin = ctx.lineJoin;
+    const prevLineCap = safeReadLineCap(ctx);
+    const prevLineJoin = safeReadLineJoin(ctx);
     ctx.translate(ghostShiftX, ghostShiftY);
     try {
       traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
       ctx.strokeStyle = RGBA_CLAN_ECHO_24;
       ctx.lineWidth = Math.max(1.5, outerBand * 0.52);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
+      safeSetLineCap(ctx, 'round');
+      safeSetLineJoin(ctx, 'round');
       ctx.stroke();
     } finally {
       ctx.translate(-ghostShiftX, -ghostShiftY);
-      ctx.lineCap = prevLineCap;
-      ctx.lineJoin = prevLineJoin;
+      if (prevLineCap !== null) {
+        safeSetLineCap(ctx, prevLineCap);
+      }
+      if (prevLineJoin !== null) {
+        safeSetLineJoin(ctx, prevLineJoin);
+      }
     }
   }
 
@@ -3020,7 +3162,7 @@ function drawEchoClan(
         ? Math.max(m.isTiny ? -0.68 * r : -0.74 * r, -0.52 * ringScaleY * r)
         : ringForm === 2
           ? Math.max(m.isTiny ? -0.72 * r : -0.78 * r, -octH - outerTotalWidth * 0.32)
-          : Math.max(m.isTiny ? -0.72 * r : -0.78 * r, -outerR * ringScaleY - outerTotalWidth * 0.36);
+          : Math.max(m.isTiny ? -0.72 * r : -0.78 * r, -outerR - outerTotalWidth * 0.36);
   drawCrownMod(
     ctx,
     g.crownStyle,
@@ -3053,7 +3195,7 @@ function drawEchoClan(
         ctx.fill();
         ctx.strokeStyle = PALETTE.jadeBright;
         ctx.lineWidth = Math.max(1.2, m.isTiny ? m.rimWidth * 0.78 : m.fineStroke * 1.2);
-        ctx.lineJoin = 'round';
+        safeSetLineJoin(ctx, 'round');
         ctx.stroke();
       }
     }
@@ -3064,8 +3206,8 @@ function drawEchoClan(
     traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.78);
     ctx.lineWidth = outerTotalWidth;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    safeSetLineCap(ctx, 'round');
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     ctx.beginPath();
@@ -3077,15 +3219,15 @@ function drawEchoClan(
     traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.borderStrong;
     ctx.lineWidth = outerBand + (m.isTiny ? Math.max(1.4, m.rimWidth * 0.88) : Math.max(1.4, m.rimWidth * 1.1));
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    safeSetLineCap(ctx, 'round');
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = outerBand;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    safeSetLineCap(ctx, 'round');
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     // Inner circular lunar ring contour preserved at all LOD sizes so Echo identity reads immediately
@@ -3104,22 +3246,22 @@ function drawEchoClan(
     if (!m.isLarge) {
       ctx.strokeStyle = m.isTiny ? RGBA_CLAN_ECHO_32 : RGBA_CLAN_ECHO_24;
       ctx.lineWidth = outerTotalWidth + (m.isTiny ? 2.0 : 1.8);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
+      safeSetLineCap(ctx, 'round');
+      safeSetLineJoin(ctx, 'round');
       ctx.stroke();
     }
     ctx.strokeStyle = m.isTiny ? RGBA_CLAN_ECHO_92 : RGBA_CLAN_ECHO_86;
     ctx.lineWidth = outerTotalWidth;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    safeSetLineCap(ctx, 'round');
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     // Deep sumi-ink chime frame body
     traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = outerBand;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    safeSetLineCap(ctx, 'round');
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     // Sculptural ink-wash specular highlight along upper chime crest
@@ -3129,7 +3271,7 @@ function drawEchoClan(
         ctx.arc(0, 0, outerR, Math.PI * 1.08, Math.PI * 1.92, false);
         ctx.strokeStyle = RGBA_INK_WASH_88;
         ctx.lineWidth = outerBand * 0.45;
-        ctx.lineCap = 'round';
+        safeSetLineCap(ctx, 'round');
         ctx.stroke();
       } else if (ringForm === 2) {
         ctx.beginPath();
@@ -3164,7 +3306,7 @@ function drawEchoClan(
       ctx.arc(innerOffX, innerOffY, innerR, Math.PI * 1.02, Math.PI * 1.88, false);
       ctx.strokeStyle = PALETTE.jadeBright;
       ctx.lineWidth = Math.max(1.2, innerBand * 0.56);
-      ctx.lineCap = 'round';
+      safeSetLineCap(ctx, 'round');
       ctx.stroke();
     }
 
@@ -3285,7 +3427,7 @@ function drawEchoClan(
       ctx.fill();
       ctx.strokeStyle = m.clanColor;
       ctx.lineWidth = Math.max(1.15, m.isTiny ? m.rimWidth * 0.72 : m.rimWidth * 0.86);
-      ctx.lineJoin = 'round';
+      safeSetLineJoin(ctx, 'round');
       ctx.stroke();
       // Suspended harmonic jewel between the two tuning tines
       if (m.isTiny) {
@@ -3495,9 +3637,9 @@ function drawEchoClan(
     }
   } else {
     // Lute bridge resonance arcs spanning upper/lower lateral flanks (琴码弧翼)
-    const prevLineCap = ctx.lineCap;
+    const prevLineCap = safeReadLineCap(ctx);
     try {
-      ctx.lineCap = 'round';
+      safeSetLineCap(ctx, 'round');
       ctx.lineWidth = Math.max(1.35, m.fineStroke * 1.2);
       ctx.strokeStyle =
         pass === 'flash'
@@ -3520,7 +3662,9 @@ function drawEchoClan(
         ctx.stroke();
       }
     } finally {
-      ctx.lineCap = prevLineCap;
+      if (prevLineCap !== null) {
+        safeSetLineCap(ctx, prevLineCap);
+      }
     }
   }
 
@@ -3584,10 +3728,11 @@ function traceEmberBrazierVessel(
   r: number,
   brazierTopY: number,
   brazierBotY: number,
+  isTiny = false,
 ): void {
   if (coreStyle === 1) {
     // Three-legged bronze tripod ding cauldron with flared ears (三足铜鼎)
-    const legBotY = Math.min(0.86 * r, brazierBotY + 0.08 * r);
+    const legBotY = Math.min(isTiny ? 0.76 * r : 0.86 * r, brazierBotY + 0.08 * r);
     ctx.beginPath();
     ctx.moveTo(-0.72 * ax * r, brazierTopY - 0.06 * r);
     ctx.lineTo(-0.58 * ax * r, brazierTopY + 0.03 * r);
@@ -3613,14 +3758,15 @@ function traceEmberBrazierVessel(
   } else if (coreStyle === 3) {
     // Double-stepped heavy altar plinth (阶坛重座)
     const midY = (brazierTopY + brazierBotY) * 0.5;
+    const plinthFootY = brazierBotY + (isTiny ? 0.03 : 0.04) * r;
     ctx.beginPath();
     ctx.moveTo(-0.58 * ax * r, brazierTopY - 0.03 * r);
     ctx.lineTo(0.58 * ax * r, brazierTopY - 0.03 * r);
     ctx.lineTo(0.54 * ax * r, midY);
     ctx.lineTo(0.74 * ax * r, midY);
     ctx.lineTo(0.7 * ax * r, brazierBotY);
-    ctx.lineTo(0.44 * ax * r, brazierBotY + 0.04 * r);
-    ctx.lineTo(-0.44 * ax * r, brazierBotY + 0.04 * r);
+    ctx.lineTo(0.44 * ax * r, plinthFootY);
+    ctx.lineTo(-0.44 * ax * r, plinthFootY);
     ctx.lineTo(-0.7 * ax * r, brazierBotY);
     ctx.lineTo(-0.74 * ax * r, midY);
     ctx.lineTo(-0.54 * ax * r, midY);
@@ -3840,7 +3986,7 @@ function drawEmberClan(
 
   // Carved horizontal ink brazier base (4 distinct vessel architectures via coreStyle)
   const brazierTopY = 0.52 * ay * r;
-  const brazierBotY = Math.min(0.8 * r, 0.74 * ay * r);
+  const brazierBotY = Math.min(m.isTiny ? 0.72 * r : 0.8 * r, 0.74 * ay * r);
 
   // Three-pointed upward obsidian spire crown (4 distinct bodyForm silhouettes)
   const rawCenterPeakY =
@@ -3888,7 +4034,7 @@ function drawEmberClan(
           ctx.fill();
           ctx.strokeStyle = m.clanColor;
           ctx.lineWidth = Math.max(1.15, m.isTiny ? m.rimWidth * 0.76 : m.fineStroke * 1.15);
-          ctx.lineJoin = 'round';
+          safeSetLineJoin(ctx, 'round');
           ctx.stroke();
         }
       }
@@ -3980,7 +4126,7 @@ function drawEmberClan(
   }
 
   // 1. Carved Ink Brazier Pedestal
-  traceEmberBrazierVessel(ctx, coreStyle, ax, r, brazierTopY, brazierBotY);
+  traceEmberBrazierVessel(ctx, coreStyle, ax, r, brazierTopY, brazierBotY, m.isTiny);
   if (pass === 'flash') {
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
@@ -3991,7 +4137,7 @@ function drawEmberClan(
     ctx.fill();
     ctx.strokeStyle = RGBA_JADE_BRIGHT_72;
     ctx.lineWidth = Math.max(1.3, m.rimWidth * 0.88);
-    ctx.lineJoin = 'round';
+    safeSetLineJoin(ctx, 'round');
     ctx.stroke();
 
     // Warm ember reflection strip along upper lip of brazier
@@ -4002,7 +4148,7 @@ function drawEmberClan(
     ctx.lineTo(0.56 * ax * r, brazierTopY - 0.01 * r);
     ctx.strokeStyle = PALETTE.amberBright;
     ctx.lineWidth = m.isTiny ? Math.max(1.5, m.rimWidth * 0.9) : Math.max(1.5, m.fineStroke * 1.35);
-    ctx.lineCap = 'round';
+    safeSetLineCap(ctx, 'round');
     ctx.stroke();
   }
 
@@ -4066,8 +4212,8 @@ function drawEmberClan(
     }
     ctx.strokeStyle = rimGrad;
     ctx.lineWidth = m.rimWidth;
-    ctx.lineJoin = 'miter';
-    ctx.miterLimit = 4;
+    safeSetLineJoin(ctx, 'miter');
+    safeSetMiterLimit(ctx, 4);
     ctx.stroke();
 
     // 3. Carved Jade-and-Bronze Inner Hearth (translate to hearthY so gradient bounds stay static in cache)
