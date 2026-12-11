@@ -30,6 +30,7 @@ import {
 } from '../render/palette';
 import { isVisibleConnectedEditable } from './dialogLayering';
 import type {
+  AffixView,
   BattleEventView,
   BattleView,
   CodexView,
@@ -49,6 +50,7 @@ import type {
   UiActionHandlers,
   UiViewModel,
   UnitEotWarningView,
+  UnitSwitchForecastView,
   UnitView,
 } from './viewModel';
 
@@ -1432,6 +1434,206 @@ function formatEotBadgeTooltip(eot: UnitEotWarningView, rawTooltip: string): str
   return `回合末持续伤害预计受创 ${total}，净损 ${net} 气血${eot.lethalRisk ? '（致死风险）' : ''}`;
 }
 
+function getSafeUnitAffixes(rawAffixes: unknown): readonly AffixView[] {
+  if (!Array.isArray(rawAffixes) || rawAffixes.length === 0) {
+    return [];
+  }
+  const safe: AffixView[] = [];
+  for (let i = 0; i < rawAffixes.length; i += 1) {
+    const raw = rawAffixes[i];
+    if (raw == null || typeof raw !== 'object') {
+      continue;
+    }
+    const candidate = raw as Partial<Record<keyof AffixView, unknown>>;
+    const id = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+    const name = typeof candidate.name === 'string' ? candidate.name.trim() : '';
+    const summary = typeof candidate.summary === 'string' ? candidate.summary.trim() : '';
+    if (id.length === 0 && name.length === 0 && summary.length === 0) {
+      continue;
+    }
+    safe.push({
+      id: id.length > 0 ? id : `affix_${i}`,
+      name: name.length > 0 ? name : id,
+      summary: summary.length > 0 ? summary : name || id,
+      polarity: getSafeAffixPolarity(candidate.polarity),
+    });
+  }
+  return safe;
+}
+
+function sanitizePopoverCopy(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+interface PartyPopoverTacticalRow {
+  readonly section: 'switch-forecast' | 'eot-warning';
+  readonly tone: SafeAffixPolarity;
+  readonly tag: string;
+  readonly desc: string;
+}
+
+function buildPartySwitchForecastRow(
+  forecast: UnitSwitchForecastView,
+): PartyPopoverTacticalRow {
+  const lethalRisk = forecast.lethalRisk === true;
+  const highRisk = forecast.highRisk === true;
+  const interruptsBossCharge = forecast.interruptsBossCharge === true;
+  const isForcedSwitch = forecast.isForcedSwitch === true;
+  const matchup =
+    forecast.matchup === 'advantage' || forecast.matchup === 'disadvantage'
+      ? forecast.matchup
+      : 'neutral';
+
+  const tone: SafeAffixPolarity = lethalRisk
+    ? 'cursed'
+    : interruptsBossCharge
+      ? 'tradeoff'
+      : matchup === 'advantage' && !highRisk
+        ? 'positive'
+        : 'tradeoff';
+
+  const rawInterruptReason = sanitizePopoverCopy(forecast.interruptReason)
+    .replace(/^✦\s*/, '')
+    .trim();
+  const rawBadgeLabel = sanitizePopoverCopy(forecast.badgeLabel);
+  const matchupLabel =
+    matchup === 'advantage' ? '克敌' : matchup === 'disadvantage' ? '遭克' : '五行持平';
+
+  let tag: string;
+  if (interruptsBossCharge) {
+    const baseInterrupt =
+      rawInterruptReason.length > 0 ? `✦ 可打断：${rawInterruptReason}` : '✦ 可打断首领蓄力';
+    tag = lethalRisk ? `${baseInterrupt} · 致死风险` : baseInterrupt;
+  } else {
+    const labelPart = rawBadgeLabel.length > 0 ? rawBadgeLabel : matchupLabel;
+    const parts: string[] = ['◆ 换阵预判', labelPart];
+    if (lethalRisk && !labelPart.includes('致死')) {
+      parts.push('致死风险');
+    }
+    if (isForcedSwitch && !labelPart.includes('自由换')) {
+      parts.push('自由换人');
+    }
+    tag = parts.join(' · ');
+  }
+
+  const inDmg =
+    typeof forecast.estimatedIncomingDamage === 'number' &&
+    Number.isFinite(forecast.estimatedIncomingDamage)
+      ? safeInt(forecast.estimatedIncomingDamage, 0)
+      : 0;
+  const netDmg =
+    typeof forecast.estimatedNetDamage === 'number' &&
+    Number.isFinite(forecast.estimatedNetDamage)
+      ? safeInt(forecast.estimatedNetDamage, 0)
+      : inDmg;
+  const rawTooltip = sanitizePopoverCopy(forecast.tooltip);
+
+  let desc: string;
+  if (inDmg > 0) {
+    const dmgPhrase = `预估承伤 ${inDmg}（净损血 ${netDmg}）`;
+    if (rawTooltip.length === 0) {
+      desc = dmgPhrase;
+    } else {
+      const hasInDmg =
+        rawTooltip.includes(`预估承伤 ${inDmg}`) ||
+        rawTooltip.includes(`预计承伤 ${inDmg}`) ||
+        rawTooltip.includes(`承伤 ${inDmg}`);
+      const hasNetDmg =
+        netDmg === inDmg ||
+        rawTooltip.includes(`净损血 ${netDmg}`) ||
+        rawTooltip.includes(`净损 ${netDmg}`) ||
+        rawTooltip.includes(`净伤 ${netDmg}`);
+      if (hasInDmg && hasNetDmg) {
+        desc = rawTooltip;
+      } else if (hasInDmg) {
+        desc = `净损血 ${netDmg} · ${rawTooltip}`;
+      } else {
+        desc = `${dmgPhrase} · ${rawTooltip}`;
+      }
+    }
+  } else if (rawTooltip.length > 0) {
+    desc = rawTooltip;
+  } else {
+    desc = isForcedSwitch
+      ? '主战已退场：切入不耗回合（免受本回合敌袭）'
+      : '预估承伤 0（本回合可安全换入）';
+  }
+
+  return {
+    section: 'switch-forecast',
+    tone,
+    tag,
+    desc,
+  };
+}
+
+function buildPartyEotWarningRow(eot: UnitEotWarningView): PartyPopoverTacticalRow | null {
+  if (typeof eot.totalDamage !== 'number' || !Number.isFinite(eot.totalDamage)) {
+    return null;
+  }
+  const totalDmg = safeInt(eot.totalDamage, 0);
+  if (totalDmg <= 0) {
+    return null;
+  }
+
+  const lethalRisk = eot.lethalRisk === true;
+  const tone: SafeAffixPolarity = lethalRisk ? 'cursed' : 'tradeoff';
+  const rawBadgeLabel = sanitizePopoverCopy(eot.badgeLabel);
+  const badgePart = rawBadgeLabel.length > 0 ? rawBadgeLabel : '蚀/鸣损血';
+  const tag =
+    lethalRisk && !badgePart.includes('致死')
+      ? `◆ 回合末预警 · ${badgePart} · 致死`
+      : `◆ 回合末预警 · ${badgePart}`;
+
+  const corrodeDmg =
+    typeof eot.corrodeDamage === 'number' && Number.isFinite(eot.corrodeDamage)
+      ? safeInt(eot.corrodeDamage, 0)
+      : 0;
+  const echoDmg =
+    typeof eot.echoDamage === 'number' && Number.isFinite(eot.echoDamage)
+      ? safeInt(eot.echoDamage, 0)
+      : 0;
+  const netHpDmg =
+    typeof eot.netHpDamage === 'number' && Number.isFinite(eot.netHpDamage)
+      ? safeInt(eot.netHpDamage, 0)
+      : totalDmg;
+
+  const sourceParts: string[] = [];
+  if (corrodeDmg > 0) {
+    sourceParts.push(`侵蚀 ${corrodeDmg}`);
+  }
+  if (echoDmg > 0) {
+    sourceParts.push(`余响 ${echoDmg}`);
+  }
+  const sourceClause = sourceParts.length > 0 ? `（${sourceParts.join(' + ')}）` : '';
+  const breakdown = `预计受创 ${totalDmg}${sourceClause}，净损血 ${netHpDmg}`;
+
+  const rawTooltip = sanitizePopoverCopy(eot.tooltip);
+  let desc: string;
+  if (rawTooltip.length === 0) {
+    desc = breakdown;
+  } else {
+    const hasTotal =
+      rawTooltip.includes(`受创 ${totalDmg}`) ||
+      rawTooltip.includes(`损血 ${totalDmg}`) ||
+      rawTooltip.includes(`伤害 ${totalDmg}`);
+    const hasNet =
+      rawTooltip.includes(`净损血 ${netHpDmg}`) || rawTooltip.includes(`净损 ${netHpDmg}`);
+    const hasSplit =
+      corrodeDmg <= 0 ||
+      echoDmg <= 0 ||
+      (rawTooltip.includes(`侵蚀 ${corrodeDmg}`) && rawTooltip.includes(`余响 ${echoDmg}`));
+    desc = hasTotal && hasNet && hasSplit ? rawTooltip : `${breakdown} · ${rawTooltip}`;
+  }
+
+  return {
+    section: 'eot-warning',
+    tone,
+    tag,
+    desc,
+  };
+}
+
 function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
   if (slot.switchForecastKey === '' && slot.switchBadge.hidden) {
     return;
@@ -1529,29 +1731,37 @@ function computePartySlotSignature(
   const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : -1;
 
   let affixSig = '';
-  for (let i = 0; i < unit.affixes.length; i += 1) {
-    const a = unit.affixes[i]!;
+  const safeAffixes = getSafeUnitAffixes(unit.affixes);
+  for (let i = 0; i < safeAffixes.length; i += 1) {
+    const a = safeAffixes[i]!;
     affixSig += `\u001e${a.id}\u001d${a.polarity}\u001d${a.name}\u001d${a.summary}`;
   }
 
-  const fc = unit.switchForecast;
+  const fc =
+    unit.switchForecast != null && typeof unit.switchForecast === 'object'
+      ? unit.switchForecast
+      : null;
   const fcSig = fc
-    ? `${fc.matchup}\u001d${fc.badgeTone ?? ''}\u001d${fc.lethalRisk ? 1 : 0}\u001d${fc.highRisk ? 1 : 0}\u001d${fc.badgeLabel ?? ''}\u001d${fc.tooltip}\u001d${fc.interruptsBossCharge ? 1 : 0}\u001d${fc.interruptReason ?? ''}`
+    ? `${fc.matchup}\u001d${fc.badgeTone ?? ''}\u001d${fc.lethalRisk ? 1 : 0}\u001d${fc.highRisk ? 1 : 0}\u001d${sanitizePopoverCopy(fc.badgeLabel)}\u001d${sanitizePopoverCopy(fc.tooltip)}\u001d${fc.interruptsBossCharge ? 1 : 0}\u001d${sanitizePopoverCopy(fc.interruptReason)}`
     : '';
 
-  const eot = unit.eotWarning;
+  const eot =
+    unit.eotWarning != null && typeof unit.eotWarning === 'object' ? unit.eotWarning : null;
   const eotSig = eot
-    ? `${eot.totalDamage}\u001d${eot.netHpDamage}\u001d${eot.lethalRisk ? 1 : 0}\u001d${eot.badgeLabel}\u001d${eot.tooltip}`
+    ? `${safeInt(eot.totalDamage, 0)}\u001d${safeInt(eot.netHpDamage, 0)}\u001d${eot.lethalRisk ? 1 : 0}\u001d${sanitizePopoverCopy(eot.badgeLabel)}\u001d${sanitizePopoverCopy(eot.tooltip)}`
     : '';
 
   let statusSig = '';
-  const statuses = unit.statuses;
+  const statuses = Array.isArray(unit.statuses) ? unit.statuses : undefined;
   if (statuses !== undefined) {
     for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i]!;
+      const st = statuses[i];
+      if (st == null || typeof st !== 'object') {
+        continue;
+      }
       const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
       const duration = Number.isFinite(st.duration) ? Math.floor(st.duration) : 0;
-      statusSig += `\u001e${st.id}\u001d${st.tone}\u001d${st.shortLabel}\u001d${stacks}\u001d${duration}`;
+      statusSig += `\u001e${st.id}\u001d${st.tone}\u001d${sanitizePopoverCopy(st.shortLabel)}\u001d${stacks}\u001d${duration}`;
     }
   }
 
@@ -1729,9 +1939,10 @@ function updatePartySlot(
     ? `${baseSlotClass} nc-party-slot--hit`
     : baseSlotClass;
   slot.button.setAttribute('aria-pressed', String(unit.isActive));
+  const safeAffixes = getSafeUnitAffixes(unit.affixes);
   const affixDetails =
-    unit.affixes.length > 0
-      ? unit.affixes
+    safeAffixes.length > 0
+      ? safeAffixes
           .map(
             (a) =>
               `${getSafeAffixPolarityGlyph(a.polarity)}${a.name}（${getSafeAffixPolarityLabel(a.polarity)}：${a.summary}）`,
@@ -1739,10 +1950,17 @@ function updatePartySlot(
           .join('；')
       : '';
   const affixSummaryAria = affixDetails.length > 0 ? `，词条：${affixDetails}` : '';
-  const forecast = !isFainted && !unit.isActive ? unit.switchForecast : undefined;
+  const forecast =
+    !isFainted &&
+    !unit.isActive &&
+    unit.switchForecast != null &&
+    typeof unit.switchForecast === 'object'
+      ? unit.switchForecast
+      : undefined;
   const forecastTooltip =
-    forecast !== undefined && forecast.tooltip.trim().length > 0 ? forecast.tooltip.trim() : '';
-  const forecastInterruptReason = forecast?.interruptReason?.trim() ?? '';
+    forecast !== undefined ? sanitizePopoverCopy(forecast.tooltip) : '';
+  const forecastInterruptReason =
+    forecast !== undefined ? sanitizePopoverCopy(forecast.interruptReason) : '';
   const forecastInterruptTip =
     forecast?.interruptsBossCharge === true
       ? forecastInterruptReason.length > 0
@@ -1761,11 +1979,11 @@ function updatePartySlot(
         : forecastInterruptTip
       : forecastTooltip;
   const forecastSummaryAria = combinedForecastTip.length > 0 ? `，${combinedForecastTip}` : '';
-  const eotWarning = !isFainted ? unit.eotWarning : undefined;
-  const eotTooltip =
-    eotWarning !== undefined && eotWarning.tooltip.trim().length > 0
-      ? eotWarning.tooltip.trim()
-      : '';
+  const eotWarning =
+    !isFainted && unit.eotWarning != null && typeof unit.eotWarning === 'object'
+      ? unit.eotWarning
+      : undefined;
+  const eotTooltip = eotWarning !== undefined ? sanitizePopoverCopy(eotWarning.tooltip) : '';
   const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
   const baseTitle =
     affixDetails.length > 0
@@ -1788,7 +2006,7 @@ function updatePartySlot(
     : 'nc-party-slot-wrap';
   if (isFainted) {
     slot.wrap.title = slot.button.title;
-    if (unit.affixes.length > 0) {
+    if (safeAffixes.length > 0) {
       slot.wrap.tabIndex = 0;
       slot.wrap.setAttribute('tabindex', '0');
       slot.wrap.setAttribute('aria-label', `${unit.name}（已退场，查看全部词条）${affixSummaryAria}`);
@@ -1808,7 +2026,7 @@ function updatePartySlot(
   slot.contentWrap.style.display = 'flex';
 
   // 32x32 live procedural creature portrait (memoized to avoid redundant per-step canvas redraws)
-  const affixKey = unit.affixes.map((a) => a.id).join(',');
+  const affixKey = safeAffixes.map((a) => a.id).join(',');
   const nextPortraitKey = `${unit.speciesId}|${unit.clan}|${unit.element}|${affixKey}|${unit.isBoss ? 1 : 0}@${dpr}`;
   if (slot.portraitKey !== nextPortraitKey) {
     slot.portraitKey = nextPortraitKey;
@@ -1821,7 +2039,7 @@ function updatePartySlot(
           speciesId: unit.speciesId,
           clan: unit.clan,
           element: unit.element,
-          affixes: unit.affixes.map((a) => a.id),
+          affixes: safeAffixes.map((a) => a.id),
           isBoss: unit.isBoss,
           facing: 'right',
         },
@@ -1863,23 +2081,23 @@ function updatePartySlot(
   slot.clanLabel.textContent = getSafeClanShortLabel(unit.clan);
 
   // Compact rolled affix short tag(s) in emblems row (0px extra card height; non-color polarity glyph + full tooltip)
-  const nextAffixKey = unit.affixes
+  const nextAffixKey = safeAffixes
     .map((a) => `${a.id}:${a.polarity}:${a.name}:${a.summary}`)
     .join('|');
   if (slot.affixKey !== nextAffixKey) {
     slot.affixKey = nextAffixKey;
     slot.affixWrap.replaceChildren();
-    if (unit.affixes.length > 0) {
+    if (safeAffixes.length > 0) {
       slot.affixWrap.hidden = false;
-      const affixListText = unit.affixes
+      const affixListText = safeAffixes
         .map(
           (a) =>
             `${getSafeAffixPolarityGlyph(a.polarity)} ${a.name}（${getSafeAffixPolarityLabel(a.polarity)}）：${a.summary}`,
         )
         .join('；');
       const fullTooltip =
-        unit.affixes.length > 1 ? `共 ${unit.affixes.length} 条词条：${affixListText}` : affixListText;
-      const first = unit.affixes[0]!;
+        safeAffixes.length > 1 ? `共 ${safeAffixes.length} 条词条：${affixListText}` : affixListText;
+      const first = safeAffixes[0]!;
       const primaryChip = createEl(
         'span',
         `nc-affix-chip nc-affix-chip--${first.polarity}`,
@@ -1888,9 +2106,9 @@ function updatePartySlot(
       primaryChip.title = fullTooltip;
       primaryChip.setAttribute('aria-label', fullTooltip);
       slot.affixWrap.appendChild(primaryChip);
-      if (unit.affixes.length > 1) {
-        const extraCount = unit.affixes.length - 1;
-        const hasHiddenCursed = unit.affixes.slice(1).some((a) => a.polarity === 'cursed');
+      if (safeAffixes.length > 1) {
+        const extraCount = safeAffixes.length - 1;
+        const hasHiddenCursed = safeAffixes.slice(1).some((a) => a.polarity === 'cursed');
         const moreChip = createEl(
           'span',
           hasHiddenCursed
@@ -1999,7 +2217,7 @@ function updatePartySlot(
   }
 
   // Compact battle switch-in matchup & incoming-risk badge (living bench allies only; memoized, zero canvases)
-  const rawBadgeLabel = forecast?.badgeLabel?.trim() ?? '';
+  const rawBadgeLabel = forecast !== undefined ? sanitizePopoverCopy(forecast.badgeLabel) : '';
   const isInterruptSwitch = forecast?.interruptsBossCharge === true;
   if (forecast !== undefined && (rawBadgeLabel.length > 0 || isInterruptSwitch)) {
     const tone =
@@ -2065,8 +2283,14 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
-  const rawEotLabel = eotWarning?.badgeLabel?.trim() ?? '';
-  if (eotWarning !== undefined && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
+  const rawEotLabel = eotWarning !== undefined ? sanitizePopoverCopy(eotWarning.badgeLabel) : '';
+  if (
+    eotWarning !== undefined &&
+    rawEotLabel.length > 0 &&
+    typeof eotWarning.totalDamage === 'number' &&
+    Number.isFinite(eotWarning.totalDamage) &&
+    safeInt(eotWarning.totalDamage, 0) > 0
+  ) {
     const isEotLethal = eotWarning.lethalRisk === true;
     const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
     const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
@@ -2088,8 +2312,15 @@ function updatePartySlot(
   const maxVisibleStatusChips = hasSwitchAndEot ? 1 : 2;
 
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
-  const validStatuses = (unit.statuses ?? []).filter(
-    (st) => st.shortLabel.trim().length > 0 && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0,
+  const validStatuses = (Array.isArray(unit.statuses) ? unit.statuses : []).filter(
+    (st) =>
+      st != null &&
+      typeof st === 'object' &&
+      typeof st.shortLabel === 'string' &&
+      st.shortLabel.trim().length > 0 &&
+      typeof st.stacks === 'number' &&
+      Number.isFinite(st.stacks) &&
+      Math.floor(st.stacks) > 0,
   );
   const clanTelemetry = unit.clanTelemetry;
   const emberBonusPct =
@@ -3279,6 +3510,7 @@ export function mountHud(
   let lastLoggedBattleRef: BattleView | null = null;
   let battleLogVersion = 0;
   let lastIsBattlePhase = false;
+  let lastIsPartyBattlePhase = false;
   let currentBattleHudAlpha = 1;
   let inspectedSkillSlot: number | null = null;
   let inspectedSkillPinned = false;
@@ -4371,21 +4603,90 @@ export function mountHud(
       return;
     }
     const unit = lastPartyUnits[inspectedPartySlot];
-    if (!unit || unit.affixes.length === 0) {
+    if (!unit) {
       closePartyAffixPopover();
       return;
     }
+    const safeAffixes = getSafeUnitAffixes(unit.affixes);
     const isFainted = safeInt(unit.hp, 0) <= 0;
+    const showBattleTactical =
+      lastIsPartyBattlePhase && currentBattleHudAlpha >= 1 && !isFainted;
+
+    const switchRow =
+      showBattleTactical &&
+      !unit.isActive &&
+      unit.switchForecast != null &&
+      typeof unit.switchForecast === 'object'
+        ? buildPartySwitchForecastRow(unit.switchForecast)
+        : null;
+    const eotRow =
+      showBattleTactical &&
+      unit.eotWarning != null &&
+      typeof unit.eotWarning === 'object'
+        ? buildPartyEotWarningRow(unit.eotWarning)
+        : null;
+
+    const hasSwitchForecast = switchRow !== null;
+    const hasEotWarning = eotRow !== null;
+    const hasTacticalRows = hasSwitchForecast || hasEotWarning;
+
+    if (safeAffixes.length === 0 && !hasTacticalRows) {
+      closePartyAffixPopover();
+      return;
+    }
+
+    const safeUnitId = typeof unit.instanceId === 'string' ? unit.instanceId : '';
+    const safeUnitName =
+      typeof unit.name === 'string' && unit.name.trim().length > 0
+        ? unit.name.trim()
+        : `夜兽 ${inspectedPartySlot + 1}`;
     const nextPopKey =
-      `${inspectedPartySlot}\u0000${unit.instanceId}\u0000${unit.name}\u0000${isFainted ? 1 : 0}\u0000` +
-      unit.affixes.map((a) => `${a.id}:${a.polarity}:${a.name}:${a.summary}`).join('|');
+      `${inspectedPartySlot}\u0000${safeUnitId}\u0000${safeUnitName}\u0000${isFainted ? 1 : 0}\u0000${unit.isActive ? 1 : 0}\u0000${lastIsPartyBattlePhase ? 1 : 0}\u0000${currentBattleHudAlpha >= 1 ? 1 : 0}\u0000` +
+      (switchRow !== null
+        ? `sw:${switchRow.tone}\u001d${switchRow.tag}\u001d${switchRow.desc}`
+        : '') +
+      '\u0000' +
+      (eotRow !== null ? `eot:${eotRow.tone}\u001d${eotRow.tag}\u001d${eotRow.desc}` : '') +
+      '\u0000' +
+      safeAffixes.map((a) => `${a.id}:${a.polarity}:${a.name}:${a.summary}`).join('|');
+
     if (lastPartyAffixPopoverKey !== nextPopKey) {
       lastPartyAffixPopoverKey = nextPopKey;
-      partyAffixPopTitle.textContent = isFainted ? `${unit.name} · 已退场` : unit.name;
-      partyAffixPopCount.textContent = `共 ${unit.affixes.length} 条词条`;
+      partyAffixPopTitle.textContent = isFainted ? `${safeUnitName} · 已退场` : safeUnitName;
+      if (safeAffixes.length > 0 && !hasTacticalRows) {
+        partyAffixPopCount.textContent = `共 ${safeAffixes.length} 条词条`;
+      } else if (safeAffixes.length > 0 && hasTacticalRows) {
+        partyAffixPopCount.textContent = `战况 · 共 ${safeAffixes.length} 条词条`;
+      } else {
+        partyAffixPopCount.textContent = hasSwitchForecast ? '换阵预判' : '回合末预警';
+      }
+
       const rows: HTMLDivElement[] = [];
-      for (let i = 0; i < unit.affixes.length; i += 1) {
-        const a = unit.affixes[i]!;
+      const appendTacticalRow = (spec: PartyPopoverTacticalRow): void => {
+        const row = createEl(
+          'div',
+          `nc-party-affix-pop-row nc-party-affix-pop-row--${spec.tone}`,
+        );
+        row.dataset.section = spec.section;
+        const tag = createEl(
+          'span',
+          `nc-party-affix-pop-tag nc-party-affix-pop-tag--${spec.tone}`,
+          spec.tag,
+        );
+        const desc = createEl('span', 'nc-party-affix-pop-desc', spec.desc);
+        row.appendChild(tag);
+        row.appendChild(desc);
+        rows.push(row);
+      };
+
+      if (switchRow !== null) {
+        appendTacticalRow(switchRow);
+      }
+      if (eotRow !== null) {
+        appendTacticalRow(eotRow);
+      }
+      for (let i = 0; i < safeAffixes.length; i += 1) {
+        const a = safeAffixes[i]!;
         const row = createEl('div', `nc-party-affix-pop-row nc-party-affix-pop-row--${a.polarity}`);
         const tag = createEl(
           'span',
@@ -6870,6 +7171,9 @@ export function mountHud(
     syncSkillInspectButtonState();
     syncTargetInspectButtonState();
     syncBattleLogButtonState();
+    if (inspectedPartySlot !== null) {
+      syncPartyAffixPopover();
+    }
   }
 
   function setBattleHudAlpha(alpha: number): void {
@@ -7176,9 +7480,6 @@ export function mountHud(
     hasRenderedParty = true;
     lastPartyUnits = vm.party;
     syncPartySlots(vm.party, dpr, suppressHitFeedback, inBattleChanged);
-    if (inspectedPartySlot !== null) {
-      syncPartyAffixPopover();
-    }
 
     // Relics & Active Relic Synergy Pills
     renderRelics(vm.relics, dpr);
@@ -7196,6 +7497,8 @@ export function mountHud(
       vm.battle !== null &&
       vm.battle.binding !== null &&
       options?.inBattleOutro !== true;
+    lastIsPartyBattlePhase =
+      vm.phase === 'battle' && vm.battle !== null && options?.inBattleOutro !== true;
     const nextIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
     currentBattleHudAlpha =
@@ -7406,6 +7709,7 @@ export function mountHud(
     lastBattleLogBtnVisible = false;
     lastBattleLogBtnActive = false;
     lastIsBattlePhase = false;
+    lastIsPartyBattlePhase = false;
     currentBattleHudAlpha = 1;
     resetBattleLogCache();
     lastLoggedBattleRef = null;
