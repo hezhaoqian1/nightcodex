@@ -89,10 +89,15 @@ import {
 } from '../../tools/playtest/probe';
 import {
   computeBaseCampRevealTimeoutMs,
+  configureMotionPreset,
+  dispatchDirectDomClick,
   extractEnemySpeciesIds,
+  hasConcurrentNonRewardExploreOffer,
   playRunOnPage,
+  resolveConcurrentShrineClickSelector,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
+  settlePreGameplayReady,
   validateBattleEntries,
   validateCrossRunHzComparability,
   validateRunPerfBudget,
@@ -6439,5 +6444,303 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         (e) => e.startsWith('motion=both (run2):') && e.includes('ui-reduced'),
       ),
     ).toBe(true);
+  });
+
+  it('R23-AuditFix (#23): occlusion-safe concurrent shrine direct DOM click, endBattleEntry & pausePerfRecording live-drain parity, and symmetrical settlePreGameplayReady/configureMotionPreset', async () => {
+    // (1) R23 #1 + R24 #1/#2/#3 [P0/P1]: hasConcurrentNonRewardExploreOffer requires vaultMode/sanctuaryMode === true,
+    // resolveConcurrentShrineClickSelector targets sim-drainable vault/sanctuary pairs ONLY (excluding deadlocked
+    // altar/eliteTrial), and dispatchDirectDomClick invokes el.click() directly with ZERO layout reads!
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: true,
+        sanctuaryMode: true,
+        pendingVaultId: null,
+        pendingSanctuaryId: '   ',
+      }),
+    ).toBe(false);
+    // Mode flag must be strictly true (matches strategy.ts)
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: false,
+        sanctuaryMode: false,
+        pendingVaultId: 'vault_1',
+        pendingSanctuaryId: 'sanctuary_1',
+      }),
+    ).toBe(false);
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: true,
+        sanctuaryMode: false,
+        pendingVaultId: 'vault_1',
+        pendingSanctuaryId: null,
+      }),
+    ).toBe(true);
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: false,
+        sanctuaryMode: true,
+        pendingVaultId: null,
+        pendingSanctuaryId: 'sanctuary_1',
+      }),
+    ).toBe(true);
+
+    // Single-modal shrine keeps keyboard dispatch (returns null)
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    // Non-reward input returns null even when concurrent modals are open
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_vault', choice: 'leave' },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    // Sim-deadlocked altar/eliteTrial pairs MUST return null (src/sim/index.ts:7360-7365)
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 0 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: false,
+          altarOpen: true,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: true,
+        },
+      ),
+    ).toBeNull();
+    // Sim-drainable concurrent shrine + vault/sanctuary returns exact card/skip click selector
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 2 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBe('.nc-shrine-backdrop .nc-shrine-card[data-option-index="2"]');
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: true,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBe('.nc-shrine-backdrop .nc-shrine-skip-btn');
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 1.5 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: true,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+
+    // Direct DOM click executes el.click() + blurs activeElement WITHOUT calling getBoundingClientRect/scrollIntoView,
+    // bypassing z-index: 56 > 55 occlusion, and rejects disabled or [hidden]-ancestor buttons!
+    {
+      class StubHtmlEl {
+        public hidden = false;
+        public disabled = false;
+        public hiddenAncestor = false;
+        public clickedCount = 0;
+        public blurredCount = 0;
+        public layoutReads = 0;
+        public closest(sel: string): StubHtmlEl | null {
+          return sel === '[hidden]' && this.hiddenAncestor ? this : null;
+        }
+        public click(): void {
+          this.clickedCount += 1;
+        }
+        public blur(): void {
+          this.blurredCount += 1;
+        }
+        public getBoundingClientRect(): never {
+          this.layoutReads += 1;
+          throw new Error('getBoundingClientRect must NOT be called by dispatchDirectDomClick');
+        }
+        public scrollIntoView(): never {
+          this.layoutReads += 1;
+          throw new Error('scrollIntoView must NOT be called by dispatchDirectDomClick');
+        }
+      }
+      const visibleBtn = new StubHtmlEl();
+      const disabledBtn = new StubHtmlEl();
+      disabledBtn.disabled = true;
+      const hiddenBtn = new StubHtmlEl();
+      hiddenBtn.hiddenAncestor = true;
+      const g = globalThis as Record<string, unknown>;
+      const prevDoc = g.document;
+      const prevHtmlEl = g.HTMLElement;
+      g.HTMLElement = StubHtmlEl;
+      g.document = {
+        activeElement: visibleBtn,
+        querySelector: (sel: string) => {
+          if (sel === '.nc-shrine-backdrop .nc-shrine-card[data-option-index="0"]') return visibleBtn;
+          if (sel === '.disabled-btn') return disabledBtn;
+          if (sel === '.hidden-btn') return hiddenBtn;
+          return null;
+        },
+      };
+      try {
+        const evalPage: Pick<CdpPage, 'evaluate'> = {
+          evaluate: async <T>(expr: string): Promise<T> => new Function(`return (${expr});`)() as T,
+        };
+        await expect(
+          dispatchDirectDomClick(
+            evalPage,
+            '.nc-shrine-backdrop .nc-shrine-card[data-option-index="0"]',
+          ),
+        ).resolves.toBe(true);
+        expect(visibleBtn.clickedCount).toBe(1);
+        expect(visibleBtn.blurredCount).toBe(1);
+        expect(visibleBtn.layoutReads).toBe(0);
+        await expect(dispatchDirectDomClick(evalPage, '.disabled-btn')).resolves.toBe(false);
+        expect(disabledBtn.clickedCount).toBe(0);
+        await expect(dispatchDirectDomClick(evalPage, '.hidden-btn')).resolves.toBe(false);
+        expect(hiddenBtn.clickedCount).toBe(0);
+        await expect(dispatchDirectDomClick(evalPage, '.missing-btn')).resolves.toBe(false);
+      } finally {
+        if (prevDoc === undefined) delete g.document;
+        else g.document = prevDoc;
+        if (prevHtmlEl === undefined) delete g.HTMLElement;
+        else g.HTMLElement = prevHtmlEl;
+      }
+    }
+
+    // (2) R23 #2 [P1] + R22 RedTeam P2 #1: endBattleEntry() MUST agree with summarizeLongTasks()
+    // inside active pre-onRaf live drain gap AND exclude strictly pre-ready boot LongTasks touching windowStartTs!
+    probeEnv = installControlledProbeEnv();
+    probeEnv.advanceNow(1000); // now = 2000
+    await markGameplayReady(probeEnv.page); // gameplayReadyTs = 2000
+    probeEnv.tickRaf(0); // prevRafTs = 2000
+    // Strictly pre-ready boot LongTask [1950, 2000] touching gameplayReadyTs === windowStartTs === 2000
+    probeEnv.emitLongTask(1950, 50, 'self');
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.beginBattleEntry()'); // startTs = 2000
+    await pausePerfRecording(probeEnv.page); // pauseStart = 2000
+    probeEnv.advanceNow(20); // now = 2020
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()'); // resumeTs = 2020 (before onRaf!)
+    probeEnv.advanceNow(16); // now = 2036 (within 24ms live drain cap)
+    // Pause-dominated LongTask [2000, 2050]: 20ms pause + 16ms live drain = 36ms/50ms (72% > 50%) -> excluded!
+    probeEnv.emitLongTask(2000, 50, 'self');
+    const preDrainEntry = await probeEnv.page.evaluate<{
+      readonly longTasksCount: number;
+      readonly longTasksMaxMs: number;
+    }>('window.__ncPlaytestProbe.endBattleEntry()');
+    const preDrainTel = probeEnv.getTelemetry();
+    expect(preDrainTel.longTasks.bootCount).toBe(1);
+    expect(preDrainTel.longTasks.gameplayCount).toBe(0);
+    expect(preDrainEntry.longTasksCount).toBe(0);
+    expect(preDrainEntry.longTasksMaxMs).toBe(0);
+
+    // (4) R24 #7 [P2]: back-to-back pausePerfRecording() inside pre-onRaf drain gap closes prior window
+    // using live drain cap [2000, 2036] so PerformanceObserver & summarizeLongTasks stay 100% consistent
+    // (0 unattributed gameplay LongTasks!), while genuine unpaused live battle-entry LongTasks still record!
+    await pausePerfRecording(probeEnv.page); // flushes [2000, 2036] and opens pause #2 at 2036
+    probeEnv.advanceNow(10); // now = 2046
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    probeEnv.tickRaf(0); // finalizes pause #2 at 2046
+    expect(probeEnv.getTelemetry().longTasks.gameplayCount).toBe(0);
+
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.beginBattleEntry()'); // startTs = 2046
+    probeEnv.advanceNow(4); // now = 2050
+    probeEnv.emitLongTask(2050, 55, 'self'); // [2050, 2105] inside [2046, 2110]
+    probeEnv.advanceNow(60); // now = 2110
+    const liveEntry = await probeEnv.page.evaluate<{
+      readonly longTasksCount: number;
+      readonly longTasksMaxMs: number;
+    }>('window.__ncPlaytestProbe.endBattleEntry()');
+    expect(liveEntry.longTasksCount).toBe(1);
+    expect(liveEntry.longTasksMaxMs).toBe(55);
+    probeEnv.restore();
+    probeEnv = null;
+
+    // (3) R23 #3 [P1] + R23 RedTeam P2-2: settlePreGameplayReady runs 1 rAF + settleMs symmetrically,
+    // and configureMotionPreset runs 1 symmetrical rAF even when ui-reduced is already active!
+    vi.useFakeTimers();
+    try {
+      const seq: string[] = [];
+      const mockPage = {
+        waitAnimationFrame: async (): Promise<void> => {
+          seq.push('raf');
+        },
+      };
+      const p = settlePreGameplayReady(mockPage, 60);
+      await vi.advanceTimersByTimeAsync(59);
+      expect(seq).toEqual(['raf']);
+      let resolved = false;
+      void p.then(() => {
+        resolved = true;
+      });
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await p;
+      expect(resolved).toBe(true);
+
+      seq.length = 0;
+      await settlePreGameplayReady(mockPage, 0);
+      expect(seq).toEqual(['raf']);
+
+      // configureMotionPreset symmetry when ui-reduced is already persisted in localStorage
+      let alreadyReducedRafs = 0;
+      const alreadyReducedPage = {
+        waitAnimationFrame: async (): Promise<void> => {
+          alreadyReducedRafs += 1;
+        },
+        clickSelector: async (): Promise<boolean> => {
+          throw new Error('clickSelector must not run when ui-reduced is already active');
+        },
+        evaluate: async <T>(): Promise<T> =>
+          ({
+            motionBtnText: '动画：精简',
+            motionBtnTitle: '减少动画已开启',
+            motionAttr: 'reduced',
+            osReducedMedia: false,
+          }) as T,
+      } as unknown as CdpPage;
+      const alreadyReducedVer = await configureMotionPreset(alreadyReducedPage, 'ui-reduced');
+      expect(alreadyReducedVer.passed).toBe(true);
+      expect(alreadyReducedRafs).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

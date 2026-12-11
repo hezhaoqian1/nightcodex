@@ -33,6 +33,7 @@ import {
 import {
   configureMotionPreset,
   playRunOnPage,
+  settlePreGameplayReady,
   validateBattleEntries as validateBattleEntriesCore,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
@@ -472,7 +473,7 @@ async function openFreshGamePage(
     await page.navigate(url);
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
-    await sleep(60);
+    await settlePreGameplayReady(page);
     const anchored = await markGameplayReadyAndAnchor(page);
     if (!anchored) {
       throw new Error(`markGameplayReadyAndAnchor timed out on boot for seed=${seed} preset=${preset}`);
