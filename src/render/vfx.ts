@@ -298,6 +298,8 @@ interface ParticleSlot {
   freezeDuringHitstop: boolean;
   suppressCoreFlare: boolean;
   isLevelUpMote: boolean;
+  isBindSuccessMote: boolean;
+  isMultiHitFollowUp: boolean;
 }
 
 type StageEffectKind =
@@ -358,6 +360,7 @@ interface StageEffect {
   isShieldBreak?: boolean;
   suppressCoreFlare?: boolean;
   multiHitIndex?: number;
+  isMultiHitFollowUpShield?: boolean;
   readonly arcCurvature?: number;
   readonly strikeTiltOffsetRad?: number;
   spanX?: number;
@@ -421,6 +424,7 @@ interface CameraShake {
   phaseY: number;
   freqX: number;
   freqY: number;
+  readonly isMultiHit?: boolean;
 }
 
 type UnitMotionKind =
@@ -448,12 +452,14 @@ interface UnitMotion {
   arcHeight: number;
   seedPhase: number;
   freezeDuringHitstop: boolean;
+  isMultiHit?: boolean;
 }
 
 interface UnitHitFlash {
   unitId: string;
   ageMs: number;
   durationMs: number;
+  isMultiHit?: boolean;
 }
 
 interface PendingHitstop {
@@ -466,6 +472,7 @@ interface MultiHitCritHitstopBurstState {
   isAoe: boolean;
   readonly wave0Targets: string[];
   claimed: boolean;
+  critHitstopExecuted: boolean;
   sawFollowUp: boolean;
   sawWave0: boolean;
 }
@@ -565,6 +572,8 @@ function createEmptyParticleSlot(): ParticleSlot {
     freezeDuringHitstop: false,
     suppressCoreFlare: false,
     isLevelUpMote: false,
+    isBindSuccessMote: false,
+    isMultiHitFollowUp: false,
   };
 }
 
@@ -1072,10 +1081,6 @@ function compactInPlace<T>(items: T[], shouldKeep: (item: T) => boolean): void {
     }
   }
   items.length = writeIdx;
-}
-
-function isPendingHitstopActive(pending: PendingHitstop): boolean {
-  return pending.delayRemainingMs > TIME_EPSILON_MS;
 }
 
 function isNotBossIntro(effect: StageEffect): boolean {
@@ -1775,6 +1780,14 @@ export class BattleVfxDirector {
   private hitstopRemainingMs = 0;
   private readonly pendingHitstops: PendingHitstop[] = [];
   private readonly multiHitCritHitstopBursts = new Map<string, MultiHitCritHitstopBurstState>();
+  private readonly pruneQueuedMultiHitBurst = (
+    state: MultiHitCritHitstopBurstState,
+    key: string,
+  ): void => {
+    if (state.startClockMs > this.elapsedClockMs + TIME_EPSILON_MS) {
+      this.multiHitCritHitstopBursts.delete(key);
+    }
+  };
   // Reusable scratch buffers (zero per-frame GC).
   private readonly frameFreezeStarts: number[] = [];
   private readonly frameFreezeEnds: number[] = [];
@@ -1823,6 +1836,14 @@ export class BattleVfxDirector {
   private static readonly MAX_HIT_FLASHES = 16;
   private static readonly MAX_PENDING_DROPPED_FLASH_CLOCKS = 16;
   private static readonly MAX_UNIT_MOTIONS = 32;
+
+  private readonly pendingHitstopMultiHit = new Uint8Array(BattleVfxDirector.MAX_PENDING_HITSTOPS);
+  private readonly pendingHitstopBurstKeys: (string | null)[] = new Array<string | null>(
+    BattleVfxDirector.MAX_PENDING_HITSTOPS,
+  ).fill(null);
+  private readonly pendingHitstopBurstStartMs = new Float64Array(
+    BattleVfxDirector.MAX_PENDING_HITSTOPS,
+  );
 
   private readonly calloutCacheX = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
   private readonly calloutCacheHalfWPop = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
@@ -2357,6 +2378,9 @@ export class BattleVfxDirector {
           }
           existing.isShieldBreak =
             existing.isShieldBreak === true || effect.isShieldBreak === true;
+          if (existing.multiHitIndex !== undefined && effect.multiHitIndex === undefined) {
+            existing.multiHitIndex = undefined;
+          }
           if (existing.targetId === null && trackedId !== null) {
             existing.targetId = trackedId;
           }
@@ -2916,6 +2940,12 @@ export class BattleVfxDirector {
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          if (
+            existing.isMultiHitFollowUpShield === true &&
+            effect.isMultiHitFollowUpShield !== true
+          ) {
+            existing.isMultiHitFollowUpShield = undefined;
+          }
           existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
           return;
         }
@@ -3014,7 +3044,7 @@ export class BattleVfxDirector {
     this.reducedMotion = enabled === true;
     if (this.reducedMotion) {
       this.hitstopRemainingMs = 0;
-      this.pendingHitstops.length = 0;
+      this.clearPendingHitstops();
       this.multiHitCritHitstopBursts.clear();
       this.hitFlashes.length = 0;
       // Purge all active & queued impact_flash stage effects and pending external flash clocks
@@ -3125,6 +3155,8 @@ export class BattleVfxDirector {
             slot.ageMs = 0;
             slot.suppressCoreFlare = false;
             slot.isLevelUpMote = false;
+            slot.isBindSuccessMote = false;
+            slot.isMultiHitFollowUp = false;
           }
         }
         this.activeParticleCount = 0;
@@ -3142,38 +3174,152 @@ export class BattleVfxDirector {
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
       this.pendingDroppedGlobalFlashClocksMs.length = 0;
-      // Under OS reducedStimulus (reducedMotion: false), clamp queued defeat visuals & matching
-      // defeat ash particles to <= REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS (280ms) so live toggles stay
-      // 0ms-synced with ExploreScene's 0.28s unit-defeat SFX replay and 0.56s outro clamp.
+
+      // Prune unshown queued multi-hit hitstops (in lockstep with parallel out-of-band arrays),
+      // queued multiHitCritHitstopBursts state, shakes, and unit hit-flashes in-place
+      // (zero allocations) so live reducedStimulus toggles match steady-state isCalmMultiHit.
+      if (this.pendingHitstops.length > 0) {
+        let hitstopWrite = 0;
+        for (let i = 0; i < this.pendingHitstops.length; i += 1) {
+          const pending = this.pendingHitstops[i];
+          if (pending === undefined) {
+            continue;
+          }
+          const isMultiHit = this.pendingHitstopMultiHit[i] === 1;
+          const burstKey = this.pendingHitstopBurstKeys[i] ?? null;
+          const burstStartMs = this.pendingHitstopBurstStartMs[i]!;
+          if (isMultiHit && pending.delayRemainingMs > 0) {
+            if (pending.durationMs >= VFX_TIMING_MS.hitstopCrit && burstKey !== null) {
+              const burstState = this.multiHitCritHitstopBursts.get(burstKey);
+              if (
+                burstState !== undefined &&
+                !burstState.critHitstopExecuted &&
+                Math.abs(burstState.startClockMs - burstStartMs) <= TIME_EPSILON_MS
+              ) {
+                burstState.claimed = false;
+              }
+            }
+            continue;
+          }
+          this.pendingHitstops[hitstopWrite] = pending;
+          this.pendingHitstopMultiHit[hitstopWrite] = isMultiHit ? 1 : 0;
+          this.pendingHitstopBurstKeys[hitstopWrite] = burstKey;
+          this.pendingHitstopBurstStartMs[hitstopWrite] = burstStartMs;
+          hitstopWrite += 1;
+        }
+        for (let k = hitstopWrite; k < this.pendingHitstops.length; k += 1) {
+          this.pendingHitstopMultiHit[k] = 0;
+          this.pendingHitstopBurstKeys[k] = null;
+          this.pendingHitstopBurstStartMs[k] = 0;
+        }
+        this.pendingHitstops.length = hitstopWrite;
+      }
+      if (this.multiHitCritHitstopBursts.size > 0) {
+        this.multiHitCritHitstopBursts.forEach(this.pruneQueuedMultiHitBurst);
+      }
+      if (this.shakes.length > 0) {
+        let shakeWrite = 0;
+        for (let i = 0; i < this.shakes.length; i += 1) {
+          const s = this.shakes[i];
+          if (s !== undefined && !(s.ageMs < 0 && s.isMultiHit === true)) {
+            this.shakes[shakeWrite] = s;
+            shakeWrite += 1;
+          }
+        }
+        this.shakes.length = shakeWrite;
+      }
+      if (this.hitFlashes.length > 0) {
+        let flashWrite = 0;
+        for (let i = 0; i < this.hitFlashes.length; i += 1) {
+          const hf = this.hitFlashes[i];
+          if (hf !== undefined && !(hf.ageMs < 0 && hf.isMultiHit === true)) {
+            this.hitFlashes[flashWrite] = hf;
+            flashWrite += 1;
+          }
+        }
+        this.hitFlashes.length = flashWrite;
+      }
+
+      // Under OS reducedStimulus (reducedMotion: false), clamp queued defeat visuals, matching
+      // defeat ash particles, and paired swap_enter motions to <= REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
+      // (280ms) so live toggles stay 0ms-synced with ExploreScene's 0.28s unit-defeat SFX replay
+      // and 0.56s outro clamp. Also prune unshown queued multi-hit impact_flash effects and
+      // deduplicate/merge queued duplicate staggered shield_absorb/shield_pierce overlays in-place.
       const clampDefeatForReducedStimulus = !this.reducedMotion;
+      let stageWrite = 0;
       for (let i = 0; i < this.stageEffects.length; i++) {
         const fx = this.stageEffects[i];
-        if (fx !== undefined) {
-          fx.suppressCoreFlare = true;
-          if (
-            clampDefeatForReducedStimulus &&
-            fx.kind === 'defeat_ring' &&
-            fx.ageMs < -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
-          ) {
-            const prevAgeMs = fx.ageMs;
-            fx.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
-            if (this.activeParticleCount > 0) {
-              for (let pIdx = 0; pIdx < this.particleCapacity; pIdx += 1) {
-                const p = this.particles[pIdx];
-                if (
-                  p !== undefined &&
-                  p.active &&
-                  p.ageMs === prevAgeMs &&
-                  (p.kind === 'shard' || p.kind === 'ink_drop') &&
-                  Math.hypot(p.x - fx.x, p.y - fx.y) <= 80
-                ) {
-                  p.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
-                }
+        if (fx === undefined) {
+          continue;
+        }
+        if (fx.kind === 'impact_flash' && fx.ageMs < 0 && fx.multiHitIndex !== undefined) {
+          continue;
+        }
+        if (
+          (fx.kind === 'shield_absorb' || fx.kind === 'shield_pierce') &&
+          fx.ageMs < 0 &&
+          fx.isMultiHitFollowUpShield === true
+        ) {
+          const baseDuration = fx.kind === 'shield_pierce' ? 360 : 320;
+          const priorShield = this.findActiveShieldOverlay(
+            fx.kind,
+            fx.targetId,
+            fx.x,
+            fx.y,
+            typeof fx.sourceId === 'string' ? fx.sourceId : null,
+            fx.sourceX,
+            fx.sourceY,
+            fx.ageMs,
+            baseDuration,
+            stageWrite,
+            fx,
+          );
+          if (priorShield !== null) {
+            this.mergeCalmShieldOverlay(priorShield, fx.ageMs, baseDuration, fx.scale, fx.angle);
+            continue;
+          }
+        }
+        fx.suppressCoreFlare = true;
+        if (
+          clampDefeatForReducedStimulus &&
+          fx.kind === 'defeat_ring' &&
+          fx.ageMs < -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
+        ) {
+          const prevAgeMs = fx.ageMs;
+          const prevRemainingMs = -prevAgeMs;
+          for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+            const m = this.unitMotions[mIdx];
+            if (
+              m !== undefined &&
+              m.kind === 'swap_enter' &&
+              m.ageMs < m.delayMs &&
+              m.delayMs - m.ageMs > REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS &&
+              Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+            ) {
+              m.delayMs = m.ageMs + REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+            }
+          }
+          fx.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+          if (this.activeParticleCount > 0) {
+            for (let pIdx = 0; pIdx < this.particleCapacity; pIdx += 1) {
+              const p = this.particles[pIdx];
+              if (
+                p !== undefined &&
+                p.active &&
+                p.ageMs === prevAgeMs &&
+                (p.kind === 'shard' || p.kind === 'ink_drop') &&
+                Math.hypot(p.x - fx.x, p.y - fx.y) <= 80
+              ) {
+                p.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
               }
             }
           }
         }
+        this.stageEffects[stageWrite] = fx;
+        stageWrite += 1;
       }
+      this.stageEffects.length = stageWrite;
+
       if (clampDefeatForReducedStimulus) {
         for (let i = 0; i < this.unitMotions.length; i += 1) {
           const m = this.unitMotions[i];
@@ -3183,14 +3329,102 @@ export class BattleVfxDirector {
             m.ageMs < m.delayMs &&
             m.delayMs - m.ageMs > REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
           ) {
+            const prevRemainingMs = m.delayMs - m.ageMs;
             m.delayMs = m.ageMs + REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+            for (let sIdx = 0; sIdx < this.unitMotions.length; sIdx += 1) {
+              const s = this.unitMotions[sIdx];
+              if (
+                s !== undefined &&
+                s.kind === 'swap_enter' &&
+                s.ageMs < s.delayMs &&
+                s.delayMs - s.ageMs > REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS &&
+                Math.abs(s.delayMs - s.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+              ) {
+                s.delayMs = s.ageMs + REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+              }
+            }
           }
         }
       }
-      for (let i = 0; i < this.particles.length; i++) {
-        const p = this.particles[i];
-        if (p !== undefined && p.active) {
+
+      if (this.unitMotions.length > 0) {
+        let motionWrite = 0;
+        for (let i = 0; i < this.unitMotions.length; i += 1) {
+          const m = this.unitMotions[i];
+          if (m === undefined) {
+            continue;
+          }
+          if (m.isMultiHit === true && m.ageMs < m.delayMs) {
+            if (m.kind === 'lunge') {
+              continue;
+            }
+            if (m.kind === 'recoil') {
+              if (m.distance > MULTI_HIT_FOLLOWUP_RECOIL_PX) {
+                m.distance = MULTI_HIT_FOLLOWUP_RECOIL_PX;
+              }
+              if (m.durationMs > MULTI_HIT_FOLLOWUP_RECOIL_MS) {
+                m.durationMs = MULTI_HIT_FOLLOWUP_RECOIL_MS;
+              }
+            }
+          }
+          this.unitMotions[motionWrite] = m;
+          motionWrite += 1;
+        }
+        this.unitMotions.length = motionWrite;
+      }
+
+      if (this.activeParticleCount > 0) {
+        for (let i = 0; i < this.particleCapacity; i++) {
+          const p = this.particles[i];
+          if (p === undefined || !p.active) {
+            continue;
+          }
+          if (p.ageMs < 0) {
+            if (p.isMultiHitFollowUp) {
+              p.active = false;
+              p.ageMs = 0;
+              p.suppressCoreFlare = false;
+              p.isLevelUpMote = false;
+              p.isBindSuccessMote = false;
+              p.isMultiHitFollowUp = false;
+              this.activeParticleCount--;
+              continue;
+            }
+            if (p.isBindSuccessMote || p.kind === 'codex_shard') {
+              let keptSameKind = 0;
+              for (let j = 0; j < i; j++) {
+                const other = this.particles[j];
+                if (
+                  other !== undefined &&
+                  other.active &&
+                  other.ageMs < 0 &&
+                  (p.isBindSuccessMote
+                    ? other.isBindSuccessMote
+                    : other.kind === 'codex_shard') &&
+                  Math.abs(other.ageMs - p.ageMs) <= TIME_EPSILON_MS
+                ) {
+                  keptSameKind += 1;
+                  if (keptSameKind >= 3) {
+                    break;
+                  }
+                }
+              }
+              if (keptSameKind >= 3) {
+                p.active = false;
+                p.ageMs = 0;
+                p.suppressCoreFlare = false;
+                p.isLevelUpMote = false;
+                p.isBindSuccessMote = false;
+                p.isMultiHitFollowUp = false;
+                this.activeParticleCount--;
+                continue;
+              }
+            }
+          }
           p.suppressCoreFlare = true;
+        }
+        if (this.activeParticleCount < 0) {
+          this.activeParticleCount = 0;
         }
       }
     }
@@ -3489,8 +3723,7 @@ export class BattleVfxDirector {
         ? Math.max(0, Math.floor(ctx.aoeTargetCount))
         : 0;
     const safeAoeSpanPos = isFinitePoint(ctx?.aoeSpanPos) ? ctx.aoeSpanPos : undefined;
-    const isCalmMultiHitFollowUp =
-      safeMultiHitIndex > 0 && (this.reducedMotion || this.isReducedStimulus());
+    const isMultiHitFollowUpTrigger = safeMultiHitIndex > 0;
     const dir = normalizeDirection(sourcePos.x, sourcePos.y, targetPos.x, targetPos.y);
 
     switch (kind) {
@@ -3522,7 +3755,7 @@ export class BattleVfxDirector {
           safeDelay,
           safeShieldAbsorbed,
           piercesShield,
-          isCalmMultiHitFollowUp,
+          isMultiHitFollowUpTrigger,
         );
         break;
       case 'crit':
@@ -3552,7 +3785,7 @@ export class BattleVfxDirector {
           safeDelay,
           safeShieldAbsorbed,
           piercesShield,
-          isCalmMultiHitFollowUp,
+          isMultiHitFollowUpTrigger,
         );
         break;
       case 'miss':
@@ -3684,7 +3917,7 @@ export class BattleVfxDirector {
 
     if (this.reducedMotion) {
       this.hitstopRemainingMs = 0;
-      this.pendingHitstops.length = 0;
+      this.clearPendingHitstops();
     } else {
       // 1. Account for already-active hitstop spanning [0, hitstopRemainingMs] in this frame.
       if (this.hitstopRemainingMs > TIME_EPSILON_MS) {
@@ -3702,11 +3935,15 @@ export class BattleVfxDirector {
       // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
       //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
       if (this.pendingHitstops.length > 0) {
+        let hitstopWrite = 0;
         for (let i = 0; i < this.pendingHitstops.length; i++) {
           const pending = this.pendingHitstops[i];
           if (pending === undefined) {
             continue;
           }
+          const isMultiHit = this.pendingHitstopMultiHit[i] === 1;
+          const burstKey = this.pendingHitstopBurstKeys[i] ?? null;
+          const burstStartMs = this.pendingHitstopBurstStartMs[i]!;
           const triggerTau = pending.delayRemainingMs;
           pending.delayRemainingMs -= realDtMs;
           if (pending.delayRemainingMs <= TIME_EPSILON_MS) {
@@ -3721,9 +3958,33 @@ export class BattleVfxDirector {
               this.frameFreezeStarts.push(startTau);
               this.frameFreezeEnds.push(freezeEnd);
             }
+            if (
+              isMultiHit &&
+              pending.durationMs >= VFX_TIMING_MS.hitstopCrit &&
+              burstKey !== null
+            ) {
+              const burstState = this.multiHitCritHitstopBursts.get(burstKey);
+              if (
+                burstState !== undefined &&
+                Math.abs(burstState.startClockMs - burstStartMs) <= TIME_EPSILON_MS
+              ) {
+                burstState.critHitstopExecuted = true;
+              }
+            }
+          } else {
+            this.pendingHitstops[hitstopWrite] = pending;
+            this.pendingHitstopMultiHit[hitstopWrite] = isMultiHit ? 1 : 0;
+            this.pendingHitstopBurstKeys[hitstopWrite] = burstKey;
+            this.pendingHitstopBurstStartMs[hitstopWrite] = burstStartMs;
+            hitstopWrite += 1;
           }
         }
-        compactInPlace(this.pendingHitstops, isPendingHitstopActive);
+        for (let k = hitstopWrite; k < this.pendingHitstops.length; k += 1) {
+          this.pendingHitstopMultiHit[k] = 0;
+          this.pendingHitstopBurstKeys[k] = null;
+          this.pendingHitstopBurstStartMs[k] = 0;
+        }
+        this.pendingHitstops.length = hitstopWrite;
       }
     }
 
@@ -3884,7 +4145,7 @@ export class BattleVfxDirector {
     this.pendingDroppedFlashClocksMs.length = 0;
     this.pendingDroppedGlobalFlashClocksMs.length = 0;
     this.hitstopRemainingMs = 0;
-    this.pendingHitstops.length = 0;
+    this.clearPendingHitstops();
     this.multiHitCritHitstopBursts.clear();
     this.frameFreezeStarts.length = 0;
     this.frameFreezeEnds.length = 0;
@@ -3914,6 +4175,8 @@ export class BattleVfxDirector {
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
         slot.isLevelUpMote = false;
+        slot.isBindSuccessMote = false;
+        slot.isMultiHitFollowUp = false;
       }
     }
     this.activeParticleCount = 0;
@@ -4346,6 +4609,8 @@ export class BattleVfxDirector {
           p.ageMs = 0;
           p.suppressCoreFlare = false;
           p.isLevelUpMote = false;
+          p.isBindSuccessMote = false;
+          p.isMultiHitFollowUp = false;
           this.activeParticleCount--;
         }
       }
@@ -4541,7 +4806,7 @@ export class BattleVfxDirector {
    * when a new turn step dispatches, preventing cross-turn leakage or false coalescing.
    */
   public beginTurnStep(): void {
-    this.pendingHitstops.length = 0;
+    this.clearPendingHitstops();
     this.multiHitCritHitstopBursts.clear();
     this.pendingBindClearTimers.length = 0;
     if (this.pendingExternalFlashClocksMs.length > 0) {
@@ -4569,6 +4834,8 @@ export class BattleVfxDirector {
           slot.ageMs = 0;
           slot.suppressCoreFlare = false;
           slot.isLevelUpMote = false;
+          slot.isBindSuccessMote = false;
+          slot.isMultiHitFollowUp = false;
           this.activeParticleCount--;
         }
       }
@@ -5037,12 +5304,23 @@ export class BattleVfxDirector {
     sourceY: number,
     startAge: number,
     baseDuration: number,
+    maxIndexExclusive?: number,
+    excludeEffect?: StageEffect,
   ): StageEffect | null {
     const maxSameCastGapMs = 180;
     const maxCappedExtensionMs = 160;
-    for (let i = this.stageEffects.length - 1; i >= 0; i -= 1) {
+    const startIdx =
+      maxIndexExclusive !== undefined
+        ? Math.min(maxIndexExclusive, this.stageEffects.length) - 1
+        : this.stageEffects.length - 1;
+    for (let i = startIdx; i >= 0; i -= 1) {
       const existing = this.stageEffects[i];
-      if (existing === undefined || existing.kind !== kind || !isStageEffectActive(existing)) {
+      if (
+        existing === undefined ||
+        existing === excludeEffect ||
+        existing.kind !== kind ||
+        !isStageEffectActive(existing)
+      ) {
         continue;
       }
       const sameTarget =
@@ -5113,7 +5391,7 @@ export class BattleVfxDirector {
     delayMs: number,
     shieldAbsorbed: number,
     piercesShield: boolean,
-    suppressFollowUpParticles = false,
+    isMultiHitFollowUp = false,
   ): void {
     if (!piercesShield && shieldAbsorbed <= 0) {
       return;
@@ -5122,29 +5400,33 @@ export class BattleVfxDirector {
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const safeSourceId = typeof event.sourceId === 'string' ? event.sourceId : null;
     const targetBackRow = isBackRowX(targetPos.x);
+    const suppressFollowUpParticles =
+      isMultiHitFollowUp && (this.reducedMotion || this.isReducedStimulus());
 
     if (piercesShield) {
       const strikeAngle = Math.atan2(dir.y, dir.x);
       const lanceScale = targetBackRow ? 0.84 : 1.0;
-      if (suppressFollowUpParticles) {
-        const existingPierce = this.findActiveShieldOverlay(
-          'shield_pierce',
-          event.targetId,
-          targetPos.x,
-          targetPos.y,
-          safeSourceId,
-          sourcePos.x,
-          sourcePos.y,
-          startAge,
-          360,
-        );
-        if (existingPierce !== null) {
-          this.mergeCalmShieldOverlay(existingPierce, startAge, 360, lanceScale, strikeAngle);
-          return;
-        }
+      const existingPierce = isMultiHitFollowUp
+        ? this.findActiveShieldOverlay(
+            'shield_pierce',
+            event.targetId,
+            targetPos.x,
+            targetPos.y,
+            safeSourceId,
+            sourcePos.x,
+            sourcePos.y,
+            startAge,
+            360,
+          )
+        : null;
+      if (suppressFollowUpParticles && existingPierce !== null) {
+        this.mergeCalmShieldOverlay(existingPierce, startAge, 360, lanceScale, strikeAngle);
+        return;
       }
+      const isDuplicateFollowUpPierce =
+        isMultiHitFollowUp && !suppressFollowUpParticles && existingPierce !== null;
       const elemColor = isValidElementId(element) ? ELEMENT_COLORS[element] : PALETTE.amberBright;
-      this.pushStageEffect({
+      const pierceEffect: StageEffect = {
         kind: 'shield_pierce',
         ageMs: startAge,
         durationMs: 360,
@@ -5168,7 +5450,11 @@ export class BattleVfxDirector {
         element,
         isBackRow: targetBackRow,
         suppressCoreFlare: true,
-      });
+      };
+      if (isDuplicateFollowUpPierce) {
+        pierceEffect.isMultiHitFollowUpShield = true;
+      }
+      this.pushStageEffect(pierceEffect);
 
       const sparkCount = this.resolveParticleBurstCount(4);
       for (let i = 0; i < sparkCount; i += 1) {
@@ -5194,6 +5480,7 @@ export class BattleVfxDirector {
         slot.alpha = 0.9;
         slot.freezeDuringHitstop = true;
         slot.suppressCoreFlare = true;
+        slot.isMultiHitFollowUp = isDuplicateFollowUpPierce;
       }
       return;
     }
@@ -5206,24 +5493,26 @@ export class BattleVfxDirector {
         : Math.atan2(-dir.y, -dir.x);
     const absorbScale =
       (targetBackRow ? 0.82 : 1.0) * clamp(0.88 + shieldAbsorbed * 0.012, 0.88, 1.18);
-    if (suppressFollowUpParticles) {
-      const existingAbsorb = this.findActiveShieldOverlay(
-        'shield_absorb',
-        event.targetId,
-        targetPos.x,
-        targetPos.y,
-        safeSourceId,
-        sourcePos.x,
-        sourcePos.y,
-        startAge,
-        320,
-      );
-      if (existingAbsorb !== null) {
-        this.mergeCalmShieldOverlay(existingAbsorb, startAge, 320, absorbScale, deflectAngle);
-        return;
-      }
+    const existingAbsorb = isMultiHitFollowUp
+      ? this.findActiveShieldOverlay(
+          'shield_absorb',
+          event.targetId,
+          targetPos.x,
+          targetPos.y,
+          safeSourceId,
+          sourcePos.x,
+          sourcePos.y,
+          startAge,
+          320,
+        )
+      : null;
+    if (suppressFollowUpParticles && existingAbsorb !== null) {
+      this.mergeCalmShieldOverlay(existingAbsorb, startAge, 320, absorbScale, deflectAngle);
+      return;
     }
-    this.pushStageEffect({
+    const isDuplicateFollowUpAbsorb =
+      isMultiHitFollowUp && !suppressFollowUpParticles && existingAbsorb !== null;
+    const absorbEffect: StageEffect = {
       kind: 'shield_absorb',
       ageMs: startAge,
       durationMs: 320,
@@ -5247,7 +5536,11 @@ export class BattleVfxDirector {
       element,
       isBackRow: targetBackRow,
       suppressCoreFlare: true,
-    });
+    };
+    if (isDuplicateFollowUpAbsorb) {
+      absorbEffect.isMultiHitFollowUpShield = true;
+    }
+    this.pushStageEffect(absorbEffect);
 
     const reboundCount = this.resolveParticleBurstCount(4);
     const faceR = (targetBackRow ? 22 : 30) * absorbScale;
@@ -5277,6 +5570,7 @@ export class BattleVfxDirector {
       slot.alpha = 0.92;
       slot.freezeDuringHitstop = true;
       slot.suppressCoreFlare = true;
+      slot.isMultiHitFollowUp = isDuplicateFollowUpAbsorb;
     }
   }
 
@@ -5322,46 +5616,93 @@ export class BattleVfxDirector {
           ? this.resolveMultiHitWave0HitstopMs(event, safeDelay, hitstopMs, isAoeCast)
           : hitstopMs;
       if (resolvedHitstopMs > 0) {
-        this.scheduleHitstop(resolvedHitstopMs, safeDelay);
+        const burstKey = isMultiHit ? this.resolveMultiHitBurstKey(event) : null;
+        const burstState =
+          burstKey !== null ? this.multiHitCritHitstopBursts.get(burstKey) : undefined;
+        this.scheduleHitstop(
+          resolvedHitstopMs,
+          safeDelay,
+          isMultiHit,
+          burstKey,
+          burstState !== undefined ? burstState.startClockMs : this.elapsedClockMs + safeDelay,
+        );
       }
     } else if (isMultiHitFollowUp && !isCalmMultiHit && !this.reducedMotion) {
       this.markMultiHitFollowUpSeen(event, safeDelay, isAoeCast);
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
-      this.pushUnitMotion({
-        unitId: event.sourceId,
-        kind: 'lunge',
-        ageMs: 0,
-        durationMs: LUNGE_TOTAL_MS,
-        delayMs: safeDelay,
-        dirX: dir.x,
-        dirY: dir.y,
-        distance: isAdvantage ? 38 : 34,
-        arcHeight: 0,
-        seedPhase: 0,
-        freezeDuringHitstop: true,
-      });
+      const lungeDistance = isAdvantage ? 38 : 34;
+      this.pushUnitMotion(
+        isMultiHit
+          ? {
+              unitId: event.sourceId,
+              kind: 'lunge',
+              ageMs: 0,
+              durationMs: LUNGE_TOTAL_MS,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: lungeDistance,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+              isMultiHit: true,
+            }
+          : {
+              unitId: event.sourceId,
+              kind: 'lunge',
+              ageMs: 0,
+              durationMs: LUNGE_TOTAL_MS,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: lungeDistance,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+            },
+      );
     }
 
     if (event.targetId) {
       if (!isMultiHitFollowUp && !isCalmMultiHit) {
-        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay, isMultiHit);
       }
-      this.pushUnitMotion({
-        unitId: event.targetId,
-        kind: 'recoil',
-        ageMs: 0,
-        durationMs:
-          isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_MS : RECOIL_TOTAL_MS,
-        delayMs: safeDelay,
-        dirX: dir.x,
-        dirY: dir.y,
-        distance: isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_PX : 14,
-        arcHeight: 0,
-        seedPhase: 0,
-        freezeDuringHitstop: true,
-      });
+      const recoilDurationMs =
+        isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_MS : RECOIL_TOTAL_MS;
+      const recoilDistance =
+        isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_PX : 14;
+      this.pushUnitMotion(
+        isMultiHit
+          ? {
+              unitId: event.targetId,
+              kind: 'recoil',
+              ageMs: 0,
+              durationMs: recoilDurationMs,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: recoilDistance,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+              isMultiHit: true,
+            }
+          : {
+              unitId: event.targetId,
+              kind: 'recoil',
+              ageMs: 0,
+              durationMs: recoilDurationMs,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: recoilDistance,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+            },
+      );
     }
 
     const shakeAmp =
@@ -5400,7 +5741,7 @@ export class BattleVfxDirector {
       const scaledShakeAmp = isMultiHitFollowUp
         ? shakeAmp * MULTI_HIT_FOLLOWUP_SHAKE_SCALE
         : shakeAmp;
-      this.addCameraShake(scaledShakeAmp, shakeMs, rng, safeDelay);
+      this.addCameraShake(scaledShakeAmp, shakeMs, rng, safeDelay, isMultiHit);
     }
 
     const safeElement: ElementId | null = isValidElementId(element) ? element : null;
@@ -5619,6 +5960,7 @@ export class BattleVfxDirector {
         rng,
         suppressCoreFlare,
         isAoe,
+        isMultiHitFollowUp,
       );
     }
 
@@ -5743,44 +6085,90 @@ export class BattleVfxDirector {
         (!this.reducedMotion &&
           this.tryClaimMultiHitCritHitstop(event, safeDelay, isMultiHitFollowUp, isAoeCast))
       ) {
-        this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
+        const burstKey = isMultiHit ? this.resolveMultiHitBurstKey(event) : null;
+        const burstState =
+          burstKey !== null ? this.multiHitCritHitstopBursts.get(burstKey) : undefined;
+        this.scheduleHitstop(
+          VFX_TIMING_MS.hitstopCrit,
+          safeDelay,
+          isMultiHit,
+          burstKey,
+          burstState !== undefined ? burstState.startClockMs : this.elapsedClockMs + safeDelay,
+        );
       }
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
-      this.pushUnitMotion({
-        unitId: event.sourceId,
-        kind: 'lunge',
-        ageMs: 0,
-        durationMs: LUNGE_TOTAL_MS,
-        delayMs: safeDelay,
-        dirX: dir.x,
-        dirY: dir.y,
-        distance: 44,
-        arcHeight: 0,
-        seedPhase: 0,
-        freezeDuringHitstop: true,
-      });
+      this.pushUnitMotion(
+        isMultiHit
+          ? {
+              unitId: event.sourceId,
+              kind: 'lunge',
+              ageMs: 0,
+              durationMs: LUNGE_TOTAL_MS,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: 44,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+              isMultiHit: true,
+            }
+          : {
+              unitId: event.sourceId,
+              kind: 'lunge',
+              ageMs: 0,
+              durationMs: LUNGE_TOTAL_MS,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: 44,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+            },
+      );
     }
 
     if (event.targetId) {
       if (!isMultiHitFollowUp && !isCalmMultiHit) {
-        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
+        this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay, isMultiHit);
       }
-      this.pushUnitMotion({
-        unitId: event.targetId,
-        kind: 'recoil',
-        ageMs: 0,
-        durationMs:
-          isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_MS : RECOIL_TOTAL_MS,
-        delayMs: safeDelay,
-        dirX: dir.x,
-        dirY: dir.y,
-        distance: isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_PX : 20,
-        arcHeight: 0,
-        seedPhase: 0,
-        freezeDuringHitstop: true,
-      });
+      const critRecoilDurationMs =
+        isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_MS : RECOIL_TOTAL_MS;
+      const critRecoilDistance =
+        isMultiHitFollowUp || isCalmMultiHit ? MULTI_HIT_FOLLOWUP_RECOIL_PX : 20;
+      this.pushUnitMotion(
+        isMultiHit
+          ? {
+              unitId: event.targetId,
+              kind: 'recoil',
+              ageMs: 0,
+              durationMs: critRecoilDurationMs,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: critRecoilDistance,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+              isMultiHit: true,
+            }
+          : {
+              unitId: event.targetId,
+              kind: 'recoil',
+              ageMs: 0,
+              durationMs: critRecoilDurationMs,
+              delayMs: safeDelay,
+              dirX: dir.x,
+              dirY: dir.y,
+              distance: critRecoilDistance,
+              arcHeight: 0,
+              seedPhase: 0,
+              freezeDuringHitstop: true,
+            },
+      );
     }
 
     const critShakeAmp =
@@ -5803,7 +6191,7 @@ export class BattleVfxDirector {
       const scaledCritShakeAmp = isMultiHitFollowUp
         ? critShakeAmp * MULTI_HIT_FOLLOWUP_SHAKE_SCALE
         : critShakeAmp;
-      this.addCameraShake(scaledCritShakeAmp, critShakeMs, rng, safeDelay);
+      this.addCameraShake(scaledCritShakeAmp, critShakeMs, rng, safeDelay, isMultiHit);
     }
 
     const safeElement: ElementId | null = isValidElementId(element) ? element : null;
@@ -5960,6 +6348,7 @@ export class BattleVfxDirector {
         rng,
         suppressCoreFlare,
         isAoe,
+        isMultiHitFollowUp,
       );
     }
 
@@ -6011,6 +6400,7 @@ export class BattleVfxDirector {
     rng: () => number,
     suppressCoreFlare = false,
     isAoe = false,
+    isMultiHitFollowUp = false,
   ): void {
     const effectiveCount = this.resolveParticleBurstCount(count);
     if (effectiveCount <= 0) {
@@ -6042,6 +6432,7 @@ export class BattleVfxDirector {
       slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
       slot.suppressCoreFlare = suppressCoreFlare;
+      slot.isMultiHitFollowUp = isMultiHitFollowUp;
 
       if (element === 'fire') {
         const horiz = (rng() - 0.5) * (isCrit ? 190 : 120) + Math.cos(baseAngle) * (isCrit ? 75 : 42);
@@ -7392,6 +7783,7 @@ export class BattleVfxDirector {
       slot.alpha = governorSuppressed ? 0.65 : 1;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
+      slot.isBindSuccessMote = true;
     }
 
     // 14 golden-jade seal rune shards arcing toward codexTargetPos (total = 28 particles; 6 under reducedStimulus)
@@ -7632,21 +8024,56 @@ export class BattleVfxDirector {
     }
   }
 
-  private scheduleHitstop(durationMs: number, delayMs = 0): void {
+  private clearPendingHitstops(): void {
+    this.pendingHitstops.length = 0;
+    this.pendingHitstopMultiHit.fill(0);
+    this.pendingHitstopBurstKeys.fill(null);
+    this.pendingHitstopBurstStartMs.fill(0);
+  }
+
+  private scheduleHitstop(
+    durationMs: number,
+    delayMs = 0,
+    isMultiHit = false,
+    burstKey: string | null = null,
+    burstStartClockMs = 0,
+  ): void {
     if (this.reducedMotion) {
       return;
     }
     if (delayMs > 0) {
       while (this.pendingHitstops.length >= BattleVfxDirector.MAX_PENDING_HITSTOPS) {
         this.pendingHitstops.shift();
+        const len = this.pendingHitstops.length;
+        for (let j = 0; j < len; j += 1) {
+          this.pendingHitstopMultiHit[j] = this.pendingHitstopMultiHit[j + 1]!;
+          this.pendingHitstopBurstKeys[j] = this.pendingHitstopBurstKeys[j + 1] ?? null;
+          this.pendingHitstopBurstStartMs[j] = this.pendingHitstopBurstStartMs[j + 1]!;
+        }
+        this.pendingHitstopMultiHit[len] = 0;
+        this.pendingHitstopBurstKeys[len] = null;
+        this.pendingHitstopBurstStartMs[len] = 0;
       }
+      const idx = this.pendingHitstops.length;
       this.pendingHitstops.push({
         delayRemainingMs: delayMs,
         durationMs,
       });
+      this.pendingHitstopMultiHit[idx] = isMultiHit ? 1 : 0;
+      this.pendingHitstopBurstKeys[idx] = isMultiHit ? burstKey : null;
+      this.pendingHitstopBurstStartMs[idx] = isMultiHit ? burstStartClockMs : 0;
       return;
     }
     this.applyHitstop(durationMs);
+    if (isMultiHit && durationMs >= VFX_TIMING_MS.hitstopCrit && burstKey !== null) {
+      const burstState = this.multiHitCritHitstopBursts.get(burstKey);
+      if (
+        burstState !== undefined &&
+        Math.abs(burstState.startClockMs - burstStartClockMs) <= TIME_EPSILON_MS
+      ) {
+        burstState.critHitstopExecuted = true;
+      }
+    }
   }
 
   private resolveMultiHitBurstKey(event: BattleEventView): string {
@@ -7710,6 +8137,7 @@ export class BattleVfxDirector {
         existing.wave0Targets.push(targetId);
       }
       existing.claimed = claimed;
+      existing.critHitstopExecuted = false;
       existing.sawFollowUp = sawFollowUp;
       existing.sawWave0 = sawWave0;
       return;
@@ -7726,6 +8154,7 @@ export class BattleVfxDirector {
       isAoe,
       wave0Targets: targetId !== null ? [targetId] : [],
       claimed,
+      critHitstopExecuted: false,
       sawFollowUp,
       sawWave0,
     });
@@ -7833,7 +8262,12 @@ export class BattleVfxDirector {
     return true;
   }
 
-  private setUnitHitFlash(unitId: string, durationMs: number, delayMs = 0): void {
+  private setUnitHitFlash(
+    unitId: string,
+    durationMs: number,
+    delayMs = 0,
+    isMultiHit = false,
+  ): void {
     if (this.reducedMotion) {
       return;
     }
@@ -7843,8 +8277,11 @@ export class BattleVfxDirector {
       if (
         existing !== undefined &&
         existing.unitId === unitId &&
-        Math.abs(existing.ageMs - startAge) < 30
+        Math.abs(existing.ageMs - startAge) <= UNIT_HIT_FLASH_SAME_BEAT_MS
       ) {
+        if (!isMultiHit) {
+          existing.isMultiHit = undefined;
+        }
         if (existing.ageMs >= 0 && startAge === 0) {
           // Continuous already-lit refresh within 30ms (no dark->bright strobe transition),
           // advancing both per-unit and global flash clocks so the next dark->bright peak obeys >=334ms.
@@ -7883,11 +8320,11 @@ export class BattleVfxDirector {
         this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - evicted.ageMs);
       }
     }
-    this.hitFlashes.push({
-      unitId,
-      ageMs: startAge,
-      durationMs,
-    });
+    this.hitFlashes.push(
+      isMultiHit
+        ? { unitId, ageMs: startAge, durationMs, isMultiHit: true }
+        : { unitId, ageMs: startAge, durationMs },
+    );
     if (startAge >= 0) {
       this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
     }
@@ -7902,6 +8339,9 @@ export class BattleVfxDirector {
         existing.kind === motion.kind &&
         Math.abs(existing.delayMs - motion.delayMs) < 30
       ) {
+        if (existing.isMultiHit !== true && motion.isMultiHit === true) {
+          motion.isMultiHit = undefined;
+        }
         this.unitMotions[i] = motion;
         return;
       }
@@ -8029,6 +8469,8 @@ export class BattleVfxDirector {
         if (slot !== undefined && slot.active && slot.kind === 'converge_spark') {
           slot.active = false;
           slot.isLevelUpMote = false;
+          slot.isBindSuccessMote = false;
+          slot.isMultiHitFollowUp = false;
           this.activeParticleCount--;
         }
       }
@@ -8045,6 +8487,7 @@ export class BattleVfxDirector {
     durationMs: number,
     rng: () => number,
     delayMs = 0,
+    isMultiHit = false,
   ): void {
     if (this.reducedMotion) {
       return;
@@ -8055,15 +8498,16 @@ export class BattleVfxDirector {
     while (this.shakes.length >= BattleVfxDirector.MAX_SHAKES) {
       this.shakes.shift();
     }
-    this.shakes.push({
-      ageMs: delayMs > 0 ? -delayMs : 0,
-      durationMs,
-      amplitude,
-      phaseX: signX + (rng() - 0.5) * 0.7,
-      phaseY: signY + (rng() - 0.5) * 0.7,
-      freqX: 0.088 + rng() * 0.025,
-      freqY: 0.112 + rng() * 0.025,
-    });
+    const ageMs = delayMs > 0 ? -delayMs : 0;
+    const phaseX = signX + (rng() - 0.5) * 0.7;
+    const phaseY = signY + (rng() - 0.5) * 0.7;
+    const freqX = 0.088 + rng() * 0.025;
+    const freqY = 0.112 + rng() * 0.025;
+    this.shakes.push(
+      isMultiHit
+        ? { ageMs, durationMs, amplitude, phaseX, phaseY, freqX, freqY, isMultiHit: true }
+        : { ageMs, durationMs, amplitude, phaseX, phaseY, freqX, freqY },
+    );
   }
 
   private enforceVisibleCalloutBudget(): void {
@@ -9627,6 +10071,8 @@ export class BattleVfxDirector {
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
         slot.isLevelUpMote = false;
+        slot.isBindSuccessMote = false;
+        slot.isMultiHitFollowUp = false;
         this.activeParticleCount++;
         this.particleCursor = (idx + 1) % this.particleCapacity;
         return slot;
@@ -9656,6 +10102,8 @@ export class BattleVfxDirector {
     recycled.ageMs = 0;
     recycled.suppressCoreFlare = false;
     recycled.isLevelUpMote = false;
+    recycled.isBindSuccessMote = false;
+    recycled.isMultiHitFollowUp = false;
     this.particleCursor = (oldestIdx + 1) % this.particleCapacity;
     return recycled;
   }
@@ -9896,6 +10344,8 @@ export class BattleVfxDirector {
       if (p.ageMs + TIME_EPSILON_MS >= p.durationMs) {
         p.active = false;
         p.isLevelUpMote = false;
+        p.isBindSuccessMote = false;
+        p.isMultiHitFollowUp = false;
         this.activeParticleCount--;
         continue;
       }
