@@ -106,6 +106,7 @@ import {
   hasActivePendingExploreOffer,
   hashShadow,
   shouldAcceptBloodPactAltar,
+  stepShadow,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
 
@@ -3832,6 +3833,232 @@ describe('[Guard #3][R14] 5F Boss Turn-2 Phase-3 anti-tamper save/load guard', (
     expect(saveRunState(forgedEscortBossUid, createMemoryStorage()).ok).toBe(false);
   });
 
+  it('[R27 DeepAudit #3][0e9d624c] Turn-2/Phase-3 add-heal loop scans non-summon add at enemies[0] and skips non-first boss at enemies[1] ([QA-BossSave-AddHealLoopNonFirstUid])', () => {
+    // Enter 5F f5_abyss_fume with non-damaging Turn-1 action (`seal_bulwark`) -> damageDealt === 0.
+    // Build custom ContentPack where:
+    //  - Boss P1 active (`corrode_haze`) has 35% maxHp recoil -> drops 100% -> p2Threshold (70%).
+    //  - Boss P2 on_turn_end (`corrode_spout`) has 75% maxHp recoil -> IMPOSSIBLE from 70% HP
+    //    unless `nonSummonAddsHealMax > 0` heals Boss above 75% first!
+    // Put non-summon escort (`corrode_abyss`) at `enemies[0]` and Boss (`corrode_fume`, `bossUid`)
+    // at `enemies[1]`!
+    const f5T1 = enterFloor5Boss(20019, 'corrode_fume', [
+      'seal_stele',
+      'seal_ink',
+      'echo_eave',
+    ]);
+    const bulwarkIdx = f5T1.party.members[0]!.skillIds.indexOf('seal_bulwark');
+    expect(bulwarkIdx).toBeGreaterThanOrEqual(0);
+    const f5T2 = step(f5T1, { type: 'use_skill', skillIndex: bulwarkIdx }, CONTENT_PACK);
+    expect(f5T2.battle?.turn).toBe(2);
+    expect(f5T2.stats.damageDealt).toBe(0);
+
+    const [rawBoss, rawEscort] = f5T2.battle!.enemies;
+    expect(rawBoss?.speciesId).toBe('corrode_fume');
+    expect(rawEscort?.speciesId).toBe('corrode_abyss');
+    expect(rawEscort!.uid.startsWith('enemy_summon_')).toBe(false);
+
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2Tr = spec.phaseTransitions.find((t) => t.phase === 2)!;
+    const p3Tr = spec.phaseTransitions.find((t) => t.phase === 3)!;
+    const p3ChargeSpec = spec.phaseCharges[3]!;
+    const p3ThresholdHp = Math.floor((rawBoss!.maxHp * spec.phaseThresholdsBp[1]!) / 10000);
+    const summonUnit = buildValidSummonUnit(
+      'corrode_moss',
+      rawBoss!.powerScaleBp ?? 6100,
+      p2Tr.summon!.scaleRatioBp,
+      5,
+      'enemy_summon_1_addheal',
+    );
+    const phase3BossAtSlot1: CreatureInstance = {
+      ...rawBoss!,
+      row: 'back',
+      hp: p3ThresholdHp,
+      element: 'wood',
+      shield: p3Tr.shieldGain + p3ChargeSpec.chargeShieldGain,
+      def: rawBoss!.def + (p2Tr.defDelta ?? 0) + (p3Tr.defDelta ?? 0),
+      spd: rawBoss!.spd + p2Tr.spdDelta + p3Tr.spdDelta,
+      skillIds: [...p3Tr.phaseSkillIds!],
+    };
+    const nonSummonAddAtSlot0: CreatureInstance = {
+      ...rawEscort!,
+      row: 'front',
+    };
+
+    const makePackWithOverrides = (
+      mode: 'healer_on_slot0_add' | 'healer_only_on_slot1_boss_p3',
+    ): ContentPack => {
+      const skills = CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_haze') {
+          return {
+            ...sk,
+            trigger: 'active' as const,
+            cost: { type: 'hp_pct' as const, amount: 3500 },
+            target: 'enemy_active' as const,
+            effects: [{ kind: 'damage' as const, power: 10 }],
+          };
+        }
+        if (sk.id === 'corrode_spout') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            cost: { type: 'hp_pct' as const, amount: 7500 },
+            target: 'enemy_active' as const,
+            effects: [{ kind: 'damage' as const, power: 10 }],
+          };
+        }
+        if (sk.id === 'corrode_spore') {
+          return mode === 'healer_on_slot0_add'
+            ? {
+                ...sk,
+                trigger: 'active' as const,
+                cost: { type: 'none' as const, amount: 0 },
+                target: 'ally_all' as const,
+                effects: [{ kind: 'heal' as const, power: 200 }],
+              }
+            : {
+                ...sk,
+                trigger: 'active' as const,
+                cost: { type: 'none' as const, amount: 0 },
+                target: 'enemy_active' as const,
+                effects: [{ kind: 'damage' as const, power: 10 }],
+              };
+        }
+        if (sk.id === 'corrode_briar') {
+          return mode === 'healer_only_on_slot1_boss_p3'
+            ? {
+                ...sk,
+                trigger: 'active' as const,
+                cost: { type: 'none' as const, amount: 0 },
+                target: 'ally_all' as const,
+                effects: [{ kind: 'heal' as const, power: 200 }],
+              }
+            : {
+                ...sk,
+                trigger: 'active' as const,
+                cost: { type: 'none' as const, amount: 0 },
+                target: 'enemy_active' as const,
+                effects: [{ kind: 'damage' as const, power: 10 }],
+              };
+        }
+        return sk;
+      });
+      return { ...CONTENT_PACK, skills };
+    };
+
+    const buildNonFirstTurn2P3 = (pack: ContentPack): RunState => {
+      const enemies: readonly CreatureInstance[] = [
+        nonSummonAddAtSlot0,
+        phase3BossAtSlot1,
+        summonUnit,
+      ];
+      const bossState: BossBattleState = {
+        ...f5T2.battle!.bossState!,
+        bossUid: phase3BossAtSlot1.uid,
+        phase: 3,
+        summonCount: 1,
+        turnsSinceCharge: 0,
+        charge: buildBossChargeFromSpec('f5_abyss_fume', 3, 2),
+      };
+      const pactTarget = enemies[0]!;
+      const activeMember = f5T2.party.members[f5T2.party.activeIndex]!;
+      return {
+        ...f5T2,
+        battle: {
+          ...f5T2.battle!,
+          enemies,
+          bossState,
+          enemyIntents: buildEnemyIntents(
+            enemies,
+            activeMember,
+            f5T2.battle!.turn,
+            pack,
+            f5T2.battle!.skillCooldowns,
+            f5T2.party.members.filter((m) => m.hp > 0).length,
+            f5T2.party.members,
+            10000,
+            bossState,
+          ),
+          pactTargetUid: pactTarget.uid,
+          pactFactors: computePactFactors(
+            pactTarget,
+            f5T2.party,
+            f5T2.floorHostility,
+            isBossTargetEnemy(true, enemies, pactTarget, bossState.bossUid, true),
+            f5T2.battle!.enemyShieldBroken,
+            enemies.length,
+            pack,
+            f5T2.battle!.enemyAdvantageHits,
+            0,
+            f5T2.battle!.brokenEnemyUids,
+            f5T2.battle!.enemyAdvantageHitsByUid,
+            false,
+          ),
+        },
+        lastEvents: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: phase3BossAtSlot1.uid,
+            archetypeId: 'f5_abyss_fume',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: p2Tr.shieldGain,
+            spdDelta: p2Tr.spdDelta,
+          },
+          {
+            type: 'boss_phase_changed',
+            bossUid: phase3BossAtSlot1.uid,
+            archetypeId: 'f5_abyss_fume',
+            fromPhase: 2,
+            toPhase: 3,
+            shieldGained: p3Tr.shieldGain,
+            spdDelta: p3Tr.spdDelta,
+          },
+          {
+            type: 'boss_element_shifted',
+            bossUid: phase3BossAtSlot1.uid,
+            fromElement: 'water',
+            toElement: 'wood',
+            phase: 3,
+          },
+          {
+            type: 'boss_charge_started',
+            bossUid: phase3BossAtSlot1.uid,
+            ultimateId: p3ChargeSpec.ultimateId,
+            element: p3ChargeSpec.element,
+            remainingTurns: p3ChargeSpec.chargeTurns,
+            shieldGained: p3ChargeSpec.chargeShieldGain,
+            interruptKinds: [...p3ChargeSpec.interruptKinds],
+          },
+        ],
+      };
+    };
+
+    // Case A: Non-summon healer add at `enemies[0]`, non-first boss at `enemies[1]` -> MUST pass!
+    // (Old buggy `for (let i = 1)` skipped `enemies[0]` and falsely rejected this legitimate save.)
+    const packAddHealer = makePackWithOverrides('healer_on_slot0_add');
+    const legitState = buildNonFirstTurn2P3(packAddHealer);
+    expect(legitState.battle!.enemies[0]!.uid).not.toBe(legitState.battle!.bossState!.bossUid);
+    expect(legitState.battle!.enemies[1]!.uid).toBe(legitState.battle!.bossState!.bossUid);
+    const legitStorage = createMemoryStorage();
+    expect(saveRunState(legitState, legitStorage, undefined, { content: packAddHealer })).toEqual({
+      ok: true,
+    });
+    expect(loadRunSave(legitStorage, { content: packAddHealer }).status).toBe('ok');
+
+    // Case B: NO heal on `enemies[0]` add, ONLY an `ally_all` heal on `enemies[1]` Phase-3 boss
+    // -> MUST be rejected (`corrupted`)!
+    // (Old buggy `for (let i = 1)` miscounted `enemies[1]` boss as a non-summon add and accepted it!)
+    const packBossOnlyHeal = makePackWithOverrides('healer_only_on_slot1_boss_p3');
+    const tamperedState = buildNonFirstTurn2P3(packBossOnlyHeal);
+    const tamperedStorage = createMemoryStorage();
+    writeTamperedRunPayload(tamperedStorage, tamperedState);
+    expect(loadRunSave(tamperedStorage, { content: packBossOnlyHeal }).status).toBe('corrupted');
+    expect(
+      saveRunState(tamperedState, createMemoryStorage(), undefined, { content: packBossOnlyHeal })
+        .ok,
+    ).toBe(false);
+  });
+
   it('[Gap 2.2][9266d317] rejects stripped bossState on 5F boss saves via both encounter-species check and non-first enemy-species scan', () => {
     const validF5Boss = enterFloor5Boss(20015, 'corrode_fume', [
       'seal_stele',
@@ -4191,5 +4418,117 @@ describe('[Guard #5][R20-AuditFix] captureTaggedScreenshot pause ordering, mid-r
     expect(canonicalErrs.some((e) => e.includes('canonical 60Hz degraded'))).toBe(true);
     expect(canonicalErrs.some((e) => e.includes('> 50ms'))).toBe(true);
     expect(canonicalErrs.some((e) => e.includes('fell below lower bound'))).toBe(false);
+  });
+});
+
+// =============================================================================
+// Guard #6 — @mon-world [WORLD-AUD-7.1] (4be1652e) 1-Turn Blind-Corner Vault Alert Telegraph
+// =============================================================================
+
+describe('[Guard #6][WORLD-AUD-7.1] Vault plunder alert preserves 1-turn blind-corner telegraph', () => {
+  it('keeps manhattan === 1 idle encounters idle (excluded from alertedEncounterIds) while alerting manhattan === 2 encounters within alertRadius', () => {
+    const base = createShadowRun(18601, 5);
+    const { width, height, tiles } = base.dungeon;
+    // Locate any walkable triple: origin -> adj (manhattan 1) -> mid (manhattan 2, walkable from origin)
+    let origin: Point | null = null;
+    let adjPos: Point | null = null;
+    let midPos: Point | null = null;
+    const isWalkable = (x: number, y: number): boolean =>
+      x > 0 &&
+      y > 0 &&
+      x < width - 1 &&
+      y < height - 1 &&
+      tiles[y * width + x] !== 'wall';
+    const cardinals: readonly Point[] = [
+      { x: 1, y: 0 },
+      { x: -1, y: 0 },
+      { x: 0, y: 1 },
+      { x: 0, y: -1 },
+    ];
+    outer: for (let y = 1; y < height - 1; y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        if (!isWalkable(x, y)) continue;
+        for (const d1 of cardinals) {
+          const ax = x + d1.x;
+          const ay = y + d1.y;
+          if (!isWalkable(ax, ay)) continue;
+          // Find a second distinct walkable path to manhattan === 2 so adj doesn't block mid
+          for (const d2 of cardinals) {
+            const bx = x + d2.x;
+            const by = y + d2.y;
+            if ((bx === ax && by === ay) || !isWalkable(bx, by)) continue;
+            for (const d3 of cardinals) {
+              const mx = bx + d3.x;
+              const my = by + d3.y;
+              const md = Math.abs(mx - x) + Math.abs(my - y);
+              if (md === 2 && (mx !== ax || my !== ay) && isWalkable(mx, my)) {
+                origin = { x, y };
+                adjPos = { x: ax, y: ay };
+                midPos = { x: mx, y: my };
+                break outer;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(origin).not.toBeNull();
+    expect(adjPos).not.toBeNull();
+    expect(midPos).not.toBeNull();
+
+    const vaultId = 'vault_guard6_blind_corner';
+    const encAdj: EncounterNode = {
+      id: 'enc_guard6_adj_md1',
+      pos: adjPos!,
+      speciesId: 'seal_ink',
+      tier: 'common',
+      resolved: false,
+      aiState: 'idle',
+      aggroRadius: 3,
+    };
+    const encMid: EncounterNode = {
+      id: 'enc_guard6_mid_md2',
+      pos: midPos!,
+      speciesId: 'echo_eave',
+      tier: 'common',
+      resolved: false,
+      aiState: 'idle',
+      aggroRadius: 3,
+    };
+
+    const vaultState: RunState = {
+      ...base,
+      phase: 'explore',
+      vaultMode: true,
+      pendingVaultId: vaultId,
+      dungeon: {
+        ...base.dungeon,
+        playerPos: origin!,
+        traps: [],
+        shrines: [],
+        sanctuaries: [],
+        altars: [],
+        eliteTrials: [],
+        vaults: [{ id: vaultId, pos: origin!, alertRadius: 4, opened: false }],
+        encounters: [encAdj, encMid],
+      },
+    };
+
+    const afterPlunder = stepShadow(vaultState, { type: 'choose_vault', choice: 'plunder' });
+    expect(afterPlunder.phase).toBe('explore');
+    expect(afterPlunder.pendingVaultId).toBeUndefined();
+
+    const vaultEv = afterPlunder.lastEvents.find((ev) => ev.type === 'vault_resolved');
+    expect(vaultEv).toBeDefined();
+    if (vaultEv && vaultEv.type === 'vault_resolved') {
+      expect(vaultEv.choice).toBe('plunder');
+      expect(vaultEv.alertedEncounterIds).not.toContain(encAdj.id);
+      expect(vaultEv.alertedEncounterIds).toContain(encMid.id);
+    }
+
+    const adjAfter = afterPlunder.dungeon.encounters.find((e) => e.id === encAdj.id);
+    const midAfter = afterPlunder.dungeon.encounters.find((e) => e.id === encMid.id);
+    expect(adjAfter?.aiState).toBe('idle');
+    expect(midAfter?.aiState).toBe('chasing');
   });
 });

@@ -7401,6 +7401,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           bootMaxFrameMs: 20.8,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
         postReload: {
           frames: 1493,
@@ -7414,6 +7415,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           bootMaxFrameMs: 50,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
       };
       const pooledFp40: FramePacingSummary = {
@@ -9297,6 +9299,242 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       const afterF2 = stepShadow(afterF1, planF2.simInput);
       expect(afterF2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
       expect(afterF2.pendingEliteTrialId).toBeUndefined();
+    });
+
+    it('#35 (R26-AuditFix / R27 DeepAudit #1 & #6: verifyDomMatchesShadow suppresses lower explore modals while shrine/reward is open, and validateRunPerfBudget fails closed on omitted reloadSegment longTasksSupported)', () => {
+      // (1) R27 DeepAudit #1 [P1]: ExploreScene.refreshViewModel & syncEliteTrialOverlay suppress
+      //     sanctuary/vault/altar/eliteTrial modals while pendingShrineOffer or pendingBattleReward
+      //     is active (eaf0eb8c). verifyDomMatchesShadow MUST expect lower modals false while
+      //     expectShrine is true, reject any lower modal leaking true, and still enforce lower
+      //     modals once expectShrine clears.
+      const base = createShadowRun(2601, 5);
+      const validRelicIds = CONTENT_PACK.relics.slice(0, 3).map((r) => r.id);
+      const sanctuaryNode = { id: 'sanc_sup_1', pos: { x: 1, y: 1 }, used: false };
+      const vaultNode = {
+        id: 'vault_sup_1',
+        pos: { x: 2, y: 1 },
+        alertRadius: 4,
+        opened: false,
+      };
+      const altarNode = {
+        id: 'altar_sup_1',
+        pos: { x: 3, y: 1 },
+        kind: 'sight_pact' as const,
+        used: false,
+        hpCostPct: 25,
+      };
+      const trialNode = {
+        id: 'trial_sup_1',
+        pos: { x: 4, y: 1 },
+        kind: 'ember_crucible' as const,
+        rewardKind: 'rare_relic' as const,
+        resolved: false,
+      };
+      const baseConcurrent: RunState = {
+        ...base,
+        sanctuaryMode: true,
+        vaultMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        floorThemeMode: false,
+        relicSynergyMode: false,
+        dungeon: {
+          ...base.dungeon,
+          sanctuaries: [sanctuaryNode],
+          vaults: [vaultNode],
+          altars: [altarNode],
+          eliteTrials: [trialNode],
+        },
+      };
+      const buildExploreDom = (
+        state: RunState,
+        overrides: Partial<DomSnapshot> = {},
+      ): DomSnapshot => ({
+        ready: true,
+        floorBadgeText: `第 ${state.floor}/${state.maxFloors} 层`,
+        floor: state.floor,
+        maxFloors: state.maxFloors,
+        stepCount: state.stats.stepsTaken,
+        relicCount: state.relics.length,
+        relicIds: state.relics.map((r) => r.id),
+        codexPactedCount: state.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        playerX: state.dungeon.playerPos.x,
+        playerY: state.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '切换动画',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleFleeDisabled: false,
+        battleTurn: null,
+        whisperBarVisible: false,
+        whisperTick: null,
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: state.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === state.party.activeIndex,
+          name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+        ...overrides,
+      });
+
+      const rewardStates: ReadonlyArray<{ readonly label: string; readonly state: RunState }> = [
+        {
+          label: 'shrine+all4',
+          state: {
+            ...baseConcurrent,
+            pendingShrineOffer: { shrineId: 'shrine_sup_1', relicIds: validRelicIds },
+            pendingSanctuaryId: sanctuaryNode.id,
+            pendingVaultId: vaultNode.id,
+            pendingAltarId: altarNode.id,
+            pendingEliteTrialId: trialNode.id,
+          },
+        },
+        {
+          label: 'battleReward+all4',
+          state: {
+            ...baseConcurrent,
+            pendingBattleReward: {
+              encounterId: 'enc_rew_sup',
+              source: 'elite',
+              relicIds: validRelicIds,
+            },
+            pendingSanctuaryId: sanctuaryNode.id,
+            pendingVaultId: vaultNode.id,
+            pendingAltarId: altarNode.id,
+            pendingEliteTrialId: trialNode.id,
+          },
+        },
+      ];
+
+      for (const { label, state } of rewardStates) {
+        // Live ExploreScene suppresses all 4 lower modals while shrine/reward is open -> MUST pass!
+        const suppressedDom = buildExploreDom(state, {
+          shrineOpen: true,
+          sanctuaryOpen: false,
+          vaultOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        });
+        expect(verifyDomMatchesShadow(suppressedDom, state, { context: label })).toEqual([]);
+
+        // Negative control: any lower modal leaking `true` while shrine/reward is open MUST fail!
+        for (const [field, expectedMsg] of [
+          ['sanctuaryOpen', 'sanctuary modal mismatch'],
+          ['vaultOpen', 'vault modal mismatch'],
+          ['altarOpen', 'altar modal mismatch'],
+          ['eliteTrialOpen', 'elite trial modal mismatch'],
+        ] as const) {
+          const leakedDom = { ...suppressedDom, [field]: true };
+          const leakErrs = verifyDomMatchesShadow(leakedDom, state, { context: `${label}/${field}` });
+          expect(leakErrs.some((e) => e.includes(expectedMsg))).toBe(true);
+        }
+      }
+
+      // Non-concurrent control: once shrine/reward is absent, lower modals MUST still be checked!
+      const vaultOnlyState: RunState = {
+        ...baseConcurrent,
+        pendingVaultId: vaultNode.id,
+      };
+      expect(
+        verifyDomMatchesShadow(
+          buildExploreDom(vaultOnlyState, { vaultOpen: true, vaultOptionCount: 2 }),
+          vaultOnlyState,
+        ),
+      ).toEqual([]);
+      expect(
+        verifyDomMatchesShadow(
+          buildExploreDom(vaultOnlyState, { vaultOpen: false }),
+          vaultOnlyState,
+        ).some((e) => e.includes('vault modal mismatch')),
+      ).toBe(true);
+
+      // (2) R27 DeepAudit #6 [P2]: validateRunPerfBudget MUST fail closed when reloadSegment
+      //     `longTasksSupported` is omitted (`undefined`) instead of only rejecting `=== false`!
+      const cleanFp: FramePacingSummary = {
+        totalFrames: 120,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        bootFrames: 5,
+        bootMaxFrameMs: 16.8,
+      };
+      const cleanLt = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      };
+      const baseSeg: ReloadSegmentMetrics = {
+        frames: 60,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        bootMaxFrameMs: 16.8,
+        gameplayLongTasks: 0,
+        bootLongTasks: 0,
+        longTasksSupported: true,
+      };
+      const segMissingLt = {
+        ...baseSeg,
+        longTasksSupported: undefined as unknown as boolean,
+      };
+      const missingPreErrs = validateRunPerfBudget(
+        { runLabel: 'r27-missing-seg-lt', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: segMissingLt, postReload: baseSeg },
+      );
+      expect(
+        missingPreErrs.some(
+          (e) => e.includes('preReload') && e.includes('LongTask observer unsupported'),
+        ),
+      ).toBe(true);
+      const missingPostErrs = validateRunPerfBudget(
+        { runLabel: 'r27-missing-seg-lt-post', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: baseSeg, postReload: segMissingLt },
+      );
+      expect(
+        missingPostErrs.some(
+          (e) => e.includes('postReload') && e.includes('LongTask observer unsupported'),
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r27-supported-seg-lt', framePacing: cleanFp, longTasks: cleanLt },
+          { preReload: baseSeg, postReload: baseSeg },
+        ),
+      ).toEqual([]);
     });
   });
 });
