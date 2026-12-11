@@ -1674,17 +1674,9 @@ function buildRelicAndDifficultyOptions(
     }
   }
 
-  const rawSelectedRelicId =
-    metaRecord !== null ? readOwnSanitizedString(metaRecord, 'selectedStartingRelicId') : '';
-  const selectedRelicId =
-    rawSelectedRelicId.length > 0 &&
-    !isUnsafeKey(rawSelectedRelicId) &&
-    unlockedRelicSet.has(rawSelectedRelicId)
-      ? rawSelectedRelicId
-      : null;
-
-  const startingRelicOptions: BaseCampRelicOptionView[] = [];
+  const rawRelicEntries: Array<Omit<BaseCampRelicOptionView, 'selected'>> = [];
   const seenRelics = new Set<string>();
+  const unlockedRelicOptionIds = new Set<string>();
   const evalRuleLimit = Array.isArray(evaluatedRules)
     ? Math.min(evaluatedRules.length, MAX_UNLOCK_RULES_SCAN)
     : 0;
@@ -1715,21 +1707,37 @@ function buildRelicAndDifficultyOptions(
     }
     const unlocked = getOwnProp(ev as unknown as Record<string, unknown>, 'unlocked') === true ||
       unlockedRelicSet.has(relicId);
+    if (unlocked) {
+      unlockedRelicOptionIds.add(relicId);
+    }
     const rawProgress = readOwnSanitizedString(
       ev as unknown as Record<string, unknown>,
       'progressLabel',
     );
-    startingRelicOptions.push({
+    rawRelicEntries.push({
       id: relicId,
       name: readOwnSanitizedString(relic, 'name', relicId),
       upside: readOwnSanitizedString(relic, 'upsideSummary'),
       downside: readOwnSanitizedString(relic, 'downsideSummary'),
       unlocked,
-      selected: unlocked && selectedRelicId === relicId,
       conditionLabel: readOwnSanitizedString(ruleRec, 'conditionLabel'),
       progressLabel: unlocked ? null : rawProgress.length > 0 ? rawProgress : null,
     });
   }
+
+  const rawSelectedRelicId =
+    metaRecord !== null ? readOwnSanitizedString(metaRecord, 'selectedStartingRelicId') : '';
+  const selectedRelicId =
+    rawSelectedRelicId.length > 0 &&
+    !isUnsafeKey(rawSelectedRelicId) &&
+    unlockedRelicOptionIds.has(rawSelectedRelicId)
+      ? rawSelectedRelicId
+      : null;
+
+  const startingRelicOptions: BaseCampRelicOptionView[] = rawRelicEntries.map((entry) => ({
+    ...entry,
+    selected: entry.unlocked && selectedRelicId === entry.id,
+  }));
 
   const diffDefs = resolvePackDifficulties(content);
   const unlockedDiffSet = new Set<string>();

@@ -576,7 +576,7 @@ function resolveBaseCampOnboardingGuideWithData(
         : mossIdx > 0
           ? `下局切 [${mossIdx + 1}] 苔蚀兽叠虚弱再按 [P] 结契`
           : '下局先叠虚弱再按 [P] 结契';
-    const codexBoundCount = safeInt(view.codexBoundCount, 0);
+    const codexBoundCount = readOwnSafeInt(view, 'codexBoundCount', 0);
     const safeLastRun = readOwnLastRun(view);
     const hasZeroNewlyBound =
       safeLastRun !== null &&

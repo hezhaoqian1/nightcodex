@@ -86,7 +86,13 @@ function walkViewValues(
       `${pathLabel} leaked Symbol property key`,
     ).toBe(0);
     if (Array.isArray(root)) {
-      expect(root.length, `${pathLabel} exceeded dense array bound`).toBeLessThanOrEqual(512);
+      const maxArrayLen =
+        pathLabel === 'root.lastRun.newlyBoundBeasts' || pathLabel === 'root.lastRun.unlockNotices'
+          ? 2048
+          : 512;
+      expect(root.length, `${pathLabel} exceeded dense array bound (${maxArrayLen})`).toBeLessThanOrEqual(
+        maxArrayLen,
+      );
       for (let i = 0; i < root.length; i += 1) {
         expect(
           Object.prototype.hasOwnProperty.call(root, i),
@@ -2044,6 +2050,102 @@ describe('[W13-5] Full CONTENT_PACK end-to-end parity & static source redline au
     expect(Object.isFrozen(preview.lastRun)).toBe(true);
     expect(createPreviewBaseCampView()).toBe(preview);
     assertViewSanitized(preview, 'preview view');
+  });
+
+  it('[a6527b8e B-P2-2] keeps 2048 dense harvest items, truncates 2049 to 2048, and drops selectedStartingRelicId absent from startingRelicOptions', () => {
+    const freshMeta = createDefaultMetaProgress(CONTENT_PACK);
+
+    // 1. Dense 2048 newlyBoundBeasts & unlockNotices preserved intact and pass assertViewSanitized;
+    //    2049 items truncate cleanly to 2048.
+    const makeDenseBeasts = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        speciesId: `echo_eave`,
+        name: `檐鸣兽${i}`,
+        clan: 'echo' as const,
+        element: 'metal' as const,
+      }));
+    const makeDenseNotices = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        id: `notice_${i}`,
+        kind: 'starter' as const,
+        title: `解锁项${i}`,
+        detail: `详情${i}`,
+      }));
+
+    const baseLastRun = {
+      outcome: 'victory' as const,
+      floorReached: 5,
+      maxFloor: 5,
+      battlesWon: 12,
+      relicsCollected: 3,
+      codexBoundBefore: 0,
+      codexBoundAfter: 84,
+      codexTotal: 84,
+      bonusPctAfter: 10,
+      bonusDeltaLabel: '+10.0%',
+    };
+
+    const view2048 = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: freshMeta,
+      lastRun: {
+        ...baseLastRun,
+        newlyBoundBeasts: makeDenseBeasts(2048),
+        unlockNotices: makeDenseNotices(2048),
+      },
+    });
+    expect(view2048.lastRun?.newlyBoundBeasts.length).toBe(2048);
+    expect(view2048.lastRun?.unlockNotices.length).toBe(2048);
+    assertViewSanitized(view2048, 'dense 2048 harvest view');
+
+    const view2049 = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: freshMeta,
+      lastRun: {
+        ...baseLastRun,
+        newlyBoundBeasts: makeDenseBeasts(2049),
+        unlockNotices: makeDenseNotices(2049),
+      },
+    });
+    expect(view2049.lastRun?.newlyBoundBeasts.length).toBe(2048);
+    expect(view2049.lastRun?.unlockNotices.length).toBe(2048);
+    assertViewSanitized(view2049, 'dense 2049 harvest truncated view');
+
+    // 2. selectedStartingRelicId pointing to a relic ID unlocked by a starting_relic rule
+    //    whose definition is absent from content.relics (so startingRelicOptions skips it)
+    //    MUST resolve to null rather than leaking an orphan selectedStartingRelicId.
+    const removedRelicId = 'relic_removed_from_pack';
+    const orphanRelicPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [],
+      unlockRules: [
+        ...SANCTUARY_UNLOCK_RULES,
+        {
+          id: 'rule_removed_starting_relic',
+          order: 99,
+          reward: { kind: 'starting_relic', relicId: removedRelicId },
+          condition: { kind: 'default' },
+          title: '已移除试物',
+          conditionLabel: '测试用默认解锁规则',
+        },
+      ],
+    };
+
+    const orphanSelectedView = buildLiveBaseCampView({
+      content: orphanRelicPack,
+      meta: {
+        ...freshMeta,
+        runsAttempted: 1,
+        unlockedRelicIds: [removedRelicId],
+        selectedStartingRelicId: removedRelicId,
+      },
+    });
+    expect(
+      orphanSelectedView.startingRelicOptions?.some((o) => o.id === removedRelicId),
+    ).toBe(false);
+    expect(orphanSelectedView.selectedStartingRelicId).toBeNull();
+    expect(orphanSelectedView.startingRelicOptions?.every((o) => !o.selected)).toBe(true);
+    assertViewSanitized(orphanSelectedView, 'orphan selectedStartingRelicId');
   });
 
   it('passes all static source redlines and exports bounded scan constants in src/ui/baseCampView.ts', () => {

@@ -2467,3 +2467,274 @@ describe('T2-LiveAdapter (74019aa4): [P2-2] Floor-descended & postmortem prototy
     }
   });
 });
+
+// =============================================================================
+// RedTeam a6527b8e Part B + A-P2-1 Regression Suite (U1)
+// =============================================================================
+
+describe('RedTeam a6527b8e Part B + A-P2-1 regressions (liveAdapter)', () => {
+  it('[B-P0-1] simulateUnitSwitchIncoming survives non-iterable enemyIntents and sparse 1e7 enemyIntents without crash, DoS, or prototype bleed', () => {
+    const battleState = createTwoEnemyBattleState(20260424);
+    const foe0 = battleState.battle!.enemies[0]!;
+    const activeAlly = battleState.party.members[0]!;
+
+    // 1. Non-array truthy enemyIntents ({} and 42) must NOT throw TypeError in simulateUnitSwitchIncoming
+    for (const badIntents of [{} as unknown, 42 as unknown]) {
+      const malformedBattleState: RunState = {
+        ...battleState,
+        battle: {
+          ...battleState.battle!,
+          enemyIntents: badIntents as RunState['battle'] extends infer B
+            ? B extends { enemyIntents: infer I }
+              ? I
+              : never
+            : never,
+        },
+      };
+      expect(() =>
+        projectRunStateToViewModel(malformedBattleState, { content: CONTENT_PACK }),
+      ).not.toThrow();
+      const vm = projectRunStateToViewModel(malformedBattleState, { content: CONTENT_PACK });
+      expect(vm.battle?.enemyIntents).toEqual([]);
+    }
+
+    // 2. Sparse 1e7 enemyIntents + Array.prototype[0] hostile lethal intent must NOT DoS or inject prototype damage
+    const prevProto0 = Object.getOwnPropertyDescriptor(Array.prototype, '0');
+    try {
+      Object.defineProperty(Array.prototype, '0', {
+        value: {
+          actorUid: foe0.uid,
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          estimatedDamage: 9999,
+          willBreakShield: false,
+        },
+        configurable: true,
+        writable: true,
+      });
+      const sparseIntents = new Array(1e7) as NonNullable<RunState['battle']>['enemyIntents'];
+      const sparseState: RunState = {
+        ...battleState,
+        party: {
+          ...battleState.party,
+          activeIndex: 0,
+          members: [
+            { ...activeAlly, hp: 50, maxHp: 50 },
+            ...battleState.party.members.slice(1).map((m) => ({ ...m, hp: 50, maxHp: 50 })),
+          ],
+        },
+        battle: {
+          ...battleState.battle!,
+          enemyIntents: sparseIntents,
+        },
+      };
+      const t0 = Date.now();
+      const vm = projectRunStateToViewModel(sparseState, { content: CONTENT_PACK });
+      expect(Date.now() - t0).toBeLessThan(300);
+      expect(vm.battle?.enemyIntents).toEqual([]);
+      for (const unit of vm.party) {
+        if (unit.switchForecast) {
+          expect(unit.switchForecast.estimatedIncomingDamage).toBe(0);
+          expect(unit.switchForecast.lethalRisk).toBe(false);
+        }
+      }
+    } finally {
+      if (prevProto0 === undefined) {
+        Reflect.deleteProperty(Array.prototype, '0');
+      } else {
+        Object.defineProperty(Array.prototype, '0', prevProto0);
+      }
+    }
+  });
+
+  it('[B-P1-1 & A-P2-1] unifies signed effectiveHostility sum with operand clamping across bossStage, default binding fallback, and non-default pact target', () => {
+    const battleState = createTwoEnemyBattleState(20260425);
+    const foe0 = battleState.battle!.enemies[0]!;
+    const foe1 = battleState.battle!.enemies[1]!;
+
+    // 1. Boss battle with negative floorHostility (-15) + boss hostility (10) -> effectiveHostility MUST be 0 (not 10)
+    //    AND default target pactFactors.hostility = NaN fallback MUST also yield 0 (not 10)
+    const negBossState: RunState = {
+      ...battleState,
+      floorHostility: -15,
+      battle: {
+        ...battleState.battle!,
+        enemies: [
+          { ...foe0, hostility: 10 },
+          { ...foe1, hostility: 10 },
+        ],
+        pactFactors: {
+          ...battleState.battle!.pactFactors!,
+          hostility: Number.NaN,
+        },
+        bossState: {
+          bossUid: foe0.uid,
+          archetypeId: 'f3_kiln',
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+      },
+    };
+    const vmNegBoss = projectRunStateToViewModel(negBossState, { content: CONTENT_PACK });
+    expect(vmNegBoss.battle?.bossStage?.effectiveHostility).toBe(0);
+    expect(vmNegBoss.battle?.binding?.effectiveHostility).toBe(0);
+
+    // 2. Extreme floorHostility (1e25) MUST cap at 999_999 across bossStage and binding
+    const hugeHostilityState: RunState = {
+      ...negBossState,
+      floorHostility: 1e25,
+      battle: {
+        ...negBossState.battle!,
+        pactFactors: {
+          ...negBossState.battle!.pactFactors!,
+          hostility: 1e25,
+        },
+      },
+    };
+    const vmHuge = projectRunStateToViewModel(hugeHostilityState, { content: CONTENT_PACK });
+    expect(vmHuge.battle?.bossStage?.effectiveHostility).toBe(999_999);
+    expect(vmHuge.battle?.binding?.effectiveHostility).toBe(999_999);
+    expect(vmHuge.battle?.binding?.breakdown.floorHostility).toBe(999_999);
+
+    // 3. [A-P2-1] IEEE-754 overflow (1e308 + 1e308 -> +Infinity) MUST clamp to 999_999 instead of falling back to 0!
+    const overflowState: RunState = {
+      ...negBossState,
+      floorHostility: 1e308,
+      battle: {
+        ...negBossState.battle!,
+        enemies: [
+          { ...foe0, hostility: 1e308 },
+          { ...foe1, hostility: 1e308 },
+        ],
+      },
+    };
+    const vmOverflowNonDefault = projectRunStateToViewModel(overflowState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmOverflowNonDefault.battle?.binding?.effectiveHostility).toBe(999_999);
+    expect(vmOverflowNonDefault.battle?.bossStage?.effectiveHostility).toBe(999_999);
+  });
+
+  it('[B-P2-1] bounds projectCodex party member.affixes and computeSelfHpCostDeltaBp triggeredOnceKeys against 1e7 sparse DoS and Array.prototype[0] injection', () => {
+    const battleState = createTwoEnemyBattleState(20260426);
+    const activeAlly = battleState.party.members[0]!;
+    const sampleAffixId = CONTENT_PACK.affixes[0]!.id;
+
+    // 1. projectCodex party member.affixes with 1e7 sparse hole + Array.prototype[0] affix
+    const prevProto0 = Object.getOwnPropertyDescriptor(Array.prototype, '0');
+    try {
+      Object.defineProperty(Array.prototype, '0', {
+        value: sampleAffixId,
+        configurable: true,
+        writable: true,
+      });
+      const sparseAffixes = new Array(1e7) as string[];
+      const codexSparseState: RunState = {
+        ...battleState,
+        codex: {
+          ...battleState.codex,
+          entries: {},
+        },
+        party: {
+          ...battleState.party,
+          members: [
+            {
+              ...activeAlly,
+              speciesId: 'echo_eave',
+              affixes: sparseAffixes,
+            },
+          ],
+        },
+      };
+      const tCodex = Date.now();
+      const vmCodex = projectRunStateToViewModel(codexSparseState, { content: CONTENT_PACK });
+      expect(Date.now() - tCodex).toBeLessThan(300);
+      const entry = vmCodex.codex.entries.find((e) => e.speciesId === 'echo_eave');
+      expect(entry).toBeDefined();
+      expect(entry?.signatureAffixes).toEqual([]);
+
+      // 2. computeSelfHpCostDeltaBp with 1e7 sparse triggeredOnceKeys + Array.prototype[0] forged onceKey
+      const testRelicId = 'test_once_self_hp_relic';
+      const forgedOnceKey = `relic:${testRelicId}:0`;
+      Object.defineProperty(Array.prototype, '0', {
+        value: forgedOnceKey,
+        configurable: true,
+        writable: true,
+      });
+
+      const hpPctSkillId = 'test_hp_pct_skill';
+      const baseSkill = CONTENT_PACK.skills[0]!;
+      const baseRelic = CONTENT_PACK.relics[0]!;
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [
+          ...CONTENT_PACK.skills,
+          {
+            ...baseSkill,
+            id: hpPctSkillId,
+            name: '燃血试技',
+            trigger: 'active',
+            element: activeAlly.element,
+            cost: { type: 'hp_pct', amount: 2000 },
+          },
+        ],
+        relics: [
+          ...CONTENT_PACK.relics,
+          {
+            ...baseRelic,
+            id: testRelicId,
+            name: '燃血省耗试物',
+            effects: [
+              {
+                hook: 'on_hit',
+                oncePerBattle: true,
+                op: { op: 'modify_self_hp_cost_bp', value: -5000 },
+              },
+            ],
+            downside: undefined,
+          },
+        ],
+      };
+
+      const sparseOnceKeys = new Array(1e7) as string[];
+      const selfHpState: RunState = {
+        ...battleState,
+        party: {
+          ...battleState.party,
+          activeIndex: 0,
+          members: [
+            {
+              ...activeAlly,
+              hp: 100,
+              maxHp: 100,
+              skillIds: [hpPctSkillId],
+            },
+          ],
+        },
+        relics: [{ id: testRelicId, active: true, charges: 0, maxCharges: 0, triggeredCount: 0 }],
+        battle: {
+          ...battleState.battle!,
+          triggeredOnceKeys: sparseOnceKeys,
+        },
+      };
+
+      const tSelfHp = Date.now();
+      const vmSelfHp = projectRunStateToViewModel(selfHpState, { content: customPack });
+      expect(Date.now() - tSelfHp).toBeLessThan(300);
+      const activeSkill = vmSelfHp.party[0]?.skills?.find((s) => s.id === hpPctSkillId);
+      // Base 20% with -50% relic reduction = 10% ('血-10%'); if Array.prototype[0] leaked, it would show '血-20%'.
+      expect(activeSkill?.costTag).toBe('血-10%');
+    } finally {
+      if (prevProto0 === undefined) {
+        Reflect.deleteProperty(Array.prototype, '0');
+      } else {
+        Object.defineProperty(Array.prototype, '0', prevProto0);
+      }
+    }
+  });
+});

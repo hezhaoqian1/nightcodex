@@ -2666,6 +2666,36 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
       expect(harvestText).not.toContain('+9.9%');
       expect(harvestText).not.toContain('原型收获兽名');
       expect(harvestText).not.toContain('原型详情泄漏');
+
+      // [a6527b8e B-P1-2] Prototype-inherited codexBoundCount on view MUST NOT leak into
+      // resolveBaseCampOnboardingGuideWithData when runsAttempted === 1 (own) and codexBoundCount is missing!
+      const protoBoundCountView = Object.create({
+        codexBoundCount: 66,
+      }) as Record<string, unknown>;
+      protoBoundCountView.codexTotalSpecies = 84;
+      protoBoundCountView.globalBonusPct = 0;
+      protoBoundCountView.globalBonusSummary = '全队属性 +0%';
+      protoBoundCountView.bestFloor = 1;
+      protoBoundCountView.runsAttempted = 1;
+      protoBoundCountView.runsCompleted = 0;
+      protoBoundCountView.maxPartySize = 3;
+      protoBoundCountView.defaultStarterIds = [s0.speciesId];
+      protoBoundCountView.starters = [
+        { ...s0, state: 'unlocked', unlockedJustNow: false },
+        { ...s1, state: 'unlocked', unlockedJustNow: false },
+      ];
+      protoBoundCountView.selectedStarterIds = [s0.speciesId];
+      protoBoundCountView.unlockedCount = 2;
+      protoBoundCountView.lockedCount = 0;
+      protoBoundCountView.lastRun = null;
+
+      ctrl.update(protoBoundCountView as unknown as BaseCampView, {
+        isPreview: false,
+        reducedMotion: true,
+      });
+      const protoBoundGuide = activeEnv.container.findByClass('nc-basecamp-first-guide-text')!.textContent;
+      expect(protoBoundGuide).not.toContain('兽谱共鸣已永久生效');
+      expect(protoBoundGuide).toContain('当前兽谱尚未收录夜兽');
     } finally {
       ctrl.destroy();
     }
