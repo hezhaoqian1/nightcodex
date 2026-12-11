@@ -519,10 +519,10 @@ function drawCorrodePlinthArc(
   sizeFactor: number,
   isFront: boolean,
 ): void {
-  // Back-row tucks radially inside emberRim (0.46 / 0.108) & low-HP (0.545 / 0.142) plinth rings
-  // so corrode clears emberRim by >= 3.2px and lowHpCrisis by >= 6.0px without overlapping either.
-  const rx = size * (isFront ? 0.52 : 0.38);
-  const ry = size * (isFront ? 0.18 : 0.068);
+  // Both rows tuck radially inside emberRim (front 0.46/0.15, back 0.46/0.108) so all 4
+  // simultaneous plinth rings (corrode, emberRim, lowHpCrisis, sealSlowShackle) keep positive ink clearance.
+  const rx = size * (isFront ? 0.38 : 0.34);
+  const ry = size * (isFront ? 0.105 : 0.052);
   ctx.lineCap = 'round';
   ctx.strokeStyle = CORRODE_PLINTH_ARC_STYLE;
   ctx.lineWidth = Math.max(0.7, (isFront ? 2.2 : 1.5) * sizeFactor);
@@ -546,13 +546,14 @@ function drawSealSlowShackle(
   calmMotion: boolean,
 ): void {
   const pulse = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
-  const rx = size * 0.58;
-  // Back-row tightens vertical radius so shackle clears drawBackFoeMiniPlate (pillY=384) by >= 4.5px
-  const ry = size * (isFront ? 0.21 : 0.15);
+  // Outer shackle ring clears lowHpCrisis (front 0.54/0.18, back 0.52/0.125) with positive ink clearance
+  // while keeping back-row bottomEdge <= 379.5 (clears drawBackFoeMiniPlate pillY=384 by >= 4.5px).
+  const rx = size * (isFront ? 0.60 : 0.62);
+  const ry = size * (isFront ? 0.215 : 0.146);
 
   // Dark ink backing for crisp contrast over any stage floor
   ctx.strokeStyle = SEAL_SHACKLE_INK_STYLE;
-  ctx.lineWidth = Math.max(1.2, (isFront ? 3.4 : 2.4) * sizeFactor);
+  ctx.lineWidth = Math.max(1.2, (isFront ? 3.4 : 1.9) * sizeFactor);
   traceEllipseArc(ctx, plinthX, plinthY, rx, ry, 0, TWO_PI);
   ctx.stroke();
 
@@ -563,7 +564,7 @@ function drawSealSlowShackle(
     if (baseAlpha !== null) {
       writeSafeGlobalAlpha(ctx, baseAlpha * (0.68 + 0.28 * pulse));
     }
-    ctx.lineWidth = Math.max(0.8, (isFront ? 2.0 : 1.4) * sizeFactor);
+    ctx.lineWidth = Math.max(0.8, (isFront ? 2.0 : 1.25) * sizeFactor);
     safeSetLineDash(ctx, DASH_SEAL_SLOW);
     traceEllipseArc(ctx, plinthX, plinthY, rx, ry, 0, TWO_PI);
     ctx.stroke();
@@ -587,11 +588,11 @@ function drawLowHpCrisisUnderlay(
   dense: boolean,
 ): void {
   // Tight vertical footprint around plinthY so back-row rings stay strictly clear of mini-nameplates (<= 379.5)
-  // while keeping >= 3.2px radial separation outside back-row drawCorrodePlinthArc
-  const rx = size * (isFront ? 0.54 : 0.545);
-  const ry = size * (isFront ? 0.18 : 0.142);
-  const inkW = Math.max(1.2, (isFront ? 3.8 : 2.6) * sizeFactor);
-  const coralW = Math.max(0.8, (isFront ? 2.1 : 1.5) * sizeFactor);
+  // and maintain positive ink clearance from emberRim (inner), corrode (>= 6.0px), and sealSlowShackle (outer).
+  const rx = size * (isFront ? 0.54 : 0.52);
+  const ry = size * (isFront ? 0.18 : 0.125);
+  const inkW = Math.max(1.2, (isFront ? 3.8 : 1.9) * sizeFactor);
+  const coralW = Math.max(0.8, (isFront ? 2.1 : 1.25) * sizeFactor);
 
   // Two opposing broken plinth flank arcs with front/rear fracture gaps
   const rightStart = -Math.PI * 0.34;
