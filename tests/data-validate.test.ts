@@ -5689,11 +5689,38 @@ describe('CodexDataset static validation', () => {
     expect(cellsOf('relic_night_lantern')[7] ?? '', '[R65 F5] CODEX relic_night_lantern synergy tags synced').not.toContain('sustain');
     expect(cellsOf('relic_night_lantern')[7] ?? '', '[R65 F5] CODEX relic_night_lantern synergy tags synced to echo').toContain('echo');
 
-    // 6. [R65 F6/P2] docs/CODEX.md achieves genuine 100% ID coverage across all 96/96 affixes & 150/150 encounters
+    // 6. [R65 F6/P2 + R65-R2] docs/CODEX.md achieves genuine 100% ID & semantic accuracy across all 96/96 affixes & 150/150 encounters
     const missingAffixes = CODEX_DATASET.affixes.filter((a) => !codexDoc.includes(`\`${a.id}\``)).map((a) => a.id);
     const missingEncounters = CODEX_DATASET.encounters.filter((e) => !codexDoc.includes(`\`${e.id}\``)).map((e) => e.id);
     expect(missingAffixes, '[R65 F6] docs/CODEX.md must cover 96/96 affix IDs').toEqual([]);
     expect(missingEncounters, '[R65 F6] docs/CODEX.md must cover 150/150 encounter IDs').toEqual([]);
+    expect(codexDoc, '[R65-R2] docs/CODEX.md must contain zero undefined or NaN template artifacts').not.toMatch(/\b(?:undefined|NaN)\b/);
+    const sec96Start = codexDoc.indexOf('### 9.6 ');
+    const sec97Start = codexDoc.indexOf('### 9.7 ');
+    const sec10Start = codexDoc.indexOf('## 十、');
+    expect(sec96Start).toBeGreaterThan(0);
+    expect(sec97Start).toBeGreaterThan(sec96Start);
+    expect(sec10Start).toBeGreaterThan(sec97Start);
+    const sec96 = codexDoc.slice(sec96Start, sec97Start);
+    const sec97 = codexDoc.slice(sec97Start, sec10Start);
+    expect(sec96, '[R65-R2] CODEX §9.6 must not mislabel bonusStatus triggers as 回合末').not.toContain('回合末');
+    for (const a of CODEX_DATASET.affixes.slice(0, 60)) {
+      const cells = cellsOf(a.id);
+      const hookCol = cells[5] ?? '';
+      if (a.bonusStatus !== undefined) {
+        expect(hookCol, `[R65-R2] CODEX §9.6 ${a.id} must cite \`${a.bonusStatus}\`（首挂 +1）`).toContain(`\`${a.bonusStatus}\`（首挂 +1）`);
+      }
+      if (a.bonusTag === 'guard') {
+        expect(hookCol, `[R65-R2] CODEX §9.6 guard affix ${a.id} must note 开场 +6 盾`).toContain('开场 +6 盾');
+      }
+      if (a.bonusTag === 'bond') {
+        expect(hookCol, `[R65-R2] CODEX §9.6 bond affix ${a.id} must note 在场结契 +5%`).toContain('在场结契 +5%');
+      }
+    }
+    expect(
+      sec97,
+      '[R65-R2] CODEX §9.7 header must include live-vs-sim disclaimer 遗物选数（sim.ts 口径；实机普通房不掉落）',
+    ).toContain('遗物选数（sim.ts 口径；实机普通房不掉落）');
   });
 
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {

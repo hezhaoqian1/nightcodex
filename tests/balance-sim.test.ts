@@ -6972,7 +6972,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R65 F1] Rare seal_gouge (${String(gougeW)}/1000) must remain >= Uncommon seal_peach (${String(peachW)}/1000)`,
     ).toBeGreaterThanOrEqual(peachW);
 
-    // 2. [R65 F4/P1] Common relic_threshold_buckler (+30% / hostility +14) beats baseline, stays <= Common relic_amber_chime (+44% / +3% inc dmg), and < Uncommon relic_echo_bell
+    // 2. [R65 F4/P1] Common relic_threshold_buckler (+38% / max_hp_mult 0.97 / -3% max HP) beats baseline, stays <= Common relic_amber_chime (+45% / +3% inc dmg), and < Uncommon relic_echo_bell
     const echoSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'echo_chime'];
     const erBase = countSq(echoSq, undefined, 97001, 4000);
     const erBuck = countSq(echoSq, 'relic_threshold_buckler', 97001, 4000);
