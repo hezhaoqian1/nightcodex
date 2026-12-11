@@ -243,8 +243,20 @@ function resolveBattleLogBadge(
   if (label.includes('打断') || label.includes('破招')) {
     return { tag: '✦ 打断', tone: 'interrupt' };
   }
-  if (label.includes('转阶') || label.includes('阶段') || kind === 'boss_intro') {
-    return { tag: label.includes('转阶') ? '◆ 转阶' : '◆ 首领', tone: 'phase' };
+  if (label.includes('转阶')) {
+    return { tag: '◆ 转阶', tone: 'phase' };
+  }
+  if (label.includes('移相')) {
+    return { tag: '◆ 移相', tone: 'phase' };
+  }
+  if (label.includes('蓄力')) {
+    return { tag: '◆ 蓄力', tone: 'phase' };
+  }
+  if (label.includes('召唤') || label.includes('唤卫')) {
+    return { tag: '◆ 唤卫', tone: 'phase' };
+  }
+  if (label.includes('绝技') || label.includes('阶段') || kind === 'boss_intro') {
+    return { tag: '◆ 首领', tone: 'phase' };
   }
   switch (kind) {
     case 'shield_break':
@@ -4131,13 +4143,16 @@ export function mountHud(
       battleLogAllyIds.add(currentAllyIds[i]!);
     }
 
-    if (!Array.isArray(battle.recentEvents)) {
+    const logEvents = Array.isArray(battle.combatLogEvents)
+      ? battle.combatLogEvents
+      : battle.recentEvents;
+    if (!Array.isArray(logEvents)) {
       return;
     }
 
     let added = false;
-    for (let i = 0; i < battle.recentEvents.length; i += 1) {
-      const ev = battle.recentEvents[i];
+    for (let i = 0; i < logEvents.length; i += 1) {
+      const ev = logEvents[i];
       if (ev == null || typeof ev !== 'object') {
         continue;
       }

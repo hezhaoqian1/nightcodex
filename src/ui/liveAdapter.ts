@@ -10109,6 +10109,15 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   };
 }
 
+const BOSS_MILESTONE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'boss_charge_interrupted',
+  'boss_phase_changed',
+  'boss_charge_started',
+  'boss_summoned',
+  'boss_element_shifted',
+  'boss_ultimate_unleashed',
+]);
+
 function resolveBattleEventTurn(
   events: readonly SimEvent[],
   battleTurn: number | undefined,
@@ -10142,7 +10151,8 @@ function resolveBattleEventTurn(
       ev.type === 'status_damage' ||
       ev.type === 'active_switched' ||
       ev.type === 'pact_attempted' ||
-      ev.type === 'pact_resolved'
+      ev.type === 'pact_resolved' ||
+      BOSS_MILESTONE_EVENT_TYPES.has(ev.type)
     ) {
       hasTurnActionEvent = true;
     }
@@ -10180,6 +10190,350 @@ function resolveBattleEventTurn(
   return Math.max(1, safeTurn - 1);
 }
 
+function normalizeOptionalUnitId(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function formatBossInterruptReasonLabel(reason: unknown): string {
+  switch (reason) {
+    case 'shield_break':
+      return '破盾';
+    case 'counter_element':
+      return '克制';
+    case 'min_weakness':
+      return '施弱';
+    case 'charge_lock':
+      return '封能';
+    case 'clear_adds':
+      return '清卫';
+    default:
+      return '破招';
+  }
+}
+
+function projectSingleSimBattleEvent(
+  ev: SimEvent,
+  id: string,
+  safeParty: readonly CreatureInstance[],
+  turnField: { readonly turn?: number },
+): BattleEventView | null {
+  switch (ev.type) {
+    case 'attack_resolved': {
+      const totalImpact = ev.damage + ev.blockedByShield;
+      const isEchoDischarge = ev.skillId === 'echo_discharge';
+      if (isEchoDischarge) {
+        const label =
+          ev.damage === 0 && ev.blockedByShield > 0
+            ? `回声盾 -${ev.blockedByShield}`
+            : ev.blockedByShield > 0
+              ? `回声 ${ev.damage}（破盾 ${ev.blockedByShield}）`
+              : `回声 ${ev.damage}`;
+        return {
+          id,
+          kind: 'echo_discharge',
+          sourceId: ev.actorUid,
+          targetId: ev.targetUid,
+          value: totalImpact,
+          effectiveness: ev.relation,
+          label,
+          ...turnField,
+        };
+      }
+      const hitVerb = ev.isCrit ? '暴击' : '命中';
+      const label =
+        ev.damage === 0 && ev.blockedByShield > 0
+          ? `盾 -${ev.blockedByShield}`
+          : ev.blockedByShield > 0
+            ? `${hitVerb} ${ev.damage}（破盾 ${ev.blockedByShield}）`
+            : `${hitVerb} ${ev.damage}`;
+      return {
+        id,
+        kind: ev.isCrit ? 'crit' : 'hit',
+        sourceId: ev.actorUid,
+        targetId: ev.targetUid,
+        value: totalImpact,
+        effectiveness: ev.relation,
+        label,
+        ...turnField,
+      };
+    }
+    case 'heal_resolved':
+      return {
+        id,
+        kind: 'heal',
+        sourceId: ev.actorUid,
+        targetId: ev.targetUid,
+        value: ev.amount,
+        effectiveness: null,
+        label: `+${ev.amount}`,
+        ...turnField,
+      };
+    case 'attack_missed':
+      return {
+        id,
+        kind: 'miss',
+        sourceId: ev.actorUid,
+        targetId: ev.targetUid,
+        value: null,
+        effectiveness: null,
+        label: '闪避',
+        ...turnField,
+      };
+    case 'shield_broken':
+      return {
+        id,
+        kind: 'shield_break',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: null,
+        effectiveness: null,
+        label: '破盾',
+        ...turnField,
+      };
+    case 'weakness_applied':
+      return {
+        id,
+        kind: 'weakness_add',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: ev.stacks,
+        effectiveness: null,
+        label: `虚弱 +${ev.stacks}`,
+        ...turnField,
+      };
+    case 'status_applied': {
+      if (ev.statusId === 'pending_echo') {
+        return null;
+      }
+      const meta = resolveStatusDisplay(ev.statusId);
+      return {
+        id,
+        kind: 'weakness_add',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: ev.stacks,
+        effectiveness: null,
+        label: `${meta.shortLabel} +${ev.stacks}`,
+        ...turnField,
+      };
+    }
+    case 'status_damage': {
+      const safeDamage = safeNonNegInt(ev.damage, 0);
+      const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
+      const totalTick = safeDamage + safeBlocked;
+      if (ev.statusId === 'corrode') {
+        if (totalTick <= 0) {
+          return null;
+        }
+        const label =
+          safeDamage === 0 && safeBlocked > 0
+            ? `蚀盾 -${safeBlocked}`
+            : safeBlocked > 0
+              ? `蚀 -${safeDamage}（盾-${safeBlocked}）`
+              : `蚀 -${safeDamage}`;
+        return {
+          id,
+          kind: 'corrode_tick',
+          sourceId: null,
+          targetId: ev.targetUid,
+          value: totalTick,
+          effectiveness: null,
+          label,
+          ...turnField,
+        };
+      }
+      if (ev.statusId === 'ember_recoil') {
+        if (safeDamage <= 0) {
+          return null;
+        }
+        return {
+          id,
+          kind: 'ember_recoil',
+          sourceId: ev.targetUid,
+          targetId: ev.targetUid,
+          value: safeDamage,
+          effectiveness: null,
+          label: `燃血 -${safeDamage}`,
+          ...turnField,
+        };
+      }
+      return null;
+    }
+    case 'active_switched': {
+      const fromMember = safeParty[ev.fromIndex];
+      const toMember = safeParty[ev.toIndex];
+      const fromUid = isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
+      const toUid = isRecord(toMember) && typeof toMember.uid === 'string' ? toMember.uid : null;
+      return {
+        id,
+        kind: 'swap',
+        sourceId: fromUid,
+        targetId: toUid,
+        value: ev.toIndex,
+        effectiveness: null,
+        label: '换阵',
+        ...turnField,
+      };
+    }
+    case 'pact_attempted':
+      return {
+        id,
+        kind: 'bind_attempt',
+        sourceId: null,
+        targetId: ev.targetUid,
+        value: bpToDisplayPct(ev.chanceBp),
+        effectiveness: null,
+        label: '结契',
+        ...turnField,
+      };
+    case 'pact_resolved':
+      return {
+        id,
+        kind: ev.succeeded ? 'bind_success' : 'bind_fail_rage',
+        sourceId: null,
+        targetId: null,
+        value: bpToDisplayPct(ev.chanceBp),
+        effectiveness: null,
+        label: ev.succeeded ? '结契成功 · 入谱' : '结契失败 · 激怒',
+        ...turnField,
+      };
+    case 'boss_appeared':
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: null,
+        value: ev.floor,
+        effectiveness: null,
+        label: `第 ${ev.floor} 层 · 镇庭首领`,
+        ...turnField,
+      };
+    default:
+      return null;
+  }
+}
+
+function projectSingleBossMilestoneLogEvent(
+  ev: SimEvent,
+  id: string,
+  turnField: { readonly turn?: number },
+  index: ContentIndex,
+): BattleEventView | null {
+  switch (ev.type) {
+    case 'boss_charge_interrupted': {
+      const reasonLabel = formatBossInterruptReasonLabel(ev.reason);
+      const safeSelfDamage = safeNonNegInt(ev.selfDamage, 0);
+      const details: string[] = [reasonLabel];
+      if (safeSelfDamage > 0) {
+        details.push(`反噬 -${safeSelfDamage}`);
+      }
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: safeSelfDamage > 0 ? safeSelfDamage : null,
+        effectiveness: null,
+        label: `打断蓄力（${details.join(' · ')}）`,
+        ...turnField,
+      };
+    }
+    case 'boss_phase_changed': {
+      const safeToPhase = Math.max(2, safeNonNegInt(ev.toPhase, 2));
+      const phaseLabel =
+        safeToPhase === 3 ? '三阶' : safeToPhase === 2 ? '二阶' : `第 ${safeToPhase} 阶`;
+      const safeShield = safeNonNegInt(ev.shieldGained, 0);
+      const safeSpd =
+        typeof ev.spdDelta === 'number' && Number.isFinite(ev.spdDelta) && ev.spdDelta > 0
+          ? Math.floor(ev.spdDelta)
+          : 0;
+      const parts: string[] = ['转阶'];
+      if (safeShield > 0) {
+        parts.push(`护盾 +${safeShield}`);
+      }
+      if (safeSpd > 0) {
+        parts.push(`速度 +${safeSpd}`);
+      }
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: safeToPhase,
+        effectiveness: null,
+        label: `进入${phaseLabel}（${parts.join(' · ')}）`,
+        ...turnField,
+      };
+    }
+    case 'boss_charge_started': {
+      const rem = Math.max(1, safeNonNegInt(ev.remainingTurns, 1));
+      const safeShield = safeNonNegInt(ev.shieldGained, 0);
+      const shieldPart = safeShield > 0 ? ` · 护盾 +${safeShield}` : '';
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: rem,
+        effectiveness: null,
+        label: `首领蓄力（${rem} 回合后释放${shieldPart}）`,
+        ...turnField,
+      };
+    }
+    case 'boss_summoned': {
+      const speciesName = resolveNameWithIndex(ev.speciesId, index);
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: normalizeOptionalUnitId(ev.bossUid),
+        targetId: null,
+        value: null,
+        effectiveness: null,
+        label: `召唤护卫「${speciesName}」`,
+        ...turnField,
+      };
+    }
+    case 'boss_element_shifted': {
+      const elLabel = getElementLabelSafe(ev.toElement) ?? '未知';
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: null,
+        targetId: normalizeOptionalUnitId(ev.bossUid),
+        value: null,
+        effectiveness: null,
+        label: `移相切换为「${elLabel}行」`,
+        ...turnField,
+      };
+    }
+    case 'boss_ultimate_unleashed': {
+      const safePhase: 1 | 2 | 3 | undefined =
+        ev.phase === 1 || ev.phase === 2 || ev.phase === 3 ? ev.phase : undefined;
+      const ultName =
+        (typeof ev.ultimateId === 'string'
+          ? resolveBossUltimateDisplayName(ev.ultimateId, safePhase)
+          : undefined) ?? '镇守绝技';
+      const safeTotalDamage = safeNonNegInt(ev.totalDamage, 0);
+      return {
+        id,
+        kind: 'boss_intro',
+        sourceId: normalizeOptionalUnitId(ev.bossUid),
+        targetId: null,
+        value: safeTotalDamage > 0 ? safeTotalDamage : null,
+        effectiveness: null,
+        label: `释放首领绝技「${ultName}」`,
+        ...turnField,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 export function projectSimBattleEvents(
   events: readonly SimEvent[],
   tick: number,
@@ -10197,210 +10551,41 @@ export function projectSimBattleEvents(
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
     if (!isRecord(ev)) continue;
+    const projected = projectSingleSimBattleEvent(ev, `sim_${tick}_${i}`, safeParty, turnField);
+    if (projected !== null) {
+      out.push(projected);
+    }
+  }
+  return out;
+}
+
+export function projectSimCombatLogEvents(
+  events: readonly SimEvent[],
+  tick: number,
+  partyMembers: readonly CreatureInstance[],
+  battleTurn: number | undefined,
+  index: ContentIndex,
+): readonly BattleEventView[] {
+  if (!Array.isArray(events)) {
+    return [];
+  }
+  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
+  const turnField: { readonly turn?: number } =
+    eventTurn !== undefined ? { turn: eventTurn } : {};
+  const out: BattleEventView[] = [];
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
     const id = `sim_${tick}_${i}`;
-    switch (ev.type) {
-      case 'attack_resolved': {
-        const totalImpact = ev.damage + ev.blockedByShield;
-        const isEchoDischarge = ev.skillId === 'echo_discharge';
-        if (isEchoDischarge) {
-          const label =
-            ev.damage === 0 && ev.blockedByShield > 0
-              ? `回声盾 -${ev.blockedByShield}`
-              : ev.blockedByShield > 0
-                ? `回声 ${ev.damage}（破盾 ${ev.blockedByShield}）`
-                : `回声 ${ev.damage}`;
-          out.push({
-            id,
-            kind: 'echo_discharge',
-            sourceId: ev.actorUid,
-            targetId: ev.targetUid,
-            value: totalImpact,
-            effectiveness: ev.relation,
-            label,
-            ...turnField,
-          });
-          break;
-        }
-        const hitVerb = ev.isCrit ? '暴击' : '命中';
-        const label =
-          ev.damage === 0 && ev.blockedByShield > 0
-            ? `盾 -${ev.blockedByShield}`
-            : ev.blockedByShield > 0
-              ? `${hitVerb} ${ev.damage}（破盾 ${ev.blockedByShield}）`
-              : `${hitVerb} ${ev.damage}`;
-        out.push({
-          id,
-          kind: ev.isCrit ? 'crit' : 'hit',
-          sourceId: ev.actorUid,
-          targetId: ev.targetUid,
-          value: totalImpact,
-          effectiveness: ev.relation,
-          label,
-          ...turnField,
-        });
-        break;
-      }
-      case 'heal_resolved':
-        out.push({
-          id,
-          kind: 'heal',
-          sourceId: ev.actorUid,
-          targetId: ev.targetUid,
-          value: ev.amount,
-          effectiveness: null,
-          label: `+${ev.amount}`,
-          ...turnField,
-        });
-        break;
-      case 'attack_missed':
-        out.push({
-          id,
-          kind: 'miss',
-          sourceId: ev.actorUid,
-          targetId: ev.targetUid,
-          value: null,
-          effectiveness: null,
-          label: '闪避',
-          ...turnField,
-        });
-        break;
-      case 'shield_broken':
-        out.push({
-          id,
-          kind: 'shield_break',
-          sourceId: null,
-          targetId: ev.targetUid,
-          value: null,
-          effectiveness: null,
-          label: '破盾',
-          ...turnField,
-        });
-        break;
-      case 'weakness_applied':
-        out.push({
-          id,
-          kind: 'weakness_add',
-          sourceId: null,
-          targetId: ev.targetUid,
-          value: ev.stacks,
-          effectiveness: null,
-          label: `虚弱 +${ev.stacks}`,
-          ...turnField,
-        });
-        break;
-      case 'status_applied': {
-        if (ev.statusId === 'pending_echo') {
-          break;
-        }
-        const meta = resolveStatusDisplay(ev.statusId);
-        out.push({
-          id,
-          kind: 'weakness_add',
-          sourceId: null,
-          targetId: ev.targetUid,
-          value: ev.stacks,
-          effectiveness: null,
-          label: `${meta.shortLabel} +${ev.stacks}`,
-          ...turnField,
-        });
-        break;
-      }
-      case 'status_damage': {
-        const safeDamage = safeNonNegInt(ev.damage, 0);
-        const safeBlocked = safeNonNegInt(ev.blockedByShield, 0);
-        const totalTick = safeDamage + safeBlocked;
-        if (ev.statusId === 'corrode') {
-          if (totalTick <= 0) {
-            break;
-          }
-          const label =
-            safeDamage === 0 && safeBlocked > 0
-              ? `蚀盾 -${safeBlocked}`
-              : safeBlocked > 0
-                ? `蚀 -${safeDamage}（盾-${safeBlocked}）`
-                : `蚀 -${safeDamage}`;
-          out.push({
-            id,
-            kind: 'corrode_tick',
-            sourceId: null,
-            targetId: ev.targetUid,
-            value: totalTick,
-            effectiveness: null,
-            label,
-            ...turnField,
-          });
-        } else if (ev.statusId === 'ember_recoil') {
-          if (safeDamage <= 0) {
-            break;
-          }
-          out.push({
-            id,
-            kind: 'ember_recoil',
-            sourceId: ev.targetUid,
-            targetId: ev.targetUid,
-            value: safeDamage,
-            effectiveness: null,
-            label: `燃血 -${safeDamage}`,
-            ...turnField,
-          });
-        }
-        break;
-      }
-      case 'active_switched': {
-        const fromMember = safeParty[ev.fromIndex];
-        const toMember = safeParty[ev.toIndex];
-        const fromUid = isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
-        const toUid = isRecord(toMember) && typeof toMember.uid === 'string' ? toMember.uid : null;
-        out.push({
-          id,
-          kind: 'swap',
-          sourceId: fromUid,
-          targetId: toUid,
-          value: ev.toIndex,
-          effectiveness: null,
-          label: '换阵',
-          ...turnField,
-        });
-        break;
-      }
-      case 'pact_attempted':
-        out.push({
-          id,
-          kind: 'bind_attempt',
-          sourceId: null,
-          targetId: ev.targetUid,
-          value: bpToDisplayPct(ev.chanceBp),
-          effectiveness: null,
-          label: '结契',
-          ...turnField,
-        });
-        break;
-      case 'pact_resolved':
-        out.push({
-          id,
-          kind: ev.succeeded ? 'bind_success' : 'bind_fail_rage',
-          sourceId: null,
-          targetId: null,
-          value: bpToDisplayPct(ev.chanceBp),
-          effectiveness: null,
-          label: ev.succeeded ? '结契成功 · 入谱' : '结契失败 · 激怒',
-          ...turnField,
-        });
-        break;
-      case 'boss_appeared':
-        out.push({
-          id,
-          kind: 'boss_intro',
-          sourceId: null,
-          targetId: null,
-          value: ev.floor,
-          effectiveness: null,
-          label: `第 ${ev.floor} 层 · 镇庭首领`,
-          ...turnField,
-        });
-        break;
-      default:
-        break;
+    const standardEv = projectSingleSimBattleEvent(ev, id, safeParty, turnField);
+    if (standardEv !== null) {
+      out.push(standardEv);
+      continue;
+    }
+    const bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index);
+    if (bossMilestoneEv !== null) {
+      out.push(bossMilestoneEv);
     }
   }
   return out;
@@ -13635,17 +13820,32 @@ function projectBattle(
   const isEliteTrial =
     typeof battle.eliteTrialId === 'string' && battle.eliteTrialId.trim().length > 0;
 
+  const recentEvents = projectSimBattleEvents(
+    state.lastEvents,
+    state.tick,
+    safePartyMembersForBattle,
+    battle.turn,
+  );
+  const hasBossMilestoneEvent =
+    Array.isArray(state.lastEvents) &&
+    state.lastEvents.some((ev) => isRecord(ev) && BOSS_MILESTONE_EVENT_TYPES.has(ev.type));
+  const combatLogEvents = hasBossMilestoneEvent
+    ? projectSimCombatLogEvents(
+        state.lastEvents,
+        state.tick,
+        safePartyMembersForBattle,
+        battle.turn,
+        index,
+      )
+    : undefined;
+
   return {
     turn: battle.turn,
     allies: partyViews,
     foes,
     binding,
-    recentEvents: projectSimBattleEvents(
-      state.lastEvents,
-      state.tick,
-      safePartyMembersForBattle,
-      battle.turn,
-    ),
+    recentEvents,
+    ...(combatLogEvents !== undefined ? { combatLogEvents } : {}),
     canFlee: !battle.isBoss && !isEliteTrial && battle.allowEvade !== false,
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
     isBoss: battle.isBoss,

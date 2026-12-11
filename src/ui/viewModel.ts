@@ -524,6 +524,12 @@ export interface BattleView {
   readonly foes: readonly UnitView[];
   readonly binding: BindingTelemetryView | null;
   readonly recentEvents: readonly BattleEventView[];
+  /**
+   * Optional read-only battle log channel extending `recentEvents` with Boss milestone entries
+   * (charge start, interrupt, phase shift, summon, element shift, ultimate unleash) in true event order.
+   * Consumed strictly by the HUD combat log drawer so `recentEvents` VFX/SFX consumers remain untouched.
+   */
+  readonly combatLogEvents?: readonly BattleEventView[];
   readonly canFlee?: boolean;
   readonly fleeHostilityDelta?: number;
   readonly isBoss?: boolean;
