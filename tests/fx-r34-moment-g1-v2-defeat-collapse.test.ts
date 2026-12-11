@@ -367,6 +367,10 @@ function createCollapseRecorder(options?: { readonly minimal?: boolean }): Colla
         depth,
       });
     },
+    arc(x: number, y: number, r: number, s: number, e: number) {
+      checkNums('arc', x, y, r, s, e);
+      arcCalls += 1;
+    },
     fillText() {},
     strokeText() {},
     measureText(text: string) {
@@ -375,10 +379,6 @@ function createCollapseRecorder(options?: { readonly minimal?: boolean }): Colla
   };
 
   if (!minimal) {
-    rawCtx.arc = (x: number, y: number, r: number, s: number, e: number) => {
-      checkNums('arc', x, y, r, s, e);
-      arcCalls += 1;
-    };
     rawCtx.ellipse = (
       x: number,
       y: number,
@@ -538,6 +538,19 @@ function findSection5cBrackets(rec: CollapseRecorder, anchor: Point2D): Recorded
   });
 }
 
+/**
+ * Finds Section 6 vertical ascending spirit light-columns (both batched ink backing & bright columns):
+ * depth === 2, 2-point strictly vertical segments with height > 15px.
+ */
+function findVerticalColumns(rec: CollapseRecorder): RecordedSubpath[] {
+  return rec.subpaths.filter((sp) => {
+    if (sp.depth !== 2 || sp.closed || sp.points.length !== 2) return false;
+    const p0 = sp.points[0]!;
+    const p1 = sp.points[1]!;
+    return Math.abs(p0.x - p1.x) < 0.01 && Math.abs(p1.y - p0.y) > 15;
+  });
+}
+
 function polygonSignedArea(pts: readonly Point2D[]): number {
   let sum = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -548,8 +561,8 @@ function polygonSignedArea(pts: readonly Point2D[]): number {
   return sum * 0.5;
 }
 
-describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefeatRing 5d)', () => {
-  it('emits distinct ±12° soul-cleave X-slash and 4 closed 4-vertex outward-peeling diamond-snap chevrons at dt=0.36s (t=0.818) and dt=0.40s (t=0.909) across normal, elemental, back-row, and boss KOs', () => {
+describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefeatRing 5d)', () => {
+  it('emits foreground ±12° soul-cleave X-slash and 4 closed 4-vertex outward-peeling diamond-snap chevrons strictly AFTER vertical columns & BEFORE rising motes at early dt=0.09s (t=0.205) AND late dt=0.36s/0.40s across normal, elemental, back-row, and boss KOs', () => {
     const scenarios: ReadonlyArray<{
       readonly name: string;
       readonly pos: Point2D;
@@ -573,7 +586,7 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
     for (const sc of scenarios) {
       const expectedPrimary = sc.element ? ELEMENT_COLORS[sc.element] : PALETTE.jadeBright;
 
-      for (const dtSec of [0.36, 0.4] as const) {
+      for (const dtSec of [0.09, 0.36, 0.4] as const) {
         const dir = new BattleVfxDirector({ maxParticles: 0 });
         dir.triggerUnitDefeat('ko_late', sc.pos, 0, {
           ...(sc.element ? { element: sc.element } : {}),
@@ -585,17 +598,19 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
         dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
         assertCleanRecorder(rec, `${sc.name} dt=${dtSec}`);
 
-        // Pure stroke-only, zero fills, zero curves, zero extra ellipses
+        // Pure stroke-only, zero fills, exact ring ellipses only
         expect(rec.fills.length, `${sc.name} dt=${dtSec}: 0 ctx.fill()`).toBe(0);
-        expect(rec.curveCalls, `${sc.name} dt=${dtSec}: 0 curve calls past t > 0.65`).toBe(0);
-        expect(rec.arcCalls, `${sc.name} dt=${dtSec}: 0 arc calls past t > 0.65`).toBe(0);
         expect(rec.ellipses.length, `${sc.name} dt=${dtSec}: exact ring ellipses only`).toBe(
           sc.isBoss ? 4 : 2,
         );
 
-        // Section 5c remains cleanly dissolved past t > 0.78 (zero ghosting!)
-        expect(findSection5cFissures(rec, sc.pos).length, `${sc.name} dt=${dtSec}: 0 5c fissures`).toBe(0);
-        expect(findSection5cBrackets(rec, sc.pos).length, `${sc.name} dt=${dtSec}: 0 5c brackets`).toBe(0);
+        // Late-window checks past t > 0.65 / t > 0.78: 0 curves, 0 arcs, 5c cleanly dissolved
+        if (dtSec >= 0.36) {
+          expect(rec.curveCalls, `${sc.name} dt=${dtSec}: 0 curve calls past t > 0.65`).toBe(0);
+          expect(rec.arcCalls, `${sc.name} dt=${dtSec}: 0 arc calls past t > 0.65`).toBe(0);
+          expect(findSection5cFissures(rec, sc.pos).length, `${sc.name} dt=${dtSec}: 0 5c fissures`).toBe(0);
+          expect(findSection5cBrackets(rec, sc.pos).length, `${sc.name} dt=${dtSec}: 0 5c brackets`).toBe(0);
+        }
 
         // A. Horizontal-tilted ±12° soul-cleave X-slash
         const blades = findLateCleaveBlades(rec, sc.pos, sc.backRow);
@@ -613,6 +628,19 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
           coralBlades.length,
           `${sc.name} dt=${dtSec}: boss-only parallel dangerCoral cleave echoes`,
         ).toBe(sc.isBoss ? 2 : 0);
+
+        // Foreground visibility strength at early dt=0.09s and late dt=0.36s
+        if (dtSec === 0.09) {
+          expect(
+            Math.max(...primaryBlades.map((b) => b.effectiveAlpha)),
+            `${sc.name} dt=0.09s: foreground cleave crisp in early live KO frame`,
+          ).toBeGreaterThan(0.5);
+        } else if (dtSec === 0.36) {
+          expect(
+            Math.max(...primaryBlades.map((b) => b.effectiveAlpha)),
+            `${sc.name} dt=0.36s: foreground cleave crisp in late KO frame`,
+          ).toBeGreaterThan(0.18);
+        }
 
         // Verify both positive and negative ~12° tilts are present and strictly non-vertical
         let hasPosTilt = false;
@@ -660,15 +688,45 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
         expect(section5dStrokeIndices.size, `${sc.name} dt=${dtSec}: tight 5d stroke batch`).toBe(
           sc.isBoss ? 7 : 5,
         );
+
+        // Z-order foreground lock: 5d paints strictly AFTER Section 6 vertical light-columns and BEFORE rising motes
+        const verticalCols = findVerticalColumns(rec);
+        expect(
+          verticalCols.length,
+          `${sc.name} dt=${dtSec}: exact ${sc.isBoss ? 14 : 10} vertical column subpaths (ink + bright)`,
+        ).toBe(sc.isBoss ? 14 : 10);
+        const lastVerticalColStrokeIndex = Math.max(...verticalCols.map((c) => c.strokeIndex));
+        const firstMoteStrokeIndex = rec.strokes - 16;
+        const min5dStrokeIndex = Math.min(...section5dStrokeIndices);
+        const max5dStrokeIndex = Math.max(...section5dStrokeIndices);
+
+        expect(
+          min5dStrokeIndex,
+          `${sc.name} dt=${dtSec}: 5d cleave/diamonds must paint strictly AFTER Section 6 vertical columns`,
+        ).toBeGreaterThan(lastVerticalColStrokeIndex);
+        expect(
+          max5dStrokeIndex,
+          `${sc.name} dt=${dtSec}: 5d cleave/diamonds must paint strictly BEFORE Section 6 rising motes`,
+        ).toBeLessThan(firstMoteStrokeIndex);
+
+        const moteSubpaths = rec.subpaths.filter((sp) => sp.strokeIndex >= firstMoteStrokeIndex);
+        expect(moteSubpaths.length, `${sc.name} dt=${dtSec}: final 16 strokes are rising motes (32 subpaths)`).toBe(32);
+        for (const ms of moteSubpaths) {
+          expect(ms.lineCap, `${sc.name} dt=${dtSec}: rising motes keep round lineCap after 5d`).toBe('round');
+        }
       }
 
-      // Outward peeling progression: diamond centroid radial distance strictly grows from dt=0.19s (t=0.432) -> dt=0.36s (t=0.818)
+      // Outward peeling progression: diamond centroid radial distance strictly grows across dt=0.09s -> dt=0.19s -> dt=0.36s
       const peelDir = new BattleVfxDirector({ maxParticles: 0 });
       peelDir.triggerUnitDefeat('ko_peel', sc.pos, 0, {
         ...(sc.element ? { element: sc.element } : {}),
         ...(sc.isBoss ? { isBoss: true } : {}),
       });
-      peelDir.update(0.19);
+      peelDir.update(0.09);
+      const early09PeelRec = createCollapseRecorder();
+      peelDir.draw(early09PeelRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+
+      peelDir.update(0.1); // 0.19s total
       const earlyPeelRec = createCollapseRecorder();
       peelDir.draw(earlyPeelRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
 
@@ -690,13 +748,17 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
         return total / ds.length;
       };
       expect(
+        meanDiamondRadius(earlyPeelRec),
+        `${sc.name}: 4 diamond-snap chevrons peel outward from dt=0.09s -> dt=0.19s`,
+      ).toBeGreaterThan(meanDiamondRadius(early09PeelRec) + 2);
+      expect(
         meanDiamondRadius(latePeelRec),
         `${sc.name}: 4 diamond-snap chevrons must peel outward over time`,
       ).toBeGreaterThan(meanDiamondRadius(earlyPeelRec) + 4);
     }
   });
 
-  it('maintains smooth 16ms timeline continuity across t=0.34..0.96 with zero 1-frame pop-in spike and zero tail step cliff around t=0.945..0.95', () => {
+  it('maintains smooth 16ms timeline continuity across t=0.04..0.96 with zero 1-frame pop-in spike and zero tail step cliff around t=0.945..0.95', () => {
     const pos = BATTLE_STAGE_SLOTS.foeFront;
 
     const sample5dAlpha = (ageMs: number): number => {
@@ -714,22 +776,24 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
       return Math.max(...blades.map((b) => b.effectiveAlpha));
     };
 
-    // 16ms-step sweep from t=0.34 (149.6ms) through t=0.96 (422.4ms)
+    // 16ms-step sweep from t=0.04 (17.6ms) through t=0.96 (422.4ms)
     const samples: Array<{ t: number; alpha: number }> = [];
-    for (let ms = 148; ms <= 428; ms += 16) {
+    for (let ms = 16; ms <= 428; ms += 16) {
       samples.push({ t: ms / 440, alpha: sample5dAlpha(ms) });
     }
 
-    // Strictly inactive before t=0.38 and past t=0.945
-    expect(sample5dAlpha(0.36 * 440)).toBe(0);
-    expect(sample5dAlpha(0.38 * 440)).toBe(0);
+    // Strictly inactive before t=0.08 and past t=0.945
+    expect(sample5dAlpha(0.04 * 440)).toBe(0);
+    expect(sample5dAlpha(0.075 * 440)).toBe(0);
+    expect(sample5dAlpha(0.08 * 440)).toBe(0);
     expect(sample5dAlpha(0.945 * 440)).toBe(0);
     expect(sample5dAlpha(0.955 * 440)).toBe(0);
 
-    // Peak alpha genuinely strong in mid-late window, and active at 360ms & 400ms
+    // Visibly crisp at early 90ms (t=0.205), strong peak, and active at 360ms & 400ms
     const peakAlpha = Math.max(...samples.map((s) => s.alpha));
-    expect(peakAlpha).toBeGreaterThan(0.5);
-    expect(sample5dAlpha(360)).toBeGreaterThan(0.12);
+    expect(peakAlpha).toBeGreaterThan(0.8);
+    expect(sample5dAlpha(90)).toBeGreaterThan(0.5);
+    expect(sample5dAlpha(360)).toBeGreaterThan(0.18);
     expect(sample5dAlpha(400)).toBeGreaterThan(0.02);
 
     // Bounded frame-to-frame deltas (no instantaneous 1-frame pop-in spike!)
@@ -740,9 +804,9 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
       const cur = samples[i]!;
       const delta = Math.abs(cur.alpha - prev.alpha);
       if (delta > maxFrameDelta) maxFrameDelta = delta;
-      if (cur.t >= 0.74 && delta > maxTailDelta) maxTailDelta = delta;
+      if (cur.t >= 0.72 && delta > maxTailDelta) maxTailDelta = delta;
     }
-    expect(maxFrameDelta, '16ms peak alpha delta must stay bounded (no pop-in spike)').toBeLessThan(0.35);
+    expect(maxFrameDelta, '16ms peak alpha delta must stay bounded (< 0.32, no pop-in spike)').toBeLessThan(0.32);
     expect(maxTailDelta, '16ms tail alpha delta must stay smooth').toBeLessThan(0.12);
 
     // Fine 2ms sweep across t=0.90..0.96 confirming zero tail step cliff around t=0.945..0.94626
@@ -776,17 +840,27 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
     bossDir.draw(bossRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
     assertCleanRecorder(bossRec, 'boss t=0.58');
 
-    const norm5dStrokes = new Set([
+    const norm5dIdx = [
       ...findLateCleaveBlades(normRec, pos, false),
       ...findLateDiamondChevrons(normRec),
-    ].map((sp) => sp.strokeIndex)).size;
-    const boss5dStrokes = new Set([
+    ].map((sp) => sp.strokeIndex);
+    const boss5dIdx = [
       ...findLateCleaveBlades(bossRec, pos, false),
       ...findLateDiamondChevrons(bossRec),
-    ].map((sp) => sp.strokeIndex)).size;
+    ].map((sp) => sp.strokeIndex);
+    const norm5dStrokes = new Set(norm5dIdx).size;
+    const boss5dStrokes = new Set(boss5dIdx).size;
 
     expect(norm5dStrokes, 'normal 5d tightly batched to 5 strokes').toBe(5);
     expect(boss5dStrokes, 'boss 5d tightly batched to 7 strokes').toBe(7);
+
+    // Foreground Z-order lock at t=0.58: 5d paints strictly AFTER vertical columns and BEFORE rising motes
+    const normLastCol = Math.max(...findVerticalColumns(normRec).map((c) => c.strokeIndex));
+    const bossLastCol = Math.max(...findVerticalColumns(bossRec).map((c) => c.strokeIndex));
+    expect(Math.min(...norm5dIdx), 'normal t=0.58: 5d paints after vertical columns').toBeGreaterThan(normLastCol);
+    expect(Math.max(...norm5dIdx), 'normal t=0.58: 5d paints before rising motes').toBeLessThan(normRec.strokes - 16);
+    expect(Math.min(...boss5dIdx), 'boss t=0.58: 5d paints after vertical columns').toBeGreaterThan(bossLastCol);
+    expect(Math.max(...boss5dIdx), 'boss t=0.58: 5d paints before rising motes').toBeLessThan(bossRec.strokes - 16);
 
     // Excluding the 16 individually stroked rising motes (locked by fx-r26/fx-moments), boss strokes <= 52
     // and total boss strokes including all 16 rising motes + 16 cleave streaks + 7 cols <= 68
@@ -897,8 +971,8 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
       expect(rec.paints.length).toBe(0);
     }
 
-    // 4. Minimal Canvas2D mock safety at dt=0.36s & dt=0.40s
-    for (const dtSec of [0.36, 0.4] as const) {
+    // 4. Minimal Canvas2D mock safety (arc available, ellipse/setLineDash/curves/gradients absent) at dt=0.09s, 0.36s, 0.40s
+    for (const dtSec of [0.09, 0.36, 0.4] as const) {
       const minDir = new BattleVfxDirector({ maxParticles: 0 });
       minDir.triggerUnitDefeat('ko_min', BATTLE_STAGE_SLOTS.foeFront, 0, {
         element: 'fire',
@@ -911,13 +985,23 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
       }).not.toThrow();
       assertCleanRecorder(minRec, `minimal dt=${dtSec}`);
       expect(minRec.fills.length).toBe(0);
+      expect(minRec.arcCalls, `minimal dt=${dtSec}: traceEllipseSafe exercises arc fallback for 4 boss rings`).toBe(4);
+
+      const minBlades = findLateCleaveBlades(minRec, BATTLE_STAGE_SLOTS.foeFront, false);
+      const minDiamonds = findLateDiamondChevrons(minRec);
+      expect(minBlades.length, `minimal dt=${dtSec}: exact 10 boss cleave blade subpaths`).toBe(10);
+      expect(minDiamonds.length, `minimal dt=${dtSec}: exact 8 closed diamond subpaths`).toBe(8);
+      expect(
+        new Set([...minBlades, ...minDiamonds].map((sp) => sp.strokeIndex)).size,
+        `minimal dt=${dtSec}: exact 7 boss 5d stroke batches`,
+      ).toBe(7);
     }
   });
 
   it('preserves 100% bit-identical reducedMotion and reducedStimulus zero-leak parity plus clean full expiry', () => {
     const pos = BATTLE_STAGE_SLOTS.foeFront;
 
-    // 1. reducedMotion: zero 5d blades/diamonds, static pathVertices across late window, alpha <= 0.55
+    // 1. reducedMotion: zero 5d blades/diamonds, static pathVertices across early & late windows, alpha <= 0.55
     const rmDir = new BattleVfxDirector({ reducedMotion: true });
     rmDir.triggerUnitDefeat('ko_rm', pos, 0, { element: 'fire', isBoss: true });
     expect(rmDir.getActiveParticleCount()).toBe(0);
@@ -926,6 +1010,8 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
     const rmEarly = createCollapseRecorder();
     rmDir.draw(rmEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
     assertCleanRecorder(rmEarly, 'rm t=100ms');
+    expect(findLateCleaveBlades(rmEarly, pos, false).length).toBe(0);
+    expect(findLateDiamondChevrons(rmEarly).length).toBe(0);
 
     rmDir.update(0.26); // 360ms (t = 0.818)
     const rmLate = createCollapseRecorder();
@@ -940,7 +1026,7 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
       expect(p.effectiveAlpha).toBeLessThanOrEqual(0.551);
     }
 
-    // 2. reducedStimulus: zero 5d blades/diamonds across mid & late windows, 0 fills, 0 sway on final 16 motes
+    // 2. reducedStimulus: zero 5d blades/diamonds across early, mid & late windows, 0 fills, 0 sway on final 16 motes
     const rsDir = new BattleVfxDirector({
       reducedMotion: false,
       reducedStimulus: true,
@@ -948,7 +1034,15 @@ describe('Moment G Part 1 v2 — Late-Window Soul-Snap Collapse Cleave (drawDefe
     });
     rsDir.triggerUnitDefeat('ko_rs', pos, 0, { element: 'fire', isBoss: true });
 
-    rsDir.update(0.22); // t = 0.50
+    rsDir.update(0.09); // t = 0.205
+    const rsEarly = createCollapseRecorder();
+    rsDir.draw(rsEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(rsEarly, 'rs t=90ms');
+    expect(findLateCleaveBlades(rsEarly, pos, false).length).toBe(0);
+    expect(findLateDiamondChevrons(rsEarly).length).toBe(0);
+    expect(rsEarly.fills.length).toBe(0);
+
+    rsDir.update(0.13); // 220ms (t = 0.50)
     const rsMid = createCollapseRecorder();
     rsDir.draw(rsMid.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
     assertCleanRecorder(rsMid, 'rs t=220ms');
