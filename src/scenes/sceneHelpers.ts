@@ -1616,6 +1616,76 @@ function findStripShieldBenchAllyWithRisk(
   return firstCounteredFallback;
 }
 
+function evaluateBossBondConditionDirectly(
+  condition: PactConditionDef,
+  boss: CreatureInstance | undefined,
+  battle: BattleState,
+  bossShieldBroken: boolean,
+  enemies: readonly (CreatureInstance | null | undefined)[],
+): boolean {
+  if (condition.kind === 'none') {
+    return true;
+  }
+  if (boss == null) {
+    return false;
+  }
+  switch (condition.kind) {
+    case 'shield_broken':
+      return bossShieldBroken;
+    case 'min_weakness': {
+      const required =
+        condition.value !== undefined && Number.isFinite(condition.value)
+          ? Math.max(1, Math.floor(condition.value))
+          : 1;
+      const current = Number.isFinite(boss.weakness) ? Math.max(0, Math.floor(boss.weakness)) : 0;
+      return current >= required;
+    }
+    case 'hp_below_pct': {
+      const requiredPct =
+        condition.value !== undefined && Number.isFinite(condition.value)
+          ? Math.max(1, Math.min(99, Math.floor(condition.value)))
+          : 50;
+      const safeMaxHp = Number.isFinite(boss.maxHp) ? Math.max(0, Math.floor(boss.maxHp)) : 0;
+      const safeHp = Number.isFinite(boss.hp) ? Math.max(0, Math.floor(boss.hp)) : 0;
+      if (safeMaxHp <= 0) {
+        return false;
+      }
+      return safeHp <= Number.MAX_SAFE_INTEGER / 100 && safeMaxHp <= Number.MAX_SAFE_INTEGER / 100
+        ? safeHp * 100 < safeMaxHp * requiredPct
+        : safeHp / safeMaxHp < requiredPct / 100;
+    }
+    case 'clear_adds': {
+      const livingCount = enemies.filter(
+        (e) => e != null && Number.isFinite(e.hp) && e.hp > 0,
+      ).length;
+      return livingCount <= 1;
+    }
+    case 'advantage_hits': {
+      const required =
+        condition.value !== undefined && Number.isFinite(condition.value)
+          ? Math.max(1, Math.floor(condition.value))
+          : 1;
+      const byUid = battle.enemyAdvantageHitsByUid;
+      if (
+        byUid !== undefined &&
+        byUid !== null &&
+        typeof byUid === 'object' &&
+        !Array.isArray(byUid)
+      ) {
+        const raw = Object.prototype.hasOwnProperty.call(byUid, boss.uid) ? byUid[boss.uid] : 0;
+        const safe =
+          typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+        return safe >= required;
+      }
+      const fallbackHits =
+        typeof battle.enemyAdvantageHits === 'number' && Number.isFinite(battle.enemyAdvantageHits)
+          ? Math.max(0, Math.floor(battle.enemyAdvantageHits))
+          : 0;
+      return fallbackHits >= required;
+    }
+  }
+}
+
 function formatFallbackBossBondConditionLabel(condition: PactConditionDef): string | null {
   switch (condition.kind) {
     case 'none':
@@ -2941,18 +3011,47 @@ export function resolveBossBattleTacticalHint(
     !bossPactRequiresShieldBreak &&
     rawBindingBondLabel.length > 0 &&
     rawBindingBondLabel !== '需先击破其护盾';
+  const exactBossView =
+    boss != null
+      ? snapshotFoes.find((f) => f != null && f.instanceId === boss.uid)
+      : undefined;
+  const bossBadge = exactBossView?.bondStatusBadge ?? null;
+  const bossDirectConditionMet = evaluateBossBondConditionDirectly(
+    bossBondCondition,
+    boss,
+    state.battle,
+    bossShieldBroken,
+    enemies,
+  );
   const stateBossBondCondition =
     boss != null && state.battle.pactTargetUid === boss.uid
       ? (state.battle.pactFactors?.bondCondition ?? null)
       : null;
+  const offTargetNonShieldConditionUnmet =
+    bossBondCondition.kind !== 'none' &&
+    bossBondCondition.kind !== 'shield_broken' &&
+    (bossPhaseLockedForPact
+      ? !bossDirectConditionMet
+      : bossBadge !== null
+        ? bossBadge.met === false
+        : boss != null &&
+            state.battle.pactTargetUid === boss.uid &&
+            typeof state.battle.pactFactors?.conditionMet === 'boolean'
+          ? state.battle.pactFactors.conditionMet === false
+          : !bossDirectConditionMet);
   const offTargetRealNonShieldLabel =
     !targetingBoss && !bossPactRequiresShieldBreak
       ? stateBossBondCondition !== null &&
         stateBossBondCondition.kind !== 'none' &&
         stateBossBondCondition.kind !== 'shield_broken' &&
-        state.battle.pactFactors?.conditionMet === false
+        state.battle.pactFactors?.conditionMet === false &&
+        (bossPhaseLockedForPact
+          ? !bossDirectConditionMet
+          : bossBadge === null || bossBadge.met === false)
         ? formatFallbackBossBondConditionLabel(stateBossBondCondition)
-        : bossPhaseLockLabel
+        : offTargetNonShieldConditionUnmet
+          ? formatFallbackBossBondConditionLabel(bossBondCondition)
+          : bossPhaseLockLabel
       : null;
   const unmetNonShieldBondLabel =
     bindingView !== null && hasRealNonShieldBondLabel && bindingView.conditionMet === false
@@ -2982,12 +3081,29 @@ export function resolveBossBattleTacticalHint(
       typeof bindingView.attemptsRemaining !== 'number' ||
       !Number.isFinite(bindingView.attemptsRemaining) ||
       bindingView.attemptsRemaining > 0);
+  const bossConditionMetOffTarget =
+    boss != null &&
+    bossAlive &&
+    !bossPhaseLockedForPact &&
+    bindingView !== null &&
+    !targetingBoss &&
+    (bossBadge !== null
+      ? bossBadge.met === true
+      : state.battle.pactTargetUid === boss.uid &&
+          typeof state.battle.pactFactors?.conditionMet === 'boolean'
+        ? state.battle.pactFactors.conditionMet === true
+        : bossDirectConditionMet);
   const metRealNonShieldBond =
     !bossPhaseLockedForPact &&
     hasPactAttemptsRemaining &&
     bindingView !== null &&
-    hasRealNonShieldBondLabel &&
+    (hasRealNonShieldBondLabel || (targetingBoss && bossBondCondition.kind === 'none')) &&
     bindingView.conditionMet === true;
+  const metRealNonShieldBondOffTarget =
+    !bossPhaseLockedForPact &&
+    hasPactAttemptsRemaining &&
+    !bossPactRequiresShieldBreak &&
+    bossConditionMetOffTarget;
 
   // Priority 1: Boss shield still intact & boss shield not yet broken
   if (bossAlive && !bossShieldBroken && bossShield > 0) {
@@ -3026,7 +3142,9 @@ export function resolveBossBattleTacticalHint(
                 : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后解锁 [P] 结契！`
               : unmetNonShieldGuidance !== null
                 ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
-                : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
+                : metRealNonShieldBondOffTarget
+                  ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，先按 [Tab] 切回镇守，即可按 [P] 尝试结契，或再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
+                  : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
           highlightAction: null,
         };
       }
@@ -3043,7 +3161,9 @@ export function resolveBossBattleTacticalHint(
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
               : metRealNonShieldBond
                 ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
-                : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
+                : metRealNonShieldBondOffTarget
+                  ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，先按 [Tab] 切回镇守即可按 [P] 尝试结契，或直接按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
+                  : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
         highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
       };
     }
@@ -3063,7 +3183,9 @@ export function resolveBossBattleTacticalHint(
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；若欲结契，请${unmetNonShieldGuidance}！`
               : metRealNonShieldBond
                 ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
-                : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集中攻破！`,
+                : metRealNonShieldBondOffTarget
+                  ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，先按 [Tab] 切回镇守即可按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
+                  : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集中攻破！`,
         highlightAction: null,
       };
     }
@@ -3081,7 +3203,9 @@ export function resolveBossBattleTacticalHint(
             ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制破盾；若欲结契，请${unmetNonShieldGuidance}！`
             : metRealNonShieldBond
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或集中破盾击溃！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾！`,
+              : metRealNonShieldBondOffTarget
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，先按 [Tab] 切回镇守即可按 [P] 尝试结契，或集中破盾击溃！`
+                : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾！`,
       highlightAction: null,
     };
   }
@@ -3148,24 +3272,11 @@ export function resolveBossBattleTacticalHint(
 
   // Priority 4: Boss re-condensed shield after prior break (e.g. Phase 2/3 transition, not charging)
   if (bossAlive && bossShieldBroken && bossShield > 0 && bossCharge === null) {
-    const exactBossView =
-      boss != null
-        ? snapshotFoes.find((f) => f != null && f.instanceId === boss.uid)
-        : undefined;
     const bossConditionMetOnTarget =
       !bossPhaseLockedForPact &&
       bindingView !== null &&
       targetingBoss &&
       bindingView.conditionMet === true;
-    const bossConditionMetOffTarget =
-      !bossPhaseLockedForPact &&
-      bindingView !== null &&
-      !targetingBoss &&
-      (exactBossView?.bondStatusBadge !== undefined
-        ? exactBossView.bondStatusBadge.met === true
-        : state.battle.pactTargetUid === boss.uid
-          ? state.battle.pactFactors?.conditionMet === true
-          : bossBondCondition.kind === 'none');
 
     if (
       hasPactAttemptsRemaining &&
