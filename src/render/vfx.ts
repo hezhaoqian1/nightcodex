@@ -157,6 +157,7 @@ const CALLOUT_MINOR_RIM_STROKE = withAlpha(PALETTE.borderSubtle, 0.45);
 const CALLOUT_DISADV_CLIMAX_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.48);
 const CALLOUT_DISADV_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.42);
 const CALLOUT_EMBLEM_BACKING_FILL = withAlpha(PALETTE.inkDeep, 0.88);
+const METAL_GLEAM_WAKE_STROKE = withAlpha(WARM_IVORY_GLOW, 0.72);
 
 const BIND_CONVERGE_MS = 420;
 const BIND_DISSOLVE_HOLD_TOTAL_MS = 880;
@@ -9155,11 +9156,13 @@ export class BattleVfxDirector {
     }
 
     const reducedStimulus = this.isReducedStimulus();
-    for (let i = 0; i < this.particleCapacity; i++) {
+    let remaining = this.activeParticleCount;
+    for (let i = 0; i < this.particleCapacity && remaining > 0; i++) {
       const p = this.particles[i];
       if (p === undefined || !p.active) {
         continue;
       }
+      remaining -= 1;
 
       let activeStepMs: number;
       if (p.ageMs < 0) {
@@ -9225,51 +9228,116 @@ export class BattleVfxDirector {
       return;
     }
 
+    let useTransformBatch = false;
+    let baseA = 1;
+    let baseB = 0;
+    let baseC = 0;
+    let baseD = 1;
+    let baseE = 0;
+    let baseF = 0;
+    let baseLineCap: CanvasLineCap = 'butt';
+    if (typeof ctx.getTransform === 'function' && typeof ctx.setTransform === 'function') {
+      try {
+        const m = ctx.getTransform();
+        if (
+          m != null &&
+          Number.isFinite(m.a) &&
+          Number.isFinite(m.b) &&
+          Number.isFinite(m.c) &&
+          Number.isFinite(m.d) &&
+          Number.isFinite(m.e) &&
+          Number.isFinite(m.f)
+        ) {
+          baseA = m.a;
+          baseB = m.b;
+          baseC = m.c;
+          baseD = m.d;
+          baseE = m.e;
+          baseF = m.f;
+          const lc = ctx.lineCap;
+          baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
+          useTransformBatch = true;
+        }
+      } catch {
+        useTransformBatch = false;
+      }
+    }
+
     const reducedStimulus = this.isReducedStimulus();
-    for (let i = 0; i < this.particleCapacity; i++) {
-      const p = this.particles[i];
-      if (p === undefined || !p.active || p.ageMs < 0) {
-        continue;
-      }
+    const hasQuadraticCurve = typeof ctx.quadraticCurveTo === 'function';
+    let remaining = this.activeParticleCount;
 
-      const t = clamp(p.ageMs / p.durationMs, 0, 1);
-      // Impact bursts render at full crisp opacity from frame 0 (including while frozen during hitstop);
-      // only ritual converging sparks ease in gently with a visible floor.
-      const fadeIn =
-        p.kind === 'converge_spark' ? (t < 0.12 ? 0.4 + 0.6 * (t / 0.12) : 1) : 1;
-      const fadeOut = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
-      const isIvoryParticle = p.color === WARM_IVORY_GLOW;
-      const drawColor =
-        (reducedStimulus || p.suppressCoreFlare) && isIvoryParticle
-          ? p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
-            ? p.accentColor
-            : PALETTE.amberBright
-          : p.color;
-      const stimulusMul = reducedStimulus
-        ? isIvoryParticle
-          ? OS_REDUCED_STIMULUS_FLASH_FACTOR
-          : OS_REDUCED_STIMULUS_PARTICLE_ALPHA_FACTOR
-        : 1;
-      const alpha = clamp(p.alpha * fadeIn * fadeOut * stimulusMul, 0, 1);
-      if (alpha <= 0.01) {
-        continue;
-      }
+    let curFill: string | null = null;
+    let curStroke: string | null = null;
+    let curLineWidth = Number.NaN;
+    let curAlpha = Number.NaN;
+    let lineCapDirty = false;
+    let transformDirty = false;
 
-      ctx.save();
-      ctx.globalAlpha = alpha;
+    const setFill = (style: string): void => {
+      if (!useTransformBatch || curFill !== style) {
+        ctx.fillStyle = style;
+        curFill = style;
+      }
+    };
+    const setStroke = (style: string, lw: number): void => {
+      if (!useTransformBatch || curStroke !== style) {
+        ctx.strokeStyle = style;
+        curStroke = style;
+      }
+      if (!useTransformBatch || curLineWidth !== lw) {
+        ctx.lineWidth = lw;
+        curLineWidth = lw;
+      }
+    };
+    const setTransformAt = (px: number, py: number, angle: number): void => {
+      if (useTransformBatch) {
+        const c = Math.cos(angle);
+        const s = Math.sin(angle);
+        ctx.setTransform(
+          baseA * c + baseC * s,
+          baseB * c + baseD * s,
+          baseC * c - baseA * s,
+          baseD * c - baseB * s,
+          baseA * px + baseC * py + baseE,
+          baseB * px + baseD * py + baseF,
+        );
+        transformDirty = true;
+      } else {
+        ctx.translate(px, py);
+        ctx.rotate(angle);
+      }
+    };
+
+    const drawParticleBody = (
+      p: ParticleSlot,
+      t: number,
+      alpha: number,
+      drawColor: string,
+    ): void => {
+      if (useTransformBatch) {
+        if (lineCapDirty) {
+          ctx.lineCap = baseLineCap;
+          lineCapDirty = false;
+        }
+        if (curAlpha !== alpha) {
+          ctx.globalAlpha = alpha;
+          curAlpha = alpha;
+        }
+      } else {
+        ctx.globalAlpha = alpha;
+      }
 
       switch (p.kind) {
         case 'diamond':
         case 'converge_spark': {
           const sc = p.kind === 'converge_spark' ? 0.65 + 0.55 * (1 - t) : 1 - 0.25 * t;
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.angle);
+          setTransformAt(p.x, p.y, p.angle);
           ctx.beginPath();
           traceDiamond(ctx, 0, 0, p.size * 0.72 * sc, p.size * 1.15 * sc);
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 1;
+          setStroke(p.accentColor, 1);
           ctx.stroke();
           break;
         }
@@ -9277,51 +9345,45 @@ export class BattleVfxDirector {
         case 'ink_drop': {
           const sc = 1 - 0.3 * t;
           const speedAngle =
-            Math.hypot(p.vx, p.vy) > 5 ? Math.atan2(p.vy, p.vx) : p.angle;
-          ctx.translate(p.x, p.y);
-          ctx.rotate(speedAngle);
+            p.vx * p.vx + p.vy * p.vy > 25 ? Math.atan2(p.vy, p.vx) : p.angle;
+          setTransformAt(p.x, p.y, speedAngle);
           ctx.beginPath();
           ctx.moveTo(p.size * 1.3 * sc, 0);
           ctx.lineTo(0, p.size * 0.58 * sc);
           ctx.lineTo(-p.size * 1.1 * sc, 0);
           ctx.lineTo(0, -p.size * 0.58 * sc);
           ctx.closePath();
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = PALETTE.borderStrong;
-          ctx.lineWidth = 0.9;
+          setStroke(PALETTE.borderStrong, 0.9);
           ctx.stroke();
           break;
         }
 
         case 'shard': {
           const sc = 1 - 0.28 * t;
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.angle);
+          setTransformAt(p.x, p.y, p.angle);
           ctx.beginPath();
           ctx.moveTo(p.size * 1.55 * sc, 0);
           ctx.lineTo(-p.size * 0.4 * sc, p.size * 0.48 * sc);
           ctx.lineTo(-p.size * 1.15 * sc, 0);
           ctx.lineTo(-p.size * 0.4 * sc, -p.size * 0.48 * sc);
           ctx.closePath();
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 1;
+          setStroke(p.accentColor, 1);
           ctx.stroke();
           break;
         }
 
         case 'hex_shard': {
           const sc = 1 - 0.22 * t;
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.angle);
+          setTransformAt(p.x, p.y, p.angle);
           ctx.beginPath();
           traceHexShard(ctx, p.size * sc);
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 1.25;
+          setStroke(p.accentColor, 1.25);
           ctx.stroke();
           break;
         }
@@ -9330,24 +9392,26 @@ export class BattleVfxDirector {
           // Framerate-independent golden ribbon wake trailing along Bezier tangent
           const wakeLen = 18 * Math.sin(t * Math.PI);
           if (wakeLen > 1) {
+            if (useTransformBatch && transformDirty) {
+              ctx.setTransform(baseA, baseB, baseC, baseD, baseE, baseF);
+              transformDirty = false;
+            }
             ctx.beginPath();
             ctx.moveTo(p.x - Math.cos(p.angle) * wakeLen, p.y - Math.sin(p.angle) * wakeLen);
             ctx.lineTo(p.x, p.y);
-            ctx.strokeStyle = withAlpha(p.accentColor, 0.8);
-            ctx.lineWidth = 2.2;
+            setStroke(withAlpha(p.accentColor, 0.8), 2.2);
             ctx.lineCap = 'round';
+            lineCapDirty = true;
             ctx.stroke();
           }
 
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.angle);
+          setTransformAt(p.x, p.y, p.angle);
           const sc = 0.85 + 0.38 * Math.sin(t * Math.PI);
           ctx.beginPath();
           traceDiamond(ctx, 0, 0, p.size * 1.25 * sc, p.size * 0.56 * sc);
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = PALETTE.inkDeep;
-          ctx.lineWidth = 1;
+          setStroke(PALETTE.inkDeep, 1);
           ctx.stroke();
           break;
         }
@@ -9355,9 +9419,9 @@ export class BattleVfxDirector {
         case 'ember_spark': {
           // Rising jagged flame cinder with bright warm-ivory hot tip
           const sc = 1 - 0.3 * t;
-          const velAngle = Math.hypot(p.vx, p.vy) > 5 ? Math.atan2(p.vy, p.vx) : p.angle;
-          ctx.translate(p.x, p.y);
-          ctx.rotate(velAngle);
+          const velAngle =
+            p.vx * p.vx + p.vy * p.vy > 25 ? Math.atan2(p.vy, p.vx) : p.angle;
+          setTransformAt(p.x, p.y, velAngle);
           ctx.beginPath();
           ctx.moveTo(p.size * 1.65 * sc, 0);
           ctx.lineTo(p.size * 0.15 * sc, p.size * 0.58 * sc);
@@ -9366,18 +9430,16 @@ export class BattleVfxDirector {
           ctx.lineTo(-p.size * 0.65 * sc, -p.size * 0.24 * sc);
           ctx.lineTo(p.size * 0.15 * sc, -p.size * 0.58 * sc);
           ctx.closePath();
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 0.9;
+          setStroke(p.accentColor, 0.9);
           ctx.stroke();
           // Hot inner cinder streak (suppressed under reducedStimulus or <3Hz governor flare suppression)
           if (!reducedStimulus && !p.suppressCoreFlare) {
             ctx.beginPath();
             ctx.moveTo(-p.size * 0.4 * sc, 0);
             ctx.lineTo(p.size * 0.95 * sc, 0);
-            ctx.strokeStyle = WARM_IVORY_GLOW;
-            ctx.lineWidth = 1.1;
+            setStroke(WARM_IVORY_GLOW, 1.1);
             ctx.stroke();
           }
           break;
@@ -9386,13 +9448,13 @@ export class BattleVfxDirector {
         case 'water_drop': {
           // Velocity-aligned curved teardrop water bead with specular highlight
           const sc = 1 - 0.25 * t;
-          const velAngle = Math.hypot(p.vx, p.vy) > 5 ? Math.atan2(p.vy, p.vx) : p.angle;
+          const velAngle =
+            p.vx * p.vx + p.vy * p.vy > 25 ? Math.atan2(p.vy, p.vx) : p.angle;
           const r = Math.max(1.2, p.size * sc);
-          ctx.translate(p.x, p.y);
-          ctx.rotate(velAngle);
+          setTransformAt(p.x, p.y, velAngle);
           ctx.beginPath();
           ctx.moveTo(-r * 1.45, 0);
-          if (typeof ctx.quadraticCurveTo === 'function') {
+          if (hasQuadraticCurve) {
             ctx.quadraticCurveTo(r * 0.15, -r * 0.9, r * 0.95, 0);
             ctx.quadraticCurveTo(r * 0.15, r * 0.9, -r * 1.45, 0);
           } else {
@@ -9401,10 +9463,9 @@ export class BattleVfxDirector {
             ctx.lineTo(r * 0.2, r * 0.65);
           }
           ctx.closePath();
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 0.9;
+          setStroke(p.accentColor, 0.9);
           ctx.stroke();
           break;
         }
@@ -9413,11 +9474,10 @@ export class BattleVfxDirector {
           // Spinning botanical leaf/petal shard with central midrib vein
           const sc = 1 - 0.2 * t;
           const r = Math.max(1.4, p.size * sc);
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.angle);
+          setTransformAt(p.x, p.y, p.angle);
           ctx.beginPath();
           ctx.moveTo(-r * 1.25, 0);
-          if (typeof ctx.quadraticCurveTo === 'function') {
+          if (hasQuadraticCurve) {
             ctx.quadraticCurveTo(0, -r * 0.92, r * 1.25, 0);
             ctx.quadraticCurveTo(0, r * 0.92, -r * 1.25, 0);
           } else {
@@ -9426,17 +9486,15 @@ export class BattleVfxDirector {
             ctx.lineTo(0, r * 0.62);
           }
           ctx.closePath();
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 0.95;
+          setStroke(p.accentColor, 0.95);
           ctx.stroke();
           // Central leaf midrib vein
           ctx.beginPath();
           ctx.moveTo(-r * 0.85, 0);
           ctx.lineTo(r * 0.85, 0);
-          ctx.strokeStyle = PALETTE.jadeBright;
-          ctx.lineWidth = 0.9;
+          setStroke(PALETTE.jadeBright, 0.9);
           ctx.stroke();
           break;
         }
@@ -9444,18 +9502,17 @@ export class BattleVfxDirector {
         case 'metal_gleam': {
           // High-velocity razor-thin steel needle ricochet spark + glint tail
           const sc = 1 - 0.26 * t;
-          const velAngle = Math.hypot(p.vx, p.vy) > 5 ? Math.atan2(p.vy, p.vx) : p.angle;
+          const velAngle =
+            p.vx * p.vx + p.vy * p.vy > 25 ? Math.atan2(p.vy, p.vx) : p.angle;
           const len = Math.max(2.5, p.size * 2.4 * sc);
           const halfW = Math.max(0.8, p.size * 0.34 * sc);
-          ctx.translate(p.x, p.y);
-          ctx.rotate(velAngle);
+          setTransformAt(p.x, p.y, velAngle);
           // Metallic streak wake (suppressed under reducedStimulus or <3Hz governor flare suppression)
           if (!reducedStimulus && !p.suppressCoreFlare) {
             ctx.beginPath();
             ctx.moveTo(-len * 1.35, 0);
             ctx.lineTo(len * 0.4, 0);
-            ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, 0.72);
-            ctx.lineWidth = 1.2;
+            setStroke(METAL_GLEAM_WAKE_STROKE, 1.2);
             ctx.stroke();
           }
           // Razor needle body
@@ -9465,10 +9522,9 @@ export class BattleVfxDirector {
           ctx.lineTo(-len * 0.75, 0);
           ctx.lineTo(0, -halfW);
           ctx.closePath();
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 0.9;
+          setStroke(p.accentColor, 0.9);
           ctx.stroke();
           break;
         }
@@ -9477,8 +9533,7 @@ export class BattleVfxDirector {
           // Chunky 5-sided angular basalt boulder shard with mineral bevel
           const sc = 1 - 0.16 * t;
           const r = Math.max(1.8, p.size * sc);
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.angle);
+          setTransformAt(p.x, p.y, p.angle);
           ctx.beginPath();
           ctx.moveTo(-r * 0.85, -r * 0.45);
           ctx.lineTo(r * 0.15, -r * 1.05);
@@ -9486,18 +9541,16 @@ export class BattleVfxDirector {
           ctx.lineTo(r * 0.58, r * 0.92);
           ctx.lineTo(-r * 0.78, r * 0.68);
           ctx.closePath();
-          ctx.fillStyle = drawColor;
+          setFill(drawColor);
           ctx.fill();
-          ctx.strokeStyle = PALETTE.inkDeep;
-          ctx.lineWidth = 1.2;
+          setStroke(PALETTE.inkDeep, 1.2);
           ctx.stroke();
           // Chiseled mineral ridge bevel
           ctx.beginPath();
           ctx.moveTo(-r * 0.55, -r * 0.2);
           ctx.lineTo(r * 0.12, -r * 0.68);
           ctx.lineTo(r * 0.65, -r * 0.12);
-          ctx.strokeStyle = p.accentColor;
-          ctx.lineWidth = 1.0;
+          setStroke(p.accentColor, 1.0);
           ctx.stroke();
           break;
         }
@@ -9505,8 +9558,64 @@ export class BattleVfxDirector {
         default:
           assertNever(p.kind);
       }
+    };
 
-      ctx.restore();
+    const runPass = (): void => {
+      for (let i = 0; i < this.particleCapacity && remaining > 0; i++) {
+        const p = this.particles[i];
+        if (p === undefined || !p.active) {
+          continue;
+        }
+        remaining -= 1;
+        if (p.ageMs < 0) {
+          continue;
+        }
+
+        const t = clamp(p.ageMs / p.durationMs, 0, 1);
+        // Impact bursts render at full crisp opacity from frame 0 (including while frozen during hitstop);
+        // only ritual converging sparks ease in gently with a visible floor.
+        const fadeIn =
+          p.kind === 'converge_spark' ? (t < 0.12 ? 0.4 + 0.6 * (t / 0.12) : 1) : 1;
+        const fadeOut = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
+        const isIvoryParticle = p.color === WARM_IVORY_GLOW;
+        const drawColor =
+          (reducedStimulus || p.suppressCoreFlare) && isIvoryParticle
+            ? p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+              ? p.accentColor
+              : PALETTE.amberBright
+            : p.color;
+        const stimulusMul = reducedStimulus
+          ? isIvoryParticle
+            ? OS_REDUCED_STIMULUS_FLASH_FACTOR
+            : OS_REDUCED_STIMULUS_PARTICLE_ALPHA_FACTOR
+          : 1;
+        const alpha = clamp(p.alpha * fadeIn * fadeOut * stimulusMul, 0, 1);
+        if (alpha <= 0.01) {
+          continue;
+        }
+
+        if (useTransformBatch) {
+          drawParticleBody(p, t, alpha, drawColor);
+        } else {
+          ctx.save();
+          try {
+            drawParticleBody(p, t, alpha, drawColor);
+          } finally {
+            ctx.restore();
+          }
+        }
+      }
+    };
+
+    if (useTransformBatch) {
+      ctx.save();
+      try {
+        runPass();
+      } finally {
+        ctx.restore();
+      }
+    } else {
+      runPass();
     }
   }
 
