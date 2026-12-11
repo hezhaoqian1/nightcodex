@@ -1,7 +1,7 @@
 # 夜谱（Nightcodex）自动试玩、性能基线与真人体验报告
 
 > **主基准单 SHA（完整 10 种子 + GPU + 26 截图档）**：`01ffb9d`（基于 `github/main @ f687beb` Batch 4G+4H + `dev-qa` R16-B `de16ad2`，工作区干净非 `-dirty`）  
-> **最新主干跟进校验**：`github/main @ 0009a7a2`（Fast Batch 6O，合入 `@mon-core 7e513208` 26 阶段 GPU 预热微切片正式闭环 `[QA-Perf-d89e75dd-DeferredBootWarmup]` + `@mon-core bc36459e` 移动滞后修复 + `@mon-boss dbddfd13` 闭环 `[QA-Sim-NonFirstBossUid]` + Batch 6K/6M/6N）、`5e97676c`（2F 引雾灯运行态接线据点通宵全绿 `68s`）、`7d9e1fb0`（10/10 屏视觉验收）+ `dev-qa` `297567bb` (`R22-AuditFix`) / `R23-AuditFix`  
+> **最新主干跟进校验**：`github/main @ bf71165a`（合入 12 笔 `dev-perf` 尾批 `cb3fd6c5` 含 `haloTextAtlas` + `@mon-boss 9266d317` 非首格 `bossUid` 存档防篡改 + `ec4a6a2c` 2F 引雾灯高对比升级 + `7d90e24d` 1F–5F 首领进战纹饰 + `85236b9d` 音频 + `e93b3571` 内容，实机三连全绿 + 10 屏 `haloTextAtlas` 零瑕疵）、`0009a7a2`（26 阶段预热微切片正式闭环 `[QA-Perf-d89e75dd-DeferredBootWarmup]`）+ `dev-qa` `1ee12e87` (`R23-AuditFix`) / `R24-AuditFix`  
 > **测试环境**：`Chrome/158.0.8127.108` · `viewport=1280×720@1x` · 固定端口 `16788` · 内容包 **`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `150` 遭遇**（默认 11 模式全开）  
 > **口径隔离声明**：下表严格区分 **Clean 60Hz（`software-60hz`, `shots=OFF`）**、**Hardware GPU（`--gpu`, `hardware-gpu`）** 与 **视觉采样（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`）**，绝不跨口径混比。
 
@@ -9,13 +9,13 @@
 
 ## 1. 全仓质量门禁与自动化回归状态
 
-| 门禁项 | 实测命令 | 最新结果（`main @ 0009a7a2` + `R23-AuditFix`） |
+| 门禁项 | 实测命令 | 最新结果（`main @ bf71165a` + `R24-AuditFix`） |
 |---|---|---|
 | TypeScript 静态检查 | `npx tsc --noEmit` | **EXIT 0**（0 报错） |
 | 生产构建 | `npm run build`（`vite build`） | **PASS**（`vite build` 0 告警，无环业务分包） |
 | 引擎 ↔ 模拟器锁步 | `npm run parity -- --strict` | **EXIT 0**（`493/493 PASS 16600d11f8f4c962` + `7/7 ZERO-DIFF 253a4a01b3122e4e`） |
-| 全量单测套件 | `npx vitest run --maxWorkers=1`（含 `tests/balance-sim.test.ts`） | **全绿 PASS**（`297567bb` 零跳过 `501/501 = 5,876/5,876 PASS`；`main @ 0009a7a2 + R23-AuditFix` 单 worker `511/511 = 5,931/5,931 PASS` + 零差异全量基线 `1f119740` `balance-sim 66/66` = **`512/512 = 5,997/5,997 PASS`**） |
-| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`16/16` 文件 `189/189 PASS`**（含 `closed-bugs-r18-batch4k-parity.test.ts` 13 项真实 `mountHud` DOM 树直通 `PASSIVE_PROBE_SCRIPT.readDom()` 与真 `step()` 三层闭环守护、`playtest-bot-integrity.test.ts` 56 项、`audit-r11` Test #17–#23 全链路守护） |
+| 全量单测套件 | `npx vitest run --maxWorkers=1`（含 `tests/balance-sim.test.ts`） | **全绿 PASS**（`main @ bf71165a + R24-AuditFix` 零跳过单 worker 实测 **`523/523` 文件 `6,146/6,146 PASS`**，含 `balance-sim 66/66`；`main @ e12e6c77` 已达 `525/525 = 6,160/6,160 PASS`） |
+| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`16/16` 文件 `193/193 PASS`**（含 `closed-bugs-r18-batch4k-parity.test.ts` 17 项：真 `mountHud` DOM 树直通探针、`r100-4` 严格 `bossUid` / `enterBattle` 与 `9266d317` 非首格 `bossUid` 及去 `bossState` 存档防篡改守护、`playtest-bot-integrity.test.ts` 56 项、`audit-r11` Test #17–#23） |
 | Node v26 原生入口 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --help` | **EXIT 0**（零类型擦除报错） |
 
 ---
@@ -54,6 +54,7 @@
     - `seed=256 --floors=5`：全局 `>33ms` 从 `80f5db02` 的 `16` 帧暴降至 **`5` 帧（-69%）**，3F→4F `F4 step=217` **LongTask 首次清零（`0 LT @ F4`）**，仅留 `1` 帧贴线 `50.1ms` 慢帧；同时 R19-A 归因于 5F 败北结算页新捕获 `1` 次 `52ms` LongTask（`[52ms @ F5 step=497 screen=settlement key=KeyJ+66.2ms]`）。
   - **`main @ 5e97676c`（含 `5b591e4e` 2F 残碑引雾灯运行态接线 + `f6720056` + `f3de15d2`）**：`--campaign --floors=5` **`PASS (EXIT=0)` 再刷历史最佳** — Run 1 `p99=16.8 / max=33.4ms / >33ms=1 / 0 LT`；Run 2 满 5F 通关 **`68s / p99=16.8ms / max=33.4ms / >33ms=4 / >50ms=0 / 0 LT / 0 报错 / 0 失步`**。
   - **`main @ 0009a7a2`（Fast Batch 6O，含 `@mon-core 7e513208` 26 阶段 GPU 预热微切片 + `bc36459e` 移动滞后修复 + `dbddfd13` 非首格 `bossUid`）**：同机 `16788` 紧邻 A/B 对比 `50222154`（相隔 4 分钟）——Walk Burst `seed=42` 由 `FAIL (max=83.4ms, >50=1 @ F1 step=0)` 降至 **`PASS (max=16.8ms, >33=0, >50=0, 0 LT)`**（-80%）；`--campaign --floors=5` 由 `FAIL (postReload S2/F1 66.7ms)` 转为 **`PASS (EXIT=0)`**（Run 1 `max=33.4ms / >33=1 / 0 LT`，Run 2 满 5F 通关 `650` 步 / `20` 胜 / `11/17` 结契 / `74s` / 帧墙对齐 `0.33%` / **`p99=16.8ms / max=33.4ms / >50=0 / 0 LT / 0 报错 / 0 失步 / 0 追击泄漏`**），正式闭环 `[QA-Perf-d89e75dd-DeferredBootWarmup][P1]`；同本复跑 **`seed=256 --floors=5` 首次全绿 `PASS (EXIT=0)`**（Walk Burst `max=16.8ms / >33=0 / 0 LT`，5F 全程 `497` 步 / `62s` **`p99=16.8ms / max=49.9ms / >33=6 / >50=0 / 0 LT / 0 报错 / 0 失步`**，3F→4F `50.1ms` 与 5F 结算 `52ms` LT 均清零）。
+  - **`main @ bf71165a`（含 12 笔 `dev-perf` 尾批 `cb3fd6c5` + `9266d317` 非首格 `bossUid` 存档防篡改 + `ec4a6a2c` 2F 视觉升级 + `7d90e24d` 首领进战纹饰）**：`16788` 实机三连全绿——① `--campaign --floors=5` **`CAMP_EXIT=0`**（Run 1 `max=33.3ms / >33=1 / 0 LT`，Run 2 5F 通关 `650` 步 / `72.1s` / 帧墙对齐 `0.46%` / **`p99=16.8ms / max=49.9ms / >50=0 / 0 LT / 0 报错 / 0 失步 / 0 追击泄漏`**）；② **`seed=256 --floors=5` 连续第 2 轮 `S256_EXIT=0` 全绿 PASS**（Walk Burst `max=16.7ms / >33=0 / 0 LT`，5F `497` 步 `61s` **`p99=16.8ms / max=50.0ms / >33=7 / >50=0 / 0 LT`**），正式双结单 `[QA-Perf-seed256-F3F4]` 与 `[QA-Perf-SettlementMount-52ms]`；③ 25 张截屏通宵 `VIS_CAPTURE_EXIT=0` + 独立只读看图子代理 10 屏验收确认 `haloTextAtlas` 描边字全屏零瑕疵、0% 首领横幅遮挡，仅留已知 5F 17–21 遗物第 5 枚 `·极鸣` 共鸣芯片右缘裁切（待 `@mon-ui f5e386e2` 合入后复拍）。
   - **`main @ 7d9e1fb0`（视觉专项复核，独立只读看图子代理 10 屏逐屏验收）**：**`10/10 PASS`** — 正式结单 `[QA-Visual-F5BossBanner][P2]`（3F/5F 首领 Turn-1 横幅 `alpha=0`，遮挡比例 `0%`），并验收通过 `R69-B6A` 首领血/盾条与 1F/2F/三大弹窗画面。
 
 ---
@@ -104,13 +105,13 @@
 
 | 编号 | 级别 | 责任组 | 现象与实测证据 | 精确复现命令 |
 |---|---|---|---|---|
-| **`[QA-Scene-ExploreModalKeyOrder]`** | **P1** | `@mon-core` `@mon-ui` | 并发探索弹窗存在 4 层联动缺口：① `src/sim/index.ts:7360-7365` 中 `choose_reward` 与 `handleChooseAltar`（`2484-2489`）/ `handleChooseEliteTrial`（`3125-3130`）互相拒单死锁（仅 `vault`/`sanctuary` 允许 `choose_reward` 先排空）；② `ExploreScene.ts:13574-13743`（`handleKeyDown` 冒泡阶段）把 `shrineOfferOpen` 排在其余 4 弹窗之后；③ `ExploreScene.ts:8952-9044` 先挂载 `shrineOfferModal`，导致 `shrineOfferModal.ts:320-351` `hasHigherOpenDialog()` 在捕获阶段让位给后挂载弹窗；④ `src/ui/styles.css:4998` `.nc-shrine-backdrop` 为 `z-index: 55` 被其余 4 弹窗 `z-index: 56` 全屏遮挡拦截坐标点击。 | `npx vitest run tests/regression/playtest-bot-integrity.test.ts` |
-| **`[QA-Perf-seed256-F3F4]`（已于 `0009a7a2` 首次全绿 `PASS`：`max=49.9ms / >50=0 / 0 LT`，留察 1 轮后结单）** | **P2** | `@mon-core` `@mon-perf` | 经 `03c380a3`、`5ff04ee9` 与 `0009a7a2`（26 阶段微切片）逐轮压低，实机 `seed=256 --floors=5` 已由历史 `66.8ms / 1 LT (54ms)` 降至 **`PASS (EXIT=0, max=49.9ms, >33=6, >50=0, 0 LT)`**（距 50ms 红线余 0.1ms，下一轮多连跑确认无复发即结单）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=256 --floors=5 --stop-after-floors=3 --port=16788` |
-| **`[QA-Perf-SettlementMount-52ms]`（`0009a7a2` `seed=256` 复跑 `0 LT`，留察 1 轮后结单）** | **P2** | `@mon-perf` `@mon-ui` | 此前 `5ff04ee9` `seed=256` 5F 败北结算捕获 `1` 次 `52ms` LongTask（`F5 step=497`）；`0009a7a2` 同命令复测 `497` 步结算全程 `0 LT / >50=0 (max=49.9ms)`，留察下一轮单 SHA 10 种子全扫无复发即结单。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=256 --floors=5 --port=16788` |
+| **`[QA-Scene-ExploreModalKeyOrder]`（`@mon-core` `751b4a70` R2 修复中）** | **P1** | `@mon-core` `@mon-ui` | 并发探索弹窗存在 4 层联动缺口：① `src/sim/index.ts:7360-7365` 中 `choose_reward` 与 `handleChooseAltar`（`2484-2489`）/ `handleChooseEliteTrial`（`3125-3130`）互相拒单死锁（仅 `vault`/`sanctuary` 允许 `choose_reward` 先排空）；② `ExploreScene.ts:13574-13743`（`handleKeyDown` 冒泡阶段）把 `shrineOfferOpen` 排在其余 4 弹窗之后；③ `ExploreScene.ts:8952-9044` 先挂载 `shrineOfferModal`，导致 `shrineOfferModal.ts:320-351` `hasHigherOpenDialog()` 在捕获阶段让位给后挂载弹窗；④ `src/ui/styles.css:4998` `.nc-shrine-backdrop` 为 `z-index: 55` 被其余 4 弹窗 `z-index: 56` 全屏遮挡拦截坐标点击。 | `npx vitest run tests/regression/playtest-bot-integrity.test.ts` |
+| **`[QA-BossSave-AddHealLoopNonFirstUid]`** | **P2** | `@mon-boss` | `src/save/storage.ts:9437-9438`（Turn-2/Phase-3 非召唤小怪回血预算循环）仍硬编码 `for (let i = 1; i < (validatedBattleEnemies ?? []).length; i += 1)` 而非按 `ally.uid === validatedBossState.bossUid` 跳过首领；在非首槽 `[escort, boss]` 场景下会漏计 `enemies[0]` 护卫并把 `enemies[1]` 首领重复计作非召唤随从。 | 静态代码核验 `src/save/storage.ts:9437-9438`（待 `@mon-boss` 修复后补守护单测） |
 | **`[QA-Perf-GPU-ColdBattle]`** | **P2** | `@mon-perf` `@mon-art` | `--gpu` 60Hz 模式下 `gameplayLongTasks = 0`、`p99=17.1ms`，但全局出现 **`6` 帧 `>50ms`**：含冷入战 `3` 帧（第 1 战 `seal_ink` `166.9ms` ×`2`、第 3 战 `echo_eave` `150.3ms` ×`1`）以及非入战阶段 `3` 帧 `>50ms`（第 4–23 战稳态入战 `<= 33.4ms`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --gpu --seed=42 --floors=5 --port=16788` |
 | **`[QA-Balance-F1-SealSlip]`** | **FYI** | `@mon-balance` `@mon-content` | `M4` 10 种子中全部 `2/2` 例 1F 阵亡（`seed=512` 6t、`seed=4096` 13t）均倒在第 3 战 0 遗物时的 1F 精英 `echo_knell + seal_slip`（紧随 `dev-balance f2e691f` P0-1 加强印记族普攻之后），供持续观察 1F 精英锐度。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seeds=512,4096 --floors=5 --port=16788` |
 
 > **近期已闭环并加挂守护测试的问题单**：
+> - ✅ **`[QA-Perf-seed256-F3F4][P2]` & `[QA-Perf-SettlementMount-52ms][P2]`**（`seed=256` 3F→4F 长帧与 5F 结算挂载 `52ms` LT）：经 `03c380a3`、`5ff04ee9`、`0009a7a2` 与 `bf71165a`（`cb3fd6c5` 完整 `dev-perf` 尾批）逐轮优化，在 `0009a7a2`（`max=49.9ms / >50=0 / 0 LT`）与 `bf71165a`（`WB max=16.7ms / 5F max=50.0ms / >50=0 / 0 LT`）**连续两轮实机全绿 `S256_EXIT=0`**，正式结单。
 > - ✅ **`[QA-Perf-d89e75dd-DeferredBootWarmup][P1]`**（`shouldSliceBootPrewarm` / `prewarmFloorAssets` / `advanceDeferredGpuWarmup` 开局与 F5 后延迟预热长帧）：已由 `@mon-core @ 7e513208` 切分为 26 个轻量空闲微阶段并合入 `main @ 0009a7a2`；同机 `16788` 紧邻前后实测（`50222154` vs `0009a7a2`）Walk Burst `83.4ms → 16.8ms`（`>33=0 / 0 LT`），`--campaign --floors=5` 由 `postReload S2/F1 66.7ms FAIL` 转为 **`PASS (max=33.4ms / >50=0 / 0 LT)`**，正式结单。
 > - ✅ **`[QA-Sim-NonFirstBossUid][P1]`**（非首格 `bossState.bossUid` 模拟器结契判定反转）：已由 `@mon-boss @ dbddfd13`（R15 Commit 13）在 `src/sim/battle/combat.ts:isBossTargetEnemy` 全部 5 处调用点透传 `bossState?.bossUid` 并合入 `main @ 50222154`；我方已将 `tests/regression/closed-bugs-r18-batch4k-parity.test.ts` 升级为真 3 层 `step()` 闭环守护（正反双向零 `action_ignored` / 准确 `pact_condition_not_met`）。
 > - ✅ **`[QA-Visual-F5BossBanner][P2]`**（3F/5F 首领横幅遮挡）：已由 `@mon-boss @ 7654edff` 修复并合入 `main @ 7d9e1fb0`，独立只读看图子代理实屏复核 3F/5F 三场首领战全部 Turn-1 `alpha=0`、遮挡比例 **`0%`**，正式结单。
