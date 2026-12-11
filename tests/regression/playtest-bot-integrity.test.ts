@@ -9027,7 +9027,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       ).toBe(2);
     });
 
-    it('[R21-AuditFix #5a] decideExploreAction matches src/sim/index.ts drainable pairs (BattleReward/ShrineOffer + Vault/Sanctuary & single modals with zero action_ignored) and locks sim mutual-deadlock awareness for Altar/EliteTrial', () => {
+    it('[R21-AuditFix #5a] decideExploreAction matches src/sim/index.ts drainable pairs (BattleReward/ShrineOffer + Altar/EliteTrial/Vault/Sanctuary & single modals with zero action_ignored)', () => {
       const validRelicIds = CONTENT_PACK.relics.slice(0, 5).map((r) => r.id);
       expect(validRelicIds).toHaveLength(5);
 
@@ -9169,9 +9169,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       }
 
       // (e) ExploreScene.handleKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
-      // plus explicit verification of the current `src/sim/index.ts:7360-7365` mutual-deadlock pairs
-      // (filed in `[QA-Scene-ExploreModalKeyOrder]`): neither `choose_reward` nor `choose_altar`/
-      // `choose_elite_trial` can drain when paired until sim fixes the mutual guard.
+      // plus [QA-Sim-RewardAltarMutualDeadlock] clean drain verification: choose_reward now drains
+      // ShrineOffer / BattleReward FIRST ahead of Altar / EliteTrial (while choose_altar / choose_elite_trial
+      // still reject while reward/shrine is pending), then Altar / EliteTrial drains cleanly next!
       const altarAndTrial: RunState = {
         ...baseWithNodes,
         pendingAltarId: altarNode.id,
@@ -9193,8 +9193,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         ).simInput.type,
       ).toBe('choose_vault');
 
-      // Document & lock the real `src/sim/index.ts:7360-7365` mutual deadlock between ShrineOffer and Altar
-      // (both `choose_reward` and `choose_altar` emit `action_ignored` today).
+      // ShrineOffer + Altar: handleChooseAltar rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> Altar drains cleanly next!
       const shrineAndAltar: RunState = {
         ...baseWithNodes,
         pendingShrineOffer: {
@@ -9204,15 +9203,48 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         pendingAltarId: altarNode.id,
       };
       expect(
-        stepShadow(shrineAndAltar, { type: 'choose_reward', optionIndex: 0 }).lastEvents.some(
-          (ev) => ev.type === 'action_ignored' && ev.reason === 'altar_choice_pending',
-        ),
-      ).toBe(true);
-      expect(
         stepShadow(shrineAndAltar, { type: 'choose_altar', choice: 'leave' }).lastEvents.some(
           (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
         ),
       ).toBe(true);
+      const planE1 = decideExploreAction(shrineAndAltar, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planE1.simInput.type).toBe('choose_reward');
+      const afterE1 = stepShadow(shrineAndAltar, planE1.simInput);
+      expect(afterE1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterE1.pendingShrineOffer).toBeUndefined();
+      expect(afterE1.pendingAltarId).toBe(altarNode.id);
+      const planE2 = decideExploreAction(afterE1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planE2.simInput.type).toBe('choose_altar');
+      const afterE2 = stepShadow(afterE1, planE2.simInput);
+      expect(afterE2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterE2.pendingAltarId).toBeUndefined();
+
+      // BattleReward + EliteTrial: handleChooseEliteTrial rejects battle_reward_pending, while choose_reward drains BattleReward first -> EliteTrial drains cleanly next!
+      const rewardAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingBattleReward: {
+          encounterId: 'enc_dual_trial',
+          source: 'elite',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingEliteTrialId: trialNode.id,
+      };
+      expect(
+        stepShadow(rewardAndTrial, { type: 'choose_elite_trial', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'battle_reward_pending',
+        ),
+      ).toBe(true);
+      const planF1 = decideExploreAction(rewardAndTrial, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planF1.simInput.type).toBe('choose_reward');
+      const afterF1 = stepShadow(rewardAndTrial, planF1.simInput);
+      expect(afterF1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterF1.pendingBattleReward).toBeUndefined();
+      expect(afterF1.pendingEliteTrialId).toBe(trialNode.id);
+      const planF2 = decideExploreAction(afterF1, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planF2.simInput.type).toBe('choose_elite_trial');
+      const afterF2 = stepShadow(afterF1, planF2.simInput);
+      expect(afterF2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterF2.pendingEliteTrialId).toBeUndefined();
     });
   });
 });
