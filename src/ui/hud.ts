@@ -7490,7 +7490,13 @@ export function mountHud(
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
     if (nextTopBarKey !== lastTopBarKey) {
       lastTopBarKey = nextTopBarKey;
-      floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
+      const isFinalFloor = safeMaxFloor > 1 && safeFloor >= safeMaxFloor;
+      floorBadge.textContent = isFinalFloor
+        ? `第 ${safeFloor}/${safeMaxFloor} 层 · 终层`
+        : `第 ${safeFloor}/${safeMaxFloor} 层`;
+      floorBadge.title = isFinalFloor
+        ? `第 ${safeFloor}/${safeMaxFloor} 层（终层 · 镇渊首领）`
+        : '';
       floorTitle.textContent = vm.dungeon.floorTitle;
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
