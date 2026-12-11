@@ -1988,6 +1988,7 @@ export function resolveDuplicateAwarePactReplaceSlot(
 
 const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
   'boss_defeated',
+  'encounters_dispersed',
   'elite_trial_resolved',
   'fled',
   'shrine_claimed',

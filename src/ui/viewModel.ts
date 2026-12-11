@@ -275,6 +275,7 @@ export interface DungeonView {
   readonly chasingCount?: number;
   readonly exploredPct?: number;
   readonly floorHostility?: number;
+  readonly isBossFloor?: boolean;
   readonly stairsUnlocked?: boolean;
   readonly floorTelemetry?: FloorTelemetryView;
   readonly floorTheme?: FloorThemeView;
