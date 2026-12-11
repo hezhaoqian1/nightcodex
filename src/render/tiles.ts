@@ -284,6 +284,14 @@ const MAX_COURTYARD_MOTE_EMITTERS = 8;
 const COURTYARD_MOTE_STRIDE = 6;
 /** Reusable flat numeric scratch storage for 1F warm lantern-mote emitters (zero per-frame heap allocations). */
 const SCRATCH_COURTYARD_MOTE_XY: number[] = [];
+/** Flat stride per precomputed courtyard mote in SCRATCH_COURTYARD_MOTE_DRAWS: [mx, my, haloAlpha, coreAlpha]. */
+const COURTYARD_MOTE_DRAW_STRIDE = 4;
+/** Reusable flat numeric scratch storage for precomputed 1F courtyard mote draws (zero per-frame heap allocations). */
+const SCRATCH_COURTYARD_MOTE_DRAWS: number[] = [];
+/** Flat stride per filtered courtyard clip tile in SCRATCH_COURTYARD_MOTE_CLIP_CELLS: [cellY, cellX, rx, ry]. */
+const COURTYARD_MOTE_CLIP_STRIDE = 4;
+/** Reusable flat numeric scratch storage for 1F courtyard clip-rect filtering & horizontal run-merging. */
+const SCRATCH_COURTYARD_MOTE_CLIP_CELLS: number[] = [];
 
 const COURTYARD_MOTE_PERIOD_SEC = 4.2;
 const COURTYARD_MOTE_COUNT_PER_EMITTER = 3;
@@ -4993,6 +5001,8 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_DIRTY_CLIP_XY.length = 0;
   SCRATCH_BELL_RESONANCE_XY.length = 0;
   SCRATCH_COURTYARD_MOTE_XY.length = 0;
+  SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+  SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
 }
 
 /**
@@ -10200,6 +10210,159 @@ export function drawBellGalleryResonanceOverlay(
   }
 }
 
+function courtyardClipCellLess(buf: readonly number[], aIdx: number, bIdx: number): boolean {
+  const ay = buf[aIdx];
+  const by = buf[bIdx];
+  if (ay === undefined || by === undefined) return false;
+  if (ay !== by) return ay < by;
+  const ax = buf[aIdx + 1];
+  const bx = buf[bIdx + 1];
+  if (ax === undefined || bx === undefined) return false;
+  return ax < bx;
+}
+
+function swapCourtyardClipCells(buf: number[], aIdx: number, bIdx: number): void {
+  const y0 = buf[aIdx];
+  const x0 = buf[aIdx + 1];
+  const rx0 = buf[aIdx + 2];
+  const ry0 = buf[aIdx + 3];
+  const y1 = buf[bIdx];
+  const x1 = buf[bIdx + 1];
+  const rx1 = buf[bIdx + 2];
+  const ry1 = buf[bIdx + 3];
+  if (
+    y0 === undefined ||
+    x0 === undefined ||
+    rx0 === undefined ||
+    ry0 === undefined ||
+    y1 === undefined ||
+    x1 === undefined ||
+    rx1 === undefined ||
+    ry1 === undefined
+  ) {
+    return;
+  }
+  buf[aIdx] = y1;
+  buf[aIdx + 1] = x1;
+  buf[aIdx + 2] = rx1;
+  buf[aIdx + 3] = ry1;
+  buf[bIdx] = y0;
+  buf[bIdx + 1] = x0;
+  buf[bIdx + 2] = rx0;
+  buf[bIdx + 3] = ry0;
+}
+
+function siftDownCourtyardClipCells(buf: number[], start: number, end: number): void {
+  let root = start;
+  while (true) {
+    const left = root * 2 + 1;
+    if (left >= end) break;
+    let largest = root;
+    if (
+      courtyardClipCellLess(
+        buf,
+        largest * COURTYARD_MOTE_CLIP_STRIDE,
+        left * COURTYARD_MOTE_CLIP_STRIDE,
+      )
+    ) {
+      largest = left;
+    }
+    const right = left + 1;
+    if (
+      right < end &&
+      courtyardClipCellLess(
+        buf,
+        largest * COURTYARD_MOTE_CLIP_STRIDE,
+        right * COURTYARD_MOTE_CLIP_STRIDE,
+      )
+    ) {
+      largest = right;
+    }
+    if (largest === root) break;
+    swapCourtyardClipCells(
+      buf,
+      root * COURTYARD_MOTE_CLIP_STRIDE,
+      largest * COURTYARD_MOTE_CLIP_STRIDE,
+    );
+    root = largest;
+  }
+}
+
+function sortCourtyardClipCells(buf: number[]): void {
+  const count = Math.floor(buf.length / COURTYARD_MOTE_CLIP_STRIDE);
+  if (count <= 1) return;
+
+  // O(n) fast-path check for row-major sorted inputs (common case in drawDungeonViewport).
+  let alreadySorted = true;
+  for (let i = 1; i < count; i += 1) {
+    if (
+      courtyardClipCellLess(
+        buf,
+        i * COURTYARD_MOTE_CLIP_STRIDE,
+        (i - 1) * COURTYARD_MOTE_CLIP_STRIDE,
+      )
+    ) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  if (alreadySorted) return;
+
+  // Small-n zero-alloc insertion sort (typical courtyard clip sets are <= 72 tiles).
+  if (count <= 64) {
+    for (let i = 1; i < count; i += 1) {
+      const base = i * COURTYARD_MOTE_CLIP_STRIDE;
+      const keyY = buf[base];
+      const keyX = buf[base + 1];
+      const keyRx = buf[base + 2];
+      const keyRy = buf[base + 3];
+      if (
+        keyY === undefined ||
+        keyX === undefined ||
+        keyRx === undefined ||
+        keyRy === undefined
+      ) {
+        continue;
+      }
+      let j = i - 1;
+      while (j >= 0) {
+        const jBase = j * COURTYARD_MOTE_CLIP_STRIDE;
+        const jy = buf[jBase];
+        const jx = buf[jBase + 1];
+        const jRx = buf[jBase + 2];
+        const jRy = buf[jBase + 3];
+        if (jy === undefined || jx === undefined || jRx === undefined || jRy === undefined) {
+          break;
+        }
+        if (jy < keyY || (jy === keyY && jx <= keyX)) {
+          break;
+        }
+        const dst = jBase + COURTYARD_MOTE_CLIP_STRIDE;
+        buf[dst] = jy;
+        buf[dst + 1] = jx;
+        buf[dst + 2] = jRx;
+        buf[dst + 3] = jRy;
+        j -= 1;
+      }
+      const dst = (j + 1) * COURTYARD_MOTE_CLIP_STRIDE;
+      buf[dst] = keyY;
+      buf[dst + 1] = keyX;
+      buf[dst + 2] = keyRx;
+      buf[dst + 3] = keyRy;
+    }
+    return;
+  }
+
+  // O(n log n) zero-alloc iterative heapsort fallback for oversized unsorted inputs.
+  for (let start = Math.floor(count / 2) - 1; start >= 0; start -= 1) {
+    siftDownCourtyardClipCells(buf, start, count);
+  }
+  for (let end = count - 1; end > 0; end -= 1) {
+    swapCourtyardClipCells(buf, 0, end * COURTYARD_MOTE_CLIP_STRIDE);
+    siftDownCourtyardClipCells(buf, 0, end);
+  }
+}
+
 /**
  * Renders 1F「残灯外庭」restrained live warm amber courtyard lantern-motes & micro-embers
  * clipped strictly to visible walkable tiles, drifting gently from visible lantern/landmark
@@ -10286,184 +10449,43 @@ export function drawCourtyardLanternMotesOverlay(
   const hasViewportBounds = vpW > 0 && vpH > 0;
 
   SCRATCH_COURTYARD_MOTE_XY.length = 0;
+  SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+  SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
   const maxFlatLen = MAX_COURTYARD_MOTE_EMITTERS * COURTYARD_MOTE_STRIDE;
 
-  // 1. Prioritize visible walkable 1F lantern tiles and calm courtyard landmarks, deduplicated by integer (gx, gy).
-  for (
-    let i = 0;
-    i < visibleWalkableCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
-    i += 1
-  ) {
-    const cell = visibleWalkableCells[i];
-    if (
-      cell === undefined ||
-      cell === null ||
-      typeof cell !== 'object' ||
-      !cell.walkable ||
-      cell.fog !== 'visible' ||
-      !(
-        cell.hasLantern === true ||
-        cell.marker === 'sanctuary' ||
-        cell.marker === 'relic' ||
-        cell.marker === 'vault' ||
-        cell.marker === 'entrance'
-      ) ||
-      !Number.isFinite(cell.x) ||
-      !Number.isFinite(cell.y)
-    ) {
-      continue;
-    }
-    const gx = Math.round(cell.x);
-    const gy = Math.round(cell.y);
-    const cx = originX + (cell.x + 0.5) * tileSize;
-    const cy = originY + (cell.y + 0.5) * tileSize;
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(cx - reach) ||
-      !Number.isFinite(cx + reach) ||
-      !Number.isFinite(cy - reach) ||
-      !Number.isFinite(cy + reach)
-    ) {
-      continue;
-    }
-    if (
-      hasViewportBounds &&
-      (cx + cullMargin <= 0 ||
-        cx - cullMargin >= vpW ||
-        cy + cullMargin <= 0 ||
-        cy - cullMargin >= vpH)
-    ) {
-      continue;
-    }
-    let duplicate = false;
-    for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
-      if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === gx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === gy) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (duplicate) {
-      continue;
-    }
-    const seedFrac =
-      (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, gx, gy) % 1000) /
-      1000;
-    SCRATCH_COURTYARD_MOTE_XY.push(
-      cx,
-      cy,
-      seedFrac,
-      COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA,
-      gx,
-      gy,
-    );
-  }
-
-  // 1b. Project visible non-walkable wall-mounted lantern sconces onto their adjacent
-  //     visible walkable courtyard floor tile (priority: South > East > West > North),
-  //     centered on the target courtyard tile so 100% of every mote & halo stays strictly
-  //     inside the walkable tile without wall bleed or clipping loss, deduplicated by
-  //     projected integer (targetGx, targetGy) with zero heap allocations.
-  if (
-    activeLanternCells !== undefined &&
-    activeLanternCells !== null &&
-    typeof activeLanternCells.length === 'number' &&
-    activeLanternCells.length > 0 &&
-    SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen
-  ) {
-    const roughSconceCullMargin = cullMargin + tileSize * 2.1;
-    const hasRoughSconceCull =
-      hasViewportBounds && Number.isFinite(roughSconceCullMargin) && roughSconceCullMargin > 0;
+  try {
+    // 1. Prioritize visible walkable 1F lantern tiles and calm courtyard landmarks, deduplicated by integer (gx, gy).
     for (
       let i = 0;
-      i < activeLanternCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
+      i < visibleWalkableCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
       i += 1
     ) {
-      const sconce = activeLanternCells[i];
+      const cell = visibleWalkableCells[i];
       if (
-        sconce === undefined ||
-        sconce === null ||
-        typeof sconce !== 'object' ||
-        sconce.walkable !== false ||
-        sconce.hasLantern !== true ||
-        sconce.fog !== 'visible' ||
-        !Number.isFinite(sconce.x) ||
-        !Number.isFinite(sconce.y)
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible' ||
+        !(
+          cell.hasLantern === true ||
+          cell.marker === 'sanctuary' ||
+          cell.marker === 'relic' ||
+          cell.marker === 'vault' ||
+          cell.marker === 'entrance'
+        )
       ) {
         continue;
       }
-      const sconceGx = Math.round(sconce.x);
-      const sconceGy = Math.round(sconce.y);
-      if (
-        !Number.isSafeInteger(sconceGx) ||
-        !Number.isSafeInteger(sconceGy) ||
-        !Number.isSafeInteger(sconceGx + 1) ||
-        !Number.isSafeInteger(sconceGx - 1) ||
-        !Number.isSafeInteger(sconceGy + 1) ||
-        !Number.isSafeInteger(sconceGy - 1)
-      ) {
+      const cellX = cell.x;
+      const cellY = cell.y;
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
         continue;
       }
-      if (hasRoughSconceCull) {
-        const roughSx = originX + (sconce.x + 0.5) * tileSize;
-        const roughSy = originY + (sconce.y + 0.5) * tileSize;
-        if (
-          (Number.isFinite(roughSx) &&
-            (roughSx + roughSconceCullMargin <= 0 || roughSx - roughSconceCullMargin >= vpW)) ||
-          (Number.isFinite(roughSy) &&
-            (roughSy + roughSconceCullMargin <= 0 || roughSy - roughSconceCullMargin >= vpH))
-        ) {
-          continue;
-        }
-      }
-
-      const southY = sconceGy + 1;
-      const northY = sconceGy - 1;
-      const eastX = sconceGx + 1;
-      const westX = sconceGx - 1;
-      let targetCell: DungeonRenderCell | null = null;
-      let targetDir = 4; // 0 = South, 1 = East, 2 = West, 3 = North
-
-      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const candidate = visibleWalkableCells[j];
-        if (
-          candidate === undefined ||
-          candidate === null ||
-          typeof candidate !== 'object' ||
-          !candidate.walkable ||
-          candidate.fog !== 'visible' ||
-          !Number.isFinite(candidate.x) ||
-          !Number.isFinite(candidate.y)
-        ) {
-          continue;
-        }
-        const candGx = Math.round(candidate.x);
-        const candGy = Math.round(candidate.y);
-        if (candGx === sconceGx && candGy === southY) {
-          targetCell = candidate;
-          targetDir = 0;
-          break;
-        }
-        if (targetDir > 1 && candGx === eastX && candGy === sconceGy) {
-          targetCell = candidate;
-          targetDir = 1;
-        } else if (targetDir > 2 && candGx === westX && candGy === sconceGy) {
-          targetCell = candidate;
-          targetDir = 2;
-        } else if (targetDir > 3 && candGx === sconceGx && candGy === northY) {
-          targetCell = candidate;
-          targetDir = 3;
-        }
-      }
-
-      if (targetCell === null) {
-        continue;
-      }
-
-      const targetGx = Math.round(targetCell.x);
-      const targetGy = Math.round(targetCell.y);
-      const cx = originX + (targetCell.x + 0.5) * tileSize;
-      const cy = originY + (targetCell.y + 0.5) * tileSize;
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      const cx = originX + (cellX + 0.5) * tileSize;
+      const cy = originY + (cellY + 0.5) * tileSize;
       if (
         !Number.isFinite(cx) ||
         !Number.isFinite(cy) ||
@@ -10483,13 +10505,9 @@ export function drawCourtyardLanternMotesOverlay(
       ) {
         continue;
       }
-
       let duplicate = false;
       for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
-        if (
-          SCRATCH_COURTYARD_MOTE_XY[k + 4] === targetGx &&
-          SCRATCH_COURTYARD_MOTE_XY[k + 5] === targetGy
-        ) {
+        if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === gx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === gy) {
           duplicate = true;
           break;
         }
@@ -10497,133 +10515,254 @@ export function drawCourtyardLanternMotesOverlay(
       if (duplicate) {
         continue;
       }
-
       const seedFrac =
-        (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, targetGx, targetGy) %
-          1000) /
+        (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, gx, gy) % 1000) /
         1000;
       SCRATCH_COURTYARD_MOTE_XY.push(
         cx,
         cy,
         seedFrac,
         COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA,
-        targetGx,
-        targetGy,
+        gx,
+        gy,
       );
     }
-  }
 
-  // 2. Include the player's visible walkable tile if on-screen and not already collected.
-  if (
-    SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen &&
-    typeof playerX === 'number' &&
-    Number.isFinite(playerX) &&
-    typeof playerY === 'number' &&
-    Number.isFinite(playerY)
-  ) {
-    const pgx = Math.round(playerX);
-    const pgy = Math.round(playerY);
-    let alreadyIncluded = false;
-    for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
-      if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === pgx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === pgy) {
-        alreadyIncluded = true;
-        break;
-      }
-    }
-    if (!alreadyIncluded) {
-      for (let i = 0; i < visibleWalkableCells.length; i += 1) {
-        const cell = visibleWalkableCells[i];
+    // 1b. Project visible non-walkable wall-mounted lantern sconces onto their adjacent
+    //     visible walkable courtyard floor tile (priority: South > East > West > North),
+    //     centered on the target courtyard tile so 100% of every mote & halo stays strictly
+    //     inside the walkable tile without wall bleed or clipping loss, deduplicated by
+    //     projected integer (targetGx, targetGy) with zero heap allocations.
+    if (
+      activeLanternCells !== undefined &&
+      activeLanternCells !== null &&
+      typeof activeLanternCells.length === 'number' &&
+      activeLanternCells.length > 0 &&
+      SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen
+    ) {
+      const roughSconceCullMargin = cullMargin + tileSize * 2.1;
+      const hasRoughSconceCull =
+        hasViewportBounds && Number.isFinite(roughSconceCullMargin) && roughSconceCullMargin > 0;
+      for (
+        let i = 0;
+        i < activeLanternCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
+        i += 1
+      ) {
+        const sconce = activeLanternCells[i];
         if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible' ||
-          !Number.isFinite(cell.x) ||
-          !Number.isFinite(cell.y)
+          sconce === undefined ||
+          sconce === null ||
+          typeof sconce !== 'object' ||
+          sconce.walkable !== false ||
+          sconce.hasLantern !== true ||
+          sconce.fog !== 'visible' ||
+          !Number.isFinite(sconce.x) ||
+          !Number.isFinite(sconce.y)
         ) {
           continue;
         }
-        if (Math.round(cell.x) === pgx && Math.round(cell.y) === pgy) {
-          const pcx = originX + (cell.x + 0.5) * tileSize;
-          const pcy = originY + (cell.y + 0.5) * tileSize;
-          const onScreen =
-            Number.isFinite(pcx) &&
-            Number.isFinite(pcy) &&
-            Number.isFinite(pcx - reach) &&
-            Number.isFinite(pcx + reach) &&
-            Number.isFinite(pcy - reach) &&
-            Number.isFinite(pcy + reach) &&
-            (!hasViewportBounds ||
-              (pcx + cullMargin > 0 &&
-                pcx - cullMargin < vpW &&
-                pcy + cullMargin > 0 &&
-                pcy - cullMargin < vpH));
-          if (onScreen) {
-            const seedFrac =
-              (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, pgx, pgy) %
-                1000) /
-              1000;
-            SCRATCH_COURTYARD_MOTE_XY.push(
-              pcx,
-              pcy,
-              seedFrac,
-              COURTYARD_MOTE_PLAYER_HALO_PEAK_ALPHA,
-              pgx,
-              pgy,
-            );
+        const sconceGx = Math.round(sconce.x);
+        const sconceGy = Math.round(sconce.y);
+        if (
+          !Number.isSafeInteger(sconceGx) ||
+          !Number.isSafeInteger(sconceGy) ||
+          !Number.isSafeInteger(sconceGx + 1) ||
+          !Number.isSafeInteger(sconceGx - 1) ||
+          !Number.isSafeInteger(sconceGy + 1) ||
+          !Number.isSafeInteger(sconceGy - 1)
+        ) {
+          continue;
+        }
+        if (hasRoughSconceCull) {
+          const roughSx = originX + (sconce.x + 0.5) * tileSize;
+          const roughSy = originY + (sconce.y + 0.5) * tileSize;
+          if (
+            (Number.isFinite(roughSx) &&
+              (roughSx + roughSconceCullMargin <= 0 || roughSx - roughSconceCullMargin >= vpW)) ||
+            (Number.isFinite(roughSy) &&
+              (roughSy + roughSconceCullMargin <= 0 || roughSy - roughSconceCullMargin >= vpH))
+          ) {
+            continue;
           }
+        }
+
+        const southY = sconceGy + 1;
+        const northY = sconceGy - 1;
+        const eastX = sconceGx + 1;
+        const westX = sconceGx - 1;
+        let targetCell: DungeonRenderCell | null = null;
+        let targetDir = 4; // 0 = South, 1 = East, 2 = West, 3 = North
+
+        for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+          const candidate = visibleWalkableCells[j];
+          if (
+            candidate === undefined ||
+            candidate === null ||
+            typeof candidate !== 'object' ||
+            !candidate.walkable ||
+            candidate.fog !== 'visible' ||
+            !Number.isFinite(candidate.x) ||
+            !Number.isFinite(candidate.y)
+          ) {
+            continue;
+          }
+          const candGx = Math.round(candidate.x);
+          const candGy = Math.round(candidate.y);
+          if (candGx === sconceGx && candGy === southY) {
+            targetCell = candidate;
+            targetDir = 0;
+            break;
+          }
+          if (targetDir > 1 && candGx === eastX && candGy === sconceGy) {
+            targetCell = candidate;
+            targetDir = 1;
+          } else if (targetDir > 2 && candGx === westX && candGy === sconceGy) {
+            targetCell = candidate;
+            targetDir = 2;
+          } else if (targetDir > 3 && candGx === sconceGx && candGy === northY) {
+            targetCell = candidate;
+            targetDir = 3;
+          }
+        }
+
+        if (targetCell === null) {
+          continue;
+        }
+
+        const targetGx = Math.round(targetCell.x);
+        const targetGy = Math.round(targetCell.y);
+        const cx = originX + (targetCell.x + 0.5) * tileSize;
+        const cy = originY + (targetCell.y + 0.5) * tileSize;
+        if (
+          !Number.isFinite(cx) ||
+          !Number.isFinite(cy) ||
+          !Number.isFinite(cx - reach) ||
+          !Number.isFinite(cx + reach) ||
+          !Number.isFinite(cy - reach) ||
+          !Number.isFinite(cy + reach)
+        ) {
+          continue;
+        }
+        if (
+          hasViewportBounds &&
+          (cx + cullMargin <= 0 ||
+            cx - cullMargin >= vpW ||
+            cy + cullMargin <= 0 ||
+            cy - cullMargin >= vpH)
+        ) {
+          continue;
+        }
+
+        let duplicate = false;
+        for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
+          if (
+            SCRATCH_COURTYARD_MOTE_XY[k + 4] === targetGx &&
+            SCRATCH_COURTYARD_MOTE_XY[k + 5] === targetGy
+          ) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (duplicate) {
+          continue;
+        }
+
+        const seedFrac =
+          (hashGridSeed(
+            PHASE_SEED_COURTYARD_MOTE,
+            PHASE_SEED_COURTYARD_MOTE_STR,
+            targetGx,
+            targetGy,
+          ) %
+            1000) /
+          1000;
+        SCRATCH_COURTYARD_MOTE_XY.push(
+          cx,
+          cy,
+          seedFrac,
+          COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA,
+          targetGx,
+          targetGy,
+        );
+      }
+    }
+
+    // 2. Include the player's visible walkable tile if on-screen and not already collected.
+    if (
+      SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen &&
+      typeof playerX === 'number' &&
+      Number.isFinite(playerX) &&
+      typeof playerY === 'number' &&
+      Number.isFinite(playerY)
+    ) {
+      const pgx = Math.round(playerX);
+      const pgy = Math.round(playerY);
+      let alreadyIncluded = false;
+      for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
+        if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === pgx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === pgy) {
+          alreadyIncluded = true;
           break;
         }
       }
-    }
-  }
-
-  if (SCRATCH_COURTYARD_MOTE_XY.length === 0) {
-    return;
-  }
-
-  const lanternCorePrimary = theme.palette.lanternCorePrimary;
-  const lanternCoreBright = theme.palette.lanternCoreBright;
-
-  ctx.save();
-  try {
-    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-      ctx.beginPath();
-      let clipRectCount = 0;
-      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const cell = visibleWalkableCells[j];
-        if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible' ||
-          !Number.isFinite(cell.x) ||
-          !Number.isFinite(cell.y)
-        ) {
-          continue;
-        }
-        const rx = originX + cell.x * tileSize;
-        const ry = originY + cell.y * tileSize;
-        if (
-          Number.isFinite(rx) &&
-          Number.isFinite(ry) &&
-          Number.isFinite(rx + tileSize) &&
-          Number.isFinite(ry + tileSize)
-        ) {
-          ctx.rect(rx, ry, tileSize, tileSize);
-          clipRectCount += 1;
+      if (!alreadyIncluded) {
+        for (let i = 0; i < visibleWalkableCells.length; i += 1) {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible' ||
+            !Number.isFinite(cell.x) ||
+            !Number.isFinite(cell.y)
+          ) {
+            continue;
+          }
+          if (Math.round(cell.x) === pgx && Math.round(cell.y) === pgy) {
+            const pcx = originX + (cell.x + 0.5) * tileSize;
+            const pcy = originY + (cell.y + 0.5) * tileSize;
+            const onScreen =
+              Number.isFinite(pcx) &&
+              Number.isFinite(pcy) &&
+              Number.isFinite(pcx - reach) &&
+              Number.isFinite(pcx + reach) &&
+              Number.isFinite(pcy - reach) &&
+              Number.isFinite(pcy + reach) &&
+              (!hasViewportBounds ||
+                (pcx + cullMargin > 0 &&
+                  pcx - cullMargin < vpW &&
+                  pcy + cullMargin > 0 &&
+                  pcy - cullMargin < vpH));
+            if (onScreen) {
+              const seedFrac =
+                (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, pgx, pgy) %
+                  1000) /
+                1000;
+              SCRATCH_COURTYARD_MOTE_XY.push(
+                pcx,
+                pcy,
+                seedFrac,
+                COURTYARD_MOTE_PLAYER_HALO_PEAK_ALPHA,
+                pgx,
+                pgy,
+              );
+            }
+            break;
+          }
         }
       }
-      if (clipRectCount === 0) {
-        return;
-      }
-      ctx.clip();
     }
 
+    const emitterLen = SCRATCH_COURTYARD_MOTE_XY.length;
+    if (emitterLen === 0) {
+      return;
+    }
+
+    // 3. Precompute all drawable motes (<= 8 * 3 = 24) into flat scratch storage so
+    //    drawing splits cleanly into two batched fillStyle passes (<= 2 writes/frame)
+    //    and skips ctx.save()/clip() altogether if no motes exceed the alpha floor.
     const timeCycle = safeT / COURTYARD_MOTE_PERIOD_SEC;
-    for (let idx = 0; idx < SCRATCH_COURTYARD_MOTE_XY.length; idx += COURTYARD_MOTE_STRIDE) {
+    for (let idx = 0; idx < emitterLen; idx += COURTYARD_MOTE_STRIDE) {
       const cx = SCRATCH_COURTYARD_MOTE_XY[idx];
       const cy = SCRATCH_COURTYARD_MOTE_XY[idx + 1];
       const seedFrac = SCRATCH_COURTYARD_MOTE_XY[idx + 2];
@@ -10680,27 +10819,227 @@ export function drawCourtyardLanternMotesOverlay(
           continue;
         }
 
-        // Outer warm golden-amber lantern-mote halo dot.
-        ctx.fillStyle = lanternCorePrimary;
+        SCRATCH_COURTYARD_MOTE_DRAWS.push(mx, my, haloAlpha, coreAlpha);
+      }
+    }
+
+    const drawLen = SCRATCH_COURTYARD_MOTE_DRAWS.length;
+    if (drawLen === 0) {
+      return;
+    }
+
+    // 4. Filter visible walkable clip tiles against viewport [0, vpW] x [0, vpH] and active
+    //    emitter envelopes [cx - reach, cx + reach] x [cy - reach, cy + reach], then sort
+    //    and horizontally run-merge to emit minimal deduplicated ctx.rect segments.
+    const canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+    if (canClip) {
+      let unionMinX = Number.POSITIVE_INFINITY;
+      let unionMaxX = Number.NEGATIVE_INFINITY;
+      let unionMinY = Number.POSITIVE_INFINITY;
+      let unionMaxY = Number.NEGATIVE_INFINITY;
+      for (let k = 0; k < emitterLen; k += COURTYARD_MOTE_STRIDE) {
+        const ecx = SCRATCH_COURTYARD_MOTE_XY[k];
+        const ecy = SCRATCH_COURTYARD_MOTE_XY[k + 1];
+        if (ecx === undefined || ecy === undefined) {
+          continue;
+        }
+        const ex0 = ecx - reach;
+        const ex1 = ecx + reach;
+        const ey0 = ecy - reach;
+        const ey1 = ecy + reach;
+        if (ex0 < unionMinX) unionMinX = ex0;
+        if (ex1 > unionMaxX) unionMaxX = ex1;
+        if (ey0 < unionMinY) unionMinY = ey0;
+        if (ey1 > unionMaxY) unionMaxY = ey1;
+      }
+
+      const singleEmitter = emitterLen === COURTYARD_MOTE_STRIDE;
+      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+          continue;
+        }
+        if (rxEnd <= unionMinX || rx >= unionMaxX || ryEnd <= unionMinY || ry >= unionMaxY) {
+          continue;
+        }
+        let hitsEmitter = singleEmitter;
+        if (!hitsEmitter) {
+          for (let k = 0; k < emitterLen; k += COURTYARD_MOTE_STRIDE) {
+            const ecx = SCRATCH_COURTYARD_MOTE_XY[k];
+            const ecy = SCRATCH_COURTYARD_MOTE_XY[k + 1];
+            if (ecx === undefined || ecy === undefined) {
+              continue;
+            }
+            if (
+              rxEnd > ecx - reach &&
+              rx < ecx + reach &&
+              ryEnd > ecy - reach &&
+              ry < ecy + reach
+            ) {
+              hitsEmitter = true;
+              break;
+            }
+          }
+        }
+        if (!hitsEmitter) {
+          continue;
+        }
+        SCRATCH_COURTYARD_MOTE_CLIP_CELLS.push(cellY, cellX, rx, ry);
+      }
+
+      if (SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length === 0) {
+        return;
+      }
+      sortCourtyardClipCells(SCRATCH_COURTYARD_MOTE_CLIP_CELLS);
+    }
+
+    const lanternCorePrimary = theme.palette.lanternCorePrimary;
+    const lanternCoreBright = theme.palette.lanternCoreBright;
+
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        let clipRectCount = 0;
+        let hasRun = false;
+        let runY = 0;
+        let runStartX = 0;
+        let runCount = 0;
+        let runRx = 0;
+        let runRy = 0;
+        let prevX = 0;
+
+        for (
+          let i = 0;
+          i < SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length;
+          i += COURTYARD_MOTE_CLIP_STRIDE
+        ) {
+          const cy = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i];
+          const cx = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 1];
+          const rx = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 2];
+          const ry = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 3];
+          if (cy === undefined || cx === undefined || rx === undefined || ry === undefined) {
+            continue;
+          }
+          if (hasRun && cy === runY && cx === prevX) {
+            continue;
+          }
+          if (
+            hasRun &&
+            cy === runY &&
+            ry === runRy &&
+            cx > prevX &&
+            cx - prevX === 1 &&
+            cx - runStartX === runCount
+          ) {
+            const nextCount = runCount + 1;
+            const nextW = nextCount * tileSize;
+            const expectedRx = runRx + runCount * tileSize;
+            if (
+              Number.isFinite(expectedRx) &&
+              Math.abs(rx - expectedRx) <= tileSize * 1e-9 &&
+              Number.isFinite(nextW) &&
+              Number.isFinite(runRx + nextW)
+            ) {
+              runCount = nextCount;
+              prevX = cx;
+              continue;
+            }
+          }
+          if (hasRun) {
+            ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+            clipRectCount += 1;
+          }
+          hasRun = true;
+          runY = cy;
+          runStartX = cx;
+          runCount = 1;
+          runRx = rx;
+          runRy = ry;
+          prevX = cx;
+        }
+        if (hasRun) {
+          ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+          clipRectCount += 1;
+        }
+        if (clipRectCount === 0) {
+          return;
+        }
+        ctx.clip();
+      }
+
+      // Pass A: all outer warm golden-amber lantern-mote halos (single fillStyle write).
+      ctx.fillStyle = lanternCorePrimary;
+      for (let d = 0; d < drawLen; d += COURTYARD_MOTE_DRAW_STRIDE) {
+        const mx = SCRATCH_COURTYARD_MOTE_DRAWS[d];
+        const my = SCRATCH_COURTYARD_MOTE_DRAWS[d + 1];
+        const haloAlpha = SCRATCH_COURTYARD_MOTE_DRAWS[d + 2];
+        if (mx === undefined || my === undefined || haloAlpha === undefined) {
+          continue;
+        }
         writeSafeGlobalAlpha(ctx, baseAlpha * haloAlpha);
         ctx.beginPath();
         ctx.arc(mx, my, haloR, 0, Math.PI * 2);
         ctx.fill();
-
-        // Crisp bright inner micro-ember core.
-        if (coreAlpha >= 0.004) {
-          ctx.fillStyle = lanternCoreBright;
-          writeSafeGlobalAlpha(ctx, baseAlpha * coreAlpha);
-          ctx.beginPath();
-          ctx.arc(mx, my, moteR, 0, Math.PI * 2);
-          ctx.fill();
-        }
       }
+
+      // Pass B: all crisp bright inner micro-ember cores (<= 1 fillStyle write).
+      let hasCoreStyle = false;
+      for (let d = 0; d < drawLen; d += COURTYARD_MOTE_DRAW_STRIDE) {
+        const mx = SCRATCH_COURTYARD_MOTE_DRAWS[d];
+        const my = SCRATCH_COURTYARD_MOTE_DRAWS[d + 1];
+        const coreAlpha = SCRATCH_COURTYARD_MOTE_DRAWS[d + 3];
+        if (
+          mx === undefined ||
+          my === undefined ||
+          coreAlpha === undefined ||
+          coreAlpha < 0.004
+        ) {
+          continue;
+        }
+        if (!hasCoreStyle) {
+          ctx.fillStyle = lanternCoreBright;
+          hasCoreStyle = true;
+        }
+        writeSafeGlobalAlpha(ctx, baseAlpha * coreAlpha);
+        ctx.beginPath();
+        ctx.arc(mx, my, moteR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+      ctx.restore();
     }
   } finally {
     SCRATCH_COURTYARD_MOTE_XY.length = 0;
-    writeSafeGlobalAlpha(ctx, baseAlpha);
-    ctx.restore();
+    SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+    SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
   }
 }
 
