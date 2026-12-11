@@ -5262,6 +5262,94 @@ describe('CodexDataset static validation', () => {
     }
   });
 
+  it('[R62] closes ca425e40 + f46a3758 drawback/stacking caps (heal_between_floors 0%/70%, negative bond -50%/5%, evade 0–20 & vision -2..+3 + PARITY note), CODEX vulnerable 4-stack & incoming echo rows, UNLOCKS 9-relic wording, ember L91, corrode_ruin 1-stack cost, and ember_kiln [3,5] floor copy', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+
+    const cellsOf = (id: string): readonly string[] => {
+      const row = codexLines.find((l) => l.startsWith(`| \`${id}\` |`));
+      expect(row, `[R62] docs/CODEX.md must have a row for ${id}`).toBeDefined();
+      return row!.split('|').map((c) => c.trim());
+    };
+
+    // 1. [R62-1] heal_between_floors: all 5 positive disclose 70% cap; all 28 negative disclose 0% non-damaging floor (anchored so 10% never false-matches!)
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'heal_between_floors')) {
+      expect(r.benefitText, `[R62-1] positive heal ${r.id} benefitText must disclose 20%/70% cap`).toMatch(/20%.*(?<!\d)70%|(?<!\d)70%.*20%/);
+      expect(cellsOf(r.id)[5] ?? '', `[R62-1] CODEX ${r.id} benefit cell must disclose 20%/70% cap`).toMatch(/20%.*(?<!\d)70%|(?<!\d)70%.*20%/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'heal_between_floors')) {
+      expect(r.drawbackText, `[R62-1] negative heal ${r.id} drawbackText must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+      expect(cellsOf(r.id)[6] ?? '', `[R62-1] CODEX ${r.id} drawback cell must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+    }
+
+    // 2. [R62-2] negative bond_rate_bonus drawback: all 19 disclose -50% stack cap & 5% floor + ALL starting_relic unlocks sync
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'bond_rate_bonus' && x.drawback.value < 0)) {
+      expect(r.drawbackText, `[R62-2] negative bond ${r.id} drawbackText must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+      expect(cellsOf(r.id)[6] ?? '', `[R62-2] CODEX ${r.id} drawback cell must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+    }
+    const relicByIdR62 = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    for (const u of SANCTUARY_UNLOCK_RULES) {
+      if (u.reward.kind !== 'starting_relic') continue;
+      const r = relicByIdR62.get(u.reward.relicId)!;
+      const uRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes(`\`${u.id}\``)) ?? '';
+      if (r.drawback.type === 'bond_rate_bonus' && r.drawback.value < 0) {
+        expect(u.detail, `[R62-R2] unlock ${u.id} must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+        expect(uRow, `[R62-R2] UNLOCKS.md ${u.id} must disclose -50% & 5% floor`).toMatch(/-50%.*(?<!\d)5%|(?<!\d)5%.*-50%/);
+      }
+      if (r.drawback.type === 'heal_between_floors') {
+        expect(u.detail, `[R62-R2] unlock ${u.id} must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+        expect(uRow, `[R62-R2] UNLOCKS.md ${u.id} must disclose 20%/0% floor`).toMatch(/20%.*(?<!\d)0%|(?<!\d)0%.*20%/);
+      }
+      if (r.benefit.type === 'evade_cost_delta' || r.drawback.type === 'evade_cost_delta') {
+        expect(u.detail, `[R62-R2] unlock ${u.id} must disclose 0–20 flee & -2–+3 vision clamps`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+        expect(uRow, `[R62-R2] UNLOCKS.md ${u.id} must disclose 0–20 flee & -2–+3 vision clamps`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+      }
+    }
+
+    // 3. [R62-3] evade_cost_delta (4 relics): disclose 0–20 hostility & -2–+3 vision clamps + PARITY §5 sim.ts [0,2500] & max_hp_mult notes
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'evade_cost_delta' || x.drawback.type === 'evade_cost_delta')) {
+      const combined = `${r.benefitText} ${r.drawbackText}`;
+      expect(combined, `[R62-3] evade relic ${r.id} must disclose 0–20 flee clamp & -2–+3 vision clamp`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+      const row = codexLines.find((l) => l.startsWith(`| \`${r.id}\` |`)) ?? '';
+      expect(row, `[R62-3] CODEX ${r.id} row must disclose 0–20 flee clamp & -2–+3 vision clamp`).toMatch(/0[–~-]20.*-2[–~-]\+3|-2[–~-]\+3.*0[–~-]20/);
+    }
+    expect(parityDoc, '[R62-3] docs/PARITY.md §5 must disclose sim.ts evadeCostBp [0, 2500] (25 vs 20) boundary').toMatch(/evadeCostBp|2500/);
+    expect(parityDoc, '[R62-R2 #3] docs/PARITY.md §5 must disclose max_hp_mult pickup flat-delta vs sim.ts proportional/floor-20 boundary').toMatch(/applyRelicPickupMaxHpMod|max_hp_mult/);
+
+    // 4. [R62-4] ALL 7/7 vulnerable relics disclose 4-stack cap in CODEX.md 核心增益 column (closing relic_serrated_pike)
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'vulnerable')) {
+      expect(cellsOf(r.id)[5] ?? '', `[R62-4] CODEX ${r.id} 核心增益 must disclose 4-stack vulnerable cap`).toMatch(/4\s*层/);
+    }
+
+    // 5. [R62-5] ALL 17/17 incoming_damage_mult > 1 drawback relics disclose 回声 in CODEX.md 核心代价 column
+    for (const r of CODEX_DATASET.relics.filter((x) => x.drawback.type === 'incoming_damage_mult' && x.drawback.value > 1)) {
+      expect(cellsOf(r.id)[6] ?? '', `[R62-5] CODEX ${r.id} 核心代价 must disclose 回声 alongside incoming damage`).toContain('回声');
+    }
+
+    // 5b. [R62-R2 #5] All 3 seal status-bonus relics disclose -4 SPD slow cap + CODEX §9.5 discloses faint-revive 25% [5%, 75%]
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'seal')) {
+      expect(r.benefitText, `[R62-R2 #5] seal relic ${r.id} must disclose -4 SPD cap`).toMatch(/-4\s*速/);
+      expect(cellsOf(r.id)[5] ?? '', `[R62-R2 #5] CODEX ${r.id} must disclose -4 SPD cap`).toMatch(/-4\s*速/);
+    }
+    expect(codexDoc, '[R62-R2 #5] CODEX §9.5 must disclose faint-revive 25% base clamped to 5%–75%').toMatch(/25%.*5%[–~-]75%/);
+
+    // 6. [R62-6] docs/UNLOCKS.md:12 must not falsely claim 9 件机制零重叠
+    expect(unlocksDoc, '[R62-6] UNLOCKS.md must not claim 9 件机制零重叠').not.toContain('9 件机制零重叠');
+    expect(unlocksDoc, '[R62-6] UNLOCKS.md must accurately describe 9 件「收益 × 代价」构筑组合零重叠（覆盖 8 类正向机制）').toContain('覆盖 8 类正向机制');
+
+    // 7. [R62-7] docs/CODEX.md:91 must not have residual ember 上限 `5` 层 without 99-stack detonate distinction
+    expect(codexDoc, '[R62-7] CODEX L91 must not state bare 每层 `+6%` 增伤、上限 `5` 层').not.toContain('每层 `+6%` 增伤、上限 `5` 层');
+
+    // 8. [R62-8] corrode_ruin playstyleTip 1-stack cost & CODEX ember_kiln [3, 5] floor accuracy
+    const ruin = CODEX_DATASET.species.find((s) => s.id === 'corrode_ruin')!;
+    expect(ruin.playstyleTip, '[R62-8] corrode_ruin playstyleTip must disclose 1-stack cost instead of 留蚀不清空').not.toContain('留蚀不清空');
+    expect(ruin.playstyleTip, '[R62-8] corrode_ruin playstyleTip must say 各仅耗 1 层留蚀').toContain('各仅耗 1 层留蚀');
+    expect(codexDoc, '[R62-8] CODEX ember_kiln row must cite 第 3 层首领战或第 5 层遭遇中 (not F4)').not.toContain('深入第 3 层及以下后控血');
+    expect(codexDoc, '[R62-8] CODEX ember_kiln row must accurately cite [3, 5]').toContain('第 3 层首领战或第 5 层遭遇中');
+  });
+
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
     // 1. Sparse skill.effects at index 50_000_000
     const sparseEffDs = cloneDataset(CODEX_DATASET);

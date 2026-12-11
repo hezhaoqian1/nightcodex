@@ -702,14 +702,18 @@ describe('R97 [R96-Play-Feel-1] R2 — Snappier Normal-Battle Entrance Fast-Skip
 
     // 7. [P1-1] + [P2-1] CSS docking, specificity, media order & redlines
     const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
-    const baseMatch = /\.nc-entrance-skip-hint\s*\{([^}]*)\}/.exec(css);
-    expect(baseMatch, 'Missing .nc-entrance-skip-hint CSS rule').not.toBeNull();
+    const baseMatch = /(?:^|\n)\.nc-entrance-skip-hint\s*\{([^}]*)\}/.exec(css);
+    expect(baseMatch, 'Missing standalone .nc-entrance-skip-hint CSS rule').not.toBeNull();
     const baseBlock = baseMatch![1]!;
     // Docked to bottom-right bay (NEVER top-right over minimap/relic-toast!)
     expect(baseBlock).not.toMatch(/\btop\s*:/);
     expect(baseBlock).toMatch(/\bbottom\s*:\s*170px/);
     expect(baseBlock).toMatch(/\bright\s*:\s*var\(--nc-safe-pad\)/);
     expect(baseBlock).toMatch(/\btransition\s*:\s*none/);
+    // 961-1439px x >=781px synergy relic panel clearance (f5714b5d P2 polish)
+    expect(css).toMatch(
+      /@media\s*\(min-width:\s*961px\)\s*and\s*\(max-width:\s*1439px\)\s*and\s*\(min-height:\s*781px\)[\s\S]*?\.nc-hud\s*>\s*\.nc-entrance-skip-hint\s*\{\s*bottom:\s*192px;\s*\}/,
+    );
     expect(css).toContain('.nc-entrance-skip-hint:hover:not(:disabled)');
     expect(css).toContain('.nc-entrance-skip-hint:focus-visible');
     expect(css).toContain('.nc-hud--entrance-skip-open .nc-coach-strip--battle');

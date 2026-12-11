@@ -4145,6 +4145,10 @@
   .nc-hud > .nc-coach-strip--battle {
     bottom: 188px;
   }
+
+  .nc-hud > .nc-entrance-skip-hint {
+    bottom: 192px;
+  }
 }
 
 /* R97 [R96-Play-Feel-1]: Discoverable, clickable battle-entrance fast-skip pill docked in unobstructed bottom-right bay above .nc-bottom-dock (0px overlap with minimap, battle relic toast, binding bar & coach strip across 1024x640..1920x1080) */

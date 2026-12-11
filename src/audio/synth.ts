@@ -35,7 +35,10 @@ import {
   buildCorrodeTideSurgeVoice,
   buildDefeatStingerVoice,
   buildEncounterStartVoice,
+  buildEvadeWhooshVoice,
+  buildLandmarkRitualVoice,
   buildShieldGainVoice,
+  buildTrapTriggerVoice,
   buildVaultAlarmVoice,
   buildVictoryFanfareVoice,
   buildWaitSettleVoice,
@@ -47,8 +50,13 @@ import {
   type CorrodeTideSurgeVoiceOptions,
   type DefeatStingerVoiceOptions,
   type EncounterStartVoiceOptions,
+  type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
+  type LandmarkRitualKind,
+  type LandmarkRitualVoiceOptions,
   type ShieldGainVoiceOptions,
+  type TrapTriggerKind,
+  type TrapTriggerVoiceOptions,
   type VaultAlarmVoiceOptions,
   type VictoryFanfareVoiceOptions,
   type WaitSettleVoiceOptions,
@@ -68,8 +76,13 @@ export {
   type DefeatStingerVoiceOptions,
   type ElementalCombatSfxParams,
   type EncounterStartVoiceOptions,
+  type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
+  type LandmarkRitualKind,
+  type LandmarkRitualVoiceOptions,
   type ShieldGainVoiceOptions,
+  type TrapTriggerKind,
+  type TrapTriggerVoiceOptions,
   type VaultAlarmVoiceOptions,
   type VictoryFanfareVoiceOptions,
   type WaitSettleVoiceOptions,
@@ -731,7 +744,13 @@ const AMBIENCE_FLOOR_GUQIN_PROFILES: Readonly<
   }),
 });
 
-type EventThrottleKey = 'blocked-thud' | 'corrode-tide-surge' | 'wait-settle';
+type EventThrottleKey =
+  | 'blocked-thud'
+  | 'corrode-tide-surge'
+  | 'wait-settle'
+  | 'trap-trigger'
+  | 'evade-whoosh'
+  | 'landmark-ritual';
 
 type EventAntiStackKey =
   | 'victory-fanfare'
@@ -784,6 +803,9 @@ const EVENT_THROTTLE_MS: Readonly<Record<EventThrottleKey, number>> = Object.fre
   'blocked-thud': 75,
   'corrode-tide-surge': 90,
   'wait-settle': 90,
+  'trap-trigger': 60,
+  'evade-whoosh': 45,
+  'landmark-ritual': 65,
 });
 
 const REPEATABLE_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
@@ -1540,24 +1562,14 @@ export class NightcodexAudio {
   public setMuted(muted: boolean): void {
     const next = Boolean(muted);
     if (this.muted === next && !this.masterGainDesynced) {
-      const masterAudible = !this.muted && this.masterVolume > 0;
-      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-        this.cancelAmbienceDucksAndRecover();
-      } else if (masterAudible && this.ambienceGainDesynced) {
-        this.resyncDesyncedAmbienceGainSafe();
-      }
+      this.syncDesyncedAmbienceForDuckEligibility();
       return;
     }
     const prevTarget = this.muted ? 0 : this.masterVolume;
     this.muted = next;
     this.applyMasterGain(prevTarget);
     if (!this.masterGainDesynced) {
-      const masterAudible = !this.muted && this.masterVolume > 0;
-      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-        this.cancelAmbienceDucksAndRecover();
-      } else if (masterAudible && this.ambienceGainDesynced) {
-        this.resyncDesyncedAmbienceGainSafe();
-      }
+      this.syncDesyncedAmbienceForDuckEligibility();
     }
     this.syncAmbienceBedLifecycle();
   }
@@ -1585,16 +1597,7 @@ export class NightcodexAudio {
     }
     const next = Boolean(hidden);
     if (this.backgroundSuspended === next) {
-      if (next && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-        this.cancelAmbienceDucksAndRecover();
-      } else if (!next) {
-        const masterAudible = !this.muted && this.masterVolume > 0;
-        if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-          this.cancelAmbienceDucksAndRecover();
-        } else if (this.ambienceGainDesynced) {
-          this.resyncDesyncedAmbienceGainSafe();
-        }
-      }
+      this.syncDesyncedAmbienceForDuckEligibility();
       return true;
     }
     this.backgroundSuspended = next;
@@ -1620,14 +1623,7 @@ export class NightcodexAudio {
     if (this.isUnlocked() && this.ctx !== null) {
       this.attemptResume(this.ctx, false);
     }
-    {
-      const masterAudible = !this.muted && this.masterVolume > 0;
-      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-        this.cancelAmbienceDucksAndRecover();
-      } else if (this.ambienceGainDesynced) {
-        this.resyncDesyncedAmbienceGainSafe();
-      }
-    }
+    this.syncDesyncedAmbienceForDuckEligibility();
     this.syncAmbienceBedLifecycle();
     return true;
   }
@@ -1655,24 +1651,14 @@ export class NightcodexAudio {
     }
     const clamped = clampUnit(volume);
     if (clamped === this.masterVolume && !this.masterGainDesynced) {
-      const masterAudible = !this.muted && this.masterVolume > 0;
-      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-        this.cancelAmbienceDucksAndRecover();
-      } else if (masterAudible && this.ambienceGainDesynced) {
-        this.resyncDesyncedAmbienceGainSafe();
-      }
+      this.syncDesyncedAmbienceForDuckEligibility();
       return;
     }
     const prevTarget = this.muted ? 0 : this.masterVolume;
     this.masterVolume = clamped;
     this.applyMasterGain(prevTarget);
     if (!this.masterGainDesynced) {
-      const masterAudible = !this.muted && this.masterVolume > 0;
-      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-        this.cancelAmbienceDucksAndRecover();
-      } else if (masterAudible && this.ambienceGainDesynced) {
-        this.resyncDesyncedAmbienceGainSafe();
-      }
+      this.syncDesyncedAmbienceForDuckEligibility();
     }
     this.syncAmbienceBedLifecycle();
   }
@@ -1687,24 +1673,14 @@ export class NightcodexAudio {
     }
     const clamped = clampUnit(volume);
     if (clamped === this.sfxVolume && !this.sfxGainDesynced) {
-      if (clamped <= 0 && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
-        this.cancelAmbienceDucksAndRecover();
-      } else if (clamped > 0 && this.ambienceGainDesynced) {
-        this.resyncDesyncedAmbienceGainSafe();
-      }
+      this.syncDesyncedAmbienceForDuckEligibility();
       return;
     }
     const prevGain = this.getEffectiveSfxGain();
     this.sfxVolume = clamped;
     this.applySfxGain(prevGain);
-    if (
-      this.sfxVolume <= 0 &&
-      !this.sfxGainDesynced &&
-      (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)
-    ) {
-      this.cancelAmbienceDucksAndRecover();
-    } else if (this.sfxVolume > 0 && !this.sfxGainDesynced && this.ambienceGainDesynced) {
-      this.resyncDesyncedAmbienceGainSafe();
+    if (!this.sfxGainDesynced) {
+      this.syncDesyncedAmbienceForDuckEligibility();
     }
   }
 
@@ -1733,19 +1709,7 @@ export class NightcodexAudio {
   public setReducedStimulus(enabled: boolean): void {
     const next = Boolean(enabled);
     if (this.reducedStimulus === next) {
-      if (
-        this.ambienceGainDesynced &&
-        !this.disposed &&
-        this.ctx !== null &&
-        this.ctx.state !== 'closed'
-      ) {
-        try {
-          const nowCtx = this.getSafeCurrentTime(this.ctx);
-          this.resyncDesyncedAmbienceGain(nowCtx);
-        } catch {
-          // Non-fatal: still resync ambience bed if ctx.currentTime throws.
-        }
-      }
+      this.syncDesyncedAmbienceForDuckEligibility();
       if (this.ambienceBed?.desynced === true && !this.ambienceFadingOut) {
         this.applyAmbienceReducedStimulus();
       }
@@ -1780,22 +1744,23 @@ export class NightcodexAudio {
         this.pruneSecretRevealEntries(nowCtx);
         this.pruneFutureScheduledStateAfter(nowCtx, cancelCutoffSec);
       } catch {
+        if (
+          !this.canSfxDuckAmbience() &&
+          (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)
+        ) {
+          this.recentElementalDuckTimesSec.length = 0;
+          this.clearRecentDeepDucks();
+          this.ambienceDuckKnots.length = 0;
+          this.lastDuckCtxSec = 0;
+          this.ambienceVolumeRamp = null;
+          if (this.ambienceGain !== null) {
+            this.ambienceGainDesynced = true;
+          }
+        }
         // Non-fatal: still apply reducedStimulus to ambience even if ctx.currentTime throws.
       }
-    } else if (
-      wasReduced &&
-      !this.reducedStimulus &&
-      this.ambienceGainDesynced &&
-      !this.disposed &&
-      this.ctx !== null &&
-      this.ctx.state !== 'closed'
-    ) {
-      try {
-        const nowCtx = this.getSafeCurrentTime(this.ctx);
-        this.resyncDesyncedAmbienceGain(nowCtx);
-      } catch {
-        // Non-fatal: still apply reducedStimulus to ambience even if ctx.currentTime throws.
-      }
+    } else if (wasReduced && !this.reducedStimulus) {
+      this.syncDesyncedAmbienceForDuckEligibility();
     }
     this.applyAmbienceReducedStimulus();
   }
@@ -2607,6 +2572,54 @@ export class NightcodexAudio {
     );
   }
 
+  /** Plays the dungeon-trap trigger silhouette (spike_plate / ember_vent / corrode_snare; throttled 60ms). */
+  public playTrapTriggerSfx(options?: {
+    readonly kind?: TrapTriggerKind;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: TrapTriggerVoiceOptions = {
+      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildTrapTriggerVoice(resources, voiceOpts),
+      { throttleKey: 'trap-trigger' },
+    );
+  }
+
+  /** Plays the nocturnal silk/air evade whoosh for missed combat attacks (throttled 45ms). */
+  public playEvadeWhooshSfx(options?: {
+    readonly element?: ElementId;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: EvadeWhooshVoiceOptions = {
+      ...(options?.element !== undefined ? { element: options.element } : {}),
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildEvadeWhooshVoice(resources, voiceOpts),
+      { throttleKey: 'evade-whoosh' },
+    );
+  }
+
+  /** Plays the nocturnal landmark entry or ritual voice (sanctuary / vault / altar; throttled 65ms). */
+  public playLandmarkRitualSfx(options?: {
+    readonly kind?: LandmarkRitualKind;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: LandmarkRitualVoiceOptions = {
+      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildLandmarkRitualVoice(resources, voiceOpts),
+      { throttleKey: 'landmark-ritual' },
+    );
+  }
+
   private playEventVoice(
     delaySec: number | undefined,
     build: (resources: ProceduralVoiceResources) => EventVoiceResult,
@@ -2907,6 +2920,7 @@ export class NightcodexAudio {
 
     const clockRegressed = this.hasAmbienceClockRegressed(nowCtx);
     const knots = this.ambienceDuckKnots;
+    const hadKnotsBeforeClockReset = knots.length > 0;
     if (clockRegressed) {
       knots.length = 0;
       this.ambienceVolumeRamp = null;
@@ -2980,6 +2994,16 @@ export class NightcodexAudio {
       } else {
         stamps.length = writeIdx;
       }
+    }
+
+    if (!this.canSfxDuckAmbience()) {
+      if (hadKnotsBeforeClockReset || this.ambienceGainDesynced || clockRegressed) {
+        if (clockRegressed && this.ambienceGain !== null) {
+          this.ambienceGainDesynced = true;
+        }
+        this.cancelAmbienceDucksAndRecover();
+      }
+      return;
     }
 
     let earliestPrunedDuckSec: number | null = null;
@@ -3392,6 +3416,25 @@ export class NightcodexAudio {
     this.ambienceVolumeRamp = null;
     this.lastDuckCtxSec = nowCtx;
     this.ambienceGainDesynced = false;
+  }
+
+  private canSfxDuckAmbience(): boolean {
+    return (
+      !this.muted &&
+      this.masterVolume > 0 &&
+      this.sfxVolume > 0 &&
+      !this.backgroundSuspended
+    );
+  }
+
+  private syncDesyncedAmbienceForDuckEligibility(): void {
+    if (!this.canSfxDuckAmbience()) {
+      if (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced) {
+        this.cancelAmbienceDucksAndRecover();
+      }
+    } else if (this.ambienceGainDesynced) {
+      this.resyncDesyncedAmbienceGainSafe();
+    }
   }
 
   private resyncDesyncedAmbienceGainSafe(): void {

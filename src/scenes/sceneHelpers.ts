@@ -2694,8 +2694,23 @@ export function resolveBossBattleTacticalHint(
     !rawUnmetNonShieldGuidance.includes('终阶')
       ? `${rawUnmetNonShieldGuidance}并压入终阶`
       : rawUnmetNonShieldGuidance;
+  const usedPactAttempts =
+    typeof state.battle.pactAttempts === 'number' && Number.isFinite(state.battle.pactAttempts)
+      ? state.battle.pactAttempts
+      : 0;
+  const stateHasPactAttemptsRemaining =
+    typeof state.battle.maxPactAttempts !== 'number' ||
+    !Number.isFinite(state.battle.maxPactAttempts) ||
+    state.battle.maxPactAttempts - usedPactAttempts > 0;
+  const hasPactAttemptsRemaining =
+    stateHasPactAttemptsRemaining &&
+    (bindingView === null ||
+      typeof bindingView.attemptsRemaining !== 'number' ||
+      !Number.isFinite(bindingView.attemptsRemaining) ||
+      bindingView.attemptsRemaining > 0);
   const metRealNonShieldBond =
     !bossPhaseLockedForPact &&
+    hasPactAttemptsRemaining &&
     bindingView !== null &&
     hasRealNonShieldBondLabel &&
     bindingView.conditionMet === true;
@@ -2729,28 +2744,32 @@ export function resolveBossBattleTacticalHint(
         return {
           mode: 'battle_attack',
           stepTag: '镇守破盾',
-          text: bossPactRequiresShieldBreak
-            ? bossPhaseLockLabel !== null
-              ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后解锁 [P] 结契！`
-            : unmetNonShieldGuidance !== null
-              ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
+          text: !hasPactAttemptsRemaining
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，集中攻破！`
+            : bossPactRequiresShieldBreak
+              ? bossPhaseLockLabel !== null
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
+                : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后解锁 [P] 结契！`
+              : unmetNonShieldGuidance !== null
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
+                : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
           highlightAction: null,
         };
       }
       return {
         mode: 'battle_attack',
         stepTag: '镇守破盾',
-        text: bossPactRequiresShieldBreak
-          ? bossPhaseLockLabel !== null
-            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
-            : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后解锁 [P] 结契！`
-          : unmetNonShieldGuidance !== null
-            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
-            : metRealNonShieldBond
-              ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
+        text: !hasPactAttemptsRemaining
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，集中攻破！`
+          : bossPactRequiresShieldBreak
+            ? bossPhaseLockLabel !== null
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后解锁 [P] 结契！`
+            : unmetNonShieldGuidance !== null
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
+              : metRealNonShieldBond
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
+                : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
         highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
       };
     }
@@ -2760,15 +2779,17 @@ export function resolveBossBattleTacticalHint(
       return {
         mode: 'battle_attack',
         stepTag: '镇守破盾',
-        text: bossPactRequiresShieldBreak
-          ? bossPhaseLockLabel !== null
-            ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
-            : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
-          : unmetNonShieldGuidance !== null
-            ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；若欲结契，请${unmetNonShieldGuidance}！`
-            : metRealNonShieldBond
-              ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集中攻破！`,
+        text: !hasPactAttemptsRemaining
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，集中攻破！`
+          : bossPactRequiresShieldBreak
+            ? bossPhaseLockLabel !== null
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
+            : unmetNonShieldGuidance !== null
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；若欲结契，请${unmetNonShieldGuidance}！`
+              : metRealNonShieldBond
+                ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
+                : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集中攻破！`,
         highlightAction: null,
       };
     }
@@ -2776,15 +2797,17 @@ export function resolveBossBattleTacticalHint(
     return {
       mode: 'battle_attack',
       stepTag: '镇守破盾',
-      text: bossPactRequiresShieldBreak
-        ? bossPhaseLockLabel !== null
-          ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾；${bossPhaseLockLabel}后方可结契！`
-          : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`
-        : unmetNonShieldGuidance !== null
-          ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制破盾；若欲结契，请${unmetNonShieldGuidance}！`
-          : metRealNonShieldBond
-            ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或集中破盾击溃！`
-            : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾！`,
+      text: !hasPactAttemptsRemaining
+        ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾！`
+        : bossPactRequiresShieldBreak
+          ? bossPhaseLockLabel !== null
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾；${bossPhaseLockLabel}后方可结契！`
+            : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`
+          : unmetNonShieldGuidance !== null
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制破盾；若欲结契，请${unmetNonShieldGuidance}！`
+            : metRealNonShieldBond
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或集中破盾击溃！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾！`,
       highlightAction: null,
     };
   }
@@ -2816,7 +2839,7 @@ export function resolveBossBattleTacticalHint(
     bindingView !== null &&
     bindingView.targetInstanceId === boss.uid &&
     bindingView.conditionMet === true &&
-    (bindingView.attemptsRemaining === undefined || bindingView.attemptsRemaining > 0)
+    hasPactAttemptsRemaining
   ) {
     return {
       mode: 'battle_pact',
@@ -2828,34 +2851,150 @@ export function resolveBossBattleTacticalHint(
     };
   }
 
-  // Priority 3B: Boss shield down/broken or refreshed, real non-shield bond condition still unmet -> guide actual condition
+  // Priority 3B: Boss shield down/broken (bossShield === 0), real non-shield bond condition still unmet -> guide actual condition
   if (
     bossAlive &&
+    bossShield === 0 &&
     bindingView !== null &&
     targetingBoss &&
     hasRealNonShieldBondLabel &&
     bindingView.conditionMet === false &&
     unmetNonShieldGuidance !== null &&
-    (bindingView.attemptsRemaining === undefined || bindingView.attemptsRemaining > 0)
+    hasPactAttemptsRemaining
   ) {
     return {
       mode: 'battle_pact',
       stepTag: '镇守结契',
-      text:
-        bossShield > 0
-          ? `镇守「${bossName}」已重凝 ${bossShield} 盾，尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或先破盾击溃！`
-          : bossShieldBroken
-            ? `「${bossName}」护盾已破，尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`
-            : `镇守「${bossName}」尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`,
+      text: bossShieldBroken
+        ? `「${bossName}」护盾已破，尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`
+        : `镇守「${bossName}」尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`,
       highlightAction: null,
     };
   }
 
+  // Priority 4: Boss re-condensed shield after prior break (e.g. Phase 2/3 transition, not charging)
   if (bossAlive && bossShieldBroken && bossShield > 0 && bossCharge === null) {
+    const exactBossView =
+      boss != null
+        ? snapshotFoes.find((f) => f != null && f.instanceId === boss.uid)
+        : undefined;
+    const bossConditionMetOnTarget =
+      !bossPhaseLockedForPact &&
+      bindingView !== null &&
+      targetingBoss &&
+      bindingView.conditionMet === true;
+    const bossConditionMetOffTarget =
+      !bossPhaseLockedForPact &&
+      bindingView !== null &&
+      !targetingBoss &&
+      (exactBossView?.bondStatusBadge !== undefined
+        ? exactBossView.bondStatusBadge.met === true
+        : state.battle.pactTargetUid === boss.uid
+          ? state.battle.pactFactors?.conditionMet === true
+          : bossBondCondition.kind === 'none');
+
+    if (
+      hasPactAttemptsRemaining &&
+      (bossConditionMetOnTarget || bossConditionMetOffTarget)
+    ) {
+      if (!targetingBoss) {
+        return {
+          mode: 'battle_pact',
+          stepTag: '镇守结契',
+          text: `镇守「${bossName}」虽重凝 ${bossShield} 盾，但结契条件已达成：先按 [Tab] 切回镇守，再按 [P] 尝试结契！`,
+          highlightAction: null,
+        };
+      }
+      const rawChancePct = bindingView?.chancePct;
+      const safeChancePct =
+        typeof rawChancePct === 'number' && Number.isFinite(rawChancePct)
+          ? Math.max(0, Math.min(100, Math.round(rawChancePct)))
+          : null;
+      const chanceTag = safeChancePct !== null ? `（${safeChancePct}%）` : '';
+      return {
+        mode: 'battle_pact',
+        stepTag: '镇守结契',
+        text: `镇守「${bossName}」虽重凝 ${bossShield} 盾，但结契条件已达成：可直接按 [P] 尝试结契${chanceTag}，或先破盾击溃！`,
+        highlightAction:
+          typeof rawChancePct === 'number' && Number.isFinite(rawChancePct) && rawChancePct >= 40
+            ? 'pact'
+            : null,
+      };
+    }
+
+    const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+    const skillById = buildSkillLookup(content);
+    const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
+      activeMember,
+      activeView,
+      state.battle,
+      boss,
+      skillById,
+      false,
+      state.relics,
+      content,
+      state.relicSynergyMode,
+    );
+    const targetingOtherFoe =
+      bindingView !== null && bindingView.targetInstanceId !== boss.uid;
+    const manualTargetOnBoss = hasManualTargetSelection && targetingBoss;
+    const activeCastable =
+      (targetingOtherFoe
+        ? activeStripSkills.find(
+            (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
+          )
+        : undefined) ??
+      activeStripSkills.find(
+        (sk) => sk.castable && (sk.missesFrontPrimaryFoe !== true || manualTargetOnBoss),
+      );
+    const unmetBondClause =
+      unmetNonShieldGuidance !== null && hasPactAttemptsRemaining
+        ? `；若欲结契，请${unmetNonShieldGuidance}`
+        : '';
+
+    if (activeCastable !== undefined) {
+      if (targetingOtherFoe && !activeCastable.isAoe) {
+        return {
+          mode: 'battle_attack',
+          stepTag: '镇守破盾',
+          text:
+            unmetBondClause.length > 0
+              ? `镇守「${bossName}」已重凝 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾${unmetBondClause}！`
+              : `镇守「${bossName}」已重凝 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」再次剥盾裂甲！`,
+          highlightAction: null,
+        };
+      }
+      return {
+        mode: 'battle_attack',
+        stepTag: '镇守破盾',
+        text:
+          unmetBondClause.length > 0
+            ? `镇守「${bossName}」已重凝 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾${unmetBondClause}！`
+            : `镇守「${bossName}」已重凝 ${bossShield} 盾：按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」再次剥盾裂甲！`,
+        highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
+      };
+    }
+
+    const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+    if (benchStrip !== null) {
+      return {
+        mode: 'battle_attack',
+        stepTag: '镇守破盾',
+        text:
+          unmetBondClause.length > 0
+            ? `镇守「${bossName}」已重凝 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾${unmetBondClause}！`
+            : `镇守「${bossName}」已重凝 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」再次破盾！`,
+        highlightAction: null,
+      };
+    }
+
     return {
       mode: 'battle_attack',
       stepTag: '镇守破盾',
-      text: `镇守「${bossName}」已重凝 ${bossShield} 盾：集中攻击或用五行克制再次击破护盾！`,
+      text:
+        unmetBondClause.length > 0
+          ? `镇守「${bossName}」已重凝 ${bossShield} 盾：集中攻击或用五行克制破盾${unmetBondClause}！`
+          : `镇守「${bossName}」已重凝 ${bossShield} 盾：集中攻击或用五行克制再次击破护盾！`,
       highlightAction: null,
     };
   }

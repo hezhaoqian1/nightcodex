@@ -374,17 +374,23 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   // ZERO post-resume LongTasks starting at >= resumeFloor can ever exceed 50% overlap and get erased.
   const MAX_POST_RESUME_RAF_DRAIN_MS = 24;
 
-  const getActivePerfPauseEnd = () => {
+  const getActivePerfPauseEnd = (includeLiveDrain = false) => {
     if (activePerfPauseStart === null) {
       return null;
     }
     if (pauseDepth === 0 && activePerfResumeTs !== null) {
+      if (includeLiveDrain) {
+        const drainCap = activePerfResumeTs + MAX_POST_RESUME_RAF_DRAIN_MS;
+        const now = performance.now();
+        const liveDrainEnd = Number.isFinite(now) ? Math.min(now, drainCap) : activePerfResumeTs;
+        return Math.max(activePerfPauseStart, activePerfResumeTs, liveDrainEnd);
+      }
       return Math.max(activePerfPauseStart, activePerfResumeTs);
     }
     return Math.max(activePerfPauseStart, performance.now());
   };
 
-  const collectPauseIntervals = () => {
+  const collectPauseIntervals = (includeLiveDrain = false) => {
     const out = [];
     for (let i = 0; i < perfPauseWindows.length; i += 1) {
       const w = perfPauseWindows[i];
@@ -392,7 +398,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         out.push([w.startTs, w.endTs]);
       }
     }
-    const activeEnd = getActivePerfPauseEnd();
+    const activeEnd = getActivePerfPauseEnd(includeLiveDrain);
     if (
       activePerfPauseStart !== null &&
       activeEnd !== null &&
@@ -405,11 +411,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     return out;
   };
 
-  const sumMergedPauseOverlapMs = (startMs, endMs) => {
+  const sumMergedPauseOverlapMs = (startMs, endMs, includeLiveDrain = false) => {
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !(endMs > startMs)) {
       return 0;
     }
-    const intervals = collectPauseIntervals();
+    const intervals = collectPauseIntervals(includeLiveDrain);
     const clamped = [];
     for (let i = 0; i < intervals.length; i += 1) {
       const pair = intervals[i];
@@ -445,12 +451,12 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     return total;
   };
 
-  const isInPerfPauseWindow = (startMs, durationMs) => {
+  const isInPerfPauseWindow = (startMs, durationMs, includeLiveDrain = false) => {
     if (!Number.isFinite(startMs) || !Number.isFinite(durationMs) || durationMs < 0) {
       return false;
     }
     if (durationMs === 0) {
-      const intervals = collectPauseIntervals();
+      const intervals = collectPauseIntervals(includeLiveDrain);
       for (let i = 0; i < intervals.length; i += 1) {
         if (startMs >= intervals[i][0] && startMs < intervals[i][1]) {
           return true;
@@ -458,7 +464,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       }
       return false;
     }
-    return sumMergedPauseOverlapMs(startMs, startMs + durationMs) > durationMs * 0.5;
+    return (
+      sumMergedPauseOverlapMs(startMs, startMs + durationMs, includeLiveDrain) > durationMs * 0.5
+    );
   };
 
   const elapsedUnpausedMs = (startTs, endTs) => {
@@ -669,6 +677,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let longTaskSupported = false;
   let gameplayReadyTs = null;
   let perfResetTs = 0;
+  // Intentional anti-masking contract (Audit a7ef3e7f #4 [P1]): any LongTask extending past
+  // gameplayReadyTs (rawStart + rawDur > gameplayReadyTs) stalls live post-ready gameplay and
+  // MUST classify as gameplay consistently in both PerformanceObserver and summarizeLongTasks.
+  const isGameplayLongTask = (rawStart, rawDur) =>
+    gameplayReadyTs !== null &&
+    Number.isFinite(rawStart) &&
+    Number.isFinite(rawDur) &&
+    rawStart + rawDur > gameplayReadyTs;
   try {
     if (typeof PerformanceObserver !== 'undefined') {
       const obs = new PerformanceObserver((list) => {
@@ -679,9 +695,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             continue;
           }
           const isGameplayCandidate =
-            gameplayReadyTs !== null &&
-            entry.startTime + entry.duration > gameplayReadyTs &&
-            !isInPerfPauseWindow(entry.startTime, entry.duration);
+            isGameplayLongTask(entry.startTime, entry.duration) &&
+            !isInPerfPauseWindow(entry.startTime, entry.duration, true);
           let attr = null;
           if (isGameplayCandidate && attributedGameplayLongTasks < MAX_ATTRIBUTED_LONG_TASKS) {
             attr = readZeroReflowAttribution(
@@ -1204,12 +1219,12 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const t = longTasks[i];
       const rawStart = typeof t.rawStartTime === 'number' ? t.rawStartTime : t.startTime;
       const rawDur = typeof t.rawDuration === 'number' ? t.rawDuration : t.duration;
-      if (isInPerfPauseWindow(rawStart, rawDur)) {
+      if (isInPerfPauseWindow(rawStart, rawDur, true)) {
         continue;
       }
       totalCount += 1;
       if (t.duration > maxDurationMs) maxDurationMs = t.duration;
-      const isGameplay = gameplayReadyTs !== null && rawStart + rawDur > gameplayReadyTs;
+      const isGameplay = isGameplayLongTask(rawStart, rawDur);
       if (isGameplay) {
         gameplayCount += 1;
         gameplayTotalMs += t.duration;

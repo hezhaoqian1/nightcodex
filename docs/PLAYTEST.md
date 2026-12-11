@@ -1,7 +1,7 @@
 # 夜谱（Nightcodex）自动试玩、性能基线与真人体验报告
 
 > **主基准单 SHA（完整 10 种子 + GPU + 26 截图档）**：`01ffb9d`（基于 `github/main @ f687beb` Batch 4G+4H + `dev-qa` R16-B `de16ad2`，工作区干净非 `-dirty`）  
-> **最新主干跟进校验**：`github/main @ 5ff04ee9`（Mega-Batch 6A+6B，含完整 14 文件 `dev-perf` 性能栈 + `@mon-boss 7654edff` 首领横幅修复 + `dev-qa 03fdf713` R20-AuditFix）与 `7d9e1fb0`（10/10 屏视觉验收）+ `dev-qa` `R21-AuditFix`  
+> **最新主干跟进校验**：`github/main @ 50222154`（Batch 6J，合入 `@mon-boss dbddfd13` 闭环 `[QA-Sim-NonFirstBossUid]` + `dev-qa 599ce020` R21-AuditFix）、`5e97676c`（2F 引雾灯运行态接线据点通宵全绿 `68s` 新纪录）、`5ff04ee9`（完整 14 文件 `dev-perf` 性能栈）与 `7d9e1fb0`（10/10 屏视觉验收）+ `dev-qa` `R22-AuditFix`  
 > **测试环境**：`Chrome/158.0.8127.108` · `viewport=1280×720@1x` · 固定端口 `16788` · 内容包 **`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `150` 遭遇**（默认 11 模式全开）  
 > **口径隔离声明**：下表严格区分 **Clean 60Hz（`software-60hz`, `shots=OFF`）**、**Hardware GPU（`--gpu`, `hardware-gpu`）** 与 **视觉采样（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`）**，绝不跨口径混比。
 
@@ -9,13 +9,13 @@
 
 ## 1. 全仓质量门禁与自动化回归状态
 
-| 门禁项 | 实测命令 | 最新结果（`main @ 97892f86` + `R21-AuditFix`） |
+| 门禁项 | 实测命令 | 最新结果（`main @ 50222154` + `R22-AuditFix`） |
 |---|---|---|
 | TypeScript 静态检查 | `npx tsc --noEmit` | **EXIT 0**（0 报错） |
 | 生产构建 | `npm run build`（`vite build`） | **PASS**（`vite build` 0 告警，无环业务分包） |
 | 引擎 ↔ 模拟器锁步 | `npm run parity -- --strict` | **EXIT 0**（`493/493 PASS 16600d11f8f4c962` + `7/7 ZERO-DIFF 253a4a01b3122e4e`） |
-| 全量单测套件 | `npx vitest run --maxWorkers=1 --exclude tests/balance-sim.test.ts` + `d89e75dd` 零差异全量基线 `balance-sim 66/66` | **全绿 PASS**（`main @ 5ff04ee9` 已达 `485/485` 文件 `5,653/5,653 PASS`，合入 `97892f86` + `R21-AuditFix` 单 worker 全量实测以提交门禁为准） |
-| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`16/16` 文件 `187/187 PASS`**（含 `closed-bugs-r18-batch4k-parity.test.ts` 13 项跨层/防篡改/据点 F5/DOM 探针守护，`playtest-bot-integrity.test.ts` 56 项含探索弹窗优先级对齐，`audit-r11` Test #17–#21 命令/PNG/归因/多段与单段峰值/多 seed 宏均值守护） |
+| 全量单测套件 | `npx vitest run --maxWorkers=1`（含 `tests/balance-sim.test.ts`） | **全绿 PASS**（`main @ 50222154` 已达 `501/501` 文件 `5,875/5,875 PASS`，`R22-AuditFix` 单 worker 全量实测以提交门禁为准） |
+| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`16/16` 文件 `188/188 PASS`**（含 `closed-bugs-r18-batch4k-parity.test.ts` 13 项含真实 `mountHud`+`step()` 三层闭环守护，`playtest-bot-integrity.test.ts` 56 项，`audit-r11` Test #17–#22 命令/PNG/归因/多段与单段峰值/多 seed 宏均值/追击泄漏与排空窗守护） |
 | Node v26 原生入口 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --help` | **EXIT 0**（零类型擦除报错） |
 
 ---
@@ -52,6 +52,7 @@
   - **`main @ 5ff04ee9`（Mega-Batch 6A+6B，含完整 14 文件 `dev-perf` 性能栈 + `@mon-boss 7654edff` + `dev-qa 03fdf713`）**：
     - `--campaign --floors=5`：**`PASS (EXIT=0)` 刷新历史最佳** — Run 1 `1F gameover`（`6s`）`>33ms=2 / >50ms=0 (max=50.0ms) / 0 LT`；Run 2 **5F 通关**（`650` 步、`20/21` 战、`11/17` 结契、`21` 遗物 `6` 共鸣、`70s`）**`p95=16.8ms / p99=16.8ms / max=33.4ms / >33ms=4 / >50ms=0 / 0 LT / 0 报错 / 0 失步`**（`>33ms` 较 `ba8cce10` 的 `15` 降 **73%**）；
     - `seed=256 --floors=5`：全局 `>33ms` 从 `80f5db02` 的 `16` 帧暴降至 **`5` 帧（-69%）**，3F→4F `F4 step=217` **LongTask 首次清零（`0 LT @ F4`）**，仅留 `1` 帧贴线 `50.1ms` 慢帧；同时 R19-A 归因于 5F 败北结算页新捕获 `1` 次 `52ms` LongTask（`[52ms @ F5 step=497 screen=settlement key=KeyJ+66.2ms]`）。
+  - **`main @ 5e97676c`（含 `5b591e4e` 2F 残碑引雾灯运行态接线 + `f6720056` + `f3de15d2`）**：`--campaign --floors=5` **`PASS (EXIT=0)` 再刷历史最佳** — Run 1 `p99=16.8 / max=33.4ms / >33ms=1 / 0 LT`；Run 2 满 5F 通关 **`68s / p99=16.8ms / max=33.4ms / >33ms=4 / >50ms=0 / 0 LT / 0 报错 / 0 失步`**。
   - **`main @ 7d9e1fb0`（视觉专项复核，独立只读看图子代理 10 屏逐屏验收）**：**`10/10 PASS`** — 正式结单 `[QA-Visual-F5BossBanner][P2]`（3F/5F 首领 Turn-1 横幅 `alpha=0`，遮挡比例 `0%`），并验收通过 `R69-B6A` 首领血/盾条与 1F/2F/三大弹窗画面。
 
 ---
@@ -102,16 +103,17 @@
 
 | 编号 | 级别 | 责任组 | 现象与实测证据 | 精确复现命令 |
 |---|---|---|---|---|
-| **`[QA-Sim-NonFirstBossUid]`** | **P1** | `@mon-core` `@mon-boss` | 在最新 `main @ 80f5db02/97892f86` 中，`src/sim/battle/combat.ts:isBossTargetEnemy` 仍只认首格非空敌人，完全忽略 `battle.bossState?.bossUid`（而 `src/ui/liveAdapter.ts:isBossEnemy` 与 `tools/playtest/strategy.ts:isBossTargetEnemy` 均优先匹配 `bossUid`），导致非首格 Boss 场景下 `sim` 与 UI/Bot 结契判定双反向反转。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=42 --floors=5 --stop-after-floors=3 --port=16788` |
+| **`[QA-Perf-d89e75dd-DeferredBootWarmup]`（`@mon-core` `4a926eda` 切片修复中）** | **P1** | `@mon-perf` `@mon-core` | `5ff04ee9` 与 `97892f86` 同窗 A/B `6/6` 必现：`ExploreScene.ts` `sliceBootPrewarm` 将 `runGpuWarmupStage` 从 `create()` 移入游玩后 `t=525–682ms`（`F1 step=0/1`）及中段 F5 重载后（`S2/F1`），单帧同步耗时 **`70–82ms` LongTask（`66.6–83.3ms` 掉帧）**；建议将重阶段继续切分至 `<12ms/帧`。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=42 --floors=5 --stop-after-floors=2 --verify-determinism --port=16788` |
 | **`[QA-Perf-seed256-F3F4]`（3F→4F LT 已于 `5ff04ee9` 清零，仅余 0.1ms 慢帧）** | **P2** | `@mon-core` `@mon-perf` | `@mon-core` 已于 `03c380a3` 落地 `scheduleDeferredFloorPrewarm()` 且 `5ff04ee9` 已合入完整 14 文件 `dev-perf` 性能栈；实机复测 `seed=256` 全局 `>33ms` 由 `16` 降至 `5`、**`F4 step=217` LongTask 已清零（`0 LT @ F4`）**，仅贴线留 `1` 帧 `50.1ms` 慢帧（`[50.1ms @ F4 step=217 screen=explore key=Enter+7.1ms]`，较此前 `66.6ms + 50–66ms LT` 大幅压低）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=256 --floors=5 --stop-after-floors=3 --port=16788` |
 | **`[QA-Perf-SettlementMount-52ms]`** | **P2** | `@mon-perf` `@mon-ui` | 在 `5ff04ee9` `seed=256` 5F 败北触发结算浮层挂载时捕获 `1` 次 `52ms` LongTask（`[52ms @ F5 step=497 screen=settlement key=KeyJ+66.2ms]`；此前 `80f5db02` `--campaign` Run 1 亦在 `screen=settlement` 贴线踩到 `50.1ms`），建议微压结算页首帧 DOM/徽章挂载 3–5ms。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=256 --floors=5 --port=16788` |
 | **`[QA-Perf-GPU-ColdBattle]`** | **P2** | `@mon-perf` `@mon-art` | `--gpu` 60Hz 模式下 `gameplayLongTasks = 0`、`p99=17.1ms`，但全局出现 **`6` 帧 `>50ms`**：含冷入战 `3` 帧（第 1 战 `seal_ink` `166.9ms` ×`2`、第 3 战 `echo_eave` `150.3ms` ×`1`）以及非入战阶段 `3` 帧 `>50ms`（第 4–23 战稳态入战 `<= 33.4ms`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --gpu --seed=42 --floors=5 --port=16788` |
 | **`[QA-Balance-F1-SealSlip]`** | **FYI** | `@mon-balance` `@mon-content` | `M4` 10 种子中全部 `2/2` 例 1F 阵亡（`seed=512` 6t、`seed=4096` 13t）均倒在第 3 战 0 遗物时的 1F 精英 `echo_knell + seal_slip`（紧随 `dev-balance f2e691f` P0-1 加强印记族普攻之后），供持续观察 1F 精英锐度。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seeds=512,4096 --floors=5 --port=16788` |
 
 > **近期已闭环并加挂守护测试的问题单**：
+> - ✅ **`[QA-Sim-NonFirstBossUid][P1]`**（非首格 `bossState.bossUid` 模拟器结契判定反转）：已由 `@mon-boss @ dbddfd13`（R15 Commit 13）在 `src/sim/battle/combat.ts:isBossTargetEnemy` 全部 5 处调用点透传 `bossState?.bossUid` 并合入 `main @ 50222154`；我方已将 `tests/regression/closed-bugs-r18-batch4k-parity.test.ts` 升级为真 3 层 `step()` 闭环守护（正反双向零 `action_ignored` / 准确 `pact_condition_not_met`）。
 > - ✅ **`[QA-Visual-F5BossBanner][P2]`**（3F/5F 首领横幅遮挡）：已由 `@mon-boss @ 7654edff` 修复并合入 `main @ 7d9e1fb0`，独立只读看图子代理实屏复核 3F/5F 三场首领战全部 Turn-1 `alpha=0`、遮挡比例 **`0%`**，正式结单。
 > - ✅ **`[QA-Perf-d59485da-F5][P1]`**（5F 掉帧长任务回归）：经单提交实机二分锁定 `d59485da`，已由 `@mon-core [R89-1]` + `@mon-ui 3c5804ba` 闭环，并于 `ba8cce10` 与 `5ff04ee9` 实测 `--campaign` 双双 `>50ms=0 / 0 LT` 全绿通过。
-> - ✅ **`[QA-R13-NitE][P2]`**（稀疏敌阵与空 UID 首领判定）：`src/ui/liveAdapter.ts`（`isBossEnemy`/`isSameEnemy`）、`src/sim/battle/combat.ts`（`resolveIsBossTargetEnemy` 空 UID 加固）与 `tools/playtest/strategy.ts` 已在首格 Boss 与稀疏空槽场景达成三层对齐（由 `tests/regression/closed-bugs-r18-batch4k-parity.test.ts` 守护）；非首格 `bossState.bossUid` 现已达成 `liveAdapter ↔ strategy` 两层对齐，剩余模拟器层缺口已独立开单 **`[QA-Sim-NonFirstBossUid][P1]`** 交由 `@mon-core` / `@mon-boss`。
+> - ✅ **`[QA-R13-NitE][P2]`**（稀疏敌阵与空 UID / 非首格 `bossUid` 首领判定）：`src/ui/liveAdapter.ts`（`isBossEnemy`/`isSameEnemy`）、`src/sim/battle/combat.ts`（`resolveIsBossTargetEnemy` 空 UID 加固 + `dbddfd13` `bossUid` 透传）与 `tools/playtest/strategy.ts` 已达成完整三层对齐（由 `tests/regression/closed-bugs-r18-batch4k-parity.test.ts` 真 `step()` 守护）。
 
 ---
 
@@ -125,7 +127,7 @@
   2. **20 件遗物满共鸣时底栏右侧共鸣条被裁切**：5+ 组极鸣徽章横向溢出时第 5 枚 `刻印 4件·极...` 紧贴右缘截断，虽可横向滚动但静态一眼不容易察觉还能滚。
 - **看不懂 / 易误导的地方**：
   1. **双敌战主战/替补克制徽章与后排五行歧义（历史 `01ffb9d` 现象，后续主干 `eda2f0f9` 已实屏验证修复）**：在历史截图 `campaign-run2-boss-battle-f5.png` 中后排迷你卡缺文字五行标注导致克制徽章看似反常；后续 `@mon-ui eda2f0f9` 已补上明确水系标注 `💧水 ▶ 前锋 8伤` 并移除误报 `克敌 ▲`。
-  2. **结契分解芯片 `▼ 契修 -N%`（标准态）/ `▼契-N%`（紧凑态）（`src/ui/hud.ts:5334-5340`）**：历史 `01ffb9d` 紧凑态单字简写（如 `▼契-13%` / `▼契-36%`）过短，实机标准态已展开为 `▼ 契修 -13%` / `▼ 契修 -36%`（紧凑态仍保留 `▼契-N%`），初见玩家悬停仍可查看具体遗物/词条结契修正明细。
+  2. **结契分解芯片 `▼ 契修 -N%`（标准态）/ `▼契-N%`（紧凑态）（见 `src/ui/hud.ts` `factorBonusChip` 渲染逻辑）**：历史 `01ffb9d` 紧凑态单字简写（如 `▼契-13%` / `▼契-36%`）过短，实机标准态已展开为 `▼ 契修 -13%` / `▼ 契修 -36%`（紧凑态仍保留 `▼契-N%`），初见玩家悬停仍可查看具体遗物/词条结契修正明细。
 
 ---
 
