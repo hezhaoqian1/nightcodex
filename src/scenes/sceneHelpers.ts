@@ -1388,6 +1388,7 @@ interface StripShieldBenchAllyRiskHint {
   readonly slotNumber: number;
   readonly name: string;
   readonly skillName: string;
+  readonly isAoe: boolean;
   readonly counteredByEnemyElement: ElementId | null;
 }
 
@@ -1529,7 +1530,9 @@ function resolveActiveStripShieldSkillsForUnit(
           slot.blockedReason.startsWith('冷却'));
       const castable =
         turnAdvance && blockedByCdOnly ? cdRem <= 1 : slot.castable !== false;
-      const isAoe = desc.includes('全阵') || desc.includes('全体') || desc.includes('各敌');
+      const isAoe =
+        !desc.includes('单体') &&
+        (desc.includes('全阵') || desc.includes('全体') || desc.includes('各敌'));
       const missesFrontPrimaryFoe = hasLivingBackFoe && !isAoe && slot.rowTarget === 'back';
       const skillName =
         typeof slot.name === 'string' && slot.name.trim().length > 0 ? slot.name : slot.id;
@@ -1557,6 +1560,7 @@ function findStripShieldBenchAllyWithRisk(
   boss: CreatureInstance,
   turnAdvance: boolean,
   content?: ContentPack,
+  preferAoe = false,
 ): StripShieldBenchAllyRiskHint | null {
   const members = state.party?.members;
   if (!Array.isArray(members) || members.length === 0) {
@@ -1565,6 +1569,8 @@ function findStripShieldBenchAllyWithRisk(
 
   const activeIndex = state.party?.activeIndex ?? -1;
   const skillById = buildSkillLookup(content);
+  let firstUncounteredFallback: StripShieldBenchAllyRiskHint | null = null;
+  let firstCounteredAoeFallback: StripShieldBenchAllyRiskHint | null = null;
   let firstCounteredFallback: StripShieldBenchAllyRiskHint | null = null;
 
   for (let idx = 0; idx < members.length; idx += 1) {
@@ -1590,9 +1596,15 @@ function findStripShieldBenchAllyWithRisk(
       content,
       state.relicSynergyMode,
     );
-    const readySkill = benchStripSkills.find(
-      (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
-    );
+    const readySkill =
+      (preferAoe
+        ? benchStripSkills.find(
+            (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
+          )
+        : undefined) ??
+      benchStripSkills.find(
+        (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
+      );
     if (readySkill === undefined) {
       continue;
     }
@@ -1603,17 +1615,27 @@ function findStripShieldBenchAllyWithRisk(
       slotNumber: idx + 1,
       name: displayName,
       skillName: readySkill.skillName,
+      isAoe: readySkill.isAoe,
       counteredByEnemyElement,
     };
     if (counteredByEnemyElement === null) {
-      return candidate;
+      if (!preferAoe || candidate.isAoe) {
+        return candidate;
+      }
+      if (firstUncounteredFallback === null) {
+        firstUncounteredFallback = candidate;
+      }
+      continue;
+    }
+    if (preferAoe && candidate.isAoe && firstCounteredAoeFallback === null) {
+      firstCounteredAoeFallback = candidate;
     }
     if (firstCounteredFallback === null) {
       firstCounteredFallback = candidate;
     }
   }
 
-  return firstCounteredFallback;
+  return firstUncounteredFallback ?? firstCounteredAoeFallback ?? firstCounteredFallback;
 }
 
 function evaluateBossBondConditionDirectly(
@@ -1809,6 +1831,41 @@ export function resolveBossBattleTacticalHint(
     bossSpecies?.bondCondition ?? rawStateBondCondition ?? { kind: 'shield_broken' as const };
   const bossPactRequiresShieldBreak = bossBondCondition.kind === 'shield_broken';
 
+  const bindingView = snapshot?.battle?.binding ?? null;
+  const targetingOtherFoeGlobal =
+    boss != null && bindingView !== null && bindingView.targetInstanceId !== boss.uid;
+  const needsMultiTabToBoss = (() => {
+    if (!targetingOtherFoeGlobal || boss == null || bindingView === null) {
+      return false;
+    }
+    const livingEnemies: CreatureInstance[] = [];
+    for (const enemy of enemies) {
+      if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
+        livingEnemies.push(enemy);
+      }
+    }
+    const bossLivingPos = livingEnemies.findIndex((e) => e.uid === boss.uid);
+    const targetLivingPos = livingEnemies.findIndex(
+      (e) => e.uid === bindingView.targetInstanceId,
+    );
+    if (bossLivingPos >= 0 && targetLivingPos >= 0 && bossLivingPos !== targetLivingPos) {
+      const tabsToBoss =
+        (bossLivingPos - targetLivingPos + livingEnemies.length) % livingEnemies.length;
+      return tabsToBoss > 1;
+    }
+    const livingAddsCount = livingEnemies.reduce(
+      (count, enemy) => (enemy.uid !== boss.uid ? count + 1 : count),
+      0,
+    );
+    return livingAddsCount >= 2;
+  })();
+  const formatBenchStripRetargetClause = (benchStrip: StripShieldBenchAllyRiskHint): string => {
+    if (!targetingOtherFoeGlobal || benchStrip.isAoe) {
+      return '';
+    }
+    return needsMultiTabToBoss ? '后点击镇守或连按 [Tab] 切回镇守，' : '后按 [Tab] 切回镇守，';
+  };
+
   const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
   if (activeFainted) {
     const uncounteredLivingBenchIdx = members.findIndex(
@@ -1832,8 +1889,16 @@ export function resolveBossBattleTacticalHint(
       return null;
     }
     if (bossAlive && !bossShieldBroken && bossShield > 0) {
-      const stripBench = findStripShieldBenchAllyWithRisk(state, snapshot, boss, false, content);
+      const stripBench = findStripShieldBenchAllyWithRisk(
+        state,
+        snapshot,
+        boss,
+        false,
+        content,
+        targetingOtherFoeGlobal,
+      );
       if (stripBench !== null) {
+        const retargetClause = formatBenchStripRetargetClause(stripBench);
         const counterWarn =
           stripBench.counteredByEnemyElement !== null
             ? `（注意遭${ELEMENT_LABELS[stripBench.counteredByEnemyElement]}行克制，换入不耗回合但后续承伤较高）`
@@ -1841,7 +1906,7 @@ export function resolveBossBattleTacticalHint(
         return {
           mode: 'battle_attack',
           stepTag: '镇守换阵',
-          text: `当前主战已倒下：按 [${stripBench.slotNumber}] 切出「${stripBench.name}」施放「${stripBench.skillName}」破盾接战${counterWarn}！`,
+          text: `当前主战已倒下：按 [${stripBench.slotNumber}] 切出「${stripBench.name}」${retargetClause}施放「${stripBench.skillName}」破盾接战${counterWarn}！`,
           highlightAction: null,
         };
       }
@@ -1862,7 +1927,6 @@ export function resolveBossBattleTacticalHint(
       : undefined;
   const bossName =
     boss != null ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
-  const bindingView = snapshot?.battle?.binding ?? null;
 
   // Priority 0.5: Boss actively charging ultimate — interrupt takes highest tactical priority
   const bossCharge = state.battle.bossState?.charge ?? null;
@@ -2735,15 +2799,26 @@ export function resolveBossBattleTacticalHint(
         }
       }
       if (wantsShieldBreak && bossShield > 0) {
-        const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+        const benchStrip = findStripShieldBenchAllyWithRisk(
+          state,
+          snapshot,
+          boss,
+          true,
+          content,
+          targetingOtherFoe,
+        );
         if (benchStrip !== null) {
           const benchStripHeadline = bossCharge.pierceShield
             ? `穿盾绝技（无视护盾，余盾 ${bossShield}）`
             : `绝技（余盾 ${bossShield}）`;
+          const retargetClause = formatBenchStripRetargetClause(benchStrip);
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${benchStripHeadline}！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            text:
+              retargetClause.length > 0
+                ? `「${bossName}」正蓄力${benchStripHeadline}！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}下回合施放「${benchStrip.skillName}」优先破盾打断！`
+                : `「${bossName}」正蓄力${benchStripHeadline}！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
             highlightAction: null,
           };
         }
@@ -3168,24 +3243,47 @@ export function resolveBossBattleTacticalHint(
       };
     }
 
-    const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+    const benchStrip = findStripShieldBenchAllyWithRisk(
+      state,
+      snapshot,
+      boss,
+      true,
+      content,
+      targetingOtherFoe,
+    );
     if (benchStrip !== null) {
+      const retargetClause = formatBenchStripRetargetClause(benchStrip);
+      const leadBossTabClause = needsMultiTabToBoss
+        ? '先点击镇守或连按 [Tab] 切回镇守'
+        : '先按 [Tab] 切回镇守';
+      const benchUnmetTail =
+        retargetClause.length > 0 && unmetNonShieldBondLabel !== null
+          ? `若欲结契：${unmetNonShieldBondLabel}${
+              bossPhaseLockedForPact && !unmetNonShieldBondLabel.includes('终阶')
+                ? '并压入终阶'
+                : ''
+            }`
+          : unmetNonShieldGuidance !== null
+            ? `若欲结契，请${unmetNonShieldGuidance}`
+            : '';
       return {
         mode: 'battle_attack',
         stepTag: '镇守破盾',
         text: !hasPactAttemptsRemaining
-          ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，集中攻破！`
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾，集中攻破！`
           : bossPactRequiresShieldBreak
             ? bossPhaseLockLabel !== null
-              ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾；${bossPhaseLockLabel}后方可结契！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
             : unmetNonShieldGuidance !== null
-              ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；若欲结契，请${unmetNonShieldGuidance}！`
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾；${benchUnmetTail}！`
               : metRealNonShieldBond
                 ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
                 : metRealNonShieldBondOffTarget
-                  ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，先按 [Tab] 切回镇守即可按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
-                  : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集中攻破！`,
+                  ? benchStrip.isAoe
+                    ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，${leadBossTabClause}即可按 [P] 尝试结契，或直接按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
+                    : `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，${leadBossTabClause}，即可按 [P] 尝试结契，或再按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
+                  : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集中攻破！`,
         highlightAction: null,
       };
     }
@@ -3239,12 +3337,20 @@ export function resolveBossBattleTacticalHint(
     bindingView.conditionMet === true &&
     hasPactAttemptsRemaining
   ) {
+    const isFinalFloor =
+      typeof state.floor === 'number' &&
+      Number.isFinite(state.floor) &&
+      typeof state.maxFloors === 'number' &&
+      Number.isFinite(state.maxFloors) &&
+      state.maxFloors > 0 &&
+      state.floor >= state.maxFloors;
+    const victoryTail = isFinalFloor ? '破晓告捷' : '解锁石阶';
     return {
       mode: 'battle_pact',
       stepTag: '破盾契机',
       text: bossPactRequiresShieldBreak
-        ? `「${bossName}」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁碎盾击溃解锁石阶！`
-        : `「${bossName}」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁碎盾击溃解锁石阶！`,
+        ? `「${bossName}」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁碎盾击溃${victoryTail}！`
+        : `「${bossName}」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁碎盾击溃${victoryTail}！`,
       highlightAction: bindingView.chancePct >= 40 ? 'pact' : null,
     };
   }
@@ -3360,15 +3466,33 @@ export function resolveBossBattleTacticalHint(
       };
     }
 
-    const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+    const benchStrip = findStripShieldBenchAllyWithRisk(
+      state,
+      snapshot,
+      boss,
+      true,
+      content,
+      targetingOtherFoe,
+    );
     if (benchStrip !== null) {
+      const retargetClause = formatBenchStripRetargetClause(benchStrip);
+      const benchUnmetBondClause =
+        retargetClause.length > 0 &&
+        unmetNonShieldBondLabel !== null &&
+        hasPactAttemptsRemaining
+          ? `；若欲结契：${unmetNonShieldBondLabel}${
+              bossPhaseLockedForPact && !unmetNonShieldBondLabel.includes('终阶')
+                ? '并压入终阶'
+                : ''
+            }`
+          : unmetBondClause;
       return {
         mode: 'battle_attack',
         stepTag: '镇守破盾',
         text:
-          unmetBondClause.length > 0
-            ? `镇守「${bossName}」已重凝 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾${unmetBondClause}！`
-            : `镇守「${bossName}」已重凝 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」再次破盾！`,
+          benchUnmetBondClause.length > 0
+            ? `镇守「${bossName}」已重凝 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」破盾${benchUnmetBondClause}！`
+            : `镇守「${bossName}」已重凝 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」${retargetClause}施放「${benchStrip.skillName}」再次破盾！`,
         highlightAction: null,
       };
     }
