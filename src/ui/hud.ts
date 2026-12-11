@@ -444,6 +444,7 @@ interface NormalizedHudRelicSynergyTag {
 
 interface NormalizedHudRelic {
   readonly id: string;
+  readonly rawId: string;
   readonly name: string;
   readonly category: RelicView['category'] | null;
   readonly upside: string;
@@ -775,6 +776,7 @@ function normalizeSafeRelics(rawRelics: unknown): readonly NormalizedHudRelic[] 
 
     out.push({
       id: safeId,
+      rawId,
       name: safeName,
       category,
       upside,
@@ -3350,7 +3352,9 @@ export function mountHud(
     const skKeyHint =
       rawKeyHint.length > 0
         ? rawKeyHint
-        : (DEFAULT_SKILL_KEYS[inspectedSkillSlot] ?? String(inspectedSkillSlot + 1));
+        : inspectedSkillSlot >= 0 && inspectedSkillSlot < DEFAULT_SKILL_KEYS.length
+          ? DEFAULT_SKILL_KEYS[inspectedSkillSlot]!
+          : String(inspectedSkillSlot + 1);
     const rawName = readOwnHudString(sk, 'name');
     const skName = rawName.length > 0 ? rawName : '秘技';
     const rawRowTarget = getOwnHudProp(sk, 'rowTarget');
@@ -4101,8 +4105,12 @@ export function mountHud(
     relics: readonly (RelicView | NormalizedHudRelic)[] | undefined,
     dpr = getHiDpiRatio(),
     deferPopoverSync = false,
+    alreadyNormalized = false,
   ): void {
-    const safeRelics = normalizeSafeRelics(relics);
+    const safeRelics =
+      alreadyNormalized && Array.isArray(relics)
+        ? (relics as readonly NormalizedHudRelic[])
+        : normalizeSafeRelics(relics);
     currentRelics = safeRelics;
 
     if (pinnedRelicId !== null && !safeRelics.some((r) => r.id === pinnedRelicId)) {
@@ -4302,7 +4310,10 @@ export function mountHud(
       pinnedRelicId = relicId;
     }
     syncRelicPopover();
-    handlers?.onSelectRelic?.(relicId);
+    const rawRelicId = currentRelics.find((r) => r.id === relicId)?.rawId ?? '';
+    if (rawRelicId.length > 0) {
+      handlers?.onSelectRelic?.(rawRelicId);
+    }
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
@@ -4702,7 +4713,11 @@ export function mountHud(
         if (skRowTarget === 'back' || skName.endsWith('·后')) {
           const rawHint = readOwnHudString(rawSk, 'keyHint');
           const hint =
-            rawHint.length > 0 ? rawHint : (DEFAULT_SKILL_KEYS[i] ?? String(i + 1));
+            rawHint.length > 0
+              ? rawHint
+              : i >= 0 && i < DEFAULT_SKILL_KEYS.length
+                ? DEFAULT_SKILL_KEYS[i]!
+                : String(i + 1);
           const keyToken = `[${hint}]`;
           if (
             backSnipeKeysLabel !== keyToken &&
@@ -4799,12 +4814,11 @@ export function mountHud(
     const safeBattleTurn = safeBoundedHudInt(getOwnHudProp(battleRec, 'turn'), 1, 9999, 1);
     const rawBattleEnrage = getOwnHudProp(battleRec, 'enemyEnrageStacks');
     const rawBindingEnrage = getOwnHudProp(bindingRec, 'enrageStacks');
-    const enrageStacks = safeBoundedHudInt(
-      rawBattleEnrage !== undefined ? rawBattleEnrage : rawBindingEnrage,
-      0,
-      MAX_HUD_PCT,
-      0,
-    );
+    const enrageSource =
+      typeof rawBattleEnrage === 'number' && Number.isFinite(rawBattleEnrage)
+        ? rawBattleEnrage
+        : rawBindingEnrage;
+    const enrageStacks = safeBoundedHudInt(enrageSource, 0, MAX_HUD_PCT, 0);
     const chance = safeBoundedHudInt(getOwnHudProp(bindingRec, 'chancePct'), 0, 100, 0);
     const rawAttemptsRem = getOwnHudProp(bindingRec, 'attemptsRemaining');
     const rawMaxAttempts = getOwnHudProp(bindingRec, 'maxAttempts');
@@ -5172,7 +5186,10 @@ export function mountHud(
             ? activeSkillsList[i]
             : undefined;
         const sk = isPlainHudRecord(rawSk) ? rawSk : undefined;
-        const fallback = hasExplicitSkills ? undefined : DEFAULT_SKILL_FALLBACKS[i];
+        const fallback =
+          !hasExplicitSkills && i >= 0 && i < DEFAULT_SKILL_FALLBACKS.length
+            ? DEFAULT_SKILL_FALLBACKS[i]
+            : undefined;
         if (!sk && !fallback) {
           if (lastSkillSlotKeys[i] !== 'hidden') {
             lastSkillSlotKeys[i] = 'hidden';
@@ -5199,7 +5216,8 @@ export function mountHud(
         const keyLabel =
           rawKeyHint.length > 0
             ? rawKeyHint
-            : (fallback?.key ?? DEFAULT_SKILL_KEYS[i] ?? String(i + 1));
+            : (fallback?.key ??
+              (i >= 0 && i < DEFAULT_SKILL_KEYS.length ? DEFAULT_SKILL_KEYS[i]! : String(i + 1)));
         const nameLabel = rawName.length > 0 ? rawName : (fallback?.name ?? '秘技');
         const skId = sk !== undefined ? readOwnHudString(sk, 'id') : '';
         const skillEl = skId.length > 0 ? SKILL_ELEMENT_BY_ID.get(skId) : undefined;
@@ -5388,10 +5406,7 @@ export function mountHud(
       const isEliteTrial = getOwnHudProp(battleRec, 'isEliteTrial') === true;
       const canFlee = getOwnHudProp(battleRec, 'canFlee') !== false && !isBossBattle && !isEliteTrial;
       const rawFleeDelta = getOwnHudProp(battleRec, 'fleeHostilityDelta');
-      const fleeDelta =
-        rawFleeDelta === undefined
-          ? 10
-          : safeBoundedHudInt(rawFleeDelta, 0, MAX_HUD_HOSTILITY, 0);
+      const fleeDelta = safeBoundedHudInt(rawFleeDelta, 0, MAX_HUD_HOSTILITY, 10);
       const nextFleeBtnKey = `${canFlee ? 1 : 0}${HUD_SIG_FIELD}${showTargetCycle ? 1 : 0}${HUD_SIG_FIELD}${fleeDelta}${HUD_SIG_FIELD}${isEliteTrial ? 1 : 0}${HUD_SIG_FIELD}${isBossBattle ? 1 : 0}`;
       if (lastFleeBtnKey !== nextFleeBtnKey) {
         lastFleeBtnKey = nextFleeBtnKey;
@@ -5423,10 +5438,7 @@ export function mountHud(
       }
     } else if (getOwnHudProp(battleRec, 'canFlee') !== undefined) {
       const rawFleeDelta = getOwnHudProp(battleRec, 'fleeHostilityDelta');
-      const fleeDelta =
-        rawFleeDelta === undefined
-          ? 10
-          : safeBoundedHudInt(rawFleeDelta, 0, MAX_HUD_HOSTILITY, 0);
+      const fleeDelta = safeBoundedHudInt(rawFleeDelta, 0, MAX_HUD_HOSTILITY, 10);
       const isBossBattle = getOwnHudProp(battleRec, 'isBoss') === true;
       const isEliteTrial = getOwnHudProp(battleRec, 'isEliteTrial') === true;
       const canFleeNonInteractive =
@@ -5506,7 +5518,9 @@ export function mountHud(
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.skillSlot ?? '', 10);
-    return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+    return Number.isInteger(parsed) && parsed >= 0 && parsed < skillSlotRefs.length
+      ? parsed
+      : null;
   };
 
   const onSkillPointerOver = (event: MouseEvent): void => {
@@ -5821,7 +5835,7 @@ export function mountHud(
       lastRenderedDpr = dpr;
       syncStaticDprIcons();
       if (hasRenderedRelics && currentRelics.length > 0) {
-        renderRelics(currentRelics, dpr);
+        renderRelics(currentRelics, dpr, false, true);
       }
       if (hasRenderedParty) {
         syncPartySlots(lastPartyUnits, dpr);

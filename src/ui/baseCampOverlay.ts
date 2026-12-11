@@ -94,8 +94,8 @@ const MAX_STARTING_RELIC_SCAN = 64;
 const MAX_DIFFICULTY_SCAN = 32;
 const MAX_BASE_CAMP_STARTERS_SCAN = 256;
 const MAX_BASE_CAMP_SELECTED_STARTERS_SCAN = 16;
-const MAX_BASE_CAMP_HARVEST_BEASTS_SCAN = 64;
-const MAX_BASE_CAMP_UNLOCK_NOTICES_SCAN = 32;
+const MAX_BASE_CAMP_HARVEST_BEASTS_SCAN = 2048;
+const MAX_BASE_CAMP_UNLOCK_NOTICES_SCAN = 2048;
 const MAX_DIFFICULTY_MASTERY_COUNT = 999_999;
 const MAX_DIFFICULTY_MASTERY_WIN_RATE_BP = 10_000;
 const MAX_DIFFICULTY_MASTERY_FLOOR = 99;
@@ -180,13 +180,18 @@ export function resolveVisibleSelectedStarterIds(
     return [];
   }
   const liveIds = new Set<string>();
-  for (let i = 0; i < liveStarters.length; i += 1) {
-    const s = liveStarters[i];
+  const starterScanLimit = Math.min(liveStarters.length, MAX_BASE_CAMP_STARTERS_SCAN);
+  for (let i = 0; i < starterScanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(liveStarters, i)) {
+      continue;
+    }
+    const s: unknown = liveStarters[i];
     if (
       isRecord(s) &&
-      s.state !== 'locked' &&
+      Object.prototype.hasOwnProperty.call(s, 'speciesId') &&
       typeof s.speciesId === 'string' &&
-      s.speciesId.length > 0
+      s.speciesId.length > 0 &&
+      readOwnStarterState(s) !== 'locked'
     ) {
       liveIds.add(s.speciesId);
     }
@@ -567,9 +572,10 @@ function resolveBaseCampOnboardingGuideWithData(
           ? `下局切 [${mossIdx + 1}] 苔蚀兽叠虚弱再按 [P] 结契`
           : '下局先叠虚弱再按 [P] 结契';
     const codexBoundCount = safeInt(view.codexBoundCount, 0);
-    const safeLastRun = normalizeLastRun(view.lastRun);
+    const safeLastRun = readOwnLastRun(view);
     const hasZeroNewlyBound =
       safeLastRun !== null &&
+      Object.prototype.hasOwnProperty.call(safeLastRun, 'newlyBoundBeasts') &&
       Array.isArray(safeLastRun.newlyBoundBeasts) &&
       safeHarvestBeasts(safeLastRun).length === 0;
     if (hasZeroNewlyBound) {
@@ -787,6 +793,14 @@ function resolveMaxPartySize(view: { readonly maxPartySize?: unknown }): number 
   );
 }
 
+function readOwnStarterState(starter: unknown): 'selected' | 'unlocked' | 'locked' {
+  if (!isRecord(starter) || !Object.prototype.hasOwnProperty.call(starter, 'state')) {
+    return 'locked';
+  }
+  const raw = starter.state;
+  return raw === 'selected' || raw === 'unlocked' || raw === 'locked' ? raw : 'locked';
+}
+
 function buildStarterLookupMap(
   starters: readonly BaseCampStarterOptionView[],
 ): Map<string, BaseCampStarterOptionView> {
@@ -794,7 +808,10 @@ function buildStarterLookupMap(
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
     const existing = map.get(s.speciesId);
-    if (existing !== undefined && (existing.state !== 'locked' || s.state === 'locked')) {
+    if (
+      existing !== undefined &&
+      (readOwnStarterState(existing) !== 'locked' || readOwnStarterState(s) === 'locked')
+    ) {
       continue;
     }
     map.set(s.speciesId, s);
@@ -821,6 +838,13 @@ function formatBonusPct(value: unknown): string {
 
 function normalizeLastRun(lastRun: unknown): BaseCampLastRunView | null {
   return isRecord(lastRun) ? (lastRun as unknown as BaseCampLastRunView) : null;
+}
+
+function readOwnLastRun(view: unknown): BaseCampLastRunView | null {
+  if (!isRecord(view) || !Object.prototype.hasOwnProperty.call(view, 'lastRun')) {
+    return null;
+  }
+  return normalizeLastRun(view.lastRun);
 }
 
 interface SafeStartersResult {
@@ -859,7 +883,7 @@ function resolveSafeStarters(view: unknown): SafeStartersResult {
       continue;
     }
     const s = raw as unknown as BaseCampStarterOptionView;
-    const rawState = Object.prototype.hasOwnProperty.call(raw, 'state') ? raw.state : undefined;
+    const rawState = readOwnStarterState(raw);
     const existingIdx = seenIndexBySpeciesId.get(s.speciesId);
     if (existingIdx === undefined) {
       seenIndexBySpeciesId.set(s.speciesId, out.length);
@@ -867,9 +891,7 @@ function resolveSafeStarters(view: unknown): SafeStartersResult {
     } else {
       hadDuplicates = true;
       const existing = out[existingIdx]!;
-      const existingState = Object.prototype.hasOwnProperty.call(existing, 'state')
-        ? existing.state
-        : undefined;
+      const existingState = readOwnStarterState(existing);
       if (existingState === 'locked' && rawState !== 'locked') {
         out[existingIdx] = s;
       }
@@ -896,7 +918,7 @@ function resolveEffectiveStarterCounts(
   let unlockedCount = 0;
   let lockedCount = 0;
   for (let i = 0; i < starters.length; i += 1) {
-    if (starters[i]!.state === 'locked') {
+    if (readOwnStarterState(starters[i]!) === 'locked') {
       lockedCount += 1;
     } else {
       unlockedCount += 1;
@@ -1298,7 +1320,7 @@ function computeRosterSignature(
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
     out +=
-      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${safeString(s.state)}` +
+      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${readOwnStarterState(s)}` +
       `${SIG_FIELD}${s.selectedSlotNumber ?? ''}${SIG_FIELD}${s.unlockedJustNow ? '1' : '0'}` +
       `${SIG_FIELD}${s.discovered ? '1' : '0'}${SIG_FIELD}${safeString(s.unlockConditionLabel)}` +
       `${SIG_FIELD}${safeString(s.unlockProgressLabel)}`;
@@ -3355,10 +3377,11 @@ export function mountBaseCampOverlay(
         : '点击替换末位后排';
 
     const filtered = starters.filter((starter) => {
-      if (availabilityFilter === 'unlocked' && starter.state === 'locked') {
+      const ownState = readOwnStarterState(starter);
+      if (availabilityFilter === 'unlocked' && ownState === 'locked') {
         return false;
       }
-      if (availabilityFilter === 'locked' && starter.state !== 'locked') {
+      if (availabilityFilter === 'locked' && ownState !== 'locked') {
         return false;
       }
       if (clanFilter !== 'all' && starter.clan !== clanFilter) {
@@ -3392,7 +3415,7 @@ export function mountBaseCampOverlay(
     const activeRosterEntries = new Set<CachedRosterCardEntry>();
 
     for (const starter of filtered) {
-      if (starter.state === 'locked') {
+      if (readOwnStarterState(starter) === 'locked') {
         const entry = getOrCreateLockedRosterCard(starter, dpr);
         activeRosterEntries.add(entry);
         const lockCond = safeString(starter.unlockConditionLabel);
@@ -3875,7 +3898,7 @@ export function mountBaseCampOverlay(
 
     // Render Harvest, First-Return Guide, Squad, Loadout (Difficulty & Starting Relic), and Roster
     const prevHarvestSig = lastHarvestSignature;
-    renderHarvest(view.lastRun, instantReveal);
+    renderHarvest(readOwnLastRun(view), instantReveal);
     const firstGuideChanged = syncFirstGuide(view, isPreview, starters, visibleSelectedIds);
     renderSquad(view, isPreview, starters, visibleSelectedIds);
     const loadoutRendered = renderLoadout(view, isPreview);

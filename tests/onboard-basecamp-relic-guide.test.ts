@@ -19,6 +19,7 @@ import { createDefaultMetaProgress, type MetaProgress } from '../src/save/storag
 import {
   mountBaseCampOverlay,
   resolveBaseCampOnboardingGuide,
+  resolveVisibleSelectedStarterIds,
 } from '../src/ui/baseCampOverlay';
 import {
   buildBaseCampView,
@@ -26,6 +27,7 @@ import {
   createPreviewBaseCampView,
   type BaseCampLastRunView,
   type BaseCampRelicOptionView,
+  type BaseCampStarterOptionView,
   type BaseCampView,
 } from '../src/ui/baseCampView';
 
@@ -2270,6 +2272,191 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
       ).toBe(0);
       expect(activeEnv.container.textContent).not.toContain('继承收获兽');
       expect(activeEnv.container.textContent).not.toContain('继承解锁');
+    } finally {
+      if (origProto0 === undefined) {
+        delete arrayProto[0];
+      } else {
+        Object.defineProperty(arrayProto, 0, origProto0);
+      }
+      ctrl.destroy();
+    }
+  });
+
+  it('[9f2edc4f P2-4 & P2-5] isolates prototype-inherited view.lastRun, aligns own starter.state across dedup & render, and bounds explicit starters arg in resolveVisibleSelectedStarterIds', () => {
+    activeEnv = installFakeDom();
+    const baseView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: createDefaultMetaProgress(CONTENT_PACK),
+    });
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    const arrayProto = Array.prototype as unknown as Record<number, unknown>;
+    const origProto0 = Object.getOwnPropertyDescriptor(arrayProto, 0);
+    try {
+      // 1. [P2-4a] view inherits lastRun from prototype -> renderHarvest & onboarding guide MUST ignore it
+      const protoLastRun = {
+        outcome: 'defeat' as const,
+        floorReached: 2,
+        maxFloor: 5,
+        turns: 20,
+        battlesWon: 3,
+        relicsCollected: 1,
+        pactsAttempted: 2,
+        pactsSucceeded: 1,
+        newlyBoundSpecies: ['原型偷渡兽'],
+        newlyBoundBeasts: [
+          { speciesId: 'seal_stele', name: '原型偷渡兽', clan: 'seal', element: 'earth' },
+        ],
+        unlockNotices: [
+          { id: 'proto_n1', kind: 'starting_relic', title: '原型偷渡解锁', detail: '不应出现' },
+        ],
+        codexBoundBefore: 3,
+        codexBoundAfter: 4,
+        codexTotalSpecies: baseView.codexTotalSpecies,
+        bonusPctBefore: 0.4,
+        bonusPctAfter: 0.5,
+      };
+      const viewWithInheritedLastRun = Object.assign(Object.create({ lastRun: protoLastRun }), {
+        ...baseView,
+      }) as Record<string, unknown>;
+      delete viewWithInheritedLastRun.lastRun;
+      ctrl.update(viewWithInheritedLastRun as unknown as BaseCampView, {
+        isPreview: false,
+        reducedMotion: true,
+      });
+      expect(activeEnv.container.textContent).not.toContain('原型偷渡兽');
+      expect(activeEnv.container.textContent).not.toContain('原型偷渡解锁');
+
+      // 2. [P2-4b] own lastRun with prototype-inherited newlyBoundBeasts must NOT trigger false hasZeroNewlyBound guide
+      const ownLastRunInheritedBeasts = Object.assign(
+        Object.create({
+          newlyBoundBeasts: [
+            { speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth' },
+          ],
+        }),
+        { outcome: 'defeat', floorReached: 1, maxFloor: 5 },
+      );
+      const guideWithInheritedBeasts = resolveBaseCampOnboardingGuide({
+        ...baseView,
+        runsAttempted: 1,
+        codexBoundCount: 0,
+        lastRun: ownLastRunInheritedBeasts as unknown as BaseCampView['lastRun'],
+      });
+      expect(guideWithInheritedBeasts ?? '').not.toContain('本局尚未结契新夜兽');
+
+      // 3. [P2-5a] Duplicate starter where first entry only inherits state='locked' on prototype and second is own unlocked -> MUST NOT be locked!
+      const realStarter = baseView.starters[0]!;
+      const protoLockedFirst = Object.assign(
+        Object.create({ state: 'locked' }),
+        {
+          ...realStarter,
+        },
+      ) as Record<string, unknown>;
+      delete protoLockedFirst.state;
+      const ownUnlockedSecond = {
+        ...realStarter,
+        state: 'unlocked' as const,
+      };
+      ctrl.update(
+        {
+          ...baseView,
+          starters: [
+            protoLockedFirst as unknown as BaseCampStarterOptionView,
+            ownUnlockedSecond,
+          ],
+          selectedStarterIds: [realStarter.speciesId],
+          unlockedCount: 1,
+          lockedCount: 0,
+          lastRun: null,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const filledSlots = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-slot--filled'),
+      );
+      expect(filledSlots.length).toBe(1);
+      expect(filledSlots[0]!.textContent).toContain(realStarter.name);
+
+      // 3b. [9f2edc4f R2 P2-3] Swapping prototype-inherited vs own state='unlocked' across two starters keeps
+      //     effective starterCounts identical ({ unlockedCount: 1, lockedCount: 1 }); computeRosterSignature MUST
+      //     use readOwnStarterState(s) rather than safeString(s.state) so the roster re-renders instead of stalling!
+      const secondStarter = baseView.starters[1]!;
+      const makeProtoUnlocked = (s: BaseCampStarterOptionView): BaseCampStarterOptionView => {
+        const obj = Object.assign(Object.create({ state: 'unlocked' }), { ...s }) as Record<
+          string,
+          unknown
+        >;
+        delete obj.state;
+        return obj as unknown as BaseCampStarterOptionView;
+      };
+      ctrl.update(
+        {
+          ...baseView,
+          starters: [
+            makeProtoUnlocked(realStarter),
+            { ...secondStarter, state: 'unlocked' },
+          ],
+          selectedStarterIds: [],
+          unlockedCount: 1,
+          lockedCount: 1,
+          lastRun: null,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const cardsFrame1 = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-starter-card'),
+      );
+      expect(cardsFrame1.length).toBe(2);
+      const realCardFrame1 = cardsFrame1.find((el) => el.textContent.includes(realStarter.name))!;
+      const secondCardFrame1 = cardsFrame1.find((el) => el.textContent.includes(secondStarter.name))!;
+      expect(realCardFrame1.classList.contains('nc-starter-card--locked')).toBe(true);
+      expect(secondCardFrame1.classList.contains('nc-starter-card--unlocked')).toBe(true);
+
+      // Frame 2: swap own vs prototype state — counts stay 1 unlocked / 1 locked, safeString(s.state) stays 'unlocked' for both!
+      ctrl.update(
+        {
+          ...baseView,
+          starters: [
+            { ...realStarter, state: 'unlocked' },
+            makeProtoUnlocked(secondStarter),
+          ],
+          selectedStarterIds: [],
+          unlockedCount: 1,
+          lockedCount: 1,
+          lastRun: null,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const cardsFrame2 = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-starter-card'),
+      );
+      expect(cardsFrame2.length).toBe(2);
+      const realCardFrame2 = cardsFrame2.find((el) => el.textContent.includes(realStarter.name))!;
+      const secondCardFrame2 = cardsFrame2.find((el) => el.textContent.includes(secondStarter.name))!;
+      expect(realCardFrame2.classList.contains('nc-starter-card--unlocked')).toBe(true);
+      expect(secondCardFrame2.classList.contains('nc-starter-card--locked')).toBe(true);
+
+      // 4. [P2-5b] Exported resolveVisibleSelectedStarterIds(view, explicitStarters) bounds 1e7 sparse array & blocks Array.prototype[0]
+      Object.defineProperty(arrayProto, 0, {
+        value: { ...realStarter, speciesId: 'proto0_starter', state: 'unlocked' },
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+      const sparseExplicit = new Array<BaseCampStarterOptionView>(1e7);
+      sparseExplicit[1] = ownUnlockedSecond;
+      const t0 = performance.now();
+      const visible = resolveVisibleSelectedStarterIds(
+        {
+          ...baseView,
+          selectedStarterIds: ['proto0_starter', realStarter.speciesId],
+        },
+        sparseExplicit,
+      );
+      expect(performance.now() - t0).toBeLessThan(200);
+      expect(visible).toEqual([realStarter.speciesId]);
     } finally {
       if (origProto0 === undefined) {
         delete arrayProto[0];
