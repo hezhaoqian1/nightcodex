@@ -3142,7 +3142,7 @@ export function mountHud(
   entranceSkipHintBtn.type = 'button';
   entranceSkipHintBtn.hidden = true;
   entranceSkipHintBtn.setAttribute('aria-label', '按 Space、Enter、Esc 或点击跳过遇敌入场动画');
-  entranceSkipHintBtn.title = '按 [Space] / [Enter] / [Esc] 或点击立刻跳过入场，再次按招式键也可立即出招';
+  entranceSkipHintBtn.title = '按 [Space] / [Enter] / [Esc] 或点击立刻跳过入场；直接按招式键可跳过并立即出招';
   root.appendChild(entranceSkipHintBtn);
 
   // =========================================================================
