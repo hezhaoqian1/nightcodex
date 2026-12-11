@@ -1,0 +1,1563 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const withAlphaProbe = vi.hoisted(() => ({
+  calls: 0,
+}));
+
+vi.mock('../src/render/palette', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/palette')>();
+  return {
+    ...actual,
+    withAlpha: (hex: string, alpha: number): string => {
+      withAlphaProbe.calls += 1;
+      return actual.withAlpha(hex, alpha);
+    },
+  };
+});
+
+import { AFFIXES } from '../src/data/affixes';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { SPRITE_NORMALIZED, createVisualRng, hashVisualSeed } from '../src/render/coords';
+import {
+  MAX_CREATURE_CACHE_ENTRIES,
+  classifyAffixVisualRole,
+  disposeCreatureCaches,
+  drawCreature,
+  getCreatureCacheStats,
+  type CreatureRenderSpec,
+} from '../src/render/creatures';
+import {
+  CLAN_COLORS,
+  ELEMENT_COLORS,
+  PALETTE,
+  hexToRgb,
+  type ClanId,
+} from '../src/render/palette';
+
+interface Matrix2D {
+  readonly a: number;
+  readonly b: number;
+  readonly c: number;
+  readonly d: number;
+  readonly e: number;
+  readonly f: number;
+}
+
+interface MockGradient {
+  readonly kind: 'linear' | 'radial';
+  readonly stops: Array<{ readonly offset: number; readonly color: string }>;
+  addColorStop(offset: number, color: string): void;
+}
+
+type PaintStyle = string | MockGradient;
+
+interface CapturedPaintEvent {
+  readonly kind: 'fill' | 'stroke';
+  readonly style: PaintStyle;
+  readonly lineWidth: number;
+  readonly lineCap: string;
+  readonly lineJoin: string;
+  readonly miterLimit: number;
+  readonly pathSignature: string;
+  readonly points: ReadonlyArray<readonly [number, number]>;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly miterMinX: number;
+  readonly miterMaxX: number;
+  readonly miterMinY: number;
+  readonly miterMaxY: number;
+}
+
+interface DetailedDrawCapture {
+  readonly events: readonly CapturedPaintEvent[];
+  readonly paintColors: readonly string[];
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly minStrokeX: number;
+  readonly maxStrokeX: number;
+  readonly minStrokeY: number;
+  readonly maxStrokeY: number;
+  readonly saveDepth: number;
+  readonly minSaveDepth: number;
+  readonly saveCalls: number;
+  readonly restoreCalls: number;
+  readonly unpaintedPathCount: number;
+  readonly nonFiniteCalls: readonly string[];
+  readonly forbiddenColorDetected: boolean;
+  readonly shadowBlurUsed: boolean;
+}
+
+const CLANS: readonly ClanId[] = ['corrode', 'seal', 'echo', 'ember'];
+
+function toRgbKey(hex: string): string {
+  const { r, g, b } = hexToRgb(hex);
+  return `${r},${g},${b}`;
+}
+
+function parseColorRgbKey(color: string): string | null {
+  const trimmed = color.trim();
+  if (trimmed.startsWith('#')) {
+    return toRgbKey(trimmed);
+  }
+  const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(trimmed);
+  if (!m) return null;
+  return `${Number(m[1])},${Number(m[2])},${Number(m[3])}`;
+}
+
+const ALLOWED_UNDISCOVERED_RGB = new Set<string>([
+  toRgbKey(PALETTE.inkDeep),
+  toRgbKey(PALETTE.borderStrong),
+  toRgbKey(PALETTE.bgAbyss),
+]);
+
+const FORBIDDEN_UNDISCOVERED_PIGMENT_RGB = new Set<string>([
+  ...Object.values(CLAN_COLORS).map(toRgbKey),
+  ...Object.values(ELEMENT_COLORS).map(toRgbKey),
+  toRgbKey(PALETTE.amberPrimary),
+  toRgbKey(PALETTE.amberBright),
+  toRgbKey(PALETTE.jadeBright),
+  toRgbKey(PALETTE.jadeMid),
+  toRgbKey(PALETTE.allyTeal),
+  toRgbKey(PALETTE.dangerCoral),
+  toRgbKey(PALETTE.weaknessViolet),
+]);
+
+function isForbiddenPureHex(style: PaintStyle): boolean {
+  if (typeof style !== 'string') {
+    return style.stops.some((s) => isForbiddenPureHex(s.color));
+  }
+  const c = style.trim().toLowerCase().replace(/\s+/g, '');
+  return (
+    c === '#fff' ||
+    c === '#ffffff' ||
+    c === '#000' ||
+    c === '#000000' ||
+    c === 'white' ||
+    c === 'black' ||
+    c === 'rgb(255,255,255)' ||
+    c === 'rgb(0,0,0)'
+  );
+}
+
+function captureDetailedDraw(
+  spec: CreatureRenderSpec,
+  cx: number,
+  cy: number,
+  size: number,
+  timeSec = 0,
+): DetailedDrawCapture {
+  const events: CapturedPaintEvent[] = [];
+  const paintColors: string[] = [];
+  const nonFiniteCalls: string[] = [];
+
+  let m: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  let fillStyle: PaintStyle = PALETTE.inkDeep;
+  let strokeStyle: PaintStyle = PALETTE.inkDeep;
+  let globalAlpha = 1;
+  let lineWidth = 1;
+  let lineCap = 'butt';
+  let lineJoin = 'miter';
+  let miterLimit = 10;
+  let shadowBlur = 0;
+  let shadowBlurUsed = false;
+  let forbiddenColorDetected = false;
+
+  let saveDepth = 0;
+  let minSaveDepth = 0;
+  let saveCalls = 0;
+  let restoreCalls = 0;
+
+  let curTokens: string[] = [];
+  let curPoints: Array<readonly [number, number]> = [];
+  let curSegs: Array<{
+    readonly p0: readonly [number, number];
+    readonly t0: readonly [number, number];
+    readonly p1: readonly [number, number];
+    readonly t1: readonly [number, number];
+  }> = [];
+  let curSubpathStart: readonly [number, number] | null = null;
+  let curPathOps = 0;
+  let curPathPainted = false;
+  let unpaintedPathCount = 0;
+  let lastLocalX = 0;
+  let lastLocalY = 0;
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let minStrokeX = Number.POSITIVE_INFINITY;
+  let maxStrokeX = Number.NEGATIVE_INFINITY;
+  let minStrokeY = Number.POSITIVE_INFINITY;
+  let maxStrokeY = Number.NEGATIVE_INFINITY;
+
+  const stack: Array<{
+    m: Matrix2D;
+    fillStyle: PaintStyle;
+    strokeStyle: PaintStyle;
+    globalAlpha: number;
+    lineWidth: number;
+    lineCap: string;
+    lineJoin: string;
+    miterLimit: number;
+    shadowBlur: number;
+  }> = [];
+
+  const checkFinite = (label: string, vals: readonly number[]): void => {
+    for (let i = 0; i < vals.length; i += 1) {
+      const v = vals[i];
+      if (v === undefined || !Number.isFinite(v)) {
+        nonFiniteCalls.push(`${label}[${i}]=${String(v)}`);
+      }
+    }
+  };
+
+  const toWorld = (lx: number, ly: number): readonly [number, number] => [
+    m.a * lx + m.c * ly + m.e,
+    m.b * lx + m.d * ly + m.f,
+  ];
+
+  const fmt = (n: number): string => (Math.abs(n) < 1e-6 ? '0.00' : n.toFixed(2));
+
+  const pushPt = (lx: number, ly: number): void => {
+    curPoints.push(toWorld(lx, ly));
+  };
+
+  const recordStyleColors = (style: PaintStyle): void => {
+    if (isForbiddenPureHex(style)) forbiddenColorDetected = true;
+    if (typeof style === 'string') {
+      paintColors.push(style);
+    } else {
+      for (const stop of style.stops) {
+        paintColors.push(stop.color);
+      }
+    }
+  };
+
+  const commitEvent = (kind: 'fill' | 'stroke', style: PaintStyle): void => {
+    recordStyleColors(style);
+    curPathPainted = true;
+    let eMinX = Number.POSITIVE_INFINITY;
+    let eMaxX = Number.NEGATIVE_INFINITY;
+    let eMinY = Number.POSITIVE_INFINITY;
+    let eMaxY = Number.NEGATIVE_INFINITY;
+
+    const sx = Math.hypot(m.a, m.b);
+    const sy = Math.hypot(m.c, m.d);
+    const padX = kind === 'stroke' ? lineWidth * Math.max(0.001, sx) * 0.5 : 0;
+    const padY = kind === 'stroke' ? lineWidth * Math.max(0.001, sy) * 0.5 : 0;
+
+    let miterMinX = Number.POSITIVE_INFINITY;
+    let miterMaxX = Number.NEGATIVE_INFINITY;
+    let miterMinY = Number.POSITIVE_INFINITY;
+    let miterMaxY = Number.NEGATIVE_INFINITY;
+
+    const recordStrokeExt = (x: number, y: number): void => {
+      if (x < miterMinX) miterMinX = x;
+      if (x > miterMaxX) miterMaxX = x;
+      if (y < miterMinY) miterMinY = y;
+      if (y > miterMaxY) miterMaxY = y;
+      if (x < minStrokeX) minStrokeX = x;
+      if (x > maxStrokeX) maxStrokeX = x;
+      if (y < minStrokeY) minStrokeY = y;
+      if (y > maxStrokeY) maxStrokeY = y;
+    };
+
+    for (const [wx, wy] of curPoints) {
+      if (wx < eMinX) eMinX = wx;
+      if (wx > eMaxX) eMaxX = wx;
+      if (wy < eMinY) eMinY = wy;
+      if (wy > eMaxY) eMaxY = wy;
+
+      if (wx < minX) minX = wx;
+      if (wx > maxX) maxX = wx;
+      if (wy < minY) minY = wy;
+      if (wy > maxY) maxY = wy;
+
+      recordStrokeExt(wx - padX, wy - padY);
+      recordStrokeExt(wx + padX, wy + padY);
+    }
+
+    // Miter-aware stroke join projection (catches acute miter spikes on Canvas2D strokes)
+    if (kind === 'stroke' && lineJoin === 'miter' && curSegs.length >= 2) {
+      const halfW = Math.max(padX, padY);
+      const isClosed = curTokens.includes('Z');
+      const joinCount = isClosed ? curSegs.length : curSegs.length - 1;
+      for (let i = 0; i < joinCount; i += 1) {
+        const sA = curSegs[i]!;
+        const sB = curSegs[(i + 1) % curSegs.length]!;
+        const dx = sA.p1[0] - sB.p0[0];
+        const dy = sA.p1[1] - sB.p0[1];
+        if (Math.hypot(dx, dy) > 1e-3) continue;
+        // Outgoing unit vectors from vertex p = sA.p1
+        const ax = sA.t1[0] - sA.p1[0];
+        const ay = sA.t1[1] - sA.p1[1];
+        const al = Math.hypot(ax, ay);
+        const bx = sB.t0[0] - sB.p0[0];
+        const by = sB.t0[1] - sB.p0[1];
+        const bl = Math.hypot(bx, by);
+        if (al < 1e-6 || bl < 1e-6) continue;
+        const uax = ax / al;
+        const uay = ay / al;
+        const ubx = bx / bl;
+        const uby = by / bl;
+        const dot = Math.max(-1, Math.min(1, uax * ubx + uay * uby));
+        const halfAngle = Math.acos(dot) * 0.5;
+        const sinHalf = Math.sin(halfAngle);
+        if (sinHalf < 1e-4) continue;
+        const ratio = 1 / sinHalf;
+        if (ratio <= miterLimit) {
+          // Outer bisector points opposite to (ua + ub)
+          const sumX = uax + ubx;
+          const sumY = uay + uby;
+          const sumL = Math.hypot(sumX, sumY);
+          if (sumL > 1e-6) {
+            const dist = halfW * ratio;
+            recordStrokeExt(sA.p1[0] - (sumX / sumL) * dist, sA.p1[1] - (sumY / sumL) * dist);
+          }
+        }
+      }
+    }
+
+    events.push({
+      kind,
+      style,
+      lineWidth,
+      lineCap,
+      lineJoin,
+      miterLimit,
+      pathSignature: curTokens.join('|'),
+      points: [...curPoints],
+      minX: eMinX,
+      maxX: eMaxX,
+      minY: eMinY,
+      maxY: eMaxY,
+      miterMinX,
+      miterMaxX,
+      miterMinY,
+      miterMaxY,
+    });
+  };
+
+  const makeGrad = (kind: 'linear' | 'radial', coords: readonly number[]): MockGradient => {
+    checkFinite(`${kind}Gradient`, coords);
+    const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+    return {
+      kind,
+      stops,
+      addColorStop(offset: number, color: string) {
+        checkFinite('addColorStop', [offset]);
+        if (isForbiddenPureHex(color)) forbiddenColorDetected = true;
+        stops.push({ offset, color });
+      },
+    };
+  };
+
+  const ctx = {
+    get fillStyle(): PaintStyle {
+      return fillStyle;
+    },
+    set fillStyle(v: PaintStyle) {
+      fillStyle = v;
+      if (isForbiddenPureHex(v)) forbiddenColorDetected = true;
+    },
+    get strokeStyle(): PaintStyle {
+      return strokeStyle;
+    },
+    set strokeStyle(v: PaintStyle) {
+      strokeStyle = v;
+      if (isForbiddenPureHex(v)) forbiddenColorDetected = true;
+    },
+    get globalAlpha(): number {
+      return globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      checkFinite('globalAlpha', [v]);
+      globalAlpha = v;
+    },
+    get lineWidth(): number {
+      return lineWidth;
+    },
+    set lineWidth(v: number) {
+      checkFinite('lineWidth', [v]);
+      lineWidth = v;
+    },
+    get lineCap(): string {
+      return lineCap;
+    },
+    set lineCap(v: string) {
+      lineCap = v;
+    },
+    get lineJoin(): string {
+      return lineJoin;
+    },
+    set lineJoin(v: string) {
+      lineJoin = v;
+    },
+    get miterLimit(): number {
+      return miterLimit;
+    },
+    set miterLimit(v: number) {
+      checkFinite('miterLimit', [v]);
+      miterLimit = v;
+    },
+    get shadowBlur(): number {
+      return shadowBlur;
+    },
+    set shadowBlur(v: number) {
+      shadowBlur = v;
+      if (v > 0) shadowBlurUsed = true;
+    },
+    globalCompositeOperation: 'source-over',
+    save(): void {
+      saveCalls += 1;
+      saveDepth += 1;
+      stack.push({
+        m: { ...m },
+        fillStyle,
+        strokeStyle,
+        globalAlpha,
+        lineWidth,
+        lineCap,
+        lineJoin,
+        miterLimit,
+        shadowBlur,
+      });
+    },
+    restore(): void {
+      restoreCalls += 1;
+      saveDepth -= 1;
+      if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+      const prev = stack.pop();
+      if (prev) {
+        m = prev.m;
+        fillStyle = prev.fillStyle;
+        strokeStyle = prev.strokeStyle;
+        globalAlpha = prev.globalAlpha;
+        lineWidth = prev.lineWidth;
+        lineCap = prev.lineCap;
+        lineJoin = prev.lineJoin;
+        miterLimit = prev.miterLimit;
+        shadowBlur = prev.shadowBlur;
+      }
+    },
+    translate(tx: number, ty: number): void {
+      checkFinite('translate', [tx, ty]);
+      m = {
+        a: m.a,
+        b: m.b,
+        c: m.c,
+        d: m.d,
+        e: m.a * tx + m.c * ty + m.e,
+        f: m.b * tx + m.d * ty + m.f,
+      };
+    },
+    scale(sx: number, sy: number): void {
+      checkFinite('scale', [sx, sy]);
+      m = {
+        a: m.a * sx,
+        b: m.b * sx,
+        c: m.c * sy,
+        d: m.d * sy,
+        e: m.e,
+        f: m.f,
+      };
+    },
+    rotate(rad: number): void {
+      checkFinite('rotate', [rad]);
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      m = {
+        a: m.a * cos + m.c * sin,
+        b: m.b * cos + m.d * sin,
+        c: -m.a * sin + m.c * cos,
+        d: -m.b * sin + m.d * cos,
+        e: m.e,
+        f: m.f,
+      };
+    },
+    setLineDash(segs: readonly number[]): void {
+      checkFinite('setLineDash', segs);
+    },
+    beginPath(): void {
+      if (curPathOps > 0 && !curPathPainted) {
+        unpaintedPathCount += 1;
+      }
+      curTokens = [];
+      curPoints = [];
+      curSegs = [];
+      curSubpathStart = null;
+      curPathOps = 0;
+      curPathPainted = false;
+    },
+    closePath(): void {
+      curTokens.push('Z');
+      if (curSubpathStart !== null) {
+        const p0 = toWorld(lastLocalX, lastLocalY);
+        const p1 = curSubpathStart;
+        if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-4) {
+          curSegs.push({ p0, t0: p1, p1, t1: p0 });
+        }
+      }
+    },
+    moveTo(x: number, y: number): void {
+      checkFinite('moveTo', [x, y]);
+      curPathOps += 1;
+      lastLocalX = x;
+      lastLocalY = y;
+      pushPt(x, y);
+      const pt = toWorld(x, y);
+      curSubpathStart = pt;
+      curTokens.push(`M(${fmt(pt[0])},${fmt(pt[1])})`);
+    },
+    lineTo(x: number, y: number): void {
+      checkFinite('lineTo', [x, y]);
+      curPathOps += 1;
+      const p0 = toWorld(lastLocalX, lastLocalY);
+      const p1 = toWorld(x, y);
+      if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-4) {
+        curSegs.push({ p0, t0: p1, p1, t1: p0 });
+      }
+      lastLocalX = x;
+      lastLocalY = y;
+      pushPt(x, y);
+      curTokens.push(`L(${fmt(p1[0])},${fmt(p1[1])})`);
+    },
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+      checkFinite('quadraticCurveTo', [cpx, cpy, x, y]);
+      curPathOps += 2;
+      const x0 = lastLocalX;
+      const y0 = lastLocalY;
+      const p0 = toWorld(x0, y0);
+      const wcp = toWorld(cpx, cpy);
+      const p1 = toWorld(x, y);
+      curSegs.push({ p0, t0: wcp, p1, t1: wcp });
+      for (const t of [0.25, 0.5, 0.75, 1]) {
+        const mt = 1 - t;
+        pushPt(
+          mt * mt * x0 + 2 * mt * t * cpx + t * t * x,
+          mt * mt * y0 + 2 * mt * t * cpy + t * t * y,
+        );
+      }
+      lastLocalX = x;
+      lastLocalY = y;
+      curTokens.push(`Q(${fmt(wcp[0])},${fmt(wcp[1])};${fmt(p1[0])},${fmt(p1[1])})`);
+    },
+    bezierCurveTo(
+      cp1x: number,
+      cp1y: number,
+      cp2x: number,
+      cp2y: number,
+      x: number,
+      y: number,
+    ): void {
+      checkFinite('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
+      curPathOps += 3;
+      const x0 = lastLocalX;
+      const y0 = lastLocalY;
+      for (const t of [0.25, 0.5, 0.75, 1]) {
+        const mt = 1 - t;
+        pushPt(
+          mt * mt * mt * x0 + 3 * mt * mt * t * cp1x + 3 * mt * t * t * cp2x + t * t * t * x,
+          mt * mt * mt * y0 + 3 * mt * mt * t * cp1y + 3 * mt * t * t * cp2y + t * t * t * y,
+        );
+      }
+      lastLocalX = x;
+      lastLocalY = y;
+      const [wx, wy] = toWorld(x, y);
+      curTokens.push(`C(${fmt(wx)},${fmt(wy)})`);
+    },
+    arc(x: number, y: number, r: number, sa: number, ea: number, ccw = false): void {
+      checkFinite('arc', [x, y, r, sa, ea]);
+      curPathOps += 1;
+      const sweep = ccw ? sa - ea : ea - sa;
+      const eff = Math.abs(sweep) < 1e-6 ? Math.PI * 2 : sweep;
+      for (let i = 0; i <= 24; i += 1) {
+        const ang = ccw ? sa - (eff * i) / 24 : sa + (eff * i) / 24;
+        pushPt(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
+      }
+      lastLocalX = x + Math.cos(ea) * r;
+      lastLocalY = y + Math.sin(ea) * r;
+      const [wx, wy] = toWorld(x, y);
+      curTokens.push(`A(${fmt(wx)},${fmt(wy)},${fmt(r)},${fmt(sa)}..${fmt(ea)})`);
+    },
+    ellipse(
+      x: number,
+      y: number,
+      rx: number,
+      ry: number,
+      rot: number,
+      sa: number,
+      ea: number,
+    ): void {
+      checkFinite('ellipse', [x, y, rx, ry, rot, sa, ea]);
+      curPathOps += 1;
+      const [wx, wy] = toWorld(x, y);
+      curTokens.push(`E(${fmt(wx)},${fmt(wy)},${fmt(rx)},${fmt(ry)})`);
+    },
+    rect(x: number, y: number, w: number, h: number): void {
+      checkFinite('rect', [x, y, w, h]);
+      curPathOps += 1;
+      pushPt(x, y);
+      pushPt(x + w, y);
+      pushPt(x + w, y + h);
+      pushPt(x, y + h);
+      curTokens.push(`R(${fmt(x)},${fmt(y)},${fmt(w)},${fmt(h)})`);
+    },
+    fill(): void {
+      commitEvent('fill', fillStyle);
+    },
+    stroke(): void {
+      commitEvent('stroke', strokeStyle);
+    },
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient {
+      return makeGrad('linear', [x0, y0, x1, y1]) as unknown as CanvasGradient;
+    },
+    createRadialGradient(
+      x0: number,
+      y0: number,
+      r0: number,
+      x1: number,
+      y1: number,
+      r1: number,
+    ): CanvasGradient {
+      return makeGrad('radial', [x0, y0, r0, x1, y1, r1]) as unknown as CanvasGradient;
+    },
+    getTransform: () => ({ ...m }),
+  } as unknown as CanvasRenderingContext2D;
+
+  drawCreature(ctx, spec, cx, cy, size, timeSec);
+  if (curPathOps > 0 && !curPathPainted) {
+    unpaintedPathCount += 1;
+  }
+
+  return {
+    events,
+    paintColors,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    minStrokeX,
+    maxStrokeX,
+    minStrokeY,
+    maxStrokeY,
+    saveDepth,
+    minSaveDepth,
+    saveCalls,
+    restoreCalls,
+    unpaintedPathCount,
+    nonFiniteCalls,
+    forbiddenColorDetected,
+    shadowBlurUsed,
+  };
+}
+
+/**
+ * Extracts ONLY the Boss-added back-halo (drawn BEFORE body) and crown-seal (drawn AFTER body)
+ * paint events by comparing an isBoss=true draw against the corresponding isBoss=false draw
+ * (same speciesId, element, size, pass). Because the body is scaled inside drawCreature for Bosses,
+ * we isolate the pre-body halo events (before the body's inner save()) and post-body crown events
+ * (after the body's restore()) directly via saveDepth transitions!
+ */
+function isFlashOverlayEvent(ev: CapturedPaintEvent): boolean {
+  if (typeof ev.style === 'string') {
+    const c = ev.style.trim().toLowerCase();
+    // Flash overlay emits translucent amberBright (242, 197, 124, <0.70) or warm ivory (255, 246, 223)
+    if (c.includes('255, 246, 223') || c === '#fff6df') return true;
+    const m = /^rgba\(\s*242\s*,\s*197\s*,\s*124\s*,\s*([0-9.]+)\s*\)$/.exec(c);
+    if (m && Number(m[1]) < 0.675) return true;
+    return false;
+  }
+  return ev.style.stops.some((st) => st.color.includes('255, 246, 223'));
+}
+
+function captureBossOnlyLayers(
+  clan: ClanId,
+  size: number,
+  pass: 'full' | 'undiscovered' | 'flash',
+  timeSec = 0,
+): {
+  readonly haloEvents: readonly CapturedPaintEvent[];
+  readonly crownEvents: readonly CapturedPaintEvent[];
+  readonly fullCapture: DetailedDrawCapture;
+} {
+  const spec: CreatureRenderSpec = {
+    speciesId: `boss_clan_probe_${clan}`,
+    clan,
+    element: 'metal',
+    isBoss: true,
+    undiscovered: pass === 'undiscovered',
+    hitFlash: pass === 'flash' ? 0.78 : 0,
+  };
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const fullCapture = captureDetailedDraw(spec, cx, cy, size, timeSec);
+
+  const r = size * SPRITE_NORMALIZED.radiusFactor;
+  const crownY = cy - r * (size <= 40 ? 0.88 : 0.9);
+  const s = r * 0.12;
+
+  const rawCrownEvents: CapturedPaintEvent[] = [];
+  for (let i = fullCapture.events.length - 1; i >= 0; i -= 1) {
+    const ev = fullCapture.events[i]!;
+    if (
+      ev.points.length > 0 &&
+      ev.minY >= crownY - s * 2.4 &&
+      ev.maxY <= crownY + s * 2.4 &&
+      ev.minX >= cx - s * 2.4 &&
+      ev.maxX <= cx + s * 2.4
+    ) {
+      rawCrownEvents.unshift(ev);
+    } else if (rawCrownEvents.length > 0) {
+      break;
+    }
+  }
+
+  const rawHaloEvents: CapturedPaintEvent[] = [];
+  let startIdx = 0;
+  while (
+    startIdx < fullCapture.events.length &&
+    fullCapture.events[startIdx]!.pathSignature.startsWith('E(')
+  ) {
+    startIdx += 1;
+  }
+  for (let i = startIdx; i < fullCapture.events.length - rawCrownEvents.length; i += 1) {
+    const ev = fullCapture.events[i]!;
+    let maxDist = 0;
+    for (const [wx, wy] of ev.points) {
+      const d = Math.hypot(wx - cx, wy - cy);
+      if (d > maxDist) maxDist = d;
+    }
+    if (maxDist >= r * 0.76) {
+      rawHaloEvents.push(ev);
+    } else {
+      break;
+    }
+  }
+
+  // [P2-2] For flash pass, isolate STRICTLY flash-only overlay events (never mixed with full pass events!)
+  const haloEvents =
+    pass === 'flash' ? rawHaloEvents.filter(isFlashOverlayEvent) : rawHaloEvents;
+  const crownEvents =
+    pass === 'flash' ? rawCrownEvents.filter(isFlashOverlayEvent) : rawCrownEvents;
+
+  return { haloEvents, crownEvents, fullCapture };
+}
+
+afterEach(() => {
+  disposeCreatureCaches();
+  vi.restoreAllMocks();
+});
+
+describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite Affix Sigils & P2-1 Cache Eviction Hardening', () => {
+  const creaturesPath = path.resolve(__dirname, '../src/render/creatures.ts');
+
+  it('R17A-1: differentiates Boss back halo AND crown seal geometry across all 4 clans at 128px, 96px, 64px, and 28px (full, undiscovered & true flash-only passes)', () => {
+    for (const size of [128, 96, 64, 28] as const) {
+      for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+        const haloSigs = new Map<ClanId, string>();
+        const crownSigs = new Map<ClanId, string>();
+
+        for (const clan of CLANS) {
+          const { haloEvents, crownEvents, fullCapture } = captureBossOnlyLayers(clan, size, pass, 0.35);
+
+          expect(fullCapture.saveDepth, `${clan}@${size}px ${pass} saveDepth`).toBe(0);
+          expect(fullCapture.minSaveDepth, `${clan}@${size}px ${pass} minSaveDepth`).toBe(0);
+          expect(fullCapture.unpaintedPathCount, `${clan}@${size}px ${pass} unpainted`).toBe(0);
+          expect(fullCapture.nonFiniteCalls, `${clan}@${size}px ${pass} nonFinite`).toEqual([]);
+          expect(fullCapture.forbiddenColorDetected, `${clan}@${size}px ${pass} pure hex`).toBe(false);
+          expect(fullCapture.shadowBlurUsed, `${clan}@${size}px ${pass} shadowBlur`).toBe(false);
+
+          expect(
+            haloEvents.length,
+            `${clan}@${size}px ${pass} must emit Boss back-halo paint ops`,
+          ).toBeGreaterThanOrEqual(2);
+          expect(
+            crownEvents.length,
+            `${clan}@${size}px ${pass} must emit Boss crown-seal paint ops`,
+          ).toBeGreaterThanOrEqual(1);
+
+          // Compare pure geometry path signatures (ignoring color) to verify true structural distinction
+          const haloGeoSig = haloEvents.map((e) => `${e.kind}:${e.pathSignature}`).join('||');
+          const crownGeoSig = crownEvents.map((e) => `${e.kind}:${e.pathSignature}`).join('||');
+          haloSigs.set(clan, haloGeoSig);
+          crownSigs.set(clan, crownGeoSig);
+
+          // Strict undiscovered neutral RGB guard (zero clan/amber/element pigment leak)
+          if (pass === 'undiscovered') {
+            for (const color of fullCapture.paintColors) {
+              const rgb = parseColorRgbKey(color);
+              expect(rgb, `${clan}@${size}px undisc color "${color}" parseable`).not.toBeNull();
+              expect(
+                ALLOWED_UNDISCOVERED_RGB.has(rgb!),
+                `${clan}@${size}px undisc Boss leaked non-neutral color "${color}" (rgb=${rgb})`,
+              ).toBe(true);
+              expect(
+                FORBIDDEN_UNDISCOVERED_PIGMENT_RGB.has(rgb!),
+                `${clan}@${size}px undisc Boss leaked pigment "${color}"`,
+              ).toBe(false);
+            }
+          }
+
+          // Flash pass must emit warm ivory or bright amber flash tint on BOTH halo and crown
+          if (pass === 'flash') {
+            expect(
+              fullCapture.paintColors.some(
+                (c) =>
+                  c.includes('255, 246, 223') ||
+                  c.includes('242, 197, 124') ||
+                  c.toUpperCase() === '#FFF6DF',
+              ),
+              `${clan}@${size}px flash Boss must emit warm ivory/amber flash tint`,
+            ).toBe(true);
+          }
+        }
+
+        // All 4 clans must be 4/4 pairwise distinct in BOTH back halo AND crown geometry!
+        expect(
+          new Set(haloSigs.values()).size,
+          `Boss back halos must be 4/4 pairwise geometrically distinct @${size}px (${pass})`,
+        ).toBe(4);
+        expect(
+          new Set(crownSigs.values()).size,
+          `Boss crown seals must be 4/4 pairwise geometrically distinct @${size}px (${pass})`,
+        ).toBe(4);
+      }
+    }
+  });
+
+  it('R17A-2: keeps all 4 Boss clans strictly inside safe bounds across 22-128px (full, undiscovered & flash peak breath), enforces crown symmetry, corrode tiny fang protrusion, and echo inner-pearl rotation lock', () => {
+    const representativeBosses: readonly CreatureRenderSpec[] = [
+      { speciesId: 'corrode_abyss', clan: 'corrode', element: 'water', isBoss: true },
+      { speciesId: 'corrode_fume', clan: 'corrode', element: 'fire', isBoss: true },
+      { speciesId: 'seal_stele', clan: 'seal', element: 'earth', isBoss: true },
+      { speciesId: 'echo_knell', clan: 'echo', element: 'metal', isBoss: true },
+      { speciesId: 'ember_kiln', clan: 'ember', element: 'earth', isBoss: true },
+    ];
+
+    for (const base of representativeBosses) {
+      const phase = createVisualRng(hashVisualSeed(base.speciesId))() * Math.PI * 2;
+      const tPos = ((((Math.PI * 0.5 - phase) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / 2.1;
+      const tNeg = ((((Math.PI * 1.5 - phase) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / 2.1;
+
+      for (const size of [22, 28, 64, 96, 128] as const) {
+        const cx = size * 0.5;
+        const cy = size * 0.5;
+        const r = size * SPRITE_NORMALIZED.radiusFactor;
+        const halfBox = size <= 40 ? r : size * 0.5;
+
+        for (const variant of [
+          { label: 'full', spec: base },
+          { label: 'undiscovered', spec: { ...base, undiscovered: true } },
+          { label: 'flash', spec: { ...base, hitFlash: 0.85 } },
+        ] as const) {
+          for (const t of [0, tPos, tNeg] as const) {
+            for (const facing of ['right', 'left'] as const) {
+              const cap = captureDetailedDraw({ ...variant.spec, facing }, cx, cy, size, t);
+              expect(cap.saveDepth).toBe(0);
+              expect(cap.minSaveDepth).toBe(0);
+              expect(cap.nonFiniteCalls).toEqual([]);
+
+              expect(
+                cap.minX,
+                `${base.speciesId}@${size}px ${variant.label} t=${t} ${facing} minX`,
+              ).toBeGreaterThanOrEqual(cx - halfBox);
+              expect(
+                cap.maxX,
+                `${base.speciesId}@${size}px ${variant.label} t=${t} ${facing} maxX`,
+              ).toBeLessThanOrEqual(cx + halfBox);
+              expect(
+                cap.minY,
+                `${base.speciesId}@${size}px ${variant.label} t=${t} ${facing} minY`,
+              ).toBeGreaterThanOrEqual(cy - halfBox);
+              expect(
+                cap.maxY,
+                `${base.speciesId}@${size}px ${variant.label} t=${t} ${facing} maxY`,
+              ).toBeLessThanOrEqual(cy + halfBox);
+
+              // [P1-3] Miter-aware stroke bounds MUST stay strictly inside [0, size] at 22px & 28px across full/undisc/flash!
+              if (size === 22) {
+                expect(
+                  cap.minStrokeX,
+                  `${base.speciesId}@22px ${variant.label} t=${t} minStrokeX >= 0`,
+                ).toBeGreaterThanOrEqual(0.05);
+                expect(
+                  cap.maxStrokeX,
+                  `${base.speciesId}@22px ${variant.label} t=${t} maxStrokeX <= 22`,
+                ).toBeLessThanOrEqual(21.95);
+                expect(
+                  cap.minStrokeY,
+                  `${base.speciesId}@22px ${variant.label} t=${t} minStrokeY >= 0 (no miter spike overflow)`,
+                ).toBeGreaterThanOrEqual(0.05);
+                expect(
+                  cap.maxStrokeY,
+                  `${base.speciesId}@22px ${variant.label} t=${t} maxStrokeY <= 22`,
+                ).toBeLessThanOrEqual(21.95);
+              }
+              if (size === 28) {
+                expect(cap.minStrokeX, `${base.speciesId}@28px ${variant.label} minStrokeX`).toBeGreaterThanOrEqual(0.2);
+                expect(cap.maxStrokeX, `${base.speciesId}@28px ${variant.label} maxStrokeX`).toBeLessThanOrEqual(27.8);
+                expect(cap.minStrokeY, `${base.speciesId}@28px ${variant.label} minStrokeY`).toBeGreaterThanOrEqual(0.5);
+                expect(cap.maxStrokeY, `${base.speciesId}@28px ${variant.label} maxStrokeY`).toBeLessThanOrEqual(27.5);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // [P1-3] End of bounds & miter-spike sweep across 22-128px full/undiscovered/flash
+  });
+
+  it('R17A-3 [P1-1]: corrode Boss isTiny (22/28/40px) 6 serrated fangs protrude cleanly >= 0.45px past main arch outer edge while staying strictly inside [0, size]', () => {
+    for (const size of [22, 28, 40] as const) {
+      const cx = size * 0.5;
+      const cy = size * 0.5;
+      const { haloEvents } = captureBossOnlyLayers('corrode', size, 'full', 0);
+      const archStrokes = haloEvents.filter((ev) => ev.kind === 'stroke' && ev.pathSignature.startsWith('A('));
+      const fangFills = haloEvents.filter((ev) => ev.kind === 'fill' && ev.points.length === 3);
+      expect(archStrokes.length, `corrode@${size}px must stroke twin arches`).toBeGreaterThanOrEqual(4);
+      expect(fangFills.length, `corrode@${size}px must fill 6 serrated fangs`).toBe(6);
+
+      let maxArchOuterEdge = 0;
+      for (const ev of archStrokes) {
+        let archR = 0;
+        for (const [wx, wy] of ev.points) {
+          const d = Math.hypot(wx - cx, wy - cy);
+          if (d > archR) archR = d;
+        }
+        const outerEdge = archR + ev.lineWidth * 0.5;
+        if (outerEdge > maxArchOuterEdge) maxArchOuterEdge = outerEdge;
+      }
+
+      let minFangTipR = Number.POSITIVE_INFINITY;
+      let maxFangTipR = 0;
+      for (const ev of fangFills) {
+        let tipR = 0;
+        for (const [wx, wy] of ev.points) {
+          const d = Math.hypot(wx - cx, wy - cy);
+          if (d > tipR) tipR = d;
+        }
+        if (tipR < minFangTipR) minFangTipR = tipR;
+        if (tipR > maxFangTipR) maxFangTipR = tipR;
+      }
+      expect(
+        minFangTipR - maxArchOuterEdge,
+        `corrode@${size}px tiny fang tips (r=${minFangTipR.toFixed(3)}) must protrude >= 0.45px beyond arch outer edge (${maxArchOuterEdge.toFixed(3)})`,
+      ).toBeGreaterThanOrEqual(0.45);
+      expect(maxFangTipR, `corrode@${size}px tiny fang tips must stay strictly inside r`).toBeLessThanOrEqual(
+        size * SPRITE_NORMALIZED.radiusFactor,
+      );
+    }
+  });
+
+  it('R17A-4 [P1-2]: enforces strict left-right mirror symmetry and [-1.52s,+1.52s] x [-0.92s,+0.80s] bounds across all 4 Boss crowns + corrode inner diamond cleft clearance', () => {
+    for (const size of [28, 96] as const) {
+      const cx = size * 0.5;
+      const cy = size * 0.5;
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      const s = r * 0.12;
+      const crownBaseY = cy - r * (size <= 40 ? 0.88 : 0.9);
+      for (const clan of CLANS) {
+        const probePhase = createVisualRng(hashVisualSeed(`boss_clan_probe_${clan}`))() * Math.PI * 2;
+        const crownY = crownBaseY + Math.sin(probePhase) * 0.03 * r * 0.35;
+        const { crownEvents } = captureBossOnlyLayers(clan, size, 'undiscovered', 0);
+        expect(crownEvents.length).toBeGreaterThanOrEqual(1);
+        for (const ev of crownEvents) {
+          for (const [wx, wy] of ev.points) {
+            expect(Math.abs(wx - cx), `${clan}@${size}px crown |x| <= 1.52s`).toBeLessThanOrEqual(s * 1.52 + 1e-4);
+            expect(wy - crownY, `${clan}@${size}px crown top >= -0.92s`).toBeGreaterThanOrEqual(-s * 0.92 - 1e-4);
+            expect(wy - crownY, `${clan}@${size}px crown bot <= +0.80s`).toBeLessThanOrEqual(s * 0.8 + 1e-4);
+          }
+          // Every non-center sampled point must have a matching left-right mirror partner within 0.05px
+          const leftCount = ev.points.filter(([wx]) => wx < cx - 1e-3).length;
+          const rightCount = ev.points.filter(([wx]) => wx > cx + 1e-3).length;
+          expect(leftCount, `${clan}@${size}px crown left/right sample count symmetry`).toBe(rightCount);
+          for (const [wx, wy] of ev.points) {
+            const mirrorX = cx - (wx - cx);
+            const hasMirror = ev.points.some(
+              ([ox, oy]) => Math.abs(ox - mirrorX) <= 0.05 && Math.abs(oy - wy) <= 0.05,
+            );
+            expect(
+              hasMirror,
+              `${clan}@${size}px crown point (${(wx - cx).toFixed(2)}, ${(wy - crownY).toFixed(2)}) missing mirror counterpart`,
+            ).toBe(true);
+          }
+        }
+      }
+    }
+
+    // Corrode crown inner amber diamond top must stay below central cleft (-0.06s) at 96px
+    const r96 = 96 * SPRITE_NORMALIZED.radiusFactor;
+    const s96 = r96 * 0.12;
+    const probePhase = createVisualRng(hashVisualSeed('boss_clan_probe_corrode'))() * Math.PI * 2;
+    const crownY96 = 48 - r96 * 0.9 + Math.sin(probePhase) * 0.03 * r96 * 0.35;
+    const { crownEvents: corrodeFullCrown } = captureBossOnlyLayers('corrode', 96, 'full', 0);
+    const innerDiamond = corrodeFullCrown.find(
+      (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberBright && ev.points.length === 4,
+    );
+    expect(innerDiamond).toBeDefined();
+    expect(innerDiamond!.minY - crownY96).toBeGreaterThan(-s96 * 0.06);
+  });
+
+  it('R17A-5 [P2-1]: locks Echo Boss @128px 4 inner resonance pearls to the rotated inner chime arch endpoints at peak rotation (t = 2.856)', () => {
+    const size = 128;
+    const cx = 64;
+    const cy = 64;
+    const tPeak = 2.856;
+    const r = size * SPRITE_NORMALIZED.radiusFactor;
+    const rInner = r * 0.86;
+    const innerRot = Math.sin(tPeak * 0.55) * 0.05;
+    const span = 0.35 * Math.PI;
+    const expectedEndpoints: Array<readonly [number, number]> = [
+      -span,
+      span,
+      Math.PI - span,
+      Math.PI + span,
+    ].map((ang) => [cx + Math.cos(ang + innerRot) * rInner, cy + Math.sin(ang + innerRot) * rInner]);
+
+    const { haloEvents } = captureBossOnlyLayers('echo', size, 'full', tPeak);
+    const innerPearls = haloEvents.filter(
+      (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberPrimary && ev.pathSignature.startsWith('A('),
+    );
+    expect(innerPearls.length, 'echo@128px must render 4 inner resonance pearls').toBe(4);
+    for (const [ex, ey] of expectedEndpoints) {
+      const minDist = Math.min(
+        ...innerPearls.map((ev) => {
+          const pcx = (ev.minX + ev.maxX) * 0.5;
+          const pcy = (ev.minY + ev.maxY) * 0.5;
+          return Math.hypot(pcx - ex, pcy - ey);
+        }),
+      );
+      expect(
+        minDist,
+        `echo@128px t=${tPeak} inner pearl detached from rotated inner arch endpoint (${ex.toFixed(2)},${ey.toFixed(2)}) by ${minDist.toFixed(3)}px`,
+      ).toBeLessThanOrEqual(0.05);
+    }
+  });
+
+  it('R17B-1: classifies all 96 real affixes stably into 4 semantic roles and renders 4 distinct semantic pip geometries & core colors at 96px', () => {
+    // 1) Representative 4 semantic roles + case/whitespace equivalence
+    expect(classifyAffixVisualRole('affix_stone_shell')).toBe(0); // guard
+    expect(classifyAffixVisualRole('AFFIX_STONE_SHELL')).toBe(0); // case-insensitive
+    expect(classifyAffixVisualRole('affix_sharp_fang')).toBe(1); // strike
+    expect(classifyAffixVisualRole('affix_night_stride')).toBe(2); // swift
+    expect(classifyAffixVisualRole('  affix_night_stride  ')).toBe(2); // whitespace tolerant
+    expect(classifyAffixVisualRole('affix_mute_seal')).toBe(3); // control
+    expect(classifyAffixVisualRole('affix_deep_miasma')).toBe(3); // control
+
+    // 2) Full 96-affix coverage from src/data/affixes.ts
+    expect(AFFIXES.length).toBe(96);
+    const roleCounts = [0, 0, 0, 0];
+    for (const af of AFFIXES) {
+      const roleA = classifyAffixVisualRole(af.id);
+      const roleB = classifyAffixVisualRole(af.id);
+      expect(roleA).toBe(roleB);
+      expect([0, 1, 2, 3]).toContain(roleA);
+      roleCounts[roleA]! += 1;
+    }
+    // Every semantic role must represent a meaningful subset of the 96 affixes
+    for (let role = 0; role < 4; role += 1) {
+      expect(roleCounts[role], `semantic role ${role} affix count`).toBeGreaterThanOrEqual(10);
+    }
+
+    // 3) Future unknown affixes deterministically degrade to 0..3; adversarial/empty/oversized never throw
+    const unknownA = classifyAffixVisualRole('affix_future_zzz_144');
+    expect([0, 1, 2, 3]).toContain(unknownA);
+    expect(classifyAffixVisualRole('affix_future_zzz_144')).toBe(unknownA);
+
+    const hostileInputs: readonly unknown[] = [
+      '',
+      '   ',
+      'a'.repeat(50_000),
+      '__proto__',
+      'constructor',
+      'toString',
+      null,
+      undefined,
+      12345,
+      {},
+    ];
+    for (const input of hostileInputs) {
+      expect(() => classifyAffixVisualRole(input as string)).not.toThrow();
+      const r = classifyAffixVisualRole(input as string);
+      expect([0, 1, 2, 3]).toContain(r);
+    }
+
+    // 4) Rendered 96px elite affix pip diff against baseline (no affixes) must yield
+    //    4 distinct geometries AND the 4 semantic core colors (allyTeal / dangerCoral / jadeBright / weaknessViolet)
+    const baseSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+    };
+    const baseCap = captureDetailedDraw(baseSpec, 48, 48, 96, 0);
+
+    const roleCases = [
+      { affixId: 'affix_stone_shell', expectedRole: 0, expectedCore: PALETTE.allyTeal },
+      { affixId: 'affix_sharp_fang', expectedRole: 1, expectedCore: PALETTE.dangerCoral },
+      { affixId: 'affix_night_stride', expectedRole: 2, expectedCore: PALETTE.jadeBright },
+      { affixId: 'affix_mute_seal', expectedRole: 3, expectedCore: PALETTE.weaknessViolet },
+    ] as const;
+
+    const pipGeoSigs = new Set<string>();
+    for (const tc of roleCases) {
+      const eliteCap = captureDetailedDraw({ ...baseSpec, affixes: [tc.affixId] }, 48, 48, 96, 0);
+      expect(eliteCap.saveDepth).toBe(0);
+      expect(eliteCap.nonFiniteCalls).toEqual([]);
+      expect(eliteCap.events.length).toBeGreaterThan(baseCap.events.length);
+
+      const pipEvents = eliteCap.events.slice(baseCap.events.length);
+      expect(pipEvents.length, `${tc.affixId} must emit affix pip events`).toBeGreaterThanOrEqual(3);
+      expect(
+        pipEvents.some((ev) => ev.style === tc.expectedCore),
+        `${tc.affixId} (role=${tc.expectedRole}) must paint semantic core color ${tc.expectedCore}`,
+      ).toBe(true);
+
+      // Capture pip geometry signature (ignoring color and slight hash bob vertical offset)
+      const geoSig = pipEvents
+        .map((ev) => {
+          const cyPip = (ev.minY + ev.maxY) * 0.5;
+          const relPts = ev.points
+            .map(([wx, wy]) => `${Math.round((wx - 48) * 2)},${Math.round((wy - cyPip) * 2)}`)
+            .join(';');
+          return `${ev.kind}:${ev.points.length}:${relPts}`;
+        })
+        .join('||');
+      pipGeoSigs.add(geoSig);
+    }
+    expect(pipGeoSigs.size, 'All 4 semantic affix roles must render distinct pip geometries').toBe(4);
+
+    // 5) Dual-affix elite renders BOTH left & right semantic sigils with their respective core colors
+    const dualCap = captureDetailedDraw(
+      { ...baseSpec, affixes: ['affix_stone_shell', 'affix_deep_miasma'] },
+      48,
+      48,
+      96,
+      0,
+    );
+    const dualPipEvents = dualCap.events.slice(baseCap.events.length);
+    expect(dualPipEvents.some((ev) => ev.style === PALETTE.allyTeal && ev.maxX < 48)).toBe(true);
+    expect(dualPipEvents.some((ev) => ev.style === PALETTE.weaknessViolet && ev.minX > 48)).toBe(true);
+
+    // 6) size < 64 AND undiscovered strictly suppress affix pips
+    const tinyBase = captureDetailedDraw(baseSpec, 24, 24, 48, 0);
+    const tinyElite = captureDetailedDraw(
+      { ...baseSpec, affixes: ['affix_stone_shell', 'affix_sharp_fang'] },
+      24,
+      24,
+      48,
+      0,
+    );
+    expect(tinyElite.events.length).toBe(tinyBase.events.length);
+
+    const undiscBase = captureDetailedDraw({ ...baseSpec, undiscovered: true }, 48, 48, 96, 0);
+    const undiscElite = captureDetailedDraw(
+      { ...baseSpec, undiscovered: true, affixes: ['affix_stone_shell', 'affix_sharp_fang'] },
+      48,
+      48,
+      96,
+      0,
+    );
+    expect(undiscElite.events.length).toBe(undiscBase.events.length);
+
+    // 7) Empty affixes array, sparse array, and hostile/malformed affixes never throw
+    const emptyAffixCap = captureDetailedDraw({ ...baseSpec, affixes: [] }, 48, 48, 96, 0);
+    expect(emptyAffixCap.events.length).toBe(baseCap.events.length);
+
+    const sparseCap = captureDetailedDraw(
+      { ...baseSpec, affixes: [undefined as unknown as string, 'affix_mute_seal'] },
+      48,
+      48,
+      96,
+      0,
+    );
+    const sparsePips = sparseCap.events.slice(baseCap.events.length);
+    expect(sparsePips.length).toBeGreaterThanOrEqual(3);
+    expect(sparsePips.some((ev) => ev.style === PALETTE.weaknessViolet && ev.maxX < 48)).toBe(true);
+
+    expect(() =>
+      captureDetailedDraw(
+        {
+          ...baseSpec,
+          affixes: ['', 'x'.repeat(20_000), null as unknown as string, 'affix_sharp_fang'],
+        },
+        48,
+        48,
+        96,
+        0,
+      ),
+    ).not.toThrow();
+  });
+
+  it('R17-Hostile: degrades cleanly with zero throws and saveDepth === 0 on throwing lineCap/lineJoin/miterLimit/globalAlpha & minimal mock lacking quadraticCurveTo across all 4 Boss clans and 4 semantic affix roles', () => {
+    const makeHostileCtx = (
+      throwingProp: 'lineCap' | 'lineJoin' | 'miterLimit' | 'globalAlpha' | null,
+      omitQuadraticCurveTo: boolean,
+    ) => {
+      let saveDepth = 0;
+      let minSaveDepth = 0;
+      let paints = 0;
+      const noop = (): void => {};
+      const raw: Record<string, unknown> = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save(): void {
+          saveDepth += 1;
+        },
+        restore(): void {
+          saveDepth -= 1;
+          if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+        },
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        fill(): void {
+          paints += 1;
+        },
+        stroke(): void {
+          paints += 1;
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      };
+      if (!omitQuadraticCurveTo) {
+        raw.quadraticCurveTo = noop;
+      }
+      if (throwingProp !== null) {
+        Object.defineProperty(raw, throwingProp, {
+          configurable: true,
+          enumerable: true,
+          get(): never {
+            throw new Error(`hostile getter on ${throwingProp}`);
+          },
+          set(): never {
+            throw new Error(`hostile setter on ${throwingProp}`);
+          },
+        });
+      }
+      return {
+        ctx: raw as unknown as CanvasRenderingContext2D,
+        getSaveDepth: () => saveDepth,
+        getMinSaveDepth: () => minSaveDepth,
+        getPaints: () => paints,
+      };
+    };
+
+    const testSpecs: readonly CreatureRenderSpec[] = [
+      {
+        speciesId: 'corrode_abyss',
+        clan: 'corrode',
+        element: 'water',
+        isBoss: true,
+        affixes: ['affix_stone_shell', 'affix_sharp_fang'],
+      },
+      {
+        speciesId: 'seal_stele',
+        clan: 'seal',
+        element: 'earth',
+        isBoss: true,
+        affixes: ['affix_night_stride', 'affix_mute_seal'],
+      },
+      {
+        speciesId: 'echo_knell',
+        clan: 'echo',
+        element: 'metal',
+        isBoss: true,
+        affixes: ['affix_deep_miasma', 'affix_stone_shell'],
+      },
+      {
+        speciesId: 'ember_kiln',
+        clan: 'ember',
+        element: 'fire',
+        isBoss: true,
+        affixes: ['affix_sharp_fang', 'affix_night_stride'],
+      },
+    ];
+
+    for (const [prop, omitQuad] of [
+      ['lineCap', false],
+      ['lineJoin', false],
+      ['miterLimit', false],
+      ['globalAlpha', false],
+      [null, true],
+    ] as const) {
+      for (const base of testSpecs) {
+        for (const variant of [
+          base,
+          { ...base, undiscovered: true },
+          { ...base, hitFlash: 0.8 },
+        ] as const) {
+          for (const size of [28, 96] as const) {
+            const h = makeHostileCtx(prop, omitQuad);
+            expect(
+              () => drawCreature(h.ctx, variant, size * 0.5, size * 0.5, size, 0.75),
+              `hostile prop=${String(prop)} omitQuad=${String(omitQuad)} ${base.clan}@${size}px`,
+            ).not.toThrow();
+            expect(h.getSaveDepth()).toBe(0);
+            expect(h.getMinSaveDepth()).toBe(0);
+            expect(h.getPaints()).toBeGreaterThan(0);
+          }
+        }
+      }
+    }
+  });
+
+  it('P2-1: prevents same-epoch width=0 re-entrancy on identical cache key from double-counting creatureCacheBytes or leaking OffscreenCanvas', () => {
+    const prevOffscreen = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    const createdCanvases: Array<{ width: number; height: number; id: number }> = [];
+    let onZeroWidthHook: ((id: number) => void) | undefined;
+
+    const makeNoop2d = () => {
+      const noop = (): void => {};
+      return {
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save: noop,
+        restore: noop,
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        fill: noop,
+        stroke: noop,
+        drawImage: noop,
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+    };
+
+    class ReentrantEvictOffscreenCanvas {
+      private _w: number;
+      private _h: number;
+      readonly id: number;
+      private readonly _ctx = makeNoop2d();
+
+      constructor(w: number, h: number) {
+        this._w = w;
+        this._h = h;
+        this.id = createdCanvases.length;
+        createdCanvases.push(this as unknown as { width: number; height: number; id: number });
+      }
+
+      get width(): number {
+        return this._w;
+      }
+
+      set width(v: number) {
+        this._w = v;
+        if (v === 0 && onZeroWidthHook !== undefined) {
+          onZeroWidthHook(this.id);
+        }
+      }
+
+      get height(): number {
+        return this._h;
+      }
+
+      set height(v: number) {
+        this._h = v;
+      }
+
+      getContext(kind: string): OffscreenCanvasRenderingContext2D | null {
+        return kind === '2d' ? (this._ctx as unknown as OffscreenCanvasRenderingContext2D) : null;
+      }
+    }
+
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: ReentrantEvictOffscreenCanvas,
+    });
+
+    try {
+      disposeCreatureCaches();
+      const destCtx = makeNoop2d();
+      const triggerSpec: CreatureRenderSpec = {
+        speciesId: 'p2_1_same_epoch_reentry_target',
+        clan: 'seal',
+        element: 'metal',
+      };
+
+      // 1) Fill the offscreen bitmap cache to exact capacity MAX_CREATURE_CACHE_ENTRIES (all 32px so pixelBox is identical)
+      for (let i = 0; i < MAX_CREATURE_CACHE_ENTRIES; i += 1) {
+        drawCreature(
+          destCtx,
+          { speciesId: `p2_1_seed_${i}`, clan: 'corrode', element: 'wood' },
+          32,
+          32,
+          32,
+          0,
+        );
+      }
+      const statsAtFull = getCreatureCacheStats();
+      expect(statsAtFull.size).toBe(MAX_CREATURE_CACHE_ENTRIES);
+      const singleEntryBytes = statsAtFull.bytes / MAX_CREATURE_CACHE_ENTRIES;
+      expect(Number.isInteger(singleEntryBytes)).toBe(true);
+      expect(singleEntryBytes).toBeGreaterThan(0);
+
+      // 2) Arm width=0 setter on the oldest canvas (id === 0): when LRU evicts id=0 for triggerSpec,
+      //    synchronously re-enter drawCreature(triggerSpec) in the SAME epoch (NO disposeCreatureCaches!)
+      //    so the inner call inserts triggerSpec into CREATURE_BITMAP_CACHE before the outer call resumes!
+      let reenteredSameKey = false;
+      onZeroWidthHook = (canvasId: number) => {
+        if (canvasId === 0 && !reenteredSameKey) {
+          reenteredSameKey = true;
+          drawCreature(destCtx, triggerSpec, 32, 32, 32, 0);
+        }
+      };
+
+      drawCreature(destCtx, triggerSpec, 32, 32, 32, 0);
+      onZeroWidthHook = undefined;
+
+      expect(reenteredSameKey).toBe(true);
+
+      // 3) Invariant checks:
+      //    - size <= MAX_CREATURE_CACHE_ENTRIES
+      //    - bytes MUST equal exact size * singleEntryBytes (ZERO double-counting!)
+      //    - live non-zero canvases MUST equal stats.size (ZERO leaked superseded OffscreenCanvas!)
+      const statsAfter = getCreatureCacheStats();
+      expect(statsAfter.size).toBeLessThanOrEqual(MAX_CREATURE_CACHE_ENTRIES);
+      expect(statsAfter.bytes).toBe(statsAfter.size * singleEntryBytes);
+
+      const liveCanvases = createdCanvases.filter((c) => c.width > 0 || c.height > 0);
+      expect(liveCanvases.length).toBe(statsAfter.size);
+    } finally {
+      disposeCreatureCaches();
+      if (prevOffscreen === undefined) {
+        Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffscreen);
+      }
+    }
+  });
+
+  it('Hygiene & Perf: enforces zero withAlpha runtime churn on steady-state Boss/Elite draws, zero arrow closures, zero src/data imports, and zero redline violations', () => {
+    disposeCreatureCaches();
+    const noop = (): void => {};
+    const fastCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      setLineDash: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect: noop,
+      fill: noop,
+      stroke: noop,
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    } as unknown as CanvasRenderingContext2D;
+
+    const bossAndEliteSpecs: readonly CreatureRenderSpec[] = [
+      {
+        speciesId: 'corrode_abyss',
+        clan: 'corrode',
+        element: 'water',
+        isBoss: true,
+        affixes: ['affix_stone_shell', 'affix_deep_miasma'],
+      },
+      {
+        speciesId: 'seal_stele',
+        clan: 'seal',
+        element: 'earth',
+        isBoss: true,
+        affixes: ['affix_sharp_fang', 'affix_night_stride'],
+      },
+      {
+        speciesId: 'echo_knell',
+        clan: 'echo',
+        element: 'metal',
+        isBoss: true,
+        affixes: ['affix_mute_seal', 'affix_bronze_ward'],
+      },
+    ];
+
+    // Warm pass
+    for (const spec of bossAndEliteSpecs) {
+      drawCreature(fastCtx, spec, 48, 48, 96, 0);
+    }
+
+    // Steady-state frames: ZERO withAlpha() calls and ZERO Map.set churn!
+    withAlphaProbe.calls = 0;
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    for (let f = 1; f <= 30; f += 1) {
+      for (const spec of bossAndEliteSpecs) {
+        drawCreature(fastCtx, spec, 48, 48, 96, f * 0.05);
+      }
+    }
+    expect(withAlphaProbe.calls).toBe(0);
+    expect(mapSetSpy).toHaveBeenCalledTimes(0);
+
+    // Source redline & boundary guards
+    const src = fs.readFileSync(creaturesPath, 'utf8');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toContain('=>');
+    expect(src).not.toContain('shadow' + 'Blur');
+    expect(src).not.toContain('Math.' + 'random');
+    expect(src).not.toMatch(/['"`]#(?:000000|ffffff|000|fff)['"`]/i);
+    expect(src).not.toMatch(/setLineDash\s*\(\s*\[/);
+    expect(src).not.toMatch(/from\s+['"]\.\.\/data/);
+    expect(src).toContain('AFFIX_ROLE_CACHE');
+    expect(src).toContain('while (\n    CREATURE_BITMAP_CACHE.has(key) ||');
+
+    // Verify all 84 species exist so test stays coupled to live roster
+    expect(CONTENT_PACK.species.length).toBe(84);
+  });
+});
