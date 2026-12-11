@@ -94,8 +94,8 @@ const MAX_STARTING_RELIC_SCAN = 64;
 const MAX_DIFFICULTY_SCAN = 32;
 const MAX_BASE_CAMP_STARTERS_SCAN = 256;
 const MAX_BASE_CAMP_SELECTED_STARTERS_SCAN = 16;
-const MAX_BASE_CAMP_HARVEST_BEASTS_SCAN = 64;
-const MAX_BASE_CAMP_UNLOCK_NOTICES_SCAN = 32;
+const MAX_BASE_CAMP_HARVEST_BEASTS_SCAN = 2048;
+const MAX_BASE_CAMP_UNLOCK_NOTICES_SCAN = 2048;
 const MAX_DIFFICULTY_MASTERY_COUNT = 999_999;
 const MAX_DIFFICULTY_MASTERY_WIN_RATE_BP = 10_000;
 const MAX_DIFFICULTY_MASTERY_FLOOR = 99;
@@ -1320,7 +1320,7 @@ function computeRosterSignature(
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
     out +=
-      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${safeString(s.state)}` +
+      `${SIG_RECORD}${s.speciesId}${SIG_FIELD}${safeString(s.name, s.speciesId)}${SIG_FIELD}${readOwnStarterState(s)}` +
       `${SIG_FIELD}${s.selectedSlotNumber ?? ''}${SIG_FIELD}${s.unlockedJustNow ? '1' : '0'}` +
       `${SIG_FIELD}${s.discovered ? '1' : '0'}${SIG_FIELD}${safeString(s.unlockConditionLabel)}` +
       `${SIG_FIELD}${safeString(s.unlockProgressLabel)}`;

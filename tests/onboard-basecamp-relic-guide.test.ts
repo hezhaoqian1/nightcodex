@@ -2379,6 +2379,65 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
       expect(filledSlots.length).toBe(1);
       expect(filledSlots[0]!.textContent).toContain(realStarter.name);
 
+      // 3b. [9f2edc4f R2 P2-3] Swapping prototype-inherited vs own state='unlocked' across two starters keeps
+      //     effective starterCounts identical ({ unlockedCount: 1, lockedCount: 1 }); computeRosterSignature MUST
+      //     use readOwnStarterState(s) rather than safeString(s.state) so the roster re-renders instead of stalling!
+      const secondStarter = baseView.starters[1]!;
+      const makeProtoUnlocked = (s: BaseCampStarterOptionView): BaseCampStarterOptionView => {
+        const obj = Object.assign(Object.create({ state: 'unlocked' }), { ...s }) as Record<
+          string,
+          unknown
+        >;
+        delete obj.state;
+        return obj as unknown as BaseCampStarterOptionView;
+      };
+      ctrl.update(
+        {
+          ...baseView,
+          starters: [
+            makeProtoUnlocked(realStarter),
+            { ...secondStarter, state: 'unlocked' },
+          ],
+          selectedStarterIds: [],
+          unlockedCount: 1,
+          lockedCount: 1,
+          lastRun: null,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const cardsFrame1 = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-starter-card'),
+      );
+      expect(cardsFrame1.length).toBe(2);
+      const realCardFrame1 = cardsFrame1.find((el) => el.textContent.includes(realStarter.name))!;
+      const secondCardFrame1 = cardsFrame1.find((el) => el.textContent.includes(secondStarter.name))!;
+      expect(realCardFrame1.classList.contains('nc-starter-card--locked')).toBe(true);
+      expect(secondCardFrame1.classList.contains('nc-starter-card--unlocked')).toBe(true);
+
+      // Frame 2: swap own vs prototype state — counts stay 1 unlocked / 1 locked, safeString(s.state) stays 'unlocked' for both!
+      ctrl.update(
+        {
+          ...baseView,
+          starters: [
+            { ...realStarter, state: 'unlocked' },
+            makeProtoUnlocked(secondStarter),
+          ],
+          selectedStarterIds: [],
+          unlockedCount: 1,
+          lockedCount: 1,
+          lastRun: null,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const cardsFrame2 = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-starter-card'),
+      );
+      expect(cardsFrame2.length).toBe(2);
+      const realCardFrame2 = cardsFrame2.find((el) => el.textContent.includes(realStarter.name))!;
+      const secondCardFrame2 = cardsFrame2.find((el) => el.textContent.includes(secondStarter.name))!;
+      expect(realCardFrame2.classList.contains('nc-starter-card--unlocked')).toBe(true);
+      expect(secondCardFrame2.classList.contains('nc-starter-card--locked')).toBe(true);
+
       // 4. [P2-5b] Exported resolveVisibleSelectedStarterIds(view, explicitStarters) bounds 1e7 sparse array & blocks Array.prototype[0]
       Object.defineProperty(arrayProto, 0, {
         value: { ...realStarter, speciesId: 'proto0_starter', state: 'unlocked' },

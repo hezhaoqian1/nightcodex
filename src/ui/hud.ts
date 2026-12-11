@@ -4105,8 +4105,12 @@ export function mountHud(
     relics: readonly (RelicView | NormalizedHudRelic)[] | undefined,
     dpr = getHiDpiRatio(),
     deferPopoverSync = false,
+    alreadyNormalized = false,
   ): void {
-    const safeRelics = normalizeSafeRelics(relics);
+    const safeRelics =
+      alreadyNormalized && Array.isArray(relics)
+        ? (relics as readonly NormalizedHudRelic[])
+        : normalizeSafeRelics(relics);
     currentRelics = safeRelics;
 
     if (pinnedRelicId !== null && !safeRelics.some((r) => r.id === pinnedRelicId)) {
@@ -5831,7 +5835,7 @@ export function mountHud(
       lastRenderedDpr = dpr;
       syncStaticDprIcons();
       if (hasRenderedRelics && currentRelics.length > 0) {
-        renderRelics(currentRelics, dpr);
+        renderRelics(currentRelics, dpr, false, true);
       }
       if (hasRenderedParty) {
         syncPartySlots(lastPartyUnits, dpr);

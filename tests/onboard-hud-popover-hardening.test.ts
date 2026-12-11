@@ -482,6 +482,7 @@ class FakeButtonElement extends FakeElement {
 interface InstalledDom {
   readonly host: FakeElement;
   readonly counters: MutationCounters;
+  readonly dispatchResize: () => void;
   readonly dispatchKeyDown: (key: string) => { readonly prevented: boolean };
   readonly restore: () => void;
 }
@@ -528,6 +529,8 @@ function installFakeDom(): InstalledDom {
   };
   activeDoc = doc;
 
+  let nextRafId = 1;
+  const rafQueue = new Map<number, (ts: number) => void>();
   const win = {
     innerWidth: 1280,
     innerHeight: 720,
@@ -542,8 +545,15 @@ function installFakeDom(): InstalledDom {
       );
       if (idx >= 0) winListeners.splice(idx, 1);
     },
-    requestAnimationFrame: () => 1,
-    cancelAnimationFrame: () => {},
+    requestAnimationFrame: (cb: (ts: number) => void): number => {
+      const id = nextRafId;
+      nextRafId += 1;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id: number): void => {
+      rafQueue.delete(id);
+    },
     matchMedia: () => ({ matches: false }),
   };
 
@@ -562,6 +572,16 @@ function installFakeDom(): InstalledDom {
   return {
     host,
     counters,
+    dispatchResize() {
+      for (const entry of [...winListeners]) {
+        if (entry.type === 'resize') entry.fn({ type: 'resize' });
+      }
+      const pending = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of pending) {
+        cb(16);
+      }
+    },
     dispatchKeyDown(key: string) {
       let prevented = false;
       const ev = {
@@ -2695,13 +2715,26 @@ describe('[9f2edc4f P2-1 / P2-2 / P2-3] enrage/flee null fallback, DEFAULT_SKILL
         { isPreview: false, battleHudAlpha: 1 },
       );
       const battleActions = activeDom.host.findByClass('nc-battle-actions')!;
+      const skillPopover = activeDom.host.findByClass('nc-skill-popover')!;
+      // Positive control: real 'mouseover' on valid slot 0 opens popover cleanly
+      const validSlotBtn0 = skillSlots[0]!.children[0]!;
+      expect(() =>
+        battleActions.dispatch('mouseover', { target: validSlotBtn0 }),
+      ).not.toThrow();
+      expect(skillPopover.hidden).toBe(false);
+      battleActions.dispatch('mouseout', { target: validSlotBtn0 });
+      expect(skillPopover.hidden).toBe(true);
+
+      // Out-of-bounds data-skill-slot (>= 3) with real 'mouseover' & 'focusin' MUST NOT open popover or throw on Array.prototype[3]
       const oobEl = new FakeElement('button');
       oobEl.dataset.skillSlot = '3';
       battleActions.appendChild(oobEl);
       expect(() =>
-        battleActions.dispatch('pointerover', { target: oobEl }),
+        battleActions.dispatch('mouseover', { target: oobEl }),
       ).not.toThrow();
-      const skillPopover = activeDom.host.findByClass('nc-skill-popover')!;
+      expect(() =>
+        battleActions.dispatch('focusin', { target: oobEl }),
+      ).not.toThrow();
       expect(skillPopover.hidden).toBe(true);
     } finally {
       if (origProto2 === undefined) {
@@ -2773,6 +2806,27 @@ describe('[9f2edc4f P2-1 / P2-2 / P2-3] enrage/flee null fallback, DEFAULT_SKILL
       relicList.dispatch('click', { target: buttons[2]! });
       expect(activeDom.host.findByClass('nc-relic-pop-name')!.textContent).toBe('无名残器');
       expect(selectedIds).toEqual(['ember_fang']);
+
+      // [9f2edc4f R2 P2-1] DPR change -> resize -> applyMinimapResize re-renders relics WITHOUT clobbering rawId!
+      const winObj = globalThis.window as unknown as {
+        devicePixelRatio?: number;
+      };
+      const prevDpr = winObj.devicePixelRatio;
+      try {
+        winObj.devicePixelRatio = 2;
+        activeDom.dispatchResize();
+        const buttonsAfterDpr = activeDom.host.findAllByClass('nc-relic-slot');
+        expect(buttonsAfterDpr.length).toBe(3);
+        relicList.dispatch('click', { target: buttonsAfterDpr[1]! });
+        expect(activeDom.host.findByClass('nc-relic-pop-name')!.textContent).toBe('残薪獠牙·乙');
+        expect(selectedIds).toEqual(['ember_fang', 'ember_fang']);
+
+        relicList.dispatch('click', { target: buttonsAfterDpr[2]! });
+        expect(activeDom.host.findByClass('nc-relic-pop-name')!.textContent).toBe('无名残器');
+        expect(selectedIds).toEqual(['ember_fang', 'ember_fang']);
+      } finally {
+        winObj.devicePixelRatio = prevDpr;
+      }
     } finally {
       hud.destroy();
     }
