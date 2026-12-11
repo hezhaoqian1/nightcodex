@@ -396,6 +396,22 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: readonly numbe
   }
 }
 
+function setLineCapSafe(ctx: CanvasRenderingContext2D, cap: CanvasLineCap): void {
+  try {
+    ctx.lineCap = cap;
+  } catch {
+    // Degrade cleanly on getter-only or throwing canvas mocks without leaking ctx.save().
+  }
+}
+
+function setLineJoinSafe(ctx: CanvasRenderingContext2D, join: CanvasLineJoin): void {
+  try {
+    ctx.lineJoin = join;
+  } catch {
+    // Degrade cleanly on getter-only or throwing canvas mocks without leaking ctx.save().
+  }
+}
+
 function getEllipseFnSafe(
   ctx: CanvasRenderingContext2D,
 ): CanvasRenderingContext2D['ellipse'] | null {
@@ -417,8 +433,12 @@ function traceEllipseSafe(
   ctx.beginPath();
   const ellipseFn = getEllipseFnSafe(ctx);
   if (ellipseFn !== null) {
-    ellipseFn.call(ctx, cx, cy, rx, ry, 0, 0, TWO_PI);
-    return;
+    try {
+      ellipseFn.call(ctx, cx, cy, rx, ry, 0, 0, TWO_PI);
+      return;
+    } catch {
+      ctx.beginPath();
+    }
   }
   ctx.save();
   try {
@@ -442,8 +462,12 @@ function traceEllipticalArcSafe(
   ctx.beginPath();
   const ellipseFn = getEllipseFnSafe(ctx);
   if (ellipseFn !== null) {
-    ellipseFn.call(ctx, cx, cy, rx, ry, 0, startAngle, endAngle);
-    return;
+    try {
+      ellipseFn.call(ctx, cx, cy, rx, ry, 0, startAngle, endAngle);
+      return;
+    } catch {
+      ctx.beginPath();
+    }
   }
   ctx.save();
   try {
@@ -1407,8 +1431,8 @@ export function drawFloorBattleDaisAtmosphere(
 
   ctx.save();
   try {
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    setLineCapSafe(ctx, 'round');
+    setLineJoinSafe(ctx, 'round');
     setLineDashSafe(ctx, EMPTY_DASH);
 
     // 1. Subtle floor-tinted elliptical ambient wash beneath architectural stonework

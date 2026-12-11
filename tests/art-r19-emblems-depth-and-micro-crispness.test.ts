@@ -932,6 +932,8 @@ describe('Stage 7 R19 — Layered Ink-and-Jade Emblem Depth (>= 24px) & Micro-HU
       for (const clan of ALL_CLANS) drawClanEmblem(ctx, clan, 32, 32, size, opts);
       for (const el of ALL_ELEMENTS) drawElementEmblem(ctx, el, 32, 32, size, opts);
       for (const marker of ALL_ROOM_MARKERS) drawRoomMarker(ctx, marker, 32, 32, size, opts);
+      // Exercise non-PALETTE relic fallback branch (readGlobalAlphaSafe + writeGlobalAlphaSafe)
+      drawRoomMarker(ctx, 'relic', 32, 32, size, { bypassCache, color: '#C89E64' });
       for (const st of ALL_STATUSES) drawStatusGlyph(ctx, st, 32, 32, size, opts);
       for (const cat of ALL_RELIC_CATS) drawRelicCategoryEmblem(ctx, cat, 32, 32, size, opts);
     };
@@ -940,16 +942,20 @@ describe('Stage 7 R19 — Layered Ink-and-Jade Emblem Depth (>= 24px) & Micro-HU
       for (const mode of ['throwGet', 'throwSet', 'throwBoth'] as const) {
         const rec = createGeometricRecorder();
         let backing: unknown = prop === 'globalAlpha' ? 1 : prop === 'miterLimit' ? 10 : 'butt';
+        let getHits = 0;
+        let setHits = 0;
         Object.defineProperty(rec.ctx as unknown as object, prop, {
           configurable: true,
           enumerable: true,
           get() {
+            getHits += 1;
             if (mode === 'throwGet' || mode === 'throwBoth') {
               throw new Error(`hostile ${prop} getter`);
             }
             return backing;
           },
           set(v: unknown) {
+            setHits += 1;
             if (mode === 'throwSet' || mode === 'throwBoth') {
               throw new Error(`hostile ${prop} setter`);
             }
@@ -959,15 +965,35 @@ describe('Stage 7 R19 — Layered Ink-and-Jade Emblem Depth (>= 24px) & Micro-HU
 
         for (const size of [13, 32] as const) {
           rec.reset();
+          getHits = 0;
+          setHits = 0;
           expect(() => callAll(rec.ctx, size, true), `${prop} (${mode}) @${size}px`).not.toThrow();
           expect(rec.getSaveDepth(), `${prop} (${mode}) @${size}px saveDepth`).toBe(0);
           expect(rec.paints.length, `${prop} (${mode}) @${size}px painted`).toBeGreaterThan(0);
+          if (prop === 'globalAlpha' && (mode === 'throwGet' || mode === 'throwBoth')) {
+            expect(getHits, `${prop} (${mode}) @${size}px getter trap hit`).toBeGreaterThan(0);
+          }
+          if (mode === 'throwSet' || mode === 'throwBoth') {
+            expect(setHits, `${prop} (${mode}) @${size}px setter trap hit`).toBeGreaterThan(0);
+          }
         }
       }
     }
 
     // Also verify cached OffscreenCanvas mode when offCtx throws on globalAlpha/lineCap/lineJoin/miterLimit
     const prevOffDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    const offGetHits: Record<(typeof guardedProps)[number], number> = {
+      globalAlpha: 0,
+      lineCap: 0,
+      lineJoin: 0,
+      miterLimit: 0,
+    };
+    const offSetHits: Record<(typeof guardedProps)[number], number> = {
+      globalAlpha: 0,
+      lineCap: 0,
+      lineJoin: 0,
+      miterLimit: 0,
+    };
     class HostileStyleOffscreenCanvas {
       public width: number;
       public height: number;
@@ -982,9 +1008,11 @@ describe('Stage 7 R19 — Layered Ink-and-Jade Emblem Depth (>= 24px) & Micro-HU
             configurable: true,
             enumerable: true,
             get() {
+              offGetHits[prop] += 1;
               throw new Error(`hostile offCtx ${prop} getter`);
             },
             set() {
+              offSetHits[prop] += 1;
               throw new Error(`hostile offCtx ${prop} setter`);
             },
           });
@@ -1008,10 +1036,15 @@ describe('Stage 7 R19 — Layered Ink-and-Jade Emblem Depth (>= 24px) & Micro-HU
         ALL_CLANS.length +
           ALL_ELEMENTS.length +
           ALL_ROOM_MARKERS.length +
+          1 +
           ALL_STATUSES.length +
           ALL_RELIC_CATS.length,
       );
       expect(getEmblemCacheStats().size).toBe(dest.drawImages.length);
+      expect(offGetHits.globalAlpha, 'cached offCtx globalAlpha getter trap hit').toBeGreaterThan(0);
+      for (const prop of guardedProps) {
+        expect(offSetHits[prop], `cached offCtx ${prop} setter trap hit`).toBeGreaterThan(0);
+      }
     } finally {
       if (prevOffDesc === undefined) {
         delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
