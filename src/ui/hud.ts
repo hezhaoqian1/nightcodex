@@ -1591,11 +1591,11 @@ function formatTurnPillTooltip(turn: number, isBattle: boolean): string {
   if (isBattle) {
     return `当前步数 ${turn}（战斗中：按 [J/K/L] 施技、[1/2/3] 换阵、[P] 结契、[Tab] 切目标）`;
   }
-  return `本局已行 ${turn} 步（方向键或 WASD 探索夜墟，按 [C] 查兽谱、[H] 查夜行志）`;
+  return `本局已行 ${turn} 步（方向键或 WASD 探索夜墟，按 [C] 查兽谱、[1/2/3] 换领队、[E] 交互）`;
 }
 
 function formatChasingPillTooltip(chasingCount: number): string {
-  return `当前有 ${chasingCount} 处游荡夜兽正主动追击，触碰即入战；可先选地形迎战或拉开距离。`;
+  return `当前有 ${chasingCount} 处游荡夜兽正主动追击，贴近即入战；可先按 [1/2/3] 换领队迎战或拉开距离脱战。`;
 }
 
 function formatCodexButtonTooltip(
@@ -1604,9 +1604,9 @@ function formatCodexButtonTooltip(
   completionPct: number,
 ): string {
   if (boundCount > 0) {
-    return `打开兽谱 [C]：已收录 ${boundCount}/${totalSpecies} 种（${completionPct}%），收录夜兽永久提供全队共鸣并解锁更多首发与栖息线索。`;
+    return `打开兽谱 [C]：已收录 ${boundCount}/${totalSpecies} 种（${completionPct}%），收录夜兽永久提供下局全队共鸣并解锁更多首发、开局遗物与难度。`;
   }
-  return `打开兽谱 [C]：已收录 0/${totalSpecies} 种；战斗中叠虚弱按 [P] 结契即可永久入谱，激活全队共鸣并解锁新首发。`;
+  return `打开兽谱 [C]：已收录 0/${totalSpecies} 种；战斗中叠虚弱按 [P] 结契即可永久入谱，提供下局全队共鸣并解锁新首发与开局遗物。`;
 }
 
 function formatSwitchBadgeTooltip(
@@ -2549,7 +2549,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   {
     label: '出口',
     marker: 'exit',
-    tooltip: '下层石阶：踏入可深入下一层；首领层需先击败或结契镇守方可开启。',
+    tooltip: '下层石阶：站上按 [E] 深入下一层（终层通关）；首领层需先击败或结契镇守方可开启。',
   },
   {
     label: '首领',
@@ -2571,19 +2571,19 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   {
     label: '血契',
     marker: 'altar',
-    tooltip: '血契古坛：献全队气血换高阶遗物、本层视野或即时满充能；可按 [2] 暂留稍后再返。',
+    tooltip: '血契古坛：献存活全队气血换命脉增幅（上限与攻击）、满充能赠高阶遗物或本层视野；可按 [2] 暂留稍后再返。',
     conditionalAltar: true,
   },
   {
     label: '试炼',
     marker: 'elite',
-    tooltip: '精锐试炼坛：迎战强化双敌且不可撤退，胜出得稀珍遗物或高契印记；可按 [2] 暂退。',
+    tooltip: '精锐试炼坛：迎战强化双敌且不可撤退，胜出得稀珍遗物或高契符印；可按 [2] 暂退。',
     conditionalElite: true,
   },
   {
     label: '暗室',
     marker: 'secret',
-    tooltip: '隐藏暗室：撞破或按 [E] 启裂墙后踏入，内藏无代价遗物、回血或降敌意秘藏。',
+    tooltip: '隐藏暗室：撞破或按 [E] 启裂墙后踏入，零惊动直获遗物、全队回血或降敌意秘藏。',
     conditionalSecret: true,
   },
 ];

@@ -407,30 +407,78 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
     const hud = mountHud(activeDom.host as unknown as HTMLElement);
     try {
       const legendItems = activeDom.host.findAllByClass('nc-legend-item');
-      const expectedMarkers: readonly { readonly marker: string; readonly mustContain: string }[] = [
-        { marker: 'player', mustContain: 'WASD' },
-        { marker: 'encounter', mustContain: '[P]' },
-        { marker: 'relic', mustContain: '[0]' },
-        { marker: 'sanctuary', mustContain: '敛息' },
-        { marker: 'exit', mustContain: '镇守' },
-        { marker: 'boss', mustContain: '破盾' },
-        { marker: 'vault', mustContain: '惊动' },
-        { marker: 'trap', mustContain: '气血' },
-        { marker: 'altar', mustContain: '暂留' },
-        { marker: 'elite', mustContain: '不可撤退' },
-        { marker: 'secret', mustContain: '[E]' },
+      const expectedMarkers: readonly {
+        readonly marker: string;
+        readonly mustContain: readonly string[];
+        readonly mustNotContain?: readonly string[];
+      }[] = [
+        { marker: 'player', mustContain: ['WASD', '[E]'] },
+        { marker: 'encounter', mustContain: ['[P]'] },
+        { marker: 'relic', mustContain: ['[0]', '代价'] },
+        { marker: 'sanctuary', mustContain: ['燃灯', '敛息'] },
+        { marker: 'exit', mustContain: ['站上按 [E]', '镇守'] },
+        { marker: 'boss', mustContain: ['破盾', '五行克制'] },
+        { marker: 'vault', mustContain: ['惊动', '偏匣'] },
+        { marker: 'trap', mustContain: ['气血', '绕行'] },
+        { marker: 'altar', mustContain: ['命脉增幅', '满充能', '本层视野', '[2] 暂留'] },
+        { marker: 'elite', mustContain: ['不可撤退', '高契符印', '[2] 暂退'] },
+        { marker: 'secret', mustContain: ['[E]', '零惊动'], mustNotContain: ['无代价遗物'] },
       ];
 
       expect(legendItems).toHaveLength(expectedMarkers.length);
       for (const spec of expectedMarkers) {
         const item = legendItems.find((el) => el.dataset.legendMarker === spec.marker);
         expect(item, `legend item for marker=${spec.marker} must exist`).toBeDefined();
-        expect(item!.title, `legend title for ${spec.marker}`).toContain(spec.mustContain);
+        for (const phrase of spec.mustContain) {
+          expect(item!.title, `legend title for ${spec.marker}`).toContain(phrase);
+        }
+        for (const forbidden of spec.mustNotContain ?? []) {
+          expect(item!.title, `legend title for ${spec.marker}`).not.toContain(forbidden);
+        }
         expect(item!.getAttribute('aria-label'), `legend aria-label for ${spec.marker}`).toBe(
           item!.title,
         );
         assertCleanPlayerCopy(item!.title, `legend:${spec.marker}`);
       }
+
+      // [86de321c P2-2 #5] Conditional legend items (vault/trap/altar/elite/secret) reveal cleanly
+      // while retaining their exact title/aria-label and incurring 0 steady-frame DOM writes.
+      const baseVm = createPreviewViewModelSource().getSnapshot();
+      const conditionalMarkers = ['vault', 'trap', 'altar', 'elite', 'secret'] as const;
+      for (const m of conditionalMarkers) {
+        const item = legendItems.find((el) => el.dataset.legendMarker === m)!;
+        expect(item.hidden, `conditional legend ${m} initially hidden`).toBe(true);
+      }
+      const allConditionalVm: UiViewModel = {
+        ...baseVm,
+        phase: 'explore',
+        dungeon: {
+          ...baseVm.dungeon,
+          width: 6,
+          height: 1,
+          cells: [
+            { x: 0, y: 0, fog: 'visible', walkable: true, marker: 'none', hasLantern: false },
+            { x: 1, y: 0, fog: 'explored', walkable: true, marker: 'vault', hasLantern: false },
+            { x: 2, y: 0, fog: 'explored', walkable: true, marker: 'trap', hasLantern: false },
+            { x: 3, y: 0, fog: 'explored', walkable: true, marker: 'altar', hasLantern: false },
+            { x: 4, y: 0, fog: 'explored', walkable: true, marker: 'elite', hasLantern: false },
+            { x: 5, y: 0, fog: 'explored', walkable: true, marker: 'secret', hasLantern: false },
+          ],
+        },
+      };
+      hud.update(allConditionalVm, { isPreview: false });
+      for (const m of conditionalMarkers) {
+        const item = legendItems.find((el) => el.dataset.legendMarker === m)!;
+        expect(item.hidden, `conditional legend ${m} revealed`).toBe(false);
+        expect(item.title.length, `revealed legend ${m} keeps title`).toBeGreaterThan(0);
+        expect(item.getAttribute('aria-label')).toBe(item.title);
+      }
+      activeDom.counters.reset();
+      hud.update(allConditionalVm, { isPreview: false });
+      expect(
+        activeDom.counters.total,
+        `steady revealed-legend frame writes: ${activeDom.counters.ops.join(', ')}`,
+      ).toBe(0);
     } finally {
       hud.destroy();
     }
@@ -472,6 +520,10 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
 
       expect(turnPill!.title).toContain('4');
       expect(turnPill!.title).toContain('WASD');
+      expect(turnPill!.title).toContain('[C]');
+      expect(turnPill!.title).toContain('[1/2/3]');
+      expect(turnPill!.title).toContain('[E]');
+      expect(turnPill!.title).not.toContain('[H]');
       expect(turnPill!.getAttribute('aria-label')).toBe(turnPill!.title);
       assertCleanPlayerCopy(turnPill!.title, 'turnPill:explore');
 
@@ -481,10 +533,12 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
 
       expect(codexBtn!.title).toContain('0/84');
       expect(codexBtn!.title).toContain('[P]');
+      expect(codexBtn!.title).toContain('下局全队共鸣');
+      expect(codexBtn!.title).toContain('开局遗物');
       expect(codexBtn!.getAttribute('aria-label')).toBe('打开兽谱，已结契 0/84，完成度 0%');
       assertCleanPlayerCopy(codexBtn!.title, 'codexBtn:zero');
 
-      // 2. Explore with chasing enemies (chasingCount = 2) and bound species > 0
+      // 2. Explore with chasing enemies (chasingCount = 2 -> 3 -> 0 -> 1) and bound species > 0
       const chasingExploreVm: UiViewModel = {
         ...freshExploreVm,
         dungeon: { ...freshExploreVm.dungeon, turn: 7, chasingCount: 2 },
@@ -495,19 +549,49 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
       expect(chasingPill!.hidden).toBe(false);
       expect(chasingPill!.textContent).toBe('▲ 追击 2 只');
       expect(chasingPill!.title).toContain('2');
-      expect(chasingPill!.title).toContain('追击');
+      expect(chasingPill!.title).toContain('贴近即入战');
+      expect(chasingPill!.title).not.toContain('选地形');
       expect(chasingPill!.getAttribute('aria-label')).toBe(chasingPill!.title);
-      assertCleanPlayerCopy(chasingPill!.title, 'chasingPill:active');
+      assertCleanPlayerCopy(chasingPill!.title, 'chasingPill:active-2');
 
       expect(codexBtn!.title).toContain('6/84');
       expect(codexBtn!.title).toContain('7%');
-      expect(codexBtn!.title).toContain('共鸣');
+      expect(codexBtn!.title).toContain('下局全队共鸣');
+      expect(codexBtn!.title).toContain('开局遗物');
       expect(codexBtn!.getAttribute('aria-label')).toBe('打开兽谱，已结契 6/84，完成度 7%');
       assertCleanPlayerCopy(codexBtn!.title, 'codexBtn:bound');
 
+      // [86de321c P2-2 #2] chasingCount 2 -> 3 -> 0 (explore clear) -> 1 (re-appear)
+      hud.update(
+        { ...chasingExploreVm, dungeon: { ...chasingExploreVm.dungeon, chasingCount: 3 } },
+        { isPreview: false },
+      );
+      expect(chasingPill!.hidden).toBe(false);
+      expect(chasingPill!.textContent).toBe('▲ 追击 3 只');
+      expect(chasingPill!.title).toContain('3');
+      expect(chasingPill!.getAttribute('aria-label')).toBe(chasingPill!.title);
+
+      hud.update(
+        { ...chasingExploreVm, dungeon: { ...chasingExploreVm.dungeon, chasingCount: 0 } },
+        { isPreview: false },
+      );
+      expect(chasingPill!.hidden).toBe(true);
+      expect(chasingPill!.title).toBe('');
+      expect(chasingPill!.getAttribute('aria-label')).toBeNull();
+
+      const chasingReappearVm: UiViewModel = {
+        ...chasingExploreVm,
+        dungeon: { ...chasingExploreVm.dungeon, chasingCount: 1 },
+      };
+      hud.update(chasingReappearVm, { isPreview: false });
+      expect(chasingPill!.hidden).toBe(false);
+      expect(chasingPill!.textContent).toBe('▲ 追击 1 只');
+      expect(chasingPill!.title).toContain('1');
+      expect(chasingPill!.getAttribute('aria-label')).toBe(chasingPill!.title);
+
       // 3. Steady explore frame -> strictly 0 DOM mutations
       activeDom.counters.reset();
-      hud.update(chasingExploreVm, { isPreview: false });
+      hud.update(chasingReappearVm, { isPreview: false });
       expect(activeDom.counters.total, `steady explore writes: ${activeDom.counters.ops.join(', ')}`).toBe(0);
 
       // 4. Transition to battle -> turnPill flips to battle guidance, chasingPill hides and clears tooltip
@@ -518,6 +602,7 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
       };
       hud.update(battleVm, { isPreview: false });
 
+      expect(turnPill!.title).toContain('7');
       expect(turnPill!.title).toContain('[J/K/L]');
       expect(turnPill!.title).toContain('[P]');
       expect(turnPill!.getAttribute('aria-label')).toBe(turnPill!.title);
@@ -531,6 +616,20 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
       activeDom.counters.reset();
       hud.update(battleVm, { isPreview: false });
       expect(activeDom.counters.total, `steady battle writes: ${activeDom.counters.ops.join(', ')}`).toBe(0);
+
+      // 6. [86de321c P2-2 #1] Transition battle -> explore keeping the EXACT SAME turn (7)
+      const backToExploreSameTurnVm: UiViewModel = {
+        ...battleVm,
+        phase: 'explore',
+        battle: null,
+        dungeon: { ...battleVm.dungeon, turn: 7, chasingCount: 0 },
+      };
+      hud.update(backToExploreSameTurnVm, { isPreview: false });
+      expect(turnPill!.title).toContain('7');
+      expect(turnPill!.title).toContain('WASD');
+      expect(turnPill!.title).not.toContain('[J/K/L]');
+      expect(turnPill!.getAttribute('aria-label')).toBe(turnPill!.title);
+      assertCleanPlayerCopy(turnPill!.title, 'turnPill:battle-to-explore-same-turn');
     } finally {
       hud.destroy();
     }
@@ -547,7 +646,7 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
       const chasingPill = activeDom.host.findByClass('nc-chasing-pill')!;
       const codexBtn = activeDom.host.findByClass('nc-codex-btn')!;
 
-      // 1. Prototype-inherited dungeon/codex fields must be ignored
+      // 1. Prototype-inherited phase, dungeon, and codex fields must be ignored
       const protoDungeon = Object.create({
         turn: 99,
         chasingCount: 5,
@@ -568,23 +667,57 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
       }) as Record<string, unknown>;
       protoCodex.entries = [];
 
-      hud.update(
-        {
-          ...baseVm,
-          phase: 'explore',
-          dungeon: protoDungeon as unknown as UiViewModel['dungeon'],
-          codex: protoCodex as unknown as UiViewModel['codex'],
-        },
-        { isPreview: false },
-      );
+      const protoVm = Object.create({ phase: 'battle' }) as Record<string, unknown>;
+      protoVm.dungeon = protoDungeon;
+      protoVm.codex = protoCodex;
+      protoVm.party = [];
+      protoVm.relics = [];
+      protoVm.battle = null;
+
+      hud.update(protoVm as unknown as UiViewModel, { isPreview: false });
       expect(turnPill.title).toContain('0');
       expect(turnPill.title).not.toContain('99');
+      expect(turnPill.title).not.toContain('[J/K/L]');
       expect(chasingPill.hidden).toBe(true);
       expect(chasingPill.title).toBe('');
       expect(codexBtn.title).toContain('0/0');
       expect(codexBtn.title).not.toContain('50/84');
 
-      // 2. Symbol, NaN, -0, and 1e25 extremes must never throw or leak scientific notation/Symbol
+      // 2. [86de321c P2-2 #3] Object.create(null) containers + actual -0 numeric inputs
+      const nullDungeon = Object.create(null) as Record<string, unknown>;
+      nullDungeon.floor = 1;
+      nullDungeon.maxFloor = 5;
+      nullDungeon.turn = -0;
+      nullDungeon.chasingCount = -0;
+      nullDungeon.cells = [];
+      nullDungeon.width = 0;
+      nullDungeon.height = 0;
+      nullDungeon.playerX = 0;
+      nullDungeon.playerY = 0;
+      nullDungeon.floorTitle = '残灯外庭';
+
+      const nullCodex = Object.create(null) as Record<string, unknown>;
+      nullCodex.boundSpeciesCount = -0;
+      nullCodex.totalSpecies = -0;
+      nullCodex.completionPct = -0;
+      nullCodex.entries = [];
+
+      const nullVm = Object.create(null) as Record<string, unknown>;
+      nullVm.phase = 'explore';
+      nullVm.dungeon = nullDungeon;
+      nullVm.codex = nullCodex;
+      nullVm.party = [];
+      nullVm.relics = [];
+      nullVm.battle = null;
+
+      expect(() => hud.update(nullVm as unknown as UiViewModel, { isPreview: false })).not.toThrow();
+      expect(turnPill.title).toContain('0');
+      expect(turnPill.title).not.toContain('-0');
+      expect(chasingPill.hidden).toBe(true);
+      expect(codexBtn.title).toContain('0/0');
+      expect(codexBtn.title).not.toContain('-0');
+
+      // 3. Symbol, NaN, and 1e25 extremes must never throw or leak scientific notation/Symbol
       const sym = Symbol('hostile');
       expect(() =>
         hud.update(
@@ -614,6 +747,24 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
       assertCleanPlayerCopy(turnPill.title, 'extreme turnPill');
       assertCleanPlayerCopy(chasingPill.title, 'extreme chasingPill');
       assertCleanPlayerCopy(codexBtn.title, 'extreme codexBtn');
+
+      // 4. [86de321c P2-2 #4] Calling update() after destroy() must not throw or mutate DOM
+      hud.destroy();
+      activeDom.counters.reset();
+      expect(() =>
+        hud.update(
+          {
+            ...baseVm,
+            phase: 'battle',
+            dungeon: { ...baseVm.dungeon, turn: 12, chasingCount: 3 },
+          },
+          { isPreview: false },
+        ),
+      ).not.toThrow();
+      expect(
+        activeDom.counters.total,
+        `post-destroy update writes: ${activeDom.counters.ops.join(', ')}`,
+      ).toBe(0);
     } finally {
       hud.destroy();
     }
