@@ -8723,6 +8723,9 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     chasingCount,
     exploredPct: floorTelemetry.exploredPct,
     floorHostility,
+    ...(rawDungeon !== null && typeof rawDungeon.isBossFloor === 'boolean'
+      ? { isBossFloor: rawDungeon.isBossFloor }
+      : {}),
     stairsUnlocked,
     floorTelemetry,
     ...(floorTheme !== undefined ? { floorTheme } : {}),
@@ -11148,12 +11151,47 @@ function formatWhisperForEvent(
         rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」${relicCue}` : '获赠遗物');
       }
       const rewardSuffix = rewards.length > 0 ? ` · ${rewards.join(' · ')}` : '';
-      const isClimax = ev.floor >= state.maxFloors;
+      const isClimax =
+        typeof state.maxFloors === 'number' &&
+        Number.isFinite(state.maxFloors) &&
+        state.maxFloors > 0 &&
+        typeof ev.floor === 'number' &&
+        Number.isFinite(ev.floor) &&
+        ev.floor >= state.maxFloors;
       if (isClimax) {
         const climaxBanner = ev.outcome === 'pacted' ? '终夜归契 · 破晓归亭' : meta.defeatTitle;
+        const dispersedEv = Array.isArray(state.lastEvents)
+          ? state.lastEvents.find((other) => isRecord(other) && other.type === 'encounters_dispersed')
+          : undefined;
+        const dispersedCount =
+          dispersedEv !== undefined &&
+          isRecord(dispersedEv) &&
+          typeof dispersedEv.count === 'number' &&
+          Number.isFinite(dispersedEv.count)
+            ? Math.max(0, Math.floor(dispersedEv.count))
+            : 0;
+        if (dispersedCount > 0) {
+          return `${prefix}${climaxBanner}！镇渊既平，余孽尽散 ${dispersedCount} 处，直赴终阶${rewardSuffix}`;
+        }
         return `${prefix}${climaxBanner}！第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText}${rewardSuffix}`;
       }
       return `${prefix}第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
+    }
+    case 'encounters_dispersed': {
+      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      if (safeLastEvents.some((other) => isRecord(other) && other.type === 'boss_defeated')) {
+        return null;
+      }
+      const count =
+        typeof ev.count === 'number' && Number.isFinite(ev.count)
+          ? Math.max(0, Math.floor(ev.count))
+          : Array.isArray(ev.encounterIds)
+            ? ev.encounterIds.length
+            : 0;
+      if (count <= 0) {
+        return null;
+      }
+      return `${prefix}镇渊既平，余孽尽散（${count}处），直赴终阶！`;
     }
     case 'shield_broken': {
       if (!isNonEmptyUid(ev.targetUid)) {
@@ -11524,8 +11562,19 @@ function formatWhisperForEvent(
           ? Math.max(1, Math.floor(ev.floor))
           : Math.max(1, safeNonNegInt(state.floor, 1));
       const { revivedCount, healedCount } = summarizeFloorDescentRecovery(state, ev);
+      const isFinalFloor =
+        typeof state.maxFloors === 'number' &&
+        Number.isFinite(state.maxFloors) &&
+        state.maxFloors > 0 &&
+        safeFloor >= state.maxFloors;
+      const bossTag = ev.isBossFloor
+        ? isFinalFloor
+          ? '（终层 · 镇渊首领）'
+          : '（镇庭首领层）'
+        : isFinalFloor
+          ? '（终层）'
+          : '';
       if (revivedCount > 0 || healedCount > 0) {
-        const bossTag = ev.isBossFloor ? '（镇庭首领层）' : '';
         const sep = bossTag.length > 0 ? '· ' : ' · ';
         const recoveryClause =
           revivedCount > 0 && healedCount > 0
@@ -11535,7 +11584,7 @@ function formatWhisperForEvent(
               : `${healedCount}只同伴休整回血`;
         return `${prefix}已下探至 ${safeFloor}F${bossTag}${sep}${recoveryClause}`;
       }
-      return `${prefix}沿石阶下探至第 ${safeFloor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+      return `${prefix}沿石阶下探至第 ${safeFloor} 层${bossTag}`;
     }
     case 'fled':
       return ev.succeeded
@@ -11758,6 +11807,7 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'boss_summoned',
   'boss_element_shifted',
   'boss_defeated',
+  'encounters_dispersed',
   'encounter_triggered',
   'floor_descended',
   'shrine_claimed',
