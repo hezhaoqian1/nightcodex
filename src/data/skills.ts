@@ -459,7 +459,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'heal', power: 12 },
     ],
     tags: ['universal', 'weakness', 'calm', 'heal', 'bond_setup', 'wood'],
-    description: '【冷却 2 回合·零伤保契】不伤目标分毫，以冷苔清露直压 2 层「虚弱」、平息 10 点敌意，并自愈 12 点气血；残血稀有兽防误杀、稳拉结契率的一锤定音之技。',
+    description: '【冷却 2 回合·零伤保契·不蓄能】不伤目标分毫，以冷苔清露直压 2 层「虚弱」、平息 10 点敌意并自愈 12 点气血；残血稀有兽防误杀、稳拉结契率的一锤定音之技。',
   },
   {
     id: 'uni_iron_break',
@@ -524,7 +524,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['universal', 'control', 'charge_lock', 'weakness', 'water'],
-    description: '【冷却 2 回合·双层锁能压弱】以冷泉压制单体真息造成 17 点水行伤害，附加 2 层「封能」（回合末衰减 1 层，即便后手命中亦稳锁敌方下回合新充能）与 1 层「虚弱」。',
+    description: '【冷却 2 回合·双层锁能·不蓄能】冷泉压制单体造成 17 点水行伤害，附加 2 层「封能」（回合末衰减 1 层，后手命中亦稳锁敌方下回合新充能）与 1 层「虚弱」。',
   },
   {
     id: 'uni_stone_step',
@@ -1487,7 +1487,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -4 },
     ],
     tags: ['passive', 'on_turn_end', 'support', 'heal', 'ember', 'calm', 'bond_setup', 'water'],
-    description: '主战存活至回合末自动触发（待命位不触发）：蒸腾汤雾润泽全队存活兽（含待命位），各回 3 点气血、齐添 1 层「薪火」，并平息敌方全阵 4 点敌意。',
+    description: '主战存活至回合末自动触发（待命位不触发）：全队存活兽（含待命位）各回 3 血、添 1 层「薪火」（仅残薪族享薪火增伤），并降敌全阵 4 敌意。',
   },
   {
     id: 'ember_quench',
@@ -1611,7 +1611,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['support', 'heal', 'shield', 'corrode', 'metal'],
     description:
-      '冷却 2、无直伤（敌 1 层腐蚀回合末扣 3 血，残血结契留神收割）：为己全体存活兽（含待命位）各回 8 血凝 6 盾，向敌全阵挂 1 蚀。',
+      '冷却 2（不蓄能）、无直伤（敌 1 层腐蚀回合末扣 3 血，残血结契留神收割）：为己全体存活兽（含待命位）各回 8 血凝 6 盾，向敌全阵挂 1 蚀。',
   },
   {
     id: 'corrode_smudge',
@@ -3218,7 +3218,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'aoe', 'detonate', 'shield', 'heal', 'corrode', 'wood'],
     description:
-      '冷却 2：菌脉横扫敌全阵 13 木伤，留蚀每层追 7 伤（仅耗 1 层；0 蚀无追），自凝 5 盾并回 4 血。',
+      '冷却 2（不蓄能）：菌脉横扫敌全阵 13 木伤，留蚀每层追 7 伤（仅耗 1 层；0 蚀无追），自凝 5 盾并回 4 血。',
   },
 
   // --- 刻印族 Batch 8B (seal) — 新增 6 技（5 主动 + 1 受击被动） ---
@@ -3299,7 +3299,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['aoe', 'shield', 'heal', 'calm', 'bond_setup', 'seal', 'water'],
     description:
-      '冷却 2：倾洒寒砚墨潮扫敌全阵 13 水伤，自凝 6 盾回 4 血，敌全阵落 2 层「印记」并降 6 敌意。',
+      '冷却 2（不蓄能）：倾洒寒砚墨潮扫敌全阵 13 水伤，自凝 6 盾回 4 血，敌全阵落 2 层「印记」并降 6 敌意。',
   },
   {
     id: 'seal_pillar_press',
@@ -3508,7 +3508,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'aoe', 'detonate', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'ember', 'earth'],
     description:
-      '冷却 2：灰焰扫敌全阵 10 土伤，留薪每层化 3 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 敌意。',
+      '冷却 2（不蓄能）：灰焰扫敌全阵 10 土伤，留薪每层化 3 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 敌意。',
   },
   {
     id: 'ember_rake_coal',

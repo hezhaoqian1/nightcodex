@@ -6,7 +6,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '蚀铜残炉',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['corrode', 'breaker', 'debuff', 'detonate'],
+    synergyTags: ['corrode', 'burst', 'debuff', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'corrode',
