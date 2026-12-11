@@ -743,6 +743,9 @@ const strCache = {
   entArch: '', entTag: '', entWarn: '',
 };
 
+const COMPACT_ALREADY_WEAK_RE = /蓄力期再施弱即破[(（]已有(\d+)层[)）]/g;
+const ULTRA_COMPACT_ALREADY_WEAK_RE = /(?:蓄力期)?再施弱(?:即破|触发)[(（](?:已有\d+层|已\d+\/\d+)[)）]/g;
+
 function compactMultiRouteInterruptLabel(label: string): string {
   if (!label.includes(' 或 ')) return label;
   return label
@@ -752,6 +755,7 @@ function compactMultiRouteInterruptLabel(label: string): string {
     .replace(/([金木水火土])行命中/g, '$1克')
     .replace(/命中/g, '克')
     .replace(/施加封能/g, '封能')
+    .replace(COMPACT_ALREADY_WEAK_RE, '再施弱即破(已有$1层)')
     .replace(/施弱至/g, '弱')
     .replace(/清除护卫/g, '清卫')
     .replace(/清护卫/g, '清卫')
@@ -1115,8 +1119,10 @@ function drawBossChargeStrip(
     strCache.intT = bossShield > 0 && baseInt.includes('击破护盾') && !SHIELD_REM_RE.test(baseInt)
       ? baseInt.replace('击破护盾', `击破护盾（余 ${bossShield}）`)
       : baseInt;
-    strCache.intCompactT = strCache.intT.includes(' 或 ') ? compactMultiRouteInterruptLabel(strCache.intT) : strCache.intT;
-    strCache.intUltraCompactT = strCache.intCompactT.replace(/再施弱触发[(（]已\d+\/\d+[)）]/g, '再施弱');
+    strCache.intCompactT = strCache.intT.includes(' 或 ')
+      ? compactMultiRouteInterruptLabel(strCache.intT)
+      : strCache.intT.replace(COMPACT_ALREADY_WEAK_RE, '再施弱即破(已有$1层)');
+    strCache.intUltraCompactT = strCache.intCompactT.replace(ULTRA_COMPACT_ALREADY_WEAK_RE, '再施弱');
   }
 
   const pulse = reducedMotion ? 0.92 : clamp(0.70 + 0.30 * (0.5 + 0.5 * Math.sin(safeTime * 4.5)), 0, 1);
@@ -1154,7 +1160,8 @@ function drawBossChargeStrip(
           intTextW = measurePx(ctx, FONT_SANS_12_B, intText, 12);
           curLeftLimit = sx + sw - 8 - clamp(intTextW + 18, 88, maxPillW) - 8;
         }
-        if (intTextW > maxPillW - 14 || preLeftNeeded > curLeftLimit) {
+        const compactStepSlack = strCache.intCompactT !== strCache.intT ? 16 : 0;
+        if (intTextW > maxPillW - 14 || preLeftNeeded > curLeftLimit + compactStepSlack) {
           intText = strCache.intUltraCompactT;
           intTextW = measurePx(ctx, FONT_SANS_12_B, intText, 12);
         }
