@@ -41,10 +41,10 @@ import type {
   RelicView,
   RoomMarker,
   SkillSlotView,
+  StatusTone,
   SwitchBadgeTone,
   UiActionHandlers,
   UiViewModel,
-  UnitEotWarningView,
   UnitView,
 } from './viewModel';
 
@@ -126,15 +126,18 @@ const NO_DOWNSIDE_MARKERS: ReadonlySet<string> = new Set([
   'n/a',
 ]);
 
-function hasConcreteRelicDownside(relic: RelicView): boolean {
+function hasConcreteRelicDownside(relic: RelicView | NormalizedHudRelic): boolean {
   if (relic == null) {
     return false;
   }
-  const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
-  if (!relic.active || (safeCharges !== null && safeCharges <= 0)) {
+  const safeCharges =
+    relic.charges === null || relic.charges === undefined
+      ? null
+      : safeBoundedHudInt(relic.charges, 0, MAX_HUD_RELIC_CHARGES, 0);
+  if (relic.active !== true || (safeCharges !== null && safeCharges <= 0)) {
     return false;
   }
-  const raw = typeof relic.downside === 'string' ? relic.downside.trim() : '';
+  const raw = typeof relic.downside === 'string' ? sanitizeHudControlChars(relic.downside).trim() : '';
   if (raw.length === 0) {
     return false;
   }
@@ -369,11 +372,102 @@ function safeTrim(value: unknown): string {
 }
 
 const HUD_SIG_FIELD = '\u001f';
+const HUD_SIG_REC = '\u001e';
+const HUD_SIG_SUB = '\u001d';
 const EMPTY_FACTOR_BONUS_KEY = `0${HUD_SIG_FIELD}0`;
 const MAX_BONUS_DETAIL_SCAN = 16;
 const MAX_HUD_PCT = 999;
 const MAX_HUD_HOSTILITY = 9999;
 const MAX_HUD_CLAN_COUNT = 9;
+const MAX_HUD_AFFIX_SCAN = 16;
+const MAX_HUD_STATUS_SCAN = 16;
+const MAX_HUD_STATUS_VAL = 999;
+const MAX_HUD_BATTLE_UNIT_SCAN = 16;
+const MAX_HUD_CODEX_SCAN = 256;
+const MAX_HUD_RELIC_SCAN = 256;
+const MAX_HUD_SYNERGY_SCAN = 32;
+const MAX_HUD_SYNERGY_TAG_SCAN = 16;
+const MAX_HUD_RELIC_CHARGES = 999;
+const MAX_HUD_SYNERGY_COUNT = 99;
+const DEFAULT_RELIC_UPSIDE_FALLBACK = '被动遗物效果生效中';
+const DEFAULT_RELIC_DOWNSIDE_FALLBACK = '无额外代价';
+const HUD_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const HUD_CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]+/g;
+
+type SafeAffixPolarity = UnitView['affixes'][number]['polarity'] | 'neutral';
+
+interface NormalizedHudAffix {
+  readonly id: string;
+  readonly name: string;
+  readonly summary: string;
+  readonly polarity: SafeAffixPolarity;
+}
+
+interface NormalizedHudSwitchForecast {
+  readonly matchup: 'advantage' | 'disadvantage' | 'neutral';
+  readonly badgeTone: SwitchBadgeTone;
+  readonly highRisk: boolean;
+  readonly lethalRisk: boolean;
+  readonly badgeLabel: string;
+  readonly tooltip: string;
+}
+
+interface NormalizedHudEotWarning {
+  readonly totalDamage: number;
+  readonly netHpDamage: number;
+  readonly lethalRisk: boolean;
+  readonly badgeLabel: string;
+  readonly tooltip: string;
+}
+
+interface NormalizedHudStatus {
+  readonly id: string;
+  readonly shortLabel: string;
+  readonly label: string;
+  readonly tooltip: string;
+  readonly tone: StatusTone;
+  readonly stacks: number;
+  readonly duration: number;
+}
+
+interface NormalizedHudClanTelemetry {
+  readonly corrodeDefShred: number;
+  readonly corrodeEotDamage: number;
+  readonly sealSlow: number;
+  readonly emberBonusPct: number;
+}
+
+interface NormalizedHudRelicSynergyTag {
+  readonly tag: string;
+  readonly label: string;
+}
+
+interface NormalizedHudRelic {
+  readonly id: string;
+  readonly name: string;
+  readonly category: RelicView['category'] | null;
+  readonly upside: string;
+  readonly downside: string;
+  readonly charges: number | null;
+  readonly active: boolean;
+  readonly synergyTags: readonly NormalizedHudRelicSynergyTag[];
+}
+
+interface NormalizedHudSynergy {
+  readonly tag: string;
+  readonly label: string;
+  readonly count: number;
+  readonly tier: 1 | 2;
+  readonly pillLabel: string;
+  readonly activeBonusSummary: string;
+  readonly nextBonusSummary: string;
+  readonly tooltip: string;
+}
+
+const EMPTY_NORMALIZED_AFFIXES: readonly NormalizedHudAffix[] = [];
+const EMPTY_NORMALIZED_STATUSES: readonly NormalizedHudStatus[] = [];
+const EMPTY_NORMALIZED_RELICS: readonly NormalizedHudRelic[] = [];
+const EMPTY_NORMALIZED_SYNERGIES: readonly NormalizedHudSynergy[] = [];
 
 function isPlainHudRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -384,7 +478,10 @@ function getOwnHudProp(rec: Record<string, unknown>, key: string): unknown {
 }
 
 function sanitizeHudControlChars(raw: string): string {
-  return raw.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+  if (raw.length === 0 || !HUD_CONTROL_CHAR_RE.test(raw)) {
+    return raw;
+  }
+  return raw.replace(HUD_CONTROL_CHAR_GLOBAL_RE, ' ');
 }
 
 function readOwnHudString(rec: Record<string, unknown>, key: string): string {
@@ -425,6 +522,341 @@ function resolveSafeMatchupTone(tone: unknown): 'advantage' | 'disadvantage' | '
     return tone;
   }
   return 'neutral';
+}
+
+function resolveSafeSwitchBadgeTone(value: unknown): SwitchBadgeTone | null {
+  if (
+    value === 'advantage' ||
+    value === 'disadvantage' ||
+    value === 'risk' ||
+    value === 'lethal'
+  ) {
+    return value;
+  }
+  return null;
+}
+
+function resolveSafeStatusTone(value: unknown): StatusTone {
+  if (
+    value === 'corrode' ||
+    value === 'seal' ||
+    value === 'echo' ||
+    value === 'ember' ||
+    value === 'debuff'
+  ) {
+    return value;
+  }
+  return 'debuff';
+}
+
+function resolveSafeAffixPolarity(value: unknown): SafeAffixPolarity {
+  if (value === 'positive' || value === 'tradeoff' || value === 'cursed') {
+    return value;
+  }
+  return 'neutral';
+}
+
+function resolveSafeRelicCategory(value: unknown): RelicView['category'] | null {
+  return getSafeRelicCategory(value);
+}
+
+function normalizeSafeSwitchForecast(raw: unknown): NormalizedHudSwitchForecast | null {
+  if (!isPlainHudRecord(raw)) {
+    return null;
+  }
+  const badgeLabel = readOwnHudString(raw, 'badgeLabel');
+  const tooltip = readOwnHudString(raw, 'tooltip');
+  if (badgeLabel.length === 0 && tooltip.length === 0) {
+    return null;
+  }
+  const matchup = resolveSafeMatchupTone(getOwnHudProp(raw, 'matchup'));
+  const lethalRisk = getOwnHudProp(raw, 'lethalRisk') === true;
+  const highRisk = getOwnHudProp(raw, 'highRisk') === true;
+  const explicitTone = resolveSafeSwitchBadgeTone(getOwnHudProp(raw, 'badgeTone'));
+  const badgeTone: SwitchBadgeTone =
+    explicitTone ??
+    (lethalRisk
+      ? 'lethal'
+      : matchup === 'disadvantage'
+        ? 'disadvantage'
+        : matchup === 'advantage'
+          ? 'advantage'
+          : 'risk');
+  return {
+    matchup,
+    badgeTone,
+    highRisk,
+    lethalRisk,
+    badgeLabel,
+    tooltip,
+  };
+}
+
+function normalizeSafeEotWarning(raw: unknown): NormalizedHudEotWarning | null {
+  if (!isPlainHudRecord(raw)) {
+    return null;
+  }
+  const totalDamage = safeBoundedHudInt(getOwnHudProp(raw, 'totalDamage'), 0, 999999, 0);
+  const netHpDamage = safeBoundedHudInt(getOwnHudProp(raw, 'netHpDamage'), 0, 999999, 0);
+  const lethalRisk = getOwnHudProp(raw, 'lethalRisk') === true;
+  const badgeLabel = readOwnHudString(raw, 'badgeLabel');
+  const tooltip = readOwnHudString(raw, 'tooltip');
+  if (badgeLabel.length === 0 && tooltip.length === 0 && totalDamage <= 0) {
+    return null;
+  }
+  return {
+    totalDamage,
+    netHpDamage,
+    lethalRisk,
+    badgeLabel,
+    tooltip,
+  };
+}
+
+function normalizeSafePartyStatuses(rawStatuses: unknown): readonly NormalizedHudStatus[] {
+  if (!Array.isArray(rawStatuses) || rawStatuses.length === 0) {
+    return EMPTY_NORMALIZED_STATUSES;
+  }
+  const out: NormalizedHudStatus[] = [];
+  const scanLimit = Math.min(rawStatuses.length, MAX_HUD_STATUS_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawStatuses, i)) {
+      continue;
+    }
+    const rawSt: unknown = rawStatuses[i];
+    if (!isPlainHudRecord(rawSt)) {
+      continue;
+    }
+    const id = readOwnHudString(rawSt, 'id');
+    const shortLabel = readOwnHudString(rawSt, 'shortLabel');
+    const label = readOwnHudString(rawSt, 'label');
+    const tooltip = readOwnHudString(rawSt, 'tooltip');
+    const resolvedShortLabel = shortLabel.length > 0 ? shortLabel : label;
+    const stacks = safeBoundedHudInt(getOwnHudProp(rawSt, 'stacks'), 0, MAX_HUD_STATUS_VAL, 0);
+    if (resolvedShortLabel.length === 0 || stacks <= 0) {
+      continue;
+    }
+    const duration = safeBoundedHudInt(getOwnHudProp(rawSt, 'duration'), 0, MAX_HUD_STATUS_VAL, 0);
+    const tone = resolveSafeStatusTone(getOwnHudProp(rawSt, 'tone'));
+    out.push({
+      id,
+      shortLabel: resolvedShortLabel,
+      label,
+      tooltip,
+      tone,
+      stacks,
+      duration,
+    });
+  }
+  return out;
+}
+
+function normalizeSafeClanTelemetry(raw: unknown): NormalizedHudClanTelemetry | null {
+  if (!isPlainHudRecord(raw)) {
+    return null;
+  }
+  return {
+    corrodeDefShred: safeBoundedHudInt(getOwnHudProp(raw, 'corrodeDefShred'), 0, 9999, 0),
+    corrodeEotDamage: safeBoundedHudInt(getOwnHudProp(raw, 'corrodeEotDamage'), 0, 9999, 0),
+    sealSlow: safeBoundedHudInt(getOwnHudProp(raw, 'sealSlow'), 0, 9999, 0),
+    emberBonusPct: safeBoundedHudInt(getOwnHudProp(raw, 'emberBonusPct'), 0, MAX_HUD_PCT, 0),
+  };
+}
+
+function normalizeSafePartyAffixes(rawAffixes: unknown): readonly NormalizedHudAffix[] {
+  if (!Array.isArray(rawAffixes) || rawAffixes.length === 0) {
+    return EMPTY_NORMALIZED_AFFIXES;
+  }
+  const out: NormalizedHudAffix[] = [];
+  const scanLimit = Math.min(rawAffixes.length, MAX_HUD_AFFIX_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawAffixes, i)) {
+      continue;
+    }
+    const raw: unknown = rawAffixes[i];
+    if (!isPlainHudRecord(raw)) {
+      continue;
+    }
+    const id = readOwnHudString(raw, 'id');
+    const name = readOwnHudString(raw, 'name');
+    const summary = readOwnHudString(raw, 'summary');
+    const polarity = resolveSafeAffixPolarity(getOwnHudProp(raw, 'polarity'));
+    if (id.length === 0 && name.length === 0 && summary.length === 0) {
+      continue;
+    }
+    const safeName = name.length > 0 ? name : id.length > 0 ? id : '词条';
+    const safeId = id.length > 0 ? id : `affix_${i}`;
+    out.push({
+      id: safeId,
+      name: safeName,
+      summary,
+      polarity,
+    });
+  }
+  return out;
+}
+
+function normalizeSafeRelics(rawRelics: unknown): readonly NormalizedHudRelic[] {
+  if (!Array.isArray(rawRelics) || rawRelics.length === 0) {
+    return EMPTY_NORMALIZED_RELICS;
+  }
+  const out: NormalizedHudRelic[] = [];
+  let firstId: string | null = null;
+  let seenIds: Set<string> | null = null;
+  const scanLimit = Math.min(rawRelics.length, MAX_HUD_RELIC_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawRelics, i)) {
+      continue;
+    }
+    const raw: unknown = rawRelics[i];
+    if (!isPlainHudRecord(raw)) {
+      continue;
+    }
+    const rawId = readOwnHudString(raw, 'id');
+    const rawName = readOwnHudString(raw, 'name');
+    const upside = readOwnHudString(raw, 'upside');
+    const downside = readOwnHudString(raw, 'downside');
+    if (rawId.length === 0 && rawName.length === 0 && upside.length === 0 && downside.length === 0) {
+      continue;
+    }
+    const baseId = rawId.length > 0 ? rawId : `relic_${i}`;
+    let safeId = baseId;
+    if (out.length === 0) {
+      firstId = safeId;
+    } else {
+      if (seenIds === null) {
+        seenIds = new Set<string>();
+        if (firstId !== null) {
+          seenIds.add(firstId);
+        }
+      }
+      if (seenIds.has(safeId)) {
+        let suffix = i;
+        safeId = `${baseId}#${suffix}`;
+        while (seenIds.has(safeId)) {
+          suffix += 1;
+          safeId = `${baseId}#${suffix}`;
+        }
+      }
+      seenIds.add(safeId);
+    }
+    const safeName = rawName.length > 0 ? rawName : rawId.length > 0 ? rawId : '无名遗物';
+    const category = resolveSafeRelicCategory(getOwnHudProp(raw, 'category'));
+    const rawCharges = getOwnHudProp(raw, 'charges');
+    const charges =
+      rawCharges === null || rawCharges === undefined
+        ? null
+        : safeBoundedHudInt(rawCharges, 0, MAX_HUD_RELIC_CHARGES, 0);
+    const active = getOwnHudProp(raw, 'active') === true;
+
+    const rawTags = getOwnHudProp(raw, 'synergyTags');
+    const synergyTags: NormalizedHudRelicSynergyTag[] = [];
+    if (Array.isArray(rawTags)) {
+      const tagLimit = Math.min(rawTags.length, MAX_HUD_SYNERGY_TAG_SCAN);
+      for (let j = 0; j < tagLimit; j += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawTags, j)) {
+          continue;
+        }
+        const rawTag: unknown = rawTags[j];
+        if (!isPlainHudRecord(rawTag)) {
+          continue;
+        }
+        const tag = readOwnHudString(rawTag, 'tag');
+        const label = readOwnHudString(rawTag, 'label');
+        if (tag.length === 0 && label.length === 0) {
+          continue;
+        }
+        synergyTags.push({
+          tag: tag.length > 0 ? tag : label,
+          label: label.length > 0 ? label : tag,
+        });
+      }
+    }
+
+    out.push({
+      id: safeId,
+      name: safeName,
+      category,
+      upside,
+      downside,
+      charges,
+      active,
+      synergyTags,
+    });
+  }
+  return out;
+}
+
+function normalizeSafeSynergies(rawSynergies: unknown): readonly NormalizedHudSynergy[] {
+  if (!Array.isArray(rawSynergies) || rawSynergies.length === 0) {
+    return EMPTY_NORMALIZED_SYNERGIES;
+  }
+  const out: NormalizedHudSynergy[] = [];
+  let firstTag: string | null = null;
+  let seenTags: Set<string> | null = null;
+  const scanLimit = Math.min(rawSynergies.length, MAX_HUD_SYNERGY_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawSynergies, i)) {
+      continue;
+    }
+    const raw: unknown = rawSynergies[i];
+    if (!isPlainHudRecord(raw)) {
+      continue;
+    }
+    const rawTier = getOwnHudProp(raw, 'tier');
+    if (rawTier !== 1 && rawTier !== 2) {
+      continue;
+    }
+    const rawTag = readOwnHudString(raw, 'tag');
+    const rawLabel = readOwnHudString(raw, 'label');
+    const pillLabel = readOwnHudString(raw, 'pillLabel');
+    const tooltip = readOwnHudString(raw, 'tooltip');
+    const activeBonusSummary = readOwnHudString(raw, 'activeBonusSummary');
+    const nextBonusSummary = readOwnHudString(raw, 'nextBonusSummary');
+    if (rawTag.length === 0 && rawLabel.length === 0 && pillLabel.length === 0) {
+      continue;
+    }
+    const baseTag = rawTag.length > 0 ? rawTag : `synergy_${i}`;
+    let safeTag = baseTag;
+    if (out.length === 0) {
+      firstTag = safeTag;
+    } else {
+      if (seenTags === null) {
+        seenTags = new Set<string>();
+        if (firstTag !== null) {
+          seenTags.add(firstTag);
+        }
+      }
+      if (seenTags.has(safeTag)) {
+        let suffix = i;
+        safeTag = `${baseTag}#${suffix}`;
+        while (seenTags.has(safeTag)) {
+          suffix += 1;
+          safeTag = `${baseTag}#${suffix}`;
+        }
+      }
+      seenTags.add(safeTag);
+    }
+    const label = rawLabel.length > 0 ? rawLabel : rawTag.length > 0 ? rawTag : '共鸣';
+    const fallbackCount = rawTier === 2 ? 3 : 2;
+    const count = safeBoundedHudInt(
+      getOwnHudProp(raw, 'count'),
+      fallbackCount,
+      MAX_HUD_SYNERGY_COUNT,
+      fallbackCount,
+    );
+    out.push({
+      tag: safeTag,
+      label,
+      count,
+      tier: rawTier,
+      pillLabel,
+      activeBonusSummary,
+      nextBonusSummary,
+      tooltip,
+    });
+  }
+  return out;
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
@@ -1146,16 +1578,16 @@ function formatSwitchBadgeTooltip(
       return `换阵提示（${displayBadgeLabel}）：当前气血与护盾不足，换入预计遭敌方击倒`;
     case 'risk':
       return `换阵提示（${displayBadgeLabel}）：换入后本回合预计承受较高敌方伤害`;
+    default:
+      return `换阵提示（${displayBadgeLabel}）：换入后请留意敌方属性与本回合承伤`;
   }
 }
 
-function formatEotBadgeTooltip(eot: UnitEotWarningView, rawTooltip: string): string {
-  if (rawTooltip.length > 0) {
-    return rawTooltip;
+function formatEotBadgeTooltip(eot: NormalizedHudEotWarning): string {
+  if (eot.tooltip.length > 0) {
+    return eot.tooltip;
   }
-  const total = safeInt(eot.totalDamage, 0);
-  const net = safeInt(eot.netHpDamage, 0);
-  return `回合末持续伤害预计受创 ${total}，净损 ${net} 气血${eot.lethalRisk ? '（致死风险）' : ''}`;
+  return `回合末持续伤害预计受创 ${eot.totalDamage}，净损 ${eot.netHpDamage} 气血${eot.lethalRisk ? '（致死风险）' : ''}`;
 }
 
 function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
@@ -1187,59 +1619,75 @@ function computePartySlotSignature(
   index: number,
   dpr = getHiDpiRatio(),
 ): string {
-  if (!unit) {
-    return `empty\u001f${index}`;
+  if (!isPlainHudRecord(unit)) {
+    return `empty${HUD_SIG_FIELD}${index}`;
   }
-  const safeHp = safeInt(unit.hp, 0);
-  const safeMaxHp = safeInt(unit.maxHp, 1);
-  const safeShield = safeInt(unit.shield, 0);
-  const safeCharge = safeInt(unit.charge, 0);
-  const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : -1;
+  const unitRec = unit as unknown as Record<string, unknown>;
+  const safeInstanceId = readOwnHudString(unitRec, 'instanceId');
+  const safeSpeciesId = readOwnHudString(unitRec, 'speciesId');
+  const rawName = readOwnHudString(unitRec, 'name');
+  const safeName = rawName.length > 0 ? rawName : '夜兽';
+  const rawClan = getOwnHudProp(unitRec, 'clan');
+  const safeClan = isValidClanId(rawClan) ? rawClan : '';
+  const rawElement = getOwnHudProp(unitRec, 'element');
+  const safeElement = isValidElementId(rawElement) ? rawElement : '';
+  const safeRow = getOwnHudProp(unitRec, 'row') === 'front' ? 'front' : 'back';
+  const isActive = getOwnHudProp(unitRec, 'isActive') === true;
+  const isBoss = getOwnHudProp(unitRec, 'isBoss') === true;
+  const safeHp = safeBoundedHudInt(getOwnHudProp(unitRec, 'hp'), 0, 999999, 0);
+  const safeMaxHp = safeBoundedHudInt(getOwnHudProp(unitRec, 'maxHp'), 1, 999999, 1);
+  const safeShield = safeBoundedHudInt(getOwnHudProp(unitRec, 'shield'), 0, 999999, 0);
+  const safeCharge = safeBoundedHudInt(getOwnHudProp(unitRec, 'charge'), 0, 999999, 0);
+  const rawMaxCharge = getOwnHudProp(unitRec, 'maxCharge');
+  const safeMaxCharge =
+    rawMaxCharge !== null && rawMaxCharge !== undefined
+      ? safeBoundedHudInt(rawMaxCharge, 1, 999999, 1)
+      : -1;
 
   let affixSig = '';
-  const affixes = Array.isArray(unit.affixes) ? unit.affixes : [];
-  for (let i = 0; i < affixes.length; i += 1) {
-    const a = affixes[i];
-    if (a == null) {
-      continue;
-    }
-    affixSig += `\u001e${a.id}\u001d${a.polarity}\u001d${a.name}\u001d${a.summary}`;
+  const validAffixes = normalizeSafePartyAffixes(getOwnHudProp(unitRec, 'affixes'));
+  for (let i = 0; i < validAffixes.length; i += 1) {
+    const a = validAffixes[i]!;
+    affixSig += `${HUD_SIG_REC}${a.id}${HUD_SIG_SUB}${a.polarity}${HUD_SIG_SUB}${a.name}${HUD_SIG_SUB}${a.summary}`;
   }
 
-  const fc = unit.switchForecast;
-  const fcSig = fc
-    ? `${fc.matchup}\u001d${fc.badgeTone ?? ''}\u001d${fc.lethalRisk ? 1 : 0}\u001d${fc.highRisk ? 1 : 0}\u001d${fc.badgeLabel ?? ''}\u001d${fc.tooltip}`
-    : '';
+  const isFainted = safeHp <= 0;
+  const fc = !isFainted && !isActive
+    ? normalizeSafeSwitchForecast(getOwnHudProp(unitRec, 'switchForecast'))
+    : null;
+  const fcSig =
+    fc !== null
+      ? `${fc.matchup}${HUD_SIG_SUB}${fc.badgeTone}${HUD_SIG_SUB}${fc.lethalRisk ? 1 : 0}${HUD_SIG_SUB}${fc.highRisk ? 1 : 0}${HUD_SIG_SUB}${fc.badgeLabel}${HUD_SIG_SUB}${fc.tooltip}`
+      : '';
 
-  const eot = unit.eotWarning;
-  const eotSig = eot
-    ? `${eot.totalDamage}\u001d${eot.netHpDamage}\u001d${eot.lethalRisk ? 1 : 0}\u001d${eot.badgeLabel}\u001d${eot.tooltip}`
-    : '';
+  const eot = !isFainted ? normalizeSafeEotWarning(getOwnHudProp(unitRec, 'eotWarning')) : null;
+  const eotSig =
+    eot !== null
+      ? `${eot.totalDamage}${HUD_SIG_SUB}${eot.netHpDamage}${HUD_SIG_SUB}${eot.lethalRisk ? 1 : 0}${HUD_SIG_SUB}${eot.badgeLabel}${HUD_SIG_SUB}${eot.tooltip}`
+      : '';
 
   let statusSig = '';
-  const statuses = Array.isArray(unit.statuses) ? unit.statuses : undefined;
-  if (statuses !== undefined) {
-    for (let i = 0; i < statuses.length; i += 1) {
-      const st = statuses[i];
-      if (st == null) {
-        continue;
-      }
-      const stacks = Number.isFinite(st.stacks) ? Math.floor(st.stacks) : 0;
-      const duration = Number.isFinite(st.duration) ? Math.floor(st.duration) : 0;
-      statusSig += `\u001e${st.id}\u001d${st.tone}\u001d${st.shortLabel}\u001d${stacks}\u001d${duration}`;
-    }
+  const validStatuses = !isFainted
+    ? normalizeSafePartyStatuses(getOwnHudProp(unitRec, 'statuses'))
+    : EMPTY_NORMALIZED_STATUSES;
+  for (let i = 0; i < validStatuses.length; i += 1) {
+    const st = validStatuses[i]!;
+    statusSig += `${HUD_SIG_REC}${st.id}${HUD_SIG_SUB}${st.tone}${HUD_SIG_SUB}${st.shortLabel}${HUD_SIG_SUB}${st.stacks}${HUD_SIG_SUB}${st.duration}${HUD_SIG_SUB}${st.tooltip}`;
   }
 
-  const tel = unit.clanTelemetry;
-  const telSig = tel
-    ? `${tel.corrodeDefShred}\u001d${tel.corrodeEotDamage}\u001d${tel.sealSlow}\u001d${Number.isFinite(tel.emberBonusPct) ? Math.floor(tel.emberBonusPct) : 0}`
-    : '';
+  const tel = !isFainted
+    ? normalizeSafeClanTelemetry(getOwnHudProp(unitRec, 'clanTelemetry'))
+    : null;
+  const telSig =
+    tel !== null
+      ? `${tel.corrodeDefShred}${HUD_SIG_SUB}${tel.corrodeEotDamage}${HUD_SIG_SUB}${tel.sealSlow}${HUD_SIG_SUB}${safeClan === 'ember' ? tel.emberBonusPct : 0}`
+      : '';
 
   return (
-    `${index}\u001f${dpr}\u001f${unit.instanceId}\u001f${unit.speciesId}\u001f${unit.name}\u001f${unit.clan}\u001f${unit.element}\u001f${unit.row}` +
-    `\u001f${unit.isActive ? 1 : 0}\u001f${unit.isBoss ? 1 : 0}` +
-    `\u001f${safeHp}/${safeMaxHp}+${safeShield}\u001f${safeCharge}/${safeMaxCharge}` +
-    `\u001f${affixSig}\u001f${fcSig}\u001f${eotSig}\u001f${statusSig}\u001f${telSig}`
+    `${index}${HUD_SIG_FIELD}${dpr}${HUD_SIG_FIELD}${safeInstanceId}${HUD_SIG_FIELD}${safeSpeciesId}${HUD_SIG_FIELD}${safeName}${HUD_SIG_FIELD}${safeClan}${HUD_SIG_FIELD}${safeElement}${HUD_SIG_FIELD}${safeRow}` +
+    `${HUD_SIG_FIELD}${isActive ? 1 : 0}${HUD_SIG_FIELD}${isBoss ? 1 : 0}` +
+    `${HUD_SIG_FIELD}${safeHp}/${safeMaxHp}+${safeShield}${HUD_SIG_FIELD}${safeCharge}/${safeMaxCharge}` +
+    `${HUD_SIG_FIELD}${affixSig}${HUD_SIG_FIELD}${fcSig}${HUD_SIG_FIELD}${eotSig}${HUD_SIG_FIELD}${statusSig}${HUD_SIG_FIELD}${telSig}`
   );
 }
 
@@ -1249,7 +1697,7 @@ function updatePartySlot(
   index: number,
   dpr = getHiDpiRatio(),
 ): void {
-  if (!unit) {
+  if (!isPlainHudRecord(unit)) {
     slot.wrap.className = 'nc-party-slot-wrap nc-party-slot-wrap--empty';
     slot.wrap.title = '';
     slot.wrap.tabIndex = -1;
@@ -1300,39 +1748,51 @@ function updatePartySlot(
     return;
   }
 
-  const safeHp = safeInt(unit.hp, 0);
-  const safeMaxHp = safeInt(unit.maxHp, 1);
-  const safeShield = safeInt(unit.shield, 0);
+  const unitRec = unit as unknown as Record<string, unknown>;
+  const rawUnitName = readOwnHudString(unitRec, 'name');
+  const safeUnitName = rawUnitName.length > 0 ? rawUnitName : '夜兽';
+  const safeSpeciesId = readOwnHudString(unitRec, 'speciesId');
+  const rawUnitClan = getOwnHudProp(unitRec, 'clan');
+  const rawUnitElement = getOwnHudProp(unitRec, 'element');
+  const safeUnitRow = getOwnHudProp(unitRec, 'row') === 'front' ? 'front' : 'back';
+  const isUnitActive = getOwnHudProp(unitRec, 'isActive') === true;
+  const isUnitBoss = getOwnHudProp(unitRec, 'isBoss') === true;
+  const safeHp = safeBoundedHudInt(getOwnHudProp(unitRec, 'hp'), 0, 999999, 0);
+  const safeMaxHp = safeBoundedHudInt(getOwnHudProp(unitRec, 'maxHp'), 1, 999999, 1);
+  const safeShield = safeBoundedHudInt(getOwnHudProp(unitRec, 'shield'), 0, 999999, 0);
   const isFainted = safeHp <= 0;
 
   slot.button.disabled = isFainted;
-  slot.button.className = unit.isActive
+  slot.button.className = isUnitActive
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
-  slot.button.setAttribute('aria-pressed', String(unit.isActive));
-  const validAffixes = Array.isArray(unit.affixes)
-    ? unit.affixes.filter((a): a is UnitView['affixes'][number] => a != null)
-    : [];
+  slot.button.setAttribute('aria-pressed', String(isUnitActive));
+  const validAffixes = normalizeSafePartyAffixes(getOwnHudProp(unitRec, 'affixes'));
   const affixDetails =
     validAffixes.length > 0
       ? validAffixes
           .map(
             (a) =>
-              `${getSafeAffixPolarityGlyph(a.polarity)}${a.name}（${getSafeAffixPolarityLabel(a.polarity)}：${a.summary}）`,
+              `${getSafeAffixPolarityGlyph(a.polarity)}${a.name}（${getSafeAffixPolarityLabel(a.polarity)}：${a.summary || a.name || '词条'}）`,
           )
           .join('；')
       : '';
   const affixSummaryAria = affixDetails.length > 0 ? `，词条：${affixDetails}` : '';
-  const forecast = !isFainted && !unit.isActive ? unit.switchForecast : undefined;
-  const forecastTooltip = forecast != null ? safeTrim(forecast.tooltip) : '';
+  const forecast =
+    !isFainted && !isUnitActive
+      ? normalizeSafeSwitchForecast(getOwnHudProp(unitRec, 'switchForecast'))
+      : null;
+  const forecastTooltip = forecast !== null ? forecast.tooltip : '';
   const forecastSummaryAria = forecastTooltip.length > 0 ? `，${forecastTooltip}` : '';
-  const eotWarning = !isFainted ? unit.eotWarning : undefined;
-  const eotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
+  const eotWarning = !isFainted
+    ? normalizeSafeEotWarning(getOwnHudProp(unitRec, 'eotWarning'))
+    : null;
+  const eotTooltip = eotWarning !== null ? eotWarning.tooltip : '';
   const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
   const baseTitle =
     affixDetails.length > 0
-      ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
-      : `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）`;
+      ? `${safeUnitName}（[${index + 1}] ${isUnitActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
+      : `${safeUnitName}（[${index + 1}] ${isUnitActive ? '主战' : '切换上阵'}）`;
   const titleParts: string[] = [baseTitle];
   if (forecastTooltip.length > 0) {
     titleParts.push(forecastTooltip);
@@ -1342,7 +1802,7 @@ function updatePartySlot(
   }
   slot.button.setAttribute(
     'aria-label',
-    `${unit.name}，${unit.isActive ? '主战' : '替补'}，${unit.row === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}${eotSummaryAria}`,
+    `${safeUnitName}，${isUnitActive ? '主战' : '替补'}，${safeUnitRow === 'front' ? '前排' : '后排'}，生命 ${safeHp}/${safeMaxHp}，护盾 ${safeShield}${affixSummaryAria}${forecastSummaryAria}${eotSummaryAria}`,
   );
   slot.button.title = titleParts.join(' · ');
   slot.wrap.className = isFainted
@@ -1353,7 +1813,7 @@ function updatePartySlot(
     if (validAffixes.length > 0) {
       slot.wrap.tabIndex = 0;
       slot.wrap.setAttribute('tabindex', '0');
-      slot.wrap.setAttribute('aria-label', `${unit.name}（已退场，查看全部词条）${affixSummaryAria}`);
+      slot.wrap.setAttribute('aria-label', `${safeUnitName}（已退场，查看全部词条）${affixSummaryAria}`);
     } else {
       slot.wrap.tabIndex = -1;
       slot.wrap.removeAttribute('tabindex');
@@ -1365,14 +1825,16 @@ function updatePartySlot(
     slot.wrap.removeAttribute('tabindex');
     slot.wrap.removeAttribute('aria-label');
   }
-  slot.activeSeal.hidden = !unit.isActive;
+  slot.activeSeal.hidden = !isUnitActive;
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
 
   // 32x32 live procedural creature portrait (memoized to avoid redundant per-step canvas redraws)
+  const safeUnitElement = isValidElementId(rawUnitElement) ? rawUnitElement : null;
+  const safeUnitClan = isValidClanId(rawUnitClan) ? rawUnitClan : null;
   const affixIds = validAffixes.map((a) => a.id);
-  const affixKey = affixIds.join(',');
-  const nextPortraitKey = `${unit.speciesId}|${unit.clan}|${unit.element}|${affixKey}|${unit.isBoss ? 1 : 0}@${dpr}`;
+  const affixKey = affixIds.join(HUD_SIG_SUB);
+  const nextPortraitKey = `${safeSpeciesId}${HUD_SIG_FIELD}${safeUnitClan ?? ''}${HUD_SIG_FIELD}${safeUnitElement ?? ''}${HUD_SIG_FIELD}${affixKey}${HUD_SIG_FIELD}${isUnitBoss ? 1 : 0}@${dpr}`;
   if (slot.portraitKey !== nextPortraitKey) {
     slot.portraitKey = nextPortraitKey;
     const iconSize = SPRITE_SIZES.icon;
@@ -1381,11 +1843,11 @@ function updatePartySlot(
       drawCreature(
         pCtx,
         {
-          speciesId: unit.speciesId,
-          clan: unit.clan,
-          element: unit.element,
+          speciesId: safeSpeciesId,
+          clan: (safeUnitClan ?? '') as ClanId,
+          element: (safeUnitElement ?? '') as ElementId,
           affixes: affixIds,
-          isBoss: unit.isBoss,
+          isBoss: isUnitBoss,
           facing: 'right',
         },
         iconSize / 2,
@@ -1396,14 +1858,13 @@ function updatePartySlot(
     }
   }
 
-  slot.nameEl.textContent = unit.name;
-  slot.rowChip.textContent = unit.row === 'front' ? '前排' : '后排';
+  slot.nameEl.textContent = safeUnitName;
+  slot.rowChip.textContent = safeUnitRow === 'front' ? '前排' : '后排';
   slot.rowChip.className =
-    unit.row === 'front' ? 'nc-row-chip nc-row-chip--front' : 'nc-row-chip';
+    safeUnitRow === 'front' ? 'nc-row-chip nc-row-chip--front' : 'nc-row-chip';
 
   // 16px WuXing & Clan emblems (memoized with DPR invalidation & own-property prototype-key guard)
   const embSize = SPRITE_SIZES.emblemSmall;
-  const safeUnitElement = isValidElementId(unit.element) ? unit.element : null;
   const nextElementKey = `${safeUnitElement ?? ''}@${dpr}`;
   if (slot.elementKey !== nextElementKey) {
     slot.elementKey = nextElementKey;
@@ -1412,9 +1873,8 @@ function updatePartySlot(
       drawElementEmblem(elCtx, safeUnitElement, embSize / 2, embSize / 2, embSize);
     }
   }
-  slot.elementLabel.textContent = getSafeElementLabel(unit.element);
+  slot.elementLabel.textContent = getSafeElementLabel(safeUnitElement);
 
-  const safeUnitClan = isValidClanId(unit.clan) ? unit.clan : null;
   const nextClanKey = `${safeUnitClan ?? ''}@${dpr}`;
   if (slot.clanKey !== nextClanKey) {
     slot.clanKey = nextClanKey;
@@ -1423,12 +1883,12 @@ function updatePartySlot(
       drawClanEmblem(clanCtx, safeUnitClan, embSize / 2, embSize / 2, embSize);
     }
   }
-  slot.clanLabel.textContent = getSafeClanShortLabel(unit.clan);
+  slot.clanLabel.textContent = getSafeClanShortLabel(safeUnitClan);
 
   // Compact rolled affix short tag(s) in emblems row (0px extra card height; non-color polarity glyph + full tooltip)
   const nextAffixKey = validAffixes
-    .map((a) => `${a.id}:${a.polarity}:${a.name}:${a.summary}`)
-    .join('|');
+    .map((a) => `${a.id}${HUD_SIG_SUB}${a.polarity}${HUD_SIG_SUB}${a.name}${HUD_SIG_SUB}${a.summary}`)
+    .join(HUD_SIG_REC);
   if (slot.affixKey !== nextAffixKey) {
     slot.affixKey = nextAffixKey;
     slot.affixWrap.replaceChildren();
@@ -1437,7 +1897,7 @@ function updatePartySlot(
       const affixListText = validAffixes
         .map(
           (a) =>
-            `${getSafeAffixPolarityGlyph(a.polarity)} ${a.name}（${getSafeAffixPolarityLabel(a.polarity)}）：${a.summary}`,
+            `${getSafeAffixPolarityGlyph(a.polarity)} ${a.name}（${getSafeAffixPolarityLabel(a.polarity)}）：${a.summary || a.name || '词条'}`,
         )
         .join('；');
       const fullTooltip =
@@ -1545,8 +2005,12 @@ function updatePartySlot(
 
   // Charge badge (supports null maxCharge when live sim does not expose charge cap yet)
   slot.chargeBadge.hidden = false;
-  const safeCharge = safeInt(unit.charge, 0);
-  const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : null;
+  const safeCharge = safeBoundedHudInt(getOwnHudProp(unitRec, 'charge'), 0, 999999, 0);
+  const rawMaxCharge = getOwnHudProp(unitRec, 'maxCharge');
+  const safeMaxCharge =
+    rawMaxCharge !== null && rawMaxCharge !== undefined
+      ? safeBoundedHudInt(rawMaxCharge, 1, 999999, 1)
+      : null;
   const isChargeFull = safeMaxCharge !== null && safeCharge >= safeMaxCharge;
   slot.chargeText.textContent =
     safeMaxCharge !== null ? `充能 ${safeCharge}/${safeMaxCharge}` : `充能 ${safeCharge}`;
@@ -1573,18 +2037,10 @@ function updatePartySlot(
   }
 
   // Compact battle switch-in matchup & incoming-risk badge (living bench allies only; memoized, zero canvases)
-  const rawBadgeLabel = forecast != null ? safeTrim(forecast.badgeLabel) : '';
-  if (forecast != null && rawBadgeLabel.length > 0) {
-    const tone =
-      forecast.badgeTone ??
-      (forecast.lethalRisk
-        ? 'lethal'
-        : forecast.matchup === 'disadvantage'
-          ? 'disadvantage'
-          : forecast.matchup === 'advantage'
-            ? 'advantage'
-            : 'risk');
-    const isAdvantageHighRisk = tone === 'advantage' && forecast.highRisk === true;
+  const rawBadgeLabel = forecast !== null ? forecast.badgeLabel : '';
+  if (forecast !== null && rawBadgeLabel.length > 0) {
+    const tone = forecast.badgeTone;
+    const isAdvantageHighRisk = tone === 'advantage' && forecast.highRisk;
     const displayBadgeLabel = isAdvantageHighRisk ? '克·承压!' : rawBadgeLabel;
     const badgeClassName = isAdvantageHighRisk
       ? 'nc-switch-badge nc-switch-badge--advantage nc-switch-badge--high-risk nc-num'
@@ -1595,7 +2051,7 @@ function updatePartySlot(
       isAdvantageHighRisk,
       forecastTooltip,
     );
-    const nextSwitchKey = `${tone}|${isAdvantageHighRisk ? '1' : '0'}|${displayBadgeLabel}|${resolvedSwitchTip}`;
+    const nextSwitchKey = `${tone}${HUD_SIG_FIELD}${isAdvantageHighRisk ? '1' : '0'}${HUD_SIG_FIELD}${displayBadgeLabel}${HUD_SIG_FIELD}${resolvedSwitchTip}`;
     if (slot.switchForecastKey !== nextSwitchKey) {
       slot.switchForecastKey = nextSwitchKey;
       slot.switchBadge.hidden = false;
@@ -1609,11 +2065,11 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
-  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
-  if (eotWarning != null && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
-    const isEotLethal = eotWarning.lethalRisk === true;
-    const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
-    const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
+  const rawEotLabel = eotWarning !== null ? eotWarning.badgeLabel : '';
+  if (eotWarning !== null && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
+    const isEotLethal = eotWarning.lethalRisk;
+    const resolvedEotTip = formatEotBadgeTooltip(eotWarning);
+    const nextEotKey = `${isEotLethal ? '1' : '0'}${HUD_SIG_FIELD}${rawEotLabel}${HUD_SIG_FIELD}${resolvedEotTip}`;
     if (slot.eotWarningKey !== nextEotKey) {
       slot.eotWarningKey = nextEotKey;
       slot.eotBadge.hidden = false;
@@ -1632,36 +2088,23 @@ function updatePartySlot(
   const maxVisibleStatusChips = hasSwitchAndEot ? 1 : 2;
 
   // Compact clan/combat status pills (memoized, strictly single-row with live clan telemetry & explanatory tooltips)
-  const validStatuses = (Array.isArray(unit.statuses) ? unit.statuses : []).filter(
-    (st): st is NonNullable<UnitView['statuses']>[number] =>
-      st != null &&
-      typeof st.shortLabel === 'string' &&
-      st.shortLabel.trim().length > 0 &&
-      Number.isFinite(st.stacks) &&
-      Math.floor(st.stacks) > 0,
-  );
-  const clanTelemetry = unit.clanTelemetry;
+  const validStatuses = normalizeSafePartyStatuses(getOwnHudProp(unitRec, 'statuses'));
+  const clanTelemetry = normalizeSafeClanTelemetry(getOwnHudProp(unitRec, 'clanTelemetry'));
   const emberBonusPct =
-    unit.clan === 'ember' &&
-    clanTelemetry !== undefined &&
-    Number.isFinite(clanTelemetry.emberBonusPct) &&
-    clanTelemetry.emberBonusPct > 0
-      ? Math.floor(clanTelemetry.emberBonusPct)
-      : 0;
+    safeUnitClan === 'ember' && clanTelemetry !== null ? clanTelemetry.emberBonusPct : 0;
   const hasEmberStatus = validStatuses.some((st) => st.id === 'ember');
+  let statusItemsKey = '';
+  for (let i = 0; i < validStatuses.length; i += 1) {
+    const st = validStatuses[i]!;
+    statusItemsKey += `${HUD_SIG_REC}${st.id}${HUD_SIG_SUB}${st.tone}${HUD_SIG_SUB}${st.shortLabel}${HUD_SIG_SUB}${st.stacks}${HUD_SIG_SUB}${st.duration}${HUD_SIG_SUB}${st.tooltip}`;
+  }
   const nextStatusKey =
-    validStatuses
-      .map(
-        (st) =>
-          `${st.id}:${st.tone}:${st.shortLabel.trim()}:${Math.floor(st.stacks)}:${Number.isFinite(st.duration) ? Math.floor(st.duration) : 0}`,
-      )
-      .join('|') +
-    `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}|m:${maxVisibleStatusChips}`;
+    `${statusItemsKey}${HUD_SIG_FIELD}${clanTelemetry?.corrodeDefShred ?? 0}${HUD_SIG_SUB}${clanTelemetry?.corrodeEotDamage ?? 0}${HUD_SIG_SUB}${clanTelemetry?.sealSlow ?? 0}${HUD_SIG_SUB}${emberBonusPct}${HUD_SIG_FIELD}${isUnitActive ? 1 : 0}${HUD_SIG_FIELD}${maxVisibleStatusChips}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
-    const formatChipText = (st: (typeof validStatuses)[number]): string => {
-      const label = st.shortLabel.trim();
-      const stacks = Math.floor(st.stacks);
+    const formatChipText = (st: NormalizedHudStatus): string => {
+      const label = st.shortLabel;
+      const stacks = st.stacks;
       if (st.id === 'seal' && (clanTelemetry?.sealSlow ?? 0) > 0) {
         return `${label}${stacks}↓`;
       }
@@ -1670,13 +2113,13 @@ function updatePartySlot(
       }
       return `${label}${stacks}`;
     };
-    const describeStatus = (st: (typeof validStatuses)[number]): string => {
-      const label = st.shortLabel.trim();
-      const stacks = Math.floor(st.stacks);
-      const durSuffix =
-        Number.isFinite(st.duration) && Math.floor(st.duration) > 0
-          ? `（余 ${Math.floor(st.duration)} 回合）`
-          : '';
+    const describeStatus = (st: NormalizedHudStatus): string => {
+      if (st.tooltip.length > 0) {
+        return st.tooltip;
+      }
+      const label = st.shortLabel;
+      const stacks = st.stacks;
+      const durSuffix = st.duration > 0 ? `（余 ${st.duration} 回合）` : '';
       switch (st.id) {
         case 'corrode': {
           const shred = clanTelemetry?.corrodeDefShred ?? 0;
@@ -1711,7 +2154,7 @@ function updatePartySlot(
     };
     const displayChips: Array<{
       readonly id: string;
-      readonly tone: string;
+      readonly tone: StatusTone;
       readonly text: string;
       readonly title: string;
     }> = validStatuses.map((st) => ({
@@ -2093,7 +2536,7 @@ export function mountHud(
 ): HudController {
   let destroyed = false;
   let wroteDatasetMotion = false;
-  let currentRelics: readonly RelicView[] = [];
+  let currentRelics: readonly NormalizedHudRelic[] = [];
   let lastRelicSignature = '';
   let lastRelicSynergySignature = '';
   let hasRenderedRelics = false;
@@ -2119,7 +2562,7 @@ export function mountHud(
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
-  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = [];
+  let currentActiveSynergies: readonly NormalizedHudSynergy[] = [];
   const synergyButtonByTag = new Map<string, HTMLButtonElement>();
   let hoveredSynergyTag: string | null = null;
   let pinnedSynergyTag: string | null = null;
@@ -2127,7 +2570,7 @@ export function mountHud(
   let lastRelicPanelHasSynergies = false;
   let lastSynergyStripDense = false;
   let lastSynergyStripOverflow = false;
-  let currentActiveDownsides: readonly RelicView[] = [];
+  let currentActiveDownsides: readonly NormalizedHudRelic[] = [];
   let lastRelicDownsideKey = 'hidden';
   let hoveredDownsideLedger = false;
   let pinnedDownsideLedger = false;
@@ -3116,7 +3559,9 @@ export function mountHud(
     inspectedPartySlot = null;
     if (!partyAffixPopover.hidden || lastPartyAffixPopoverKey !== '') {
       lastPartyAffixPopoverKey = '';
-      partyAffixPopover.hidden = true;
+      if (!partyAffixPopover.hidden) {
+        partyAffixPopover.hidden = true;
+      }
       partyAffixPopList.replaceChildren();
       root.classList.remove('nc-hud--party-affix-open');
     }
@@ -3127,38 +3572,48 @@ export function mountHud(
       closePartyAffixPopover();
       return;
     }
-    const unit: UnitView | undefined = Array.isArray(lastPartyUnits)
-      ? lastPartyUnits[inspectedPartySlot]
-      : undefined;
-    const validAffixes: readonly UnitView['affixes'][number][] =
-      unit != null && Array.isArray(unit.affixes)
-        ? unit.affixes.filter(
-            (a: UnitView['affixes'][number]): a is UnitView['affixes'][number] => a != null,
-          )
-        : [];
-    if (!unit || validAffixes.length === 0) {
+    const rawUnit: unknown =
+      Array.isArray(lastPartyUnits) &&
+      inspectedPartySlot >= 0 &&
+      inspectedPartySlot < lastPartyUnits.length &&
+      Object.prototype.hasOwnProperty.call(lastPartyUnits, inspectedPartySlot)
+        ? lastPartyUnits[inspectedPartySlot]
+        : undefined;
+    if (!isPlainHudRecord(rawUnit)) {
       closePartyAffixPopover();
       return;
     }
-    const isFainted = safeInt(unit.hp, 0) <= 0;
+    const validAffixes = normalizeSafePartyAffixes(getOwnHudProp(rawUnit, 'affixes'));
+    if (validAffixes.length === 0) {
+      closePartyAffixPopover();
+      return;
+    }
+    const safeInstanceId = readOwnHudString(rawUnit, 'instanceId');
+    const rawUnitName = readOwnHudString(rawUnit, 'name');
+    const safeUnitName = rawUnitName.length > 0 ? rawUnitName : '夜兽';
+    const isFainted = safeBoundedHudInt(getOwnHudProp(rawUnit, 'hp'), 0, 999999, 0) <= 0;
+    let affixesSig = '';
+    for (let i = 0; i < validAffixes.length; i += 1) {
+      const a = validAffixes[i]!;
+      affixesSig += `${HUD_SIG_REC}${a.id}${HUD_SIG_SUB}${a.polarity}${HUD_SIG_SUB}${a.name}${HUD_SIG_SUB}${a.summary}`;
+    }
     const nextPopKey =
-      `${inspectedPartySlot}\u0000${unit.instanceId}\u0000${unit.name}\u0000${isFainted ? 1 : 0}\u0000` +
-      validAffixes.map((a) => `${a.id}:${a.polarity}:${a.name}:${a.summary}`).join('|');
+      `${inspectedPartySlot}${HUD_SIG_FIELD}${safeInstanceId}${HUD_SIG_FIELD}${safeUnitName}${HUD_SIG_FIELD}${isFainted ? 1 : 0}${HUD_SIG_FIELD}${validAffixes.length}${affixesSig}`;
     if (lastPartyAffixPopoverKey !== nextPopKey) {
       lastPartyAffixPopoverKey = nextPopKey;
-      partyAffixPopTitle.textContent = isFainted ? `${unit.name} · 已退场` : unit.name;
+      partyAffixPopTitle.textContent = isFainted ? `${safeUnitName} · 已退场` : safeUnitName;
       partyAffixPopCount.textContent = `共 ${validAffixes.length} 条词条`;
       const rows: HTMLDivElement[] = [];
       for (let i = 0; i < validAffixes.length; i += 1) {
         const a = validAffixes[i]!;
-        const row = createEl('div', `nc-party-affix-pop-row nc-party-affix-pop-row--${a.polarity}`);
+        const safePolarity = a.polarity;
+        const row = createEl('div', `nc-party-affix-pop-row nc-party-affix-pop-row--${safePolarity}`);
         const tag = createEl(
           'span',
-          `nc-party-affix-pop-tag nc-party-affix-pop-tag--${a.polarity}`,
-          `${getSafeAffixPolarityGlyph(a.polarity)} ${a.name} · ${getSafeAffixPolarityLabel(a.polarity)}`,
+          `nc-party-affix-pop-tag nc-party-affix-pop-tag--${safePolarity}`,
+          `${getSafeAffixPolarityGlyph(safePolarity)} ${a.name} · ${getSafeAffixPolarityLabel(safePolarity)}`,
         );
-        const summaryText = typeof a.summary === 'string' ? a.summary.trim() : '';
-        const desc = createEl('span', 'nc-party-affix-pop-desc', summaryText || a.name);
+        const desc = createEl('span', 'nc-party-affix-pop-desc', a.summary || a.name || '词条');
         row.appendChild(tag);
         row.appendChild(desc);
         rows.push(row);
@@ -3285,15 +3740,11 @@ export function mountHud(
     ) {
       return;
     }
-    const relic: RelicView | undefined =
-      activeId && Array.isArray(currentRelics)
-        ? currentRelics.find((r: RelicView) => r != null && r.id === activeId)
-        : undefined;
-    const synergy: RelicSynergyBadgeView | undefined =
-      relic === undefined && activeSynTag !== null && Array.isArray(currentActiveSynergies)
-        ? currentActiveSynergies.find(
-            (b: RelicSynergyBadgeView) => b != null && b.tag === activeSynTag,
-          )
+    const relic: NormalizedHudRelic | undefined =
+      activeId !== null ? currentRelics.find((r) => r.id === activeId) : undefined;
+    const synergy: NormalizedHudSynergy | undefined =
+      relic === undefined && activeSynTag !== null
+        ? currentActiveSynergies.find((b) => b.tag === activeSynTag)
         : undefined;
     const showDownside = relic === undefined && synergy === undefined && activeDownside;
     const prevSelectedId = lastRenderedRelicPopoverId;
@@ -3337,11 +3788,11 @@ export function mountHud(
     }
 
     const nextContentKey = relic
-      ? `relic:${relic.id}|${lastRelicSignature}`
+      ? `relic${HUD_SIG_FIELD}${relic.id}${HUD_SIG_FIELD}${lastRelicSignature}`
       : synergy
-        ? `synergy:${synergy.tag}|${lastRelicSynergySignature}`
+        ? `synergy${HUD_SIG_FIELD}${synergy.tag}${HUD_SIG_FIELD}${lastRelicSynergySignature}`
         : showDownside
-          ? `downside:${lastRelicDownsideKey}`
+          ? `downside${HUD_SIG_FIELD}${lastRelicDownsideKey}`
           : '';
     if (
       nextContentKey !== '' &&
@@ -3354,12 +3805,16 @@ export function mountHud(
     if (relic) {
       popName.textContent = relic.name;
       popCat.textContent = getSafeRelicCategoryLabel(relic.category);
-      popUpsideRow.hidden = false;
+      if (popUpsideRow.hidden) {
+        popUpsideRow.hidden = false;
+      }
       popUpsideTag.textContent = '▲ 增益';
-      popUpsideDesc.textContent = relic.upside;
+      popUpsideDesc.textContent =
+        relic.upside.length > 0 ? relic.upside : DEFAULT_RELIC_UPSIDE_FALLBACK;
       popDownsideTag.textContent = '▼ 代价';
-      popDownsideDesc.textContent = relic.downside;
-      const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+      popDownsideDesc.textContent =
+        relic.downside.length > 0 ? relic.downside : DEFAULT_RELIC_DOWNSIDE_FALLBACK;
+      const safeCharges = relic.charges;
       const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
       popChargeInfo.textContent =
         safeCharges === null
@@ -3381,8 +3836,10 @@ export function mountHud(
       if (inspectedPartySlot !== null) {
         closePartyAffixPopover();
       }
-      relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      if (relicPopover.hidden) {
+        relicPopover.hidden = false;
+        root.classList.add('nc-hud--relic-open');
+      }
       lastRenderedRelicPopoverId = relic.id;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = false;
@@ -3392,20 +3849,25 @@ export function mountHud(
 
     if (synergy) {
       const isTier2 = synergy.tier === 2;
-      const safeCount = safeInt(synergy.count, isTier2 ? 3 : 2);
+      const safeCount = synergy.count;
       popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
       popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
-      popUpsideRow.hidden = false;
+      if (popUpsideRow.hidden) {
+        popUpsideRow.hidden = false;
+      }
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
-        typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
-          ? synergy.activeBonusSummary.trim()
-          : synergy.tooltip;
+        synergy.activeBonusSummary.length > 0
+          ? synergy.activeBonusSummary
+          : synergy.tooltip.length > 0
+            ? synergy.tooltip
+            : `${synergy.label}共鸣生效中`;
       popDownsideTag.textContent = isTier2 ? '✦ 满阶' : '◇ 下阶';
-      popDownsideDesc.textContent =
-        !isTier2 && typeof synergy.nextBonusSummary === 'string' && synergy.nextBonusSummary.trim().length > 0
-          ? `再携 1 件升格极鸣：${synergy.nextBonusSummary.trim()}`
-          : '已达满阶极鸣，全部共鸣加成常驻生效';
+      popDownsideDesc.textContent = isTier2
+        ? '已达满阶极鸣，全部共鸣加成常驻生效'
+        : synergy.nextBonusSummary.length > 0
+          ? `再携 1 件升格极鸣：${synergy.nextBonusSummary}`
+          : '再携 1 件同类词条遗物可升格 3 件极鸣';
       popChargeInfo.textContent = `同类词条：${safeCount} 件（同名遗物不叠）`;
       popStateInfo.textContent = isTier2 ? '❖ 极鸣生效中' : '● 共鸣生效中';
       if (inspectedSkillSlot !== null) {
@@ -3414,8 +3876,10 @@ export function mountHud(
       if (inspectedPartySlot !== null) {
         closePartyAffixPopover();
       }
-      relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      if (relicPopover.hidden) {
+        relicPopover.hidden = false;
+        root.classList.add('nc-hud--relic-open');
+      }
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = synergy.tag;
       lastRenderedDownsideLedger = false;
@@ -3427,10 +3891,15 @@ export function mountHud(
       const count = currentActiveDownsides.length;
       popName.textContent = '▼ 遗物代价总览';
       popCat.textContent = `生效 ${count} 项`;
-      popUpsideRow.hidden = true;
+      if (!popUpsideRow.hidden) {
+        popUpsideRow.hidden = true;
+      }
       popDownsideTag.textContent = '▼ 累计代价';
       popDownsideDesc.textContent = currentActiveDownsides
-        .map((r) => `「${r.name}」${r.downside.trim()}`)
+        .map(
+          (r) =>
+            `「${r.name}」${r.downside.length > 0 ? r.downside : DEFAULT_RELIC_DOWNSIDE_FALLBACK}`,
+        )
         .join('；');
       popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
       popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
@@ -3440,8 +3909,10 @@ export function mountHud(
       if (inspectedPartySlot !== null) {
         closePartyAffixPopover();
       }
-      relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      if (relicPopover.hidden) {
+        relicPopover.hidden = false;
+        root.classList.add('nc-hud--relic-open');
+      }
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = true;
@@ -3449,35 +3920,38 @@ export function mountHud(
       return;
     }
 
-    popUpsideRow.hidden = false;
-    relicPopover.hidden = true;
-    root.classList.remove('nc-hud--relic-open');
+    if (popUpsideRow.hidden) {
+      popUpsideRow.hidden = false;
+    }
+    if (!relicPopover.hidden) {
+      relicPopover.hidden = true;
+      root.classList.remove('nc-hud--relic-open');
+    }
     lastRenderedRelicPopoverId = null;
     lastRenderedSynergyPopoverTag = null;
     lastRenderedDownsideLedger = false;
     lastRenderedRelicPopoverContentKey = '';
   }
 
-  function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
+  function computeRelicSignature(
+    relics: readonly NormalizedHudRelic[],
+    dpr = getHiDpiRatio(),
+  ): string {
     if (!Array.isArray(relics) || relics.length === 0) return 'empty';
-    let count = 0;
     let itemsSig = '';
-    for (const r of relics) {
-      if (r == null) continue;
-      count += 1;
-      let tagSig = '';
-      if (Array.isArray(r.synergyTags) && r.synergyTags.length > 0) {
-        for (let i = 0; i < r.synergyTags.length; i += 1) {
-          const t = r.synergyTags[i];
-          if (t != null) {
-            tagSig += `,${t.tag}:${t.label}`;
-          }
-        }
+    for (let i = 0; i < relics.length; i += 1) {
+      const r = relics[i]!;
+      let tagSig = String(r.synergyTags.length);
+      for (let j = 0; j < r.synergyTags.length; j += 1) {
+        const t = r.synergyTags[j]!;
+        tagSig += `${HUD_SIG_SUB}${t.tag}${HUD_SIG_SUB}${t.label}`;
       }
-      itemsSig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}:${tagSig}`;
+      itemsSig +=
+        `${HUD_SIG_REC}${r.id}${HUD_SIG_FIELD}${r.category ?? ''}${HUD_SIG_FIELD}${r.charges ?? 'p'}` +
+        `${HUD_SIG_FIELD}${r.active ? '1' : '0'}${HUD_SIG_FIELD}${r.name}${HUD_SIG_FIELD}${r.upside}` +
+        `${HUD_SIG_FIELD}${r.downside}${HUD_SIG_FIELD}${tagSig}`;
     }
-    if (count === 0) return 'empty';
-    return `${count}@${dpr}${itemsSig}`;
+    return `${relics.length}${HUD_SIG_FIELD}${dpr}${itemsSig}`;
   }
 
   function syncSynergyStripOverflow(): void {
@@ -3501,16 +3975,11 @@ export function mountHud(
     }
   }
 
-  function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
-    const active: RelicSynergyBadgeView[] = [];
-    if (Array.isArray(synergies)) {
-      for (let i = 0; i < synergies.length; i += 1) {
-        const badge = synergies[i];
-        if (badge !== undefined && badge !== null && (badge.tier === 1 || badge.tier === 2)) {
-          active.push(badge);
-        }
-      }
-    }
+  function renderRelicSynergies(
+    synergies: readonly RelicSynergyBadgeView[] | undefined,
+    deferPopoverSync = false,
+  ): void {
+    const active = normalizeSafeSynergies(synergies);
     currentActiveSynergies = active;
     const hasSynergies = active.length > 0;
     if (lastRelicPanelHasSynergies !== hasSynergies) {
@@ -3528,11 +3997,15 @@ export function mountHud(
       if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
         hoveredSynergyTag = null;
         pinnedSynergyTag = null;
-        syncRelicPopover();
+        if (!deferPopoverSync) {
+          syncRelicPopover();
+        }
       }
       if (lastRelicSynergySignature !== 'none' || !synergyStrip.hidden) {
         lastRelicSynergySignature = 'none';
-        synergyStrip.hidden = true;
+        if (!synergyStrip.hidden) {
+          synergyStrip.hidden = true;
+        }
         synergyStrip.replaceChildren();
       }
       return;
@@ -3551,30 +4024,32 @@ export function mountHud(
     let nextSig = String(active.length);
     for (let i = 0; i < active.length; i += 1) {
       const b = active[i]!;
-      nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
+      nextSig +=
+        `${HUD_SIG_REC}${b.tag}${HUD_SIG_FIELD}${b.label}${HUD_SIG_FIELD}${b.tier}` +
+        `${HUD_SIG_FIELD}${b.count}${HUD_SIG_FIELD}${b.pillLabel}${HUD_SIG_FIELD}${b.tooltip}` +
+        `${HUD_SIG_FIELD}${b.activeBonusSummary}${HUD_SIG_FIELD}${b.nextBonusSummary}`;
     }
     if (nextSig === lastRelicSynergySignature) {
-      if (clearedStaleSynergy) {
+      if (clearedStaleSynergy && !deferPopoverSync) {
         syncRelicPopover();
       }
       return;
     }
     lastRelicSynergySignature = nextSig;
-    synergyStrip.hidden = false;
+    if (synergyStrip.hidden) {
+      synergyStrip.hidden = false;
+    }
     synergyButtonByTag.clear();
 
     const pills: HTMLButtonElement[] = [];
     for (let i = 0; i < active.length; i += 1) {
       const badge = active[i]!;
       const isTier2 = badge.tier === 2;
-      const safeCount = safeInt(badge.count, isTier2 ? 3 : 2);
+      const safeCount = badge.count;
       const fallbackLabel = isTier2
         ? `❖ ${badge.label} ${safeCount}件·极鸣`
         : `✦ ${badge.label} ${safeCount}件`;
-      const labelText =
-        typeof badge.pillLabel === 'string' && badge.pillLabel.trim().length > 0
-          ? badge.pillLabel.trim()
-          : fallbackLabel;
+      const labelText = badge.pillLabel.length > 0 ? badge.pillLabel : fallbackLabel;
       const pill = createEl(
         'button',
         isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
@@ -3585,9 +4060,11 @@ export function mountHud(
       pill.dataset.synergyTier = String(badge.tier);
       pill.setAttribute('aria-expanded', 'false');
       const tipText =
-        typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
-          ? badge.tooltip.trim()
-          : `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`;
+        badge.tooltip.length > 0
+          ? badge.tooltip
+          : badge.activeBonusSummary.length > 0
+            ? `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`
+            : `${badge.label}共鸣（${safeCount}件）`;
       pill.title = tipText;
       pill.setAttribute('aria-label', tipText);
       synergyButtonByTag.set(badge.tag, pill);
@@ -3595,9 +4072,14 @@ export function mountHud(
     }
     synergyStrip.replaceChildren(...pills);
     syncSynergyStripOverflow();
-    lastRenderedSynergyPopoverTag = null;
-    lastRenderedRelicPopoverContentKey = '';
-    if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
+    if (lastRenderedSynergyPopoverTag !== null) {
+      lastRenderedSynergyPopoverTag = null;
+      lastRenderedRelicPopoverContentKey = '';
+    }
+    if (
+      !deferPopoverSync &&
+      (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null)
+    ) {
       syncRelicPopover();
     }
   }
@@ -3609,26 +4091,32 @@ export function mountHud(
     relicCanvases.length = 0;
     relicButtonById.clear();
     relicList.replaceChildren();
-    lastRenderedRelicPopoverId = null;
-    lastRenderedRelicPopoverContentKey = '';
+    if (lastRenderedRelicPopoverId !== null) {
+      lastRenderedRelicPopoverId = null;
+      lastRenderedRelicPopoverContentKey = '';
+    }
   }
 
-  function renderRelics(relics: readonly RelicView[], dpr = getHiDpiRatio()): void {
-    const safeRelics: readonly RelicView[] = Array.isArray(relics)
-      ? relics.filter((r): r is RelicView => r != null)
-      : [];
+  function renderRelics(
+    relics: readonly (RelicView | NormalizedHudRelic)[] | undefined,
+    dpr = getHiDpiRatio(),
+    deferPopoverSync = false,
+  ): void {
+    const safeRelics = normalizeSafeRelics(relics);
     currentRelics = safeRelics;
 
-    if (pinnedRelicId && !safeRelics.some((r) => r.id === pinnedRelicId)) {
+    if (pinnedRelicId !== null && !safeRelics.some((r) => r.id === pinnedRelicId)) {
       pinnedRelicId = null;
     }
-    if (hoveredRelicId && !safeRelics.some((r) => r.id === hoveredRelicId)) {
+    if (hoveredRelicId !== null && !safeRelics.some((r) => r.id === hoveredRelicId)) {
       hoveredRelicId = null;
     }
 
     const nextSig = computeRelicSignature(safeRelics, dpr);
     if (hasRenderedRelics && nextSig === lastRelicSignature) {
-      syncRelicPopover();
+      if (!deferPopoverSync) {
+        syncRelicPopover();
+      }
       return;
     }
     hasRenderedRelics = true;
@@ -3642,7 +4130,7 @@ export function mountHud(
       isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${safeRelics.length} 件`,
     );
 
-    const activeDownsides: RelicView[] = [];
+    const activeDownsides: NormalizedHudRelic[] = [];
     for (let i = 0; i < safeRelics.length; i += 1) {
       const r = safeRelics[i]!;
       if (hasConcreteRelicDownside(r)) {
@@ -3659,13 +4147,15 @@ export function mountHud(
       nextDownsideKey = String(activeDownsides.length);
       for (let i = 0; i < activeDownsides.length; i += 1) {
         const r = activeDownsides[i]!;
-        nextDownsideKey += `\u001e${r.id}\u001f${r.name}\u001f${r.downside.trim()}`;
+        nextDownsideKey += `${HUD_SIG_REC}${r.id}${HUD_SIG_FIELD}${r.name}${HUD_SIG_FIELD}${r.downside}`;
       }
     }
     if (nextDownsideKey !== lastRelicDownsideKey) {
       lastRelicDownsideKey = nextDownsideKey;
       if (activeDownsides.length === 0) {
-        relicDownsideBadge.hidden = true;
+        if (!relicDownsideBadge.hidden) {
+          relicDownsideBadge.hidden = true;
+        }
         relicDownsideBadge.classList.remove(
           'nc-relic-downside-badge--stacked',
           'nc-relic-downside-badge--selected',
@@ -3679,10 +4169,14 @@ export function mountHud(
         const ledgerParts: string[] = [];
         for (let i = 0; i < count; i += 1) {
           const r = activeDownsides[i]!;
-          ledgerParts.push(`「${r.name}」${r.downside.trim()}`);
+          ledgerParts.push(
+            `「${r.name}」${r.downside.length > 0 ? r.downside : DEFAULT_RELIC_DOWNSIDE_FALLBACK}`,
+          );
         }
         const ledgerTip = `生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
-        relicDownsideBadge.hidden = false;
+        if (relicDownsideBadge.hidden) {
+          relicDownsideBadge.hidden = false;
+        }
         relicDownsideBadge.classList.toggle('nc-relic-downside-badge--stacked', count >= 2);
         relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
         relicDownsideBadge.title = ledgerTip;
@@ -3694,19 +4188,27 @@ export function mountHud(
     relicPanel.classList.toggle('nc-relic-panel--empty', isEmpty);
 
     if (isEmpty) {
-      relicList.hidden = true;
-      syncRelicPopover();
+      if (!relicList.hidden) {
+        relicList.hidden = true;
+      }
+      if (!deferPopoverSync) {
+        syncRelicPopover();
+      }
       return;
     }
 
-    relicList.hidden = false;
+    if (relicList.hidden) {
+      relicList.hidden = false;
+    }
 
-    for (const relic of safeRelics) {
-      const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+    for (let i = 0; i < safeRelics.length; i += 1) {
+      const relic = safeRelics[i]!;
+      const safeCharges = relic.charges;
       const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
+      const categoryClass = relic.category !== null ? ` nc-relic-slot--${relic.category}` : '';
       const btn = createEl(
         'button',
-        `nc-relic-slot nc-relic-slot--${relic.category}${isDepleted ? ' nc-relic-slot--inactive' : ''}`,
+        `nc-relic-slot${categoryClass}${isDepleted ? ' nc-relic-slot--inactive' : ''}`,
       );
       btn.type = 'button';
       btn.dataset.relicId = relic.id;
@@ -3719,25 +4221,21 @@ export function mountHud(
           : safeCharges > 0 && relic.active
             ? `限次可用，余 ${safeCharges} 次`
             : '本局次数已耗尽';
-      const validSynergyTags: readonly NonNullable<RelicView['synergyTags']>[number][] =
-        Array.isArray(relic.synergyTags)
-          ? relic.synergyTags.filter(
-              (
-                t: NonNullable<RelicView['synergyTags']>[number],
-              ): t is NonNullable<RelicView['synergyTags']>[number] => t != null,
-            )
-          : [];
       const synergySuffix =
-        validSynergyTags.length > 0
-          ? `，共鸣：${validSynergyTags.map((t) => t.label).join('/')}`
+        relic.synergyTags.length > 0
+          ? `，共鸣：${relic.synergyTags.map((t) => t.label).join('/')}`
           : '';
-      const ariaDesc = `${relic.name}（${getSafeRelicCategoryLabel(relic.category)} · ${stateDesc}），增益：${relic.upside}，代价：${relic.downside}${synergySuffix}`;
+      const displayUpside =
+        relic.upside.length > 0 ? relic.upside : DEFAULT_RELIC_UPSIDE_FALLBACK;
+      const displayDownside =
+        relic.downside.length > 0 ? relic.downside : DEFAULT_RELIC_DOWNSIDE_FALLBACK;
+      const ariaDesc = `${relic.name}（${getSafeRelicCategoryLabel(relic.category)} · ${stateDesc}），增益：${displayUpside}，代价：${displayDownside}${synergySuffix}`;
       btn.setAttribute('aria-label', ariaDesc);
       btn.title = ariaDesc;
 
       const iconCanvas = createEl('canvas', 'nc-relic-canvas');
       const iconCtx = prepareCanvas(iconCanvas, 16, 16);
-      if (iconCtx) {
+      if (iconCtx && relic.category !== null) {
         drawRelicCategoryEmblem(iconCtx, relic.category, 8, 8, 15, {
           color: isDepleted ? PALETTE.textSecondary : undefined,
         });
@@ -3763,7 +4261,9 @@ export function mountHud(
       relicList.appendChild(btn);
     }
 
-    syncRelicPopover();
+    if (!deferPopoverSync) {
+      syncRelicPopover();
+    }
   }
 
   function findRelicButton(target: EventTarget | null): HTMLButtonElement | null {
@@ -3951,8 +4451,12 @@ export function mountHud(
     suppressPactHint = false,
     codex?: CodexView | null,
   ): void {
-    const binding = battle?.binding ?? null;
-    if (!battle || !binding) {
+    const battleRec = isPlainHudRecord(battle)
+      ? (battle as unknown as Record<string, unknown>)
+      : null;
+    const rawBinding = battleRec !== null ? getOwnHudProp(battleRec, 'binding') : undefined;
+    const bindingRec = isPlainHudRecord(rawBinding) ? rawBinding : null;
+    if (battleRec === null || bindingRec === null) {
       if (!bindingBar.hidden) {
         bindingBar.hidden = true;
       }
@@ -4025,7 +4529,17 @@ export function mountHud(
       return;
     }
 
-    const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
+    const rawSelectedTargetName = readOwnHudString(battleRec, 'selectedTargetName');
+    const rawSelectedTargetRow = getOwnHudProp(battleRec, 'selectedTargetRow');
+    const safeSelectedTargetRow: 'front' | 'back' | '' =
+      rawSelectedTargetRow === 'front' || rawSelectedTargetRow === 'back'
+        ? rawSelectedTargetRow
+        : '';
+    const safeTargetInstanceId = readOwnHudString(bindingRec, 'targetInstanceId');
+    const rawTargetName = readOwnHudString(bindingRec, 'targetName');
+    const safeTargetName = rawTargetName.length > 0 ? rawTargetName : '敌兽';
+
+    const nextBattleTargetKey = `${rawSelectedTargetName}${HUD_SIG_FIELD}${safeSelectedTargetRow}${HUD_SIG_FIELD}${safeTargetInstanceId}${HUD_SIG_FIELD}${safeTargetName}`;
     const targetChanged =
       lastBattleTargetKey !== '' && lastBattleTargetKey !== nextBattleTargetKey;
     lastBattleTargetKey = nextBattleTargetKey;
@@ -4033,33 +4547,88 @@ export function mountHud(
     if (bindingBar.hidden) {
       bindingBar.hidden = false;
     }
-    const foesList = Array.isArray(battle.foes) ? battle.foes : [];
-    const alliesList = Array.isArray(battle.allies) ? battle.allies : [];
-    const activeSkillsList = Array.isArray(battle.activeSkills) ? battle.activeSkills : null;
-    currentActiveSkills = activeSkillsList ?? [];
+    const rawFoes = getOwnHudProp(battleRec, 'foes');
+    const foesList = Array.isArray(rawFoes) ? rawFoes : [];
+    const rawAllies = getOwnHudProp(battleRec, 'allies');
+    const alliesList = Array.isArray(rawAllies) ? rawAllies : [];
+    const rawActiveSkills = getOwnHudProp(battleRec, 'activeSkills');
+    const activeSkillsList = Array.isArray(rawActiveSkills) ? rawActiveSkills : null;
+    currentActiveSkills = (activeSkillsList as readonly SkillSlotView[] | null) ?? [];
+
+    let resolvedTargetSpeciesId = readOwnHudString(bindingRec, 'targetSpeciesId');
+    let computedLivingFoeCount = 0;
+    let hasLivingFoe = false;
+    let hasLivingFrontFoe = false;
+    let firstLivingFoeName = '';
+    let firstLivingFoeRow: 'front' | 'back' | '' = '';
+    const foeScanLimit = Math.min(foesList.length, MAX_HUD_BATTLE_UNIT_SCAN);
+    for (let i = 0; i < foeScanLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(foesList, i)) {
+        continue;
+      }
+      const rawFoe: unknown = foesList[i];
+      if (!isPlainHudRecord(rawFoe)) {
+        continue;
+      }
+      const foeHp = safeBoundedHudInt(getOwnHudProp(rawFoe, 'hp'), 0, 999999, 0);
+      const rawFoeRow = getOwnHudProp(rawFoe, 'row');
+      const foeRow: 'front' | 'back' | '' =
+        rawFoeRow === 'front' || rawFoeRow === 'back' ? rawFoeRow : '';
+      if (foeHp > 0) {
+        computedLivingFoeCount += 1;
+        hasLivingFoe = true;
+        if (foeRow === 'front') {
+          hasLivingFrontFoe = true;
+        }
+        if (firstLivingFoeName.length === 0 && firstLivingFoeRow.length === 0) {
+          firstLivingFoeName = readOwnHudString(rawFoe, 'name');
+          firstLivingFoeRow = foeRow;
+        }
+      }
+      if (
+        resolvedTargetSpeciesId.length === 0 &&
+        safeTargetInstanceId.length > 0 &&
+        readOwnHudString(rawFoe, 'instanceId') === safeTargetInstanceId
+      ) {
+        resolvedTargetSpeciesId = readOwnHudString(rawFoe, 'speciesId');
+      }
+    }
+
+    const rawLivingFoeCount = getOwnHudProp(battleRec, 'livingFoeCount');
     const livingFoeCount =
-      battle.livingFoeCount ?? foesList.filter((f) => f != null && f.hp > 0).length;
+      rawLivingFoeCount !== undefined && rawLivingFoeCount !== null
+        ? safeBoundedHudInt(
+            rawLivingFoeCount,
+            0,
+            MAX_HUD_BATTLE_UNIT_SCAN,
+            computedLivingFoeCount,
+          )
+        : computedLivingFoeCount;
     currentBattleLivingFoeCount = livingFoeCount;
 
     // Compact in-battle target Codex status pill (✦ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
-    let resolvedTargetSpeciesId =
-      typeof binding.targetSpeciesId === 'string' ? binding.targetSpeciesId.trim() : '';
-    if (resolvedTargetSpeciesId.length === 0) {
-      for (let i = 0; i < foesList.length; i += 1) {
-        const foe = foesList[i];
-        if (foe != null && foe.instanceId === binding.targetInstanceId) {
-          resolvedTargetSpeciesId = typeof foe.speciesId === 'string' ? foe.speciesId.trim() : '';
-          break;
-        }
-      }
-    }
     let matchedCodexBoundCount = -1;
-    const codexEntries = codex?.entries;
-    if (resolvedTargetSpeciesId.length > 0 && Array.isArray(codexEntries)) {
-      for (let i = 0; i < codexEntries.length; i += 1) {
-        const entry = codexEntries[i];
-        if (entry != null && entry.speciesId === resolvedTargetSpeciesId) {
-          matchedCodexBoundCount = safeInt(entry.boundCount, 0);
+    const codexRec = isPlainHudRecord(codex)
+      ? (codex as unknown as Record<string, unknown>)
+      : null;
+    const rawCodexEntries = codexRec !== null ? getOwnHudProp(codexRec, 'entries') : undefined;
+    if (resolvedTargetSpeciesId.length > 0 && Array.isArray(rawCodexEntries)) {
+      const codexScanLimit = Math.min(rawCodexEntries.length, MAX_HUD_CODEX_SCAN);
+      for (let i = 0; i < codexScanLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawCodexEntries, i)) {
+          continue;
+        }
+        const rawEntry: unknown = rawCodexEntries[i];
+        if (!isPlainHudRecord(rawEntry)) {
+          continue;
+        }
+        if (readOwnHudString(rawEntry, 'speciesId') === resolvedTargetSpeciesId) {
+          matchedCodexBoundCount = safeBoundedHudInt(
+            getOwnHudProp(rawEntry, 'boundCount'),
+            0,
+            999999,
+            0,
+          );
           break;
         }
       }
@@ -4068,8 +4637,8 @@ export function mountHud(
       matchedCodexBoundCount < 0
         ? 'hidden'
         : matchedCodexBoundCount > 0
-          ? `b\u0000${binding.targetName}\u0000${matchedCodexBoundCount}`
-          : `n\u0000${binding.targetName}`;
+          ? `b${HUD_SIG_FIELD}${safeTargetName}${HUD_SIG_FIELD}${matchedCodexBoundCount}`
+          : `n${HUD_SIG_FIELD}${safeTargetName}`;
     if (nextBindingCodexKey !== lastBindingCodexKey) {
       lastBindingCodexKey = nextBindingCodexKey;
       if (matchedCodexBoundCount < 0) {
@@ -4079,14 +4648,14 @@ export function mountHud(
         bindingCodexPill.removeAttribute('aria-label');
         bindingCodexPill.className = 'nc-binding-codex-pill';
       } else if (matchedCodexBoundCount === 0) {
-        const newTip = `未入兽谱新种「${binding.targetName}」· 成功结契可收录入谱并永久提升兽谱共鸣`;
+        const newTip = `未入兽谱新种「${safeTargetName}」· 成功结契可收录入谱并永久提升兽谱共鸣`;
         bindingCodexPill.hidden = false;
         bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--new';
         bindingCodexPill.textContent = '✦ 新种';
         bindingCodexPill.title = newTip;
         bindingCodexPill.setAttribute('aria-label', newTip);
       } else {
-        const boundTip = `「${binding.targetName}」已收录入兽谱（已结契 ${matchedCodexBoundCount} 次）`;
+        const boundTip = `「${safeTargetName}」已收录入兽谱（已结契 ${matchedCodexBoundCount} 次）`;
         bindingCodexPill.hidden = false;
         bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--bound';
         bindingCodexPill.textContent = '✓ 已入谱';
@@ -4095,16 +4664,26 @@ export function mountHud(
       }
     }
 
-    const metaEl = binding.targetElement;
-    const metaRow = binding.targetRow;
+    const metaEl = getOwnHudProp(bindingRec, 'targetElement');
+    const rawMetaRow = getOwnHudProp(bindingRec, 'targetRow');
+    const metaRow: 'front' | 'back' | undefined =
+      rawMetaRow === 'front' || rawMetaRow === 'back' ? rawMetaRow : undefined;
+    const rawMetaShield = getOwnHudProp(bindingRec, 'targetShield');
     const metaShield =
-      binding.targetShield !== undefined ? safeInt(binding.targetShield, 0) : undefined;
-    const metaHp = binding.targetHp !== undefined ? safeInt(binding.targetHp, 0) : undefined;
+      rawMetaShield !== undefined && rawMetaShield !== null
+        ? safeBoundedHudInt(rawMetaShield, 0, 999999, 0)
+        : undefined;
+    const rawMetaHp = getOwnHudProp(bindingRec, 'targetHp');
+    const metaHp =
+      rawMetaHp !== undefined && rawMetaHp !== null
+        ? safeBoundedHudInt(rawMetaHp, 0, 999999, 0)
+        : undefined;
+    const rawMetaMaxHp = getOwnHudProp(bindingRec, 'targetMaxHp');
     const metaMaxHp =
-      binding.targetMaxHp !== undefined ? safeInt(binding.targetMaxHp, 1) : undefined;
-    const hasLivingFoe = foesList.some((f) => f != null && f.hp > 0);
-    const frontCleared =
-      hasLivingFoe && !foesList.some((f) => f != null && f.hp > 0 && f.row === 'front');
+      rawMetaMaxHp !== undefined && rawMetaMaxHp !== null
+        ? safeBoundedHudInt(rawMetaMaxHp, 1, 999999, 1)
+        : undefined;
+    const frontCleared = hasLivingFoe && !hasLivingFrontFoe;
     let backSnipeCount = 0;
     let firstBackSnipeKey = '';
     let backSnipeKeysLabel = '';
@@ -4154,7 +4733,7 @@ export function mountHud(
             ? `back_snipe:${backSnipeKeysLabel}`
             : 'back_guarded';
     const safeMetaElLabel = getSafeElementLabel(metaEl);
-    const nextTargetMetaKey = `${binding.targetName}|${safeMetaElLabel}|${metaRow ?? ''}|${backMetaMode}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
+    const nextTargetMetaKey = `${safeTargetName}${HUD_SIG_FIELD}${safeMetaElLabel}${HUD_SIG_FIELD}${metaRow ?? ''}${HUD_SIG_FIELD}${backMetaMode}${HUD_SIG_FIELD}${metaShield ?? ''}${HUD_SIG_FIELD}${metaHp ?? ''}${HUD_SIG_FIELD}${metaMaxHp ?? ''}`;
     if (lastBindingTargetMetaKey !== nextTargetMetaKey) {
       lastBindingTargetMetaKey = nextTargetMetaKey;
       const metaParts: string[] = [];
@@ -4186,7 +4765,7 @@ export function mountHud(
           metaRow === 'back'
             ? 'nc-binding-target-meta nc-binding-target-meta--back nc-num'
             : 'nc-binding-target-meta nc-num';
-        const tipParts: string[] = [binding.targetName];
+        const tipParts: string[] = [safeTargetName];
         if (safeMetaElLabel.length > 0) tipParts.push(`${safeMetaElLabel}行`);
         if (metaRow !== undefined) {
           tipParts.push(
@@ -4217,20 +4796,35 @@ export function mountHud(
         bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
       }
     }
-    const safeBattleTurn = safeInt(battle.turn, 1);
-    const enrageStacks = safeInt(battle.enemyEnrageStacks ?? binding.enrageStacks ?? 0, 0);
-    const chance = clampPct(safeInt(binding.chancePct, 0));
-    const attemptsRem = binding.attemptsRemaining;
-    const maxAttempts = binding.maxAttempts;
+    const safeBattleTurn = safeBoundedHudInt(getOwnHudProp(battleRec, 'turn'), 1, 9999, 1);
+    const rawBattleEnrage = getOwnHudProp(battleRec, 'enemyEnrageStacks');
+    const rawBindingEnrage = getOwnHudProp(bindingRec, 'enrageStacks');
+    const enrageStacks = safeBoundedHudInt(
+      rawBattleEnrage !== undefined ? rawBattleEnrage : rawBindingEnrage,
+      0,
+      MAX_HUD_PCT,
+      0,
+    );
+    const chance = safeBoundedHudInt(getOwnHudProp(bindingRec, 'chancePct'), 0, 100, 0);
+    const rawAttemptsRem = getOwnHudProp(bindingRec, 'attemptsRemaining');
+    const rawMaxAttempts = getOwnHudProp(bindingRec, 'maxAttempts');
+    const safeAttemptsRem =
+      rawAttemptsRem !== undefined && rawAttemptsRem !== null
+        ? safeBoundedHudInt(rawAttemptsRem, 0, MAX_HUD_PCT, 0)
+        : undefined;
+    const safeMaxAttempts =
+      rawMaxAttempts !== undefined && rawMaxAttempts !== null
+        ? safeBoundedHudInt(rawMaxAttempts, 1, MAX_HUD_PCT, 1)
+        : undefined;
     const attemptsHeaderKey =
-      attemptsRem !== undefined && maxAttempts !== undefined
-        ? `${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}`
+      safeAttemptsRem !== undefined && safeMaxAttempts !== undefined
+        ? `${safeAttemptsRem}/${safeMaxAttempts}`
         : 'none';
     const nextBindingHeaderKey =
-      `${binding.targetName}\u0000${safeBattleTurn}\u0000${enrageStacks}\u0000${chance}\u0000${attemptsHeaderKey}`;
+      `${safeTargetName}${HUD_SIG_FIELD}${safeBattleTurn}${HUD_SIG_FIELD}${enrageStacks}${HUD_SIG_FIELD}${chance}${HUD_SIG_FIELD}${attemptsHeaderKey}`;
     if (nextBindingHeaderKey !== lastBindingHeaderKey) {
       lastBindingHeaderKey = nextBindingHeaderKey;
-      bindingTargetName.textContent = binding.targetName;
+      bindingTargetName.textContent = safeTargetName;
       bindingTurnTag.textContent = `第 ${safeBattleTurn} 回合`;
       bindingTurnTag.hidden = false;
       if (enrageStacks > 0) {
@@ -4240,8 +4834,8 @@ export function mountHud(
         bindingEnragePill.hidden = true;
       }
       bindingChanceLabel.textContent =
-        attemptsRem !== undefined && maxAttempts !== undefined
-          ? `结契率（余 ${safeInt(attemptsRem, 0)}/${safeInt(maxAttempts, 1)}）`
+        safeAttemptsRem !== undefined && safeMaxAttempts !== undefined
+          ? `结契率（余 ${safeAttemptsRem}/${safeMaxAttempts}）`
           : '结契成功率';
       bindingChanceVal.textContent = `${chance}%`;
       bindingTrack.setAttribute('aria-valuenow', String(chance));
@@ -4254,41 +4848,49 @@ export function mountHud(
     }
 
     let validAllyCount = 0;
-    let activeAllyUnit: UnitView | undefined;
-    for (let i = 0; i < alliesList.length; i += 1) {
-      const ally = alliesList[i];
-      if (ally != null) {
-        validAllyCount += 1;
-        if (activeAllyUnit === undefined && ally.isActive) {
-          activeAllyUnit = ally;
-        }
+    let activeAllyRec: Record<string, unknown> | undefined;
+    const allyScanLimit = Math.min(alliesList.length, MAX_HUD_BATTLE_UNIT_SCAN);
+    for (let i = 0; i < allyScanLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(alliesList, i)) {
+        continue;
+      }
+      const rawAlly: unknown = alliesList[i];
+      if (!isPlainHudRecord(rawAlly)) {
+        continue;
+      }
+      validAllyCount += 1;
+      if (activeAllyRec === undefined && getOwnHudProp(rawAlly, 'isActive') === true) {
+        activeAllyRec = rawAlly;
       }
     }
-    const activeAllyElement: ElementId | null =
-      activeAllyUnit !== undefined && isValidElementId(activeAllyUnit.element)
-        ? activeAllyUnit.element
-        : null;
+    const rawActiveAllyElement =
+      activeAllyRec !== undefined ? getOwnHudProp(activeAllyRec, 'element') : undefined;
+    const activeAllyElement: ElementId | null = isValidElementId(rawActiveAllyElement)
+      ? rawActiveAllyElement
+      : null;
     currentActiveAllyElement = activeAllyElement;
-    const activeAllyAlive =
-      validAllyCount === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
-    const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
+    const activeAllyHp =
+      activeAllyRec !== undefined
+        ? safeBoundedHudInt(getOwnHudProp(activeAllyRec, 'hp'), 0, 999999, 0)
+        : 1;
+    const activeAllyAlive = validAllyCount === 0 ? false : activeAllyHp > 0;
+    const attemptsExhausted = safeAttemptsRem !== undefined && safeAttemptsRem <= 0;
 
-    const rawBondConditionLabel = safeTrim(binding.bondConditionLabel);
+    const conditionMet = getOwnHudProp(bindingRec, 'conditionMet') === true;
+    const rawBondConditionLabel = readOwnHudString(bindingRec, 'bondConditionLabel');
     const hasBondCondition = rawBondConditionLabel.length > 0;
-    const progressText = safeTrim(binding.bondConditionProgress);
+    const progressText = readOwnHudString(bindingRec, 'bondConditionProgress');
     const hasBondProgress = progressText.length > 0;
     const progressSuffix = hasBondProgress ? `（${progressText}）` : '';
     const conditionText = hasBondCondition
-      ? binding.conditionMet
+      ? conditionMet
         ? activeAllyAlive || attemptsExhausted
           ? `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}`
           : `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}（需先换存活主战）`
         : `✕ 未满足：${rawBondConditionLabel}${progressSuffix}`
       : '';
 
-    const rawBreakdown = isPlainHudRecord(binding)
-      ? getOwnHudProp(binding, 'breakdown')
-      : undefined;
+    const rawBreakdown = getOwnHudProp(bindingRec, 'breakdown');
     const breakdownRec = isPlainHudRecord(rawBreakdown) ? rawBreakdown : null;
     const rawBonusPct =
       breakdownRec !== null ? getOwnHudProp(breakdownRec, 'relicAffixBonusPct') : undefined;
@@ -4385,9 +4987,7 @@ export function mountHud(
       breakdownRec !== null ? getOwnHudProp(breakdownRec, 'floorHostility') : undefined;
     const rawTargetHostility =
       breakdownRec !== null ? getOwnHudProp(breakdownRec, 'targetHostility') : undefined;
-    const rawEffectiveHostility = isPlainHudRecord(binding)
-      ? getOwnHudProp(binding, 'effectiveHostility')
-      : undefined;
+    const rawEffectiveHostility = getOwnHudProp(bindingRec, 'effectiveHostility');
     const safeFloorH =
       typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
         ? safeBoundedHudInt(rawFloorHostility, 0, MAX_HUD_HOSTILITY, 0)
@@ -4485,13 +5085,13 @@ export function mountHud(
     }
 
     const nextConditionPillKey = hasBondCondition
-      ? `${binding.conditionMet ? 1 : 0}\u0000${conditionText}`
+      ? `${conditionMet ? 1 : 0}${HUD_SIG_FIELD}${conditionText}`
       : 'hidden';
     if (nextConditionPillKey !== lastConditionPillKey) {
       lastConditionPillKey = nextConditionPillKey;
       if (hasBondCondition) {
         conditionPill.hidden = false;
-        conditionPill.className = binding.conditionMet
+        conditionPill.className = conditionMet
           ? 'nc-condition-pill nc-condition-pill--met'
           : 'nc-condition-pill nc-condition-pill--unmet';
         conditionPill.textContent = conditionText;
@@ -4505,10 +5105,10 @@ export function mountHud(
 
     const hasInteractiveActions =
       handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
-    const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
+    const canPact = activeAllyAlive && conditionMet && !attemptsExhausted;
     const isPartyFull = validAllyCount >= 3;
 
-    const rawPactHint = suppressPactHint ? '' : safeTrim(binding.pactSetupHint);
+    const rawPactHint = suppressPactHint ? '' : readOwnHudString(bindingRec, 'pactSetupHint');
     const effectivePactHint =
       rawPactHint.length > 0
         ? rawPactHint
@@ -4523,7 +5123,9 @@ export function mountHud(
       rawPactHint.length > 0 &&
       !rawPactHint.includes('Shift+P');
     const nextPactSetupHintKey =
-      effectivePactHint.length > 0 ? `${effectivePactHint}\u0000${showShiftPactTag ? 1 : 0}` : '';
+      effectivePactHint.length > 0
+        ? `${effectivePactHint}${HUD_SIG_FIELD}${showShiftPactTag ? 1 : 0}`
+        : '';
     if (nextPactSetupHintKey !== lastPactSetupHintKey) {
       lastPactSetupHintKey = nextPactSetupHintKey;
       if (effectivePactHint.length > 0) {
@@ -4709,10 +5311,14 @@ export function mountHud(
 
       const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
       if (showTargetCycle) {
-        const fallbackFoe = foesList.find((f) => f != null && f.hp > 0);
-        const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
-        const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
-        const nextTargetBtnKey = `v\u0000${targetLabel}\u0000${rowTag}`;
+        const targetLabel =
+          rawSelectedTargetName.length > 0
+            ? rawSelectedTargetName
+            : firstLivingFoeName.length > 0
+              ? firstLivingFoeName
+              : '目标';
+        const rowTag = (safeSelectedTargetRow || firstLivingFoeRow) === 'back' ? '·后' : '·前';
+        const nextTargetBtnKey = `v${HUD_SIG_FIELD}${targetLabel}${HUD_SIG_FIELD}${rowTag}`;
         if (lastTargetBtnKey !== nextTargetBtnKey) {
           lastTargetBtnKey = nextTargetBtnKey;
           targetBtn.hidden = false;
@@ -4732,30 +5338,29 @@ export function mountHud(
 
       const targetDiffersFromPact =
         showTargetCycle &&
-        battle.selectedTargetName !== undefined &&
-        battle.selectedTargetName !== null &&
-        battle.selectedTargetName !== binding.targetName;
+        rawSelectedTargetName.length > 0 &&
+        rawSelectedTargetName !== safeTargetName;
       const densePactLabel = visibleSkillCount >= 3 ? 1 : 0;
       const condLabelForTip = rawBondConditionLabel;
-      const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${binding.conditionMet ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${binding.targetName}\u0000${condLabelForTip}`;
+      const nextPactBtnKey = `${canPact ? 1 : 0}${HUD_SIG_FIELD}${attemptsExhausted ? 1 : 0}${HUD_SIG_FIELD}${activeAllyAlive ? 1 : 0}${HUD_SIG_FIELD}${conditionMet ? 1 : 0}${HUD_SIG_FIELD}${targetDiffersFromPact ? 1 : 0}${HUD_SIG_FIELD}${densePactLabel}${HUD_SIG_FIELD}${isPartyFull ? 1 : 0}${HUD_SIG_FIELD}${chance}${HUD_SIG_FIELD}${safeTargetName}${HUD_SIG_FIELD}${condLabelForTip}`;
       if (lastPactBtnKey !== nextPactBtnKey) {
         lastPactBtnKey = nextPactBtnKey;
         pactBtn.disabled = !canPact;
         pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
-        const lockSuffix = !binding.conditionMet ? ' ✕' : '';
+        const lockSuffix = !conditionMet ? ' ✕' : '';
         pactBtn.textContent = attemptsExhausted
           ? '[P] 结契次数耗尽'
           : !activeAllyAlive
             ? '[P] 需先换阵'
             : targetDiffersFromPact
               ? visibleSkillCount >= 3
-                ? `[P] 契·${binding.targetName} ${chance}%${lockSuffix}`
-                : `[P] 结契·${binding.targetName} ${chance}%${lockSuffix}`
+                ? `[P] 契·${safeTargetName} ${chance}%${lockSuffix}`
+                : `[P] 结契·${safeTargetName} ${chance}%${lockSuffix}`
               : `[P] 结契 ${chance}%${lockSuffix}`;
         const pactTooltip = canPact
           ? isPartyFull
-            ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换槽位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
-            : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
+            ? `按 [P] 对「${safeTargetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换槽位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
+            : `按 [P] 对「${safeTargetName}」尝试结契（当前成功率 ${chance}%）`
           : attemptsExhausted
             ? '本战结契次数已耗尽，无法再次尝试结契'
             : !activeAllyAlive
@@ -4779,11 +5384,15 @@ export function mountHud(
         }
       }
 
-      const isBossBattle = battle.isBoss === true;
-      const isEliteTrial = battle.isEliteTrial === true;
-      const canFlee = battle.canFlee !== false && !isBossBattle && !isEliteTrial;
-      const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
-      const nextFleeBtnKey = `${canFlee ? 1 : 0}|${showTargetCycle ? 1 : 0}|${fleeDelta}|${isEliteTrial ? 1 : 0}|${isBossBattle ? 1 : 0}`;
+      const isBossBattle = getOwnHudProp(battleRec, 'isBoss') === true;
+      const isEliteTrial = getOwnHudProp(battleRec, 'isEliteTrial') === true;
+      const canFlee = getOwnHudProp(battleRec, 'canFlee') !== false && !isBossBattle && !isEliteTrial;
+      const rawFleeDelta = getOwnHudProp(battleRec, 'fleeHostilityDelta');
+      const fleeDelta =
+        rawFleeDelta === undefined
+          ? 10
+          : safeBoundedHudInt(rawFleeDelta, 0, MAX_HUD_HOSTILITY, 0);
+      const nextFleeBtnKey = `${canFlee ? 1 : 0}${HUD_SIG_FIELD}${showTargetCycle ? 1 : 0}${HUD_SIG_FIELD}${fleeDelta}${HUD_SIG_FIELD}${isEliteTrial ? 1 : 0}${HUD_SIG_FIELD}${isBossBattle ? 1 : 0}`;
       if (lastFleeBtnKey !== nextFleeBtnKey) {
         lastFleeBtnKey = nextFleeBtnKey;
         fleeBtn.disabled = !canFlee;
@@ -4812,12 +5421,17 @@ export function mountHud(
         battleActionHint.hidden = true;
         battleActionHint.title = '';
       }
-    } else if (battle.canFlee !== undefined) {
-      const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
-      const isBossBattle = battle.isBoss === true;
-      const isEliteTrial = battle.isEliteTrial === true;
-      const canFleeNonInteractive = battle.canFlee !== false && !isBossBattle && !isEliteTrial;
-      const nextHintKey = `v|${canFleeNonInteractive ? 1 : 0}|${fleeDelta}|${isBossBattle ? 1 : 0}|${isEliteTrial ? 1 : 0}|${isPartyFull ? 1 : 0}|${canPact ? 1 : 0}`;
+    } else if (getOwnHudProp(battleRec, 'canFlee') !== undefined) {
+      const rawFleeDelta = getOwnHudProp(battleRec, 'fleeHostilityDelta');
+      const fleeDelta =
+        rawFleeDelta === undefined
+          ? 10
+          : safeBoundedHudInt(rawFleeDelta, 0, MAX_HUD_HOSTILITY, 0);
+      const isBossBattle = getOwnHudProp(battleRec, 'isBoss') === true;
+      const isEliteTrial = getOwnHudProp(battleRec, 'isEliteTrial') === true;
+      const canFleeNonInteractive =
+        getOwnHudProp(battleRec, 'canFlee') !== false && !isBossBattle && !isEliteTrial;
+      const nextHintKey = `v${HUD_SIG_FIELD}${canFleeNonInteractive ? 1 : 0}${HUD_SIG_FIELD}${fleeDelta}${HUD_SIG_FIELD}${isBossBattle ? 1 : 0}${HUD_SIG_FIELD}${isEliteTrial ? 1 : 0}${HUD_SIG_FIELD}${isPartyFull ? 1 : 0}${HUD_SIG_FIELD}${canPact ? 1 : 0}`;
       if (lastBattleActionHintKey !== nextHintKey) {
         lastBattleActionHintKey = nextHintKey;
         battleActionHint.hidden = false;
@@ -5182,7 +5796,11 @@ export function mountHud(
       if (!slot) {
         continue;
       }
-      const unit = safeParty[i] ?? undefined;
+      const rawUnit: unknown =
+        i < safeParty.length && Object.prototype.hasOwnProperty.call(safeParty, i)
+          ? safeParty[i]
+          : undefined;
+      const unit = isPlainHudRecord(rawUnit) ? (rawUnit as unknown as UnitView) : undefined;
       const nextSlotSig = computePartySlotSignature(unit, i, dpr);
       if (lastPartySlotSigs[i] === nextSlotSig) {
         continue;
@@ -5743,9 +6361,10 @@ export function mountHud(
       syncPartyAffixPopover();
     }
 
-    // Relics & Active Relic Synergy Pills
-    renderRelics(vm.relics, dpr);
-    renderRelicSynergies(vm.relicSynergies);
+    // Relics & Active Relic Synergy Pills (defer popover sync so both finish before a single popover update)
+    renderRelics(vm.relics, dpr, true);
+    renderRelicSynergies(vm.relicSynergies, true);
+    syncRelicPopover();
 
     // First-minute onboarding coach strip & action button pulse highlight
     const rawOnboarding =
@@ -5836,7 +6455,9 @@ export function mountHud(
     // and stays non-interactive while fading in during entrance arrival.
     lastIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
-    lastBindingBaseVisible = vm.battle != null && vm.battle.binding != null;
+    lastBindingBaseVisible =
+      isPlainHudRecord(vm.battle) &&
+      isPlainHudRecord(getOwnHudProp(vm.battle as unknown as Record<string, unknown>, 'binding'));
     lastBattleCoachBaseVisible = isBattleCoach;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
