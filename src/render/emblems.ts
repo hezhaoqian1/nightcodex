@@ -188,6 +188,15 @@ export function getEmblemCacheStats(): EmblemCacheStats {
 
 const EMPTY_LINE_DASH: number[] = [];
 const SIGN_PAIR = [-1, 1] as const;
+const RELIC_PALETTE_HALO_STYLES: Readonly<Record<string, string>> = (() => {
+  const table: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const hex of Object.values(PALETTE)) {
+    const halo = withAlpha(hex, 0.28);
+    table[hex] = halo;
+    table[hex.toLowerCase()] = halo;
+  }
+  return Object.freeze(table);
+})();
 
 const ROOM_MARKER_COLORS: Readonly<Record<ActiveRoomMarker, string>> = {
   entrance: PALETTE.textPrimary,
@@ -216,22 +225,47 @@ function assertNever(_value: never): void {
   void _value;
 }
 
+function readGlobalAlphaSafe(ctx: EmblemDrawContext): number {
+  try {
+    const alpha = ctx.globalAlpha;
+    if (typeof alpha === 'number' && Number.isFinite(alpha)) {
+      return alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+    }
+    return 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeGlobalAlphaSafe(ctx: EmblemDrawContext, alpha: number): void {
+  const safeAlpha = Number.isFinite(alpha) ? (alpha < 0 ? 0 : alpha > 1 ? 1 : alpha) : 1;
+  try {
+    ctx.globalAlpha = safeAlpha;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
+  }
+}
+
 function isValidCanvasContext(ctx: EmblemDrawContext | null | undefined): ctx is EmblemDrawContext {
-  return (
-    ctx !== null &&
-    ctx !== undefined &&
-    typeof ctx === 'object' &&
-    typeof ctx.save === 'function' &&
-    typeof ctx.restore === 'function' &&
-    typeof ctx.translate === 'function' &&
-    typeof ctx.beginPath === 'function' &&
-    typeof ctx.moveTo === 'function' &&
-    typeof ctx.lineTo === 'function' &&
-    typeof ctx.closePath === 'function' &&
-    typeof ctx.stroke === 'function' &&
-    typeof ctx.fill === 'function' &&
-    typeof ctx.arc === 'function'
-  );
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  try {
+    return (
+      typeof ctx.save === 'function' &&
+      typeof ctx.restore === 'function' &&
+      typeof ctx.translate === 'function' &&
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.closePath === 'function' &&
+      typeof ctx.stroke === 'function' &&
+      typeof ctx.fill === 'function' &&
+      typeof ctx.arc === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function fillRectSafe(
@@ -280,12 +314,27 @@ function isDrawable(
   cy: number,
   size: number,
 ): boolean {
+  if (
+    !isValidCanvasContext(ctx) ||
+    typeof cx !== 'number' ||
+    typeof cy !== 'number' ||
+    typeof size !== 'number' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(size) ||
+    size <= 0
+  ) {
+    return false;
+  }
+  const reach = size * 4;
   return (
-    isValidCanvasContext(ctx) &&
-    Number.isFinite(cx) &&
-    Number.isFinite(cy) &&
-    Number.isFinite(size) &&
-    size > 0
+    Number.isFinite(reach) &&
+    Number.isFinite(cx * 2) &&
+    Number.isFinite(cy * 2) &&
+    Number.isFinite(cx + reach) &&
+    Number.isFinite(cx - reach) &&
+    Number.isFinite(cy + reach) &&
+    Number.isFinite(cy - reach)
   );
 }
 
@@ -311,8 +360,10 @@ function resolvePrimaryColor(
 function resolveLineWidth(size: number, options?: EmblemOptions): number {
   if (
     options?.lineWidth !== undefined &&
+    typeof options.lineWidth === 'number' &&
     Number.isFinite(options.lineWidth) &&
-    options.lineWidth > 0
+    options.lineWidth > 0 &&
+    Number.isFinite(options.lineWidth * 10)
   ) {
     return options.lineWidth;
   }
@@ -511,7 +562,7 @@ function drawCachedEmblem<T extends string>(
   try {
     offCtx.save();
     try {
-      offCtx.globalAlpha = 1;
+      writeGlobalAlphaSafe(offCtx, 1);
       if (typeof offCtx.scale === 'function') {
         offCtx.scale(scaleFactor, scaleFactor);
       }
@@ -1266,11 +1317,25 @@ function renderRoomMarkerVector(
 
         const dotR = size < 12 ? Math.max(0.72, 0.21 * r) : Math.max(1.4, 0.21 * r);
         if (!monochrome) {
-          ctx.fillStyle = withAlpha(primary, 0.28);
-          ctx.beginPath();
-          ctx.arc(0, 0, dotR * 1.85, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = primary;
+          const precomputedHalo = RELIC_PALETTE_HALO_STYLES[primary];
+          if (precomputedHalo !== undefined) {
+            ctx.fillStyle = precomputedHalo;
+            ctx.beginPath();
+            ctx.arc(0, 0, dotR * 1.85, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = primary;
+          } else {
+            const baseAlpha = readGlobalAlphaSafe(ctx);
+            try {
+              writeGlobalAlphaSafe(ctx, baseAlpha * 0.28);
+              ctx.fillStyle = primary;
+              ctx.beginPath();
+              ctx.arc(0, 0, dotR * 1.85, 0, Math.PI * 2);
+              ctx.fill();
+            } finally {
+              writeGlobalAlphaSafe(ctx, baseAlpha);
+            }
+          }
         }
 
         ctx.beginPath();
