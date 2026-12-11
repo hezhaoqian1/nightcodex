@@ -31,13 +31,16 @@ import {
   buildBossChargeVoice,
   buildBossElementShiftVoice,
   buildBossInterruptPayoffVoice,
+  buildBossSummonVoice,
   buildBuffGainVoice,
   buildCorrodeTideSurgeVoice,
   buildDefeatStingerVoice,
   buildEncounterStartVoice,
   buildEvadeWhooshVoice,
   buildLandmarkRitualVoice,
+  buildLoreVaultChimeVoice,
   buildShieldGainVoice,
+  buildSteleBrazierIgniteVoice,
   buildTrapTriggerVoice,
   buildVaultAlarmVoice,
   buildVictoryFanfareVoice,
@@ -46,6 +49,7 @@ import {
   type BossChargeVoiceOptions,
   type BossElementShiftVoiceOptions,
   type BossInterruptPayoffVoiceOptions,
+  type BossSummonVoiceOptions,
   type BuffGainVoiceOptions,
   type CorrodeTideSurgeVoiceOptions,
   type DefeatStingerVoiceOptions,
@@ -54,7 +58,9 @@ import {
   type EventVoiceResult,
   type LandmarkRitualKind,
   type LandmarkRitualVoiceOptions,
+  type LoreVaultChimeVoiceOptions,
   type ShieldGainVoiceOptions,
+  type SteleBrazierIgniteVoiceOptions,
   type TrapTriggerKind,
   type TrapTriggerVoiceOptions,
   type VaultAlarmVoiceOptions,
@@ -68,6 +74,7 @@ export {
   type BossChargeVoiceOptions,
   type BossElementShiftVoiceOptions,
   type BossInterruptPayoffVoiceOptions,
+  type BossSummonVoiceOptions,
   type BuffGainVoiceOptions,
   type CombatAudioRelation,
   type CombatAudioTier,
@@ -80,7 +87,9 @@ export {
   type EventVoiceResult,
   type LandmarkRitualKind,
   type LandmarkRitualVoiceOptions,
+  type LoreVaultChimeVoiceOptions,
   type ShieldGainVoiceOptions,
+  type SteleBrazierIgniteVoiceOptions,
   type TrapTriggerKind,
   type TrapTriggerVoiceOptions,
   type VaultAlarmVoiceOptions,
@@ -750,7 +759,10 @@ type EventThrottleKey =
   | 'wait-settle'
   | 'trap-trigger'
   | 'evade-whoosh'
-  | 'landmark-ritual';
+  | 'landmark-ritual'
+  | 'lore-vault-chime'
+  | 'boss-summon'
+  | 'stele-brazier-ignite';
 
 type EventAntiStackKey =
   | 'victory-fanfare'
@@ -760,12 +772,15 @@ type EventAntiStackKey =
   | 'boss-charge'
   | 'boss-element-shift'
   | 'boss-interrupt-payoff'
+  | 'boss-summon'
   | 'encounter-start'
   | 'vault-alarm'
   | 'corrode-tide-surge'
   | 'trap-trigger'
   | 'evade-whoosh'
-  | 'landmark-ritual';
+  | 'landmark-ritual'
+  | 'lore-vault-chime'
+  | 'stele-brazier-ignite';
 
 interface EventVoiceAntiStackPolicy {
   readonly collisionWindowSec: number;
@@ -809,6 +824,9 @@ const EVENT_THROTTLE_MS: Readonly<Record<EventThrottleKey, number>> = Object.fre
   'trap-trigger': 60,
   'evade-whoosh': 45,
   'landmark-ritual': 65,
+  'lore-vault-chime': 65,
+  'boss-summon': 60,
+  'stele-brazier-ignite': 65,
 });
 
 const REPEATABLE_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
@@ -875,6 +893,7 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'boss-charge': CLIMAX_BATTLE_EVENT_POLICY,
   'boss-element-shift': CLIMAX_BATTLE_EVENT_POLICY,
   'boss-interrupt-payoff': CLIMAX_BATTLE_EVENT_POLICY,
+  'boss-summon': CLIMAX_BATTLE_EVENT_POLICY,
   'victory-fanfare': CLIMAX_BATTLE_EVENT_POLICY,
   'defeat-stinger': CLIMAX_BATTLE_EVENT_POLICY,
   'encounter-start': COORDINATED_EXPLORE_EVENT_POLICY,
@@ -883,6 +902,8 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'trap-trigger': CORRODE_TIDE_SURGE_EVENT_POLICY,
   'evade-whoosh': REPEATABLE_BATTLE_EVENT_POLICY,
   'landmark-ritual': COORDINATED_EXPLORE_EVENT_POLICY,
+  'lore-vault-chime': COORDINATED_EXPLORE_EVENT_POLICY,
+  'stele-brazier-ignite': COORDINATED_EXPLORE_EVENT_POLICY,
 });
 
 const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
@@ -1712,7 +1733,8 @@ export class NightcodexAudio {
       return;
     }
     const clamped = clampUnit(volume);
-    if (clamped === this.ambienceVolume && !this.ambienceGainDesynced) {
+    if (clamped === this.ambienceVolume) {
+      this.syncDesyncedAmbienceForDuckEligibility();
       return;
     }
     const prevBase = this.getEffectiveAmbienceBaseGain();
@@ -2636,6 +2658,50 @@ export class NightcodexAudio {
       options?.delaySec,
       (resources) => buildLandmarkRitualVoice(resources, voiceOpts),
       { throttleKey: 'landmark-ritual', antiStackKey: 'landmark-ritual' },
+    );
+  }
+
+  /** Plays the mystical jade-whisper + ancient scroll chime for hidden `lore_vault` claims (throttled 65ms + anti-stacked). */
+  public playLoreVaultChimeSfx(options?: { readonly delaySec?: number }): boolean {
+    const voiceOpts: LoreVaultChimeVoiceOptions = {
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildLoreVaultChimeVoice(resources, voiceOpts),
+      { throttleKey: 'lore-vault-chime', antiStackKey: 'lore-vault-chime' },
+    );
+  }
+
+  /** Plays the nocturnal bronze arrival weight for `boss_summoned` reinforcements (throttled 60ms + anti-stacked). */
+  public playBossSummonSfx(options?: {
+    readonly element?: ElementId;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: BossSummonVoiceOptions = {
+      ...(options?.element !== undefined ? { element: options.element } : {}),
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildBossSummonVoice(resources, voiceOpts),
+      { throttleKey: 'boss-summon', antiStackKey: 'boss-summon' },
+    );
+  }
+
+  /** Plays the 2F Stele Mist-Brazier ignition voice (quiet amber lantern vs alerted patrol-tension bronze shimmer; throttled 65ms + anti-stacked). */
+  public playSteleBrazierIgniteSfx(options?: {
+    readonly alertedEnemies?: boolean;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: SteleBrazierIgniteVoiceOptions = {
+      alertedEnemies: options?.alertedEnemies === true,
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildSteleBrazierIgniteVoice(resources, voiceOpts),
+      { throttleKey: 'stele-brazier-ignite', antiStackKey: 'stele-brazier-ignite' },
     );
   }
 

@@ -1564,6 +1564,16 @@ export function validateDungeonFloor(
             `Sanctuary ${sanctuaryIdLabel} at (${pos.x}, ${pos.y}) cannot be placed inside the spawn room`,
           );
         }
+        if (rooms.length >= 2) {
+          for (const stairsRoom of stairsRooms) {
+            if (isRoomGeometryValid(stairsRoom) && isPointInRoom(pos, stairsRoom)) {
+              errors.push(
+                `Sanctuary ${sanctuaryIdLabel} at (${formatValue(pos.x)}, ${formatValue(pos.y)}) cannot be placed inside the stairs room`,
+              );
+              break;
+            }
+          }
+        }
         checkEntityPosition(
           `sanctuary ${sanctuaryIdLabel}`,
           pos,

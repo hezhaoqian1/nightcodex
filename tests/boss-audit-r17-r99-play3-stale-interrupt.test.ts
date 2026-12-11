@@ -122,6 +122,7 @@ interface SceneBossTestAccess {
     height: number,
     hidePrimaryFoePlate: boolean,
   ): void;
+  update(timeMs: number, dtMs: number): void;
   dispose(): void;
 }
 
@@ -129,6 +130,7 @@ function makeBossBattleState(opts: {
   readonly turn: number;
   readonly tick: number;
   readonly phase?: 1 | 2;
+  readonly bossHp?: number;
   readonly charging: boolean;
   readonly remainingTurns?: number;
   readonly lastEvents: readonly SimEvent[];
@@ -148,7 +150,7 @@ function makeBossBattleState(opts: {
     element: 'water' as const,
     skillIds: ['corrode_spore', 'corrode_miasma', 'corrode_seep'],
     row: 'front' as const,
-    hp: bossPhase === 2 ? 42 : 96,
+    hp: opts.bossHp ?? (bossPhase === 2 ? 42 : 96),
     maxHp: 140,
     shield: opts.charging ? 46 : 0,
     weakness: 1,
@@ -234,7 +236,102 @@ function makeBossBattleState(opts: {
   };
 }
 
-describe('R17 / R99-Play-3 [P2]: stale prior-turn interrupt banner clearance on new boss charge & subsequent turns', () => {
+function makeF5AbyssFumeState(opts: {
+  readonly turn: number;
+  readonly tick: number;
+  readonly phase?: 1 | 2 | 3;
+  readonly element?: 'fire' | 'water' | 'wood';
+  readonly charging: boolean;
+  readonly remainingTurns?: number;
+  readonly lastEvents: readonly SimEvent[];
+}): RunState {
+  const base = createRun(105, {
+    starterParty: [{ speciesId: 'seal_vermilion' }, { speciesId: 'echo_eave' }],
+    content: CONTENT_PACK,
+    maxFloors: 5,
+  });
+  const baseUnit = base.party.members[0]!;
+  const bossPhase = opts.phase ?? 3;
+  const bossElement = opts.element ?? 'wood';
+  const boss = {
+    ...baseUnit,
+    uid: 'foe_boss_abyss_fume',
+    speciesId: 'corrode_fume',
+    clan: 'corrode' as const,
+    element: bossElement,
+    skillIds: ['corrode_spore', 'corrode_miasma', 'corrode_seep'],
+    row: 'front' as const,
+    hp: bossPhase === 3 ? 98 : 170,
+    maxHp: 280,
+    shield: opts.charging ? 68 : 0,
+    weakness: 0,
+    statuses: [],
+  };
+  return {
+    ...base,
+    floor: 5,
+    tick: opts.tick,
+    phase: 'battle',
+    battle: {
+      encounterId: 'enc_f5_boss_abyss_fume',
+      isBoss: true,
+      turn: opts.turn,
+      enemies: [boss],
+      enemyIntents: [],
+      pactTargetUid: boss.uid,
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      enemyEnrageStacks: 0,
+      skillCooldowns: {},
+      awaitingAction: 'player',
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 20,
+        chanceBp: 0,
+        breakdown: {
+          baseBp: 0,
+          weaknessBp: 0,
+          sameClanBp: 0,
+          hostilityPenaltyBp: 0,
+        },
+        bondCondition: null,
+        conditionMet: false,
+      },
+      bossState: {
+        archetypeId: 'f5_abyss_fume',
+        bossUid: boss.uid,
+        phase: bossPhase,
+        maxPhases: 3,
+        phaseThresholdsBp: [7000, 4500],
+        turnsSinceCharge: opts.charging ? 0 : 1,
+        summonCount: 1,
+        charge: opts.charging
+          ? {
+              ultimateId: 'abyss_fume_cataclysm',
+              element: bossElement,
+              targetRow: 'all',
+              basePower: 230,
+              pierceShield: true,
+              remainingTurns: opts.remainingTurns ?? 2,
+              totalTurns: 2,
+              interruptKinds: ['counter_element', 'charge_lock'],
+              backlashDamageBp: 750,
+              backlashWeakness: 2,
+              backlashVulnerable: 0,
+              applyCorrode: 2,
+              applyWeakness: 1,
+            }
+          : null,
+      },
+    },
+    lastEvents: opts.lastEvents,
+  };
+}
+
+describe('R17 / R18 #2: stale prior-turn boss banner clearance on new boss charge & subsequent advancing turns', () => {
   it('1. T3 boss_charge_interrupted -> T4/T5 standalone boss_charge_started (no phase change) clears stale 打断成功·蓄力已破 banner', () => {
     const scene = new ExploreScene() as unknown as SceneBossTestAccess;
     try {
@@ -301,7 +398,7 @@ describe('R17 / R99-Play-3 [P2]: stale prior-turn interrupt banner clearance on 
     }
   });
 
-  it('2. Subsequent turn advancing a normal attack step while bossStage.charge != null clears stale interrupt banner without wiping non-conflicting ceremonies', () => {
+  it('2. Subsequent advancing turn (normal attack with charge != null or boss_summoned-only) clears ALL stale prior-turn banners while preserving newly triggered summon badges', () => {
     const scene = new ExploreScene() as unknown as SceneBossTestAccess;
     try {
       // T3: boss_charge_interrupted + boss_phase_changed (same turn)
@@ -342,8 +439,10 @@ describe('R17 / R99-Play-3 [P2]: stale prior-turn interrupt banner clearance on 
       const beforeJoined = recBefore.texts.map((t) => t.text).join(' | ');
       expect(beforeJoined).toContain('打断成功');
       expect(beforeJoined).toContain('蓄力已破');
+      expect(beforeJoined).toContain('浊渊唤潮');
 
-      // T4: normal attack step (NO boss events in lastEvents), while bossStage.charge is active (e.g. post-load or fast consecutive step)
+      // T4 (Leak B): normal attack step (NO boss events in lastEvents), while bossStage.charge is active
+      // MUST clear ALL stale prior-turn banners (both interrupt AND phase)!
       const allyUid = t3State.party.members[0]!.uid;
       const t4AttackState = makeBossBattleState({
         turn: 4,
@@ -375,11 +474,10 @@ describe('R17 / R99-Play-3 [P2]: stale prior-turn interrupt banner clearance on 
       const afterJoined = recAfter.texts.map((t) => t.text).join(' | ');
       expect(afterJoined).not.toContain('打断成功');
       expect(afterJoined).not.toContain('蓄力已破');
-      // Non-conflicting phase ceremony from T3 was NOT wiped by clearStaleInterruptBanner()
-      expect(afterJoined).toContain('浊渊唤潮');
+      expect(afterJoined).not.toContain('浊渊唤潮');
 
       // Also verify a subsequent step with only boss_summoned (no boss_charge_started/phase/interrupt) while bossStage.charge != null
-      // clears stale prior-turn interrupt without disturbing the newly triggered summon arrival badge.
+      // clears stale prior-turn banners without disturbing the newly triggered summon arrival badge.
       const t5InterruptState = makeBossBattleState({
         turn: 5,
         tick: 42,
@@ -431,6 +529,303 @@ describe('R17 / R99-Play-3 [P2]: stale prior-turn interrupt banner clearance on 
       expect(t6Joined).not.toContain('打断成功');
       expect(t6Joined).not.toContain('蓄力已破');
       expect(t6Joined).toContain('增援入阵');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('2b. [R18 #2 Leak A] f3_abyss advancing turn with bossStage.charge == null clears stale prior-turn interrupt, phase, unleash, and post-boss-death banners', () => {
+    const scene = new ExploreScene() as unknown as SceneBossTestAccess;
+    try {
+      // A1: T3 boss_charge_interrupted + boss_phase_changed -> T4 advancing attack with charge == null
+      const t3State = makeBossBattleState({
+        turn: 3,
+        tick: 70,
+        phase: 2,
+        charging: false,
+        lastEvents: [
+          {
+            type: 'boss_charge_interrupted',
+            bossUid: 'foe_boss_abyss',
+            ultimateId: 'abyss_deluge',
+            reason: 'shield_break',
+            selfDamage: 16,
+            weaknessApplied: 2,
+            vulnerableApplied: 2,
+            phase: 1,
+          } satisfies BossSimEvent,
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'foe_boss_abyss',
+            archetypeId: 'f3_abyss',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 84,
+            spdDelta: 1,
+          } satisfies BossSimEvent,
+        ],
+      });
+      const t3Vm = projectRunStateToViewModel(t3State, { content: CONTENT_PACK });
+      expect(t3Vm.battle?.bossStage?.charge).toBeNull();
+      scene.currentVm = t3Vm;
+      scene.triggerFeedbackForStep(t3State, t3Vm, null);
+      scene.bossStageDirector.update(100);
+
+      const recT3 = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recT3.ctx, 1280, 720);
+      const t3Joined = recT3.texts.map((t) => t.text).join(' | ');
+      expect(t3Joined).toContain('打断成功');
+      expect(t3Joined).toContain('蓄力已破');
+      expect(t3Joined).toContain('浊渊唤潮');
+
+      const allyUid = t3State.party.members[0]!.uid;
+      const t4NoChargeAttack = makeBossBattleState({
+        turn: 4,
+        tick: 71,
+        phase: 2,
+        charging: false,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: allyUid,
+            targetUid: 'foe_boss_abyss',
+            skillId: 'seal_bolt',
+            damage: 18,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+        ],
+      });
+      const t4Vm = projectRunStateToViewModel(t4NoChargeAttack, { content: CONTENT_PACK });
+      expect(t4Vm.battle?.bossStage).not.toBeNull();
+      expect(t4Vm.battle?.bossStage?.charge).toBeNull();
+      scene.currentVm = t4Vm;
+      scene.triggerFeedbackForStep(t4NoChargeAttack, t4Vm, t3Vm.battle);
+      scene.bossStageDirector.update(40);
+
+      const recT4 = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recT4.ctx, 1280, 720);
+      const t4Joined = recT4.texts.map((t) => t.text).join(' | ');
+      expect(t4Joined).not.toContain('打断成功');
+      expect(t4Joined).not.toContain('蓄力已破');
+      expect(t4Joined).not.toContain('浊渊唤潮');
+
+      // A2: T5 boss_ultimate_unleashed -> T6 advancing attack with charge == null clears stale unleash banner
+      const t5Unleash = makeBossBattleState({
+        turn: 5,
+        tick: 72,
+        phase: 2,
+        charging: false,
+        lastEvents: [
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'foe_boss_abyss',
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            totalDamage: 64,
+            targetsHit: 2,
+            phase: 2,
+          } satisfies BossSimEvent,
+        ],
+      });
+      const t5Vm = projectRunStateToViewModel(t5Unleash, { content: CONTENT_PACK });
+      scene.currentVm = t5Vm;
+      scene.triggerFeedbackForStep(t5Unleash, t5Vm, t4Vm.battle);
+      scene.bossStageDirector.update(120);
+
+      const recT5 = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recT5.ctx, 1280, 720);
+      expect(recT5.texts.map((t) => t.text).join(' | ')).toContain('绝技倾泻');
+
+      const t6NoChargeAttack = makeBossBattleState({
+        turn: 6,
+        tick: 73,
+        phase: 2,
+        charging: false,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: allyUid,
+            targetUid: 'foe_boss_abyss',
+            skillId: 'seal_bolt',
+            damage: 20,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+        ],
+      });
+      const t6Vm = projectRunStateToViewModel(t6NoChargeAttack, { content: CONTENT_PACK });
+      expect(t6Vm.battle?.bossStage?.charge).toBeNull();
+      scene.currentVm = t6Vm;
+      scene.triggerFeedbackForStep(t6NoChargeAttack, t6Vm, t5Vm.battle);
+      scene.bossStageDirector.update(40);
+
+      const recT6 = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recT6.ctx, 1280, 720);
+      expect(recT6.texts.map((t) => t.text).join(' | ')).not.toContain('绝技倾泻');
+
+      // A3: Post-boss-death minion cleanup turn (boss hp == 0, escort alive, charge == null) clears stale prior-turn interrupt
+      const t7BacklashKill = makeBossBattleState({
+        turn: 7,
+        tick: 74,
+        phase: 2,
+        bossHp: 0,
+        charging: false,
+        lastEvents: [
+          {
+            type: 'boss_charge_interrupted',
+            bossUid: 'foe_boss_abyss',
+            ultimateId: 'abyss_deluge',
+            reason: 'shield_break',
+            selfDamage: 24,
+            weaknessApplied: 2,
+            vulnerableApplied: 2,
+            phase: 2,
+          } satisfies BossSimEvent,
+          {
+            type: 'unit_fainted',
+            uid: 'foe_boss_abyss',
+            side: 'enemy',
+          },
+        ],
+      });
+      const t7Vm = projectRunStateToViewModel(t7BacklashKill, { content: CONTENT_PACK });
+      expect(t7Vm.battle?.bossStage).not.toBeNull();
+      expect(t7Vm.battle?.bossStage?.hp).toBe(0);
+      expect(t7Vm.battle?.bossStage?.charge).toBeNull();
+      scene.currentVm = t7Vm;
+      scene.triggerFeedbackForStep(t7BacklashKill, t7Vm, t6Vm.battle);
+      // Advance scene update clock past defeat-delayed interrupt ceremony window
+      for (let i = 1; i <= 10; i += 1) {
+        scene.update(2000 + i * 50, 50);
+      }
+
+      const recT7 = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recT7.ctx, 1280, 720);
+      expect(recT7.texts.map((t) => t.text).join(' | ')).toContain('打断成功');
+
+      const t8MinionCleanup = makeBossBattleState({
+        turn: 8,
+        tick: 75,
+        phase: 2,
+        bossHp: 0,
+        charging: false,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: allyUid,
+            targetUid: 'foe_add_rust',
+            skillId: 'seal_bolt',
+            damage: 22,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 6,
+          },
+        ],
+      });
+      const t8Vm = projectRunStateToViewModel(t8MinionCleanup, { content: CONTENT_PACK });
+      expect(t8Vm.battle?.bossStage).not.toBeNull();
+      expect(t8Vm.battle?.bossStage?.charge).toBeNull();
+      scene.currentVm = t8Vm;
+      scene.triggerFeedbackForStep(t8MinionCleanup, t8Vm, t7Vm.battle);
+      scene.bossStageDirector.update(40);
+
+      const recT8 = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recT8.ctx, 1280, 720);
+      const t8Joined = recT8.texts.map((t) => t.text).join(' | ');
+      expect(t8Joined).not.toContain('打断成功');
+      expect(t8Joined).not.toContain('蓄力已破');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('2c. [R18 #2 Leak B] f5_abyss_fume P2->P3 chargeOnEnter (phase + elemShift + charge_started) -> Turn T+1 advancing attack with charge != null clears stale phase & elemShift banners', () => {
+    const scene = new ExploreScene() as unknown as SceneBossTestAccess;
+    try {
+      // Turn T: P2->P3 transition on f5_abyss_fume with chargeOnEnter: true
+      const tEnterP3 = makeF5AbyssFumeState({
+        turn: 6,
+        tick: 80,
+        phase: 3,
+        element: 'wood',
+        charging: true,
+        remainingTurns: 2,
+        lastEvents: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'foe_boss_abyss_fume',
+            archetypeId: 'f5_abyss_fume',
+            fromPhase: 2,
+            toPhase: 3,
+            shieldGained: 40,
+            spdDelta: 2,
+          } satisfies BossSimEvent,
+          {
+            type: 'boss_element_shifted',
+            bossUid: 'foe_boss_abyss_fume',
+            fromElement: 'water',
+            toElement: 'wood',
+            phase: 3,
+          } satisfies BossSimEvent,
+          {
+            type: 'boss_charge_started',
+            bossUid: 'foe_boss_abyss_fume',
+            ultimateId: 'abyss_fume_cataclysm',
+            element: 'wood',
+            remainingTurns: 2,
+            shieldGained: 68,
+            interruptKinds: ['counter_element', 'charge_lock'],
+          } satisfies BossSimEvent,
+        ],
+      });
+      const tEnterVm = projectRunStateToViewModel(tEnterP3, { content: CONTENT_PACK });
+      expect(tEnterVm.battle?.bossStage?.charge).not.toBeNull();
+      scene.currentVm = tEnterVm;
+      scene.triggerFeedbackForStep(tEnterP3, tEnterVm, null);
+      scene.bossStageDirector.update(120);
+
+      const recEnter = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recEnter.ctx, 1280, 720);
+      const enterJoined = recEnter.texts.map((t) => t.text).join(' | ');
+      expect(enterJoined).toContain('终夜归瘴');
+      expect(enterJoined).toContain('五行转相');
+
+      // Turn T+1: advancing player attack (NO boss events) while bossStage.charge != null
+      const allyUid = tEnterP3.party.members[0]!.uid;
+      const tNextAttack = makeF5AbyssFumeState({
+        turn: 7,
+        tick: 81,
+        phase: 3,
+        element: 'wood',
+        charging: true,
+        remainingTurns: 1,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: allyUid,
+            targetUid: 'foe_boss_abyss_fume',
+            skillId: 'seal_bolt',
+            damage: 24,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 24,
+          },
+        ],
+      });
+      const tNextVm = projectRunStateToViewModel(tNextAttack, { content: CONTENT_PACK });
+      expect(tNextVm.battle?.bossStage?.charge).not.toBeNull();
+      scene.currentVm = tNextVm;
+      scene.triggerFeedbackForStep(tNextAttack, tNextVm, tEnterVm.battle);
+      scene.bossStageDirector.update(40);
+
+      const recNext = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recNext.ctx, 1280, 720);
+      const nextJoined = recNext.texts.map((t) => t.text).join(' | ');
+      expect(nextJoined).not.toContain('终夜归瘴');
+      expect(nextJoined).not.toContain('五行转相');
     } finally {
       scene.dispose();
     }
@@ -504,6 +899,22 @@ describe('R17 / R99-Play-3 [P2]: stale prior-turn interrupt banner clearance on 
         lastEvents: [],
       };
       scene.triggerFeedbackForStep(emptyEventsState, sameTurnVm, sameTurnVm.battle);
+
+      // Non-advancing steps when bossStage.charge == null MUST also preserve same-turn banners
+      const noChargeVm = projectRunStateToViewModel(
+        makeBossBattleState({
+          turn: 4,
+          tick: 50,
+          phase: 2,
+          charging: false,
+          lastEvents: [],
+        }),
+        { content: CONTENT_PACK },
+      );
+      expect(noChargeVm.battle?.bossStage?.charge).toBeNull();
+      scene.triggerFeedbackForStep(ignoredState, noChargeVm, sameTurnVm.battle);
+      scene.triggerFeedbackForStep(failedFleeState, noChargeVm, sameTurnVm.battle);
+      scene.triggerFeedbackForStep(emptyEventsState, noChargeVm, sameTurnVm.battle);
 
       const recOverlay = createMockCanvas();
       scene.bossStageDirector.drawOverlay(recOverlay.ctx, 1280, 720);

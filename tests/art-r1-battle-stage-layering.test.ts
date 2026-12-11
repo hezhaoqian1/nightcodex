@@ -743,6 +743,8 @@ interface SceneAccess {
   railSpriteCache: Map<string, FakeElement>;
   battleOutroView: BattleView | null;
   battleOutroRemainingSec: number;
+  boundOutroConvergeRemainingSec: number;
+  boundOutroUnitIds: Set<string>;
   bossStageDirector: {
     reset(): void;
     triggerUltimateUnleashed(payload: {
@@ -6736,6 +6738,224 @@ describe('Red-Team Audit 7111aad3: ExploreScene [F6D-1] breaker null-safety, [F6
       expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_67_4')?.[1]?.delayMs).toBe(240);
       expect(defeatSpy.mock.calls.find(([uid]) => uid === 'a0')?.[2]).toBe(275);
       expect(cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec).toBeCloseTo(0.275, 5);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-5e0d2c63][P2-2] sets boundOutroConvergeRemainingSec via compactBossUltOutro across all 4 modes on battle-ending staged pact outro transitions', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=71120' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const runBase = createRun(71120, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'ember_candle' }],
+        content: CONTENT_PACK,
+      });
+
+      const bossUnit = makeUnit({
+        instanceId: 'boss_0',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 120,
+        maxHp: 220,
+      });
+      const addUnit = makeUnit({
+        instanceId: 'add_1',
+        speciesId: 'corrode_newt',
+        name: '蚀螈甲',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        hp: 16,
+        maxHp: 60,
+      });
+      const ally0 = makeUnit({ instanceId: 'a0', element: 'metal', row: 'front', isActive: true, hp: 50 });
+      const bossStage = {
+        archetypeId: 'f3_abyss' as const,
+        bossName: '渊蚀兽',
+        bossTitle: '渊蚀守坛',
+        clan: 'corrode' as const,
+        element: 'water' as const,
+        hp: 120,
+        maxHp: 220,
+        shield: 0,
+        phase: 1 as const,
+        maxPhases: 2 as const,
+        phaseTitle: '渊潮凝盾',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 20,
+        statuses: [],
+        charge: null,
+        intentSummary: null,
+      };
+      const prevBattleView = makeBattleView({
+        isBoss: true,
+        allies: [ally0],
+        foes: [bossUnit, addUnit],
+        bossStage,
+      });
+      const prevBattleState: RunState = {
+        ...runBase,
+        phase: 'battle',
+        tick: 70,
+        lastEvents: [],
+      };
+
+      const pactAttemptEv: SimEvent = {
+        type: 'pact_attempted',
+        speciesId: 'corrode_newt',
+        targetUid: 'add_1',
+        chanceBp: 8000,
+      };
+      const pactSuccessEv: SimEvent = {
+        type: 'pact_resolved',
+        speciesId: 'corrode_newt',
+        succeeded: true,
+        chanceBp: 8000,
+        enraged: false,
+      };
+      const bossUltEv: SimEvent = {
+        type: 'boss_ultimate_unleashed',
+        bossUid: 'boss_0',
+        ultimateId: 'abyss_deluge',
+        element: 'water',
+        totalDamage: 28,
+        targetsHit: 1,
+        phase: 1,
+        targetRow: 'all',
+      };
+      const emptyIdBossUltEv: SimEvent = {
+        ...bossUltEv,
+        ultimateId: '',
+      };
+
+      const runTransition = (
+        opts: {
+          readonly reducedStimulus: boolean;
+          readonly reducedMotion: boolean;
+          readonly lastEvents: SimEvent[];
+          readonly tick: number;
+        },
+      ): void => {
+        access.reducedStimulus = opts.reducedStimulus;
+        access.reducedMotion = opts.reducedMotion;
+        access.battleOutroView = null;
+        access.boundOutroConvergeRemainingSec = -1;
+        access.battleOutroRemainingSec = -1;
+        const { pendingBattleReward: _pendingReward, ...runWithoutReward } = runBase;
+        const nextExploreState: RunState = {
+          ...runWithoutReward,
+          phase: 'explore',
+          battle: null,
+          tick: opts.tick,
+          lastEvents: opts.lastEvents,
+        };
+        access.updatePresentationState(
+          { type: 'attempt_pact', targetIndex: 1 },
+          prevBattleState,
+          nextExploreState,
+          prevBattleView,
+        );
+      };
+
+      // Mode 1: reducedStimulus=true, reducedMotion=false + boss_ultimate_unleashed -> 0.16s
+      runTransition({
+        reducedStimulus: true,
+        reducedMotion: false,
+        lastEvents: [pactAttemptEv, pactSuccessEv, bossUltEv],
+        tick: 71,
+      });
+      expect(access.battleOutroView).not.toBeNull();
+      expect(access.boundOutroUnitIds.has('add_1')).toBe(true);
+      expect(
+        access.boundOutroConvergeRemainingSec,
+        'reducedStimulus && !reducedMotion with boss_ultimate_unleashed compacts bind converge to 0.16s',
+      ).toBe(0.16);
+      expect(access.battleOutroRemainingSec).toBe(0.96);
+
+      // Mode 2: reducedStimulus=true, reducedMotion=false WITHOUT boss_ultimate_unleashed -> 0.44s
+      runTransition({
+        reducedStimulus: true,
+        reducedMotion: false,
+        lastEvents: [pactAttemptEv, pactSuccessEv],
+        tick: 72,
+      });
+      expect(access.battleOutroView).not.toBeNull();
+      expect(access.boundOutroUnitIds.has('add_1')).toBe(true);
+      expect(
+        access.boundOutroConvergeRemainingSec,
+        'reducedStimulus && !reducedMotion without boss_ultimate_unleashed preserves 0.44s',
+      ).toBe(0.44);
+      expect(access.battleOutroRemainingSec).toBe(0.96);
+
+      // Guard check: empty ultimateId does not trigger compactBossUltOutro
+      runTransition({
+        reducedStimulus: true,
+        reducedMotion: false,
+        lastEvents: [pactAttemptEv, pactSuccessEv, emptyIdBossUltEv],
+        tick: 73,
+      });
+      expect(access.boundOutroConvergeRemainingSec).toBe(0.44);
+
+      // Mode 3: reducedStimulus=false, reducedMotion=false WITH boss_ultimate_unleashed -> 0.44s
+      runTransition({
+        reducedStimulus: false,
+        reducedMotion: false,
+        lastEvents: [pactAttemptEv, pactSuccessEv, bossUltEv],
+        tick: 74,
+      });
+      expect(access.battleOutroView).not.toBeNull();
+      expect(access.boundOutroUnitIds.has('add_1')).toBe(true);
+      expect(
+        access.boundOutroConvergeRemainingSec,
+        'full mode (!reducedStimulus && !reducedMotion) with boss_ultimate_unleashed preserves 0.44s',
+      ).toBe(0.44);
+      expect(access.battleOutroRemainingSec).toBe(1.18);
+
+      // Mode 4a: reducedMotion=true (reducedStimulus=false, without boss_ultimate_unleashed) -> 0.16s
+      runTransition({
+        reducedStimulus: false,
+        reducedMotion: true,
+        lastEvents: [pactAttemptEv, pactSuccessEv],
+        tick: 75,
+      });
+      expect(access.battleOutroView).not.toBeNull();
+      expect(access.boundOutroUnitIds.has('add_1')).toBe(true);
+      expect(
+        access.boundOutroConvergeRemainingSec,
+        'reducedMotion=true without boss_ultimate_unleashed compacts bind converge to 0.16s',
+      ).toBe(0.16);
+      expect(access.battleOutroRemainingSec).toBe(0.62);
+
+      // Mode 4b: reducedMotion=true (reducedStimulus=true, with boss_ultimate_unleashed) -> 0.16s
+      runTransition({
+        reducedStimulus: true,
+        reducedMotion: true,
+        lastEvents: [pactAttemptEv, pactSuccessEv, bossUltEv],
+        tick: 76,
+      });
+      expect(access.battleOutroView).not.toBeNull();
+      expect(access.boundOutroUnitIds.has('add_1')).toBe(true);
+      expect(
+        access.boundOutroConvergeRemainingSec,
+        'reducedMotion=true with boss_ultimate_unleashed compacts bind converge to 0.16s',
+      ).toBe(0.16);
+      expect(access.battleOutroRemainingSec).toBe(0.62);
     } finally {
       scene.dispose();
     }

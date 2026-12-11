@@ -11758,43 +11758,101 @@ function formatLatestWhisper(
       typeof partialBossState.bossUid === 'string' && partialBossState.bossUid.trim().length > 0
         ? partialBossState.bossUid
         : '';
-    if (
-      partialBossUid.length > 0 &&
-      lastEvents.some(
+    if (partialBossUid.length > 0) {
+      const battleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+      const bossSlainThisTurn = lastEvents.some(
         (ev) =>
           isRecord(ev) &&
           ev.type === 'unit_fainted' &&
           ev.side === 'enemy' &&
           ev.uid === partialBossUid,
-      )
-    ) {
-      const battleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
-      const bossStillAlive = battleEnemies.some(
-        (enemy) =>
-          isRecord(enemy) &&
-          enemy.uid === partialBossUid &&
-          Number.isFinite(enemy.hp) &&
-          enemy.hp > 0,
       );
-      const livingMinionCount = battleEnemies.filter(
-        (enemy) =>
-          isRecord(enemy) &&
-          enemy.uid !== partialBossUid &&
-          Number.isFinite(enemy.hp) &&
-          enemy.hp > 0,
-      ).length;
-      if (!bossStillAlive && livingMinionCount > 0) {
-        const meta = getBossPresentationMeta(partialBossState.archetypeId, partialBossState.phase);
-        const hasMinionShieldBroken = lastEvents.some(
-          (ev) =>
-            isRecord(ev) &&
-            ev.type === 'shield_broken' &&
-            typeof ev.targetUid === 'string' &&
-            ev.targetUid !== partialBossUid &&
-            battleEnemies.some((enemy) => isRecord(enemy) && enemy.uid === ev.targetUid),
+      let bossPactedThisTurn = false;
+      if (partialBossState.bossPacted === true) {
+        let hasAnyPactAttempted = false;
+        let bossAttemptMatched = false;
+        for (let i = 0; i < lastEvents.length; i += 1) {
+          const ev = lastEvents[i];
+          if (!isRecord(ev)) continue;
+          if (ev.type === 'pact_attempted') {
+            hasAnyPactAttempted = true;
+            if (ev.targetUid === partialBossUid) {
+              for (let j = i + 1; j < lastEvents.length; j += 1) {
+                const res = lastEvents[j];
+                if (!isRecord(res)) continue;
+                if (res.type === 'pact_attempted') break;
+                if (
+                  res.type === 'pact_resolved' &&
+                  res.succeeded === true &&
+                  res.speciesId === ev.speciesId
+                ) {
+                  bossAttemptMatched = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+        if (hasAnyPactAttempted) {
+          bossPactedThisTurn = bossAttemptMatched;
+        } else {
+          const bossEnemy = battleEnemies.find(
+            (enemy) => isRecord(enemy) && enemy.uid === partialBossUid,
+          );
+          const bossSpeciesId =
+            bossEnemy !== undefined &&
+            typeof bossEnemy.speciesId === 'string' &&
+            bossEnemy.speciesId.trim().length > 0
+              ? bossEnemy.speciesId
+              : '';
+          if (bossSpeciesId.length > 0) {
+            bossPactedThisTurn = lastEvents.some(
+              (ev) =>
+                isRecord(ev) &&
+                ev.type === 'pact_resolved' &&
+                ev.succeeded === true &&
+                ev.speciesId === bossSpeciesId,
+            );
+          }
+        }
+      }
+      if (bossSlainThisTurn || bossPactedThisTurn) {
+        const bossStillAlive = battleEnemies.some(
+          (enemy) =>
+            isRecord(enemy) &&
+            enemy.uid === partialBossUid &&
+            Number.isFinite(enemy.hp) &&
+            enemy.hp > 0,
         );
-        const minionBreakTail = hasMinionShieldBroken ? '·护卫护盾碎裂' : '';
-        return `${prefix}镇守「${meta.bossTitle}」主身伏诛！余孽尚余 ${livingMinionCount} 只，清空或结契即可解封石阶${minionBreakTail}`;
+        const livingMinionCount = battleEnemies.filter(
+          (enemy) =>
+            isRecord(enemy) &&
+            enemy.uid !== partialBossUid &&
+            Number.isFinite(enemy.hp) &&
+            enemy.hp > 0,
+        ).length;
+        if (!bossStillAlive && livingMinionCount > 0) {
+          const meta = getBossPresentationMeta(partialBossState.archetypeId, partialBossState.phase);
+          const hasMinionShieldBroken = lastEvents.some(
+            (ev) =>
+              isRecord(ev) &&
+              ev.type === 'shield_broken' &&
+              typeof ev.targetUid === 'string' &&
+              ev.targetUid !== partialBossUid &&
+              battleEnemies.some((enemy) => isRecord(enemy) && enemy.uid === ev.targetUid),
+          );
+          const minionBreakTail = hasMinionShieldBroken ? '·护卫护盾碎裂' : '';
+          const isClimax =
+            typeof state.floor === 'number' &&
+            Number.isFinite(state.floor) &&
+            typeof state.maxFloors === 'number' &&
+            Number.isFinite(state.maxFloors) &&
+            state.maxFloors > 0 &&
+            state.floor >= state.maxFloors;
+          const goalTail = isClimax ? '破晓告捷' : '解封石阶';
+          const outcomeHeadline = bossPactedThisTurn ? '结契成功' : '主身伏诛';
+          return `${prefix}镇守「${meta.bossTitle}」${outcomeHeadline}！余孽尚余 ${livingMinionCount} 只，清空或结契即可${goalTail}${minionBreakTail}`;
+        }
       }
     }
   }
