@@ -660,6 +660,27 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(statusEl.textContent).toContain('第 4 帧');
     expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
 
+    // Verify unsupported_version & oversized -> distinct localized diagnostics
+    onVerifyReplay.mockReturnValueOnce({
+      ok: false as const,
+      stage: 'decode' as const,
+      reason: 'unsupported_version',
+    });
+    inputEl.value = 'NCR2-0123456789abcdef-e30';
+    verifyReplayBtn.click();
+    expect(statusEl.textContent).toContain('不支持该回放码版本');
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+
+    onVerifyReplay.mockReturnValueOnce({
+      ok: false as const,
+      stage: 'decode' as const,
+      reason: 'oversized',
+    });
+    inputEl.value = 'NCR1-OVERSIZED';
+    verifyReplayBtn.click();
+    expect(statusEl.textContent).toContain('长度超出上限');
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+
     // Verify empty input -> error status without invoking callback
     inputEl.value = '   ';
     const prevCalls = onVerifyReplay.mock.calls.length;

@@ -842,7 +842,14 @@ export function copySaveSlot(
     return { ok: false, reason: 'source_empty' };
   }
 
-  const rawSourceReplay = rawSourceRun !== null ? rawSourceReplayRes.value : null;
+  // When the source run had to be recovered from `run.v1.bak`, skip copying `sourceReplayKey`
+  // because the sidecar corresponds to the torn/newer primary rather than the recovered shadow.
+  const rawSourceReplay =
+    rawSourceRun !== null &&
+    sourceRunResult.status === 'ok' &&
+    sourceRunResult.recoveredFromBackup !== true
+      ? rawSourceReplayRes.value
+      : null;
 
   const prevTargetMetaRes = safeGetItem(target, targetKeys.metaKey);
   const prevTargetRunRes = safeGetItem(target, targetKeys.runKey);

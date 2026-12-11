@@ -656,6 +656,12 @@ export function mountChronicleModal(
     if (res.reason === 'empty_code') {
       return '请先在上方输入框粘贴 NCR1-... 回放码。';
     }
+    if (res.reason === 'unsupported_version') {
+      return '不支持该回放码版本（仅支持 NCR1）。';
+    }
+    if (res.reason === 'oversized') {
+      return '回放码长度超出上限，请确认未粘贴多余内容。';
+    }
     if (res.reason === 'content_fingerprint_mismatch') {
       return '内容包版本指纹不一致，无法在当前版本复现该回放。';
     }

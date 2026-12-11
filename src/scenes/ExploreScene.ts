@@ -4879,6 +4879,13 @@ export class ExploreScene extends Phaser.Scene {
   private isIsolatedBootMode = false;
   private replayRecorder: ReplayRecorder | null = null;
   private replayUnavailableReason: RunReplayUnavailableReason | null = null;
+  private lastSyncedReplayRef: {
+    readonly slotId: SaveSlotId;
+    readonly storage: StorageLike;
+    readonly recorder: ReplayRecorder;
+    readonly state: RunState;
+    readonly frameCount: number;
+  } | null = null;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private autosaveController: AutosaveController | null = null;
@@ -6844,7 +6851,8 @@ export class ExploreScene extends Phaser.Scene {
           if (bootIntoBaseCamp) {
             this.replayRecorder = null;
             this.replayUnavailableReason = 'awaiting_embark';
-            this.runState = createRun(freshSeed, freshLoadout);
+            this.lastSyncedReplayRef = null;
+            this.runState = createRun(freshSeed, { ...freshLoadout, rollStarterAffixes: true });
           } else {
             this.runState = this.startFreshRunWithReplay(freshSeed, freshLoadout);
           }
@@ -9008,6 +9016,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private startFreshRunWithReplay(seed: number, loadout: Loadout): RunState {
+    this.lastSyncedReplayRef = null;
     if (this.isPreview) {
       this.replayRecorder = null;
       this.replayUnavailableReason = 'preview_mode';
@@ -9034,6 +9043,7 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     this.replayRecorder = null;
     this.replayUnavailableReason = 'resumed_mid_run';
+    this.lastSyncedReplayRef = null;
     if (this.isPreview === true || this.isIsolatedBootMode === true || storage == null) {
       return;
     }
@@ -9052,14 +9062,23 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     try {
-      this.replayRecorder = resumeReplayRecorderFromLog(loaded.log, state, {
+      const hydrated = resumeReplayRecorderFromLog(loaded.log, state, {
         content: CONTENT_PACK,
         now: () => Date.now(),
       });
+      this.replayRecorder = hydrated;
       this.replayUnavailableReason = null;
+      this.lastSyncedReplayRef = {
+        slotId: this.getActiveSaveSlotId(),
+        storage,
+        recorder: hydrated,
+        state,
+        frameCount: hydrated.getFrameCount(),
+      };
     } catch {
       this.replayRecorder = null;
       this.replayUnavailableReason = 'resumed_mid_run';
+      this.lastSyncedReplayRef = null;
       if (this.persistRun === true) {
         clearRunReplayLog(storage);
       }
@@ -9082,16 +9101,40 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (this.replayRecorder == null || this.replayRecorder.getCurrentState() !== state) {
+      this.lastSyncedReplayRef = null;
       clearRunReplayLog(storage);
+      return;
+    }
+    const activeSlotId = this.getActiveSaveSlotId();
+    const frameCount = this.replayRecorder.getFrameCount();
+    const prev = this.lastSyncedReplayRef;
+    if (
+      prev != null &&
+      prev.slotId === activeSlotId &&
+      prev.storage === storage &&
+      prev.recorder === this.replayRecorder &&
+      prev.state === state &&
+      prev.frameCount === frameCount
+    ) {
       return;
     }
     try {
       const log = this.replayRecorder.finalize();
       const write = saveRunReplayLog(log, storage);
-      if (!write.ok) {
+      if (write.ok) {
+        this.lastSyncedReplayRef = {
+          slotId: activeSlotId,
+          storage,
+          recorder: this.replayRecorder,
+          state,
+          frameCount,
+        };
+      } else {
+        this.lastSyncedReplayRef = null;
         clearRunReplayLog(storage);
       }
     } catch {
+      this.lastSyncedReplayRef = null;
       clearRunReplayLog(storage);
     }
   }
@@ -9767,6 +9810,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.runWriteFailed = false;
     if (this.persistRun === true && this.isPreview !== true && this.isIsolatedBootMode !== true) {
+      this.lastSyncedReplayRef = null;
       clearRunReplayLog(this.resolveActiveSlotStorage());
     }
     return true;
@@ -10144,6 +10188,7 @@ export class ExploreScene extends Phaser.Scene {
     const storage = this.resolveActiveSlotStorage();
     const cleared = clearRunSaveWithStatus(storage);
     if (cleared && this.isPreview !== true && this.isIsolatedBootMode !== true) {
+      this.lastSyncedReplayRef = null;
       clearRunReplayLog(storage);
     }
     return cleared;
@@ -21250,6 +21295,7 @@ export class ExploreScene extends Phaser.Scene {
     this.invalidateBaseCampSaveSlotsCache();
     this.replayRecorder = null;
     this.replayUnavailableReason = 'disposed';
+    this.lastSyncedReplayRef = null;
 
     this.pactReplaceModal?.destroy();
     this.pactReplaceModal = null;

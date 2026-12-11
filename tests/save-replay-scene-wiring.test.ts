@@ -617,6 +617,16 @@ describe('Stage 5.3A — Deterministic Replay Recorder & NCR1 Wiring in ExploreS
       expect(scene2.handleSwitchSaveSlot(0).ok).toBe(true);
       expect(scene2.canExportCurrentRunReplay()).toBe(true);
       expect(scene2.getCurrentRunReplayStatus().frameCount).toBe(totalSteps);
+
+      // O(1) dedupe memo: repeated flushSaveManually at the exact same (slot, recorder, state, frameCount)
+      // performs 0 redundant REPLAY_STORAGE_KEY writes, while advancing 1 step syncs immediately!
+      priv2.flushSaveManually();
+      env.storage.ops.length = 0;
+      priv2.flushSaveManually();
+      expect(env.storage.ops.filter((op) => op === `set:${REPLAY_STORAGE_KEY}`)).toHaveLength(0);
+      priv2.dispatch({ type: 'wait' });
+      priv2.flushSaveManually();
+      expect(env.storage.ops.filter((op) => op === `set:${REPLAY_STORAGE_KEY}`)).toHaveLength(1);
     } finally {
       scene2.dispose();
     }

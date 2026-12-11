@@ -148,6 +148,13 @@ describe('Stage 6.2A — Slot-Scoped Replay Persistence & O(1) Resume Hydration'
         expect(loaded.log.metadata?.label).toBe('slot0-smoke');
       }
 
+      // Uppercase 32-hex expectedFinalStateHash is case-normalized cleanly
+      const loadedUpper = loadRunReplayLog(storage, {
+        content: CONTENT_PACK,
+        expectedFinalStateHash: currentHash.toUpperCase(),
+      });
+      expect(loadedUpper.status).toBe('ok');
+
       // Mismatched expectedFinalStateHash fails closed; preserves key unless cleanupOnError=true
       const wrongHash = '00000000000000000000000000000000';
       const mismatchKeep = loadRunReplayLog(storage, {
@@ -427,6 +434,40 @@ describe('Stage 6.2A — Slot-Scoped Replay Persistence & O(1) Resume Hydration'
         ),
       ).toThrow(RangeError);
 
+      // Forged inflated metadata.floorReached or checkpoint.floor without restart -> RangeError
+      expect(() =>
+        resumeReplayRecorderFromLog(
+          {
+            ...logAt2,
+            metadata: {
+              ...(logAt2.metadata ?? {}),
+              floorReached: s2.floor + 2,
+            },
+          },
+          s2,
+          { content: CONTENT_PACK },
+        ),
+      ).toThrow(RangeError);
+      expect(() =>
+        resumeReplayRecorderFromLog(
+          {
+            ...logAt2,
+            checkpoints: [
+              ...logAt2.checkpoints.slice(0, 1),
+              {
+                frame: 1,
+                stateHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                floor: s2.floor + 2,
+                phase: 'explore',
+              },
+              ...logAt2.checkpoints.slice(1),
+            ],
+          },
+          s2,
+          { content: CONTENT_PACK },
+        ),
+      ).toThrow(RangeError);
+
       // Checkpoint cap guard: resuming from a log already at MAX_REPLAY_CHECKPOINTS and recording another step never exceeds MAX_REPLAY_CHECKPOINTS!
       const manyInputs = pickDeterministicInputs(seed, MAX_REPLAY_CHECKPOINTS + 2);
       if (manyInputs.length >= 2) {
@@ -596,6 +637,28 @@ describe('Stage 6.2A — Slot-Scoped Replay Persistence & O(1) Resume Hydration'
         expect(del2.removedKeys).toEqual([getSlotStorageKeys(2).metaKey]);
       }
       expect(storage.removeCalls).toBe(1);
+
+      // Source run recovered from run.v1.bak -> copySaveSlot MUST NOT copy desynced primary replay sidecar!
+      const bakStorage = new TrackedStorage();
+      const bakSlot0 = createSlotScopedStorage(bakStorage, 0);
+      const recBak = createReplayRecorder(60601, makeStandardLoadout(), { content: CONTENT_PACK });
+      const runBak1 = recBak.recordStep({ type: 'move', dir: 'right' });
+      const runBak2 = recBak.recordStep({ type: 'move', dir: 'down' });
+      expect(saveRunState(runBak1, bakSlot0, () => 1000).ok).toBe(true);
+      expect(saveRunState(runBak2, bakSlot0, () => 1100).ok).toBe(true);
+      expect(saveRunReplayLog(recBak.finalize(), bakSlot0).ok).toBe(true);
+      // Tear Slot 0 primary run.v1 so copySaveSlot recovers runBak1 from run.v1.bak!
+      bakStorage.store.set(getSlotStorageKeys(0).runKey, '{torn_primary_run');
+      // Seed stale target replay on Slot 1 so overwrite copy must strip it too
+      bakStorage.store.set(resolveSlotStorageKey(1, REPLAY_STORAGE_KEY), 'NCR1-stale-slot1');
+      expect(copySaveSlot(0, 1, bakStorage, { overwrite: true })).toEqual({
+        ok: true,
+        sourceSlot: 0,
+        targetSlot: 1,
+        copiedMeta: false,
+        copiedRun: true,
+      });
+      expect(bakStorage.store.has(resolveSlotStorageKey(1, REPLAY_STORAGE_KEY))).toBe(false);
     });
   });
 });

@@ -2587,17 +2587,25 @@ export function resumeReplayRecorderFromLog(
   }
 
   const currentFloor = clampPeakFloor(currentState);
+  const hasRestartInput = cleanLog.inputs.some((inp) => inp.type === 'restart');
   if (
     cleanLog.metadata?.finalPhase !== undefined &&
     cleanLog.metadata.finalPhase !== currentState.phase
   ) {
     throw new RangeError('Current RunState phase does not match replay log metadata.finalPhase');
   }
-  if (
-    cleanLog.metadata?.floorReached !== undefined &&
-    cleanLog.metadata.floorReached < currentFloor
-  ) {
-    throw new RangeError('Replay log metadata.floorReached is lower than current RunState floor');
+  if (cleanLog.metadata?.floorReached !== undefined) {
+    if (hasRestartInput) {
+      if (cleanLog.metadata.floorReached < currentFloor) {
+        throw new RangeError(
+          'Replay log metadata.floorReached is lower than current RunState floor',
+        );
+      }
+    } else if (cleanLog.metadata.floorReached !== currentFloor) {
+      throw new RangeError(
+        'Replay log metadata.floorReached does not match current RunState floor',
+      );
+    }
   }
 
   const finalFrame = cleanLog.inputs.length;
@@ -2609,6 +2617,9 @@ export function resumeReplayRecorderFromLog(
 
   for (let i = 0; i < cleanLog.checkpoints.length; i += 1) {
     const cp = cleanLog.checkpoints[i]!;
+    if (!hasRestartInput && cp.floor !== undefined && cp.floor > currentFloor) {
+      throw new RangeError('Replay log checkpoint floor exceeds current RunState floor');
+    }
     if (cp.frame === 0) {
       if (
         cp.stateHash !== actualInitialHash ||
@@ -3354,13 +3365,14 @@ export function loadRunReplayLog(
         content = contentProp.value as ContentPack;
       }
       if (expectedHashProp.present && expectedHashProp.value !== undefined) {
-        if (
-          typeof expectedHashProp.value !== 'string' ||
-          !STATE_HASH_HEX_REGEX.test(expectedHashProp.value)
-        ) {
+        if (typeof expectedHashProp.value !== 'string') {
           return { status: 'error', reason: 'invalid_options' };
         }
-        expectedFinalStateHash = expectedHashProp.value;
+        const normalizedExpectedHash = expectedHashProp.value.toLowerCase();
+        if (!STATE_HASH_HEX_REGEX.test(normalizedExpectedHash)) {
+          return { status: 'error', reason: 'invalid_options' };
+        }
+        expectedFinalStateHash = normalizedExpectedHash;
       }
       if (cleanupProp.present && cleanupProp.value !== undefined) {
         if (typeof cleanupProp.value !== 'boolean') {

@@ -351,7 +351,10 @@ export function mountSettlementOverlay(
     '导出回放码 (NCR1)',
   );
   replayBtn.type = 'button';
-  replayBtn.dataset.action = 'export-replay';
+  safeSetAttr(replayBtn, 'data-action', 'export-replay');
+  if (replayBtn.dataset !== undefined && replayBtn.dataset !== null) {
+    replayBtn.dataset.action = 'export-replay';
+  }
   replayBtn.hidden = true;
 
   const replayStatusEl = createEl('div', 'nc-settlement-replay-status', '');
