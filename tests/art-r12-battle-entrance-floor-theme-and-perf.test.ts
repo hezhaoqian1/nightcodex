@@ -2622,3 +2622,263 @@ describe('R102-3 [P2] — Per-Context & Global BattleEntrance Cache Disposal (di
     expect(recA.getSaveDepth()).toBe(0);
   });
 });
+
+describe('Audit f8541d75 [P2-2] — Unified Cache Invalidation & Re-Entrancy Epoch Guard', () => {
+  it('director.invalidateRenderCaches(ctxA) clears BOTH bannerMeasureCtx widths AND ctxA cached gradients & 5-failure latch while preserving ctxB and active entrance state', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: true, floor: 4, enemyName: '镇碑兽尊' }));
+    dir.update(1.1);
+    const snapBefore = { ...dir.getSnapshot() };
+    expect(snapBefore.active).toBe(true);
+    expect(snapBefore.phase).toBe('arrive');
+    expect(snapBefore.bannerAlpha).toBeGreaterThan(0.5);
+    expect(dir.getFloor()).toBe(4);
+
+    const recA = createTestRecorder();
+    const recB = createTestRecorder();
+    const measureSpyA = vi.spyOn(recA.ctx, 'measureText');
+
+    // Warm ctxB first, then ctxA (so bannerMeasureCtx === recA.ctx)
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(2);
+    expect(recA.getLinearGradientCalls()).toBe(1);
+
+    // Invalidating ctxA must clear BOTH ctxA measure cache AND ctxA gradient cache,
+    // while keeping ctxB's cached gradient and active entrance state intact.
+    dir.invalidateRenderCaches(recA.ctx);
+    expect(dir.isActive()).toBe(true);
+    expect(dir.getFloor()).toBe(4);
+    expect(dir.getSnapshot().active).toBe(true);
+    expect(dir.getSnapshot().phase).toBe(snapBefore.phase);
+    expect(dir.getSnapshot().elapsedMs).toBe(snapBefore.elapsedMs);
+
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(4);
+    expect(recA.getLinearGradientCalls()).toBe(2);
+    // Subsequent draw on ctxA re-hits both caches
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(4);
+    expect(recA.getLinearGradientCalls()).toBe(2);
+
+    // ctxB's cached gradient remains untouched
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+
+    // 5-failure circuit-breaker latch reset via director.invalidateRenderCaches(ctx) is also per-ctx isolated
+    let failA = true;
+    let failB = true;
+    const validGradA = { addColorStop() {} };
+    const validGradB = { addColorStop() {} };
+    const latchRecA = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (failA) throw new Error('ctxA context lost');
+        return validGradA;
+      },
+    });
+    const latchRecB = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (failB) throw new Error('ctxB context lost');
+        return validGradB;
+      },
+    });
+    const measureSpyLatchA = vi.spyOn(latchRecA.ctx, 'measureText');
+
+    for (let i = 0; i < 6; i += 1) {
+      dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+      dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    }
+    expect(latchRecA.getLinearGradientCalls()).toBe(5);
+    expect(latchRecB.getLinearGradientCalls()).toBe(5);
+
+    // Context restores on both, but both remain latched until invalidated
+    failA = false;
+    failB = false;
+    dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(latchRecA.getLinearGradientCalls()).toBe(5);
+    expect(latchRecB.getLinearGradientCalls()).toBe(5);
+
+    // Confirm latchRecA measureText is cached before invalidation
+    const measureCallsBeforeInvalidate = measureSpyLatchA.mock.calls.length;
+    dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyLatchA).toHaveBeenCalledTimes(measureCallsBeforeInvalidate);
+
+    // Invalidate ONLY latchRecA via director.invalidateRenderCaches(latchRecA.ctx)
+    dir.invalidateRenderCaches(latchRecA.ctx);
+    expect(dir.isActive()).toBe(true);
+    expect(dir.getFloor()).toBe(4);
+    expect(dir.getSnapshot().active).toBe(true);
+    expect(dir.getSnapshot().phase).toBe(snapBefore.phase);
+    expect(dir.getSnapshot().elapsedMs).toBe(snapBefore.elapsedMs);
+
+    const opsBeforeLatchRecover = latchRecA.ops.length;
+    dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyLatchA).toHaveBeenCalledTimes(measureCallsBeforeInvalidate + 2);
+    expect(latchRecA.getLinearGradientCalls()).toBe(6);
+    expect(
+      latchRecA.ops
+        .slice(opsBeforeLatchRecover)
+        .some((o) => o.op === 'fill' && o.fillStyle === validGradA),
+    ).toBe(true);
+
+    // latchRecB stays latched and recB stays cached
+    dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(latchRecB.getLinearGradientCalls()).toBe(5);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+
+    // Global director.invalidateRenderCaches() clears ALL remaining contexts' gradients & latches while preserving state
+    dir.invalidateRenderCaches();
+    expect(dir.isActive()).toBe(true);
+    expect(dir.getFloor()).toBe(4);
+    expect(dir.getSnapshot().active).toBe(true);
+    expect(dir.getSnapshot().phase).toBe(snapBefore.phase);
+    expect(dir.getSnapshot().elapsedMs).toBe(snapBefore.elapsedMs);
+
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recB.getLinearGradientCalls()).toBe(2);
+    dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(latchRecB.getLinearGradientCalls()).toBe(6);
+    expect(recA.getSaveDepth()).toBe(0);
+    expect(recB.getSaveDepth()).toBe(0);
+    expect(latchRecA.getSaveDepth()).toBe(0);
+    expect(latchRecB.getSaveDepth()).toBe(0);
+  });
+
+  it('does not cache a gradient into a disposed cache when disposeBattleEntranceCaches(ctx) is invoked re-entrantly inside createLinearGradient or addColorStop', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: true, floor: 3, enemyName: '镇碑兽尊' }));
+    dir.update(1.1);
+    expect(dir.getSnapshot().phase).toBe('arrive');
+    expect(dir.getSnapshot().bannerAlpha).toBeGreaterThan(0.5);
+
+    // 1. Re-entrant disposeBattleEntranceCaches(ctx) inside createLinearGradient (no prior Map for ctx)
+    let disposeInCreate = true;
+    const grad1 = { addColorStop() {} };
+    const grad2 = { addColorStop() {} };
+    let rec1Ref: TestRecorder | null = null;
+    const rec1 = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (disposeInCreate) {
+          disposeInCreate = false;
+          disposeBattleEntranceCaches(rec1Ref!.ctx);
+          return grad1;
+        }
+        return grad2;
+      },
+    });
+    rec1Ref = rec1;
+
+    const mapSetSpy1 = vi.spyOn(Map.prototype, 'set');
+    try {
+      dir.drawOverlay(rec1.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(rec1.getLinearGradientCalls()).toBe(1);
+      expect(mapSetSpy1).not.toHaveBeenCalled();
+    } finally {
+      mapSetSpy1.mockRestore();
+    }
+    expect(rec1.ops.some((o) => o.op === 'fill' && o.fillStyle === grad1)).toBe(true);
+
+    // Next draw MUST call createLinearGradient fresh (grad1 was NOT cached across disposal epoch)
+    const opsBeforeFresh1 = rec1.ops.length;
+    dir.drawOverlay(rec1.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec1.getLinearGradientCalls()).toBe(2);
+    expect(rec1.ops.slice(opsBeforeFresh1).some((o) => o.op === 'fill' && o.fillStyle === grad2)).toBe(
+      true,
+    );
+    // Third draw now hits the post-disposal cached grad2
+    dir.drawOverlay(rec1.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec1.getLinearGradientCalls()).toBe(2);
+    expect(rec1.getSaveDepth()).toBe(0);
+
+    // 2. Re-entrant disposeBattleEntranceCaches(ctx) inside addColorStop when an existing Map already existed for ctx
+    //    (must NOT write back into the detached/cleared Map reference!)
+    let disposeInAddColorStop = false;
+    const gradSublessA = { addColorStop() {} };
+    const gradSubtitledDisposed = {
+      addColorStop() {
+        if (disposeInAddColorStop) {
+          disposeInAddColorStop = false;
+          disposeBattleEntranceCaches(rec2Ref!.ctx);
+        }
+      },
+    };
+    const gradSubtitledFresh = { addColorStop() {} };
+    const gradSublessFresh = { addColorStop() {} };
+    const queue = [gradSublessA, gradSubtitledDisposed, gradSubtitledFresh, gradSublessFresh];
+    let queueIdx = 0;
+    let rec2Ref: TestRecorder | null = null;
+    const rec2 = createTestRecorder({
+      createLinearGradientImpl: () => queue[queueIdx++] ?? gradSublessFresh,
+    });
+    rec2Ref = rec2;
+
+    // Warm an existing Map for rec2 with subtitle-less banner (halfH = 29)
+    const sublessDir = new BattleEntranceDirector();
+    sublessDir.start(makeStartOptions({ isBoss: true, floor: 3, enemyName: '' }));
+    sublessDir.update(1.1);
+    sublessDir.drawOverlay(rec2.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec2.getLinearGradientCalls()).toBe(1);
+
+    // Now draw subtitled banner (halfH = 42): existingCache is non-undefined, and addColorStop disposes it mid-call!
+    disposeInAddColorStop = true;
+    const mapSetSpy2 = vi.spyOn(Map.prototype, 'set');
+    try {
+      dir.drawOverlay(rec2.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(rec2.getLinearGradientCalls()).toBe(2);
+      expect(mapSetSpy2).not.toHaveBeenCalled();
+    } finally {
+      mapSetSpy2.mockRestore();
+    }
+
+    // Next subtitled draw MUST call createLinearGradient fresh (not cached in disposed epoch)
+    const opsBeforeFresh2 = rec2.ops.length;
+    dir.drawOverlay(rec2.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec2.getLinearGradientCalls()).toBe(3);
+    expect(
+      rec2.ops.slice(opsBeforeFresh2).some((o) => o.op === 'fill' && o.fillStyle === gradSubtitledFresh),
+    ).toBe(true);
+    // And subtitle-less key (banner:29) was also evicted by the disposal so it re-creates fresh too
+    sublessDir.drawOverlay(rec2.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec2.getLinearGradientCalls()).toBe(4);
+    expect(rec2.getSaveDepth()).toBe(0);
+
+    // 3. Re-entrant director.invalidateRenderCaches(ctx) inside createLinearGradient also advances epoch
+    //    and leaves neither stale gradient nor stale measureText cache
+    let invalidateInCreate = true;
+    const gradInv1 = { addColorStop() {} };
+    const gradInv2 = { addColorStop() {} };
+    let rec3Ref: TestRecorder | null = null;
+    const rec3 = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (invalidateInCreate) {
+          invalidateInCreate = false;
+          dir.invalidateRenderCaches(rec3Ref!.ctx);
+          return gradInv1;
+        }
+        return gradInv2;
+      },
+    });
+    rec3Ref = rec3;
+    const measureSpy3 = vi.spyOn(rec3.ctx, 'measureText');
+
+    dir.drawOverlay(rec3.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec3.getLinearGradientCalls()).toBe(1);
+    expect(measureSpy3).toHaveBeenCalledTimes(2);
+
+    dir.drawOverlay(rec3.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec3.getLinearGradientCalls()).toBe(2);
+    expect(measureSpy3).toHaveBeenCalledTimes(4);
+
+    // Steady-state draw after recovery hits both caches
+    dir.drawOverlay(rec3.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec3.getLinearGradientCalls()).toBe(2);
+    expect(measureSpy3).toHaveBeenCalledTimes(4);
+    expect(rec3.getSaveDepth()).toBe(0);
+  });
+});
