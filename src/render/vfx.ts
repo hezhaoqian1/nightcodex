@@ -6406,6 +6406,8 @@ export class BattleVfxDirector {
     if (effectiveCount <= 0) {
       return;
     }
+    const rowScale = targetRowScale(targetPos);
+    const backRow = isBackRowX(targetPos.x);
     const baseAngle = Math.atan2(dir.y, dir.x);
     const durationMs = isCrit ? 400 : 300;
     const denom = Math.max(1, effectiveCount - 1);
@@ -6414,7 +6416,7 @@ export class BattleVfxDirector {
     const isTightSingleHit = !isCrit && !isAoe;
     const spreadArc = isCrit ? Math.PI * 1.65 : isAoe ? Math.PI * 1.15 : Math.PI * 0.78;
     const maxHalfCone = spreadArc * 0.5;
-    const spawnJitter = isCrit ? 20 : isAoe ? 14 : 8;
+    const spawnJitter = (isCrit ? 20 : isAoe ? 14 : 8) * rowScale;
 
     for (let i = 0; i < effectiveCount; i++) {
       const slot = this.acquireParticleSlot();
@@ -6435,15 +6437,23 @@ export class BattleVfxDirector {
       slot.isMultiHitFollowUp = isMultiHitFollowUp;
 
       if (element === 'fire') {
-        const horiz = (rng() - 0.5) * (isCrit ? 190 : 120) + Math.cos(baseAngle) * (isCrit ? 75 : 42);
+        const horiz =
+          ((rng() - 0.5) * (isCrit ? 190 : 120) + Math.cos(baseAngle) * (isCrit ? 75 : 42)) *
+          rowScale;
+        const fireVScale = backRow ? rowScale * 0.62 : 1;
         slot.kind = 'ember_spark';
-        slot.x = targetPos.x + ((i / denom) - 0.5) * (isCrit ? 52 : 34) + (rng() - 0.5) * 10;
-        slot.y = targetPos.y + 10 + (rng() - 0.5) * 22;
+        slot.x =
+          targetPos.x +
+          (((i / denom) - 0.5) * (isCrit ? 52 : 34) + (rng() - 0.5) * 10) * rowScale;
+        slot.y =
+          targetPos.y +
+          (backRow ? 8 : 10) * rowScale +
+          (rng() - 0.5) * (backRow ? 14 : 20) * rowScale;
         slot.vx = horiz;
-        slot.vy = -(95 + rng() * (isCrit ? 175 : 120));
-        slot.ay = -145; // Negative gravity: blazing cinders rise skyward!
+        slot.vy = -(isCrit ? 85 + rng() * 125 : 75 + rng() * 95) * fireVScale;
+        slot.ay = -95 * fireVScale; // Negative gravity: blazing cinders rise skyward within HUD corridor
         slot.drag = 1.6;
-        slot.size = (isCrit ? 5.2 : 4.0) + rng() * (isCrit ? 4.2 : 3.0);
+        slot.size = ((isCrit ? 5.0 : 4.0) + rng() * (isCrit ? 3.8 : 3.0)) * rowScale;
         slot.angle = -Math.PI * 0.5 + (rng() - 0.5) * 0.6;
         slot.spin = (rng() - 0.5) * 7;
         slot.color =
@@ -6457,14 +6467,17 @@ export class BattleVfxDirector {
         slot.accentColor =
           slot.color === WARM_IVORY_GLOW ? PALETTE.amberBright : PALETTE.inkDeep;
       } else if (element === 'water') {
-        const speed = (isCrit ? 175 : 130) + rng() * (isCrit ? 210 : 150);
+        const speed = ((isCrit ? 175 : 130) + rng() * (isCrit ? 210 : 150)) * rowScale;
+        const rawVy =
+          Math.sin(angle) * speed * (backRow ? 0.34 : 0.48) -
+          (isCrit ? (backRow ? 36 : 62) : backRow ? 26 : 44) * rowScale;
         slot.kind = 'water_drop';
         slot.vx = Math.cos(angle) * speed;
-        slot.vy = Math.sin(angle) * speed - (isCrit ? 110 : 75);
-        slot.ay = 290; // Gravity-arcing water droplets
+        slot.vy = backRow ? clamp(rawVy, -108, 68) : clamp(rawVy, -230, 92);
+        slot.ay = (backRow ? 140 : 240) * rowScale; // Gravity-arcing water droplets
         slot.drag = 1.9;
-        slot.size = (isCrit ? 5.0 : 3.8) + rng() * (isCrit ? 3.8 : 2.8);
-        slot.angle = angle;
+        slot.size = ((isCrit ? 5.0 : 3.8) + rng() * (isCrit ? 3.8 : 2.8)) * rowScale;
+        slot.angle = Math.atan2(slot.vy, slot.vx);
         slot.spin = 0;
         slot.color =
           i % 3 === 0
@@ -6477,13 +6490,16 @@ export class BattleVfxDirector {
         slot.accentColor =
           slot.color === WARM_IVORY_GLOW ? PALETTE.elWater : PALETTE.inkDeep;
       } else if (element === 'wood') {
-        const speed = (isCrit ? 165 : 120) + rng() * (isCrit ? 200 : 145);
+        const speed = ((isCrit ? 165 : 120) + rng() * (isCrit ? 200 : 145)) * rowScale;
+        const rawVy =
+          Math.sin(angle) * speed * (backRow ? 0.42 : 0.56) -
+          (isCrit ? (backRow ? 24 : 40) : backRow ? 16 : 26) * rowScale;
         slot.kind = 'leaf_blade';
         slot.vx = Math.cos(angle) * speed;
-        slot.vy = Math.sin(angle) * speed - (isCrit ? 55 : 34);
-        slot.ay = 75; // Gently swirling petal-leaf flutter
+        slot.vy = backRow ? clamp(rawVy, -115, 102) : clamp(rawVy, -230, 165);
+        slot.ay = (backRow ? 52 : 75) * rowScale; // Gently swirling petal-leaf flutter
         slot.drag = 3.4;
-        slot.size = (isCrit ? 5.8 : 4.6) + rng() * (isCrit ? 3.8 : 2.8);
+        slot.size = ((isCrit ? 5.8 : 4.6) + rng() * (isCrit ? 3.8 : 2.8)) * rowScale;
         slot.angle = rng() * Math.PI * 2;
         slot.spin = (i % 2 === 0 ? 1 : -1) * (10 + rng() * 8);
         slot.color =
@@ -6491,14 +6507,23 @@ export class BattleVfxDirector {
         slot.accentColor =
           slot.color === WARM_IVORY_GLOW ? PALETTE.elWood : PALETTE.inkDeep;
       } else if (element === 'metal') {
-        const speed = (isCrit ? 290 : 220) + rng() * (isCrit ? 260 : 190);
+        const speed = ((isCrit ? 290 : 220) + rng() * (isCrit ? 260 : 190)) * rowScale;
+        const maxVy = backRow ? 88 : 140;
+        const clampedVy = clamp(
+          Math.sin(angle) * speed * (backRow ? 0.28 : 0.42),
+          -maxVy,
+          maxVy,
+        );
+        const rawVx = Math.cos(angle) * speed;
+        const minVx = Math.max((isCrit ? 120 : 95) * rowScale, Math.abs(clampedVy) * 1.45);
+        const horizSign = rawVx === 0 ? (i % 2 === 0 ? 1 : -1) : rawVx > 0 ? 1 : -1;
         slot.kind = 'metal_gleam';
-        slot.vx = Math.cos(angle) * speed;
-        slot.vy = Math.sin(angle) * speed;
-        slot.ay = 35; // Ultra-fast linear steel needle ricochets
+        slot.vx = Math.abs(rawVx) < minVx ? horizSign * minVx : rawVx;
+        slot.vy = clampedVy;
+        slot.ay = (backRow ? 18 : 35) * rowScale; // Ultra-fast linear steel needle ricochets
         slot.drag = 2.6;
-        slot.size = (isCrit ? 6.2 : 4.8) + rng() * (isCrit ? 4.2 : 3.0);
-        slot.angle = angle;
+        slot.size = ((isCrit ? 6.2 : 4.8) + rng() * (isCrit ? 4.2 : 3.0)) * rowScale;
+        slot.angle = Math.atan2(slot.vy, slot.vx);
         slot.spin = 0;
         slot.color =
           i % 3 === 0
@@ -6512,28 +6537,37 @@ export class BattleVfxDirector {
           slot.color === WARM_IVORY_GLOW ? PALETTE.elMetal : PALETTE.inkDeep;
       } else if (element === 'earth') {
         slot.kind = 'rock_chunk';
-        slot.x = targetPos.x + ((i / denom) - 0.5) * (isCrit ? 58 : 38) + (rng() - 0.5) * 10;
-        slot.y = targetPos.y + 16 + (rng() - 0.5) * 14;
-        slot.vx = ((i / denom) - 0.5) * (isCrit ? 260 : 180) + (rng() - 0.5) * 55;
-        slot.vy = -(isCrit ? 195 + rng() * 175 : 140 + rng() * 125);
-        slot.ay = 420; // Heavy basalt gravity slamming stone chunks back down!
+        slot.x =
+          targetPos.x +
+          (((i / denom) - 0.5) * (isCrit ? 58 : 38) + (rng() - 0.5) * 10) * rowScale;
+        slot.y = targetPos.y + 16 * rowScale + (rng() - 0.5) * 14 * rowScale;
+        slot.vx =
+          (((i / denom) - 0.5) * (isCrit ? 260 : 180) + (rng() - 0.5) * 55) * rowScale;
+        slot.vy = backRow
+          ? -(isCrit ? 130 + rng() * 100 : 100 + rng() * 75) * rowScale
+          : -(isCrit ? 175 + rng() * 135 : 135 + rng() * 105);
+        slot.ay = (backRow ? 340 : 520) * rowScale; // Heavy basalt gravity slamming stone chunks back down!
         slot.drag = 1.1;
-        slot.size = (isCrit ? 6.0 : 4.6) + rng() * (isCrit ? 4.0 : 2.8);
+        slot.size = ((isCrit ? 6.0 : 4.6) + rng() * (isCrit ? 4.0 : 2.8)) * rowScale;
         slot.angle = rng() * Math.PI * 2;
         slot.spin = (rng() - 0.5) * 10;
         slot.color =
           i % 3 === 0 ? PALETTE.amberBright : i % 3 === 1 ? PALETTE.elEarth : PALETTE.inkMid;
         slot.accentColor = PALETTE.elEarth;
       } else {
-        const speed = (isCrit ? 175 : 135) + rng() * (isCrit ? 240 : 190);
+        const speed = ((isCrit ? 175 : 135) + rng() * (isCrit ? 240 : 190)) * rowScale;
         const isInk = !isCrit && i % 3 === 0;
+        const rawVy =
+          Math.sin(angle) * speed * (backRow ? 0.34 : 0.48) -
+          (isCrit ? (backRow ? 18 : 28) : backRow ? 14 : 20) * rowScale;
         slot.kind = isCrit ? (i % 4 === 0 ? 'diamond' : 'shard') : isInk ? 'ink_drop' : 'diamond';
         slot.vx = Math.cos(angle) * speed;
-        slot.vy = Math.sin(angle) * speed - (isCrit ? 35 : 24);
-        slot.ay = isCrit ? 260 : 220;
+        slot.vy = backRow ? clamp(rawVy, -110, 82) : clamp(rawVy, -210, 108);
+        slot.ay = (isCrit ? (backRow ? 140 : 220) : backRow ? 120 : 190) * rowScale;
         slot.drag = isCrit ? 2.8 : 3.2;
-        slot.size = isCrit ? 5 + rng() * 4.5 : isInk ? 4.5 + rng() * 3 : 4 + rng() * 3.5;
-        slot.angle = angle;
+        slot.size =
+          (isCrit ? 5 + rng() * 4.5 : isInk ? 4.5 + rng() * 3 : 4 + rng() * 3.5) * rowScale;
+        slot.angle = Math.atan2(slot.vy, slot.vx);
         slot.spin = (rng() - 0.5) * (isCrit ? 12 : 9);
         slot.color = isInk
           ? PALETTE.inkWash
@@ -8282,27 +8316,40 @@ export class BattleVfxDirector {
         if (!isMultiHit) {
           existing.isMultiHit = undefined;
         }
-        if (existing.ageMs >= 0 && startAge === 0) {
-          // Continuous already-lit refresh within 30ms (no dark->bright strobe transition),
-          // advancing both per-unit and global flash clocks so the next dark->bright peak obeys >=334ms.
-          existing.ageMs = 0;
-          existing.durationMs = durationMs;
-          this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
-        } else {
-          const prevAge = existing.ageMs;
-          const candidateAge = mergeCoalescedAgeMs(existing.ageMs, startAge);
-          if (prevAge < 0 && candidateAge > prevAge) {
-            const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAge);
-            if (this.canScheduleUnitHitFlashAt(unitId, candidateClockMs, i)) {
-              existing.ageMs = candidateAge;
-            }
-          } else {
-            existing.ageMs = candidateAge;
-          }
-          existing.durationMs = Math.max(existing.durationMs, durationMs);
-          if ((prevAge < 0 || existing.ageMs < prevAge) && existing.ageMs >= 0) {
+        const sinceBeatAnchor = this.elapsedClockMs - this.globalFlashBeatAnchorMs;
+        const withinBeatAnchor =
+          sinceBeatAnchor >= -TIME_EPSILON_MS &&
+          sinceBeatAnchor <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+        if (existing.ageMs > 0 && startAge < 0) {
+          // Already visible & decaying: NEVER rewind ageMs to 0 or extend duration on a
+          // delayed follow-up (mirrors impact_flash coalescing), while conservatively
+          // recording the refractory clock if still within the single same-beat anchor.
+          if (withinBeatAnchor) {
             this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
           }
+          return;
+        }
+        if (existing.ageMs >= 0 && startAge === 0) {
+          // Continuous already-lit refresh is strictly gated to the single <=30ms beat anchor
+          // so rapid immediate hits cannot chain silhouette white-flash past the beat window.
+          if (withinBeatAnchor) {
+            existing.ageMs = 0;
+            existing.durationMs = Math.max(existing.durationMs, durationMs);
+            this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
+          }
+          return;
+        }
+        const prevAge = existing.ageMs;
+        const candidateAge = mergeCoalescedAgeMs(existing.ageMs, startAge);
+        if (prevAge < 0 && candidateAge > prevAge) {
+          const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAge);
+          if (this.canScheduleUnitHitFlashAt(unitId, candidateClockMs, i)) {
+            existing.ageMs = candidateAge;
+          }
+        }
+        existing.durationMs = Math.max(existing.durationMs, durationMs);
+        if (prevAge < 0 && existing.ageMs >= 0) {
+          this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
         }
         return;
       }
