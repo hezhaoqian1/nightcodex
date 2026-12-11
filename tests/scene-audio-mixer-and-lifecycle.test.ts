@@ -31,6 +31,30 @@ vi.mock('phaser', () => ({
   },
 }));
 
+let lastMountedHudHandlers: UiActionHandlers | undefined;
+vi.mock('../src/ui/hud', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/ui/hud')>();
+  return {
+    ...actual,
+    mountHud: (container: HTMLElement, handlers?: UiActionHandlers) => {
+      lastMountedHudHandlers = handlers;
+      return actual.mountHud(container, handlers);
+    },
+  };
+});
+
+let lastMountedSettlementHandlers: SettlementOverlayHandlers | undefined;
+vi.mock('../src/ui/settlementOverlay', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/ui/settlementOverlay')>();
+  return {
+    ...actual,
+    mountSettlementOverlay: (container: HTMLElement, handlers?: SettlementOverlayHandlers) => {
+      lastMountedSettlementHandlers = handlers;
+      return actual.mountSettlementOverlay(container, handlers);
+    },
+  };
+});
+
 import {
   AUDIO_PREFERENCES_STORAGE_KEY,
   DEFAULT_AUDIO_PREFERENCES,
@@ -52,7 +76,9 @@ import {
   type RunState,
   type SimEvent,
 } from '../src/sim/index';
-import type { UiViewModel } from '../src/ui/viewModel';
+import type { PactReplaceRequest } from '../src/ui/pactReplaceModal';
+import type { SettlementOverlayHandlers } from '../src/ui/settlementOverlay';
+import type { UiActionHandlers, UiViewModel } from '../src/ui/viewModel';
 
 // =============================================================================
 // Lightweight Headless DOM + Storage Harness (strict TS, zero `any`)
@@ -585,9 +611,16 @@ interface SceneInternals {
   usingDirectGameCanvas: boolean;
   pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null;
   shrineOfferModal: { update: (offer: unknown) => void; isOpen: () => boolean } | null;
+  sanctuaryModal: { isOpen: () => boolean } | null;
+  vaultOfferModal: { isOpen: () => boolean } | null;
+  settlementOverlay: { isOpen: () => boolean } | null;
   chronicleModal: { isOpen: () => boolean; close: () => void } | null;
   altarOfferModal: { isOpen: () => boolean } | null;
   codexModal: { isOpen: () => boolean; close: () => void } | null;
+  pactReplaceModal: { open: (request: PactReplaceRequest) => void; close: () => void; isOpen: () => boolean } | null;
+  unlockAudioIfNeeded(): void;
+  handleRestartRequest(seedOverride?: number): void;
+  openBaseCampFromSettlement(): void;
   syncMotionStimulusMode(): void;
   toggleMotionMode(): void;
   suppressNextEliteTrialLeaveClick: boolean;
@@ -628,6 +661,8 @@ function createScene(env: InstalledEnv): SceneInternals {
 }
 
 afterEach(() => {
+  lastMountedHudHandlers = undefined;
+  lastMountedSettlementHandlers = undefined;
   activeEnv?.restore();
   vi.restoreAllMocks();
 });
@@ -1916,52 +1951,725 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
     }
   });
 
-  it('R10 #1 (P1): real window KeyM during battleEntrance input lock skips entrance instead of muting via hud.ts', () => {
+  it('R10 #1 (P1) & R13 #5 (P2): real BattleEntranceDirector blocks topbar mixer click and routes real window KeyM to skip entrance instead of muting via hud.ts', () => {
     const storage = new MemoryStorage();
     const env = installEnv({ storage });
     const scene = createScene(env);
     try {
       scene.create();
       expect(scene.audio.isMuted()).toBe(false);
+      const popover = env.host.findByClass('nc-audio-mixer-popover')!;
+      const toggleBtn = env.host.findByClass('nc-audio-mixer-toggle')!;
+      expect(popover).not.toBeNull();
+      expect(toggleBtn).not.toBeNull();
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+
+      const prevState = scene.runState!;
+      const lead = prevState.party.members[0]!;
+      const nextBattleState: RunState = {
+        ...prevState,
+        tick: prevState.tick + 1,
+        phase: 'battle',
+        battle: {
+          encounterId: 'enc_r10_1_real',
+          awaitingAction: 'player',
+          turn: 1,
+          enemies: [lead],
+          enemyIntents: [],
+          isBoss: false,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          enemyEnrageStacks: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: lead.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          allowEvade: true,
+        },
+        lastEvents: [],
+      };
 
       const internals = scene as unknown as {
-        battleEntrance: {
-          isInputLocked: () => boolean;
-          isActive: () => boolean;
-          getSnapshot: () => { phase: string };
-          reset: () => void;
-          skip: () => void;
-        };
-        skipBattleEntrance: () => void;
+        updatePresentationState(
+          input: unknown,
+          prev: RunState,
+          next: RunState,
+          prevBattleView: null,
+        ): void;
+        battleEntrance: { isInputLocked(): boolean };
+        skipBattleEntrance(): void;
       };
-      let locked = true;
       let skipCalls = 0;
-      internals.battleEntrance = {
-        isInputLocked: () => locked,
-        isActive: () => locked,
-        getSnapshot: () => ({ phase: locked ? 'intro' : 'done' }),
-        reset: () => {
-          locked = false;
-        },
-        skip: () => {
-          locked = false;
-        },
-      };
       const origSkip = internals.skipBattleEntrance.bind(scene);
       internals.skipBattleEntrance = () => {
         skipCalls += 1;
-        locked = false;
         origSkip();
       };
 
-      // Dispatch real window KeyM while battleEntrance input is locked
+      // Drive real BattleEntranceDirector via explore -> battle transition
+      scene.runState = nextBattleState;
+      internals.updatePresentationState({ type: 'wait' }, prevState, nextBattleState, null);
+      expect(internals.battleEntrance.isInputLocked()).toBe(true);
+
+      // Clicking topbar 调音 while battleEntrance is active MUST NOT open mixer or hijack focus
+      playCueSpy.mockClear();
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        (document.activeElement as { readonly tagName?: string } | null)?.tagName,
+      ).not.toBe('INPUT');
+      expect(playCueSpy).not.toHaveBeenCalled();
+
+      // Dispatch real window KeyM while battleEntrance input is locked -> skips entrance, does NOT mute
+      env.fireWindowKey('KeyM', 'm');
+      expect(skipCalls).toBe(1);
+      expect(internals.battleEntrance.isInputLocked()).toBe(false);
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // Once entrance finishes, window KeyM toggles mute normally and mixer toggle can open
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(true);
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R11 B-1 (P2) & R12 A-1 (P2): real window KeyC, toggleCodex(), and openChronicle() yield while pending sanctuary or vault offers exist pre-DOM, and pre-DOM KeyS/Digit1/Digit2/Escape never blindly dispatch choices', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(scene.codexModal).not.toBeNull();
+      expect(scene.codexModal?.isOpen()).toBe(false);
+      expect(scene.chronicleModal?.isOpen()).toBe(false);
+      const dispatchSpy = vi.spyOn(
+        scene as unknown as { dispatch: (input: unknown) => void },
+        'dispatch',
+      );
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+
+      // 1. Pending sanctuary offer BEFORE refreshViewModel() opens sanctuaryModal ->
+      //    KeyC/toggleCodex/openChronicle yield AND KeyS/Digit1/Digit2/Escape MUST NOT dispatch choose_sanctuary!
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'explore',
+        sanctuaryMode: true,
+        pendingSanctuaryId: 'sanc_r11_b1',
+        pendingVaultId: undefined,
+      };
+      dispatchSpy.mockClear();
+      playCueSpy.mockClear();
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(false);
+      (scene as unknown as { openChronicle: () => void }).openChronicle();
+      expect(scene.chronicleModal?.isOpen()).toBe(false);
+      for (const [code, key] of [
+        ['KeyS', 's'],
+        ['Digit1', '1'],
+        ['Digit2', '2'],
+        ['Digit0', '0'],
+        ['Escape', 'Escape'],
+      ] as const) {
+        env.fireWindowKey(code, key);
+      }
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(playCueSpy).not.toHaveBeenCalled();
+
+      // 2. Pending vault offer BEFORE refreshViewModel() opens vaultOfferModal ->
+      //    KeyC/toggleCodex/openChronicle yield AND KeyS/Digit1/Digit2/Escape MUST NOT dispatch choose_vault!
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'explore',
+        sanctuaryMode: false,
+        pendingSanctuaryId: undefined,
+        vaultMode: true,
+        pendingVaultId: 'vault_r11_b1',
+      };
+      dispatchSpy.mockClear();
+      playCueSpy.mockClear();
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(false);
+      (scene as unknown as { openChronicle: () => void }).openChronicle();
+      expect(scene.chronicleModal?.isOpen()).toBe(false);
+      for (const [code, key] of [
+        ['KeyS', 's'],
+        ['Digit1', '1'],
+        ['Digit2', '2'],
+        ['Digit0', '0'],
+        ['Escape', 'Escape'],
+      ] as const) {
+        env.fireWindowKey(code, key);
+      }
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(playCueSpy).not.toHaveBeenCalled();
+
+      // 3. Clear pending offers -> real window KeyC opens Codex cleanly
+      scene.runState = {
+        ...scene.runState!,
+        pendingVaultId: undefined,
+      };
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R11 B-2 (P3): initiating battleEntrance silently closes an open audio mixer and blurs its range slider so window KeyM skips entrance instead of being dropped', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const popover = env.host.findByClass('nc-audio-mixer-popover')!;
+      const toggleBtn = env.host.findByClass('nc-audio-mixer-toggle')!;
+      expect(popover).not.toBeNull();
+      expect(toggleBtn).not.toBeNull();
+
+      // Open mixer -> auto-focuses <input type="range"> master slider
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      const getActiveTag = (): string | undefined =>
+        (document.activeElement as { readonly tagName?: string } | null)?.tagName;
+      expect(getActiveTag()).toBe('INPUT');
+
+      const prevState = scene.runState!;
+      const lead = prevState.party.members[0]!;
+      const nextBattleState: RunState = {
+        ...prevState,
+        tick: prevState.tick + 1,
+        phase: 'battle',
+        battle: {
+          encounterId: 'enc_r11_b2',
+          awaitingAction: 'player',
+          turn: 1,
+          enemies: [lead],
+          enemyIntents: [],
+          isBoss: false,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          enemyEnrageStacks: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: lead.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          allowEvade: true,
+        },
+        lastEvents: [],
+      };
+
+      const internals = scene as unknown as {
+        updatePresentationState(
+          input: unknown,
+          prev: RunState,
+          next: RunState,
+          prevBattleView: null,
+        ): void;
+        battleEntrance: { isInputLocked(): boolean };
+        skipBattleEntrance(): void;
+      };
+      let skipCalls = 0;
+      const origSkip = internals.skipBattleEntrance.bind(scene);
+      internals.skipBattleEntrance = () => {
+        skipCalls += 1;
+        origSkip();
+      };
+
+      // Trigger explore -> battle transition while mixer is open & range slider is focused
+      internals.updatePresentationState({ type: 'wait' }, prevState, nextBattleState, null);
+      expect(internals.battleEntrance.isInputLocked()).toBe(true);
+      expect(popover.hidden).toBe(true);
+      expect(getActiveTag()).not.toBe('INPUT');
+
+      // Real window KeyM now reaches ExploreScene and skips battleEntrance cleanly without muting
       env.fireWindowKey('KeyM', 'm');
       expect(skipCalls).toBe(1);
       expect(scene.audio.isMuted()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
 
-      // Once entrance finishes, window KeyM toggles mute normally
-      env.fireWindowKey('KeyM', 'm');
-      expect(scene.audio.isMuted()).toBe(true);
+  it('wires onUiSound into shrineOfferModal, sanctuaryModal, vaultOfferModal, and settlementOverlay for keyboard focus feedback', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const unlockSpy = vi.spyOn(scene, 'unlockAudioIfNeeded');
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+
+      // 1. Open shrineOfferModal via pendingShrineOffer & Tab across cards -> unlocks + fires ui-click('focus') 1x
+      const relic0 = CONTENT_PACK.relics[0]!;
+      const relic1 = CONTENT_PACK.relics[1]!;
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'explore',
+        pendingShrineOffer: {
+          shrineId: 'sh_modal_sound',
+          relicIds: [relic0.id, relic1.id],
+        },
+      };
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(true);
+      unlockSpy.mockClear();
+      playCueSpy.mockClear();
+
+      env.fireWindowKey('Tab', 'Tab');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // 2. Open sanctuaryModal via pendingSanctuaryId & Tab + ArrowRight across buttons -> unlocks + fires ui-click('focus') 1x each
+      const baseDungeon = scene.runState!.dungeon;
+      const sanctPos = baseDungeon.playerPos;
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'explore',
+        pendingShrineOffer: null,
+        sanctuaryMode: true,
+        pendingSanctuaryId: 'sanc_modal_sound',
+        dungeon: {
+          ...baseDungeon,
+          sanctuaries: [
+            { id: 'sanc_modal_sound', pos: sanctPos, used: false },
+          ],
+        },
+      };
+      scene.refreshViewModel();
+      expect(scene.sanctuaryModal?.isOpen()).toBe(true);
+      unlockSpy.mockClear();
+      playCueSpy.mockClear();
+      env.fireWindowKey('Tab', 'Tab');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      unlockSpy.mockClear();
+      playCueSpy.mockClear();
+      env.fireWindowKey('ArrowRight', 'ArrowRight');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // 3. Open vaultOfferModal via pendingVaultId & Tab + ArrowRight across buttons -> unlocks + fires ui-click('focus') 1x each
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'explore',
+        sanctuaryMode: false,
+        pendingSanctuaryId: undefined,
+        vaultMode: true,
+        pendingVaultId: 'vault_modal_sound',
+        dungeon: {
+          ...baseDungeon,
+          vaults: [
+            { id: 'vault_modal_sound', pos: sanctPos, opened: false, alertRadius: 5 },
+          ],
+        },
+      };
+      scene.refreshViewModel();
+      expect(scene.vaultOfferModal?.isOpen()).toBe(true);
+      unlockSpy.mockClear();
+      playCueSpy.mockClear();
+      env.fireWindowKey('Tab', 'Tab');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      unlockSpy.mockClear();
+      playCueSpy.mockClear();
+      env.fireWindowKey('ArrowRight', 'ArrowRight');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // 4. Open settlementOverlay via victory phase & Tab across buttons -> unlocks + fires ui-click('focus') 1x
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'victory',
+        vaultMode: false,
+        pendingVaultId: undefined,
+        pendingShrineOffer: null,
+      };
+      scene.refreshViewModel();
+      expect(scene.settlementOverlay?.isOpen()).toBe(true);
+      unlockSpy.mockClear();
+      playCueSpy.mockClear();
+
+      env.fireWindowKey('Tab', 'Tab');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R13 #2 (P1): pre-DOM pending reward & altar offers block KeyR/KeyF/battle keys, block hud.onRestartRun, never blindly dispatch choose_reward, and yield to higherOverlayOpen', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(lastMountedHudHandlers?.onRestartRun).toBeTypeOf('function');
+
+      const restartSpy = vi.spyOn(scene, 'handleRestartRequest').mockImplementation(() => {});
+      const dispatchSpy = vi.spyOn(scene, 'dispatch').mockImplementation(() => {});
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const relic0 = CONTENT_PACK.relics[0]!;
+      const relic1 = CONTENT_PACK.relics[1]!;
+      const baseState = scene.runState!;
+      const lead = baseState.party.members[0]!;
+
+      // 1. Pre-DOM pendingShrineOffer (shrineOfferModal NOT open yet):
+      //    KeyR/KeyF/Digit1-3/Digit0/KeyS/Escape/KeyC and hud.onRestartRun MUST NOT restart or dispatch choose_reward
+      scene.runState = {
+        ...baseState,
+        phase: 'explore',
+        pendingShrineOffer: {
+          shrineId: 'sh_r13_predom',
+          relicIds: [relic0.id, relic1.id],
+        },
+      };
+      expect(scene.shrineOfferModal?.isOpen()).toBe(false);
+      restartSpy.mockClear();
+      dispatchSpy.mockClear();
+      playCueSpy.mockClear();
+      for (const [code, key] of [
+        ['KeyR', 'r'],
+        ['KeyF', 'f'],
+        ['KeyC', 'c'],
+        ['Digit1', '1'],
+        ['Digit2', '2'],
+        ['Digit3', '3'],
+        ['Digit0', '0'],
+        ['KeyS', 's'],
+        ['Escape', 'Escape'],
+      ] as const) {
+        env.fireWindowKey(code, key);
+      }
+      lastMountedHudHandlers!.onRestartRun!();
+      expect(restartSpy).not.toHaveBeenCalled();
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(playCueSpy).not.toHaveBeenCalled();
+      expect(scene.codexModal?.isOpen()).toBe(false);
+
+      // 2. Pre-DOM pendingBattleReward during phase: 'battle' (shrineOfferModal NOT open yet):
+      //    KeyR/KeyF/battle keys (KeyJ/Space/KeyP/Tab/KeyQ/Digit1-3/KeyS/Escape) and hud.onRestartRun MUST NOT leak
+      scene.runState = {
+        ...baseState,
+        phase: 'battle',
+        pendingShrineOffer: null,
+        battleRewardMode: true,
+        pendingBattleReward: {
+          encounterId: 'enc_r13_reward',
+          source: 'elite',
+          relicIds: [relic0.id, relic1.id],
+        },
+        battle: {
+          encounterId: 'enc_r13_reward',
+          awaitingAction: 'player',
+          turn: 1,
+          enemies: [lead],
+          enemyIntents: [],
+          isBoss: false,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          enemyEnrageStacks: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: lead.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          allowEvade: true,
+        },
+      };
+      expect(scene.shrineOfferModal?.isOpen()).toBe(false);
+      restartSpy.mockClear();
+      dispatchSpy.mockClear();
+      playCueSpy.mockClear();
+      for (const [code, key] of [
+        ['KeyR', 'r'],
+        ['KeyF', 'f'],
+        ['KeyJ', 'j'],
+        ['Space', ' '],
+        ['KeyP', 'p'],
+        ['Tab', 'Tab'],
+        ['KeyQ', 'q'],
+        ['Digit1', '1'],
+        ['Digit2', '2'],
+        ['KeyS', 's'],
+        ['Escape', 'Escape'],
+      ] as const) {
+        env.fireWindowKey(code, key);
+      }
+      lastMountedHudHandlers!.onRestartRun!();
+      expect(restartSpy).not.toHaveBeenCalled();
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(playCueSpy).not.toHaveBeenCalled();
+
+      // 3. Pre-DOM pendingAltarId (altarOfferModal NOT open yet):
+      //    KeyR/KeyF/KeyC and hud.onRestartRun MUST NOT restart, flee, or open codex
+      scene.runState = {
+        ...baseState,
+        phase: 'explore',
+        battle: null,
+        pendingShrineOffer: null,
+        battleRewardMode: false,
+        pendingBattleReward: undefined,
+        altarMode: true,
+        pendingAltarId: 'altar_r13_predom',
+      };
+      expect(scene.altarOfferModal?.isOpen()).toBe(false);
+      restartSpy.mockClear();
+      dispatchSpy.mockClear();
+      for (const [code, key] of [
+        ['KeyR', 'r'],
+        ['KeyF', 'f'],
+        ['KeyC', 'c'],
+      ] as const) {
+        env.fireWindowKey(code, key);
+      }
+      lastMountedHudHandlers!.onRestartRun!();
+      expect(restartSpy).not.toHaveBeenCalled();
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(scene.codexModal?.isOpen()).toBe(false);
+
+      // 4. hud.onRestartRun ALSO blocks pre-DOM pendingSanctuaryId and pendingVaultId
+      scene.runState = {
+        ...baseState,
+        phase: 'explore',
+        altarMode: false,
+        pendingAltarId: undefined,
+        sanctuaryMode: true,
+        pendingSanctuaryId: 'sanc_r13_predom',
+      };
+      restartSpy.mockClear();
+      lastMountedHudHandlers!.onRestartRun!();
+      expect(restartSpy).not.toHaveBeenCalled();
+
+      scene.runState = {
+        ...baseState,
+        phase: 'explore',
+        sanctuaryMode: false,
+        pendingSanctuaryId: undefined,
+        vaultMode: true,
+        pendingVaultId: 'vault_r13_predom',
+      };
+      restartSpy.mockClear();
+      lastMountedHudHandlers!.onRestartRun!();
+      expect(restartSpy).not.toHaveBeenCalled();
+
+      // 5. Higher overlay (open codexModal) takes precedence over pending/open reward & altar offers:
+      //    Digit1/KeyS do NOT dispatch choose_reward behind codex, and KeyC closes codex cleanly
+      scene.runState = {
+        ...baseState,
+        phase: 'explore',
+        vaultMode: false,
+        pendingVaultId: undefined,
+        pendingShrineOffer: null,
+      };
+      scene.refreshViewModel();
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(true);
+
+      // Pending shrine offer arrives while codex is open -> Digit1/KeyS must NOT dispatch, KeyC closes codex
+      scene.runState = {
+        ...scene.runState!,
+        pendingShrineOffer: {
+          shrineId: 'sh_r13_under_codex',
+          relicIds: [relic0.id, relic1.id],
+        },
+      };
+      dispatchSpy.mockClear();
+      env.fireWindowKey('Digit1', '1');
+      env.fireWindowKey('KeyS', 's');
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+
+      // Once shrineOfferModal actually mounts and codex is closed, Digit1 DOES dispatch choose_reward cleanly
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(true);
+      dispatchSpy.mockClear();
+      env.fireWindowKey('Digit1', '1');
+      expect(dispatchSpy).toHaveBeenCalledWith({ type: 'choose_reward', optionIndex: 0 });
+
+      // Re-open codex cleanly, then set pendingAltarId while codex is open -> KeyC closes codex
+      scene.runState = {
+        ...baseState,
+        phase: 'explore',
+        pendingShrineOffer: null,
+      };
+      scene.refreshViewModel();
+      expect(scene.shrineOfferModal?.isOpen()).toBe(false);
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(true);
+      scene.runState = {
+        ...scene.runState!,
+        altarMode: true,
+        pendingAltarId: 'altar_r13_under_codex',
+      };
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R15 #6 (P2): pactReplaceOpen yields to open codexModal so KeyC closes Codex cleanly', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const firstUnit = scene.currentVm.party[0]!;
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(true);
+
+      scene.pactReplaceModal!.open({
+        targetIndex: 0,
+        targetName: firstUnit.name,
+        chancePct: 50,
+        slots: [
+          {
+            slotIndex: 0,
+            unit: firstUnit,
+            isLivingActive: false,
+            isRecommended: true,
+          },
+        ],
+        recommendedSlotIndex: 0,
+      });
+      expect(scene.pactReplaceModal?.isOpen()).toBe(true);
+      expect(scene.codexModal?.isOpen()).toBe(true);
+
+      // Higher overlay (codexModal) takes precedence over pactReplaceOpen: KeyC closes Codex
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+      expect(scene.pactReplaceModal?.isOpen()).toBe(true);
+
+      // Once Codex is closed and only pactReplaceModal remains open, KeyC stays blocked
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R15 #6 (P2): pactReplaceOpen yields to open settlementOverlay so KeyB returns to Base Camp cleanly', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const firstUnit = scene.currentVm.party[0]!;
+      const openBaseCampSpy = vi
+        .spyOn(scene, 'openBaseCampFromSettlement')
+        .mockImplementation(() => {});
+
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'victory',
+      };
+      scene.refreshViewModel();
+      expect(scene.settlementOverlay?.isOpen()).toBe(true);
+
+      scene.pactReplaceModal!.open({
+        targetIndex: 0,
+        targetName: firstUnit.name,
+        chancePct: 50,
+        slots: [
+          {
+            slotIndex: 0,
+            unit: firstUnit,
+            isLivingActive: false,
+            isRecommended: true,
+          },
+        ],
+        recommendedSlotIndex: 0,
+      });
+      expect(scene.pactReplaceModal?.isOpen()).toBe(true);
+
+      // Higher overlay (settlementOverlay) takes precedence over pactReplaceOpen: KeyB returns to Base Camp
+      env.fireWindowKey('KeyB', 'b');
+      expect(openBaseCampSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R15 #6 (P2): open chronicleModal blocks hud.onRestartRun, settlementOverlay.onRestartRun, and settlementOverlay.onReturnToBaseCamp until closed', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(lastMountedHudHandlers?.onRestartRun).toBeTypeOf('function');
+      expect(lastMountedSettlementHandlers?.onRestartRun).toBeTypeOf('function');
+      expect(lastMountedSettlementHandlers?.onReturnToBaseCamp).toBeTypeOf('function');
+
+      const restartSpy = vi.spyOn(scene, 'handleRestartRequest').mockImplementation(() => {});
+      const openBaseCampSpy = vi
+        .spyOn(scene, 'openBaseCampFromSettlement')
+        .mockImplementation(() => {});
+
+      scene.openChronicle();
+      expect(scene.chronicleModal?.isOpen()).toBe(true);
+
+      // While chronicleModal is open, all 3 callbacks MUST be blocked cleanly
+      lastMountedHudHandlers!.onRestartRun!();
+      lastMountedSettlementHandlers!.onRestartRun!();
+      lastMountedSettlementHandlers!.onReturnToBaseCamp!();
+      expect(restartSpy).not.toHaveBeenCalled();
+      expect(openBaseCampSpy).not.toHaveBeenCalled();
+
+      // Once chronicleModal closes, all 3 callbacks succeed cleanly
+      scene.chronicleModal!.close();
+      expect(scene.chronicleModal?.isOpen()).toBe(false);
+
+      lastMountedHudHandlers!.onRestartRun!();
+      expect(restartSpy).toHaveBeenCalledTimes(1);
+
+      lastMountedSettlementHandlers!.onRestartRun!();
+      expect(restartSpy).toHaveBeenCalledTimes(2);
+
+      lastMountedSettlementHandlers!.onReturnToBaseCamp!();
+      expect(openBaseCampSpy).toHaveBeenCalledTimes(1);
     } finally {
       scene.dispose();
     }

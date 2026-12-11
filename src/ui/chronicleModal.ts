@@ -54,9 +54,94 @@ export interface ChronicleModalController {
   destroy(): void;
 }
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = Object.freeze({ preventScroll: true });
+
 interface FocusableLike {
-  focus?: () => void;
+  focus?: (options?: FocusOptions) => void;
   readonly isConnected?: boolean;
+}
+
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
+    return false;
+  }
+  return value === document.body || value === document.documentElement;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function clearElementChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  const list = (el as { readonly children?: ArrayLike<Element> | null }).children;
+  if (list == null || typeof list.length !== 'number') {
+    return;
+  }
+  while (list.length > 0) {
+    const prevLen = list.length;
+    const child = list[prevLen - 1];
+    if (!child) {
+      break;
+    }
+    if (typeof child.remove === 'function') {
+      child.remove();
+    }
+    if (list.length >= prevLen && typeof el.removeChild === 'function') {
+      el.removeChild(child);
+    }
+    if (list.length >= prevLen) {
+      break;
+    }
+  }
 }
 
 type BackupStatusTone = 'idle' | 'ok' | 'error';
@@ -78,13 +163,11 @@ const BACKUP_STATUS_IDLE =
 let nextChronicleTitleId = 1;
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
-  }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -351,12 +434,21 @@ export function mountChronicleModal(
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
 
-  const restoreFocus = (): void => {
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    if (typeof document === 'undefined') {
+      return true;
+    }
+    const active: unknown = document.activeElement ?? null;
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
+    if (!shouldRestore || target === null || isDocumentRootElement(target)) {
+      return;
     }
+    focusElementSafely(target);
   };
 
   // =========================================================================
@@ -779,7 +871,7 @@ export function mountChronicleModal(
     const totalDiffCount = Math.max(DIFFICULTY_IDS.length, safeNonNegInt(summary.totalDifficultyCount));
     diffCountEl.textContent = `${clearedCount}/${totalDiffCount} 已通关`;
 
-    diffGridEl.replaceChildren();
+    clearElementChildren(diffGridEl);
     for (let i = 0; i < DIFFICULTY_IDS.length; i += 1) {
       const diff = DIFFICULTY_IDS[i]!;
       const item = resolveDifficultyItem(summary, diff);
@@ -796,7 +888,7 @@ export function mountChronicleModal(
     }
     ledgerCountEl.textContent = `近 ${validRecentRuns.length} / 10 局`;
     ledgerEl.tabIndex = validRecentRuns.length > 0 ? 0 : -1;
-    ledgerEl.replaceChildren();
+    clearElementChildren(ledgerEl);
     if (validRecentRuns.length === 0) {
       ledgerEl.appendChild(
         createEl('p', 'nc-chronicle-empty', '尚无归档夜行记录，完成一局后将自动刻录。'),
@@ -892,7 +984,7 @@ export function mountChronicleModal(
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
-        dialog.focus?.();
+        focusElementSafely(dialog);
         return;
       }
       const first = focusables[0];
@@ -903,14 +995,24 @@ export function mountChronicleModal(
       const active = typeof document !== 'undefined' ? document.activeElement : null;
       const activeIndex = focusables.indexOf(active as HTMLElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetEl: HTMLElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
-          last.focus?.();
+          focusElementSafely(last);
+          targetEl = last;
+        } else {
+          targetEl = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
-        first.focus?.();
+        focusElementSafely(first);
+        targetEl = first;
+      } else {
+        targetEl = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }
@@ -924,7 +1026,7 @@ export function mountChronicleModal(
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
           backupInput.blur?.();
-          closeBtn.focus?.();
+          focusElementSafely(closeBtn);
         }
         return;
       }
@@ -968,11 +1070,17 @@ export function mountChronicleModal(
   // =========================================================================
   const hideSilently = (): void => {
     const wasOpen = openState;
+    if (!wasOpen && backdrop.hidden) {
+      return;
+    }
+    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
     backupAsyncSeq += 1;
     openState = false;
-    backdrop.hidden = true;
+    if (!backdrop.hidden) {
+      backdrop.hidden = true;
+    }
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
     }
   };
 
@@ -988,14 +1096,21 @@ export function mountChronicleModal(
 
     if (!wasOpen) {
       if (typeof document !== 'undefined') {
-        const active: unknown = document.activeElement;
-        previouslyFocused = isFocusableLike(active) ? active : null;
+        const active: unknown = document.activeElement ?? null;
+        previouslyFocused =
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
       }
       backupAsyncSeq += 1;
       backupInput.value = '';
       setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
       openState = true;
-      backdrop.hidden = false;
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
     } else if (!prevIsPreview && currentIsPreview) {
       backupAsyncSeq += 1;
       backupInput.value = '';
@@ -1005,7 +1120,7 @@ export function mountChronicleModal(
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
 
     if (!wasOpen) {
-      closeBtn.focus?.();
+      focusElementSafely(closeBtn);
     }
   }
 
@@ -1027,6 +1142,9 @@ export function mountChronicleModal(
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
     }
+    if (!openState) {
+      return;
+    }
     if (prevIsPreview !== currentIsPreview) {
       if (!prevIsPreview && currentIsPreview) {
         backupAsyncSeq += 1;
@@ -1035,9 +1153,6 @@ export function mountChronicleModal(
       } else if (currentBackupStatusTone === 'idle') {
         setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
       }
-    }
-    if (!openState) {
-      return;
     }
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
   }
@@ -1059,6 +1174,7 @@ export function mountChronicleModal(
       return;
     }
     const wasOpen = openState;
+    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
     destroyed = true;
     openState = false;
     backupAsyncSeq += 1;
@@ -1079,11 +1195,17 @@ export function mountChronicleModal(
     ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    diffGridEl.replaceChildren();
-    ledgerEl.replaceChildren();
-    backdrop.remove();
+    clearElementChildren(diffGridEl);
+    clearElementChildren(ledgerEl);
+    if (typeof backdrop.remove === 'function') {
+      backdrop.remove();
+    } else {
+      backdrop.parentNode?.removeChild?.(backdrop);
+    }
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
+    } else {
+      previouslyFocused = null;
     }
   }
 

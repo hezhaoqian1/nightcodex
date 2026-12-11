@@ -253,6 +253,16 @@ export interface FloorThemeView {
   readonly tidePhase?: 'calm' | 'warning' | 'surge';
 }
 
+export type SteleBrazierViewState = 'unlit' | 'lit' | 'spent';
+
+export interface SteleBrazierView {
+  readonly x: number;
+  readonly y: number;
+  readonly state: SteleBrazierViewState;
+  readonly turnsRemaining?: number;
+  readonly lightRadius?: number;
+}
+
 export interface DungeonView {
   readonly floor: number;
   readonly maxFloor: number;
@@ -268,6 +278,7 @@ export interface DungeonView {
   readonly stairsUnlocked?: boolean;
   readonly floorTelemetry?: FloorTelemetryView;
   readonly floorTheme?: FloorThemeView;
+  readonly steleBraziers?: readonly SteleBrazierView[];
   readonly cells: readonly MinimapCellView[];
 }
 
@@ -639,6 +650,7 @@ export interface UiActionHandlers {
   readonly onCycleTarget?: () => void;
   readonly onAttemptPact?: () => void;
   readonly onFlee?: () => void;
+  readonly onSkipBattleEntrance?: () => void;
   readonly onManualSave?: () => void;
   readonly onDismissOnboarding?: () => void;
   readonly onDismissRelicToast?: () => void;

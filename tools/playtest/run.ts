@@ -33,6 +33,7 @@ import {
 import {
   configureMotionPreset,
   playRunOnPage,
+  settlePreGameplayReady,
   validateBattleEntries as validateBattleEntriesCore,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
@@ -472,7 +473,7 @@ async function openFreshGamePage(
     await page.navigate(url);
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
-    await sleep(60);
+    await settlePreGameplayReady(page);
     const anchored = await markGameplayReadyAndAnchor(page);
     if (!anchored) {
       throw new Error(`markGameplayReadyAndAnchor timed out on boot for seed=${seed} preset=${preset}`);
@@ -893,22 +894,82 @@ export function validateCampaignCrossMotionBattleEntries(
     .map((c) => c.run2)
     .filter((r): r is BattleEntryValidationTarget => r !== null);
 
+  const rewriteCampaignError = (err: string, runTag: 'run1' | 'run2'): string | null => {
+    const match = /^motion=both(?:\s*\(([^)]*)\))?:(.*)$/.exec(err);
+    if (match === null) {
+      return null;
+    }
+    const subtag = match[1]?.trim();
+    const detail = match[2] ?? '';
+    return subtag && subtag.length > 0
+      ? `motion=both (${runTag}, ${subtag}):${detail}`
+      : `motion=both (${runTag}):${detail}`;
+  };
+
   const errors: string[] = [];
   if (run1Group.length > 0) {
-    errors.push(
-      ...validateBattleEntries(run1Group, 'both', options)
-        .filter((e) => e.startsWith('motion=both:'))
-        .map((e) => e.replace(/^motion=both:/, 'motion=both (run1):')),
-    );
+    for (const err of validateBattleEntries(run1Group, 'both', options)) {
+      const rewritten = rewriteCampaignError(err, 'run1');
+      if (rewritten !== null) {
+        errors.push(rewritten);
+      }
+    }
   }
   if (run2Group.length > 0) {
-    errors.push(
-      ...validateBattleEntries(run2Group, 'both', options)
-        .filter((e) => e.startsWith('motion=both:'))
-        .map((e) => e.replace(/^motion=both:/, 'motion=both (run2):')),
-    );
+    for (const err of validateBattleEntries(run2Group, 'both', options)) {
+      const rewritten = rewriteCampaignError(err, 'run2');
+      if (rewritten !== null) {
+        errors.push(rewritten);
+      }
+    }
   }
   return errors;
+}
+
+export function evaluatePlaythroughOutcomeFailures(
+  run: Pick<
+    PlaythroughSummary,
+    | 'runLabel'
+    | 'errors'
+    | 'desyncErrors'
+    | 'battleChasePillLeaks'
+    | 'motionVerification'
+    | 'outcome'
+    | 'framePacing'
+    | 'longTasks'
+    | 'resumeTimeoutCount'
+    | 'segmentHzDriftWarning'
+    | 'reloadSegments'
+  >,
+  options: {
+    readonly maxSteps: number;
+    readonly requireCanonical60Hz: boolean;
+  },
+): readonly string[] {
+  const failures: string[] = [];
+  if (run.errors.length > 0) {
+    failures.push(`${run.runLabel}: ${run.errors.length} browser error(s)`);
+  }
+  if (run.desyncErrors.length > 0) {
+    failures.push(`${run.runLabel}: ${run.desyncErrors.length} DOM desync error(s)`);
+  }
+  if (run.battleChasePillLeaks > 0) {
+    failures.push(`${run.runLabel}: ${run.battleChasePillLeaks} battle chase-pill leak(s)`);
+  }
+  if (!run.motionVerification.passed) {
+    failures.push(`${run.runLabel}: motion verification failed`);
+  }
+  failures.push(
+    ...validateRunPerfBudget(run, run.reloadSegments, {
+      requireCanonical60Hz: options.requireCanonical60Hz,
+    }),
+  );
+  if (run.outcome === 'max_steps') {
+    failures.push(
+      `${run.runLabel}: hit max_steps (${options.maxSteps}) without reaching victory, gameover, or target floor`,
+    );
+  }
+  return failures;
 }
 
 export function hasConstituentLowHz(
@@ -957,21 +1018,28 @@ export function formatFramePacingLine(
 }
 
 function formatPerfAttributionItem(durationMs: number, attr: PerfSpikeAttribution): string {
+  const segPart =
+    attr.segmentIndex !== undefined && Number.isFinite(attr.segmentIndex)
+      ? `S${attr.segmentIndex}/`
+      : '';
   const floorPart = attr.floor !== null ? `F${attr.floor}` : 'F?';
   const stepPart = attr.step !== null ? ` step=${attr.step}` : '';
   const screenPart =
     attr.screen === 'battle' && attr.battleTurn !== null && attr.battleTurn !== undefined
       ? ` screen=battle(T${attr.battleTurn})`
       : ` screen=${attr.screen}`;
-  const keyPart =
-    attr.lastKey !== null
-      ? ` key=${attr.lastKey}${attr.msSinceLastKey !== null && Number.isFinite(attr.msSinceLastKey) ? `+${attr.msSinceLastKey}ms` : ''}`
+  const keyOffsetPart =
+    attr.msSinceLastKey !== null && Number.isFinite(attr.msSinceLastKey)
+      ? attr.msSinceLastKey < 0
+        ? `@+${Math.abs(attr.msSinceLastKey)}ms`
+        : `+${attr.msSinceLastKey}ms`
       : '';
+  const keyPart = attr.lastKey !== null ? ` key=${attr.lastKey}${keyOffsetPart}` : '';
   const whisperPart =
     attr.whisper !== null && attr.whisper.length > 0
       ? ` whisper=${JSON.stringify(attr.whisper)}`
       : '';
-  return `${durationMs}ms @ ${floorPart}${stepPart}${screenPart}${keyPart}${whisperPart}`;
+  return `${durationMs}ms @ ${segPart}${floorPart}${stepPart}${screenPart}${keyPart}${whisperPart}`;
 }
 
 export function formatPerfAttributionLines(
@@ -1834,23 +1902,12 @@ async function main(): Promise<void> {
 
     const requireCanonical60Hz = environment.gpuDisabled === true;
     const checkRunOutcome = (run: PlaythroughSummary): void => {
-      if (run.errors.length > 0) {
-        failureReasons.push(`${run.runLabel}: ${run.errors.length} browser error(s)`);
-      }
-      if (run.desyncErrors.length > 0) {
-        failureReasons.push(`${run.runLabel}: ${run.desyncErrors.length} DOM desync error(s)`);
-      }
-      if (!run.motionVerification.passed) {
-        failureReasons.push(`${run.runLabel}: motion verification failed`);
-      }
       failureReasons.push(
-        ...validateRunPerfBudget(run, run.reloadSegments, { requireCanonical60Hz }),
+        ...evaluatePlaythroughOutcomeFailures(run, {
+          maxSteps: opts.maxSteps,
+          requireCanonical60Hz,
+        }),
       );
-      if (run.outcome === 'max_steps') {
-        failureReasons.push(
-          `${run.runLabel}: hit max_steps (${opts.maxSteps}) without reaching victory, gameover, or target floor`,
-        );
-      }
     };
 
     for (const seed of opts.seeds) {

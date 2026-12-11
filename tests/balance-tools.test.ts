@@ -2097,5 +2097,171 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(() => findUnknownLiveBenchFlags([Symbol('b') as unknown as string])).toThrow(RangeError);
       expect(() => parseLiveBenchCliArgs(sparseArgs)).toThrow(RangeError);
     });
+
+    it('[Q10e-1] skips post-victory EOT corrode DoT in runStandaloneBattleTrace when slower enemy dies mid-turn', () => {
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e_wait',
+        name: '守势',
+        cost: { type: 'none' },
+        target: 'self',
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+      };
+      const corSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e_corrode',
+        name: '剧蚀',
+        element: 'earth',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [
+          { kind: 'apply_status', status: { statusId: 'corrode', stacks: 5, target: 'target' } },
+          { kind: 'damage', power: 10 },
+        ],
+      };
+      const killCounter: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e_counter_kill',
+        name: '反斩',
+        trigger: 'on_hit',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      const heroSp: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10e_hero',
+        stats: { hp: 16, atk: 30, def: 8, spd: 20 },
+        startingShield: 0,
+        skillIds: ['sk_q10e_wait', 'sk_q10e_counter_kill', 'corrode_spore'],
+      };
+      const slowFoe: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10e_foe',
+        stats: { hp: 20, atk: 12, def: 6, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10e_corrode', 'sk_q10e_corrode', 'sk_q10e_corrode'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, corSkill, killCounter, ...CODEX_DATASET.skills],
+        species: [heroSp, slowFoe, ...CODEX_DATASET.species],
+      };
+      // Hero waits (no damage); slow foe hits hero for ~10 HP and applies 5 corrode;
+      // hero survives and kills slow foe via on_hit counter (enemies[0].hp === 0, battle won!).
+      // Post-victory EOT corrode DoT (11 dmg) must NOT fire and flip the won battle into gameover.
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10e_hero'],
+        enemySpeciesId: 'sp_q10e_foe',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      const f1 = trace.frames[1]!;
+      expect(f1.enemies[0]!.hp).toBe(0);
+      expect(f1.phase).toBe('explore');
+      expect(f1.party[0]!.hp).toBeGreaterThan(0);
+    });
+
+    it('[Q10e-1b] skips post-victory EOT corrode DoT when getActivePlayer promotion on_enter passive kills the last enemy', () => {
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e1b_wait',
+        name: '守势',
+        cost: { type: 'none' },
+        target: 'self',
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+      };
+      const corrodePoke: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e1b_poke',
+        name: '蚀击',
+        element: 'earth',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [
+          { kind: 'damage', power: 20 },
+          { kind: 'apply_status', status: { statusId: 'corrode', stacks: 5, target: 'target' } },
+        ],
+      };
+      const enterKill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10e1b_enter_kill',
+        name: '入场斩',
+        trigger: 'on_enter',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      // Turn 1: shielded u0 (24 HP, startingShield 25) survives chip + Turn-1 corrode EOT at low HP with 4 corrode left (9 EOT dmg).
+      // Turn 2: switch_active(1) to 0-DEF u1 (24 HP) -> slow foe one-shots u1 -> getActivePlayer(ctx) promotes u0 ->
+      // u0's on_enter passive kills foe (enemies[0].hp === 0, battle won!).
+      // Without re-checking resolvePhase() === 'battle' after getActivePlayer(ctx), post-victory EOT corrode kills u0 (gameover)!
+      const u0: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10e1b_u0',
+        stats: { hp: 24, atk: 20, def: 0, spd: 20 },
+        startingShield: 25,
+        skillIds: ['sk_q10e1b_wait', 'sk_q10e1b_enter_kill', 'corrode_spore'],
+      };
+      const u1: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10e1b_u1',
+        stats: { hp: 24, atk: 10, def: 0, spd: 20 },
+        startingShield: 0,
+        skillIds: ['sk_q10e1b_wait', 'sk_q10e1b_wait', 'sk_q10e1b_wait'],
+      };
+      const foe: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10e1b_foe',
+        stats: { hp: 55, atk: 20, def: 6, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10e1b_poke', 'sk_q10e1b_poke', 'sk_q10e1b_poke'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, corrodePoke, enterKill, ...CODEX_DATASET.skills],
+        species: [u0, u1, foe, ...CODEX_DATASET.species],
+      };
+      // Turn 1: u0 waits -> foe hits u0 (applies 5 corrode) -> EOT corrode ticks u0 down to low HP (4 corrode left = 9 EOT dmg).
+      // Turn 2: switch_active(1) to fragile u1 -> foe kills u1 -> getActivePlayer promotes u0 -> u0's on_enter kills foe!
+      // Without re-checking resolvePhase() after getActivePlayer(ctx), post-victory EOT corrode kills u0 (phase === 'gameover')!
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10e1b_u0', 'sp_q10e1b_u1'],
+        enemySpeciesId: 'sp_q10e1b_foe',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'switch_active', partyIndex: 1 },
+        ],
+      });
+      const f2 = trace.frames[2]!;
+      expect(f2.enemies[0]!.hp).toBe(0);
+      expect(f2.phase).toBe('explore');
+      expect(f2.party[0]!.hp).toBeGreaterThan(0);
+    });
+
+    it('[Q10e-3] rejects null, non-array, sparse, and non-string argv in parseSimCliArgs in O(1) with RangeError', () => {
+      expect(() => parseSimCliArgs(null as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => parseSimCliArgs({} as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => parseSimCliArgs(new Array(1) as unknown as readonly string[])).toThrow(RangeError);
+      expect(() => parseSimCliArgs([Symbol('x') as unknown as string])).toThrow(RangeError);
+      expect(() => parseSimCliArgs([Object.create(null) as unknown as string])).toThrow(RangeError);
+      expect(() => parseSimCliArgs([42 as unknown as string])).toThrow(RangeError);
+      const sparseArgs: string[] = [];
+      sparseArgs[10_000_000] = '--single';
+      const t0 = performance.now();
+      expect(() => parseSimCliArgs(sparseArgs)).toThrow(RangeError);
+      expect(performance.now() - t0).toBeLessThan(20);
+    });
+
+    it('[Q10e-5] rejects empty scenarioIds array [] in runLegacyVsRealParitySuite with RangeError instead of silently running all 7 scenarios', () => {
+      expect(() => runLegacyVsRealParitySuite([])).toThrow(RangeError);
+    });
   });
 });

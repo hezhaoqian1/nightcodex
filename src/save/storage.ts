@@ -40,6 +40,7 @@ import {
   type SecretRoomKind,
   type SkillDef,
   type SpeciesDef,
+  type SteleBrazierNode,
   type TrapKind,
   type UnlockRuleDef,
 } from '../sim/index';
@@ -420,8 +421,28 @@ const VALID_FLOOR_RULE_IDS: ReadonlySet<string> = new Set([
 const VALID_FLOOR_THEME_KEYS: ReadonlySet<string> = new Set([
   'ruleId',
   'turn',
+  'steleBraziers',
   'patrolLanterns',
   'corrodeTide',
+]);
+const VALID_STELE_BRAZIER_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'pos',
+  'roomId',
+  'state',
+  'turnsRemaining',
+  'lightRadius',
+  'alertRadius',
+]);
+const VALID_STELE_BRAZIER_STATES: ReadonlySet<string> = new Set(['unlit', 'lit', 'spent']);
+const VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'brazierId',
+  'pos',
+  'lightRadius',
+  'durationTurns',
+  'alertedEncounterIds',
+  'floorTurn',
 ]);
 const VALID_PATROL_LANTERN_KEYS: ReadonlySet<string> = new Set([
   'id',
@@ -1178,6 +1199,7 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   secret_room_claimed: VALID_SECRET_ROOM_CLAIMED_EVENT_KEYS,
   trap_triggered: VALID_TRAP_TRIGGERED_EVENT_KEYS,
   corrode_tide_surge: VALID_CORRODE_TIDE_SURGE_EVENT_KEYS,
+  stele_brazier_ignited: VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS,
   waited: new Set(['type', 'tick']),
   interacted: new Set(['type', 'floor', 'pos']),
   floor_descended: new Set(['type', 'floor', 'isBossFloor']),
@@ -1287,6 +1309,10 @@ const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
 const MAX_TRAP_HOSTILITY_DELTA = 10;
 const MAX_FLOOR_THEME_TURN = 1_000_000;
+const MAX_STELE_BRAZIERS = 3;
+const STELE_BRAZIER_LIGHT_RADIUS_SAVE = 6;
+const STELE_BRAZIER_ALERT_RADIUS_SAVE = 7;
+const STELE_BRAZIER_DURATION_TURNS_SAVE = 6;
 const MAX_PATROL_LANTERNS = 2;
 const PATROL_LANTERN_LIGHT_RADIUS = 3;
 const CORRODE_TIDE_PERIOD = 4;
@@ -5403,6 +5429,68 @@ function isValidCorrodeTideState(
   return true;
 }
 
+function isValidSteleBrazierNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+  reachable: Uint8Array,
+  roomsById: ReadonlyMap<number, ValidatedRoomShape>,
+): value is SteleBrazierNode {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_STELE_BRAZIER_KEYS.size ||
+    !keys.every((k) => VALID_STELE_BRAZIER_KEYS.has(k))
+  ) {
+    return false;
+  }
+  const id = value['id'];
+  const pos = value['pos'];
+  const roomId = value['roomId'];
+  const brazierState = value['state'];
+  const turnsRemaining = value['turnsRemaining'];
+  const lightRadius = value['lightRadius'];
+  const alertRadius = value['alertRadius'];
+  if (
+    !isValidNonEmptyId(id) ||
+    !isPlainRecord(pos) ||
+    Object.keys(pos).length !== 2 ||
+    !isPointInBounds(pos, width, height) ||
+    !isNonNegSafeInt(roomId) ||
+    typeof brazierState !== 'string' ||
+    !VALID_STELE_BRAZIER_STATES.has(brazierState) ||
+    lightRadius !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+    alertRadius !== STELE_BRAZIER_ALERT_RADIUS_SAVE
+  ) {
+    return false;
+  }
+  if (brazierState === 'lit') {
+    if (!isBoundedPositiveInt(turnsRemaining, STELE_BRAZIER_DURATION_TURNS_SAVE)) {
+      return false;
+    }
+  } else if (turnsRemaining !== 0) {
+    return false;
+  }
+  const typedPos = pos as { readonly x: number; readonly y: number };
+  const idx = typedPos.y * width + typedPos.x;
+  if (tiles[idx] !== 'floor' || reachable[idx] !== 1) {
+    return false;
+  }
+  const matchedRoom = roomsById.get(roomId);
+  if (
+    matchedRoom === undefined ||
+    matchedRoom.kind === 'spawn' ||
+    matchedRoom.kind === 'stairs' ||
+    !isPointInValidatedRoom(typedPos, matchedRoom)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function isValidFloorThemeRuntimeState(
   value: unknown,
   floor: number,
@@ -5411,7 +5499,7 @@ function isValidFloorThemeRuntimeState(
   height: number,
   tiles: readonly unknown[],
   reachable: Uint8Array,
-  roomCount: number,
+  dungeonRooms: readonly ValidatedRoomShape[],
 ): value is FloorThemeRuntimeState {
   if (!isPlainRecord(value)) {
     return false;
@@ -5422,6 +5510,7 @@ function isValidFloorThemeRuntimeState(
   }
   const ruleId = value['ruleId'];
   const turn = value['turn'];
+  const steleBraziers = value['steleBraziers'];
   const patrolLanterns = value['patrolLanterns'];
   const corrodeTide = value['corrodeTide'];
   if (
@@ -5431,6 +5520,59 @@ function isValidFloorThemeRuntimeState(
     !isBoundedNonNegInt(turn, MAX_FLOOR_THEME_TURN) ||
     turn > stepsTaken
   ) {
+    return false;
+  }
+  const roomCount = dungeonRooms.length;
+  if (ruleId === 'stele_mist') {
+    if (patrolLanterns !== undefined || corrodeTide !== undefined) {
+      return false;
+    }
+    if (steleBraziers === undefined) {
+      return true;
+    }
+    if (
+      !Array.isArray(steleBraziers) ||
+      steleBraziers.length < 1 ||
+      steleBraziers.length > MAX_STELE_BRAZIERS
+    ) {
+      return false;
+    }
+    const roomsById = new Map<number, ValidatedRoomShape>();
+    for (const room of dungeonRooms) {
+      roomsById.set(room.id, room);
+    }
+    const seenBrazierIds = new Set<string>();
+    const seenBrazierTiles = new Set<number>();
+    const seenBrazierRooms = new Set<number>();
+    const seenLitTurns = new Set<number>();
+    for (const node of steleBraziers) {
+      if (!isValidSteleBrazierNode(node, width, height, tiles, reachable, roomsById)) {
+        return false;
+      }
+      if (node.state === 'lit') {
+        const minTurnForLit = STELE_BRAZIER_DURATION_TURNS_SAVE - node.turnsRemaining + 1;
+        if (turn < minTurnForLit || seenLitTurns.has(node.turnsRemaining)) {
+          return false;
+        }
+        seenLitTurns.add(node.turnsRemaining);
+      } else if (node.state === 'spent' && turn <= STELE_BRAZIER_DURATION_TURNS_SAVE) {
+        return false;
+      }
+      const tileIdx = node.pos.y * width + node.pos.x;
+      if (
+        seenBrazierIds.has(node.id) ||
+        seenBrazierTiles.has(tileIdx) ||
+        seenBrazierRooms.has(node.roomId)
+      ) {
+        return false;
+      }
+      seenBrazierIds.add(node.id);
+      seenBrazierTiles.add(tileIdx);
+      seenBrazierRooms.add(node.roomId);
+    }
+    return true;
+  }
+  if (steleBraziers !== undefined) {
     return false;
   }
   if (ruleId === 'patrol_lantern') {
@@ -8262,12 +8404,69 @@ function isValidRunStateShape(
         height,
         tiles,
         reachable,
-        dungeonRooms.length,
+        dungeonRooms,
       )
     ) {
       return false;
     }
     validatedFloorTheme = rawFloorTheme;
+
+    if (
+      validatedFloorTheme.ruleId === 'stele_mist' &&
+      validatedFloorTheme.steleBraziers !== undefined
+    ) {
+      const brazierTileSet = new Set<number>();
+      for (const b of validatedFloorTheme.steleBraziers) {
+        brazierTileSet.add(b.pos.y * width + b.pos.x);
+      }
+      if (brazierTileSet.has(stairsPos.y * width + stairsPos.x)) {
+        return false;
+      }
+      if (shrines.some((sh) => brazierTileSet.has(sh.pos.y * width + sh.pos.x))) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => brazierTileSet.has(s.pos.y * width + s.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => brazierTileSet.has(v.pos.y * width + v.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => brazierTileSet.has(a.pos.y * width + a.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validEliteTrials !== undefined &&
+        validEliteTrials.some((t) => brazierTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validTraps !== undefined &&
+        validTraps.some((t) => brazierTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validSecretRooms !== undefined &&
+        validSecretRooms.some(
+          (sr) =>
+            brazierTileSet.has(sr.pos.y * width + sr.pos.x) ||
+            brazierTileSet.has(sr.crackedWallPos.y * width + sr.crackedWallPos.x) ||
+            sr.chamberTiles.some((ct) => brazierTileSet.has(ct.y * width + ct.x)),
+        )
+      ) {
+        return false;
+      }
+    }
 
     if (
       validatedFloorTheme.ruleId === 'corrode_tide' &&
@@ -8529,6 +8728,7 @@ function isValidRunStateShape(
   let secretRoomClaimedCount = 0;
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
+  let steleBrazierIgnitedCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
   let pactAttemptedCount = 0;
@@ -8728,41 +8928,6 @@ function isValidRunStateShape(
       }
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
-      const computeBossTurn1HpPctRecoil = (
-        skillIds: readonly string[],
-        maxHp: number,
-      ): { readonly maxActiveHpCost: number; readonly hasPassiveHpPct: boolean } => {
-        if (!Number.isFinite(maxHp) || maxHp <= 0) {
-          return { maxActiveHpCost: 0, hasPassiveHpPct: false };
-        }
-        const safeMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(maxHp)));
-        let maxActiveHpCost = 0;
-        let hasPassiveHpPct = false;
-        for (const skillId of skillIds) {
-          const skill = effectiveSkillsById.get(skillId);
-          if (
-            skill === undefined ||
-            skill.trigger === 'on_enter' ||
-            skill.cost.type !== 'hp_pct' ||
-            !Number.isFinite(skill.cost.amount)
-          ) {
-            continue;
-          }
-          const bp = Math.min(10000, Math.floor(skill.cost.amount));
-          if (bp <= 0) {
-            continue;
-          }
-          const hpCost = Math.max(1, Math.floor((safeMaxHp * bp) / 10000));
-          if (skill.trigger === 'active') {
-            if (hpCost > maxActiveHpCost) {
-              maxActiveHpCost = hpCost;
-            }
-          } else {
-            hasPassiveHpPct = true;
-          }
-        }
-        return { maxActiveHpCost, hasPassiveHpPct };
-      };
       const p2ThresholdBp = activeBossSpec.phaseThresholdsBp[0];
       const p2ThresholdHp =
         activeBossEnemy !== undefined && p2ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
@@ -8783,48 +8948,21 @@ function isValidRunStateShape(
         activeBossEnemy !== undefined
           ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
           : undefined;
+      // Resolve P1 -> P2 -> P3 phaseSkillIds cumulatively (mechanics.ts:699-704 & storage.ts:2222-2229).
+      const bossP1SkillIds =
+        Array.isArray(bossSpeciesForP2?.skillIds) && bossSpeciesForP2.skillIds.length > 0
+          ? bossSpeciesForP2.skillIds
+          : [];
+      const rawP2Ids = activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds;
       const bossP2SkillIds =
-        activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
-        bossSpeciesForP2?.skillIds ??
-        [];
+        Array.isArray(rawP2Ids) && rawP2Ids.length > 0 ? rawP2Ids : bossP1SkillIds;
+      const rawP3Ids = activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds;
       const bossP3SkillIds =
-        activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds ??
-        bossSpeciesForP2?.skillIds ??
-        [];
-      const p2HpPctRecoil =
-        activeBossEnemy !== undefined
-          ? computeBossTurn1HpPctRecoil(bossP2SkillIds, activeBossEnemy.maxHp)
-          : { maxActiveHpCost: 0, hasPassiveHpPct: false };
-      const p3HpPctRecoil =
-        activeBossEnemy !== undefined
-          ? computeBossTurn1HpPctRecoil(bossP3SkillIds, activeBossEnemy.maxHp)
-          : { maxActiveHpCost: 0, hasPassiveHpPct: false };
+        Array.isArray(rawP3Ids) && rawP3Ids.length > 0 ? rawP3Ids : bossP2SkillIds;
       const p2ToP3Gap =
         p2ThresholdHp !== null && p3ThresholdHp !== null
           ? Math.max(0, p2ThresholdHp - p3ThresholdHp)
           : 0;
-      const maxP2Recoil = Math.min(
-        p2ToP3Gap,
-        p2HpPctRecoil.hasPassiveHpPct ? p2ToP3Gap : p2HpPctRecoil.maxActiveHpCost,
-      );
-      const bossP2CanSoloReachP3ViaRecoil =
-        maxP2Recoil > 0 && (p2HpPctRecoil.hasPassiveHpPct || maxP2Recoil >= p2ToP3Gap);
-      const maxP3PossibleDrop = p3ThresholdHp !== null ? Math.max(0, p3ThresholdHp - 1) : 0;
-      const maxP3Recoil = p3HpPctRecoil.hasPassiveHpPct
-        ? maxP3PossibleDrop
-        : Math.min(maxP3PossibleDrop, p3HpPctRecoil.maxActiveHpCost);
-      const maxUnloggedTurn1Recoil = maxP2Recoil + maxP3Recoil;
-      // Account for exact sim-matching Turn-1 unlogged P2/P3 hp_pct recoil without ever
-      // allowing forged HP drops (e.g. hp=1 or hp=0) beyond legally recoilable bounds.
-      const minPhase3DamageDealt =
-        activeBossEnemy !== undefined
-          ? Math.max(
-              1,
-              p2ThresholdHp !== null ? activeBossEnemy.maxHp - p2ThresholdHp : 1,
-              activeBossEnemy.maxHp - activeBossEnemy.hp - maxUnloggedTurn1Recoil,
-              p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp - maxP2Recoil : 1,
-            )
-          : 1;
       const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
       const validatedRelicsForP3 = relics as readonly {
         readonly id: string;
@@ -8963,28 +9101,32 @@ function isValidRunStateShape(
           }
         }
       }
-      const requiresP2ShieldBreak =
-        p2ShieldGain > 0 &&
-        !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
-        !partyHasPierceShieldDamage &&
-        !bossP2CanSoloReachP3ViaRecoil;
-      if (
-        activeBossEnemy === undefined ||
-        (stats['damageDealt'] as number) < minPhase3DamageDealt ||
-        (requiresP2ShieldBreak && !bossShieldWasBroken) ||
-        (!bossP2CanSoloReachP3ViaRecoil &&
-          !(hadPossiblePartyReplacement && codexHasPassiveMultiPhase) &&
-          !partyCanTriggerMultiBossPhaseOnTurn1(
-            validatedMembersForP3,
-            validatedBattleEnemies ?? [],
-            effectiveSkillsById,
-            validatedRelicsForP3,
-            effectiveRelicsById,
-            effectiveAffixesById,
-          ))
-      ) {
-        return false;
-      }
+      if (activeBossEnemy === undefined) return false;
+      const safeBossMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(activeBossEnemy.maxHp)));
+      const p1ToP2Gap = p2ThresholdHp !== null ? Math.max(0, safeBossMaxHp - p2ThresholdHp) : 0;
+      const partyCanEnterDmg = partyCanDamageOnEnter(
+        validatedMembersForP3,
+        validatedBattleEnemies ?? [],
+        effectiveSkillsById,
+      );
+      const partyCanMulti =
+        partyCanEnterDmg ||
+        (hadPossiblePartyReplacement && codexHasPassiveMultiPhase) ||
+        partyCanTriggerMultiBossPhaseOnTurn1(
+          validatedMembersForP3,
+          validatedBattleEnemies ?? [],
+          effectiveSkillsById,
+          validatedRelicsForP3,
+          effectiveRelicsById,
+          effectiveAffixesById,
+        );
+      const partyCnt = Math.max(1, Math.min(3, validatedMembersForP3.length));
+      const dmgDealtNow = stats['damageDealt'] as number;
+
+      // Advancing-branch event sequence validation (R14 P0 + Turn-1 P1->P2->P3 causality).
+      let hasBossDamageBeforeP2 = true;
+      let hasBossDamageInP2BeforeP3 = true;
+      let hasT1ToP2BeforeP3 = true;
       if (!isNonAdvancingBossEv) {
         const p2ToP3Idx = rawLastEvents.findIndex(
           (ev) =>
@@ -9006,6 +9148,9 @@ function isValidRunStateShape(
               ev['bossUid'] === validatedBossState.bossUid &&
               ev['phase'] === 3,
           );
+        if (!hasT2P3PhaseChangeEv || !hasP3ShiftEv) {
+          return false;
+        }
         const priorBeforeP3 = p2ToP3Idx > 0 ? rawLastEvents.slice(0, p2ToP3Idx) : [];
         const p1ToP2Idx = priorBeforeP3.findIndex(
           (ev) =>
@@ -9015,33 +9160,1112 @@ function isValidRunStateShape(
             ev['fromPhase'] === 1 &&
             ev['toPhase'] === 2,
         );
-        const hasT1ToP2BeforeP3 = p1ToP2Idx >= 0;
+        hasT1ToP2BeforeP3 = p1ToP2Idx >= 0;
         const isPositiveBossDamageEv = (ev: Record<string, unknown>): boolean =>
           (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
           ev['targetUid'] === validatedBossState.bossUid &&
           typeof ev['damage'] === 'number' &&
           ev['damage'] > 0;
-        const hasBossDamageBeforeP2 =
+        hasBossDamageBeforeP2 =
           !hasT1ToP2BeforeP3 || priorBeforeP3.slice(0, p1ToP2Idx).some(isPositiveBossDamageEv);
-        const hasBossDamageInP2BeforeP3 = priorBeforeP3
+        hasBossDamageInP2BeforeP3 = priorBeforeP3
           .slice(hasT1ToP2BeforeP3 ? p1ToP2Idx + 1 : 0)
           .some(isPositiveBossDamageEv);
-        if (
-          !hasT2P3PhaseChangeEv ||
-          !hasP3ShiftEv ||
-          (!hasT1ToP2BeforeP3 &&
-            !(hadPossiblePartyReplacement && codexHasOnEnterDamage) &&
-            !partyCanDamageOnEnter(
-              validatedMembersForP3,
-              validatedBattleEnemies ?? [],
-              effectiveSkillsById,
-            )) ||
-          !hasBossDamageBeforeP2 ||
-          (!hasBossDamageInP2BeforeP3 && !bossP2CanSoloReachP3ViaRecoil)
-        ) {
-          return false;
+      }
+
+      // Compute actual battle-start shielded party units from species startingShield,
+      // affix `on_battle_start` `add_shield`, and active relic / seal-synergy battle-start shields,
+      // plus any custom-pack relic/affix `add_shield` triggers on combat hooks (`on_enter`/`on_hit`/`on_damaged`/`on_break`/`on_turn_end`).
+      const hasShieldTriggerMatching = (
+        triggers: RelicDef['effects'] | undefined,
+        hookPred: (hook: string) => boolean,
+      ): boolean =>
+        Array.isArray(triggers) &&
+        triggers.some(
+          (tr) =>
+            hookPred(tr.hook) &&
+            tr.op.op === 'add_shield' &&
+            Number.isFinite(tr.op.amount) &&
+            Math.floor(tr.op.amount) > 0,
+        );
+      const isBattleStartHook = (hook: string): boolean => hook === 'on_battle_start';
+      const isPassiveCombatShieldHook = (hook: string): boolean =>
+        hook === 'on_enter' || hook === 'on_turn_end';
+      const isReactiveCombatShieldHook = (hook: string): boolean =>
+        hook === 'on_hit' || hook === 'on_damaged' || hook === 'on_break';
+      let baseShieldedPartyCnt = 0;
+      let extraRelicAffixShields = 0;
+      let relicOrAffixReactShield = false;
+      for (const member of validatedMembersForP3) {
+        const sp = effectiveSpeciesById.get(member.speciesId);
+        const speciesShielded =
+          sp?.startingShield !== undefined &&
+          Number.isFinite(sp.startingShield) &&
+          Math.floor(sp.startingShield) > 0;
+        let affixBattleStartShield = false;
+        let affixPassiveShield = false;
+        let affixReactiveShield = false;
+        for (const affixId of member.affixes) {
+          const af = effectiveAffixesById.get(affixId);
+          if (af === undefined) continue;
+          const afDownside = af.downside !== undefined ? [af.downside] : undefined;
+          if (
+            hasShieldTriggerMatching(af.effects, isBattleStartHook) ||
+            hasShieldTriggerMatching(afDownside, isBattleStartHook)
+          ) {
+            affixBattleStartShield = true;
+          }
+          if (
+            hasShieldTriggerMatching(af.effects, isPassiveCombatShieldHook) ||
+            hasShieldTriggerMatching(afDownside, isPassiveCombatShieldHook)
+          ) {
+            affixPassiveShield = true;
+          }
+          if (
+            hasShieldTriggerMatching(af.effects, isReactiveCombatShieldHook) ||
+            hasShieldTriggerMatching(afDownside, isReactiveCombatShieldHook)
+          ) {
+            affixReactiveShield = true;
+          }
+        }
+        if (speciesShielded || affixBattleStartShield) {
+          baseShieldedPartyCnt += 1;
+        }
+        if (affixPassiveShield) {
+          extraRelicAffixShields += 1;
+        }
+        if (affixReactiveShield) {
+          extraRelicAffixShields += 2;
+          relicOrAffixReactShield = true;
         }
       }
+      let relicBattleStartShieldActive = false;
+      const seenShieldRelicIds = new Set<string>();
+      let sealSynergyRelicCnt = 0;
+      for (const relic of validatedRelicsForP3) {
+        if (!relic.active) continue;
+        const def = effectiveRelicsById.get(relic.id);
+        if (def === undefined) continue;
+        if (!seenShieldRelicIds.has(relic.id)) {
+          seenShieldRelicIds.add(relic.id);
+          if (def.synergyTags.includes('seal')) {
+            sealSynergyRelicCnt += 1;
+          }
+        }
+        const defDownside = def.downside !== undefined ? [def.downside] : undefined;
+        if (
+          hasShieldTriggerMatching(def.effects, isBattleStartHook) ||
+          hasShieldTriggerMatching(defDownside, isBattleStartHook)
+        ) {
+          relicBattleStartShieldActive = true;
+        }
+        if (
+          hasShieldTriggerMatching(def.effects, isPassiveCombatShieldHook) ||
+          hasShieldTriggerMatching(defDownside, isPassiveCombatShieldHook)
+        ) {
+          extraRelicAffixShields += partyCnt;
+        }
+        if (
+          hasShieldTriggerMatching(def.effects, isReactiveCombatShieldHook) ||
+          hasShieldTriggerMatching(defDownside, isReactiveCombatShieldHook)
+        ) {
+          extraRelicAffixShields += partyCnt * 2;
+          relicOrAffixReactShield = true;
+        }
+      }
+      if (relicSynergyMode === true && sealSynergyRelicCnt >= 2) {
+        relicBattleStartShieldActive = true;
+      }
+      const startingShieldedPartyCnt = Math.min(
+        partyCnt,
+        baseShieldedPartyCnt + (relicBattleStartShieldActive ? 1 : 0),
+      );
+      const countPartyShieldGrants = (fn: (t: SkillDef['trigger']) => boolean): number => {
+        let total = 0;
+        for (const member of validatedMembersForP3) {
+          let memberMax = 0;
+          for (const id of member.skillIds) {
+            const sk = effectiveSkillsById.get(id);
+            if (sk !== undefined && skillGrantsShield(sk) && fn(sk.trigger)) {
+              const perCast = skillGrantsAllyAllShield(sk) ? partyCnt : 1;
+              if (perCast > memberMax) memberMax = perCast;
+            }
+          }
+          total += memberMax;
+        }
+        return total;
+      };
+      let partyActiveShields = 0;
+      for (const member of validatedMembersForP3) {
+        for (const id of member.skillIds) {
+          const sk = effectiveSkillsById.get(id);
+          if (sk !== undefined && sk.trigger === 'active' && skillGrantsShield(sk)) {
+            const perCast = skillGrantsAllyAllShield(sk) ? partyCnt : 1;
+            if (perCast > partyActiveShields) partyActiveShields = perCast;
+          }
+        }
+      }
+      const partyEnterShields = countPartyShieldGrants((t) => t === 'on_enter');
+      const partyEotShields = countPartyShieldGrants((t) => t === 'on_turn_end');
+      const partyReactShieldGrants = countPartyShieldGrants(
+        (t) => t === 'on_hit' || t === 'on_break',
+      );
+      const pReactSh =
+        partyReactShieldGrants > 0 || relicOrAffixReactShield || hadPossiblePartyReplacement;
+      const maxBreaks =
+        startingShieldedPartyCnt +
+        (hadPossiblePartyReplacement ? partyCnt : 0) +
+        partyEnterShields +
+        partyActiveShields +
+        partyEotShields +
+        (partyReactShieldGrants > 0 ? partyReactShieldGrants * 2 : 0) +
+        extraRelicAffixShields;
+
+      // Compute concrete bounded heals matching effects.ts scaleSupportAmount & combat.ts legacy heal.
+      const scaleSupportAmt = (power: number, scaleBp: number | undefined): number => {
+        const safePower = clampSaveInt(power, 1, 1_000_000);
+        const effectiveScale =
+          scaleBp !== undefined && Number.isFinite(scaleBp) && scaleBp > 0
+            ? clampSaveInt(scaleBp, 1, 100000)
+            : 10000;
+        return effectiveScale === 10000
+          ? safePower
+          : Math.max(
+              1,
+              clampSaveInt(
+                Math.floor((safePower * effectiveScale + 5000) / 10000),
+                1,
+                1_000_000,
+              ),
+            );
+      };
+      const computeSkillHealToBoss = (
+        sk: SkillDef,
+        isBoss: boolean,
+        casterScaleBp: number | undefined,
+      ): number => {
+        if (!isBoss && sk.target !== 'ally_all') return 0;
+        if (Array.isArray(sk.effects) && sk.effects.length > 0) {
+          let total = 0;
+          for (const eff of sk.effects) {
+            if (eff.kind === 'heal') {
+              total = Math.min(safeBossMaxHp, total + scaleSupportAmt(eff.power, casterScaleBp));
+            }
+          }
+          return total;
+        }
+        if (sk.trigger === 'active' && sk.effect === 'heal') {
+          const rawPower =
+            Number.isFinite(sk.power) && sk.power >= 0 ? Math.floor(sk.power) : 0;
+          return Math.min(safeBossMaxHp, Math.max(1, rawPower));
+        }
+        return 0;
+      };
+      const computeHpPctCost = (sk: SkillDef): number => {
+        if (sk.cost.type !== 'hp_pct' || !Number.isFinite(sk.cost.amount)) return 0;
+        const bp = Math.min(10000, Math.floor(sk.cost.amount));
+        if (bp <= 0) return 0;
+        return Math.max(1, Math.floor((safeBossMaxHp * bp) / 10000));
+      };
+      const skillCanBreakForTrigger = (sk: SkillDef, isPassive: boolean): boolean => {
+        const hasEff = Array.isArray(sk.effects) && sk.effects.length > 0;
+        if (hasEff) return skillCanBreakShield(sk);
+        if (isPassive) return false;
+        return (
+          sk.effect === 'damage' ||
+          sk.effect === 'strip_shield' ||
+          (sk.effect !== 'shield' &&
+            sk.effect !== 'heal' &&
+            sk.effect !== 'apply_weakness' &&
+            sk.effect !== 'apply_status' &&
+            Number.isFinite(sk.power) &&
+            sk.power > 0)
+        );
+      };
+      const skillBreakCap = (sk: SkillDef, isPassive: boolean): number => {
+        if (!skillCanBreakForTrigger(sk, isPassive) || maxBreaks <= 0) return 0;
+        const targetsHit = sk.target === 'enemy_all' ? partyCnt : 1;
+        if (!pReactSh) return Math.min(maxBreaks, targetsHit);
+        const hasEff = Array.isArray(sk.effects) && sk.effects.length > 0;
+        let breakHits = 1;
+        if (hasEff) {
+          breakHits = 0;
+          for (const eff of sk.effects!) {
+            if (
+              eff.kind === 'strip_shield' ||
+              (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')
+            ) {
+              breakHits += 1;
+            } else if (eff.kind === 'damage' && eff.pierceShield !== true) {
+              breakHits += clampSaveInt(eff.hits ?? 1, 1, 10);
+            }
+          }
+          if (breakHits < 1) breakHits = 1;
+        }
+        return Math.min(maxBreaks, targetsHit * breakHits);
+      };
+
+      const partyHasOnHitDamage = validatedMembersForP3.some((member) =>
+        member.skillIds.some((skillId) => {
+          const sk = effectiveSkillsById.get(skillId);
+          return sk !== undefined && sk.trigger === 'on_hit' && skillCanDealHpDamage(sk);
+        }),
+      );
+      const partyHasActiveAoeDamage = validatedMembersForP3.some((member) =>
+        member.skillIds.some((skillId) => {
+          const sk = effectiveSkillsById.get(skillId);
+          return (
+            sk !== undefined &&
+            sk.trigger === 'active' &&
+            sk.target === 'enemy_all' &&
+            skillCanDealHpDamage(sk)
+          );
+        }),
+      );
+      interface SummonHealProfile {
+        readonly actHeal: number;
+        readonly onHitHeal: number;
+        readonly onTurnEndHeal: number;
+        readonly breakHealCap: number;
+        readonly actCanBreak: boolean;
+        readonly onHitCanBreak: boolean;
+        readonly onTurnEndCanBreak: boolean;
+        readonly eotCanCounterBoss: boolean;
+      }
+      let nonSummonAddsHealMax = 0;
+      const summonHealProfiles: SummonHealProfile[] = [];
+      for (let i = 1; i < (validatedBattleEnemies ?? []).length; i += 1) {
+        const ally = validatedBattleEnemies![i]!;
+        const isSummon = ally.uid.startsWith('enemy_summon_');
+        let maxActAllyHeal = 0;
+        let onEnterAllyHeal = 0;
+        let onHitAllyHeal = 0;
+        let onTurnEndAllyHeal = 0;
+        let onBreakAllyHeal = 0;
+        let actCanBreak = false;
+        let onEnterCanBreak = false;
+        let onHitCanBreak = false;
+        let onTurnEndCanBreak = false;
+        let onTurnEndCanDmg = false;
+        let onBreakCanDmg = false;
+        for (const sid of ally.skillIds) {
+          const sk = effectiveSkillsById.get(sid);
+          if (sk === undefined) continue;
+          const h = computeSkillHealToBoss(sk, false, ally.powerScaleBp);
+          if (sk.trigger === 'active') {
+            if (h > maxActAllyHeal) maxActAllyHeal = h;
+            if (skillCanBreakForTrigger(sk, false)) actCanBreak = true;
+          } else if (Array.isArray(sk.effects) && sk.effects.length > 0) {
+            const brk = skillCanBreakForTrigger(sk, true);
+            if (sk.trigger === 'on_break') {
+              onBreakAllyHeal = Math.min(safeBossMaxHp, onBreakAllyHeal + h);
+              if (skillCanDealHpDamage(sk)) onBreakCanDmg = true;
+            } else if (sk.trigger === 'on_enter') {
+              onEnterAllyHeal = Math.min(safeBossMaxHp, onEnterAllyHeal + h);
+              if (brk) onEnterCanBreak = true;
+            } else if (sk.trigger === 'on_hit') {
+              onHitAllyHeal = Math.min(safeBossMaxHp, onHitAllyHeal + h);
+              if (brk) onHitCanBreak = true;
+            } else if (sk.trigger === 'on_turn_end') {
+              onTurnEndAllyHeal = Math.min(safeBossMaxHp, onTurnEndAllyHeal + h);
+              if (brk) onTurnEndCanBreak = true;
+              if (skillCanDealHpDamage(sk)) onTurnEndCanDmg = true;
+            }
+          }
+        }
+        const breakHealCap =
+          maxBreaks > 0 ? Math.min(safeBossMaxHp, onBreakAllyHeal * maxBreaks) : 0;
+        if (!isSummon) {
+          const allyCanBreak =
+            actCanBreak || onEnterCanBreak || onHitCanBreak || onTurnEndCanBreak;
+          const allyTotal =
+            maxActAllyHeal +
+            onEnterAllyHeal +
+            onHitAllyHeal +
+            onTurnEndAllyHeal +
+            (allyCanBreak ? breakHealCap : 0);
+          nonSummonAddsHealMax = Math.min(safeBossMaxHp, nonSummonAddsHealMax + allyTotal);
+        } else {
+          // Mid-battle P2 summons (`enemy_summon_*`) never fire `on_enter` (mechanics.ts:738-757,
+          // index.ts:5374-5420) and only join Turn 1's frozen turnQueue (combat.ts:2022) if P1->P2
+          // occurred during enterBattle. Their `on_turn_end` executes at i >= 1 after Boss (i = 0)
+          // completes its own `on_turn_end` and echo (combat.ts:3621-3730), so it can only pre-heal
+          // a depth-2 Boss `on_hit` triggered via a damaging party `on_hit` counter.
+          summonHealProfiles.push({
+            actHeal: maxActAllyHeal,
+            onHitHeal: onHitAllyHeal,
+            onTurnEndHeal: onTurnEndAllyHeal,
+            breakHealCap,
+            actCanBreak,
+            onHitCanBreak,
+            onTurnEndCanBreak,
+            eotCanCounterBoss: onTurnEndCanDmg || (onTurnEndCanBreak && onBreakCanDmg),
+          });
+        }
+      }
+      const computeSummonPreBossHealBudget = (
+        canJoinQueue: boolean,
+        canBeHit: boolean,
+      ): number => {
+        let total = 0;
+        for (const sp of summonHealProfiles) {
+          let heal = 0;
+          let canBreak = false;
+          if (canJoinQueue) {
+            heal += sp.actHeal;
+            if (sp.actCanBreak) canBreak = true;
+          }
+          if (canBeHit) {
+            heal += sp.onHitHeal;
+            if (sp.onHitCanBreak) canBreak = true;
+          }
+          if (canBreak) {
+            heal += sp.breakHealCap;
+          }
+          total = Math.min(safeBossMaxHp, total + heal);
+        }
+        return total;
+      };
+      const computeSummonPostEotHealBudget = (
+        canJoinQueue: boolean,
+        canBeHit: boolean,
+      ): number => {
+        let total = 0;
+        for (const sp of summonHealProfiles) {
+          if (!sp.eotCanCounterBoss) continue;
+          let heal = sp.onTurnEndHeal;
+          const alreadyCountedBreak =
+            (canJoinQueue && sp.actCanBreak) || (canBeHit && sp.onHitCanBreak);
+          if (sp.onTurnEndCanBreak && !alreadyCountedBreak) {
+            heal += sp.breakHealCap;
+          }
+          total = Math.min(safeBossMaxHp, total + heal);
+        }
+        return total;
+      };
+      const hasSummonOnHitHeal = summonHealProfiles.some(
+        (sp) => sp.onHitHeal > 0 || (sp.onHitCanBreak && sp.breakHealCap > 0),
+      );
+      const hasSummonEotCounter = summonHealProfiles.some((sp) => sp.eotCanCounterBoss);
+
+      interface BossActiveOpt {
+        readonly hpCost: number;
+        readonly healPower: number;
+        readonly breakCap: number;
+        readonly hasEcho: boolean;
+      }
+      interface BossPassiveOpt {
+        readonly hpCost: number;
+        readonly healPower: number;
+        readonly breakCap: number;
+        readonly hasEcho: boolean;
+        readonly alwaysLegal: boolean;
+      }
+      interface BossPhaseProfile {
+        readonly activeOptions: readonly BossActiveOpt[];
+        readonly onEnterSkills: readonly BossPassiveOpt[];
+        readonly onHitOptions: readonly BossPassiveOpt[];
+        readonly onTurnEndSkills: readonly BossPassiveOpt[];
+        readonly onBreakSkills: readonly BossPassiveOpt[];
+        readonly onBreakCanCascade: boolean;
+        readonly onBreakEcho: boolean;
+      }
+      const analyzeBossPhase = (skillIds: readonly string[]): BossPhaseProfile => {
+        const activeOptions: BossActiveOpt[] = [];
+        const onEnterSkills: BossPassiveOpt[] = [];
+        const onHitOptions: BossPassiveOpt[] = [];
+        const onTurnEndSkills: BossPassiveOpt[] = [];
+        const onBreakSkills: BossPassiveOpt[] = [];
+        let hasGuaranteedFreeActive = false;
+        let onBreakCanCascade = false;
+        let onBreakEcho = false;
+        for (const skillId of skillIds) {
+          const sk = effectiveSkillsById.get(skillId);
+          if (sk === undefined) continue;
+          const hasEff = Array.isArray(sk.effects) && sk.effects.length > 0;
+          const hpCost = computeHpPctCost(sk);
+          const healPower = computeSkillHealToBoss(sk, true, activeBossEnemy.powerScaleBp);
+          const hasEcho =
+            hasEff &&
+            sk.effects!.some(
+              (e) =>
+                (e.kind === 'damage' && (e.echoRatioBp ?? 0) > 0) ||
+                (e.kind === 'apply_status' && e.statusId === 'pending_echo' && e.stacks > 0),
+            );
+          const alwaysLegal = sk.cost.type === 'none' || sk.cost.type === 'cooldown';
+          if (sk.trigger === 'active') {
+            activeOptions.push({
+              hpCost,
+              healPower,
+              breakCap: skillBreakCap(sk, false),
+              hasEcho,
+            });
+            if (alwaysLegal) hasGuaranteedFreeActive = true;
+          } else if (hasEff) {
+            const brkCap = skillBreakCap(sk, true);
+            if (sk.trigger === 'on_enter') {
+              onEnterSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+            } else if (sk.trigger === 'on_hit') {
+              onHitOptions.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+            } else if (sk.trigger === 'on_turn_end') {
+              onTurnEndSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+            } else if (sk.trigger === 'on_break') {
+              onBreakCanCascade ||= brkCap > 0;
+              onBreakEcho ||= hasEcho;
+              onBreakSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
+            }
+          }
+        }
+        if (!hasGuaranteedFreeActive) {
+          activeOptions.push({
+            hpCost: 0,
+            healPower: 0,
+            breakCap: Math.min(maxBreaks, 1),
+            hasEcho: false,
+          });
+        }
+        return {
+          activeOptions,
+          onEnterSkills,
+          onHitOptions,
+          onTurnEndSkills,
+          onBreakSkills,
+          onBreakCanCascade,
+          onBreakEcho,
+        };
+      };
+
+      const p1Prof = analyzeBossPhase(bossP1SkillIds);
+      const p2Prof = analyzeBossPhase(bossP2SkillIds);
+      const p3Prof = analyzeBossPhase(bossP3SkillIds);
+      const phaseProfs: Readonly<Record<1 | 2 | 3, BossPhaseProfile>> = {
+        1: p1Prof,
+        2: p2Prof,
+        3: p3Prof,
+      };
+
+      const applyOneRecoilSkill = (
+        remHp: number,
+        healBudget: number,
+        hpCost: number,
+        healPower: number,
+        hpFloor: number,
+      ): { readonly nextHp: number; readonly nextBudget: number; readonly paid: boolean } => {
+        let hp = remHp;
+        let budget = healBudget;
+        if (hpCost > 0) {
+          if (hp <= hpCost) {
+            const maxReachable = Math.min(safeBossMaxHp, hp + budget);
+            if (maxReachable <= hpCost) {
+              return { nextHp: hp, nextBudget: budget, paid: false };
+            }
+            const need = hpCost + 1 - hp;
+            hp += need;
+            budget -= need;
+          }
+          const recoilFloor = hp >= hpFloor ? hpFloor : 1;
+          hp = Math.max(1, recoilFloor, hp - hpCost);
+        }
+        if (healPower > 0) {
+          hp = Math.min(safeBossMaxHp, hp + healPower);
+        }
+        return { nextHp: hp, nextBudget: budget, paid: true };
+      };
+
+      const applyOnBreakPassives = (
+        remHp: number,
+        healBudget: number,
+        breakCount: number,
+        onBreakSkills: readonly BossPassiveOpt[],
+        hpFloor: number,
+      ): {
+        readonly nextHp: number;
+        readonly nextBudget: number;
+        readonly triggersUsed: number;
+        readonly echoApplied: boolean;
+      } => {
+        let hp = remHp;
+        let budget = healBudget;
+        let triggersUsed = 0;
+        let echoApplied = false;
+        if (breakCount <= 0 || onBreakSkills.length === 0) {
+          return { nextHp: hp, nextBudget: budget, triggersUsed: 0, echoApplied: false };
+        }
+        for (let b = 0; b < breakCount; b += 1) {
+          let anyChanged = false;
+          for (const sk of onBreakSkills) {
+            if (sk.hpCost === 0) {
+              if (sk.healPower > 0) {
+                const nextBudget = Math.min(safeBossMaxHp, budget + sk.healPower);
+                if (nextBudget !== budget) anyChanged = true;
+                budget = nextBudget;
+              }
+              if (sk.hasEcho && !echoApplied) {
+                echoApplied = true;
+                anyChanged = true;
+              }
+              continue;
+            }
+            if (sk.healPower > sk.hpCost) {
+              if (hp > sk.hpCost || Math.min(safeBossMaxHp, hp + budget) > sk.hpCost) {
+                const nextBudget = Math.min(safeBossMaxHp, budget + (sk.healPower - sk.hpCost));
+                if (nextBudget !== budget) anyChanged = true;
+                budget = nextBudget;
+                if (sk.hasEcho && !echoApplied) {
+                  echoApplied = true;
+                  anyChanged = true;
+                }
+              }
+              continue;
+            }
+            const res = applyOneRecoilSkill(hp, budget, sk.hpCost, sk.healPower, hpFloor);
+            if (res.nextHp !== hp || res.nextBudget !== budget) {
+              anyChanged = true;
+            }
+            if (res.paid && sk.hasEcho && !echoApplied) {
+              echoApplied = true;
+              anyChanged = true;
+            }
+            hp = res.nextHp;
+            budget = res.nextBudget;
+          }
+          if (!anyChanged) break;
+          triggersUsed += 1;
+        }
+        return { nextHp: hp, nextBudget: budget, triggersUsed, echoApplied };
+      };
+
+      const simulatePhase = (
+        startHp: number,
+        startBudget: number,
+        startBreaksLeft: number,
+        hpFloor: number,
+        prof: BossPhaseProfile,
+        actOpt: BossActiveOpt | null,
+        hitOpt: BossPassiveOpt | null,
+        runOrder: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit',
+        enterHitOpt: BossPassiveOpt | null,
+        runEnter: boolean,
+        runEot: boolean,
+        branchHasEcho: boolean,
+        postEotSummonHeal = 0,
+      ): {
+        readonly minHp: number;
+        readonly remBudget: number;
+        readonly remBreaksLeft: number;
+        readonly onEnterEcho: boolean;
+        readonly feasible: boolean;
+      } => {
+        let hp = startHp;
+        let budget = startBudget;
+        let breaksLeft = startBreaksLeft;
+        let breakEchoApplied = false;
+        let onEnterEcho = false;
+        const triggerBreaks = (rawBreakCap: number): void => {
+          if (rawBreakCap <= 0 || breaksLeft <= 0) return;
+          const brks = Math.min(
+            breaksLeft,
+            prof.onBreakCanCascade ? breaksLeft : Math.min(breaksLeft, rawBreakCap),
+          );
+          if (brks <= 0) return;
+          const res = applyOnBreakPassives(hp, budget, brks, prof.onBreakSkills, hpFloor);
+          if (res.triggersUsed > 0) {
+            breaksLeft = Math.max(0, breaksLeft - res.triggersUsed);
+          }
+          if (res.echoApplied) {
+            breakEchoApplied = true;
+          }
+          hp = res.nextHp;
+          budget = res.nextBudget;
+        };
+        const runAct = (): boolean => {
+          if (actOpt === null) return true;
+          const res = applyOneRecoilSkill(hp, budget, actOpt.hpCost, actOpt.healPower, hpFloor);
+          if (!res.paid) return false;
+          hp = res.nextHp;
+          budget = res.nextBudget;
+          triggerBreaks(actOpt.breakCap);
+          return true;
+        };
+        const runHit = (opt: BossPassiveOpt | null, allowBreakCascade = true): boolean => {
+          if (opt === null) return true;
+          if (opt.hpCost === 0) {
+            if (opt.healPower > 0) {
+              if (opt.alwaysLegal) {
+                hp = Math.min(safeBossMaxHp, hp + opt.healPower);
+              } else {
+                budget = Math.min(safeBossMaxHp, budget + opt.healPower);
+              }
+            }
+            if (allowBreakCascade) triggerBreaks(opt.breakCap);
+            return true;
+          }
+          const res = applyOneRecoilSkill(hp, budget, opt.hpCost, opt.healPower, hpFloor);
+          if (!res.paid) return false;
+          hp = res.nextHp;
+          budget = res.nextBudget;
+          if (allowBreakCascade) triggerBreaks(opt.breakCap);
+          return true;
+        };
+
+        if (runEnter) {
+          if (enterHitOpt !== null && !runHit(enterHitOpt)) {
+            return {
+              minHp: hp,
+              remBudget: budget,
+              remBreaksLeft: breaksLeft,
+              onEnterEcho: false,
+              feasible: false,
+            };
+          }
+          for (const enterSk of prof.onEnterSkills) {
+            if (enterSk.hpCost === 0) {
+              if (enterSk.healPower > 0) {
+                if (enterSk.alwaysLegal) {
+                  hp = Math.min(safeBossMaxHp, hp + enterSk.healPower);
+                } else {
+                  budget = Math.min(safeBossMaxHp, budget + enterSk.healPower);
+                }
+              }
+              if (enterSk.hasEcho) onEnterEcho = true;
+              triggerBreaks(enterSk.breakCap);
+            } else {
+              const res = applyOneRecoilSkill(
+                hp,
+                budget,
+                enterSk.hpCost,
+                enterSk.healPower,
+                hpFloor,
+              );
+              hp = res.nextHp;
+              budget = res.nextBudget;
+              if (res.paid) {
+                if (enterSk.hasEcho) onEnterEcho = true;
+                triggerBreaks(enterSk.breakCap);
+              }
+            }
+          }
+        }
+        if (runOrder === 'hit_then_act') {
+          if (!runHit(hitOpt)) {
+            return {
+              minHp: hp,
+              remBudget: budget,
+              remBreaksLeft: breaksLeft,
+              onEnterEcho,
+              feasible: false,
+            };
+          }
+          if (!runAct()) {
+            return {
+              minHp: hp,
+              remBudget: budget,
+              remBreaksLeft: breaksLeft,
+              onEnterEcho,
+              feasible: false,
+            };
+          }
+        } else if (runOrder === 'eot_then_hit') {
+          if (!runAct()) {
+            return {
+              minHp: hp,
+              remBudget: budget,
+              remBreaksLeft: breaksLeft,
+              onEnterEcho,
+              feasible: false,
+            };
+          }
+        } else {
+          if (!runAct()) {
+            return {
+              minHp: hp,
+              remBudget: budget,
+              remBreaksLeft: breaksLeft,
+              onEnterEcho,
+              feasible: false,
+            };
+          }
+          if (!runHit(hitOpt)) {
+            return {
+              minHp: hp,
+              remBudget: budget,
+              remBreaksLeft: breaksLeft,
+              onEnterEcho,
+              feasible: false,
+            };
+          }
+        }
+        if (runEot) {
+          let eotEchoEarned = branchHasEcho;
+          for (const eotSk of prof.onTurnEndSkills) {
+            if (eotSk.hpCost === 0) {
+              if (eotSk.healPower > 0) {
+                if (eotSk.alwaysLegal) {
+                  hp = Math.min(safeBossMaxHp, hp + eotSk.healPower);
+                } else {
+                  budget = Math.min(safeBossMaxHp, budget + eotSk.healPower);
+                }
+              }
+              if (eotSk.hasEcho) eotEchoEarned = true;
+              triggerBreaks(eotSk.breakCap);
+            } else {
+              const res = applyOneRecoilSkill(hp, budget, eotSk.hpCost, eotSk.healPower, hpFloor);
+              hp = res.nextHp;
+              budget = res.nextBudget;
+              if (res.paid) {
+                if (eotSk.hasEcho) eotEchoEarned = true;
+                triggerBreaks(eotSk.breakCap);
+              }
+            }
+          }
+          if (breakEchoApplied) {
+            eotEchoEarned = true;
+          }
+          if (eotEchoEarned) {
+            triggerBreaks(1);
+          }
+          // Summon `on_turn_end` executes at i >= 1 strictly AFTER Boss (i = 0) finishes its
+          // own `on_turn_end` and `dischargePendingEcho` (combat.ts:3621-3730), so its heal can
+          // only unlock a post-EOT depth-2 Boss `on_hit` (no depth-3 `on_break` cascade).
+          if (runOrder === 'eot_then_hit') {
+            if (postEotSummonHeal > 0) {
+              budget = Math.min(safeBossMaxHp, budget + postEotSummonHeal);
+            }
+            if (!runHit(hitOpt, false)) {
+              return {
+                minHp: hp,
+                remBudget: budget,
+                remBreaksLeft: breaksLeft,
+                onEnterEcho,
+                feasible: false,
+              };
+            }
+          }
+        }
+        return {
+          minHp: hp,
+          remBudget: budget,
+          remBreaksLeft: breaksLeft,
+          onEnterEcho,
+          feasible: true,
+        };
+      };
+
+      const p2Floor = p2ThresholdHp ?? 1;
+      const p3Floor = p3ThresholdHp ?? 1;
+      const p1EnterHitChoices: readonly (BossPassiveOpt | null)[] = partyCanEnterDmg
+        ? [null, ...p1Prof.onHitOptions]
+        : [null];
+      const p1UsesBreaks = p1Prof.onBreakSkills.length > 0 || p1Prof.onBreakEcho;
+      const p2UsesBreaks = p2Prof.onBreakSkills.length > 0 || p2Prof.onBreakEcho;
+      const p1EnterOnlyRes = simulatePhase(
+        safeBossMaxHp,
+        0,
+        p1UsesBreaks ? maxBreaks : 0,
+        p2Floor,
+        p1Prof,
+        null,
+        null,
+        'act_then_hit',
+        null,
+        true,
+        false,
+        false,
+      );
+      const p1EnterSoloP2 =
+        p1EnterOnlyRes.feasible &&
+        p2ThresholdHp !== null &&
+        p1ToP2Gap > 0 &&
+        p1EnterOnlyRes.minHp <= p2ThresholdHp;
+      if (
+        !isNonAdvancingBossEv &&
+        !hasT1ToP2BeforeP3 &&
+        !p1EnterSoloP2 &&
+        !(hadPossiblePartyReplacement && codexHasOnEnterDamage) &&
+        !partyCanEnterDmg
+      ) {
+        return false;
+      }
+      let hasLegalP3Branch = false;
+      // Evaluate mutually exclusive Turn-1 boss timelines (1 active skill, 1 EOT phase, 1 Turn-1 on_hit),
+      // carrying remaining shield-break budget and heal budget monotonically across P1 -> P2 -> P3.
+      outer: for (const actP of [1, 2, 3] as const) {
+        if (actP === 3 && !partyCanMulti && !p1EnterSoloP2) continue;
+        const actChoices = phaseProfs[actP].activeOptions;
+        for (const actOpt of actChoices) {
+          for (const eotP of [2, 3] as const) {
+            if (
+              eotP < actP ||
+              (eotP === 2 && p3ThresholdHp !== null && activeBossEnemy.hp < p3ThresholdHp)
+            ) {
+              continue;
+            }
+            const p3UsesBreaks =
+              eotP === 3 && (p3Prof.onBreakSkills.length > 0 || p3Prof.onBreakEcho);
+            const p1CapMin = p1UsesBreaks && (p2UsesBreaks || p3UsesBreaks) ? 0 : p1UsesBreaks ? maxBreaks : 0;
+            const p1CapMax = p1UsesBreaks ? maxBreaks : 0;
+            for (const hitP of [0, 1, 2, 3] as const) {
+              if (
+                hitP > eotP ||
+                (hitP === 3 && !partyCanMulti && !(p1EnterSoloP2 && actP === 2))
+              ) {
+                continue;
+              }
+              const hitChoices: readonly (BossPassiveOpt | null)[] =
+                hitP === 0 ? [null] : [null, ...phaseProfs[hitP].onHitOptions];
+              const baseOrders: readonly ('act_then_hit' | 'hit_then_act')[] =
+                hitP === actP ? ['act_then_hit', 'hit_then_act'] : ['act_then_hit'];
+              const canEotThenHit =
+                partyHasOnHitDamage && hitP === eotP && hitP >= 2 && hasSummonEotCounter;
+              for (const hitOpt of hitChoices) {
+                const orders: readonly ('act_then_hit' | 'hit_then_act' | 'eot_then_hit')[] =
+                  canEotThenHit && hitOpt !== null && hitOpt.hpCost > 0
+                    ? [...baseOrders, 'eot_then_hit']
+                    : baseOrders;
+                for (const runOrder of orders) {
+                  const p1Order: 'act_then_hit' | 'hit_then_act' =
+                    actP === 1 && hitP === 1 && runOrder !== 'eot_then_hit'
+                      ? runOrder
+                      : 'act_then_hit';
+                  const p2Order: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit' =
+                    runOrder === 'eot_then_hit'
+                      ? eotP === 2 && hitP === 2
+                        ? 'eot_then_hit'
+                        : 'act_then_hit'
+                      : actP === 2 && hitP === 2
+                        ? runOrder
+                        : 'act_then_hit';
+                  const p3Order: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit' =
+                    runOrder === 'eot_then_hit'
+                      ? eotP === 3 && hitP === 3
+                        ? 'eot_then_hit'
+                        : 'act_then_hit'
+                      : actP === 3 && hitP === 3
+                        ? runOrder
+                        : 'act_then_hit';
+                  for (const enterHitOpt of p1EnterHitChoices) {
+                    for (let p1Cap = p1CapMin; p1Cap <= p1CapMax; p1Cap += 1) {
+                      const p1Res = simulatePhase(
+                        safeBossMaxHp,
+                        nonSummonAddsHealMax,
+                        p1Cap,
+                        p2Floor,
+                        p1Prof,
+                        actP === 1 ? actOpt : null,
+                        hitP === 1 ? hitOpt : null,
+                        p1Order,
+                        enterHitOpt,
+                        true,
+                        false,
+                        false,
+                      );
+                      if (!p1Res.feasible) continue;
+                      const branchHasEcho =
+                        p1Res.onEnterEcho ||
+                        actOpt.hasEcho ||
+                        (runOrder !== 'eot_then_hit' && (hitOpt?.hasEcho ?? false)) ||
+                        (enterHitOpt?.hasEcho ?? false);
+                      const p1PlayerHit = hitP === 1 || enterHitOpt !== null;
+                      const p1SoloP2 =
+                        !p1PlayerHit &&
+                        p2ThresholdHp !== null &&
+                        p1ToP2Gap > 0 &&
+                        p1Res.minHp <= p2ThresholdHp;
+                      if (!isNonAdvancingBossEv && !hasBossDamageBeforeP2 && !p1SoloP2) {
+                        continue;
+                      }
+                      const d1Raw =
+                        p2ThresholdHp !== null ? Math.max(0, p1Res.minHp - p2ThresholdHp) : 0;
+                      const d1 = p1PlayerHit ? Math.max(1, d1Raw) : d1Raw;
+                      const afterP1Breaks = Math.max(
+                        0,
+                        maxBreaks - (p1Cap - p1Res.remBreaksLeft),
+                      );
+                      const summonCanJoinT1Queue =
+                        (partyCanEnterDmg || p1EnterSoloP2) &&
+                        (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 &&
+                        actP !== 1 &&
+                        hitP !== 1;
+                      const summonHitModes: readonly (
+                        | 'none'
+                        | 'p2_only_summon'
+                        | 'p2_aoe'
+                        | 'p3_aoe'
+                      )[] = !hasSummonOnHitHeal
+                        ? ['none']
+                        : partyCanMulti
+                          ? ['p2_aoe']
+                          : partyHasActiveAoeDamage
+                            ? p1SoloP2
+                              ? actP === 2 && eotP === 3
+                                ? ['none', 'p2_aoe', 'p3_aoe']
+                                : ['none', 'p2_aoe']
+                              : ['none']
+                            : p1SoloP2 && hitP === 0
+                              ? ['none', 'p2_only_summon']
+                              : ['none'];
+
+                      const p2StartHp = p2ThresholdHp ?? safeBossMaxHp;
+                      const p2CapMin =
+                        p2UsesBreaks && p3UsesBreaks ? 0 : p2UsesBreaks ? afterP1Breaks : 0;
+                      const p2CapMax = p2UsesBreaks ? afterP1Breaks : 0;
+                      for (const summonHitMode of summonHitModes) {
+                        const summonHitInP2 =
+                          summonHitMode === 'p2_aoe' || summonHitMode === 'p2_only_summon';
+                        const summonHitInP3 = summonHitMode === 'p3_aoe';
+                        const p2SummonHealBudget = computeSummonPreBossHealBudget(
+                          summonCanJoinT1Queue,
+                          summonHitInP2,
+                        );
+                        const p2StartBudget = Math.min(
+                          safeBossMaxHp,
+                          p1Res.remBudget + p2SummonHealBudget,
+                        );
+                        const p2PostEotSummonHeal =
+                          p2Order === 'eot_then_hit'
+                            ? computeSummonPostEotHealBudget(summonCanJoinT1Queue, summonHitInP2)
+                            : 0;
+                        const p3SummonAddonHeal = summonHitInP3
+                          ? Math.max(
+                              0,
+                              computeSummonPreBossHealBudget(summonCanJoinT1Queue, true) -
+                                p2SummonHealBudget,
+                            )
+                          : 0;
+                        const p3PostEotSummonHeal =
+                          p3Order === 'eot_then_hit'
+                            ? computeSummonPostEotHealBudget(
+                                summonCanJoinT1Queue,
+                                summonHitInP2 || summonHitInP3,
+                              )
+                            : 0;
+
+                        for (let p2Cap = p2CapMin; p2Cap <= p2CapMax; p2Cap += 1) {
+                          const p2Res = simulatePhase(
+                            p2StartHp,
+                            p2StartBudget,
+                            p2Cap,
+                            p3Floor,
+                            p2Prof,
+                            actP === 2 ? actOpt : null,
+                            hitP === 2 ? hitOpt : null,
+                            p2Order,
+                            null,
+                            false,
+                            eotP === 2,
+                            eotP === 2 && branchHasEcho,
+                            p2PostEotSummonHeal,
+                          );
+                          if (!p2Res.feasible) continue;
+                          const p2PlayerHit = hitP === 2;
+                          const p2SoloP3 =
+                            !p2PlayerHit &&
+                            p3ThresholdHp !== null &&
+                            p2ToP3Gap > 0 &&
+                            p2Res.minHp <= p3ThresholdHp;
+                          if (!isNonAdvancingBossEv && !hasBossDamageInP2BeforeP3 && !p2SoloP3) {
+                            continue;
+                          }
+                          const d2Raw =
+                            p3ThresholdHp !== null ? Math.max(0, p2Res.minHp - p3ThresholdHp) : 0;
+                          const d2 = p2PlayerHit ? Math.max(1, d2Raw) : d2Raw;
+
+                          if (
+                            (!p1SoloP2 && !p2SoloP3 && !partyCanMulti) ||
+                            (p2ShieldGain > 0 &&
+                              !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
+                              !partyHasPierceShieldDamage &&
+                              !p2SoloP3 &&
+                              !bossShieldWasBroken)
+                          ) {
+                            continue;
+                          }
+
+                          const afterP2Breaks = Math.max(
+                            0,
+                            afterP1Breaks - (p2Cap - p2Res.remBreaksLeft),
+                          );
+                          const p3StartHp = p3ThresholdHp ?? safeBossMaxHp;
+                          let p3MinHp = p3StartHp;
+                          if (eotP === 3) {
+                            const p3StartBudget = Math.min(
+                              safeBossMaxHp,
+                              p2Res.remBudget + p3SummonAddonHeal,
+                            );
+                            const p3Res = simulatePhase(
+                              p3StartHp,
+                              p3StartBudget,
+                              p3UsesBreaks ? afterP2Breaks : 0,
+                              1,
+                              p3Prof,
+                              actP === 3 ? actOpt : null,
+                              hitP === 3 ? hitOpt : null,
+                              p3Order,
+                              null,
+                              false,
+                              true,
+                              branchHasEcho,
+                              p3PostEotSummonHeal,
+                            );
+                            if (!p3Res.feasible) continue;
+                            p3MinHp = p3Res.minHp;
+                          }
+
+                          const d3Gap =
+                            p3ThresholdHp !== null ? Math.max(0, p3MinHp - activeBossEnemy.hp) : 0;
+                          const d3 = hitP === 3 ? Math.max(1, d3Gap) : d3Gap;
+                          const playerHitPhaseCount =
+                            (d1 > 0 ? 1 : 0) + (d2 > 0 ? 1 : 0) + (d3 > 0 ? 1 : 0);
+                          const canSingleHitP3 =
+                            p1EnterSoloP2 && p1SoloP2 && p2SoloP3 && actP === 2 && eotP === 3;
+                          if (!partyCanMulti) {
+                            if (summonHitMode === 'p2_only_summon') {
+                              if (
+                                hitP !== 0 ||
+                                playerHitPhaseCount > 0 ||
+                                d1 > 0 ||
+                                d2 > 0 ||
+                                d3 > 0
+                              ) {
+                                continue;
+                              }
+                            } else if (summonHitMode === 'p2_aoe') {
+                              if (hitP === 3 || d3 > 0 || playerHitPhaseCount > 1) {
+                                continue;
+                              }
+                            } else if (summonHitMode === 'p3_aoe') {
+                              if (!canSingleHitP3 || d1 > 0 || d2 > 0 || playerHitPhaseCount > 1) {
+                                continue;
+                              }
+                            } else if ((d3 > 0 && !canSingleHitP3) || playerHitPhaseCount > 1) {
+                              continue;
+                            }
+                          }
+                          const summonWasHitBySingleHitParty =
+                            !partyCanMulti && summonHitMode !== 'none';
+                          const minDmg =
+                            p2ThresholdHp !== null && p3ThresholdHp !== null
+                              ? p1SoloP2 && p2SoloP3 && hitP === 0
+                                ? summonWasHitBySingleHitParty
+                                  ? Math.max(1, d3)
+                                  : d3
+                                : Math.max(1, d1 + d2 + d3)
+                              : Math.max(1, safeBossMaxHp - activeBossEnemy.hp);
+                          if (dmgDealtNow >= minDmg) {
+                            hasLegalP3Branch = true;
+                            break outer;
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!hasLegalP3Branch) return false;
     }
     if (
       battleTurnNow <= 2 &&
@@ -10332,6 +11556,48 @@ function isValidRunStateShape(
         return false;
       }
     }
+    if (evType === 'stele_brazier_ignited') {
+      steleBrazierIgnitedCount += 1;
+      if (
+        steleBrazierIgnitedCount > 1 ||
+        floorThemeMode !== true ||
+        validatedFloorTheme === undefined ||
+        validatedFloorTheme.ruleId !== 'stele_mist' ||
+        !Array.isArray(validatedFloorTheme.steleBraziers)
+      ) {
+        return false;
+      }
+      if (!isPointInBounds(ev['pos'], width, height)) {
+        return false;
+      }
+      const evPos = ev['pos'] as { readonly x: number; readonly y: number };
+      const evBrazierId = ev['brazierId'];
+      const matchedBrazier =
+        typeof evBrazierId === 'string'
+          ? validatedFloorTheme.steleBraziers.find((b) => b.id === evBrazierId)
+          : undefined;
+      if (
+        matchedBrazier === undefined ||
+        matchedBrazier.state !== 'lit' ||
+        matchedBrazier.turnsRemaining !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        matchedBrazier.pos.x !== evPos.x ||
+        matchedBrazier.pos.y !== evPos.y ||
+        evPos.x !== playerPos.x ||
+        evPos.y !== playerPos.y ||
+        ev['lightRadius'] !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+        ev['durationTurns'] !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        ev['floorTurn'] !== validatedFloorTheme.turn
+      ) {
+        return false;
+      }
+      const alertedIds = ev['alertedEncounterIds'];
+      if (
+        !Array.isArray(alertedIds) ||
+        !alertedIds.every((id) => typeof id === 'string' && seenEncounterIds.has(id))
+      ) {
+        return false;
+      }
+    }
     if (
       evType === 'battle_reward_offered' ||
       evType === 'battle_reward_claimed' ||
@@ -10877,6 +12143,37 @@ function isValidSimEvent(
       }
       if (actorUid === null && damage > 0) {
         return false;
+      }
+      return true;
+    }
+    case 'stele_brazier_ignited': {
+      const keys = Object.keys(value);
+      const brazierId = value['brazierId'];
+      const pos = value['pos'];
+      const lightRadius = value['lightRadius'];
+      const durationTurns = value['durationTurns'];
+      const alertedEncounterIds = value['alertedEncounterIds'];
+      const floorTurn = value['floorTurn'];
+      if (
+        keys.length !== VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS.size ||
+        !keys.every((k) => VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS.has(k)) ||
+        !isValidNonEmptyId(brazierId) ||
+        !isValidPoint(pos) ||
+        Object.keys(pos).length !== 2 ||
+        lightRadius !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+        durationTurns !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        !isBoundedPositiveInt(floorTurn, MAX_FLOOR_THEME_TURN) ||
+        !Array.isArray(alertedEncounterIds) ||
+        alertedEncounterIds.length > MAX_ID_ARRAY_LEN
+      ) {
+        return false;
+      }
+      const seenAlerted = new Set<string>();
+      for (const id of alertedEncounterIds) {
+        if (!isValidNonEmptyId(id) || seenAlerted.has(id)) {
+          return false;
+        }
+        seenAlerted.add(id);
       }
       return true;
     }

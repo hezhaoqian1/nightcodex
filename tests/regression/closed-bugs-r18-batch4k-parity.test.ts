@@ -1,13 +1,16 @@
 /**
- * Round 18 Batch-4K Cross-Layer Regression Parity Guards:
- * - Guard #1 (`@mon-ui [QA-R13-NitE]`, `d59485da`):
+ * Cross-Layer Regression Parity Guards (Guards #1–#5):
+ * - Guard #1 (`@mon-ui [QA-R13-NitE]`, `d59485da` + `R20-AuditFix` Finding #6):
  *   3-layer sparse `battle.enemies` target & boss identity parity across
  *   `src/ui/liveAdapter.ts` (`projectRunStateToViewModel`), `src/sim/battle/combat.ts`
  *   (`isBossTargetEnemy` + `computePactFactors`), and `tools/playtest/strategy.ts`
  *   (`BattleUiMirror` + `decideBattleAction` + `verifyDomMatchesShadow`), including
  *   leading-hole sparse arrays (`[undefined, boss, escort]`) with explicit raw
- *   `selectedTargetIndex` (`0` / `1` / `2`) AND blank/empty `uid: ''` object-reference
- *   identity (`isSameEnemy`).
+ *   `selectedTargetIndex` (`0` / `1` / `2`), blank/empty `uid: ''` object-reference
+ *   identity (`isSameEnemy`), non-first `bossState.bossUid`, AND real `.nc-binding-bar`
+ *   DOM parsing via `PASSIVE_PROBE_SCRIPT.readDom()` (both standard `▼ 契修 -13%` and
+ *   compact `▼契-13%` chips matching `src/ui/hud.ts` (`factorBonusChip`), condition pill, flee
+ *   disabled state, and `第 N/M 层` floor badge).
  * - Guard #2 (`R85`, `0b4f4c86` + `4ea723d8`):
  *   Blood Pact Altar (`sight_pact` at `visionRadius >= 10` without vision relics;
  *   1-HP / `action_ignored` `choose_altar` rejection pivot to `'leave'` with zero
@@ -18,9 +21,19 @@
  *   save/load round-trip vs forged Turn-2/Phase-3 tampered JSON (with recomputed
  *   `stateHash` and consistent battle metadata) anti-tamper rejection via
  *   `saveRunState` + `loadRunSave`.
+ * - Guard #4 (`R19`, Audit `e996caef` #3):
+ *   Post-F5 Base Camp Run 2 embark mode isolation (`?legacy=1` never leaks Run 1
+ *   mature modes across reload and matches independent 2-step `ExploreScene` hash).
+ * - Guard #5 (`R20-AuditFix`, Audit `d8f6bab9` Findings #3, #4, #5):
+ *   `captureTaggedScreenshot` two-layer `QA-R9-07` / `R16-B` invariant (live unpaused
+ *   `settleBeforeMs` before `pausePerfRecording`, guaranteed `resumePerfRecording` in
+ *   `finally` on capture failure), unified `hasActivePendingExploreOffer` +
+ *   `canTriggerMidRunReload` strict `=== true` / trimmed-ID / node-liveness parity,
+ *   and `validateBattleEntries` mixed `screenshotsEnabled` (`true` vs `undefined`) +
+ *   non-inverted `minWallScale` under `requireCanonical60Hz: true`.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
@@ -65,19 +78,32 @@ import {
   formatBondConditionLabel,
   projectRunStateToViewModel,
 } from '../../src/ui/liveAdapter';
+import { mountHud } from '../../src/ui/hud';
 import type { UiViewModel } from '../../src/ui/viewModel';
 import {
   DEFAULT_CAMPAIGN_SEED,
   buildPostF5Run2Shadow,
   deriveExpectedEmbarkSeed,
 } from '../../tools/playtest/campaign';
-import type { DomSnapshot } from '../../tools/playtest/probe';
+import type { CdpPage } from '../../tools/playtest/cdp';
+import {
+  canTriggerMidRunReload,
+  captureTaggedScreenshot,
+  validateBattleEntries,
+  type BattleEntryValidationTarget,
+} from '../../tools/playtest/playthrough';
+import {
+  PASSIVE_PROBE_SCRIPT,
+  type BattleEntryMetric,
+  type DomSnapshot,
+} from '../../tools/playtest/probe';
 import {
   BattleUiMirror,
   createShadowRun,
   createShadowRunFromMeta,
   decideBattleAction,
   decideExploreAction,
+  hasActivePendingExploreOffer,
   hashShadow,
   shouldAcceptBloodPactAltar,
   verifyDomMatchesShadow,
@@ -184,7 +210,7 @@ function buildBattleDomSnapshotFromViewModel(vm: UiViewModel, state: RunState): 
 
   return {
     ready: true,
-    floorBadgeText: `${String(state.floor)}/${String(state.maxFloors)}`,
+    floorBadgeText: `第 ${String(state.floor)}/${String(state.maxFloors)} 层`,
     floor: vm.dungeon.floor,
     maxFloors: vm.dungeon.maxFloor,
     stepCount: state.stats.stepsTaken,
@@ -1190,7 +1216,7 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(2);
   });
 
-  it('maintains 3-layer parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss)', () => {
+  it('maintains full 3-layer (sim step() <-> liveAdapter <-> strategy) parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss; locks dbddfd13 closing [QA-Sim-NonFirstBossUid])', () => {
     const targetSpecies = findUnboundNoCondSpecies();
     const baseRun = createRun(18404, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
@@ -1400,11 +1426,751 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       ),
     ).toEqual([]);
 
+    // Sub-case A Layer 1 (sim): verify real isBossTargetEnemy(..., bossUid) & real step() reject
+    // unshield-broken Boss pact at idx 1 with `pact_condition_not_met` (`dbddfd13`).
+    expect(isBossTargetEnemy(true, enemies, escortIdx0, finalPhaseBossState.bossUid)).toBe(false);
+    expect(isBossTargetEnemy(true, enemies, bossIdx1, finalPhaseBossState.bossUid)).toBe(true);
+    const afterUnbrokenBossPactA = step(
+      stateEscortDefault,
+      { type: 'attempt_pact', targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(
+      afterUnbrokenBossPactA.lastEvents.some(
+        (ev) => ev.type === 'action_ignored' && ev.reason === 'pact_condition_not_met',
+      ),
+    ).toBe(true);
+
     const mirrorBossB = new BattleUiMirror();
     mirrorBossB.selectedTargetIndex = 1;
     mirrorBossB.hasManualTargetSelection = true;
     const planBossB = decideBattleAction(stateBossDefault, mirrorBossB);
     expect(planBossB.simInput.type).not.toBe('attempt_pact');
+
+    // Sub-case B Layer 1 (sim): verify real step() accepts idx 0 Escort pact with ZERO action_ignored
+    // even when bossState.bossUid sits at idx 1 (`dbddfd13` closing `[QA-Sim-NonFirstBossUid]`)!
+    const afterNonFirstEscortPactB = step(stateBossDefault, planEscortB.simInput, CONTENT_PACK);
+    expect(
+      afterNonFirstEscortPactB.lastEvents.some((ev) => ev.type === 'action_ignored'),
+    ).toBe(false);
+
+    // Also verify canonical lead-slot Boss arrangement (`[bossIdx0, escortIdx1]`) through real step().
+    const leadBossState: RunState = {
+      ...stateBossDefault,
+      battle: {
+        ...stateBossDefault.battle!,
+        enemies: [bossIdx1, escortIdx0],
+        pactTargetUid: escortIdx0.uid,
+        pactFactors: escortDefaultFactors,
+      },
+    };
+    const mirrorLeadEscort = new BattleUiMirror();
+    mirrorLeadEscort.selectedTargetIndex = 1;
+    mirrorLeadEscort.hasManualTargetSelection = true;
+    const planLeadEscort = decideBattleAction(leadBossState, mirrorLeadEscort);
+    expect(planLeadEscort.simInput.type).toBe('attempt_pact');
+    const afterLeadEscortStep = step(leadBossState, planLeadEscort.simInput, CONTENT_PACK);
+    expect(afterLeadEscortStep.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+  });
+
+  it('Finding #6 [P2]: PASSIVE_PROBE_SCRIPT.readDom() parses real .nc-binding-bar DOM (normal ▼ 契修 -13% & compact ▼契-13%, target, condition pill, flee disabled, 第 N/M 层 badge) into verifyDomMatchesShadow', () => {
+    const targetSpecies = findUnboundNoCondSpecies();
+    const baseRun = createRun(18405, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+
+    // Equip real negative-pact-bonus relic (`relic_fracture_mirror` -> -1300bp = -13%) so liveAdapter,
+    // `src/ui/hud.ts` (`factorBonusChip`), PASSIVE_PROBE_SCRIPT.readDom(), and verifyDomMatchesShadow align end-to-end!
+    const fractureMirrorRelic: RelicInstance = {
+      id: 'relic_fracture_mirror',
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    };
+    const boss = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_boss_dom_probe_1',
+      row: 'front',
+      hp: 160,
+      maxHp: 200,
+      shield: 30,
+      weakness: 2,
+      hostility: 0,
+    });
+    const escort = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_escort_dom_probe_2',
+      row: 'back',
+      hp: 80,
+      maxHp: 90,
+      shield: 0,
+      weakness: 2,
+      hostility: 0,
+    });
+    const enemies = buildLeadingHoleEnemies(boss, escort);
+    const bossFactors = computePactFactors(
+      boss,
+      baseRun.party,
+      baseRun.floorHostility,
+      true,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      -1300,
+      [],
+      {},
+    );
+    expect(bossFactors.breakdown?.bonusBp).toBe(-1300);
+
+    const battleState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [fractureMirrorRelic],
+      battle: {
+        encounterId: 'enc_r20_binding_bar_probe',
+        turn: 2,
+        isBoss: true,
+        enemies,
+        pactTargetUid: boss.uid,
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        enemyIntents: [],
+        pactFactors: bossFactors,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        triggeredOnceKeys: [],
+      },
+    };
+
+    const vm = projectRunStateToViewModel(battleState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vm.battle?.binding?.breakdown.relicAffixBonusPct).toBe(-13);
+    expect(vm.battle?.canFlee).toBe(false);
+    expect(vm.battle?.binding?.conditionMet).toBe(false);
+
+    // Helper mirroring `buildBattleDomSnapshotFromViewModel` badge format (`第 N/M 层`)
+    const syntheticSnap = buildBattleDomSnapshotFromViewModel(vm, battleState);
+    expect(syntheticSnap.floorBadgeText).toBe('第 1/5 层');
+
+    // Headless DOM container for mounting real `mountHud(stageShell)` (`src/ui/hud.ts`) and wiring its
+    // live rendered DOM tree directly into `PASSIVE_PROBE_SCRIPT.readDom()` with zero parallel hand-written mocks.
+    const stubCanvasCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      shadowBlur: 0,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      setLineDash() {},
+      getLineDash: () => [],
+      save() {},
+      restore() {},
+      setTransform() {},
+      translate() {},
+      scale() {},
+      rotate() {},
+      clearRect() {},
+      fillRect() {},
+      strokeRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      bezierCurveTo() {},
+      arc() {},
+      ellipse() {},
+      rect() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      fillText() {},
+    };
+
+    const dataAttrToDatasetKey = (attrName: string): string =>
+      attrName
+        .slice(5)
+        .replace(/-([a-z])/g, (_match, ch: string) => ch.toUpperCase());
+
+    const splitSelectorList = (selector: string): string[] => {
+      const parts: string[] = [];
+      let current = '';
+      let bracketDepth = 0;
+      let quote: '"' | "'" | null = null;
+      for (let i = 0; i < selector.length; i += 1) {
+        const ch = selector.charAt(i);
+        if (quote !== null) {
+          current += ch;
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          current += ch;
+          continue;
+        }
+        if (ch === '[') {
+          bracketDepth += 1;
+          current += ch;
+          continue;
+        }
+        if (ch === ']') {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+          current += ch;
+          continue;
+        }
+        if (ch === ',' && bracketDepth === 0) {
+          const trimmed = current.trim();
+          if (trimmed.length > 0) parts.push(trimmed);
+          current = '';
+          continue;
+        }
+        current += ch;
+      }
+      const trimmed = current.trim();
+      if (trimmed.length > 0) parts.push(trimmed);
+      return parts;
+    };
+
+    const splitDescendantParts = (selector: string): string[] => {
+      const parts: string[] = [];
+      let current = '';
+      let bracketDepth = 0;
+      let quote: '"' | "'" | null = null;
+      for (let i = 0; i < selector.length; i += 1) {
+        const ch = selector.charAt(i);
+        if (quote !== null) {
+          current += ch;
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          current += ch;
+          continue;
+        }
+        if (ch === '[') {
+          bracketDepth += 1;
+          current += ch;
+          continue;
+        }
+        if (ch === ']') {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+          current += ch;
+          continue;
+        }
+        if (/\s/.test(ch) && bracketDepth === 0) {
+          if (current.length > 0) {
+            parts.push(current);
+            current = '';
+          }
+          continue;
+        }
+        current += ch;
+      }
+      if (current.length > 0) parts.push(current);
+      return parts;
+    };
+
+    const matchesCompound = (el: MinimalEl, compound: string): boolean => {
+      let pos = 0;
+      const len = compound.length;
+      if (len === 0) return false;
+      const tagMatch = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(compound);
+      if (tagMatch !== null) {
+        if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+        pos = tagMatch[0].length;
+      } else if (compound[0] === '*') {
+        pos = 1;
+      }
+      while (pos < len) {
+        const rest = compound.slice(pos);
+        if (rest[0] === '.') {
+          const clsMatch = /^\.([a-zA-Z0-9_-]+)/.exec(rest);
+          if (clsMatch === null || clsMatch[1] === undefined) return false;
+          if (!el.classList.contains(clsMatch[1])) return false;
+          pos += clsMatch[0].length;
+        } else if (rest[0] === '#') {
+          const idMatch = /^#([a-zA-Z0-9_-]+)/.exec(rest);
+          if (idMatch === null || idMatch[1] === undefined) return false;
+          if (el.id !== idMatch[1]) return false;
+          pos += idMatch[0].length;
+        } else if (rest[0] === '[') {
+          const attrMatch =
+            /^\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/.exec(rest);
+          if (attrMatch === null || attrMatch[1] === undefined) return false;
+          const attrName = attrMatch[1];
+          const expectedVal = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4];
+          if (expectedVal === undefined) {
+            if (!el.hasAttribute(attrName)) return false;
+          } else if (el.getAttribute(attrName) !== expectedVal) {
+            return false;
+          }
+          pos += attrMatch[0].length;
+        } else if (rest[0] === ':') {
+          throw new Error(`MinimalEl does not support CSS pseudo-classes in selector: "${compound}"`);
+        } else {
+          throw new Error(`MinimalEl does not support CSS token "${rest}" in selector: "${compound}"`);
+        }
+      }
+      return true;
+    };
+
+    const matchesComplex = (el: MinimalEl, complexSelector: string): boolean => {
+      const parts = splitDescendantParts(complexSelector);
+      for (const part of parts) {
+        if (part === '>' || part === '+' || part === '~' || /^[>+~]|[>+~]$/.test(part)) {
+          throw new Error(
+            `MinimalEl does not support CSS combinator "${part}" in selector: "${complexSelector}"`,
+          );
+        }
+      }
+      const lastPart = parts[parts.length - 1];
+      if (lastPart === undefined || !matchesCompound(el, lastPart)) return false;
+      let cur: MinimalEl | null = el.parentNode;
+      for (let i = parts.length - 2; i >= 0; i -= 1) {
+        const ancestorPart = parts[i];
+        if (ancestorPart === undefined) return false;
+        let matched = false;
+        while (cur !== null) {
+          if (matchesCompound(cur, ancestorPart)) {
+            matched = true;
+            cur = cur.parentNode;
+            break;
+          }
+          cur = cur.parentNode;
+        }
+        if (!matched) return false;
+      }
+      return true;
+    };
+
+    class MinimalEl {
+      public readonly tagName: string;
+      public parentNode: MinimalEl | null = null;
+      public id = '';
+      private _hidden = false;
+      public disabled = false;
+      public type = '';
+      public title = '';
+      public tabIndex = 0;
+      public isContentEditable = false;
+      public width = 0;
+      public height = 0;
+      public readonly style: Record<string, string> = {};
+      public readonly dataset: Record<string, string | undefined> = {};
+      public readonly attributes = new Map<string, string>();
+      public readonly children: MinimalEl[] = [];
+      private _className = '';
+      private _text = '';
+      public readonly classList = {
+        add: (...tokens: string[]): void => {
+          for (const tok of tokens) this.classList.toggle(tok, true);
+        },
+        remove: (...tokens: string[]): void => {
+          for (const tok of tokens) this.classList.toggle(tok, false);
+        },
+        contains: (tok: string): boolean =>
+          this._className.split(/\s+/).filter(Boolean).includes(tok),
+        toggle: (tok: string, force?: boolean): boolean => {
+          const parts = this._className.split(/\s+/).filter(Boolean);
+          const has = parts.includes(tok);
+          const want = force === undefined ? !has : force;
+          if (want && !has) parts.push(tok);
+          else if (!want && has) parts.splice(parts.indexOf(tok), 1);
+          this._className = parts.join(' ');
+          return want;
+        },
+      };
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      public get hidden(): boolean {
+        return this._hidden;
+      }
+      public set hidden(v: boolean) {
+        this._hidden = Boolean(v);
+        if (this._hidden) {
+          this.attributes.set('hidden', '');
+        } else {
+          this.attributes.delete('hidden');
+        }
+      }
+      public get className(): string {
+        return this._className;
+      }
+      public set className(v: string) {
+        this._className = v;
+      }
+      public get parentElement(): MinimalEl | null {
+        return this.parentNode;
+      }
+      public get textContent(): string {
+        return this.children.length === 0
+          ? this._text
+          : this._text + this.children.map((c) => c.textContent).join('');
+      }
+      public set textContent(v: string) {
+        this._text = v;
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+      }
+      public appendChild<T extends MinimalEl>(child: T): T {
+        if (child.parentNode !== null) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx >= 0) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      public replaceChildren(...nodes: MinimalEl[]): void {
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+        this._text = '';
+        for (const n of nodes) this.appendChild(n);
+      }
+      public remove(): void {
+        if (this.parentNode !== null) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+      }
+      public hasAttribute(k: string): boolean {
+        if (k === 'hidden') return this._hidden;
+        if (k === 'id') return this.id.length > 0 || this.attributes.has('id');
+        if (k === 'class') return this._className.length > 0 || this.attributes.has('class');
+        if (k.startsWith('data-')) {
+          return this.dataset[dataAttrToDatasetKey(k)] !== undefined;
+        }
+        return this.attributes.has(k);
+      }
+      public setAttribute(k: string, v: string): void {
+        const str = String(v);
+        if (k === 'hidden') {
+          this.hidden = true;
+          this.attributes.set('hidden', str);
+          return;
+        }
+        this.attributes.set(k, str);
+        if (k === 'id') this.id = str;
+        else if (k === 'class') this._className = str;
+        else if (k.startsWith('data-')) {
+          this.dataset[dataAttrToDatasetKey(k)] = str;
+        }
+      }
+      public getAttribute(k: string): string | null {
+        if (k === 'hidden') {
+          return this._hidden ? (this.attributes.get('hidden') ?? '') : null;
+        }
+        if (k === 'id') return this.attributes.get('id') ?? (this.id.length > 0 ? this.id : null);
+        if (k === 'class') {
+          return this._className.length > 0
+            ? this._className
+            : (this.attributes.get('class') ?? null);
+        }
+        if (k.startsWith('data-')) {
+          const dsVal = this.dataset[dataAttrToDatasetKey(k)];
+          return dsVal !== undefined ? dsVal : null;
+        }
+        const direct = this.attributes.get(k);
+        return direct !== undefined ? direct : null;
+      }
+      public removeAttribute(k: string): void {
+        if (k === 'hidden') {
+          this.hidden = false;
+          return;
+        }
+        this.attributes.delete(k);
+        if (k === 'id') this.id = '';
+        else if (k === 'class') this._className = '';
+        else if (k.startsWith('data-')) {
+          delete this.dataset[dataAttrToDatasetKey(k)];
+        }
+      }
+      public addEventListener(): void {}
+      public removeEventListener(): void {}
+      public blur(): void {}
+      public focus(): void {}
+      public contains(other: MinimalEl | null): boolean {
+        let cur = other;
+        while (cur !== null) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      public matches(selector: string): boolean {
+        return splitSelectorList(selector).some((part) => matchesComplex(this, part));
+      }
+      public closest(selector: string): MinimalEl | null {
+        let cur: MinimalEl | null = this;
+        while (cur !== null) {
+          if (cur.matches(selector)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      }
+      public querySelector(selector: string): MinimalEl | null {
+        for (const child of this.children) {
+          if (child.matches(selector)) return child;
+          const nested = child.querySelector(selector);
+          if (nested !== null) return nested;
+        }
+        return null;
+      }
+      public querySelectorAll(selector: string): MinimalEl[] {
+        const out: MinimalEl[] = [];
+        const walk = (node: MinimalEl): void => {
+          for (const child of node.children) {
+            if (child.matches(selector)) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      public getContext(kind: string): unknown {
+        return this.tagName === 'CANVAS' && kind === '2d' ? stubCanvasCtx : null;
+      }
+    }
+
+    const runProbeReadDom = (opts: {
+      readonly useCompactLabels: boolean;
+      readonly floorBadgeText?: string;
+      readonly targetNameOverride?: string;
+      readonly bonusPctOverride?: number;
+      readonly conditionMet?: boolean;
+      readonly fleeDisabled?: boolean;
+    }): DomSnapshot => {
+      const binding = vm.battle!.binding!;
+      const bonusPct = opts.bonusPctOverride ?? binding.breakdown.relicAffixBonusPct ?? 0;
+      const adjustedVm: UiViewModel = {
+        ...vm,
+        battle: {
+          ...vm.battle!,
+          ...(opts.fleeDisabled !== undefined ? { canFlee: !opts.fleeDisabled } : {}),
+          ...(opts.fleeDisabled === false ? { isBoss: false } : {}),
+          binding: {
+            ...binding,
+            targetName: opts.targetNameOverride ?? binding.targetName,
+            conditionMet: opts.conditionMet ?? binding.conditionMet,
+            bondConditionLabel: opts.useCompactLabels
+              ? '需先破盾后再以属性克制连击目标单位'
+              : '先破护盾',
+            bondConditionProgress: opts.useCompactLabels ? '破盾 0/1' : null,
+            breakdown: {
+              ...binding.breakdown,
+              relicAffixBonusPct: bonusPct,
+            },
+          },
+        },
+      };
+
+      const stageShell = new MinimalEl('div');
+      stageShell.className = 'nc-stage-shell';
+      stageShell.dataset.ncMotion = 'full';
+
+      const fakeDoc = {
+        createElement: (tag: string): MinimalEl => new MinimalEl(tag),
+        addEventListener: (): void => {},
+        removeEventListener: (): void => {},
+        querySelector: (sel: string): MinimalEl | null =>
+          stageShell.matches(sel) ? stageShell : stageShell.querySelector(sel),
+        querySelectorAll: (sel: string): readonly MinimalEl[] =>
+          stageShell.matches(sel)
+            ? [stageShell, ...stageShell.querySelectorAll(sel)]
+            : stageShell.querySelectorAll(sel),
+      };
+
+      const g = globalThis as Record<string, unknown>;
+      const prevWin = g.window;
+      const prevDoc = g.document;
+      const prevHtmlEl = g.HTMLElement;
+      const prevEl = g.Element;
+      const prevPerf = g.performance;
+      const prevRaf = g.requestAnimationFrame;
+      const prevCancelRaf = g.cancelAnimationFrame;
+      const prevPerfObs = g.PerformanceObserver;
+      const canvasCtor = g.CanvasRenderingContext2D as
+        | { prototype?: Record<string, unknown> }
+        | undefined;
+      const canvasProto = canvasCtor?.prototype;
+      const prevDrawImage = canvasProto?.drawImage;
+      const prevClearRect = canvasProto?.clearRect;
+      const prevFillRect = canvasProto?.fillRect;
+      const fakeWin: Record<string, unknown> = {
+        document: fakeDoc,
+        innerWidth: 1280,
+        innerHeight: 720,
+        devicePixelRatio: 1,
+        performance: { now: () => 1000 },
+        requestAnimationFrame: () => 0,
+        cancelAnimationFrame: () => {},
+        matchMedia: () => ({ matches: false }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      g.window = fakeWin;
+      g.document = fakeDoc;
+      g.HTMLElement = MinimalEl;
+      g.Element = MinimalEl;
+      g.performance = fakeWin.performance;
+      g.requestAnimationFrame = fakeWin.requestAnimationFrame;
+      g.cancelAnimationFrame = fakeWin.cancelAnimationFrame;
+      g.PerformanceObserver = undefined;
+
+      let hud: ReturnType<typeof mountHud> | null = null;
+      try {
+        hud = mountHud(stageShell as unknown as HTMLElement, {
+          onUseSkill: () => {},
+          onAttemptPact: () => {},
+          onFlee: () => {},
+        });
+        hud.update(adjustedVm);
+
+        if (opts.floorBadgeText !== undefined) {
+          const floorBadgeEl = stageShell.querySelector('.nc-floor-badge');
+          expect(floorBadgeEl).not.toBeNull();
+          floorBadgeEl!.textContent = opts.floorBadgeText;
+        }
+
+        // Verify mutually exclusive standard vs compact `.nc-factor-chip` rendering scoped to `.nc-binding-factors`.
+        const visibleChips = stageShell
+          .querySelectorAll('.nc-binding-factors .nc-factor-chip')
+          .filter((el) => !el.hidden && el.closest('[hidden]') === null);
+        expect(visibleChips.length).toBeGreaterThan(0);
+        if (opts.useCompactLabels) {
+          expect(
+            visibleChips.some((el) => /^[▲▼]契[+-]?\d+%$/.test(el.textContent.trim())),
+          ).toBe(true);
+          expect(visibleChips.some((el) => el.textContent.includes('契修'))).toBe(false);
+        } else {
+          expect(
+            visibleChips.some((el) => /^[▲▼]\s+契修\s+[+-]?\d+%$/.test(el.textContent.trim())),
+          ).toBe(true);
+          expect(
+            visibleChips.some((el) => /^[▲▼]契[+-]?\d+%$/.test(el.textContent.trim())),
+          ).toBe(false);
+        }
+
+        new Function(PASSIVE_PROBE_SCRIPT)();
+        const probe = fakeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot };
+        return probe.readDom();
+      } finally {
+        hud?.destroy();
+        if (canvasProto !== undefined) {
+          if (prevDrawImage === undefined) delete canvasProto.drawImage;
+          else canvasProto.drawImage = prevDrawImage;
+          if (prevClearRect === undefined) delete canvasProto.clearRect;
+          else canvasProto.clearRect = prevClearRect;
+          if (prevFillRect === undefined) delete canvasProto.fillRect;
+          else canvasProto.fillRect = prevFillRect;
+        }
+        if (prevWin === undefined) delete g.window;
+        else g.window = prevWin;
+        if (prevDoc === undefined) delete g.document;
+        else g.document = prevDoc;
+        if (prevHtmlEl === undefined) delete g.HTMLElement;
+        else g.HTMLElement = prevHtmlEl;
+        if (prevEl === undefined) delete g.Element;
+        else g.Element = prevEl;
+        if (prevPerf === undefined) delete g.performance;
+        else g.performance = prevPerf;
+        if (prevRaf === undefined) delete g.requestAnimationFrame;
+        else g.requestAnimationFrame = prevRaf;
+        if (prevCancelRaf === undefined) delete g.cancelAnimationFrame;
+        else g.cancelAnimationFrame = prevCancelRaf;
+        if (prevPerfObs === undefined) delete g.PerformanceObserver;
+        else g.PerformanceObserver = prevPerfObs;
+      }
+    };
+
+    // (1) Standard HUD chip `▼ 契修 -13%` rendered directly by live `mountHud` (`src/ui/hud.ts`)
+    const domNormal = runProbeReadDom({ useCompactLabels: false });
+    expect(domNormal.ready).toBe(true);
+    expect(domNormal.floorBadgeText).toBe('第 1/5 层');
+    expect(domNormal.floor).toBe(1);
+    expect(domNormal.maxFloors).toBe(5);
+    expect(domNormal.motionBtnText).toBe('动画：完整');
+    expect(domNormal.motionAttr).toBe('full');
+    expect(domNormal.relicCount).toBe(1);
+    expect(domNormal.relicIds).toEqual(['relic_fracture_mirror']);
+    expect(domNormal.battleTurn).toBe(2);
+    expect(domNormal.bindingBarVisible).toBe(true);
+    expect(domNormal.bindingTargetName).toBe(vm.battle!.binding!.targetName);
+    expect(domNormal.bindingChancePct).toBe(vm.battle!.binding!.chancePct);
+    expect(domNormal.bindingBonusPct).toBe(-13);
+    expect(domNormal.conditionPillState).toBe('unmet');
+    expect(domNormal.battleFleeDisabled).toBe(true);
+    expect(
+      verifyDomMatchesShadow(domNormal, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+        context: 'probe_dom_normal_chip',
+      }),
+    ).toEqual([]);
+
+    // (2) Compact HUD chip `▼契-13%` rendered directly by live `mountHud` (`src/ui/hud.ts`)
+    const domCompact = runProbeReadDom({ useCompactLabels: true });
+    expect(domCompact.bindingBonusPct).toBe(-13);
+    expect(
+      verifyDomMatchesShadow(domCompact, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+        context: 'probe_dom_compact_chip',
+      }),
+    ).toEqual([]);
+
+    // (3) Negative controls: target name mismatch, bonus chip mismatch, and malformed floor badge (`1/5`)
+    const domWrongTarget = runProbeReadDom({
+      useCompactLabels: false,
+      targetNameOverride: '错位兽',
+    });
+    expect(
+      verifyDomMatchesShadow(domWrongTarget, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('binding target name mismatch')),
+    ).toBe(true);
+
+    const domWrongBonus = runProbeReadDom({
+      useCompactLabels: false,
+      bonusPctOverride: -36,
+    });
+    expect(domWrongBonus.bindingBonusPct).toBe(-36);
+    expect(
+      verifyDomMatchesShadow(domWrongBonus, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('binding bonusBp chip mismatch')),
+    ).toBe(true);
+
+    const domMalformedFloor = runProbeReadDom({
+      useCompactLabels: false,
+      floorBadgeText: '1/5',
+    });
+    expect(domMalformedFloor.floor).toBeNull();
+    expect(domMalformedFloor.maxFloors).toBeNull();
+    expect(domMalformedFloor.ready).toBe(false);
+    expect(
+      verifyDomMatchesShadow(domMalformedFloor, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('floor mismatch')),
+    ).toBe(true);
   });
 });
 
@@ -2102,5 +2868,204 @@ describe('[Guard #4][R19] Post-F5 Base Camp Run 2 embark mode isolation (?legacy
       expect(campaignRun2Default[key]).toBe(true);
     }
     expect(hashShadow(campaignRun2Default)).toBe(hashShadow(exploreScenePostF5Default));
+  });
+});
+
+// =============================================================================
+// Guard #5 — R20 4-Category Audit (`d8f6bab9`) Findings #3, #4, #5
+// =============================================================================
+
+describe('[Guard #5][R20-AuditFix] captureTaggedScreenshot pause ordering, mid-run reload modal parity, and validateBattleEntries gates', () => {
+  it('Finding #3 [P1]: captureTaggedScreenshot preserves QA-R9-07 unpaused settleBeforeMs before pausePerfRecording and always resumes in finally even on capture error', async () => {
+    vi.useFakeTimers();
+    try {
+      const events: Array<'pause' | 'capture' | 'resume'> = [];
+      const captureSpy = vi.fn(async (_outPath: string): Promise<void> => {
+        events.push('capture');
+      });
+      const evaluateSpy = vi.fn(async (expr: string): Promise<unknown> => {
+        if (expr.includes('pausePerfRecording')) {
+          events.push('pause');
+          return 1;
+        }
+        if (expr.includes('resumePerfRecording')) {
+          events.push('resume');
+          return true;
+        }
+        return undefined;
+      });
+      const mockPage = {
+        evaluate: evaluateSpy,
+        captureScreenshot: captureSpy,
+      } as unknown as CdpPage;
+
+      // QA-R9-07 intentional anti-blackout invariant: exact settleBeforeMs (35ms) runs BEFORE
+      // pausePerfRecording so live post-floor / post-VFX frames & LongTasks are never masked.
+      const pendingPath = captureTaggedScreenshot(mockPage, '/tmp-unused', 'lbl', 'tag', 35);
+      await vi.advanceTimersByTimeAsync(34);
+      expect(events).toEqual([]);
+      expect(captureSpy).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      const outPath = await pendingPath;
+      expect(outPath).toContain('lbl-tag.png');
+      expect(captureSpy).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['pause', 'capture', 'resume']);
+
+      // Capture failure still invokes resumePerfRecording in finally without masking the original error.
+      events.length = 0;
+      captureSpy.mockRejectedValueOnce(new Error('cdp_capture_boom'));
+      await expect(
+        captureTaggedScreenshot(mockPage, '/tmp-unused', 'lbl', 'fail', 0),
+      ).rejects.toThrow('cdp_capture_boom');
+      expect(events).toEqual(['pause', 'resume']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Finding #4 [P1]: hasActivePendingExploreOffer + canTriggerMidRunReload honor strict === true modes, non-empty trimmed IDs, and dungeon node liveness', () => {
+    const baseExplore = createShadowRun(42, 5);
+    expect(hasActivePendingExploreOffer(baseExplore)).toBe(false);
+    expect(canTriggerMidRunReload(baseExplore)).toBe(true);
+
+    // (a) vaultMode: undefined with residual pendingVaultId -> NOT an active modal -> reload allowed
+    const staleVaultStub = {
+      phase: 'explore' as const,
+      vaultMode: undefined,
+      pendingVaultId: 'v1',
+    };
+    expect(hasActivePendingExploreOffer(staleVaultStub)).toBe(false);
+    expect(canTriggerMidRunReload(staleVaultStub)).toBe(true);
+
+    // (b) altarMode: true with whitespace-only pendingAltarId -> NOT an active modal -> reload allowed
+    const blankAltarStub = {
+      phase: 'explore' as const,
+      altarMode: true,
+      pendingAltarId: '   ',
+    };
+    expect(hasActivePendingExploreOffer(blankAltarStub)).toBe(false);
+    expect(canTriggerMidRunReload(blankAltarStub)).toBe(true);
+
+    // (c) sanctuaryMode: true with already-used sanctuary node -> NOT an active modal -> reload allowed
+    const usedSanctuaryState = {
+      ...baseExplore,
+      phase: 'explore' as const,
+      sanctuaryMode: true,
+      pendingSanctuaryId: 's1',
+      dungeon: {
+        ...baseExplore.dungeon,
+        sanctuaries: [{ id: 's1', pos: { x: 1, y: 1 }, used: true }],
+      },
+    };
+    expect(hasActivePendingExploreOffer(usedSanctuaryState)).toBe(false);
+    expect(canTriggerMidRunReload(usedSanctuaryState)).toBe(true);
+
+    // (d) Positive control: sanctuaryMode: true with live unused sanctuary node -> modal open -> reload blocked
+    const liveSanctuaryState = {
+      ...baseExplore,
+      phase: 'explore' as const,
+      sanctuaryMode: true,
+      pendingSanctuaryId: 's1',
+      dungeon: {
+        ...baseExplore.dungeon,
+        sanctuaries: [{ id: 's1', pos: { x: 1, y: 1 }, used: false }],
+      },
+    };
+    expect(hasActivePendingExploreOffer(liveSanctuaryState)).toBe(true);
+    expect(canTriggerMidRunReload(liveSanctuaryState)).toBe(false);
+
+    // (e) Minimal dungeon-less partial stub with strict vaultMode: true & non-empty ID blocks reload cleanly
+    const partialVaultStub = {
+      phase: 'explore' as const,
+      vaultMode: true,
+      pendingVaultId: 'v1',
+    };
+    expect(hasActivePendingExploreOffer(partialVaultStub)).toBe(true);
+    expect(canTriggerMidRunReload(partialVaultStub)).toBe(false);
+  });
+
+  it('Finding #5 [P2]: validateBattleEntries flags true vs undefined screenshotsEnabled and never inverts minWallScale under requireCanonical60Hz', () => {
+    const makeEntry = (overrides?: Partial<BattleEntryMetric>): BattleEntryMetric => ({
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 1120,
+      expectedInputUnlockMs: 1080,
+      hudVisibleMs: 520,
+      entranceDurationMs: 1100,
+      frameCount: 60,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 17.5,
+      p95FrameMs: 17.1,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.8,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+      ...overrides,
+    });
+
+    // (a) Mixed screenshotsEnabled: true vs undefined MUST emit mixed-shots error
+    const runShotsTrue: BattleEntryValidationTarget = {
+      runLabel: 'seed42-normal-run1',
+      motion: 'normal',
+      screenshotsEnabled: true,
+      framePacing: { medianMs: 16.7, effectiveHz: 60 },
+      battleEntries: [makeEntry()],
+    };
+    const runShotsUndefined: BattleEntryValidationTarget = {
+      runLabel: 'seed42-ui-reduced-run1',
+      motion: 'ui-reduced',
+      framePacing: { medianMs: 16.7, effectiveHz: 60 },
+      battleEntries: [
+        makeEntry({
+          expectedTotalMs: 460,
+          expectedInputUnlockMs: 420,
+          hudVisibleMs: 180,
+          entranceDurationMs: 440,
+        }),
+      ],
+    };
+    const mixedShotsErrs = validateBattleEntries([runShotsTrue, runShotsUndefined], 'both');
+    expect(
+      mixedShotsErrs.some((e) => e.includes('motion=both:') && e.includes('mixed screenshotsEnabled')),
+    ).toBe(true);
+
+    // (b) Canonical 60Hz run with degraded 150ms median and 1200ms entrance duration MUST emit
+    //     canonical-60Hz / >50ms errors WITHOUT an inverted "fell below lower bound" error
+    const canonicalDegradedRun: BattleEntryValidationTarget = {
+      runLabel: 'seed42-degraded-canonical',
+      motion: 'normal',
+      screenshotsEnabled: false,
+      framePacing: { medianMs: 150, effectiveHz: 7 },
+      battleEntries: [
+        makeEntry({
+          expectedTotalMs: 1120,
+          expectedInputUnlockMs: 1080,
+          entranceDurationMs: 1200,
+          frameCount: 8,
+          medianMs: 150,
+          effectiveHz: 7,
+          maxFrameMs: 150,
+          p95FrameMs: 150,
+          framesOver20ms: 8,
+          framesOver33ms: 8,
+          framesOver50ms: 8,
+          segmentMedianMs: 150,
+          segmentEffectiveHz: 7,
+        }),
+      ],
+    };
+    const canonicalErrs = validateBattleEntries([canonicalDegradedRun], 'normal', {
+      requireCanonical60Hz: true,
+    });
+    expect(canonicalErrs.some((e) => e.includes('canonical 60Hz degraded'))).toBe(true);
+    expect(canonicalErrs.some((e) => e.includes('> 50ms'))).toBe(true);
+    expect(canonicalErrs.some((e) => e.includes('fell below lower bound'))).toBe(false);
   });
 });

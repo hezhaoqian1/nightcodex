@@ -2473,7 +2473,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'multi_hit', 'shield', 'vulnerable', 'ember', 'earth'],
     description:
-      '无耗：连撞敌前排（空顺延后排）2 段各 5 点土伤，自凝 5 盾蓄 2 层「薪火」并挂 2 层「易伤」（次轮留 1 层）。',
+      '无耗（不蓄能）：连撞敌前排（空顺延后排）2 段各 5 点土伤，自凝 5 盾蓄 2 层「薪火」并挂 2 层「易伤」（次轮留 1 层）。',
   },
   {
     id: 'ember_crack',
@@ -2518,7 +2518,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'backline', 'pierce', 'shield', 'calm', 'ember', 'fire'],
     description:
-      '无耗：越排满伤袭敌后排（空顺延前排），打 11 点穿盾火伤（不剥盾），自凝 6 盾、蓄 1 层「薪火」并降 6 点敌意。',
+      '无耗（不蓄能）：越排满伤袭敌后排（空顺延前排），打 11 点穿盾火伤（不剥盾），自凝 6 盾、蓄 1 层「薪火」并降 6 点敌意。',
   },
   {
     id: 'ember_glimmer',
@@ -2838,7 +2838,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['breaker', 'shield_break', 'shield', 'weakness', 'charge_lock', 'bond_setup', 'seal', 'metal'],
     description:
-      '冷却 2、+1 充能：重凿贯击单体，剥 16 盾打 16 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」。',
+      '冷却 2、+1 充能：重凿贯击单体，剥 16 盾打 16 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」（阻本回合新充能、回合末衰减）。',
   },
 
   // --- 幽鸣族 Batch 7A (echo) — 新增 6 技 ---
@@ -3574,7 +3574,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'pierce', 'shield', 'weakness', 'bond_setup', 'ember', 'water'],
     description:
-      '无耗：沸澜冲袭敌前排（空顺延后排）8 穿盾水伤（不剥盾），自凝 2 盾、蓄 2 薪并附 1 层「虚弱」。',
+      '无耗（不蓄能）：沸澜冲袭敌前排（空顺延后排）8 穿盾水伤（不剥盾），自凝 2 盾、蓄 2 薪并附 1 层「虚弱」。',
   },
   {
     id: 'ember_steam_surge',

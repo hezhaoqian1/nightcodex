@@ -2,10 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AMBIENCE_FLOOR_THEMES,
   AUDIO_GAIN_DEFAULTS,
+  mapBattleEventToSfx,
   NightcodexAudio,
   PENTATONIC_A_HZ,
   PENTATONIC_D_HZ,
   type AmbienceFloorTheme,
+  type LandmarkRitualKind,
+  type TrapTriggerKind,
 } from '../src/audio/synth';
 import type { ElementId } from '../src/render/palette';
 
@@ -3313,5 +3316,1293 @@ describe('Track 2.3 & Track 3.1–3.3 — 12 Public Event Voice Methods on Night
     expect(appliedGainScale).toBeCloseTo(1 / Math.sqrt(1 + 3 * 1.65), 4);
 
     audio.dispose();
+  });
+});
+
+// =============================================================================
+// Feature C: Trap Trigger, Evade Whoosh, and Landmark Ritual Event Methods
+// =============================================================================
+
+const FEATURE_C_EVENT_CASES: readonly {
+  readonly label: string;
+  readonly invoke: (audio: NightcodexAudio, delaySec?: number) => boolean;
+}[] = [
+  {
+    label: 'playTrapTriggerSfx (spike_plate)',
+    invoke: (a, d) =>
+      a.playTrapTriggerSfx({ kind: 'spike_plate', ...(d !== undefined ? { delaySec: d } : {}) }),
+  },
+  {
+    label: 'playTrapTriggerSfx (ember_vent)',
+    invoke: (a, d) =>
+      a.playTrapTriggerSfx({ kind: 'ember_vent', ...(d !== undefined ? { delaySec: d } : {}) }),
+  },
+  {
+    label: 'playTrapTriggerSfx (corrode_snare)',
+    invoke: (a, d) =>
+      a.playTrapTriggerSfx({ kind: 'corrode_snare', ...(d !== undefined ? { delaySec: d } : {}) }),
+  },
+  {
+    label: 'playEvadeWhooshSfx (default)',
+    invoke: (a, d) => a.playEvadeWhooshSfx(d !== undefined ? { delaySec: d } : undefined),
+  },
+  {
+    label: 'playEvadeWhooshSfx (fire)',
+    invoke: (a, d) =>
+      a.playEvadeWhooshSfx({ element: 'fire', ...(d !== undefined ? { delaySec: d } : {}) }),
+  },
+  {
+    label: 'playLandmarkRitualSfx (sanctuary_enter)',
+    invoke: (a, d) =>
+      a.playLandmarkRitualSfx({
+        kind: 'sanctuary_enter',
+        ...(d !== undefined ? { delaySec: d } : {}),
+      }),
+  },
+  {
+    label: 'playLandmarkRitualSfx (sanctuary_kindle)',
+    invoke: (a, d) =>
+      a.playLandmarkRitualSfx({
+        kind: 'sanctuary_kindle',
+        ...(d !== undefined ? { delaySec: d } : {}),
+      }),
+  },
+  {
+    label: 'playLandmarkRitualSfx (sanctuary_meditate)',
+    invoke: (a, d) =>
+      a.playLandmarkRitualSfx({
+        kind: 'sanctuary_meditate',
+        ...(d !== undefined ? { delaySec: d } : {}),
+      }),
+  },
+  {
+    label: 'playLandmarkRitualSfx (vault_enter)',
+    invoke: (a, d) =>
+      a.playLandmarkRitualSfx({
+        kind: 'vault_enter',
+        ...(d !== undefined ? { delaySec: d } : {}),
+      }),
+  },
+  {
+    label: 'playLandmarkRitualSfx (altar_enter)',
+    invoke: (a, d) =>
+      a.playLandmarkRitualSfx({
+        kind: 'altar_enter',
+        ...(d !== undefined ? { delaySec: d } : {}),
+      }),
+  },
+  {
+    label: 'playLandmarkRitualSfx (altar_blood_pact)',
+    invoke: (a, d) =>
+      a.playLandmarkRitualSfx({
+        kind: 'altar_blood_pact',
+        ...(d !== undefined ? { delaySec: d } : {}),
+      }),
+  },
+];
+
+describe('Feature C — playTrapTriggerSfx, playEvadeWhooshSfx & playLandmarkRitualSfx on NightcodexAudio', () => {
+  it.each(FEATURE_C_EVENT_CASES)(
+    '$label guards locked/muted/disposed, honors delaySec, routes cleanly to sfxGain with zero ducking, and cleans up 100% of nodes on onended',
+    ({ invoke }) => {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+
+      // Locked guard
+      expect(invoke(audio)).toBe(false);
+      expect(ctx.allNodes).toHaveLength(0);
+
+      expect(audio.unlock()).toBe(true);
+      const bus = ctx.getBusNodes();
+      const baseNodes = ctx.allNodes.length;
+      const baseOscs = ctx.oscillators.length;
+      const baseBufs = ctx.bufferSources.length;
+
+      // Muted guard
+      audio.setMuted(true);
+      expect(invoke(audio)).toBe(false);
+      expect(ctx.allNodes.length).toBe(baseNodes);
+      audio.setMuted(false);
+
+      // Normal invocation with beat-aligned delaySec
+      const duckEventsBefore = bus.ambienceGain.gain.events.length;
+      expect(invoke(audio, 0.15)).toBe(true);
+
+      const newNodes = ctx.allNodes.slice(baseNodes);
+      const newSources: MockScheduledSource[] = [
+        ...ctx.oscillators.slice(baseOscs),
+        ...ctx.bufferSources.slice(baseBufs),
+      ];
+      expect(newSources.length).toBeGreaterThan(0);
+      assertAllSourcesRouteToBus(newSources, newNodes, bus.sfxGain, [
+        bus.ambienceGain,
+        bus.masterGain,
+        bus.compressor,
+        ctx.destination,
+      ]);
+
+      const earliestStart = Math.min(
+        ...newSources.map((s) => requireDefined(s.startTime, 'source startTime')),
+      );
+      expect(earliestStart).toBeCloseTo(4.15, 6);
+      expect(bus.ambienceGain.gain.events.length).toBe(duckEventsBefore);
+
+      // Leak-free onended cleanup
+      for (const src of newSources) {
+        expect(src.onended).not.toBeNull();
+        src.triggerEnded();
+      }
+      for (const node of newNodes) {
+        expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(node.activeConnections.size).toBe(0);
+      }
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+
+      // Post-dispose guard
+      audio.dispose();
+      const countAfterDispose = ctx.allNodes.length;
+      expect(invoke(audio)).toBe(false);
+      expect(ctx.allNodes.length).toBe(countAfterDispose);
+    },
+  );
+
+  it('enforces independent throttle buckets (trap-trigger 60ms, evade-whoosh 45ms, landmark-ritual 65ms), OfflineAudioContext determinism, and stopAllSfx reset', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+
+    // 1. Shared instance: independent buckets NEVER block each other at the exact same timestamp,
+    //    immediate duplicates are throttled with 0 nodes, and stopAllSfx() resets all 3 buckets immediately.
+    const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 10.0 });
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    expect(audio.playTrapTriggerSfx({ kind: 'spike_plate' })).toBe(true);
+    expect(audio.playEvadeWhooshSfx({ element: 'metal' })).toBe(true);
+    expect(audio.playLandmarkRitualSfx({ kind: 'sanctuary_enter' })).toBe(true);
+
+    // Immediate duplicates in each bucket are throttled with 0 spawned nodes
+    const nodesAfterFirst = ctx.allNodes.length;
+    expect(audio.playTrapTriggerSfx({ kind: 'ember_vent' })).toBe(false);
+    expect(audio.playEvadeWhooshSfx({ element: 'water' })).toBe(false);
+    expect(audio.playLandmarkRitualSfx({ kind: 'vault_enter' })).toBe(false);
+    expect(ctx.allNodes.length).toBe(nodesAfterFirst);
+
+    // stopAllSfx() clears all 3 throttle & anti-stack buckets immediately
+    audio.stopAllSfx();
+    expect(audio.playTrapTriggerSfx({ kind: 'spike_plate' })).toBe(true);
+    expect(audio.playEvadeWhooshSfx({ element: 'earth' })).toBe(true);
+    expect(audio.playLandmarkRitualSfx({ kind: 'sanctuary_kindle' })).toBe(true);
+    audio.dispose();
+
+    // 2. Per-bucket exact throttle thresholds verified on isolated instances
+    //    (so cross-cue onset micro-stagger never shifts individual bucket timestamps):
+    //    evade-whoosh = 45ms, trap-trigger = 60ms, landmark-ritual = 65ms.
+    {
+      const evCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 10.0 });
+      const evAudio = new NightcodexAudio({ createContext: () => evCtx.asAudioContext() });
+      expect(evAudio.unlock()).toBe(true);
+      expect(evAudio.playEvadeWhooshSfx({ element: 'metal' })).toBe(true);
+      evCtx.advanceTime(0.044);
+      expect(evAudio.playEvadeWhooshSfx({ element: 'wood' })).toBe(false);
+      evCtx.advanceTime(0.002); // +46ms > 45ms
+      expect(evAudio.playEvadeWhooshSfx({ element: 'wood' })).toBe(true);
+      evAudio.dispose();
+    }
+    {
+      const trapCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 10.0 });
+      const trapAudio = new NightcodexAudio({ createContext: () => trapCtx.asAudioContext() });
+      expect(trapAudio.unlock()).toBe(true);
+      expect(trapAudio.playTrapTriggerSfx({ kind: 'spike_plate' })).toBe(true);
+      trapCtx.advanceTime(0.059);
+      expect(trapAudio.playTrapTriggerSfx({ kind: 'corrode_snare' })).toBe(false);
+      trapCtx.advanceTime(0.002); // +61ms > 60ms
+      expect(trapAudio.playTrapTriggerSfx({ kind: 'corrode_snare' })).toBe(true);
+      trapAudio.dispose();
+    }
+    {
+      const lmCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 10.0 });
+      const lmAudio = new NightcodexAudio({ createContext: () => lmCtx.asAudioContext() });
+      expect(lmAudio.unlock()).toBe(true);
+      expect(lmAudio.playLandmarkRitualSfx({ kind: 'sanctuary_enter' })).toBe(true);
+      lmCtx.advanceTime(0.064);
+      expect(lmAudio.playLandmarkRitualSfx({ kind: 'altar_blood_pact' })).toBe(false);
+      lmCtx.advanceTime(0.002); // +66ms > 65ms
+      expect(lmAudio.playLandmarkRitualSfx({ kind: 'altar_blood_pact' })).toBe(true);
+      lmAudio.dispose();
+    }
+
+    // 3. OfflineAudioContext ignores Date.now() wall-clock jumps and honors audio-clock delaySec
+    let fakeWallMs = 5_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeWallMs);
+    try {
+      const offlineCtx = new MockOfflineAudioContext({
+        initialState: 'running',
+        initialTimeSec: 0,
+      });
+      const offlineAudio = new NightcodexAudio({
+        createContext: () => offlineCtx.asAudioContext(),
+      });
+      expect(offlineAudio.unlock()).toBe(true);
+      expect(offlineAudio.playEvadeWhooshSfx({ element: 'fire' })).toBe(true);
+      fakeWallMs += 500;
+      expect(offlineAudio.playEvadeWhooshSfx({ element: 'fire' })).toBe(false);
+      expect(offlineAudio.playEvadeWhooshSfx({ element: 'fire', delaySec: 0.2 })).toBe(true);
+      offlineAudio.dispose();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('sanitizes delaySec, softens under reducedStimulus, cancels/prunes delayed voices on live setReducedStimulus(true), rolls back mid-voice faults, and preserves locked miss contracts', () => {
+    // 1. Delay sanitization: negative / NaN / ±Infinity -> 0; huge -> clamped to 2.0s
+    const ctxDelay = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const audioDelay = new NightcodexAudio({ createContext: () => ctxDelay.asAudioContext() });
+    expect(audioDelay.unlock()).toBe(true);
+
+    for (const badDelay of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const oscBefore = ctxDelay.oscillators.length;
+      const bufBefore = ctxDelay.bufferSources.length;
+      expect(audioDelay.playEvadeWhooshSfx({ element: 'water', delaySec: badDelay })).toBe(true);
+      const starts = [
+        ...ctxDelay.oscillators.slice(oscBefore),
+        ...ctxDelay.bufferSources.slice(bufBefore),
+      ].map((s) => requireDefined(s.startTime, 'start'));
+      expect(Math.min(...starts)).toBeCloseTo(5.0, 6);
+      audioDelay.stopAllSfx();
+    }
+
+    const oscBeforeHuge = ctxDelay.oscillators.length;
+    expect(audioDelay.playLandmarkRitualSfx({ kind: 'sanctuary_meditate', delaySec: 9.5 })).toBe(
+      true,
+    );
+    const hugeStarts = ctxDelay.oscillators
+      .slice(oscBeforeHuge)
+      .map((o) => requireDefined(o.startTime, 'start'));
+    expect(Math.min(...hugeStarts)).toBeCloseTo(7.0, 6); // 5.0 + clamped 2.0
+    audioDelay.dispose();
+
+    // 2. Calm mode softening + live setReducedStimulus(true) cancellation & throttle stamp pruning
+    const trapKinds: readonly TrapTriggerKind[] = ['spike_plate', 'ember_vent', 'corrode_snare'];
+    const landmarkKinds: readonly LandmarkRitualKind[] = [
+      'sanctuary_enter',
+      'sanctuary_kindle',
+      'sanctuary_meditate',
+      'vault_enter',
+      'altar_enter',
+      'altar_blood_pact',
+    ];
+    for (const kind of trapKinds) {
+      const ctxNorm = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const normAudio = new NightcodexAudio({
+        createContext: () => ctxNorm.asAudioContext(),
+        reducedStimulus: false,
+      });
+      normAudio.unlock();
+      const gStart = ctxNorm.gains.length;
+      expect(normAudio.playTrapTriggerSfx({ kind })).toBe(true);
+      const normPeak = Math.max(
+        ...ctxNorm.gains.slice(gStart).map((g) => g.gain.maxWrittenValue()),
+      );
+      normAudio.dispose();
+
+      const ctxCalm = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const calmAudio = new NightcodexAudio({
+        createContext: () => ctxCalm.asAudioContext(),
+        reducedStimulus: true,
+      });
+      calmAudio.unlock();
+      const cStart = ctxCalm.gains.length;
+      expect(calmAudio.playTrapTriggerSfx({ kind })).toBe(true);
+      const calmPeak = Math.max(
+        ...ctxCalm.gains.slice(cStart).map((g) => g.gain.maxWrittenValue()),
+      );
+      expect(calmPeak, `calm trap ${kind}`).toBeLessThan(normPeak);
+      calmAudio.dispose();
+    }
+    for (const kind of landmarkKinds) {
+      const ctxNorm = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const normAudio = new NightcodexAudio({
+        createContext: () => ctxNorm.asAudioContext(),
+        reducedStimulus: false,
+      });
+      normAudio.unlock();
+      const gStart = ctxNorm.gains.length;
+      expect(normAudio.playLandmarkRitualSfx({ kind })).toBe(true);
+      const normPeak = Math.max(
+        ...ctxNorm.gains.slice(gStart).map((g) => g.gain.maxWrittenValue()),
+      );
+      normAudio.dispose();
+
+      const ctxCalm = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const calmAudio = new NightcodexAudio({
+        createContext: () => ctxCalm.asAudioContext(),
+        reducedStimulus: true,
+      });
+      calmAudio.unlock();
+      const cStart = ctxCalm.gains.length;
+      expect(calmAudio.playLandmarkRitualSfx({ kind })).toBe(true);
+      const calmPeak = Math.max(
+        ...ctxCalm.gains.slice(cStart).map((g) => g.gain.maxWrittenValue()),
+      );
+      expect(calmPeak, `calm landmark ${kind}`).toBeLessThan(normPeak);
+      calmAudio.dispose();
+    }
+    const evadeElements: readonly (ElementId | undefined)[] = [
+      undefined,
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+    ];
+    for (const element of evadeElements) {
+      const label = element ?? 'neutral';
+      const ctxNorm = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const normAudio = new NightcodexAudio({
+        createContext: () => ctxNorm.asAudioContext(),
+        reducedStimulus: false,
+      });
+      normAudio.unlock();
+      const gStart = ctxNorm.gains.length;
+      expect(
+        normAudio.playEvadeWhooshSfx(element !== undefined ? { element } : undefined),
+      ).toBe(true);
+      const normPeak = Math.max(
+        ...ctxNorm.gains.slice(gStart).map((g) => g.gain.maxWrittenValue()),
+      );
+      normAudio.dispose();
+
+      const ctxCalm = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const calmAudio = new NightcodexAudio({
+        createContext: () => ctxCalm.asAudioContext(),
+        reducedStimulus: true,
+      });
+      calmAudio.unlock();
+      const cStart = ctxCalm.gains.length;
+      expect(
+        calmAudio.playEvadeWhooshSfx(element !== undefined ? { element } : undefined),
+      ).toBe(true);
+      const calmPeak = Math.max(
+        ...ctxCalm.gains.slice(cStart).map((g) => g.gain.maxWrittenValue()),
+      );
+      expect(calmPeak, `calm evade ${label}`).toBeLessThan(normPeak);
+      calmAudio.dispose();
+    }
+
+    const ctxCancel = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audioCancel = new NightcodexAudio({
+      createContext: () => ctxCancel.asAudioContext(),
+      reducedStimulus: false,
+    });
+    expect(audioCancel.unlock()).toBe(true);
+    expect(audioCancel.playTrapTriggerSfx({ kind: 'spike_plate', delaySec: 0.4 })).toBe(true);
+    expect(audioCancel.playEvadeWhooshSfx({ element: 'fire', delaySec: 0.4 })).toBe(true);
+    expect(audioCancel.playLandmarkRitualSfx({ kind: 'altar_blood_pact', delaySec: 0.4 })).toBe(
+      true,
+    );
+
+    audioCancel.setReducedStimulus(true);
+    expect(ctxCancel.liveNodes.size).toBe(4);
+    expect(ctxCancel.runningSources.size).toBe(0);
+    // Future throttle stamps were pruned -> immediate calm replay succeeds at t=2.38
+    ctxCancel.currentTime = 2.38;
+    expect(audioCancel.playTrapTriggerSfx({ kind: 'spike_plate' })).toBe(true);
+    expect(audioCancel.playEvadeWhooshSfx({ element: 'fire' })).toBe(true);
+    expect(audioCancel.playLandmarkRitualSfx({ kind: 'altar_blood_pact' })).toBe(true);
+    audioCancel.dispose();
+
+    // 3. Mid-voice fault rollback: zero leaked nodes, zero throttle pollution
+    const ctxFault = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+    const audioFault = new NightcodexAudio({ createContext: () => ctxFault.asAudioContext() });
+    expect(audioFault.unlock()).toBe(true);
+    ctxFault.failOscillatorAfter = 1;
+    expect(audioFault.playTrapTriggerSfx({ kind: 'spike_plate' })).toBe(false);
+    expect(ctxFault.liveNodes.size).toBe(4);
+    expect(audioFault.playTrapTriggerSfx({ kind: 'spike_plate' })).toBe(true);
+    audioFault.dispose();
+
+    // 4. CRITICAL LOCK CHECK: mapBattleEventToSfx('miss') === null & playBattleEvent(miss) === false (0 nodes)
+    const ctxLock = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const audioLock = new NightcodexAudio({ createContext: () => ctxLock.asAudioContext() });
+    expect(audioLock.unlock()).toBe(true);
+    const missEv = {
+      id: 'lock_miss_ev',
+      kind: 'miss' as const,
+      sourceId: 'a0',
+      targetId: 'f0',
+      value: null,
+      effectiveness: null,
+      label: '未命中',
+    };
+    expect(mapBattleEventToSfx(missEv)).toBeNull();
+    const nodesBeforeMiss = ctxLock.allNodes.length;
+    expect(audioLock.playBattleEvent(missEv, 'fire', 0.2)).toBe(false);
+    expect(ctxLock.allNodes.length).toBe(nodesBeforeMiss);
+    // Dedicated playEvadeWhooshSfx still succeeds cleanly
+    expect(audioLock.playEvadeWhooshSfx({ element: 'fire', delaySec: 0.2 })).toBe(true);
+    expect(ctxLock.allNodes.length).toBeGreaterThan(nodesBeforeMiss);
+    audioLock.dispose();
+  });
+
+  // ===========================================================================
+  // R16 #1 — Cross-Cue Stagger & combatLimiter Coordination for Feature C Voices
+  // ===========================================================================
+
+  interface FeatureCCapturedCall {
+    readonly played: boolean;
+    readonly nodes: readonly MockAudioNode[];
+    readonly gains: readonly MockGainNode[];
+    readonly filters: readonly MockBiquadFilterNode[];
+    readonly sources: readonly MockScheduledSource[];
+    readonly earliestStart: number | null;
+    readonly wrapperGainToSfx: MockGainNode | null;
+    readonly peakIntoSfx: number;
+  }
+
+  function collectFeatureCSourceGainChains(
+    source: MockScheduledSource,
+    target: MockAudioNode,
+  ): readonly (readonly MockGainNode[])[] {
+    const chains: MockGainNode[][] = [];
+    const walk = (node: MockAudioNode, gains: MockGainNode[], visited: Set<MockAudioNode>): void => {
+      if (node === target) {
+        chains.push([...gains]);
+        return;
+      }
+      if (visited.has(node)) {
+        return;
+      }
+      visited.add(node);
+      const nextGains = node instanceof MockGainNode ? [...gains, node] : gains;
+      for (const next of node.connectionHistory) {
+        if (next instanceof MockAudioNode) {
+          walk(next, nextGains, visited);
+        }
+      }
+      visited.delete(node);
+    };
+    walk(source, [], new Set<MockAudioNode>());
+    return chains;
+  }
+
+  function measureFeatureCPeakIntoSfx(
+    sources: readonly MockScheduledSource[],
+    sfxGain: MockGainNode,
+  ): number {
+    if (sources.length === 0) {
+      return 0;
+    }
+    interface Branch {
+      readonly start: number;
+      readonly end: number;
+      readonly gains: readonly MockGainNode[];
+    }
+    const branches: Branch[] = [];
+    const times = new Set<number>();
+    let minStart = Number.POSITIVE_INFINITY;
+    let maxEnd = 0;
+
+    for (const src of sources) {
+      const start = src.startTime ?? 0;
+      const end =
+        src instanceof MockAudioBufferSourceNode
+          ? start + (src.startDuration ?? 0)
+          : (src.stopTime ?? start);
+      if (end <= start) {
+        continue;
+      }
+      minStart = Math.min(minStart, start);
+      maxEnd = Math.max(maxEnd, end);
+      for (const gains of collectFeatureCSourceGainChains(src, sfxGain)) {
+        branches.push({ start, end, gains });
+        times.add(start);
+        for (const g of gains) {
+          for (const ev of g.gain.events) {
+            times.add(ev.time);
+          }
+        }
+      }
+    }
+    if (branches.length === 0 || !Number.isFinite(minStart)) {
+      return 0;
+    }
+    for (let t = minStart; t <= maxEnd + 1e-9; t += 0.002) {
+      times.add(t);
+    }
+    let peak = 0;
+    for (const t of times) {
+      let sum = 0;
+      for (const b of branches) {
+        if (t < b.start - 1e-9 || t > b.end + 1e-9) {
+          continue;
+        }
+        let branchGain = 1.0;
+        for (const g of b.gains) {
+          branchGain *= g.gain.evaluateAt(t);
+        }
+        sum += branchGain;
+      }
+      if (sum > peak) {
+        peak = sum;
+      }
+    }
+    return peak;
+  }
+
+  function captureFeatureCCall(ctx: MockAudioContext, invoke: () => boolean): FeatureCCapturedCall {
+    const { sfxGain } = ctx.getBusNodes();
+    const baseNodes = ctx.allNodes.length;
+    const baseGains = ctx.gains.length;
+    const baseFilters = ctx.biquadFilters.length;
+    const baseOscs = ctx.oscillators.length;
+    const baseBufs = ctx.bufferSources.length;
+
+    const played = invoke();
+
+    const nodes = ctx.allNodes.slice(baseNodes);
+    const gains = ctx.gains.slice(baseGains);
+    const filters = ctx.biquadFilters.slice(baseFilters);
+    const sources: MockScheduledSource[] = [
+      ...ctx.oscillators.slice(baseOscs),
+      ...ctx.bufferSources.slice(baseBufs),
+    ];
+    const earliestStart =
+      sources.length > 0
+        ? Math.min(...sources.map((s) => requireDefined(s.startTime, 'source startTime')))
+        : null;
+    const wrapperGainToSfx =
+      gains.find((g) => g.connectionHistory.includes(sfxGain)) ?? null;
+    const peakIntoSfx = measureFeatureCPeakIntoSfx(sources, sfxGain);
+
+    return {
+      played,
+      nodes,
+      gains,
+      filters,
+      sources,
+      earliestStart,
+      wrapperGainToSfx,
+      peakIntoSfx,
+    };
+  }
+
+  function measureSoloFeatureCPeak(
+    invoke: (audio: NightcodexAudio) => boolean,
+    options?: { readonly initialTimeSec?: number; readonly expectNoWrapperGain?: boolean },
+  ): number {
+    const initialTimeSec = options?.initialTimeSec ?? 4.0;
+    const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec });
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const solo = captureFeatureCCall(ctx, () => invoke(audio));
+    expect(solo.played).toBe(true);
+    expect(solo.earliestStart).toBeCloseTo(initialTimeSec, 6);
+    if (options?.expectNoWrapperGain ?? true) {
+      expect(solo.wrapperGainToSfx).toBeNull();
+    }
+    expect(solo.peakIntoSfx).toBeGreaterThan(0);
+    audio.dispose();
+    return solo.peakIntoSfx;
+  }
+
+  function finishFeatureCSources(calls: readonly FeatureCCapturedCall[]): void {
+    for (const call of calls) {
+      for (const src of call.sources) {
+        src.triggerEnded();
+      }
+    }
+  }
+
+  it('preserves uncontended unity gain, 0ms stagger, direct sfxGain routing (0 wrapper GainNode), and 0 ambience ducking for playTrapTriggerSfx, playEvadeWhooshSfx, and playLandmarkRitualSfx', () => {
+    for (const tc of FEATURE_C_EVENT_CASES) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { sfxGain, ambienceGain } = ctx.getBusNodes();
+      const duckEventsBefore = ambienceGain.gain.events.length;
+
+      const call = captureFeatureCCall(ctx, () => tc.invoke(audio, 0.12));
+      expect(call.played, tc.label).toBe(true);
+      expect(call.earliestStart, tc.label).toBeCloseTo(4.12, 6);
+      expect(call.wrapperGainToSfx, tc.label).toBeNull();
+      expect(
+        call.filters.some((f) => f.connectionHistory.includes(sfxGain)),
+        tc.label,
+      ).toBe(true);
+      expect(call.peakIntoSfx, tc.label).toBeGreaterThan(0);
+      expect(ambienceGain.gain.events.length, tc.label).toBe(duckEventsBefore);
+
+      finishFeatureCSources([call]);
+      expect(ctx.liveNodes.size, tc.label).toBe(4);
+      expect(ctx.runningSources.size, tc.label).toBe(0);
+      audio.dispose();
+    }
+  });
+
+  it('coordinates same-tick trap combos (hit-light + spike_plate, weakness-add + corrode_snare) with cross-cue micro-stagger, combatLimiter burst attenuation, and cap-2 anti-stacking', () => {
+    const soloSpikePeak = measureSoloFeatureCPeak((a) =>
+      a.playTrapTriggerSfx({ kind: 'spike_plate' }),
+    );
+    const soloSnarePeak = measureSoloFeatureCPeak((a) =>
+      a.playTrapTriggerSfx({ kind: 'corrode_snare' }),
+    );
+    const soloHeavyPeak = measureSoloFeatureCPeak(
+      (a) => a.playCue('hit-heavy', { element: 'metal' }),
+      { expectNoWrapperGain: false },
+    );
+
+    // 1. Live ExploreScene spike_plate combo: hit-light(metal) -> playTrapTriggerSfx(spike_plate)
+    //    must micro-stagger (> 0ms; >= 20ms) and register a combatLimiter accent that attenuates
+    //    any co-occurring combat burst instead of colliding at 0ms unity gain.
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const hit = captureFeatureCCall(ctx, () =>
+        audio.playCue('hit-light', { element: 'metal' }),
+      );
+      const trap = captureFeatureCCall(ctx, () =>
+        audio.playTrapTriggerSfx({ kind: 'spike_plate' }),
+      );
+      const heavy = captureFeatureCCall(ctx, () =>
+        audio.playCue('hit-heavy', { element: 'metal' }),
+      );
+
+      expect(hit.played).toBe(true);
+      expect(trap.played).toBe(true);
+      expect(heavy.played).toBe(true);
+      const tHit = requireDefined(hit.earliestStart, 'spike hit-light start');
+      const tTrap = requireDefined(trap.earliestStart, 'spike trap start');
+      const tHeavy = requireDefined(heavy.earliestStart, 'spike followup heavy start');
+      expect(tHit).toBeCloseTo(4.0, 6);
+      expect(tTrap - tHit).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      expect(tHeavy - tTrap).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      expect(heavy.peakIntoSfx).toBeLessThan(soloHeavyPeak * 0.85);
+
+      finishFeatureCSources([hit, trap, heavy]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+
+    // 2. Live ExploreScene corrode_snare combo: weakness-add(wood) -> playTrapTriggerSfx(corrode_snare)
+    //    micro-staggers in both orders and coordinates through combatLimiter.
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const weak = captureFeatureCCall(ctx, () =>
+        audio.playCue('weakness-add', { element: 'wood' }),
+      );
+      const trap = captureFeatureCCall(ctx, () =>
+        audio.playTrapTriggerSfx({ kind: 'corrode_snare' }),
+      );
+      const heavy = captureFeatureCCall(ctx, () =>
+        audio.playCue('hit-heavy', { element: 'metal' }),
+      );
+
+      expect(weak.played).toBe(true);
+      expect(trap.played).toBe(true);
+      expect(heavy.played).toBe(true);
+      const tWeak = requireDefined(weak.earliestStart, 'snare weakness-add start');
+      const tTrap = requireDefined(trap.earliestStart, 'snare trap start');
+      const tHeavy = requireDefined(heavy.earliestStart, 'snare followup heavy start');
+      expect(tWeak).toBeCloseTo(4.0, 6);
+      expect(tTrap - tWeak).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      expect(tHeavy - tTrap).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      expect(heavy.peakIntoSfx).toBeLessThan(soloHeavyPeak * 0.85);
+
+      finishFeatureCSources([weak, trap, heavy]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+
+      // Reverse order: playTrapTriggerSfx(corrode_snare) -> weakness-add(wood)
+      const ctxRev = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.5 });
+      const audioRev = new NightcodexAudio({ createContext: () => ctxRev.asAudioContext() });
+      expect(audioRev.unlock()).toBe(true);
+      const trapRev = captureFeatureCCall(ctxRev, () =>
+        audioRev.playTrapTriggerSfx({ kind: 'corrode_snare' }),
+      );
+      const weakRev = captureFeatureCCall(ctxRev, () =>
+        audioRev.playCue('weakness-add', { element: 'wood' }),
+      );
+      expect(trapRev.played).toBe(true);
+      expect(weakRev.played).toBe(true);
+      const tTrapRev = requireDefined(trapRev.earliestStart, 'reverse snare trap start');
+      const tWeakRev = requireDefined(weakRev.earliestStart, 'reverse snare weakness-add start');
+      expect(tTrapRev).toBeCloseTo(4.5, 6);
+      expect(tWeakRev - tTrapRev).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      finishFeatureCSources([trapRev, weakRev]);
+      expect(ctxRev.liveNodes.size).toBe(4);
+      expect(ctxRev.runningSources.size).toBe(0);
+      audioRev.dispose();
+    }
+
+    // 3. Burst-contended spike_plate & corrode_snare (preceded by combat accent) both micro-stagger
+    //    AND attenuate directly through tracked wrapper GainNode (< 1.0) with leak-free cleanup.
+    for (const tc of [
+      {
+        label: 'spike_plate',
+        cue: (a: NightcodexAudio) => a.playCue('hit-light', { element: 'metal' }),
+        trap: (a: NightcodexAudio) => a.playTrapTriggerSfx({ kind: 'spike_plate' }),
+        soloPeak: soloSpikePeak,
+      },
+      {
+        label: 'corrode_snare',
+        cue: (a: NightcodexAudio) => a.playCue('weakness-add', { element: 'wood' }),
+        trap: (a: NightcodexAudio) => a.playTrapTriggerSfx({ kind: 'corrode_snare' }),
+        soloPeak: soloSnarePeak,
+      },
+    ]) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const accent = captureFeatureCCall(ctx, () =>
+        audio.playElementalCombatSfx({ element: 'metal', tier: 'heavy', relation: 'neutral' }),
+      );
+      const pairedCue = captureFeatureCCall(ctx, () => tc.cue(audio));
+      const trap = captureFeatureCCall(ctx, () => tc.trap(audio));
+
+      expect(accent.played, tc.label).toBe(true);
+      expect(pairedCue.played, tc.label).toBe(true);
+      expect(trap.played, tc.label).toBe(true);
+      const tCue = requireDefined(pairedCue.earliestStart, `${tc.label} cue start`);
+      const tTrap = requireDefined(trap.earliestStart, `${tc.label} trap start`);
+      expect(tTrap - tCue, tc.label).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      const wrapper = requireDefined(trap.wrapperGainToSfx, `${tc.label} wrapper GainNode`);
+      expect(wrapper.gain.evaluateAt(tTrap), tc.label).toBeGreaterThan(0.25);
+      expect(wrapper.gain.evaluateAt(tTrap), tc.label).toBeLessThan(0.75);
+      expect(trap.peakIntoSfx, tc.label).toBeLessThan(tc.soloPeak * 0.75);
+
+      finishFeatureCSources([accent, pairedCue, trap]);
+      expect(wrapper.disconnectCount, tc.label).toBeGreaterThanOrEqual(1);
+      expect(ctx.liveNodes.size, tc.label).toBe(4);
+      expect(ctx.runningSources.size, tc.label).toBe(0);
+      audio.dispose();
+    }
+
+    // 4. Same-key cap-2 (0.28s window): 2nd trap at +70ms attenuates <= 0.62 via wrapper GainNode;
+    //    3rd trap at +140ms is rejected with 0 nodes.
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 6.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const c1 = captureFeatureCCall(ctx, () => audio.playTrapTriggerSfx({ kind: 'spike_plate' }));
+      ctx.advanceTime(0.07);
+      const c2 = captureFeatureCCall(ctx, () => audio.playTrapTriggerSfx({ kind: 'spike_plate' }));
+      ctx.advanceTime(0.07);
+      const c3 = captureFeatureCCall(ctx, () => audio.playTrapTriggerSfx({ kind: 'spike_plate' }));
+
+      expect([c1.played, c2.played, c3.played]).toEqual([true, true, false]);
+      expect(c1.wrapperGainToSfx).toBeNull();
+      const w2 = requireDefined(c2.wrapperGainToSfx, 'trap 2nd wrapper GainNode');
+      expect(w2.gain.evaluateAt(requireDefined(c2.earliestStart, 'c2 start'))).toBeLessThanOrEqual(
+        0.62 + 1e-6,
+      );
+      expect(c2.peakIntoSfx).toBeLessThan(c1.peakIntoSfx * 0.7);
+      expect(c3.nodes).toHaveLength(0);
+
+      finishFeatureCSources([c1, c2]);
+      expect(w2.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+  });
+
+  it('coordinates same-tick playLandmarkRitualSfx(altar_blood_pact) <-> unlock-chime in both orders with cross-cue stagger, combatLimiter attenuation, and cap-2 enforcement', () => {
+    const soloPactPeak = measureSoloFeatureCPeak((a) =>
+      a.playLandmarkRitualSfx({ kind: 'altar_blood_pact' }),
+    );
+    const soloChimePeak = measureSoloFeatureCPeak((a) => a.playCue('unlock-chime'), {
+      expectNoWrapperGain: false,
+    });
+
+    // Forward order (ExploreScene altar_resolved): altar_blood_pact -> unlock-chime
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const pact = captureFeatureCCall(ctx, () =>
+        audio.playLandmarkRitualSfx({ kind: 'altar_blood_pact' }),
+      );
+      const chime = captureFeatureCCall(ctx, () => audio.playCue('unlock-chime'));
+
+      expect(pact.played).toBe(true);
+      expect(chime.played).toBe(true);
+      const tPact = requireDefined(pact.earliestStart, 'forward pact start');
+      const tChime = requireDefined(chime.earliestStart, 'forward chime start');
+      expect(tPact).toBeCloseTo(4.0, 6);
+      expect(pact.wrapperGainToSfx).toBeNull();
+      expect(tChime - tPact).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      expect(chime.peakIntoSfx).toBeLessThan(soloChimePeak * 0.85);
+
+      finishFeatureCSources([pact, chime]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+
+    // Reverse order: unlock-chime -> altar_blood_pact
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const chime = captureFeatureCCall(ctx, () => audio.playCue('unlock-chime'));
+      const pact = captureFeatureCCall(ctx, () =>
+        audio.playLandmarkRitualSfx({ kind: 'altar_blood_pact' }),
+      );
+
+      expect(chime.played).toBe(true);
+      expect(pact.played).toBe(true);
+      const tChime = requireDefined(chime.earliestStart, 'reverse chime start');
+      const tPact = requireDefined(pact.earliestStart, 'reverse pact start');
+      expect(tChime).toBeCloseTo(4.0, 6);
+      expect(tPact - tChime).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      const pactWrapper = requireDefined(pact.wrapperGainToSfx, 'reverse pact wrapper GainNode');
+      expect(pactWrapper.gain.evaluateAt(tPact)).toBeGreaterThan(0.25);
+      expect(pactWrapper.gain.evaluateAt(tPact)).toBeLessThan(0.75);
+      expect(pact.peakIntoSfx).toBeLessThan(soloPactPeak * 0.75);
+
+      finishFeatureCSources([chime, pact]);
+      expect(pactWrapper.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+
+    // Cap-2 (0.22s window) on rapid landmark rituals spaced 70ms apart (past 65ms throttle)
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const r1 = captureFeatureCCall(ctx, () =>
+        audio.playLandmarkRitualSfx({ kind: 'sanctuary_enter' }),
+      );
+      ctx.advanceTime(0.07);
+      const r2 = captureFeatureCCall(ctx, () =>
+        audio.playLandmarkRitualSfx({ kind: 'sanctuary_kindle' }),
+      );
+      ctx.advanceTime(0.07);
+      const r3 = captureFeatureCCall(ctx, () =>
+        audio.playLandmarkRitualSfx({ kind: 'sanctuary_meditate' }),
+      );
+
+      expect([r1.played, r2.played, r3.played]).toEqual([true, true, false]);
+      expect(r1.wrapperGainToSfx).toBeNull();
+      const w2 = requireDefined(r2.wrapperGainToSfx, 'landmark 2nd wrapper GainNode');
+      expect(w2.gain.evaluateAt(requireDefined(r2.earliestStart, 'r2 start'))).toBeLessThan(0.75);
+      expect(r3.nodes).toHaveLength(0);
+
+      finishFeatureCSources([r1, r2]);
+      expect(w2.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+  });
+
+  it('coordinates same-tick playElementalCombatSfx <-> playEvadeWhooshSfx in both orders with cross-cue stagger, combatLimiter attenuation, and cap-3 anti-stacking', () => {
+    const soloEvadePeak = measureSoloFeatureCPeak((a) =>
+      a.playEvadeWhooshSfx({ element: 'fire' }),
+    );
+    const soloElemPeak = measureSoloFeatureCPeak(
+      (a) =>
+        a.playElementalCombatSfx({
+          element: 'fire',
+          tier: 'heavy',
+          relation: 'neutral',
+        }),
+      { expectNoWrapperGain: false },
+    );
+
+    // Forward order (AoE hit + evade miss on same beat): playElementalCombatSfx -> playEvadeWhooshSfx
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = ctx.getBusNodes();
+      const duckEventsBefore = ambienceGain.gain.events.length;
+
+      const elem = captureFeatureCCall(ctx, () =>
+        audio.playElementalCombatSfx({
+          element: 'fire',
+          tier: 'heavy',
+          relation: 'neutral',
+        }),
+      );
+      const evade = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'fire' }));
+
+      expect(elem.played).toBe(true);
+      expect(evade.played).toBe(true);
+      const tElem = requireDefined(elem.earliestStart, 'forward elem start');
+      const tEvade = requireDefined(evade.earliestStart, 'forward evade start');
+      expect(tElem).toBeCloseTo(4.0, 6);
+      expect(tEvade - tElem).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+      const evadeWrapper = requireDefined(evade.wrapperGainToSfx, 'forward evade wrapper GainNode');
+      expect(evadeWrapper.gain.evaluateAt(tEvade)).toBeGreaterThan(0.25);
+      expect(evadeWrapper.gain.evaluateAt(tEvade)).toBeLessThan(0.75);
+      expect(evade.peakIntoSfx).toBeLessThan(soloEvadePeak * 0.75);
+      expect(ambienceGain.gain.events.length).toBe(duckEventsBefore);
+
+      finishFeatureCSources([elem, evade]);
+      expect(evadeWrapper.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+
+    // Reverse order: playEvadeWhooshSfx -> playElementalCombatSfx
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const evade = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'fire' }));
+      const elem = captureFeatureCCall(ctx, () =>
+        audio.playElementalCombatSfx({
+          element: 'fire',
+          tier: 'heavy',
+          relation: 'neutral',
+        }),
+      );
+
+      expect(evade.played).toBe(true);
+      expect(elem.played).toBe(true);
+      const tEvade = requireDefined(evade.earliestStart, 'reverse evade start');
+      const tElem = requireDefined(elem.earliestStart, 'reverse elem start');
+      expect(tEvade).toBeCloseTo(4.0, 6);
+      expect(evade.wrapperGainToSfx).toBeNull();
+      expect(tElem - tEvade).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      expect(elem.peakIntoSfx).toBeLessThan(soloElemPeak * 0.85);
+
+      finishFeatureCSources([evade, elem]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+
+    // Cap-3 (0.14s window) on rapid evade-whoosh calls spaced 46ms apart (past 45ms throttle):
+    // 1st unity, 2nd & 3rd attenuated via wrapper GainNode, 4th rejected with 0 nodes.
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const e1 = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'metal' }));
+      ctx.advanceTime(0.046);
+      const e2 = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'wood' }));
+      ctx.advanceTime(0.046);
+      const e3 = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'water' }));
+      ctx.advanceTime(0.046); // +138ms < 140ms capWindowSec -> 4th must be capped!
+      const e4 = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'fire' }));
+
+      expect([e1.played, e2.played, e3.played, e4.played]).toEqual([true, true, true, false]);
+      expect(e1.wrapperGainToSfx).toBeNull();
+      const w2 = requireDefined(e2.wrapperGainToSfx, 'evade 2nd wrapper GainNode');
+      const w3 = requireDefined(e3.wrapperGainToSfx, 'evade 3rd wrapper GainNode');
+      expect(w2.gain.evaluateAt(requireDefined(e2.earliestStart, 'e2 start'))).toBeLessThan(0.75);
+      expect(w3.gain.evaluateAt(requireDefined(e3.earliestStart, 'e3 start'))).toBeLessThan(
+        w2.gain.evaluateAt(requireDefined(e2.earliestStart, 'e2 start')),
+      );
+      expect(e4.nodes).toHaveLength(0);
+
+      finishFeatureCSources([e1, e2, e3]);
+      expect(w2.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(w3.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+  });
+
+  // =========================================================================
+  // R100-Play-1 + 2F Stele Brazier: playLoreVaultChimeSfx, playBossSummonSfx,
+  // playSteleBrazierIgniteSfx & live fled (unit-swap + evade-whoosh) coordination
+  // =========================================================================
+
+  it('R100-Play-1: playLoreVaultChimeSfx gates mute/lock/dispose, throttles 65ms, softens in calm mode, caps at 2, and coordinates cleanly with unlock-chime without leaks', () => {
+    // 1. Solo uncontended unity routing + calm attenuation + clean disposal
+    let normPeak = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+      expect(audio.unlock()).toBe(true);
+
+      const solo = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(solo.played).toBe(true);
+      expect(solo.wrapperGainToSfx).toBeNull();
+      expect(requireDefined(solo.earliestStart, 'lore solo start')).toBeCloseTo(2.0, 6);
+      normPeak = solo.peakIntoSfx;
+      expect(normPeak).toBeGreaterThan(0.05);
+      expect(normPeak).toBeLessThan(0.28);
+
+      // 65ms throttle: 40ms rejected with 0 nodes, 70ms admitted
+      ctx.advanceTime(0.04);
+      const throttled = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(throttled.played).toBe(false);
+      expect(throttled.nodes).toHaveLength(0);
+
+      ctx.advanceTime(0.03); // total 70ms >= 65ms
+      const second = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(second.played).toBe(true);
+
+      // Cap-2 (0.22s window): 3rd call at +140ms rejected with 0 nodes
+      ctx.advanceTime(0.07);
+      const third = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(third.played).toBe(false);
+      expect(third.nodes).toHaveLength(0);
+
+      finishFeatureCSources([solo, second]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+
+      // Mute / background-suspended / disposed gates
+      ctx.advanceTime(0.5);
+      audio.setMuted(true);
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+      audio.setMuted(false);
+      audio.setBackgroundSuspended(true);
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+      audio.setBackgroundSuspended(false);
+      audio.dispose();
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+    }
+
+    // 2. Calm mode (reducedStimulus: true) visibly softens peak
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      audio.setReducedStimulus(true);
+
+      const calm = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(calm.played).toBe(true);
+      expect(calm.peakIntoSfx).toBeLessThan(normPeak * 0.85);
+      finishFeatureCSources([calm]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // 3. Cross-cue coordination: live lore_vault with relic (unlock-chime -> playLoreVaultChimeSfx)
+    //    micro-staggers >= 20ms cleanly and leaves 0 leaked nodes
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const chime = captureFeatureCCall(ctx, () => audio.playCue('unlock-chime'));
+      const lore = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(chime.played).toBe(true);
+      expect(lore.played).toBe(true);
+      const tChime = requireDefined(chime.earliestStart, 'lore combo unlock-chime start');
+      const tLore = requireDefined(lore.earliestStart, 'lore combo chime start');
+      expect(tChime).toBeCloseTo(4.0, 6);
+      expect(tLore - tChime).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+      finishFeatureCSources([chime, lore]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+  });
+
+  it('R100-Play-1: playBossSummonSfx supports all 5 elements + delaySec, throttles 60ms, softens in calm mode, caps at 2, and cross-cue staggers with unit-swap in both orders', () => {
+    let normPeak = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.playBossSummonSfx({ element: 'wood' })).toBe(false);
+      expect(audio.unlock()).toBe(true);
+
+      const solo = captureFeatureCCall(ctx, () =>
+        audio.playBossSummonSfx({ element: 'wood', delaySec: 0.2 }),
+      );
+      expect(solo.played).toBe(true);
+      expect(solo.wrapperGainToSfx).toBeNull();
+      expect(requireDefined(solo.earliestStart, 'boss summon delayed start')).toBeCloseTo(2.2, 6);
+      normPeak = solo.peakIntoSfx;
+      expect(normPeak).toBeGreaterThan(0.05);
+      expect(normPeak).toBeLessThan(0.32);
+      finishFeatureCSources([solo]);
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // All 5 elements spaced cleanly + invalid delaySec clamping
+      ctx.advanceTime(0.6);
+      for (const el of ['metal', 'wood', 'water', 'fire', 'earth'] as const) {
+        const call = captureFeatureCCall(ctx, () =>
+          audio.playBossSummonSfx({ element: el, delaySec: Number.NaN }),
+        );
+        expect(call.played, `element ${el}`).toBe(true);
+        finishFeatureCSources([call]);
+        ctx.advanceTime(0.3);
+      }
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // 60ms throttle + cap-2 (0.22s)
+      const s1 = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'water' }));
+      ctx.advanceTime(0.04);
+      const sThrot = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'water' }));
+      ctx.advanceTime(0.025); // +65ms >= 60ms
+      const s2 = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'fire' }));
+      ctx.advanceTime(0.065); // +130ms < 220ms cap-2
+      const s3 = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'earth' }));
+      expect([s1.played, sThrot.played, s2.played, s3.played]).toEqual([true, false, true, false]);
+      expect(sThrot.nodes).toHaveLength(0);
+      expect(s3.nodes).toHaveLength(0);
+      finishFeatureCSources([s1, s2]);
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // Delayed playBossSummonSfx cancelled cleanly by live setReducedStimulus(true) with 0 leaked nodes
+      ctx.advanceTime(0.5);
+      const delayedSummon = captureFeatureCCall(ctx, () =>
+        audio.playBossSummonSfx({ element: 'fire', delaySec: 0.4 }),
+      );
+      expect(delayedSummon.played).toBe(true);
+      expect(ctx.runningSources.size).toBeGreaterThan(0);
+      audio.setReducedStimulus(true);
+      expect(ctx.runningSources.size).toBe(0);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Calm softening
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      audio.setReducedStimulus(true);
+
+      const calm = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood' }));
+      expect(calm.played).toBe(true);
+      expect(calm.peakIntoSfx).toBeLessThan(normPeak * 0.85);
+      finishFeatureCSources([calm]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Cross-cue coordination in BOTH orders:
+    // Forward (normal boss_summoned): unit-swap -> playBossSummonSfx
+    // Reverse (live full->calm reschedule): playBossSummonSfx -> unit-swap
+    for (const reverse of [false, true]) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const first = reverse
+        ? captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood', delaySec: 0.2 }))
+        : captureFeatureCCall(ctx, () => audio.playCue('unit-swap', { element: 'wood', delaySec: 0.2 }));
+      const second = reverse
+        ? captureFeatureCCall(ctx, () => audio.playCue('unit-swap', { element: 'wood', delaySec: 0.2 }))
+        : captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood', delaySec: 0.2 }));
+
+      expect(first.played).toBe(true);
+      expect(second.played).toBe(true);
+      const tFirst = requireDefined(first.earliestStart, `boss_summoned first (reverse=${reverse})`);
+      const tSecond = requireDefined(second.earliestStart, `boss_summoned second (reverse=${reverse})`);
+      expect(tFirst).toBeCloseTo(4.2, 6);
+      expect(tSecond - tFirst).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+      finishFeatureCSources([first, second]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+  });
+
+  it('2F Stele Brazier & live fled combo: playSteleBrazierIgniteSfx distinguishes quiet vs alerted, softens in calm mode, throttles 65ms, caps at 2, and unit-swap + evade-whoosh micro-stagger cleanly', () => {
+    let quietPeak = 0;
+    let alertedPeak = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.playSteleBrazierIgniteSfx({ alertedEnemies: false })).toBe(false);
+      expect(audio.unlock()).toBe(true);
+
+      const quiet = captureFeatureCCall(ctx, () =>
+        audio.playSteleBrazierIgniteSfx({ alertedEnemies: false }),
+      );
+      expect(quiet.played).toBe(true);
+      expect(quiet.wrapperGainToSfx).toBeNull();
+      quietPeak = quiet.peakIntoSfx;
+      finishFeatureCSources([quiet]);
+
+      ctx.advanceTime(0.4);
+      const alerted = captureFeatureCCall(ctx, () =>
+        audio.playSteleBrazierIgniteSfx({ alertedEnemies: true }),
+      );
+      expect(alerted.played).toBe(true);
+      expect(alerted.wrapperGainToSfx).toBeNull();
+      alertedPeak = alerted.peakIntoSfx;
+      // Alerted adds A2 + E4 + E5 patrol-tension partials -> strictly more oscillators than quiet
+      expect(alerted.sources.length).toBeGreaterThan(quiet.sources.length);
+      finishFeatureCSources([alerted]);
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // 65ms throttle + cap-2 (0.22s)
+      ctx.advanceTime(0.4);
+      const b1 = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: false }));
+      ctx.advanceTime(0.04);
+      const bThrot = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: true }));
+      ctx.advanceTime(0.03); // +70ms >= 65ms
+      const b2 = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: true }));
+      ctx.advanceTime(0.07); // +140ms < 220ms cap-2
+      const b3 = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: false }));
+      expect([b1.played, bThrot.played, b2.played, b3.played]).toEqual([true, false, true, false]);
+      expect(bThrot.nodes).toHaveLength(0);
+      expect(b3.nodes).toHaveLength(0);
+      finishFeatureCSources([b1, b2]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Calm softening for both quiet and alerted
+    for (const tc of [
+      { alertedEnemies: false, normPeak: quietPeak },
+      { alertedEnemies: true, normPeak: alertedPeak },
+    ]) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      audio.setReducedStimulus(true);
+
+      const calm = captureFeatureCCall(ctx, () =>
+        audio.playSteleBrazierIgniteSfx({ alertedEnemies: tc.alertedEnemies }),
+      );
+      expect(calm.played).toBe(true);
+      expect(calm.peakIntoSfx).toBeLessThan(tc.normPeak * 0.85);
+      finishFeatureCSources([calm]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Live fled combo: unit-swap(focus) -> playEvadeWhooshSfx({ element: 'wood' }) micro-staggers cleanly
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const swap = captureFeatureCCall(ctx, () => audio.playCue('unit-swap', { variant: 'focus' }));
+      const evade = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'wood' }));
+      expect(swap.played).toBe(true);
+      expect(evade.played).toBe(true);
+      const tSwap = requireDefined(swap.earliestStart, 'fled unit-swap start');
+      const tEvade = requireDefined(evade.earliestStart, 'fled evade-whoosh start');
+      expect(tSwap).toBeCloseTo(5.0, 6);
+      expect(tEvade - tSwap).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+      finishFeatureCSources([swap, evade]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
   });
 });

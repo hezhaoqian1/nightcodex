@@ -15,6 +15,7 @@ import type { ShrineOfferView } from './viewModel';
 export interface ShrineOfferModalCallbacks {
   readonly onPick: (index: number) => void;
   readonly onSkip: () => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface ShrineOfferModalController {
@@ -58,19 +59,124 @@ const OFFER_HEADER_COPY: Readonly<Record<ShrineOfferSource, ShrineOfferHeaderCop
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
 interface FocusableLike {
-  focus?: () => void;
+  focus?: (options?: FocusOptions) => void;
   readonly isConnected?: boolean;
 }
 
-function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
+function getActiveElementSafe(): unknown {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  try {
+    return document.activeElement ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
+  return value === document.body || value === document.documentElement;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
   }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+  if (target === root) {
+    return true;
+  }
+  try {
+    if (typeof root.contains === 'function') {
+      return root.contains(target as Node);
+    }
+  } catch {
+    // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+  }
+  try {
+    let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+    let depth = 0;
+    while (cur !== null && cur !== undefined && depth < 64) {
+      if (cur === root) {
+        return true;
+      }
+      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+      depth += 1;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (getActiveElementSafe() === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -105,6 +211,27 @@ function setElementClassFlag(el: HTMLElement, token: string, enabled: boolean): 
   }
 }
 
+function setDatasetValue(el: HTMLElement, key: string, value: string): void {
+  try {
+    const dataset = (el as { readonly dataset?: Record<string, string | undefined> | null })
+      .dataset;
+    if (dataset !== null && dataset !== undefined && typeof dataset === 'object') {
+      dataset[key] = value;
+    }
+  } catch {
+    // Ignore restricted/read-only DOM stubs whose dataset getter/setter throws.
+  }
+}
+
+function getWritableStyle(el: HTMLElement): CSSStyleDeclaration | null {
+  try {
+    const style = (el as { readonly style?: CSSStyleDeclaration | null }).style;
+    return style !== null && style !== undefined && typeof style === 'object' ? style : null;
+  } catch {
+    return null;
+  }
+}
+
 let nextShrineModalTitleId = 1;
 
 export function mountShrineOfferModal(
@@ -120,6 +247,234 @@ export function mountShrineOfferModal(
   const keyToOptionIndex = new Map<number, number>();
   let previouslyFocused: FocusableLike | null = null;
 
+  const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
+    if (typeof window === 'undefined') {
+      return null;
+    }
+    try {
+      const fn = window.getComputedStyle;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return fn.call(window, el as Element) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const isNonElementNode = (node: unknown): boolean => {
+    if (typeof node !== 'object' || node === null) {
+      return true;
+    }
+    if (typeof document !== 'undefined' && node === document) {
+      return true;
+    }
+    try {
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
+    } catch {
+      return false;
+    }
+  };
+
+  const getNextParent = (node: unknown): unknown => {
+    if (typeof node !== 'object' || node === null) {
+      return null;
+    }
+    const candidate = node as {
+      readonly parentElement?: unknown;
+      readonly parentNode?: unknown;
+    };
+    try {
+      const parentEl = candidate.parentElement;
+      if (parentEl !== undefined) {
+        return parentEl;
+      }
+    } catch {
+      // Fall through to parentNode if parentElement getter throws on restricted stubs.
+    }
+    try {
+      return candidate.parentNode ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const readStylePropSafe = (
+    style: unknown,
+    prop: 'display' | 'visibility' | 'zIndex',
+  ): unknown => {
+    if (style === null || style === undefined || typeof style !== 'object') {
+      return undefined;
+    }
+    try {
+      return (style as Record<string, unknown>)[prop];
+    } catch {
+      return undefined;
+    }
+  };
+
+  const isHiddenDisplay = (value: unknown): boolean =>
+    typeof value === 'string' && value.trim().toLowerCase() === 'none';
+
+  const isHiddenVisibility = (value: unknown): boolean => {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized === 'hidden' || normalized === 'collapse';
+  };
+
+  const isElementVisible = (el: unknown): boolean => {
+    if (isNonElementNode(el)) {
+      return false;
+    }
+    try {
+      const start = el as { readonly closest?: (selector: string) => unknown };
+      if (typeof start.closest === 'function' && start.closest('[hidden]') != null) {
+        return false;
+      }
+    } catch {
+      // Fall back to explicit ancestor walk when closest() throws on stub/Proxy nodes.
+    }
+    let cur: unknown = el;
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (isNonElementNode(cur)) {
+        break;
+      }
+      depth += 1;
+      const candidate = cur as {
+        readonly hidden?: unknown;
+        readonly getAttribute?: (name: string) => unknown;
+        readonly style?: unknown;
+      };
+      try {
+        if (candidate.hidden === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing hidden getter on restricted stubs.
+      }
+      try {
+        if (typeof candidate.getAttribute === 'function') {
+          const ariaHidden = candidate.getAttribute('aria-hidden');
+          if (typeof ariaHidden === 'string' && ariaHidden.trim().toLowerCase() === 'true') {
+            return false;
+          }
+          const hiddenAttr = candidate.getAttribute('hidden');
+          if (hiddenAttr !== null && hiddenAttr !== undefined) {
+            return false;
+          }
+        }
+      } catch {
+        // Ignore throwing getAttribute() on restricted stubs.
+      }
+      let inlineStyle: unknown = null;
+      try {
+        inlineStyle = candidate.style ?? null;
+      } catch {
+        inlineStyle = null;
+      }
+      if (
+        isHiddenDisplay(readStylePropSafe(inlineStyle, 'display')) ||
+        isHiddenVisibility(readStylePropSafe(inlineStyle, 'visibility'))
+      ) {
+        return false;
+      }
+      const computed = getComputedStyleSafe(cur);
+      if (
+        computed !== null &&
+        (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
+          isHiddenVisibility(readStylePropSafe(computed, 'visibility')))
+      ) {
+        return false;
+      }
+      cur = getNextParent(cur);
+    }
+    return true;
+  };
+
+  const parseEffectiveZIndex = (raw: unknown): number | null => {
+    if (typeof raw === 'number') {
+      return Number.isFinite(raw) ? raw : null;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed === '' || trimmed.toLowerCase() === 'auto') {
+        return null;
+      }
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  };
+
+  const getEffectiveZIndex = (el: unknown, stopBoundary: unknown): number | null => {
+    let cur: unknown = el;
+    let depth = 0;
+    let outermost: number | null = null;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+      if (
+        (stopBoundary !== null && stopBoundary !== undefined && cur === stopBoundary) ||
+        isNonElementNode(cur)
+      ) {
+        break;
+      }
+      depth += 1;
+      let inlineStyle: unknown = null;
+      try {
+        inlineStyle = (cur as { readonly style?: unknown }).style ?? null;
+      } catch {
+        inlineStyle = null;
+      }
+      let parsed = parseEffectiveZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
+      if (parsed === null) {
+        const computed = getComputedStyleSafe(cur);
+        if (computed !== null) {
+          parsed = parseEffectiveZIndex(readStylePropSafe(computed, 'zIndex'));
+        }
+      }
+      if (parsed !== null) {
+        outermost = parsed;
+      }
+      cur = getNextParent(cur);
+    }
+    return outermost;
+  };
+
+  const findLowestCommonAncestor = (a: unknown, b: unknown): unknown => {
+    if (isNonElementNode(a) || isNonElementNode(b)) {
+      return null;
+    }
+    const ancestors = new Set<unknown>();
+    let curA: unknown = a;
+    let depthA = 0;
+    while (curA !== null && curA !== undefined && typeof curA === 'object' && depthA < 32) {
+      if (isNonElementNode(curA) || ancestors.has(curA)) {
+        break;
+      }
+      ancestors.add(curA);
+      depthA += 1;
+      curA = getNextParent(curA);
+    }
+    let curB: unknown = b;
+    let depthB = 0;
+    const seenB = new Set<unknown>();
+    while (curB !== null && curB !== undefined && typeof curB === 'object' && depthB < 32) {
+      if (isNonElementNode(curB) || seenB.has(curB)) {
+        break;
+      }
+      if (ancestors.has(curB)) {
+        return curB;
+      }
+      seenB.add(curB);
+      depthB += 1;
+      curB = getNextParent(curB);
+    }
+    return null;
+  };
+
   const syncCompactClass = (compact: boolean): void => {
     if (compact === compactState) {
       return;
@@ -128,21 +483,40 @@ export function mountShrineOfferModal(
     setElementClassFlag(dialog, 'nc-shrine-modal--compact', compact);
   };
 
-  const restoreFocus = (): void => {
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    if (typeof document === 'undefined') {
+      return true;
+    }
+    const active = getActiveElementSafe();
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
+    if (
+      !shouldRestore ||
+      target === null ||
+      isDocumentRootElement(target) ||
+      !isElementVisible(target)
+    ) {
+      return;
     }
+    focusElementSafely(target);
   };
 
   const clearCardListeners = (): void => {
-    for (const cleanup of cardListenerCleanups) {
-      cleanup();
-    }
+    const cleanups = cardListenerCleanups;
     cardListenerCleanups = [];
     currentCardButtons = [];
     keyToOptionIndex.clear();
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+      } catch {
+        // Continue detaching remaining card listeners even if one stub throws.
+      }
+    }
   };
 
   const getModalFocusables = (): readonly HTMLButtonElement[] => {
@@ -201,7 +575,7 @@ export function mountShrineOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    skipBtn.blur();
+    skipBtn.blur?.();
     callbacks.onSkip();
   };
 
@@ -209,43 +583,115 @@ export function mountShrineOfferModal(
     if (target === null || typeof target !== 'object') {
       return false;
     }
-    const el = target as { tagName?: string; isContentEditable?: boolean };
-    if (el.isContentEditable === true) {
-      return true;
-    }
-    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  }
-
-  function hasHigherOpenDialog(): boolean {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== dialog) {
+    try {
+      const el = target as { tagName?: string; isContentEditable?: boolean };
+      if (el.isContentEditable === true) {
         return true;
       }
+      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    } catch {
+      return false;
     }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      let seenSelf = false;
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
+  }
+
+  function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
+    const active = getActiveElementSafe();
+    let activeDialog: HTMLElement | null = null;
+    if (active !== null && typeof active === 'object') {
+      try {
+        const closestFn = (active as { readonly closest?: (selector: string) => unknown }).closest;
+        if (typeof closestFn === 'function') {
+          activeDialog =
+            ((closestFn.call(active, '[role="dialog"]') as HTMLElement | null | undefined) ??
+              null);
+        }
+      } catch {
+        activeDialog = null;
+      }
+    }
+
+    const compareAgainstDialog = (
+      other: unknown,
+      fallbackBoundary: unknown,
+    ): { readonly selfZ: number; readonly otherZ: number } => {
+      const stopBoundary = findLowestCommonAncestor(dialog, other) ?? fallbackBoundary;
+      return {
+        selfZ: getEffectiveZIndex(dialog, stopBoundary) ?? 0,
+        otherZ: getEffectiveZIndex(other, stopBoundary) ?? 0,
+      };
+    };
+
+    let dialogs: ArrayLike<Element> | null = null;
+    try {
+      const qsa = (
+        container as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
+      ).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = qsa.call(container, '[role="dialog"]');
+      }
+    } catch {
+      dialogs = null;
+    }
+
+    if (dialogs !== null && dialogs !== undefined) {
+      let dialogCount = 0;
+      try {
+        dialogCount = typeof dialogs.length === 'number' ? dialogs.length : 0;
+      } catch {
+        dialogCount = 0;
+      }
+      let selfIdx = -1;
+      let activeDialogIdx = -1;
+      const snapshot: Array<HTMLElement | undefined> = [];
+      for (let i = 0; i < dialogCount; i += 1) {
+        let dlg: HTMLElement | undefined;
+        try {
+          dlg = dialogs[i] as HTMLElement | undefined;
+        } catch {
+          dlg = undefined;
+        }
+        snapshot.push(dlg);
         if (!dlg) {
           continue;
         }
         if (dlg === dialog) {
-          seenSelf = true;
-          continue;
+          selfIdx = i;
         }
-        if (!seenSelf) {
-          continue;
-        }
-        const hiddenAncestor =
-          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
+        if (activeDialog !== null && dlg === activeDialog) {
+          activeDialogIdx = i;
         }
       }
+      if (selfIdx >= 0) {
+        for (let i = 0; i < snapshot.length; i += 1) {
+          const dlg = snapshot[i];
+          if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+            continue;
+          }
+          const { selfZ, otherZ } = compareAgainstDialog(dlg, container);
+          if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
+            return true;
+          }
+        }
+        if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+          if (activeDialogIdx < 0) {
+            const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
+            return otherZ >= selfZ;
+          }
+          if (allowSameZEarlierActive) {
+            const { selfZ, otherZ } = compareAgainstDialog(activeDialog, container);
+            if (otherZ >= selfZ) {
+              return true;
+            }
+          }
+        }
+        return false;
+      }
+    }
+
+    if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+      const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
+      return otherZ >= selfZ;
     }
     return false;
   }
@@ -263,7 +709,7 @@ export function mountShrineOfferModal(
     ) {
       return;
     }
-    if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
+    if (isEditableEventTarget(event.target) || hasHigherOpenDialog(true)) {
       return;
     }
 
@@ -276,7 +722,7 @@ export function mountShrineOfferModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        dialog.focus?.();
+        focusElementSafely(dialog);
         return;
       }
       const first = focusables[0];
@@ -284,27 +730,35 @@ export function mountShrineOfferModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = getActiveElementSafe();
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus?.();
+          focusElementSafely(last);
+          targetBtn = last;
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
+          targetBtn = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus?.();
+        focusElementSafely(first);
+        targetBtn = first;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }
@@ -379,16 +833,24 @@ export function mountShrineOfferModal(
     }
 
     if (offer == null || validOptions.length === 0) {
+      if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
+        return;
+      }
+      const higherOpen = wasOpen && hasHigherOpenDialog(true);
+      const shouldRestore =
+        wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
-        cardsRow.replaceChildren();
+        replaceElementChildren(cardsRow, []);
       }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       syncCompactClass(false);
       lastRenderSignature = null;
       if (wasOpen) {
-        restoreFocus();
+        restoreFocus(shouldRestore && !hasHigherOpenDialog(true));
       }
       return;
     }
@@ -410,44 +872,58 @@ export function mountShrineOfferModal(
         if (preview === undefined || preview === null) {
           continue;
         }
-        const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
+        const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel : '';
         const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${sigTagLabel}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${preview.tag}:${sigTagLabel}:${preview.willActivateTier ?? 0}:${preview.currentTier ?? 'u'}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
-    if (!wasOpen && typeof document !== 'undefined') {
-      const active: unknown = document.activeElement;
-      previouslyFocused = isFocusableLike(active) ? active : null;
+    if (!wasOpen) {
+      if (typeof document !== 'undefined') {
+        const active = getActiveElementSafe();
+        previouslyFocused =
+          !hasHigherOpenDialog(false) &&
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
+      }
     }
 
     openState = true;
-    backdrop.hidden = false;
     syncCompactClass(validCount <= 2);
 
     if (signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
       return;
     }
     lastRenderSignature = signature;
 
-    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeBeforeRender = getActiveElementSafe();
     const prevFocusedCardIdx = currentCardButtons.indexOf(
       activeBeforeRender as HTMLButtonElement,
     );
     const hadFocusOnSkip = activeBeforeRender === skipBtn;
+    const activeOwnedByExternal =
+      wasOpen &&
+      activeBeforeRender !== null &&
+      !isDocumentRootElement(activeBeforeRender) &&
+      !isNodeInside(backdrop, activeBeforeRender);
 
     const headerCopy = OFFER_HEADER_COPY[source];
     badge.textContent = headerCopy.badge;
     titleEl.textContent = headerCopy.title;
     subtitleEl.textContent = headerCopy.subtitle;
-    dialog.dataset.offerSource = source;
-    cardsRow.dataset.count = String(validCount);
+    setDatasetValue(dialog, 'offerSource', source);
+    setDatasetValue(cardsRow, 'count', String(validCount));
 
     clearCardListeners();
-    cardsRow.replaceChildren();
 
     const nextCardButtons: HTMLButtonElement[] = [];
     for (let idx = 0; idx < validCount; idx += 1) {
@@ -462,8 +938,8 @@ export function mountShrineOfferModal(
 
       const card = createEl('button', `nc-shrine-card nc-shrine-card--${safeCategory}`);
       card.type = 'button';
-      card.dataset.optionIndex = String(optionIndex);
-      card.dataset.relicId = relic.id;
+      setDatasetValue(card, 'optionIndex', String(optionIndex));
+      setDatasetValue(card, 'relicId', relic.id);
       nextCardButtons.push(card);
       keyToOptionIndex.set(keyNum, optionIndex);
 
@@ -519,8 +995,27 @@ export function mountShrineOfferModal(
             typeof preview.threshold === 'number' && Number.isFinite(preview.threshold)
               ? Math.max(0, Math.floor(preview.threshold))
               : 0;
-          const rem = Math.max(0, safeThreshold - safeNextCount);
-          const remainingSuffix = rem > 0 ? `（差${rem}共鸣）` : '（已极鸣）';
+          let remainingSuffix = '';
+          if (safeThreshold > 0) {
+            const rem = Math.max(0, safeThreshold - safeNextCount);
+            if (rem > 0) {
+              const isTargetingTier2 =
+                preview.nextTier === 2 ||
+                preview.currentTier === 1 ||
+                preview.nextTier === 1 ||
+                (preview.currentTier === undefined &&
+                  preview.nextTier === undefined &&
+                  (safeThreshold >= 4 || (safeThreshold >= 3 && safeNextCount >= 2)));
+              const tierWord = isTargetingTier2 ? '极鸣' : '共鸣';
+              remainingSuffix = `（差${rem}${tierWord}）`;
+            } else {
+              const isTier1OnlyCap =
+                preview.nextTier === 1 ||
+                (preview.nextTier === undefined && preview.currentTier === 1 && safeThreshold === 2);
+              remainingSuffix =
+                preview.nextTier === 0 ? '' : isTier1OnlyCap ? '（已共鸣）' : '（已极鸣）';
+            }
+          }
           const fallbackLabel =
             preview.willActivateTier === 2
               ? `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount} · 升格极鸣`
@@ -536,9 +1031,9 @@ export function mountShrineOfferModal(
             `nc-shrine-synergy-chip${modifierClass} nc-num`,
             chipText,
           );
-          chip.dataset.synergyTag = preview.tag;
+          setDatasetValue(chip, 'synergyTag', preview.tag);
           if (isActivating) {
-            chip.dataset.activateTier = String(preview.willActivateTier);
+            setDatasetValue(chip, 'activateTier', String(preview.willActivateTier));
           }
           const bonusText =
             typeof preview.bonusSummary === 'string' && preview.bonusSummary.trim().length > 0
@@ -624,7 +1119,6 @@ export function mountShrineOfferModal(
           moreChip.title = collapsedDetails.join('；');
           synergyRow.appendChild(moreChip);
         }
-
         // Cap inline bonus clutter so multi-tag cards never push `▲ 增益` vertically below siblings:
         // render at most the single highest-priority activating inline bonus (Tier-2 > Tier-1),
         // keeping full details in every chip's tooltip & card aria-label.
@@ -638,37 +1132,96 @@ export function mountShrineOfferModal(
               : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
             isTier2 ? `✦ 极鸣：${bonusText}` : `▸ 共鸣：${bonusText}`,
           );
-          bonusEl.dataset.synergyTag = preview.tag;
-          bonusEl.dataset.activateTier = String(preview.willActivateTier);
-          if (bonusEl.style !== undefined) {
-            bonusEl.style.fontSize = 'var(--nc-fs-xs)';
-            bonusEl.style.lineHeight = '1.3';
-            bonusEl.style.fontWeight = '600';
-            bonusEl.style.color = isTier2 ? 'var(--nc-amber-bright)' : 'var(--nc-jade-bright)';
-            bonusEl.style.borderLeftColor = isTier2
+          setDatasetValue(bonusEl, 'synergyTag', preview.tag);
+          setDatasetValue(bonusEl, 'activateTier', String(preview.willActivateTier));
+          const bonusStyle = getWritableStyle(bonusEl);
+          if (bonusStyle !== null) {
+            bonusStyle.fontSize = 'var(--nc-fs-xs)';
+            bonusStyle.lineHeight = '1.3';
+            bonusStyle.fontWeight = '600';
+            bonusStyle.color = isTier2 ? 'var(--nc-amber-bright)' : 'var(--nc-jade-bright)';
+            bonusStyle.borderLeftColor = isTier2
               ? 'var(--nc-amber-bright)'
               : 'var(--nc-ally-teal)';
           }
           synergyRow.appendChild(bonusEl);
         } else {
-          let renderedTeasers = 0;
-          for (let j = 0; j < visibleMetas.length && renderedTeasers < MAX_VISIBLE_INLINE_TEASERS; j += 1) {
-            const { preview, isActivating, teaserText } = visibleMetas[j]!;
-            if (!isActivating && teaserText.length > 0) {
-              const teaserEl = createEl(
+          const teaserMetas: VisiblePreviewMeta[] = [];
+          for (
+            let j = 0;
+            j < visibleMetas.length && teaserMetas.length < MAX_VISIBLE_INLINE_TEASERS;
+            j += 1
+          ) {
+            const meta = visibleMetas[j]!;
+            if (!meta.isActivating && meta.teaserText.length > 0) {
+              teaserMetas.push(meta);
+            }
+          }
+          const isMultiTeaser = teaserMetas.length > 1;
+          for (let j = 0; j < teaserMetas.length; j += 1) {
+            const { preview, teaserText } = teaserMetas[j]!;
+            const cleanTagLabel =
+              typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
+            const needsTagPrefix =
+              cleanTagLabel.length > 0 &&
+              !teaserText.startsWith(`${cleanTagLabel} `) &&
+              !teaserText.startsWith(`${cleanTagLabel}：`) &&
+              !teaserText.startsWith(`${cleanTagLabel}2件`);
+            const teaserEl = createEl(
+              'span',
+              'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
+              `2件：${teaserText}`,
+            );
+            setDatasetValue(teaserEl, 'synergyTag', preview.tag);
+            setDatasetValue(teaserEl, 'teaserTier', '1');
+            const fullTeaserTitle = needsTagPrefix
+              ? `${cleanTagLabel} 2件：${teaserText}`
+              : `2件：${teaserText}`;
+            teaserEl.title = fullTeaserTitle;
+            const teaserStyle = isMultiTeaser ? getWritableStyle(teaserEl) : null;
+            if (teaserStyle !== null) {
+              teaserStyle.minWidth = '0';
+              teaserStyle.whiteSpace = 'nowrap';
+              teaserStyle.overflow = 'hidden';
+              teaserStyle.textOverflow = 'ellipsis';
+            }
+            if (needsTagPrefix) {
+              const teaserItem = createEl('span', 'nc-shrine-synergy-teaser-item');
+              setDatasetValue(teaserItem, 'synergyTag', preview.tag);
+              teaserItem.title = fullTeaserTitle;
+              const teaserItemStyle = getWritableStyle(teaserItem);
+              if (teaserItemStyle !== null) {
+                teaserItemStyle.display = 'inline-flex';
+                teaserItemStyle.alignItems = 'baseline';
+                teaserItemStyle.flexWrap = 'nowrap';
+                teaserItemStyle.gap = '4px';
+                teaserItemStyle.maxWidth = '100%';
+                teaserItemStyle.minWidth = '0';
+              }
+              const teaserTagEl = createEl(
                 'span',
-                'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
-                `2件：${teaserText}`,
+                'nc-shrine-synergy-teaser-tag',
+                cleanTagLabel,
               );
-              teaserEl.dataset.synergyTag = preview.tag;
-              teaserEl.dataset.teaserTier = '1';
+              const teaserTagStyle = getWritableStyle(teaserTagEl);
+              if (teaserTagStyle !== null) {
+                teaserTagStyle.flex = '0 0 auto';
+                teaserTagStyle.fontSize = 'var(--nc-fs-xs)';
+                teaserTagStyle.fontWeight = '700';
+                teaserTagStyle.lineHeight = '1.3';
+                teaserTagStyle.color = 'var(--nc-text-primary)';
+                teaserTagStyle.whiteSpace = 'nowrap';
+              }
+              teaserItem.appendChild(teaserTagEl);
+              teaserItem.appendChild(teaserEl);
+              synergyRow.appendChild(teaserItem);
+            } else {
               synergyRow.appendChild(teaserEl);
-              renderedTeasers += 1;
             }
           }
         }
 
-        if (synergyRow.children.length > 0) {
+        if (validPreviews.length > 0) {
           card.appendChild(synergyRow);
         }
       }
@@ -713,27 +1266,31 @@ export function mountShrineOfferModal(
         if (destroyed || !openState) {
           return;
         }
-        card.blur();
+        card.blur?.();
         callbacks.onPick(optionIndex);
       };
       card.addEventListener('click', handlePick);
       cardListenerCleanups.push(() => {
         card.removeEventListener('click', handlePick);
       });
-
-      cardsRow.appendChild(card);
     }
 
+    replaceElementChildren(cardsRow, nextCardButtons);
     currentCardButtons = nextCardButtons;
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
-    if (!wasOpen) {
-      (currentCardButtons[0] ?? skipBtn).focus?.();
-    } else if (!hadFocusOnSkip) {
-      const clampedIdx =
-        prevFocusedCardIdx >= 0
-          ? Math.min(prevFocusedCardIdx, Math.max(0, currentCardButtons.length - 1))
-          : 0;
-      (currentCardButtons[clampedIdx] ?? skipBtn).focus?.();
+    if (!hasHigherOpenDialog(wasOpen)) {
+      if (!wasOpen) {
+        focusElementSafely(currentCardButtons[0] ?? skipBtn);
+      } else if (!hadFocusOnSkip && !activeOwnedByExternal) {
+        const clampedIdx =
+          prevFocusedCardIdx >= 0
+            ? Math.min(prevFocusedCardIdx, Math.max(0, currentCardButtons.length - 1))
+            : 0;
+        focusElementSafely(currentCardButtons[clampedIdx] ?? skipBtn);
+      }
     }
   }
 
@@ -746,22 +1303,48 @@ export function mountShrineOfferModal(
       return;
     }
     const wasOpen = openState;
+    const higherOpen = wasOpen && hasHigherOpenDialog(true);
+    const shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
     destroyed = true;
     openState = false;
-    syncCompactClass(false);
     lastRenderSignature = null;
-    clearCardListeners();
-    skipBtn.removeEventListener('click', onSkipClick);
-    if (
-      hasWindowListeners &&
-      typeof window !== 'undefined' &&
-      typeof window.removeEventListener === 'function'
-    ) {
-      window.removeEventListener('keydown', onWindowKeyDown, true);
+    try {
+      syncCompactClass(false);
+    } catch {
+      // Ignore throwing stub classList/className during teardown.
     }
-    backdrop.remove();
+    clearCardListeners();
+    try {
+      skipBtn.removeEventListener?.('click', onSkipClick);
+    } catch {
+      // Ignore throwing stub removeEventListener so window & backdrop teardown still run.
+    }
+    if (hasWindowListeners && typeof window !== 'undefined') {
+      try {
+        if (typeof window.removeEventListener === 'function') {
+          window.removeEventListener('keydown', onWindowKeyDown, true);
+        }
+      } catch {
+        // Ignore throwing window.removeEventListener stub.
+      }
+    }
+    try {
+      const removeBackdrop = (backdrop as { readonly remove?: () => void }).remove;
+      if (typeof removeBackdrop === 'function') {
+        removeBackdrop.call(backdrop);
+      } else if (
+        backdrop.parentNode !== null &&
+        backdrop.parentNode !== undefined &&
+        typeof (backdrop.parentNode as { readonly removeChild?: (child: Node) => unknown })
+          .removeChild === 'function'
+      ) {
+        backdrop.parentNode.removeChild(backdrop);
+      }
+    } catch {
+      // Ignore throwing or missing backdrop removal on restricted DOM stubs.
+    }
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
     }
   }
 

@@ -93,6 +93,7 @@ import type {
   SkillSlotView,
   StatusEffectView,
   StatusTone,
+  SteleBrazierView,
   SwitchBadgeTone,
   TurnOrderSlotView,
   UiViewModel,
@@ -130,9 +131,44 @@ interface ContentIndex {
   readonly skillsById: ReadonlyMap<string, SkillDef>;
   readonly affixesById: ReadonlyMap<string, AffixDef>;
   readonly relicsById: ReadonlyMap<string, RelicDef>;
+  readonly synergyDefsById: ReadonlyMap<string, RelicDef>;
   readonly habitatBySpecies: ReadonlyMap<string, SpeciesHabitatInfo>;
   readonly content?: ContentPack;
+  readonly activeSynergyRelics?: readonly RelicInstance[];
+  readonly activeSynergyEval?: RelicSynergyEvaluation;
 }
+
+type DeepValueSnap =
+  | { readonly kind: 'prim'; readonly value: unknown }
+  | { readonly kind: 'immutable'; readonly ref: object }
+  | {
+      readonly kind: 'array';
+      readonly ref: readonly unknown[];
+      readonly present: readonly boolean[];
+      readonly items: readonly DeepValueSnap[];
+    }
+  | {
+      readonly kind: 'object';
+      readonly ref: object;
+      readonly proto: object | null;
+      readonly keys: readonly (string | symbol)[];
+      readonly values: readonly DeepValueSnap[];
+    };
+
+interface MutableContentPackSnap {
+  readonly index: ContentIndex;
+  readonly clean: boolean;
+  readonly root: DeepValueSnap | null;
+}
+
+const DEEP_IMMUTABLE_OBJECTS = new WeakSet<object>();
+const IMMUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, ContentIndex>();
+const MUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, MutableContentPackSnap>();
+const CONTENT_SNAP_NODE_BUDGET = 100_000;
+const EMPTY_CONTENT_INDEX: ContentIndex = Object.freeze({
+  speciesById: new Map(), skillsById: new Map(), affixesById: new Map(),
+  relicsById: new Map(), synergyDefsById: new Map(), habitatBySpecies: new Map(),
+});
 
 const FLOOR_TITLES: readonly string[] = [
   '残灯外庭',
@@ -172,6 +208,34 @@ function safeNonNegInt(value: number, fallback = 0): number {
   return Math.max(0, Math.floor(value));
 }
 
+function isNonEmptyUid(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function resolveBossUid(bossState: unknown): string | null {
+  if (!isRecord(bossState)) {
+    return null;
+  }
+  return isNonEmptyUid(bossState.bossUid) ? bossState.bossUid : null;
+}
+
+function sanitizeBossPhase(raw: unknown): 1 | 2 | 3 {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 1;
+  }
+  const floored = Math.floor(raw);
+  if (floored >= 3) return 3;
+  if (floored === 2) return 2;
+  return 1;
+}
+
+function sanitizeBossMaxPhases(raw: unknown, fallback: 2 | 3 = 2): 2 | 3 {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  return Math.floor(raw) >= 3 ? 3 : 2;
+}
+
 function bpToTenths(bp: number): number {
   if (!Number.isFinite(bp) || bp <= 0) {
     return 0;
@@ -191,10 +255,12 @@ function formatTenthsPct(tenths: number): string {
 }
 
 function buildContentIndex(content?: ContentPack): ContentIndex {
+  if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
   const speciesById = new Map<string, SpeciesDef>();
   const skillsById = new Map<string, SkillDef>();
   const affixesById = new Map<string, AffixDef>();
   const relicsById = new Map<string, RelicDef>();
+  const synergyDefsById = new Map<string, RelicDef>();
   const mutableHabitat = new Map<
     string,
     { minFloor: number; maxFloor: number; floorSet: Set<number>; hasBossEncounter: boolean }
@@ -226,28 +292,41 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
   };
 
-  if (content) {
-    for (const sp of content.species) {
-      speciesById.set(sp.id, sp);
-    }
-    for (const sk of content.skills) {
-      skillsById.set(sk.id, sk);
-    }
-    for (const afx of content.affixes) {
-      affixesById.set(afx.id, afx);
-    }
-    for (const rel of content.relics) {
-      relicsById.set(rel.id, rel);
-    }
-    for (const enc of content.encounters) {
-      const isBoss = enc.tier === 'boss';
-      recordHabitat(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
-      if (enc.partnerSpeciesId) {
-        recordHabitat(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
+  if (isRecord(content)) {
+    if (Array.isArray(content.species)) {
+      for (const sp of content.species) {
+        if (isRecord(sp) && typeof sp.id === 'string') speciesById.set(sp.id, sp);
       }
-      if (enc.enemySlots) {
-        for (const slot of enc.enemySlots) {
-          recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+    }
+    if (Array.isArray(content.skills)) {
+      for (const sk of content.skills) {
+        if (isRecord(sk) && typeof sk.id === 'string') skillsById.set(sk.id, sk);
+      }
+    }
+    if (Array.isArray(content.affixes)) {
+      for (const afx of content.affixes) {
+        if (isRecord(afx) && typeof afx.id === 'string') affixesById.set(afx.id, afx);
+      }
+    }
+    if (Array.isArray(content.relics)) {
+      for (const rel of content.relics) {
+        if (!isRecord(rel) || typeof rel.id !== 'string') continue;
+        relicsById.set(rel.id, rel);
+        if (rel.id.length > 0 && !synergyDefsById.has(rel.id)) synergyDefsById.set(rel.id, rel);
+      }
+    }
+    if (Array.isArray(content.encounters)) {
+      for (const enc of content.encounters) {
+        if (!isRecord(enc)) continue;
+        const isBoss = enc.tier === 'boss';
+        if (typeof enc.speciesId === 'string') recordHabitat(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
+        if (typeof enc.partnerSpeciesId === 'string') recordHabitat(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
+        if (Array.isArray(enc.enemySlots)) {
+          for (const slot of enc.enemySlots) {
+            if (isRecord(slot) && typeof slot.speciesId === 'string') {
+              recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+            }
+          }
         }
       }
     }
@@ -269,9 +348,241 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     skillsById,
     affixesById,
     relicsById,
+    synergyDefsById,
     habitatBySpecies,
     ...(content !== undefined ? { content } : {}),
   };
+}
+
+function isDeeplyImmutableGraph(root: object): boolean {
+  if (DEEP_IMMUTABLE_OBJECTS.has(root)) {
+    return true;
+  }
+  const visiting = new Set<object>();
+  const stack: object[] = [root];
+  while (stack.length > 0) {
+    const obj = stack.pop()!;
+    if (DEEP_IMMUTABLE_OBJECTS.has(obj) || visiting.has(obj)) {
+      continue;
+    }
+    if (!Object.isFrozen(obj)) {
+      return false;
+    }
+    if (!Array.isArray(obj)) {
+      const proto: unknown = Object.getPrototypeOf(obj);
+      if (proto !== Object.prototype && proto !== null) {
+        return false;
+      }
+    }
+    visiting.add(obj);
+    const keys = Reflect.ownKeys(obj);
+    for (let i = 0; i < keys.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+      if (
+        desc === undefined ||
+        desc.get !== undefined ||
+        desc.set !== undefined ||
+        desc.writable ||
+        desc.configurable
+      ) {
+        return false;
+      }
+      const val: unknown = desc.value;
+      if (val !== null) {
+        const t = typeof val;
+        if (t === 'function') {
+          return false;
+        }
+        if (t === 'object') {
+          const child = val as object;
+          if (!DEEP_IMMUTABLE_OBJECTS.has(child) && !visiting.has(child)) {
+            stack.push(child);
+          }
+        }
+      }
+    }
+  }
+  for (const verified of visiting) {
+    DEEP_IMMUTABLE_OBJECTS.add(verified);
+  }
+  return true;
+}
+
+function captureDeepValueSnap(
+  value: unknown,
+  visiting: Set<object>,
+  budget: { remaining: number },
+): DeepValueSnap | null {
+  if (budget.remaining <= 0) {
+    return null;
+  }
+  budget.remaining -= 1;
+  if (value === null) {
+    return { kind: 'prim', value };
+  }
+  const t = typeof value;
+  if (t !== 'object') {
+    if (t === 'function') {
+      return null;
+    }
+    return { kind: 'prim', value };
+  }
+  const obj = value as object;
+  if (DEEP_IMMUTABLE_OBJECTS.has(obj) || (Object.isFrozen(obj) && isDeeplyImmutableGraph(obj))) {
+    return { kind: 'immutable', ref: obj };
+  }
+  if (visiting.has(obj)) {
+    return null;
+  }
+  visiting.add(obj);
+  if (Array.isArray(obj)) {
+    const ownKeys = Reflect.ownKeys(obj);
+    const len = obj.length;
+    const present = new Array<boolean>(len);
+    const items = new Array<DeepValueSnap>(len);
+    let indexKeyCount = 0;
+    for (let i = 0; i < len; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(obj, i);
+      if (desc === undefined) {
+        present[i] = false;
+        items[i] = { kind: 'prim', value: undefined };
+      } else {
+        if (desc.get !== undefined || desc.set !== undefined) {
+          visiting.delete(obj);
+          return null;
+        }
+        indexKeyCount += 1;
+        present[i] = true;
+        const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
+        if (childSnap === null) {
+          visiting.delete(obj);
+          return null;
+        }
+        items[i] = childSnap;
+      }
+    }
+    if (ownKeys.length !== indexKeyCount + 1) {
+      visiting.delete(obj);
+      return null;
+    }
+    visiting.delete(obj);
+    return { kind: 'array', ref: obj, present, items };
+  }
+
+  const proto: unknown = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) {
+    visiting.delete(obj);
+    return null;
+  }
+  const keys = Reflect.ownKeys(obj);
+  const values = new Array<DeepValueSnap>(keys.length);
+  for (let i = 0; i < keys.length; i += 1) {
+    const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+    if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+      visiting.delete(obj);
+      return null;
+    }
+    const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
+    if (childSnap === null) {
+      visiting.delete(obj);
+      return null;
+    }
+    values[i] = childSnap;
+  }
+  visiting.delete(obj);
+  return { kind: 'object', ref: obj, proto: proto as object | null, keys, values };
+}
+
+function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
+  switch (snap.kind) {
+    case 'prim':
+      return Object.is(value, snap.value);
+    case 'immutable':
+      return value === snap.ref;
+    case 'array': {
+      if (value !== snap.ref || !Array.isArray(value)) {
+        return false;
+      }
+      const len = snap.present.length;
+      if (value.length !== len) {
+        return false;
+      }
+      let indexKeyCount = 0;
+      for (let i = 0; i < len; i += 1) {
+        const desc = Object.getOwnPropertyDescriptor(value, i);
+        if (snap.present[i]) {
+          if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+            return false;
+          }
+          indexKeyCount += 1;
+          if (!matchDeepValueSnap(desc.value, snap.items[i]!)) {
+            return false;
+          }
+        } else if (desc !== undefined) {
+          return false;
+        }
+      }
+      return Reflect.ownKeys(value).length === indexKeyCount + 1;
+    }
+    case 'object': {
+      if (value !== snap.ref || typeof value !== 'object' || value === null) {
+        return false;
+      }
+      if (Object.getPrototypeOf(value) !== snap.proto) {
+        return false;
+      }
+      const currKeys = Reflect.ownKeys(value);
+      const savedKeys = snap.keys;
+      if (currKeys.length !== savedKeys.length) {
+        return false;
+      }
+      for (let i = 0; i < savedKeys.length; i += 1) {
+        const key = savedKeys[i]!;
+        if (currKeys[i] !== key) {
+          return false;
+        }
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+          return false;
+        }
+        if (!matchDeepValueSnap(desc.value, snap.values[i]!)) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+}
+
+function isImmutableContentRef(content?: ContentPack): boolean {
+  return !isRecord(content) || IMMUTABLE_CONTENT_INDEX_CACHE.has(content);
+}
+
+function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
+  if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
+  const immutableIndex = IMMUTABLE_CONTENT_INDEX_CACHE.get(content);
+  if (immutableIndex !== undefined) return immutableIndex;
+  if (Object.isFrozen(content) && isDeeplyImmutableGraph(content)) {
+    const index = buildContentIndex(content);
+    IMMUTABLE_CONTENT_INDEX_CACHE.set(content, index);
+    MUTABLE_CONTENT_INDEX_CACHE.delete(content);
+    return index;
+  }
+  const cachedMutable = MUTABLE_CONTENT_INDEX_CACHE.get(content);
+  if (
+    cachedMutable !== undefined &&
+    cachedMutable.clean &&
+    cachedMutable.root !== null &&
+    matchDeepValueSnap(content, cachedMutable.root)
+  ) {
+    return cachedMutable.index;
+  }
+  const index = buildContentIndex(content);
+  const root = captureDeepValueSnap(content, new Set<object>(), {
+    remaining: CONTENT_SNAP_NODE_BUDGET,
+  });
+  MUTABLE_CONTENT_INDEX_CACHE.set(content, { index, clean: root !== null, root });
+  return index;
 }
 
 function formatFloorRuns(sortedFloors: readonly number[]): string {
@@ -3425,6 +3736,7 @@ function simulateUnitSwitchIncoming(
       return true;
     };
 
+    const simBossUid = resolveBossUid(battle.bossState);
     const simEnemies: SimEnemyState[] = [];
     const simEnemyByUid = new Map<string, SimEnemyState>();
     for (let i = 0; i < rawBattleEnemies.length; i += 1) {
@@ -3446,9 +3758,11 @@ function simulateUnitSwitchIncoming(
         });
       const isBossChargingOrReleasingIntent =
         foeIntent !== undefined &&
+        simBossUid !== null &&
         isRecord(battle.bossState) &&
         isRecord(battle.bossState.charge) &&
-        foe.uid === battle.bossState.bossUid &&
+        isNonEmptyUid(foe.uid) &&
+        foe.uid === simBossUid &&
         foeIntent.skillId === battle.bossState.charge.ultimateId;
       const isLiveOwnedIntent =
         foeIntent !== undefined &&
@@ -3481,8 +3795,8 @@ function simulateUnitSwitchIncoming(
     const fasterIntents: QualifiedEnemyIntent[] = [];
     const afterSwitchIntents: QualifiedEnemyIntent[] = [];
     const activeBossCharge =
-      isRecord(battle.bossState) && isRecord(battle.bossState.charge)
-        ? { bossUid: battle.bossState.bossUid, charge: battle.bossState.charge }
+      simBossUid !== null && isRecord(battle.bossState) && isRecord(battle.bossState.charge)
+        ? { bossUid: simBossUid, charge: battle.bossState.charge }
         : null;
     const releaseBossCharge =
       activeBossCharge !== null && activeBossCharge.charge.remainingTurns === 1
@@ -3648,8 +3962,9 @@ function simulateUnitSwitchIncoming(
       if (
         statusId === 'weakness' &&
         simBossCharge !== null &&
-        isRecord(battle.bossState) &&
-        enemy.unit.uid === battle.bossState.bossUid
+        simBossUid !== null &&
+        isNonEmptyUid(enemy.unit.uid) &&
+        enemy.unit.uid === simBossUid
       ) {
         bossWeaknessAttemptedDuringTurn = true;
       }
@@ -3677,7 +3992,13 @@ function simulateUnitSwitchIncoming(
 
     const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
       const bs = battle.bossState;
-      if (!isRecord(bs) || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
+      if (
+        !isRecord(bs) ||
+        simBossUid === null ||
+        simBossPhase >= bs.maxPhases ||
+        !isNonEmptyUid(simEnemy.unit.uid) ||
+        simEnemy.unit.uid !== simBossUid
+      ) {
         return 0;
       }
       const floor = resolveSimBossThresholdHp(simEnemy.maxHp, bs.phaseThresholdsBp, simBossPhase);
@@ -4467,8 +4788,9 @@ function simulateUnitSwitchIncoming(
         if (
           hitDmg > 0 &&
           simBossCharge !== null &&
-          isRecord(battle.bossState) &&
-          targetEnemy.unit.uid === battle.bossState.bossUid &&
+          simBossUid !== null &&
+          isNonEmptyUid(targetEnemy.unit.uid) &&
+          targetEnemy.unit.uid === simBossUid &&
           getWuXingAdvantageTarget(skillElement) === targetEnemy.element
         ) {
           bossHitByCounterElementDuringTurn = true;
@@ -4489,8 +4811,9 @@ function simulateUnitSwitchIncoming(
           shieldBroken = prevShield > 0 && targetEnemy.shield === 0;
           if (
             shieldBroken &&
-            isRecord(battle.bossState) &&
-            targetEnemy.unit.uid === battle.bossState.bossUid
+            simBossUid !== null &&
+            isNonEmptyUid(targetEnemy.unit.uid) &&
+            targetEnemy.unit.uid === simBossUid
           ) {
             bossShieldBrokenSinceCheck = true;
           }
@@ -4563,7 +4886,11 @@ function simulateUnitSwitchIncoming(
                   : targetEnemy.shield;
               targetEnemy.shield = Math.max(0, targetEnemy.shield - stripAmt);
               if (targetEnemy.shield === 0) {
-                if (isRecord(battle.bossState) && targetEnemy.unit.uid === battle.bossState.bossUid) {
+                if (
+                  simBossUid !== null &&
+                  isNonEmptyUid(targetEnemy.unit.uid) &&
+                  targetEnemy.unit.uid === simBossUid
+                ) {
                   bossShieldBrokenSinceCheck = true;
                 }
                 if (mods.breakWeaknessEnemyStacks > 0) {
@@ -4864,7 +5191,12 @@ function simulateUnitSwitchIncoming(
         targetEnemy.hp - (effectivePending - blocked),
       );
       const shieldBroken = prevShield > 0 && targetEnemy.shield === 0;
-      if (shieldBroken && isRecord(battle.bossState) && targetEnemy.unit.uid === battle.bossState.bossUid) {
+      if (
+        shieldBroken &&
+        simBossUid !== null &&
+        isNonEmptyUid(targetEnemy.unit.uid) &&
+        targetEnemy.unit.uid === simBossUid
+      ) {
         bossShieldBrokenSinceCheck = true;
       }
       if (targetEnemy.hp <= 0) {
@@ -6463,21 +6795,27 @@ function simulateUnitSwitchIncoming(
     };
 
     const bossBeforeTurn =
-      isRecord(battle.bossState) ? simEnemyByUid.get(battle.bossState.bossUid) : undefined;
+      simBossUid !== null ? simEnemyByUid.get(simBossUid) : undefined;
     let bossWeaknessBeforeCheck = bossBeforeTurn?.statuses.get('weakness') ?? 0;
     let bossChargeLockBeforeCheck = bossBeforeTurn?.statuses.get('charge_lock') ?? 0;
-    let livingAddsBeforeCheck = isRecord(battle.bossState)
-      ? simEnemies.filter((e) => e.unit.uid !== battle.bossState!.bossUid && e.hp > 0).length
-      : 0;
+    let livingAddsBeforeCheck =
+      simBossUid !== null
+        ? simEnemies.filter(
+            (e) =>
+              e !== bossBeforeTurn &&
+              (!isNonEmptyUid(e.unit.uid) || e.unit.uid !== simBossUid) &&
+              e.hp > 0,
+          ).length
+        : 0;
 
     let bossChargeInterruptedBySwitch = false;
     let bossChargeConsumed = false;
     const resolveSimBossPostAction = (): void => {
       const bs = battle.bossState;
-      if (!isRecord(bs)) {
+      if (!isRecord(bs) || simBossUid === null) {
         return;
       }
-      const bossSimNow = simEnemyByUid.get(bs.bossUid);
+      const bossSimNow = simEnemyByUid.get(simBossUid);
       if (bossSimNow === undefined || bossSimNow.hp <= 0) {
         bossShieldBrokenSinceCheck = false;
         bossHitByCounterElementDuringTurn = false;
@@ -6495,7 +6833,10 @@ function simulateUnitSwitchIncoming(
         const chargeLockNow = bossSimNow.statuses.get('charge_lock') ?? 0;
         const chargeLockIncreasedDuringTurn = chargeLockNow > bossChargeLockBeforeCheck;
         const livingAddsNow = simEnemies.filter(
-          (e) => e.unit.uid !== bs.bossUid && e.hp > 0,
+          (e) =>
+            e !== bossSimNow &&
+            (!isNonEmptyUid(e.unit.uid) || e.unit.uid !== simBossUid) &&
+            e.hp > 0,
         ).length;
         const addClearedDuringTurn = livingAddsBeforeCheck > 0 && livingAddsNow === 0;
         const requiredWeakness = Math.max(
@@ -6777,7 +7118,10 @@ function simulateUnitSwitchIncoming(
       bossWeaknessBeforeCheck = bossSimNow.statuses.get('weakness') ?? 0;
       bossChargeLockBeforeCheck = bossSimNow.statuses.get('charge_lock') ?? 0;
       livingAddsBeforeCheck = simEnemies.filter(
-        (e) => e.unit.uid !== bs.bossUid && e.hp > 0,
+        (e) =>
+          e !== bossSimNow &&
+          (!isNonEmptyUid(e.unit.uid) || e.unit.uid !== simBossUid) &&
+          e.hp > 0,
       ).length;
     };
 
@@ -7125,14 +7469,19 @@ function simulateUnitSwitchIncoming(
             if (
               prevEnemyShield > 0 &&
               simEnemy.shield === 0 &&
-              isRecord(battle.bossState) &&
-              simEnemy.unit.uid === battle.bossState.bossUid
+              simBossUid !== null &&
+              isNonEmptyUid(simEnemy.unit.uid) &&
+              simEnemy.unit.uid === simBossUid
             ) {
               bossShieldBrokenSinceCheck = true;
             }
             simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
-            if (isRecord(battle.bossState) && simEnemy.unit.uid === battle.bossState.bossUid) {
+            if (
+              simBossUid !== null &&
+              isNonEmptyUid(simEnemy.unit.uid) &&
+              simEnemy.unit.uid === simBossUid
+            ) {
               resolveSimBossPostAction();
             }
             if (simEnemy.hp <= 0) {
@@ -7733,14 +8082,59 @@ function projectFloorTheme(state: RunState): FloorThemeView | undefined {
       };
     case 'stele_mist': {
       const effectiveVision = resolveSteleMistEffectiveVision(state);
-      const detail =
+      const baseDetail =
         effectiveVision === 5
           ? '碑廊薄雾：基础视野缩至 5 格，善用视野遗物与停步侦察'
           : `碑廊薄雾：基础视野缩至 5 格（当前生效 ${effectiveVision} 格），善用视野遗物与停步侦察`;
+      const rawBraziers = Array.isArray(rawTheme.steleBraziers) ? rawTheme.steleBraziers : [];
+      let unlitCount = 0;
+      let litCount = 0;
+      let spentCount = 0;
+      let maxLitTurns = 0;
+      for (let i = 0; i < rawBraziers.length; i += 1) {
+        const node = rawBraziers[i];
+        if (!isRecord(node) || !isRecord(node.pos)) continue;
+        if (node.state === 'lit') {
+          const turns = safeNonNegInt(node.turnsRemaining, 0);
+          if (turns > 0) {
+            litCount += 1;
+            if (turns > maxLitTurns) maxLitTurns = turns;
+          } else {
+            spentCount += 1;
+          }
+        } else if (node.state === 'unlit') {
+          unlitCount += 1;
+        } else if (node.state === 'spent') {
+          spentCount += 1;
+        }
+      }
+      const totalValidBraziers = unlitCount + litCount + spentCount;
+      if (totalValidBraziers === 0) {
+        return {
+          ruleId: 'stele_mist',
+          turn,
+          chipLabel: `碑雾·视野${effectiveVision}`,
+          title: '碑廊薄雾',
+          detail: baseDetail,
+          tone: 'mist',
+        };
+      }
+      const chipLabel =
+        litCount > 0
+          ? `碑雾·视野${effectiveVision}·灯燃${maxLitTurns}步`
+          : unlitCount > 0
+            ? `碑雾·视野${effectiveVision}·灯${unlitCount}`
+            : `碑雾·视野${effectiveVision}·灯尽`;
+      const detail =
+        litCount > 0
+          ? `${baseDetail} · 残碑引雾灯 ${litCount} 盏燃明（余 ${maxLitTurns} 步，照亮 6 格），待燃 ${unlitCount} 盏`
+          : unlitCount > 0
+            ? `${baseDetail} · 残碑引雾灯 ${unlitCount} 盏待燃（踏入点燃照亮 6 格·持续 6 步，惊动近邻巡兽）`
+            : `${baseDetail} · 本层残碑引雾灯已悉数燃尽`;
       return {
         ruleId: 'stele_mist',
         turn,
-        chipLabel: `碑雾·视野${effectiveVision}`,
+        chipLabel,
         title: '碑廊薄雾',
         detail,
         tone: 'mist',
@@ -7818,7 +8212,7 @@ let scratchDungeonMarkerGrid: (RoomMarker | undefined)[] = [];
 let scratchDungeonChasingGrid = new Uint8Array(0);
 let scratchDungeonLanternGrid = new Uint8Array(0);
 
-function projectDungeon(state: RunState): DungeonView {
+function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[]): DungeonView {
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
   const rawWidth =
     rawDungeon !== null &&
@@ -8077,7 +8471,8 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const cells: MinimapCellView[] = new Array<MinimapCellView>(totalCells);
+  const canReusePrev = prevCells !== undefined && prevCells.length === totalCells;
+  let cells: MinimapCellView[] | null = canReusePrev ? null : new Array<MinimapCellView>(totalCells);
   let idx = 0;
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -8093,17 +8488,22 @@ function projectDungeon(state: RunState): DungeonView {
             ? 'exit'
             : gridMarker;
       const isChasing = chasingGrid[idx] === 1;
-
-      cells[idx] = {
-        x,
-        y,
-        walkable: tile !== 'wall',
-        fog,
-        marker,
-        hasLantern: tile === 'wall' && lanternGrid[idx] === 1,
-        isCorridor: tile === 'corridor',
-        ...(isChasing ? { chasing: true } : {}),
-      };
+      const walkable = tile !== 'wall';
+      const hasLantern = !walkable && lanternGrid[idx] === 1;
+      const isCorridor = tile === 'corridor';
+      if (canReusePrev) {
+        const prev = prevCells[idx];
+        if (
+          prev !== undefined &&
+          prev.x === x && prev.y === y && prev.walkable === walkable && prev.fog === fog &&
+          prev.marker === marker && prev.hasLantern === hasLantern &&
+          prev.isCorridor === isCorridor && (prev.chasing === true) === isChasing
+        ) { idx += 1; continue; }
+        if (cells === null) cells = prevCells.slice(0);
+      }
+      cells![idx] = isChasing
+        ? { x, y, walkable, fog, marker, hasLantern, isCorridor, chasing: true }
+        : { x, y, walkable, fog, marker, hasLantern, isCorridor };
       idx += 1;
     }
   }
@@ -8156,6 +8556,51 @@ function projectDungeon(state: RunState): DungeonView {
   const stairsUnlocked = rawDungeon !== null ? Boolean(rawDungeon.stairsUnlocked) : false;
 
   const floorTheme = projectFloorTheme(state);
+  let steleBraziers: SteleBrazierView[] | undefined;
+  if (
+    state.floorThemeMode === true &&
+    isRecord(state.floorTheme) &&
+    state.floorTheme.ruleId === 'stele_mist' &&
+    Array.isArray(state.floorTheme.steleBraziers) &&
+    state.floorTheme.steleBraziers.length > 0 &&
+    validDims
+  ) {
+    const rawBraziers = state.floorTheme.steleBraziers;
+    const projected: SteleBrazierView[] = [];
+    for (let i = 0; i < rawBraziers.length; i += 1) {
+      const b = rawBraziers[i];
+      if (!isRecord(b) || !isRecord(b.pos)) continue;
+      const bx = b.pos.x;
+      const by = b.pos.y;
+      const bState = b.state;
+      if (
+        typeof bx !== 'number' ||
+        typeof by !== 'number' ||
+        !Number.isInteger(bx) ||
+        !Number.isInteger(by) ||
+        bx < 0 ||
+        bx >= width ||
+        by < 0 ||
+        by >= height ||
+        (bState !== 'unlit' && bState !== 'lit' && bState !== 'spent')
+      ) {
+        continue;
+      }
+      const turnsRemaining = bState === 'lit' ? safeNonNegInt(b.turnsRemaining, 0) : 0;
+      const hasValidRadius =
+        typeof b.lightRadius === 'number' && Number.isFinite(b.lightRadius) && b.lightRadius > 0;
+      projected.push({
+        x: bx,
+        y: by,
+        state: bState,
+        turnsRemaining,
+        ...(hasValidRadius ? { lightRadius: b.lightRadius } : {}),
+      });
+    }
+    if (projected.length > 0) {
+      steleBraziers = projected;
+    }
+  }
 
   return {
     floor: safeFloor,
@@ -8172,7 +8617,8 @@ function projectDungeon(state: RunState): DungeonView {
     stairsUnlocked,
     floorTelemetry,
     ...(floorTheme !== undefined ? { floorTheme } : {}),
-    cells,
+    ...(steleBraziers !== undefined ? { steleBraziers } : {}),
+    cells: cells ?? prevCells!,
   };
 }
 
@@ -8331,7 +8777,7 @@ export function evaluateRelicSynergiesReadOnly(
   if (
     !Array.isArray(relics) ||
     relics.length === 0 ||
-    content === undefined ||
+    !isRecord(content) ||
     !Array.isArray(content.relics) ||
     content.relics.length === 0
   ) {
@@ -8350,9 +8796,18 @@ export function evaluateRelicSynergiesReadOnly(
       defsById.set(def.id, def);
     }
   }
-  if (defsById.size === 0) {
-    return EMPTY_SYNERGY_EVALUATION_VIEW;
-  }
+  return evaluateRelicSynergiesWithDefs(relics, defsById);
+}
+
+function evaluateRelicSynergiesWithIndex(relics: readonly RelicInstance[] | undefined, index: ContentIndex): RelicSynergyEvaluation {
+  if (!Array.isArray(relics) || relics.length === 0 || index.synergyDefsById.size === 0) return EMPTY_SYNERGY_EVALUATION_VIEW;
+  return relics === index.activeSynergyRelics && index.activeSynergyEval !== undefined
+    ? index.activeSynergyEval
+    : evaluateRelicSynergiesWithDefs(relics, index.synergyDefsById);
+}
+
+function evaluateRelicSynergiesWithDefs(relics: readonly RelicInstance[], defsById: ReadonlyMap<string, RelicDef>): RelicSynergyEvaluation {
+  if (relics.length === 0 || defsById.size === 0) return EMPTY_SYNERGY_EVALUATION_VIEW;
 
   const counts: Record<RelicSynergyTag, number> = {
     corrode: 0,
@@ -8386,17 +8841,13 @@ export function evaluateRelicSynergiesReadOnly(
       continue;
     }
 
-    const seenTagsOnRelic = new Set<RelicSynergyTag>();
+    let seenTagMask = 0;
     for (let j = 0; j < def.synergyTags.length; j += 1) {
       const rawTag = def.synergyTags[j];
-      if (
-        typeof rawTag !== 'string' ||
-        !isCanonicalRelicSynergyTag(rawTag) ||
-        seenTagsOnRelic.has(rawTag)
-      ) {
-        continue;
-      }
-      seenTagsOnRelic.add(rawTag);
+      if (typeof rawTag !== 'string' || !isCanonicalRelicSynergyTag(rawTag)) continue;
+      const bit = 1 << RELIC_SYNERGY_TAG_ORDER_INDEX[rawTag];
+      if ((seenTagMask & bit) !== 0) continue;
+      seenTagMask |= bit;
       counts[rawTag] += 1;
     }
   }
@@ -8494,7 +8945,7 @@ function resolveActiveRelicSynergyBonuses(
   if (relicSynergyMode !== true || !Array.isArray(relics) || relics.length === 0) {
     return EMPTY_SYNERGY_BONUSES_VIEW;
   }
-  return evaluateRelicSynergiesReadOnly(relics, index.content).bonuses;
+  return evaluateRelicSynergiesWithIndex(relics, index).bonuses;
 }
 
 /**
@@ -8566,9 +9017,12 @@ export function formatRelicSynergyBonusSummary(bonus: RelicSynergyTierBonus | un
   return parts.join(' · ');
 }
 
+const RELIC_SYNERGY_TIER_SUMMARY_BY_KEY: ReadonlyMap<string, string> = new Map(
+  RELIC_SYNERGY_TIER_RULES_VIEW.map((r) => [`${r.tag}:${String(r.tier)}`, formatRelicSynergyBonusSummary(r.bonus)]),
+);
+
 function getTierRuleBonusSummary(tag: RelicSynergyTag, tier: RelicSynergyTier): string {
-  const rule = RELIC_SYNERGY_RULE_BY_KEY.get(`${tag}:${String(tier)}`);
-  return rule !== undefined ? formatRelicSynergyBonusSummary(rule.bonus) : '';
+  return RELIC_SYNERGY_TIER_SUMMARY_BY_KEY.get(`${tag}:${String(tier)}`) ?? '';
 }
 
 /**
@@ -8603,7 +9057,7 @@ function projectRelicSynergies(
   if (state.relicSynergyMode !== true) {
     return undefined;
   }
-  const evaluation = evaluateRelicSynergiesReadOnly(state.relics, index.content);
+  const evaluation = evaluateRelicSynergiesWithIndex(state.relics, index);
   const badges: RelicSynergyBadgeView[] = [];
   for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
     const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
@@ -8675,7 +9129,7 @@ function buildOfferSynergyPreviews(
     maxCharges: null,
     triggeredCount: 0,
   };
-  const nextEval = evaluateRelicSynergiesReadOnly([...currentRelics, syntheticRelic], index.content);
+  const nextEval = evaluateRelicSynergiesWithIndex([...currentRelics, syntheticRelic], index);
   const previews: RelicOfferSynergyPreview[] = [];
 
   for (let i = 0; i < canonicalTags.length; i += 1) {
@@ -8790,15 +9244,17 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
   if (state.phase !== 'explore') {
     return null;
   }
+  const offer = state.pendingShrineOffer;
+  const battleReward = state.battleRewardMode === true ? state.pendingBattleReward : undefined;
+  if (!isRecord(offer) && !isRecord(battleReward)) return null;
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const synergyContext =
     state.relicSynergyMode === true
       ? {
           relics: safeRelics,
-          currentEval: evaluateRelicSynergiesReadOnly(safeRelics, index.content),
+          currentEval: evaluateRelicSynergiesWithIndex(safeRelics, index),
         }
       : undefined;
-  const offer = state.pendingShrineOffer;
   if (isRecord(offer)) {
     const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
     if (shrineId.length > 0 && Array.isArray(offer.relicIds)) {
@@ -8811,7 +9267,6 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
       }
     }
   }
-  const battleReward = state.battleRewardMode === true ? state.pendingBattleReward : undefined;
   if (isRecord(battleReward)) {
     const encounterId =
       typeof battleReward.encounterId === 'string' ? battleReward.encounterId.trim() : '';
@@ -9154,6 +9609,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
   const members =
     isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
   const memberPreviews: AltarOfferMemberCostPreview[] = [];
+  let totalDesiredLoss = 0;
   let totalHpSacrificed = 0;
   let anyClampedToOneHp = false;
   let totalVitalityMaxHpGain = 0;
@@ -9168,6 +9624,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
 
     const rawLoss = Math.floor((safeMaxHp * hpCostPct) / 100);
     const desiredLoss = Math.max(1, rawLoss);
+    totalDesiredLoss += desiredLoss;
     const hpLoss = safeHp > 1 ? Math.min(safeHp - 1, desiredLoss) : 0;
     const hpAfter = safeHp - hpLoss;
     if (hpAfter === 1 && (safeHp === 1 || desiredLoss >= safeHp)) {
@@ -9189,7 +9646,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
       const nextMaxHp = Math.min(1_000_000, safeMaxHp + rawBonus);
       const actualMaxHpBonus = Math.max(0, nextMaxHp - safeMaxHp);
       const healBack = Math.floor(actualMaxHpBonus / 2);
-      const actualHeal = Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+      const actualHeal = Math.max(0, Math.min(nextMaxHp, safeHp, hpAfter + healBack) - hpAfter);
       totalVitalityMaxHpGain += actualMaxHpBonus;
       totalVitalityHealGain += actualHeal;
     }
@@ -9200,7 +9657,11 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
   let blessingDetail: string;
   let fallbackNote: string | null = null;
   let offerBlockedReason: string | null =
-    totalHpSacrificed <= 0 ? '全队仅余 1 气血，无法献血立契' : null;
+    totalHpSacrificed <= 0
+      ? '全队仅余 1 气血，无法献血立契'
+      : totalHpSacrificed < totalDesiredLoss
+        ? `气血不足全额血祭（需 ${totalDesiredLoss}，可献 ${totalHpSacrificed}），无法献血立契`
+        : null;
 
   if (kind === 'vitality_pact') {
     blessingHeadline = '全队气血上限 +15%（保底 +4）· 攻击 +1';
@@ -10248,6 +10709,7 @@ function formatWhisperForEvent(
   index: ContentIndex,
   prefix: string,
   partyUnchangedOnPact = false,
+  eventIndex?: number,
 ): string | null {
   if (!ev || typeof ev.type !== 'string') {
     return null;
@@ -10281,11 +10743,34 @@ function formatWhisperForEvent(
         return null;
       }
       const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
-      const enc = encounters.find((e) => isRecord(e) && e.id === ev.encounterId);
-      const fallbackId = typeof ev.encounterId === 'string' ? ev.encounterId : '';
+      const enc = isNonEmptyUid(ev.encounterId)
+        ? encounters.find((e) => isRecord(e) && e.id === ev.encounterId)
+        : undefined;
       const speciesKey =
-        isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId : fallbackId;
-      const name = resolveNameWithIndex(speciesKey, index);
+        isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
+      const maskedName =
+        isRecord(enc) && enc.tier === 'boss'
+          ? '未知镇守'
+          : isRecord(enc) && enc.tier === 'elite'
+            ? '未知精锐'
+            : '未知夜兽';
+      let name = maskedName;
+      if (speciesKey.length > 0) {
+        const codexEntries =
+          isRecord(state.codex) && isRecord(state.codex.entries) ? state.codex.entries : null;
+        let discovered = true;
+        if (codexEntries !== null) {
+          const entry = Object.prototype.hasOwnProperty.call(codexEntries, speciesKey)
+            ? codexEntries[speciesKey]
+            : undefined;
+          discovered =
+            isRecord(entry) &&
+            (safeNonNegInt(entry.seenCount, 0) > 0 || safeNonNegInt(entry.pactedCount, 0) > 0);
+        }
+        if (discovered) {
+          name = resolveNameWithIndex(speciesKey, index);
+        }
+      }
       if (ev.aiState === 'chasing') {
         if (!isFinitePoint(dungeon.playerPos)) {
           return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y})`;
@@ -10327,7 +10812,11 @@ function formatWhisperForEvent(
         isRecord(state.battle) && Array.isArray(state.battle.enemies)
           ? state.battle.enemies
           : [];
-      const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
+      const evBossUid = isNonEmptyUid(ev.bossUid) ? ev.bossUid : resolveBossUid(bossState);
+      const bossEnemy =
+        evBossUid !== null
+          ? bossEnemies.find((e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === evBossUid)
+          : undefined;
       const bossElement = bossEnemy?.element ?? ev.element;
       const archId =
         bossState?.archetypeId ??
@@ -10343,7 +10832,12 @@ function formatWhisperForEvent(
       const hasLivingAdds =
         bossEnemies.length > 0
           ? bossEnemies.some(
-              (e) => isRecord(e) && e.uid !== ev.bossUid && Number.isFinite(e.hp) && e.hp > 0,
+              (e) =>
+                isRecord(e) &&
+                e !== bossEnemy &&
+                (evBossUid === null || !isNonEmptyUid(e.uid) || e.uid !== evBossUid) &&
+                Number.isFinite(e.hp) &&
+                e.hp > 0,
             )
           : true;
       const inferredChargePhase: 1 | 2 | 3 =
@@ -10519,18 +11013,30 @@ function formatWhisperForEvent(
       return `${prefix}第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
     }
     case 'shield_broken': {
+      if (!isNonEmptyUid(ev.targetUid)) {
+        return `${prefix}护盾碎裂`;
+      }
+      const targetUid = ev.targetUid;
       const safeMembers =
         isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-      const brokenAlly = safeMembers.find((m) => isRecord(m) && m.uid === ev.targetUid);
+      const brokenAlly = safeMembers.find(
+        (m) => isRecord(m) && isNonEmptyUid(m.uid) && m.uid === targetUid,
+      );
       if (brokenAlly !== undefined) {
         const allyName = resolveNameWithIndex(brokenAlly.speciesId, index);
         return `${prefix}我方「${allyName}」护盾碎裂！`;
       }
       const safeEnemies =
         isRecord(state.battle) && Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
-      const brokenFoe = safeEnemies.find((e) => isRecord(e) && e.uid === ev.targetUid);
+      const brokenFoe = safeEnemies.find(
+        (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
+      );
       if (brokenFoe !== undefined) {
         const foeName = resolveNameWithIndex(brokenFoe.speciesId, index);
+        const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+        if (isEotDotThinShieldBreak(ev, state, safeLastEvents, eventIndex)) {
+          return `${prefix}敌兽「${foeName}」薄盾蚀碎`;
+        }
         return `${prefix}敌兽「${foeName}」护盾碎裂！破绽大开`;
       }
       return `${prefix}护盾碎裂！破绽大开`;
@@ -10571,6 +11077,8 @@ function formatWhisperForEvent(
             isRecord(e) &&
             e.type === 'boss_ultimate_unleashed' &&
             e.ultimateId === ev.skillId &&
+            isNonEmptyUid(ev.actorUid) &&
+            isNonEmptyUid(e.bossUid) &&
             e.bossUid === ev.actorUid,
         ) ??
         safeLastEvents.find(
@@ -10601,10 +11109,14 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
+      const attackBossUid = resolveBossUid(attackBossState);
       const bossPhase: 1 | 2 | 3 | undefined =
         ultPhase ??
-        (attackBossState !== undefined && ev.actorUid === attackBossState.bossUid
-          ? attackBossState.phase
+        (attackBossState !== undefined &&
+        attackBossUid !== null &&
+        isNonEmptyUid(ev.actorUid) &&
+        ev.actorUid === attackBossUid
+          ? sanitizeBossPhase(attackBossState.phase)
           : undefined);
       const skillName = resolveSkillDisplayName(ev.skillId, index, bossPhase);
       const relTag =
@@ -10851,6 +11363,18 @@ function formatWhisperForEvent(
       }
       return `${prefix}蚀潮涌漫 · ${actorName} 1 血保底未损`;
     }
+    case 'stele_brazier_ignited': {
+      if (state.floorThemeMode !== true) return null;
+      const lightRadius = Math.max(1, safeNonNegInt(ev.lightRadius, 6));
+      const durationTurns = Math.max(1, safeNonNegInt(ev.durationTurns, 6));
+      const alertedCount = Array.isArray(ev.alertedEncounterIds)
+        ? ev.alertedEncounterIds.length
+        : 0;
+      if (alertedCount > 0) {
+        return `${prefix}残碑引雾灯已燃（照亮${lightRadius}格·${durationTurns}步）· 惊动 ${alertedCount} 处巡兽`;
+      }
+      return `${prefix}残碑引雾灯已燃（照亮${lightRadius}格·${durationTurns}步）· 未惊动附近巡兽`;
+    }
     case 'floor_descended': {
       const safeFloor =
         typeof ev.floor === 'number' && Number.isFinite(ev.floor)
@@ -10928,7 +11452,7 @@ function formatWhisperForEvent(
           return `${prefix}所需状态层数不足，无法施放该技`;
         case 'insufficient_hp':
           return ev.inputType === 'choose_altar'
-            ? `${prefix}气血仅余 1 点，无法献血立契`
+            ? `${prefix}气血不足全额血祭，无法献血立契`
             : `${prefix}气血不足，无法燃血施放`;
         case 'sight_pact_no_effect':
           return `${prefix}视野已满且全层探明，无需献血`;
@@ -10983,6 +11507,104 @@ function formatWhisperForEvent(
   }
 }
 
+function isShieldBrokenOnFaintedBattleUnit(
+  ev: Extract<SimEvent, { readonly type: 'shield_broken' }>,
+  state: RunState,
+  lastEvents: readonly SimEvent[],
+): boolean {
+  if (!isNonEmptyUid(ev.targetUid)) {
+    return false;
+  }
+  const targetUid = ev.targetUid;
+  for (let i = 0; i < lastEvents.length; i += 1) {
+    const other = lastEvents[i];
+    if (
+      isRecord(other) &&
+      other.type === 'unit_fainted' &&
+      isNonEmptyUid(other.uid) &&
+      other.uid === targetUid
+    ) {
+      return true;
+    }
+  }
+  if (isRecord(state.battle) && Array.isArray(state.battle.enemies)) {
+    const matchedEnemy = state.battle.enemies.find(
+      (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
+    );
+    if (matchedEnemy !== undefined && (!Number.isFinite(matchedEnemy.hp) || matchedEnemy.hp <= 0)) {
+      return true;
+    }
+  }
+  if (isRecord(state.party) && Array.isArray(state.party.members)) {
+    const matchedAlly = state.party.members.find(
+      (m) => isRecord(m) && isNonEmptyUid(m.uid) && m.uid === targetUid,
+    );
+    if (matchedAlly !== undefined && (!Number.isFinite(matchedAlly.hp) || matchedAlly.hp <= 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEotDotThinShieldBreak(
+  ev: Extract<SimEvent, { readonly type: 'shield_broken' }>,
+  state: RunState,
+  lastEvents: readonly SimEvent[],
+  eventIndex?: number,
+): boolean {
+  if (state.phase !== 'battle' || !isRecord(state.battle) || !isNonEmptyUid(ev.targetUid)) {
+    return false;
+  }
+  const targetUid = ev.targetUid;
+  const safeEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+  const brokenFoe = safeEnemies.find(
+    (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
+  );
+  if (brokenFoe === undefined || !Number.isFinite(brokenFoe.hp) || brokenFoe.hp <= 0) {
+    return false;
+  }
+  const breakIdx =
+    typeof eventIndex === 'number' &&
+    Number.isInteger(eventIndex) &&
+    eventIndex >= 0 &&
+    eventIndex < lastEvents.length &&
+    lastEvents[eventIndex] === ev
+      ? eventIndex
+      : lastEvents.lastIndexOf(ev);
+  if (breakIdx <= 0) {
+    return false;
+  }
+  let hasShieldBreakingStatusDamage = false;
+  let hasDirectAttack = false;
+  for (let i = 0; i < breakIdx; i += 1) {
+    const other = lastEvents[i];
+    if (!isRecord(other)) continue;
+    if (
+      other.type === 'shield_broken' &&
+      isNonEmptyUid(other.targetUid) &&
+      other.targetUid === targetUid
+    ) {
+      hasShieldBreakingStatusDamage = false;
+    } else if (
+      other.type === 'status_damage' &&
+      isNonEmptyUid(other.targetUid) &&
+      other.targetUid === targetUid &&
+      typeof other.blockedByShield === 'number' &&
+      Number.isFinite(other.blockedByShield) &&
+      other.blockedByShield > 0
+    ) {
+      hasShieldBreakingStatusDamage = true;
+    } else if (
+      other.type === 'attack_resolved' &&
+      isNonEmptyUid(other.targetUid) &&
+      other.targetUid === targetUid
+    ) {
+      hasDirectAttack = true;
+    }
+  }
+  return hasShieldBreakingStatusDamage && !hasDirectAttack;
+}
+
 const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'pact_resolved',
   'boss_appeared',
@@ -11010,6 +11632,7 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'secret_room_claimed',
   'trap_triggered',
   'corrode_tide_surge',
+  'stele_brazier_ignited',
   'fled',
 ]);
 
@@ -11503,7 +12126,7 @@ function formatLatestWhisper(
     ) {
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
@@ -11511,13 +12134,24 @@ function formatLatestWhisper(
     if (!isRecord(ev) || !SECONDARY_HEADLINE_EVENT_TYPES.has(ev.type)) {
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
+    if (
+      ev.type === 'shield_broken' &&
+      (!isNonEmptyUid(ev.targetUid) ||
+        isShieldBrokenOnFaintedBattleUnit(ev, state, lastEvents) ||
+        isEotDotThinShieldBreak(ev, state, lastEvents, i))
+    ) {
+      continue;
+    }
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
     if (!isRecord(ev)) continue;
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
+    if (ev.type === 'shield_broken' && isShieldBrokenOnFaintedBattleUnit(ev, state, lastEvents)) {
+      continue;
+    }
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
   }
   return null;
@@ -11530,8 +12164,11 @@ function projectEnemyIntent(
   bossState?: BossBattleState,
 ): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
+  const bossUid = resolveBossUid(bossState);
+  const isBossIntentActor =
+    bossUid !== null && isNonEmptyUid(intent.actorUid) && intent.actorUid === bossUid;
   const bossPhase =
-    isRecord(bossState) && intent.actorUid === bossState.bossUid ? bossState.phase : undefined;
+    isBossIntentActor && isRecord(bossState) ? sanitizeBossPhase(bossState.phase) : undefined;
   const skillName =
     def?.name ??
     resolveBossUltimateDisplayName(intent.skillId, bossPhase) ??
@@ -11585,10 +12222,10 @@ function projectEnemyIntent(
     };
   }
   const isPiercingBossUlt =
+    isBossIntentActor &&
     isRecord(bossState) &&
     isRecord(bossState.charge) &&
     bossState.charge.pierceShield === true &&
-    intent.actorUid === bossState.bossUid &&
     intent.skillId === bossState.charge.ultimateId;
   if (intent.targetRow === 'all') {
     // Player back-row allies hit by enemy AoE take BACK_ROW_DAMAGE_BP (60%), per src/sim/battle/effects.ts:292-295
@@ -11809,7 +12446,7 @@ function collectRelicAndAffixPactBonusDetailsView(
   }
 
   if (state.relicSynergyMode === true && safeRelics.length > 0) {
-    const evalRes = evaluateRelicSynergiesReadOnly(safeRelics, index.content);
+    const evalRes = evaluateRelicSynergiesWithIndex(safeRelics, index);
     for (let i = 0; i < evalRes.activeTiers.length; i += 1) {
       const entry = evalRes.activeTiers[i];
       if (!entry) continue;
@@ -13355,7 +13992,7 @@ function projectBattle(
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
   const defaultRawPactTarget =
-    (typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0
+    (isNonEmptyUid(battle.pactTargetUid)
       ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
       : undefined) ??
     rawEnemies.find((enemy) => enemy.hp > 0) ??
@@ -13382,17 +14019,35 @@ function projectBattle(
   const isSameEnemy = (a: CreatureInstance | null, b: CreatureInstance | null): boolean =>
     a !== null &&
     b !== null &&
-    (a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid));
+    (a === b || (isNonEmptyUid(a.uid) && isNonEmptyUid(b.uid) && a.uid === b.uid));
 
-  const bossUid =
-    isRecord(battle.bossState) &&
-    typeof battle.bossState.bossUid === 'string' &&
-    battle.bossState.bossUid.length > 0
-      ? battle.bossState.bossUid
-      : null;
-  const isBossEnemy = (candidate: CreatureInstance): boolean =>
-    battle.isBoss &&
-    (bossUid !== null ? candidate.uid === bossUid : isSameEnemy(firstValidEnemy, candidate));
+  const hasBossState = isRecord(battle.bossState);
+  const bossUid = resolveBossUid(battle.bossState);
+  const rawBossPhaseForLock = hasBossState ? sanitizeBossPhase(battle.bossState!.phase) : 1;
+  const bossMaxPhasesForLock: 2 | 3 = hasBossState
+    ? sanitizeBossMaxPhases(
+        battle.bossState!.maxPhases,
+        getBossPresentationMeta(battle.bossState!.archetypeId, rawBossPhaseForLock).maxPhases,
+      )
+    : 2;
+  const bossPhaseForLock: 1 | 2 | 3 =
+    rawBossPhaseForLock > bossMaxPhasesForLock ? bossMaxPhasesForLock : rawBossPhaseForLock;
+  const isBossEnemy = (candidate: CreatureInstance): boolean => {
+    if (!battle.isBoss) {
+      return false;
+    }
+    if (hasBossState) {
+      return bossUid !== null && isNonEmptyUid(candidate.uid) && candidate.uid === bossUid;
+    }
+    return isSameEnemy(firstValidEnemy, candidate);
+  };
+  const isEnemyPhaseLocked = (candidate: CreatureInstance | null): boolean =>
+    hasBossState &&
+    bossUid !== null &&
+    candidate !== null &&
+    isNonEmptyUid(candidate.uid) &&
+    candidate.uid === bossUid &&
+    bossPhaseForLock < bossMaxPhasesForLock;
 
   const pactFactors = battle.pactFactors;
 
@@ -13409,12 +14064,7 @@ function projectBattle(
       speciesDef?.bondCondition ??
       (isBossUnit ? { kind: 'shield_broken' } : undefined);
     const bondProgress = computeEnemyBondProgress(enemy, speciesDef, battle, effectiveCondition);
-    const enemyPhaseLocked =
-      isRecord(battle.bossState) &&
-      typeof battle.bossState.bossUid === 'string' &&
-      battle.bossState.bossUid.length > 0 &&
-      battle.bossState.bossUid === enemy.uid &&
-      battle.bossState.phase < battle.bossState.maxPhases;
+    const enemyPhaseLocked = isEnemyPhaseLocked(enemy);
     const effectiveBondBadge = enemyPhaseLocked
       ? { label: `待入终阶`, met: false }
       : bondProgress?.badge;
@@ -13482,12 +14132,7 @@ function projectBattle(
       bondCondition !== null
         ? computeEnemyBondProgress(rawPactTarget, speciesDef, battle, bondCondition)
         : null;
-    const pactTargetPhaseLocked =
-      isRecord(battle.bossState) &&
-      typeof battle.bossState.bossUid === 'string' &&
-      battle.bossState.bossUid.length > 0 &&
-      battle.bossState.bossUid === rawPactTarget.uid &&
-      battle.bossState.phase < battle.bossState.maxPhases;
+    const pactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
     const conditionMet =
       !pactTargetPhaseLocked &&
       (bondCondition === null || bondCondition.kind === 'none'
@@ -13549,13 +14194,7 @@ function projectBattle(
           index,
         )
       : null;
-  const isPactTargetPhaseLocked =
-    isRecord(battle.bossState) &&
-    typeof battle.bossState.bossUid === 'string' &&
-    battle.bossState.bossUid.length > 0 &&
-    rawPactTarget !== null &&
-    battle.bossState.bossUid === rawPactTarget.uid &&
-    battle.bossState.phase < battle.bossState.maxPhases;
+  const isPactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
   const showPhaseLockLabel =
     isPactTargetPhaseLocked &&
     (effectivePactFactors?.bondCondition == null ||
@@ -13587,10 +14226,10 @@ function projectBattle(
             ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
           bondConditionLabel: showPhaseLockLabel
-            ? `需先将镇守压入终阶（当前 ${battle.bossState!.phase}/${battle.bossState!.maxPhases} 阶）`
+            ? `需先将镇守压入终阶（当前 ${bossPhaseForLock}/${bossMaxPhasesForLock} 阶）`
             : formatBondConditionLabel(effectivePactFactors.bondCondition),
           bondConditionProgress: showPhaseLockLabel
-            ? `${battle.bossState!.phase}/${battle.bossState!.maxPhases}阶`
+            ? `${bossPhaseForLock}/${bossMaxPhasesForLock}阶`
             : (pactBondProgress?.progress ?? null),
           conditionMet: !isPactTargetPhaseLocked && effectivePactFactors.conditionMet,
           attemptsRemaining,
@@ -13616,8 +14255,8 @@ function projectBattle(
     activeAlly !== null ? Math.max(0, partyViews.indexOf(activeAlly)) : 0;
 
   const deferredUltimateBossUid =
-    isRecord(battle.bossState) && isRecord(battle.bossState.charge)
-      ? battle.bossState.bossUid
+    bossUid !== null && isRecord(battle.bossState) && isRecord(battle.bossState.charge)
+      ? bossUid
       : null;
 
   const queueEntries: {
@@ -13646,7 +14285,9 @@ function projectBattle(
         slotIndex: i,
         spd: foe.spd ?? 0,
         isBossUltimateDeferred:
-          deferredUltimateBossUid !== null && foe.instanceId === deferredUltimateBossUid,
+          deferredUltimateBossUid !== null &&
+          isNonEmptyUid(foe.instanceId) &&
+          foe.instanceId === deferredUltimateBossUid,
       });
     }
   }
@@ -13707,7 +14348,7 @@ function projectBattle(
         battle.enemyEnrageStacks,
         Array.isArray(rawIntents) ? rawIntents : [],
         enemyIntents,
-        rawPactTarget?.uid ?? null,
+        rawPactTarget !== null && isNonEmptyUid(rawPactTarget.uid) ? rawPactTarget.uid : null,
         index,
         safePartyMembersForBattle,
         safePartyActiveIndex,
@@ -13758,27 +14399,59 @@ function projectBossStageView(
   relics?: readonly RunState['relics'][number][],
   relicSynergyMode?: boolean,
 ): BossStageHudView | undefined {
+  const bossUid = resolveBossUid(bossState);
+  if (bossUid === null) {
+    return undefined;
+  }
   const safeEnemies = Array.isArray(enemies) ? enemies : [];
-  const bossEnemy =
-    safeEnemies.find((e) => isRecord(e) && e.uid === bossState.bossUid) ??
-    safeEnemies.find((e) => isRecord(e));
+  const bossEnemy = safeEnemies.find(
+    (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === bossUid,
+  );
   if (!bossEnemy) {
     return undefined;
   }
-  const bossFoeView = foes.find((f) => f.instanceId === bossEnemy.uid);
+  const bossFoeView = foes.find(
+    (f) => isRecord(f) && isNonEmptyUid(f.instanceId) && f.instanceId === bossUid,
+  );
   const safeBossClan = sanitizeClan(bossEnemy.clan, bossEnemy.speciesId, index);
   const safeBossElement = sanitizeElement(bossEnemy.element, bossEnemy.speciesId, index);
   const rawCharge = isRecord(bossState.charge) ? bossState.charge : null;
+  const safeChargeElement: Element =
+    rawCharge !== null && isValidElement(rawCharge.element) ? rawCharge.element : safeBossElement;
+  const explicitMaxPhases =
+    typeof bossState.maxPhases === 'number' && Number.isFinite(bossState.maxPhases)
+      ? (Math.floor(bossState.maxPhases) >= 3 ? (3 as const) : (2 as const))
+      : undefined;
+  const rawSafePhase = sanitizeBossPhase(bossState.phase);
+  const clampedPhaseInput: 1 | 2 | 3 =
+    explicitMaxPhases !== undefined && rawSafePhase > explicitMaxPhases
+      ? explicitMaxPhases
+      : rawSafePhase;
   const meta = getBossPresentationMeta(
     bossState.archetypeId,
-    bossState.phase,
+    clampedPhaseInput,
     rawCharge?.ultimateId,
     safeBossElement,
   );
+  const safeMaxPhases: 2 | 3 = explicitMaxPhases ?? meta.maxPhases;
+  const safePhase: 1 | 2 | 3 =
+    clampedPhaseInput > safeMaxPhases ? safeMaxPhases : clampedPhaseInput;
+  const safePhaseThresholdsBp: readonly number[] = Array.isArray(bossState.phaseThresholdsBp)
+    ? bossState.phaseThresholdsBp
+        .filter(
+          (bp): bp is number =>
+            typeof bp === 'number' && Number.isFinite(bp) && bp >= 1 && bp < BP_UNIT_VIEW,
+        )
+        .map((bp) => Math.floor(bp))
+    : meta.phaseThresholdsBp;
   const matchingUltimateIntent =
     rawCharge !== null
       ? rawIntents.find(
-          (it) => isRecord(it) && it.actorUid === bossEnemy.uid && it.skillId === rawCharge.ultimateId,
+          (it) =>
+            isRecord(it) &&
+            isNonEmptyUid(it.actorUid) &&
+            it.actorUid === bossUid &&
+            it.skillId === rawCharge.ultimateId,
         )
       : undefined;
   let computedChargePower = 0;
@@ -13819,15 +14492,15 @@ function projectBossStageView(
           skillPower: 100,
           basePower: rawCharge.basePower,
           powerScaleBp: bossEnemy.powerScaleBp ?? BP_UNIT_VIEW,
-          attackElement: rawCharge.element,
+          attackElement: safeChargeElement,
           defenderDef: previewTarget.def,
-          defenderElement: previewTarget.element,
+          defenderElement: sanitizeElement(previewTarget.element, previewTarget.speciesId, index),
           defenderRow: previewTarget.row,
           rowWeightBp: BP_UNIT_VIEW,
           defenderCorrodeStacks: readClampedStatusStacks(previewTarget, 'corrode', 99),
           defenderVulnerableStacks: readClampedStatusStacks(previewTarget, 'vulnerable', 99),
           attackerWeaknessStacks: clampIntView(bossEnemy.weakness, 0, 5, 0),
-          attackerClan: bossEnemy.clan,
+          attackerClan: safeBossClan,
           attackerHp: bossEnemy.hp,
           attackerMaxHp: bossEnemy.maxHp,
           attackerEmberStacks: readClampedStatusStacks(bossEnemy, 'ember', 99),
@@ -13845,7 +14518,12 @@ function projectBossStageView(
     }
   }
   const hasLivingAdds = safeEnemies.some(
-    (e) => isRecord(e) && e.uid !== bossEnemy.uid && Number.isFinite(e.hp) && e.hp > 0,
+    (e) =>
+      isRecord(e) &&
+      e !== bossEnemy &&
+      (!isNonEmptyUid(e.uid) || e.uid !== bossUid) &&
+      Number.isFinite(e.hp) &&
+      e.hp > 0,
   );
   const safeBossHp = safeNonNegInt(bossEnemy.hp, 0);
   const isBossPacted = bossState.bossPacted === true;
@@ -13879,13 +14557,8 @@ function projectBossStageView(
     !isBossDefeated && rawCharge !== null
       ? {
           ultimateId: rawCharge.ultimateId,
-          ultimateName: getBossPresentationMeta(
-            bossState.archetypeId,
-            bossState.phase,
-            rawCharge.ultimateId,
-            safeBossElement,
-          ).ultimateName,
-          element: isValidElement(rawCharge.element) ? rawCharge.element : safeBossElement,
+          ultimateName: meta.ultimateName,
+          element: safeChargeElement,
           targetRow: rawCharge.targetRow,
           remainingTurns: safeNonNegInt(rawCharge.remainingTurns, 0),
           interruptLabel: chargeInterruptLabel,
@@ -13904,7 +14577,9 @@ function projectBossStageView(
       label: st.shortLabel,
       stacks: st.stacks,
     }));
-  const bossIntent = isBossDefeated ? undefined : enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
+  const bossIntent = isBossDefeated
+    ? undefined
+    : enemyIntents.find((it) => isNonEmptyUid(it.actorUid) && it.actorUid === bossUid);
   const intentSummary = isBossDefeated
     ? (isBossPacted ? '已结契' : '已伏诛')
     : charge === null
@@ -13919,10 +14594,10 @@ function projectBossStageView(
     hp: isBossDefeated ? 0 : safeBossHp,
     maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
     shield: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.shield, 0),
-    phase: bossState.phase,
-    maxPhases: bossState.maxPhases,
+    phase: safePhase,
+    maxPhases: safeMaxPhases,
     phaseTitle: meta.phaseTitle,
-    phaseThresholdsBp: bossState.phaseThresholdsBp,
+    phaseThresholdsBp: safePhaseThresholdsBp,
     weakness: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.weakness, 0),
     enrageStacks: isBossDefeated ? 0 : safeNonNegInt(enrageStacks, 0),
     effectiveHostility: Math.max(
@@ -13930,7 +14605,8 @@ function projectBossStageView(
       safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
     ),
     ...(isBossDefeated ? { statuses: [] as const } : statuses.length > 0 ? { statuses } : {}),
-    isSelectedTarget: !isBossDefeated && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
+    isSelectedTarget:
+      !isBossDefeated && isNonEmptyUid(selectedTargetUid) && selectedTargetUid === bossUid,
     hasLivingAdds,
     charge,
     intentSummary,
@@ -14874,7 +15550,9 @@ function computeUncoveredPartyCodexKey(
     const speciesId = member.speciesId;
     if (
       index.speciesById.has(speciesId) ||
-      (safeEntries !== null && Object.prototype.hasOwnProperty.call(safeEntries, speciesId))
+      (safeEntries !== null &&
+        Object.prototype.hasOwnProperty.call(safeEntries, speciesId) &&
+        isRecord(safeEntries[speciesId]))
     ) {
       continue;
     }
@@ -14885,13 +15563,17 @@ function computeUncoveredPartyCodexKey(
     }
     seen.add(speciesId);
     const affixes = Array.isArray(member.affixes) ? member.affixes : [];
-    let affixPart = `${affixes.length}:`;
+    let affixCount = 0;
+    let affixPart = '';
     for (let j = 0; j < affixes.length; j += 1) {
       const rawAffix = affixes[j];
-      const affixId = typeof rawAffix === 'string' ? rawAffix : '';
-      affixPart += `${affixId.length}:${affixId},`;
+      if (typeof rawAffix !== 'string') continue;
+      affixCount += 1;
+      affixPart += `${rawAffix.length}:${rawAffix},`;
     }
-    key += `${speciesId.length}:${speciesId}|${member.clan}|${member.element}|${affixPart};`;
+    const clanStr = typeof member.clan === 'string' ? member.clan : '';
+    const elemStr = typeof member.element === 'string' ? member.element : '';
+    key += `${speciesId.length}:${speciesId}|${clanStr.length}:${clanStr}|${elemStr.length}:${elemStr}|${affixCount}:${affixPart};`;
   }
   return key;
 }
@@ -14975,21 +15657,55 @@ function normalizeAudioMixer(mixer: AudioMixerView | undefined): AudioMixerView 
   };
 }
 
-function projectWithIndex(
-  state: RunState,
-  index: ContentIndex,
-  audioMuted: boolean,
-  selectedTargetIndex?: number,
-  precomputedDungeon?: DungeonView,
-  precomputedCodex?: CodexView,
+function walkRelicsSnap(relics: readonly RelicInstance[], prev: readonly unknown[] | null, out: unknown[] | null): boolean {
+  let k = 0;
+  const emit = (v: unknown): boolean =>
+    out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
+  if (!emit(relics.length)) return false;
+  for (let i = 0; i < relics.length; i += 1) {
+    const r = relics[i];
+    if (!emit(r) || (isRecord(r) && (!emit(r.id) || !emit(r.active) || !emit(r.charges) || !emit(r.maxCharges)))) return false;
+  }
+  return out !== null || (prev !== null && k === prev.length);
+}
+
+function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknown[] | null, out: unknown[] | null): boolean {
+  let k = 0;
+  const emit = (v: unknown): boolean =>
+    out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
+  const emitArr = (arr: unknown): boolean => {
+    if (!emit(arr)) return false;
+    if (!Array.isArray(arr)) return true;
+    if (!emit(arr.length)) return false;
+    for (let j = 0; j < arr.length; j += 1) if (!emit(arr[j])) return false;
+    return true;
+  };
+  if (!emit(members.length)) return false;
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (!emit(m)) return false;
+    if (!isRecord(m)) continue;
+    if (
+      !emit(m.uid) || !emit(m.speciesId) || !emit(m.clan) || !emit(m.element) || !emit(m.row) ||
+      !emit(m.hp) || !emit(m.maxHp) || !emit(m.def) || !emit(m.shield) || !emit(m.weakness) ||
+      !emit(m.hostility) || !emit(m.charge) || !emit(m.maxCharge) || !emit(m.spd) || !emit(m.statuses)
+    ) return false;
+    if (Array.isArray(m.statuses)) {
+      if (!emit(m.statuses.length)) return false;
+      for (let j = 0; j < m.statuses.length; j += 1) {
+        const st = m.statuses[j];
+        if (!emit(st) || (isRecord(st) && (!emit(st.id) || !emit(st.stacks) || !emit(st.duration)))) return false;
+      }
+    }
+    if (!emitArr(m.affixes) || !emitArr(m.skillIds)) return false;
+  }
+  return out !== null || (prev !== null && k === prev.length);
+}
+
+function projectPartyUnits(
+  state: RunState, index: ContentIndex, selectedTargetIndex?: number,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
-  meta?: SettlementUnlockGoalMeta | null,
-  lastBattleEnemies?: readonly CreatureInstance[],
-  partyUnchangedOnPact = false,
-  audioMixer?: AudioMixerView,
-  lastBattleWasBoss?: boolean,
-  lastBattleBossArchetypeId?: BossArchetypeId | null,
-): UiViewModel {
+): readonly UnitView[] {
   const rawBattleEnemies =
     state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
   const battleEnemies = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : [];
@@ -15047,20 +15763,42 @@ function projectWithIndex(
       ),
     );
   }
+  return party;
+}
+
+function projectWithIndex(
+  state: RunState, index: ContentIndex, audioMuted: boolean, selectedTargetIndex?: number,
+  precomputedDungeon?: DungeonView, precomputedCodex?: CodexView,
+  switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+  meta?: SettlementUnlockGoalMeta | null, lastBattleEnemies?: readonly CreatureInstance[],
+  partyUnchangedOnPact = false,
+  audioMixer?: AudioMixerView,
+  lastBattleWasBoss?: boolean,
+  lastBattleBossArchetypeId?: BossArchetypeId | null,
+  precomputedSlices?: {
+    readonly party?: readonly UnitView[]; readonly relics: readonly RelicView[];
+    readonly synergyEval: RelicSynergyEvaluation; readonly relicSynergies: readonly RelicSynergyBadgeView[] | undefined;
+  },
+): UiViewModel {
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  if (state.relicSynergyMode === true && safeRelics.length > 0 && index.synergyDefsById.size > 0) {
+    index = { ...index, activeSynergyRelics: safeRelics, activeSynergyEval: precomputedSlices?.synergyEval ?? evaluateRelicSynergiesWithDefs(safeRelics, index.synergyDefsById) };
+  }
+  const party = precomputedSlices?.party ?? projectPartyUnits(state, index, selectedTargetIndex, switchIncomingSimCache);
   const codex = precomputedCodex ?? projectCodex(state, index);
   const shrineOffer = projectShrineOffer(state, index);
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
   const pendingVault = projectVaultPrompt(state, index);
   const altarOffer = projectAltarOffer(state, index);
   const eliteTrialOffer = projectEliteTrialOffer(state, index);
-  const relicSynergies = projectRelicSynergies(state, index);
+  const relicSynergies = precomputedSlices !== undefined ? precomputedSlices.relicSynergies : projectRelicSynergies(state, index);
 
   return {
     phase: state.phase,
     seedLabel: `种子 · ${String(state.seed)}`,
     dungeon: precomputedDungeon ?? projectDungeon(state),
     party,
-    relics: projectRelics(state, index),
+    relics: precomputedSlices?.relics ?? projectRelics(state, index),
     ...(relicSynergies !== undefined ? { relicSynergies } : {}),
     codex,
     battle: projectBattle(state, party, index, selectedTargetIndex),
@@ -15099,7 +15837,7 @@ export function projectRunStateToViewModel(
 ): UiViewModel {
   return projectWithIndex(
     state,
-    buildContentIndex(options?.content),
+    getOrBuildContentIndex(options?.content),
     Boolean(options?.audioMuted),
     options?.selectedTargetIndex,
     undefined,
@@ -15119,7 +15857,8 @@ export function createLiveViewModelSource(
   options?: LiveAdapterOptions,
 ): UiViewModelSource {
   let lastContentRef: ContentPack | undefined = options?.content;
-  let index = buildContentIndex(lastContentRef);
+  let index = getOrBuildContentIndex(lastContentRef);
+  let lastContentImmutable = isImmutableContentRef(lastContentRef);
   let lastDungeonRef: RunState['dungeon'] | null = null;
   let lastDungeonVisionRadius: number | undefined;
   let lastFloor = -1;
@@ -15141,7 +15880,6 @@ export function createLiveViewModelSource(
   let lastCodexPactedCount = -1;
   let lastCodexTotalCount = -1;
   let lastCodexGlobalBonusBp = -1;
-  let lastCodexPartyMembersRef: RunState['party']['members'] | null = null;
   let lastUncoveredPartyCodexKey = '';
   let cachedCodexView: CodexView | null = null;
 
@@ -15169,8 +15907,18 @@ export function createLiveViewModelSource(
   let lastSwitchSimActiveIndex = -1;
   let lastSwitchSimRelicsRef: RunState['relics'] | null = null;
   let lastSwitchSimRelicSynergyMode: boolean | undefined = undefined;
-  let lastSwitchSimContentRef: ContentPack | undefined = undefined;
+  let lastSwitchSimIndexRef: ContentIndex | null = null;
   const cachedSwitchSimByBenchUnit = new Map<CreatureInstance, SwitchIncomingSimResult>();
+
+  const relicCache = {
+    indexRef: null as ContentIndex | null, synergyMode: undefined as boolean | undefined,
+    snap: null as readonly unknown[] | null, version: 0, relics: null as readonly RelicView[] | null,
+    synergyEval: EMPTY_SYNERGY_EVALUATION_VIEW, synergies: undefined as readonly RelicSynergyBadgeView[] | undefined,
+  };
+  const explorePartyCache = {
+    indexRef: null as ContentIndex | null, relicsVersion: -1, activeIndex: -1,
+    snap: null as readonly unknown[] | null, party: null as readonly UnitView[] | null,
+  };
 
   return Object.freeze({
     mode: 'live' as const,
@@ -15245,10 +15993,15 @@ export function createLiveViewModelSource(
             : rawSelectedTargetIndex
           : undefined;
 
+      const nextIndex =
+        Object.is(currentContent, lastContentRef) && lastContentImmutable
+          ? index
+          : getOrBuildContentIndex(currentContent);
       if (
         cachedViewModel !== null &&
         state === lastVmStateRef &&
-        currentContent === lastVmContentRef &&
+        Object.is(currentContent, lastVmContentRef) &&
+        nextIndex === index &&
         Object.is(effectiveTargetIndex, lastVmTargetIndex) &&
         (!isTerminalPhase ||
           (currentMeta === lastVmMetaRef &&
@@ -15293,9 +16046,10 @@ export function createLiveViewModelSource(
         return nextVm;
       }
 
-      if (currentContent !== lastContentRef) {
+      if (!Object.is(currentContent, lastContentRef) || nextIndex !== index) {
         lastContentRef = currentContent;
-        index = buildContentIndex(currentContent);
+        index = nextIndex;
+        lastContentImmutable = isImmutableContentRef(currentContent);
         cachedCodexView = null;
       }
       const stepsTaken =
@@ -15337,7 +16091,7 @@ export function createLiveViewModelSource(
         lastAltarMode = state.altarMode;
         lastEliteTrialMode = state.eliteTrialMode;
         lastSecretRoomMode = state.secretRoomMode;
-        cachedDungeonView = projectDungeon(state);
+        cachedDungeonView = projectDungeon(state, cachedDungeonView?.cells);
       }
 
       const codex = isRecord(state.codex) ? state.codex : null;
@@ -15355,18 +16109,12 @@ export function createLiveViewModelSource(
         !Object.is(codexTotalCount, lastCodexTotalCount) ||
         !Object.is(codexGlobalBonusBp, lastCodexGlobalBonusBp);
 
-      let nextUncoveredPartyKey = lastUncoveredPartyCodexKey;
-      if (codexDirty || partyMembers !== lastCodexPartyMembersRef) {
-        nextUncoveredPartyKey = computeUncoveredPartyCodexKey(
-          partyMembers ?? undefined,
-          codexEntries ?? undefined,
-          index,
-        );
-        if (!codexDirty && nextUncoveredPartyKey !== lastUncoveredPartyCodexKey) {
-          codexDirty = true;
-        } else if (!codexDirty) {
-          lastCodexPartyMembersRef = partyMembers;
-        }
+      const nextUncoveredPartyKey =
+        partyMembers !== null
+          ? computeUncoveredPartyCodexKey(partyMembers, codexEntries ?? undefined, index)
+          : '';
+      if (!codexDirty && nextUncoveredPartyKey !== lastUncoveredPartyCodexKey) {
+        codexDirty = true;
       }
 
       if (cachedCodexView === null || codexDirty) {
@@ -15376,7 +16124,6 @@ export function createLiveViewModelSource(
         lastCodexPactedCount = codexPactedCount;
         lastCodexTotalCount = codexTotalCount;
         lastCodexGlobalBonusBp = codexGlobalBonusBp;
-        lastCodexPartyMembersRef = partyMembers;
         lastUncoveredPartyCodexKey = nextUncoveredPartyKey;
         cachedCodexView = nextCodexView;
       }
@@ -15394,7 +16141,7 @@ export function createLiveViewModelSource(
         !Object.is(activePartyIndex, lastSwitchSimActiveIndex) ||
         state.relics !== lastSwitchSimRelicsRef ||
         state.relicSynergyMode !== lastSwitchSimRelicSynergyMode ||
-        currentContent !== lastSwitchSimContentRef
+        index !== lastSwitchSimIndexRef
       ) {
         lastSwitchSimBattleRef = activeBattle;
         lastSwitchSimPartyRef = activeBattle !== null && isRecord(state.party) ? state.party : null;
@@ -15402,7 +16149,7 @@ export function createLiveViewModelSource(
         lastSwitchSimActiveIndex = activeBattle !== null ? activePartyIndex : -1;
         lastSwitchSimRelicsRef = activeBattle !== null && Array.isArray(state.relics) ? state.relics : null;
         lastSwitchSimRelicSynergyMode = activeBattle !== null ? state.relicSynergyMode : undefined;
-        lastSwitchSimContentRef = currentContent;
+        lastSwitchSimIndexRef = index;
         cachedSwitchSimByBenchUnit.clear();
       }
 
@@ -15421,6 +16168,32 @@ export function createLiveViewModelSource(
               }
             : undefined;
 
+      const rawRelics = Array.isArray(state.relics) ? state.relics : null;
+      const synergyEnabled = state.relicSynergyMode === true;
+      if (
+        rawRelics === null || relicCache.relics === null || index !== relicCache.indexRef ||
+        synergyEnabled !== relicCache.synergyMode || !walkRelicsSnap(rawRelics, relicCache.snap, null)
+      ) {
+        const hasSyn = synergyEnabled && rawRelics !== null && rawRelics.length > 0;
+        const nextEval = hasSyn ? evaluateRelicSynergiesWithDefs(rawRelics, index.synergyDefsById) : EMPTY_SYNERGY_EVALUATION_VIEW;
+        const evalIdx = hasSyn ? { ...index, activeSynergyRelics: rawRelics, activeSynergyEval: nextEval } : index;
+        const nextRelics = projectRelics(state, evalIdx);
+        const nextSynergies = projectRelicSynergies(state, evalIdx);
+        let nextSnap: readonly unknown[] | null = null;
+        if (rawRelics !== null) { const s: unknown[] = []; walkRelicsSnap(rawRelics, null, s); nextSnap = s; }
+        relicCache.version += 1;
+        relicCache.synergyEval = nextEval;
+        relicCache.relics = nextRelics;
+        relicCache.synergies = nextSynergies;
+        relicCache.indexRef = index;
+        relicCache.synergyMode = synergyEnabled;
+        relicCache.snap = nextSnap;
+      }
+      const canCacheParty = state.phase !== 'battle' && !isRecord(state.battle) && partyMembers !== null;
+      const partyHit =
+        canCacheParty && explorePartyCache.party !== null &&
+        relicCache.version === explorePartyCache.relicsVersion && index === explorePartyCache.indexRef &&
+        Object.is(activePartyIndex, explorePartyCache.activeIndex) && walkExplorePartySnap(partyMembers, explorePartyCache.snap, null);
       const nextVm = projectWithIndex(
         state,
         index,
@@ -15435,7 +16208,14 @@ export function createLiveViewModelSource(
         audioMixer,
         terminalBattleWasBoss,
         terminalBattleBossArchetypeId,
+        { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
       );
+      if (canCacheParty && !partyHit) {
+        const s: unknown[] = []; walkExplorePartySnap(partyMembers, null, s);
+        explorePartyCache.party = nextVm.party; explorePartyCache.snap = s;
+        explorePartyCache.activeIndex = activePartyIndex; explorePartyCache.relicsVersion = relicCache.version;
+        explorePartyCache.indexRef = index;
+      }
       lastVmStateRef = state;
       lastVmContentRef = currentContent;
       lastVmTargetIndex = effectiveTargetIndex;

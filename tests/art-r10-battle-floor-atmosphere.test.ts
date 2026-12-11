@@ -133,6 +133,38 @@ interface RecordedGradient {
   addColorStop(offset: number, color: string): void;
 }
 
+interface RecordedLineSegment {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+}
+
+interface RecordedEllipse {
+  readonly cx: number;
+  readonly cy: number;
+  readonly rx: number;
+  readonly ry: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+type RecordedSubpath =
+  | {
+      readonly kind: 'poly';
+      readonly pts: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+      readonly closed: boolean;
+    }
+  | {
+      readonly kind: 'ellipse';
+      readonly cx: number;
+      readonly cy: number;
+      readonly rx: number;
+      readonly ry: number;
+      readonly start: number;
+      readonly end: number;
+    };
+
 interface RecordedPaintOp {
   readonly kind: 'fill' | 'stroke';
   readonly style: string | RecordedGradient;
@@ -142,6 +174,9 @@ interface RecordedPaintOp {
   readonly pathCmdCount: number;
   readonly pathClosed: boolean;
   readonly pathPoints: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+  readonly pathSegments: ReadonlyArray<RecordedLineSegment>;
+  readonly ellipses: ReadonlyArray<RecordedEllipse>;
+  readonly subpaths: ReadonlyArray<RecordedSubpath>;
 }
 
 interface MockCanvasOptions {
@@ -200,6 +235,22 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
   let pathCmdCount = 0;
   let pathClosed = false;
   let pathPoints: Array<{ readonly x: number; readonly y: number }> = [];
+  let currentPoint: { readonly x: number; readonly y: number } | null = null;
+  let pathSegments: RecordedLineSegment[] = [];
+  let pathEllipses: RecordedEllipse[] = [];
+  let tx = 0;
+  let ty = 0;
+  let sx = 1;
+  let sy = 1;
+  let subpaths: Array<
+    | { kind: 'poly'; pts: Array<{ readonly x: number; readonly y: number }>; closed: boolean }
+    | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number; start: number; end: number }
+  > = [];
+  let currentPoly: {
+    kind: 'poly';
+    pts: Array<{ readonly x: number; readonly y: number }>;
+    closed: boolean;
+  } | null = null;
 
   const stack: Array<{
     globalAlpha: number;
@@ -209,6 +260,10 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
     lineCap: CanvasLineCap;
     lineJoin: CanvasLineJoin;
     dash: number[];
+    tx: number;
+    ty: number;
+    sx: number;
+    sy: number;
   }> = [];
 
   const bump = (name: string): number => {
@@ -301,6 +356,10 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
         lineCap,
         lineJoin,
         dash: [...currentDash],
+        tx,
+        ty,
+        sx,
+        sy,
       });
       ops.push('save');
     },
@@ -316,17 +375,25 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
         lineCap = top.lineCap;
         lineJoin = top.lineJoin;
         currentDash = top.dash;
+        tx = top.tx;
+        ty = top.ty;
+        sx = top.sx;
+        sy = top.sy;
       }
       ops.push('restore');
     },
     translate: (x: number, y: number) => {
       bump('translate');
       checkNums('translate', [x, y]);
+      tx += x * sx;
+      ty += y * sy;
       ops.push(`translate(${fmt(x)},${fmt(y)})`);
     },
     scale: (x: number, y: number) => {
       bump('scale');
       checkNums('scale', [x, y]);
+      sx *= x;
+      sy *= y;
       ops.push(`scale(${fmt(x)},${fmt(y)})`);
     },
     beginPath: () => {
@@ -334,6 +401,11 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       pathCmdCount = 0;
       pathClosed = false;
       pathPoints = [];
+      currentPoint = null;
+      pathSegments = [];
+      pathEllipses = [];
+      subpaths = [];
+      currentPoly = null;
       ops.push('beginPath');
     },
     moveTo: (x: number, y: number) => {
@@ -341,6 +413,11 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       checkNums('moveTo', [x, y]);
       pathCmdCount += 1;
       pathPoints.push({ x, y });
+      currentPoint = { x, y };
+      const px = tx + x * sx;
+      const py = ty + y * sy;
+      currentPoly = { kind: 'poly', pts: [{ x: px, y: py }], closed: false };
+      subpaths.push(currentPoly);
       ops.push(`moveTo(${fmt(x)},${fmt(y)})`);
     },
     lineTo: (x: number, y: number) => {
@@ -349,11 +426,26 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       maybeThrow('lineTo', n);
       pathCmdCount += 1;
       pathPoints.push({ x, y });
+      if (currentPoint !== null) {
+        pathSegments.push({ x0: currentPoint.x, y0: currentPoint.y, x1: x, y1: y });
+      }
+      currentPoint = { x, y };
+      const px = tx + x * sx;
+      const py = ty + y * sy;
+      if (currentPoly === null) {
+        currentPoly = { kind: 'poly', pts: [{ x: px, y: py }], closed: false };
+        subpaths.push(currentPoly);
+      } else {
+        currentPoly.pts.push({ x: px, y: py });
+      }
       ops.push(`lineTo(${fmt(x)},${fmt(y)})`);
     },
     closePath: () => {
       bump('closePath');
       pathClosed = true;
+      if (currentPoly !== null) {
+        currentPoly.closed = true;
+      }
       ops.push('closePath');
     },
     arc: (x: number, y: number, r: number, start: number, end: number) => {
@@ -361,6 +453,16 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       checkNums('arc', [x, y, r, start, end]);
       maybeThrow('arc', n);
       pathCmdCount += 1;
+      subpaths.push({
+        kind: 'ellipse',
+        cx: tx + x * sx,
+        cy: ty + y * sy,
+        rx: Math.abs(r * sx),
+        ry: Math.abs(r * sy),
+        start,
+        end,
+      });
+      currentPoly = null;
       ops.push(`arc(${fmt(x)},${fmt(y)},${fmt(r)},${fmt(start)},${fmt(end)})`);
     },
     stroke: () => {
@@ -376,6 +478,11 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
         pathCmdCount,
         pathClosed,
         pathPoints: [...pathPoints],
+        pathSegments: [...pathSegments],
+        ellipses: [...pathEllipses],
+        subpaths: subpaths.map((sp) =>
+          sp.kind === 'poly' ? { kind: 'poly', pts: [...sp.pts], closed: sp.closed } : { ...sp },
+        ),
       });
       ops.push(
         `stroke(${s},lw=${fmt(lineWidth)},a=${fmt(globalAlpha)},d=[${currentDash.join(',')}])`,
@@ -398,6 +505,11 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
         pathCmdCount,
         pathClosed,
         pathPoints: [...pathPoints],
+        pathSegments: [...pathSegments],
+        ellipses: [...pathEllipses],
+        subpaths: subpaths.map((sp) =>
+          sp.kind === 'poly' ? { kind: 'poly', pts: [...sp.pts], closed: sp.closed } : { ...sp },
+        ),
       });
       const label = isRecordedGradient(styleSnapshot)
         ? `grad(${styleSnapshot.stops.map((st) => `${st.offset}:${st.color}`).join('|')})`
@@ -419,6 +531,17 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       bump('ellipse');
       checkNums('ellipse', [x, y, rx, ry, rot, start, end]);
       pathCmdCount += 1;
+      pathEllipses.push({ cx: x, cy: y, rx, ry, start, end });
+      subpaths.push({
+        kind: 'ellipse',
+        cx: tx + x * sx,
+        cy: ty + y * sy,
+        rx: Math.abs(rx * sx),
+        ry: Math.abs(ry * sy),
+        start,
+        end,
+      });
+      currentPoly = null;
       ops.push(
         `ellipse(${fmt(x)},${fmt(y)},${fmt(rx)},${fmt(ry)},${fmt(rot)},${fmt(start)},${fmt(end)})`,
       );
@@ -550,6 +673,317 @@ function extractColorSamples(paints: readonly RecordedPaintOp[]): Array<{
   }
 
   return out;
+}
+
+function pointInPolygon(
+  px: number,
+  py: number,
+  pts: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+    const xi = pts[i]!.x;
+    const yi = pts[i]!.y;
+    const xj = pts[j]!.x;
+    const yj = pts[j]!.y;
+    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function distanceToSegment(
+  px: number,
+  py: number,
+  a: { readonly x: number; readonly y: number },
+  b: { readonly x: number; readonly y: number },
+): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 === 0) return Math.hypot(px - a.x, py - a.y);
+  let t = ((px - a.x) * dx + (py - a.y) * dy) / l2;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+}
+
+function normAngleTwoPi(a: number): number {
+  const m = a % (Math.PI * 2);
+  return m < 0 ? m + Math.PI * 2 : m;
+}
+
+function isAngleInArc(ang: number, start: number, end: number): boolean {
+  const span = end - start;
+  if (span >= Math.PI * 2 - 1e-6) return true;
+  const diff = normAngleTwoPi(normAngleTwoPi(ang) - normAngleTwoPi(start));
+  return diff <= span + 1e-6;
+}
+
+function distanceToEllipticalArc(
+  px: number,
+  py: number,
+  e: {
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly start: number;
+    readonly end: number;
+  },
+): number {
+  const full = e.end - e.start >= Math.PI * 2 - 1e-6;
+  let t = Math.atan2((py - e.cy) / e.ry, (px - e.cx) / e.rx);
+  if (!full && !isAngleInArc(t, e.start, e.end)) {
+    const p0x = e.cx + Math.cos(e.start) * e.rx;
+    const p0y = e.cy + Math.sin(e.start) * e.ry;
+    const p1x = e.cx + Math.cos(e.end) * e.rx;
+    const p1y = e.cy + Math.sin(e.end) * e.ry;
+    return Math.min(Math.hypot(px - p0x, py - p0y), Math.hypot(px - p1x, py - p1y));
+  }
+  for (let k = 0; k < 2; k += 1) {
+    const c = Math.cos(t);
+    const s = Math.sin(t);
+    const ex = e.cx + e.rx * c;
+    const ey = e.cy + e.ry * s;
+    const txv = -e.rx * s;
+    const tyv = e.ry * c;
+    const ddx = ex - px;
+    const ddy = ey - py;
+    const f = ddx * txv + ddy * tyv;
+    const fp = txv * txv + tyv * tyv + ddx * (-e.rx * c) + ddy * (-e.ry * s);
+    if (Math.abs(fp) > 1e-6) {
+      t -= f / fp;
+    }
+  }
+  if (!full && !isAngleInArc(t, e.start, e.end)) {
+    const p0x = e.cx + Math.cos(e.start) * e.rx;
+    const p0y = e.cy + Math.sin(e.start) * e.ry;
+    const p1x = e.cx + Math.cos(e.end) * e.rx;
+    const p1y = e.cy + Math.sin(e.end) * e.ry;
+    return Math.min(Math.hypot(px - p0x, py - p0y), Math.hypot(px - p1x, py - p1y));
+  }
+  return Math.hypot(px - (e.cx + e.rx * Math.cos(t)), py - (e.cy + e.ry * Math.sin(t)));
+}
+
+interface RasterLayerCompiled {
+  readonly idx: number;
+  readonly paint: RecordedPaintOp;
+  readonly isRadialWash: boolean;
+  readonly solidRgba: RgbaColor | null;
+  readonly washStops: ReadonlyArray<{ readonly offset: number; readonly rgba: RgbaColor }> | null;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly strokeHalf: number;
+}
+
+function compileRasterLayers(paints: readonly RecordedPaintOp[]): RasterLayerCompiled[] {
+  const out: RasterLayerCompiled[] = [];
+  for (let idx = 0; idx < paints.length; idx += 1) {
+    const paint = paints[idx]!;
+    const isRadialWash = isRecordedGradient(paint.style);
+    const solidRgba = isRadialWash ? null : parseCanvasColor(paint.style as string);
+    const washStops = isRadialWash
+      ? (paint.style as RecordedGradient).stops.map((st) => ({
+          offset: st.offset,
+          rgba: parseCanvasColor(st.color),
+        }))
+      : null;
+    const strokeHalf = paint.kind === 'stroke' ? paint.lineWidth * 0.5 + 0.35 : 0;
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const sp of paint.subpaths) {
+      if (sp.kind === 'poly') {
+        for (const pt of sp.pts) {
+          if (pt.x - strokeHalf < minX) minX = pt.x - strokeHalf;
+          if (pt.x + strokeHalf > maxX) maxX = pt.x + strokeHalf;
+          if (pt.y - strokeHalf < minY) minY = pt.y - strokeHalf;
+          if (pt.y + strokeHalf > maxY) maxY = pt.y + strokeHalf;
+        }
+      } else {
+        if (sp.cx - sp.rx - strokeHalf < minX) minX = sp.cx - sp.rx - strokeHalf;
+        if (sp.cx + sp.rx + strokeHalf > maxX) maxX = sp.cx + sp.rx + strokeHalf;
+        if (sp.cy - sp.ry - strokeHalf < minY) minY = sp.cy - sp.ry - strokeHalf;
+        if (sp.cy + sp.ry + strokeHalf > maxY) maxY = sp.cy + sp.ry + strokeHalf;
+      }
+    }
+    out.push({ idx, paint, isRadialWash, solidRgba, washStops, minX, maxX, minY, maxY, strokeHalf });
+  }
+  return out;
+}
+
+function evaluateLayerAtPixel(layer: RasterLayerCompiled, px: number, py: number): RgbaColor | null {
+  if (px < layer.minX || px > layer.maxX || py < layer.minY || py > layer.maxY) {
+    return null;
+  }
+  if (layer.isRadialWash && layer.washStops !== null) {
+    const sp = layer.paint.subpaths[0];
+    if (sp === undefined || sp.kind !== 'ellipse') return null;
+    const r = Math.hypot((px - sp.cx) / sp.rx, (py - sp.cy) / sp.ry);
+    if (r >= 1) return null;
+    const s0 = layer.washStops[0]!;
+    const s1 = layer.washStops[1]!;
+    const s2 = layer.washStops[2]!;
+    let base: RgbaColor;
+    if (r <= 0.08) {
+      base = s0.rgba;
+    } else if (r <= s1.offset) {
+      const t = (r - 0.08) / (s1.offset - 0.08);
+      base = {
+        r: s0.rgba.r + (s1.rgba.r - s0.rgba.r) * t,
+        g: s0.rgba.g + (s1.rgba.g - s0.rgba.g) * t,
+        b: s0.rgba.b + (s1.rgba.b - s0.rgba.b) * t,
+        a: s0.rgba.a + (s1.rgba.a - s0.rgba.a) * t,
+      };
+    } else {
+      const t = (r - s1.offset) / (1 - s1.offset);
+      base = {
+        r: s1.rgba.r + (s2.rgba.r - s1.rgba.r) * t,
+        g: s1.rgba.g + (s2.rgba.g - s1.rgba.g) * t,
+        b: s1.rgba.b + (s2.rgba.b - s1.rgba.b) * t,
+        a: s1.rgba.a + (s2.rgba.a - s1.rgba.a) * t,
+      };
+    }
+    return { r: base.r, g: base.g, b: base.b, a: base.a * layer.paint.globalAlpha };
+  }
+  const solid = layer.solidRgba;
+  if (solid === null) return null;
+  const effAlpha = solid.a * layer.paint.globalAlpha;
+  if (effAlpha <= 1e-5) return null;
+
+  if (layer.paint.kind === 'fill') {
+    for (const sp of layer.paint.subpaths) {
+      if (sp.kind === 'poly' && pointInPolygon(px, py, sp.pts)) {
+        return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
+      }
+      if (sp.kind === 'ellipse') {
+        const dx = (px - sp.cx) / sp.rx;
+        const dy = (py - sp.cy) / sp.ry;
+        if (dx * dx + dy * dy <= 1) {
+          return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
+        }
+      }
+    }
+    return null;
+  }
+
+  for (const sp of layer.paint.subpaths) {
+    if (sp.kind === 'poly') {
+      const n = sp.pts.length;
+      const limit = sp.closed ? n : n - 1;
+      for (let i = 0; i < limit; i += 1) {
+        if (distanceToSegment(px, py, sp.pts[i]!, sp.pts[(i + 1) % n]!) <= layer.strokeHalf) {
+          return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
+        }
+      }
+    } else if (distanceToEllipticalArc(px, py, sp) <= layer.strokeHalf) {
+      return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
+    }
+  }
+  return null;
+}
+
+function findMultiLayerLuminanceViolations(
+  paints: readonly RecordedPaintOp[],
+  substrates: ReadonlyArray<{ readonly name: string; readonly rgb: RgbFloat }>,
+  ceiling = 0.045,
+): string[] {
+  const compiled = compileRasterLayers(paints);
+  const nonWash = compiled.filter((l) => !l.isRadialWash);
+  const washLayer = compiled.find((l) => l.isRadialWash) ?? null;
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const l of nonWash) {
+    if (l.minX < minX) minX = l.minX;
+    if (l.maxX > maxX) maxX = l.maxX;
+    if (l.minY < minY) minY = l.minY;
+    if (l.maxY > maxY) maxY = l.maxY;
+  }
+  const xStart = Math.floor(minX);
+  const xEnd = Math.ceil(maxX);
+  const yStart = Math.floor(minY);
+  const yEnd = Math.ceil(maxY);
+
+  // Track the highest-wash-alpha pixel for every unique overlapping non-wash layer combination
+  const comboBestWash = new Map<
+    string,
+    {
+      readonly layers: RasterLayerCompiled[];
+      readonly washColor: RgbaColor | null;
+      readonly x: number;
+      readonly y: number;
+    }
+  >();
+
+  for (let y = yStart; y <= yEnd; y += 1) {
+    for (let x = xStart; x <= xEnd; x += 1) {
+      let hitCount = 0;
+      let firstHit: RasterLayerCompiled | null = null;
+      let multiHits: RasterLayerCompiled[] | null = null;
+      for (let i = 0; i < nonWash.length; i += 1) {
+        const l = nonWash[i]!;
+        if (evaluateLayerAtPixel(l, x, y) !== null) {
+          hitCount += 1;
+          if (hitCount === 1) {
+            firstHit = l;
+          } else if (hitCount === 2) {
+            multiHits = [firstHit!, l];
+          } else {
+            multiHits!.push(l);
+          }
+        }
+      }
+      if (hitCount === 0) continue;
+      const activeNonWash = multiHits ?? [firstHit!];
+      const washColor = washLayer !== null ? evaluateLayerAtPixel(washLayer, x, y) : null;
+      const key =
+        (washColor !== null ? 'W+' : '') + activeNonWash.map((l) => l.idx).join('+');
+      const prev = comboBestWash.get(key);
+      const washA = washColor?.a ?? -1;
+      const prevWashA = prev?.washColor?.a ?? -1;
+      if (prev === undefined || washA > prevWashA) {
+        comboBestWash.set(key, { layers: activeNonWash, washColor, x, y });
+      }
+    }
+  }
+
+  const violations: string[] = [];
+  for (const entry of comboBestWash.values()) {
+    for (const sub of substrates) {
+      let compRgb = sub.rgb;
+      if (entry.washColor !== null) {
+        compRgb = compositeOver(entry.washColor, compRgb, entry.washColor.a);
+      }
+      for (const l of entry.layers) {
+        const c = l.solidRgba!;
+        compRgb = compositeOver(c, compRgb, c.a * l.paint.globalAlpha);
+      }
+      for (const mode of ALL_VISION_MODES) {
+        const lum = relativeLuminanceRgb(compRgb, mode);
+        if (lum > ceiling) {
+          const stackDesc = [
+            ...(entry.washColor !== null ? ['wash'] : []),
+            ...entry.layers.map(
+              (l) => `#${l.idx}:${l.paint.kind}(${String(l.paint.style)})`,
+            ),
+          ].join(' + ');
+          violations.push(
+            `L=${lum.toFixed(4)} @(${entry.x},${entry.y}) [${sub.name}/${mode}] ${stackDesc}`,
+          );
+          break;
+        }
+      }
+    }
+  }
+  return violations;
 }
 
 afterEach(() => {
@@ -744,35 +1178,39 @@ describe('Art R10 #2: Five-floor distinct geometry, colors, boss elevation & fal
   });
 
   it('keeps Floor 2 inner stele tablet frame uninverted (top < bottom, left < right) at extreme aspect ratios', () => {
-    const rec = createRecordingCtx();
-    expect(
-      drawFloorBattleDaisAtmosphere(
-        rec.ctx,
-        makeParams({
-          floor: 2,
-          outerRx: 2000,
-          outerRy: 20,
-          innerRx: 1700,
-          innerRy: 15,
-          isBoss: false,
-        }),
-      ),
-    ).toBe(true);
-    expect(rec.getSaveDepth()).toBe(0);
-    expect(rec.getNonFiniteArgs()).toEqual([]);
+    const aspectCases = [
+      { outerRx: 2000, outerRy: 20, innerRx: 1700, innerRy: 15 },
+      { outerRx: 20, outerRy: 2000, innerRx: 15, innerRy: 1700 },
+    ] as const;
 
-    // Floor 2 emits 2 closed 4-point inner stele hairline frames (west and east)
-    const innerSteleFrames = rec.paints.filter(
-      (p) => p.kind === 'stroke' && p.pathClosed && p.pathPoints.length === 4,
-    );
-    expect(innerSteleFrames.length).toBe(2);
-    for (const frame of innerSteleFrames) {
-      const p0 = frame.pathPoints[0]!;
-      const p1 = frame.pathPoints[1]!;
-      const p2 = frame.pathPoints[2]!;
-      // Top-left (p0) to top-right (p1) to bottom-right (p2)
-      expect(p0.x).toBeLessThan(p1.x);
-      expect(p0.y).toBeLessThan(p2.y);
+    for (const dims of aspectCases) {
+      const rec = createRecordingCtx();
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams({
+            floor: 2,
+            ...dims,
+            isBoss: false,
+          }),
+        ),
+      ).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      // Floor 2 emits 2 closed 4-point inner stele hairline frames (north and south)
+      const innerSteleFrames = rec.paints.filter(
+        (p) => p.kind === 'stroke' && p.pathClosed && p.pathPoints.length === 4,
+      );
+      expect(innerSteleFrames.length).toBe(2);
+      for (const frame of innerSteleFrames) {
+        const p0 = frame.pathPoints[0]!;
+        const p1 = frame.pathPoints[1]!;
+        const p2 = frame.pathPoints[2]!;
+        // Top-left (p0) to top-right (p1) to bottom-right (p2)
+        expect(p0.x).toBeLessThan(p1.x);
+        expect(p0.y).toBeLessThan(p2.y);
+      }
     }
   });
 });
@@ -946,6 +1384,78 @@ describe('Art R10 #3: Strict composited background luminance ceiling (L <= 0.045
             relativeLuminanceRgb(finialOverRimFallback, mode),
             `F${floor} ${sub.name} ${mode} fallback+bossOuterRim+bossFinialFill`,
           ).toBeLessThanOrEqual(0.045);
+        }
+      }
+    }
+  });
+
+  it('[Audit-1aa2dcae][F1/F2] keeps every real multi-layer rasterized pixel composite strictly <= 0.045 across all 5 floors x Normal/Boss x 1280x720/1024x640 x calm/animated x Normal+Machado P/D/T CVD', () => {
+    const layoutSpecs: ReadonlyArray<{
+      readonly label: string;
+      readonly overrides: Partial<BattleStageAtmosphereParams>;
+    }> = [
+      {
+        label: '1280x720',
+        overrides: {
+          width: 1280,
+          height: 720,
+          daisCx: 605,
+          daisCy: 356,
+          outerRx: 330,
+          outerRy: 62,
+          innerRx: 278,
+          innerRy: 49,
+        },
+      },
+      {
+        label: '1024x640',
+        overrides: {
+          width: 1024,
+          height: 640,
+          daisCx: 492,
+          daisCy: 318,
+          outerRx: 264,
+          outerRy: 54,
+          innerRx: 222,
+          innerRy: 42,
+        },
+      },
+    ];
+    const animStates = [
+      { label: 'calm', reducedMotion: true, elapsedSec: 0 },
+      { label: 'peak', reducedMotion: false, elapsedSec: 1.366 },
+    ] as const;
+
+    for (const floor of ALL_FLOORS) {
+      const substrates = [
+        { name: 'PALETTE.bgAbyss', rgb: rgbFromHex(PALETTE.bgAbyss) },
+        { name: 'PALETTE.inkDeep', rgb: rgbFromHex(PALETTE.inkDeep) },
+        { name: 'PALETTE.bgIndigo', rgb: rgbFromHex(PALETTE.bgIndigo) },
+        { name: `floor${floor}.floorBase`, rgb: rgbFromHex(FLOOR_THEMES[floor].palette.floorBase) },
+      ];
+
+      for (const isBoss of [false, true]) {
+        for (const layout of layoutSpecs) {
+          for (const anim of animStates) {
+            const rec = createRecordingCtx();
+            expect(
+              drawFloorBattleDaisAtmosphere(
+                rec.ctx,
+                makeParams({
+                  ...layout.overrides,
+                  floor,
+                  isBoss,
+                  reducedMotion: anim.reducedMotion,
+                  elapsedSec: anim.elapsedSec,
+                }),
+              ),
+            ).toBe(true);
+            const violations = findMultiLayerLuminanceViolations(rec.paints, substrates, 0.045);
+            expect(
+              violations,
+              `F${floor} boss=${isBoss} ${layout.label} ${anim.label} multi-layer luminance > 0.045`,
+            ).toEqual([]);
+          }
         }
       }
     }
@@ -1584,6 +2094,667 @@ describe('Art R94-2: Per-context ambient dais wash gradient caching & 5-failure 
 
       expect(rec.opCounts.createRadialGradient, `${mode.label} must latch after 5 attempts`).toBe(5);
       expect(rec.getNonFiniteArgs()).toEqual([]);
+    }
+  });
+});
+
+// =============================================================================
+// 10. Stage 6 R8-C Pixel-Verified Battle-Stage Sightline Clearance (1F, 2F, Boss)
+// =============================================================================
+
+describe('Art R10 #7: Stage 6 R8-C battle-stage sightline clearance (1F, 2F, Boss)', () => {
+  const DAIS_CX = 605;
+  const DAIS_CY = 356;
+  const ALLY_BACK_1 = { x: 256, y: 318 } as const;
+  const FOE_BACK_0 = { x: 966, y: 334 } as const;
+
+  function polygonCentroid(
+    pts: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+  ): { readonly x: number; readonly y: number } {
+    let sx = 0;
+    let sy = 0;
+    for (const pt of pts) {
+      sx += pt.x;
+      sy += pt.y;
+    }
+    return { x: sx / pts.length, y: sy / pts.length };
+  }
+
+  function dist2D(a: { readonly x: number; readonly y: number }, b: { readonly x: number; readonly y: number }): number {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  it('places 1F warm amber corner brackets & glints outside front-row occlusion boxes and adds paired north/south threshold glints', () => {
+    const rec = createRecordingCtx();
+    const pal = getFloorBattleAtmospherePalette(1);
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 1, isBoss: false, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    // 1. 1F ambient wash leans visibly warm amber (r > b) vs cool slate 2F
+    const innerRgba = parseCanvasColor(pal.ambientInnerFill);
+    const midRgba = parseCanvasColor(pal.ambientMidFill);
+    expect(innerRgba.r).toBeGreaterThan(innerRgba.b);
+    expect(midRgba.r).toBeGreaterThan(midRgba.b);
+
+    // 2. Four 1F amber corner brackets sit strictly outside front-row occlusion boxes
+    const bracketStrokes = rec.paints.filter(
+      (p) => p.kind === 'stroke' && p.style === pal.accentStroke && !p.pathClosed,
+    );
+    expect(bracketStrokes.length).toBeGreaterThanOrEqual(1);
+    const bracketPts = bracketStrokes[0]!.pathPoints;
+    expect(bracketPts.length).toBe(12); // 4 L-brackets x 3 vertices
+    for (const pt of bracketPts) {
+      expect(Math.abs(pt.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+    }
+    const cornerVertices = [bracketPts[1]!, bracketPts[4]!, bracketPts[7]!, bracketPts[10]!];
+    const bracketQuads = new Set<string>();
+    for (const v of cornerVertices) {
+      expect(Math.abs(v.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+      expect(Math.abs(v.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+      bracketQuads.add(`${v.x < DAIS_CX ? 'W' : 'E'}${v.y < DAIS_CY ? 'N' : 'S'}`);
+    }
+    expect(bracketQuads.size).toBe(4);
+
+    // 3. Four corner amber diamond glints + four paired north/south central threshold glints
+    const glintDiamonds = rec.paints.filter(
+      (p) =>
+        p.kind === 'fill' &&
+        p.style === pal.accentGlintFill &&
+        p.pathClosed &&
+        p.pathPoints.length === 4,
+    );
+    expect(glintDiamonds.length).toBe(8);
+
+    const cornerGlints: Array<{ readonly x: number; readonly y: number }> = [];
+    const thresholdGlints: Array<{ readonly x: number; readonly y: number }> = [];
+    for (const g of glintDiamonds) {
+      const c = polygonCentroid(g.pathPoints);
+      // Zero glints may fall inside front-row unit occlusion zones (x in [355, 505] or [705, 855])
+      const inAllyFrontBox = c.x >= 355 && c.x <= 505;
+      const inFoeFrontBox = c.x >= 705 && c.x <= 855;
+      expect(inAllyFrontBox || inFoeFrontBox).toBe(false);
+
+      if (Math.abs(c.x - DAIS_CX) >= 285) {
+        cornerGlints.push(c);
+      } else {
+        thresholdGlints.push(c);
+      }
+    }
+
+    expect(cornerGlints.length).toBe(4);
+    for (const c of cornerGlints) {
+      expect(Math.abs(c.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+      expect(Math.abs(c.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+    }
+
+    expect(thresholdGlints.length).toBe(4);
+    const northThresh = thresholdGlints.filter((c) => c.y < DAIS_CY);
+    const southThresh = thresholdGlints.filter((c) => c.y > DAIS_CY);
+    expect(northThresh.length).toBe(2);
+    expect(southThresh.length).toBe(2);
+    for (const c of thresholdGlints) {
+      expect(Math.abs(c.x - DAIS_CX)).toBeLessThanOrEqual(115);
+      expect(Math.abs(c.x - DAIS_CX)).toBeGreaterThanOrEqual(50);
+      expect(Math.abs(c.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+    }
+  });
+
+  it('places 2F carved stele epigraph tablets in the unobstructed north/south central corridor and adds 4 clear outer-corner stele pins', () => {
+    const rec = createRecordingCtx();
+    const pal = getFloorBattleAtmospherePalette(2);
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 2, isBoss: false, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    // 1. Two chamfered horizontal carved stele tablet bodies (north & south)
+    const steleBodies = rec.paints.filter(
+      (p) => p.kind === 'fill' && p.style === pal.inlayFill && p.pathClosed && p.pathPoints.length === 8,
+    );
+    expect(steleBodies.length).toBe(2);
+
+    // 2. Two closed 4-point inner stele hairline frames
+    const innerFrames = rec.paints.filter(
+      (p) =>
+        p.kind === 'stroke' &&
+        p.style === pal.primaryStroke &&
+        p.pathClosed &&
+        p.pathPoints.length === 4,
+    );
+    expect(innerFrames.length).toBe(2);
+
+    // 3. Two epigraph chisel + flanking end-cap stroke passes
+    const epigraphStrokes = rec.paints.filter(
+      (p) => p.kind === 'stroke' && p.style === pal.secondaryStroke && !p.pathClosed,
+    );
+    expect(epigraphStrokes.length).toBe(2);
+
+    const bodyCenters = steleBodies.map((b) => polygonCentroid(b.pathPoints));
+    expect(bodyCenters.some((c) => c.y < DAIS_CY)).toBe(true);
+    expect(bodyCenters.some((c) => c.y > DAIS_CY)).toBe(true);
+
+    for (const paint of [...steleBodies, ...innerFrames, ...epigraphStrokes]) {
+      for (const pt of paint.pathPoints) {
+        expect(Math.abs(pt.x - DAIS_CX)).toBeLessThanOrEqual(115);
+        expect(Math.abs(pt.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+        expect(dist2D(pt, ALLY_BACK_1)).toBeGreaterThanOrEqual(200);
+        expect(dist2D(pt, FOE_BACK_0)).toBeGreaterThanOrEqual(200);
+      }
+    }
+
+    // 4. Four outer-corner jade-slate stele corner pins in clear outer sightlines
+    const cornerPins = rec.paints.filter(
+      (p) =>
+        p.kind === 'fill' &&
+        p.style === pal.accentGlintFill &&
+        p.pathClosed &&
+        p.pathPoints.length === 4,
+    );
+    expect(cornerPins.length).toBe(4);
+    const pinQuads = new Set<string>();
+    for (const pin of cornerPins) {
+      const c = polygonCentroid(pin.pathPoints);
+      expect(Math.abs(c.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+      expect(Math.abs(c.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+      expect(dist2D(c, ALLY_BACK_1)).toBeGreaterThanOrEqual(45);
+      expect(dist2D(c, FOE_BACK_0)).toBeGreaterThanOrEqual(45);
+      pinQuads.add(`${c.x < DAIS_CX ? 'W' : 'E'}${c.y < DAIS_CY ? 'N' : 'S'}`);
+    }
+    expect(pinQuads.size).toBe(4);
+  });
+
+  it('positions Boss ceremonial north/south finials >= 5px clear of the cy +/- 76 altar apex (|finY - 356| >= 81) across all 5 floors', () => {
+    for (const floor of ALL_FLOORS) {
+      const rec = createRecordingCtx();
+      const pal = getFloorBattleAtmospherePalette(floor);
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams({ floor, isBoss: true, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      const finials = rec.paints.filter(
+        (p) =>
+          p.kind === 'fill' &&
+          p.style === pal.bossFinialFill &&
+          p.pathClosed &&
+          p.pathPoints.length === 4,
+      );
+      expect(finials.length).toBe(4);
+
+      const cardinalNS = finials.filter(
+        (f) => Math.abs(polygonCentroid(f.pathPoints).x - DAIS_CX) < 1e-6,
+      );
+      expect(cardinalNS.length).toBe(2);
+
+      const north = cardinalNS.find((f) => polygonCentroid(f.pathPoints).y < DAIS_CY);
+      const south = cardinalNS.find((f) => polygonCentroid(f.pathPoints).y > DAIS_CY);
+      expect(north).toBeDefined();
+      expect(south).toBeDefined();
+
+      for (const finial of [north!, south!]) {
+        const center = polygonCentroid(finial.pathPoints);
+        expect(
+          Math.abs(center.y - DAIS_CY),
+          `F${floor} boss finial center clearance`,
+        ).toBeGreaterThanOrEqual(81);
+        for (const pt of finial.pathPoints) {
+          expect(
+            Math.abs(pt.y - DAIS_CY),
+            `F${floor} boss finial vertex must clear cy +/- 76 altar apex`,
+          ).toBeGreaterThan(76);
+        }
+      }
+    }
+  });
+});
+
+// =============================================================================
+// 11. Stage 7 R12 Live-16801 Crispness Lift (3F Bronze & 5F Amethyst / Boss)
+// =============================================================================
+
+describe('Art R10 #8: Stage 7 R12 3F bronze & 5F amethyst/boss-finial crispness lift', () => {
+  it('lifts 3F ceremonial bronze wash, seal notches, axial inlays & boss finials while preserving strict <= 0.045 Normal + CVD luminance', () => {
+    const pal3 = getFloorBattleAtmospherePalette(3);
+    const inner = parseCanvasColor(pal3.ambientInnerFill);
+    const primary = parseCanvasColor(pal3.primaryStroke);
+    const secondary = parseCanvasColor(pal3.secondaryStroke);
+    const accent = parseCanvasColor(pal3.accentStroke);
+    const rim = parseCanvasColor(pal3.ambientRimStroke);
+    const glint = parseCanvasColor(pal3.accentGlintFill);
+    const bossRim = parseCanvasColor(pal3.bossOuterRim);
+    const bossInner = parseCanvasColor(pal3.bossInnerAccent);
+    const bossFinial = parseCanvasColor(pal3.bossFinialFill);
+
+    // Warm tarnished bronze center wash lifts 3F center L cleanly above the live-16801 0.0098 trough
+    expect(inner.r).toBeGreaterThan(inner.g);
+    expect(inner.g).toBeGreaterThan(inner.b);
+    expect(inner.a).toBeGreaterThanOrEqual(0.27);
+
+    const daisBaseRgb = compositeOver(
+      rgbFromHex(PALETTE.inkDeep),
+      rgbFromHex(PALETTE.bgIndigo),
+      0.24,
+    );
+    const centerBronzeLum = relativeLuminanceRgb(
+      compositeOver(inner, daisBaseRgb, inner.a),
+      'normal',
+    );
+    expect(centerBronzeLum).toBeGreaterThanOrEqual(0.014);
+    expect(centerBronzeLum).toBeLessThanOrEqual(0.025);
+
+    // Uplifted 3F bronze seal-notch, axial inlay & boss ceremonial visibility floors
+    expect(primary.a).toBeGreaterThanOrEqual(0.36);
+    expect(secondary.a).toBeGreaterThanOrEqual(0.22);
+    expect(accent.a).toBeGreaterThanOrEqual(0.165);
+    expect(rim.a).toBeGreaterThanOrEqual(0.125);
+    expect(glint.a).toBeGreaterThanOrEqual(0.165);
+    expect(bossRim.a).toBeGreaterThanOrEqual(0.11);
+    expect(bossInner.a).toBeGreaterThanOrEqual(0.22);
+    expect(bossFinial.a).toBeGreaterThanOrEqual(0.13);
+
+    // Keep boss ceremonial tokens cleanly distinct from non-boss 3F tokens
+    expect(pal3.bossOuterRim).not.toBe(pal3.accentStroke);
+    expect(pal3.bossOuterRim).not.toBe(pal3.ambientRimStroke);
+    expect(pal3.bossFinialFill).not.toBe(pal3.accentGlintFill);
+
+    const rec = createRecordingCtx();
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 3, isBoss: true, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal3.accentStroke)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal3.accentGlintFill)).toHaveLength(4);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal3.bossOuterRim)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal3.bossFinialFill)).toHaveLength(4);
+
+    // Explicit <= 0.045 upper-bound luminance proof on lifted 3F Boss (Normal + Machado P/D/T CVD)
+    const substrates3 = [
+      { name: 'PALETTE.bgAbyss', rgb: rgbFromHex(PALETTE.bgAbyss) },
+      { name: 'PALETTE.inkDeep', rgb: rgbFromHex(PALETTE.inkDeep) },
+      { name: 'PALETTE.bgIndigo', rgb: rgbFromHex(PALETTE.bgIndigo) },
+      { name: 'floor3.floorBase', rgb: rgbFromHex(FLOOR_THEMES[3].palette.floorBase) },
+    ];
+    for (const s of extractColorSamples(rec.paints)) {
+      for (const sub of substrates3) {
+        const comp = compositeOver(s.rgba, sub.rgb, s.effectiveAlpha);
+        for (const mode of ALL_VISION_MODES) {
+          expect(
+            relativeLuminanceRgb(comp, mode),
+            `3F lifted ${sub.name} ${mode} ${s.kind}=${s.color}`,
+          ).toBeLessThanOrEqual(0.045);
+        }
+      }
+    }
+    expect(findMultiLayerLuminanceViolations(rec.paints, substrates3, 0.045)).toEqual([]);
+  });
+
+  it('lifts 5F amethyst bell-wave resonance, nodal dots & boss finials/aura while preserving strict <= 0.045 Normal + CVD luminance', () => {
+    const pal5 = getFloorBattleAtmospherePalette(5);
+    const primary = parseCanvasColor(pal5.primaryStroke);
+    const secondary = parseCanvasColor(pal5.secondaryStroke);
+    const accent = parseCanvasColor(pal5.accentStroke);
+    const rim = parseCanvasColor(pal5.ambientRimStroke);
+    const glint = parseCanvasColor(pal5.accentGlintFill);
+    const bossRim = parseCanvasColor(pal5.bossOuterRim);
+    const bossInner = parseCanvasColor(pal5.bossInnerAccent);
+    const bossFinial = parseCanvasColor(pal5.bossFinialFill);
+
+    // Uplifted 5F amethyst harmonic bell-wave & boss finial visibility floors
+    expect(primary.a).toBeGreaterThanOrEqual(0.38);
+    expect(secondary.a).toBeGreaterThanOrEqual(0.2);
+    expect(accent.a).toBeGreaterThanOrEqual(0.165);
+    expect(rim.a).toBeGreaterThanOrEqual(0.18);
+    expect(glint.a).toBeGreaterThanOrEqual(0.155);
+    expect(bossRim.a).toBeGreaterThanOrEqual(0.11);
+    expect(bossInner.a).toBeGreaterThanOrEqual(0.2);
+    expect(bossFinial.a).toBeGreaterThanOrEqual(0.135);
+
+    // Keep boss ceremonial tokens cleanly distinct from non-boss 5F tokens
+    expect(pal5.bossOuterRim).not.toBe(pal5.accentStroke);
+    expect(pal5.bossFinialFill).not.toBe(pal5.accentGlintFill);
+    expect(pal5.ambientRimStroke).not.toBe(pal5.secondaryStroke);
+
+    // 5F boss finials lift cleanly above the live-16801 L=0.015 floor on dark battle grounds
+    const finialOverAbyssLum = relativeLuminanceRgb(
+      compositeOver(bossFinial, rgbFromHex(PALETTE.bgAbyss), bossFinial.a),
+      'normal',
+    );
+    const finialOverIndigoLum = relativeLuminanceRgb(
+      compositeOver(bossFinial, rgbFromHex(PALETTE.bgIndigo), bossFinial.a),
+      'normal',
+    );
+    expect(finialOverAbyssLum).toBeGreaterThanOrEqual(0.017);
+    expect(finialOverAbyssLum).toBeLessThanOrEqual(0.045);
+    expect(finialOverIndigoLum).toBeGreaterThanOrEqual(0.025);
+    expect(finialOverIndigoLum).toBeLessThanOrEqual(0.045);
+
+    const rec = createRecordingCtx();
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 5, isBoss: true, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal5.accentStroke)).toBe(true);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal5.ambientRimStroke)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal5.accentGlintFill)).toHaveLength(8);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal5.bossOuterRim)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal5.bossFinialFill)).toHaveLength(4);
+
+    // Explicit <= 0.045 upper-bound luminance proof on lifted 5F Boss (Normal + Machado P/D/T CVD)
+    const substrates5 = [
+      { name: 'PALETTE.bgAbyss', rgb: rgbFromHex(PALETTE.bgAbyss) },
+      { name: 'PALETTE.inkDeep', rgb: rgbFromHex(PALETTE.inkDeep) },
+      { name: 'PALETTE.bgIndigo', rgb: rgbFromHex(PALETTE.bgIndigo) },
+      { name: 'floor5.floorBase', rgb: rgbFromHex(FLOOR_THEMES[5].palette.floorBase) },
+    ];
+    for (const s of extractColorSamples(rec.paints)) {
+      for (const sub of substrates5) {
+        const comp = compositeOver(s.rgba, sub.rgb, s.effectiveAlpha);
+        for (const mode of ALL_VISION_MODES) {
+          expect(
+            relativeLuminanceRgb(comp, mode),
+            `5F lifted ${sub.name} ${mode} ${s.kind}=${s.color}`,
+          ).toBeLessThanOrEqual(0.045);
+        }
+      }
+    }
+    expect(findMultiLayerLuminanceViolations(rec.paints, substrates5, 0.045)).toEqual([]);
+  });
+});
+
+// =============================================================================
+// 12. [Audit-5e0d2c63][P2-1] Zero Multi-Layer Stroke Intersections (3F Boss & 5F)
+// =============================================================================
+
+describe('Art R10 #9: [Audit-5e0d2c63][P2-1] Zero multi-layer stroke intersections exceeding L <= 0.045 on 3F Boss & 5F', () => {
+  const LAYOUT_CASES: ReadonlyArray<{
+    readonly label: string;
+    readonly params: Partial<BattleStageAtmosphereParams>;
+  }> = [
+    {
+      label: '1280x720',
+      params: {
+        width: 1280,
+        height: 720,
+        daisCx: 605,
+        daisCy: 356,
+        outerRx: 330,
+        outerRy: 62,
+        innerRx: 278,
+        innerRy: 49,
+      },
+    },
+    {
+      label: '1024x640',
+      params: {
+        width: 1024,
+        height: 640,
+        daisCx: 492,
+        daisCy: 318,
+        outerRx: 264,
+        outerRy: 54,
+        innerRx: 222,
+        innerRy: 42,
+      },
+    },
+  ];
+
+  it('keeps 3F axial rails strictly inside the Boss 1.085*outerRx / 1.13*outerRy companion ring and 3F 1.06*outerRy rim arcs with zero radial overlap', () => {
+    const pal3 = getFloorBattleAtmospherePalette(3);
+
+    for (const layout of LAYOUT_CASES) {
+      const params = makeParams({
+        ...layout.params,
+        floor: 3,
+        isBoss: true,
+        reducedMotion: true,
+      });
+      const rec = createRecordingCtx();
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, params), layout.label).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      // Capture actual rendered Boss companion ring (1.085*outerRx / 1.26*outerRy)
+      const bossCompanionStroke = rec.paints.find(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.style === pal3.bossInnerAccent &&
+          p.ellipses.length === 1,
+      );
+      expect(bossCompanionStroke, `${layout.label} must draw boss companion ring`).toBeDefined();
+      const companion = bossCompanionStroke!.ellipses[0]!;
+      expect(companion.rx).toBeCloseTo(params.outerRx * 1.085, 4);
+      expect(companion.ry).toBeCloseTo(params.outerRy * 1.26, 4);
+      const companionInnerEdgeX = companion.rx - bossCompanionStroke!.lineWidth * 0.5;
+      const companionInnerEdgeY = companion.ry - bossCompanionStroke!.lineWidth * 0.5;
+
+      // Capture actual rendered 3F dashed inner bronze seal ring
+      const sealRingStroke = rec.paints.find(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.style === pal3.primaryStroke &&
+          p.ellipses.length === 1 &&
+          p.dash.length > 0,
+      );
+      expect(sealRingStroke, `${layout.label} must draw 3F dashed seal ring`).toBeDefined();
+      const sealRing = sealRingStroke!.ellipses[0]!;
+      const sealHalfLw = sealRingStroke!.lineWidth * 0.5;
+
+      // Capture actual rendered 3F North/South outer rim arcs (1.03*outerRx / 1.06*outerRy)
+      const rimArcStrokes = rec.paints.filter(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.style === pal3.ambientRimStroke &&
+          p.ellipses.length === 1,
+      );
+      expect(rimArcStrokes.length, `${layout.label} must draw 2 outer rim arcs`).toBe(2);
+      const minRimInnerEdgeY = Math.min(
+        ...rimArcStrokes.map((p) => p.ellipses[0]!.ry - p.lineWidth * 0.5),
+      );
+
+      // Capture actual rendered 3F axial rail pass (accentStroke)
+      const axialStroke = rec.paints.find(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.style === pal3.accentStroke &&
+          p.pathSegments.length > 0,
+      );
+      expect(axialStroke, `${layout.label} must draw 3F axial rails`).toBeDefined();
+      const railHalfLw = axialStroke!.lineWidth * 0.5;
+
+      const ewRails = axialStroke!.pathSegments.filter(
+        (s) =>
+          Math.abs(s.y0 - params.daisCy) < 1e-6 &&
+          Math.abs(s.y1 - params.daisCy) < 1e-6 &&
+          Math.abs(s.x1 - s.x0) > 1,
+      );
+      const nsRails = axialStroke!.pathSegments.filter(
+        (s) =>
+          Math.abs(s.x0 - params.daisCx) < 1e-6 &&
+          Math.abs(s.x1 - params.daisCx) < 1e-6 &&
+          Math.abs(s.y1 - s.y0) > 1,
+      );
+      expect(ewRails.length, `${layout.label} must have 4 split E/W axial rail segments`).toBe(4);
+      expect(nsRails.length, `${layout.label} must have 4 split N/S axial rail segments`).toBe(4);
+
+      for (const rail of ewRails) {
+        const r0 = Math.abs(rail.x0 - params.daisCx);
+        const r1 = Math.abs(rail.x1 - params.daisCx);
+        const minRadialX = Math.min(r0, r1);
+        const maxRadialX = Math.max(r0, r1);
+        expect(
+          maxRadialX + railHalfLw,
+          `${layout.label} 3F E/W axial rail (${maxRadialX.toFixed(2)}) must terminate cleanly inside Boss companion ring inner edge (${companionInnerEdgeX.toFixed(2)})`,
+        ).toBeLessThan(companionInnerEdgeX);
+        const disjointFromSealX =
+          maxRadialX + railHalfLw < sealRing.rx - sealHalfLw ||
+          minRadialX - railHalfLw > sealRing.rx + sealHalfLw;
+        expect(
+          disjointFromSealX,
+          `${layout.label} 3F E/W axial rail [${minRadialX.toFixed(2)}, ${maxRadialX.toFixed(2)}] must not cross dashed seal ring (${sealRing.rx.toFixed(2)})`,
+        ).toBe(true);
+      }
+
+      for (const rail of nsRails) {
+        const r0 = Math.abs(rail.y0 - params.daisCy);
+        const r1 = Math.abs(rail.y1 - params.daisCy);
+        const minRadialY = Math.min(r0, r1);
+        const maxRadialY = Math.max(r0, r1);
+        expect(
+          maxRadialY + railHalfLw,
+          `${layout.label} 3F N/S axial rail (${maxRadialY.toFixed(2)}) must terminate cleanly inside Boss companion ring inner edge (${companionInnerEdgeY.toFixed(2)})`,
+        ).toBeLessThan(companionInnerEdgeY);
+        expect(
+          maxRadialY + railHalfLw,
+          `${layout.label} 3F N/S axial rail (${maxRadialY.toFixed(2)}) must terminate cleanly inside 3F ambientRimStroke arc inner edge (${minRimInnerEdgeY.toFixed(2)})`,
+        ).toBeLessThan(minRimInnerEdgeY);
+        const disjointFromSealY =
+          maxRadialY + railHalfLw < sealRing.ry - sealHalfLw ||
+          minRadialY - railHalfLw > sealRing.ry + sealHalfLw;
+        expect(
+          disjointFromSealY,
+          `${layout.label} 3F N/S axial rail [${minRadialY.toFixed(2)}, ${maxRadialY.toFixed(2)}] must not cross dashed seal ring (${sealRing.ry.toFixed(2)})`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('keeps 5F East/West cardinal tuning ticks radially disjoint from every concentric bell-wave arc (tier1/tier2/tier3) and Boss companion/aura rings', () => {
+    const pal5 = getFloorBattleAtmospherePalette(5);
+
+    for (const layout of LAYOUT_CASES) {
+      for (const isBoss of [false, true]) {
+        const params = makeParams({
+          ...layout.params,
+          floor: 5,
+          isBoss,
+          reducedMotion: true,
+        });
+        const rec = createRecordingCtx();
+        expect(
+          drawFloorBattleDaisAtmosphere(rec.ctx, params),
+          `${layout.label} isBoss=${isBoss}`,
+        ).toBe(true);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.getNonFiniteArgs()).toEqual([]);
+
+        // Capture all rendered concentric bell-wave arcs & Boss ellipses spanning the E/W axis
+        const concentricRings = rec.paints
+          .filter((p) => p.kind === 'stroke' && p.ellipses.length === 1)
+          .map((p) => {
+            const e = p.ellipses[0]!;
+            return {
+              style: String(p.style),
+              rx: e.rx,
+              ry: e.ry,
+              halfLw: p.lineWidth * 0.5,
+              minX: e.rx - p.lineWidth * 0.5,
+              maxX: e.rx + p.lineWidth * 0.5,
+              minY: e.ry - p.lineWidth * 0.5,
+              maxY: e.ry + p.lineWidth * 0.5,
+            };
+          });
+
+        // Verify all 3 bell-wave tiers (1.03, 1.1025, 1.18) are present
+        const bellWaveRings = concentricRings.filter(
+          (r) => r.rx >= params.outerRx * 1.01,
+        );
+        expect(
+          bellWaveRings.some((r) => Math.abs(r.rx - params.outerRx * 1.03) < 1e-3),
+          `${layout.label} tier1 @ 1.03*outerRx`,
+        ).toBe(true);
+        expect(
+          bellWaveRings.some((r) => Math.abs(r.rx - params.outerRx * 1.1025) < 1e-3),
+          `${layout.label} tier2 @ 1.1025*outerRx`,
+        ).toBe(true);
+        expect(
+          bellWaveRings.some((r) => Math.abs(r.rx - params.outerRx * 1.18) < 1e-3),
+          `${layout.label} tier3 @ 1.18*outerRx`,
+        ).toBe(true);
+        if (isBoss) {
+          expect(
+            bellWaveRings.some((r) => Math.abs(r.rx - params.outerRx * 1.085) < 1e-3),
+            `${layout.label} boss companion @ 1.085*outerRx`,
+          ).toBe(true);
+        }
+
+        // Capture rendered 5F cardinal harmonic tuning ticks (secondaryStroke segment pass)
+        const tickStroke = rec.paints.find(
+          (p) =>
+            p.kind === 'stroke' &&
+            p.style === pal5.secondaryStroke &&
+            p.pathSegments.length === 4,
+        );
+        expect(tickStroke, `${layout.label} isBoss=${isBoss} must draw 4 cardinal tuning ticks`).toBeDefined();
+
+        const ewTicks = tickStroke!.pathSegments.filter(
+          (s) =>
+            Math.abs(s.y0 - params.daisCy) < 1e-4 &&
+            Math.abs(s.y1 - params.daisCy) < 1e-4 &&
+            Math.abs(s.x1 - s.x0) > 1,
+        );
+        const nsTicks = tickStroke!.pathSegments.filter(
+          (s) =>
+            Math.abs(s.x0 - params.daisCx) < 1e-4 &&
+            Math.abs(s.x1 - params.daisCx) < 1e-4 &&
+            Math.abs(s.y1 - s.y0) > 1,
+        );
+        expect(ewTicks.length, `${layout.label} must have 2 E/W tuning ticks`).toBe(2);
+        expect(nsTicks.length, `${layout.label} must have 2 N/S tuning ticks`).toBe(2);
+
+        for (const tick of ewTicks) {
+          const r0 = Math.abs(tick.x0 - params.daisCx);
+          const r1 = Math.abs(tick.x1 - params.daisCx);
+          const tickInner = Math.min(r0, r1);
+          const tickOuter = Math.max(r0, r1);
+          expect(tickOuter).toBeGreaterThan(tickInner);
+
+          for (const ring of bellWaveRings) {
+            const disjoint = tickOuter < ring.minX || tickInner > ring.maxX;
+            expect(
+              disjoint,
+              `${layout.label} isBoss=${isBoss} 5F E/W tick [${tickInner.toFixed(2)}, ${tickOuter.toFixed(2)}] overlaps ring rx=${ring.rx.toFixed(2)} [${ring.minX.toFixed(2)}, ${ring.maxX.toFixed(2)}] (${ring.style})`,
+            ).toBe(true);
+          }
+        }
+
+        if (isBoss) {
+          const bossCompanion = concentricRings.find(
+            (r) =>
+              r.style === pal5.bossInnerAccent &&
+              Math.abs(r.ry - params.outerRy * 1.26) < 1e-3,
+          );
+          expect(bossCompanion).toBeDefined();
+          for (const tick of nsTicks) {
+            const tickOuterY = Math.max(
+              Math.abs(tick.y0 - params.daisCy),
+              Math.abs(tick.y1 - params.daisCy),
+            );
+            expect(tickOuterY).toBeLessThan(bossCompanion!.minY);
+          }
+        }
+      }
     }
   });
 });

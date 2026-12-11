@@ -181,6 +181,7 @@ export interface AffixDef {
   readonly statMods: Partial<BaseStats>;
   readonly statPctMods?: Partial<BaseStats>;
   readonly bonusStatus?: StatusId;
+  /** 词条标签：仅 'guard'（开场 +6 护盾）与 'bond'（在场结契 +5%）具备实机与模拟器机制效力；其余 24 类标签及 `CONTENT_PACK.affixes[].clanAffinity` 均为图谱分类元数据（非战斗数值字段）。 */
   readonly bonusTag?: string;
   readonly description: string;
 }

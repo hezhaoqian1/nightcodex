@@ -23,6 +23,7 @@ export interface SettlementOverlayHandlers {
   readonly onReturnToBaseCamp?: () => void;
   readonly onCardReveal?: (index: number, speciesId: string) => void;
   readonly onUnlockHighlight?: (unlockCount: number) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface SettlementOverlayUpdateOptions {
@@ -48,6 +49,69 @@ const UNLOCK_BANNER_POST_FLIP_DELAY_MS = 180;
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
+interface FocusableLike {
+  focus?: (options?: FocusOptions) => void;
+  readonly isConnected?: boolean;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
 
 function resolveSafeClanId(clan: unknown): ClanId | null {
   return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, clan)
@@ -371,7 +435,21 @@ export function mountSettlementOverlay(
     if (event.defaultPrevented) {
       return;
     }
-    if (!openState || destroyed || backdrop.hidden || event.key !== 'Tab') {
+    if (!openState || destroyed || backdrop.hidden) {
+      return;
+    }
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+    const key = event.key ?? '';
+    const code = event.code ?? '';
+    if (key !== 'Tab' && code !== 'Tab') {
       return;
     }
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
@@ -409,31 +487,39 @@ export function mountSettlementOverlay(
       event.preventDefault?.();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      card.focus?.();
+      focusElementSafely(card);
       return;
     }
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
     const activeIndex = focusables.indexOf(active as HTMLButtonElement);
     const insideModal = activeIndex >= 0 || active === card;
+    let targetBtn: HTMLButtonElement | null = null;
     if (event.shiftKey) {
       if (!insideModal || active === first || active === card) {
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        last.focus?.();
+        focusElementSafely(last);
+        targetBtn = last;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetBtn = focusables[activeIndex - 1] ?? null;
       }
     } else if (!insideModal || active === last) {
       event.preventDefault?.();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      first.focus?.();
+      focusElementSafely(first);
+      targetBtn = first;
     } else {
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
+      targetBtn = active === card ? first : (focusables[activeIndex + 1] ?? null);
+    }
+    if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+      handlers?.onUiSound?.('focus');
     }
   };
 
@@ -514,7 +600,7 @@ export function mountSettlementOverlay(
       canvas.height = 0;
     }
     boundCanvases.length = 0;
-    boundList.replaceChildren();
+    replaceElementChildren(boundList, []);
     resetUnlockBanner();
   }
 
@@ -529,15 +615,32 @@ export function mountSettlementOverlay(
     }
     const wasOpen = openState;
     if (settlement == null || typeof settlement !== 'object' || Array.isArray(settlement)) {
-      if (!wasOpen && lastRenderSignature === null) {
+      if (
+        !wasOpen &&
+        lastRenderSignature === null &&
+        lastBoundSignature === null &&
+        revealTimers.length === 0 &&
+        boundCanvases.length === 0 &&
+        backdrop.hidden
+      ) {
         return;
       }
       openState = false;
-      backdrop.hidden = true;
-      nextHook.hidden = true;
-      nextHook.textContent = '';
-      postmortemEl.hidden = true;
-      postmortemEl.textContent = '';
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
+      if (!nextHook.hidden) {
+        nextHook.hidden = true;
+      }
+      if (nextHook.textContent !== '') {
+        nextHook.textContent = '';
+      }
+      if (!postmortemEl.hidden) {
+        postmortemEl.hidden = true;
+      }
+      if (postmortemEl.textContent !== '') {
+        postmortemEl.textContent = '';
+      }
       lastRenderSignature = null;
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
@@ -546,7 +649,6 @@ export function mountSettlementOverlay(
     }
 
     openState = true;
-    backdrop.hidden = false;
 
     const safeCodex =
       codex != null && typeof codex === 'object' && !Array.isArray(codex) ? codex : null;
@@ -695,6 +797,9 @@ export function mountSettlementOverlay(
     signature += `${SIG_GROUP}${boundSignature}`;
 
     if (signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
       return;
     }
     lastRenderSignature = signature;
@@ -739,7 +844,7 @@ export function mountSettlementOverlay(
     powerBarFill.style.width = `${completionPct}%`;
     if (hasExplicitDiscovered && totalCodexDelta > 0 && starterNewlyBound > 0) {
       powerSub.textContent = '';
-      powerSub.replaceChildren();
+      replaceElementChildren(powerSub, []);
       powerSub.appendChild(
         createEl(
           'span',
@@ -787,14 +892,16 @@ export function mountSettlementOverlay(
                 : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
             `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}${starterSuffix}）` : ''}${milestoneLabel.length > 0 ? ` · ${milestoneLabel}` : ''}`,
           ];
-    growthList.replaceChildren();
+    replaceElementChildren(growthList, []);
+    let growthCount = 0;
     for (const line of bullets.slice(0, 3)) {
       const trimmed = typeof line === 'string' ? line.trim() : '';
       if (trimmed.length > 0) {
         growthList.appendChild(createEl('li', 'nc-settlement-growth-item', trimmed));
+        growthCount += 1;
       }
     }
-    growthBox.hidden = growthList.children.length === 0;
+    growthBox.hidden = growthCount === 0;
 
     // Newly bound beasts list + staggered one-by-one card flip + "叮" unlock highlight
     if (boundSignature !== lastBoundSignature) {
@@ -1056,15 +1163,19 @@ export function mountSettlementOverlay(
     setClass(codexBtn, 'nc-btn--amber', codexIsPromoted);
     setClass(codexBtn, 'nc-settlement-cta--secondary', !codexIsPromoted);
 
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
+
     if (!wasOpen && openState) {
       if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
-        baseCampBtn.focus?.();
+        focusElementSafely(baseCampBtn);
       } else if (!restartBtn.disabled) {
-        restartBtn.focus?.();
+        focusElementSafely(restartBtn);
       } else if (!codexBtn.hidden) {
-        codexBtn.focus?.();
+        focusElementSafely(codexBtn);
       } else {
-        card.focus?.();
+        focusElementSafely(card);
       }
     }
   }

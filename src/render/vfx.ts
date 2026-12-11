@@ -150,6 +150,19 @@ const FONT_MONO = '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, 
 const FONT_CALLOUT_NUM = `${FONT_MONO}, ${FONT_SANS}`;
 const BOSS_BADGE_FONT = `700 14px ${FONT_SERIF}`;
 const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
+const CALLOUT_BANNER_BG_FILL = withAlpha(PALETTE.bgAbyss, 0.84);
+const CALLOUT_PILL_BG_LEVELUP_FILL = withAlpha(PALETTE.bgAbyss, 0.95);
+const CALLOUT_PILL_BG_ECHO_FILL = withAlpha(PALETTE.bgAbyss, 0.94);
+const CALLOUT_PILL_BG_MINOR_FILL = withAlpha(PALETTE.bgAbyss, 0.92);
+const CALLOUT_PILL_BG_MAJOR_FILL = withAlpha(PALETTE.bgAbyss, 0.78);
+const CALLOUT_LEVELUP_RIM_STROKE = withAlpha(PALETTE.amberPrimary, 0.72);
+const CALLOUT_ECHO_RIM_STROKE = withAlpha(PALETTE.clanEcho, 0.64);
+const CALLOUT_MINOR_RIM_STROKE = withAlpha(PALETTE.borderSubtle, 0.45);
+const CALLOUT_DISADV_CLIMAX_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.48);
+const CALLOUT_DISADV_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.42);
+const CALLOUT_LEVELUP_ACCENT_STROKE = withAlpha(PALETTE.jadeBright, 0.78);
+const CALLOUT_ECHO_ACCENT_STROKE = withAlpha(PALETTE.clanEcho, 0.76);
+const CALLOUT_EMBLEM_BACKING_FILL = withAlpha(PALETTE.inkDeep, 0.88);
 
 const BIND_CONVERGE_MS = 420;
 const REDUCED_BIND_DELAY_CAP_MS = 160;
@@ -407,10 +420,29 @@ interface FloatingCallout {
   compactTokens?: string[];
   readonly isLevelUp?: boolean;
   insertionOrder: number;
+  hasRendered?: boolean;
   cachedTextWidth?: number;
   cachedText?: string;
   cachedFont?: string;
   cachedCtx?: CanvasRenderingContext2D;
+  cachedRimStroke?: string;
+  cachedRimColor?: string;
+  cachedRimAlpha?: number;
+  cachedMinorAccentStroke?: string;
+  cachedMinorAccentColor?: string;
+}
+
+interface CalloutDrawBatch {
+  useTransformReset: boolean;
+  baseA: number; baseB: number; baseC: number;
+  baseD: number; baseE: number; baseF: number;
+  baseAlpha: number;
+  baseLineCap: CanvasLineCap;
+  baseMiterLimit: number;
+  drawnCount: number;
+  activeFont: string | null;
+  activeFontApplied: boolean;
+  activeGlobalAlpha: number;
 }
 
 interface CameraShake {
@@ -878,16 +910,14 @@ function setFontSafe(ctx: CanvasRenderingContext2D, font: string): boolean {
 }
 
 function applyFontSafe(ctx: CanvasRenderingContext2D, targetFont: string): boolean {
-  let currentFont: unknown;
-  try {
-    currentFont = ctx.font;
-  } catch {
-    currentFont = undefined;
-  }
-  if (currentFont === targetFont) {
+  if (setFontSafe(ctx, targetFont)) {
     return true;
   }
-  return setFontSafe(ctx, targetFont);
+  try {
+    return ctx.font === targetFont;
+  } catch {
+    return false;
+  }
 }
 
 function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
@@ -980,31 +1010,75 @@ function strokeRectSafe(
 }
 
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
-  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-    ? clamp(ctx.globalAlpha, 0, 1)
-    : 1;
+  try {
+    const raw = ctx.globalAlpha;
+    return typeof raw === 'number' && Number.isFinite(raw) ? clamp(raw, 0, 1) : 1;
+  } catch {
+    return 1;
+  }
 }
+
+function writeBaseAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void {
+  try {
+    ctx.globalAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  } catch {
+    // Degrade cleanly on read-only/restricted Canvas2D mock contexts without leaking ctx.save().
+  }
+}
+
+const MAX_TEXT_WIDTH_CACHE = 256;
+const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
 
 function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
   text: string,
+  font?: string,
 ): number | null {
-  if (typeof ctx.measureText === 'function') {
-    try {
-      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
-      if (
-        metrics != null &&
-        typeof metrics.width === 'number' &&
-        Number.isFinite(metrics.width) &&
-        (text.length === 0 ? metrics.width >= 0 : metrics.width > 0)
-      ) {
-        return metrics.width;
-      }
-    } catch {
-      // Degrade cleanly on restricted/mock Canvas2D contexts.
+  if (text.length === 0) {
+    return 0;
+  }
+  if (typeof ctx.measureText !== 'function') {
+    return null;
+  }
+  const fontKey = font !== undefined ? font : typeof ctx.font === 'string' ? ctx.font : '';
+  const cacheKey = `${fontKey}\0${text}`;
+  let cache = TEXT_WIDTH_CACHE.get(ctx);
+  if (cache !== undefined) {
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
+      return cached;
     }
   }
-  return null;
+  let measured: number | null = null;
+  try {
+    const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+    if (
+      metrics != null &&
+      typeof metrics.width === 'number' &&
+      Number.isFinite(metrics.width) &&
+      metrics.width > 0
+    ) {
+      measured = metrics.width;
+    }
+  } catch {
+    // Degrade cleanly on restricted/mock Canvas2D contexts.
+  }
+  if (measured === null) {
+    return null;
+  }
+  if (cache === undefined) {
+    cache = new Map<string, number>();
+    TEXT_WIDTH_CACHE.set(ctx, cache);
+  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+  cache.set(cacheKey, measured);
+  return measured;
 }
 
 function estimateTextWidthFallback(text: string, fontSize: number): number {
@@ -1013,6 +1087,19 @@ function estimateTextWidthFallback(text: string, fontSize: number): number {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
   }
   return units * fontSize;
+}
+
+function measureTextWidthSafe(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontSize: number,
+  font?: string,
+): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  const measured = measureTextWidthExact(ctx, text, font);
+  return measured !== null ? measured : estimateTextWidthFallback(text, fontSize);
 }
 
 function drawOutlinedText(
@@ -1708,6 +1795,11 @@ export class BattleVfxDirector {
     alpha: 1,
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly calloutDrawBatch: CalloutDrawBatch = {
+    useTransformReset: false, baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
+    baseAlpha: 1, baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0,
+    activeFont: null, activeFontApplied: false, activeGlobalAlpha: Number.NaN,
+  };
   private readonly pendingBindClearTimers: PendingBindClear[] = [];
 
   private readonly stageEffects: StageEffect[] = [];
@@ -2946,6 +3038,20 @@ export class BattleVfxDirector {
                   m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
                 }
               }
+            } else if (fx.kind === 'bind_success') {
+              // Keep paired back-row promotion swap_enter motions locked to the clamped bind_success beat.
+              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+                const m = this.unitMotions[mIdx];
+                if (
+                  m !== undefined &&
+                  m.kind === 'swap_enter' &&
+                  m.ageMs < m.delayMs &&
+                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+                }
+              }
             }
             fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
           }
@@ -3107,13 +3213,128 @@ export class BattleVfxDirector {
       rect.width > 0 &&
       rect.height > 0
     ) {
+      const nextMinX = rect.x;
+      const nextMaxX = rect.x + rect.width;
+      const nextMinY = rect.y;
+      const nextMaxY = rect.y + rect.height;
+      const boundsChanged =
+        !this.hasRelicSynergyHudBounds ||
+        this.relicSynergyHudMinX !== nextMinX ||
+        this.relicSynergyHudMaxX !== nextMaxX ||
+        this.relicSynergyHudMinY !== nextMinY ||
+        this.relicSynergyHudMaxY !== nextMaxY;
       this.hasRelicSynergyHudBounds = true;
-      this.relicSynergyHudMinX = rect.x;
-      this.relicSynergyHudMaxX = rect.x + rect.width;
-      this.relicSynergyHudMinY = rect.y;
-      this.relicSynergyHudMaxY = rect.y + rect.height;
+      this.relicSynergyHudMinX = nextMinX;
+      this.relicSynergyHudMaxX = nextMaxX;
+      this.relicSynergyHudMinY = nextMinY;
+      this.relicSynergyHudMaxY = nextMaxY;
+      if (boundsChanged && this.callouts.length > 0) {
+        this.repositionFreshCalloutsForRelicSynergyHud();
+      }
     } else {
       this.hasRelicSynergyHudBounds = false;
+    }
+  }
+
+  private repositionFreshCalloutsForRelicSynergyHud(): void {
+    if (!this.hasRelicSynergyHudBounds || this.callouts.length === 0) {
+      return;
+    }
+    const reducedStimulusNow = this.isReducedStimulus();
+    for (let i = 0; i < this.callouts.length; i += 1) {
+      const callout = this.callouts[i];
+      if (
+        callout === undefined ||
+        !Number.isFinite(callout.x) ||
+        !Number.isFinite(callout.y) ||
+        !Number.isFinite(callout.durationMs) ||
+        !Number.isFinite(callout.ageMs) ||
+        callout.durationMs <= 0 ||
+        callout.ageMs + TIME_EPSILON_MS >= callout.durationMs
+      ) {
+        continue;
+      }
+      if (callout.hasRendered === true && callout.ageMs > 50) {
+        continue;
+      }
+      const isLevelUp = callout.isLevelUp === true;
+      if (isLevelUp && this.relicSynergyHudMinY < 400) {
+        continue;
+      }
+      const isMinor = callout.tier === 'minor';
+      const hasEl = callout.element !== null;
+      const popScale = resolveCalloutPopScale(
+        reducedStimulusNow,
+        callout.tier,
+        callout.category,
+        callout.damageKind,
+        callout.effectiveness,
+        callout.fontSize,
+      );
+      const halfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        popScale,
+        isMinor,
+      );
+      const halfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        popScale,
+        isMinor,
+        hasEl,
+      );
+      const baseHalfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        1,
+        isMinor,
+      );
+      const baseHalfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        1,
+        isMinor,
+        hasEl,
+      );
+      this.refreshHudSampleCache(callout.durationMs, popScale);
+      if (
+        !this.intersectsRelicSynergyHud(
+          callout.x,
+          callout.y,
+          halfW,
+          halfH,
+          baseHalfW,
+          baseHalfH,
+          isLevelUp,
+        )
+      ) {
+        continue;
+      }
+      const resolved = this.findClearPosition(
+        callout.x,
+        callout.y,
+        halfW,
+        halfH,
+        i,
+        callout.ageMs,
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        callout.anchorX,
+        popScale,
+        callout.durationMs,
+        isLevelUp,
+        reducedStimulusNow,
+        isMinor,
+      );
+      callout.x = resolved.x;
+      callout.y = resolved.y;
     }
   }
 
@@ -3741,7 +3962,6 @@ export class BattleVfxDirector {
           }
           offCtx.fillStyle = grad;
           offCtx.fillRect(0, 0, width, height);
-          this.vignetteOffscreenFailures = 0;
           this.bossVignetteCache = { canvas: off, w: width, h: height };
           return;
         }
@@ -4518,6 +4738,52 @@ export class BattleVfxDirector {
     return false;
   }
 
+  private hasActiveDrawableParticles(): boolean {
+    if (this.activeParticleCount === 0 || this.reducedMotion) {
+      return false;
+    }
+    for (let i = 0; i < this.particleCapacity; i += 1) {
+      const p = this.particles[i];
+      if (
+        p !== undefined &&
+        p.active &&
+        p.ageMs >= 0 &&
+        p.durationMs > 0 &&
+        p.ageMs + TIME_EPSILON_MS < p.durationMs
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasActiveOverlayWork(): boolean {
+    for (let i = 0; i < this.callouts.length; i += 1) {
+      const callout = this.callouts[i];
+      if (
+        callout !== undefined &&
+        callout.ageMs >= 0 &&
+        callout.durationMs > 0 &&
+        callout.ageMs + TIME_EPSILON_MS < callout.durationMs
+      ) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.stageEffects.length; i += 1) {
+      const effect = this.stageEffects[i];
+      if (
+        effect !== undefined &&
+        effect.ageMs >= 0 &&
+        effect.durationMs > 0 &&
+        effect.ageMs + TIME_EPSILON_MS < effect.durationMs &&
+        effect.kind === 'boss_intro'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public draw(
     ctx: CanvasRenderingContext2D,
     width: number,
@@ -4528,32 +4794,58 @@ export class BattleVfxDirector {
       return;
     }
     const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing (plus arc-free
-    // pooled particles and overlay pass on 'all') when ctx.arc is omitted on a 'world' or
-    // 'all' context that still provides ctx.ellipse + path ops (and fillRect for 'all').
-    const canDrawArcFreeDefeatRing =
-      !hasFullLayerContext &&
-      (layer === 'world' || (layer === 'all' && typeof ctx.fillRect === 'function')) &&
-      hasVfxPathOps(ctx) &&
-      typeof ctx.ellipse === 'function' &&
-      this.hasActiveDefeatRing();
-    if (!hasFullLayerContext && !canDrawArcFreeDefeatRing) {
-      return;
+    const hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
+    const hasOverlay = typeof ctx.fillRect === 'function';
+    const hasArcFreeOverlay =
+      hasOverlay &&
+      (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+
+    // Decouple arc-free world capability (ellipse + path ops) from overlay capability
+    // (fillRect + text ops) so layer='all' on omitArc contexts keeps rendering active
+    // callouts, boss_intro, and remaining arc-free particles after defeat_ring expires
+    // or when no defeat_ring was triggered, while preserving strict 0-save() early
+    // returns for missing-fillRect, idle, and minimal geometry-only stubs.
+    let canDrawArcFreeWorldPass = false;
+    let canDrawArcFreeOverlayPass = false;
+    if (!hasFullLayerContext) {
+      if (layer === 'world') {
+        if (hasArcFreeWorld && this.hasActiveDefeatRing()) {
+          canDrawArcFreeWorldPass = true;
+        }
+      } else if (layer === 'all' && hasOverlay) {
+        const hasDefeatRing = hasArcFreeWorld && this.hasActiveDefeatRing();
+        const hasOverlayWork = hasArcFreeOverlay && this.hasActiveOverlayWork();
+        const hasParticleWork =
+          hasArcFreeWorld && hasArcFreeOverlay && this.hasActiveDrawableParticles();
+        if (hasDefeatRing || hasOverlayWork || hasParticleWork) {
+          canDrawArcFreeWorldPass = hasArcFreeWorld && (hasDefeatRing || hasParticleWork);
+          canDrawArcFreeOverlayPass = hasOverlay;
+        }
+      }
+      if (!canDrawArcFreeWorldPass && !canDrawArcFreeOverlayPass) {
+        return;
+      }
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
 
+    const drawWorldPass =
+      (layer === 'all' || layer === 'world') && (hasFullLayerContext || canDrawArcFreeWorldPass);
+    const drawOverlayPass =
+      (layer === 'all' || layer === 'overlay') &&
+      (hasFullLayerContext || canDrawArcFreeOverlayPass);
+
     ctx.save();
     try {
-      if (layer === 'all' || layer === 'world') {
+      if (drawWorldPass) {
         // 1. Ground & mid-stage geometric effects (excluding full-screen boss intro)
         for (let i = 0; i < this.stageEffects.length; i++) {
           const effect = this.stageEffects[i];
           if (effect === undefined || effect.ageMs < 0) {
             continue;
           }
-          if (canDrawArcFreeDefeatRing && effect.kind !== 'defeat_ring') {
+          if (!hasFullLayerContext && effect.kind !== 'defeat_ring') {
             continue;
           }
           if (effect.kind !== 'boss_intro') {
@@ -4565,7 +4857,7 @@ export class BattleVfxDirector {
         this.drawParticles(ctx);
       }
 
-      if (layer === 'all' || layer === 'overlay') {
+      if (drawOverlayPass) {
         // 3. Floating numeric / status callouts (clamped inside viewport safe padding)
         if (
           this.calloutBudgetDirty &&
@@ -4573,10 +4865,77 @@ export class BattleVfxDirector {
         ) {
           this.enforceVisibleCalloutBudget();
         }
-        for (let i = 0; i < this.callouts.length; i++) {
-          const callout = this.callouts[i];
-          if (callout !== undefined && callout.ageMs >= 0) {
-            this.drawCallout(ctx, callout, width, height);
+        const calloutCount = this.callouts.length;
+        if (calloutCount > 0) {
+          let hasBossIntro = false;
+          for (let i = 0; i < this.stageEffects.length; i++) {
+            const effect = this.stageEffects[i];
+            if (effect !== undefined && effect.ageMs >= 0 && effect.kind === 'boss_intro') {
+              hasBossIntro = true;
+              break;
+            }
+          }
+          const batch = this.calloutDrawBatch;
+          let useTransformReset = false;
+          if (typeof ctx.getTransform === 'function' && typeof ctx.setTransform === 'function') {
+            try {
+              const m = ctx.getTransform();
+              if (
+                m != null &&
+                Number.isFinite(m.a) && Number.isFinite(m.b) && Number.isFinite(m.c) &&
+                Number.isFinite(m.d) && Number.isFinite(m.e) && Number.isFinite(m.f)
+              ) {
+                batch.baseA = m.a; batch.baseB = m.b; batch.baseC = m.c;
+                batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
+                useTransformReset = true;
+              }
+            } catch {
+              useTransformReset = false;
+            }
+          }
+          batch.useTransformReset = useTransformReset;
+          batch.baseAlpha = readBaseAlpha(ctx);
+          batch.drawnCount = 0;
+          batch.activeFont = null;
+          batch.activeFontApplied = false;
+          batch.activeGlobalAlpha = Number.NaN;
+          if (useTransformReset) {
+            const lc = ctx.lineCap;
+            batch.baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
+            const ml = ctx.miterLimit;
+            batch.baseMiterLimit = typeof ml === 'number' && Number.isFinite(ml) && ml > 0 ? ml : 10;
+          }
+          const isolateBatchForBoss = useTransformReset && hasBossIntro;
+          if (isolateBatchForBoss) ctx.save();
+          try {
+            for (let i = 0; i < calloutCount; i++) {
+              const callout = this.callouts[i];
+              if (callout === undefined || !(callout.ageMs >= 0)) continue;
+              if (!useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
+                if (batch.drawnCount === 0) {
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                }
+                if (batch.activeFont !== callout.font) {
+                  batch.activeFontApplied = applyFontSafe(ctx, callout.font);
+                  batch.activeFont = callout.font;
+                }
+                ctx.save();
+                try {
+                  this.drawCallout(ctx, callout, width, height, batch);
+                } finally {
+                  writeBaseAlphaSafe(ctx, batch.baseAlpha);
+                  ctx.restore();
+                }
+              } else {
+                this.drawCallout(ctx, callout, width, height, batch);
+              }
+            }
+          } finally {
+            batch.activeFont = null;
+            batch.activeFontApplied = false;
+            writeBaseAlphaSafe(ctx, batch.baseAlpha);
+            if (isolateBatchForBoss) ctx.restore();
           }
         }
 
@@ -7668,14 +8027,59 @@ export class BattleVfxDirector {
   }
 
   private refreshHudSampleCache(totalMs: number, popScale: number): void {
+    const safeTotalMs = Number.isFinite(totalMs) && totalMs > 0 ? totalMs : 0;
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    const lastIdx = CALLOUT_SAMPLE_COUNT - 1;
+    for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+      const clampedDt = sIdx === lastIdx ? safeTotalMs : dt < safeTotalMs ? dt : safeTotalMs;
+      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, safeTotalMs);
+      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+    }
+  }
+
+  private intersectsRelicSynergyHud(
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    baseHalfW: number,
+    baseHalfH: number,
+    isLevelUp: boolean,
+  ): boolean {
+    if (!this.hasRelicSynergyHudBounds || (isLevelUp && this.relicSynergyHudMinY < 400)) {
+      return false;
+    }
+    const minX = this.relicSynergyHudMinX - 4;
+    const maxX = this.relicSynergyHudMaxX + 4;
+    const minY = this.relicSynergyHudMinY - 4;
+    const maxY = this.relicSynergyHudMaxY + 4;
+    if (candX + halfW <= minX || candX - halfW >= maxX) {
+      return false;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
-      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-      const clampedDt = dt < totalMs ? dt : totalMs;
-      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
-      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+      const drawY = candY + hudSampleOffsetY[sIdx]!;
+      const usePop = hudSampleUsePop[sIdx] === 1;
+      const effHalfW = usePop ? halfW : baseHalfW;
+      const effHalfH = usePop ? halfH : baseHalfH;
+      const topY = drawY - effHalfH;
+      const botY = drawY + effHalfH;
+      if (
+        candX + effHalfW > minX &&
+        candX - effHalfW < maxX &&
+        botY > minY &&
+        topY < maxY
+      ) {
+        return true;
+      }
     }
+    const endOffsetY = hudSampleOffsetY[CALLOUT_SAMPLE_COUNT - 1]!;
+    const endTopY = candY + endOffsetY - baseHalfH;
+    const endBotY = candY + baseHalfH;
+    return endBotY > minY && endTopY < maxY;
   }
 
   private intersectsHudExclusion(
@@ -7687,6 +8091,21 @@ export class BattleVfxDirector {
     baseHalfH: number,
     isLevelUp: boolean,
   ): boolean {
+    // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
+    // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
+    if (
+      this.intersectsRelicSynergyHud(
+        candX,
+        candY,
+        halfW,
+        halfH,
+        baseHalfW,
+        baseHalfH,
+        isLevelUp,
+      )
+    ) {
+      return true;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
@@ -7701,18 +8120,6 @@ export class BattleVfxDirector {
       }
       // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
       if (candX - effHalfW < 436 && topY < 90) {
-        return true;
-      }
-      // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
-      // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
-      if (
-        this.hasRelicSynergyHudBounds &&
-        (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
-        candX + effHalfW > this.relicSynergyHudMinX - 4 &&
-        candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
-        botY > this.relicSynergyHudMinY - 4 &&
-        topY < this.relicSynergyHudMaxY + 4
-      ) {
         return true;
       }
       if (isLevelUp) {
@@ -9017,6 +9424,7 @@ export class BattleVfxDirector {
       ...(compactTokens !== undefined ? { compactTokens } : {}),
       isLevelUp: meta?.isLevelUp === true,
       insertionOrder,
+      hasRendered: false,
     };
 
     if (this.calloutClarity) {
@@ -9536,7 +9944,7 @@ export class BattleVfxDirector {
 
       ctx.save();
       try {
-        ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
         switch (p.kind) {
         case 'diamond':
@@ -9786,7 +10194,7 @@ export class BattleVfxDirector {
             assertNever(p.kind);
         }
       } finally {
-        ctx.globalAlpha = baseAlpha;
+        writeBaseAlphaSafe(ctx, baseAlpha);
         ctx.restore();
       }
     }
@@ -9951,8 +10359,10 @@ export class BattleVfxDirector {
         default: {
           // Fallback calligraphic dark-ink slash arc
           const fallbackTilt =
-            effect.strikeTiltOffsetRad !== undefined && Number.isFinite(effect.strikeTiltOffsetRad)
-              ? effect.strikeTiltOffsetRad
+            !calm &&
+            effect.strikeTiltOffsetRad !== undefined &&
+            Number.isFinite(effect.strikeTiltOffsetRad)
+              ? clamp(effect.strikeTiltOffsetRad, -Math.PI * 0.5, Math.PI * 0.5)
               : 0;
           ctx.save();
           try {
@@ -9985,6 +10395,7 @@ export class BattleVfxDirector {
 
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
+      this.drawCritBreakthroughSlash(ctx, effect, t, e, alpha, elemOpts);
     } else if (effect.isHeavy && effect.isDisadvantage !== true) {
       // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
       // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
@@ -10391,6 +10802,8 @@ export class BattleVfxDirector {
     const rm = opts.reducedMotion;
     const rs = opts.reducedStimulus;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const suppressFlare = effect.suppressCoreFlare === true;
+    const suppressIvory = suppressFlare || rs;
 
     const maxOuterR = backRow ? 44 : 68;
     const maxInnerR = backRow ? 34 : 52;
@@ -10409,17 +10822,20 @@ export class BattleVfxDirector {
     ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * (1 - t * 0.55));
     ctx.stroke();
 
+    const innerRingColor =
+      (rm || suppressIvory) && effect.secondaryColor === WARM_IVORY_GLOW
+        ? PALETTE.amberPrimary
+        : effect.secondaryColor;
     ctx.beginPath();
     ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
     ctx.strokeStyle = withAlpha(
-      effect.secondaryColor,
+      innerRingColor,
       rm ? Math.min(0.38, alpha * 0.38) : alpha * (rs ? 0.52 : 0.78),
     );
     ctx.lineWidth = Math.max(1, (rm ? 1.4 : 2.0) * (1 - t * 0.5));
     ctx.stroke();
 
-    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or governor-suppressed flare)
-    const suppressFlare = effect.suppressCoreFlare === true;
+    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or full-mode governor-suppressed flare)
     const longR = Math.min(maxLongR, (42 + 24 * e) * s);
     const diagR = longR * 0.62;
     const innerR = longR * 0.17;
@@ -10433,33 +10849,216 @@ export class BattleVfxDirector {
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
-    if (!rm && !suppressFlare) {
+    if (!rm && (rs || !suppressFlare)) {
       ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * (rs ? 0.24 : 0.52));
       ctx.fill();
     }
-    const starIvoryAlpha = suppressFlare ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
+    const starIvoryAlpha = suppressIvory ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
     if (starIvoryAlpha > 0.005) {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, starIvoryAlpha);
     } else {
       ctx.strokeStyle = withAlpha(
         PALETTE.amberBright,
-        alpha * (rm ? 0.36 : suppressFlare ? 0.42 : 0.55),
+        alpha * (rm ? 0.36 : suppressIvory ? 0.42 : 0.55),
       );
     }
     ctx.lineWidth = rm ? 1.2 : 1.6;
     ctx.stroke();
 
-    // Crisp hot warm-ivory 4-point core flare (suppressed in reducedMotion or when <3Hz governor suppresses impact_flash)
-    if (!rm && !suppressFlare) {
-      const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
-      if (coreIvoryAlpha > 0.005) {
-        const coreR = longR * 0.45;
-        const coreIn = coreR * 0.2;
-        ctx.beginPath();
-        traceFourPointStar(ctx, 0, 0, coreR, coreIn);
-        ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
-        ctx.fill();
+    // Crisp hot warm-ivory 4-point core flare (damped non-ivory amber core in reducedStimulus for comfortFills &
+    // steady/live parity; suppressed in reducedMotion or when <3Hz governor suppresses impact_flash in full mode)
+    if (!rm && (rs || !suppressFlare)) {
+      const coreR = longR * 0.45;
+      const coreIn = coreR * 0.2;
+      if (rs) {
+        if (Number.isFinite(alpha) && alpha * 0.84 > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.24);
+          ctx.fill();
+        }
+      } else {
+        const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
+        if (coreIvoryAlpha > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
+          ctx.fill();
+        }
       }
+    }
+  }
+
+  private drawCritBreakthroughSlash(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+    opts: ElementalDrawOptions,
+  ): void {
+    // Moment F: Asymmetric piercing breakthrough long slash + counter-diagonal fracture + 3 outward back-side sparks.
+    // Strictly gated to full unsuppressed mode (!rm && !rs && !suppressFlare), pure stroke() (0 ctx.fill() so
+    // comfortFills === fullFills holds 100%), zero temporary allocations, zero blur glow, hard front/back HUD caps.
+    const rm = opts.reducedMotion;
+    const rs = opts.reducedStimulus;
+    const suppressFlare = effect.suppressCoreFlare === true;
+    if (rm || rs || suppressFlare) {
+      return;
+    }
+
+    const s = effect.scale;
+    if (
+      !Number.isFinite(s) ||
+      s <= 0 ||
+      !Number.isFinite(t) ||
+      t < 0 ||
+      t >= 0.58 ||
+      !Number.isFinite(e) ||
+      !Number.isFinite(alpha) ||
+      alpha <= 0.01
+    ) {
+      return;
+    }
+
+    // Crisp kinetic impact snap window (holds peak across hitstop/recoil t <= 0.24, smoothly dissipates by t = 0.58)
+    const fadeU = t <= 0.24 ? 0 : clamp((t - 0.24) / 0.34, 0, 1);
+    const slashAlpha = clamp(alpha, 0, 1) * (1 - fadeU * fadeU);
+    if (!Number.isFinite(slashAlpha) || slashAlpha <= 0.01) {
+      return;
+    }
+
+    const safeE = clamp(e, 0, 1);
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxOuterR = backRow ? 44 : 68;
+    const outerRingR = Math.min(maxOuterR, (34 + 66 * safeE) * s);
+    const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const dirSign = Math.cos(safeAngle) >= 0 ? 1 : -1;
+    const accentColor = effect.secondaryColor || PALETTE.amberPrimary;
+    const widthDecay = 1 - t * 0.45;
+
+    // 1. Asymmetric piercing breakthrough long slash (collinear through origin, shallow diagonal tilt)
+    const entryReach = backRow ? Math.min(50, 40 * s) : Math.min(78, 62 * s);
+    const exitReach = backRow
+      ? Math.min(76, (56 + 20 * safeE) * s)
+      : Math.min(122, (88 + 34 * safeE) * s);
+    const mainMaxY = backRow ? 34 : 58;
+    const mainX0 = -dirSign * entryReach;
+    const mainY0 = -Math.min(mainMaxY, entryReach * 0.38);
+    const mainX1 = dirSign * exitReach;
+    const mainY1 = Math.min(mainMaxY, exitReach * 0.38);
+
+    // 2. Counter-diagonal secondary fracture short slash
+    const crossReach = backRow ? Math.min(48, 40 * s) : Math.min(76, 62 * s);
+    const crossMaxY = backRow ? 36 : 60;
+    const crossX0 = -dirSign * crossReach;
+    const crossY0 = Math.min(crossMaxY, crossReach * 0.72);
+    const crossX1 = dirSign * crossReach;
+    const crossY1 = -crossY0;
+
+    // 3. Three piercing back-side outward-flung spark trails (1.45x..1.85x outerRingR, zero temporary allocations)
+    const sparkMaxY = backRow ? 38 : 62;
+    const sp0Cos = Math.cos(-0.44);
+    const sp0Sin = Math.sin(-0.44);
+    const sp0R0 = outerRingR * (1.02 + 0.08 * safeE);
+    const sp0R1 = outerRingR * (1.46 + 0.16 * safeE);
+    const sp0X0 = dirSign * sp0Cos * sp0R0;
+    const sp0Y0 = clamp(sp0Sin * sp0R0, -sparkMaxY, sparkMaxY);
+    const sp0X1 = dirSign * sp0Cos * sp0R1;
+    const sp0Y1 = clamp(sp0Sin * sp0R1, -sparkMaxY, sparkMaxY);
+
+    const sp1Cos = Math.cos(-0.1);
+    const sp1Sin = Math.sin(-0.1);
+    const sp1R0 = outerRingR * (1.06 + 0.1 * safeE);
+    const sp1R1 = outerRingR * (1.58 + 0.27 * safeE);
+    const sp1X0 = dirSign * sp1Cos * sp1R0;
+    const sp1Y0 = clamp(sp1Sin * sp1R0, -sparkMaxY, sparkMaxY);
+    const sp1X1 = dirSign * sp1Cos * sp1R1;
+    const sp1Y1 = clamp(sp1Sin * sp1R1, -sparkMaxY, sparkMaxY);
+
+    const sp2Cos = Math.cos(0.5);
+    const sp2Sin = Math.sin(0.5);
+    const sp2R0 = outerRingR * (1.0 + 0.08 * safeE);
+    const sp2R1 = outerRingR * (1.45 + 0.2 * safeE);
+    const sp2X0 = dirSign * sp2Cos * sp2R0;
+    const sp2Y0 = clamp(sp2Sin * sp2R0, -sparkMaxY, sparkMaxY);
+    const sp2X1 = dirSign * sp2Cos * sp2R1;
+    const sp2Y1 = clamp(sp2Sin * sp2R1, -sparkMaxY, sparkMaxY);
+
+    ctx.save();
+    try {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'miter';
+
+      // A. Counter-diagonal cross fracture short slash (inkDeep backing -> secondaryColor sharp edge)
+      ctx.beginPath();
+      ctx.moveTo(crossX0, crossY0);
+      ctx.lineTo(crossX1, crossY1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.84);
+      ctx.lineWidth = Math.max(2.4, (backRow ? 3.8 : 5.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(crossX0, crossY0);
+      ctx.lineTo(crossX1, crossY1);
+      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.92);
+      ctx.lineWidth = Math.max(1.2, (backRow ? 1.9 : 2.6) * widthDecay);
+      ctx.stroke();
+
+      // B. Three back-side outward-flung spark trails (inkDeep backing -> amberBright flank pair + accent jet)
+      ctx.beginPath();
+      ctx.moveTo(sp0X0, sp0Y0);
+      ctx.lineTo(sp0X1, sp0Y1);
+      ctx.moveTo(sp1X0, sp1Y0);
+      ctx.lineTo(sp1X1, sp1Y1);
+      ctx.moveTo(sp2X0, sp2Y0);
+      ctx.lineTo(sp2X1, sp2Y1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.86);
+      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(sp0X0, sp0Y0);
+      ctx.lineTo(sp0X1, sp0Y1);
+      ctx.moveTo(sp2X0, sp2Y0);
+      ctx.lineTo(sp2X1, sp2Y1);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.1, (backRow ? 1.6 : 2.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(sp1X0, sp1Y0);
+      ctx.lineTo(sp1X1, sp1Y1);
+      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.2, (backRow ? 1.8 : 2.4) * widthDecay);
+      ctx.stroke();
+
+      // C. Primary asymmetric piercing breakthrough long slash (inkDeep -> amberBright -> warm ivory hot core)
+      ctx.beginPath();
+      ctx.moveTo(mainX0, mainY0);
+      ctx.lineTo(mainX1, mainY1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.9);
+      ctx.lineWidth = Math.max(3.6, (backRow ? 5.6 : 7.8) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(mainX0, mainY0);
+      ctx.lineTo(mainX1, mainY1);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.96);
+      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.4) * widthDecay);
+      ctx.stroke();
+
+      const slashIvoryAlpha = resolveIvoryAlpha(slashAlpha * 0.94, opts);
+      if (slashIvoryAlpha > 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(mainX0 * 0.88, mainY0 * 0.88);
+        ctx.lineTo(mainX1 * 0.92, mainY1 * 0.92);
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, slashIvoryAlpha);
+        ctx.lineWidth = Math.max(1.0, (backRow ? 1.3 : 1.8) * widthDecay);
+        ctx.stroke();
+      }
+    } finally {
+      ctx.restore();
     }
   }
 
@@ -10511,13 +11110,13 @@ export class BattleVfxDirector {
           ctx.save();
           try {
             ctx.scale(safeCoreR, safeCoreR);
-            ctx.globalAlpha = clamp(prevAlpha * alpha, 0, 1);
+            writeBaseAlphaSafe(ctx, prevAlpha * alpha);
             ctx.beginPath();
             ctx.arc(0, 0, 1, 0, Math.PI * 2);
             ctx.fillStyle = grad;
             ctx.fill();
           } finally {
-            ctx.globalAlpha = prevAlpha;
+            writeBaseAlphaSafe(ctx, prevAlpha);
             ctx.restore();
           }
         } else {
@@ -11478,7 +12077,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // 1. Concentric hexagonal jade shield ripple (flat-top hex matching statusAura shield)
       ctx.beginPath();
@@ -11584,7 +12183,7 @@ export class BattleVfxDirector {
         }
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -11834,7 +12433,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, curY);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       ctx.lineJoin = 'miter';
       ctx.lineCap = 'square';
 
@@ -11883,7 +12482,7 @@ export class BattleVfxDirector {
         );
         const accentY = Math.min(r * 0.72, 9.5 * s);
         const wingAlpha = suppressFlare ? Math.min(0.45, alpha * 0.5) : alpha * 0.88;
-        ctx.globalAlpha = clamp(baseAlpha * wingAlpha, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * wingAlpha);
         ctx.lineWidth = Math.max(1.1, 1.55 * (1 - dropT * 0.15));
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
@@ -11899,7 +12498,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -11948,7 +12547,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       ctx.lineCap = 'round';
 
       // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
@@ -12014,7 +12613,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -12059,7 +12658,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, curY);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // Chamfered square stone seal stamp frame (hoisted module helper, stroke-only in reducedMotion)
       traceChamferedSquare(ctx, half, cham);
@@ -12111,7 +12710,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -12985,7 +13584,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion/reducedStimulus,
       // drawn in unscaled world space with strict back-row & front-row HUD clearance caps)
@@ -13152,7 +13751,7 @@ export class BattleVfxDirector {
         ctx.restore();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
 
@@ -13181,7 +13780,7 @@ export class BattleVfxDirector {
         ctx.save();
         try {
           ctx.translate(effect.auxX, effect.auxY);
-          ctx.globalAlpha = clamp(baseAlpha * arrivalAlpha, 0, 1);
+          writeBaseAlphaSafe(ctx, baseAlpha * arrivalAlpha);
 
           ctx.beginPath();
           ctx.arc(0, 0, r1, 0, Math.PI * 2);
@@ -13201,7 +13800,7 @@ export class BattleVfxDirector {
           ctx.lineWidth = 1.4;
           ctx.stroke();
         } finally {
-          ctx.globalAlpha = baseAlpha;
+          writeBaseAlphaSafe(ctx, baseAlpha);
           ctx.restore();
         }
       }
@@ -13317,10 +13916,7 @@ export class BattleVfxDirector {
     }
 
     if (vignetteAlpha > 0.005) {
-      const vignetteBaseAlpha =
-        typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-          ? clamp(ctx.globalAlpha, 0, 1)
-          : 1;
+      const vignetteBaseAlpha = readBaseAlpha(ctx);
       ctx.save();
       try {
         let drewCached = false;
@@ -13337,12 +13933,19 @@ export class BattleVfxDirector {
             this.bossVignetteCache.h === height &&
             typeof ctx.drawImage === 'function'
           ) {
-            ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
+            const cachedVignette = this.bossVignetteCache;
+            writeBaseAlphaSafe(ctx, vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1));
             try {
-              ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+              ctx.drawImage(cachedVignette.canvas, 0, 0);
+              this.vignetteOffscreenFailures = 0;
               drewCached = true;
             } catch {
-              ctx.globalAlpha = vignetteBaseAlpha;
+              if (this.bossVignetteCache === cachedVignette) {
+                this.bossVignetteCache = null;
+              }
+              this.recordVignetteOffscreenFailure(false);
+              zeroCanvasSafe(cachedVignette.canvas);
+              writeBaseAlphaSafe(ctx, vignetteBaseAlpha);
               drewCached = false;
             }
           }
@@ -13372,7 +13975,7 @@ export class BattleVfxDirector {
           ctx.fillRect(0, 0, width, height);
         }
       } finally {
-        ctx.globalAlpha = vignetteBaseAlpha;
+        writeBaseAlphaSafe(ctx, vignetteBaseAlpha);
         ctx.restore();
       }
     }
@@ -13405,13 +14008,10 @@ export class BattleVfxDirector {
     const bandWidth = width * unfold;
     const bandLeft = (width - bandWidth) * 0.5;
 
-    const bandBaseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-        ? clamp(ctx.globalAlpha, 0, 1)
-        : 1;
+    const bandBaseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(bandBaseAlpha * bandAlpha, 0, 1);
+      writeBaseAlphaSafe(ctx, bandBaseAlpha * bandAlpha);
 
       // 86% bgAbyss ink band
       ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.86);
@@ -13463,7 +14063,7 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        const measuredBadgeW = badgeFontApplied ? measureTextWidthExact(ctx, badgeText) : null;
+        const measuredBadgeW = badgeFontApplied ? measureTextWidthExact(ctx, badgeText, badgeFont) : null;
         if (measuredBadgeW !== null) {
           badgeTextW = measuredBadgeW;
           effect.cachedBadgeWidth = measuredBadgeW;
@@ -13506,7 +14106,7 @@ export class BattleVfxDirector {
       const maxTitleW = Math.max(40, width - VIEWPORT.safePadding * 2);
       drawOutlinedText(ctx, effect.label, cx, titleY, PALETTE.textPrimary, 4.5, maxTitleW);
     } finally {
-      ctx.globalAlpha = bandBaseAlpha;
+      writeBaseAlphaSafe(ctx, bandBaseAlpha);
       ctx.restore();
     }
   }
@@ -13516,6 +14116,7 @@ export class BattleVfxDirector {
     callout: FloatingCallout,
     width: number,
     height: number,
+    batch: CalloutDrawBatch,
   ): void {
     const age = callout.ageMs;
     const total = callout.durationMs;
@@ -13534,6 +14135,7 @@ export class BattleVfxDirector {
     ) {
       return;
     }
+    callout.hasRendered = true;
 
     const isMinor = callout.tier === 'minor';
     const isLevelUpMinor = isMinor && callout.isLevelUp === true;
@@ -13651,186 +14253,217 @@ export class BattleVfxDirector {
           : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
-    const baseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-        ? clamp(ctx.globalAlpha, 0, 1)
-        : 1;
+    const baseAlpha = batch.baseAlpha;
     const composedAlpha = clamp(baseAlpha * alpha, 0, 1);
 
-    ctx.save();
-    try {
-      ctx.globalAlpha = composedAlpha;
-      const fontApplied = applyFontSafe(ctx, font);
+    if (batch.drawnCount === 0) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+    }
+    let fontApplied = batch.activeFont === font && batch.activeFontApplied;
+    if (batch.activeFont !== font) {
+      fontApplied = applyFontSafe(ctx, font);
+      batch.activeFont = font;
+      batch.activeFontApplied = fontApplied;
+    }
+    if (batch.useTransformReset) {
+      if (batch.drawnCount > 0) {
+        ctx.setTransform(batch.baseA, batch.baseB, batch.baseC, batch.baseD, batch.baseE, batch.baseF);
+      }
+      if (batch.activeGlobalAlpha !== composedAlpha) {
+        writeBaseAlphaSafe(ctx, composedAlpha);
+        batch.activeGlobalAlpha = composedAlpha;
+      }
+    } else {
+      writeBaseAlphaSafe(ctx, composedAlpha);
+    }
+    batch.drawnCount += 1;
 
-      let textW = callout.cachedTextWidth;
-      if (
-        textW === undefined ||
-        callout.cachedText !== callout.text ||
-        callout.cachedFont !== font ||
-        callout.cachedCtx !== ctx
-      ) {
-        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text) : null;
-        if (measuredTextW !== null) {
-          textW = measuredTextW;
-          callout.cachedTextWidth = measuredTextW;
-          callout.cachedText = callout.text;
-          callout.cachedFont = font;
-          callout.cachedCtx = ctx;
-        } else {
-          textW = estimateTextWidthFallback(callout.text, fontSize);
-          callout.cachedTextWidth = undefined;
-          callout.cachedText = undefined;
-          callout.cachedFont = undefined;
-          callout.cachedCtx = undefined;
+    let textW = callout.cachedTextWidth;
+    if (
+      textW === undefined ||
+      callout.cachedText !== callout.text ||
+      callout.cachedFont !== font ||
+      callout.cachedCtx !== ctx
+    ) {
+      const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
+      if (measuredTextW !== null) {
+        textW = measuredTextW;
+        callout.cachedTextWidth = measuredTextW;
+        callout.cachedText = callout.text;
+        callout.cachedFont = font;
+        callout.cachedCtx = ctx;
+      } else {
+        textW = estimateTextWidthFallback(callout.text, fontSize);
+        callout.cachedTextWidth = undefined;
+        callout.cachedText = undefined;
+        callout.cachedFont = undefined;
+        callout.cachedCtx = undefined;
+      }
+    }
+    const padX = 18;
+    const calloutElement: ElementId | null = isValidElementId(callout.element)
+      ? callout.element
+      : null;
+    const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
+    const gap = calloutElement !== null ? 6 : 0;
+    const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
+    const pillPadX = isMinor ? 5 : 8;
+    const pillPadY = isMinor ? 3 : 4.5;
+    const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
+    const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
+    const contentW = callout.banner
+      ? textW + padX * 2
+      : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
+    const contentH = callout.banner
+      ? fontSize + 14
+      : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
+    const halfW = contentW * 0.5 * scale;
+    const halfH = contentH * 0.5 * scale;
+
+    const safePad = VIEWPORT.safePadding;
+    const minX = safePad + halfW;
+    const maxX = width - safePad - halfW;
+    const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
+    const minY = safePad + halfH;
+    const maxY = height - safePad - halfH;
+    const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
+
+    ctx.translate(drawX, drawY);
+    ctx.scale(scale, scale);
+
+    if (callout.banner) {
+      const boxW = textW + padX * 2;
+      const boxH = fontSize + 14;
+      ctx.fillStyle = CALLOUT_BANNER_BG_FILL;
+      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
+      ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
+    } else {
+      const pillHalfW = pillInnerW * 0.5 + pillPadX;
+      const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
+      const pillChamfer = isMinor ? 3 : 4;
+      const hasPathOps =
+        typeof ctx.beginPath === 'function' &&
+        typeof ctx.moveTo === 'function' &&
+        typeof ctx.lineTo === 'function' &&
+        typeof ctx.closePath === 'function';
+
+      if (isSubtleMinor) {
+        // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
+        const subtleBedAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
+        writeBaseAlphaSafe(ctx, subtleBedAlpha);
+        if (batch.useTransformReset) {
+          batch.activeGlobalAlpha = subtleBedAlpha;
         }
       }
-      const padX = 18;
-      const calloutElement: ElementId | null = isValidElementId(callout.element)
-        ? callout.element
-        : null;
-      const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
-      const gap = calloutElement !== null ? 6 : 0;
-      const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
-      const pillPadX = isMinor ? 5 : 8;
-      const pillPadY = isMinor ? 3 : 4.5;
-      const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
-      const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
-      const contentW = callout.banner
-        ? textW + padX * 2
-        : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
-      const contentH = callout.banner
-        ? fontSize + 14
-        : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
-      const halfW = contentW * 0.5 * scale;
-      const halfH = contentH * 0.5 * scale;
-
-      const safePad = VIEWPORT.safePadding;
-      const minX = safePad + halfW;
-      const maxX = width - safePad - halfW;
-      const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
-      const minY = safePad + halfH;
-      const maxY = height - safePad - halfH;
-      const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
-
-      ctx.translate(drawX, drawY);
-      ctx.scale(scale, scale);
-
-      if (callout.banner) {
-        const boxW = textW + padX * 2;
-        const boxH = fontSize + 14;
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.84);
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
-        ctx.fillStyle = PALETTE.amberPrimary;
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
-        ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
-      } else {
-        const pillHalfW = pillInnerW * 0.5 + pillPadX;
-        const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
-        const pillChamfer = isMinor ? 3 : 4;
-        const hasPathOps =
-          typeof ctx.beginPath === 'function' &&
-          typeof ctx.moveTo === 'function' &&
-          typeof ctx.lineTo === 'function' &&
-          typeof ctx.closePath === 'function';
-
-        if (isSubtleMinor) {
-          // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
-          ctx.globalAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
-        }
-        ctx.fillStyle = withAlpha(
-          PALETTE.bgAbyss,
-          isLevelUpMinor ? 0.95 : isEchoDamage ? 0.94 : isMinor ? 0.92 : 0.78,
-        );
-        if (hasPathOps && typeof ctx.fill === 'function') {
-          traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
-          ctx.fill();
-          if (typeof ctx.stroke === 'function') {
-            const rimColor = isLevelUpMinor
-              ? PALETTE.amberPrimary
-              : isEchoDamage
-                ? PALETTE.clanEcho
-                : isMinor
-                  ? PALETTE.borderSubtle
-                  : callout.effectiveness === 'disadvantage'
-                    ? PALETTE.elMetal
-                    : callout.color;
-            const rimAlpha = isLevelUpMinor
-              ? 0.72
-              : isEchoDamage
-                ? 0.64
-                : isMinor
-                  ? 0.45
-                  : isClimaxPop || isAdvantagePop
-                    ? 0.48
-                    : callout.effectiveness === 'disadvantage'
-                      ? 0.42
-                      : 0.34;
-            ctx.lineJoin = 'miter';
-            ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
-            ctx.lineWidth = pillRimW;
-            ctx.stroke();
-            if (isMinor || isEchoDamage) {
-              const insetX = Math.max(0, pillHalfW - pillChamfer);
-              const insetY = Math.max(0, pillHalfH - 0.5);
-              ctx.lineCap = 'butt';
-              ctx.beginPath();
-              ctx.moveTo(-insetX, -insetY);
-              ctx.lineTo(insetX, -insetY);
-              ctx.moveTo(-insetX, insetY);
-              ctx.lineTo(insetX, insetY);
-              ctx.strokeStyle = withAlpha(
-                isLevelUpMinor
-                  ? PALETTE.jadeBright
-                  : isEchoDamage
-                    ? PALETTE.clanEcho
-                    : callout.color,
-                isLevelUpMinor ? 0.78 : isEchoDamage ? 0.76 : 0.64,
-              );
-              ctx.lineWidth = pillRimW;
-              ctx.stroke();
+      ctx.fillStyle = isLevelUpMinor
+        ? CALLOUT_PILL_BG_LEVELUP_FILL
+        : isEchoDamage
+          ? CALLOUT_PILL_BG_ECHO_FILL
+          : isMinor
+            ? CALLOUT_PILL_BG_MINOR_FILL
+            : CALLOUT_PILL_BG_MAJOR_FILL;
+      if (hasPathOps && typeof ctx.fill === 'function') {
+        traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
+        ctx.fill();
+        if (typeof ctx.stroke === 'function') {
+          let rimStroke: string;
+          if (isLevelUpMinor) {
+            rimStroke = CALLOUT_LEVELUP_RIM_STROKE;
+          } else if (isEchoDamage) {
+            rimStroke = CALLOUT_ECHO_RIM_STROKE;
+          } else if (isMinor) {
+            rimStroke = CALLOUT_MINOR_RIM_STROKE;
+          } else if (callout.effectiveness === 'disadvantage') {
+            rimStroke = isClimaxPop || isAdvantagePop ? CALLOUT_DISADV_CLIMAX_RIM_STROKE : CALLOUT_DISADV_RIM_STROKE;
+          } else {
+            const rimColor = callout.color;
+            const rimAlpha = isClimaxPop || isAdvantagePop ? 0.48 : 0.34;
+            if (callout.cachedRimStroke !== undefined && callout.cachedRimColor === rimColor && callout.cachedRimAlpha === rimAlpha) {
+              rimStroke = callout.cachedRimStroke;
+            } else {
+              rimStroke = withAlpha(rimColor, rimAlpha);
+              callout.cachedRimStroke = rimStroke;
+              callout.cachedRimColor = rimColor;
+              callout.cachedRimAlpha = rimAlpha;
             }
           }
-        } else if (typeof ctx.fillRect === 'function') {
-          ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
+          if (batch.useTransformReset && batch.drawnCount > 1) {
+            ctx.lineCap = batch.baseLineCap;
+            ctx.miterLimit = batch.baseMiterLimit;
+          }
+          ctx.lineJoin = 'miter';
+          ctx.strokeStyle = rimStroke;
+          ctx.lineWidth = pillRimW;
+          ctx.stroke();
+          if (isMinor || isEchoDamage) {
+            const insetX = Math.max(0, pillHalfW - pillChamfer);
+            const insetY = Math.max(0, pillHalfH - 0.5);
+            let accentStroke: string;
+            if (isLevelUpMinor) {
+              accentStroke = CALLOUT_LEVELUP_ACCENT_STROKE;
+            } else if (isEchoDamage) {
+              accentStroke = CALLOUT_ECHO_ACCENT_STROKE;
+            } else {
+              let minorAccentStroke = callout.cachedMinorAccentStroke;
+              if (minorAccentStroke === undefined || callout.cachedMinorAccentColor !== callout.color) {
+                minorAccentStroke = withAlpha(callout.color, 0.64);
+                callout.cachedMinorAccentStroke = minorAccentStroke;
+                callout.cachedMinorAccentColor = callout.color;
+              }
+              accentStroke = minorAccentStroke;
+            }
+            ctx.lineCap = 'butt';
+            ctx.beginPath();
+            ctx.moveTo(-insetX, -insetY);
+            ctx.lineTo(insetX, -insetY);
+            ctx.moveTo(-insetX, insetY);
+            ctx.lineTo(insetX, insetY);
+            ctx.strokeStyle = accentStroke;
+            ctx.lineWidth = pillRimW;
+            ctx.stroke();
+          }
         }
-        if (isSubtleMinor) {
-          ctx.globalAlpha = composedAlpha;
+      } else if (typeof ctx.fillRect === 'function') {
+        ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
+      }
+      if (isSubtleMinor) {
+        writeBaseAlphaSafe(ctx, composedAlpha);
+        if (batch.useTransformReset) {
+          batch.activeGlobalAlpha = composedAlpha;
         }
       }
+    }
 
-      const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
+    const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
 
-      if (calloutElement !== null) {
-        const totalW = emblemSize + gap + textW;
-        const emblemX = -totalW * 0.5 + emblemSize * 0.5;
-        const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
+    if (calloutElement !== null) {
+      const totalW = emblemSize + gap + textW;
+      const emblemX = -totalW * 0.5 + emblemSize * 0.5;
+      const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
 
-        // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
-        if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
-          ctx.beginPath();
-          ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-          ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-          ctx.fill();
-        }
-
-        drawElementEmblem(
-          ctx,
-          calloutElement,
-          emblemX,
-          0,
-          emblemSize,
-          CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
-        );
-
-        drawOutlinedText(ctx, callout.text, textCenterX, 0, callout.color, strokeWidth, maxTextW);
-      } else {
-        drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
+      // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
+      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+        ctx.beginPath();
+        ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
+        ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
+        ctx.fill();
       }
-    } finally {
-      ctx.globalAlpha = baseAlpha;
-      ctx.restore();
+
+      drawElementEmblem(
+        ctx,
+        calloutElement,
+        emblemX,
+        0,
+        emblemSize,
+        CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
+      );
+
+      drawOutlinedText(ctx, callout.text, textCenterX, 0, callout.color, strokeWidth, maxTextW);
+    } else {
+      drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
     }
   }
 }

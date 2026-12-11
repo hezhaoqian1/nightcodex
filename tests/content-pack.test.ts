@@ -3293,8 +3293,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(codexDoc, 'CODEX.md §7 seal_rime_ward must use canonical 友全体 target label').toContain('| `seal_rime_ward` | 霜箓护阵 | 水 | `active` | 友全体 |');
     const stoneMirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_stone_mirror')!;
     const stoneMirrorBenPct = Math.round(Math.abs(1 - stoneMirror.benefit.value) * 100);
-    expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live hostility_delta drawback').toContain(
-      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-${String(stoneMirrorBenPct)}%\` | 敌方开场敌意 \`+${String(stoneMirror.drawback.value)}\` |`,
+    expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live hostility_delta drawback & cap disclosure').toContain(
+      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-${String(stoneMirrorBenPct)}%\`（叠加至多 \`-75% / ×0.25\`） | 敌方开场敌意 \`+${String(stoneMirror.drawback.value)}\` |`,
     );
 
     // Automated scan of ALL 60 species rows in CODEX.md §6: hp/atk/def/spd/budget/shield & zero English HP/ATK/DEF/SPD abbreviations
@@ -3608,8 +3608,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
     expect(
       codexDoc,
-      'R24/R36/R54 CODEX.md must sync relic_copper_gong direct-damage -12% (detonate exempt)',
-    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1` | 全队直伤 `-12%`（引爆不受减成） |');
+      'R24/R36/R54/R61/R63 CODEX.md must sync relic_copper_gong direct-damage -12% (detonate exempt & -75%/×0.25 cap) & 4/4 cap disclosure',
+    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1`（叠加至多 `4/4`） | 全队直伤 `-12%`（引爆不受减成）（多件直伤减成叠加至多 -75% / ×0.25） |');
   });
 
   // =========================================================================
@@ -4446,7 +4446,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const bastionPct = `${String(Math.round((bastion.benefit.value - 1) * 100))}%`;
     expect(bastion.benefitText).toContain(bastionPct);
     expect(unlocksDoc).toContain(`全队最大气血上限 +${bastionPct}`);
-    expect(codexDoc).toContain(`| \`relic_bastion_mail\` | 镇关铁铠 | 地牢 | 稀有 | 全队最大气血 \`+${bastionPct}\` | 结契成功率 \`-24%\` |`);
+    expect(codexDoc).toContain(
+      `| \`relic_bastion_mail\` | 镇关铁铠 | 地牢 | 稀有 | 全队最大气血 \`+${bastionPct}\` | 结契成功率 \`-24%\`（叠加至多 -50%，最终保底 5%） |`,
+    );
     expect(basaltRow).toContain(`镇关铁铠 +${bastionPct}`);
 
     // [R36 #6] relic_jade_bi keeps start_shield: 16 locked while trimming max_hp_mult <= 0.88 to keep 200001 <= +9.0pp
@@ -5741,5 +5743,99 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       encounters: [],
     } as unknown as CodexDataset;
     expect(() => buildContentPack(hostileDs)).not.toThrow();
+  });
+
+  it('[Q10e-4] deduplicates duplicate encounter.id first-wins in buildContentPack without corrupting weights', () => {
+    const enc0 = CODEX_DATASET.encounters[0]!;
+    const dupPack = buildContentPack({
+      species: CODEX_DATASET.species,
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_q10e_dup',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 1 }],
+        },
+        {
+          ...enc0,
+          id: 'enc_q10e_dup',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 90,
+          enemies: [{ speciesId: 'ember_candle', row: 'front', levelScale: 1 }],
+        },
+        {
+          ...enc0,
+          id: ' enc_q10e_dup ',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'normal',
+          weight: 90,
+          enemies: [{ speciesId: 'echo_eave', row: 'front', levelScale: 1 }],
+        },
+        {
+          ...enc0,
+          id: 'enc_q10e_peer',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 30,
+          enemies: [{ speciesId: 'seal_stele', row: 'front', levelScale: 1 }],
+        },
+      ],
+    });
+    expect(dupPack.encounters).toHaveLength(2);
+    const dupEntry = dupPack.encounters.find((e) => e.encounterId === 'enc_q10e_dup');
+    const peerEntry = dupPack.encounters.find((e) => e.encounterId === 'enc_q10e_peer');
+    expect(dupEntry?.speciesId).toBe('corrode_moss');
+    expect(dupEntry?.floorMin).toBe(1);
+    expect(dupEntry?.floorMax).toBe(1);
+    expect(dupEntry?.weight).toBe(10);
+    expect(peerEntry?.weight).toBe(30);
+  });
+
+  it('[Q10e-4b] isolates hostile throwing getters on encounter weight/enemies and species rarity per-item in mapEncounters without wiping valid encounters', () => {
+    const enc0 = CODEX_DATASET.encounters[0]!;
+    const sp0 = CODEX_DATASET.species[0]!;
+    const hostileEnc = {
+      id: 'enc_q10e_bad_weight',
+      get weight(): number {
+        throw new Error('BOOM_ENC_WEIGHT');
+      },
+    };
+    const hostileSp = {
+      id: 'sp_q10e_bad_rarity',
+      clan: 'corrode',
+      get rarity(): never {
+        throw new Error('BOOM_SP_RARITY');
+      },
+    };
+    const pack = buildContentPack({
+      species: [hostileSp as unknown as typeof sp0, sp0],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_q10e_valid',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 1 }],
+        },
+        hostileEnc as unknown as typeof enc0,
+      ],
+    });
+    expect(pack.encounters).toHaveLength(1);
+    expect(pack.encounters[0]?.encounterId).toBe('enc_q10e_valid');
   });
 });
