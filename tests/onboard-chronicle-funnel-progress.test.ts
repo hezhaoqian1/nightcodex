@@ -60,13 +60,7 @@ interface ListenerEntry {
 class FakeElement {
   public readonly tagName: string;
   public id = '';
-  public className = '';
-  public disabled = false;
-  public readOnly = false;
   public type = '';
-  public title = '';
-  public value = '';
-  public placeholder = '';
   public rows = 0;
   public tabIndex = -1;
   public isContentEditable = false;
@@ -78,12 +72,24 @@ class FakeElement {
 
   private _hidden = false;
   private _text = '';
+  private _className = '';
+  private _disabled = false;
+  private _readOnly = false;
+  private _title = '';
+  private _value = '';
+  private _placeholder = '';
   private readonly _styleBacking: Record<string, string> = {};
   public readonly style: Record<string, string>;
 
   public writeStats = {
     textContent: 0,
     hidden: 0,
+    className: 0,
+    disabled: 0,
+    readOnly: 0,
+    title: 0,
+    value: 0,
+    placeholder: 0,
     setAttribute: 0,
     removeAttribute: 0,
     style: 0,
@@ -92,6 +98,60 @@ class FakeElement {
     removeChild: 0,
     classToggle: 0,
   };
+
+  public get className(): string {
+    return this._className;
+  }
+
+  public set className(val: string) {
+    this.writeStats.className += 1;
+    this._className = val;
+  }
+
+  public get disabled(): boolean {
+    return this._disabled;
+  }
+
+  public set disabled(val: boolean) {
+    this.writeStats.disabled += 1;
+    this._disabled = Boolean(val);
+  }
+
+  public get readOnly(): boolean {
+    return this._readOnly;
+  }
+
+  public set readOnly(val: boolean) {
+    this.writeStats.readOnly += 1;
+    this._readOnly = Boolean(val);
+  }
+
+  public get title(): string {
+    return this._title;
+  }
+
+  public set title(val: string) {
+    this.writeStats.title += 1;
+    this._title = val;
+  }
+
+  public get value(): string {
+    return this._value;
+  }
+
+  public set value(val: string) {
+    this.writeStats.value += 1;
+    this._value = val;
+  }
+
+  public get placeholder(): string {
+    return this._placeholder;
+  }
+
+  public set placeholder(val: string) {
+    this.writeStats.placeholder += 1;
+    this._placeholder = val;
+  }
 
   public readonly classList = {
     add: (...tokens: string[]): void => {
@@ -164,6 +224,12 @@ class FakeElement {
     this.writeStats = {
       textContent: 0,
       hidden: 0,
+      className: 0,
+      disabled: 0,
+      readOnly: 0,
+      title: 0,
+      value: 0,
+      placeholder: 0,
       setAttribute: 0,
       removeAttribute: 0,
       style: 0,
@@ -181,6 +247,12 @@ class FakeElement {
     const own =
       this.writeStats.textContent +
       this.writeStats.hidden +
+      this.writeStats.className +
+      this.writeStats.disabled +
+      this.writeStats.readOnly +
+      this.writeStats.title +
+      this.writeStats.value +
+      this.writeStats.placeholder +
       this.writeStats.setAttribute +
       this.writeStats.removeAttribute +
       this.writeStats.style +
@@ -2369,6 +2441,107 @@ describe('W11: Night Chronicle Defensive Hardening (Entry, Sparse 1e7, Prototype
       expect(dialog.totalWritesDeep()).toBe(0);
       expect(activeDom.host.totalWritesDeep()).toBe(0);
       expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[14c9c972 P2-4 & P2-5] performs 0 DOM writes when toggling isPreview while closed, and safely handles Object.create(null) inputs', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      // [P2-4] While modal is closed (openState === false), toggling options.isPreview via update() must perform 0 DOM writes
+      expect(modal.isOpen()).toBe(false);
+      activeDom.host.resetWriteStatsDeep();
+      modal.update(buildFreshChronicleSummary(), { isPreview: true });
+      modal.update(buildFreshChronicleSummary(), { isPreview: false });
+      expect(modal.isOpen()).toBe(false);
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+
+      // [P2-5] Object.create(null) summary, difficulty item, recent run, onboardingFunnel, and options all render cleanly
+      const toNullProto = (value: unknown): unknown => {
+        if (Array.isArray(value)) {
+          return value.map((item) => toNullProto(item));
+        }
+        if (value !== null && typeof value === 'object') {
+          const out = Object.create(null) as Record<string, unknown>;
+          for (const key of Object.keys(value as Record<string, unknown>)) {
+            out[key] = toNullProto((value as Record<string, unknown>)[key]);
+          }
+          return out;
+        }
+        return value;
+      };
+
+      const baseSummary = buildFreshChronicleSummary();
+      const populatedSummary: MetaChronicleSummary = {
+        ...baseSummary,
+        totalRuns: 2,
+        totalVictories: 1,
+        winRateBp: 5000,
+        bestFloor: 5,
+        bestWinStreak: 1,
+        currentBestStreak: 1,
+        fastestVictoryTurns: 64,
+        clearedDifficultyCount: 1,
+        difficulties: baseSummary.difficulties.map((d) =>
+          d.difficulty === 'standard'
+            ? {
+                ...d,
+                unlocked: true,
+                cleared: true,
+                runs: 2,
+                victories: 1,
+                winRateBp: 5000,
+                currentStreak: 1,
+                bestStreak: 1,
+                bestFloor: 5,
+                fastestVictoryTurns: 64,
+              }
+            : d,
+        ),
+        recentRuns: [
+          {
+            runNumber: 2,
+            seed: 42,
+            difficulty: 'standard',
+            outcome: 'victory',
+            maxFloor: 5,
+            turns: 64,
+            defeatedCount: 12,
+            bondedCount: 3,
+            partySpeciesIds: ['echo_eave'],
+            relicIds: [],
+          },
+        ],
+      };
+
+      const nullProtoSummary = toNullProto(populatedSummary) as MetaChronicleSummary;
+      const nullProtoFunnel = toNullProto(buildFunnelReportWithFirstNSteps(3)) as OnboardingFunnelReport;
+      const nullProtoOptions = Object.create(null) as Record<string, unknown>;
+      nullProtoOptions.isPreview = false;
+      nullProtoOptions.onboardingFunnel = nullProtoFunnel;
+
+      expect(Object.getPrototypeOf(nullProtoSummary)).toBeNull();
+      expect(Object.getPrototypeOf(nullProtoSummary.difficulties[0])).toBeNull();
+      expect(Object.getPrototypeOf(nullProtoSummary.recentRuns[0])).toBeNull();
+      expect(Object.getPrototypeOf(nullProtoFunnel)).toBeNull();
+      expect(Object.getPrototypeOf(nullProtoFunnel.steps[0])).toBeNull();
+
+      expect(() =>
+        modal.open(
+          nullProtoSummary,
+          nullProtoOptions as unknown as Parameters<typeof modal.open>[1],
+        ),
+      ).not.toThrow();
+
+      expect(modal.isOpen()).toBe(true);
+      const card = activeDom.host.findByClass('nc-chronicle-card')!;
+      expect(card.textContent).toContain('64 回合');
+      expect(card.textContent).toContain('3/14');
+      expect(card.textContent).toContain('1 / 2 · 50%');
+      expect(card.textContent).toContain('常规夜行');
+      expect(card.textContent).toContain('1/3 已通关');
     } finally {
       modal.destroy();
     }

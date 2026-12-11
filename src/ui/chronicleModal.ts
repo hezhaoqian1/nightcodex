@@ -1460,8 +1460,11 @@ export function mountChronicleModal(
         }
       }
     }
+    if (!openState) {
+      return;
+    }
     if (prevIsPreview !== currentIsPreview) {
-      if (openState && !prevIsPreview && currentIsPreview) {
+      if (!prevIsPreview && currentIsPreview) {
         backupAsyncSeq += 1;
         backupInput.value = '';
       }
@@ -1471,9 +1474,6 @@ export function mountChronicleModal(
           'idle',
         );
       }
-    }
-    if (!openState) {
-      return;
     }
     if (backdrop.hidden) {
       backdrop.hidden = false;
