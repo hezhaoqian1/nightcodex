@@ -1748,6 +1748,9 @@ function isTileVisible(floor: DungeonFloor, pos: Point): boolean {
 
 export const BATTLE_TURN_CADENCE_SEC = 0.18;
 export const BATTLE_TURN_CADENCE_REDUCED_SEC = 0.08;
+export const BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_SEC = 0.032;
+export const BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_REDUCED_SEC = 0.03;
+export const BATTLE_ENTRANCE_NON_BOSS_CONFIRM_BUFFER_MS = 250;
 
 export type BufferedBattleEntranceAction =
   | { readonly kind: 'skill'; readonly skillIndex: number }
@@ -6495,6 +6498,24 @@ export class ExploreScene extends Phaser.Scene {
     );
   }
 
+  private shouldBufferConfirmKeyDuringBattleEntrance(): boolean {
+    if (
+      !this.isNormalBattleEntrance() ||
+      this.isPreview ||
+      this.isAnyModalOrPendingChoiceOpen()
+    ) {
+      return false;
+    }
+    const snap =
+      typeof this.battleEntrance?.getSnapshot === 'function'
+        ? this.battleEntrance.getSnapshot()
+        : null;
+    if (snap == null || !Number.isFinite(snap.elapsedMs)) {
+      return false;
+    }
+    return snap.elapsedMs >= BATTLE_ENTRANCE_NON_BOSS_CONFIRM_BUFFER_MS;
+  }
+
   private shouldShowBattleEntranceSkipHint(): boolean {
     return (
       !this.isPreview &&
@@ -6682,6 +6703,12 @@ export class ExploreScene extends Phaser.Scene {
 
   private getBattleTurnCadenceSec(): number {
     return this.reducedMotion ? BATTLE_TURN_CADENCE_REDUCED_SEC : BATTLE_TURN_CADENCE_SEC;
+  }
+
+  private getBattleTurnSameActionBufferTailSec(): number {
+    return this.reducedMotion === true
+      ? BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_REDUCED_SEC
+      : BATTLE_TURN_SAME_ACTION_BUFFER_TAIL_SEC;
   }
 
   private getBattleTurnCadenceStateKey(state: RunState | null = this.runState): string | null {
@@ -6878,13 +6905,18 @@ export class ExploreScene extends Phaser.Scene {
           switchTarget.hp <= 0);
       const isConsumedPactBounce =
         action.kind === 'pact' && this.lastDispatchedPactAttemptConsumed === true;
+      const inSameActionBufferTail =
+        this.battleTurnCadenceRemainingSec <=
+        this.getBattleTurnSameActionBufferTailSec() + 1e-6;
       if (
         this.deferredBattleTurnAction == null &&
         isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction) &&
-        (!actorSubstituted || isDuplicateSwitchBounce || isConsumedPactBounce)
+        (isDuplicateSwitchBounce ||
+          (!inSameActionBufferTail && (!actorSubstituted || isConsumedPactBounce)))
       ) {
-        // Absorb accidental duplicate bounce inside the cadence window so double-tap / double-click
-        // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt.
+        // Absorb accidental duplicate bounce inside the guard window so double-tap / double-click
+        // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt, while still
+        // buffering intentional follow-up presses in the final pre-ready tail before cadence unlock.
         return;
       }
       // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
@@ -14033,15 +14065,27 @@ export class ExploreScene extends Phaser.Scene {
         }
         return;
       }
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        this.clearBufferedAndArmBossSkipGuard();
+        this.skipBattleEntrance();
+        return;
+      }
       if (
-        event.code === 'Escape' ||
         event.code === 'Space' ||
         event.code === 'Enter' ||
         event.code === 'NumpadEnter'
       ) {
         event.preventDefault();
-        this.clearBufferedAndArmBossSkipGuard();
-        this.skipBattleEntrance();
+        if (this.shouldBufferConfirmKeyDuringBattleEntrance()) {
+          this.handleLockedBattleEntranceBufferedAction({
+            kind: 'skill',
+            skillIndex: this.currentVm?.battle?.activeSkills?.[0]?.skillIndex ?? 0,
+          });
+        } else {
+          this.clearBufferedAndArmBossSkipGuard();
+          this.skipBattleEntrance();
+        }
         return;
       }
       if (event.code === 'Tab' || event.code === 'KeyQ') {
@@ -16061,9 +16105,14 @@ export class ExploreScene extends Phaser.Scene {
       this.bossStageDirector.reset();
       this.vfx.clearPendingExternalFlashes?.();
       this.hud?.closeMixer?.();
+      const fastNonBoss =
+        !nextState.battle.isBoss &&
+        !this.reducedMotion &&
+        (nextState.stats?.battlesWon ?? 0) >= 1;
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,
+        ...(fastNonBoss ? { fastNonBoss: true } : {}),
         enemyWorldPos,
         playerWorldPos: prevDungeon.playerPos,
         ...(leadSpecies?.name !== undefined ? { enemyName: leadSpecies.name } : {}),
