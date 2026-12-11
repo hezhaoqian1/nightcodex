@@ -711,7 +711,7 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     const dirtyDigest = dirtyRec.digest();
 
     const GOLDEN_MATRIX_DIGEST = 'fcec25bbebf0172ef1164fc6';
-    const GOLDEN_ALL_SPECIES_DIGEST = '15a2cf1e559b385a5615c8ad';
+    const GOLDEN_ALL_SPECIES_DIGEST = '650aa48cc79f9aa0a2bbea5e';
     const GOLDEN_ATOP_DIGEST = '3980f2e0dedc2f35311b3555:1087289082cb89a8fe15bec4';
     const GOLDEN_DIRTY_STATE_DIGEST = '40d8d0f9da89c8965dc2f630';
 
@@ -1401,26 +1401,115 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     }
   });
 
-  it('[P2-2] clears activeGradCacheCtx/activeGradCache when releaseCreatureTransientCaches re-enters during source-atop hitFlash', () => {
+  it('[P2-2 / 83ed20fe P1-3 / R2 P2-1 & P2-2] aborts source-atop hitFlash safely without drawImage(0x0), isolates cross-epoch breaker with stable createElement, and guards re-entrant hitFlash via flashScratchInUse', () => {
     disposeCreatureCaches();
     const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
-    const scratchBench = createFastBenchCtx();
-    const scratchCanvas = {
-      width: 0,
-      height: 0,
-      getContext: (kind: string) => (kind === '2d' ? scratchBench.ctx : null),
+    let scratchBench = createFastBenchCtx();
+    let scratchClearRectCalls = 0;
+    const createdCanvases: Array<{ width: number; height: number }> = [];
+
+    type CreateElementMode =
+      | 'normal'
+      | 'fail_null_ctx'
+      | 'dispose_then_throw'
+      | 'missing_getContext_dispose_on_zero_width'
+      | 'missing_getContext_dispose_in_getter'
+      | 'sCtx_fill_dispose_then_throw';
+    let createElementMode: CreateElementMode = 'normal';
+
+    // Single stable document.createElement function reference so flashScratchInitFailures WeakMap key never changes!
+    const stableCreateElement = function createElement(tag: string) {
+      if (tag.toLowerCase() !== 'canvas') {
+        throw new Error(`Unexpected tag ${tag}`);
+      }
+      if (createElementMode === 'fail_null_ctx') {
+        const nullCtxCanvas = {
+          width: 0,
+          height: 0,
+          getContext: () => null,
+        };
+        createdCanvases.push(nullCtxCanvas);
+        return nullCtxCanvas;
+      }
+      if (createElementMode === 'dispose_then_throw') {
+        disposeCreatureCaches();
+        throw new Error('createElement boom after dispose');
+      }
+      if (createElementMode === 'missing_getContext_dispose_on_zero_width') {
+        let w = 64;
+        let h = 64;
+        let disposedOnZero = false;
+        const brokenCanvas = {
+          get width() {
+            return w;
+          },
+          set width(v: number) {
+            w = v;
+            if (v === 0 && !disposedOnZero) {
+              disposedOnZero = true;
+              disposeCreatureCaches();
+            }
+          },
+          get height() {
+            return h;
+          },
+          set height(v: number) {
+            h = v;
+          },
+          // getContext intentionally absent -> hits releaseOffscreenCanvas(created) -> width=0 triggers disposeCreatureCaches()
+        };
+        createdCanvases.push(brokenCanvas);
+        return brokenCanvas;
+      }
+      if (createElementMode === 'missing_getContext_dispose_in_getter') {
+        let disposedInGetter = false;
+        const getterCanvas = {
+          width: 64,
+          height: 64,
+          get getContext() {
+            if (!disposedInGetter) {
+              disposedInGetter = true;
+              disposeCreatureCaches();
+            }
+            return undefined;
+          },
+        };
+        createdCanvases.push(getterCanvas);
+        return getterCanvas;
+      }
+
+      const localBench = createFastBenchCtx();
+      const origClearRect = localBench.ctx.clearRect;
+      localBench.ctx.clearRect = (x: number, y: number, w: number, h: number) => {
+        scratchClearRectCalls += 1;
+        origClearRect.call(localBench.ctx, x, y, w, h);
+      };
+      if (createElementMode === 'sCtx_fill_dispose_then_throw') {
+        let boomed = false;
+        const origFill = localBench.ctx.fill;
+        localBench.ctx.fill = () => {
+          Reflect.apply(origFill, localBench.ctx, []);
+          if (!boomed) {
+            boomed = true;
+            disposeCreatureCaches();
+            throw new Error('sCtx fill boom after dispose');
+          }
+        };
+      }
+      scratchBench = localBench;
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: (kind: string) => (kind === '2d' ? localBench.ctx : null),
+      };
+      createdCanvases.push(canvas);
+      return canvas;
     };
+
     Object.defineProperty(globalThis, 'document', {
       configurable: true,
       writable: true,
-      value: {
-        createElement(tag: string) {
-          if (tag.toLowerCase() !== 'canvas') {
-            throw new Error(`Unexpected tag ${tag}`);
-          }
-          return scratchCanvas;
-        },
-      },
+      value: { createElement: stableCreateElement },
     });
     restoreDoc = () => {
       if (prevDoc === undefined) Reflect.deleteProperty(globalThis, 'document');
@@ -1433,21 +1522,67 @@ describe('Creatures hot-path visual parity & contract suite', () => {
       element: 'fire',
       hitFlash: 0.8,
     };
-    const stage = createFastBenchCtx();
+    const otherFlashSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+      hitFlash: 0.75,
+    };
+
+    const makeGuardedStage = () => {
+      const stage = createWorldParityRecorder();
+      let zeroDimDrawImageCalls = 0;
+      let validDrawImageCalls = 0;
+      let disposeAndThrowOnDrawImage = false;
+      const origStageDrawImage = stage.ctx.drawImage;
+      (stage.ctx as unknown as Record<string, unknown>).drawImage = function (
+        img: { width?: number; height?: number } | null | undefined,
+        ...rest: unknown[]
+      ) {
+        if (!img || img.width === 0 || img.height === 0) {
+          zeroDimDrawImageCalls += 1;
+          throw new Error('InvalidStateError: drawImage called with 0x0 canvas');
+        }
+        if (disposeAndThrowOnDrawImage) {
+          disposeAndThrowOnDrawImage = false;
+          disposeCreatureCaches();
+          throw new Error('drawImage boom after dispose');
+        }
+        validDrawImageCalls += 1;
+        Reflect.apply(origStageDrawImage, stage.ctx, [img, ...rest]);
+      };
+      return {
+        stage,
+        getZeroDimCalls: () => zeroDimDrawImageCalls,
+        getValidCalls: () => validDrawImageCalls,
+        setDisposeAndThrowOnDrawImage: (v: boolean) => {
+          disposeAndThrowOnDrawImage = v;
+        },
+        resetDrawCounters: () => {
+          zeroDimDrawImageCalls = 0;
+          validDrawImageCalls = 0;
+        },
+      };
+    };
+
+    const primary = makeGuardedStage();
 
     // 1. Warm sharedFlashScratchCtx gradient cache so all ember_candle + flash gradients exist in Map
-    drawCreature(stage.ctx, flashSpec, 64, 64, 128, 0);
-    expect(stage.saveDepth).toBe(0);
+    drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0);
+    expect(primary.stage.getSaveDepth()).toBe(0);
     expect(scratchBench.saveDepth).toBe(0);
     expect(scratchBench.gradCalls).toBeGreaterThan(0);
+    expect(primary.getValidCalls()).toBe(1);
+    expect(primary.getZeroDimCalls()).toBe(0);
 
     // Confirm steady-state hitFlash hits warm cache (0 new gradients)
     scratchBench.reset();
-    drawCreature(stage.ctx, flashSpec, 64, 64, 128, 0.2);
+    drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.2);
     expect(scratchBench.gradCalls).toBe(0);
+    expect(primary.getValidCalls()).toBe(2);
 
-    // 2. Re-enter releaseCreatureTransientCaches() right after the first gradient-filled op on sharedFlashScratchCtx
-    //    (at which point activeGradCacheCtx === sharedFlashScratchCtx and activeGradCache points to its Map).
+    // 2. Re-enter releaseCreatureTransientCaches() right after the first gradient-filled op on sharedFlashScratchCtx:
+    //    MUST NOT call drawImage(0x0), MUST paint real vector flash fallback onto stage, and MUST invalidate activeGradCache.
     let releasedMidFlash = false;
     const origScratchFill = scratchBench.ctx.fill;
     scratchBench.ctx.fill = () => {
@@ -1459,13 +1594,319 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     };
 
     scratchBench.reset();
-    expect(() => drawCreature(stage.ctx, flashSpec, 64, 64, 128, 0.4)).not.toThrow();
+    primary.stage.resetCounts();
+    primary.resetDrawCounters();
+    expect(() => drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.4)).not.toThrow();
     scratchBench.ctx.fill = origScratchFill;
 
     expect(releasedMidFlash).toBe(true);
-    expect(stage.saveDepth).toBe(0);
+    expect(primary.stage.getSaveDepth()).toBe(0);
     expect(scratchBench.saveDepth).toBe(0);
-    // Subsequent gradients in the SAME draw stack (jade bezel + flash radial gradient) MUST NOT hit the detached Map!
+    expect(primary.getZeroDimCalls(), 'must never pass 0x0 scratch canvas to stage.ctx.drawImage').toBe(0);
+    expect(primary.getValidCalls(), 'aborted source-atop flash must not blit partial scratch').toBe(0);
+    expect(primary.stage.paintOps.length).toBeGreaterThan(5);
+    expect(primary.stage.paintOps.some((op) => op.includes('255, 246, 223'))).toBe(true);
     expect(scratchBench.gradCalls).toBeGreaterThan(0);
+
+    // 3. [R2 P2-1] Genuine cross-epoch flashScratchInitFailures isolation using the SINGLE stable createElement key:
+    //    First sanity-check that 5 real same-epoch failures DO trip the breaker (proving threshold === 5).
+    disposeCreatureCaches();
+    createElementMode = 'fail_null_ctx';
+    for (let i = 0; i < 5; i += 1) {
+      drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.1 * i);
+    }
+    createElementMode = 'normal';
+    primary.resetDrawCounters();
+    drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.6);
+    expect(primary.getValidCalls(), '5 same-epoch failures must latch breaker').toBe(0);
+
+    //    Now test ALL 4 cross-epoch "disposeCreatureCaches() then fail" sites:
+    //    If ANY site leaks a failure count into the new epoch, adding 4 real failures (1 + 4 = 5)
+    //    will immediately trip the breaker and fail the 5th healthy draw (validDrawImageCalls === 0)!
+    const crossEpochScenarios: readonly {
+      readonly label: string;
+      readonly mode: CreateElementMode;
+      readonly drawImageBoom?: boolean;
+    }[] = [
+      { label: 'createElement dispose+throw', mode: 'dispose_then_throw' },
+      {
+        label: 'missing getContext -> releaseOffscreenCanvas width=0 dispose',
+        mode: 'missing_getContext_dispose_on_zero_width',
+      },
+      {
+        label: 'missing getContext -> getContext getter dispose',
+        mode: 'missing_getContext_dispose_in_getter',
+      },
+      { label: 'sCtx.fill dispose+throw', mode: 'sCtx_fill_dispose_then_throw' },
+      { label: 'stage.ctx.drawImage dispose+throw', mode: 'normal', drawImageBoom: true },
+    ];
+
+    for (const scenario of crossEpochScenarios) {
+      disposeCreatureCaches();
+      primary.stage.resetCounts();
+      primary.resetDrawCounters();
+      createElementMode = scenario.mode;
+      if (scenario.drawImageBoom) {
+        primary.setDisposeAndThrowOnDrawImage(true);
+      }
+
+      // Cross-epoch failure (calls disposeCreatureCaches() before failing)
+      expect(
+        () => drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.7),
+        scenario.label,
+      ).not.toThrow();
+      expect(primary.getZeroDimCalls(), `${scenario.label}: zero-dim drawImage`).toBe(0);
+      expect(primary.getValidCalls(), `${scenario.label}: no valid blit on failed draw`).toBe(0);
+      expect(primary.stage.paintOps.length, `${scenario.label}: vector fallback ops`).toBeGreaterThan(5);
+      expect(primary.stage.getSaveDepth(), `${scenario.label}: saveDepth`).toBe(0);
+
+      // Same new epoch (NO disposeCreatureCaches!): 4 real init failures -> count must be 4 (< 5), NOT 5!
+      createElementMode = 'fail_null_ctx';
+      for (let k = 0; k < 4; k += 1) {
+        drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.8 + k * 0.05);
+      }
+
+      // 5th draw in the same new epoch with healthy createElement MUST still succeed via source-atop!
+      createElementMode = 'normal';
+      primary.stage.resetCounts();
+      primary.resetDrawCounters();
+      drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 1.1);
+      expect(primary.getZeroDimCalls(), `${scenario.label}: healthy 5th zero-dim`).toBe(0);
+      expect(
+        primary.getValidCalls(),
+        `${scenario.label}: cross-epoch failure must NOT leak into new epoch breaker (4 real failures must stay below threshold 5)`,
+      ).toBe(1);
+      expect(primary.stage.getSaveDepth()).toBe(0);
+    }
+    void scratchClearRectCalls;
+    void otherFlashSpec;
+  });
+
+  it('[83ed20fe R2 P2-2] guards same-epoch re-entrant hitFlash via flashScratchInUse (createElement & renderCreatureLayers) without leaking or clobbering sharedFlashScratch', () => {
+    disposeCreatureCaches();
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let scratchBench = createFastBenchCtx();
+    let scratchClearRectCalls = 0;
+    const createdCanvases: Array<{ width: number; height: number }> = [];
+    let onCreateElementReenter: (() => void) | null = null;
+    let reenterInCreateTriggered = false;
+
+    const stableCreateElement = function createElement(tag: string) {
+      if (tag.toLowerCase() !== 'canvas') {
+        throw new Error(`Unexpected tag ${tag}`);
+      }
+      if (onCreateElementReenter !== null && !reenterInCreateTriggered) {
+        reenterInCreateTriggered = true;
+        onCreateElementReenter();
+      }
+      const localBench = createFastBenchCtx();
+      const origClearRect = localBench.ctx.clearRect;
+      localBench.ctx.clearRect = (x: number, y: number, w: number, h: number) => {
+        scratchClearRectCalls += 1;
+        origClearRect.call(localBench.ctx, x, y, w, h);
+      };
+      scratchBench = localBench;
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: (kind: string) => (kind === '2d' ? localBench.ctx : null),
+      };
+      createdCanvases.push(canvas);
+      return canvas;
+    };
+
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: { createElement: stableCreateElement },
+    });
+    restoreDoc = () => {
+      if (prevDoc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDoc);
+    };
+
+    const flashSpec: CreatureRenderSpec = {
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      hitFlash: 0.8,
+    };
+    const otherFlashSpec: CreatureRenderSpec = {
+      speciesId: 'seal_stele',
+      clan: 'seal',
+      element: 'earth',
+      hitFlash: 0.75,
+    };
+
+    const makeGuardedStage = () => {
+      const stage = createWorldParityRecorder();
+      let zeroDimDrawImageCalls = 0;
+      let validDrawImageCalls = 0;
+      const origStageDrawImage = stage.ctx.drawImage;
+      (stage.ctx as unknown as Record<string, unknown>).drawImage = function (
+        img: { width?: number; height?: number } | null | undefined,
+        ...rest: unknown[]
+      ) {
+        if (!img || img.width === 0 || img.height === 0) {
+          zeroDimDrawImageCalls += 1;
+          throw new Error('InvalidStateError: drawImage called with 0x0 canvas');
+        }
+        validDrawImageCalls += 1;
+        Reflect.apply(origStageDrawImage, stage.ctx, [img, ...rest]);
+      };
+      return {
+        stage,
+        getZeroDimCalls: () => zeroDimDrawImageCalls,
+        getValidCalls: () => validDrawImageCalls,
+        resetDrawCounters: () => {
+          zeroDimDrawImageCalls = 0;
+          validDrawImageCalls = 0;
+        },
+      };
+    };
+
+    // Path 2a: sharedFlashScratch === null -> createElement callback re-enters same-epoch hitFlash draw.
+    // Inner draw must degrade cleanly to vector flash without allocating/leaking an innerCanvas or clobbering outer.
+    const primary = makeGuardedStage();
+    const inner2a = makeGuardedStage();
+    onCreateElementReenter = () => {
+      drawCreature(inner2a.stage.ctx, otherFlashSpec, 64, 64, 128, 0.25);
+    };
+    expect(() => drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.35)).not.toThrow();
+    onCreateElementReenter = null;
+
+    expect(reenterInCreateTriggered).toBe(true);
+    expect(createdCanvases.length, 'Path 2a: must allocate only 1 scratch canvas (no leaked innerCanvas)').toBe(1);
+    expect(inner2a.getValidCalls(), 'Path 2a: inner reentrant hitFlash must degrade to vector flash').toBe(0);
+    expect(inner2a.getZeroDimCalls()).toBe(0);
+    expect(inner2a.stage.paintOps.length, 'Path 2a: inner vector flash painted').toBeGreaterThan(5);
+    expect(inner2a.stage.getSaveDepth()).toBe(0);
+    expect(primary.getValidCalls(), 'Path 2a: outer hitFlash must still succeed via source-atop').toBe(1);
+    expect(primary.getZeroDimCalls()).toBe(0);
+    expect(primary.stage.getSaveDepth()).toBe(0);
+    disposeCreatureCaches();
+    for (const c of createdCanvases) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+
+    // Path 2b: same-epoch hitFlash re-entry inside outer renderCreatureLayers:
+    // Inner draw must degrade to vector flash and NEVER call clearRect on outer's active sharedFlashScratch!
+    primary.stage.resetCounts();
+    primary.resetDrawCounters();
+    scratchClearRectCalls = 0;
+    drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0);
+    expect(primary.getValidCalls()).toBe(1);
+
+    const inner2b = makeGuardedStage();
+    let reenteredInRender = false;
+    const origFill2b = scratchBench.ctx.fill;
+    scratchBench.ctx.fill = () => {
+      Reflect.apply(origFill2b, scratchBench.ctx, []);
+      if (!reenteredInRender) {
+        reenteredInRender = true;
+        drawCreature(inner2b.stage.ctx, otherFlashSpec, 64, 64, 128, 0.45);
+      }
+    };
+
+    primary.stage.resetCounts();
+    primary.resetDrawCounters();
+    scratchClearRectCalls = 0;
+    expect(() => drawCreature(primary.stage.ctx, flashSpec, 64, 64, 128, 0.55)).not.toThrow();
+    scratchBench.ctx.fill = origFill2b;
+
+    expect(reenteredInRender).toBe(true);
+    expect(scratchClearRectCalls, 'Path 2b: outer scratch must be cleared exactly once (inner must NOT wipe it)').toBe(1);
+    expect(inner2b.getValidCalls(), 'Path 2b: inner reentrant hitFlash must degrade to vector flash').toBe(0);
+    expect(inner2b.getZeroDimCalls()).toBe(0);
+    expect(inner2b.stage.paintOps.length, 'Path 2b: inner vector flash painted').toBeGreaterThan(5);
+    expect(inner2b.stage.getSaveDepth()).toBe(0);
+    expect(primary.getValidCalls(), 'Path 2b: outer hitFlash must complete via source-atop').toBe(1);
+    expect(primary.getZeroDimCalls()).toBe(0);
+    expect(primary.stage.getSaveDepth()).toBe(0);
+    expect(scratchBench.saveDepth).toBe(0);
+
+    // Static contract: flashScratchInUse is declared and NEVER reset in disposeCreatureCaches or releaseSharedFlashScratch
+    const src = fs.readFileSync(path.resolve(__dirname, '../src/render/creatures.ts'), 'utf8');
+    expect(src).toContain('let flashScratchInUse = false;');
+    const disposeStart = src.indexOf('export function disposeCreatureCaches(');
+    const disposeEnd = src.indexOf('\nfunction ', disposeStart + 1);
+    const disposeBody = src.slice(disposeStart, disposeEnd > disposeStart ? disposeEnd : disposeStart + 1200);
+    expect(disposeBody).not.toContain('flashScratchInUse');
+    const releaseStart = src.indexOf('function releaseSharedFlashScratch(');
+    const releaseEnd = src.indexOf('\nexport function ', releaseStart + 1);
+    const releaseBody = src.slice(releaseStart, releaseEnd > releaseStart ? releaseEnd : releaseStart + 800);
+    expect(releaseBody).not.toContain('flashScratchInUse');
+  });
+
+  it('[83ed20fe P1-4] guards drawCreature and prewarmCreatureRenderer against huge finite sizes/coords overflowing to Infinity', () => {
+    disposeCreatureCaches();
+    const bossSpec: CreatureRenderSpec = {
+      speciesId: 'corrode_abyss',
+      clan: 'corrode',
+      element: 'water',
+      isBoss: true,
+      affixes: ['affix_night_stride', 'affix_abyss_mark'],
+    };
+
+    const drawCases: readonly [number, number, number][] = [
+      [1.5e308, 1.5e308, 1e308],
+      [64, 64, Number.MAX_VALUE],
+      [1.5e308, 0, 5e307],
+      [-1.5e308, -1.5e308, 5e307],
+    ];
+    for (const [cx, cy, size] of drawCases) {
+      const rec = createWorldParityRecorder();
+      expect(() => drawCreature(rec.ctx, bossSpec, cx, cy, size, 0)).not.toThrow();
+      expect(rec.nonFinite, `drawCreature(${cx}, ${cy}, ${size}) nonFinite`).toEqual([]);
+      expect(
+        rec.paintOps.some((op) => op.includes('Infinity') || op.includes('NaN')),
+        `drawCreature(${cx}, ${cy}, ${size}) emitted non-finite world coord`,
+      ).toBe(false);
+      expect(rec.getSaveDepth(), `drawCreature(${cx}, ${cy}, ${size}) saveDepth`).toBe(0);
+      expect(rec.paintOps.length, `drawCreature(${cx}, ${cy}, ${size}) skipped overflow draw`).toBe(0);
+    }
+
+    // prewarmCreatureRenderer with clip-capable targetCtx
+    const prewarmRec = createWorldParityRecorder();
+    let warmedTarget = -1;
+    expect(() => {
+      warmedTarget = prewarmCreatureRenderer([bossSpec], [Number.MAX_VALUE, 1e308], prewarmRec.ctx);
+    }).not.toThrow();
+    expect(warmedTarget).toBe(0);
+    expect(prewarmRec.nonFinite).toEqual([]);
+    expect(prewarmRec.getSaveDepth()).toBe(0);
+    expect(prewarmRec.paintOps.length).toBe(0);
+
+    // prewarmCreatureRenderer fallback without targetCtx
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let fallbackCanvasCreates = 0;
+    const fallbackRec = createWorldParityRecorder();
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement: () => {
+          fallbackCanvasCreates += 1;
+          return {
+            width: 0,
+            height: 0,
+            getContext: (k: string) => (k === '2d' ? fallbackRec.ctx : null),
+          };
+        },
+      },
+    });
+    restoreDoc = () => {
+      if (prevDoc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDoc);
+    };
+    let warmedFallback = -1;
+    expect(() => {
+      warmedFallback = prewarmCreatureRenderer([bossSpec], [Number.MAX_VALUE]);
+    }).not.toThrow();
+    expect(warmedFallback).toBe(0);
+    expect(fallbackCanvasCreates).toBe(0);
+    expect(fallbackRec.nonFinite).toEqual([]);
+    expect(fallbackRec.getSaveDepth()).toBe(0);
   });
 });

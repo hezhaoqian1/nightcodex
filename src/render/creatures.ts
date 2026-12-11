@@ -3222,13 +3222,19 @@ function drawSealClan(
 
   // Symmetrical floating vertical hanging jade tablets (悬矩玉符) flanking left & right
   const baseTabletX =
-    bodyForm === 0 ? 0.73 * r : bodyForm === 1 ? 0.9 * r : bodyForm === 3 ? 0.64 * r : 0.86 * r;
+    bodyForm === 0
+      ? 0.73 * r
+      : bodyForm === 1
+        ? 0.9 * r
+        : bodyForm === 3
+          ? (m.isTiny ? 0.64 : 0.68) * r
+          : 0.86 * r;
   const tabletHalfW = m.isTiny
     ? Math.min(0.11 * r, Math.max(1.15, r * 0.088))
     : r * (g.flankVariant === 3 ? 0.085 : 0.092);
   const tabletX = m.isTiny
     ? Math.min(0.9 * r - tabletHalfW, Math.max(halfW + (bodyForm === 3 ? 0.16 : 0.2) * r, baseTabletX * 0.92))
-    : Math.min(0.91 * r, Math.max(halfW + (bodyForm === 3 ? 0.2 : 0.24) * r, baseTabletX));
+    : Math.min(0.91 * r, Math.max(halfW + (bodyForm === 3 ? 0.25 : 0.24) * r, baseTabletX));
   const tabletHalfH =
     r *
     (m.isTiny
@@ -3262,14 +3268,28 @@ function drawSealClan(
 
   // Twin horizontal scroll-roller endcaps for bodyForm === 3 (双卷合印)
   if (bodyForm === 3) {
-    const scrollStrokeHalf = Math.max(1.2, m.rimWidth * 0.85) * 0.5;
-    const tabletInnerEdge =
+    const scrollStrokeHalf =
+      pass === 'flash'
+        ? Math.max(1.6, m.rimWidth) * 0.5
+        : pass === 'undiscovered'
+          ? Math.max(1.5, m.rimWidth * 0.96) * 0.5
+          : Math.max(1.2, m.rimWidth * 0.85) * 0.5;
+    const tabletStrokeHalf =
+      pass === 'flash'
+        ? Math.max(1.6, m.rimWidth) * 0.5
+        : pass === 'undiscovered'
+          ? Math.max(1.5, m.rimWidth * 0.96) * 0.5
+          : Math.max(1.3, m.rimWidth * (m.isTiny ? 0.8 : 0.82)) * 0.5;
+    const tabletInnerBound =
       tabletX -
-      tabletHalfW * (g.flankVariant === 3 ? 0.72 : 1) -
-      Math.max((m.isTiny ? 0.04 : 0.045) * r, scrollStrokeHalf + 0.015 * r);
-    const scrollHalfW = Math.max(
-      halfW + 0.04 * r,
-      Math.min(0.64 * r, halfW + 0.14 * r, tabletInnerEdge),
+      tabletHalfW * (g.flankVariant === 3 ? 0.675 : 1) -
+      scrollStrokeHalf -
+      tabletStrokeHalf -
+      (m.isTiny ? 0.025 : 0.035) * r;
+    const desiredScrollHalfW = Math.max(halfW + 0.04 * r, Math.min(0.64 * r, halfW + 0.14 * r));
+    const scrollHalfW = Math.min(
+      desiredScrollHalfW,
+      Math.max(0.25 * r, tabletInnerBound),
     );
     const scrollHalfH = (m.isTiny ? 0.055 : 0.068) * r;
     for (const signY of SIGN_PAIR) {
@@ -4494,7 +4514,8 @@ function drawEmberSpark(
     sy += Math.sin(m.timeSec * 2.4 + g.phase + phaseOffset * Math.PI * 2) * 0.04 * r;
   } else {
     // Smooth cyclic ascent with soft fade at top/bottom bounds; bright at t=0
-    const cycle = ((m.timeSec * 0.38 + phaseOffset) % 1 + 1) % 1;
+    const baseCycle = ((m.timeSec * 0.38) % 1 + 1) % 1;
+    const cycle = (baseCycle + phaseOffset) % 1;
     sy -= (cycle - 0.5) * 0.16 * r;
     sx += Math.sin(cycle * Math.PI * 2 + g.phase) * 0.024 * r;
     alpha = 0.32 + 0.68 * Math.sin(cycle * Math.PI);
@@ -5108,6 +5129,7 @@ function buildCreatureAffixKey(
 
 let sharedFlashScratch: HTMLCanvasElement | null = null;
 let sharedFlashScratchCtx: CanvasRenderingContext2D | null = null;
+let flashScratchInUse = false;
 const MAX_CONSECUTIVE_FLASH_SCRATCH_FAILURES = 5;
 let flashScratchInitFailures = new WeakMap<object, number>();
 
@@ -5262,176 +5284,286 @@ function tryDrawWithSourceAtopFlash(
   bodyOffsetY: number,
   basePass: RenderPass,
 ): boolean {
-  if (
-    typeof document !== 'object' ||
-    document === null ||
-    typeof document.createElement !== 'function'
-  ) {
+  if (flashScratchInUse) {
     return false;
   }
-  let scaleFactor = 1;
+  flashScratchInUse = true;
   try {
-    if (typeof ctx.drawImage !== 'function') {
+    const epoch = creatureCacheEpoch;
+    if (
+      typeof document !== 'object' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return false;
     }
-    const getTransformFn = ctx.getTransform;
-    if (typeof getTransformFn === 'function') {
-      const tr = getTransformFn.call(ctx);
-      if (tr != null) {
-        const sx = Math.hypot(tr.a, tr.b);
-        const sy = Math.hypot(tr.c, tr.d);
-        const maxScale = Math.max(sx, sy);
-        if (Number.isFinite(maxScale) && maxScale > 0) {
-          scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
+    let scaleFactor = 1;
+    try {
+      if (typeof ctx.drawImage !== 'function') {
+        return false;
+      }
+      const getTransformFn = ctx.getTransform;
+      if (typeof getTransformFn === 'function') {
+        const tr = getTransformFn.call(ctx);
+        if (tr != null) {
+          const sx = Math.hypot(tr.a, tr.b);
+          const sy = Math.hypot(tr.c, tr.d);
+          const maxScale = Math.max(sx, sy);
+          if (Number.isFinite(maxScale) && maxScale > 0) {
+            scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
+          }
         }
       }
-    }
-  } catch {
-    return false;
-  }
-  const createElement = document.createElement;
-  if (
-    (flashScratchInitFailures.get(createElement) ?? 0) >= MAX_CONSECUTIVE_FLASH_SCRATCH_FAILURES
-  ) {
-    return false;
-  }
-
-  const rimPad = Math.ceil(Math.max(3, m.size * 0.05) + m.rimWidth * 1.15);
-  const logicalDim = Math.max(
-    2,
-    Math.ceil((m.size * 1.08) / 2) * 2,
-    (Math.ceil(m.size * 0.5) + rimPad) * 2,
-  );
-  const pixelDim = Math.max(2, Math.ceil(logicalDim * scaleFactor));
-  if (pixelDim > MAX_FLASH_SCRATCH_DIM) {
-    return false;
-  }
-
-  if (!sharedFlashScratch) {
-    let created: HTMLCanvasElement | null = null;
-    try {
-      created = document.createElement('canvas');
     } catch {
-      recordFlashScratchInitFailure(createElement);
       return false;
     }
-    if (created == null || typeof created.getContext !== 'function') {
-      if (created != null && typeof created === 'object') {
-        releaseOffscreenCanvas(created);
-      }
-      recordFlashScratchInitFailure(createElement);
+    if (epoch !== creatureCacheEpoch) {
       return false;
     }
-    sharedFlashScratch = created;
-  }
-  const scratch = sharedFlashScratch;
-  if (typeof scratch.getContext !== 'function') {
-    recordFlashScratchInitFailure(createElement);
-    releaseSharedFlashScratch();
-    return false;
-  }
-  // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
-  let clearW = pixelDim;
-  let clearH = pixelDim;
-  try {
-    const curW =
-      typeof scratch.width === 'number' && Number.isFinite(scratch.width) ? scratch.width : 0;
-    const curH =
-      typeof scratch.height === 'number' && Number.isFinite(scratch.height) ? scratch.height : 0;
-    if (curW < pixelDim || curH < pixelDim) {
-      scratch.width = Math.max(curW, pixelDim);
-      scratch.height = Math.max(curH, pixelDim);
+    const createElement = document.createElement;
+    if (
+      (flashScratchInitFailures.get(createElement) ?? 0) >= MAX_CONSECUTIVE_FLASH_SCRATCH_FAILURES
+    ) {
+      return false;
     }
-    clearW = Math.max(curW, pixelDim);
-    clearH = Math.max(curH, pixelDim);
-  } catch {
-    recordFlashScratchInitFailure(createElement);
-    releaseSharedFlashScratch();
-    return false;
-  }
 
-  let sCtx: CanvasRenderingContext2D | null = null;
-  try {
-    sCtx = scratch.getContext('2d');
-  } catch {
-    sCtx = null;
-  }
-  let hasScratchPrimitives = false;
-  try {
-    hasScratchPrimitives =
-      sCtx != null &&
-      typeof sCtx === 'object' &&
-      typeof sCtx.save === 'function' &&
-      typeof sCtx.restore === 'function' &&
-      typeof sCtx.clearRect === 'function' &&
-      typeof sCtx.fillRect === 'function' &&
-      typeof sCtx.translate === 'function' &&
-      typeof sCtx.setTransform === 'function';
-  } catch {
-    hasScratchPrimitives = false;
-  }
-  if (!hasScratchPrimitives || sCtx == null) {
-    recordFlashScratchInitFailure(createElement);
-    releaseSharedFlashScratch();
-    return false;
-  }
-  sharedFlashScratchCtx = sCtx;
-
-  try {
-    sCtx.save();
-    try {
-      sCtx.setTransform(1, 0, 0, 1, 0, 0);
-      sCtx.clearRect(0, 0, clearW, clearH);
-      sCtx.setTransform(scaleFactor, 0, 0, scaleFactor, 0, 0);
-      sCtx.translate(logicalDim / 2, logicalDim / 2);
-      sCtx.globalCompositeOperation = 'source-over';
-      sCtx.globalAlpha = 1;
-      safeSetLineDash(sCtx, DASH_EMPTY);
-
-      renderCreatureLayers(sCtx, spec, genome, m, bodyScale, bodyOffsetY, basePass, false, true);
-
-      sCtx.globalCompositeOperation = 'source-atop';
-      safeMultiplyGlobalAlpha(sCtx, m.flash);
-      sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
-      sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
-    } finally {
-      sCtx.restore();
-      try {
-        sCtx.globalCompositeOperation = 'source-over';
-      } catch {
-        // Ignore read-only/throwing mocks; sCtx.restore() already restored saved state.
-      }
-      try {
-        sCtx.globalAlpha = 1;
-      } catch {
-        // Ignore read-only/throwing mocks; sCtx.restore() already restored saved state.
-      }
-    }
-  } catch {
-    recordFlashScratchInitFailure(createElement);
-    releaseSharedFlashScratch();
-    return false;
-  }
-
-  try {
-    ctx.drawImage(
-      scratch,
-      0,
-      0,
-      pixelDim,
-      pixelDim,
-      -logicalDim / 2,
-      -logicalDim / 2,
-      logicalDim,
-      logicalDim,
+    const rimPad = Math.ceil(Math.max(3, m.size * 0.05) + m.rimWidth * 1.15);
+    const logicalDim = Math.max(
+      2,
+      Math.ceil((m.size * 1.08) / 2) * 2,
+      (Math.ceil(m.size * 0.5) + rimPad) * 2,
     );
-  } catch {
-    recordFlashScratchInitFailure(createElement);
-    releaseSharedFlashScratch();
-    return false;
+    const pixelDim = Math.max(2, Math.ceil(logicalDim * scaleFactor));
+    if (pixelDim > MAX_FLASH_SCRATCH_DIM) {
+      return false;
+    }
+
+    if (!sharedFlashScratch) {
+      let created: HTMLCanvasElement | null = null;
+      try {
+        created = document.createElement('canvas');
+      } catch {
+        if (epoch === creatureCacheEpoch) {
+          recordFlashScratchInitFailure(createElement);
+        }
+        return false;
+      }
+      if (epoch !== creatureCacheEpoch) {
+        if (created != null && typeof created === 'object') {
+          releaseOffscreenCanvas(created);
+        }
+        return false;
+      }
+      let createdHasGetContext = false;
+      if (created != null && typeof created === 'object') {
+        try {
+          createdHasGetContext = typeof created.getContext === 'function';
+        } catch {
+          createdHasGetContext = false;
+        }
+      }
+      if (created == null || !createdHasGetContext) {
+        if (created != null && typeof created === 'object') {
+          releaseOffscreenCanvas(created);
+        }
+        if (epoch === creatureCacheEpoch) {
+          recordFlashScratchInitFailure(createElement);
+        }
+        return false;
+      }
+      if (epoch !== creatureCacheEpoch) {
+        releaseOffscreenCanvas(created);
+        return false;
+      }
+      if (sharedFlashScratch !== null) {
+        releaseSharedFlashScratch();
+      }
+      sharedFlashScratch = created;
+    }
+    const scratch = sharedFlashScratch;
+    let scratchHasGetContext = false;
+    try {
+      scratchHasGetContext = typeof scratch.getContext === 'function';
+    } catch {
+      scratchHasGetContext = false;
+    }
+    if (!scratchHasGetContext) {
+      if (epoch === creatureCacheEpoch) {
+        recordFlashScratchInitFailure(createElement);
+        if (sharedFlashScratch === scratch) {
+          releaseSharedFlashScratch();
+        }
+      }
+      return false;
+    }
+    // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
+    let clearW = pixelDim;
+    let clearH = pixelDim;
+    try {
+      const curW =
+        typeof scratch.width === 'number' && Number.isFinite(scratch.width) ? scratch.width : 0;
+      const curH =
+        typeof scratch.height === 'number' && Number.isFinite(scratch.height) ? scratch.height : 0;
+      if (curW < pixelDim || curH < pixelDim) {
+        scratch.width = Math.max(curW, pixelDim);
+        scratch.height = Math.max(curH, pixelDim);
+      }
+      clearW = Math.max(curW, pixelDim);
+      clearH = Math.max(curH, pixelDim);
+    } catch {
+      if (epoch === creatureCacheEpoch) {
+        recordFlashScratchInitFailure(createElement);
+        if (sharedFlashScratch === scratch) {
+          releaseSharedFlashScratch();
+        }
+      }
+      return false;
+    }
+    if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      return false;
+    }
+
+    let sCtx: CanvasRenderingContext2D | null = null;
+    try {
+      sCtx = scratch.getContext('2d');
+    } catch {
+      sCtx = null;
+    }
+    if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      if (sCtx != null) {
+        releaseCreatureContextCache(sCtx);
+      }
+      return false;
+    }
+    let hasScratchPrimitives = false;
+    try {
+      hasScratchPrimitives =
+        sCtx != null &&
+        typeof sCtx === 'object' &&
+        typeof sCtx.save === 'function' &&
+        typeof sCtx.restore === 'function' &&
+        typeof sCtx.clearRect === 'function' &&
+        typeof sCtx.fillRect === 'function' &&
+        typeof sCtx.translate === 'function' &&
+        typeof sCtx.setTransform === 'function';
+    } catch {
+      hasScratchPrimitives = false;
+    }
+    if (!hasScratchPrimitives || sCtx == null) {
+      if (epoch === creatureCacheEpoch) {
+        recordFlashScratchInitFailure(createElement);
+        if (sharedFlashScratch === scratch) {
+          releaseSharedFlashScratch();
+        }
+      }
+      return false;
+    }
+    sharedFlashScratchCtx = sCtx;
+
+    let scratchInvalidated = false;
+    try {
+      sCtx.save();
+      try {
+        sCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sCtx.clearRect(0, 0, clearW, clearH);
+        sCtx.setTransform(scaleFactor, 0, 0, scaleFactor, 0, 0);
+        sCtx.translate(logicalDim / 2, logicalDim / 2);
+        sCtx.globalCompositeOperation = 'source-over';
+        sCtx.globalAlpha = 1;
+        safeSetLineDash(sCtx, DASH_EMPTY);
+
+        renderCreatureLayers(sCtx, spec, genome, m, bodyScale, bodyOffsetY, basePass, false, true);
+
+        if (
+          epoch !== creatureCacheEpoch ||
+          sharedFlashScratch !== scratch ||
+          sharedFlashScratchCtx !== sCtx ||
+          !(scratch.width >= pixelDim && scratch.height >= pixelDim)
+        ) {
+          scratchInvalidated = true;
+        } else {
+          sCtx.globalCompositeOperation = 'source-atop';
+          safeMultiplyGlobalAlpha(sCtx, m.flash);
+          sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
+          sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
+        }
+      } finally {
+        sCtx.restore();
+        try {
+          sCtx.globalCompositeOperation = 'source-over';
+        } catch {
+          // Ignore read-only/throwing mocks; sCtx.restore() already restored saved state.
+        }
+        try {
+          sCtx.globalAlpha = 1;
+        } catch {
+          // Ignore read-only/throwing mocks; sCtx.restore() already restored saved state.
+        }
+      }
+    } catch {
+      if (epoch === creatureCacheEpoch) {
+        recordFlashScratchInitFailure(createElement);
+        if (sharedFlashScratch === scratch) {
+          releaseSharedFlashScratch();
+        } else {
+          releaseCreatureContextCache(sCtx);
+        }
+      } else {
+        releaseCreatureContextCache(sCtx);
+      }
+      return false;
+    }
+
+    let scratchStillValid = !scratchInvalidated;
+    if (scratchStillValid) {
+      try {
+        scratchStillValid =
+          epoch === creatureCacheEpoch &&
+          sharedFlashScratch === scratch &&
+          sharedFlashScratchCtx === sCtx &&
+          scratch.width >= pixelDim &&
+          scratch.height >= pixelDim;
+      } catch {
+        scratchStillValid = false;
+      }
+    }
+    if (!scratchStillValid) {
+      releaseCreatureContextCache(sCtx);
+      return false;
+    }
+
+    try {
+      ctx.drawImage(
+        scratch,
+        0,
+        0,
+        pixelDim,
+        pixelDim,
+        -logicalDim / 2,
+        -logicalDim / 2,
+        logicalDim,
+        logicalDim,
+      );
+    } catch {
+      if (epoch === creatureCacheEpoch) {
+        recordFlashScratchInitFailure(createElement);
+        if (sharedFlashScratch === scratch) {
+          releaseSharedFlashScratch();
+        } else {
+          releaseCreatureContextCache(sCtx);
+        }
+      } else {
+        releaseCreatureContextCache(sCtx);
+      }
+      return false;
+    }
+    if (epoch === creatureCacheEpoch) {
+      resetFlashScratchInitFailures(createElement);
+    }
+    return true;
+  } finally {
+    flashScratchInUse = false;
   }
-  resetFlashScratchInitFailures(createElement);
-  return true;
 }
 
 function drawCreatureDirect(
@@ -5540,6 +5672,16 @@ export function drawCreature(
   ) {
     return;
   }
+  const reach = size * 2;
+  if (
+    !Number.isFinite(reach) ||
+    !Number.isFinite(cx + reach) ||
+    !Number.isFinite(cx - reach) ||
+    !Number.isFinite(cy + reach) ||
+    !Number.isFinite(cy - reach)
+  ) {
+    return;
+  }
 
   const safeTime =
     typeof timeSec === 'number' && Number.isFinite(timeSec) && Number.isFinite(timeSec * 4)
@@ -5603,7 +5745,9 @@ export function drawCreature(
   let animBucket = 0;
   let renderTime = 0;
   if (safeTime !== 0) {
-    const cyclePos = ((safeTime / CREATURE_ANIM_HALF_PERIOD_SEC) % 2 + 2) % 2;
+    const animPeriod = CREATURE_ANIM_HALF_PERIOD_SEC * 2;
+    const cyclePos =
+      (((safeTime % animPeriod) + animPeriod) % animPeriod) / CREATURE_ANIM_HALF_PERIOD_SEC;
     const tri = cyclePos <= 1 ? cyclePos : 2 - cyclePos;
     animBucket = Math.round(tri * CREATURE_ANIM_STEPS);
     renderTime = (animBucket / CREATURE_ANIM_STEPS) * CREATURE_ANIM_HALF_PERIOD_SEC;
@@ -5846,7 +5990,7 @@ export function prewarmCreatureRenderer(
 
   const validSizes: number[] = [];
   for (const s of sizes) {
-    if (Number.isFinite(s) && s > 0) {
+    if (Number.isFinite(s) && s > 0 && Number.isFinite(s * 2)) {
       validSizes.push(s);
     }
   }
@@ -5885,6 +6029,7 @@ export function prewarmCreatureRenderer(
   if (canClipTargetCtx && targetCtx != null) {
     let warmed = 0;
     const seen = new Set<string>();
+    const prevBypass = SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache;
     targetCtx.save();
     try {
       SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
@@ -5911,7 +6056,7 @@ export function prewarmCreatureRenderer(
         }
       }
     } finally {
-      SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = false;
+      SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = prevBypass;
       targetCtx.restore();
     }
     return warmed;
@@ -5934,6 +6079,9 @@ export function prewarmCreatureRenderer(
     }
   }
   const dim = Math.max(32, Math.ceil(minimalSize * 1.15));
+  if (!Number.isFinite(dim) || dim <= 0) {
+    return 0;
+  }
   let scratch: HTMLCanvasElement | null = null;
   try {
     scratch = document.createElement('canvas');
@@ -5947,6 +6095,7 @@ export function prewarmCreatureRenderer(
   let ctx: CanvasRenderingContext2D | null = null;
   let warmed = 0;
   const seen = new Set<string>();
+  const prevBypass = SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache;
   try {
     scratch.width = dim;
     scratch.height = dim;
@@ -5976,7 +6125,7 @@ export function prewarmCreatureRenderer(
       warmed += 1;
     }
   } finally {
-    SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = false;
+    SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = prevBypass;
     if (ctx) {
       releaseCreatureContextCache(ctx);
     }
