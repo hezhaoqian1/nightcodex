@@ -10001,25 +10001,26 @@ export class BattleVfxDirector {
 
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
-      this.drawCritBreakthroughSlash(ctx, effect, t, e, alpha, elemOpts);
+      this.drawCritBreakthroughSlash(ctx, effect, t, e, alpha, elemOpts, 'crit');
     } else if (effect.isHeavy && effect.isDisadvantage !== true) {
       // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
-      // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
+      // (stroke-only in reducedMotion or full-mode governor-suppressed flare, attenuated in reducedStimulus)
       const suppressFlare = effect.suppressCoreFlare === true;
       const starR = Math.min(backRow ? 32 : 44, (20 + 14 * e) * effect.scale);
       ctx.beginPath();
       traceFourPointStar(ctx, 0, 0, starR, starR * 0.22);
-      if (!rm && !suppressFlare) {
-        ctx.fillStyle = withAlpha(
-          effect.secondaryColor,
-          alpha * (this.isReducedStimulus() ? 0.24 : 0.62),
-        );
+      if (!rm && (rs || !suppressFlare)) {
+        const starFillColor =
+          rs && effect.secondaryColor === WARM_IVORY_GLOW
+            ? PALETTE.amberPrimary
+            : effect.secondaryColor;
+        ctx.fillStyle = withAlpha(starFillColor, alpha * (rs ? 0.24 : 0.62));
         ctx.fill();
       }
-      const rawStrokeAlpha = alpha * (rm ? 0.4 : this.isReducedStimulus() ? 0.68 : 1);
+      const rawStrokeAlpha = alpha * (rm ? 0.4 : rs ? 0.68 : 1);
       ctx.strokeStyle = withAlpha(
         effect.color,
-        suppressFlare ? Math.min(0.45, rawStrokeAlpha) : rawStrokeAlpha,
+        suppressFlare && !rs ? Math.min(0.45, rawStrokeAlpha) : rawStrokeAlpha,
       );
       ctx.lineWidth = 1.4;
       ctx.stroke();
@@ -10172,6 +10173,16 @@ export class BattleVfxDirector {
           }
         }
       }
+    }
+
+    if (
+      !isCrit &&
+      effect.isDisadvantage !== true &&
+      (effect.skillTier === 'ultimate' ||
+        effect.isDetonate === true ||
+        (effect.isHeavy && effect.color === PALETTE.amberBright && effect.skillTier !== 'light'))
+    ) {
+      this.drawCritBreakthroughSlash(ctx, effect, t, e, alpha, elemOpts, 'climax');
     }
     } finally {
       if (dashed) {
@@ -10502,10 +10513,12 @@ export class BattleVfxDirector {
     e: number,
     alpha: number,
     opts: ElementalDrawOptions,
+    tier: 'crit' | 'climax' = 'crit',
   ): void {
-    // Moment F: Asymmetric piercing breakthrough long slash + counter-diagonal fracture + 3 outward back-side sparks.
+    // Moment F: Asymmetric piercing breakthrough long slash + counter-diagonal fracture + outward back-side sparks.
+    // Supports full 'crit' (1.0x, 3 sparks) and live-combat 'climax' (0.82x, 2 sparks, restrained ivory core).
     // Strictly gated to full unsuppressed mode (!rm && !rs && !suppressFlare), pure stroke() (0 ctx.fill() so
-    // comfortFills === fullFills holds 100%), zero temporary allocations, zero shadowBlur, hard front/back HUD caps.
+    // comfortFills === fullFills holds 100%), zero temporary allocations, zero blur glow, hard front/back HUD caps.
     const rm = opts.reducedMotion;
     const rs = opts.reducedStimulus;
     const suppressFlare = effect.suppressCoreFlare === true;
@@ -10534,6 +10547,9 @@ export class BattleVfxDirector {
       return;
     }
 
+    const isClimax = tier === 'climax';
+    const intensity = isClimax ? 0.82 : 1;
+    const crossScale = isClimax ? 0.74 : 1;
     const safeE = clamp(e, 0, 1);
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
     const maxOuterR = backRow ? 44 : 68;
@@ -10544,30 +10560,31 @@ export class BattleVfxDirector {
     const widthDecay = 1 - t * 0.45;
 
     // 1. Asymmetric piercing breakthrough long slash (collinear through origin, shallow diagonal tilt)
-    const entryReach = backRow ? Math.min(50, 40 * s) : Math.min(78, 62 * s);
-    const exitReach = backRow
-      ? Math.min(76, (56 + 20 * safeE) * s)
-      : Math.min(122, (88 + 34 * safeE) * s);
-    const mainMaxY = backRow ? 34 : 58;
+    const entryReach = (backRow ? Math.min(50, 40 * s) : Math.min(78, 62 * s)) * intensity;
+    const exitReach =
+      (backRow
+        ? Math.min(76, (isClimax ? 62 + 22 * safeE : 56 + 20 * safeE) * s)
+        : Math.min(122, (88 + 34 * safeE) * s)) * intensity;
+    const mainMaxY = (backRow ? 34 : 58) * intensity;
     const mainX0 = -dirSign * entryReach;
     const mainY0 = -Math.min(mainMaxY, entryReach * 0.38);
     const mainX1 = dirSign * exitReach;
     const mainY1 = Math.min(mainMaxY, exitReach * 0.38);
 
     // 2. Counter-diagonal secondary fracture short slash
-    const crossReach = backRow ? Math.min(48, 40 * s) : Math.min(76, 62 * s);
-    const crossMaxY = backRow ? 36 : 60;
+    const crossReach = (backRow ? Math.min(48, 40 * s) : Math.min(76, 62 * s)) * crossScale;
+    const crossMaxY = (backRow ? 36 : 60) * crossScale;
     const crossX0 = -dirSign * crossReach;
     const crossY0 = Math.min(crossMaxY, crossReach * 0.72);
     const crossX1 = dirSign * crossReach;
     const crossY1 = -crossY0;
 
-    // 3. Three piercing back-side outward-flung spark trails (1.45x..1.85x outerRingR, zero temporary allocations)
-    const sparkMaxY = backRow ? 38 : 62;
+    // 3. Piercing back-side outward-flung spark trails (3 on crit at 1.45x..1.85x; 2 on climax at 1.26x..1.42x)
+    const sparkMaxY = isClimax ? (backRow ? 34 : 54) : backRow ? 38 : 62;
     const sp0Cos = Math.cos(-0.44);
     const sp0Sin = Math.sin(-0.44);
-    const sp0R0 = outerRingR * (1.02 + 0.08 * safeE);
-    const sp0R1 = outerRingR * (1.46 + 0.16 * safeE);
+    const sp0R0 = outerRingR * (isClimax ? 0.96 + 0.06 * safeE : 1.02 + 0.08 * safeE);
+    const sp0R1 = outerRingR * (isClimax ? 1.28 + 0.14 * safeE : 1.46 + 0.16 * safeE);
     const sp0X0 = dirSign * sp0Cos * sp0R0;
     const sp0Y0 = clamp(sp0Sin * sp0R0, -sparkMaxY, sparkMaxY);
     const sp0X1 = dirSign * sp0Cos * sp0R1;
@@ -10584,8 +10601,8 @@ export class BattleVfxDirector {
 
     const sp2Cos = Math.cos(0.5);
     const sp2Sin = Math.sin(0.5);
-    const sp2R0 = outerRingR * (1.0 + 0.08 * safeE);
-    const sp2R1 = outerRingR * (1.45 + 0.2 * safeE);
+    const sp2R0 = outerRingR * (isClimax ? 0.94 + 0.06 * safeE : 1.0 + 0.08 * safeE);
+    const sp2R1 = outerRingR * (isClimax ? 1.26 + 0.16 * safeE : 1.45 + 0.2 * safeE);
     const sp2X0 = dirSign * sp2Cos * sp2R0;
     const sp2Y0 = clamp(sp2Sin * sp2R0, -sparkMaxY, sparkMaxY);
     const sp2X1 = dirSign * sp2Cos * sp2R1;
@@ -10593,34 +10610,45 @@ export class BattleVfxDirector {
 
     ctx.save();
     try {
-      ctx.lineCap = 'round';
+      ctx.lineCap = effect.element === 'metal' ? 'butt' : 'round';
       ctx.lineJoin = 'miter';
 
       // A. Counter-diagonal cross fracture short slash (inkDeep backing -> secondaryColor sharp edge)
       ctx.beginPath();
       ctx.moveTo(crossX0, crossY0);
       ctx.lineTo(crossX1, crossY1);
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.84);
-      ctx.lineWidth = Math.max(2.4, (backRow ? 3.8 : 5.2) * widthDecay);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * (isClimax ? 0.8 : 0.84));
+      ctx.lineWidth = Math.max(
+        isClimax ? 2.0 : 2.4,
+        (backRow ? 3.8 : 5.2) * widthDecay * intensity,
+      );
       ctx.stroke();
 
       ctx.beginPath();
       ctx.moveTo(crossX0, crossY0);
       ctx.lineTo(crossX1, crossY1);
-      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.92);
-      ctx.lineWidth = Math.max(1.2, (backRow ? 1.9 : 2.6) * widthDecay);
+      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * (isClimax ? 0.88 : 0.92));
+      ctx.lineWidth = Math.max(
+        isClimax ? 1.0 : 1.2,
+        (backRow ? 1.9 : 2.6) * widthDecay * intensity,
+      );
       ctx.stroke();
 
-      // B. Three back-side outward-flung spark trails (inkDeep backing -> amberBright flank pair + accent jet)
+      // B. Back-side outward-flung spark trails (3 on crit, 2 flanking pair on climax)
       ctx.beginPath();
       ctx.moveTo(sp0X0, sp0Y0);
       ctx.lineTo(sp0X1, sp0Y1);
-      ctx.moveTo(sp1X0, sp1Y0);
-      ctx.lineTo(sp1X1, sp1Y1);
+      if (!isClimax) {
+        ctx.moveTo(sp1X0, sp1Y0);
+        ctx.lineTo(sp1X1, sp1Y1);
+      }
       ctx.moveTo(sp2X0, sp2Y0);
       ctx.lineTo(sp2X1, sp2Y1);
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.86);
-      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.2) * widthDecay);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * (isClimax ? 0.82 : 0.86));
+      ctx.lineWidth = Math.max(
+        isClimax ? 1.7 : 2.0,
+        (backRow ? 3.2 : 4.2) * widthDecay * intensity,
+      );
       ctx.stroke();
 
       ctx.beginPath();
@@ -10628,39 +10656,55 @@ export class BattleVfxDirector {
       ctx.lineTo(sp0X1, sp0Y1);
       ctx.moveTo(sp2X0, sp2Y0);
       ctx.lineTo(sp2X1, sp2Y1);
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.95);
-      ctx.lineWidth = Math.max(1.1, (backRow ? 1.6 : 2.2) * widthDecay);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * (isClimax ? 0.9 : 0.95));
+      ctx.lineWidth = Math.max(
+        isClimax ? 0.95 : 1.1,
+        (backRow ? 1.6 : 2.2) * widthDecay * intensity,
+      );
       ctx.stroke();
 
-      ctx.beginPath();
-      ctx.moveTo(sp1X0, sp1Y0);
-      ctx.lineTo(sp1X1, sp1Y1);
-      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.95);
-      ctx.lineWidth = Math.max(1.2, (backRow ? 1.8 : 2.4) * widthDecay);
-      ctx.stroke();
+      if (!isClimax) {
+        ctx.beginPath();
+        ctx.moveTo(sp1X0, sp1Y0);
+        ctx.lineTo(sp1X1, sp1Y1);
+        ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.95);
+        ctx.lineWidth = Math.max(1.2, (backRow ? 1.8 : 2.4) * widthDecay);
+        ctx.stroke();
+      }
 
       // C. Primary asymmetric piercing breakthrough long slash (inkDeep -> amberBright -> warm ivory hot core)
       ctx.beginPath();
       ctx.moveTo(mainX0, mainY0);
       ctx.lineTo(mainX1, mainY1);
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.9);
-      ctx.lineWidth = Math.max(3.6, (backRow ? 5.6 : 7.8) * widthDecay);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * (isClimax ? 0.86 : 0.9));
+      ctx.lineWidth = Math.max(
+        isClimax ? 3.0 : 3.6,
+        (backRow ? 5.6 : 7.8) * widthDecay * intensity,
+      );
       ctx.stroke();
 
       ctx.beginPath();
       ctx.moveTo(mainX0, mainY0);
       ctx.lineTo(mainX1, mainY1);
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.96);
-      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.4) * widthDecay);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * (isClimax ? 0.92 : 0.96));
+      ctx.lineWidth = Math.max(
+        isClimax ? 1.65 : 2.0,
+        (backRow ? 3.2 : 4.4) * widthDecay * intensity,
+      );
       ctx.stroke();
 
-      const slashIvoryAlpha = resolveIvoryAlpha(slashAlpha * 0.94, opts);
+      const slashIvoryAlpha = resolveIvoryAlpha(slashAlpha * (isClimax ? 0.72 : 0.94), opts);
       if (slashIvoryAlpha > 0.005) {
+        const coreEntryMul = isClimax ? 0.78 : 0.88;
+        const coreExitMul = isClimax ? 0.84 : 0.92;
         ctx.beginPath();
-        ctx.moveTo(mainX0 * 0.88, mainY0 * 0.88);
-        ctx.lineTo(mainX1 * 0.92, mainY1 * 0.92);
+        ctx.moveTo(mainX0 * coreEntryMul, mainY0 * coreEntryMul);
+        ctx.lineTo(mainX1 * coreExitMul, mainY1 * coreExitMul);
         ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, slashIvoryAlpha);
-        ctx.lineWidth = Math.max(1.0, (backRow ? 1.3 : 1.8) * widthDecay);
+        ctx.lineWidth = Math.max(
+          isClimax ? 0.85 : 1.0,
+          (backRow ? (isClimax ? 1.05 : 1.3) : isClimax ? 1.4 : 1.8) * widthDecay,
+        );
         ctx.stroke();
       }
     } finally {
