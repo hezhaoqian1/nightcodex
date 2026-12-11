@@ -22,12 +22,22 @@ import {
   type MetaBackupExportResult,
   type MetaBackupImportErrorReason,
   type MetaBackupImportMode,
+  type MetaBackupProgressSnapshot,
   type MetaChronicleSummary,
   type RunChronicleEntry,
 } from '../save/chronicle';
 
 export type ChronicleImportCallbackResult =
   | { readonly ok: true; readonly mode: MetaBackupImportMode }
+  | { readonly ok: false; readonly reason: string };
+
+export type ChronicleBackupInspectCallbackResult =
+  | {
+      readonly ok: true;
+      readonly incoming: MetaBackupProgressSnapshot;
+      readonly current: MetaBackupProgressSnapshot | null;
+      readonly isDowngradeVsCurrent: boolean;
+    }
   | { readonly ok: false; readonly reason: string };
 
 export type ChronicleReplayExportCallbackResult =
@@ -60,6 +70,7 @@ export type ChronicleReplayVerifyCallbackResult =
 
 export interface ChronicleModalCallbacks {
   readonly onExportBackup?: () => MetaBackupExportResult;
+  readonly onInspectBackup?: (code: string) => ChronicleBackupInspectCallbackResult;
   readonly onImportBackup?: (
     code: string,
     mode: MetaBackupImportMode,
@@ -366,6 +377,7 @@ export function mountChronicleModal(
   let currentReplayUnavailableReason: string | null | undefined;
   let currentCanStartSeedRun = false;
   let lastVerifiedReplaySeed: number | null = null;
+  let armedReplaceCode: string | null = null;
   let currentActiveSaveSlotId: 0 | 1 | 2 | undefined;
   let currentActiveSlotStorageChars: number | undefined;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
@@ -588,6 +600,21 @@ export function mountChronicleModal(
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
+  const disarmReplaceImport = (): void => {
+    if (armedReplaceCode === null && importReplaceBtn.textContent === '覆盖导入') {
+      return;
+    }
+    armedReplaceCode = null;
+    importReplaceBtn.textContent = '覆盖导入';
+    if (typeof importReplaceBtn.removeAttribute === 'function') {
+      importReplaceBtn.removeAttribute('data-confirm-armed');
+    } else if (importReplaceBtn.dataset !== undefined) {
+      delete importReplaceBtn.dataset.confirmArmed;
+    }
+    importReplaceBtn.title = '使用上方 NC1 备份码覆盖当前档位档案';
+    importReplaceBtn.setAttribute('aria-label', '使用上方 NC1 备份码覆盖当前档位档案');
+  };
+
   const syncStartSeedRunButton = (): void => {
     const wasFocused =
       openState &&
@@ -703,6 +730,7 @@ export function mountChronicleModal(
     if (destroyed || !openState || currentIsPreview || callbacks.onExportBackup === undefined) {
       return;
     }
+    disarmReplaceImport();
     lastVerifiedReplaySeed = null;
     syncStartSeedRunButton();
     backupAsyncSeq += 1;
@@ -762,15 +790,50 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
+      disarmReplaceImport();
       setBackupStatus(formatBackupImportError('empty'), 'error');
       return;
     }
     if (callbacks.onVerifyReplay !== undefined && /^NCR\d+-/i.test(rawCode)) {
+      disarmReplaceImport();
       setBackupStatus(
         '检测到这是 NCR1 回放码而非 NC1 备份码，请点击下方「核验回放码 (NCR1)」。',
         'error',
       );
       return;
+    }
+    if (mode === 'replace' && callbacks.onInspectBackup !== undefined) {
+      if (armedReplaceCode !== rawCode) {
+        const inspected = callbacks.onInspectBackup(rawCode);
+        if (!inspected.ok) {
+          disarmReplaceImport();
+          setBackupStatus(formatBackupImportError(inspected.reason), 'error');
+          return;
+        }
+        armedReplaceCode = rawCode;
+        importReplaceBtn.textContent = '确认覆盖导入';
+        importReplaceBtn.setAttribute('data-confirm-armed', 'true');
+        const confirmTitle = '再次点击将用上方 NC1 备份码覆盖当前档位（按 Esc 或修改文本取消）';
+        importReplaceBtn.title = confirmTitle;
+        importReplaceBtn.setAttribute('aria-label', confirmTitle);
+        const inc = inspected.incoming;
+        if (inspected.isDowngradeVsCurrent && inspected.current !== null) {
+          const cur = inspected.current;
+          setBackupStatus(
+            `⚠ 检测到该备份进度低于当前档案（备份：兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 最高第 ${inc.bestFloor} 层｜当前：兽谱 ${cur.boundSpeciesCount}/${cur.totalSpeciesCount} · 已潜 ${cur.runsAttempted} 局 · 最高第 ${cur.bestFloor} 层）。再次点击「确认覆盖导入」将覆盖当前档位，或改点「合并导入」。`,
+            'error',
+          );
+        } else {
+          setBackupStatus(
+            `已校验 NC1 备份码（兽谱 ${inc.boundSpeciesCount}/${inc.totalSpeciesCount} · 已潜 ${inc.runsAttempted} 局 · 通关 ${inc.runsCompleted} 局 · 最高第 ${inc.bestFloor} 层）。再次点击「确认覆盖导入」将覆盖当前档位（按 Esc 或修改文本取消）。`,
+            'ok',
+          );
+        }
+        return;
+      }
+      disarmReplaceImport();
+    } else {
+      disarmReplaceImport();
     }
     const res = callbacks.onImportBackup(rawCode, mode);
     if (!res.ok) {
@@ -846,6 +909,7 @@ export function mountChronicleModal(
     ) {
       return;
     }
+    disarmReplaceImport();
     lastVerifiedReplaySeed = null;
     syncStartSeedRunButton();
     backupAsyncSeq += 1;
@@ -902,6 +966,7 @@ export function mountChronicleModal(
     if (destroyed || !openState || currentIsPreview || callbacks.onVerifyReplay === undefined) {
       return;
     }
+    disarmReplaceImport();
     lastVerifiedReplaySeed = null;
     syncStartSeedRunButton();
     backupAsyncSeq += 1;
@@ -966,6 +1031,7 @@ export function mountChronicleModal(
       return;
     }
     const seed = lastVerifiedReplaySeed;
+    disarmReplaceImport();
     hideSilently();
     callbacks.onStartRunWithSeed(seed);
   };
@@ -1260,6 +1326,7 @@ export function mountChronicleModal(
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
+          disarmReplaceImport();
           backupInput.blur?.();
           closeBtn.focus?.();
         }
@@ -1272,17 +1339,27 @@ export function mountChronicleModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
+        if (armedReplaceCode !== null) {
+          disarmReplaceImport();
+          setBackupStatus(idleBackupStatus, 'idle');
+          return;
+        }
         close();
       }
     }
   };
 
   const onBackupInput = (): void => {
-    if (destroyed || lastVerifiedReplaySeed === null) {
+    if (destroyed) {
       return;
     }
-    lastVerifiedReplaySeed = null;
-    syncStartSeedRunButton();
+    if (armedReplaceCode !== null) {
+      disarmReplaceImport();
+    }
+    if (lastVerifiedReplaySeed !== null) {
+      lastVerifiedReplaySeed = null;
+      syncStartSeedRunButton();
+    }
   };
 
   const onCloseBtnClick = (): void => {
@@ -1320,6 +1397,7 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     openState = false;
     backdrop.hidden = true;
+    disarmReplaceImport();
     lastVerifiedReplaySeed = null;
     syncStartSeedRunButton();
     if (wasOpen) {
@@ -1349,6 +1427,7 @@ export function mountChronicleModal(
         previouslyFocused = isFocusableLike(active) ? active : null;
       }
       backupAsyncSeq += 1;
+      disarmReplaceImport();
       lastVerifiedReplaySeed = null;
       backupInput.value = '';
       setBackupStatus(idleBackupStatus, 'idle');
@@ -1356,6 +1435,7 @@ export function mountChronicleModal(
       backdrop.hidden = false;
     } else if (!prevIsPreview && currentIsPreview) {
       backupAsyncSeq += 1;
+      disarmReplaceImport();
       lastVerifiedReplaySeed = null;
       backupInput.value = '';
     }
@@ -1409,6 +1489,7 @@ export function mountChronicleModal(
     if (prevIsPreview !== currentIsPreview) {
       if (openState && !prevIsPreview && currentIsPreview) {
         backupAsyncSeq += 1;
+        disarmReplaceImport();
         lastVerifiedReplaySeed = null;
         backupInput.value = '';
       }
@@ -1444,6 +1525,7 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     currentSummary = null;
     currentCanStartSeedRun = false;
+    disarmReplaceImport();
     lastVerifiedReplaySeed = null;
     currentActiveSaveSlotId = undefined;
     currentActiveSlotStorageChars = undefined;

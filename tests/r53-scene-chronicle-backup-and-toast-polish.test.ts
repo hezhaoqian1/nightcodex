@@ -1448,6 +1448,84 @@ describe('R53-C Task 2: Remove redundant explore relicToast after battle_reward_
     }
   });
 
+  it('[Stage 7.5] enforces 2-step inline replace confirmation with NC1 downgrade preview in ExploreScene + ChronicleModal and fails closed in isolated/preview modes', () => {
+    const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const richMeta = buildRichMeta(7555, [REAL_SPECIES_A, REAL_SPECIES_B], [REAL_RELIC_A]);
+    const baseExport = exportMetaBackupCode(baseMeta, { content: CONTENT_PACK });
+    expect(baseExport.ok).toBe(true);
+    if (!baseExport.ok) return;
+
+    const storage = new MemoryStorage();
+    expect(saveMetaProgress(richMeta, storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+
+    activeEnv = installEnv({ search: '', storage });
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as SceneTestBridge & {
+      openBaseCampFromSettlement: () => void;
+      openChronicle: () => void;
+      handleInspectMetaBackup: (code: string) => {
+        readonly ok: boolean;
+        readonly isDowngradeVsCurrent?: boolean;
+        readonly reason?: string;
+      };
+    };
+    scene.create();
+    try {
+      scene.openBaseCampFromSettlement();
+      scene.openChronicle();
+
+      const textarea = activeEnv.host.findByClass('nc-chronicle-backup-input')! as unknown as {
+        value: string;
+      };
+      const replaceBtn = activeEnv.host.findByClass('nc-chronicle-import-replace-btn')!;
+      const statusEl = activeEnv.host.findByClass('nc-chronicle-backup-status')!;
+      const rawBefore = storage.map.get(META_STORAGE_KEY);
+      const inspectDirect = scene.handleInspectMetaBackup(baseExport.code);
+      expect(inspectDirect.ok).toBe(true);
+      expect(inspectDirect.isDowngradeVsCurrent).toBe(true);
+      expect(storage.map.get(META_STORAGE_KEY)).toBe(rawBefore);
+
+      // 1st click on replace with lower-progress NC1 warns & arms WITHOUT overwriting storage
+      textarea.value = baseExport.code;
+      replaceBtn.click();
+      expect(replaceBtn.textContent).toBe('确认覆盖导入');
+      expect(statusEl.textContent).toContain('低于当前档案');
+      expect(storage.map.get(META_STORAGE_KEY)).toBe(rawBefore);
+
+      // 2nd click confirms replace & updates storage/metaProgress cleanly
+      replaceBtn.click();
+      expect(replaceBtn.textContent).toBe('覆盖导入');
+      expect(statusEl.textContent).toContain('已覆盖导入备份码');
+      expect(scene.metaProgress?.codex.pactedSpeciesCount).toBe(baseMeta.codex.pactedSpeciesCount);
+    } finally {
+      scene.dispose();
+    }
+    activeEnv.restore();
+    activeEnv = null;
+
+    // Isolated ?seed= mode fails closed on inspect without touching storage
+    const isoStorage = new MemoryStorage();
+    activeEnv = installEnv({ search: '?seed=7555', storage: isoStorage });
+    const isoScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as SceneTestBridge & {
+      handleInspectMetaBackup: (code: string) => { readonly ok: boolean; readonly reason?: string };
+    };
+    isoScene.create();
+    try {
+      expect(isoScene.handleInspectMetaBackup(baseExport.code)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+      expect(isoStorage.map.size).toBe(0);
+    } finally {
+      isoScene.dispose();
+    }
+    activeEnv.restore();
+    activeEnv = null;
+  });
+
   it('wires Chronicle modal mount and destroy cleanly in ExploreScene.ts', () => {
     const src = fs.readFileSync(
       path.resolve(__dirname, '../src/scenes/ExploreScene.ts'),

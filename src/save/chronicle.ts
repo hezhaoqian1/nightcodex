@@ -175,6 +175,27 @@ export type MetaBackupImportResult =
       readonly reason: MetaBackupImportErrorReason;
     };
 
+export interface MetaBackupProgressSnapshot {
+  readonly runsAttempted: number;
+  readonly runsCompleted: number;
+  readonly bestFloor: number;
+  readonly boundSpeciesCount: number;
+  readonly totalSpeciesCount: number;
+  readonly clearedDifficultyCount: number;
+}
+
+export type MetaBackupInspectResult =
+  | {
+      readonly ok: true;
+      readonly incoming: MetaBackupProgressSnapshot;
+      readonly current: MetaBackupProgressSnapshot | null;
+      readonly isDowngradeVsCurrent: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: MetaBackupImportErrorReason;
+    };
+
 export interface ValidateMetaProgressOptions {
   readonly content?: ContentPack;
   readonly knownSpeciesIds?: ReadonlySet<string>;
@@ -2366,5 +2387,87 @@ function importMetaBackupCodeCore(
     ok: true,
     mode,
     meta: merged,
+  };
+}
+
+function buildBackupProgressSnapshot(
+  meta: MetaProgress,
+  pack: ContentPack,
+): MetaBackupProgressSnapshot {
+  const summary = summarizeMetaChronicle(meta, pack);
+  const packSpeciesCount = Array.isArray(pack.species) ? pack.species.length : 0;
+  return {
+    runsAttempted: Math.max(0, Math.floor(meta.runsAttempted)),
+    runsCompleted: Math.max(0, Math.floor(meta.runsCompleted)),
+    bestFloor: Math.max(0, Math.floor(meta.bestFloor)),
+    boundSpeciesCount: Math.max(0, Math.floor(meta.codex.pactedSpeciesCount)),
+    totalSpeciesCount: Math.max(
+      Math.max(0, Math.floor(meta.codex.totalSpeciesCount)),
+      packSpeciesCount,
+    ),
+    clearedDifficultyCount: Math.max(0, Math.floor(summary.clearedDifficultyCount)),
+  };
+}
+
+/**
+ * Pure read-only pre-import inspection of an `NC1-...` backup code.
+ *
+ * Validates framing, checksum, schema, and anti-tamper invariants via `importMetaBackupCode`
+ * without mutating storage or `currentMeta`, returning side-by-side progress snapshots and
+ * whether a replace-import would downgrade any tracked progression metric relative to `currentMeta`.
+ */
+export function inspectMetaBackupCode(
+  code: string,
+  currentMeta?: MetaProgress | null,
+  options?: { readonly content?: ContentPack },
+): MetaBackupInspectResult {
+  let contentOpt: ContentPack | undefined;
+  try {
+    contentOpt = options?.content;
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+  const decoded = importMetaBackupCode(code, undefined, {
+    mode: 'replace',
+    ...(contentOpt !== undefined ? { content: contentOpt } : {}),
+  });
+  if (!decoded.ok) {
+    return decoded;
+  }
+  const pack = contentOpt ?? CONTENT_PACK;
+  const incoming = buildBackupProgressSnapshot(decoded.meta, pack);
+  let current: MetaBackupProgressSnapshot | null = null;
+  let normalizedCurrent: MetaProgress | null = null;
+  if (
+    currentMeta !== undefined &&
+    currentMeta !== null &&
+    isValidMetaProgress(currentMeta, { content: pack, allowSavePayloadWrapper: true })
+  ) {
+    try {
+      normalizedCurrent = normalizeValidatedMetaProgress(currentMeta, pack);
+      current = buildBackupProgressSnapshot(normalizedCurrent, pack);
+    } catch {
+      normalizedCurrent = null;
+      current = null;
+    }
+  }
+  const incomingRelicCount = decoded.meta.unlockedRelicIds.length;
+  const currentRelicCount = normalizedCurrent?.unlockedRelicIds.length ?? 0;
+  const incomingStarterCount = decoded.meta.unlockedStarterIds?.length ?? 0;
+  const currentStarterCount = normalizedCurrent?.unlockedStarterIds?.length ?? 0;
+  const isDowngradeVsCurrent =
+    current !== null &&
+    (incoming.boundSpeciesCount < current.boundSpeciesCount ||
+      incoming.bestFloor < current.bestFloor ||
+      incoming.runsCompleted < current.runsCompleted ||
+      incoming.runsAttempted < current.runsAttempted ||
+      incoming.clearedDifficultyCount < current.clearedDifficultyCount ||
+      incomingRelicCount < currentRelicCount ||
+      incomingStarterCount < currentStarterCount);
+  return {
+    ok: true,
+    incoming,
+    current,
+    isDowngradeVsCurrent,
   };
 }

@@ -118,9 +118,11 @@ import {
 } from '../save/autosave';
 import {
   exportMetaBackupCode,
+  inspectMetaBackupCode,
   summarizeMetaChronicle,
   type MetaBackupExportResult,
   type MetaBackupImportMode,
+  type MetaBackupInspectResult,
   type MetaChronicleSummary,
 } from '../save/chronicle';
 import {
@@ -7494,6 +7496,7 @@ export class ExploreScene extends Phaser.Scene {
 
       this.chronicleModal = mountChronicleModal(this.uiContainer, {
         onExportBackup: () => this.handleExportMetaBackup(),
+        onInspectBackup: (code) => this.handleInspectMetaBackup(code),
         onImportBackup: (code, mode) => this.handleImportMetaBackup(code, mode),
         onExportReplay: () => {
           this.unlockAudioIfNeeded();
@@ -11030,6 +11033,29 @@ export class ExploreScene extends Phaser.Scene {
     } else {
       this.audio.playCue('ui-click', { variant: 'focus' });
     }
+    return result;
+  }
+
+  public handleInspectMetaBackup(
+    code: string,
+  ): MetaBackupInspectResult | { readonly ok: false; readonly reason: 'storage_unavailable' } {
+    if (this.isPreview) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (this.settlementMetaBlocked === true) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (!this.persistMeta && !this.metaProtected) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (this.resolveActiveSlotStorage() === null) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    const result = inspectMetaBackupCode(code, this.metaProgress, { content: CONTENT_PACK });
+    this.audio.playCue('ui-click', { variant: 'focus' });
     return result;
   }
 

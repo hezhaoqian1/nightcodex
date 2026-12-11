@@ -925,6 +925,123 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     seedModal.destroy();
     expect(unitSeedBtn.listenerCount()).toBe(0);
     expect(unitSeedInput.listenerCount('input')).toBe(0);
+
+    // [Stage 7.5] Inline 2-step replace-import confirmation with NC1 pre-import inspection & downgrade warning
+    const onInspectBackup = vi.fn((code: string) => {
+      if (code === 'NC1-DOWNGRADE') {
+        return {
+          ok: true as const,
+          incoming: {
+            runsAttempted: 1,
+            runsCompleted: 0,
+            bestFloor: 2,
+            boundSpeciesCount: 3,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 0,
+          },
+          current: {
+            runsAttempted: 8,
+            runsCompleted: 5,
+            bestFloor: 5,
+            boundSpeciesCount: 18,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 2,
+          },
+          isDowngradeVsCurrent: true,
+        };
+      }
+      if (code === 'NC1-UPGRADE') {
+        return {
+          ok: true as const,
+          incoming: {
+            runsAttempted: 12,
+            runsCompleted: 9,
+            bestFloor: 5,
+            boundSpeciesCount: 24,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 3,
+          },
+          current: {
+            runsAttempted: 8,
+            runsCompleted: 5,
+            bestFloor: 5,
+            boundSpeciesCount: 18,
+            totalSpeciesCount: 84,
+            clearedDifficultyCount: 2,
+          },
+          isDowngradeVsCurrent: false,
+        };
+      }
+      return { ok: false as const, reason: 'checksum_mismatch' };
+    });
+    const onReplaceImportSpy = vi.fn((_code: string, mode: 'merge' | 'replace') => ({
+      ok: true as const,
+      mode,
+    }));
+    const inspectModal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onInspectBackup,
+      onImportBackup: onReplaceImportSpy,
+    });
+    inspectModal.open(summary, { isPreview: false });
+    const inspInput = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const inspStatus = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+    const inspReplaceBtn = env.root.findOne((el) => el.dataset.action === 'import-replace')!;
+
+    // 1st click on downgrade NC1 arms confirmation WITHOUT writing and shows side-by-side downgrade warning
+    inspInput.value = 'NC1-DOWNGRADE';
+    inspReplaceBtn.click();
+    expect(onReplaceImportSpy).not.toHaveBeenCalled();
+    expect(inspReplaceBtn.textContent).toBe('确认覆盖导入');
+    expect(inspReplaceBtn.getAttribute('data-confirm-armed')).toBe('true');
+    expect(inspStatus.textContent).toContain('低于当前档案');
+    expect(inspStatus.textContent).toContain('3/84');
+    expect(inspStatus.textContent).toContain('18/84');
+
+    // Editing textarea disarms confirmation immediately
+    inspInput.value = 'NC1-UPGRADE';
+    inspInput.dispatch('input');
+    expect(inspReplaceBtn.textContent).toBe('覆盖导入');
+    expect(inspReplaceBtn.getAttribute('data-confirm-armed')).toBeNull();
+
+    // Re-arm with NC1-UPGRADE -> Escape disarms without closing modal
+    inspReplaceBtn.click();
+    expect(inspReplaceBtn.textContent).toBe('确认覆盖导入');
+    expect(inspStatus.textContent).toContain('24/84');
+    expect(inspStatus.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+    const keydownListeners = env.windowListeners.get('keydown')!;
+    for (const fn of [...keydownListeners]) {
+      fn({
+        key: 'Escape',
+        code: 'Escape',
+        repeat: false,
+        defaultPrevented: false,
+        isComposing: false,
+        target: inspReplaceBtn,
+        preventDefault() {},
+        stopPropagation() {},
+        stopImmediatePropagation() {},
+      });
+    }
+    expect(inspectModal.isOpen()).toBe(true);
+    expect(inspReplaceBtn.textContent).toBe('覆盖导入');
+    expect(onReplaceImportSpy).not.toHaveBeenCalled();
+
+    // 1st click arms, 2nd click with same code commits replace once and disarms
+    inspReplaceBtn.click();
+    expect(inspReplaceBtn.textContent).toBe('确认覆盖导入');
+    inspReplaceBtn.click();
+    expect(onReplaceImportSpy).toHaveBeenCalledTimes(1);
+    expect(onReplaceImportSpy).toHaveBeenCalledWith('NC1-UPGRADE', 'replace');
+    expect(inspReplaceBtn.textContent).toBe('覆盖导入');
+
+    // Invalid code shows error and never arms
+    inspInput.value = 'NC1-TAMPERED';
+    inspReplaceBtn.click();
+    expect(inspReplaceBtn.textContent).toBe('覆盖导入');
+    expect(inspStatus.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+    expect(onReplaceImportSpy).toHaveBeenCalledTimes(1);
+
+    inspectModal.destroy();
     expect(importMergeBtn).toBeDefined();
     expect(exportReplayBtn.listenerCount()).toBe(0);
     expect(verifyReplayBtn.listenerCount()).toBe(0);

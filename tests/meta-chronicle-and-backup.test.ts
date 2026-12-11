@@ -18,6 +18,7 @@ import {
   exportMetaBackupCode,
   importMetaBackupCode,
   importMetaBackupToStorage,
+  inspectMetaBackupCode,
   isValidDifficultyClearRecord,
   isValidDifficultyRecords,
   isValidMetaProgress,
@@ -839,6 +840,76 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
     expect(isValidMetaProgress(bigMeta, { content: customPack })).toBe(true);
     const exportRes = exportMetaBackupCode(bigMeta, { content: customPack });
     expect(exportRes).toEqual({ ok: false, reason: 'oversized' });
+  });
+
+  it('inspects NC1 backup codes read-only and detects downgrade vs current meta progress (Stage 7.5)', () => {
+    const starterMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const richerMeta = settleRunToMeta(
+      starterMeta,
+      buildTerminalRun(7501, 'victory', {
+        difficultyId: 'standard',
+        floor: 5,
+        tick: 32,
+        pactedExtraSpeciesIds: CONTENT_PACK.species.slice(0, 6).map((s) => s.id),
+        relics: ['relic_night_lantern'],
+      }),
+      CONTENT_PACK,
+    );
+    const starterCodeRes = exportMetaBackupCode(starterMeta, { content: CONTENT_PACK });
+    const richerCodeRes = exportMetaBackupCode(richerMeta, { content: CONTENT_PACK });
+    expect(starterCodeRes.ok && richerCodeRes.ok).toBe(true);
+    if (!starterCodeRes.ok || !richerCodeRes.ok) return;
+
+    // 1. Valid backup with no currentMeta -> no downgrade, exact incoming metrics
+    const noCurrent = inspectMetaBackupCode(richerCodeRes.code, null, { content: CONTENT_PACK });
+    expect(noCurrent.ok).toBe(true);
+    if (!noCurrent.ok) return;
+    expect(noCurrent.current).toBeNull();
+    expect(noCurrent.isDowngradeVsCurrent).toBe(false);
+    expect(noCurrent.incoming.runsAttempted).toBe(richerMeta.runsAttempted);
+    expect(noCurrent.incoming.runsCompleted).toBe(richerMeta.runsCompleted);
+    expect(noCurrent.incoming.bestFloor).toBe(5);
+    expect(noCurrent.incoming.boundSpeciesCount).toBe(richerMeta.codex.pactedSpeciesCount);
+    expect(noCurrent.incoming.clearedDifficultyCount).toBeGreaterThanOrEqual(1);
+
+    // 2. Older/smaller backup vs richer currentMeta -> flags downgrade with both snapshots
+    const downgrade = inspectMetaBackupCode(starterCodeRes.code, richerMeta, {
+      content: CONTENT_PACK,
+    });
+    expect(downgrade.ok).toBe(true);
+    if (!downgrade.ok) return;
+    expect(downgrade.isDowngradeVsCurrent).toBe(true);
+    expect(downgrade.current?.bestFloor).toBe(5);
+    expect(downgrade.incoming.bestFloor).toBe(0);
+
+    // 3. Strictly richer or identical backup vs currentMeta -> NOT a downgrade
+    const upgrade = inspectMetaBackupCode(richerCodeRes.code, starterMeta, {
+      content: CONTENT_PACK,
+    });
+    expect(upgrade.ok).toBe(true);
+    if (upgrade.ok) {
+      expect(upgrade.isDowngradeVsCurrent).toBe(false);
+    }
+    const equal = inspectMetaBackupCode(richerCodeRes.code, richerMeta, { content: CONTENT_PACK });
+    expect(equal.ok).toBe(true);
+    if (equal.ok) {
+      expect(equal.isDowngradeVsCurrent).toBe(false);
+    }
+
+    // 4. Tampered / unsupported / empty codes fail closed with exact reasons
+    const tampered = `${richerCodeRes.code.slice(0, -1)}${richerCodeRes.code.endsWith('A') ? 'B' : 'A'}`;
+    expect(inspectMetaBackupCode(tampered, richerMeta, { content: CONTENT_PACK })).toEqual({
+      ok: false,
+      reason: 'checksum_mismatch',
+    });
+    expect(inspectMetaBackupCode(`NC2${richerCodeRes.code.slice(3)}`, richerMeta)).toEqual({
+      ok: false,
+      reason: 'unsupported_version',
+    });
+    expect(inspectMetaBackupCode('   ', richerMeta)).toEqual({
+      ok: false,
+      reason: 'invalid_format',
+    });
   });
 });
 
