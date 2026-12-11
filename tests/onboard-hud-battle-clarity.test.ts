@@ -27,6 +27,7 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import {
   createRun,
+  step,
   type BattleState,
   type CreatureInstance,
   type RunState,
@@ -575,6 +576,63 @@ function makeLiveBattleRun(overrides?: {
   };
 }
 
+function walkIntoRealFirstBattle(
+  starterParty: readonly { readonly speciesId: string }[] = [
+    { speciesId: 'corrode_moss' },
+    { speciesId: 'echo_eave' },
+    { speciesId: 'ember_candle' },
+  ],
+): RunState {
+  let state = createRun(20261128, {
+    starterParty,
+    content: CONTENT_PACK,
+    maxFloors: 5,
+    relicSynergyMode: true,
+    battleRewardMode: true,
+  });
+  const dirs = [
+    { dir: 'up' as const, dx: 0, dy: -1 },
+    { dir: 'down' as const, dx: 0, dy: 1 },
+    { dir: 'left' as const, dx: -1, dy: 0 },
+    { dir: 'right' as const, dx: 1, dy: 0 },
+  ];
+  for (let steps = 0; steps < 60 && state.phase !== 'battle'; steps += 1) {
+    const { width, height, tiles, playerPos, encounters } = state.dungeon;
+    const targets = new Set(
+      encounters.filter((e) => !e.resolved).map((e) => `${e.pos.x},${e.pos.y}`),
+    );
+    const startKey = `${playerPos.x},${playerPos.y}`;
+    const visited = new Set<string>([startKey]);
+    const queue: Array<{ x: number; y: number; firstDir: 'up' | 'down' | 'left' | 'right' | null }> = [
+      { x: playerPos.x, y: playerPos.y, firstDir: null },
+    ];
+    let chosenDir: 'up' | 'down' | 'left' | 'right' | null = null;
+    while (queue.length > 0 && chosenDir === null) {
+      const cur = queue.shift()!;
+      for (const d of dirs) {
+        const nx = cur.x + d.dx;
+        const ny = cur.y + d.dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const key = `${nx},${ny}`;
+        if (visited.has(key)) continue;
+        if (tiles[ny * width + nx] === 'wall') continue;
+        visited.add(key);
+        const firstDir = cur.firstDir ?? d.dir;
+        if (targets.has(key)) {
+          chosenDir = firstDir;
+          break;
+        }
+        queue.push({ x: nx, y: ny, firstDir });
+      }
+    }
+    if (chosenDir === null) break;
+    state = step(state, { type: 'move', dir: chosenDir }, CONTENT_PACK);
+  }
+  expect(state.phase).toBe('battle');
+  expect(state.battle).not.toBeNull();
+  return state;
+}
+
 // =============================================================================
 // 1. Pact Factor Tooltip Clarity (Weakness 0% vs >0%, Same-Clan 0 vs >0)
 // =============================================================================
@@ -611,14 +669,15 @@ describe('W10-A1/A2: Pact factor tooltip & aria-label clarity for weakness and s
 
       expect(factorWeakText.textContent).toBe('▲ 虚弱 +0%');
       expect(factorWeakChip.title).toBe(
-        '目标虚弱结契加成（+0%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾技叠层（每层 +8%）可显著提高 [P] 结契成功率',
+        '目标虚弱结契加成（+0%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾遗物叠层（每层 +8%）可显著提高 [P] 结契成功率',
       );
+      expect(factorWeakChip.title).not.toContain('破盾技');
       expect(factorWeakChip.getAttribute('aria-label')).toBe(factorWeakChip.title);
       assertCleanPlayerCopy(factorWeakChip.title, 'factorWeakChip 0% title');
 
       expect(factorClanText.textContent).toBe('▲ 同族×0 +0%');
       expect(factorClanChip.title).toBe(
-        '队伍同族结契加成（+0%）：携与目标同族夜兽入阵可获得额外结契加成',
+        '队伍同族结契加成（+0%，每名存活同族 +8%）：携与目标同族夜兽入阵可获得额外结契加成',
       );
       expect(factorClanChip.getAttribute('aria-label')).toBe(factorClanChip.title);
       assertCleanPlayerCopy(factorClanChip.title, 'factorClanChip 0 title');
@@ -641,14 +700,15 @@ describe('W10-A1/A2: Pact factor tooltip & aria-label clarity for weakness and s
 
       expect(factorWeakText.textContent).toBe('▲ 虚弱 +16%');
       expect(factorWeakChip.title).toBe(
-        '目标虚弱结契加成（+16%，每层 +8%）；继续挂弱或破盾可进一步提高 [P] 结契成功率',
+        '目标虚弱结契加成（+16%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率',
       );
+      expect(factorWeakChip.title).not.toContain('继续挂弱或破盾');
       expect(factorWeakChip.getAttribute('aria-label')).toBe(factorWeakChip.title);
       assertCleanPlayerCopy(factorWeakChip.title, 'factorWeakChip >0% title');
 
       expect(factorClanText.textContent).toBe('▲ 同族×2 +16%');
       expect(factorClanChip.title).toBe(
-        '队伍同族结契加成（同族×2，+16%；携同族夜兽出征可共鸣提契）',
+        '队伍同族结契加成（同族×2，+16%，每名存活同族 +8%；携同族夜兽出征可共鸣提契）',
       );
       expect(factorClanChip.getAttribute('aria-label')).toBe(factorClanChip.title);
       assertCleanPlayerCopy(factorClanChip.title, 'factorClanChip >0 title');
@@ -674,12 +734,34 @@ describe('W10-A1/A2: Pact factor tooltip & aria-label clarity for weakness and s
 
       expect(factorWeakText.textContent).toBe('▲弱+8%');
       expect(factorWeakChip.title).toBe(
-        '目标虚弱结契加成（+8%，每层 +8%）；继续挂弱或破盾可进一步提高 [P] 结契成功率',
+        '目标虚弱结契加成（+8%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率',
       );
       expect(factorClanText.textContent).toBe('▲同×1+8%');
       expect(factorClanChip.title).toBe(
-        '队伍同族结契加成（同族×1，+8%；携同族夜兽出征可共鸣提契）',
+        '队伍同族结契加成（同族×1，+8%，每名存活同族 +8%；携同族夜兽出征可共鸣提契）',
       );
+
+      // Case 4 [5cb33364 P2-1]: malformed negative weaknessBonusPct does not falsely claim "当前未挂虚弱"
+      hud.update(
+        makeBattleVm({
+          binding: { bondConditionLabel: null, bondConditionProgress: null },
+          breakdown: {
+            basePct: 25,
+            weaknessBonusPct: -8,
+            sameClanCount: 0,
+            sameClanBonusPct: 0,
+            hostilityPenaltyPct: 0,
+            relicAffixBonusPct: 0,
+          },
+        }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(factorWeakText.textContent).toBe('▲ 虚弱 -8%');
+      expect(factorWeakChip.title).toBe(
+        '目标虚弱结契修正（-8%，每层虚弱 +8%）：战中切出挂弱夜兽或借破盾遗物叠层可提高 [P] 结契成功率',
+      );
+      expect(factorWeakChip.title).not.toContain('当前未挂虚弱');
+      assertCleanPlayerCopy(factorWeakChip.title, 'factorWeakChip negative title');
     } finally {
       hud.destroy();
     }
@@ -715,10 +797,10 @@ describe('W10-A1/A2: Pact factor tooltip & aria-label clarity for weakness and s
       );
       hud.update(vmStacked, { isPreview: false, battleHudAlpha: 1 });
       expect(factorWeakChip.title).toBe(
-        '目标虚弱结契加成（+16%，每层 +8%）；继续挂弱或破盾可进一步提高 [P] 结契成功率',
+        '目标虚弱结契加成（+16%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率',
       );
       expect(factorClanChip.title).toBe(
-        '队伍同族结契加成（同族×1，+8%；携同族夜兽出征可共鸣提契）',
+        '队伍同族结契加成（同族×1，+8%，每名存活同族 +8%；携同族夜兽出征可共鸣提契）',
       );
 
       // Open [I] skill popover on real projected activeSkills
@@ -734,6 +816,65 @@ describe('W10-A1/A2: Pact factor tooltip & aria-label clarity for weakness and s
         activeDom.counters.total,
         `Unexpected steady-frame HUD mutations: ${activeDom.counters.ops.join(', ')}`,
       ).toBe(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[5cb33364 P2-3] drives real step() battle entry and weakness skill execution into HUD factor tooltips', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onCycleTarget: vi.fn(),
+    });
+    try {
+      const battleRun = walkIntoRealFirstBattle();
+      const vmBefore = projectRunStateToViewModel(battleRun, { content: CONTENT_PACK });
+      expect(vmBefore.battle).not.toBeNull();
+      expect(vmBefore.battle!.binding).not.toBeNull();
+      expect(vmBefore.battle!.binding!.breakdown.weaknessBonusPct).toBe(0);
+
+      hud.update(vmBefore, { isPreview: false, battleHudAlpha: 1 });
+      const bindingFactors = activeDom.host.findByClass('nc-binding-factors')!;
+      const factorWeakChip = bindingFactors.children[1]!;
+      const factorClanChip = bindingFactors.children[2]!;
+      expect(factorWeakChip.title).toBe(
+        '目标虚弱结契加成（+0%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾遗物叠层（每层 +8%）可显著提高 [P] 结契成功率',
+      );
+      expect(factorClanChip.title).toContain('每名存活同族 +8%');
+
+      // Find corrode_moss's real turn-1 castable weakness-applying skill (`uni_moss_dew`) and cast it via real step()
+      const activeUnit = battleRun.party.members[battleRun.party.activeIndex]!;
+      const weakSkillIdx = activeUnit.skillIds.findIndex((skillId) => {
+        const sk = CONTENT_PACK.skills.find((s) => s.id === skillId);
+        const turn1Castable = sk?.cost?.type === 'none' || sk?.cost?.type === 'cooldown';
+        return (
+          turn1Castable &&
+          (sk?.effects?.some((ef) => ef.kind === 'apply_status' && ef.statusId === 'weakness') ?? false)
+        );
+      });
+      expect(weakSkillIdx).toBeGreaterThanOrEqual(0);
+
+      const afterWeakSkill = step(
+        battleRun,
+        { type: 'use_skill', skillIndex: weakSkillIdx, targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(afterWeakSkill.phase).toBe('battle');
+      expect(afterWeakSkill.battle!.pactFactors.weakness).toBeGreaterThanOrEqual(1);
+      const expectedWeakPct = afterWeakSkill.battle!.pactFactors.weakness * 8;
+
+      const vmAfter = projectRunStateToViewModel(afterWeakSkill, { content: CONTENT_PACK });
+      expect(vmAfter.battle).not.toBeNull();
+      expect(vmAfter.battle!.binding).not.toBeNull();
+      expect(vmAfter.battle!.binding!.breakdown.weaknessBonusPct).toBe(expectedWeakPct);
+
+      hud.update(vmAfter, { isPreview: false, battleHudAlpha: 1 });
+      expect(factorWeakChip.title).toBe(
+        `目标虚弱结契加成（+${expectedWeakPct}%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率`,
+      );
+      assertCleanPlayerCopy(factorWeakChip.title, 'real step() post-weakness factorWeakChip.title');
     } finally {
       hud.destroy();
     }
@@ -948,6 +1089,31 @@ describe('W10-B2: relicAffixBonusDetails bounded scan, prototype isolation, and 
         { isPreview: false, battleHudAlpha: 1 },
       );
       expect(factorBonusChip.title).toBe('遗物与当前主战词条净结契修正（+5%）：甲、乙 丙');
+
+      // [5cb33364 P2-2] When relicAffixBonusPct === 0 (!hasBonus), HUD must skip reading/scanning relicAffixBonusDetails completely
+      let detailsGetterReads = 0;
+      const zeroBonusBreakdown: Record<string, unknown> = {
+        basePct: 30,
+        weaknessBonusPct: 0,
+        sameClanCount: 0,
+        sameClanBonusPct: 0,
+        hostilityPenaltyPct: 0,
+        relicAffixBonusPct: 0,
+      };
+      Object.defineProperty(zeroBonusBreakdown, 'relicAffixBonusDetails', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          detailsGetterReads += 1;
+          return ['不应在零修正时被扫描'];
+        },
+      });
+      hud.update(
+        makeBattleVm({ rawBreakdown: zeroBonusBreakdown }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(factorBonusChip.hidden).toBe(true);
+      expect(detailsGetterReads).toBe(0);
     } finally {
       if (prevProto0 === undefined) {
         delete arrayProto[0];
@@ -1080,6 +1246,40 @@ describe('W10-B3: breakdown bounded integers, Symbol/NaN safety & own-property r
       expect(hostChip!.title).not.toContain('目标单体敌意 40');
       expect(hostChip!.title).not.toContain('本层敌意 30');
       expect(bonusChip!.hidden).toBe(true);
+
+      // 4. [5cb33364 P2-3] Object.create(null) breakdown works identically to a plain object without throwing
+      const nullProtoBreakdown = Object.create(null) as Record<string, unknown>;
+      nullProtoBreakdown.basePct = 28;
+      nullProtoBreakdown.weaknessBonusPct = 8;
+      nullProtoBreakdown.sameClanCount = 1;
+      nullProtoBreakdown.sameClanBonusPct = 8;
+      nullProtoBreakdown.hostilityPenaltyPct = 4;
+      nullProtoBreakdown.floorHostility = 3;
+      nullProtoBreakdown.targetHostility = 5;
+      nullProtoBreakdown.relicAffixBonusPct = 6;
+      nullProtoBreakdown.relicAffixBonusDetails = ['「无原型遗物」+6%'];
+
+      expect(() =>
+        hud.update(
+          makeBattleVm({
+            binding: {
+              bondConditionLabel: null,
+              bondConditionProgress: null,
+              effectiveHostility: 8,
+            },
+            rawBreakdown: nullProtoBreakdown,
+          }),
+          { isPreview: false, battleHudAlpha: 1 },
+        ),
+      ).not.toThrow();
+      expect(baseChip!.hidden).toBe(false);
+      expect(baseChip!.textContent).toBe('基础 28%');
+      expect(weakText.textContent).toBe('▲ 虚弱 +8%');
+      expect(clanText.textContent).toBe('▲ 同族×1 +8%');
+      expect(hostText.textContent).toBe('▼ 敌意 -4%');
+      expect(bonusChip!.hidden).toBe(false);
+      expect(bonusChip!.textContent).toBe('▲ 契修 +6%');
+      expect(bonusChip!.title).toBe('遗物与当前主战词条净结契修正（+6%）：「无原型遗物」+6%');
     } finally {
       hud.destroy();
     }
@@ -1340,6 +1540,78 @@ describe('W10-B4: syncSkillPopover and skillSlotRefs Symbol, prototype, CSS-inje
         `Unexpected steady-frame HUD mutations: ${activeDom.counters.ops.join(', ')}`,
       ).toBe(0);
     } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[5cb33364 P2-3] supports Object.create(null) skills, bounds sparse 1e7 activeSkills, and ignores object Array.prototype[0] pollution', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onAttemptPact: vi.fn(),
+    });
+    const arrayProto = Array.prototype as unknown as Record<number, unknown>;
+    const prevProto0 = Object.getOwnPropertyDescriptor(arrayProto, 0);
+    try {
+      // Pollute Array.prototype[0] with an object-typed fake back-row skill
+      Object.defineProperty(arrayProto, 0, {
+        value: {
+          id: 'proto_skill',
+          name: '原型偷渡技',
+          keyHint: 'Z',
+          skillIndex: 0,
+          castable: true,
+          rowTarget: 'back',
+          description: '不应从 Array.prototype[0] 读出',
+        },
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+
+      // Sparse 1e7 activeSkills with slot 0 as a hole and slot 1 as an Object.create(null) skill
+      const sparseSkills = new Array<SkillSlotView>(1e7);
+      const nullProtoSkill = Object.create(null) as Record<string, unknown>;
+      nullProtoSkill.id = 'null_proto_skill';
+      nullProtoSkill.name = '空原型震击';
+      nullProtoSkill.keyHint = 'K';
+      nullProtoSkill.skillIndex = 1;
+      nullProtoSkill.castable = true;
+      nullProtoSkill.rowTarget = 'front';
+      nullProtoSkill.description = '无原型链技能正常渲染。';
+      sparseSkills[1] = nullProtoSkill as unknown as SkillSlotView;
+
+      const t0 = performance.now();
+      expect(() =>
+        hud.update(
+          makeBattleVm({ activeSkills: sparseSkills }),
+          { isPreview: false, battleHudAlpha: 1 },
+        ),
+      ).not.toThrow();
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs).toBeLessThan(200);
+
+      const skillSlots = activeDom.host.findAllByClass('nc-skill-slot');
+      const btn0 = skillSlots[0]!.children[0]!;
+      const btn1 = skillSlots[1]!.children[0]!;
+
+      // Slot 0 hole must NOT inherit Array.prototype[0] ('原型偷渡技' or '·后')
+      expect(btn0.textContent).not.toContain('原型偷渡技');
+      expect(btn0.textContent).not.toContain('·后');
+      // Slot 1 null-prototype skill renders cleanly
+      expect(btn1.textContent).toBe('[K] 空原型震击');
+      expect(btn1.dataset.skillIndex).toBe('1');
+      expect(hud.cycleSkillInspect?.()).toBe(1);
+      const popTitle = activeDom.host.findByClass('nc-skill-pop-title')!;
+      const popDesc = activeDom.host.findByClass('nc-skill-pop-desc')!;
+      expect(popTitle.textContent).toBe('[K] 空原型震击');
+      expect(popDesc.textContent).toBe('无原型链技能正常渲染。');
+    } finally {
+      if (prevProto0 === undefined) {
+        delete arrayProto[0];
+      } else {
+        Object.defineProperty(arrayProto, 0, prevProto0);
+      }
       hud.destroy();
     }
   });

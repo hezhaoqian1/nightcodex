@@ -4348,8 +4348,10 @@ export function mountHud(
         : `▲ 虚弱 ${weakSigned}%`;
       const weakTip =
         weakBonus > 0
-          ? `目标虚弱结契加成（${weakSigned}%，每层 +8%）；继续挂弱或破盾可进一步提高 [P] 结契成功率`
-          : `目标虚弱结契加成（${weakSigned}%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾技叠层（每层 +8%）可显著提高 [P] 结契成功率`;
+          ? `目标虚弱结契加成（${weakSigned}%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率`
+          : weakBonus === 0
+            ? `目标虚弱结契加成（${weakSigned}%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾遗物叠层（每层 +8%）可显著提高 [P] 结契成功率`
+            : `目标虚弱结契修正（${weakSigned}%，每层虚弱 +8%）：战中切出挂弱夜兽或借破盾遗物叠层可提高 [P] 结契成功率`;
       factorWeakChip.title = weakTip;
       factorWeakChip.setAttribute('aria-label', weakTip);
     }
@@ -4363,8 +4365,8 @@ export function mountHud(
         : `▲ 同族×${sameClanCount} ${clanSigned}%`;
       const clanTip =
         sameClanCount > 0
-          ? `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%；携同族夜兽出征可共鸣提契）`
-          : `队伍同族结契加成（${clanSigned}%）：携与目标同族夜兽入阵可获得额外结契加成`;
+          ? `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%，每名存活同族 +8%；携同族夜兽出征可共鸣提契）`
+          : `队伍同族结契加成（${clanSigned}%，每名存活同族 +8%）：携与目标同族夜兽入阵可获得额外结契加成`;
       factorClanChip.title = clanTip;
       factorClanChip.setAttribute('aria-label', clanTip);
     }
@@ -4415,28 +4417,32 @@ export function mountHud(
       factorHostChip.setAttribute('aria-label', hostTip);
     }
 
-    const rawBonusDetails =
-      breakdownRec !== null ? getOwnHudProp(breakdownRec, 'relicAffixBonusDetails') : undefined;
-    const bonusDetails: string[] = [];
-    if (Array.isArray(rawBonusDetails)) {
-      const scanLimit = Math.min(rawBonusDetails.length, MAX_BONUS_DETAIL_SCAN);
-      for (let i = 0; i < scanLimit; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawBonusDetails, i)) {
-          continue;
-        }
-        const entry: unknown = rawBonusDetails[i];
-        if (typeof entry === 'string') {
-          const cleaned = sanitizeHudControlChars(entry).trim();
-          if (cleaned.length > 0) {
-            bonusDetails.push(cleaned);
+    let bonusDetails: string[] | null = null;
+    let nextFactorBonusKey = EMPTY_FACTOR_BONUS_KEY;
+    if (hasBonus) {
+      const rawBonusDetails =
+        breakdownRec !== null ? getOwnHudProp(breakdownRec, 'relicAffixBonusDetails') : undefined;
+      if (Array.isArray(rawBonusDetails)) {
+        const scanLimit = Math.min(rawBonusDetails.length, MAX_BONUS_DETAIL_SCAN);
+        for (let i = 0; i < scanLimit; i += 1) {
+          if (!Object.prototype.hasOwnProperty.call(rawBonusDetails, i)) {
+            continue;
+          }
+          const entry: unknown = rawBonusDetails[i];
+          if (typeof entry === 'string') {
+            const cleaned = sanitizeHudControlChars(entry).trim();
+            if (cleaned.length > 0) {
+              if (bonusDetails === null) {
+                bonusDetails = [];
+              }
+              bonusDetails.push(cleaned);
+            }
           }
         }
       }
+      const bonusDetailsKey = bonusDetails !== null ? bonusDetails.join(HUD_SIG_FIELD) : '';
+      nextFactorBonusKey = `${bonusPct}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}${HUD_SIG_FIELD}${bonusDetailsKey}`;
     }
-    const bonusDetailsKey = bonusDetails.join(HUD_SIG_FIELD);
-    const nextFactorBonusKey = hasBonus
-      ? `${bonusPct}${HUD_SIG_FIELD}${useCompactLabels ? 1 : 0}${HUD_SIG_FIELD}${bonusDetailsKey}`
-      : EMPTY_FACTOR_BONUS_KEY;
     if (nextFactorBonusKey !== lastFactorBonusKey) {
       lastFactorBonusKey = nextFactorBonusKey;
       if (hasBonus) {
@@ -4454,7 +4460,7 @@ export function mountHud(
             : `▼ 契修 ${bonusPct}%`;
         const signedBonusPct = `${bonusPct > 0 ? '+' : ''}${bonusPct}`;
         const bonusTip =
-          bonusDetails.length > 0
+          bonusDetails !== null && bonusDetails.length > 0
             ? `遗物与当前主战词条净结契修正（${signedBonusPct}%）：${bonusDetails.join('、')}`
             : `遗物与当前主战词条净结契修正（${signedBonusPct}%）`;
         factorBonusChip.title = bonusTip;
