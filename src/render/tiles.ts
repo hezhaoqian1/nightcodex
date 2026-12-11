@@ -4224,10 +4224,12 @@ function drawViewportVignette(
     typeof ctx.drawImage === 'function'
   ) {
     const createElement = document.createElement;
+    const backingW = Math.max(1, Math.ceil(width));
+    const backingH = Math.max(1, Math.ceil(height));
     if (
       cachedViewportVignette === null ||
-      cachedViewportVignette.width !== width ||
-      cachedViewportVignette.height !== height ||
+      cachedViewportVignette.width !== backingW ||
+      cachedViewportVignette.height !== backingH ||
       cachedViewportVignette.floor !== floor
     ) {
       const reusedPrev = cachedViewportVignette?.canvas ?? reusableVignetteCanvas;
@@ -4251,11 +4253,11 @@ function drawViewportVignette(
           let vCtx: CanvasRenderingContext2D | null = null;
           let rasterized = false;
           try {
-            if (canvas.width !== width) {
-              canvas.width = width;
+            if (canvas.width !== backingW) {
+              canvas.width = backingW;
             }
-            if (canvas.height !== height) {
-              canvas.height = height;
+            if (canvas.height !== backingH) {
+              canvas.height = backingH;
             }
             vCtx = canvas.getContext('2d');
             if (
@@ -4265,16 +4267,16 @@ function drawViewportVignette(
               typeof vCtx.fillRect === 'function'
             ) {
               if (typeof vCtx.clearRect === 'function') {
-                vCtx.clearRect(0, 0, width, height);
+                vCtx.clearRect(0, 0, backingW, backingH);
               }
-              rasterized = fillViewportVignetteGradient(vCtx, width, height, floor);
+              rasterized = fillViewportVignetteGradient(vCtx, backingW, backingH, floor);
             }
           } catch {
             rasterized = false;
           }
           if (rasterized) {
             resetTileOffscreenFailure(vignetteOffscreenFailures, createElement);
-            cachedViewportVignette = { width, height, floor, canvas };
+            cachedViewportVignette = { width: backingW, height: backingH, floor, canvas };
           } else {
             recordTileOffscreenFailure(vignetteOffscreenFailures, createElement);
             releaseCanvasBacking(canvas);
@@ -4291,8 +4293,8 @@ function drawViewportVignette(
     }
     if (
       cachedViewportVignette !== null &&
-      cachedViewportVignette.width === width &&
-      cachedViewportVignette.height === height &&
+      cachedViewportVignette.width === backingW &&
+      cachedViewportVignette.height === backingH &&
       cachedViewportVignette.floor === floor
     ) {
       try {
@@ -9590,8 +9592,8 @@ export function drawDungeonViewport(
     gridHeight > 0 &&
     totalGridCells <= MAX_CACHED_GRID_CELLS;
   const candidatePad = tileSize * 2;
-  const candidateW = width + candidatePad * 2;
-  const candidateH = height + candidatePad * 2;
+  const candidateW = Math.max(1, Math.ceil(width + candidatePad * 2));
+  const candidateH = Math.max(1, Math.ceil(height + candidatePad * 2));
   const sameDungeonRef =
     allowStaticCache &&
     cachedStaticDungeon !== null &&
