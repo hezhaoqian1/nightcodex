@@ -781,37 +781,33 @@ function drawCachedEmblem<T extends string>(
   resetEmblemGlobalDrawImageFailures(offscreenCtor);
   resetEmblemOffscreenInitFailures(offscreenCtor);
 
-  const existing = EMBLEM_BITMAP_CACHE.get(key);
-  if (existing !== undefined) {
-    EMBLEM_BITMAP_CACHE.delete(key);
-    emblemCacheBytes = Math.max(0, emblemCacheBytes - existing.byteSize);
-    releaseOffscreenCanvas(existing.canvas);
-    if (epoch !== emblemCacheEpoch) {
-      releaseOffscreenCanvas(offCanvas);
-      return;
-    }
-  }
-
   while (
+    EMBLEM_BITMAP_CACHE.has(key) ||
     EMBLEM_BITMAP_CACHE.size >= MAX_EMBLEM_CACHE_ENTRIES ||
     (EMBLEM_BITMAP_CACHE.size > 0 && emblemCacheBytes + entryBytes > MAX_EMBLEM_CACHE_BYTES)
   ) {
-    let oldestKey: string | undefined;
-    let oldestEntry: CachedEmblemEntry | undefined;
-    let oldestTick = Number.POSITIVE_INFINITY;
-    for (const [candidateKey, candidateEntry] of EMBLEM_BITMAP_CACHE) {
-      if (candidateEntry.lastUsed < oldestTick) {
-        oldestTick = candidateEntry.lastUsed;
-        oldestKey = candidateKey;
-        oldestEntry = candidateEntry;
+    const superseded = EMBLEM_BITMAP_CACHE.get(key);
+    let evictKey: string | undefined;
+    let evictEntry: CachedEmblemEntry | undefined;
+    if (superseded !== undefined) {
+      evictKey = key;
+      evictEntry = superseded;
+    } else {
+      let oldestTick = Number.POSITIVE_INFINITY;
+      for (const [candidateKey, candidateEntry] of EMBLEM_BITMAP_CACHE) {
+        if (candidateEntry.lastUsed < oldestTick) {
+          oldestTick = candidateEntry.lastUsed;
+          evictKey = candidateKey;
+          evictEntry = candidateEntry;
+        }
       }
     }
-    if (oldestKey === undefined || oldestEntry === undefined) {
+    if (evictKey === undefined || evictEntry === undefined) {
       break;
     }
-    EMBLEM_BITMAP_CACHE.delete(oldestKey);
-    emblemCacheBytes = Math.max(0, emblemCacheBytes - oldestEntry.byteSize);
-    releaseOffscreenCanvas(oldestEntry.canvas);
+    EMBLEM_BITMAP_CACHE.delete(evictKey);
+    emblemCacheBytes = Math.max(0, emblemCacheBytes - evictEntry.byteSize);
+    releaseOffscreenCanvas(evictEntry.canvas);
     if (epoch !== emblemCacheEpoch) {
       releaseOffscreenCanvas(offCanvas);
       return;

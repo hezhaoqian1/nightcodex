@@ -694,8 +694,12 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       scene.onKeyDown(makeKey('KeyK'));
       expect(scene.deferredBattleTurnAction).toEqual({ kind: 'skill', skillIndex: expectedSkill1Idx });
 
-      // At +100ms: [Tab] updates target immediately from 0 -> 1 without being deferred!
+      // At +100ms: [Tab] updates target immediately without being deferred
+      // (for echo_eave front+back: 1st [Tab] locks 0, 2nd [Tab] shifts 0 -> 1)!
       stepFrames(scene, 20, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       scene.onKeyDown(makeKey('Tab'));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.hasManualTargetSelection).toBe(true);
@@ -1437,8 +1441,11 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
 
-      // t=+40ms: explicit [Tab] switches target from foe 0 -> foe 1 inside cadence window
+      // t=+40ms: explicit [Tab] (1st locks front 0 for echo_eave, 2nd switches target 0 -> foe 1) inside cadence window
       stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       scene.onKeyDown(makeKey('Tab'));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.hasManualTargetSelection).toBe(true);
@@ -1543,8 +1550,11 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'pact' });
 
-      // t=+40ms: [Tab] switches to foe 1
+      // t=+40ms: [Tab] (1st locks front 0 for echo_eave, 2nd switches to foe 1)
       stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
       scene.onKeyDown(makeKey('Tab'));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
@@ -1568,11 +1578,16 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
     }
   });
 
-  it('[R60-1][P2] control: clicking the SAME already-targeted foe 0 inside 180ms (even when hasManualTargetSelection was false) STILL drops duplicate [J] bounce', () => {
+  it('[R60-1][P2] control: clicking the SAME already-targeted foe 0 inside 180ms (even when hasManualTargetSelection was false) STILL drops duplicate [J] bounce for non-back-snipe skills', () => {
     installGlobals();
     const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
     try {
-      enterUnlockedBattle(scene, 3);
+      // Use non-back-snipe lead (corrode_moss) so unlocked [J] already targets front foe 0
+      enterUnlockedBattle(scene, 3, [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'echo_eave' },
+        { speciesId: 'ember_candle' },
+      ]);
       expect(scene.selectedTargetIndex).toBe(0);
       expect(scene.hasManualTargetSelection).toBe(false);
 

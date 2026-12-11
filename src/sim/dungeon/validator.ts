@@ -3364,11 +3364,16 @@ export function validateDungeonFloor(
           continue;
         }
 
-        const manhattanCandidates = unresolvedNonBossIdle.filter(
-          (entry) =>
-            isPointInBounds(entry.pos, width, height) &&
-            manhattanDistance(entry.pos, pos) <= alertRadius,
-        );
+        // Mirror `alertEncountersNear`'s 1-turn blind-corner telegraph guard:
+        // when the player stands on `vault.pos` to break the seal, idle encounters
+        // at manhattan <= 1 are skipped (`md >= 2` required to actually alert).
+        const manhattanCandidates = unresolvedNonBossIdle.filter((entry) => {
+          if (!isPointInBounds(entry.pos, width, height)) {
+            return false;
+          }
+          const md = manhattanDistance(entry.pos, pos);
+          return md >= 2 && md <= alertRadius;
+        });
         let hasAlertableSentinel = false;
         if (manhattanCandidates.length > 0) {
           const maxWalkDistance = alertRadius + VAULT_ALERT_WALK_SLACK;
@@ -3390,7 +3395,7 @@ export function validateDungeonFloor(
         }
         if (!hasAlertableSentinel) {
           errors.push(
-            `Unguarded vault ${idLabel} at (${pos.x}, ${pos.y}) in vault room #${formatValue(vaultRoom.id)} has no alertable idle non-boss guard within alertRadius=${alertRadius}`,
+            `Unguarded vault ${idLabel} at (${pos.x}, ${pos.y}) in vault room #${formatValue(vaultRoom.id)} has no alertable idle non-boss guard within alertRadius=${alertRadius} (manhattan >= 2)`,
           );
         }
       }

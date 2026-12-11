@@ -51,6 +51,7 @@ interface MockCanvas2DOptions {
   initialTransform?: MockTransformMatrix | null;
   omitGetTransform?: boolean;
   throwOnGetTransform?: boolean;
+  onGetTransform?: () => void;
   throwOnSetLineDash?: boolean;
   omitCurves?: boolean;
   initialGlobalAlpha?: number;
@@ -88,6 +89,7 @@ interface MockCanvasElement {
   readonly heightHistory: number[];
   readonly ctxRecord: MockCanvas2DRecord;
   setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }): void;
+  setOnZeroWidth(cb?: () => void): void;
   getContext(type: string): CanvasRenderingContext2D | null;
 }
 
@@ -368,6 +370,9 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
 
   if (!options?.omitGetTransform) {
     rawCtx.getTransform = () => {
+      if (options?.onGetTransform !== undefined) {
+        options.onGetTransform();
+      }
       if (options?.throwOnGetTransform) {
         throw new Error('getTransform unavailable in mock');
       }
@@ -435,6 +440,7 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
     private _maxH: number;
     private throwOnZeroWidth: boolean;
     private throwOnZeroHeight: boolean;
+    private onZeroWidth?: () => void;
     public readonly widthHistory: number[];
     public readonly heightHistory: number[];
     public readonly ctxRecord: MockCanvas2DRecord;
@@ -469,6 +475,9 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
       this._width = v;
       this.widthHistory.push(v);
       if (v > this._maxW) this._maxW = v;
+      if (v === 0 && this.onZeroWidth !== undefined) {
+        this.onZeroWidth();
+      }
     }
 
     get height(): number {
@@ -490,6 +499,10 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
     setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }): void {
       this.throwOnZeroWidth = opts.width === true;
       this.throwOnZeroHeight = opts.height === true;
+    }
+
+    setOnZeroWidth(cb?: () => void): void {
+      this.onZeroWidth = cb;
     }
 
     getContext(type: string): CanvasRenderingContext2D | null {
@@ -2992,5 +3005,309 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(staleResetRec.drawImages.length).toBe(0);
     expect(staleResetRec.paintOps.length).toBeGreaterThan(0);
     expect(staleResetRec.getSaveDepth()).toBe(0);
+  });
+
+  it('[77422d47 P2-1] prevents same-epoch reentrant same-key draws inside releaseOffscreenCanvas width=0 setter (LRU eviction & same-key overwrite) from double-counting bytes or leaking canvases', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+
+    // 1) LRU eviction path: fill cache to MAX_EMBLEM_CACHE_ENTRIES (160), then trigger eviction
+    //    whose width=0 setter reentrantly draws the SAME key in the SAME epoch (NO disposeEmblemCaches()).
+    const fillRec = createMockCanvas2D();
+    for (let i = 0; i < MAX_EMBLEM_CACHE_ENTRIES; i += 1) {
+      const hex = `#${(0x200000 + i * 0x000305).toString(16).padStart(6, '0')}`;
+      drawClanEmblem(fillRec.ctx, 'corrode', 32, 32, 24, { color: hex });
+    }
+    expect(getEmblemCacheStats().size).toBe(MAX_EMBLEM_CACHE_ENTRIES);
+    const oldestCanvas = activeOffscreenStub.canvases[0]!;
+    const secondOldestCanvas = activeOffscreenStub.canvases[1]!;
+    const entryBytes = oldestCanvas.width * oldestCanvas.height * 4;
+    expect(entryBytes).toBeGreaterThan(0);
+
+    const targetColor = '#fe7733';
+    let lruReentered = false;
+    const innerLruRec = createMockCanvas2D();
+    oldestCanvas.setOnZeroWidth(() => {
+      if (!lruReentered) {
+        lruReentered = true;
+        drawClanEmblem(innerLruRec.ctx, 'corrode', 32, 32, 24, { color: targetColor });
+      }
+    });
+
+    const outerCanvasIdx = activeOffscreenStub.canvases.length;
+    const outerLruRec = createMockCanvas2D();
+    drawClanEmblem(outerLruRec.ctx, 'corrode', 32, 32, 24, { color: targetColor });
+
+    expect(lruReentered).toBe(true);
+    const outerCanvas = activeOffscreenStub.canvases[outerCanvasIdx]!;
+    const innerCanvas = activeOffscreenStub.canvases[outerCanvasIdx + 1]!;
+    expect(outerCanvas).toBeDefined();
+    expect(innerCanvas).toBeDefined();
+
+    // Evicted oldest canvas and superseded inner reentrant canvas MUST both be zeroed 0x0
+    expect(oldestCanvas.width).toBe(0);
+    expect(oldestCanvas.height).toBe(0);
+    expect(innerCanvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(innerCanvas.width).toBe(0);
+    expect(innerCanvas.height).toBe(0);
+    // Outer winning canvas and un-evicted second-oldest entry remain live
+    expect(outerCanvas.width).toBeGreaterThan(0);
+    expect(outerCanvas.height).toBeGreaterThan(0);
+    expect(secondOldestCanvas.width).toBeGreaterThan(0);
+    expect(secondOldestCanvas.height).toBeGreaterThan(0);
+
+    // Cache occupancy and byte accounting MUST exactly equal the sum of live canvases (zero double-counting)
+    const liveCanvasesAfterLru = activeOffscreenStub.canvases.filter(
+      (c) => c.width > 0 || c.height > 0,
+    );
+    const expectedLiveBytesAfterLru = liveCanvasesAfterLru.reduce(
+      (sum, c) => sum + c.width * c.height * 4,
+      0,
+    );
+    const statsAfterLru = getEmblemCacheStats();
+    expect(statsAfterLru.size).toBeLessThanOrEqual(MAX_EMBLEM_CACHE_ENTRIES);
+    expect(statsAfterLru.size).toBe(liveCanvasesAfterLru.length);
+    expect(statsAfterLru.bytes).toBe(expectedLiveBytesAfterLru);
+    expect(statsAfterLru.bytes).toBe(statsAfterLru.size * entryBytes);
+    expect(outerLruRec.drawImages.length).toBe(1);
+    expect(innerLruRec.drawImages.length).toBe(1);
+    expect(outerLruRec.getSaveDepth()).toBe(0);
+    expect(innerLruRec.getSaveDepth()).toBe(0);
+
+    // Cache hit for targetColor serves outerCanvas cleanly
+    const hitCheckRec = createMockCanvas2D();
+    drawClanEmblem(hitCheckRec.ctx, 'corrode', 32, 32, 24, { color: targetColor });
+    expect(hitCheckRec.drawImages.length).toBe(1);
+    expect(hitCheckRec.drawImages[0]!.image).toBe(outerCanvas);
+
+    // 2) Same-key overwrite path: outer drawImage reentrantly inserts inner1 for same key,
+    //    then inner1.width=0 setter reentrantly inserts inner2 for same key (still same epoch).
+    disposeEmblemCaches();
+    const overwriteStartIdx = activeOffscreenStub.canvases.length;
+    let firstReentered = false;
+    let secondReentered = false;
+    const innerRec1 = createMockCanvas2D();
+    const innerRec2 = createMockCanvas2D();
+    const outerOverwriteRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (!firstReentered) {
+          firstReentered = true;
+          const inner1Idx = activeOffscreenStub!.canvases.length;
+          drawClanEmblem(innerRec1.ctx, 'seal', 32, 32, 24);
+          const inner1Canvas = activeOffscreenStub!.canvases[inner1Idx]!;
+          inner1Canvas.setOnZeroWidth(() => {
+            if (!secondReentered) {
+              secondReentered = true;
+              drawClanEmblem(innerRec2.ctx, 'seal', 32, 32, 24);
+            }
+          });
+        }
+      },
+    });
+    drawClanEmblem(outerOverwriteRec.ctx, 'seal', 32, 32, 24);
+
+    expect(firstReentered).toBe(true);
+    expect(secondReentered).toBe(true);
+    const outerOverwriteCanvas = activeOffscreenStub.canvases[overwriteStartIdx]!;
+    const inner1Canvas = activeOffscreenStub.canvases[overwriteStartIdx + 1]!;
+    const inner2Canvas = activeOffscreenStub.canvases[overwriteStartIdx + 2]!;
+    expect(inner1Canvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(inner1Canvas.width).toBe(0);
+    expect(inner1Canvas.height).toBe(0);
+    expect(inner2Canvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(inner2Canvas.width).toBe(0);
+    expect(inner2Canvas.height).toBe(0);
+    expect(outerOverwriteCanvas.width).toBeGreaterThan(0);
+    expect(outerOverwriteCanvas.height).toBeGreaterThan(0);
+
+    const liveCanvasesAfterOverwrite = activeOffscreenStub.canvases.filter(
+      (c) => c.width > 0 || c.height > 0,
+    );
+    const expectedOverwriteBytes = liveCanvasesAfterOverwrite.reduce(
+      (sum, c) => sum + c.width * c.height * 4,
+      0,
+    );
+    const statsAfterOverwrite = getEmblemCacheStats();
+    expect(liveCanvasesAfterOverwrite.length).toBe(1);
+    expect(statsAfterOverwrite.size).toBe(1);
+    expect(statsAfterOverwrite.bytes).toBe(expectedOverwriteBytes);
+    expect(outerOverwriteRec.getSaveDepth()).toBe(0);
+
+    // Final dispose zeroes every allocated canvas with zero leaks
+    disposeEmblemCaches();
+    for (const c of activeOffscreenStub.canvases) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+  });
+
+  it('[77422d47 P2-2] guards resolveCacheScaleFactor ctx.getTransform() reentrant disposeEmblemCaches() without populating stale cache or leaking saveDepth', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const zeroStats = {
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    };
+
+    const warmRec = createMockCanvas2D();
+    drawClanEmblem(warmRec.ctx, 'corrode', 32, 32, 24);
+    const warmCanvas = activeOffscreenStub.canvases[0]!;
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let getTransformDisposed = false;
+    const canvasesBefore = activeOffscreenStub.canvases.length;
+    const getTransformRec = createMockCanvas2D({
+      onGetTransform: () => {
+        if (!getTransformDisposed) {
+          getTransformDisposed = true;
+          disposeEmblemCaches();
+        }
+      },
+    });
+    drawClanEmblem(getTransformRec.ctx, 'seal', 32, 32, 24);
+
+    expect(getTransformDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(warmCanvas.width).toBe(0);
+    expect(warmCanvas.height).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(canvasesBefore);
+    expect(getTransformRec.drawImages.length).toBe(0);
+    expect(getTransformRec.paintOps.length).toBeGreaterThan(0);
+    expect(getTransformRec.getSaveDepth()).toBe(0);
+
+    // Subsequent normal draw caches cleanly in the new epoch
+    const nextRec = createMockCanvas2D();
+    drawClanEmblem(nextRec.ctx, 'seal', 32, 32, 24);
+    expect(nextRec.drawImages.length).toBe(1);
+    expect(nextRec.getSaveDepth()).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().misses).toBe(1);
+    expect(getEmblemCacheStats().hits).toBe(0);
+  });
+
+  it('[77422d47 P2-2] guards same-key overwrite releaseOffscreenCanvas(existing.canvas) width=0 setter reentrant disposeEmblemCaches() without leaking orphan offCanvas or stats', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const zeroStats = {
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    };
+
+    // Warm a bystander entry so we confirm full disposal on reentrant disposeEmblemCaches()
+    const bystanderRec = createMockCanvas2D();
+    drawElementEmblem(bystanderRec.ctx, 'fire', 32, 32, 24);
+    const bystanderCanvas = activeOffscreenStub.canvases[0]!;
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let innerInserted = false;
+    let overwriteDisposed = false;
+    const innerRec = createMockCanvas2D();
+    const outerIdx = activeOffscreenStub.canvases.length;
+    let existingCanvas: MockCanvasElement | null = null;
+    const outerRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (!innerInserted) {
+          innerInserted = true;
+          const innerIdx = activeOffscreenStub!.canvases.length;
+          drawElementEmblem(innerRec.ctx, 'metal', 32, 32, 24);
+          existingCanvas = activeOffscreenStub!.canvases[innerIdx]!;
+          existingCanvas.setOnZeroWidth(() => {
+            if (!overwriteDisposed) {
+              overwriteDisposed = true;
+              disposeEmblemCaches();
+            }
+          });
+        }
+      },
+    });
+    drawElementEmblem(outerRec.ctx, 'metal', 32, 32, 24);
+
+    const orphanOuterCanvas = activeOffscreenStub.canvases[outerIdx]!;
+    expect(innerInserted).toBe(true);
+    expect(overwriteDisposed).toBe(true);
+    expect(existingCanvas).not.toBeNull();
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(bystanderCanvas.width).toBe(0);
+    expect(bystanderCanvas.height).toBe(0);
+    expect(existingCanvas!.width).toBe(0);
+    expect(existingCanvas!.height).toBe(0);
+    expect(orphanOuterCanvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(orphanOuterCanvas.width).toBe(0);
+    expect(orphanOuterCanvas.height).toBe(0);
+    expect(outerRec.drawImages.length).toBe(1);
+    expect(outerRec.paintOps.length).toBe(0);
+    expect(outerRec.getSaveDepth()).toBe(0);
+
+    // Subsequent normal draw caches cleanly in the new epoch
+    const nextRec = createMockCanvas2D();
+    drawElementEmblem(nextRec.ctx, 'metal', 32, 32, 24);
+    expect(nextRec.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().misses).toBe(1);
+    expect(getEmblemCacheStats().hits).toBe(0);
+  });
+
+  it('[77422d47 P2-2] guards LRU eviction releaseOffscreenCanvas(oldestEntry.canvas) width=0 setter reentrant disposeEmblemCaches() without leaking orphan offCanvas or stats', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const zeroStats = {
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    };
+
+    const fillRec = createMockCanvas2D();
+    for (let i = 0; i < MAX_EMBLEM_CACHE_ENTRIES; i += 1) {
+      const hex = `#${(0x300000 + i * 0x000307).toString(16).padStart(6, '0')}`;
+      drawClanEmblem(fillRec.ctx, 'ember', 32, 32, 24, { color: hex });
+    }
+    expect(getEmblemCacheStats().size).toBe(MAX_EMBLEM_CACHE_ENTRIES);
+    const oldestCanvas = activeOffscreenStub.canvases[0]!;
+    const secondCanvas = activeOffscreenStub.canvases[1]!;
+
+    let lruDisposed = false;
+    oldestCanvas.setOnZeroWidth(() => {
+      if (!lruDisposed) {
+        lruDisposed = true;
+        disposeEmblemCaches();
+      }
+    });
+
+    const outerIdx = activeOffscreenStub.canvases.length;
+    const evictRec = createMockCanvas2D();
+    drawClanEmblem(evictRec.ctx, 'ember', 32, 32, 24, { color: '#fe1234' });
+
+    const orphanOuterCanvas = activeOffscreenStub.canvases[outerIdx]!;
+    expect(lruDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(oldestCanvas.width).toBe(0);
+    expect(oldestCanvas.height).toBe(0);
+    expect(secondCanvas.width).toBe(0);
+    expect(secondCanvas.height).toBe(0);
+    expect(orphanOuterCanvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(orphanOuterCanvas.width).toBe(0);
+    expect(orphanOuterCanvas.height).toBe(0);
+    for (const c of activeOffscreenStub.canvases) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+    expect(evictRec.drawImages.length).toBe(1);
+    expect(evictRec.paintOps.length).toBe(0);
+    expect(evictRec.getSaveDepth()).toBe(0);
+
+    // Subsequent normal draw caches cleanly in the new epoch
+    const nextRec = createMockCanvas2D();
+    drawClanEmblem(nextRec.ctx, 'ember', 32, 32, 24, { color: '#fe1234' });
+    expect(nextRec.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().misses).toBe(1);
+    expect(getEmblemCacheStats().hits).toBe(0);
   });
 });

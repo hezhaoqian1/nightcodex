@@ -218,7 +218,7 @@ interface ImpactFlashGradientCache {
   size: number;
 }
 
-const impactFlashGradientCacheByCtx = new WeakMap<
+let impactFlashGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   ImpactFlashGradientCache
 >();
@@ -1027,7 +1027,47 @@ function writeBaseAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void 
 }
 
 const MAX_TEXT_WIDTH_CACHE = 256;
-const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+let TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+/**
+ * Evicts per-context Canvas2D VFX caches (`impactFlashGradientCacheByCtx` and `TEXT_WIDTH_CACHE`)
+ * on `contextrestored`, warmup canvas release, or scene teardown.
+ *
+ * Passing `null` or `undefined` performs a global reset across all contexts; passing a specific
+ * `CanvasRenderingContext2D` evicts only that context while preserving sibling contexts.
+ */
+export function releaseVfxContextCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    impactFlashGradientCacheByCtx = new WeakMap<
+      CanvasRenderingContext2D,
+      ImpactFlashGradientCache
+    >();
+    TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  try {
+    const gradCache = impactFlashGradientCacheByCtx.get(ctx);
+    if (gradCache !== undefined) {
+      gradCache.bySecondary.clear();
+      gradCache.size = 0;
+    }
+    impactFlashGradientCacheByCtx.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+  try {
+    const widthCache = TEXT_WIDTH_CACHE.get(ctx);
+    if (widthCache !== undefined) {
+      widthCache.clear();
+    }
+    TEXT_WIDTH_CACHE.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+}
 
 function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
