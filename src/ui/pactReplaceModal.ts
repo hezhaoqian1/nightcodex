@@ -92,25 +92,186 @@ function canCreateElementOnDoc(doc: Document | null | undefined): doc is Documen
   }
 }
 
-function isElementLike(value: unknown): value is HTMLElement {
+function isElementLike(value: unknown): value is Element {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
+  try {
+    if (typeof Element === 'function' && value instanceof Element) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm Element[Symbol.hasInstance].
   }
-  return true;
+  try {
+    if (typeof HTMLElement === 'function' && value instanceof HTMLElement) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm HTMLElement[Symbol.hasInstance].
+  }
+  try {
+    const candidate = value as {
+      readonly tagName?: unknown;
+      readonly nodeType?: unknown;
+    };
+    if (typeof candidate.tagName === 'string' && candidate.tagName.length > 0) {
+      return true;
+    }
+    if (candidate.nodeType === 1) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 function isButtonElementLike(value: unknown): value is HTMLButtonElement {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  if (typeof HTMLButtonElement !== 'undefined') {
-    return value instanceof HTMLButtonElement;
+  let tagName: string | null = null;
+  try {
+    const rawTag = (value as { readonly tagName?: unknown }).tagName;
+    if (typeof rawTag === 'string' && rawTag.length > 0) {
+      tagName = rawTag.toUpperCase();
+    }
+  } catch {
+    tagName = null;
   }
-  const tag = (value as { readonly tagName?: unknown }).tagName;
-  return typeof tag === 'string' && tag.toUpperCase() === 'BUTTON';
+  if (tagName !== null) {
+    return tagName === 'BUTTON';
+  }
+  try {
+    if (typeof HTMLButtonElement === 'function' && value instanceof HTMLButtonElement) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm HTMLButtonElement[Symbol.hasInstance].
+  }
+  return false;
+}
+
+function getParentNodeSafe(node: unknown): unknown {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return null;
+  }
+  try {
+    const parentEl = (node as { readonly parentElement?: unknown }).parentElement;
+    if (parentEl !== null && parentEl !== undefined && typeof parentEl === 'object') {
+      return parentEl;
+    }
+  } catch {
+    // Fall through to parentNode.
+  }
+  try {
+    const parent = (node as { readonly parentNode?: unknown }).parentNode;
+    if (parent !== null && parent !== undefined && typeof parent === 'object') {
+      return parent;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readDataAttrSafe(el: unknown, datasetKey: string, attrName: string): string | null {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const ds = (el as { readonly dataset?: Record<string, unknown> | null }).dataset;
+    if (ds !== null && ds !== undefined && typeof ds === 'object') {
+      const val = ds[datasetKey];
+      if (typeof val === 'string') {
+        return val;
+      }
+    }
+  } catch {
+    // Fall through to getAttribute fallback.
+  }
+  try {
+    const getAttr = (el as { readonly getAttribute?: unknown }).getAttribute;
+    if (typeof getAttr === 'function') {
+      const attrVal = (getAttr as (name: string) => unknown).call(el, attrName);
+      if (typeof attrVal === 'string') {
+        return attrVal;
+      }
+    }
+  } catch {
+    // Ignore hostile getAttribute.
+  }
+  return null;
+}
+
+function findAncestorButtonWithAttr(
+  target: unknown,
+  selector: string,
+  datasetKey: string,
+  attrName: string,
+  boundary?: unknown,
+): HTMLButtonElement | null {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return null;
+  }
+  let cur: unknown = target;
+  let hops = 0;
+  let triedClosest = false;
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (boundary !== undefined && cur === boundary) {
+      break;
+    }
+    if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
+      return cur;
+    }
+    if (!triedClosest && isElementLike(cur)) {
+      triedClosest = true;
+      try {
+        const closestFn = (cur as { readonly closest?: unknown }).closest;
+        if (typeof closestFn === 'function') {
+          const matched = (closestFn as (sel: string) => unknown).call(cur, selector);
+          if (isButtonElementLike(matched)) {
+            return matched;
+          }
+        }
+      } catch {
+        // Fall back to parent walk.
+      }
+    }
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    hops += 1;
+  }
+  return null;
+}
+
+function removeElementSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  let removed = false;
+  try {
+    if (typeof el.remove === 'function') {
+      el.remove();
+      removed = true;
+    }
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      const parent = el.parentNode;
+      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+        parent.removeChild(el);
+      }
+    } catch {
+      // Best-effort DOM removal fallback.
+    }
+  }
 }
 
 function addClassSafe(el: HTMLElement, ...tokens: readonly string[]): void {
@@ -207,22 +368,17 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
       // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
     }
   }
-  let cur: unknown = null;
-  try {
-    cur = (target as { readonly parentNode?: unknown }).parentNode ?? null;
-  } catch {
-    return false;
-  }
+  let cur: unknown = getParentNodeSafe(target);
   let depth = 0;
   while (cur !== null && cur !== undefined && depth < 64) {
     if (cur === root) {
       return true;
     }
-    try {
-      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
-    } catch {
-      return false;
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
     }
+    cur = next;
     depth += 1;
   }
   return false;
@@ -974,14 +1130,35 @@ export function mountPactReplaceModal(
   let renderedSlotCanvases: HTMLCanvasElement[] = [];
 
   function releaseRenderedCanvases(): void {
-    targetSpriteCanvas.width = 0;
-    targetSpriteCanvas.height = 0;
-    for (const canvas of renderedSlotCanvases) {
-      canvas.width = 0;
-      canvas.height = 0;
+    try {
+      targetSpriteCanvas.width = 0;
+    } catch {
+      // Best-effort canvas teardown.
     }
+    try {
+      targetSpriteCanvas.height = 0;
+    } catch {
+      // Best-effort canvas teardown.
+    }
+    const canvases = renderedSlotCanvases;
     renderedSlotCanvases = [];
-    replaceElementChildren(slotsGrid, []);
+    for (const canvas of canvases) {
+      try {
+        canvas.width = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
+      try {
+        canvas.height = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
+    }
+    try {
+      replaceElementChildren(slotsGrid, []);
+    } catch {
+      // Best-effort DOM child clearing.
+    }
   }
 
   function captureShouldRestoreFocusBeforeClose(): boolean {
@@ -1085,18 +1262,18 @@ export function mountPactReplaceModal(
   }
 
   function findSlotButtonFromTarget(target: EventTarget | null): HTMLButtonElement | null {
-    if (!isElementLike(target)) {
+    if (target === null || target === undefined || typeof target !== 'object') {
       return null;
     }
-    if (typeof target.closest === 'function') {
-      try {
-        const matched = target.closest('button[data-slot-index]');
-        if (isButtonElementLike(matched)) {
-          return matched;
-        }
-      } catch {
-        // Fall back to rendered button scan.
-      }
+    const matched = findAncestorButtonWithAttr(
+      target,
+      'button[data-slot-index]',
+      'slotIndex',
+      'data-slot-index',
+      slotsGrid,
+    );
+    if (matched !== null) {
+      return matched;
     }
     for (const entry of renderedSlotButtons) {
       if (entry.button === target || isNodeInside(entry.button, target)) {
@@ -1111,16 +1288,29 @@ export function mountPactReplaceModal(
       return;
     }
     const btn = findSlotButtonFromTarget(event.target);
-    if (!btn || btn.disabled) {
+    if (!btn) {
       return;
     }
-    const rawIdx = btn.dataset.slotIndex;
-    if (rawIdx === undefined) {
+    let isDisabled = false;
+    try {
+      isDisabled = Boolean(btn.disabled);
+    } catch {
+      isDisabled = false;
+    }
+    if (isDisabled) {
+      return;
+    }
+    const rawIdx = readDataAttrSafe(btn, 'slotIndex', 'data-slot-index');
+    if (rawIdx === null) {
       return;
     }
     const slotIdx = Number.parseInt(rawIdx, 10);
     if (Number.isInteger(slotIdx)) {
-      btn.blur?.();
+      try {
+        btn.blur?.();
+      } catch {
+        // Ignore hostile blur stub.
+      }
       confirmSlot(slotIdx);
     }
   };
@@ -2444,31 +2634,64 @@ export function mountPactReplaceModal(
       return;
     }
     const wasOpen = openState;
-    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
+    let shouldRestore = false;
+    try {
+      shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
+    } catch {
+      shouldRestore = false;
+    }
     destroyed = true;
     openState = false;
-    currentRequest = null;
-    lastRenderSignature = null;
-    effectiveRecommendedSlot = -1;
-    autoFocusedDefaultBtn = null;
-    renderedSlotButtons = [];
-    releaseRenderedCanvases();
-    slotsGrid.removeEventListener('click', onSlotsClick);
-    codexOnlyBtn.removeEventListener('click', onCodexOnlyClick);
-    cancelBtn.removeEventListener('click', onCancelClick);
-    backdrop.removeEventListener('click', onBackdropClick);
-    if (
-      typeof window !== 'undefined' &&
-      window !== null &&
-      typeof window.removeEventListener === 'function'
-    ) {
-      window.removeEventListener('keydown', onWindowKeyDown, true);
-    }
-    backdrop.remove?.();
-    if (wasOpen) {
-      restoreFocus(shouldRestore);
-    } else {
-      previouslyFocused = null;
+    try {
+      // Detach global window listener FIRST inside per-call try/catch.
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('keydown', onWindowKeyDown, true);
+        }
+      } catch {
+        // Best-effort global listener teardown.
+      }
+      try {
+        slotsGrid.removeEventListener?.('click', onSlotsClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        codexOnlyBtn.removeEventListener?.('click', onCodexOnlyClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        cancelBtn.removeEventListener?.('click', onCancelClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        backdrop.removeEventListener?.('click', onBackdropClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      currentRequest = null;
+      lastRenderSignature = null;
+      effectiveRecommendedSlot = -1;
+      autoFocusedDefaultBtn = null;
+      renderedSlotButtons = [];
+      releaseRenderedCanvases();
+      removeElementSafe(backdrop);
+    } finally {
+      try {
+        if (wasOpen) {
+          restoreFocus(shouldRestore);
+        } else {
+          previouslyFocused = null;
+        }
+      } catch {
+        previouslyFocused = null;
+      }
     }
   }
 
