@@ -465,26 +465,39 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
 }
 
 function isTargetContainedIn(parent: HTMLElement, target: EventTarget | null): boolean {
-  if (target === null || target === undefined) {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
   if (target === parent) {
     return true;
   }
-  if (
-    typeof Node !== 'undefined' &&
-    target instanceof Node &&
-    typeof parent.contains === 'function'
-  ) {
-    return parent.contains(target);
+  try {
+    if (
+      typeof Node !== 'undefined' &&
+      target instanceof Node &&
+      typeof parent.contains === 'function'
+    ) {
+      return parent.contains(target);
+    }
+  } catch {
+    // Fall back to parentNode traversal on hostile or cross-realm targets.
   }
-  let cur: unknown = (target as { parentNode?: unknown }).parentNode;
+  let cur: unknown = null;
+  try {
+    cur = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  } catch {
+    return false;
+  }
   let hops = 0;
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
     if (cur === parent) {
       return true;
     }
-    cur = (cur as { parentNode?: unknown }).parentNode;
+    try {
+      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    } catch {
+      return false;
+    }
     hops += 1;
   }
   return false;
@@ -2926,26 +2939,266 @@ export function mountHud(
     ambienceSliderRow.input,
   ];
 
+  const containerOwnerDoc: Document | null = (() => {
+    try {
+      const owner = (container as { readonly ownerDocument?: unknown }).ownerDocument;
+      return owner !== null && owner !== undefined && typeof owner === 'object'
+        ? (owner as Document)
+        : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  function getActiveElementSafe(): Element | null {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    if (liveDoc !== null) {
+      try {
+        const active = liveDoc.activeElement;
+        if (active != null) {
+          return active;
+        }
+      } catch {
+        // Fall through to container.ownerDocument fallback.
+      }
+    }
+    let liveOwnerDoc: Document | null = null;
+    try {
+      const rawOwner = (container as { readonly ownerDocument?: unknown }).ownerDocument;
+      if (rawOwner !== null && rawOwner !== undefined && typeof rawOwner === 'object') {
+        liveOwnerDoc = rawOwner as Document;
+      }
+    } catch {
+      liveOwnerDoc = null;
+    }
+    const fallbackDoc = liveOwnerDoc ?? containerOwnerDoc;
+    if (fallbackDoc !== null && fallbackDoc !== liveDoc) {
+      try {
+        return fallbackDoc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function focusSafe(el: unknown): boolean {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return false;
+    }
+    try {
+      const fn = (el as { readonly focus?: unknown }).focus;
+      if (typeof fn !== 'function') {
+        return false;
+      }
+      (fn as () => void).call(el);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function blurSafe(el: unknown): void {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return;
+    }
+    try {
+      const fn = (el as { readonly blur?: unknown }).blur;
+      if (typeof fn === 'function') {
+        (fn as () => void).call(el);
+      }
+    } catch {
+      // Ignore hostile blur() implementations.
+    }
+  }
+
   function isIndexableCollection(value: unknown): value is ArrayLike<unknown> {
     if (value === null || value === undefined || typeof value !== 'object') {
       return false;
     }
-    const candidate = value as { length?: unknown; [Symbol.iterator]?: unknown };
-    return typeof candidate.length === 'number' && typeof candidate[Symbol.iterator] === 'function';
+    try {
+      const candidate = value as { length?: unknown; [Symbol.iterator]?: unknown };
+      return (
+        typeof candidate.length === 'number' &&
+        Number.isFinite(candidate.length) &&
+        candidate.length >= 0 &&
+        typeof candidate[Symbol.iterator] === 'function'
+      );
+    } catch {
+      return false;
+    }
   }
 
-  function isNodeSelfHidden(node: unknown): boolean {
+  function safeGetCollectionLength(list: ArrayLike<unknown>): number {
+    try {
+      const len = list.length;
+      return typeof len === 'number' && Number.isFinite(len) && len > 0 ? len : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function safeGetCollectionItem(list: ArrayLike<unknown>, index: number): unknown {
+    try {
+      return list[index];
+    } catch {
+      return undefined;
+    }
+  }
+
+  function safeGetAttributeRaw(node: unknown, name: string): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (node as { readonly getAttribute?: unknown }).getAttribute;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return (fn as (attr: string) => unknown).call(node, name);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeClosest(el: unknown, selector: string): unknown {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (el as { readonly closest?: unknown }).closest;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return (fn as (sel: string) => unknown).call(el, selector) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isNonElementNode(node: unknown): boolean {
     if (node === null || node === undefined || typeof node !== 'object') {
       return true;
     }
-    const candidate = node as { hidden?: unknown; getAttribute?: unknown };
-    if (candidate.hidden === true) {
+    if (
+      (typeof document !== 'undefined' && document !== null && node === document) ||
+      (containerOwnerDoc !== null && node === containerOwnerDoc)
+    ) {
       return true;
     }
-    if (typeof candidate.getAttribute === 'function') {
-      const hiddenAttr = (candidate.getAttribute as (name: string) => unknown)('hidden');
-      if (hiddenAttr !== null && hiddenAttr !== undefined) {
+    try {
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
+    } catch {
+      return false;
+    }
+  }
+
+  function getNextParentSafe(node: unknown): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    try {
+      const parentNode = (node as { readonly parentNode?: unknown }).parentNode;
+      if (parentNode !== undefined) {
+        return parentNode;
+      }
+    } catch {
+      // Fall through to parentElement.
+    }
+    try {
+      return (node as { readonly parentElement?: unknown }).parentElement ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getComputedStyleSafe(node: unknown): CSSStyleDeclaration | null {
+    if (typeof window === 'undefined' || window === null) {
+      return null;
+    }
+    try {
+      const fn = window.getComputedStyle;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return fn.call(window, node as Element) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isCssHiddenKeyword(raw: unknown, keyword: 'none' | 'hidden'): boolean {
+    if (raw === keyword) {
+      return true;
+    }
+    if (typeof raw !== 'string' || raw.length === 0) {
+      return false;
+    }
+    return raw.trim().toLowerCase() === keyword;
+  }
+
+  function isNodeSelfHidden(node: unknown, checkComputed = true): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return true;
+    }
+    try {
+      if ((node as { readonly hidden?: unknown }).hidden === true) {
         return true;
+      }
+    } catch {
+      // Continue checking attributes/styles independently.
+    }
+    const hiddenAttr = safeGetAttributeRaw(node, 'hidden');
+    if (hiddenAttr !== null && hiddenAttr !== undefined) {
+      return true;
+    }
+    if (safeGetAttributeRaw(node, 'aria-hidden') === 'true') {
+      return true;
+    }
+    let style: { readonly display?: unknown; readonly visibility?: unknown } | null | undefined;
+    try {
+      style = (
+        node as {
+          readonly style?: { readonly display?: unknown; readonly visibility?: unknown } | null;
+        }
+      ).style;
+    } catch {
+      style = null;
+    }
+    if (style != null) {
+      try {
+        if (isCssHiddenKeyword(style.display, 'none')) {
+          return true;
+        }
+      } catch {
+        // Continue checking inline visibility independently.
+      }
+      try {
+        if (isCssHiddenKeyword(style.visibility, 'hidden')) {
+          return true;
+        }
+      } catch {
+        // Ignore hostile inline visibility getter.
+      }
+    }
+    if (checkComputed) {
+      const computed = getComputedStyleSafe(node);
+      if (computed !== null) {
+        try {
+          if (isCssHiddenKeyword(computed.display, 'none')) {
+            return true;
+          }
+        } catch {
+          // Continue checking computed visibility independently.
+        }
+        try {
+          if (isCssHiddenKeyword(computed.visibility, 'hidden')) {
+            return true;
+          }
+        } catch {
+          // Ignore hostile computed visibility getter.
+        }
       }
     }
     return false;
@@ -2960,42 +3213,67 @@ export function mountHud(
   }
   const dialogScanBranches: DialogScanBranch[] = [];
 
-  function isDialogElementHidden(el: HTMLElement): boolean {
-    if (isNodeSelfHidden(el)) {
+  function isDialogElementHidden(el: unknown, stopAt: unknown = container): boolean {
+    if (isNonElementNode(el)) {
       return true;
     }
-    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+    if (isNodeSelfHidden(el, true)) {
       return true;
     }
-    let cur: unknown = (el as { parentNode?: unknown }).parentNode;
+    if (safeClosest(el, '[hidden]') != null) {
+      return true;
+    }
+    let cur: unknown = getNextParentSafe(el);
     let hops = 0;
     while (
       cur !== null &&
       cur !== undefined &&
-      cur !== container &&
-      typeof cur === 'object' &&
-      hops < 32
+      cur !== stopAt &&
+      !isNonElementNode(cur) &&
+      hops < 64
     ) {
-      if (isNodeSelfHidden(cur)) {
+      if (isNodeSelfHidden(cur, true)) {
         return true;
       }
-      cur = (cur as { parentNode?: unknown }).parentNode;
+      cur = getNextParentSafe(cur);
       hops += 1;
     }
     return false;
   }
 
-  function hasOtherVisibleDialog(): boolean {
-    const containerChildren = (container as { children?: unknown }).children;
-    if (isIndexableCollection(containerChildren) && containerChildren.length > 0) {
+  function isExternalDialogHidden(el: unknown): boolean {
+    if (isNonElementNode(el)) {
+      return true;
+    }
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected === false) {
+        return true;
+      }
+    } catch {
+      // Ignore hostile isConnected getter.
+    }
+    return isDialogElementHidden(el, null);
+  }
+
+  function hasInContainerVisibleDialog(): boolean {
+    let containerChildren: unknown;
+    try {
+      containerChildren = (container as { readonly children?: unknown }).children;
+    } catch {
+      containerChildren = null;
+    }
+    const containerChildrenLen = isIndexableCollection(containerChildren)
+      ? safeGetCollectionLength(containerChildren)
+      : 0;
+    if (isIndexableCollection(containerChildren) && containerChildrenLen > 0) {
       let activeBranchCount = 0;
       try {
         for (
           let i = 0;
-          i < containerChildren.length && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
+          i < containerChildrenLen && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
           i += 1
         ) {
-          const child = containerChildren[i];
+          const child = safeGetCollectionItem(containerChildren, i);
           if (
             child === null ||
             child === undefined ||
@@ -3037,29 +3315,29 @@ export function mountHud(
             branch.head += 1;
             remaining -= 1;
 
-            if (!isNodeSelfHidden(node)) {
-              const candidate = node as {
-                getAttribute?: unknown;
-                children?: unknown;
-              };
-              if (
-                typeof candidate.getAttribute === 'function' &&
-                (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
-              ) {
-                return true;
-              }
-              if (
+            if (!isNodeSelfHidden(node, false)) {
+              if (safeGetAttributeRaw(node, 'role') === 'dialog') {
+                if (!isDialogElementHidden(node, container)) {
+                  return true;
+                }
+              } else if (
                 depth < MAX_OTHER_DIALOG_SCAN_DEPTH &&
                 branch.nodes.length - branch.head < remaining
               ) {
-                const branchChildren = candidate.children;
+                let branchChildren: unknown;
+                try {
+                  branchChildren = (node as { readonly children?: unknown }).children;
+                } catch {
+                  branchChildren = null;
+                }
                 if (isIndexableCollection(branchChildren)) {
+                  const branchChildrenLen = safeGetCollectionLength(branchChildren);
                   for (
                     let c = 0;
-                    c < branchChildren.length && branch.nodes.length - branch.head < remaining;
+                    c < branchChildrenLen && branch.nodes.length - branch.head < remaining;
                     c += 1
                   ) {
-                    const childNode = branchChildren[c];
+                    const childNode = safeGetCollectionItem(branchChildren, c);
                     if (
                       childNode !== null &&
                       childNode !== undefined &&
@@ -3090,15 +3368,42 @@ export function mountHud(
         }
       }
     }
-    if (typeof container.querySelectorAll !== 'function') {
+    let dialogs: unknown = null;
+    try {
+      const qsa = (container as { readonly querySelectorAll?: unknown }).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = (qsa as (sel: string) => unknown).call(container, '[role="dialog"]');
+      }
+    } catch {
+      dialogs = null;
+    }
+    if (dialogs === null || dialogs === undefined || typeof dialogs !== 'object') {
       return false;
     }
-    const dialogs = container.querySelectorAll('[role="dialog"]');
-    for (let i = 0; i < dialogs.length; i += 1) {
-      const el = dialogs[i] as HTMLElement | undefined;
-      if (el !== undefined && el !== mixerPopover && !isDialogElementHidden(el)) {
+    const dialogsLen = safeGetCollectionLength(dialogs as ArrayLike<unknown>);
+    for (let i = 0; i < dialogsLen; i += 1) {
+      const el = safeGetCollectionItem(dialogs as ArrayLike<unknown>, i);
+      if (
+        el !== null &&
+        el !== undefined &&
+        typeof el === 'object' &&
+        el !== mixerPopover &&
+        !isDialogElementHidden(el, container)
+      ) {
         return true;
       }
+    }
+    return false;
+  }
+
+  function hasOtherVisibleDialog(): boolean {
+    if (hasInContainerVisibleDialog()) {
+      return true;
+    }
+    const activeEl = getActiveElementSafe();
+    const activeDlg = safeClosest(activeEl, '[role="dialog"]');
+    if (activeDlg !== null && activeDlg !== mixerPopover && !isExternalDialogHidden(activeDlg)) {
+      return true;
     }
     return false;
   }
@@ -3124,21 +3429,21 @@ export function mountHud(
       handlers?.onUiSound?.('focus');
     }
     if (nextOpen) {
-      if (typeof masterSliderRow.input.focus === 'function') {
-        masterSliderRow.input.focus();
-      }
-    } else if (opts?.restoreFocus === true && typeof mixerToggleBtn.focus === 'function') {
-      mixerToggleBtn.focus();
-    } else if (typeof document !== 'undefined' && document.activeElement != null) {
-      const activeEl = document.activeElement;
-      const isActiveHtmlEl =
-        typeof HTMLElement === 'undefined' || activeEl instanceof HTMLElement;
-      if (
-        isActiveHtmlEl &&
-        isTargetContainedIn(mixerPopover, activeEl) &&
-        typeof (activeEl as { blur?: unknown }).blur === 'function'
-      ) {
-        (activeEl as HTMLElement).blur();
+      focusSafe(masterSliderRow.input);
+    } else if (!opts?.restoreFocus || !focusSafe(mixerToggleBtn)) {
+      const activeEl = getActiveElementSafe();
+      if (activeEl !== null) {
+        let isActiveHtmlEl = true;
+        if (typeof HTMLElement !== 'undefined') {
+          try {
+            isActiveHtmlEl = activeEl instanceof HTMLElement;
+          } catch {
+            isActiveHtmlEl = false;
+          }
+        }
+        if (isActiveHtmlEl && isTargetContainedIn(mixerPopover, activeEl)) {
+          blurSafe(activeEl);
+        }
       }
     }
   }
@@ -6535,16 +6840,12 @@ export function mountHud(
   };
 
   const onMuteClick = (): void => {
-    if (typeof muteBtn.blur === 'function') {
-      muteBtn.blur();
-    }
+    blurSafe(muteBtn);
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
-    if (typeof mixerToggleBtn.blur === 'function') {
-      mixerToggleBtn.blur();
-    }
+    blurSafe(mixerToggleBtn);
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
@@ -6553,9 +6854,7 @@ export function mountHud(
   };
 
   const onMixerCloseClick = (event?: MouseEvent): void => {
-    if (typeof mixerCloseBtn.blur === 'function') {
-      mixerCloseBtn.blur();
-    }
+    blurSafe(mixerCloseBtn);
     const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
     setMixerOpen(false, { playSound: true, restoreFocus });
   };
@@ -6898,21 +7197,33 @@ export function mountHud(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
+      const docActive = getActiveElementSafe();
       const hasHtmlElement = typeof HTMLElement !== 'undefined';
-      const activeEl =
-        typeof document !== 'undefined' &&
-        hasHtmlElement &&
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : hasHtmlElement && event.target instanceof HTMLElement
-            ? event.target
-            : typeof document !== 'undefined' &&
-                document.activeElement != null &&
-                mixerFocusables.includes(document.activeElement as HTMLElement)
-              ? (document.activeElement as HTMLElement)
-              : event.target != null && mixerFocusables.includes(event.target as HTMLElement)
-                ? (event.target as HTMLElement)
-                : null;
+      let docActiveIsHtml = false;
+      if (hasHtmlElement && docActive !== null) {
+        try {
+          docActiveIsHtml = docActive instanceof HTMLElement;
+        } catch {
+          docActiveIsHtml = false;
+        }
+      }
+      let targetIsHtml = false;
+      if (hasHtmlElement && event.target != null) {
+        try {
+          targetIsHtml = event.target instanceof HTMLElement;
+        } catch {
+          targetIsHtml = false;
+        }
+      }
+      const activeEl = docActiveIsHtml
+        ? (docActive as HTMLElement)
+        : targetIsHtml
+          ? (event.target as HTMLElement)
+          : docActive !== null && mixerFocusables.includes(docActive as HTMLElement)
+            ? (docActive as HTMLElement)
+            : event.target != null && mixerFocusables.includes(event.target as HTMLElement)
+              ? (event.target as HTMLElement)
+              : null;
       const curIdx = activeEl !== null ? mixerFocusables.indexOf(activeEl) : -1;
       const count = mixerFocusables.length;
       const nextIdx = event.shiftKey
@@ -6923,8 +7234,7 @@ export function mountHud(
           ? 0
           : curIdx + 1;
       const nextTarget = mixerFocusables[nextIdx];
-      if (nextTarget !== undefined && typeof nextTarget.focus === 'function') {
-        nextTarget.focus();
+      if (focusSafe(nextTarget)) {
         if (count > 1 || nextTarget !== activeEl) {
           handlers?.onUiSound?.('focus');
         }

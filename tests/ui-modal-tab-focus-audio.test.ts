@@ -3837,15 +3837,31 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
           'codex.close() restores focus when ownerDoc.activeElement === ownerDoc.body under throwing global document',
         ).toHaveBeenCalledTimes(1);
 
+        // R19 #4 Gap A: exercise PactReplaceModal's isDocumentRootElement branch directly at runtime
+        (globalThis as unknown as { document: unknown }).document = origGlobalDoc;
+        prevBtn.focus();
+        const samePactReq = createPactReplaceFixture(false);
+        pact.open(samePactReq);
+        prevFocusSpy.mockClear();
+
+        (globalThis as unknown as { document: unknown }).document = throwingGlobalDoc;
         (ownerDoc as unknown as { activeElement: unknown }).activeElement = ownerBody;
-        pact.open(createPactReplaceFixture(false));
+        // (1) Re-entrant pact.open(sameReq) (wasOpen === true, same signature -> pactReplaceModal.ts:2263)
+        pact.open(samePactReq);
         const pactCard = host.findByClass('nc-pact-replace-card')!;
         const pactActive = (ownerDoc as unknown as { activeElement: FakeElement | null }).activeElement;
         expect(
           pactActive !== null && pactActive !== ownerBody && pactCard.contains(pactActive),
-          'pact.open() focuses inside modal card when ownerDoc.activeElement === ownerDoc.body under throwing global document',
+          're-entrant pact.open(sameReq) focuses inside modal card when ownerDoc.activeElement === ownerDoc.body under throwing global document',
         ).toBe(true);
+
+        // (2) Reset ownerDoc.activeElement = ownerBody -> pact.close() exercises captureShouldRestoreFocusBeforeClose -> isDocumentRootElement(active, ownerDoc)
+        (ownerDoc as unknown as { activeElement: unknown }).activeElement = ownerBody;
         pact.close();
+        expect(
+          prevFocusSpy,
+          'pact.close() restores focus when ownerDoc.activeElement === ownerDoc.body under throwing global document',
+        ).toHaveBeenCalledTimes(1);
 
         // Case B: globalThis.document = {} (non-null empty stub) while ownerDoc.activeElement is inside external higher dialog (z=200)
         const extDlg = new FakeElement('div');
@@ -4033,6 +4049,65 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
       const pactTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
       expect(pactTab.propagationStopped, 'pact ignores hidden throwing-display & whitespace-static dialogs').toBe(true);
       expect(pactSound).toHaveBeenCalledWith('focus');
+
+      // R19 #4 Gap B (P2-3 flex-item fallback): staticFlexParent.style.display = 'flex' with whitespace-only
+      // computed display ('   ') wrapping flexItemStaticDlg (position: 'static', zIndex: '999', computed.position: '   ')
+      // mounted BEFORE codexBackdrop & pactBackdrop -> BOTH modals MUST honor flex-item z-index: 999 and YIELD Tab & Escape!
+      const staticFlexParent = new FakeElement('div');
+      staticFlexParent.style.display = 'flex';
+      const flexItemStaticDlg = new FakeElement('section');
+      flexItemStaticDlg.setAttribute('role', 'dialog');
+      flexItemStaticDlg.style.position = 'static';
+      flexItemStaticDlg.style.zIndex = '999';
+      staticFlexParent.appendChild(flexItemStaticDlg);
+      host.insertBefore(staticFlexParent, codexBackdrop);
+
+      const prevComputed = window.getComputedStyle;
+      window.getComputedStyle = ((el: Element) => {
+        if ((el as unknown) === staticFlexParent) {
+          return {
+            display: '   ',
+            visibility: 'visible',
+            zIndex: 'auto',
+            position: 'static',
+          } as unknown as CSSStyleDeclaration;
+        }
+        if ((el as unknown) === flexItemStaticDlg) {
+          return {
+            display: 'block',
+            visibility: 'visible',
+            zIndex: '999',
+            position: '   ',
+          } as unknown as CSSStyleDeclaration;
+        }
+        return prevComputed(el);
+      }) as typeof window.getComputedStyle;
+
+      // PactReplaceModal yields Tab & Escape to flex-item z-index: 999
+      pactSound.mockClear();
+      const pactFlexTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(pactFlexTab.defaultPrevented, 'pact yields Tab to flex-item static dialog (z=999)').toBe(false);
+      expect(pactFlexTab.propagationStopped, 'pact does not stop Tab for flex-item static dialog (z=999)').toBe(false);
+      const pactFlexEsc = dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(pactFlexEsc.defaultPrevented, 'pact yields Escape to flex-item static dialog (z=999)').toBe(false);
+      expect(pactFlexEsc.propagationStopped, 'pact does not stop Escape for flex-item static dialog (z=999)').toBe(false);
+      expect(pact.isOpen(), 'pact stays open when yielding Escape to flex-item static dialog').toBe(true);
+      expect(pactSound).not.toHaveBeenCalled();
+      pact.close();
+
+      // CodexModal yields Tab & Escape to flex-item z-index: 999
+      (doc as unknown as { activeElement: unknown }).activeElement = (doc as unknown as { body: FakeElement }).body;
+      codex.open(createCodexFixture());
+      codexSound.mockClear();
+      const codexFlexTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(codexFlexTab.defaultPrevented, 'codex yields Tab to flex-item static dialog (z=999)').toBe(false);
+      expect(codexFlexTab.propagationStopped, 'codex does not stop Tab for flex-item static dialog (z=999)').toBe(false);
+      const codexFlexEsc = dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(codexFlexEsc.defaultPrevented, 'codex yields Escape to flex-item static dialog (z=999)').toBe(false);
+      expect(codexFlexEsc.propagationStopped, 'codex does not stop Escape for flex-item static dialog (z=999)').toBe(false);
+      expect(codex.isOpen(), 'codex stays open when yielding Escape to flex-item static dialog').toBe(true);
+      expect(codexSound).not.toHaveBeenCalled();
+      codex.close();
     } finally {
       window.getComputedStyle = origGetComputedStyle;
       if (origDprDesc) {
