@@ -186,7 +186,18 @@ function isDocumentRootElement(value: unknown): boolean {
   if (typeof document === 'undefined' || value === null || value === undefined) {
     return false;
   }
-  return value === document.body || value === document.documentElement;
+  try {
+    if (value === document.body) {
+      return true;
+    }
+  } catch {
+    // Ignore restricted/throwing document.body getter and continue checking documentElement.
+  }
+  try {
+    return value === document.documentElement;
+  } catch {
+    return false;
+  }
 }
 
 function isNodeInside(root: HTMLElement, target: unknown): boolean {
@@ -920,6 +931,22 @@ export function mountPactReplaceModal(
     }
   }
 
+  function canRestorePreviousFocusBeforeClose(): boolean {
+    const target = previouslyFocused;
+    if (target === null) {
+      return false;
+    }
+    try {
+      return (
+        !isDocumentRootElement(target) &&
+        captureShouldRestoreFocusBeforeClose() &&
+        isElementVisible(target)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function restoreFocus(shouldRestore: boolean): void {
     const target = previouslyFocused;
     previouslyFocused = null;
@@ -927,9 +954,7 @@ export function mountPactReplaceModal(
       return;
     }
     try {
-      if (!isDocumentRootElement(target) && isElementVisible(target)) {
-        focusElementSafely(target);
-      }
+      focusElementSafely(target);
     } catch {
       // Ignore restricted/detached DOM focus errors.
     }
@@ -938,7 +963,7 @@ export function mountPactReplaceModal(
   function closeInternal(): void {
     let shouldRestore = false;
     try {
-      shouldRestore = !hasHigherOpenDialog(true) && captureShouldRestoreFocusBeforeClose();
+      shouldRestore = !hasHigherOpenDialog(true) && canRestorePreviousFocusBeforeClose();
     } catch {
       shouldRestore = false;
     } finally {
@@ -1200,7 +1225,7 @@ export function mountPactReplaceModal(
 
   function readStylePropSafe(
     style: unknown,
-    prop: 'display' | 'visibility' | 'zIndex',
+    prop: 'display' | 'visibility' | 'zIndex' | 'position',
   ): unknown {
     if (style === null || style === undefined || typeof style !== 'object') {
       return undefined;
@@ -1210,6 +1235,60 @@ export function mountPactReplaceModal(
     } catch {
       return undefined;
     }
+  }
+
+  function isFlexOrGridDisplay(value: unknown): boolean {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized.includes('flex') || normalized.includes('grid');
+  }
+
+  function isCssWideKeyword(value: string): boolean {
+    return (
+      value === 'inherit' ||
+      value === 'initial' ||
+      value === 'unset' ||
+      value === 'revert' ||
+      value === 'revert-layer'
+    );
+  }
+
+  function isStaticPositionIgnoringZIndex(
+    el: unknown,
+    inlineStyle: unknown,
+    computedStyle: CSSStyleDeclaration | null | undefined,
+  ): boolean {
+    const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
+    const inlinePos =
+      typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
+    let isStatic = false;
+    if (inlinePos === 'static') {
+      isStatic = true;
+    } else if (inlinePos === '' || isCssWideKeyword(inlinePos)) {
+      const resolvedComputed =
+        computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
+      const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+      const computedPos =
+        typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
+      isStatic = computedPos === 'static';
+    }
+    if (!isStatic) {
+      return false;
+    }
+    const parent = getNextParent(el);
+    if (isNonElementNode(parent)) {
+      return true;
+    }
+    const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
+    const parentInline =
+      typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
+    if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
+      return !isFlexOrGridDisplay(parentInline);
+    }
+    const parentComputed = getComputedStyleSafe(parent);
+    return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
   }
 
   function isHiddenDisplay(value: unknown): boolean {
@@ -1401,11 +1480,12 @@ export function mountPactReplaceModal(
         ) {
           return null;
         }
-        let parsedZ = parseNumericZIndex(readStylePropSafe(getInlineStyleSafe(cur), 'zIndex'));
+        const inlineStyle = getInlineStyleSafe(cur);
+        let parsedZ = parseNumericZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
         if (parsedZ === null && computed !== null) {
           parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
         }
-        if (parsedZ !== null) {
+        if (parsedZ !== null && !isStaticPositionIgnoringZIndex(cur, inlineStyle, computed)) {
           outermost = parsedZ;
         }
         cur = getNextParent(cur);
@@ -1432,14 +1512,16 @@ export function mountPactReplaceModal(
         }
         seen.add(cur);
         depth += 1;
-        let parsedZ = parseNumericZIndex(readStylePropSafe(getInlineStyleSafe(cur), 'zIndex'));
+        const inlineStyle = getInlineStyleSafe(cur);
+        let computed: CSSStyleDeclaration | null | undefined = undefined;
+        let parsedZ = parseNumericZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
         if (parsedZ === null) {
-          const computed = getComputedStyleSafe(cur);
+          computed = getComputedStyleSafe(cur);
           if (computed !== null) {
             parsedZ = parseNumericZIndex(readStylePropSafe(computed, 'zIndex'));
           }
         }
-        if (parsedZ !== null) {
+        if (parsedZ !== null && !isStaticPositionIgnoringZIndex(cur, inlineStyle, computed)) {
           outermost = parsedZ;
         }
         cur = getNextParent(cur);
@@ -2348,11 +2430,13 @@ export function mountPactReplaceModal(
     openState = true;
     const signature = buildPactRequestSignature(request);
     if (wasOpen && signature === lastRenderSignature) {
+      const active: unknown = getActiveElementSafe();
+      const needsRefocus = active === null || isDocumentRootElement(active);
+      const higherOpenOnNoop = needsRefocus && hasHigherOpenDialog(true);
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
-      const active: unknown = getActiveElementSafe();
-      if ((active === null || isDocumentRootElement(active)) && !hasHigherOpenDialog(true)) {
+      if (needsRefocus && !higherOpenOnNoop) {
         const initialBtn = resolveInitialFocusButton();
         autoFocusedDefaultBtn = initialBtn;
         focusElementSafely(initialBtn);
@@ -2375,6 +2459,8 @@ export function mountPactReplaceModal(
       activeBeforeRender !== null &&
       !isDocumentRootElement(activeBeforeRender) &&
       !isNodeInside(backdrop, activeBeforeRender);
+    const higherOpenOnRefresh =
+      wasOpen && !activeOwnedByExternal && hasHigherOpenDialog(true);
 
     lastRenderSignature = signature;
     renderSlots(request);
@@ -2388,7 +2474,7 @@ export function mountPactReplaceModal(
         autoFocusedDefaultBtn = initialBtn;
         focusElementSafely(initialBtn);
       }
-    } else if (!activeOwnedByExternal && !hasHigherOpenDialog(true)) {
+    } else if (!activeOwnedByExternal && !higherOpenOnRefresh) {
       const recommendationShiftedFromAutoDefault =
         hadFocusOnAutoDefault && effectiveRecommendedSlot !== prevRecommendedSlot;
       if (recommendationShiftedFromAutoDefault) {
@@ -2447,7 +2533,7 @@ export function mountPactReplaceModal(
     let shouldRestore = false;
     try {
       shouldRestore =
-        wasOpen && !hasHigherOpenDialog(true) && captureShouldRestoreFocusBeforeClose();
+        wasOpen && !hasHigherOpenDialog(true) && canRestorePreviousFocusBeforeClose();
     } catch {
       shouldRestore = false;
     } finally {
