@@ -2538,6 +2538,7 @@ function handleChooseAltar(
   }
 
   const safeHpCostPct = safeFiniteInt(altar.hpCostPct, 10, 40);
+  let totalDesiredLoss = 0;
   let hpSacrificed = 0;
   const sacrificedMembers = state.party.members.map((member) => {
     if (!isLivingMember(member) || !Number.isFinite(member.maxHp)) {
@@ -2545,12 +2546,13 @@ function handleChooseAltar(
     }
     const rawLoss = Math.floor((member.maxHp * safeHpCostPct) / 100);
     const desiredLoss = Math.max(1, rawLoss);
+    totalDesiredLoss += desiredLoss;
     const nextHp = Math.max(1, member.hp - desiredLoss);
     const actualLoss = Math.max(0, member.hp - nextHp);
     hpSacrificed += actualLoss;
     return actualLoss > 0 ? { ...member, hp: nextHp } : member;
   });
-  if (hpSacrificed <= 0) {
+  if (hpSacrificed <= 0 || hpSacrificed < totalDesiredLoss) {
     return withIgnored(state, nextTick, input, 'insufficient_hp');
   }
   const nextStats =
@@ -2565,10 +2567,13 @@ function handleChooseAltar(
   if (altar.kind === 'vitality_pact') {
     let totalMaxHpBonus = 0;
     let totalAtkBonus = 0;
-    const boostedMembers = sacrificedMembers.map((member) => {
+    const boostedMembers = sacrificedMembers.map((member, idx) => {
       if (!isLivingMember(member) || !Number.isFinite(member.maxHp) || !Number.isFinite(member.atk)) {
         return member;
       }
+      const preMember = state.party.members[idx];
+      const preHp =
+        preMember !== undefined && isLivingMember(preMember) ? preMember.hp : member.hp;
       const rawBonus = Math.max(
         ALTAR_VITALITY_MIN_MAX_HP_BONUS,
         Math.floor((member.maxHp * ALTAR_VITALITY_MAX_HP_PCT) / 100),
@@ -2576,7 +2581,7 @@ function handleChooseAltar(
       const nextMaxHp = Math.min(MAX_SAFE_STAT, member.maxHp + rawBonus);
       const actualMaxHpBonus = Math.max(0, nextMaxHp - member.maxHp);
       const healBack = Math.floor(actualMaxHpBonus / 2);
-      const nextHp = Math.min(nextMaxHp, member.hp + healBack);
+      const nextHp = Math.min(nextMaxHp, preHp, member.hp + healBack);
       const nextAtk = Math.min(MAX_SAFE_STAT, member.atk + ALTAR_VITALITY_ATK_BONUS);
       const actualAtkBonus = Math.max(0, nextAtk - member.atk);
       totalMaxHpBonus += actualMaxHpBonus;
@@ -5770,6 +5775,7 @@ function enterBattle(
     state.relics,
     state.relicSynergyMode,
     eliteTrialPactBonusBp,
+    bossState,
   );
   const livingEnemies = enemies.filter((e) => e.hp > 0);
   const postEnterPactBonusBp =
@@ -5801,7 +5807,7 @@ function enterBattle(
             livingEnemies[0] ?? null,
             nextParty,
             state.floorHostility,
-            isBossTargetEnemy(isBoss, enemies, livingEnemies[0] ?? null),
+            isBossTargetEnemy(isBoss, enemies, livingEnemies[0] ?? null, bossState?.bossUid, bossState != null),
             enterShieldBroken,
             livingEnemies.length,
             content,

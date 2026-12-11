@@ -2838,7 +2838,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['breaker', 'shield_break', 'shield', 'weakness', 'charge_lock', 'bond_setup', 'seal', 'metal'],
     description:
-      '冷却 2、+1 充能：重凿贯击单体，剥 16 盾打 16 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」。',
+      '冷却 2、+1 充能：重凿贯击单体，剥 16 盾打 16 金伤、自凝 7 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」（阻本回合新充能、回合末衰减）。',
   },
 
   // --- 幽鸣族 Batch 7A (echo) — 新增 6 技 ---

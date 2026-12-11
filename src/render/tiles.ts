@@ -4188,8 +4188,9 @@ function fillViewportVignetteGradient(
   try {
     if (isCloisterMist) {
       vignette.addColorStop(0, withAlpha(abyssBg, 0));
-      vignette.addColorStop(0.58, withAlpha(palette.wallFace, 0.14));
-      vignette.addColorStop(0.82, withAlpha(abyssBg, 0.36));
+      vignette.addColorStop(0.46, withAlpha(palette.accentMid, 0.12));
+      vignette.addColorStop(0.66, withAlpha(palette.accentDark, 0.22));
+      vignette.addColorStop(0.84, withAlpha(abyssBg, 0.38));
       vignette.addColorStop(1, withAlpha(abyssBg, 0.62));
     } else if (isBellGallery) {
       vignette.addColorStop(0, withAlpha(abyssBg, 0));
@@ -8727,11 +8728,7 @@ function collectRenderSteleBraziers(
       typeof item.x !== 'number' ||
       typeof item.y !== 'number' ||
       !Number.isInteger(item.x) ||
-      !Number.isInteger(item.y) ||
-      item.x < 0 ||
-      item.x >= gridWidth ||
-      item.y < 0 ||
-      item.y >= gridHeight
+      !Number.isInteger(item.y)
     ) {
       continue;
     }
@@ -8782,7 +8779,9 @@ function collectRenderSteleBraziers(
 
     let cell: DungeonRenderCell | undefined;
     if (useGridLookup) {
-      cell = gridCells[gy * gridWidth + gx];
+      if (gx >= 0 && gx < gridWidth && gy >= 0 && gy < gridHeight) {
+        cell = gridCells[gy * gridWidth + gx];
+      }
     } else if (cellLookup !== null) {
       cell = getCellFromLookup(cellLookup, gx, gy);
     } else {
@@ -8911,6 +8910,8 @@ export function drawSteleBrazierBeacon(
     p.wallTrimSubtle.length === 0 ||
     typeof p.wallTrimStrong !== 'string' ||
     p.wallTrimStrong.length === 0 ||
+    typeof p.wallRimColor !== 'string' ||
+    p.wallRimColor.length === 0 ||
     typeof p.accentMid !== 'string' ||
     p.accentMid.length === 0 ||
     typeof p.accentBright !== 'string' ||
@@ -8992,7 +8993,7 @@ export function drawSteleBrazierBeacon(
       ctx.strokeStyle = p.abyssBg;
       ctx.lineWidth = outerInkLw;
       ctx.stroke();
-      ctx.strokeStyle = p.wallTrimStrong;
+      ctx.strokeStyle = p.wallRimColor;
       ctx.lineWidth = rimLw;
       ctx.stroke();
 
@@ -9006,35 +9007,71 @@ export function drawSteleBrazierBeacon(
       ctx.lineTo(cx + r * 0.74, cy + r * 0.36);
       ctx.stroke();
 
-      // 3. Deep dark stone fire-bowl + crisp stone inner rim.
-      const bowlY = cy - r * 0.02;
-      ctx.fillStyle = p.wallShadowInk;
-      ctx.beginPath();
-      ctx.arc(cx, bowlY, r * 0.58, 0, Math.PI * 2);
-      ctx.fill();
-
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.86);
-      ctx.strokeStyle = p.wallTrimStrong;
+      // Subtle interactive plinth corner ticks (frost-jade inlay markers on stepped shoulders).
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.68);
+      ctx.strokeStyle = p.accentBright;
       ctx.lineWidth = fineLw;
       ctx.beginPath();
-      ctx.arc(cx, bowlY, r * 0.58, 0, Math.PI * 2);
+      ctx.moveTo(cx - r * 0.84, cy - r * 0.54);
+      ctx.lineTo(cx - r * 0.84, cy - r * 0.74);
+      ctx.lineTo(cx - r * 0.62, cy - r * 0.74);
+      ctx.moveTo(cx + r * 0.62, cy - r * 0.74);
+      ctx.lineTo(cx + r * 0.84, cy - r * 0.74);
+      ctx.lineTo(cx + r * 0.84, cy - r * 0.54);
+      ctx.moveTo(cx - r * 0.78, cy + r * 0.62);
+      ctx.lineTo(cx - r * 0.78, cy + r * 0.82);
+      ctx.lineTo(cx - r * 0.56, cy + r * 0.82);
+      ctx.moveTo(cx + r * 0.56, cy + r * 0.82);
+      ctx.lineTo(cx + r * 0.78, cy + r * 0.82);
+      ctx.lineTo(cx + r * 0.78, cy + r * 0.62);
       ctx.stroke();
 
-      // 4. Dormant frost-jade glint inside the bowl waiting to be ignited.
-      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.26);
-      ctx.fillStyle = p.accentMid;
+      // 3. Deep dark stone fire-bowl + crisp stone & frost-jade inner rim.
+      const bowlY = cy - r * 0.02;
+      writeSafeGlobalAlpha(ctx, effectiveAlpha);
+      ctx.fillStyle = p.wallShadowInk;
       ctx.beginPath();
-      ctx.arc(cx, bowlY, r * 0.38, 0, Math.PI * 2);
+      ctx.arc(cx, bowlY, r * 0.6, 0, Math.PI * 2);
       ctx.fill();
 
       writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.92);
+      ctx.strokeStyle = p.wallTrimStrong;
+      ctx.lineWidth = fineLw;
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, r * 0.6, 0, Math.PI * 2);
+      ctx.stroke();
+
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.74);
+      ctx.strokeStyle = p.accentBright;
+      ctx.lineWidth = fineLw;
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, r * 0.54, -Math.PI * 0.82, -Math.PI * 0.18);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, r * 0.54, Math.PI * 0.18, Math.PI * 0.82);
+      ctx.stroke();
+
+      // 4. Enlarged dormant interactive frost-jade hearth crystal + central moonlit pilot spark.
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.38);
+      ctx.fillStyle = p.accentMid;
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, r * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.96);
       ctx.fillStyle = p.accentBright;
       ctx.beginPath();
-      ctx.moveTo(cx, bowlY - r * 0.3);
-      ctx.lineTo(cx + r * 0.24, bowlY);
-      ctx.lineTo(cx, bowlY + r * 0.3);
-      ctx.lineTo(cx - r * 0.24, bowlY);
+      ctx.moveTo(cx, bowlY - r * 0.38);
+      ctx.lineTo(cx + r * 0.3, bowlY);
+      ctx.lineTo(cx, bowlY + r * 0.38);
+      ctx.lineTo(cx - r * 0.3, bowlY);
       ctx.closePath();
+      ctx.fill();
+
+      writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.92);
+      ctx.fillStyle = PALETTE.textPrimary;
+      ctx.beginPath();
+      ctx.arc(cx, bowlY, Math.max(0.7 * compactClamp, r * 0.11), 0, Math.PI * 2);
       ctx.fill();
       return;
     }
@@ -9148,20 +9185,26 @@ export function drawSteleBrazierBeacon(
         ctx.arc(cx, cy - r * 0.14, Math.max(0.75 * compactClamp, r * 0.13), 0, Math.PI * 2);
         ctx.fill();
       } else {
-        // Stale explored memory: muted static embers without flicker.
-        writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.9);
+        // Stale explored memory: static embers without flicker, lifted to clear WCAG 1.4.11 (>= 3.0:1).
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.78);
         ctx.fillStyle = p.lanternCoreMuted;
         ctx.beginPath();
-        ctx.arc(cx, cy + r * 0.16, r * 0.38, 0, Math.PI * 2);
+        ctx.arc(cx, cy + r * 0.16, r * 0.44, 0, Math.PI * 2);
         ctx.fill();
 
-        writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.72);
+        writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.98);
         ctx.fillStyle = p.lanternCorePrimary;
         ctx.beginPath();
-        ctx.moveTo(cx, cy - r * 0.12);
-        ctx.lineTo(cx + r * 0.18, cy + r * 0.14);
-        ctx.lineTo(cx, cy + r * 0.3);
-        ctx.lineTo(cx - r * 0.18, cy + r * 0.14);
+        ctx.arc(cx, cy + r * 0.16, r * 0.34, 0, Math.PI * 2);
+        ctx.fill();
+
+        writeSafeGlobalAlpha(ctx, effectiveAlpha);
+        ctx.fillStyle = p.lanternCorePrimary;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r * 0.14);
+        ctx.lineTo(cx + r * 0.2, cy + r * 0.14);
+        ctx.lineTo(cx, cy + r * 0.32);
+        ctx.lineTo(cx - r * 0.2, cy + r * 0.14);
         ctx.closePath();
         ctx.fill();
       }
@@ -9191,9 +9234,9 @@ export function drawSteleBrazierBeacon(
     ctx.lineWidth = rimLw;
     ctx.stroke();
 
-    // 3. Broken/segmented muted weathered outline (3 disjoint rim segments).
-    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.9);
-    ctx.strokeStyle = p.wallTrimSubtle;
+    // 3. Broken/segmented weathered outline (3 disjoint rim segments, WCAG 1.4.11 >= 3.0:1 in visible & explored).
+    writeSafeGlobalAlpha(ctx, effectiveAlpha);
+    ctx.strokeStyle = p.wallTrimStrong;
     ctx.lineWidth = rimLw;
     ctx.beginPath();
     ctx.moveTo(cx - r * 0.68, cy - r * 0.46);
@@ -9214,15 +9257,15 @@ export function drawSteleBrazierBeacon(
     ctx.arc(cx, ashY, r * 0.48, 0, Math.PI * 2);
     ctx.fill();
 
-    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.82);
-    ctx.strokeStyle = p.wallTrimSubtle;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.68);
+    ctx.strokeStyle = p.wallTrimStrong;
     ctx.lineWidth = fineLw;
     ctx.beginPath();
     ctx.arc(cx, ashY, r * 0.34, 0, Math.PI * 2);
     ctx.stroke();
 
-    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.72);
-    ctx.strokeStyle = p.wallCap;
+    writeSafeGlobalAlpha(ctx, effectiveAlpha * 0.78);
+    ctx.strokeStyle = p.wallTrimSubtle;
     ctx.lineWidth = fineLw * 0.85;
     ctx.beginPath();
     ctx.moveTo(cx - r * 0.18, ashY);
