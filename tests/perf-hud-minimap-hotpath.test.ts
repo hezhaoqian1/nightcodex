@@ -1570,6 +1570,117 @@ describe('HUD Minimap Boundary Safety, Conditional Legend, Resize/DPR & Redlines
     hud.destroy();
   });
 
+  it('[Audit-E4] guards renderMinimap against extreme or overflowing cols*rows dimensions without RangeError or giant Uint8Array allocations', () => {
+    activeDom = installTestDom({ innerWidth: 1280, innerHeight: 720, dpr: 1 });
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    const run = createRun(2025, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const baseVm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const minimapCanvas = activeDom.host.findByClass('nc-minimap-canvas')!;
+
+    const OriginalUint8Array = globalThis.Uint8Array;
+    const allocatedLengths: number[] = [];
+    const WrappedUint8Array = new Proxy(OriginalUint8Array, {
+      construct(target, args, newTarget) {
+        if (typeof args[0] === 'number') {
+          allocatedLengths.push(args[0]);
+        }
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    Object.defineProperty(globalThis, 'Uint8Array', {
+      value: WrappedUint8Array,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      // 1. 100_000 x 100_000 (cols*rows = 1e10) with empty cells must not throw RangeError or OOM
+      const giantEmptyVm = {
+        ...baseVm,
+        dungeon: {
+          ...baseVm.dungeon,
+          width: 100_000,
+          height: 100_000,
+          playerX: 0,
+          playerY: 0,
+          cells: [],
+        },
+      };
+      expect(() => hud.update(giantEmptyVm, { isPreview: false })).not.toThrow();
+      const spy = minimapCanvas.canvasSpy!;
+      expect(spy.fillRects.length).toBeGreaterThan(0);
+      expect(spy.nonFiniteCount()).toBe(0);
+
+      // 2. Overflowing finite product (1e200 x 1e200 -> Infinity) & Infinity width must not throw
+      spy.reset();
+      const overflowVm = {
+        ...baseVm,
+        dungeon: {
+          ...baseVm.dungeon,
+          width: 1e200,
+          height: 1e200,
+          playerX: 0,
+          playerY: 0,
+          cells: [],
+        },
+      };
+      expect(() => hud.update(overflowVm, { isPreview: false })).not.toThrow();
+      expect(spy.nonFiniteCount()).toBe(0);
+
+      spy.reset();
+      const infVm = {
+        ...baseVm,
+        dungeon: {
+          ...baseVm.dungeon,
+          width: Number.POSITIVE_INFINITY,
+          height: 10,
+          playerX: 0,
+          playerY: 0,
+          cells: [],
+        },
+      };
+      expect(() => hud.update(infVm, { isPreview: false })).not.toThrow();
+      expect(spy.nonFiniteCount()).toBe(0);
+
+      // 3. Sparse giant map with valid visible walkable/wall/marker cells still renders cleanly without giant TypedArray
+      spy.reset();
+      const sparseGiantVm = {
+        ...baseVm,
+        dungeon: {
+          ...baseVm.dungeon,
+          width: 100_000,
+          height: 100_000,
+          playerX: 50_000,
+          playerY: 50_000,
+          cells: [
+            { x: 50_000, y: 50_000, walkable: true, fog: 'visible' as const, marker: 'none' as const, hasLantern: true },
+            { x: 50_001, y: 50_000, walkable: false, fog: 'visible' as const, marker: 'none' as const, hasLantern: false },
+            { x: 50_000, y: 50_001, walkable: true, fog: 'visible' as const, marker: 'altar' as const, hasLantern: false },
+          ],
+        },
+      };
+      expect(() => hud.update(sparseGiantVm, { isPreview: false })).not.toThrow();
+      // Background fillRect + 3 terrain cells + 1 lantern tint fillRect = at least 5 fillRects
+      expect(spy.fillRects.length).toBeGreaterThanOrEqual(5);
+      expect(spy.nonFiniteCount()).toBe(0);
+
+      // Module scratch Uint8Array must NEVER exceed bounded 65536-cell cap
+      for (const len of allocatedLengths) {
+        expect(len).toBeLessThanOrEqual(65_536);
+      }
+    } finally {
+      Object.defineProperty(globalThis, 'Uint8Array', {
+        value: OriginalUint8Array,
+        configurable: true,
+        writable: true,
+      });
+      hud.destroy();
+    }
+  });
+
   it('enforces all static redlines across src/ui/hud.ts and tests/perf-hud-minimap-hotpath.test.ts', () => {
     const files = ['src/ui/hud.ts', 'tests/perf-hud-minimap-hotpath.test.ts'] as const;
     const anyWord = ['a', 'ny'].join('');

@@ -2986,27 +2986,36 @@ function getLanternGlowSprite(): HTMLCanvasElement | null {
   if (cachedLanternGlowSprite !== null) {
     return cachedLanternGlowSprite;
   }
-  const size = 128;
-  const half = size * 0.5;
-  const sprite = document.createElement('canvas');
-  sprite.width = size;
-  sprite.height = size;
-  const sCtx =
-    typeof sprite.getContext === 'function' ? (sprite.getContext('2d') ?? null) : null;
-  if (!sCtx) {
-    sprite.width = 0;
-    sprite.height = 0;
+  let sprite: HTMLCanvasElement | null = null;
+  try {
+    const created = document.createElement('canvas');
+    if (created === null || created === undefined) {
+      return null;
+    }
+    sprite = created;
+    const size = 128;
+    const half = size * 0.5;
+    sprite.width = size;
+    sprite.height = size;
+    const sCtx =
+      typeof sprite.getContext === 'function' ? (sprite.getContext('2d') ?? null) : null;
+    if (sCtx === null) {
+      safeZeroCanvas(sprite);
+      return null;
+    }
+    const grad = sCtx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0, withAlpha(PALETTE.amberBright, 1));
+    grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, 0.68));
+    grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, 0.28));
+    grad.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+    sCtx.fillStyle = grad;
+    sCtx.fillRect(0, 0, size, size);
+    cachedLanternGlowSprite = sprite;
+    return sprite;
+  } catch {
+    safeZeroCanvas(sprite);
     return null;
   }
-  const grad = sCtx.createRadialGradient(half, half, 0, half, half, half);
-  grad.addColorStop(0, withAlpha(PALETTE.amberBright, 1));
-  grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, 0.68));
-  grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, 0.28));
-  grad.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
-  sCtx.fillStyle = grad;
-  sCtx.fillRect(0, 0, size, size);
-  cachedLanternGlowSprite = sprite;
-  return sprite;
 }
 
 function drawLanternLightPool(
@@ -3134,27 +3143,36 @@ function drawViewportVignette(
       const reusedPrev = cachedViewportVignette?.canvas ?? reusableVignetteCanvas;
       cachedViewportVignette = null;
       reusableVignetteCanvas = null;
-      const canvas = reusedPrev ?? document.createElement('canvas');
-      let vCtx: CanvasRenderingContext2D | null = null;
-      try {
-        if (canvas.width !== vigW) {
-          canvas.width = vigW;
+      let canvas: HTMLCanvasElement | null = reusedPrev;
+      if (canvas === null) {
+        try {
+          canvas = document.createElement('canvas') ?? null;
+        } catch {
+          canvas = null;
         }
-        if (canvas.height !== vigH) {
-          canvas.height = vigH;
-        }
-        vCtx =
-          typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
-        if (vCtx !== null) {
-          vCtx.clearRect(0, 0, vigW, vigH);
-          fillViewportVignetteGradient(vCtx, width, height, floor);
-          cachedViewportVignette = { width, height, floor, canvas };
-        } else {
+      }
+      if (canvas !== null) {
+        let vCtx: CanvasRenderingContext2D | null = null;
+        try {
+          if (canvas.width !== vigW) {
+            canvas.width = vigW;
+          }
+          if (canvas.height !== vigH) {
+            canvas.height = vigH;
+          }
+          vCtx =
+            typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
+          if (vCtx !== null) {
+            vCtx.clearRect(0, 0, vigW, vigH);
+            fillViewportVignetteGradient(vCtx, width, height, floor);
+            cachedViewportVignette = { width, height, floor, canvas };
+          } else {
+            safeZeroCanvas(canvas);
+          }
+        } catch (err) {
           safeZeroCanvas(canvas);
+          throw err;
         }
-      } catch (err) {
-        safeZeroCanvas(canvas);
-        throw err;
       }
     }
     if (
@@ -7277,40 +7295,49 @@ export function drawDungeonViewport(
           releaseTileContextCaches(pooledBacking.canvasCtx);
         }
       }
-      staticCanvas = prevCache?.canvas ?? pooledBacking?.canvas ?? document.createElement('canvas');
-      try {
-        if (staticCanvas.width !== candidateW || staticCanvas.height !== candidateH) {
-          if (prevCache !== null && staticCanvas === prevCache.canvas) {
-            cachedStaticDungeon = null;
-          }
-          staticCanvas.width = candidateW;
-          staticCanvas.height = candidateH;
-          canvasResized = true;
+      staticCanvas = prevCache?.canvas ?? pooledBacking?.canvas ?? null;
+      if (staticCanvas === null) {
+        try {
+          staticCanvas = document.createElement('canvas') ?? null;
+        } catch {
+          staticCanvas = null;
         }
-        staticCtx = getOpaqueStaticContext2D(staticCanvas);
-      } catch (err) {
-        if (prevCache !== null && staticCanvas === prevCache.canvas) {
-          releaseTileContextCaches(prevCache.canvasCtx);
-          cachedStaticDungeon = null;
-        } else if (pooledBacking !== null && staticCanvas === pooledBacking.canvas) {
-          releaseTileContextCaches(pooledBacking.canvasCtx);
-        }
-        safeZeroCanvas(staticCanvas);
-        throw err;
       }
-      if (staticCtx !== null) {
-        pad = candidatePad;
-        bufW = candidateW;
-        bufH = candidateH;
-      } else {
-        if (prevCache !== null && staticCanvas === prevCache.canvas) {
-          releaseTileContextCaches(prevCache.canvasCtx);
-          cachedStaticDungeon = null;
-        } else if (pooledBacking !== null && staticCanvas === pooledBacking.canvas) {
-          releaseTileContextCaches(pooledBacking.canvasCtx);
+      if (staticCanvas !== null) {
+        try {
+          if (staticCanvas.width !== candidateW || staticCanvas.height !== candidateH) {
+            if (prevCache !== null && staticCanvas === prevCache.canvas) {
+              cachedStaticDungeon = null;
+            }
+            staticCanvas.width = candidateW;
+            staticCanvas.height = candidateH;
+            canvasResized = true;
+          }
+          staticCtx = getOpaqueStaticContext2D(staticCanvas);
+        } catch (err) {
+          if (prevCache !== null && staticCanvas === prevCache.canvas) {
+            releaseTileContextCaches(prevCache.canvasCtx);
+            cachedStaticDungeon = null;
+          } else if (pooledBacking !== null && staticCanvas === pooledBacking.canvas) {
+            releaseTileContextCaches(pooledBacking.canvasCtx);
+          }
+          safeZeroCanvas(staticCanvas);
+          throw err;
         }
-        safeZeroCanvas(staticCanvas);
-        staticCanvas = null;
+        if (staticCtx !== null) {
+          pad = candidatePad;
+          bufW = candidateW;
+          bufH = candidateH;
+        } else {
+          if (prevCache !== null && staticCanvas === prevCache.canvas) {
+            releaseTileContextCaches(prevCache.canvasCtx);
+            cachedStaticDungeon = null;
+          } else if (pooledBacking !== null && staticCanvas === pooledBacking.canvas) {
+            releaseTileContextCaches(pooledBacking.canvasCtx);
+          }
+          safeZeroCanvas(staticCanvas);
+          staticCanvas = null;
+        }
       }
     }
     const hasOffscreen = staticCanvas !== null && staticCtx !== null;

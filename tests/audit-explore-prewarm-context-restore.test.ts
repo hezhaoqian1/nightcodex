@@ -580,6 +580,19 @@ interface ExploreSceneAuditAccess {
   ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null;
   ensureBattleSurfacePrewarm(): boolean;
   ensureGpuWarmupCanvasAndContext(): CanvasRenderingContext2D | null;
+  prewarmSingleRailSprite(spec: {
+    readonly speciesId: string;
+    readonly clan: 'shadow' | 'bone' | 'lamp' | 'tide' | 'frost' | 'ember' | 'wood';
+    readonly element: 'water' | 'fire' | 'wood' | 'metal' | 'earth';
+    readonly facing?: 'left' | 'right';
+    readonly isBoss?: boolean;
+  }): void;
+  drawFixedTurnOrderRail(
+    ctx: CanvasRenderingContext2D,
+    battle: NonNullable<UiViewModel['battle']>,
+    primaryFoe: NonNullable<UiViewModel['battle']>['foes'][number] | null,
+    isWarmup?: boolean,
+  ): void;
   renderSettlementStage(ctx: CanvasRenderingContext2D, vm: UiViewModel, width: number, height: number): void;
   flushPendingPrewarmForBattle(state: RunState): void;
   bakeBattleBackdropCanvas(width: number, height: number): void;
@@ -1644,6 +1657,163 @@ describe('A126 P2 Closures: newly-created warmCanvas throw zeroing & throwing-pr
           writable: true,
         });
       }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-E2] guards prewarmSingleRailSprite & drawFixedTurnOrderRail against document===null, null/throwing badge canvas, and throwing cache eviction proxies', () => {
+    activeDom = installAuditDom({ search: '?seed=7203' });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene();
+    const access = scene as unknown as ExploreSceneAuditAccess;
+    scene.create();
+
+    try {
+      const sampleSpec = {
+        speciesId: 'echo_eave',
+        clan: 'lamp' as const,
+        element: 'water' as const,
+        facing: 'right' as const,
+      };
+      const sampleBattle: NonNullable<UiViewModel['battle']> = {
+        turn: 1,
+        isBoss: false,
+        allies: [],
+        foes: [],
+        turnOrder: [
+          {
+            instanceId: 'ally-1',
+            speciesId: 'echo_eave',
+            name: '檐下影',
+            side: 'ally',
+            clan: 'lamp',
+            element: 'water',
+            isCurrent: true,
+            spd: 14,
+          },
+          {
+            instanceId: 'foe-1',
+            speciesId: 'cinder_moth',
+            name: '烬蛾',
+            side: 'foe',
+            clan: 'ember',
+            element: 'fire',
+            isCurrent: false,
+            spd: 11,
+          },
+        ],
+        captureHint: '',
+        log: [],
+        activeActorId: 'ally-1',
+        selectedTargetId: 'foe-1',
+        skills: [],
+        canCapture: false,
+        captureChance: 0,
+        canSwitch: false,
+        canFlee: true,
+        fleeChance: 0.65,
+        phaseLabel: '我方回合',
+      } as unknown as NonNullable<UiViewModel['battle']>;
+
+      // 1. document === null must not throw in prewarmSingleRailSprite or drawFixedTurnOrderRail
+      access.railSpriteCache.clear();
+      const prevDoc = globalThis.document;
+      Object.defineProperty(globalThis, 'document', {
+        value: null,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(() => access.prewarmSingleRailSprite(sampleSpec)).not.toThrow();
+        stageSpy.resetCounters();
+        expect(() => access.drawFixedTurnOrderRail(stageSpy.ctx, sampleBattle, null)).not.toThrow();
+        expect(access.railSpriteCache.size).toBe(0);
+        expect(stageSpy.drawImageCalls).toBe(0);
+      } finally {
+        Object.defineProperty(globalThis, 'document', {
+          value: prevDoc,
+          configurable: true,
+          writable: true,
+        });
+      }
+
+      // 2. Throwing getContext('2d') on badge canvas -> zeroed, not cached, direct fallback in rail
+      const doc = globalThis.document as unknown as {
+        createElement: (tag: string) => FakeElement | null;
+      };
+      const origCreateElement = doc.createElement;
+      const failedCanvases: FakeElement[] = [];
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas' && el !== null) {
+          failedCanvases.push(el);
+          el.getContext = () => {
+            throw new Error('simulated rail badge getContext failure');
+          };
+        }
+        return el;
+      };
+      expect(() => access.prewarmSingleRailSprite(sampleSpec)).not.toThrow();
+      stageSpy.resetCounters();
+      expect(() => access.drawFixedTurnOrderRail(stageSpy.ctx, sampleBattle, null)).not.toThrow();
+      doc.createElement = origCreateElement;
+      expect(failedCanvases.length).toBeGreaterThanOrEqual(2);
+      for (const c of failedCanvases) {
+        expect(c.width).toBe(0);
+        expect(c.height).toBe(0);
+      }
+      expect(access.railSpriteCache.size).toBe(0);
+      expect(stageSpy.drawImageCalls).toBe(0);
+
+      // 3. createElement returning null -> no TypeError in either prewarm or rail draw
+      doc.createElement = () => null;
+      expect(() => access.prewarmSingleRailSprite(sampleSpec)).not.toThrow();
+      expect(() => access.drawFixedTurnOrderRail(stageSpy.ctx, sampleBattle, null)).not.toThrow();
+      doc.createElement = origCreateElement;
+
+      // 4. Null context + throwing width=0/height=0 proxy -> absorbed cleanly
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas' && el !== null) {
+          el.forceNullContext = true;
+          el.throwOnZeroWidth = true;
+          el.throwOnZeroHeight = true;
+        }
+        return el;
+      };
+      expect(() => access.prewarmSingleRailSprite(sampleSpec)).not.toThrow();
+      expect(() => access.drawFixedTurnOrderRail(stageSpy.ctx, sampleBattle, null)).not.toThrow();
+      doc.createElement = origCreateElement;
+
+      // 5. Eviction at railSpriteCache.size >= 32 when an existing canvas throws on width=0 ->
+      //    still zeroes remaining entries, clears cache, and caches/draws the new slot
+      access.railSpriteCache.clear();
+      const healthyOld: FakeElement[] = [];
+      for (let i = 0; i < 32; i += 1) {
+        const c = new FakeElement('canvas');
+        c.width = 28;
+        c.height = 28;
+        if (i === 0) {
+          c.throwOnZeroWidth = true;
+          c.throwOnZeroHeight = true;
+        } else {
+          healthyOld.push(c);
+        }
+        access.railSpriteCache.set(`stale-${i}|lamp|water|left`, c);
+      }
+      stageSpy.resetCounters();
+      expect(() => access.drawFixedTurnOrderRail(stageSpy.ctx, sampleBattle, null)).not.toThrow();
+      for (const c of healthyOld) {
+        expect(c.width).toBe(0);
+        expect(c.height).toBe(0);
+      }
+      expect(access.railSpriteCache.has('stale-0|lamp|water|left')).toBe(false);
+      expect(access.railSpriteCache.size).toBe(2);
+      expect(stageSpy.drawImageCalls).toBe(2);
     } finally {
       scene.dispose();
     }

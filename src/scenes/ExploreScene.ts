@@ -7554,6 +7554,7 @@ export class ExploreScene extends Phaser.Scene {
   private prewarmSingleRailSprite(spec: CreatureRenderSpec): void {
     if (
       typeof document === 'undefined' ||
+      document === null ||
       typeof document.createElement !== 'function' ||
       !(this.railSpriteCache instanceof Map)
     ) {
@@ -7564,21 +7565,29 @@ export class ExploreScene extends Phaser.Scene {
     if (this.railSpriteCache.has(railKey) || this.railSpriteCache.size >= 32) {
       return;
     }
-    const badgeCanvas = document.createElement('canvas');
-    badgeCanvas.width = 28;
-    badgeCanvas.height = 28;
-    const badgeCtx =
-      typeof badgeCanvas.getContext === 'function' ? (badgeCanvas.getContext('2d') ?? null) : null;
-    if (badgeCtx !== null) {
-      try {
-        drawCreature(badgeCtx, spec, 14, 14, 22, 0);
-      } finally {
-        releaseCreatureContextCache(badgeCtx);
+    let badgeCanvas: HTMLCanvasElement | null = null;
+    try {
+      const created = document.createElement('canvas');
+      if (created === null || created === undefined) {
+        return;
       }
-      this.railSpriteCache.set(railKey, badgeCanvas);
-    } else {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+      badgeCanvas = created;
+      badgeCanvas.width = 28;
+      badgeCanvas.height = 28;
+      const badgeCtx =
+        typeof badgeCanvas.getContext === 'function' ? (badgeCanvas.getContext('2d') ?? null) : null;
+      if (badgeCtx !== null) {
+        try {
+          drawCreature(badgeCtx, spec, 14, 14, 22, 0);
+        } finally {
+          releaseCreatureContextCache(badgeCtx);
+        }
+        this.railSpriteCache.set(railKey, badgeCanvas);
+      } else {
+        safeZeroCanvas(badgeCanvas);
+      }
+    } catch {
+      safeZeroCanvas(badgeCanvas);
     }
   }
 
@@ -10356,8 +10365,7 @@ export class ExploreScene extends Phaser.Scene {
     this.encounterGlides?.clear();
     if (this.railSpriteCache != null) {
       for (const badgeCanvas of this.railSpriteCache.values()) {
-        badgeCanvas.width = 0;
-        badgeCanvas.height = 0;
+        safeZeroCanvas(badgeCanvas);
       }
       this.railSpriteCache.clear();
     }
@@ -12296,8 +12304,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropKey = '';
       this.pendingBattleBackdropPrebake = false;
       for (const badgeCanvas of this.railSpriteCache.values()) {
-        badgeCanvas.width = 0;
-        badgeCanvas.height = 0;
+        safeZeroCanvas(badgeCanvas);
       }
       this.railSpriteCache.clear();
       this.releaseSettlementBackdropCanvas();
@@ -20392,44 +20399,54 @@ export class ExploreScene extends Phaser.Scene {
         if (
           railBadge === undefined &&
           typeof document !== 'undefined' &&
+          document !== null &&
           typeof document.createElement === 'function'
         ) {
           if (this.railSpriteCache.size >= 32) {
             for (const oldCanvas of this.railSpriteCache.values()) {
-              oldCanvas.width = 0;
-              oldCanvas.height = 0;
+              safeZeroCanvas(oldCanvas);
             }
             this.railSpriteCache.clear();
           }
-          const badgeCanvas = document.createElement('canvas');
-          badgeCanvas.width = 28;
-          badgeCanvas.height = 28;
-          const badgeCtx =
-            typeof badgeCanvas.getContext === 'function' ? (badgeCanvas.getContext('2d') ?? null) : null;
-          if (badgeCtx !== null) {
-            try {
-              drawCreatureScratch(
-                badgeCtx,
-                slot.speciesId,
-                slot.clan,
-                slot.element,
-                undefined,
-                false,
-                railFacing,
-                0,
-                14,
-                14,
-                22,
-                0,
-              );
-            } finally {
-              releaseCreatureContextCache(badgeCtx);
+          let badgeCanvas: HTMLCanvasElement | null = null;
+          try {
+            const created = document.createElement('canvas');
+            if (created !== null && created !== undefined) {
+              badgeCanvas = created;
+              badgeCanvas.width = 28;
+              badgeCanvas.height = 28;
+              const badgeCtx =
+                typeof badgeCanvas.getContext === 'function'
+                  ? (badgeCanvas.getContext('2d') ?? null)
+                  : null;
+              if (badgeCtx !== null) {
+                try {
+                  drawCreatureScratch(
+                    badgeCtx,
+                    slot.speciesId,
+                    slot.clan,
+                    slot.element,
+                    undefined,
+                    false,
+                    railFacing,
+                    0,
+                    14,
+                    14,
+                    22,
+                    0,
+                  );
+                } finally {
+                  releaseCreatureContextCache(badgeCtx);
+                }
+                this.railSpriteCache.set(railKey, badgeCanvas);
+                railBadge = badgeCanvas;
+              } else {
+                safeZeroCanvas(badgeCanvas);
+              }
             }
-            this.railSpriteCache.set(railKey, badgeCanvas);
-            railBadge = badgeCanvas;
-          } else {
-            badgeCanvas.width = 0;
-            badgeCanvas.height = 0;
+          } catch {
+            safeZeroCanvas(badgeCanvas);
+            railBadge = undefined;
           }
         }
       }

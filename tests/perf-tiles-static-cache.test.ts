@@ -1263,6 +1263,37 @@ describe('[Tiles Static Cache] incremental patch throw cleanup & pooled backing 
     disposeTileCaches();
   });
 
+  it('[Audit-E3] falls back to inline viewport vignette when document.createElement returns null or throws without breaking [B1] rethrow semantics', () => {
+    activeDom = installSpyDom(false);
+    const doc = globalThis.document as unknown as {
+      createElement: (tag: string) => FakeCanvas | null;
+    };
+    const origCreate = doc.createElement;
+    const view = buildExplorationCorridorView(1, 10, 14);
+
+    // 1. createElement returning null -> must not throw TypeError, falls back to inline vignette gradient on stage ctx
+    doc.createElement = () => null;
+    const stage1 = createSpyCtx(false);
+    expect(() =>
+      drawDungeonViewport(stage1.ctx, view, VIEWPORT.width, VIEWPORT.height, 0),
+    ).not.toThrow();
+    expect(stage1.counts.radialGrad).toBeGreaterThan(0);
+
+    // 2. createElement throwing on vignette allocation -> must fall back cleanly to inline vignette gradient
+    disposeTileCaches();
+    doc.createElement = () => {
+      throw new Error('simulated createElement failure');
+    };
+    const stage2 = createSpyCtx(false);
+    expect(() =>
+      drawDungeonViewport(stage2.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.1),
+    ).not.toThrow();
+    expect(stage2.counts.radialGrad).toBeGreaterThan(0);
+
+    doc.createElement = origCreate;
+    disposeTileCaches();
+  });
+
   it('[B2] rounds backing canvas dimensions with Math.ceil so non-integer viewport sizes never trigger per-step canvas reallocation under DOM uint32 truncation', () => {
     activeDom = installSpyDom(false);
     const doc = globalThis.document as unknown as {

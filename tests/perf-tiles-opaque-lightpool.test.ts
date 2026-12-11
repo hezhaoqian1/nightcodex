@@ -194,6 +194,7 @@ function createSpyCtx(opts?: {
       return { addColorStop() {} } as unknown as CanvasGradient;
     },
     createRadialGradient() {
+      ops.push({ op: 'radialGrad', compositeOp: globalCompositeOperation, alpha: globalAlpha });
       return { addColorStop() {} } as unknown as CanvasGradient;
     },
   } as unknown as CanvasRenderingContext2D;
@@ -708,5 +709,120 @@ describe('drawLanternLightPool sprite fast path: zero inner save/restore & excep
     } finally {
       setSpy.mockRestore();
     }
+  });
+
+  it('[Audit-E1] falls back to inline radial gradient with zero leaked 128x128 canvases when getLanternGlowSprite hits null/throwing DOM or restricted zeroing proxies', () => {
+    activeDom = installSpyDom('normal');
+    const doc = globalThis.document as unknown as { createElement: (tag: string) => FakeCanvas | null };
+    const origCreateElement = doc.createElement;
+
+    // 1. Throwing getContext('2d') on glow sprite -> fallback inline radial gradient, failed 128x128 sprite zeroed
+    let injectedSprite: FakeCanvas | null = null;
+    doc.createElement = (tag: string) => {
+      const c = origCreateElement(tag);
+      if (tag === 'canvas' && c !== null && injectedSprite === null) {
+        injectedSprite = c;
+        c.opaqueResultMode = 'throw';
+      }
+      return c;
+    };
+    const tileCtx1 = createSpyCtx();
+    expect(() =>
+      drawDungeonTile(
+        tileCtx1.ctx,
+        { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+        0,
+        0,
+        48,
+        0.25,
+      ),
+    ).not.toThrow();
+    doc.createElement = origCreateElement;
+    expect(injectedSprite).not.toBeNull();
+    expect(injectedSprite!.width).toBe(0);
+    expect(injectedSprite!.height).toBe(0);
+    expect(tileCtx1.ops.some((o) => o.op === 'drawImage')).toBe(false);
+    expect(tileCtx1.ops.some((o) => o.op === 'radialGrad')).toBe(true);
+    expect(tileCtx1.getSaveDepth()).toBe(0);
+
+    // 2. Throwing createRadialGradient during glow sprite bake -> zeroed, NOT cached, inline fallback used
+    disposeTileCaches();
+    let failedBakeSprite: FakeCanvas | null = null;
+    doc.createElement = (tag: string) => {
+      const c = origCreateElement(tag);
+      if (tag === 'canvas' && c !== null && failedBakeSprite === null) {
+        failedBakeSprite = c;
+        c.ctxHandle.ctx.createRadialGradient = (() => {
+          throw new Error('simulated glow sprite radialGradient failure');
+        }) as CanvasRenderingContext2D['createRadialGradient'];
+      }
+      return c;
+    };
+    const tileCtx2 = createSpyCtx();
+    expect(() =>
+      drawDungeonTile(
+        tileCtx2.ctx,
+        { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+        0,
+        0,
+        48,
+        0.5,
+      ),
+    ).not.toThrow();
+    doc.createElement = origCreateElement;
+    expect(failedBakeSprite).not.toBeNull();
+    expect(failedBakeSprite!.width).toBe(0);
+    expect(failedBakeSprite!.height).toBe(0);
+    expect(tileCtx2.ops.some((o) => o.op === 'drawImage')).toBe(false);
+    expect(tileCtx2.ops.some((o) => o.op === 'radialGrad')).toBe(true);
+
+    // 3. document.createElement returning null -> clean inline fallback (no TypeError)
+    disposeTileCaches();
+    doc.createElement = () => null;
+    const tileCtx3 = createSpyCtx();
+    expect(() =>
+      drawDungeonTile(
+        tileCtx3.ctx,
+        { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+        0,
+        0,
+        48,
+        0.75,
+      ),
+    ).not.toThrow();
+    doc.createElement = origCreateElement;
+    expect(tileCtx3.ops.some((o) => o.op === 'radialGrad')).toBe(true);
+
+    // 4. Null 2D context + throwing width=0 setter on restricted canvas proxy -> absorbed cleanly
+    disposeTileCaches();
+    doc.createElement = (tag: string) => {
+      const c = origCreateElement(tag);
+      if (tag === 'canvas' && c !== null) {
+        c.opaqueResultMode = 'always-null';
+        let w = 0;
+        Object.defineProperty(c, 'width', {
+          configurable: true,
+          get: () => w,
+          set: (v: number) => {
+            if (v === 0) throw new Error('restricted proxy width=0 failure');
+            w = v;
+          },
+        });
+      }
+      return c;
+    };
+    const tileCtx4 = createSpyCtx();
+    expect(() =>
+      drawDungeonTile(
+        tileCtx4.ctx,
+        { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+        0,
+        0,
+        48,
+        1.0,
+      ),
+    ).not.toThrow();
+    doc.createElement = origCreateElement;
+    expect(tileCtx4.ops.some((o) => o.op === 'radialGrad')).toBe(true);
   });
 });

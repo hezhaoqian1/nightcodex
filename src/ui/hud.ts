@@ -123,6 +123,7 @@ const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
   'secret_room',
 ]);
 
+const MAX_MINIMAP_GRID_CELLS = 65_536;
 let minimapWalkableGridScratch = new Uint8Array(0);
 const minimapMarkedCellsScratch: MinimapCellView[] = [];
 
@@ -654,204 +655,340 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
   drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
-  // Single-pass index into the reusable scratch grid (packs fillKind, lantern bit & walkableFog into 1 Uint8Array)
+  // Single-pass index into the reusable scratch grid (packs fillKind, lantern bit & walkableFog into 1 Uint8Array).
+  // Bound allocation strictly to MAX_MINIMAP_GRID_CELLS so malformed/extreme dimensions fall back cleanly without OOM/RangeError.
   const totalCells = cols * rows;
-  if (minimapWalkableGridScratch.length < totalCells) {
-    minimapWalkableGridScratch = new Uint8Array(totalCells);
-  } else {
-    minimapWalkableGridScratch.fill(0, 0, totalCells);
-  }
-  const cellGrid = minimapWalkableGridScratch;
+  const canUseDenseGrid =
+    Number.isSafeInteger(totalCells) && totalCells > 0 && totalCells <= MAX_MINIMAP_GRID_CELLS;
 
   // Pass 1: Index floor/wall/lantern/walkable state & collect markers in 1 scan, then batch terrain fills
   minimapMarkedCellsScratch.length = 0;
   try {
-    let presentFillMask = 0;
-    let hasAnyLantern = false;
-    let hasExploredWalkable = false;
-    let hasVisibleWalkable = false;
-    let minPaintedRow = rows;
-    let maxPaintedRow = -1;
-    let minLanternRow = rows;
-    let maxLanternRow = -1;
-    let minWalkableRow = rows;
-    let maxWalkableRow = -1;
-    let minWalkableCol = cols;
-    let maxWalkableCol = -1;
-
     const cells = dungeon.cells;
-    for (let i = 0, len = cells.length; i < len; i += 1) {
-      const cell = cells[i];
-      if (!cell) {
-        continue;
-      }
-      const cx = cell.x;
-      const cy = cell.y;
-      if (
-        !Number.isInteger(cx) ||
-        !Number.isInteger(cy) ||
-        cx < 0 ||
-        cx >= cols ||
-        cy < 0 ||
-        cy >= rows
-      ) {
-        continue;
-      }
-      const idx = cy * cols + cx;
-
-      if (cell.fog === 'hidden') {
-        // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
-        cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
-        continue;
-      }
-
-      if (cy < minPaintedRow) minPaintedRow = cy;
-      if (cy > maxPaintedRow) maxPaintedRow = cy;
-
-      if (cell.marker !== undefined && cell.marker !== 'none') {
-        minimapMarkedCellsScratch.push(cell);
-      }
-
-      if (!cell.walkable) {
-        const fillKind =
-          cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
-        cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
-        presentFillMask |= 1 << fillKind;
-        continue;
-      }
-
-      if (cy < minWalkableRow) minWalkableRow = cy;
-      if (cy > maxWalkableRow) maxWalkableRow = cy;
-      if (cx < minWalkableCol) minWalkableCol = cx;
-      if (cx > maxWalkableCol) maxWalkableCol = cx;
-
-      if (cell.fog === 'visible') {
-        hasVisibleWalkable = true;
-        let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
-        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
-        if (cell.hasLantern) {
-          packed |= MINIMAP_LANTERN_BIT;
-          hasAnyLantern = true;
-          if (cy < minLanternRow) minLanternRow = cy;
-          if (cy > maxLanternRow) maxLanternRow = cy;
-        }
-        cellGrid[idx] = packed;
+    if (canUseDenseGrid) {
+      if (minimapWalkableGridScratch.length < totalCells) {
+        minimapWalkableGridScratch = new Uint8Array(totalCells);
       } else {
-        hasExploredWalkable = true;
-        cellGrid[idx] = MINIMAP_WALK_EXPLORED | MINIMAP_FILL_FLOOR_EXPLORED;
-        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_EXPLORED;
+        minimapWalkableGridScratch.fill(0, 0, totalCells);
       }
-    }
+      const cellGrid = minimapWalkableGridScratch;
 
-    // Group non-hidden terrain fills by color bucket (<= 4 fillStyle writes) and coalesce contiguous horizontal spans
-    const mergeSpans = totalCells >= MINIMAP_SPAN_MERGE_MIN_CELLS;
-    const paintTerrainBucket = (targetKind: number, fillStyle: string): void => {
-      if ((presentFillMask & (1 << targetKind)) === 0 || maxPaintedRow < minPaintedRow) {
-        return;
-      }
-      let styleApplied = false;
-      for (let y = minPaintedRow; y <= maxPaintedRow; y += 1) {
-        const rowOffset = y * cols;
-        const py = offsetY + y * cellSize;
-        if (mergeSpans) {
-          let x = 0;
-          while (x < cols) {
-            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
-              x += 1;
-              continue;
-            }
-            const runStart = x;
-            x += 1;
-            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) === targetKind) {
-              x += 1;
-            }
-            if (!styleApplied) {
-              styleApplied = true;
-              ctx.fillStyle = fillStyle;
-            }
-            const rx0 = offsetX + runStart * cellSize;
-            const rx1 = offsetX + x * cellSize;
-            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+      let presentFillMask = 0;
+      let hasAnyLantern = false;
+      let hasExploredWalkable = false;
+      let hasVisibleWalkable = false;
+      let minPaintedRow = rows;
+      let maxPaintedRow = -1;
+      let minLanternRow = rows;
+      let maxLanternRow = -1;
+      let minWalkableRow = rows;
+      let maxWalkableRow = -1;
+      let minWalkableCol = cols;
+      let maxWalkableCol = -1;
+
+      for (let i = 0, len = cells.length; i < len; i += 1) {
+        const cell = cells[i];
+        if (!cell) {
+          continue;
+        }
+        const cx = cell.x;
+        const cy = cell.y;
+        if (
+          !Number.isInteger(cx) ||
+          !Number.isInteger(cy) ||
+          cx < 0 ||
+          cx >= cols ||
+          cy < 0 ||
+          cy >= rows
+        ) {
+          continue;
+        }
+        const idx = cy * cols + cx;
+
+        if (cell.fog === 'hidden') {
+          // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
+          cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
+          continue;
+        }
+
+        if (cy < minPaintedRow) minPaintedRow = cy;
+        if (cy > maxPaintedRow) maxPaintedRow = cy;
+
+        if (cell.marker !== undefined && cell.marker !== 'none') {
+          minimapMarkedCellsScratch.push(cell);
+        }
+
+        if (!cell.walkable) {
+          const fillKind =
+            cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+          cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
+          presentFillMask |= 1 << fillKind;
+          continue;
+        }
+
+        if (cy < minWalkableRow) minWalkableRow = cy;
+        if (cy > maxWalkableRow) maxWalkableRow = cy;
+        if (cx < minWalkableCol) minWalkableCol = cx;
+        if (cx > maxWalkableCol) maxWalkableCol = cx;
+
+        if (cell.fog === 'visible') {
+          hasVisibleWalkable = true;
+          let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
+          presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
+          if (cell.hasLantern) {
+            packed |= MINIMAP_LANTERN_BIT;
+            hasAnyLantern = true;
+            if (cy < minLanternRow) minLanternRow = cy;
+            if (cy > maxLanternRow) maxLanternRow = cy;
           }
+          cellGrid[idx] = packed;
         } else {
-          for (let x = 0; x < cols; x += 1) {
-            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
-              continue;
+          hasExploredWalkable = true;
+          cellGrid[idx] = MINIMAP_WALK_EXPLORED | MINIMAP_FILL_FLOOR_EXPLORED;
+          presentFillMask |= 1 << MINIMAP_FILL_FLOOR_EXPLORED;
+        }
+      }
+
+      // Group non-hidden terrain fills by color bucket (<= 4 fillStyle writes) and coalesce contiguous horizontal spans
+      const mergeSpans = totalCells >= MINIMAP_SPAN_MERGE_MIN_CELLS;
+      const paintTerrainBucket = (targetKind: number, fillStyle: string): void => {
+        if ((presentFillMask & (1 << targetKind)) === 0 || maxPaintedRow < minPaintedRow) {
+          return;
+        }
+        let styleApplied = false;
+        for (let y = minPaintedRow; y <= maxPaintedRow; y += 1) {
+          const rowOffset = y * cols;
+          const py = offsetY + y * cellSize;
+          if (mergeSpans) {
+            let x = 0;
+            while (x < cols) {
+              if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+                x += 1;
+                continue;
+              }
+              const runStart = x;
+              x += 1;
+              while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) === targetKind) {
+                x += 1;
+              }
+              if (!styleApplied) {
+                styleApplied = true;
+                ctx.fillStyle = fillStyle;
+              }
+              const rx0 = offsetX + runStart * cellSize;
+              const rx1 = offsetX + x * cellSize;
+              ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
             }
-            if (!styleApplied) {
-              styleApplied = true;
-              ctx.fillStyle = fillStyle;
+          } else {
+            for (let x = 0; x < cols; x += 1) {
+              if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+                continue;
+              }
+              if (!styleApplied) {
+                styleApplied = true;
+                ctx.fillStyle = fillStyle;
+              }
+              ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
             }
-            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
+      };
+
+      paintTerrainBucket(MINIMAP_FILL_WALL_EXPLORED, wallExploredFill);
+      paintTerrainBucket(MINIMAP_FILL_WALL_VISIBLE, wallVisibleFill);
+      paintTerrainBucket(MINIMAP_FILL_FLOOR_EXPLORED, floorExploredFill);
+      paintTerrainBucket(MINIMAP_FILL_FLOOR_VISIBLE, floorVisibleFill);
+
+      // Paint visible lantern floor tint cleanly on top of floorVisibleFill in 1 single fillStyle batch
+      if (hasAnyLantern && maxLanternRow >= minLanternRow) {
+        let lanternStyleApplied = false;
+        for (let y = minLanternRow; y <= maxLanternRow; y += 1) {
+          const rowOffset = y * cols;
+          const py = offsetY + y * cellSize;
+          if (mergeSpans) {
+            let x = 0;
+            while (x < cols) {
+              if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+                x += 1;
+                continue;
+              }
+              const runStart = x;
+              x += 1;
+              while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) !== 0) {
+                x += 1;
+              }
+              if (!lanternStyleApplied) {
+                lanternStyleApplied = true;
+                ctx.fillStyle = lanternTintFill;
+              }
+              const rx0 = offsetX + runStart * cellSize;
+              const rx1 = offsetX + x * cellSize;
+              ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+            }
+          } else {
+            for (let x = 0; x < cols; x += 1) {
+              if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+                continue;
+              }
+              if (!lanternStyleApplied) {
+                lanternStyleApplied = true;
+                ctx.fillStyle = lanternTintFill;
+              }
+              ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+            }
           }
         }
       }
-    };
 
-    paintTerrainBucket(MINIMAP_FILL_WALL_EXPLORED, wallExploredFill);
-    paintTerrainBucket(MINIMAP_FILL_WALL_VISIBLE, wallVisibleFill);
-    paintTerrainBucket(MINIMAP_FILL_FLOOR_EXPLORED, floorExploredFill);
-    paintTerrainBucket(MINIMAP_FILL_FLOOR_VISIBLE, floorVisibleFill);
-
-    // Paint visible lantern floor tint cleanly on top of floorVisibleFill in 1 single fillStyle batch
-    if (hasAnyLantern && maxLanternRow >= minLanternRow) {
-      let lanternStyleApplied = false;
-      for (let y = minLanternRow; y <= maxLanternRow; y += 1) {
-        const rowOffset = y * cols;
-        const py = offsetY + y * cellSize;
-        if (mergeSpans) {
-          let x = 0;
-          while (x < cols) {
-            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
-              x += 1;
+      // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
+      // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
+      const strokeWallFogLayer = (targetWalkBits: number, strokeStyle: string): void => {
+        if (maxWalkableRow < minWalkableRow || maxWalkableCol < minWalkableCol) {
+          return;
+        }
+        let started = false;
+        for (let y = minWalkableRow; y <= maxWalkableRow; y += 1) {
+          const rowOffset = y * cols;
+          const py = offsetY + y * cellSize;
+          for (let x = minWalkableCol; x <= maxWalkableCol; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_WALK_MASK) !== targetWalkBits) {
               continue;
             }
-            const runStart = x;
-            x += 1;
-            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) !== 0) {
-              x += 1;
-            }
-            if (!lanternStyleApplied) {
-              lanternStyleApplied = true;
-              ctx.fillStyle = lanternTintFill;
-            }
-            const rx0 = offsetX + runStart * cellSize;
-            const rx1 = offsetX + x * cellSize;
-            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
-          }
-        } else {
-          for (let x = 0; x < cols; x += 1) {
-            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+            const nWalk = y > 0 && ((cellGrid[rowOffset - cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+            const sWalk = y + 1 < rows && ((cellGrid[rowOffset + cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+            const wWalk = x > 0 && ((cellGrid[rowOffset + x - 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+            const eWalk = x + 1 < cols && ((cellGrid[rowOffset + x + 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+            if (nWalk && sWalk && wWalk && eWalk) {
               continue;
             }
-            if (!lanternStyleApplied) {
-              lanternStyleApplied = true;
-              ctx.fillStyle = lanternTintFill;
+            if (!started) {
+              started = true;
+              ctx.strokeStyle = strokeStyle;
+              ctx.lineWidth = 1;
+              ctx.beginPath();
             }
-            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+            const px = offsetX + x * cellSize;
+            if (!nWalk) {
+              ctx.moveTo(px, py + 0.5);
+              ctx.lineTo(px + cellSize, py + 0.5);
+            }
+            if (!sWalk) {
+              ctx.moveTo(px, py + cellSize - 0.5);
+              ctx.lineTo(px + cellSize, py + cellSize - 0.5);
+            }
+            if (!wWalk) {
+              ctx.moveTo(px + 0.5, py);
+              ctx.lineTo(px + 0.5, py + cellSize);
+            }
+            if (!eWalk) {
+              ctx.moveTo(px + cellSize - 0.5, py);
+              ctx.lineTo(px + cellSize - 0.5, py + cellSize);
+            }
           }
         }
+        if (started) {
+          ctx.stroke();
+        }
+      };
+      if (hasExploredWalkable) {
+        strokeWallFogLayer(MINIMAP_WALK_EXPLORED, wallExploredStroke);
       }
-    }
-
-    // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
-    // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
-    const strokeWallFogLayer = (targetWalkBits: number, strokeStyle: string): void => {
-      if (maxWalkableRow < minWalkableRow || maxWalkableCol < minWalkableCol) {
-        return;
+      if (hasVisibleWalkable) {
+        strokeWallFogLayer(MINIMAP_WALK_VISIBLE, wallVisibleStroke);
       }
-      let started = false;
-      for (let y = minWalkableRow; y <= maxWalkableRow; y += 1) {
-        const rowOffset = y * cols;
-        const py = offsetY + y * cellSize;
-        for (let x = minWalkableCol; x <= maxWalkableCol; x += 1) {
-          if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_WALK_MASK) !== targetWalkBits) {
+    } else if (cells.length > 0) {
+      // Sparse fallback for extreme/malformed dungeon dimensions (> MAX_MINIMAP_GRID_CELLS)
+      const sparseStateByCoord = new Map<string, { readonly x: number; readonly y: number; packed: number }>();
+      for (let i = 0, len = cells.length; i < len; i += 1) {
+        const cell = cells[i];
+        if (!cell) {
+          continue;
+        }
+        const cx = cell.x;
+        const cy = cell.y;
+        if (
+          !Number.isInteger(cx) ||
+          !Number.isInteger(cy) ||
+          cx < 0 ||
+          cx >= cols ||
+          cy < 0 ||
+          cy >= rows
+        ) {
+          continue;
+        }
+        const key = `${cx},${cy}`;
+        const prev = sparseStateByCoord.get(key);
+        const prevWalk = (prev?.packed ?? 0) & MINIMAP_WALK_MASK;
+        if (cell.fog === 'hidden') {
+          if (prev !== undefined) {
+            prev.packed = prevWalk;
+          }
+          continue;
+        }
+        if (cell.marker !== undefined && cell.marker !== 'none') {
+          minimapMarkedCellsScratch.push(cell);
+        }
+        let packed: number;
+        if (!cell.walkable) {
+          const fillKind =
+            cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+          packed = prevWalk | fillKind;
+        } else if (cell.fog === 'visible') {
+          packed =
+            MINIMAP_WALK_VISIBLE |
+            MINIMAP_FILL_FLOOR_VISIBLE |
+            (cell.hasLantern ? MINIMAP_LANTERN_BIT : 0);
+        } else {
+          packed = MINIMAP_WALK_EXPLORED | MINIMAP_FILL_FLOOR_EXPLORED;
+        }
+        if (prev !== undefined) {
+          prev.packed = packed;
+        } else {
+          sparseStateByCoord.set(key, { x: cx, y: cy, packed });
+        }
+      }
+      const paintSparseBucket = (targetKind: number, fillStyle: string): void => {
+        let styleApplied = false;
+        for (const entry of sparseStateByCoord.values()) {
+          if ((entry.packed & MINIMAP_FILL_KIND_MASK) !== targetKind) {
             continue;
           }
-          const nWalk = y > 0 && ((cellGrid[rowOffset - cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
-          const sWalk = y + 1 < rows && ((cellGrid[rowOffset + cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
-          const wWalk = x > 0 && ((cellGrid[rowOffset + x - 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
-          const eWalk = x + 1 < cols && ((cellGrid[rowOffset + x + 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          if (!styleApplied) {
+            styleApplied = true;
+            ctx.fillStyle = fillStyle;
+          }
+          ctx.fillRect(offsetX + entry.x * cellSize, offsetY + entry.y * cellSize, cellSize, cellSize);
+        }
+      };
+      paintSparseBucket(MINIMAP_FILL_WALL_EXPLORED, wallExploredFill);
+      paintSparseBucket(MINIMAP_FILL_WALL_VISIBLE, wallVisibleFill);
+      paintSparseBucket(MINIMAP_FILL_FLOOR_EXPLORED, floorExploredFill);
+      paintSparseBucket(MINIMAP_FILL_FLOOR_VISIBLE, floorVisibleFill);
+
+      let lanternStyleApplied = false;
+      for (const entry of sparseStateByCoord.values()) {
+        if ((entry.packed & MINIMAP_LANTERN_BIT) === 0) {
+          continue;
+        }
+        if (!lanternStyleApplied) {
+          lanternStyleApplied = true;
+          ctx.fillStyle = lanternTintFill;
+        }
+        ctx.fillRect(offsetX + entry.x * cellSize, offsetY + entry.y * cellSize, cellSize, cellSize);
+      }
+
+      const strokeSparseWallLayer = (targetWalkBits: number, strokeStyle: string): void => {
+        let started = false;
+        for (const entry of sparseStateByCoord.values()) {
+          if ((entry.packed & MINIMAP_WALK_MASK) !== targetWalkBits) {
+            continue;
+          }
+          const x = entry.x;
+          const y = entry.y;
+          const nWalk = y > 0 && ((sparseStateByCoord.get(`${x},${y - 1}`)?.packed ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const sWalk = y + 1 < rows && ((sparseStateByCoord.get(`${x},${y + 1}`)?.packed ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const wWalk = x > 0 && ((sparseStateByCoord.get(`${x - 1},${y}`)?.packed ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const eWalk = x + 1 < cols && ((sparseStateByCoord.get(`${x + 1},${y}`)?.packed ?? 0) & MINIMAP_WALK_MASK) !== 0;
           if (nWalk && sWalk && wWalk && eWalk) {
             continue;
           }
@@ -862,6 +999,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
             ctx.beginPath();
           }
           const px = offsetX + x * cellSize;
+          const py = offsetY + y * cellSize;
           if (!nWalk) {
             ctx.moveTo(px, py + 0.5);
             ctx.lineTo(px + cellSize, py + 0.5);
@@ -879,16 +1017,12 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
             ctx.lineTo(px + cellSize - 0.5, py + cellSize);
           }
         }
-      }
-      if (started) {
-        ctx.stroke();
-      }
-    };
-    if (hasExploredWalkable) {
-      strokeWallFogLayer(MINIMAP_WALK_EXPLORED, wallExploredStroke);
-    }
-    if (hasVisibleWalkable) {
-      strokeWallFogLayer(MINIMAP_WALK_VISIBLE, wallVisibleStroke);
+        if (started) {
+          ctx.stroke();
+        }
+      };
+      strokeSparseWallLayer(MINIMAP_WALK_EXPLORED, wallExploredStroke);
+      strokeSparseWallLayer(MINIMAP_WALK_VISIBLE, wallVisibleStroke);
     }
 
     const markerBackingFill = withAlpha(mm.bg, 0.88);
