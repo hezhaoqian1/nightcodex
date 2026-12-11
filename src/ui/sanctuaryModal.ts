@@ -344,17 +344,24 @@ export function mountSanctuaryModal(
     return normalized.includes('flex') || normalized.includes('grid');
   };
 
+  const isCssWideKeyword = (value: string): boolean =>
+    value === 'inherit' ||
+    value === 'initial' ||
+    value === 'unset' ||
+    value === 'revert' ||
+    value === 'revert-layer';
+
   const isStaticNonFlexGridItem = (
     el: unknown,
     inlineStyle: unknown,
     computed: CSSStyleDeclaration | null,
   ): boolean => {
     const inlinePos = normalizeStyleString(readStylePropSafe(inlineStyle, 'position'));
-    if (inlinePos !== '' && inlinePos !== 'static') {
+    if (inlinePos !== '' && inlinePos !== 'static' && !isCssWideKeyword(inlinePos)) {
       return false;
     }
     let effectivePos = inlinePos;
-    if (effectivePos === '') {
+    if (effectivePos === '' || isCssWideKeyword(effectivePos)) {
       const resolvedComputed = computed ?? getComputedStyleSafe(el);
       effectivePos = normalizeStyleString(readStylePropSafe(resolvedComputed, 'position'));
     }
@@ -374,7 +381,7 @@ export function mountSanctuaryModal(
     const parentInlineDisplay = normalizeStyleString(
       readStylePropSafe(parentInlineStyle, 'display'),
     );
-    if (parentInlineDisplay !== '') {
+    if (parentInlineDisplay !== '' && !isCssWideKeyword(parentInlineDisplay)) {
       return !isFlexOrGridDisplay(parentInlineDisplay);
     }
     const parentComputed = getComputedStyleSafe(parent);
@@ -554,6 +561,22 @@ export function mountSanctuaryModal(
     }
   };
 
+  const canRestorePreviousFocusBeforeClose = (): boolean => {
+    const target = previouslyFocused;
+    if (target === null) {
+      return false;
+    }
+    try {
+      return (
+        !isDocumentRootElement(target) &&
+        captureShouldRestoreFocusBeforeClose() &&
+        isElementVisible(target)
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
@@ -561,7 +584,7 @@ export function mountSanctuaryModal(
       return;
     }
     try {
-      if (!isDocumentRootElement(target) && isElementVisible(target)) {
+      if (!isDocumentRootElement(target)) {
         focusElementSafely(target);
       }
     } catch {
@@ -721,8 +744,7 @@ export function mountSanctuaryModal(
       }
 
       type DialogCompareResult =
-        | { readonly relation: 'other-is-child' }
-        | { readonly relation: 'self-is-child' }
+        | { readonly relation: 'nested'; readonly otherAbove: boolean }
         | { readonly relation: 'disjoint'; readonly selfZ: number; readonly otherZ: number };
 
       const compareAgainstDialog = (
@@ -731,10 +753,12 @@ export function mountSanctuaryModal(
       ): DialogCompareResult => {
         const lca = findLowestCommonAncestor(dialog, other);
         if (lca === dialog) {
-          return { relation: 'other-is-child' };
+          const otherRelZ = getEffectiveZIndex(other, lca) ?? 0;
+          return { relation: 'nested', otherAbove: otherRelZ >= 0 };
         }
         if (lca === other) {
-          return { relation: 'self-is-child' };
+          const selfRelZ = getEffectiveZIndex(dialog, lca) ?? 0;
+          return { relation: 'nested', otherAbove: selfRelZ < 0 };
         }
         const stopBoundary = lca ?? fallbackBoundary;
         return {
@@ -828,10 +852,10 @@ export function mountSanctuaryModal(
           if (i === scan.activeDialogIdx) {
             activeDialogCmp = cmp;
           }
-          if (cmp.relation === 'other-is-child') {
-            return true;
-          }
-          if (cmp.relation === 'self-is-child') {
+          if (cmp.relation === 'nested') {
+            if (cmp.otherAbove) {
+              return true;
+            }
             continue;
           }
           if (cmp.otherZ > cmp.selfZ || (cmp.otherZ === cmp.selfZ && i > scan.selfIdx)) {
@@ -842,22 +866,16 @@ export function mountSanctuaryModal(
           if (scan.activeDialogIdx < 0) {
             if (isElementVisible(activeDialog)) {
               const cmp = compareAgainstDialog(activeDialog, null);
-              if (cmp.relation === 'other-is-child') {
-                return true;
-              }
-              if (cmp.relation === 'self-is-child') {
-                return false;
+              if (cmp.relation === 'nested') {
+                return cmp.otherAbove;
               }
               return allowSameZEarlierActive
                 ? cmp.otherZ >= cmp.selfZ
                 : cmp.otherZ > cmp.selfZ;
             }
           } else if (allowSameZEarlierActive && activeDialogCmp !== null) {
-            if (activeDialogCmp.relation === 'other-is-child') {
-              return true;
-            }
-            if (activeDialogCmp.relation === 'self-is-child') {
-              return false;
+            if (activeDialogCmp.relation === 'nested') {
+              return activeDialogCmp.otherAbove;
             }
             if (activeDialogCmp.otherZ >= activeDialogCmp.selfZ) {
               return true;
@@ -868,11 +886,8 @@ export function mountSanctuaryModal(
       }
       if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
         const cmp = compareAgainstDialog(activeDialog, null);
-        if (cmp.relation === 'other-is-child') {
-          return true;
-        }
-        if (cmp.relation === 'self-is-child') {
-          return false;
+        if (cmp.relation === 'nested') {
+          return cmp.otherAbove;
         }
         return allowSameZEarlierActive ? cmp.otherZ >= cmp.selfZ : cmp.otherZ > cmp.selfZ;
       }
@@ -1151,7 +1166,7 @@ export function mountSanctuaryModal(
       let shouldRestore = false;
       try {
         const higherOpen = wasOpen && hasHigherOpenDialog(true);
-        shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+        shouldRestore = wasOpen && !higherOpen ? canRestorePreviousFocusBeforeClose() : false;
       } catch {
         shouldRestore = false;
       } finally {
@@ -1383,7 +1398,7 @@ export function mountSanctuaryModal(
     let shouldRestore = false;
     try {
       const higherOpen = wasOpen && hasHigherOpenDialog(true);
-      shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      shouldRestore = wasOpen && !higherOpen ? canRestorePreviousFocusBeforeClose() : false;
     } catch {
       shouldRestore = false;
     } finally {
