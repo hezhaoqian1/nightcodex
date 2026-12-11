@@ -4119,6 +4119,112 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
       pact.destroy();
     }
   });
+
+  it('R20 #3 & #4 (P2): focusElementSafely checks target.ownerDocument.activeElement when global document is null/throwing, and isInlineHidden/isComputedHidden trim/lowercase hidden CSS keywords in both modals', () => {
+    const dom = installFakeDom();
+    const { host, doc } = dom;
+    const origDoc = globalThis.document;
+    const origGetComputedStyle = window.getComputedStyle;
+
+    const prevBtn = new FakeElement('button');
+    (prevBtn as unknown as { ownerDocument: unknown }).ownerDocument = doc;
+    host.appendChild(prevBtn);
+
+    const codexSound = vi.fn();
+    const pactSound = vi.fn();
+    const codex = mountCodexModal(host as unknown as HTMLElement, vi.fn(), { onUiSound: codexSound });
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel: vi.fn(),
+      onUiSound: pactSound,
+    });
+
+    try {
+      // --- R20 #3: ownerDocument.activeElement short-circuit under document = null & throwing document ---
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      codex.open(createCodexFixture());
+      // Simulate focus moving back to prevBtn on ownerDoc while global document is null -> close() restoreFocus MUST NOT re-call focus()
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      const prevFocusSpy = vi.spyOn(prevBtn, 'focus');
+      (globalThis as unknown as { document: unknown }).document = null;
+      codex.close();
+      expect(
+        prevFocusSpy,
+        'CodexModal focusElementSafely short-circuits via target.ownerDocument.activeElement when document === null',
+      ).not.toHaveBeenCalled();
+
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      pact.open(createPactReplaceFixture(false));
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      prevFocusSpy.mockClear();
+      (globalThis as unknown as { document: unknown }).document = {
+        get activeElement() {
+          throw new Error('global document.activeElement boom');
+        },
+      };
+      pact.close();
+      expect(
+        prevFocusSpy,
+        'PactReplaceModal focusElementSafely short-circuits via target.ownerDocument.activeElement when global document.activeElement throws',
+      ).not.toHaveBeenCalled();
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      prevFocusSpy.mockRestore();
+
+      // --- R20 #4: whitespace / mixed-case inline & computed display:none / visibility:hidden sibling dialogs must be treated as hidden ---
+      const inlineSpacesHiddenDlg = new FakeElement('section');
+      inlineSpacesHiddenDlg.setAttribute('role', 'dialog');
+      inlineSpacesHiddenDlg.style.position = 'fixed';
+      inlineSpacesHiddenDlg.style.zIndex = '999';
+      inlineSpacesHiddenDlg.style.display = '  NONE  ';
+      host.appendChild(inlineSpacesHiddenDlg);
+
+      const computedSpacesHiddenDlg = new FakeElement('section');
+      computedSpacesHiddenDlg.setAttribute('role', 'dialog');
+      computedSpacesHiddenDlg.style.position = 'fixed';
+      computedSpacesHiddenDlg.style.zIndex = '999';
+      host.appendChild(computedSpacesHiddenDlg);
+
+      window.getComputedStyle = ((el: Element) => {
+        if ((el as unknown) === computedSpacesHiddenDlg) {
+          return {
+            display: 'block',
+            visibility: '  Hidden ',
+            zIndex: '999',
+            position: 'fixed',
+          } as unknown as CSSStyleDeclaration;
+        }
+        return origGetComputedStyle(el);
+      }) as typeof window.getComputedStyle;
+
+      (doc as unknown as { activeElement: unknown }).activeElement = (doc as unknown as { body: FakeElement }).body;
+      codex.open(createCodexFixture());
+      codexSound.mockClear();
+      const codexTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(
+        codexTab.propagationStopped,
+        'CodexModal ignores whitespace/uppercase inline display:"  NONE  " and computed visibility:"  Hidden " sibling dialogs',
+      ).toBe(true);
+      expect(codexSound).toHaveBeenCalledWith('focus');
+      codex.close();
+
+      (doc as unknown as { activeElement: unknown }).activeElement = (doc as unknown as { body: FakeElement }).body;
+      pact.open(createPactReplaceFixture(false));
+      pactSound.mockClear();
+      const pactTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(
+        pactTab.propagationStopped,
+        'PactReplaceModal ignores whitespace/uppercase inline display:"  NONE  " and computed visibility:"  Hidden " sibling dialogs',
+      ).toBe(true);
+      expect(pactSound).toHaveBeenCalledWith('focus');
+      pact.close();
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      window.getComputedStyle = origGetComputedStyle;
+      codex.destroy();
+      pact.destroy();
+    }
+  });
 });
 
 // =============================================================================

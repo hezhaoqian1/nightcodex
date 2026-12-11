@@ -3793,4 +3793,99 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud2.destroy();
     }
   });
+
+  it('R20 #1 (P1) & #2 (P2): blurs cross-realm activeElement inside mixerPopover even when HTMLElement is defined, and survives hostile throwing event.target in isEditableEventTarget', () => {
+    activeDom = installFakeDom();
+    const origHtmlElement = (globalThis as unknown as { HTMLElement?: unknown }).HTMLElement;
+    const onToggleMute = vi.fn();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onUiSound,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+      expect(masterSlider).toBeDefined();
+
+      // R20 #1 (P1): Simulate a real-browser/cross-realm HTMLElement constructor where activeEl is NOT instanceof global HTMLElement
+      class OtherRealmHtmlElement {}
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = OtherRealmHtmlElement;
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      activeDom.docState.activeElement = masterSlider!;
+      const blurSpy = vi.spyOn(masterSlider!, 'blur');
+
+      // Closing mixer via closeMixer() (no restoreFocus) MUST still blur cross-realm activeElement inside popover!
+      hud.closeMixer?.();
+      expect(popover.hidden).toBe(true);
+      expect(blurSpy).toHaveBeenCalledTimes(1);
+      expect(activeDom.docState.activeElement).toBeNull();
+
+      // R20 #2 (P2): Hostile event.target whose tagName, isContentEditable, and HTMLElement[Symbol.hasInstance] throw
+      const throwingCtor = {
+        [Symbol.hasInstance]() {
+          throw new Error('HTMLElement hasInstance boom');
+        },
+      };
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = throwingCtor;
+
+      const hostileTarget = {
+        get tagName() {
+          throw new Error('target.tagName boom');
+        },
+        get isContentEditable() {
+          throw new Error('target.isContentEditable boom');
+        },
+      };
+
+      expect(() =>
+        activeDom!.dispatchWindowKey('m', { code: 'KeyM', target: hostileTarget }),
+      ).not.toThrow();
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(() =>
+        activeDom!.dispatchWindowKey('Escape', { code: 'Escape', target: hostileTarget }),
+      ).not.toThrow();
+      expect(popover.hidden).toBe(true);
+
+      // Independent tagName throw must STILL recognize isContentEditable === true (and vice versa)
+      const editableThrowingTag = {
+        get tagName() {
+          throw new Error('tagName boom');
+        },
+        isContentEditable: true,
+      };
+      onToggleMute.mockClear();
+      expect(() =>
+        activeDom!.dispatchWindowKey('m', { code: 'KeyM', target: editableThrowingTag }),
+      ).not.toThrow();
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      const inputThrowingEditable = {
+        tagName: 'input',
+        get isContentEditable() {
+          throw new Error('isContentEditable boom');
+        },
+      };
+      expect(() =>
+        activeDom!.dispatchWindowKey('m', { code: 'KeyM', target: inputThrowingEditable }),
+      ).not.toThrow();
+      expect(onToggleMute).not.toHaveBeenCalled();
+    } finally {
+      if (origHtmlElement === undefined) {
+        Reflect.deleteProperty(globalThis, 'HTMLElement');
+      } else {
+        (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtmlElement;
+      }
+      hud.destroy();
+    }
+  });
 });
