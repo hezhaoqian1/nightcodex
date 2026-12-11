@@ -642,15 +642,25 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
       }));
 
       for (const f of moteFills) {
-        // Strict clip parity: every clip rect MUST be a visible walkable tile (zero walls/explored/hidden).
+        // Strict clip parity: every tile covered by merged horizontal clip rects MUST be a visible walkable tile (zero walls/explored/hidden).
         expect(f.clipRects.length).toBeGreaterThan(0);
         for (const rect of f.clipRects) {
-          const gx = Math.round((rect.x - originX) / tileSize);
-          const gy = Math.round((rect.y - originY) / tileSize);
-          expect(
-            visibleWalkableKeys.has(`${gx},${gy}`),
-            `seed=${seed}: clip rect (${gx},${gy}) leaked into wall or fog`,
-          ).toBe(true);
+          const cols = Math.round(rect.w / tileSize);
+          expect(cols).toBeGreaterThanOrEqual(1);
+          expect(rect.w).toBeCloseTo(cols * tileSize, 4);
+          expect(rect.h).toBeCloseTo(tileSize, 4);
+          const rawGx0 = (rect.x - originX) / tileSize;
+          const rawGy = (rect.y - originY) / tileSize;
+          const gx0 = Math.round(rawGx0);
+          const gy = Math.round(rawGy);
+          expect(rawGx0).toBeCloseTo(gx0, 4);
+          expect(rawGy).toBeCloseTo(gy, 4);
+          for (let dx = 0; dx < cols; dx += 1) {
+            expect(
+              visibleWalkableKeys.has(`${gx0 + dx},${gy}`),
+              `seed=${seed}: clip rect tile (${gx0 + dx},${gy}) leaked into wall or fog`,
+            ).toBe(true);
+          }
         }
 
         const arc = f.arcs[0];
@@ -1402,13 +1412,15 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
     expect(extNoVpRec.fills.length).toBeGreaterThanOrEqual(4);
     expect(extWithVpRec.fills).toEqual(extNoVpRec.fills);
 
-    // (2) fractional sconce/target coords with Math.round distance up to < 2.0 tiles must not be falsely culled;
-    const fracTarget = makeCell(2, -1.51, { walkable: true, fog: 'visible' });
-    const fracSconce = makeCell(2, -3.5, { walkable: false, fog: 'visible', hasLantern: true });
+    // (2) fractional sconce/target coords with Math.round distance up to < 2.0 tiles must not be falsely culled
+    //     when the projected target intersects the viewport, while a completely off-screen target (ry+tileSize <= 0)
+    //     is cleanly culled by viewport clip-rect bounds;
+    const fracVisibleTarget = makeCell(2, -0.51, { walkable: true, fog: 'visible' });
+    const fracVisibleSconce = makeCell(2, -2.5, { walkable: false, fog: 'visible', hasLantern: true });
     const fracRec = createRecordingCtx();
     drawCourtyardLanternMotesOverlay(
       fracRec.ctx,
-      [fracTarget],
+      [fracVisibleTarget],
       0,
       0,
       48,
@@ -1418,10 +1430,50 @@ describe('[WORLD-AUD-10.1][P1] 1F live north-wall sconce courtyard lantern-motes
       undefined,
       320,
       240,
-      [fracSconce],
+      [fracVisibleSconce],
     );
     expect(fracRec.fills.length).toBeGreaterThanOrEqual(4);
     expect(fracRec.getSaveDepth()).toBe(0);
+
+    const fracOffscreenTarget = makeCell(2, -1.51, { walkable: true, fog: 'visible' });
+    const fracOffscreenSconce = makeCell(2, -3.5, { walkable: false, fog: 'visible', hasLantern: true });
+    const fracNoVpRec = createRecordingCtx();
+    drawCourtyardLanternMotesOverlay(
+      fracNoVpRec.ctx,
+      [fracOffscreenTarget],
+      0,
+      0,
+      48,
+      theme1,
+      0.72,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [fracOffscreenSconce],
+    );
+    expect(fracNoVpRec.fills.length).toBeGreaterThanOrEqual(4);
+    expect(fracNoVpRec.getSaveDepth()).toBe(0);
+
+    const fracOffscreenVpRec = createRecordingCtx();
+    drawCourtyardLanternMotesOverlay(
+      fracOffscreenVpRec.ctx,
+      [fracOffscreenTarget],
+      0,
+      0,
+      48,
+      theme1,
+      0.72,
+      undefined,
+      undefined,
+      320,
+      240,
+      [fracOffscreenSconce],
+    );
+    expect(fracOffscreenVpRec.fills).toHaveLength(0);
+    expect(fracOffscreenVpRec.counts.clip).toBe(0);
+    expect(fracOffscreenVpRec.counts.save).toBe(0);
+    expect(fracOffscreenVpRec.getSaveDepth()).toBe(0);
 
     // 5e. Hostile globalAlpha modes & non-snapshotting restore + mid-draw fill throw unwind with activeLanternCells
     const nonSnapRec = createRecordingCtx({
