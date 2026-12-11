@@ -5509,9 +5509,7 @@ export class NightcodexAudio {
         }
         candidate = nextCandidate;
       }
-      if (!resolvedCrossCue) {
-        horizonCollided = true;
-      }
+      horizonCollided = !resolvedCrossCue;
     }
 
     let effTotalInWindow = totalInWindow;
@@ -5705,28 +5703,36 @@ export class NightcodexAudio {
       this.disposeVoice(victim);
     }
 
+    // Register before binding `onended` so hosts that fire `onended` synchronously
+    // during assignment still clean up cleanly; roll back via `disposeVoice` if any
+    // `onended` setter throws so neither `activeVoices` nor `ambienceVoices` can leak.
     this.activeVoices.add(voice);
     if (isAmbience) {
       this.ambienceVoices.add(voice);
     }
 
-    for (const source of voice.sources) {
-      let handled = false;
-      source.onended = () => {
-        if (handled) {
-          return;
-        }
-        handled = true;
-        safeClearOnEnded(source);
-        safeDisconnect(source);
-        if (voice.disposed) {
-          return;
-        }
-        voice.remainingSources -= 1;
-        if (voice.remainingSources <= 0) {
-          this.cleanupVoiceNodes(voice);
-        }
-      };
+    try {
+      for (const source of voice.sources) {
+        let handled = false;
+        source.onended = () => {
+          if (handled) {
+            return;
+          }
+          handled = true;
+          safeClearOnEnded(source);
+          safeDisconnect(source);
+          if (voice.disposed) {
+            return;
+          }
+          voice.remainingSources -= 1;
+          if (voice.remainingSources <= 0) {
+            this.cleanupVoiceNodes(voice);
+          }
+        };
+      }
+    } catch (error) {
+      this.disposeVoice(voice);
+      throw error;
     }
 
     return voice;
