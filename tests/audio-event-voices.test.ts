@@ -17,6 +17,8 @@ import {
   buildFloorDescendVoice,
   buildLandmarkRitualVoice,
   buildLoreVaultChimeVoice,
+  buildRelicSynergyVoice,
+  buildRunRelightVoice,
   buildShieldGainVoice,
   buildSteleBrazierIgniteVoice,
   buildTrapTriggerVoice,
@@ -26,6 +28,10 @@ import {
   type EliteTrialVoiceKind,
   type EventVoiceResult,
   type LandmarkRitualKind,
+  type RelicSynergyVoiceOptions,
+  type RunRelightVoiceOptions,
+  type StandaloneEventVoiceResult,
+  type StaticFilterGetter,
   type TrapTriggerKind,
 } from '../src/audio/eventVoices';
 import { findForbiddenTerm } from '../src/data/index';
@@ -191,16 +197,21 @@ class MockAudioParam {
 
 type MockNodeKind = 'gain' | 'biquadFilter' | 'oscillator' | 'bufferSource';
 
+type BeforeConnectHook = (source: MockAudioNode, destination: MockAudioNode) => void;
+
 class MockAudioNode {
   public readonly nodeKind: MockNodeKind;
   public readonly connections: MockAudioNode[] = [];
   public disconnectCount = 0;
+  private readonly onBeforeConnect: BeforeConnectHook | undefined;
 
-  constructor(nodeKind: MockNodeKind) {
+  constructor(nodeKind: MockNodeKind, onBeforeConnect?: BeforeConnectHook) {
     this.nodeKind = nodeKind;
+    this.onBeforeConnect = onBeforeConnect;
   }
 
   public connect<T extends MockAudioNode>(destination: T): T {
+    this.onBeforeConnect?.(this, destination);
     this.connections.push(destination);
     return destination;
   }
@@ -214,8 +225,8 @@ class MockAudioNode {
 class MockGainNode extends MockAudioNode {
   public readonly gain = new MockAudioParam('gain', 1, false);
 
-  constructor() {
-    super('gain');
+  constructor(onBeforeConnect?: BeforeConnectHook) {
+    super('gain', onBeforeConnect);
   }
 }
 
@@ -224,8 +235,8 @@ class MockBiquadFilterNode extends MockAudioNode {
   public readonly frequency = new MockAudioParam('frequency', 350, true);
   public readonly Q = new MockAudioParam('Q', 1, true);
 
-  constructor() {
-    super('biquadFilter');
+  constructor(onBeforeConnect?: BeforeConnectHook) {
+    super('biquadFilter', onBeforeConnect);
   }
 }
 
@@ -259,6 +270,7 @@ class MockAudioBuffer {
 }
 
 type BeforeStartHook = (source: MockOscillatorNode | MockAudioBufferSourceNode) => void;
+type BeforeStopHook = (source: MockOscillatorNode | MockAudioBufferSourceNode) => void;
 
 class MockOscillatorNode extends MockAudioNode {
   public type: OscillatorType = 'sine';
@@ -268,10 +280,16 @@ class MockOscillatorNode extends MockAudioNode {
   public startTime: number | null = null;
   public stopTime: number | null = null;
   private readonly onBeforeStart: BeforeStartHook | undefined;
+  private readonly onBeforeStop: BeforeStopHook | undefined;
 
-  constructor(onBeforeStart?: BeforeStartHook) {
-    super('oscillator');
+  constructor(
+    onBeforeStart?: BeforeStartHook,
+    onBeforeConnect?: BeforeConnectHook,
+    onBeforeStop?: BeforeStopHook,
+  ) {
+    super('oscillator', onBeforeConnect);
     this.onBeforeStart = onBeforeStart;
+    this.onBeforeStop = onBeforeStop;
   }
 
   public start(when = 0): void {
@@ -287,6 +305,7 @@ class MockOscillatorNode extends MockAudioNode {
   }
 
   public stop(when?: number): void {
+    this.onBeforeStop?.(this);
     if (!this.started) {
       throw new Error('OscillatorNode cannot be stopped before start');
     }
@@ -315,10 +334,16 @@ class MockAudioBufferSourceNode extends MockAudioNode {
   public startDuration: number | null = null;
   public stopTime: number | null = null;
   private readonly onBeforeStart: BeforeStartHook | undefined;
+  private readonly onBeforeStop: BeforeStopHook | undefined;
 
-  constructor(onBeforeStart?: BeforeStartHook) {
-    super('bufferSource');
+  constructor(
+    onBeforeStart?: BeforeStartHook,
+    onBeforeConnect?: BeforeConnectHook,
+    onBeforeStop?: BeforeStopHook,
+  ) {
+    super('bufferSource', onBeforeConnect);
     this.onBeforeStart = onBeforeStart;
+    this.onBeforeStop = onBeforeStop;
   }
 
   public start(when = 0, offset = 0, duration?: number): void {
@@ -390,6 +415,8 @@ interface MockAudioContextOptions {
   readonly failOnStartIndex?: number;
   readonly failOnOscStartIndex?: number;
   readonly failOnBufferSourceStartIndex?: number;
+  readonly failOnConnectIndex?: number;
+  readonly failOnStopIndex?: number;
 }
 
 class MockAudioContext {
@@ -399,6 +426,8 @@ class MockAudioContext {
   public readonly createdFilters: MockBiquadFilterNode[] = [];
   public readonly createdOscillators: MockOscillatorNode[] = [];
   public readonly createdBufferSources: MockAudioBufferSourceNode[] = [];
+  public connectCount = 0;
+  public stopCount = 0;
   private readonly trackedSources: readonly AudioScheduledSourceNode[] | undefined;
   private readonly failOnGainIndex: number | undefined;
   private readonly failOnFilterIndex: number | undefined;
@@ -407,6 +436,8 @@ class MockAudioContext {
   private readonly failOnStartIndex: number | undefined;
   private readonly failOnOscStartIndex: number | undefined;
   private readonly failOnBufferSourceStartIndex: number | undefined;
+  private readonly failOnConnectIndex: number | undefined;
+  private readonly failOnStopIndex: number | undefined;
   private gainCounter = 0;
   private filterCounter = 0;
   private oscCounter = 0;
@@ -425,6 +456,8 @@ class MockAudioContext {
     this.failOnStartIndex = opts?.failOnStartIndex;
     this.failOnOscStartIndex = opts?.failOnOscStartIndex;
     this.failOnBufferSourceStartIndex = opts?.failOnBufferSourceStartIndex;
+    this.failOnConnectIndex = opts?.failOnConnectIndex;
+    this.failOnStopIndex = opts?.failOnStopIndex;
   }
 
   public createGain(): MockGainNode {
@@ -432,7 +465,7 @@ class MockAudioContext {
     if (this.failOnGainIndex !== undefined && this.gainCounter === this.failOnGainIndex) {
       throw new Error(`Injected createGain failure #${this.gainCounter}`);
     }
-    const node = new MockGainNode();
+    const node = new MockGainNode((src, dst) => this.handleBeforeConnect(src, dst));
     this.createdGains.push(node);
     return node;
   }
@@ -442,7 +475,7 @@ class MockAudioContext {
     if (this.failOnFilterIndex !== undefined && this.filterCounter === this.failOnFilterIndex) {
       throw new Error(`Injected createBiquadFilter failure #${this.filterCounter}`);
     }
-    const node = new MockBiquadFilterNode();
+    const node = new MockBiquadFilterNode((src, dst) => this.handleBeforeConnect(src, dst));
     this.createdFilters.push(node);
     return node;
   }
@@ -452,7 +485,11 @@ class MockAudioContext {
     if (this.failOnOscIndex !== undefined && this.oscCounter === this.failOnOscIndex) {
       throw new Error(`Injected createOscillator failure #${this.oscCounter}`);
     }
-    const osc = new MockOscillatorNode((src) => this.handleBeforeSourceStart(src));
+    const osc = new MockOscillatorNode(
+      (src) => this.handleBeforeSourceStart(src),
+      (src, dst) => this.handleBeforeConnect(src, dst),
+      (src) => this.handleBeforeSourceStop(src),
+    );
     this.createdOscillators.push(osc);
     return osc;
   }
@@ -465,9 +502,27 @@ class MockAudioContext {
     ) {
       throw new Error(`Injected createBufferSource failure #${this.bufferSourceCounter}`);
     }
-    const src = new MockAudioBufferSourceNode((s) => this.handleBeforeSourceStart(s));
+    const src = new MockAudioBufferSourceNode(
+      (s) => this.handleBeforeSourceStart(s),
+      (s, dst) => this.handleBeforeConnect(s, dst),
+      (s) => this.handleBeforeSourceStop(s),
+    );
     this.createdBufferSources.push(src);
     return src;
+  }
+
+  private handleBeforeConnect(_source: MockAudioNode, _dest: MockAudioNode): void {
+    this.connectCount += 1;
+    if (this.failOnConnectIndex !== undefined && this.connectCount === this.failOnConnectIndex) {
+      throw new Error(`Injected connect failure #${this.connectCount}`);
+    }
+  }
+
+  private handleBeforeSourceStop(_source: MockOscillatorNode | MockAudioBufferSourceNode): void {
+    this.stopCount += 1;
+    if (this.failOnStopIndex !== undefined && this.stopCount === this.failOnStopIndex) {
+      throw new Error(`Injected stop failure #${this.stopCount}`);
+    }
   }
 
   private handleBeforeSourceStart(source: MockOscillatorNode | MockAudioBufferSourceNode): void {
@@ -3425,6 +3480,832 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
         const h = createHarness({ sampleRate, startTimeSec: 0 });
         const res = buildShieldGainVoice(h.resources, { element: 'metal' });
         assertVoiceSpecCompliance(h, res, 0.3);
+      }
+    });
+  });
+
+  describe('Standalone Post-Envelope Event Voice Builders (Relic Synergy & Run Relight)', () => {
+    interface StandaloneHarnessOptions {
+      readonly sampleRate?: number;
+      readonly noiseDurationSec?: number | null;
+      readonly noiseBuffer?: MockAudioBuffer | null | undefined;
+      readonly failOnGainIndex?: number;
+      readonly failOnFilterIndex?: number;
+      readonly failOnOscIndex?: number;
+      readonly failOnBufferSourceIndex?: number;
+      readonly failOnStartIndex?: number;
+      readonly failOnOscStartIndex?: number;
+      readonly failOnBufferSourceStartIndex?: number;
+      readonly failOnConnectIndex?: number;
+      readonly failOnStopIndex?: number;
+    }
+
+    interface StandaloneHarness {
+      readonly ctx: MockAudioContext;
+      readonly dest: MockGainNode;
+      readonly noiseBuf: MockAudioBuffer | null | undefined;
+      readonly audioCtx: AudioContext;
+      readonly audioDest: GainNode;
+      readonly audioNoiseBuf: AudioBuffer | null;
+    }
+
+    function createStandaloneHarness(opts?: StandaloneHarnessOptions): StandaloneHarness {
+      const sampleRate = opts?.sampleRate ?? 44100;
+      const ctx = new MockAudioContext({
+        sampleRate,
+        failOnGainIndex: opts?.failOnGainIndex,
+        failOnFilterIndex: opts?.failOnFilterIndex,
+        failOnOscIndex: opts?.failOnOscIndex,
+        failOnBufferSourceIndex: opts?.failOnBufferSourceIndex,
+        failOnStartIndex: opts?.failOnStartIndex,
+        failOnOscStartIndex: opts?.failOnOscStartIndex,
+        failOnBufferSourceStartIndex: opts?.failOnBufferSourceStartIndex,
+        failOnConnectIndex: opts?.failOnConnectIndex,
+        failOnStopIndex: opts?.failOnStopIndex,
+      });
+      const dest = new MockGainNode();
+      const safeSr = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+      const noiseDur = opts?.noiseDurationSec === undefined ? 1.5 : opts.noiseDurationSec;
+      const noiseBuf =
+        opts && 'noiseBuffer' in opts
+          ? opts.noiseBuffer
+          : noiseDur !== null
+            ? new MockAudioBuffer(noiseDur, safeSr, 'noise')
+            : null;
+      return {
+        ctx,
+        dest,
+        noiseBuf,
+        audioCtx: ctx as unknown as AudioContext,
+        audioDest: dest as unknown as GainNode,
+        audioNoiseBuf: noiseBuf as unknown as AudioBuffer | null,
+      };
+    }
+
+    function toVoiceHarnessView(h: StandaloneHarness, startSec: number): VoiceHarness {
+      return {
+        ctx: h.ctx,
+        dest: h.dest,
+        whiteNoiseBuffer: h.noiseBuf,
+        pinkNoiseBuffer: h.noiseBuf,
+        resources: {
+          ctx: h.audioCtx,
+          dest: h.audioDest,
+          startTimeSec: startSec,
+          whiteNoiseBuffer: h.audioNoiseBuf,
+          pinkNoiseBuffer: h.audioNoiseBuf,
+          rng: () => 0.37,
+          sources: [],
+          nodes: [],
+        },
+      };
+    }
+
+    function createStaticFilterCache(
+      dest: MockGainNode,
+      failOnCallIndex?: number,
+    ): {
+      readonly getStaticFilter: StaticFilterGetter;
+      readonly filtersByKey: Map<string, MockBiquadFilterNode>;
+      readonly calls: { type: BiquadFilterType; hz: number; q: number; t: number }[];
+    } {
+      const filtersByKey = new Map<string, MockBiquadFilterNode>();
+      const calls: { type: BiquadFilterType; hz: number; q: number; t: number }[] = [];
+      let callIndex = 0;
+
+      const getStaticFilter: StaticFilterGetter = (type, frequencyHz, q, t) => {
+        callIndex += 1;
+        calls.push({ type, hz: frequencyHz, q, t });
+        if (failOnCallIndex !== undefined && callIndex === failOnCallIndex) {
+          throw new Error(`Injected getStaticFilter failure #${callIndex}`);
+        }
+        const key = `${type}|${frequencyHz}|${q}`;
+        let filter = filtersByKey.get(key);
+        if (filter === undefined) {
+          filter = new MockBiquadFilterNode();
+          filter.type = type;
+          filter.frequency.value = frequencyHz;
+          filter.Q.value = q;
+          filter.connect(dest);
+          filtersByKey.set(key, filter);
+        }
+        return filter as unknown as BiquadFilterNode;
+      };
+
+      return { getStaticFilter, filtersByKey, calls };
+    }
+
+    function assertStandaloneVoiceCompliance(
+      h: StandaloneHarness,
+      startSec: number,
+      result: StandaloneEventVoiceResult,
+      maxPeakGain: number,
+      cachedStaticFilters: readonly MockBiquadFilterNode[] = [],
+    ): number {
+      const safeStart = Number.isFinite(startSec) && startSec >= 0 ? startSec : 0;
+      const sr = h.ctx.sampleRate;
+      const nyquistCap = Number.isFinite(sr) && sr > 0 ? Math.min(18000, sr * 0.45) : 18000;
+      const cachedSet = new Set<unknown>(cachedStaticFilters);
+
+      expect(Number.isFinite(result.endTimeSec)).toBe(true);
+      expect(result.endTimeSec).toBeGreaterThan(safeStart);
+
+      // Every created per-voice source is returned in result.sources
+      const createdSources: (MockOscillatorNode | MockAudioBufferSourceNode)[] = [
+        ...h.ctx.createdOscillators,
+        ...h.ctx.createdBufferSources,
+      ];
+      expect(createdSources.length).toBeGreaterThan(0);
+      expect(result.sources.length).toBe(createdSources.length);
+      const sourceSet = new Set<unknown>(result.sources);
+      expect(sourceSet.size).toBe(createdSources.length);
+      for (const src of createdSources) {
+        expect(sourceSet.has(src)).toBe(true);
+        expect(src.started).toBe(true);
+        expect(src.startTime).not.toBeNull();
+        expect(src.startTime!).toBeGreaterThanOrEqual(0);
+        const stop = src.effectiveStopTime;
+        expect(stop).not.toBeNull();
+        expect(stop!).toBeGreaterThan(src.startTime!);
+        expect(stop!).toBeLessThan(result.endTimeSec);
+
+        // Every source routes through a per-voice GainNode FIRST (never directly to a filter)
+        expect(src.connections.length).toBeGreaterThan(0);
+        for (const dst of src.connections) {
+          expect(dst.nodeKind).toBe('gain');
+          expect(cachedSet.has(dst)).toBe(false);
+        }
+
+        const paths: MockGainNode[][] = [];
+        collectSourcePathsToDest(src, h.dest, [], paths);
+        expect(paths.length).toBeGreaterThan(0);
+      }
+
+      // Every created per-voice processing node (excluding cached static filters & dest) is returned in result.nodes
+      const createdPerVoiceNodes: MockAudioNode[] = [
+        ...h.ctx.createdGains,
+        ...h.ctx.createdFilters.filter((f) => !cachedSet.has(f)),
+      ];
+      expect(result.nodes.length).toBe(createdPerVoiceNodes.length);
+      const nodeSet = new Set<unknown>(result.nodes);
+      expect(nodeSet.size).toBe(createdPerVoiceNodes.length);
+      expect(nodeSet.has(h.dest)).toBe(false);
+      for (const cached of cachedStaticFilters) {
+        expect(nodeSet.has(cached)).toBe(false);
+      }
+      for (const node of createdPerVoiceNodes) {
+        expect(nodeSet.has(node)).toBe(true);
+      }
+
+      // Aesthetic & WebAudio spec checks
+      for (const osc of h.ctx.createdOscillators) {
+        expect(osc.type === 'sine' || osc.type === 'triangle').toBe(true);
+        assertMonotonicParamSchedule(osc.frequency);
+        for (const hz of osc.frequency.getAllScheduledValues()) {
+          expect(Number.isFinite(hz)).toBe(true);
+          expect(hz).toBeGreaterThan(0);
+          expect(hz).toBeLessThanOrEqual(nyquistCap + 1e-6);
+          if (nyquistCap >= 20) {
+            expect(hz).toBeGreaterThanOrEqual(20 - 1e-6);
+          }
+        }
+      }
+      for (const filter of [...h.ctx.createdFilters, ...cachedStaticFilters]) {
+        for (const hz of filter.frequency.getAllScheduledValues()) {
+          expect(Number.isFinite(hz)).toBe(true);
+          expect(hz).toBeGreaterThan(0);
+          expect(hz).toBeLessThanOrEqual(nyquistCap + 1e-6);
+        }
+        for (const q of filter.Q.getAllScheduledValues()) {
+          expect(Number.isFinite(q)).toBe(true);
+          expect(q).toBeGreaterThan(0);
+          expect(q).toBeLessThanOrEqual(20);
+        }
+      }
+      for (const gain of h.ctx.createdGains) {
+        assertMonotonicParamSchedule(gain.gain);
+        for (const ev of gain.gain.events) {
+          if (ev.kind === 'exponentialRampToValueAtTime') {
+            expect(ev.value).toBeGreaterThanOrEqual(0.0001);
+          }
+        }
+      }
+
+      const peak = computeInstantaneousPeakGain(
+        toVoiceHarnessView(h, safeStart),
+        safeStart,
+        result.endTimeSec,
+      );
+      expect(peak).toBeGreaterThan(0.001);
+      expect(peak).toBeLessThan(maxPeakGain);
+      return peak;
+    }
+
+    function assertStandaloneZeroLeaks(
+      h: StandaloneHarness,
+      cachedStaticFilters: readonly MockBiquadFilterNode[] = [],
+    ): void {
+      const cachedSet = new Set<MockAudioNode>(cachedStaticFilters);
+      const perVoiceNodes: MockAudioNode[] = [
+        ...h.ctx.createdGains,
+        ...h.ctx.createdFilters.filter((f) => !cachedSet.has(f)),
+        ...h.ctx.createdOscillators,
+        ...h.ctx.createdBufferSources,
+      ];
+      for (const node of perVoiceNodes) {
+        expect(node.connections.length).toBe(0);
+        expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      for (const cached of cachedStaticFilters) {
+        expect(cached.disconnectCount).toBe(0);
+        expect(cached.connections).toEqual([h.dest]);
+      }
+    }
+
+    it('buildRelicSynergyVoice: differentiates tier 2 (D5->A5, ~0.42s) vs tier 3 (D4 undertone + D5->A5->E6 bloom, ~0.62s) with bounded peak < 0.28', () => {
+      const t2H = createStandaloneHarness();
+      const t2Res = buildRelicSynergyVoice(t2H.audioCtx, t2H.audioDest, t2H.audioNoiseBuf, 1.0, {
+        tier: 2,
+      });
+      const t2Peak = assertStandaloneVoiceCompliance(t2H, 1.0, t2Res, 0.28);
+      const t2Dur = t2Res.endTimeSec - 1.0;
+      expect(t2Dur).toBeGreaterThanOrEqual(0.39);
+      expect(t2Dur).toBeLessThanOrEqual(0.45);
+
+      // Tier 2: ascending fifth D5 (587Hz) -> A5 (880Hz) + filtered lantern shimmer
+      const t2D5 = t2H.ctx.createdOscillators.find((o) => Math.round(o.frequency.value) === 587)!;
+      const t2A5 = t2H.ctx.createdOscillators.find((o) => Math.round(o.frequency.value) === 880)!;
+      expect(t2D5).toBeDefined();
+      expect(t2A5).toBeDefined();
+      expect(t2A5.frequency.value / t2D5.frequency.value).toBeCloseTo(1.5, 2);
+      expect(t2A5.startTime!).toBeGreaterThan(t2D5.startTime!);
+      expect(t2H.ctx.createdBufferSources.length).toBe(1);
+
+      const t3H = createStandaloneHarness();
+      const t3Res = buildRelicSynergyVoice(t3H.audioCtx, t3H.audioDest, t3H.audioNoiseBuf, 1.0, {
+        tier: 3,
+      });
+      const t3Peak = assertStandaloneVoiceCompliance(t3H, 1.0, t3Res, 0.28);
+      const t3Dur = t3Res.endTimeSec - 1.0;
+      expect(t3Dur).toBeGreaterThanOrEqual(0.59);
+      expect(t3Dur).toBeLessThanOrEqual(0.66);
+
+      // Tier 3: warm D4 (294Hz) undertone + 3-voice harmonic bloom D5 (587Hz) -> A5 (880Hz) -> E6 (1319Hz)
+      const t3D4 = t3H.ctx.createdOscillators.find((o) => Math.round(o.frequency.value) === 294)!;
+      const t3D5 = t3H.ctx.createdOscillators.find((o) => Math.round(o.frequency.value) === 587)!;
+      const t3A5 = t3H.ctx.createdOscillators.find((o) => Math.round(o.frequency.value) === 880)!;
+      const t3E6 = t3H.ctx.createdOscillators.find((o) => Math.round(o.frequency.value) === 1319)!;
+      expect(t3D4).toBeDefined();
+      expect(t3D5).toBeDefined();
+      expect(t3A5).toBeDefined();
+      expect(t3E6).toBeDefined();
+      expect(t3A5.startTime!).toBeGreaterThan(t3D5.startTime!);
+      expect(t3E6.startTime!).toBeGreaterThan(t3A5.startTime!);
+
+      // Tier 3 is distinctly richer, brighter, and longer than tier 2
+      expect(t3H.ctx.createdOscillators.length).toBeGreaterThan(t2H.ctx.createdOscillators.length);
+      expect(t3Dur).toBeGreaterThan(t2Dur + 0.15);
+      expect(t3Peak).toBeGreaterThan(t2Peak);
+      const t2Lp = t2H.ctx.createdFilters.find((f) => f.type === 'lowpass')!;
+      const t3Lp = t3H.ctx.createdFilters.find((f) => f.type === 'lowpass')!;
+      expect(t3Lp.frequency.value).toBeGreaterThan(t2Lp.frequency.value);
+
+      // tier >= 3 (e.g. 4, 99) normalizes identically to tier 3 ('peak')
+      for (const highTier of [4, 99]) {
+        const hiH = createStandaloneHarness();
+        const hiRes = buildRelicSynergyVoice(hiH.audioCtx, hiH.audioDest, hiH.audioNoiseBuf, 1.0, {
+          tier: highTier,
+        });
+        assertStandaloneVoiceCompliance(hiH, 1.0, hiRes, 0.28);
+        expect(hiH.ctx.createdOscillators.map((o) => Math.round(o.frequency.value))).toEqual(
+          t3H.ctx.createdOscillators.map((o) => Math.round(o.frequency.value)),
+        );
+        expect(hiRes.endTimeSec).toBeCloseTo(t3Res.endTimeSec, 5);
+      }
+    });
+
+    it('buildRelicSynergyVoice: reducedStimulus softens brightness, lowers peak, and tightens duration across tier 2 and tier 3', () => {
+      for (const tier of [2, 3] as const) {
+        const normH = createStandaloneHarness();
+        const normRes = buildRelicSynergyVoice(
+          normH.audioCtx,
+          normH.audioDest,
+          normH.audioNoiseBuf,
+          0.5,
+          { tier, reducedStimulus: false },
+        );
+        const normPeak = assertStandaloneVoiceCompliance(normH, 0.5, normRes, 0.28);
+
+        const calmH = createStandaloneHarness();
+        const calmRes = buildRelicSynergyVoice(
+          calmH.audioCtx,
+          calmH.audioDest,
+          calmH.audioNoiseBuf,
+          0.5,
+          { tier, reducedStimulus: true },
+        );
+        const calmPeak = assertStandaloneVoiceCompliance(calmH, 0.5, calmRes, 0.28);
+
+        expect(calmPeak).toBeGreaterThanOrEqual(normPeak * 0.55);
+        expect(calmPeak).toBeLessThanOrEqual(normPeak * 0.7);
+        expect(calmRes.endTimeSec).toBeLessThan(normRes.endTimeSec - 0.04);
+
+        const normLp = normH.ctx.createdFilters.find((f) => f.type === 'lowpass')!;
+        const calmLp = calmH.ctx.createdFilters.find((f) => f.type === 'lowpass')!;
+        expect(calmLp.frequency.value).toBeLessThan(normLp.frequency.value * 0.8);
+
+        const normBp = normH.ctx.createdFilters.find((f) => f.type === 'bandpass')!;
+        const calmBp = calmH.ctx.createdFilters.find((f) => f.type === 'bandpass')!;
+        expect(calmBp.frequency.value).toBeLessThan(normBp.frequency.value * 0.8);
+
+        // Highest-frequency shimmer oscillator trimmed < 0.5x
+        const highestOsc = (h: StandaloneHarness): MockOscillatorNode =>
+          h.ctx.createdOscillators.reduce((best, cur) =>
+            cur.frequency.value > best.frequency.value ? cur : best,
+          );
+        const oscPeak = (osc: MockOscillatorNode): number =>
+          Math.max(...(osc.connections[0] as MockGainNode).gain.getAllScheduledValues());
+        expect(oscPeak(highestOsc(calmH))).toBeLessThan(oscPeak(highestOsc(normH)) * 0.5);
+      }
+    });
+
+    it('buildRelicSynergyVoice: honors gainScale (< 0.28 * gainScale), noiseBuf === null, extreme sampleRate/startSec, and hostile/prototype-polluted opts', () => {
+      // gainScale scaling
+      const fullH = createStandaloneHarness();
+      const fullRes = buildRelicSynergyVoice(
+        fullH.audioCtx,
+        fullH.audioDest,
+        fullH.audioNoiseBuf,
+        0,
+        { tier: 3, gainScale: 1.0 },
+      );
+      const fullPeak = assertStandaloneVoiceCompliance(fullH, 0, fullRes, 0.28);
+
+      for (const scale of [0.5, 0.25]) {
+        const scH = createStandaloneHarness();
+        const scRes = buildRelicSynergyVoice(scH.audioCtx, scH.audioDest, scH.audioNoiseBuf, 0, {
+          tier: 3,
+          gainScale: scale,
+        });
+        const scPeak = assertStandaloneVoiceCompliance(scH, 0, scRes, 0.28 * scale);
+        expect(scPeak / fullPeak).toBeGreaterThanOrEqual(scale * 0.95);
+        expect(scPeak / fullPeak).toBeLessThanOrEqual(scale * 1.08);
+      }
+
+      // noiseBuf === null, undefined, 0-duration, 0-length, ultra-short
+      for (const buf of [
+        null,
+        undefined,
+        new MockAudioBuffer(0, 44100, 'zero-dur'),
+        new MockAudioBuffer(1.0, 44100, 'zero-len', 0),
+      ]) {
+        const h = createStandaloneHarness({ noiseBuffer: buf });
+        const res = buildRelicSynergyVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0.2, {
+          tier: 3,
+        });
+        assertStandaloneVoiceCompliance(h, 0.2, res, 0.28);
+        expect(h.ctx.createdBufferSources.length).toBe(0);
+      }
+      const shortH = createStandaloneHarness({ noiseDurationSec: 0.012 });
+      const shortRes = buildRelicSynergyVoice(
+        shortH.audioCtx,
+        shortH.audioDest,
+        shortH.audioNoiseBuf,
+        0.2,
+        { tier: 2 },
+      );
+      assertStandaloneVoiceCompliance(shortH, 0.2, shortRes, 0.28);
+
+      // Extreme sampleRates & bad startSec
+      for (const sr of [8000, 0, -1, 96000, Number.NaN]) {
+        const h = createStandaloneHarness({ sampleRate: sr });
+        const res = buildRelicSynergyVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, Number.NaN, {
+          tier: 3,
+          gainScale: Number.POSITIVE_INFINITY,
+        });
+        assertStandaloneVoiceCompliance(h, 0, res, 0.28);
+      }
+
+      // Hostile, non-object, NaN/Infinity/negative, and prototype-polluted opts normalize safely to tier 2 normal
+      const baselineH = createStandaloneHarness();
+      const baselineRes = buildRelicSynergyVoice(
+        baselineH.audioCtx,
+        baselineH.audioDest,
+        baselineH.audioNoiseBuf,
+        0,
+        { tier: 2 },
+      );
+      const baseOscFreqs = baselineH.ctx.createdOscillators.map((o) => Math.round(o.frequency.value));
+      const baseFilterFreqs = baselineH.ctx.createdFilters.map((f) => Math.round(f.frequency.value));
+
+      const poisonedGetStaticFilter = vi.fn(() => {
+        throw new Error('Inherited prototype getStaticFilter must never be invoked');
+      });
+      const protoPolluted = Object.create({
+        tier: 3,
+        reducedStimulus: true,
+        gainScale: 0.1,
+        getStaticFilter: poisonedGetStaticFilter,
+      });
+      const jsonProtoPolluted = JSON.parse(
+        '{"__proto__":{"tier":3,"reducedStimulus":true,"gainScale":0.2}}',
+      );
+
+      const hostileOpts: readonly unknown[] = [
+        undefined,
+        null,
+        42,
+        'peak',
+        true,
+        [],
+        Object.create(null),
+        { tier: Number.NaN },
+        { tier: Number.POSITIVE_INFINITY },
+        { tier: Number.NEGATIVE_INFINITY },
+        { tier: -5 },
+        { tier: 0 },
+        { tier: 1 },
+        { tier: 2.99 },
+        { tier: '3', reducedStimulus: 'true', gainScale: '0.1', getStaticFilter: 123 },
+        protoPolluted,
+        jsonProtoPolluted,
+      ];
+
+      for (const rawOpt of hostileOpts) {
+        const h = createStandaloneHarness();
+        const res = buildRelicSynergyVoice(
+          h.audioCtx,
+          h.audioDest,
+          h.audioNoiseBuf,
+          0,
+          rawOpt as RelicSynergyVoiceOptions,
+        );
+        assertStandaloneVoiceCompliance(h, 0, res, 0.28);
+        expect(h.ctx.createdOscillators.map((o) => Math.round(o.frequency.value))).toEqual(
+          baseOscFreqs,
+        );
+        expect(h.ctx.createdFilters.map((f) => Math.round(f.frequency.value))).toEqual(
+          baseFilterFreqs,
+        );
+        expect(res.endTimeSec).toBeCloseTo(baselineRes.endTimeSec, 5);
+      }
+      expect(poisonedGetStaticFilter).not.toHaveBeenCalled();
+    });
+
+    it('buildRunRelightVoice: flint spark transient + warm amber D3->A3/D4 lantern bloom (~0.38s), reducedStimulus tightening, noiseBuf === null & hostile opts', () => {
+      const normH = createStandaloneHarness();
+      const normRes = buildRunRelightVoice(normH.audioCtx, normH.audioDest, normH.audioNoiseBuf, 1.0);
+      const normPeak = assertStandaloneVoiceCompliance(normH, 1.0, normRes, 0.28);
+      const normDur = normRes.endTimeSec - 1.0;
+      expect(normDur).toBeGreaterThanOrEqual(0.35);
+      expect(normDur).toBeLessThanOrEqual(0.41);
+
+      // Tactile flint-ignition noise spark starts at startSec with short duration
+      expect(normH.ctx.createdBufferSources.length).toBe(1);
+      expect(normH.ctx.createdBufferSources[0]!.startTime!).toBeCloseTo(1.0, 3);
+      expect(normH.ctx.createdBufferSources[0]!.startDuration!).toBeLessThanOrEqual(0.065);
+
+      // Warm amber low-mid rise (D3 147Hz -> A3 220Hz) + soft D4 (294Hz) lantern bloom
+      const riseOsc = normH.ctx.createdOscillators.find(
+        (o) => Math.round(o.frequency.value) === 147,
+      )!;
+      const d4Osc = normH.ctx.createdOscillators.find((o) => Math.round(o.frequency.value) === 294)!;
+      expect(riseOsc).toBeDefined();
+      expect(d4Osc).toBeDefined();
+      const riseVals = riseOsc.frequency.getAllScheduledValues().map((v) => Math.round(v));
+      expect(riseVals[0]).toBe(147);
+      expect(riseVals[riseVals.length - 1]).toBe(220);
+
+      // reducedStimulus: softens spark transient, lowers overall peak (0.55x-0.70x), lowers LP (< 0.8x), and shortens tail
+      const calmH = createStandaloneHarness();
+      const calmRes = buildRunRelightVoice(
+        calmH.audioCtx,
+        calmH.audioDest,
+        calmH.audioNoiseBuf,
+        1.0,
+        { reducedStimulus: true },
+      );
+      const calmPeak = assertStandaloneVoiceCompliance(calmH, 1.0, calmRes, 0.28);
+      expect(calmPeak).toBeGreaterThanOrEqual(normPeak * 0.55);
+      expect(calmPeak).toBeLessThanOrEqual(normPeak * 0.7);
+      expect(calmRes.endTimeSec).toBeLessThan(normRes.endTimeSec - 0.04);
+
+      const normLp = normH.ctx.createdFilters.find((f) => f.type === 'lowpass')!;
+      const calmLp = calmH.ctx.createdFilters.find((f) => f.type === 'lowpass')!;
+      expect(calmLp.frequency.value).toBeLessThan(normLp.frequency.value * 0.8);
+
+      const sparkGain = (h: StandaloneHarness): number =>
+        Math.max(
+          ...(h.ctx.createdBufferSources[0]!.connections[0] as MockGainNode).gain.getAllScheduledValues(),
+        );
+      expect(sparkGain(calmH)).toBeLessThan(sparkGain(normH) * 0.55);
+      expect(calmH.ctx.createdBufferSources[0]!.startDuration!).toBeLessThan(
+        normH.ctx.createdBufferSources[0]!.startDuration!,
+      );
+
+      // Safe when noiseBuf === null (in both normal and reducedStimulus modes)
+      const nullNormH = createStandaloneHarness({ noiseBuffer: null });
+      const nullNormRes = buildRunRelightVoice(nullNormH.audioCtx, nullNormH.audioDest, null, 0.5);
+      const nullNormPeak = assertStandaloneVoiceCompliance(nullNormH, 0.5, nullNormRes, 0.28);
+      expect(nullNormH.ctx.createdBufferSources.length).toBe(0);
+
+      const nullCalmH = createStandaloneHarness({ noiseBuffer: null });
+      const nullCalmRes = buildRunRelightVoice(nullCalmH.audioCtx, nullCalmH.audioDest, null, 0.5, {
+        reducedStimulus: true,
+      });
+      const nullCalmPeak = assertStandaloneVoiceCompliance(nullCalmH, 0.5, nullCalmRes, 0.28);
+      expect(nullCalmH.ctx.createdBufferSources.length).toBe(0);
+      expect(nullCalmPeak).toBeLessThanOrEqual(nullNormPeak * 0.7);
+      expect(nullCalmRes.endTimeSec).toBeLessThan(nullNormRes.endTimeSec - 0.04);
+
+      // gainScale (< 0.28 * gainScale)
+      const halfH = createStandaloneHarness();
+      const halfRes = buildRunRelightVoice(halfH.audioCtx, halfH.audioDest, halfH.audioNoiseBuf, 0, {
+        gainScale: 0.5,
+      });
+      assertStandaloneVoiceCompliance(halfH, 0, halfRes, 0.28 * 0.5);
+
+      // Hostile / prototype-polluted opts & extreme sampleRates
+      const poisonedGetter = vi.fn(() => {
+        throw new Error('Inherited prototype getStaticFilter must never be invoked');
+      });
+      const protoPolluted = Object.create({
+        reducedStimulus: true,
+        gainScale: 0.1,
+        getStaticFilter: poisonedGetter,
+      });
+      for (const rawOpt of [undefined, null, 'bad', 123, [], Object.create(null), protoPolluted]) {
+        const h = createStandaloneHarness({ sampleRate: 8000 });
+        const res = buildRunRelightVoice(
+          h.audioCtx,
+          h.audioDest,
+          h.audioNoiseBuf,
+          -10,
+          rawOpt as RunRelightVoiceOptions,
+        );
+        assertStandaloneVoiceCompliance(h, 0, res, 0.28);
+      }
+      expect(poisonedGetter).not.toHaveBeenCalled();
+    });
+
+    it('uses optional getStaticFilter strictly post-envelope (zero direct source-to-static-filter connection, zero param mutation, reusable across calls)', () => {
+      const runners: readonly {
+        readonly label: string;
+        readonly run: (
+          h: StandaloneHarness,
+          getStaticFilter: StaticFilterGetter,
+        ) => StandaloneEventVoiceResult;
+      }[] = [
+        {
+          label: 'buildRelicSynergyVoice (tier 2)',
+          run: (h, getStaticFilter) =>
+            buildRelicSynergyVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0, {
+              tier: 2,
+              getStaticFilter,
+            }),
+        },
+        {
+          label: 'buildRelicSynergyVoice (tier 3, calm)',
+          run: (h, getStaticFilter) =>
+            buildRelicSynergyVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0, {
+              tier: 3,
+              reducedStimulus: true,
+              getStaticFilter,
+            }),
+        },
+        {
+          label: 'buildRunRelightVoice (normal)',
+          run: (h, getStaticFilter) =>
+            buildRunRelightVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0, {
+              getStaticFilter,
+            }),
+        },
+        {
+          label: 'buildRunRelightVoice (calm, null noise)',
+          run: (h, getStaticFilter) =>
+            buildRunRelightVoice(h.audioCtx, h.audioDest, null, 0, {
+              reducedStimulus: true,
+              getStaticFilter,
+            }),
+        },
+      ];
+
+      for (const r of runners) {
+        const h = createStandaloneHarness();
+        const cache = createStaticFilterCache(h.dest);
+
+        const res1 = r.run(h, cache.getStaticFilter);
+        const cachedFiltersAfter1 = [...cache.filtersByKey.values()];
+        expect(cachedFiltersAfter1.length).toBeGreaterThan(0);
+        // Zero transient filters allocated when getStaticFilter is provided
+        expect(h.ctx.createdFilters.length).toBe(0);
+        assertStandaloneVoiceCompliance(h, 0, res1, 0.28, cachedFiltersAfter1);
+
+        // Verify ZERO direct source connection into any cached static filter & zero param automation/re-connect
+        const cachedSet = new Set<MockAudioNode>(cachedFiltersAfter1);
+        for (const src of [...h.ctx.createdOscillators, ...h.ctx.createdBufferSources]) {
+          for (const dst of src.connections) {
+            expect(cachedSet.has(dst), `${r.label}: source connected directly to static filter`).toBe(
+              false,
+            );
+            expect(dst.nodeKind).toBe('gain');
+          }
+        }
+        for (const cached of cachedFiltersAfter1) {
+          expect(cached.frequency.events.length).toBe(0);
+          expect(cached.Q.events.length).toBe(0);
+          expect(cached.connections).toEqual([h.dest]);
+          expect(res1.nodes).not.toContain(cached);
+        }
+
+        // Second call reuses the exact same cached static filters without allocating new ones
+        const countAfter1 = cache.filtersByKey.size;
+        r.run(h, cache.getStaticFilter);
+        expect(cache.filtersByKey.size).toBe(countAfter1);
+        expect(h.ctx.createdFilters.length).toBe(0);
+      }
+    });
+
+    it('never calls Math.random across buildRelicSynergyVoice and buildRunRelightVoice', () => {
+      const randomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
+        throw new Error('Math.random must never be called by procedural voice builders');
+      });
+      try {
+        for (const tier of [2, 3] as const) {
+          for (const reducedStimulus of [false, true]) {
+            for (const hasNoise of [true, false]) {
+              const h = createStandaloneHarness({ noiseDurationSec: hasNoise ? 1.5 : null });
+              const res = buildRelicSynergyVoice(
+                h.audioCtx,
+                h.audioDest,
+                hasNoise ? h.audioNoiseBuf : null,
+                0,
+                { tier, reducedStimulus },
+              );
+              assertStandaloneVoiceCompliance(h, 0, res, 0.28);
+            }
+          }
+        }
+        for (const reducedStimulus of [false, true]) {
+          for (const hasNoise of [true, false]) {
+            const h = createStandaloneHarness({ noiseDurationSec: hasNoise ? 1.5 : null });
+            const res = buildRunRelightVoice(
+              h.audioCtx,
+              h.audioDest,
+              hasNoise ? h.audioNoiseBuf : null,
+              0,
+              { reducedStimulus },
+            );
+            assertStandaloneVoiceCompliance(h, 0, res, 0.28);
+          }
+        }
+        expect(randomSpy).not.toHaveBeenCalled();
+      } finally {
+        randomSpy.mockRestore();
+      }
+    });
+
+    it('rolls back with ZERO leaked live nodes on fault-injection throw at EVERY creation, getStaticFilter, connect, start, and stop point', () => {
+      const cases: readonly {
+        readonly label: string;
+        readonly useStaticFilter: boolean;
+        readonly run: (
+          h: StandaloneHarness,
+          getStaticFilter?: StaticFilterGetter,
+        ) => StandaloneEventVoiceResult;
+      }[] = [
+        {
+          label: 'buildRelicSynergyVoice (tier 2, transient filters)',
+          useStaticFilter: false,
+          run: (h) =>
+            buildRelicSynergyVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0, { tier: 2 }),
+        },
+        {
+          label: 'buildRelicSynergyVoice (tier 3, transient filters)',
+          useStaticFilter: false,
+          run: (h) =>
+            buildRelicSynergyVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0, { tier: 3 }),
+        },
+        {
+          label: 'buildRelicSynergyVoice (tier 3, cached getStaticFilter)',
+          useStaticFilter: true,
+          run: (h, getStaticFilter) =>
+            buildRelicSynergyVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0, {
+              tier: 3,
+              getStaticFilter,
+            }),
+        },
+        {
+          label: 'buildRunRelightVoice (transient filters)',
+          useStaticFilter: false,
+          run: (h) => buildRunRelightVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0),
+        },
+        {
+          label: 'buildRunRelightVoice (cached getStaticFilter)',
+          useStaticFilter: true,
+          run: (h, getStaticFilter) =>
+            buildRunRelightVoice(h.audioCtx, h.audioDest, h.audioNoiseBuf, 0, {
+              getStaticFilter,
+            }),
+        },
+      ];
+
+      for (const c of cases) {
+        const baseH = createStandaloneHarness();
+        const baseCache = c.useStaticFilter ? createStaticFilterCache(baseH.dest) : null;
+        const baseRes = c.run(baseH, baseCache?.getStaticFilter);
+        assertStandaloneVoiceCompliance(
+          baseH,
+          0,
+          baseRes,
+          0.28,
+          baseCache ? [...baseCache.filtersByKey.values()] : [],
+        );
+
+        const filterCount = baseH.ctx.createdFilters.length;
+        const gainCount = baseH.ctx.createdGains.length;
+        const oscCount = baseH.ctx.createdOscillators.length;
+        const bufCount = baseH.ctx.createdBufferSources.length;
+        const connectCount = baseH.ctx.connectCount;
+        const startCount = oscCount + bufCount;
+        const stopCount = baseH.ctx.stopCount;
+        const staticCallsCount = baseCache ? baseCache.calls.length : 0;
+
+        for (let idx = 1; idx <= filterCount; idx += 1) {
+          const h = createStandaloneHarness({ failOnFilterIndex: idx });
+          expect(() => c.run(h), `${c.label} failOnFilterIndex=${idx}`).toThrow(
+            new RegExp(`Injected createBiquadFilter failure #${idx}`),
+          );
+          assertStandaloneZeroLeaks(h);
+        }
+
+        for (let idx = 1; idx <= staticCallsCount; idx += 1) {
+          const h = createStandaloneHarness();
+          const cache = createStaticFilterCache(h.dest, idx);
+          expect(
+            () => c.run(h, cache.getStaticFilter),
+            `${c.label} failOnStaticFilter=${idx}`,
+          ).toThrow(new RegExp(`Injected getStaticFilter failure #${idx}`));
+          assertStandaloneZeroLeaks(h, [...cache.filtersByKey.values()]);
+        }
+
+        for (let idx = 1; idx <= gainCount; idx += 1) {
+          const h = createStandaloneHarness({ failOnGainIndex: idx });
+          const cache = c.useStaticFilter ? createStaticFilterCache(h.dest) : null;
+          expect(() => c.run(h, cache?.getStaticFilter), `${c.label} failOnGainIndex=${idx}`).toThrow(
+            new RegExp(`Injected createGain failure #${idx}`),
+          );
+          assertStandaloneZeroLeaks(h, cache ? [...cache.filtersByKey.values()] : []);
+        }
+
+        for (let idx = 1; idx <= oscCount; idx += 1) {
+          const h = createStandaloneHarness({ failOnOscIndex: idx });
+          const cache = c.useStaticFilter ? createStaticFilterCache(h.dest) : null;
+          expect(() => c.run(h, cache?.getStaticFilter), `${c.label} failOnOscIndex=${idx}`).toThrow(
+            new RegExp(`Injected createOscillator failure #${idx}`),
+          );
+          assertStandaloneZeroLeaks(h, cache ? [...cache.filtersByKey.values()] : []);
+        }
+
+        for (let idx = 1; idx <= bufCount; idx += 1) {
+          const h = createStandaloneHarness({ failOnBufferSourceIndex: idx });
+          const cache = c.useStaticFilter ? createStaticFilterCache(h.dest) : null;
+          expect(
+            () => c.run(h, cache?.getStaticFilter),
+            `${c.label} failOnBufferSourceIndex=${idx}`,
+          ).toThrow(new RegExp(`Injected createBufferSource failure #${idx}`));
+          assertStandaloneZeroLeaks(h, cache ? [...cache.filtersByKey.values()] : []);
+        }
+
+        for (let idx = 1; idx <= connectCount; idx += 1) {
+          const h = createStandaloneHarness({ failOnConnectIndex: idx });
+          const cache = c.useStaticFilter ? createStaticFilterCache(h.dest) : null;
+          expect(
+            () => c.run(h, cache?.getStaticFilter),
+            `${c.label} failOnConnectIndex=${idx}`,
+          ).toThrow(new RegExp(`Injected connect failure #${idx}`));
+          assertStandaloneZeroLeaks(h, cache ? [...cache.filtersByKey.values()] : []);
+        }
+
+        for (let idx = 1; idx <= startCount; idx += 1) {
+          const h = createStandaloneHarness({ failOnStartIndex: idx });
+          const cache = c.useStaticFilter ? createStaticFilterCache(h.dest) : null;
+          expect(
+            () => c.run(h, cache?.getStaticFilter),
+            `${c.label} failOnStartIndex=${idx}`,
+          ).toThrow(new RegExp(`Injected start failure #${idx}`));
+          assertStandaloneZeroLeaks(h, cache ? [...cache.filtersByKey.values()] : []);
+        }
+
+        for (let idx = 1; idx <= stopCount; idx += 1) {
+          const h = createStandaloneHarness({ failOnStopIndex: idx });
+          const cache = c.useStaticFilter ? createStaticFilterCache(h.dest) : null;
+          expect(
+            () => c.run(h, cache?.getStaticFilter),
+            `${c.label} failOnStopIndex=${idx}`,
+          ).toThrow(new RegExp(`Injected stop failure #${idx}`));
+          assertStandaloneZeroLeaks(h, cache ? [...cache.filtersByKey.values()] : []);
+        }
       }
     });
   });
