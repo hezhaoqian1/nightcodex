@@ -15,7 +15,7 @@ export const AFFIXES: readonly AffixDef[] = [
     rarity: 'common',
     statMods: { hp: 4, def: 2, spd: -3 },
     bonusTag: 'guard',
-    description: '开场附带 6 点石甲护盾，气血 +4、防御 +2，速度 -3（含备战席，每战开场生效）。',
+    description: '开场附带 6 点石甲护盾（含备战席），气血 +4、防御 +2，速度 -3。',
   },
   {
     id: 'affix_sharp_fang',
@@ -143,7 +143,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { hp: 2, def: 4, atk: -3, spd: -1 },
     statPctMods: { def: 0.1 },
     bonusTag: 'guard',
-    description: '铜锈凝壁护持前阵，开场附带 6 点护盾，最大气血 +2、防御 +4 且 +10%，攻击 -3、速度 -1（含备战席，每战开场生效）。',
+    description: '铜锈凝壁护持前阵，开场附带 6 点护盾（含备战席），最大气血 +2、防御 +4 且 +10%，攻击 -3、速度 -1。',
   },
   {
     id: 'affix_cinder_heart',
@@ -174,7 +174,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { hp: 0.1, def: 0.12, atk: -0.1 },
     bonusStatus: 'seal',
     bonusTag: 'guard',
-    description: '身如残垒巍然不动，开场附带 6 点护盾，气血 +14 且 +10%、防御 +4 且 +12%，速度 -4、攻击 -10%；每战首次落「印记」额外 +1 层（含备战席，每战开场生效）。',
+    description: '身如残垒巍然不动，开场附带 6 点护盾（含备战席），气血 +14 且 +10%、防御 +4 且 +12%，速度 -4、攻击 -10%；每战首次落「印记」额外 +1 层。',
   },
   {
     id: 'affix_night_resonance',
@@ -184,7 +184,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { atk: 0.08 },
     bonusStatus: 'echo',
     bonusTag: 'bond',
-    description: '声息与夜廊同频共振，速度 +5、最大气血 +4、攻击 +8%，防御 -2；在场结契率额外 +5%，每战首次施加「回声」额外 +1 层（与遗物共用 ±50% 结契加成上限）。',
+    description: '声息与夜廊同频共振，速度 +5、最大气血 +4、攻击 +8%，防御 -2；在场结契率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「回声」额外 +1 层。',
   },
   // ==================== 扩充普通词条 (common +8 -> 共 16) ====================
   {
@@ -233,7 +233,7 @@ export const AFFIXES: readonly AffixDef[] = [
     rarity: 'common',
     statMods: { def: 1, spd: 1, atk: -3 },
     bonusTag: 'guard',
-    description: '如旧檐石兽疾出护阵，开场附带 6 点护盾，防御 +1、速度 +1，攻击 -3（含备战席，每战开场生效）。',
+    description: '如旧檐石兽疾出护阵，开场附带 6 点护盾（含备战席），防御 +1、速度 +1，攻击 -3。',
   },
   {
     id: 'affix_tame_shadow',
@@ -260,7 +260,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { hp: 0.04, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'bond',
-    description: '冷露沾身令敌势渐颓，气血 +6 且 +4%、速度 +2，攻击 -3 且 -6%；在场尝试结契时成功率额外 +5%，每战首次施加「虚弱」额外 +1 层（与遗物共用 ±50% 结契加成上限）。',
+    description: '冷露沾身令敌势渐颓，气血 +6 且 +4%、速度 +2，攻击 -3 且 -6%；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_alkali_frost',
@@ -319,7 +319,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { atk: 3, hp: 6, spd: -2 },
     statPctMods: { atk: 0.06, def: -0.08 },
     bonusTag: 'guard',
-    description: '盾面嵌锋先声夺人，开场附带 6 点护盾，攻击 +3 且 +6%、最大气血 +6，防御 -8%、速度 -2（含备战席，每战开场生效）。',
+    description: '盾面嵌锋先声夺人，开场附带 6 点护盾（含备战席），攻击 +3 且 +6%、最大气血 +6，防御 -8%、速度 -2。',
   },
   // ==================== 扩充稀有词条 (rare +5 -> 共 10) ====================
   {
@@ -340,7 +340,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { def: 0.1, atk: -0.06 },
     bonusStatus: 'charge_lock',
     bonusTag: 'bond',
-    description: '万籁俱寂先手截脉，最大气血 +5、防御 +4 且 +10%、速度 +5，攻击 -2 且 -6%；在场尝试结契时成功率额外 +5%，每战首次施加「封能」额外 +1 层（与遗物共用 ±50% 结契加成上限）。',
+    description: '万籁俱寂先手截脉，最大气血 +5、防御 +4 且 +10%、速度 +5，攻击 -2 且 -6%；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「封能」额外 +1 层。',
   },
   {
     id: 'affix_ember_bastion',
@@ -350,7 +350,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { hp: 0.1 },
     bonusStatus: 'ember',
     bonusTag: 'guard',
-    description: '腹藏窑火以盾承劫，开场附带 6 点护盾，气血 +14 且 +10%、攻击 +3、防御 +1，速度 -5；每战首次叠加「薪火」额外 +1 层（含备战席，每战开场生效）。',
+    description: '腹藏窑火以盾承劫，开场附带 6 点护盾（含备战席），气血 +14 且 +10%、攻击 +3、防御 +1，速度 -5；每战首次叠加「薪火」额外 +1 层。',
   },
   {
     id: 'affix_shatter_plate',
@@ -360,7 +360,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { atk: 0.1, def: 0.1 },
     bonusStatus: 'vulnerable',
     bonusTag: 'guard',
-    description: '重锋破甲势如崩墙，开场附带 6 点护盾，攻击 +4 且 +10%、防御 +4 且 +10%，速度 -3、最大气血 -4；每战首次施加「易伤」额外 +1 层（含备战席，每战开场生效）。',
+    description: '重锋破甲势如崩墙，开场附带 6 点护盾（含备战席），攻击 +4 且 +10%、防御 +4 且 +10%，速度 -3、最大气血 -4；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_frost_haunt',
@@ -380,7 +380,7 @@ export const AFFIXES: readonly AffixDef[] = [
     rarity: 'common',
     statMods: { hp: 8, atk: 2, spd: -3 },
     bonusTag: 'guard',
-    description: '厚壁生棘沉稳反刺，开场附带 6 点护盾，最大气血 +8、攻击 +2，速度 -3（含备战席，每战开场生效）。',
+    description: '厚壁生棘沉稳反刺，开场附带 6 点护盾（含备战席），最大气血 +8、攻击 +2，速度 -3。',
   },
   {
     id: 'affix_steady_aura',
@@ -426,7 +426,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { hp: 0.06, def: -0.07 },
     bonusStatus: 'seal',
     bonusTag: 'bond',
-    description: '符骨凝纹兼安兽魂，最大气血 +10 且 +6%、速度 +1，攻击 -2、防御 -7%；在场尝试结契时成功率额外 +5%，每战首次施加「印记」额外 +1 层（与遗物共用 ±50% 结契加成上限）。',
+    description: '符骨凝纹兼安兽魂，最大气血 +10 且 +6%、速度 +1，攻击 -2、防御 -7%；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_crisp_chime',
@@ -436,7 +436,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { hp: -0.04 },
     bonusStatus: 'echo',
     bonusTag: 'guard',
-    description: '清磬护身轻灵先发，开场附带 6 点护盾，速度 +3、攻击 +1，最大气血 -6 且 -4%、防御 -1；每战首次施加「回声」额外 +1 层（含备战席，每战开场生效）。',
+    description: '清磬护身轻灵先发，开场附带 6 点护盾（含备战席），速度 +3、攻击 +1，最大气血 -6 且 -4%、防御 -1；每战首次施加「回声」额外 +1 层。',
   },
 
   // ==================== Batch 4 新增稀有词条 (rare +3 -> 13) ====================
@@ -448,7 +448,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statPctMods: { hp: 0.06, atk: 0.08 },
     bonusStatus: 'weakness',
     bonusTag: 'bond',
-    description: '残月冷辉映出破绽，气血 +8 且 +6%、攻击 +8%、速度 +4，防御 -3；在场结契率 +5%，每战首次施加「虚弱」额外 +1 层（与遗物共用 ±50% 结契加成上限）。',
+    description: '残月冷辉映出破绽，气血 +8 且 +6%、攻击 +8%、速度 +4，防御 -3；在场结契率 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_riven_edge',
@@ -478,7 +478,7 @@ export const AFFIXES: readonly AffixDef[] = [
     rarity: 'common',
     statMods: { hp: 8, def: -3 },
     bonusTag: 'guard',
-    description: '残灰凝壳护持血脉，开场附带 6 点护盾，最大气血 +8，防御 -3（含备战席，每战开场生效）。',
+    description: '残灰凝壳护持血脉，开场附带 6 点护盾（含备战席），最大气血 +8，防御 -3。',
   },
   {
     id: 'affix_hearth_pulse',
@@ -541,7 +541,7 @@ export const AFFIXES: readonly AffixDef[] = [
     bonusStatus: 'charge_lock',
     bonusTag: 'bond',
     description:
-      '铃音低沉先手断势，防御 +2 且 +8%、速度 +3，最大气血 -2、攻击 -2；在场尝试结契时成功率额外 +5%，每战首次施加「封能」额外 +1 层（与遗物共用 ±50% 结契加成上限）。',
+      '铃音低沉先手断势，防御 +2 且 +8%、速度 +3，最大气血 -2、攻击 -2；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「封能」额外 +1 层。',
   },
 
   // ==================== Batch 5A 新增稀有词条 (rare +3 -> 16) ====================
@@ -554,7 +554,7 @@ export const AFFIXES: readonly AffixDef[] = [
     bonusStatus: 'corrode',
     bonusTag: 'guard',
     description:
-      '厚盐凝壳疾行布蚀，开场附带 6 点护盾，最大气血 +2、防御 +3 且 +7%、速度 +1，攻击 -2 且 -8%；每战首次施加「腐蚀」额外 +1 层（含备战席，每战开场生效）。',
+      '厚盐凝壳疾行布蚀，开场附带 6 点护盾（含备战席），最大气血 +2、防御 +3 且 +7%、速度 +1，攻击 -2 且 -8%；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_vermilion_seal',
@@ -565,7 +565,7 @@ export const AFFIXES: readonly AffixDef[] = [
     bonusStatus: 'seal',
     bonusTag: 'bond',
     description:
-      '丹砂古印疾落威赫，最大气血 +4、攻击 +4 且 +10%、速度 +3，防御 -3；在场尝试结契时成功率额外 +5%，每战首次施加「印记」额外 +1 层（与遗物共用 ±50% 结契加成上限）。',
+      '丹砂古印疾落威赫，最大气血 +4、攻击 +4 且 +10%、速度 +3，防御 -3；在场尝试结契时成功率额外 +5%（与遗物共用 ±50% 结契加成上限），每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_bronze_echo',
@@ -586,7 +586,7 @@ export const AFFIXES: readonly AffixDef[] = [
     rarity: 'common',
     statMods: { atk: 2, spd: 2, hp: -4, def: -1 },
     bonusTag: 'guard',
-    description: '细铁叠鳞轻灵护身，开场附带 6 点护盾，攻击 +2、速度 +2，最大气血 -4、防御 -1（含备战席，每战开场生效）。',
+    description: '细铁叠鳞轻灵护身，开场附带 6 点护盾（含备战席），攻击 +2、速度 +2，最大气血 -4、防御 -1。',
   },
   {
     id: 'affix_dew_breath',
@@ -712,7 +712,7 @@ export const AFFIXES: readonly AffixDef[] = [
     rarity: 'common',
     statMods: { hp: 6, def: 2, atk: -1, spd: -2 },
     bonusTag: 'guard',
-    description: '身如残垣沉厚护阵，开场附带 6 点护盾，最大气血 +6、防御 +2，攻击 -1、速度 -2（含备战席，每战开场生效）。',
+    description: '身如残垣沉厚护阵，开场附带 6 点护盾（含备战席），最大气血 +6、防御 +2，攻击 -1、速度 -2。',
   },
   {
     id: 'affix_calm_tide',
@@ -796,7 +796,7 @@ export const AFFIXES: readonly AffixDef[] = [
     bonusStatus: 'charge_lock',
     bonusTag: 'guard',
     description:
-      '断声截律厚壁控能，开场附带 6 点护盾，最大气血 +8 且 +6%、防御 +4 且 +7%，速度 -1、攻击 -2 且 -6%；每战首次施加「封能」额外 +1 层（含备战席，每战开场生效）。',
+      '断声截律厚壁控能，开场附带 6 点护盾（含备战席），最大气血 +8 且 +6%、防御 +4 且 +7%，速度 -1、攻击 -2 且 -6%；每战首次施加「封能」额外 +1 层。',
   },
   {
     id: 'affix_wither_frost',
@@ -839,7 +839,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { hp: 14, atk: -2, def: -1, spd: -1 },
     bonusTag: 'guard',
     description:
-      '身如残壁厚血承压，开场附带 6 点护盾，最大气血 +14，攻击 -2、防御 -1、速度 -1（含备战席，每战开场生效）。',
+      '身如残壁厚血承压，开场附带 6 点护盾（含备战席），最大气血 +14，攻击 -2、防御 -1、速度 -1。',
   },
   {
     id: 'affix_clear_dew',

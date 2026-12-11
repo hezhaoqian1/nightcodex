@@ -5516,6 +5516,7 @@ describe('CodexDataset static validation', () => {
     expect(relicById.get('relic_notched_awl')!.benefitText, '[R64 F1] relic_notched_awl must not imply vulnerable stacks cap at 4 (至多叠至 4 层)').not.toContain('至多叠至 4 层');
     for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'vulnerable')) {
       expect(r.benefitText, `[R64 F1] vulnerable relic ${r.id} must distinguish 4-stack +48% cap vs 99-stack storage`).toMatch(/(?<!\d)4\s*层.*99\s*层|99\s*层.*(?<!\d)4\s*层/);
+      expect(r.benefitText, `[R64-R2] vulnerable relic ${r.id} must not repeat redundant double 4-stack cap prose`).not.toMatch(/4\s*层封顶易伤增幅.*易伤增伤\s*4\s*层封顶/);
       expect(cellsOf(r.id)[5] ?? '', `[R64 F1] CODEX ${r.id} must distinguish 4-stack +48% cap vs 99-stack storage`).toMatch(/(?<!\d)4\s*层.*99\s*层|99\s*层.*(?<!\d)4\s*层/);
     }
     const vulnRuleLine = codexLines.find((l) => l.startsWith('| `vulnerable` |')) ?? '';
@@ -5564,10 +5565,10 @@ describe('CodexDataset static validation', () => {
     expect(startHooks.party.members[1]!.shield - benchBefore, '[R64 F5] benched ally carrying guard affix_stone_shell must gain +6 shield at battle start').toBe(6);
 
     for (const a of CODEX_DATASET.affixes.filter((x) => x.bonusTag === 'guard')) {
-      expect(a.description, `[R64 F5] guard affix ${a.id} must disclose bench-wide battle-start shield scope`).toMatch(/含备战|在场与备战/);
+      expect(a.description, `[R64 F5][R64-R2] guard affix ${a.id} must attach （含备战席） directly next to 护盾`).toMatch(/护盾（含备战席）/);
     }
     for (const a of CODEX_DATASET.affixes.filter((x) => x.bonusTag === 'bond')) {
-      expect(a.description, `[R64 F5] bond affix ${a.id} must disclose shared ±50% pact cap with relics`).toMatch(/±50%|50%.*上限/);
+      expect(a.description, `[R64 F5][R64-R2] bond affix ${a.id} must attach （与遗物共用 ±50% 结契加成上限） directly next to +5%`).toMatch(/\+5%（与遗物共用\s*±50%\s*结契加成上限）/);
     }
     expect(codexDoc, '[R64 F5] CODEX §10.2 affix note must disclose guard bench-wide scope & bond shared ±50% cap').toMatch(/含备战[^\n]*±50%|±50%[^\n]*含备战/);
     expect(codexDoc, '[R64 Bonus] CODEX §5.1 rare speed range must reflect actual min speed 8..20 (not 7..20)').not.toContain('速度 `7..20`');
