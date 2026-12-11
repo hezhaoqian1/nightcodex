@@ -11962,7 +11962,40 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    const targetChanged = this.selectedTargetIndex !== targetIndex;
+    const wasBackSnipeRetarget = (() => {
+      if (
+        this.hasManualTargetSelection ||
+        this.lastDispatchedBattleTurnAction?.kind !== 'skill' ||
+        !this.hasAutoBackRowSnipeDivergence(enemies, targetIndex)
+      ) {
+        return false;
+      }
+      const members = this.runState?.party?.members;
+      const activeIdx = this.runState?.party?.activeIndex;
+      if (
+        !Array.isArray(members) ||
+        typeof activeIdx !== 'number' ||
+        !Number.isInteger(activeIdx) ||
+        activeIdx < 0 ||
+        activeIdx >= members.length
+      ) {
+        return false;
+      }
+      const activeMember = members[activeIdx];
+      const skillIndex = this.lastDispatchedBattleTurnAction.skillIndex;
+      const dispatchedSkillId =
+        Array.isArray(activeMember?.skillIds) &&
+        Number.isInteger(skillIndex) &&
+        skillIndex >= 0 &&
+        skillIndex < activeMember.skillIds.length
+          ? activeMember.skillIds[skillIndex]
+          : undefined;
+      return (
+        typeof dispatchedSkillId === 'string' &&
+        ACTIVE_BACK_SNIPE_SKILL_IDS.has(dispatchedSkillId)
+      );
+    })();
+    const targetChanged = this.selectedTargetIndex !== targetIndex || wasBackSnipeRetarget;
     this.selectedTargetIndex = targetIndex;
     this.hasManualTargetSelection = true;
     if (targetChanged) {

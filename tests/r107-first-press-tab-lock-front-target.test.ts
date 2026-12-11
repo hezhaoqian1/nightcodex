@@ -34,7 +34,10 @@ vi.mock('phaser', () => ({
 import { CONTENT_PACK } from '../src/data/content-pack';
 import type { BattleEntranceDirector } from '../src/render/battleEntrance';
 import { ExploreScene } from '../src/scenes/ExploreScene';
-import { resolveBackRowSnipeTargetIndex } from '../src/scenes/sceneHelpers';
+import {
+  resolveBackRowSnipeTargetIndex,
+  resolveBossBattleTacticalHint,
+} from '../src/scenes/sceneHelpers';
 import {
   createRun,
   step,
@@ -54,6 +57,11 @@ interface ExploreSceneR107Access {
   selectedTargetIndex: number;
   hasManualTargetSelection: boolean;
   isPreview: boolean;
+  battleTurnCadenceRemainingSec: number;
+  deferredBattleTurnAction: unknown;
+  lastDispatchedBattleTurnAction: unknown;
+  lastDispatchedBattleActorUid: string | null;
+  lastDispatchedPactAttemptConsumed: boolean;
   onKeyDown(ev: KeyboardEvent): void;
   onKeyUp(ev: KeyboardEvent): void;
   update(time: number, delta: number): void;
@@ -912,5 +920,262 @@ describe('R107 [R105-Play-1][P1] — First-Press [Tab] Target Lock for Back-Row-
     bareStub.cycleBattleTarget();
     expect(bareStub.selectedTargetIndex).toBe(2);
     expect(bareStub.hasManualTargetSelection).toBe(true);
+  });
+
+  it('[P2-1] clears cadence bounce dedup when 1st [Tab] locks front target 0 after unlocked back-snipe [J] so [J] at +80ms buffers and hits front(0), while preserving same-target dedup for non-back-snipe skills and [P]', () => {
+    const stepFrames = (scene: ExploreSceneR107Access, totalMs: number, stepMs = 20): void => {
+      let t = 2000;
+      for (let elapsed = 0; elapsed < totalMs; elapsed += stepMs) {
+        t += stepMs;
+        scene.update(t, stepMs);
+      }
+    };
+
+    // 1. echo_eave: unlocked [J] (echo_bell, rowTarget='back') auto-snipes back(1) -> +40ms 1st [Tab] locks front(0)
+    //    -> +80ms [J] MUST buffer (NOT be dropped!) -> cadence expiry flushes [J] hitting front(0)!
+    {
+      const { scene } = setupBattleScene({
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        isBoss: true,
+        enemiesBuilder: (tpl) => [
+          makeEnemy(tpl, { uid: 'boss_front', speciesId: 'corrode_abyss', row: 'front', hp: 200, shield: 0 }),
+          makeEnemy(tpl, { uid: 'add_back', speciesId: 'corrode_rust', row: 'back', hp: 160, shield: 0 }),
+        ],
+      });
+      try {
+        // Ensure active unit survives enemy retaliation
+        scene.runState = {
+          ...scene.runState!,
+          party: {
+            ...scene.runState!.party,
+            members: scene.runState!.party.members.map((m) => ({ ...m, hp: 200, maxHp: 200 })),
+          },
+        };
+        scene.refreshViewModel();
+
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(false);
+
+        // t=0ms: unlocked [J] auto-snipes back add (`add_back`), arms cadence with skillIndex=0
+        scene.onKeyDown(makeKey('KeyJ'));
+        expect(scene.runState!.battle!.turn).toBe(2);
+        expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+        const turn1Hits = scene.runState!.lastEvents.filter(
+          (ev): ev is Extract<typeof ev, { readonly type: 'attack_resolved' }> =>
+            ev.type === 'attack_resolved' && ev.skillId === 'echo_bell',
+        );
+        expect(turn1Hits.length).toBeGreaterThan(0);
+        expect(turn1Hits.every((ev) => ev.targetUid === 'add_back')).toBe(true);
+
+        // t=+40ms: 1st [Tab] locks front(0) -> MUST clear lastDispatchedBattleTurnAction because [J]'s effective target changed back(1) -> front(0)!
+        stepFrames(scene, 40, 20);
+        scene.onKeyDown(makeKey('Tab'));
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+        expect(scene.lastDispatchedBattleTurnAction).toBeNull();
+        expect(scene.lastDispatchedBattleActorUid).toBeNull();
+        expect(scene.lastDispatchedPactAttemptConsumed).toBe(false);
+
+        // t=+80ms: [J] targeting newly locked front(0) MUST buffer cleanly, NOT be silently dropped!
+        stepFrames(scene, 40, 20);
+        scene.onKeyDown(makeKey('KeyJ'));
+        expect(scene.runState!.battle!.turn).toBe(2);
+        expect(scene.deferredBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+        // t=200ms: cadence completes -> buffered [J] dispatches against front(0) (`boss_front`)!
+        const dispatchSpy = vi.spyOn(scene, 'dispatch');
+        stepFrames(scene, 120, 20);
+        expect(scene.runState!.battle!.turn).toBe(3);
+        expect(scene.deferredBattleTurnAction).toBeNull();
+        expect(dispatchSpy).toHaveBeenCalledWith({
+          type: 'use_skill',
+          skillIndex: 0,
+          targetIndex: 0,
+        });
+        const turn2Hits = scene.runState!.lastEvents.filter(
+          (ev): ev is Extract<typeof ev, { readonly type: 'attack_resolved' }> =>
+            ev.type === 'attack_resolved' && ev.skillId === 'echo_bell',
+        );
+        expect(turn2Hits.length).toBeGreaterThan(0);
+        expect(turn2Hits.every((ev) => ev.targetUid === 'boss_front')).toBe(true);
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // 2. Control A: echo_bamboo (`[J]` echo_flute is non-back-snipe, `[K]` uni_jade_bolt IS back-snipe):
+    //    unlocked [J] ALREADY hit front(0) -> +40ms 1st [Tab] locks front(0) -> duplicate [J] at +80ms MUST still be dropped!
+    {
+      const { scene } = setupBattleScene({
+        starterParty: [
+          { speciesId: 'echo_bamboo' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        enemiesBuilder: (tpl) => [
+          makeEnemy(tpl, { uid: 'front_0', speciesId: 'corrode_abyss', row: 'front', hp: 200, shield: 0 }),
+          makeEnemy(tpl, { uid: 'back_1', speciesId: 'corrode_rust', row: 'back', hp: 160, shield: 0 }),
+        ],
+      });
+      try {
+        scene.runState = {
+          ...scene.runState!,
+          party: {
+            ...scene.runState!.party,
+            members: scene.runState!.party.members.map((m) => ({ ...m, hp: 200, maxHp: 200 })),
+          },
+        };
+        scene.refreshViewModel();
+
+        scene.onKeyDown(makeKey('KeyJ'));
+        expect(scene.runState!.battle!.turn).toBe(2);
+        expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+        stepFrames(scene, 40, 20);
+        scene.onKeyDown(makeKey('Tab'));
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+        // Non-back-snipe [J] already hit front(0), so same-target dedup MUST stay armed!
+        expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+        stepFrames(scene, 40, 20);
+        scene.onKeyDown(makeKey('KeyJ'));
+        expect(scene.deferredBattleTurnAction).toBeNull();
+        stepFrames(scene, 120, 20);
+        expect(scene.runState!.battle!.turn).toBe(2);
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // 3. Control B: echo_eave `[P]` at t=0 (targets front 0) -> +40ms 1st [Tab] locks front 0 ->
+    //    duplicate `[P]` at +80ms MUST STILL be dropped (never burns 2nd pact attempt on same target)!
+    {
+      const { scene } = setupBattleScene({
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+        ],
+        enemiesBuilder: (tpl) => [
+          makeEnemy(tpl, { uid: 'front_0', speciesId: 'corrode_abyss', row: 'front', hp: 250, shield: 0 }),
+          makeEnemy(tpl, { uid: 'back_1', speciesId: 'corrode_rust', row: 'back', hp: 250, shield: 0 }),
+        ],
+      });
+      try {
+        const b = scene.runState!.battle!;
+        scene.runState = {
+          ...scene.runState!,
+          floorHostility: 200,
+          party: {
+            ...scene.runState!.party,
+            members: scene.runState!.party.members.map((m) => ({ ...m, hp: 200, maxHp: 200 })),
+          },
+          battle: {
+            ...b,
+            maxPactAttempts: 3,
+            pactAttempts: 0,
+            enemyShieldBroken: true,
+            brokenEnemyUids: ['front_0', 'back_1'],
+            enemies: b.enemies.map((e) => ({ ...e, weakness: 5 })),
+          },
+        };
+        scene.selectedTargetIndex = 0;
+        scene.hasManualTargetSelection = false;
+        scene.refreshViewModel();
+
+        scene.onKeyDown(makeKey('KeyP'));
+        expect(scene.runState!.battle!.turn).toBe(2);
+        expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'pact' });
+
+        stepFrames(scene, 40, 20);
+        scene.onKeyDown(makeKey('Tab'));
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+        expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'pact' });
+
+        stepFrames(scene, 40, 20);
+        scene.onKeyDown(makeKey('KeyP'));
+        expect(scene.deferredBattleTurnAction).toBeNull();
+        stepFrames(scene, 120, 20);
+        expect(scene.runState!.battle!.turn).toBe(2);
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
+  it('[P2-2] Boss Tactical Coach instructs single-press 按 [Tab] 锁定镇守 (not 连按 [Tab]) for unlocked front Boss with rowTarget=back counter skill', () => {
+    const { scene } = setupBattleScene({
+      starterParty: [
+        { speciesId: 'corrode_silt' }, // Water: [J] corrode_spout (rowTarget='back') counters Fire Boss
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      isBoss: true,
+      enemiesBuilder: (tpl) => [
+        {
+          ...makeEnemy(tpl, { uid: 'boss_front', speciesId: 'ember_kiln', row: 'front', hp: 160, shield: 0 }),
+          element: 'fire' as const,
+        },
+        makeEnemy(tpl, { uid: 'add_back', speciesId: 'corrode_rust', row: 'back', hp: 60, shield: 0 }),
+      ],
+    });
+    try {
+      const b = scene.runState!.battle!;
+      scene.runState = {
+        ...scene.runState!,
+        party: {
+          ...scene.runState!.party,
+          members: scene.runState!.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, skillIds: ['corrode_spout'] } : m,
+          ),
+        },
+        battle: {
+          ...b,
+          isBoss: true,
+          bossState: {
+            archetypeId: 'f3_kiln',
+            bossUid: 'boss_front',
+            phase: 2,
+            maxPhases: 2,
+            phaseThresholdsBp: [5000],
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            charge: {
+              ultimateId: 'ember_furnace_burst',
+              element: 'fire',
+              targetRow: 'all',
+              basePower: 34,
+              pierceShield: true,
+              remainingTurns: 1,
+              totalTurns: 2,
+              interruptKinds: ['counter_element'],
+              backlashDamageBp: 1200,
+              backlashWeakness: 2,
+              backlashVulnerable: 2,
+            },
+          },
+        },
+      };
+      scene.selectedTargetIndex = 0;
+      scene.hasManualTargetSelection = false;
+      scene.refreshViewModel();
+
+      const hint = resolveBossBattleTacticalHint(
+        scene.runState!,
+        scene.currentVm,
+        CONTENT_PACK,
+        false,
+      );
+      expect(hint).not.toBeNull();
+      expect(hint!.text).toContain('先按 [Tab] 锁定镇守');
+      expect(hint!.text).not.toContain('连按 [Tab]');
+    } finally {
+      scene.dispose();
+    }
   });
 });

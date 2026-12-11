@@ -1578,11 +1578,16 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
     }
   });
 
-  it('[R60-1][P2] control: clicking the SAME already-targeted foe 0 inside 180ms (even when hasManualTargetSelection was false) STILL drops duplicate [J] bounce', () => {
+  it('[R60-1][P2] control: clicking the SAME already-targeted foe 0 inside 180ms (even when hasManualTargetSelection was false) STILL drops duplicate [J] bounce for non-back-snipe skills', () => {
     installGlobals();
     const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
     try {
-      enterUnlockedBattle(scene, 3);
+      // Use non-back-snipe lead (corrode_moss) so unlocked [J] already targets front foe 0
+      enterUnlockedBattle(scene, 3, [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'echo_eave' },
+        { speciesId: 'ember_candle' },
+      ]);
       expect(scene.selectedTargetIndex).toBe(0);
       expect(scene.hasManualTargetSelection).toBe(false);
 
