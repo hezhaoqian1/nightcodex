@@ -1,6 +1,6 @@
 # Nightcodex（夜谱）存档、迁移、崩溃恢复与回放规范
 
-> 由存档组（`dev-save`）维护。记录 `src/save/**` 的存储键、数据结构、版本迁移规则、影备与事务日志崩溃恢复、确定性回放码（`NCR1`）、多档位管理、策略化自动存档与实机验收契约。
+> 由存档组（`dev-save`）维护。记录 `src/save/**` 的存储键、数据结构、版本迁移规则、影备与事务日志崩溃恢复、确定性回放码（`NCR1`）、跨刷新槽位级回放持久化、多档位管理、策略化自动存档与实机验收契约。
 
 ---
 
@@ -23,7 +23,7 @@ browserModes.ts  (仅类型导入 ../sim)
 
 ---
 
-## 2. 存储键、影备槽、事务日志与多档位隔离
+## 2. 存储键、影备槽、事务日志与三档位管理
 
 ### 2.1 默认 0 号槽（向后兼容旧版键名）
 
@@ -33,13 +33,21 @@ browserModes.ts  (仅类型导入 ../sim)
 | 跨局兽谱影备槽 | `nightcodex.meta.v1.bak` | 同主槽 | `256 KiB` | 仅在覆写经校验有效的旧主槽时轮转写入；主槽遭撕裂写时自动回滚自愈 |
 | 局内进度主槽（Run） | `nightcodex.run.v1` | `SAVE_SCHEMA_VERSION = 1` | `1 MiB`（`1,048,576` chars） | 进行中（`explore` / `battle`）的完整 `RunState` 快照及结算基线 `preRunBaseline` |
 | 局内进度影备槽 | `nightcodex.run.v1.bak` | 同主槽 | `1 MiB` | 仅在覆写经校验有效的旧主槽时轮转写入；主槽遭撕裂写时自动回滚自愈 |
+| 活跃局回放侧写槽（Replay） | `nightcodex.replay.v1` | `REPLAY_SCHEMA_VERSION = 1`（`NCR1`） | `1 MiB`（`1,048,576` chars） | 活跃局跨刷新续录用 `NCR1` 回放侧写；与当前 `RunState` `stateHash` 严格绑定，配额不足时最佳努力降级绝不阻塞主存档 |
 | 结算事务日志（WAL） | `nightcodex.txn.v1` | `SETTLEMENT_TXN_SCHEMA_VERSION = 1` | `320 KiB`（`327,680` chars） | 跨局结算前落盘待提交兽谱载荷，保障任意断电/崩溃点零丢档、零重复结算 |
 | 活跃档位指针 | `nightcodex.activeSlot.v1` | `0 \| 1 \| 2` | — | 记录当前活跃档位（缺失或非法时回退 `0`） |
 
-### 2.2 三档位命名空间（`src/save/slots.ts`）
-- **0 号槽（默认）**：零开销直通传统无前缀键名（`nightcodex.meta.v1` / `nightcodex.run.v1` / `.bak` / `nightcodex.txn.v1`），100% 兼容既有单档用户。
-- **1 / 2 号槽**：经 `SlotScopedStorage` 透明映射至 `nightcodex.slot1.*` / `nightcodex.slot2.*`，三槽主档、影备、事务日志完全隔离。
-- `listSaveSlots` 严格只读（绝不改写或删除损坏/未来版本存档）；`copySaveSlot` / `deleteSaveSlot` 均先清理 `txn` 与 `.bak` 再操作主档，并在每次变更前入栈回滚记录，抵御撕裂写与撕裂删。
+### 2.2 三档位命名空间与归灯据点 UI（`src/save/slots.ts` · `src/ui/baseCampOverlay.ts`）
+- **0 号槽（默认）**：零开销直通传统无前缀键名（`nightcodex.meta.v1` / `nightcodex.run.v1` / `.bak` / `nightcodex.txn.v1` / `nightcodex.replay.v1`），100% 兼容既有单档用户。
+- **1 / 2 号槽**：经 `SlotScopedStorage` 透明映射至 `nightcodex.slot1.*` / `nightcodex.slot2.*`，三槽主档、影备、事务日志与回放侧写完全隔离；`getSlotStorageKeys(slotId)` 保持向后兼容 6 字段结构，槽位级回放键通过 `resolveSlotStorageKey(slotId, REPLAY_STORAGE_KEY)` 解析。
+- **严格只读摘要与崩溃安全操作**：
+  - `listSaveSlots` 严格只读（绝不改写或删除损坏/未来版本存档），输出每槽健康态（`empty` / `ok` / `corrupted` / `version_mismatch` / `storage_unavailable`）、兽谱入谱进度、最高层与进行中局内状态。
+  - `copySaveSlot` 先清理目标 `txn`、`.bak` 与过期目标 `replay.v1` 再写主档（全程入栈回滚记录，抵御撕裂写）；主档与兽谱提交成功后最佳努力复制源槽活跃局回放侧写（源槽无活跃局时绝不复制孤立回放键，回放侧写触配额绝不阻塞主档复制）。
+  - `deleteSaveSlot` 按崩溃安全顺序（`txn -> meta.bak -> run.bak -> replay.v1 -> run -> meta`）仅清理存在键，任何失败全量回滚。
+- **归灯据点 3 档位切换 / 复制 / 二次清空面板（`BaseCampOverlay` + `ExploreScene`）**：
+  - 展示 3 枚紧凑档位胶囊（`.nc-basecamp-saveslot-btn`）与当前档健康摘要提示，支持一键切换非活跃槽（切换/复制前自动通过 `flushActiveSlotBeforeSlotOp` 刷盘当前槽脏进度，刷盘失败 fail-closed 拒切并预警）。
+  - 覆盖复制到非空槽与清空槽位均采用面板内两步二次确认（按 `Escape` / 切槽 / 隐藏自动撤防，并让位于文档级更高层级 `[role="dialog"]` 弹窗）。
+  - `ExploreScene` 通过 `cachedBaseCampSaveSlots` 缓存档位摘要，在切槽、复制、清空、备份导入、据点编队编辑、`flushSaveSilently` 与 `flushSaveManually` 时精准失效，避免空刷 `localStorage`。
 
 ### 2.3 关键隔离与安全不变量
 - **首写不建 `.bak`**：空槽首次写入只写主槽（绝不创建 `.bak`），保持紧配额与既有调用次数契约。
@@ -47,7 +55,8 @@ browserModes.ts  (仅类型导入 ../sim)
 - **严格 `.bak` 回滚白名单**：仅当主槽为 `invalid_json`、`non_object_payload`、缺失或空白时才尝试从 `.bak` 恢复并自愈主槽；遇到 `version_mismatch`、`terminal_phase`、`oversized_payload` 或任何哈希/解锁/结构篡改拒绝时**严禁回滚 `.bak`**。
 - **兽谱异常不误删原槽**：`loadMetaSave` 遇到 `corrupted` 或 `version_mismatch` 时保留原键值不删，进入受保护模式（`persistMeta = false`）。
 - **自定义包失败不误删本地档**：传入非法自定义 `ContentPack`（含 `species: []`）或恶意 getter `options` 时 fail-closed 且跳过清理，保护主槽与 `.bak`。
-- **终态不复活**：`phase` 为 `'victory'` / `'gameover'`（或全员倒下）的 `RunState` 禁止写入 `nightcodex.run.v1`；清理局内槽（`clearRunSave` / `clearRunSaveWithStatus`）始终先删 `.bak`（仅当存在时）再删主槽。
+- **终态不复活**：`phase` 为 `'victory'` / `'gameover'`（或全员倒下）的 `RunState` 禁止写入 `nightcodex.run.v1`；清理局内槽（`clearRunSave` / `clearRunSaveWithStatus`）始终先删 `.bak`（仅当存在时）再删主槽，并由 `ExploreScene` 同步清理磁盘 `nightcodex.replay.v1`。
+- **隔离试玩零写入**：`?seed=` / `?fresh=1` / `?preview=` 模式严格零本地存档与回放侧写写入，槽位变更接口统一 fail-closed。
 
 ---
 
@@ -56,7 +65,7 @@ browserModes.ts  (仅类型导入 ../sim)
 ### 3.1 跨局兽谱载荷（`MetaSavePayload`）
 - **历史 v1（`schemaVersion: 1`，无 `metaHash`）**：保留全部原进度，`loadMetaSave` 规范化 `codex.entries` 键序、`discoveredAffixes` 与 `unlockedRelicIds`，计算稳定 `metaHash` 并标记 `migratedFromVersion: 1`。
 - **当前 v2（`schemaVersion: 2`）**：含 16 位十六进制 `metaHash`（FNV-1a 64-bit）、权威派生解锁集（`unlockedStarterIds` / `unlockedStartingRelicIds` / `unlockedDifficultyIds` / `unlockedRuleIds`）、据点编队配置、`lastRunSummary`、`lastRunUnlocks`、可选 `chronicle`（最多 10 条）与 `difficultyRecords`。
-- **前向兼容总量保护**：`normalizeCodexTotal` 仅向上对齐低分母旧档，绝不将未来扩容版本的 `totalSpeciesCount` 向下截断。
+- **前向兼容总量保护与独立旧局档自愈**：`normalizeCodexTotal` 在有扩展兽谱证据（如高版本 Meta / 未知物种 / `pacted > authoritativeTotal`）时严格保留扩容分母绝不向下截断；对无扩展证据的独立旧局档虚高分母则自动对齐至权威物种总数。
 - **不可伪造校验令牌**：`ValidatedMetaKnownSets` 采用模块私有 `WeakMap` + 原生 `Set.prototype` 品牌校验 + `Object.freeze` 只读视图，彻底杜绝 symbol 反射伪造与调用方 `Set` 事后篡改。
 
 ### 3.2 局内进度载荷（`RunSavePayload`）
@@ -66,7 +75,7 @@ browserModes.ts  (仅类型导入 ../sim)
 
 ### 3.3 跨设备便携备份码（`NC1`）
 - 格式：`NC1-<16位双域校验码>-<Base64URL(UTF-8(规范键序 JSON))>`（JSON `<= 262,144` chars，整码 `<= 589,824` chars）。
-- `importMetaBackupCode` 与 `importMetaBackupToStorage` 均先完成格式/长度/版本/校验和/UTF-8/JSON 校验，再惰性单次解析 `ContentPack` 与调用方 `known*Ids`；`merge` 与 `replace` 模式完全对齐，且写盘走原子影备写引擎。
+- `importMetaBackupCode` 与 `importMetaBackupToStorage` 均先完成格式/长度/版本/校验和/UTF-8/JSON 校验，再惰性单次解析 `ContentPack` 与调用方 `known*Ids`；`merge` 与 `replace` 模式完全对齐，且写盘走原子影备写引擎（存在未清结算 WAL 时 fail-closed 拦截导入）。
 
 ---
 
@@ -76,11 +85,11 @@ browserModes.ts  (仅类型导入 ../sim)
 `ExploreScene` 在局内进入终态且 `persistMeta` 启用时**不再提前删除 `nightcodex.run.v1`**，而是按严格顺序执行四步事务：
 1. **落盘 WAL（`nightcodex.txn.v1`）**：记录 `txnId`（64-bit 确定性指纹）、持久化的 `runStateHash`（主档撕裂时回退读取 `.bak`）、`metaHashBefore`、`metaHashAfter`、`phase: 'prepared'` 及待提交 `pendingMetaPayload`。
 2. **原子写入兽谱（`nightcodex.meta.v1`）**：经影备写引擎落盘，配额吃紧时依次收缩 WAL、回收新轮转 `.bak`、最后按需驱逐局内槽；若主档写撕裂或写后抛错（`isPrimaryPayloadTorn` fail-closed），严格保留 `nightcodex.txn.v1`。
-3. **先 `.bak` 后主槽清理局内档**：若局内清理失败，将 WAL 转为紧凑 `phase: 'meta_committed'` 留待下次启动清理，绝不提前删 WAL。
+3. **先 `.bak` 后主槽清理局内档**：若局内清理失败，将 WAL 转为紧凑 `phase: 'meta_committed'` 留待下次启动清理，绝不提前删 WAL；清理成功后同步删除磁盘 `nightcodex.replay.v1`（保留内存录制器以供结算页即时导出）。
 4. **删除 `nightcodex.txn.v1`** 完成提交。
 
 ### 4.2 启动自动恢复与 HUD 提示（`ExploreScene`）
-- 非隔离启动（非 `?seed=` / `?fresh=1`）时先执行 `recoverPendingSettlementInStorage`：
+- 非隔离启动（非 `?seed=` / `?fresh=1`）及切换档位重载时先执行 `recoverPendingSettlementInStorage`：
   - **Case A / B（`completed_cleanup`）**：兽谱已达 `metaHashAfter`（或已推进）→ 清理匹配的残留局内档与孤立 `.bak` 后删除 WAL，彻底消除重复结算；若清理仍失败（`reason: 'run_cleanup_failed'`），`ExploreScene` 拒绝续玩残留局内档、置 `persistRun = false` 与 `saveWriteFailed = true` 并保留 WAL。
   - **Case C（`rolled_forward`）**：兽谱未推进或主档被撕裂（直接检查主槽而不被旧 `.bak` 抢先覆盖）→ 对 `pendingMetaPayload` 执行完整 `loadMetaSave` 级验签后前滚落盘、清理局内档与 WAL；篡改载荷直接 `corrupted_cleared` 仅清坏 WAL。
   - **Case D（`rolled_back_stale`）**：过期紧凑 WAL 仅清事务键，原样保留兽谱与局内档（包括后续 `.bak` 回滚与 HUD 提示）。
@@ -90,29 +99,55 @@ browserModes.ts  (仅类型导入 ../sim)
 
 ---
 
-## 5. 确定性回放引擎与便携回放码（`src/save/replay.ts` · `NCR1`）
+## 5. 确定性回放引擎、跨刷新续录与便携回放 UI（`src/save/replay.ts` · `NCR1`）
 
+### 5.1 协议与确定性校验核心
 - **格式**：`NCR1-<16位双域校验码>-<Base64URL(UTF-8(规范键序 ReplayLogV1 JSON))>`（JSON `<= 512 KiB`，整码 `<= 1 MiB`，最多 `50,000` 帧输入与 `5,000` 个检查点）。
 - **核心能力**：
-  - `computeContentPackFingerprint(pack)`：16 位规范 FNV-1a 内容包指纹（严格纯对象/无稀疏洞/无 accessor/节点预算涵盖所有自有键含 `undefined` 值）。
+  - `computeContentPackFingerprint(pack)`：16 位规范 FNV-1a 内容包指纹（严格纯对象/无稀疏洞/无 accessor/节点预算涵盖所有自有键含 `undefined` 值）；对内置单例 `CONTENT_PACK` 启用懒缓存（`4.441ms -> 0.0002ms`，`decodeReplayCode + replayRun` 提速 **3.0x**）。
   - `createReplayRecorder`：零副作用快照 `Loadout`（精确区分 `affixes: undefined` 与 `[]`）、录制每步 `Input` 并按间隔打检查点（`stateHash` / `floor` / `phase`）、对 `label` 做 UTF-16 代理对安全截断。
   - `replayRun`：基于 `createRun` + `step` 逐帧重放并比对第 0 帧、检查点、中段 JSON 存档往返与终帧 `stateHash`/`finalPhase`/`floorReached`，精确回报 `firstDivergenceFrame`。
   - `buildReplayFromLiveSimResult`：与 `tools/balance/live-sim-bench.ts` 端到端对接，实测多种子 5 层战局 100% 逐帧零分叉复现。
 
+### 5.2 跨刷新槽位级回放持久化与 O(1) 水合（Stage 6.2）
+- **持久化 API（`src/save/replay.ts`）**：
+  - `saveRunReplayLog(log, storage)` / `loadRunReplayLog(storage, { content, expectedFinalStateHash, cleanupOnError })` / `clearRunReplayLog(storage)`：通过 `REPLAY_STORAGE_KEY`（`nightcodex.replay.v1`，经 `SlotScopedStorage` 自动映射到 `nightcodex.slot1.replay.v1` / `nightcodex.slot2.replay.v1`）存取活跃局回放侧写。
+  - 保护规则：前置长度 DoS 防护；`cleanupOnError: true` 仅清理损坏载荷或 `state_hash_mismatch` 过期侧写，**绝不误删未来版本 `NCR2+` 或内容指纹不匹配载荷**；无键时 `clearRunReplayLog` 零 `removeItem` 调用。
+- **O(1) 续录水合（`resumeReplayRecorderFromLog`）**：
+  - 浏览器刷新或切槽续玩时免重放历史全部输入帧，在 O(1) 内校验 `contentFingerprint`、重建第 0 帧核对 `initialStateHash`、比对当前 `RunState` 的 `finalStateHash` 与检查点/元信息一致性，无缝恢复活跃 `ReplayRecorder`，并在跨越任意次刷新时自动约束检查点数量 `<= MAX_REPLAY_CHECKPOINTS`。
+  - 旧版无回放侧写的续玩档或损坏/不匹配侧写优雅降级为 `reason: 'resumed_mid_run'`，绝不影响正常游戏或存档读写；回放侧写遇配额失败时清掉过期侧写且绝不置 `saveWriteFailed`，配额恢复后下次存盘自动自愈。
+
+### 5.3 实机录制生命周期与玩家交互 UI（`ExploreScene` · `SettlementOverlay` · `ChronicleModal`）
+- **`ExploreScene` 生命周期**：
+  - 新启程（冷启新局 / 据点启程 `launchHubRun` / `restart`）自动绑定 `createReplayRecorder`；每步推进通过 `recordReplayTransitionAfterStep` 录制状态转移（跳过 `nextState === prevState` 精确无变化引用，遇外部状态替换标记 `state_replaced`，销毁后标记 `disposed`，预览标记 `preview_mode`）。
+  - 每次 `saveRunState` 成功后最佳努力同步 `nightcodex.replay.v1`；终局结算清理磁盘侧写同时保留内存录制器供结算台/夜行志即时导出。
+  - 暴露 `canExportCurrentRunReplay()`、`getCurrentRunReplayStatus()`、`exportCurrentRunReplayCode()`、`verifyRunReplayCode(code)` 供 UI 与调试使用。
+- **结算台（`SettlementOverlay`）**：终局可用时渲染一键 **「导出回放码 (NCR1)」** 按钮与状态反馈，支持剪贴板自动复制及受限环境文本降级。
+- **夜行志（`ChronicleModal`）**：内置 **「导出本局回放码 (NCR1)」** 与 **「核验回放码 (NCR1)」** 操作区，展示种子/步数/最高层/哈希一致绿标与篡改/格式错误/指纹失配中文诊断，并遵循文档级高阶弹窗 `Escape` / `Tab` 焦点陷阱契约。
+
 ---
 
-## 6. 策略化自动存档引擎（`src/save/autosave.ts`）
+## 6. 策略化自动存档引擎（`src/save/autosave.ts` · `ExploreScene`）
 
 - 4 级纯函数分类器（`classifyAutosaveStep`）：`noop`（撞墙/被忽略同层同阶段）→ `terminal_settle` → `immediate`（跨阶段/下层/战斗/关键节点事件与交互）→ `debounced`（常规探索步，默认 `350ms` 防抖）。
-- 连续移动保护与双兜底阈值：按住移动时推迟防抖，达到 `maxDirtySteps = 12` 或 `maxDirtyMs = 2500ms` 强制同步刷盘，松键（`notifyMovementStopped`）立即补刷。
+- 连续移动保护与双兜底阈值：按住移动或自动寻路时推迟防抖并在松键（`notifyMovementStopped`）立即补刷。
+  - 通用默认策略（`DEFAULT_AUTOSAVE_POLICY`）：`maxDirtySteps = 12`、`maxDirtyMs = 2500ms`、`debounceMs = 350ms`。
+  - 探索实机策略（`ExploreScene` `EXPLORE_AUTOSAVE_POLICY`）：`maxDirtySteps = 20`、`maxDirtyMs = 2500ms`、`debounceMs = 350ms`，确保长走廊 15 格按住连走全程 0 同步写盘卡顿，同时保持有界崩溃安全兜底。
 - 生命周期钩子：`pagehide` / `visibility_hidden` / `beforeunload` / `dispose` 同步刷盘并清理定时器；失败重试保持 `mutationEpoch` 准确，绝不静默丢弃未落盘脏状态。
 
 ---
 
-## 7. 实机浏览器验收记录（阶段 4.3 · 端口 `16804`）
+## 7. 实机浏览器验收记录（端口 `16804`）
 
-验收环境：`vite --host 127.0.0.1 --port 16804 --strictPort` + 无头真机 `Chrome/158.0.8127.108`（1280×720，验收完毕立即关闭浏览器与服务，`port 16804 free=true`），全程 **0 控制台报错 / 0 未拦截页面异常**：
+验收环境：`vite --host 127.0.0.1 --port 16804 --strictPort` + 无头真机 Chrome（1280×720，每次验收完毕立即关闭浏览器与服务，`port 16804 free=true`），全程 **0 控制台报错 / 0 未拦截页面异常**：
 
+### 7.1 阶段 4.3 影备回滚与 WAL 恢复实机验收
 1. **实时探索 + 影备旋转 + F5 续玩**：键盘驱动下潜移动触发 `.bak` 旋转，F5 刷新后精确恢复同一 `stateHash` → [save-stage4-01-explore-live-1280x720.png](./screens/save-stage4-01-explore-live-1280x720.png)
 2. **主档撕裂崩溃 → `.bak` 自动回滚自愈**：破坏 `nightcodex.run.v1` 为断截 JSON 后冷启，主档自动自愈回 `.bak` 原文，左上角渲染 `✓ 局内主档异常已由影备自动回滚 · 第1/5层 6步 · 兽谱 3/84` → [save-stage4-02-shadow-bak-rollback-1280x720.png](./screens/save-stage4-02-shadow-bak-rollback-1280x720.png)
 3. **结算断电 WAL 恢复**：注入撕裂 `nightcodex.meta.v1` + `nightcodex.txn.v1` + 残留 `nightcodex.run.v1` 后冷启，自动前滚兽谱至 `已潜 1 局 · 通关 1 局 · 最高第 5 层 · 胜 8 战`，清空残留局内档与事务日志（零重复结算）并直达归灯据点 → [save-stage4-03-wal-settlement-recovery-1280x720.png](./screens/save-stage4-03-wal-settlement-recovery-1280x720.png)
+
+### 7.2 阶段 5.2B 据点 3 档位 UI 实机验收
+- 1280×720 归灯据点 3 枚槽位胶囊完整可见，最小字号 `>= 12px`，启程按钮无裁切（`bottom <= 720`）；实机完成 槽 1→槽 2 复制、切换、两步确认清空全链路，0 控制台报错 / 0 页面异常。
+
+### 7.3 阶段 5.3B 结算台 & 夜行志 `NCR1` 导出/核验实机验收
+- 1280×720 夜行志卡片 `860×560.5px`，导出按钮 `152.5×32px`（`12px`）、核验按钮 `128.5×32px`（`12px`）；实机一键导出生成合法 `NCR1-...`，合法核验绿标通过（`种子 20260915 · 3 步 · 最高第 1 层 · 哈希一致`），篡改码精准红标拦截，0 控制台报错 / 0 页面异常。
