@@ -4537,7 +4537,7 @@ describe('[Guard #6][WORLD-AUD-7.1] Vault plunder alert preserves 1-turn blind-c
 // Guard #7 — Batch 7L (8bf71856 5F Final-Boss Dispersal & 50768b54 Boss Synergy Rewards)
 // =============================================================================
 
-describe('[Guard #7][8ebf28a8] 5F final-boss victory disperses remaining wild encounters & respects relicSynergyMode', () => {
+describe('[Guard #7][8ebf28a8] 5F final-boss victory disperses remaining wild encounters & post-boss bot walks straight to exit stairs', () => {
   it('disperses unresolved non-boss wild encounters on 5F final-boss defeat via stepShadow and emits encounters_dispersed', () => {
     const f5Battle = enterFloor5Boss(20029, 'corrode_fume', [
       'seal_stele',
