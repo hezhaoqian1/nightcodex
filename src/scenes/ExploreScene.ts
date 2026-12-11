@@ -6570,6 +6570,19 @@ export class ExploreScene extends Phaser.Scene {
     this.battleEntranceSameFrameSkipMode = 'none';
   }
 
+  private clearBufferedAndArmBossSkipGuard(): void {
+    this.bufferedBattleEntranceAction = null;
+    this.battleEntranceSameFrameSkipMode =
+      !this.isPreview &&
+      this.runState != null &&
+      this.runState.phase === 'battle' &&
+      this.runState.battle != null &&
+      this.runState.battle.isBoss === true &&
+      !this.isAnyModalOrPendingChoiceOpen()
+        ? 'boss'
+        : 'none';
+  }
+
   private resolveBufferedBattleEntranceAction(
     code: string,
     shiftKey = false,
@@ -8088,7 +8101,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isBattleEntranceInputLocked()) {
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
-      this.clearBufferedBattleEntranceAction();
+      this.clearBufferedAndArmBossSkipGuard();
       this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover(false);
       this.skipBattleEntrance();
@@ -9021,11 +9034,12 @@ export class ExploreScene extends Phaser.Scene {
             return;
           }
           let forwardTargetCycle = true;
-          if (this.isBattleEntranceInputLocked()) {
+          const wasEntranceLocked = this.isBattleEntranceInputLocked();
+          if (wasEntranceLocked) {
             const prevPhase = this.battleEntrance.getSnapshot().phase;
             forwardTargetCycle = shouldForwardTargetCycleAfterEntranceSkip(prevPhase);
             if (forwardTargetCycle) {
-              this.clearBufferedBattleEntranceAction();
+              this.clearBufferedAndArmBossSkipGuard();
               this.skipBattleEntrance();
             } else {
               this.handleLockedBattleEntranceBufferedAction({ kind: 'tab' });
@@ -9043,7 +9057,10 @@ export class ExploreScene extends Phaser.Scene {
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
-            this.cycleBattleTarget();
+            if (!wasEntranceLocked && this.tryHandleSameFrameEntranceBattleAction({ kind: 'tab' })) {
+              return;
+            }
+            this.cycleBattleTarget(wasEntranceLocked);
           }
         },
         onAttemptPact: () => {
@@ -9102,7 +9119,7 @@ export class ExploreScene extends Phaser.Scene {
           if (this.isBattleEntranceInputLocked()) {
             this.clearExploreAutoWalkPath();
             this.clearExploreHoverPreview();
-            this.clearBufferedBattleEntranceAction();
+            this.clearBufferedAndArmBossSkipGuard();
             this.clearDeferredBattleTurnAction(true);
             this.clearBattleStageHover(false);
             this.skipBattleEntrance();
@@ -11676,8 +11693,12 @@ export class ExploreScene extends Phaser.Scene {
     return nextIdx;
   }
 
-  private cycleBattleTarget(): void {
-    this.clearBufferedBattleEntranceAction();
+  private cycleBattleTarget(preserveSameFrameGuard = false): void {
+    if (preserveSameFrameGuard) {
+      this.bufferedBattleEntranceAction = null;
+    } else {
+      this.clearBufferedBattleEntranceAction();
+    }
     if (this.isPreview || this.runState?.phase !== 'battle' || this.runState.battle === null) {
       return;
     }
@@ -13872,46 +13893,54 @@ export class ExploreScene extends Phaser.Scene {
         event.code === 'MetaLeft' ||
         event.code === 'MetaRight'
       ) {
+        if (event.repeat && KEY_TO_DIR[event.code] !== undefined) {
+          event.preventDefault();
+        }
         return;
       }
-      const prevPhase = this.battleEntrance.getSnapshot().phase;
-      event.preventDefault();
       if (
         event.code === 'Escape' ||
         event.code === 'Space' ||
         event.code === 'Enter' ||
         event.code === 'NumpadEnter'
       ) {
-        this.clearBufferedBattleEntranceAction();
+        event.preventDefault();
+        this.clearBufferedAndArmBossSkipGuard();
         this.skipBattleEntrance();
         return;
       }
-      if (
-        (event.code === 'Tab' || event.code === 'KeyQ') &&
-        shouldForwardTargetCycleAfterEntranceSkip(prevPhase)
-      ) {
-        this.clearBufferedBattleEntranceAction();
-        this.skipBattleEntrance();
-        if (
-          !this.isPreview &&
-          !this.isAnyModalOrPendingChoiceOpen() &&
-          this.runState?.phase === 'battle' &&
-          this.runState.battle !== null
-        ) {
-          this.cycleBattleTarget();
+      if (event.code === 'Tab' || event.code === 'KeyQ') {
+        const prevPhase = this.battleEntrance.getSnapshot().phase;
+        if (shouldForwardTargetCycleAfterEntranceSkip(prevPhase)) {
+          event.preventDefault();
+          this.clearBufferedAndArmBossSkipGuard();
+          this.skipBattleEntrance();
+          if (
+            !this.isPreview &&
+            !this.isAnyModalOrPendingChoiceOpen() &&
+            this.runState?.phase === 'battle' &&
+            this.runState.battle !== null
+          ) {
+            this.cycleBattleTarget(true);
+          }
+          return;
         }
-        return;
       }
       const bufferedAction = this.resolveBufferedBattleEntranceAction(
         event.code,
         event.shiftKey === true,
       );
       if (bufferedAction !== null) {
+        event.preventDefault();
         this.handleLockedBattleEntranceBufferedAction(bufferedAction);
         return;
       }
-      this.clearBufferedBattleEntranceAction();
-      this.skipBattleEntrance();
+      // [R102-Play-1]: Ignore exploration movement inertia (Arrow/WASD) and unrelated
+      // non-battle/non-skip keys (e.g. KeyM/KeyX/KeyZ) while battle entrance is locked
+      // so accidental taps never abort normal or Boss entrance ceremonies or leak downstream.
+      if (KEY_TO_DIR[event.code] !== undefined) {
+        event.preventDefault();
+      }
       return;
     }
 
@@ -14309,6 +14338,9 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       event.preventDefault?.();
       if (!event.repeat) {
+        if (this.tryHandleSameFrameEntranceBattleAction({ kind: 'tab' })) {
+          return;
+        }
         this.cycleBattleTarget();
       }
       return;

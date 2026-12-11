@@ -917,7 +917,8 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       scene.onKeyDown(makeKeyEvent('KeyI', { target: inputEl }));
       expect(popover.hidden).toBe(true);
 
-      // Active battle entrance: pressing [I] skips entrance first WITHOUT opening popover; next [I] opens slot 0!
+      // Active battle entrance ([R102-Play-1]): pressing unrelated [I] neither skips locked entrance nor opens popover;
+      // explicit [Space] skips entrance cleanly, and the subsequent [I] opens slot 0 popover!
       scene.battleEntrance.start({
         reducedMotion: false,
         isBoss: false,
@@ -926,6 +927,9 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       });
       expect(scene.battleEntrance.isActive()).toBe(true);
       scene.onKeyDown(makeKeyEvent('KeyI'));
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(popover.hidden).toBe(true);
+      scene.onKeyDown(makeKeyEvent('Space', { key: ' ' }));
       expect(scene.battleEntrance.isActive()).toBe(false);
       expect(popover.hidden).toBe(true);
       scene.onKeyDown(makeKeyEvent('KeyI'));
