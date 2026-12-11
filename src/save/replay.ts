@@ -55,6 +55,7 @@ import {
 
 export const REPLAY_SCHEMA_VERSION = 1 as const;
 export const REPLAY_CODE_PREFIX = 'NCR1' as const;
+export const REPLAY_STORAGE_KEY = 'nightcodex.replay.v1' as const;
 export const MAX_REPLAY_INPUTS = 50000 as const;
 export const MAX_REPLAY_CHECKPOINTS = 5000 as const;
 export const MAX_REPLAY_JSON_CHARS = 512 * 1024;
@@ -347,6 +348,42 @@ export interface BuildReplayFromLiveSimOptions {
 export type BuildReplayFromLiveSimResult =
   | { readonly ok: true; readonly log: ReplayLogV1 }
   | { readonly ok: false; readonly reason: string };
+
+export interface ReplayStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export type SaveRunReplayErrorReason =
+  | 'storage_unavailable'
+  | 'invalid_replay_log'
+  | 'oversized'
+  | 'quota_or_write_error';
+
+export type SaveRunReplayResult =
+  | { readonly ok: true; readonly codeLength: number }
+  | { readonly ok: false; readonly reason: SaveRunReplayErrorReason };
+
+export interface LoadRunReplayOptions {
+  readonly content?: ContentPack;
+  readonly expectedFinalStateHash?: string;
+  readonly cleanupOnError?: boolean;
+}
+
+export type LoadRunReplayErrorReason =
+  | 'storage_unavailable'
+  | 'invalid_options'
+  | 'invalid_content_pack'
+  | 'corrupted'
+  | 'unsupported_version'
+  | 'content_fingerprint_mismatch'
+  | 'state_hash_mismatch';
+
+export type LoadRunReplayResult =
+  | { readonly status: 'empty' }
+  | { readonly status: 'ok'; readonly log: ReplayLogV1 }
+  | { readonly status: 'error'; readonly reason: LoadRunReplayErrorReason };
 
 // ---------------------------------------------------------------------------
 // Internal Pure Helpers: Seed, Canonical Dual-Lane Hasher, UTF-8, Base64url
@@ -2242,83 +2279,93 @@ export function isValidReplayLogV1(value: unknown): value is ReplayLogV1 {
 // Recorder & Deterministic Replay Verifier
 // ---------------------------------------------------------------------------
 
-/**
- * Creates a deterministic replay recorder bound to `(seed, loadout, content)`.
- * Supports both direct stepping (`recordStep`) and external stepper observation (`recordTransition`).
- */
-export function createReplayRecorder(
-  seed: number,
-  loadout: Loadout,
+interface ParsedReplayRecorderOptions {
+  readonly content: unknown;
+  readonly hasContent: boolean;
+  readonly checkpointInterval: number | undefined;
+  readonly now: (() => number) | undefined;
+  readonly label: unknown;
+  readonly hasLabel: boolean;
+}
+
+function parseReplayRecorderOptions(
+  fnName: string,
   options?: ReplayRecorderOptions,
-): ReplayRecorder {
-  const normalizedSeed = normalizeSeedUint32(seed);
-  let optContent: unknown;
+): ParsedReplayRecorderOptions {
+  if (options === undefined) {
+    return {
+      content: undefined,
+      hasContent: false,
+      checkpointInterval: undefined,
+      now: undefined,
+      label: undefined,
+      hasLabel: false,
+    };
+  }
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new TypeError(`${fnName} options must be an object when provided`);
+  }
+  const contentProp = readOwnDataProp(options, 'content');
+  const cpIntervalProp = readOwnDataProp(options, 'checkpointInterval');
+  const nowProp = readOwnDataProp(options, 'now');
+  const labelProp = readOwnDataProp(options, 'label');
+  if (!contentProp.ok || !cpIntervalProp.ok || !nowProp.ok || !labelProp.ok) {
+    throw new TypeError(`${fnName} options must use plain data properties`);
+  }
   let optCheckpointInterval: number | undefined;
+  if (cpIntervalProp.present && cpIntervalProp.value !== undefined) {
+    optCheckpointInterval = cpIntervalProp.value as number;
+  }
   let optNow: (() => number) | undefined;
-  let optLabel: unknown;
-  if (options !== undefined) {
-    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('createReplayRecorder options must be an object when provided');
+  if (nowProp.present && nowProp.value !== undefined) {
+    if (typeof nowProp.value !== 'function') {
+      throw new TypeError(`${fnName} options.now must be a function when provided`);
     }
-    const contentProp = readOwnDataProp(options, 'content');
-    const cpIntervalProp = readOwnDataProp(options, 'checkpointInterval');
-    const nowProp = readOwnDataProp(options, 'now');
-    const labelProp = readOwnDataProp(options, 'label');
-    if (!contentProp.ok || !cpIntervalProp.ok || !nowProp.ok || !labelProp.ok) {
-      throw new TypeError('createReplayRecorder options must use plain data properties');
-    }
-    optContent = contentProp.value;
-    if (cpIntervalProp.present && cpIntervalProp.value !== undefined) {
-      optCheckpointInterval = cpIntervalProp.value as number;
-    }
-    if (nowProp.present && nowProp.value !== undefined) {
-      if (typeof nowProp.value !== 'function') {
-        throw new TypeError('createReplayRecorder options.now must be a function when provided');
-      }
-      optNow = nowProp.value as () => number;
-    }
-    optLabel = labelProp.value;
+    optNow = nowProp.value as () => number;
   }
+  return {
+    content: contentProp.value,
+    hasContent: contentProp.present && contentProp.value !== undefined,
+    checkpointInterval: optCheckpointInterval,
+    now: optNow,
+    label: labelProp.value,
+    hasLabel: labelProp.present && labelProp.value !== undefined,
+  };
+}
 
-  const loadoutContentProp =
-    loadout !== null && typeof loadout === 'object' && !Array.isArray(loadout)
-      ? readOwnDataProp(loadout, 'content')
-      : ({ ok: true, present: false, value: undefined } as const);
-  if (!loadoutContentProp.ok) {
-    throw new TypeError('loadout.content must be a plain data property');
-  }
-  const content = (
-    optContent !== undefined
-      ? optContent
-      : loadoutContentProp.present && loadoutContentProp.value !== undefined
-        ? loadoutContentProp.value
-        : CONTENT_PACK
-  ) as ContentPack;
-  const loadoutSnapshot = snapshotReplayLoadout(loadout);
-  if (!isValidReplayLoadoutSnapshot(loadoutSnapshot)) {
-    throw new TypeError('createReplayRecorder received an invalid Loadout');
-  }
-  const contentFingerprint = computeContentPackFingerprint(content);
-  const effectiveLoadout = materializeReplayLoadout(loadoutSnapshot, content);
-  const initialState = createRun(normalizedSeed, effectiveLoadout);
-  const initialHash = stateHash(initialState);
-  const checkpointInterval = resolveCheckpointInterval(optCheckpointInterval);
-  const label = truncateReplayLabel(optLabel);
+interface ReplayRecorderBuildArgs {
+  readonly normalizedSeed: number;
+  readonly content: ContentPack;
+  readonly contentFingerprint: string;
+  readonly loadoutSnapshot: ReplayLoadoutSnapshot;
+  readonly initialState: RunState;
+  readonly initialHash: string;
+  readonly initialCurrentState: RunState;
+  readonly initialPeakFloor: number;
+  readonly initialInputs: Input[];
+  readonly initialCheckpointsByFrame: Map<number, ReplayCheckpoint>;
+  readonly checkpointInterval: number;
+  readonly now: (() => number) | undefined;
+  readonly label: string | undefined;
+}
 
-  let currentState: RunState = initialState;
-  let peakFloor = clampPeakFloor(initialState);
-  const inputs: Input[] = [];
-  const checkpointsByFrame = new Map<number, ReplayCheckpoint>([
-    [
-      0,
-      {
-        frame: 0,
-        stateHash: initialHash,
-        floor: initialState.floor,
-        phase: initialState.phase,
-      },
-    ],
-  ]);
+function buildReplayRecorderInstance(args: ReplayRecorderBuildArgs): ReplayRecorder {
+  const {
+    normalizedSeed,
+    content,
+    contentFingerprint,
+    loadoutSnapshot,
+    initialState,
+    initialHash,
+    checkpointInterval,
+    now: optNow,
+    label,
+  } = args;
+
+  let currentState: RunState = args.initialCurrentState;
+  let peakFloor = args.initialPeakFloor;
+  const inputs: Input[] = args.initialInputs;
+  const checkpointsByFrame = args.initialCheckpointsByFrame;
 
   const recordTransition = (input: Input, nextState: RunState): void => {
     if (inputs.length >= MAX_REPLAY_INPUTS) {
@@ -2377,6 +2424,17 @@ export function createReplayRecorder(
     const finalFrame = inputs.length;
     const finalHash = stateHash(currentState);
     const mergedCheckpoints = new Map<number, ReplayCheckpoint>(checkpointsByFrame);
+    if (!mergedCheckpoints.has(finalFrame) && mergedCheckpoints.size >= MAX_REPLAY_CHECKPOINTS) {
+      let evictFrame = -1;
+      for (const frame of mergedCheckpoints.keys()) {
+        if (frame > 0 && frame < finalFrame && frame > evictFrame) {
+          evictFrame = frame;
+        }
+      }
+      if (evictFrame > 0) {
+        mergedCheckpoints.delete(evictFrame);
+      }
+    }
     mergedCheckpoints.set(finalFrame, {
       frame: finalFrame,
       stateHash: finalHash,
@@ -2418,6 +2476,205 @@ export function createReplayRecorder(
     recordTransition,
     finalize,
   };
+}
+
+/**
+ * Creates a deterministic replay recorder bound to `(seed, loadout, content)`.
+ * Supports both direct stepping (`recordStep`) and external stepper observation (`recordTransition`).
+ */
+export function createReplayRecorder(
+  seed: number,
+  loadout: Loadout,
+  options?: ReplayRecorderOptions,
+): ReplayRecorder {
+  const normalizedSeed = normalizeSeedUint32(seed);
+  const parsedOpts = parseReplayRecorderOptions('createReplayRecorder', options);
+
+  const loadoutContentProp =
+    loadout !== null && typeof loadout === 'object' && !Array.isArray(loadout)
+      ? readOwnDataProp(loadout, 'content')
+      : ({ ok: true, present: false, value: undefined } as const);
+  if (!loadoutContentProp.ok) {
+    throw new TypeError('loadout.content must be a plain data property');
+  }
+  const content = (
+    parsedOpts.hasContent
+      ? parsedOpts.content
+      : loadoutContentProp.present && loadoutContentProp.value !== undefined
+        ? loadoutContentProp.value
+        : CONTENT_PACK
+  ) as ContentPack;
+  const loadoutSnapshot = snapshotReplayLoadout(loadout);
+  if (!isValidReplayLoadoutSnapshot(loadoutSnapshot)) {
+    throw new TypeError('createReplayRecorder received an invalid Loadout');
+  }
+  const contentFingerprint = computeContentPackFingerprint(content);
+  const effectiveLoadout = materializeReplayLoadout(loadoutSnapshot, content);
+  const initialState = createRun(normalizedSeed, effectiveLoadout);
+  const initialHash = stateHash(initialState);
+  const checkpointInterval = resolveCheckpointInterval(parsedOpts.checkpointInterval);
+  const label = truncateReplayLabel(parsedOpts.label);
+
+  const checkpointsByFrame = new Map<number, ReplayCheckpoint>([
+    [
+      0,
+      {
+        frame: 0,
+        stateHash: initialHash,
+        floor: initialState.floor,
+        phase: initialState.phase,
+      },
+    ],
+  ]);
+
+  return buildReplayRecorderInstance({
+    normalizedSeed,
+    content,
+    contentFingerprint,
+    loadoutSnapshot,
+    initialState,
+    initialHash,
+    initialCurrentState: initialState,
+    initialPeakFloor: clampPeakFloor(initialState),
+    initialInputs: [],
+    initialCheckpointsByFrame: checkpointsByFrame,
+    checkpointInterval,
+    now: parsedOpts.now,
+    label,
+  });
+}
+
+/**
+ * Hydrates a live `ReplayRecorder` in O(1) from a persisted `ReplayLogV1` and the resumed
+ * `RunState`, without re-simulating prior frames on boot.
+ *
+ * Fail-closed invariants:
+ * - Validates `log`, `currentState`, and `options`.
+ * - Verifies `contentFingerprint` matches the active `ContentPack`.
+ * - Reconstructs frame-0 `initialState` and verifies `stateHash(initialState) === log.initialStateHash`.
+ * - Verifies `stateHash(currentState) === log.finalStateHash` plus consistent final metadata/checkpoints.
+ */
+export function resumeReplayRecorderFromLog(
+  log: ReplayLogV1,
+  currentState: RunState,
+  options?: ReplayRecorderOptions,
+): ReplayRecorder {
+  const parsedOpts = parseReplayRecorderOptions('resumeReplayRecorderFromLog', options);
+  const cleanLog = parseReplayLogV1Snapshot(log);
+  if (cleanLog === null) {
+    throw new TypeError('resumeReplayRecorderFromLog received an invalid ReplayLogV1');
+  }
+  if (!isValidRecorderRunState(currentState)) {
+    throw new TypeError('resumeReplayRecorderFromLog received an invalid RunState');
+  }
+
+  const content = (parsedOpts.hasContent ? parsedOpts.content : CONTENT_PACK) as ContentPack;
+  const actualFingerprint = computeContentPackFingerprint(content);
+  if (actualFingerprint !== cleanLog.contentFingerprint) {
+    throw new RangeError('Replay log contentFingerprint does not match active ContentPack');
+  }
+
+  const effectiveLoadout = materializeReplayLoadout(cleanLog.loadout, content);
+  const initialState = createRun(cleanLog.seed, effectiveLoadout);
+  const actualInitialHash = stateHash(initialState);
+  if (actualInitialHash !== cleanLog.initialStateHash) {
+    throw new RangeError('Replay log initialStateHash does not match reconstructed initial RunState');
+  }
+
+  const actualCurrentHash = stateHash(currentState);
+  if (actualCurrentHash !== cleanLog.finalStateHash) {
+    throw new RangeError('Current RunState hash does not match replay log finalStateHash');
+  }
+
+  const currentFloor = clampPeakFloor(currentState);
+  if (
+    cleanLog.metadata?.finalPhase !== undefined &&
+    cleanLog.metadata.finalPhase !== currentState.phase
+  ) {
+    throw new RangeError('Current RunState phase does not match replay log metadata.finalPhase');
+  }
+  if (
+    cleanLog.metadata?.floorReached !== undefined &&
+    cleanLog.metadata.floorReached < currentFloor
+  ) {
+    throw new RangeError('Replay log metadata.floorReached is lower than current RunState floor');
+  }
+
+  const finalFrame = cleanLog.inputs.length;
+  const checkpointsByFrame = new Map<number, ReplayCheckpoint>();
+  let peakFloor = Math.max(clampPeakFloor(initialState), currentFloor);
+  if (cleanLog.metadata?.floorReached !== undefined) {
+    peakFloor = Math.max(peakFloor, cleanLog.metadata.floorReached);
+  }
+
+  for (let i = 0; i < cleanLog.checkpoints.length; i += 1) {
+    const cp = cleanLog.checkpoints[i]!;
+    if (cp.frame === 0) {
+      if (
+        cp.stateHash !== actualInitialHash ||
+        (cp.floor !== undefined && cp.floor !== initialState.floor) ||
+        (cp.phase !== undefined && cp.phase !== initialState.phase)
+      ) {
+        throw new RangeError('Replay log frame-0 checkpoint does not match initial RunState');
+      }
+    }
+    if (cp.frame === finalFrame) {
+      if (
+        cp.stateHash !== actualCurrentHash ||
+        (cp.floor !== undefined && cp.floor !== currentState.floor) ||
+        (cp.phase !== undefined && cp.phase !== currentState.phase)
+      ) {
+        throw new RangeError('Replay log final checkpoint does not match current RunState');
+      }
+    }
+    if (cp.floor !== undefined && cp.floor > peakFloor) {
+      peakFloor = cp.floor;
+    }
+    checkpointsByFrame.set(cp.frame, cloneReplayCheckpoint(cp));
+  }
+
+  if (!checkpointsByFrame.has(0)) {
+    if (checkpointsByFrame.size >= MAX_REPLAY_CHECKPOINTS) {
+      let evictFrame = -1;
+      for (const frame of checkpointsByFrame.keys()) {
+        if (frame > 0 && frame < finalFrame && frame > evictFrame) {
+          evictFrame = frame;
+        }
+      }
+      if (evictFrame > 0) {
+        checkpointsByFrame.delete(evictFrame);
+      } else if (finalFrame > 0 && checkpointsByFrame.has(finalFrame)) {
+        checkpointsByFrame.delete(finalFrame);
+      }
+    }
+    checkpointsByFrame.set(0, {
+      frame: 0,
+      stateHash: actualInitialHash,
+      floor: initialState.floor,
+      phase: initialState.phase,
+    });
+  }
+
+  const checkpointInterval = resolveCheckpointInterval(parsedOpts.checkpointInterval);
+  const label = parsedOpts.hasLabel
+    ? truncateReplayLabel(parsedOpts.label)
+    : cleanLog.metadata?.label;
+
+  return buildReplayRecorderInstance({
+    normalizedSeed: cleanLog.seed,
+    content,
+    contentFingerprint: actualFingerprint,
+    loadoutSnapshot: snapshotReplayLoadout(cleanLog.loadout),
+    initialState,
+    initialHash: actualInitialHash,
+    initialCurrentState: currentState,
+    initialPeakFloor: peakFloor,
+    initialInputs: cleanLog.inputs.map(cloneReplayInput),
+    initialCheckpointsByFrame: checkpointsByFrame,
+    checkpointInterval,
+    now: parsedOpts.now,
+    label,
+  });
 }
 
 function executeSaveRoundTrip(
@@ -2993,6 +3250,209 @@ export function decodeReplayCode(code: string): ReplayDecodeResult {
   }
 
   return { ok: true, log: clean };
+}
+
+// ---------------------------------------------------------------------------
+// Slot-Scoped Replay Sidecar Persistence (`REPLAY_STORAGE_KEY`)
+// ---------------------------------------------------------------------------
+
+function isReplayStorageLike(candidate: unknown): candidate is ReplayStorageLike {
+  try {
+    return (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      typeof (candidate as ReplayStorageLike).getItem === 'function' &&
+      typeof (candidate as ReplayStorageLike).setItem === 'function' &&
+      typeof (candidate as ReplayStorageLike).removeItem === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function resolveReplayStorage(override?: ReplayStorageLike | null): ReplayStorageLike | null {
+  if (override !== undefined) {
+    return isReplayStorageLike(override) ? override : null;
+  }
+  try {
+    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
+      return null;
+    }
+    const ls = (globalThis as { localStorage?: unknown }).localStorage;
+    return isReplayStorageLike(ls) ? ls : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryRemoveReplayKey(storage: ReplayStorageLike): void {
+  try {
+    storage.removeItem(REPLAY_STORAGE_KEY);
+  } catch {
+    // Best-effort cleanup under restricted or failing storage.
+  }
+}
+
+/**
+ * Persists a validated `ReplayLogV1` into `REPLAY_STORAGE_KEY` (`nightcodex.replay.v1`) as an
+ * anti-tamper `NCR1` code. Works transparently with `createSlotScopedStorage(rawStorage, slotId)`.
+ */
+export function saveRunReplayLog(
+  log: ReplayLogV1,
+  storage?: ReplayStorageLike | null,
+): SaveRunReplayResult {
+  const target = resolveReplayStorage(storage);
+  if (target === null) {
+    return { ok: false, reason: 'storage_unavailable' };
+  }
+  const encoded = encodeReplayCode(log);
+  if (!encoded.ok) {
+    return {
+      ok: false,
+      reason: encoded.reason === 'oversized' ? 'oversized' : 'invalid_replay_log',
+    };
+  }
+  try {
+    target.setItem(REPLAY_STORAGE_KEY, encoded.code);
+    return { ok: true, codeLength: encoded.code.length };
+  } catch {
+    return { ok: false, reason: 'quota_or_write_error' };
+  }
+}
+
+/**
+ * Loads and validates the persisted active-run replay log from `REPLAY_STORAGE_KEY`.
+ *
+ * Fail-closed & preservation guarantees:
+ * - Checks DoS length limits before trimming/decoding.
+ * - Verifies `contentFingerprint` against the active `ContentPack` and optional
+ *   `expectedFinalStateHash` against the resumed `RunState`.
+ * - When `cleanupOnError: true`, removes ONLY corrupted payloads and `state_hash_mismatch`
+ *   stale replays; NEVER deletes future-version (`unsupported_version`),
+ *   `content_fingerprint_mismatch`, or `invalid_content_pack` payloads.
+ */
+export function loadRunReplayLog(
+  storage?: ReplayStorageLike | null,
+  options?: LoadRunReplayOptions,
+): LoadRunReplayResult {
+  let content: ContentPack = CONTENT_PACK;
+  let expectedFinalStateHash: string | undefined;
+  let cleanupOnError = false;
+
+  if (options !== undefined) {
+    try {
+      if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+        return { status: 'error', reason: 'invalid_options' };
+      }
+      const contentProp = readOwnDataProp(options, 'content');
+      const expectedHashProp = readOwnDataProp(options, 'expectedFinalStateHash');
+      const cleanupProp = readOwnDataProp(options, 'cleanupOnError');
+      if (!contentProp.ok || !expectedHashProp.ok || !cleanupProp.ok) {
+        return { status: 'error', reason: 'invalid_options' };
+      }
+      if (contentProp.present && contentProp.value !== undefined) {
+        content = contentProp.value as ContentPack;
+      }
+      if (expectedHashProp.present && expectedHashProp.value !== undefined) {
+        if (
+          typeof expectedHashProp.value !== 'string' ||
+          !STATE_HASH_HEX_REGEX.test(expectedHashProp.value)
+        ) {
+          return { status: 'error', reason: 'invalid_options' };
+        }
+        expectedFinalStateHash = expectedHashProp.value;
+      }
+      if (cleanupProp.present && cleanupProp.value !== undefined) {
+        if (typeof cleanupProp.value !== 'boolean') {
+          return { status: 'error', reason: 'invalid_options' };
+        }
+        cleanupOnError = cleanupProp.value;
+      }
+    } catch {
+      return { status: 'error', reason: 'invalid_options' };
+    }
+  }
+
+  const target = resolveReplayStorage(storage);
+  if (target === null) {
+    return { status: 'error', reason: 'storage_unavailable' };
+  }
+
+  let raw: unknown;
+  try {
+    raw = target.getItem(REPLAY_STORAGE_KEY);
+  } catch {
+    return { status: 'error', reason: 'storage_unavailable' };
+  }
+
+  if (raw === null || typeof raw !== 'string') {
+    return { status: 'empty' };
+  }
+  if (raw.length > MAX_REPLAY_CODE_CHARS) {
+    if (cleanupOnError) {
+      tryRemoveReplayKey(target);
+    }
+    return { status: 'error', reason: 'corrupted' };
+  }
+
+  const decoded = decodeReplayCode(raw);
+  if (!decoded.ok) {
+    if (decoded.reason === 'unsupported_version') {
+      return { status: 'error', reason: 'unsupported_version' };
+    }
+    if (cleanupOnError) {
+      tryRemoveReplayKey(target);
+    }
+    return { status: 'error', reason: 'corrupted' };
+  }
+
+  let actualFingerprint: string;
+  try {
+    actualFingerprint = computeContentPackFingerprint(content);
+  } catch {
+    return { status: 'error', reason: 'invalid_content_pack' };
+  }
+  if (decoded.log.contentFingerprint !== actualFingerprint) {
+    return { status: 'error', reason: 'content_fingerprint_mismatch' };
+  }
+
+  if (
+    expectedFinalStateHash !== undefined &&
+    decoded.log.finalStateHash !== expectedFinalStateHash
+  ) {
+    if (cleanupOnError) {
+      tryRemoveReplayKey(target);
+    }
+    return { status: 'error', reason: 'state_hash_mismatch' };
+  }
+
+  return { status: 'ok', log: decoded.log };
+}
+
+/**
+ * Removes `REPLAY_STORAGE_KEY` cleanly when present.
+ * Executes zero `removeItem` calls if the key is already absent.
+ */
+export function clearRunReplayLog(storage?: ReplayStorageLike | null): boolean {
+  const target = resolveReplayStorage(storage);
+  if (target === null) {
+    return false;
+  }
+  let raw: unknown;
+  try {
+    raw = target.getItem(REPLAY_STORAGE_KEY);
+  } catch {
+    return false;
+  }
+  if (raw === null) {
+    return true;
+  }
+  try {
+    target.removeItem(REPLAY_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

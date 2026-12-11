@@ -45,6 +45,7 @@ export const ACTIVE_SAVE_SLOT_KEY = 'nightcodex.activeSlot.v1' as const;
 export const META_BACKUP_STORAGE_KEY = `${META_STORAGE_KEY}.bak` as const;
 export const RUN_BACKUP_STORAGE_KEY = `${RUN_STORAGE_KEY}.bak` as const;
 export const TXN_STORAGE_KEY = 'nightcodex.txn.v1' as const;
+export const REPLAY_SLOT_STORAGE_KEY = 'nightcodex.replay.v1' as const;
 
 const NIGHTCODEX_KEY_PREFIX = 'nightcodex.';
 
@@ -772,18 +773,22 @@ export function copySaveSlot(
 
   const sourceKeys = getSlotStorageKeys(sourceSlot);
   const targetKeys = getSlotStorageKeys(targetSlot);
+  const sourceReplayKey = resolveSlotStorageKey(sourceSlot, REPLAY_SLOT_STORAGE_KEY);
+  const targetReplayKey = resolveSlotStorageKey(targetSlot, REPLAY_SLOT_STORAGE_KEY);
 
   const rawSourceMetaRes = safeGetItem(target, sourceKeys.metaKey);
   const rawSourceMetaBakRes = safeGetItem(target, sourceKeys.metaBackupKey);
   const rawSourceRunRes = safeGetItem(target, sourceKeys.runKey);
   const rawSourceRunBakRes = safeGetItem(target, sourceKeys.runBackupKey);
   const rawSourceTxnRes = safeGetItem(target, sourceKeys.txnKey);
+  const rawSourceReplayRes = safeGetItem(target, sourceReplayKey);
   if (
     !rawSourceMetaRes.ok ||
     !rawSourceMetaBakRes.ok ||
     !rawSourceRunRes.ok ||
     !rawSourceRunBakRes.ok ||
-    !rawSourceTxnRes.ok
+    !rawSourceTxnRes.ok ||
+    !rawSourceReplayRes.ok
   ) {
     return { ok: false, reason: 'storage_unavailable' };
   }
@@ -837,17 +842,21 @@ export function copySaveSlot(
     return { ok: false, reason: 'source_empty' };
   }
 
+  const rawSourceReplay = rawSourceRun !== null ? rawSourceReplayRes.value : null;
+
   const prevTargetMetaRes = safeGetItem(target, targetKeys.metaKey);
   const prevTargetRunRes = safeGetItem(target, targetKeys.runKey);
   const prevTargetMetaBakRes = safeGetItem(target, targetKeys.metaBackupKey);
   const prevTargetRunBakRes = safeGetItem(target, targetKeys.runBackupKey);
   const prevTargetTxnRes = safeGetItem(target, targetKeys.txnKey);
+  const prevTargetReplayRes = safeGetItem(target, targetReplayKey);
   if (
     !prevTargetMetaRes.ok ||
     !prevTargetRunRes.ok ||
     !prevTargetMetaBakRes.ok ||
     !prevTargetRunBakRes.ok ||
-    !prevTargetTxnRes.ok
+    !prevTargetTxnRes.ok ||
+    !prevTargetReplayRes.ok
   ) {
     return { ok: false, reason: 'storage_unavailable' };
   }
@@ -914,6 +923,13 @@ export function copySaveSlot(
       });
       target.removeItem(targetKeys.runBackupKey);
     }
+    if (prevTargetReplayRes.value !== null && prevTargetReplayRes.value !== rawSourceReplay) {
+      rollbackEntries.push({
+        key: targetReplayKey,
+        previous: prevTargetReplayRes.value,
+      });
+      target.removeItem(targetReplayKey);
+    }
     if (rawSourceMeta === null && prevTargetMetaRes.value !== null) {
       rollbackEntries.push({ key: targetKeys.metaKey, previous: prevTargetMetaRes.value });
       target.removeItem(targetKeys.metaKey);
@@ -935,6 +951,20 @@ export function copySaveSlot(
     return { ok: false, reason: 'quota_or_write_error' };
   }
 
+  // Optional replay sidecar copy runs best-effort AFTER durable meta/run commit so replay quota
+  // limits never block a save-slot copy; any stale target replay was already cleared above.
+  if (rawSourceReplay !== null && prevTargetReplayRes.value !== rawSourceReplay) {
+    try {
+      target.setItem(targetReplayKey, rawSourceReplay);
+    } catch {
+      try {
+        target.removeItem(targetReplayKey);
+      } catch {
+        // Best-effort cleanup if storage threw after a torn write.
+      }
+    }
+  }
+
   return {
     ok: true,
     sourceSlot,
@@ -945,8 +975,8 @@ export function copySaveSlot(
 }
 
 /**
- * Deletes all present physical keys (`meta`, `run`, `meta.bak`, `run.bak`, `txn`) belonging
- * to `slotId`.
+ * Deletes all present physical keys (`meta`, `run`, `meta.bak`, `run.bak`, `txn`, and optional
+ * slot-scoped `replay.v1`) belonging to `slotId`.
  *
  * - Calls `removeItem` ONLY for keys that are currently present in storage.
  * - Never touches keys belonging to other slots.
@@ -969,13 +999,15 @@ export function deleteSaveSlot(
   }
 
   const keys = getSlotStorageKeys(slotId);
-  // Crash-safe deletion order: remove `txn` and `.bak` shadows BEFORE primaries so a crash
-  // mid-delete can NEVER leave a deleted primary alongside a lingering `.bak` or `txn` that
-  // shadow-backup fallback or boot WAL recovery would erroneously resurrect.
+  const replayKey = resolveSlotStorageKey(slotId, REPLAY_SLOT_STORAGE_KEY);
+  // Crash-safe deletion order: remove `txn`, `.bak` shadows, and optional `replay.v1` BEFORE
+  // primaries so a crash mid-delete can NEVER leave a deleted primary alongside a lingering
+  // `.bak`, `txn`, or orphaned replay log.
   const candidateKeys: readonly string[] = [
     keys.txnKey,
     keys.metaBackupKey,
     keys.runBackupKey,
+    replayKey,
     keys.runKey,
     keys.metaKey,
   ];
