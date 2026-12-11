@@ -378,11 +378,16 @@ export class CombatBurstLimiter {
       }
     }
 
-    // Count active high-energy playCue combat accents overlapping `safeSec`
+    // Count active high-energy playCue combat accents overlapping either post-stagger playback
+    // onset (`safeSec`) or pre-stagger requested beat (`safeReqSec`)
     let concurrentAccents = 0;
     for (let i = 0; i < this.accentEntries.length; i++) {
       const ts = this.accentEntries[i];
-      if (ts !== undefined && Math.abs(safeSec - ts) + WINDOW_EPSILON_SEC < accentWindowSec) {
+      if (
+        ts !== undefined &&
+        Math.min(Math.abs(safeSec - ts), Math.abs(safeReqSec - ts)) + WINDOW_EPSILON_SEC <
+          accentWindowSec
+      ) {
         concurrentAccents += 1;
       }
     }
@@ -441,7 +446,12 @@ export class CombatBurstLimiter {
     let activeCount = 0;
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
-      if (entry !== undefined && Math.abs(safeSec - entry.scheduledSec) + WINDOW_EPSILON_SEC < accentWindowSec) {
+      if (
+        entry !== undefined &&
+        Math.min(Math.abs(safeSec - entry.scheduledSec), Math.abs(safeSec - entry.requestedSec)) +
+          WINDOW_EPSILON_SEC <
+          accentWindowSec
+      ) {
         activeCount += 1;
       }
     }
