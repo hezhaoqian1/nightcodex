@@ -962,154 +962,219 @@ export function mountPactReplaceModal(
     return typeof candidate.nodeType === 'number' && candidate.nodeType !== 1;
   }
 
-  function getNextParent(node: {
-    readonly parentElement?: unknown;
-    readonly parentNode?: unknown;
-  }): unknown {
-    return node.parentElement !== undefined ? node.parentElement : (node.parentNode ?? null);
+  function getNextParent(node: unknown): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    try {
+      const candidate = node as {
+        readonly parentElement?: unknown;
+        readonly parentNode?: unknown;
+      };
+      return candidate.parentElement !== undefined
+        ? candidate.parentElement
+        : (candidate.parentNode ?? null);
+    } catch {
+      return null;
+    }
   }
 
-  function isElementVisible(el: unknown): boolean {
-    if (isNonElementNode(el)) {
+  function safeClosest(el: unknown, selector: string): unknown {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    const fn = (el as { readonly closest?: unknown }).closest;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    try {
+      return (fn as (sel: string) => unknown).call(el, selector) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function safeGetAttribute(el: unknown, name: string): string | null {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    const fn = (el as { readonly getAttribute?: unknown }).getAttribute;
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    try {
+      const value = (fn as (attr: string) => unknown).call(el, name);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function parseNumericZIndex(raw: unknown): number | null {
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return raw;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed !== '' && trimmed !== 'auto') {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+          return parsed;
+        }
+      }
+    }
+    return null;
+  }
+
+  function getInlineStyleZIndex(el: unknown): unknown {
+    try {
+      return (el as { readonly style?: { readonly zIndex?: unknown } | null }).style?.zIndex;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function isInlineHidden(el: unknown): boolean {
+    try {
+      const style = (
+        el as {
+          readonly style?: { readonly display?: unknown; readonly visibility?: unknown } | null;
+        }
+      ).style;
+      return style != null && (style.display === 'none' || style.visibility === 'hidden');
+    } catch {
       return false;
     }
-    const start = el as {
-      readonly closest?: (selector: string) => unknown;
-    };
-    if (typeof start.closest === 'function' && start.closest('[hidden]') != null) {
-      return false;
+  }
+
+  function inspectVisibleDialogZIndex(el: unknown, stopAt: unknown): number | null {
+    if (isNonElementNode(el)) {
+      return null;
+    }
+    if (safeClosest(el, '[hidden]') != null) {
+      return null;
     }
     let cur: unknown = el;
     let depth = 0;
     while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if (isNonElementNode(cur)) {
-        break;
-      }
-      depth += 1;
-      const candidate = cur as {
-        readonly hidden?: unknown;
-        readonly getAttribute?: (name: string) => string | null;
-        readonly style?: { readonly display?: unknown; readonly visibility?: unknown };
-        readonly parentElement?: unknown;
-        readonly parentNode?: unknown;
-      };
-      if (candidate.hidden === true) {
-        return false;
-      }
-      if (
-        typeof candidate.getAttribute === 'function' &&
-        candidate.getAttribute('aria-hidden') === 'true'
-      ) {
-        return false;
-      }
-      if (candidate.style?.display === 'none' || candidate.style?.visibility === 'hidden') {
-        return false;
-      }
-      const computed = getComputedStyleSafe(cur);
-      if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
-        return false;
-      }
-      cur = getNextParent(candidate);
-    }
-    return true;
-  }
-
-  function getEffectiveZIndex(el: unknown, stopAt: unknown): number | null {
-    let cur: unknown = el;
-    let depth = 0;
-    let outermost: number | null = null;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
       if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
         break;
       }
       depth += 1;
-      const node = cur as {
-        readonly style?: { readonly zIndex?: unknown };
-        readonly parentElement?: unknown;
-        readonly parentNode?: unknown;
-      };
-      let raw: unknown = node.style?.zIndex;
-      if (raw === undefined || raw === null || raw === '' || raw === 'auto') {
-        raw = getComputedStyleSafe(cur)?.zIndex;
+      if ((cur as { readonly hidden?: unknown }).hidden === true) {
+        return null;
       }
-      if (typeof raw === 'number' && Number.isFinite(raw)) {
-        outermost = raw;
-      } else if (typeof raw === 'string') {
-        const trimmed = raw.trim();
-        if (trimmed !== '' && trimmed !== 'auto') {
-          const parsed = Number(trimmed);
-          if (Number.isFinite(parsed)) {
-            outermost = parsed;
-          }
-        }
+      if (safeGetAttribute(cur, 'aria-hidden') === 'true') {
+        return null;
       }
-      cur = getNextParent(node);
+      if (isInlineHidden(cur)) {
+        return null;
+      }
+      cur = getNextParent(cur);
     }
-    return outermost;
+    cur = el;
+    depth = 0;
+    let outermost: number | null = null;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
+        break;
+      }
+      depth += 1;
+      const computed = getComputedStyleSafe(cur);
+      if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
+        return null;
+      }
+      let parsedZ = parseNumericZIndex(getInlineStyleZIndex(cur));
+      if (parsedZ === null && computed !== null) {
+        parsedZ = parseNumericZIndex(computed.zIndex);
+      }
+      if (parsedZ !== null) {
+        outermost = parsedZ;
+      }
+      cur = getNextParent(cur);
+    }
+    return outermost ?? 0;
+  }
+
+  function getEffectiveZIndex(el: unknown, stopAt: unknown): number {
+    let cur: unknown = el;
+    let depth = 0;
+    let outermost: number | null = null;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
+        break;
+      }
+      depth += 1;
+      let parsedZ = parseNumericZIndex(getInlineStyleZIndex(cur));
+      if (parsedZ === null) {
+        parsedZ = parseNumericZIndex(getComputedStyleSafe(cur)?.zIndex);
+      }
+      if (parsedZ !== null) {
+        outermost = parsedZ;
+      }
+      cur = getNextParent(cur);
+    }
+    return outermost ?? 0;
   }
 
   function hasHigherOpenDialog(): boolean {
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    const activeDialog =
-      active !== null && typeof (active as Element).closest === 'function'
-        ? (((active as Element).closest('[role="dialog"]') as HTMLElement | null | undefined) ??
-          null)
-        : null;
+    const activeDialog = safeClosest(active, '[role="dialog"]') as HTMLElement | null;
     if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      let selfIdx = -1;
-      let activeDialogIdx = -1;
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg) {
-          continue;
-        }
-        if (dlg === card) {
-          selfIdx = i;
-        }
-        if (activeDialog !== null && dlg === activeDialog) {
-          activeDialogIdx = i;
-        }
+      let dialogs: ArrayLike<Element> | null | undefined = null;
+      try {
+        dialogs = container.querySelectorAll('[role="dialog"]');
+      } catch {
+        dialogs = null;
       }
-      if (selfIdx >= 0) {
-        const selfZ = getEffectiveZIndex(card, container);
+      if (dialogs != null && typeof dialogs.length === 'number') {
+        let selfIdx = -1;
+        let activeDialogIdx = -1;
         for (let i = 0; i < dialogs.length; i += 1) {
           const dlg = dialogs[i] as HTMLElement | undefined;
-          if (!dlg || dlg === card || !isElementVisible(dlg)) {
+          if (!dlg) {
             continue;
           }
-          const otherZ = getEffectiveZIndex(dlg, container);
-          if (otherZ !== null && selfZ !== null && otherZ !== selfZ) {
-            if (otherZ > selfZ) {
+          if (dlg === card) {
+            selfIdx = i;
+          }
+          if (activeDialog !== null && dlg === activeDialog) {
+            activeDialogIdx = i;
+          }
+        }
+        if (selfIdx >= 0) {
+          let selfZ: number | undefined;
+          for (let i = 0; i < dialogs.length; i += 1) {
+            const dlg = dialogs[i] as HTMLElement | undefined;
+            if (!dlg || dlg === card) {
+              continue;
+            }
+            const otherZ = inspectVisibleDialogZIndex(dlg, container);
+            if (otherZ === null) {
+              continue;
+            }
+            selfZ ??= getEffectiveZIndex(card, container);
+            if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
               return true;
             }
-          } else if (i > selfIdx) {
-            return true;
           }
-        }
-        if (
-          activeDialog !== null &&
-          activeDialog !== card &&
-          activeDialogIdx < 0 &&
-          isElementVisible(activeDialog)
-        ) {
-          const selfRootZ = getEffectiveZIndex(card, null);
-          const activeRootZ = getEffectiveZIndex(activeDialog, null);
-          if (activeRootZ !== null && selfRootZ !== null && activeRootZ !== selfRootZ) {
-            return activeRootZ > selfRootZ;
+          if (activeDialog !== null && activeDialog !== card && activeDialogIdx < 0) {
+            const activeRootZ = inspectVisibleDialogZIndex(activeDialog, null);
+            if (activeRootZ !== null) {
+              const selfRootZ = getEffectiveZIndex(card, null);
+              return activeRootZ >= selfRootZ;
+            }
           }
-          return true;
+          return false;
         }
-        return false;
       }
     }
-    if (activeDialog !== null && activeDialog !== card && isElementVisible(activeDialog)) {
-      const selfRootZ = getEffectiveZIndex(card, null);
-      const activeRootZ = getEffectiveZIndex(activeDialog, null);
-      if (activeRootZ !== null && selfRootZ !== null && activeRootZ !== selfRootZ) {
-        return activeRootZ > selfRootZ;
+    if (activeDialog !== null && activeDialog !== card) {
+      const activeRootZ = inspectVisibleDialogZIndex(activeDialog, null);
+      if (activeRootZ !== null) {
+        const selfRootZ = getEffectiveZIndex(card, null);
+        return activeRootZ >= selfRootZ;
       }
-      return true;
     }
     return false;
   }
