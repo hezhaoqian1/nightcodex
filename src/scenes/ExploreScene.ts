@@ -9198,6 +9198,12 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal = mountSanctuaryModal(this.uiContainer, {
         onChoose: (choice) => {
           this.unlockAudioIfNeeded();
+          const hasPendingReward =
+            typeof this.hasPendingRewardOffer === 'function'
+              ? this.hasPendingRewardOffer()
+              : this.runState?.pendingShrineOffer != null ||
+                (this.runState?.battleRewardMode === true &&
+                  this.runState.pendingBattleReward != null);
           if (
             !this.isPreview &&
             !this.isBaseCampBlocking() &&
@@ -9206,7 +9212,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.settlementOverlay?.isOpen?.() &&
             !this.pactReplaceModal?.isOpen?.() &&
             !this.shrineOfferModal?.isOpen?.() &&
-            !this.hasPendingRewardOffer()
+            !hasPendingReward
           ) {
             this.audio?.playCue?.('ui-click', {
               variant: choice === 'leave' ? 'focus' : 'confirm',
@@ -9223,6 +9229,12 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal = mountVaultOfferModal(this.uiContainer, {
         onChoose: (choice) => {
           this.unlockAudioIfNeeded();
+          const hasPendingReward =
+            typeof this.hasPendingRewardOffer === 'function'
+              ? this.hasPendingRewardOffer()
+              : this.runState?.pendingShrineOffer != null ||
+                (this.runState?.battleRewardMode === true &&
+                  this.runState.pendingBattleReward != null);
           if (
             !this.isPreview &&
             !this.isBaseCampBlocking() &&
@@ -9231,7 +9243,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.settlementOverlay?.isOpen?.() &&
             !this.pactReplaceModal?.isOpen?.() &&
             !this.shrineOfferModal?.isOpen?.() &&
-            !this.hasPendingRewardOffer()
+            !hasPendingReward
           ) {
             this.audio?.playCue?.('ui-click', {
               variant: choice === 'leave' ? 'focus' : 'confirm',
@@ -12696,14 +12708,19 @@ export class ExploreScene extends Phaser.Scene {
     }
     const modalSuppressed =
       this.baseCampOpen ||
-      this.codexModal?.isOpen() === true ||
-      this.chronicleModal?.isOpen() === true ||
-      this.settlementOverlay?.isOpen() === true;
+      this.codexModal?.isOpen?.() === true ||
+      typeof this.chronicleModal?.isOpen === 'function' && this.chronicleModal?.isOpen() === true ||
+      this.settlementOverlay?.isOpen?.() === true;
     const nextEliteTrialOffer = this.currentVm.eliteTrialOffer ?? null;
+    const hasPendingReward =
+      typeof this.hasPendingRewardOffer === 'function'
+        ? this.hasPendingRewardOffer()
+        : this.runState?.pendingShrineOffer != null ||
+          (this.runState?.battleRewardMode === true && this.runState.pendingBattleReward != null);
     const effectiveEliteOffer =
       modalSuppressed ||
       this.shrineOfferModal?.isOpen?.() === true ||
-      this.hasPendingRewardOffer()
+      hasPendingReward
         ? null
         : nextEliteTrialOffer;
     if (
@@ -14393,16 +14410,21 @@ export class ExploreScene extends Phaser.Scene {
 
   public handleAltarOfferChoice(choice: AltarChoice): void {
     this.unlockAudioIfNeeded();
+    const hasPendingReward =
+      typeof this.hasPendingRewardOffer === 'function'
+        ? this.hasPendingRewardOffer()
+        : this.runState?.pendingShrineOffer != null ||
+          (this.runState?.battleRewardMode === true && this.runState.pendingBattleReward != null);
     if (
       this.isPreview ||
       this.runState === null ||
       this.isBaseCampBlocking() ||
       this.codexModal?.isOpen?.() === true ||
-      this.chronicleModal?.isOpen?.() === true ||
+      typeof this.chronicleModal?.isOpen === 'function' && this.chronicleModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen?.() === true ||
       this.pactReplaceModal?.isOpen?.() === true ||
       this.shrineOfferModal?.isOpen?.() === true ||
-      this.hasPendingRewardOffer() ||
+      hasPendingReward ||
       !this.hasPendingAltarOffer()
     ) {
       return;
@@ -14425,16 +14447,21 @@ export class ExploreScene extends Phaser.Scene {
 
   public handleEliteTrialChoice(choice: EliteTrialChoice): void {
     this.unlockAudioIfNeeded();
+    const hasPendingReward =
+      typeof this.hasPendingRewardOffer === 'function'
+        ? this.hasPendingRewardOffer()
+        : this.runState?.pendingShrineOffer != null ||
+          (this.runState?.battleRewardMode === true && this.runState.pendingBattleReward != null);
     if (
       this.isPreview ||
       this.runState === null ||
       this.isBaseCampBlocking() ||
       this.codexModal?.isOpen?.() === true ||
-      this.chronicleModal?.isOpen?.() === true ||
+      typeof this.chronicleModal?.isOpen === 'function' && this.chronicleModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen?.() === true ||
       this.pactReplaceModal?.isOpen?.() === true ||
       this.shrineOfferModal?.isOpen?.() === true ||
-      this.hasPendingRewardOffer() ||
+      hasPendingReward ||
       !this.hasPendingEliteTrialOffer()
     ) {
       return;
