@@ -3880,9 +3880,14 @@ export function decideExploreAction(
     }
   }
 
-  // 5. Sanctuary when hurt or fainted (strictly gated on `sanctuaryMode === true`)
+  const finalFloorVictoryUnlocked = dungeon.stairsUnlocked && state.floor === state.maxFloors;
+
+  // 5. Sanctuary when hurt or fainted (strictly gated on `sanctuaryMode === true`;
+  //    skipped after final-floor boss victory so post-dispersal bot walks straight to exit stairs)
   const unusedSanctuaries =
-    state.sanctuaryMode === true && Array.isArray(dungeon.sanctuaries)
+    !finalFloorVictoryUnlocked &&
+    state.sanctuaryMode === true &&
+    Array.isArray(dungeon.sanctuaries)
       ? dungeon.sanctuaries.filter((s) => s != null && !s.used && hasValidPoint(s.pos))
       : [];
   if (unusedSanctuaries.length > 0 && (health.faintedCount > 0 || health.avgHpRatio < 0.75)) {
@@ -3901,7 +3906,7 @@ export function decideExploreAction(
     }
   }
 
-  // 6. Unclaimed shrines (high value relics)
+  // 6. Unclaimed shrines (high value relics; skipped once final-floor exit stairs are unlocked)
   const cautiousOnFloor1 =
     state.floor === 1 &&
     unresolvedEncounters.some((e) => e.tier === 'elite') &&
@@ -3910,9 +3915,11 @@ export function decideExploreAction(
       (state.floorHostility ?? 0) >= 5 ||
       (state.stats?.encountersAvoided ?? 0) > 0 ||
       safeRelics.some((r) => r != null && r.id === 'relic_night_lantern'));
-  const unclaimedShrines = (Array.isArray(dungeon.shrines) ? dungeon.shrines : []).filter(
-    (s) => s != null && !s.claimed && hasValidPoint(s.pos),
-  );
+  const unclaimedShrines = !finalFloorVictoryUnlocked
+    ? (Array.isArray(dungeon.shrines) ? dungeon.shrines : []).filter(
+        (s) => s != null && !s.claimed && hasValidPoint(s.pos),
+      )
+    : [];
   if (unclaimedShrines.length > 0) {
     const onShrine = unclaimedShrines.some((s) => s.pos.x === pos.x && s.pos.y === pos.y);
     if (onShrine) {
@@ -3931,8 +3938,9 @@ export function decideExploreAction(
     }
   }
 
-  // 6b. Unopened treasure vaults when vaultMode is active (respecting F1 elite caution)
-  if (state.vaultMode === true) {
+  // 6b. Unopened treasure vaults when vaultMode is active (respecting F1 elite caution;
+  //     skipped once final-floor exit stairs are unlocked)
+  if (!finalFloorVictoryUnlocked && state.vaultMode === true) {
     const unopenedVaults = (Array.isArray(dungeon.vaults) ? dungeon.vaults : []).filter(
       (v) => v != null && !v.opened && hasValidPoint(v.pos),
     );
@@ -3957,10 +3965,7 @@ export function decideExploreAction(
 
   // 6b2. Secret Rooms (`?secretRoom=1` / `secretRoomMode: true`): free relics/heals/hostility relief;
   // claim revealed rooms first, otherwise approach an adjacent walkable tile and bump the cracked wall.
-  if (
-    state.secretRoomMode === true &&
-    !(dungeon.stairsUnlocked && state.floor === state.maxFloors)
-  ) {
+  if (state.secretRoomMode === true && !finalFloorVictoryUnlocked) {
     const unclaimedSecrets = (Array.isArray(dungeon.secretRooms) ? dungeon.secretRooms : []).filter(
       (sr) => sr != null && !sr.claimed,
     );

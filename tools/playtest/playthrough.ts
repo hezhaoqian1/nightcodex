@@ -627,10 +627,10 @@ export function validateCrossRunHzComparability(
     errors.push(
       `${scopeLabel}: non-comparable effectiveHz — invalid/unmeasured 0Hz sample(s) [${detail}]`,
     );
-    return errors;
   }
+  const valid = samples.filter((s) => Number.isFinite(s.effectiveHz) && s.effectiveHz > 0);
   if (options?.requireCanonical60Hz === true) {
-    const belowCanonical = samples.filter((s) => Math.round(s.effectiveHz) < CANONICAL_MIN_60HZ);
+    const belowCanonical = valid.filter((s) => Math.round(s.effectiveHz) < CANONICAL_MIN_60HZ);
     if (belowCanonical.length > 0) {
       const detail = belowCanonical
         .map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`)
@@ -640,10 +640,10 @@ export function validateCrossRunHzComparability(
       );
     }
   }
-  if (samples.length < 2) {
+  if (valid.length < 2) {
     return errors;
   }
-  const hzVals = samples.map((s) => Math.round(s.effectiveHz));
+  const hzVals = valid.map((s) => Math.round(s.effectiveHz));
   const minHz = Math.min(...hzVals);
   const maxHz = Math.max(...hzVals);
   if (maxHz <= 0) {
@@ -652,12 +652,123 @@ export function validateCrossRunHzComparability(
   const driftPct = Math.round(((maxHz - minHz) / maxHz) * 10000) / 100;
   const crossesCanonical50Hz = minHz < CANONICAL_MIN_60HZ && maxHz >= CANONICAL_MIN_60HZ;
   if (driftPct >= 20 || crossesCanonical50Hz) {
-    const detail = samples.map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`).join(', ');
+    const detail = valid.map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`).join(', ');
     errors.push(
       `${scopeLabel}: non-comparable effectiveHz across runs/segments (${minHz}Hz..${maxHz}Hz, drift=${driftPct}% [${detail}])`,
     );
   }
   return errors;
+}
+
+export interface MidRunModalOpenFlags {
+  readonly shrineOpen: boolean;
+  readonly sanctuaryOpen: boolean;
+  readonly vaultOpen: boolean;
+  readonly altarOpen: boolean;
+  readonly eliteTrialOpen: boolean;
+  readonly pactReplaceOpen: boolean;
+}
+
+export function extractMidRunModalOpenFlags(dom: DomSnapshot): MidRunModalOpenFlags {
+  return {
+    shrineOpen: dom.shrineOpen === true,
+    sanctuaryOpen: dom.sanctuaryOpen === true,
+    vaultOpen: dom.vaultOpen === true,
+    altarOpen: dom.altarOpen === true,
+    eliteTrialOpen: dom.eliteTrialOpen === true,
+    pactReplaceOpen: dom.pactReplaceOpen === true,
+  };
+}
+
+/**
+ * Fires layout checkpoint sampling strictly on modal-open (`false -> true`) transitions rather
+ * than every steady intra-battle turn so `shots=ON` runs never black out post-turn battle rAFs
+ * & 24ms LongTask windows (`R28 StrictAudit #4 [P1]`).
+ */
+export function shouldSampleMidRunLayoutCheckpoint(
+  prev: MidRunModalOpenFlags,
+  cur: MidRunModalOpenFlags,
+): boolean {
+  return (
+    (!prev.shrineOpen && cur.shrineOpen) ||
+    (!prev.sanctuaryOpen && cur.sanctuaryOpen) ||
+    (!prev.vaultOpen && cur.vaultOpen) ||
+    (!prev.altarOpen && cur.altarOpen) ||
+    (!prev.eliteTrialOpen && cur.eliteTrialOpen) ||
+    (!prev.pactReplaceOpen && cur.pactReplaceOpen)
+  );
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a 2F `stele_mist` lit-brazier frame (`lantern-lit`).
+ */
+export function shouldCaptureLanternLitShot(
+  state: RunState,
+  ignitedSteleBrazierThisStep: boolean,
+): boolean {
+  if (state.phase !== 'explore' || hasActivePendingExploreOffer(state)) {
+    return false;
+  }
+  if (ignitedSteleBrazierThisStep) {
+    return true;
+  }
+  return (
+    state.floorThemeMode === true &&
+    state.floorTheme?.ruleId === 'stele_mist' &&
+    Array.isArray(state.floorTheme.steleBraziers) &&
+    state.floorTheme.steleBraziers.some((b) => b != null && b.state === 'lit')
+  );
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a 4F `corrode_tide` active surge frame (`tide-surge`)
+ * even when the bot dry-dodges damage, provided at least one flooded tile is visible on screen.
+ */
+export function shouldCaptureTideSurgeShot(
+  state: RunState,
+  triggeredTideSurgeDamageThisStep: boolean,
+): boolean {
+  if (state.phase !== 'explore' || hasActivePendingExploreOffer(state)) {
+    return false;
+  }
+  if (triggeredTideSurgeDamageThisStep) {
+    return true;
+  }
+  if (
+    state.floorThemeMode !== true ||
+    state.floorTheme?.ruleId !== 'corrode_tide' ||
+    state.floorTheme.corrodeTide?.phase !== 'surge'
+  ) {
+    return false;
+  }
+  const mask = state.floorTheme.corrodeTide.floodedMask;
+  const vis = state.dungeon?.visible;
+  if (!Array.isArray(mask) || !Array.isArray(vis)) {
+    return false;
+  }
+  const len = Math.min(mask.length, vis.length);
+  for (let i = 0; i < len; i += 1) {
+    if (mask[i] === true && vis[i] === true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure `shots=ON`-only predicate for capturing a live boss charging/telegraph turn (`boss-charge`)
+ * so VisualQA can inspect boss charge banners and compact interrupt pills in-situ.
+ */
+export function shouldCaptureBossChargeShot(
+  state: RunState,
+  dom: Pick<DomSnapshot, 'pactReplaceOpen'>,
+): boolean {
+  return (
+    state.phase === 'battle' &&
+    state.battle?.isBoss === true &&
+    state.battle.bossState?.charge != null &&
+    dom.pactReplaceOpen !== true
+  );
 }
 
 /**
@@ -1926,6 +2037,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBattleShot = false;
   let capturedBossShot = false;
   let capturedFinalBossShot = false;
+  let capturedBossChargeShot = false;
   let capturedShrineShot = false;
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
@@ -1934,7 +2046,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedSecretRoomRevealShot = false;
   let capturedSecretRoomClaimShot = false;
   let capturedTrapShot = false;
+  let capturedLanternLitShot = false;
   let capturedTideSurgeShot = false;
+  let prevModalFlags: MidRunModalOpenFlags = extractMidRunModalOpenFlags(bootSync.dom);
   let vaultsResolved = 0;
   let altarsResolved = 0;
   let eliteTrialsResolved = 0;
@@ -2191,6 +2305,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     let triggeredTrapThisStep = false;
     let triggeredTideSurgeThisStep = false;
+    let ignitedSteleBrazierThisStep = false;
     let revealedSecretRoomThisStep = false;
     let claimedSecretRoomThisStep = false;
     for (const ev of shadow.lastEvents) {
@@ -2201,6 +2316,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         corrodeTideSurges += 1;
         corrodeTideDamage += ev.damage;
         triggeredTideSurgeThisStep = true;
+      } else if (ev.type === 'stele_brazier_ignited') {
+        ignitedSteleBrazierThisStep = true;
       } else if (ev.type === 'secret_room_revealed') {
         secretRoomsRevealed += 1;
         revealedSecretRoomThisStep = true;
@@ -2302,6 +2419,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       desyncErrors.push(...battleSync.errors);
       await sampleVisualCheckpointLayout(`battle-enter#${battlesEntered}`);
+      prevModalFlags = extractMidRunModalOpenFlags(battleSync.dom);
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
       mirror.reset();
@@ -2442,15 +2560,6 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         },
         resolveStepSyncTimeoutMs(endedBattleToTerminal),
       );
-      if (
-        shadow.phase === 'battle' ||
-        stepSync.dom.shrineOpen ||
-        stepSync.dom.vaultOpen ||
-        stepSync.dom.altarOpen ||
-        stepSync.dom.eliteTrialOpen
-      ) {
-        await sampleVisualCheckpointLayout(`act#${actionsTaken}/${plan.reason}`);
-      }
       if (shadow.phase === 'battle') {
         // Anchor battle same-action cadence strictly AFTER waitForDomSync confirms
         // ExploreScene actually committed the turn and re-armed armBattleTurnCadence()
@@ -2465,6 +2574,11 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           pactHintSeenCount += 1;
         }
       }
+      const curModalFlags = extractMidRunModalOpenFlags(stepSync.dom);
+      if (shouldSampleMidRunLayoutCheckpoint(prevModalFlags, curModalFlags)) {
+        await sampleVisualCheckpointLayout(`act#${actionsTaken}/${plan.reason}`);
+      }
+      prevModalFlags = curModalFlags;
       desyncErrors.push(...stepSync.errors);
       if (shadow.lastEvents.some((ev) => ev.type === 'vault_resolved' && ev.choice !== 'leave')) {
         vaultsResolved += 1;
@@ -2533,11 +2647,31 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       } else if (!capturedTrapShot && triggeredTrapThisStep && shadow.phase === 'explore') {
         capturedTrapShot = true;
         await maybeShot('trap-triggered', 60);
-      } else if (!capturedTideSurgeShot && triggeredTideSurgeThisStep && shadow.phase === 'explore') {
-        capturedTideSurgeShot = true;
-        await maybeShot('tide-surge', 60);
       } else if (canTriggerMidRunReload(shadow) && shadow.stats.stepsTaken >= 6) {
         await runMidRunReloadHookIfDue('explore_checkpoint');
+      }
+
+      // Dedicated shots=ON-only visual hooks decoupled from midRunReloadOnce so shots=OFF
+      // incurs zero extra checks and zero mid-run F5 reload timing shift.
+      if (options.screenshotsDir !== null) {
+        if (
+          !capturedLanternLitShot &&
+          shouldCaptureLanternLitShot(shadow, ignitedSteleBrazierThisStep)
+        ) {
+          capturedLanternLitShot = true;
+          await maybeShot('lantern-lit', 60);
+        }
+        if (
+          !capturedTideSurgeShot &&
+          shouldCaptureTideSurgeShot(shadow, triggeredTideSurgeThisStep)
+        ) {
+          capturedTideSurgeShot = true;
+          await maybeShot('tide-surge', 60);
+        }
+        if (!capturedBossChargeShot && shouldCaptureBossChargeShot(shadow, stepSync.dom)) {
+          capturedBossChargeShot = true;
+          await maybeShot('boss-charge', 60);
+        }
       }
     }
 

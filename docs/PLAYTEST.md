@@ -1,7 +1,7 @@
 # 夜谱（Nightcodex）自动试玩、性能基线与真人体验报告
 
 > **主基准单 SHA（完整 10 种子 + GPU + 26 截图档）**：`01ffb9d`（基于 `github/main @ f687beb` Batch 4G+4H + `dev-qa` R16-B `de16ad2`，工作区干净非 `-dirty`）  
-> **最新主干跟进校验**：`github/main @ 3c4b7e87`（Batch 7H，含 `dev-qa @ e2bb278f` + `@mon-core 7df1bd23`/`eaf0eb8c`/`0e9d624c` + `dev-art @ 10880b09` + `dev-audio @ 43a6148b` + `dev-boss @ c3c701ea` + `dev-ui @ 56d1b28b` + `dev-world @ 63223454`/`f143eb99`/`4be1652e`）+ `dev-qa` `R26-AuditFix`  
+> **最新主干跟进校验**：`github/main @ 8ebf28a8`（Batch 7L + `dev-content @ c4831a80`，含 `dev-qa @ e3843823` + `@mon-core 8bf71856` 5F 终层首领击破清场 + `dev-world @ e61ae236` 1F 壁灯流萤 + `dev-boss @ 4cbd9786`/`a367ac16` + `dev-audio @ 49cecfa0` + `dev-art @ 9111befd`）+ `dev-qa` `R27-AuditFix`  
 > **测试环境**：`Chrome/158.0.8127.108` · `viewport=1280×720@1x` · 固定端口 `16788` · 内容包 **`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `150` 遭遇**（默认 11 模式全开）  
 > **口径隔离声明**：下表严格区分 **Clean 60Hz（`software-60hz`, `shots=OFF`）**、**Hardware GPU（`--gpu`, `hardware-gpu`）** 与 **视觉采样（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`）**，绝不跨口径混比。
 
@@ -9,13 +9,13 @@
 
 ## 1. 全仓质量门禁与自动化回归状态
 
-| 门禁项 | 实测命令 | 最新结果（`main @ 3c4b7e87` + `R26-AuditFix`） |
+| 门禁项 | 实测命令 | 最新结果（`main @ 8ebf28a8` + `R27-AuditFix`） |
 |---|---|---|
 | TypeScript 静态检查 | `npx tsc --noEmit` | **EXIT 0**（0 报错） |
-| 生产构建 | `npm run build`（`vite build`） | **PASS**（`vite build` 366ms 0 告警，无环业务分包） |
+| 生产构建 | `npm run build`（`vite build`） | **PASS**（`vite build` 528ms 0 告警，无环业务分包） |
 | 引擎 ↔ 模拟器锁步 | `npm run parity -- --strict` | **EXIT 0**（`493/493 PASS` + `7/7 ZERO-DIFF 253a4a01b3122e4e`） |
-| 全量单测套件 | `npx vitest run --maxWorkers=1`（含 `tests/balance-sim.test.ts`） | **全绿 PASS**（`main @ 3c4b7e87 + R26-AuditFix` 单 worker 实测 **`552/552` 非 balance-sim 文件 `6,433/6,433 PASS`** + 同源零差异基线 `4bf24d2f` `tests/balance-sim.test.ts` `67/67 PASS` = **`553/553` 文件 `6,500/6,500 PASS`**） |
-| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`16/16` 文件 `198/198 PASS`**（含 `closed-bugs-r18-batch4k-parity.test.ts` 20 项、`playtest-bot-integrity.test.ts` 57 项、`audit-r11` 24 项：闭环 `R27 DeepAudit` 7 项含 `0e9d624c` 非首格 `bossUid` 回血循环、`4be1652e` 盲角宝库预警、`eaf0eb8c` 并发弹窗抑制与 F5 前后采样对称） |
+| 全量单测套件 | `npx vitest run --maxWorkers=1`（含 `tests/balance-sim.test.ts`） | **100% 零跳过全绿 PASS**（`main @ 8ebf28a8 + R27-AuditFix` 单 worker 全跑实测 **`559/559` 非 balance-sim 文件 `6,493/6,493 PASS`** + **`tests/balance-sim.test.ts` `67/67 PASS`** = **`560/560` 文件 `6,560/6,560 PASS`**） |
+| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`16/16` 文件 `200/200 PASS`**（含 `tests/regression/closed-bugs-r18-batch4k-parity.test.ts` 21 项、`tests/regression/playtest-bot-integrity.test.ts` 58 项、`tests/regression/audit-r11-bilateral-parity-and-probe-hygiene.test.ts` 24 项：闭环 `R28 StrictAudit` 6 项、`@mon-core [R107-Play-1]` 共鸣裁切检测与 `8ebf28a8` 5F 清场守护） |
 | Node v26 原生入口 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --help` | **EXIT 0**（零类型擦除报错） |
 
 ---
@@ -43,7 +43,7 @@
 
 - **后续主干实机复核（与上方 `01ffb9d` 单 SHA 表严格分列，均保留精确 SHA 溯源）**：
   - **`f4c7395 + R17-A`（`gitSha=3a1d334d-dirty`）**：`seed=42` F1→F2 局部抽检（`77` 步）`5/5` 战全绿、`max=33.3–33.4ms / >50ms=0 / LT=0`；`--campaign --floors=5` Run 2 `4,329` 帧 `p99=16.8ms / max=50.0ms / >50ms=0 / LT=0`。
-  - **`main @ ba8cce10`（Batch 5J，含 `@mon-core [R89-1]` + `@mon-ui 3c5804ba` `hud.ts` 重排修复，加挂 R19-A 探针 `ba8cce10-dirty`）**：
+  - **`main @ ba8cce10`（Batch 5J，含 `@mon-core [R89-1]` + `@mon-ui 3c5804ba` `src/ui/hud.ts` 重排修复，加挂 R19-A 探针 `ba8cce10-dirty`）**：
     - `--campaign --floors=5`：**`PASS (EXIT=0, wall=87.6s)`** — Run 1 `1F gameover` `343` 帧 `max=33.3ms / 0 LT`；Run 2 **5F 通关**（`650` 步、`20/21` 战、`11/17` 结契、`21` 遗物、`4,531` 帧）`p99=16.8ms / >20ms=22 / >33ms=15 / >50ms=0 (max=50.0ms) / bMax=33.4ms / 0 LT / 0 报错`；
     - `seed=42 --floors=5 --verify-determinism`：**`PASS (EXIT=0)`** — 双跑 5F 通关（`577` 步、`23/23` 战、`19/33` 结契、`18` 遗物、`hash=253716c0e692...` 比特一致，共 `10,005` 帧）双双 `p99=16.8ms / >50ms=0 (49.9–50.0ms) / bMax=33.4ms / 0 LT`（正式闭环此前 `d59485da` 引入的 `[QA-Perf-d59485da-F5][P1]` 5F 掉帧长任务回归）。
   - **`main @ c76765a9`（Batch 5L，含 `@mon-fx R26-2/R27-3` + `@mon-audio [R92-Play-1]`，加挂 R19-A 探针 `c76765a9-dirty`）**：
@@ -58,6 +58,8 @@
   - **`main @ e5aacac5`（`dev-qa @ 46d96f90`，含 `@mon-core a05ef0bb`、`@mon-ui f5e386e2` R69-B7E、`@mon-world f7d07102` 4F 液渠、`@mon-audio be7b887f`、`@mon-boss 2087273a`）**：双轮 Clean 60Hz 全原数记录——`--campaign --floors=5` 轮 1 Run 1 1F `settlement` 踩线 1 帧 `50.1ms + 51ms LT`、Run 2 5F 通关 `max=50.0ms / >50=0 / 0 LT`，轮 2 **`CAMP2_EXIT=0`**（Run 1 `max=50.0ms / 0 LT`，Run 2 5F 通关 `650` 步 `max=49.9ms / >50=0 / 0 LT`）；`--seed=256 --floors=5` 轮 1 `3F→4F` `66.6ms` + 5F `settlement` `56ms LT`，轮 2 **`S256_REP2_EXIT=0`**（`p99=16.8ms / max=50.0ms / >50=0 / 0 LT`），说明无系统性退化但 `settlement` 挂载与切层余量 `<1ms`（佐证 `@mon-core [R103-Play-3]`）；8 图独立只读看图验收确认 R69-B7E `+7/+11 可滚`、三编队卡齐平、0 空白芯片、0 首领横幅遮挡全过，同时确认 5 枚全 `·极鸣` 共鸣第 5 枚右缘裁切与横向滚动条上推 ~10px 仍在（呼应 `[R103-Play-1]` / `[R103-Play-4]`）。
   - **`main @ 6ff16796`（Batch 6Y，含 `dev-art @ 6beab6d5` 84 兽立绘 + `dev-world @ aa89742a/21040894` 5F 幽鸣钟廊驻波与 2F 引雾灯 + `dev-ui @ 05f67533/3a5c0ae4` R69-B7M/B7J + `dev-boss @ 3cf40451` + `dev-qa @ 078e1344` + `@mon-core c54ef1fc`，挂 `R25-AuditFix`）**：`16788` 首跑三连全绿——① Clean 60Hz `--campaign --floors=5` **`EXIT=0`**（Run 1 `max=33.3ms / >50=0 / 0 LT`，Run 2 满 5F 通关 `614` 步 / `19/20` 战 / `11/16` 结契 / `19` 遗物 `6` 共鸣 / `71.9s` / 帧墙对齐 `0.47%` / **`p99=16.8ms / max=33.4ms / >33=18 / >50=0 / 0 LT`**，`runPostReloadManualSaveCheck` & `longTasksSupported=true` 实机通过）；② Clean 60Hz `--seed=256 --floors=5` **`EXIT=0`**（`489` 步抵 5F，**`p99=16.8ms / max=49.9ms / >33=9 / >50=0 / 0 LT`**）；③ 25 图截屏采拍 **`EXIT=0`** + 6 图独立只读看图验收确认 5F 幽鸣钟廊紫晶驻波、R69-B7J 首领横幅 37–95px 净空、R69-B7M 战斗/结算视觉层级与 84 兽新轮廓/首领祭台全过（0 P0，仍留既有 P1 第 5 枚 `·极鸣` 右裁）。
   - **`main @ 3c4b7e87`（Batch 7H，含 `@mon-core 7df1bd23` `[R103-Play-3]` 延迟预热节流 / `eaf0eb8c` / `0e9d624c` + `dev-art @ 10880b09` + `dev-audio @ 43a6148b` `40c81da1` + `dev-boss @ c3c701ea` + `dev-ui @ 56d1b28b` R69-B7Q + `dev-world @ 63223454`/`f143eb99`/`4be1652e`，挂 `R26-AuditFix`）**：① Clean 60Hz `--seed=256 --floors=5` 首跑即 **`EXIT=0` 全绿**（Walk Burst `max=16.8ms / >33=0 / 0 LT`，5F `489` 步 `62.9s` `3,746` 帧 **`p99=16.8ms / max=50.0ms / >33=12 / >50=0 / 0 LT`**）；② Clean 60Hz `--campaign --floors=5` 全原数双轮实测——轮 1 冷启 Run 1 出现 `t=2.04s` 首战 `66.7ms / 71ms LT` + 1F 结算 `59ms LT`（Run 2 5F 通关 `614` 步 `71.5s` `drift=0.73%` **`max=50.0ms / >50=0 / 0 LT`**，`preReload 47f max=33.4ms / 0 LT`、`postReload 4,204f max=50.0ms / 0 LT`），轮 2 **`CAMP2_EXIT=0` 全绿刷新对齐纪录**（Run 1 `max=33.4ms / >33=2 / >50=0 / 0 LT`，Run 2 5F 通关 `614` 步 `68.9s` **`drift=0.16%`**、`preReload 48f max=16.8ms / dropped=0 / 0 LT`、`postReload 4,069f p99=16.8ms / max=33.4ms / >33=10 / >50=0 / 0 LT`）；③ 25 图截屏采拍（`shots=ON`，Run 1 `max=33.4ms / 0 LT`、Run 2 `0 LT` 仅 3F 1 帧贴线 `50.1ms`）+ 6 图独立只读看图验收确认 `R69-B7Q` 首领结契教练后缀去重、5F 舞台/横幅 0% 遮挡与 Pass 2a 印记全过（0 P0 / 0 新 P1；既有 P1 1280×720 第 5 枚 `·极鸣` 右裁仍在；1F 北墙暖光可见但流萤粒子在静态 1x 截图不可辨，与 `@mon-world [WORLD-AUD-10.1]` 一致）。
+  - **`main @ 21d19617`（Batch 7I–7K，含 `@mon-core c4ad9f21` + `dev-art @ 9111befd` `28×28` 零触边与回响冠饰 + `dev-boss @ 50768b54`/`343d147c`/`a367ac16` + `dev-audio @ d28320ca`，挂 `e3843823`）**：`16788` 首跑三连全绿——① Clean 60Hz `--campaign --floors=5` **`EXIT=0`**（Run 1 `max=33.4ms / >33=2 / 0 LT`，Run 2 5F 通关 `614` 步 `69.0s` `drift=0.26%` **`preMax=16.8ms / postMax=33.4ms / >33=10 / >50=0 / 0 LT`**）；② Clean 60Hz `--seed=256 --floors=5` **`EXIT=0`**（Walk Burst `max=16.8ms / 0 LT`，5F `489` 步 `63.1s` **`p99=16.8ms / max=50.0ms / >33=9 / >50=0 / 0 LT`**）；③ 25 图 `shots=ON` `EXIT=0` + 5 图只读看图验收 38/38 `28×28` 小图四边留白零触边与回响顶冠贴合全过（0 新退化）。
+  - **`main @ 8ebf28a8`（Batch 7L + `dev-content @ c4831a80`，含 `dev-qa @ e3843823` + `@mon-core 8bf71856` 5F 清场与终层高潮 + `dev-world @ e61ae236` 1F 壁灯流萤 + `dev-boss @ 4cbd9786` + `dev-audio @ 49cecfa0`，挂 `R27-AuditFix`）**：① Clean 60Hz `--campaign --floors=5` 双轮首跑均 **`EXIT=0`**——未挂 `R27` 时 Run 2 `614` 步 `67.5s` `max=33.4ms / 0 LT`，挂 `R27` 补齐 5F 清场直奔楼梯后 Run 2 缩至 **`580` 步（省去 34 步无效绕路）/ `66.4s` / `drift=0.39%` / `preMax=16.8ms / postMax=33.4ms / >33=13 / >50=0 / 0 LT`**（Run 1 `max=50.0ms / >50=0 / 0 LT`），且新探针 `synergy_pill_clipped` 在 `final-dom` 实屏抓获 `❖ 破盾 3件·极鸣` **`1378px > 1254px`** 右缘裁切；② Clean 60Hz `--seed=256 --floors=5` 连续 2 轮（纯 `8ebf28a8` 与 `+ R27`）全程 `>50ms=0 (max=50.0ms)`，但 2/2 稳定在 5F 败北结算（`step=489`, `KeyK+120–135ms`）踩线 1 次 **`54ms` LongTask**；③ `shots=ON`（`R27` 改为仅弹窗跃迁采样、零战斗回合盲区）**`VIS_EXIT=0`** 产图 27 张（首次自动抓拍 `boss-charge` 首领蓄力回合与零伤 `tide-surge` 4F 涨潮帧），5 屏只读看图确认 `a367ac16` 首领蓄力条/打断胶囊与 `8bf71856` 5F 终层氛围 PASS、1F 矩形房 `run1` 流萤已可见，同时新暴露 1F 十字房 `run2` 壁灯位于角落黑格上导致 0 流萤与 4F 蚀潮格填充暗/小地图 `蚀潮·涌` 脉冲偏白（已同步留言板派单）。
   - **`main @ 7d9e1fb0`（视觉专项复核，独立只读看图子代理 10 屏逐屏验收）**：**`10/10 PASS`** — 正式结单 `[QA-Visual-F5BossBanner][P2]`（3F/5F 首领 Turn-1 横幅 `alpha=0`，遮挡比例 `0%`），并验收通过 `R69-B6A` 首领血/盾条与 1F/2F/三大弹窗画面。
 
 ---
@@ -95,6 +97,7 @@
 - **发现（`FAIL` 于严苛 60Hz 50ms 帧预算）**：`0` 报错/`0` 失步/`507` 步通关，但全局共记录 **`6` 帧 `>50ms`**（`max=166.9ms`）：其中 **`3` 帧位于入战窗口**（第 1 战 `seal_ink` `166.9ms` ×`2` 帧、第 3 战 `echo_eave` `150.3ms` ×`1` 帧），**另有 `3` 帧 `>50ms` 发生在非入战游玩阶段**；全过程 `gameplayLongTasks = 0`（指向 Chromium GPU 合成/纹理上传尖峰），第 4–23 战稳态入战均 `<= 33.4ms`。
 
 ### 4.2 `V1–V2`（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`, `01ffb9d`）
+> 口径披露：历史 `01ffb9d`–`21d19617` 的 `shots=ON` 跑档在每个战斗回合均执行一次 `pausePerfRecording` 布局采样（每回合跳过 1 帧并引入 24ms 长任务排空窗）；自 `R27-AuditFix` 起已改为仅在入战与弹窗打开跃迁（`false -> true`）时采样，彻底消除 `shots=ON` 战斗回合遥测盲区。
 - **`V1`（`--campaign --floors=5 --screenshots=...`）**：**`PASS`**（`0` 报错、`0` 失步、Run 1 `max=33.4ms`、Run 2 `max=49.9ms / >50ms=0 / LT=0`，产图 25 张）。
 - **`V2`（`--seeds=42,101,1337,2025 --floors=5 --screenshots=...`）**：**`FAIL`（`ok=false`）** — 4 局全零报错 / 零失步 / 零 LongTask（`0` 硬性 UI 溢出，产图 58 张），其中 `seed=42` `max=33.4ms / >50ms=0`、`seed=2025` `max=49.9ms / >50ms=0`，但 **`seed=101` 与 `seed=1337` 各记录 `1` 帧 `>50ms`（`max=50.1ms`）** 触发严格 50ms 帧预算失败（`shots=ON` 独立于 Clean 60Hz 口径，且 Clean 60Hz 下的 `M3` 与 `M4 seed=999` 亦出现贴线 `50.0ms` 帧，故不将 `50.1ms` 未经证实地归因于截屏抖动）。
 - **精选入库截图（`tools/playtest/screens/`，共 26 张，总计 `7.98 MB`，全部来自 `01ffb9d`）**：
@@ -108,7 +111,7 @@
 
 | 编号 | 级别 | 责任组 | 现象与实测证据 | 精确复现命令 |
 |---|---|---|---|---|
-| **`[QA-BossCapture-LongTaskFailOpen]`** | **P1** | `@mon-boss` | `tools/playtest/boss-capture.ts` 汇总探针遥测时丢弃 `'probe-error'` 来源且未校验 `longTasks.supported === true`，当 `PerformanceObserver('longtask')` 不可用或抛错时会 fail-open 静默通过（已同步留言板待 `@mon-boss` 修复，QA 侧按目录边界不改 `boss-capture.ts`）。 | 静态核验 `tools/playtest/boss-capture.ts` 遥测汇总分支 |
+| **`[QA-BossCapture-LongTaskFailOpen]`** | **P1** | `@mon-boss` | `tools/playtest/boss-capture.ts` 汇总探针遥测时丢弃 `'probe-error'` 来源且未校验 `longTasks.supported === true`，当 `PerformanceObserver('longtask')` 不可用或抛错时会 fail-open 静默通过（已同步留言板待 `@mon-boss` 修复，QA 侧按目录边界不改 `tools/playtest/boss-capture.ts`）。 | 静态核验 `tools/playtest/boss-capture.ts` 遥测汇总分支 |
 | **`[QA-Perf-GPU-ColdBattle]`** | **P2** | `@mon-perf` `@mon-art` | `--gpu` 60Hz 模式下 `gameplayLongTasks = 0`、`p99=17.1ms`，但全局出现 **`6` 帧 `>50ms`**：含冷入战 `3` 帧（第 1 战 `seal_ink` `166.9ms` ×`2`、第 3 战 `echo_eave` `150.3ms` ×`1`）以及非入战阶段 `3` 帧 `>50ms`（第 4–23 战稳态入战 `<= 33.4ms`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --gpu --seed=42 --floors=5 --port=16788` |
 | **`[QA-Balance-F1-SealSlip]`** | **FYI** | `@mon-balance` `@mon-content` | `M4` 10 种子中全部 `2/2` 例 1F 阵亡（`seed=512` 6t、`seed=4096` 13t）均倒在第 3 战 0 遗物时的 1F 精英 `echo_knell + seal_slip`（紧随 `dev-balance f2e691f` P0-1 加强印记族普攻之后），供持续观察 1F 精英锐度。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seeds=512,4096 --floors=5 --port=16788` |
 
