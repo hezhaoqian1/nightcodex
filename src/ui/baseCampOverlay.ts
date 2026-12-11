@@ -2023,9 +2023,28 @@ export function mountBaseCampOverlay(
     }
     const totalLabel = formatSaveStorageChars(slotUsage.totalChars);
     if (Number.isFinite(slotUsage.replayChars) && slotUsage.replayChars > 0) {
-      return ` · 占用 ${totalLabel}（含回放 ${formatSaveStorageChars(slotUsage.replayChars)}）`;
+      return ` · 占用 ${totalLabel}（含回放 ${formatSaveStorageChars(slotUsage.replayChars)} · 支持跨刷新续录）`;
     }
     return ` · 占用 ${totalLabel}`;
+  }
+
+  function formatSaveSavedAtSuffix(savedAtMs: number | null): string {
+    if (
+      savedAtMs === null ||
+      typeof savedAtMs !== 'number' ||
+      !Number.isFinite(savedAtMs) ||
+      savedAtMs <= 0
+    ) {
+      return '';
+    }
+    const d = new Date(Math.floor(savedAtMs));
+    if (!Number.isFinite(d.getTime())) {
+      return '';
+    }
+    const pad2 = (n: number): string => String(n).padStart(2, '0');
+    const year = String(d.getFullYear()).padStart(4, '0');
+    const label = `${year}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return ` · 保存于 ${label}`;
   }
 
   function formatSaveSlotTooltip(
@@ -2035,14 +2054,15 @@ export function mountBaseCampOverlay(
   ): string {
     const slotTitle = `档位 ${slot.slotId + 1}${isActive ? '（当前）' : ''}`;
     const usageSuffix = formatSaveSlotUsageSuffix(slotUsage);
+    const savedAtSuffix = formatSaveSavedAtSuffix(slot.lastSavedAt);
     if (slot.status === 'empty') {
       return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。${usageSuffix}`;
     }
     if (slot.status === 'version_mismatch') {
-      return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。${usageSuffix}`;
+      return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。${savedAtSuffix}${usageSuffix}`;
     }
     if (slot.status === 'corrupted') {
-      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。${usageSuffix}`;
+      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。${savedAtSuffix}${usageSuffix}`;
     }
     if (slot.status === 'storage_unavailable') {
       return `${slotTitle}：本地存储不可用。`;
@@ -2056,7 +2076,7 @@ export function mountBaseCampOverlay(
       slot.hasActiveRun && slot.activeRunFloor !== null
         ? `局内第 ${safeInt(slot.activeRunFloor, 1)} 层（切换将续玩）· `
         : '';
-    return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层${usageSuffix}`;
+    return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层${savedAtSuffix}${usageSuffix}`;
   }
 
   function renderSaveSlots(view: BaseCampView, isPreview: boolean): boolean {

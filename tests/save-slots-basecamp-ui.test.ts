@@ -1119,10 +1119,25 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
       onDeleteSaveSlot: vi.fn(),
     });
 
+    const savedAtValid = new Date(2026, 11, 12, 6, 45).getTime();
     const normalSlots: readonly SaveSlotSummary[] = [
-      makeSlotSummary(0, { isActive: true, status: 'ok', hasMeta: true, metaStatus: 'ok', pactedSpeciesCount: 4 }),
-      makeSlotSummary(1, { isActive: false, status: 'ok', hasMeta: true, metaStatus: 'ok', pactedSpeciesCount: 2 }),
-      makeSlotSummary(2, { isActive: false, status: 'empty' }),
+      makeSlotSummary(0, {
+        isActive: true,
+        status: 'ok',
+        hasMeta: true,
+        metaStatus: 'ok',
+        pactedSpeciesCount: 4,
+        lastSavedAt: savedAtValid,
+      }),
+      makeSlotSummary(1, {
+        isActive: false,
+        status: 'ok',
+        hasMeta: true,
+        metaStatus: 'ok',
+        pactedSpeciesCount: 2,
+        lastSavedAt: Number.NaN,
+      }),
+      makeSlotSummary(2, { isActive: false, status: 'empty', lastSavedAt: 1e20 }),
     ];
     const normalUsage: SaveStorageUsageReport = {
       available: true,
@@ -1164,8 +1179,13 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     )!;
     expect(slot0Btn.title).toContain('2.0 KiB');
     expect(slot0Btn.title).toContain('含回放 512 B');
+    expect(slot0Btn.title).toContain('支持跨刷新续录');
+    expect(slot0Btn.title).toContain('保存于 2026-12-12 06:45');
     expect(slot1Btn.title).toContain('1.5 KiB');
+    expect(slot1Btn.title).not.toContain('保存于');
+    expect(slot1Btn.title).not.toContain('NaN');
     expect(slot2Btn.title).not.toContain('占用');
+    expect(slot2Btn.title).not.toContain('保存于');
 
     // 2. Near-quota total chars triggers warn badge + gentle fallback quota notice
     const nearQuotaUsage: SaveStorageUsageReport = {
