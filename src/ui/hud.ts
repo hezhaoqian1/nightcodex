@@ -2904,7 +2904,10 @@ export function mountHud(
     const impact = isPlainHudRecord(rawImpact) ? rawImpact : null;
     const skId = readOwnHudString(sk, 'id');
     const rawKeyHint = readOwnHudString(sk, 'keyHint');
-    const skKeyHint = rawKeyHint.length > 0 ? rawKeyHint : String(inspectedSkillSlot + 1);
+    const skKeyHint =
+      rawKeyHint.length > 0
+        ? rawKeyHint
+        : (DEFAULT_SKILL_KEYS[inspectedSkillSlot] ?? String(inspectedSkillSlot + 1));
     const rawName = readOwnHudString(sk, 'name');
     const skName = rawName.length > 0 ? rawName : '秘技';
     const rawRowTarget = getOwnHudProp(sk, 'rowTarget');
@@ -2919,6 +2922,11 @@ export function mountHud(
     const impactMatchupTone =
       impact !== null ? resolveSafeMatchupTone(getOwnHudProp(impact, 'matchupTone')) : 'neutral';
     const impactEffectSummary = impact !== null ? readOwnHudString(impact, 'effectSummary') : '';
+    const hasImpactContent =
+      impact !== null &&
+      (impactTargetSummary.length > 0 ||
+        impactMatchupTag.length > 0 ||
+        impactEffectSummary.length > 0);
 
     const skillEl = skId.length > 0 ? SKILL_ELEMENT_BY_ID.get(skId) : undefined;
     const isCrossEl =
@@ -2927,7 +2935,7 @@ export function mountHud(
       currentActiveAllyElement !== null &&
       skillEl !== currentActiveAllyElement;
     const nextPopKey =
-      `${skId}${HUD_SIG_FIELD}${skKeyHint}${HUD_SIG_FIELD}${skName}${HUD_SIG_FIELD}${skillEl ?? ''}${HUD_SIG_FIELD}${isCrossEl ? 1 : 0}${HUD_SIG_FIELD}${currentActiveAllyElement ?? ''}${HUD_SIG_FIELD}${skRowTarget}${HUD_SIG_FIELD}${skCostTag}${HUD_SIG_FIELD}${isCastable ? 1 : 0}${HUD_SIG_FIELD}${skBlockedReason}${HUD_SIG_FIELD}${skDesc}${HUD_SIG_FIELD}${currentBattleLivingFoeCount >= 2 ? 2 : 1}${HUD_SIG_FIELD}${inspectableCount > 1 ? 1 : 0}${HUD_SIG_FIELD}${impact !== null ? 1 : 0}${HUD_SIG_FIELD}${impactTargetSummary}${HUD_SIG_FIELD}${impactMatchupTag}${HUD_SIG_FIELD}${impactMatchupTone}${HUD_SIG_FIELD}${impactEffectSummary}`;
+      `${skId}${HUD_SIG_FIELD}${skKeyHint}${HUD_SIG_FIELD}${skName}${HUD_SIG_FIELD}${skillEl ?? ''}${HUD_SIG_FIELD}${isCrossEl ? 1 : 0}${HUD_SIG_FIELD}${currentActiveAllyElement ?? ''}${HUD_SIG_FIELD}${skRowTarget}${HUD_SIG_FIELD}${skCostTag}${HUD_SIG_FIELD}${isCastable ? 1 : 0}${HUD_SIG_FIELD}${skBlockedReason}${HUD_SIG_FIELD}${skDesc}${HUD_SIG_FIELD}${currentBattleLivingFoeCount >= 2 ? 2 : 1}${HUD_SIG_FIELD}${inspectableCount > 1 ? 1 : 0}${HUD_SIG_FIELD}${hasImpactContent ? 1 : 0}${HUD_SIG_FIELD}${impactTargetSummary}${HUD_SIG_FIELD}${impactMatchupTag}${HUD_SIG_FIELD}${impactMatchupTone}${HUD_SIG_FIELD}${impactEffectSummary}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
       skillPopTitle.textContent = `[${skKeyHint}] ${skName}`;
@@ -2986,7 +2994,7 @@ export function mountHud(
         skillPopStatus.textContent = '';
         skillPopStatus.title = '';
       }
-      if (impact !== null) {
+      if (hasImpactContent) {
         skillPopover.classList.add('nc-skill-popover--has-impact');
         skillPopImpact.hidden = false;
         skillPopImpactTarget.textContent = impactTargetSummary;
@@ -4347,11 +4355,13 @@ export function mountHud(
         ? `▲弱${weakSigned}%`
         : `▲ 虚弱 ${weakSigned}%`;
       const weakTip =
-        weakBonus > 0
-          ? `目标虚弱结契加成（${weakSigned}%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率`
-          : weakBonus === 0
-            ? `目标虚弱结契加成（${weakSigned}%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾遗物叠层（每层 +8%）可显著提高 [P] 结契成功率`
-            : `目标虚弱结契修正（${weakSigned}%，每层虚弱 +8%）：战中切出挂弱夜兽或借破盾遗物叠层可提高 [P] 结契成功率`;
+        weakBonus >= 40
+          ? `目标虚弱结契加成已达上限（${weakSigned}%，满 5 层，每层 +8%）；可直接按 [P] 尝试结契，或借同族与降敌意进一步提契`
+          : weakBonus > 0
+            ? `目标虚弱结契加成（${weakSigned}%，每层 +8%）；继续施放挂弱技或借破盾遗物叠层可进一步提高 [P] 结契成功率`
+            : weakBonus === 0
+              ? `目标虚弱结契加成（${weakSigned}%）：当前未挂虚弱，战中切出挂弱夜兽或借破盾遗物叠层（每层 +8%）可显著提高 [P] 结契成功率`
+              : `目标虚弱结契修正（${weakSigned}%，每层虚弱 +8%）：战中切出挂弱夜兽或借破盾遗物叠层可提高 [P] 结契成功率`;
       factorWeakChip.title = weakTip;
       factorWeakChip.setAttribute('aria-label', weakTip);
     }
@@ -4584,7 +4594,10 @@ export function mountHud(
         visibleSkillCount += 1;
         const rawKeyHint = sk !== undefined ? readOwnHudString(sk, 'keyHint') : '';
         const rawName = sk !== undefined ? readOwnHudString(sk, 'name') : '';
-        const keyLabel = rawKeyHint.length > 0 ? rawKeyHint : (fallback?.key ?? String(i + 1));
+        const keyLabel =
+          rawKeyHint.length > 0
+            ? rawKeyHint
+            : (fallback?.key ?? DEFAULT_SKILL_KEYS[i] ?? String(i + 1));
         const nameLabel = rawName.length > 0 ? rawName : (fallback?.name ?? '秘技');
         const skId = sk !== undefined ? readOwnHudString(sk, 'id') : '';
         const skillEl = skId.length > 0 ? SKILL_ELEMENT_BY_ID.get(skId) : undefined;

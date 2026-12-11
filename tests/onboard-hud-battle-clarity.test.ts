@@ -762,6 +762,29 @@ describe('W10-A1/A2: Pact factor tooltip & aria-label clarity for weakness and s
       );
       expect(factorWeakChip.title).not.toContain('当前未挂虚弱');
       assertCleanPlayerCopy(factorWeakChip.title, 'factorWeakChip negative title');
+
+      // Case 5 [14c9c972 P2-2]: at 5-stack hard cap (+40%), stop advising more weakness stacks
+      hud.update(
+        makeBattleVm({
+          binding: { bondConditionLabel: null, bondConditionProgress: null },
+          breakdown: {
+            basePct: 25,
+            weaknessBonusPct: 40,
+            sameClanCount: 0,
+            sameClanBonusPct: 0,
+            hostilityPenaltyPct: 0,
+            relicAffixBonusPct: 0,
+          },
+        }),
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(factorWeakText.textContent).toBe('▲ 虚弱 +40%');
+      expect(factorWeakChip.title).toBe(
+        '目标虚弱结契加成已达上限（+40%，满 5 层，每层 +8%）；可直接按 [P] 尝试结契，或借同族与降敌意进一步提契',
+      );
+      expect(factorWeakChip.title).not.toContain('继续施放挂弱技');
+      expect(factorWeakChip.getAttribute('aria-label')).toBe(factorWeakChip.title);
+      assertCleanPlayerCopy(factorWeakChip.title, 'factorWeakChip 5-stack cap title');
     } finally {
       hud.destroy();
     }
@@ -1369,13 +1392,13 @@ describe('W10-B4: syncSkillPopover and skillSlotRefs Symbol, prototype, CSS-inje
       const btn1 = skillSlots[1]!.children[0]!;
       const btn2 = skillSlots[2]!.children[0]!;
 
-      // Slot 0: Symbol keyHint/name/skillIndex fall back cleanly to [1] 秘技 (+ ·后 for back-row skill in multi-foe battle) & skillIndex='0'
-      expect(btn0.textContent).toBe('[1] 秘技·后');
+      // [14c9c972 P2-1] Slot 0: Symbol keyHint/name/skillIndex fall back to real skill key [J] (NOT party-switch [1])
+      expect(btn0.textContent).toBe('[J] 秘技·后');
       expect(btn0.dataset.skillIndex).toBe('0');
       expect(btn0.title).not.toContain('Symbol');
 
-      // Slot 1: Inherited prototype fields never leak; negative skillIndex falls back to '1'
-      expect(btn1.textContent).toBe('[2] 秘技');
+      // [14c9c972 P2-1] Slot 1: Inherited prototype fields never leak; key falls back to [K] & negative skillIndex to '1'
+      expect(btn1.textContent).toBe('[K] 秘技');
       expect(btn1.disabled).toBe(false);
       expect(btn1.dataset.skillIndex).toBe('1');
       expect(btn1.title).not.toContain('原型');
@@ -1390,15 +1413,20 @@ describe('W10-B4: syncSkillPopover and skillSlotRefs Symbol, prototype, CSS-inje
       const popDesc = activeDom.host.findByClass('nc-skill-pop-desc')!;
       const popImpact = activeDom.host.findByClass('nc-skill-popover-impact')!;
       const popMatchup = activeDom.host.findByClass('nc-skill-impact-matchup')!;
+      const skillPopover = activeDom.host.findByClass('nc-skill-popover')!;
 
       expect(() => hud.cycleSkillInspect?.()).not.toThrow();
-      expect(popTitle.textContent).toBe('[1] 秘技');
+      expect(popTitle.textContent).toBe('[J] 秘技');
       expect(popTitle.textContent).not.toContain('Symbol');
+      // [14c9c972 P2-3] All-Symbol impactPreview yields zero content -> impact strip MUST stay hidden
+      expect(popImpact.hidden).toBe(true);
+      expect(skillPopover.classList.contains('nc-skill-popover--has-impact')).toBe(false);
 
       expect(() => hud.cycleSkillInspect?.()).not.toThrow();
-      expect(popTitle.textContent).toBe('[2] 秘技');
+      expect(popTitle.textContent).toBe('[K] 秘技');
       expect(popStatus.hidden).toBe(true);
       expect(popImpact.hidden).toBe(true);
+      expect(skillPopover.classList.contains('nc-skill-popover--has-impact')).toBe(false);
       expect(popDesc.textContent).not.toContain('原型');
 
       // Slot 2: matchupTone CSS class injection blocked and downgraded to neutral
@@ -1424,7 +1452,7 @@ describe('W10-B4: syncSkillPopover and skillSlotRefs Symbol, prototype, CSS-inje
           { isPreview: false, battleHudAlpha: 1 },
         ),
       ).not.toThrow();
-      expect(btn0.textContent).toBe('[1] 秘技');
+      expect(btn0.textContent).toBe('[J] 秘技');
       expect(btn0.dataset.skillIndex).toBe('0');
     } finally {
       hud.destroy();
