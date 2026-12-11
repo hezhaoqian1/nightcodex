@@ -5701,6 +5701,7 @@ function enterBattle(
         floorTheme: state.floorTheme,
         battleRewardMode: state.battleRewardMode === true,
         altarMode: state.altarMode === true,
+        relicSynergyMode: state.relicSynergyMode === true,
       });
       recoveredParty = bossWin.party;
       nextRelics = bossWin.relics;
