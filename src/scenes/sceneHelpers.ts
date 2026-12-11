@@ -4274,27 +4274,114 @@ export interface NearbyRoamerScoutView {
 }
 
 const DEFAULT_ROAMER_SCOUT_MAX_RANGE = 6;
+const MAX_ROAMER_SCOUT_MEMBERS_SCAN = 12;
+const MAX_ROAMER_SCOUT_HOTKEY_SLOTS = 3;
+const MAX_ROAMER_SCOUT_ENCOUNTERS_SCAN = 1024;
+const MAX_ROAMER_SCOUT_SPECIES_SCAN = 4096;
+const MAX_ROAMER_SCOUT_DISCOVERED_IDS_SCAN = 1024;
+const MAX_ROAMER_SCOUT_DISPLAY_NAME_LEN = 64;
+const MAX_ROAMER_SCOUT_PILL_WIDTH = 4096;
+const MAX_ROAMER_SCOUT_PILL_HEIGHT = 1024;
+const MAX_ROAMER_SCOUT_TILE_SIZE = 1024;
+const MAX_ROAMER_SCOUT_VIEWPORT_DIM = 16384;
+const MAX_ROAMER_SCOUT_COORD = 1_000_000;
+
+const ROAMER_SCOUT_CONTROL_CHAR_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g;
+const ROAMER_SCOUT_DANGEROUS_DISPLAY_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'undefined',
+  'nan',
+  'null',
+]);
+
 const SPECIES_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SpeciesDef>>();
 
-function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesDef> | null {
-  if (!content || !Array.isArray(content.species)) {
+function isRoamerScoutRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readRoamerScoutOwnProp(record: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+function readOwnFiniteCoord(record: Record<string, unknown>, key: 'x' | 'y'): number | null {
+  const value = readRoamerScoutOwnProp(record, key);
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return null;
   }
-  const cached = SPECIES_LOOKUP_CACHE.get(content);
+  return value === 0 ? 0 : value;
+}
+
+function sanitizeRoamerScoutDisplayName(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  let cleaned = raw
+    .replace(ROAMER_SCOUT_CONTROL_CHAR_RE, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length > MAX_ROAMER_SCOUT_DISPLAY_NAME_LEN) {
+    cleaned = cleaned.slice(0, MAX_ROAMER_SCOUT_DISPLAY_NAME_LEN).trim();
+  }
+  if (cleaned.length === 0) {
+    return '';
+  }
+  if (ROAMER_SCOUT_DANGEROUS_DISPLAY_KEYS.has(cleaned.toLowerCase())) {
+    return '';
+  }
+  return cleaned;
+}
+
+function sanitizeRoamerScoutToken(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  return raw.replace(ROAMER_SCOUT_CONTROL_CHAR_RE, '').replace(/[\r\n\t]+/g, '');
+}
+
+function buildSpeciesLookup(content: unknown): ReadonlyMap<string, SpeciesDef> | null {
+  if (!isRoamerScoutRecord(content)) {
+    return null;
+  }
+  const rawSpecies = readRoamerScoutOwnProp(content, 'species');
+  if (!Array.isArray(rawSpecies)) {
+    return null;
+  }
+  const contentPack = content as unknown as ContentPack;
+  const cached = SPECIES_LOOKUP_CACHE.get(contentPack);
   if (cached !== undefined) {
     return cached;
   }
   const map = new Map<string, SpeciesDef>();
-  for (const sp of content.species) {
-    if (sp != null && typeof sp.id === 'string' && sp.id.length > 0) {
-      map.set(sp.id, sp);
+  const limit = Math.min(rawSpecies.length, MAX_ROAMER_SCOUT_SPECIES_SCAN);
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawSpecies, i)) {
+      continue;
+    }
+    const sp = rawSpecies[i];
+    if (!isRoamerScoutRecord(sp)) {
+      continue;
+    }
+    const spId = readRoamerScoutOwnProp(sp, 'id');
+    if (typeof spId === 'string' && spId.length > 0) {
+      map.set(spId, sp as unknown as SpeciesDef);
     }
   }
-  SPECIES_LOOKUP_CACHE.set(content, map);
+  SPECIES_LOOKUP_CACHE.set(contentPack, map);
   return map;
 }
 
-function fallbackElementForSpeciesId(speciesId: string): ElementId {
+function fallbackElementForSpeciesId(speciesId: unknown): ElementId {
+  if (typeof speciesId !== 'string' || speciesId.length === 0) {
+    return 'metal';
+  }
   const lower = speciesId.toLowerCase();
   if (lower.includes('corrode')) return 'water';
   if (lower.includes('seal')) return 'earth';
@@ -4303,23 +4390,44 @@ function fallbackElementForSpeciesId(speciesId: string): ElementId {
 }
 
 function isRoamerTileVisible(
-  pos: Point2D,
-  input: Pick<NearbyRoamerScoutInput, 'width' | 'height' | 'visible' | 'fog' | 'isTileVisible'>,
+  posX: number,
+  posY: number,
+  rawPos: Point2D,
+  input: Record<string, unknown>,
 ): boolean {
-  if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+  const isTileVisible = readRoamerScoutOwnProp(input, 'isTileVisible');
+  if (typeof isTileVisible === 'function') {
+    try {
+      return (isTileVisible as (pos: Point2D) => unknown)(rawPos) === true;
+    } catch {
+      return false;
+    }
+  }
+  const x = Math.floor(posX);
+  const y = Math.floor(posY);
+  const rawWidth = readRoamerScoutOwnProp(input, 'width');
+  const width =
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) ? Math.floor(rawWidth) : 0;
+  const rawFog = readRoamerScoutOwnProp(input, 'fog');
+  const rawVisible = readRoamerScoutOwnProp(input, 'visible');
+  if (rawFog !== undefined && rawFog !== null && !Array.isArray(rawFog)) {
     return false;
   }
-  if (typeof input.isTileVisible === 'function') {
-    return input.isTileVisible(pos) === true;
+  const fogArr = Array.isArray(rawFog) ? rawFog : null;
+  if (
+    fogArr === null &&
+    rawVisible !== undefined &&
+    rawVisible !== null &&
+    !Array.isArray(rawVisible)
+  ) {
+    return false;
   }
-  const x = Math.floor(pos.x);
-  const y = Math.floor(pos.y);
-  const width =
-    input.width !== undefined && Number.isFinite(input.width) ? Math.floor(input.width) : 0;
-  const gridLen = input.fog?.length ?? input.visible?.length ?? 0;
+  const visibleArr = fogArr === null && Array.isArray(rawVisible) ? rawVisible : null;
+  const gridLen = fogArr !== null ? fogArr.length : visibleArr !== null ? visibleArr.length : 0;
+  const rawHeight = readRoamerScoutOwnProp(input, 'height');
   const height =
-    input.height !== undefined && Number.isFinite(input.height)
-      ? Math.floor(input.height)
+    typeof rawHeight === 'number' && Number.isFinite(rawHeight)
+      ? Math.floor(rawHeight)
       : width > 0
         ? Math.floor(gridLen / width)
         : 0;
@@ -4327,40 +4435,72 @@ function isRoamerTileVisible(
     return false;
   }
   const idx = y * width + x;
-  if (input.fog !== undefined) {
-    return input.fog[idx] === 'visible';
+  if (!Number.isSafeInteger(idx) || idx < 0) {
+    return false;
   }
-  if (input.visible !== undefined) {
-    return input.visible[idx] === true;
+  if (fogArr !== null) {
+    return (
+      idx < fogArr.length &&
+      Object.prototype.hasOwnProperty.call(fogArr, idx) &&
+      fogArr[idx] === 'visible'
+    );
+  }
+  if (visibleArr !== null) {
+    return (
+      idx < visibleArr.length &&
+      Object.prototype.hasOwnProperty.call(visibleArr, idx) &&
+      visibleArr[idx] === true
+    );
   }
   return false;
 }
 
-function isSpeciesDiscoveredForScout(
-  speciesId: string,
-  codex: NearbyRoamerScoutCodexInput | undefined,
-): boolean {
-  if (!codex || speciesId.length === 0) {
+function isSpeciesDiscoveredForScout(speciesId: string, codex: unknown): boolean {
+  if (!isRoamerScoutRecord(codex) || speciesId.length === 0) {
     return false;
   }
-  const ids = codex.discoveredSpeciesIds;
+  const ids = readRoamerScoutOwnProp(codex, 'discoveredSpeciesIds');
   if (ids !== undefined) {
     if (Array.isArray(ids)) {
-      return ids.includes(speciesId);
+      const limit = Math.min(ids.length, MAX_ROAMER_SCOUT_DISCOVERED_IDS_SCAN);
+      for (let i = 0; i < limit; i += 1) {
+        if (Object.prototype.hasOwnProperty.call(ids, i) && ids[i] === speciesId) {
+          return true;
+        }
+      }
+      return false;
     }
-    if (typeof (ids as ReadonlySet<string>).has === 'function') {
-      return (ids as ReadonlySet<string>).has(speciesId);
+    if (ids instanceof Set) {
+      try {
+        return Set.prototype.has.call(ids, speciesId) === true;
+      } catch {
+        return false;
+      }
+    }
+    if (isRoamerScoutRecord(ids)) {
+      const ownHas = readRoamerScoutOwnProp(ids, 'has');
+      if (typeof ownHas === 'function') {
+        try {
+          return (ownHas as (key: string) => unknown).call(ids, speciesId) === true;
+        } catch {
+          return false;
+        }
+      }
     }
     return false;
   }
-  const entries = codex.entries;
-  if (
-    entries !== undefined &&
-    entries !== null &&
-    Object.prototype.hasOwnProperty.call(entries, speciesId)
-  ) {
+  const entries = readRoamerScoutOwnProp(codex, 'entries');
+  if (isRoamerScoutRecord(entries) && Object.prototype.hasOwnProperty.call(entries, speciesId)) {
     const entry = entries[speciesId];
-    return entry !== undefined && (entry.seenCount > 0 || entry.pactedCount > 0);
+    if (!isRoamerScoutRecord(entry)) {
+      return false;
+    }
+    const seenCount = readRoamerScoutOwnProp(entry, 'seenCount');
+    const pactedCount = readRoamerScoutOwnProp(entry, 'pactedCount');
+    return (
+      (typeof seenCount === 'number' && Number.isFinite(seenCount) && seenCount > 0) ||
+      (typeof pactedCount === 'number' && Number.isFinite(pactedCount) && pactedCount > 0)
+    );
   }
   return false;
 }
@@ -4375,20 +4515,46 @@ function isSpeciesDiscoveredForScout(
 export function resolveNearbyRoamerScout(
   input: NearbyRoamerScoutInput,
 ): NearbyRoamerScoutView | null {
-  if (input.phase !== 'explore' || input.modalOpen === true) {
+  if (!isRoamerScoutRecord(input)) {
     return null;
   }
-  if (!Number.isFinite(input.playerPos.x) || !Number.isFinite(input.playerPos.y)) {
+  if (
+    readRoamerScoutOwnProp(input, 'phase') !== 'explore' ||
+    readRoamerScoutOwnProp(input, 'modalOpen') === true
+  ) {
     return null;
   }
-  const members = input.party?.members;
+  const rawPlayerPos = readRoamerScoutOwnProp(input, 'playerPos');
+  if (!isRoamerScoutRecord(rawPlayerPos)) {
+    return null;
+  }
+  const playerX = readOwnFiniteCoord(rawPlayerPos, 'x');
+  const playerY = readOwnFiniteCoord(rawPlayerPos, 'y');
+  if (playerX === null || playerY === null) {
+    return null;
+  }
+
+  const rawParty = readRoamerScoutOwnProp(input, 'party');
+  if (!isRoamerScoutRecord(rawParty)) {
+    return null;
+  }
+  const members = readRoamerScoutOwnProp(rawParty, 'members');
   if (!Array.isArray(members) || members.length === 0) {
     return null;
   }
+
+  const memberScanLimit = Math.min(members.length, MAX_ROAMER_SCOUT_MEMBERS_SCAN);
   let hasAnyLivingAlly = false;
-  for (let i = 0; i < members.length; i += 1) {
+  for (let i = 0; i < memberScanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(members, i)) {
+      continue;
+    }
     const m = members[i];
-    if (m != null && Number.isFinite(m.hp) && m.hp > 0) {
+    if (!isRoamerScoutRecord(m)) {
+      continue;
+    }
+    const hp = readRoamerScoutOwnProp(m, 'hp');
+    if (typeof hp === 'number' && Number.isFinite(hp) && hp > 0) {
       hasAnyLivingAlly = true;
       break;
     }
@@ -4397,38 +4563,62 @@ export function resolveNearbyRoamerScout(
     return null;
   }
 
-  const maxRange =
-    input.maxRange !== undefined && Number.isFinite(input.maxRange)
-      ? Math.max(0, Math.floor(input.maxRange))
-      : DEFAULT_ROAMER_SCOUT_MAX_RANGE;
-  const px = Math.floor(input.playerPos.x);
-  const py = Math.floor(input.playerPos.y);
+  const rawEncounters = readRoamerScoutOwnProp(input, 'encounters');
+  if (!Array.isArray(rawEncounters) || rawEncounters.length === 0) {
+    return null;
+  }
 
-  let bestEnc: RoamerScoutEncounterCandidate | null = null;
+  const rawMaxRange = readRoamerScoutOwnProp(input, 'maxRange');
+  const maxRange =
+    typeof rawMaxRange === 'number' && Number.isFinite(rawMaxRange)
+      ? Math.max(0, Math.floor(rawMaxRange))
+      : DEFAULT_ROAMER_SCOUT_MAX_RANGE;
+  const px = Math.floor(playerX);
+  const py = Math.floor(playerY);
+
+  let bestEnc: Record<string, unknown> | null = null;
+  let bestEncX = 0;
+  let bestEncY = 0;
   let bestDist = Number.MAX_SAFE_INTEGER;
   let bestChasing = false;
 
-  const encounters = input.encounters;
-  for (let i = 0; i < encounters.length; i += 1) {
-    const enc = encounters[i];
-    if (!enc || enc.resolved === true) {
+  const encounterScanLimit = Math.min(rawEncounters.length, MAX_ROAMER_SCOUT_ENCOUNTERS_SCAN);
+  for (let i = 0; i < encounterScanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawEncounters, i)) {
       continue;
     }
-    if (!isRoamerTileVisible(enc.pos, input)) {
+    const enc = rawEncounters[i];
+    if (!isRoamerScoutRecord(enc) || readRoamerScoutOwnProp(enc, 'resolved') === true) {
       continue;
     }
-    const dist = Math.abs(Math.floor(enc.pos.x) - px) + Math.abs(Math.floor(enc.pos.y) - py);
+    const rawPos = readRoamerScoutOwnProp(enc, 'pos');
+    if (!isRoamerScoutRecord(rawPos)) {
+      continue;
+    }
+    const encX = readOwnFiniteCoord(rawPos, 'x');
+    const encY = readOwnFiniteCoord(rawPos, 'y');
+    if (encX === null || encY === null) {
+      continue;
+    }
+    if (!isRoamerTileVisible(encX, encY, rawPos as unknown as Point2D, input)) {
+      continue;
+    }
+    const dist = Math.abs(Math.floor(encX) - px) + Math.abs(Math.floor(encY) - py);
     if (!Number.isFinite(dist) || dist > maxRange) {
       continue;
     }
-    const isChasing = enc.aiState === 'chasing' || enc.chasing === true;
+    const isChasing =
+      readRoamerScoutOwnProp(enc, 'aiState') === 'chasing' ||
+      readRoamerScoutOwnProp(enc, 'chasing') === true;
     const isBetter =
       bestEnc === null ||
       (isChasing && !bestChasing) ||
       (isChasing === bestChasing && dist < bestDist);
     if (isBetter) {
       bestEnc = enc;
-      bestDist = dist;
+      bestEncX = encX;
+      bestEncY = encY;
+      bestDist = dist === 0 ? 0 : dist;
       bestChasing = isChasing;
     }
   }
@@ -4437,45 +4627,101 @@ export function resolveNearbyRoamerScout(
     return null;
   }
 
-  const speciesLookup = buildSpeciesLookup(input.content);
-  const speciesDef = speciesLookup?.get(bestEnc.speciesId);
+  const rawSpeciesId = readRoamerScoutOwnProp(bestEnc, 'speciesId');
+  const rawSpeciesIdStr = typeof rawSpeciesId === 'string' ? rawSpeciesId : '';
+  const safeSpeciesId = sanitizeRoamerScoutToken(rawSpeciesIdStr);
+  const encounterId = sanitizeRoamerScoutToken(readRoamerScoutOwnProp(bestEnc, 'id')).trim();
+
+  const speciesLookup = buildSpeciesLookup(readRoamerScoutOwnProp(input, 'content'));
+  const speciesDefRaw =
+    rawSpeciesIdStr.length > 0 ? speciesLookup?.get(rawSpeciesIdStr) : undefined;
+  const speciesDefRec = isRoamerScoutRecord(speciesDefRaw) ? speciesDefRaw : null;
+
+  const speciesElement =
+    speciesDefRec !== null ? readRoamerScoutOwnProp(speciesDefRec, 'element') : undefined;
+  const encElement = readRoamerScoutOwnProp(bestEnc, 'element');
   const roamerElement: ElementId =
-    speciesDef?.element ??
-    (getWuXingAdvantageTarget(bestEnc.element) !== undefined
-      ? bestEnc.element!
-      : fallbackElementForSpeciesId(bestEnc.speciesId));
-  const discovered = isSpeciesDiscoveredForScout(bestEnc.speciesId, input.codex);
-  const displayName = discovered
-    ? speciesDef?.name ?? (bestEnc.speciesId.trim().length > 0 ? bestEnc.speciesId : '未知异兽')
-    : '未知异兽';
+    getWuXingAdvantageTarget(speciesElement) !== undefined
+      ? (speciesElement as ElementId)
+      : getWuXingAdvantageTarget(encElement) !== undefined
+        ? (encElement as ElementId)
+        : fallbackElementForSpeciesId(rawSpeciesIdStr);
+
+  const discovered = isSpeciesDiscoveredForScout(
+    rawSpeciesIdStr,
+    readRoamerScoutOwnProp(input, 'codex'),
+  );
+  let displayName = '未知异兽';
+  if (discovered) {
+    if (
+      speciesDefRec !== null &&
+      Object.prototype.hasOwnProperty.call(speciesDefRec, 'name') &&
+      speciesDefRec.name !== undefined
+    ) {
+      const sanitizedDefName = sanitizeRoamerScoutDisplayName(speciesDefRec.name);
+      displayName = sanitizedDefName.length > 0 ? sanitizedDefName : '未知异兽';
+    } else {
+      const sanitizedFallbackName = sanitizeRoamerScoutDisplayName(rawSpeciesIdStr);
+      displayName = sanitizedFallbackName.length > 0 ? sanitizedFallbackName : '未知异兽';
+    }
+  }
   const elementLabel = `${ELEMENT_LABELS[roamerElement]}行`;
 
-  const activeIndex = input.party.activeIndex;
-  const activeMember = members[activeIndex];
-  const activeLiving =
-    activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0
-      ? activeMember
+  const rawActiveIndex = readRoamerScoutOwnProp(rawParty, 'activeIndex');
+  const validActiveIndex =
+    typeof rawActiveIndex === 'number' &&
+    Number.isInteger(rawActiveIndex) &&
+    rawActiveIndex >= 0 &&
+    rawActiveIndex < memberScanLimit
+      ? rawActiveIndex
+      : -1;
+  const rawActiveMember =
+    validActiveIndex >= 0 && Object.prototype.hasOwnProperty.call(members, validActiveIndex)
+      ? members[validActiveIndex]
+      : undefined;
+  const activeMemberRec = isRoamerScoutRecord(rawActiveMember) ? rawActiveMember : null;
+  const activeMemberHp =
+    activeMemberRec !== null ? readRoamerScoutOwnProp(activeMemberRec, 'hp') : undefined;
+  const activeMemberElement =
+    activeMemberRec !== null ? readRoamerScoutOwnProp(activeMemberRec, 'element') : undefined;
+  const activeLivingElement: ElementId | null =
+    typeof activeMemberHp === 'number' &&
+    Number.isFinite(activeMemberHp) &&
+    activeMemberHp > 0 &&
+    getWuXingAdvantageTarget(activeMemberElement) !== undefined
+      ? (activeMemberElement as ElementId)
       : null;
 
   let counterSlotNumber: number | null = null;
-  for (let i = 0; i < members.length; i += 1) {
-    if (i === activeIndex) {
+  const hotkeyScanLimit = Math.min(members.length, MAX_ROAMER_SCOUT_HOTKEY_SLOTS);
+  for (let i = 0; i < hotkeyScanLimit; i += 1) {
+    if (i === validActiveIndex) {
+      continue;
+    }
+    if (!Object.prototype.hasOwnProperty.call(members, i)) {
       continue;
     }
     const bench = members[i];
-    if (!bench || !Number.isFinite(bench.hp) || bench.hp <= 0) {
+    if (!isRoamerScoutRecord(bench)) {
       continue;
     }
-    if (getWuXingAdvantageTarget(bench.element) === roamerElement) {
+    const benchHp = readRoamerScoutOwnProp(bench, 'hp');
+    if (typeof benchHp !== 'number' || !Number.isFinite(benchHp) || benchHp <= 0) {
+      continue;
+    }
+    const benchElement = readRoamerScoutOwnProp(bench, 'element');
+    if (getWuXingAdvantageTarget(benchElement) === roamerElement) {
       counterSlotNumber = i + 1;
       break;
     }
   }
 
   const leadCountersRoamer =
-    activeLiving !== null && getWuXingAdvantageTarget(activeLiving.element) === roamerElement;
+    activeLivingElement !== null &&
+    getWuXingAdvantageTarget(activeLivingElement) === roamerElement;
   const roamerCountersLead =
-    activeLiving !== null && getWuXingAdvantageTarget(roamerElement) === activeLiving.element;
+    activeLivingElement !== null &&
+    getWuXingAdvantageTarget(roamerElement) === activeLivingElement;
 
   let matchup: WuXingRelation;
   let tone: RoamerScoutTone;
@@ -4497,17 +4743,20 @@ export function resolveNearbyRoamerScout(
       counterSlotNumber !== null ? `可按[${counterSlotNumber}]切克制首发` : '五行平势';
   }
 
-  const isBoss = bestEnc.tier === 'boss';
+  const rawTier = readRoamerScoutOwnProp(bestEnc, 'tier');
+  const tier: EncounterTier =
+    rawTier === 'boss' || rawTier === 'elite' || rawTier === 'common' ? rawTier : 'common';
+  const isBoss = tier === 'boss';
   const label = isBoss
     ? `镇守 · ${displayName} · ${elementLabel} · ${matchupTag}`
     : `${displayName} · ${elementLabel} · ${matchupTag}`;
 
   return {
-    encounterId: bestEnc.id,
-    speciesId: bestEnc.speciesId,
-    pos: bestEnc.pos,
+    encounterId,
+    speciesId: safeSpeciesId,
+    pos: { x: bestEncX, y: bestEncY },
     distance: bestDist,
-    tier: bestEnc.tier,
+    tier,
     isBoss,
     isChasing: bestChasing,
     discovered,
@@ -4546,30 +4795,92 @@ export interface RoamerScoutPillRectInput {
  * pill, and flipped-above encounter status pills.
  */
 export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): StageBoxRect {
-  const pillH = Math.max(22, Math.ceil(input.pillHeight ?? 24));
-  const pillW = Math.max(120, Math.ceil(input.pillWidth));
-  const vw = input.viewportWidth ?? VIEWPORT.width;
-  const vh = input.viewportHeight ?? VIEWPORT.height;
+  const rec = isRoamerScoutRecord(input) ? input : null;
+  const rawPillHeight = rec !== null ? readRoamerScoutOwnProp(rec, 'pillHeight') : undefined;
+  const rawPillWidth = rec !== null ? readRoamerScoutOwnProp(rec, 'pillWidth') : undefined;
+  const rawViewportWidth = rec !== null ? readRoamerScoutOwnProp(rec, 'viewportWidth') : undefined;
+  const rawViewportHeight =
+    rec !== null ? readRoamerScoutOwnProp(rec, 'viewportHeight') : undefined;
+  const rawRoamerCenterX = rec !== null ? readRoamerScoutOwnProp(rec, 'roamerCenterX') : undefined;
+  const rawRoamerCenterY = rec !== null ? readRoamerScoutOwnProp(rec, 'roamerCenterY') : undefined;
+  const rawTileSize = rec !== null ? readRoamerScoutOwnProp(rec, 'tileSize') : undefined;
+
+  const vw =
+    typeof rawViewportWidth === 'number' && Number.isFinite(rawViewportWidth) && rawViewportWidth > 0
+      ? Math.min(MAX_ROAMER_SCOUT_VIEWPORT_DIM, rawViewportWidth)
+      : VIEWPORT.width;
+  const vh =
+    typeof rawViewportHeight === 'number' &&
+    Number.isFinite(rawViewportHeight) &&
+    rawViewportHeight > 0
+      ? Math.min(MAX_ROAMER_SCOUT_VIEWPORT_DIM, rawViewportHeight)
+      : VIEWPORT.height;
+
+  const pillH = Math.min(
+    MAX_ROAMER_SCOUT_PILL_HEIGHT,
+    Math.max(
+      22,
+      Math.ceil(
+        typeof rawPillHeight === 'number' && Number.isFinite(rawPillHeight) ? rawPillHeight : 24,
+      ),
+    ),
+  );
+  const pillW = Math.min(
+    MAX_ROAMER_SCOUT_PILL_WIDTH,
+    Math.max(
+      120,
+      Math.ceil(
+        typeof rawPillWidth === 'number' && Number.isFinite(rawPillWidth) ? rawPillWidth : 120,
+      ),
+    ),
+  );
+  const tileSize =
+    typeof rawTileSize === 'number' && Number.isFinite(rawTileSize)
+      ? Math.min(MAX_ROAMER_SCOUT_TILE_SIZE, Math.max(0, rawTileSize))
+      : 0;
+  const roamerCenterX =
+    typeof rawRoamerCenterX === 'number' && Number.isFinite(rawRoamerCenterX)
+      ? Math.max(-MAX_ROAMER_SCOUT_COORD, Math.min(MAX_ROAMER_SCOUT_COORD, rawRoamerCenterX))
+      : vw * 0.5;
+  const roamerCenterY =
+    typeof rawRoamerCenterY === 'number' && Number.isFinite(rawRoamerCenterY)
+      ? Math.max(-MAX_ROAMER_SCOUT_COORD, Math.min(MAX_ROAMER_SCOUT_COORD, rawRoamerCenterY))
+      : vh * 0.5;
+
+  const hasStatusPill = rec !== null && readRoamerScoutOwnProp(rec, 'hasStatusPill') === true;
+  const hasTopBanner = rec !== null && readRoamerScoutOwnProp(rec, 'hasTopBanner') === true;
+  const hasRelicToast = rec !== null && readRoamerScoutOwnProp(rec, 'hasRelicToast') === true;
+  const hasBottomPromptPill =
+    rec !== null && readRoamerScoutOwnProp(rec, 'hasBottomPromptPill') === true;
+
+  const rawPlayerPos = rec !== null ? readRoamerScoutOwnProp(rec, 'playerPos') : undefined;
+  const rawRoamerPos = rec !== null ? readRoamerScoutOwnProp(rec, 'roamerPos') : undefined;
+  const playerX = isRoamerScoutRecord(rawPlayerPos) ? readOwnFiniteCoord(rawPlayerPos, 'x') : null;
+  const playerY = isRoamerScoutRecord(rawPlayerPos) ? readOwnFiniteCoord(rawPlayerPos, 'y') : null;
+  const roamerX = isRoamerScoutRecord(rawRoamerPos) ? readOwnFiniteCoord(rawRoamerPos, 'x') : null;
+  const roamerY = isRoamerScoutRecord(rawRoamerPos) ? readOwnFiniteCoord(rawRoamerPos, 'y') : null;
 
   const playerDirectlySouth =
-    input.playerPos.y > input.roamerPos.y &&
-    input.playerPos.y - input.roamerPos.y <= 1 &&
-    Math.abs(input.playerPos.x - input.roamerPos.x) <= 1;
-  const statusPillAboveOffset = input.hasStatusPill && playerDirectlySouth ? 24 : 0;
+    playerX !== null &&
+    playerY !== null &&
+    roamerX !== null &&
+    roamerY !== null &&
+    playerY > roamerY &&
+    playerY - roamerY <= 1 &&
+    Math.abs(playerX - roamerX) <= 1;
+  const statusPillAboveOffset = hasStatusPill && playerDirectlySouth ? 24 : 0;
 
-  const desiredY = Math.round(
-    input.roamerCenterY - input.tileSize * 0.5 - statusPillAboveOffset - pillH - 6,
-  );
-  const minY = input.hasTopBanner ? 124 : 96;
+  const desiredY = Math.round(roamerCenterY - tileSize * 0.5 - statusPillAboveOffset - pillH - 6);
+  const minY = hasTopBanner ? 124 : 96;
   const maxY = Math.max(minY, vh - 166 - pillH);
   let y = Math.max(minY, Math.min(maxY, desiredY));
 
   const minX = VIEWPORT.safePadding;
   let rightSafeLimit = y < 410 ? vw - 236 : vw - VIEWPORT.safePadding;
   let maxX = Math.max(minX, rightSafeLimit - pillW);
-  let x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+  let x = Math.max(minX, Math.min(maxX, Math.round(roamerCenterX - pillW * 0.5)));
 
-  if (input.hasRelicToast) {
+  if (hasRelicToast) {
     const toastLeft = vw * 0.5 - 226;
     const toastRight = vw * 0.5 + 226;
     const toastTop = 56;
@@ -4580,19 +4891,17 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
       y < toastBottom + 4 &&
       y + pillH > toastTop - 4
     ) {
-      const belowRoamerY = Math.round(input.roamerCenterY + input.tileSize * 0.5 + 6);
+      const belowRoamerY = Math.round(roamerCenterY + tileSize * 0.5 + 6);
       const candidateY =
-        !input.hasStatusPill && !playerDirectlySouth && belowRoamerY >= 210
-          ? belowRoamerY
-          : 210;
+        !hasStatusPill && !playerDirectlySouth && belowRoamerY >= 210 ? belowRoamerY : 210;
       y = Math.min(maxY, Math.max(210, candidateY));
       rightSafeLimit = y < 410 ? vw - 236 : vw - VIEWPORT.safePadding;
       maxX = Math.max(minX, rightSafeLimit - pillW);
-      x = Math.max(minX, Math.min(maxX, Math.round(input.roamerCenterX - pillW * 0.5)));
+      x = Math.max(minX, Math.min(maxX, Math.round(roamerCenterX - pillW * 0.5)));
     }
   }
 
-  if (input.hasBottomPromptPill) {
+  if (hasBottomPromptPill) {
     const promptTop = 471;
     const promptBottom = 501;
     const promptLeft = vw * 0.5 - 220;
@@ -4604,10 +4913,15 @@ export function computeRoamerScoutPillRect(input: RoamerScoutPillRectInput): Sta
       y + pillH > promptTop - 4
     ) {
       const promptSafeMinY =
-        input.hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
+        hasRelicToast && x < vw * 0.5 + 226 && x + pillW > vw * 0.5 - 226 ? 210 : minY;
       y = Math.max(promptSafeMinY, promptTop - pillH - 6);
     }
   }
 
-  return { x, y, width: pillW, height: pillH };
+  return {
+    x: x === 0 ? 0 : x,
+    y: y === 0 ? 0 : y,
+    width: pillW === 0 ? 0 : pillW,
+    height: pillH === 0 ? 0 : pillH,
+  };
 }
