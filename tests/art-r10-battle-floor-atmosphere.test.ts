@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  disposeBattleStageAtmosphereCaches,
   drawFloorBattleDaisAtmosphere,
   getFloorBattleAtmospherePalette,
   hasBattleAtmosphereDrawPrimitives,
@@ -3171,5 +3172,240 @@ describe('Art R10 #10: [Audit-d1c1deba] P1-1 Boss dais bounds, P2-1 rasterizer e
       expect(rec.getNonFiniteArgs()).toEqual([]);
       expect(rec.opCounts.arc ?? 0).toBeGreaterThan(0);
     }
+  });
+});
+
+// =============================================================================
+// 14. [R102-3][P2] Per-Context & Global Ambient Dais Wash Cache Disposal
+// =============================================================================
+
+describe('Art R10 #11: [R102-3][P2] Per-context & global ambient dais wash cache disposal (disposeBattleStageAtmosphereCaches)', () => {
+  it('disposeBattleStageAtmosphereCaches(ctxA) clears ctxA slot array and resets ctxA 5-failure circuit breaker while leaving ctxB cached and latched siblings untouched', () => {
+    const recA = createRecordingCtx();
+    const recB = createRecordingCtx();
+
+    // Warm both contexts across two floors and confirm caching
+    for (let i = 0; i < 2; i += 1) {
+      expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 1, elapsedSec: i }))).toBe(true);
+      expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 3, elapsedSec: i }))).toBe(true);
+      expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 1, elapsedSec: i }))).toBe(true);
+      expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 3, elapsedSec: i }))).toBe(true);
+    }
+    expect(recA.opCounts.createRadialGradient).toBe(2);
+    expect(recB.opCounts.createRadialGradient).toBe(2);
+    const prevGradA1 = recA.gradients[0]!;
+    const prevGradB1 = recB.gradients[0]!;
+
+    // Per-context disposal clears ctxA's inner 5-slot gradient array before deleting ctxA
+    const arrayFillSpy = vi.spyOn(Array.prototype, 'fill');
+    try {
+      disposeBattleStageAtmosphereCaches(recA.ctx);
+      expect(arrayFillSpy).toHaveBeenCalledTimes(1);
+      expect(arrayFillSpy).toHaveBeenCalledWith(undefined);
+    } finally {
+      arrayFillSpy.mockRestore();
+    }
+
+    // ctxA must rebuild fresh gradients for both floors and re-cache them
+    const paintStartA = recA.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 1 }))).toBe(true);
+    const rebuiltWashA1 = recA.paints.slice(paintStartA).find((p) => p.kind === 'fill');
+    expect(rebuiltWashA1).toBeDefined();
+    expect(isRecordedGradient(rebuiltWashA1!.style)).toBe(true);
+    expect(rebuiltWashA1!.style).not.toBe(prevGradA1);
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(recA.opCounts.createRadialGradient).toBe(4);
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 1 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(recA.opCounts.createRadialGradient).toBe(4);
+
+    // ctxB must remain completely untouched with 0 new createRadialGradient calls
+    const paintStartB = recB.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 1 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(recB.opCounts.createRadialGradient).toBe(2);
+    const keptWashB1 = recB.paints.slice(paintStartB).find((p) => p.kind === 'fill');
+    expect(keptWashB1?.style).toBe(prevGradB1);
+
+    // Per-context disposal also resets ctxA's 5-failure circuit breaker without touching ctxB's latch
+    const pal2 = getFloorBattleAtmospherePalette(2);
+    let failA = true;
+    let failB = true;
+    const latchRecA = createRecordingCtx({ shouldThrowOnRadialGradient: () => failA });
+    const latchRecB = createRecordingCtx({ shouldThrowOnRadialGradient: () => failB });
+
+    for (let i = 0; i < 6; i += 1) {
+      expect(drawFloorBattleDaisAtmosphere(latchRecA.ctx, makeParams({ floor: 2 }))).toBe(true);
+      expect(drawFloorBattleDaisAtmosphere(latchRecB.ctx, makeParams({ floor: 2 }))).toBe(true);
+    }
+    expect(latchRecA.opCounts.createRadialGradient).toBe(5);
+    expect(latchRecB.opCounts.createRadialGradient).toBe(5);
+
+    // Simulate context restore on both; without disposal both stay latched at 5
+    failA = false;
+    failB = false;
+    expect(drawFloorBattleDaisAtmosphere(latchRecA.ctx, makeParams({ floor: 2 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(latchRecB.ctx, makeParams({ floor: 2 }))).toBe(true);
+    expect(latchRecA.opCounts.createRadialGradient).toBe(5);
+    expect(latchRecB.opCounts.createRadialGradient).toBe(5);
+
+    // Disposing only latchRecA clears its failure latch so next draw rebuilds cleanly
+    disposeBattleStageAtmosphereCaches(latchRecA.ctx);
+    const recoverStartA = latchRecA.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(latchRecA.ctx, makeParams({ floor: 2 }))).toBe(true);
+    expect(latchRecA.opCounts.createRadialGradient).toBe(6);
+    const recoveredWashA = latchRecA.paints.slice(recoverStartA).find((p) => p.kind === 'fill');
+    expect(isRecordedGradient(recoveredWashA?.style)).toBe(true);
+    expect(recoveredWashA?.style).toBe(latchRecA.gradients[0]);
+    // Subsequent draw re-hits the newly cached gradient
+    expect(drawFloorBattleDaisAtmosphere(latchRecA.ctx, makeParams({ floor: 2 }))).toBe(true);
+    expect(latchRecA.opCounts.createRadialGradient).toBe(6);
+
+    // Sibling latchRecB remains latched on fallback and recB remains cached
+    const stillLatchedStartB = latchRecB.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(latchRecB.ctx, makeParams({ floor: 2 }))).toBe(true);
+    expect(latchRecB.opCounts.createRadialGradient).toBe(5);
+    const stillFallbackB = latchRecB.paints.slice(stillLatchedStartB).find((p) => p.kind === 'fill');
+    expect(stillFallbackB?.style).toBe(pal2.ambientFallbackFill);
+
+    expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 1 }))).toBe(true);
+    expect(recB.opCounts.createRadialGradient).toBe(2);
+
+    expect(recA.getSaveDepth()).toBe(0);
+    expect(recB.getSaveDepth()).toBe(0);
+    expect(latchRecA.getSaveDepth()).toBe(0);
+    expect(latchRecB.getSaveDepth()).toBe(0);
+    expect(recA.getNonFiniteArgs()).toEqual([]);
+    expect(recB.getNonFiniteArgs()).toEqual([]);
+  });
+
+  it('disposeBattleStageAtmosphereCaches() with no args and with null clears all contexts caches and failure latches globally', () => {
+    const recA = createRecordingCtx();
+    const recB = createRecordingCtx();
+    let failA = true;
+    let failB = true;
+    const latchRecA = createRecordingCtx({ shouldThrowOnRadialGradient: () => failA });
+    const latchRecB = createRecordingCtx({ shouldThrowOnRadialGradient: () => failB });
+
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 4 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 5 }))).toBe(true);
+    expect(recA.opCounts.createRadialGradient).toBe(1);
+    expect(recB.opCounts.createRadialGradient).toBe(1);
+
+    for (let i = 0; i < 6; i += 1) {
+      expect(drawFloorBattleDaisAtmosphere(latchRecA.ctx, makeParams({ floor: 4 }))).toBe(true);
+      expect(drawFloorBattleDaisAtmosphere(latchRecB.ctx, makeParams({ floor: 5 }))).toBe(true);
+    }
+    expect(latchRecA.opCounts.createRadialGradient).toBe(5);
+    expect(latchRecB.opCounts.createRadialGradient).toBe(5);
+
+    failA = false;
+    failB = false;
+
+    // Global reset (undefined / no args) releases both healthy caches and both failure latches
+    disposeBattleStageAtmosphereCaches();
+
+    const startLatchA = latchRecA.paints.length;
+    const startLatchB = latchRecB.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 4 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 5 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(latchRecA.ctx, makeParams({ floor: 4 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(latchRecB.ctx, makeParams({ floor: 5 }))).toBe(true);
+
+    expect(recA.opCounts.createRadialGradient).toBe(2);
+    expect(recB.opCounts.createRadialGradient).toBe(2);
+    expect(latchRecA.opCounts.createRadialGradient).toBe(6);
+    expect(latchRecB.opCounts.createRadialGradient).toBe(6);
+    expect(isRecordedGradient(latchRecA.paints.slice(startLatchA).find((p) => p.kind === 'fill')?.style)).toBe(true);
+    expect(isRecordedGradient(latchRecB.paints.slice(startLatchB).find((p) => p.kind === 'fill')?.style)).toBe(true);
+
+    // Subsequent draws hit newly populated caches (0 extra createRadialGradient calls)
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 4 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 5 }))).toBe(true);
+    expect(recA.opCounts.createRadialGradient).toBe(2);
+    expect(recB.opCounts.createRadialGradient).toBe(2);
+
+    // Global reset with explicit null also releases all cached gradients and failure latches
+    let failNull = true;
+    const latchNullRec = createRecordingCtx({ shouldThrowOnRadialGradient: () => failNull });
+    for (let i = 0; i < 6; i += 1) {
+      expect(drawFloorBattleDaisAtmosphere(latchNullRec.ctx, makeParams({ floor: 1 }))).toBe(true);
+    }
+    expect(latchNullRec.opCounts.createRadialGradient).toBe(5);
+    failNull = false;
+
+    disposeBattleStageAtmosphereCaches(null);
+
+    const startLatchNull = latchNullRec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 4 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 5 }))).toBe(true);
+    expect(drawFloorBattleDaisAtmosphere(latchNullRec.ctx, makeParams({ floor: 1 }))).toBe(true);
+    expect(recA.opCounts.createRadialGradient).toBe(3);
+    expect(recB.opCounts.createRadialGradient).toBe(3);
+    expect(latchNullRec.opCounts.createRadialGradient).toBe(6);
+    expect(isRecordedGradient(latchNullRec.paints.slice(startLatchNull).find((p) => p.kind === 'fill')?.style)).toBe(true);
+
+    expect(recA.getSaveDepth()).toBe(0);
+    expect(recB.getSaveDepth()).toBe(0);
+    expect(latchRecA.getSaveDepth()).toBe(0);
+    expect(latchRecB.getSaveDepth()).toBe(0);
+    expect(latchNullRec.getSaveDepth()).toBe(0);
+  });
+
+  it('disposeBattleStageAtmosphereCaches never throws on primitives or hostile/revoked proxies and preserves healthy caches', () => {
+    const healthyRec = createRecordingCtx();
+    expect(drawFloorBattleDaisAtmosphere(healthyRec.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(healthyRec.opCounts.createRadialGradient).toBe(1);
+    const healthyGrad = healthyRec.gradients[0]!;
+
+    const throwingProxy = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('hostile proxy get');
+        },
+        has() {
+          throw new Error('hostile proxy has');
+        },
+        getPrototypeOf() {
+          throw new Error('hostile proxy proto');
+        },
+      },
+    );
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+
+    const invalidInputs: readonly unknown[] = [
+      42,
+      'bad',
+      true,
+      false,
+      Symbol('hostile'),
+      Symbol.for('x'),
+      throwingProxy,
+      revocable.proxy,
+    ];
+
+    for (const invalid of invalidInputs) {
+      expect(() =>
+        disposeBattleStageAtmosphereCaches(invalid as unknown as CanvasRenderingContext2D),
+      ).not.toThrow();
+    }
+
+    // Healthy cache must remain completely intact after primitive & hostile proxy calls
+    const paintStart = healthyRec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(healthyRec.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(healthyRec.opCounts.createRadialGradient).toBe(1);
+    expect(healthyRec.paints.slice(paintStart).find((p) => p.kind === 'fill')?.style).toBe(healthyGrad);
+
+    // undefined and null never throw and cleanly perform global reset
+    expect(() => disposeBattleStageAtmosphereCaches(undefined)).not.toThrow();
+    expect(drawFloorBattleDaisAtmosphere(healthyRec.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(healthyRec.opCounts.createRadialGradient).toBe(2);
+
+    expect(() => disposeBattleStageAtmosphereCaches(null)).not.toThrow();
+    expect(drawFloorBattleDaisAtmosphere(healthyRec.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(healthyRec.opCounts.createRadialGradient).toBe(3);
+    expect(healthyRec.getSaveDepth()).toBe(0);
   });
 });

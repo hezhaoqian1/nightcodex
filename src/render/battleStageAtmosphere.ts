@@ -86,12 +86,12 @@ const AMBIENT_WASH_FLOOR_SLOTS = 5;
 const MAX_CONSECUTIVE_AMBIENT_WASH_GRADIENT_FAILURES = 5;
 
 // Per-context cached unit-circle ambient dais wash radial gradients (5 fixed floor slots 0..4).
-const AMBIENT_WASH_GRADIENT_CACHE = new WeakMap<
+let ambientWashGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   Array<CanvasGradient | undefined>
 >();
 // Per-context consecutive gradient creation/stop failure latch (resets on success).
-const AMBIENT_WASH_GRADIENT_FAILURES = new WeakMap<CanvasRenderingContext2D, number>();
+let ambientWashGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
 
 // Pre-allocated frozen dash patterns — zero per-frame allocations.
 const EMPTY_DASH: readonly number[] = Object.freeze([]);
@@ -469,13 +469,13 @@ function fillDiamond(
 }
 
 function recordAmbientWashGradientFailure(ctx: CanvasRenderingContext2D): void {
-  const next = (AMBIENT_WASH_GRADIENT_FAILURES.get(ctx) ?? 0) + 1;
-  AMBIENT_WASH_GRADIENT_FAILURES.set(ctx, next);
+  const next = (ambientWashGradientFailuresByCtx.get(ctx) ?? 0) + 1;
+  ambientWashGradientFailuresByCtx.set(ctx, next);
 }
 
 function resetAmbientWashGradientFailures(ctx: CanvasRenderingContext2D): void {
-  if (AMBIENT_WASH_GRADIENT_FAILURES.has(ctx)) {
-    AMBIENT_WASH_GRADIENT_FAILURES.delete(ctx);
+  if (ambientWashGradientFailuresByCtx.has(ctx)) {
+    ambientWashGradientFailuresByCtx.delete(ctx);
   }
 }
 
@@ -484,7 +484,7 @@ function getOrCreateAmbientWashGradient(
   palette: FloorBattleAtmospherePalette,
 ): CanvasGradient | null {
   const floorIdx = palette.floor - 1;
-  const existingSlots = AMBIENT_WASH_GRADIENT_CACHE.get(ctx);
+  const existingSlots = ambientWashGradientCacheByCtx.get(ctx);
   if (existingSlots !== undefined) {
     const cached = existingSlots[floorIdx];
     if (cached !== undefined) {
@@ -493,7 +493,7 @@ function getOrCreateAmbientWashGradient(
   }
 
   if (
-    (AMBIENT_WASH_GRADIENT_FAILURES.get(ctx) ?? 0) >=
+    (ambientWashGradientFailuresByCtx.get(ctx) ?? 0) >=
     MAX_CONSECUTIVE_AMBIENT_WASH_GRADIENT_FAILURES
   ) {
     return null;
@@ -518,7 +518,7 @@ function getOrCreateAmbientWashGradient(
     let slots = existingSlots;
     if (slots === undefined) {
       slots = new Array<CanvasGradient | undefined>(AMBIENT_WASH_FLOOR_SLOTS);
-      AMBIENT_WASH_GRADIENT_CACHE.set(ctx, slots);
+      ambientWashGradientCacheByCtx.set(ctx, slots);
     }
     slots[floorIdx] = candidate;
     resetAmbientWashGradientFailures(ctx);
@@ -526,6 +526,41 @@ function getOrCreateAmbientWashGradient(
   } catch {
     recordAmbientWashGradientFailure(ctx);
     return null;
+  }
+}
+
+/**
+ * Releases cached Canvas2D ambient dais wash radial gradients and circuit-breaker failure latches.
+ *
+ * - When `ctx` is provided (non-null object or function), clears only that context's 5-slot
+ *   gradient cache array and removes `ctx` from both WeakMaps without affecting other live
+ *   contexts (e.g., on direct-canvas `contextrestored`).
+ * - When `ctx` is omitted (`undefined` or `null`), replaces both WeakMaps with fresh instances
+ *   so all cached gradients and failure latches across all contexts are released (e.g., on
+ *   scene teardown).
+ * - Never throws on `null`, `undefined`, primitives, or hostile/revoked proxies.
+ */
+export function disposeBattleStageAtmosphereCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    ambientWashGradientCacheByCtx = new WeakMap<
+      CanvasRenderingContext2D,
+      Array<CanvasGradient | undefined>
+    >();
+    ambientWashGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  try {
+    const existingSlots = ambientWashGradientCacheByCtx.get(ctx);
+    if (existingSlots !== undefined) {
+      existingSlots.fill(undefined);
+    }
+    ambientWashGradientCacheByCtx.delete(ctx);
+    ambientWashGradientFailuresByCtx.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
   }
 }
 
