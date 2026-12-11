@@ -7112,7 +7112,10 @@ export class BattleVfxDirector {
       });
     }
 
-    // Floating factor sparks converging into target center over 420ms
+    // Floating factor sparks converging into target center over 420ms.
+    // Front-row sparks fan from bilateral HUD-clear wings (|dy| <= 54px, clearing Boss HUD y <= 219
+    // and target-lock / binding bar y >= 382 while preserving 110..134px convergence sweep);
+    // back-row sparks stay tightly bounded inside the [J]/[K] & mini-plate band (y in (288, 384)).
     const factorColors = [
       PALETTE.weaknessViolet,
       PALETTE.amberPrimary,
@@ -7120,25 +7123,57 @@ export class BattleVfxDirector {
     ] as const;
     const convergeCount = this.resolveParticleBurstCount(12);
     const endRadius = 28 * rowScale;
+    const frontMaxDy = 54;
     for (let i = 0; i < convergeCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
       const angle = (i / convergeCount) * Math.PI * 2 + (rng() - 0.5) * 0.25;
-      const startRadius = backRow ? 29 + rng() * 9 : 110 + rng() * 44;
-      const sx = targetPos.x + Math.cos(angle) * startRadius;
-      const sy = targetPos.y + Math.sin(angle) * startRadius;
-      const perpAngle = angle + Math.PI * 0.5;
-      const curveBend = (i % 2 === 0 ? 1 : -1) * (24 + rng() * 18) * rowScale;
+      let startAngle = angle;
+      let sx: number;
+      let sy: number;
+      let ctrlX: number;
+      let ctrlY: number;
+      if (backRow) {
+        const startRadius = 29 + rng() * 9;
+        sx = targetPos.x + Math.cos(angle) * startRadius;
+        sy = targetPos.y + Math.sin(angle) * startRadius;
+        const perpAngle = angle + Math.PI * 0.5;
+        const curveBend = (i % 2 === 0 ? 1 : -1) * (24 + rng() * 18) * rowScale;
+        ctrlX = (sx + targetPos.x) * 0.5 + Math.cos(perpAngle) * curveBend;
+        ctrlY = (sy + targetPos.y) * 0.5 + Math.sin(perpAngle) * curveBend;
+      } else {
+        const startRadius = 110 + rng() * 24;
+        const maxFrontSin = frontMaxDy / startRadius;
+        const rawCos = Math.cos(angle);
+        const startSin = clamp(Math.sin(angle) * maxFrontSin, -maxFrontSin, maxFrontSin);
+        const sideSign = rawCos > 1e-6 ? 1 : rawCos < -1e-6 ? -1 : i % 2 === 0 ? 1 : -1;
+        const startCos = sideSign * Math.sqrt(Math.max(0, 1 - startSin * startSin));
+        startAngle = Math.atan2(startSin, startCos);
+        sx = clamp(targetPos.x + startCos * startRadius, 24, VIEWPORT.width - 24);
+        sy = targetPos.y + startSin * startRadius;
+        const perpAngle = startAngle + Math.PI * 0.5;
+        const curveBend = (i % 2 === 0 ? 1 : -1) * (16 + rng() * 14) * rowScale;
+        ctrlX = clamp(
+          (sx + targetPos.x) * 0.5 + Math.cos(perpAngle) * curveBend,
+          24,
+          VIEWPORT.width - 24,
+        );
+        ctrlY = clamp(
+          (sy + targetPos.y) * 0.5 + Math.sin(perpAngle) * curveBend,
+          targetPos.y - frontMaxDy,
+          targetPos.y + frontMaxDy,
+        );
+      }
 
       slot.kind = 'converge_spark';
       slot.ageMs = 0;
       slot.durationMs = BIND_CONVERGE_MS;
       slot.startX = sx;
       slot.startY = sy;
-      slot.ctrlX = (sx + targetPos.x) * 0.5 + Math.cos(perpAngle) * curveBend;
-      slot.ctrlY = (sy + targetPos.y) * 0.5 + Math.sin(perpAngle) * curveBend;
-      slot.endX = targetPos.x + Math.cos(angle) * endRadius;
+      slot.ctrlX = ctrlX;
+      slot.ctrlY = ctrlY;
+      slot.endX = clamp(targetPos.x + Math.cos(angle) * endRadius, 24, VIEWPORT.width - 24);
       slot.endY = targetPos.y + Math.sin(angle) * endRadius;
       slot.x = sx;
       slot.y = sy;
@@ -7147,7 +7182,7 @@ export class BattleVfxDirector {
       slot.ay = 0;
       slot.drag = 0;
       slot.size = (3.5 + rng() * 2.2) * rowScale;
-      slot.angle = angle;
+      slot.angle = startAngle;
       slot.spin = 6;
       slot.color = factorColors[i % factorColors.length] ?? PALETTE.amberBright;
       slot.accentColor = PALETTE.amberBright;
@@ -13255,6 +13290,17 @@ export class BattleVfxDirector {
   }
 
   private drawBindAttempt(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0
+    ) {
+      return;
+    }
+
     const convergeT = clamp(effect.ageMs / BIND_CONVERGE_MS, 0, 1);
     const isHold = effect.ageMs >= BIND_CONVERGE_MS;
     const holdDuration = Math.max(1, effect.durationMs - BIND_CONVERGE_MS);
@@ -13265,20 +13311,41 @@ export class BattleVfxDirector {
     const alphaScale = rm ? 0.65 : rs ? 0.75 : 1;
 
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const safeScale = Number.isFinite(effect.scale) && effect.scale > 0 ? effect.scale : 1;
+    const baseAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const safeChancePct = Number.isFinite(effect.bindChancePct)
+      ? clamp(effect.bindChancePct, 0, 100)
+      : 60;
     const convergeEase = calm ? 0.85 : easeOutCubic(convergeT);
-    const outerR = backRow ? 40 - 12 * convergeEase : 112 - 44 * convergeEase;
-    const innerR = backRow ? 31 - 10 * convergeEase : 88 - 38 * convergeEase;
+    const maxOuterR = backRow ? 40 : 112;
+    const maxInnerR = backRow ? 31 : 88;
+    const outerR = Math.min(
+      maxOuterR,
+      (backRow ? 40 - 12 * convergeEase : 112 - 44 * convergeEase) * safeScale,
+    );
+    const innerR = Math.min(
+      maxInnerR,
+      (backRow ? 31 - 10 * convergeEase : 88 - 38 * convergeEase) * safeScale,
+    );
     const alpha =
       clamp(effect.ageMs / 90, 0.15, 1) *
       (holdT > 0.85 ? 1 - (holdT - 0.85) / 0.15 : 1) *
       alphaScale;
     if (alpha <= 0.01) return;
 
+    // Front-row ritual ring foreshortens onto the 2.5D stage plane (yScale = 0.54) so peak outer ring
+    // + cardinal ticks (116.5 * 0.54 + 1.2 = 64.1px) and corner lock rays strictly clear both the
+    // top foe nameplate / Boss HUD (y <= 219) and bottom target-lock / binding bar (y >= 382).
+    const frontYScale = 0.54;
+
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
+      if (!backRow && typeof ctx.scale === 'function') {
+        ctx.scale(1, frontYScale);
+      }
 
-      // 1. Four converging ink lock rays from corners (back-row clamped inside HUD-clear band)
+      // 1. Four converging ink lock rays from corners (HUD-clear in both front and back rows)
       const cornerStart = backRow ? 50 : 124;
       const rayTip = backRow
         ? Math.min(cornerStart - 2, outerR + 3 + (1 - convergeEase) * 8)
@@ -13323,7 +13390,7 @@ export class BattleVfxDirector {
       const spinMul = rm || rs ? 0 : 1;
       ctx.save();
       try {
-        ctx.rotate(effect.angle + (convergeEase * 1.15 + holdT * 0.12) * spinMul);
+        ctx.rotate(baseAngle + (convergeEase * 1.15 + holdT * 0.12) * spinMul);
         ctx.beginPath();
         ctx.arc(0, 0, outerR, 0, Math.PI * 2);
         ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.95);
@@ -13356,7 +13423,7 @@ export class BattleVfxDirector {
       // 3. Inner counter-rotating amberPrimary segmented arc ring (frozen in reducedMotion)
       ctx.save();
       try {
-        ctx.rotate(-effect.angle - (convergeEase * 1.75 + holdT * 0.18) * spinMul);
+        ctx.rotate(-baseAngle - (convergeEase * 1.75 + holdT * 0.18) * spinMul);
         ctx.strokeStyle = withAlpha(effect.color, alpha * 0.92);
         ctx.lineWidth = 2.2;
         for (let seg = 0; seg < 4; seg++) {
@@ -13372,20 +13439,21 @@ export class BattleVfxDirector {
 
       // 4. Visual progress arc filling clockwise to bindChancePct during lock hold (statically frozen in calm modes)
       const progressSweepRatio =
-        (effect.bindChancePct / 100) *
+        (safeChancePct / 100) *
         (calm ? 0.72 : isHold ? 0.35 + 0.65 * easeOutCubic(holdT) : 0.35 * convergeEase);
       if (progressSweepRatio > 0.005) {
+        const progressR = Math.max(2, innerR - 6);
         const startAngle = -Math.PI * 0.5;
         const endAngle = startAngle + Math.PI * 2 * progressSweepRatio;
         ctx.beginPath();
-        ctx.arc(0, 0, innerR - 6, startAngle, endAngle);
+        ctx.arc(0, 0, progressR, startAngle, endAngle);
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha);
         ctx.lineWidth = 3;
         ctx.lineCap = 'round';
         ctx.stroke();
 
-        const tipX = Math.cos(endAngle) * (innerR - 6);
-        const tipY = Math.sin(endAngle) * (innerR - 6);
+        const tipX = Math.cos(endAngle) * progressR;
+        const tipY = Math.sin(endAngle) * progressR;
         ctx.beginPath();
         traceDiamond(ctx, tipX, tipY, 4.5, 4.5);
         if (rm) {
