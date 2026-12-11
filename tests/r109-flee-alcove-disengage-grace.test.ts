@@ -1,4 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import {
@@ -14,6 +29,12 @@ import {
   markEncounterResolved,
   movePlayer,
 } from '../src/sim/dungeon/movement';
+import { igniteSteleBrazier } from '../src/sim/dungeon/themes';
+import {
+  ExploreScene,
+  classifyExploreHoverTileKind,
+  computeExploreAutoWalkPath,
+} from '../src/scenes/ExploreScene';
 import * as simApi from '../src/sim/index';
 import {
   createRun,
@@ -599,5 +620,359 @@ describe('[R108-Play-1][P1] Post-flee alcove disengage pass-through grace', () =
     expect(vm.latestEventLine).not.toBeNull();
     expect(vm.latestEventLine!).toContain('撤退脱战');
     expect(findForbiddenTerm(vm.latestEventLine!)).toBeNull();
+  });
+
+  it('[RedTeam P1] does not alert disengaged encounters on 2F stele_mist brazier ignition even when another chasing mob triggers Pass-1 battle, preserving save/load integrity', () => {
+    const base = createRun(20270202, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      floorThemeMode: true,
+      content: CONTENT_PACK,
+    });
+
+    // Corridor row y=1, x=1..7:
+    //   x=1: mobB (chasing)
+    //   x=2: unlit stele brazier
+    //   x=3: player P
+    //   x=4: mobA (will be bumped and fled -> aiState='idle', disengageGraceSteps=3)
+    //   x=6: mobC (idle positive control within alertRadius=7)
+    //   x=7: stairs_down
+    const width = 9;
+    const height = 4;
+    const tiles: TileKind[] = new Array<TileKind>(width * height).fill('wall');
+    for (let x = 1; x <= 7; x += 1) {
+      tiles[1 * width + x] = x === 7 ? 'stairs_down' : 'floor';
+    }
+    const visible = new Array<boolean>(width * height).fill(true);
+    const explored = new Array<boolean>(width * height).fill(true);
+
+    const mobAId = 'enc-2-0';
+    const mobBId = 'enc-2-1';
+    const mobCId = 'enc-2-2';
+    const brazierId = 'brazier-2-0';
+
+    const floor2Dungeon: DungeonFloor = {
+      width,
+      height,
+      floorIndex: 2,
+      isBossFloor: false,
+      stairsUnlocked: true,
+      tiles,
+      rooms: [
+        {
+          id: 0,
+          x: 1,
+          y: 1,
+          width: 1,
+          height: 1,
+          center: { x: 1, y: 1 },
+          kind: 'spawn',
+        },
+        {
+          id: 1,
+          x: 2,
+          y: 1,
+          width: 5,
+          height: 1,
+          center: { x: 4, y: 1 },
+          kind: 'normal',
+        },
+        {
+          id: 2,
+          x: 7,
+          y: 1,
+          width: 1,
+          height: 1,
+          center: { x: 7, y: 1 },
+          kind: 'stairs',
+        },
+      ],
+      playerPos: { x: 3, y: 1 },
+      stairsPos: { x: 7, y: 1 },
+      encounters: [
+        {
+          id: mobAId,
+          speciesId: 'seal_inscribe',
+          pos: { x: 4, y: 1 },
+          tier: 'elite',
+          aiState: 'chasing',
+          aggroRadius: 6,
+          resolved: false,
+        },
+        {
+          id: mobBId,
+          speciesId: 'ember_candle',
+          pos: { x: 1, y: 1 },
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 6,
+          resolved: false,
+        },
+        {
+          id: mobCId,
+          speciesId: 'corrode_moss',
+          pos: { x: 6, y: 1 },
+          tier: 'common',
+          aiState: 'idle',
+          aggroRadius: 6,
+          resolved: false,
+        },
+      ],
+      shrines: [],
+      visionRadius: 5,
+      visible,
+      explored,
+    };
+
+    const startState: RunState = {
+      ...base,
+      floor: 2,
+      stats: {
+        ...base.stats,
+        maxFloorReached: 2,
+      },
+      floorThemeMode: true,
+      floorTheme: {
+        ruleId: 'stele_mist',
+        turn: 0,
+        steleBraziers: [
+          {
+            id: brazierId,
+            pos: { x: 2, y: 1 },
+            roomId: 1,
+            state: 'unlit',
+            turnsRemaining: 0,
+            lightRadius: 6,
+            alertRadius: 7,
+          },
+        ],
+      },
+      dungeon: floor2Dungeon,
+    };
+
+    // 1. Bump right into mobA (4, 1) -> enters battle without moving mobB.
+    const mobABattle = step(startState, { type: 'move', dir: 'right' }, CONTENT_PACK);
+    expect(mobABattle.phase).toBe('battle');
+    expect(mobABattle.battle?.encounterId).toBe(mobAId);
+
+    // 2. Flee mobA -> explore at (3, 1), mobA has aiState='idle' & disengageGraceSteps=3.
+    const afterFlee = step(mobABattle, { type: 'flee' }, CONTENT_PACK);
+    expect(afterFlee.phase).toBe('explore');
+    const mobAAfterFlee = afterFlee.dungeon.encounters.find((e) => e.id === mobAId);
+    expect(mobAAfterFlee?.aiState).toBe('idle');
+    expect(mobAAfterFlee?.disengageGraceSteps).toBe(3);
+
+    // Direct unit check on igniteSteleBrazier: skips disengaged mobA while alerting idle mobC.
+    const directIgnite = igniteSteleBrazier(
+      { ...afterFlee.dungeon, playerPos: { x: 2, y: 1 } },
+      afterFlee.floorTheme!.steleBraziers!,
+      { x: 2, y: 1 },
+    );
+    expect(directIgnite.braziers.find((b) => b.id === brazierId)?.state).toBe('lit');
+    expect(directIgnite.alertedIds).not.toContain(mobAId);
+    expect(directIgnite.alertedIds).toContain(mobCId);
+    expect(directIgnite.floor.encounters.find((e) => e.id === mobAId)?.aiState).toBe('idle');
+
+    // 3. Step left onto unlit brazier (2, 1): brazier ignites AND adjacent chasing mobB (1, 1)
+    //    triggers Pass-1 combat immediately (skipping Pass-2 encounter tick).
+    const brazierAmbush = step(afterFlee, { type: 'move', dir: 'left' }, CONTENT_PACK);
+    expect(brazierAmbush.phase).toBe('battle');
+    expect(brazierAmbush.battle?.encounterId).toBe(mobBId);
+
+    const ignitedEvent = brazierAmbush.lastEvents.find((ev) => ev.type === 'stele_brazier_ignited');
+    expect(ignitedEvent).toBeDefined();
+    if (ignitedEvent?.type === 'stele_brazier_ignited') {
+      expect(ignitedEvent.alertedEncounterIds).not.toContain(mobAId);
+      expect(ignitedEvent.alertedEncounterIds).toContain(mobCId);
+    }
+
+    const mobADuringBattle = brazierAmbush.dungeon.encounters.find((e) => e.id === mobAId);
+    expect(mobADuringBattle?.aiState).toBe('idle');
+    expect(mobADuringBattle?.disengageGraceSteps).toBe(3);
+
+    // 4. Legitimate mid-battle save MUST round-trip cleanly without storage.ts corruption rejection!
+    const storage = new MemoryStorage();
+    expect(saveRunState(brazierAmbush, storage, () => 1796200099000)).toEqual({ ok: true });
+    const loaded = loadRunSave(storage);
+    expect(loaded.status).toBe('ok');
+    if (loaded.status === 'ok') {
+      expect(loaded.data.stateHash).toBe(stateHash(brazierAmbush));
+      expect(stateHash(loaded.data.state)).toBe(stateHash(brazierAmbush));
+    }
+
+    // Control proof: if alertEncountersForSteleBrazier had flipped mobA to 'chasing' with grace=3,
+    // storage.ts rejects it as corrupted!
+    const brokenAlertedSave: RunState = {
+      ...brazierAmbush,
+      dungeon: {
+        ...brazierAmbush.dungeon,
+        encounters: brazierAmbush.dungeon.encounters.map((e) =>
+          e.id === mobAId ? { ...e, aiState: 'chasing' } : e,
+        ),
+      },
+    };
+    expect(writeTamperedRunState(brokenAlertedSave)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('[RedTeam P2] routes explore click-to-walk and hover classification safely through disengaged encounters when arrival grace >= 2, while keeping grace <= 1 and non-fled/boss encounters as hazard', () => {
+    const { afterFlee, primaryEncounterId } = enterAlcoveBattleAndFlee();
+    const outDirs = new Uint8Array(16);
+    const outX = new Int16Array(16);
+    const outY = new Int16Array(16);
+
+    // 1. In 1-tile alcove P=(1,1), fled mobA=(2,1) with grace=3: clicking exit (3,1) & (4,1) MUST route through (2,1)!
+    const lenTo3 = computeExploreAutoWalkPath(afterFlee.dungeon, 3, 1, outDirs, outX, outY);
+    expect(lenTo3).toBe(2);
+    expect([outX[0], outY[0]]).toEqual([2, 1]);
+    expect([outX[1], outY[1]]).toEqual([3, 1]);
+
+    const lenTo4 = computeExploreAutoWalkPath(afterFlee.dungeon, 4, 1, outDirs, outX, outY);
+    expect(lenTo4).toBe(3);
+    expect([outX[0], outY[0]]).toEqual([2, 1]);
+    expect([outX[1], outY[1]]).toEqual([3, 1]);
+    expect([outX[2], outY[2]]).toEqual([4, 1]);
+
+    // Hover on fled mobA (2,1) and exit behind it (3,1) MUST both classify as 'safe' (not 'hazard' / 'none')!
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: afterFlee.dungeon,
+        tileX: 2,
+        tileY: 1,
+      }),
+    ).toBe('safe');
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: afterFlee.dungeon,
+        tileX: 3,
+        tileY: 1,
+      }),
+    ).toBe('safe');
+
+    // 2. Grace=2 at dist=1 (step 1 arrives with grace=2 >= 2) -> still passable & 'safe'.
+    const afterWait1 = step(afterFlee, { type: 'wait' }, CONTENT_PACK);
+    expect(
+      afterWait1.dungeon.encounters.find((e) => e.id === primaryEncounterId)?.disengageGraceSteps,
+    ).toBe(2);
+    expect(computeExploreAutoWalkPath(afterWait1.dungeon, 3, 1, outDirs, outX, outY)).toBe(2);
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: afterWait1.dungeon,
+        tileX: 2,
+        tileY: 1,
+      }),
+    ).toBe('safe');
+
+    // 3. Distance-vs-grace boundary: mobA at (3,1) (dist=2 from P=(1,1)):
+    //    - grace=3 -> arrives on step 2 with grace=2 >= 2 -> passable (pathLen=3 to (4,1)) & hover 'safe'!
+    //    - grace=2 -> arrives on step 2 with grace=1 < 2 -> blocked (pathLen=0 to (4,1)) & hover 'hazard'!
+    const dist2Grace3Dungeon: DungeonFloor = {
+      ...afterFlee.dungeon,
+      encounters: afterFlee.dungeon.encounters.map((e) =>
+        e.id === primaryEncounterId
+          ? { ...e, pos: { x: 3, y: 1 }, aiState: 'idle', disengageGraceSteps: 3 }
+          : e,
+      ),
+    };
+    expect(computeExploreAutoWalkPath(dist2Grace3Dungeon, 4, 1, outDirs, outX, outY)).toBe(3);
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: dist2Grace3Dungeon,
+        tileX: 3,
+        tileY: 1,
+      }),
+    ).toBe('safe');
+
+    const dist2Grace2Dungeon: DungeonFloor = {
+      ...dist2Grace3Dungeon,
+      encounters: dist2Grace3Dungeon.encounters.map((e) =>
+        e.id === primaryEncounterId ? { ...e, disengageGraceSteps: 2 } : e,
+      ),
+    };
+    expect(computeExploreAutoWalkPath(dist2Grace2Dungeon, 4, 1, outDirs, outX, outY)).toBe(0);
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: dist2Grace2Dungeon,
+        tileX: 3,
+        tileY: 1,
+      }),
+    ).toBe('hazard');
+
+    // 4. Grace=1 at dist=1 -> blocked (pathLen=0) & hover 'hazard' (and exit behind it 'none').
+    const afterWait2 = step(afterWait1, { type: 'wait' }, CONTENT_PACK);
+    expect(
+      afterWait2.dungeon.encounters.find((e) => e.id === primaryEncounterId)?.disengageGraceSteps,
+    ).toBe(1);
+    expect(computeExploreAutoWalkPath(afterWait2.dungeon, 3, 1, outDirs, outX, outY)).toBe(0);
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: afterWait2.dungeon,
+        tileX: 2,
+        tileY: 1,
+      }),
+    ).toBe('hazard');
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: afterWait2.dungeon,
+        tileX: 3,
+        tileY: 1,
+      }),
+    ).toBe('none');
+
+    // 5. Non-fled encounter and Boss (even with forged grace=3) MUST stay blocked & 'hazard'.
+    const nonFledDungeon = buildAlcoveRunState({ encounterAiState: 'idle' }).state.dungeon;
+    expect(computeExploreAutoWalkPath(nonFledDungeon, 3, 1, outDirs, outX, outY)).toBe(0);
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: nonFledDungeon,
+        tileX: 2,
+        tileY: 1,
+      }),
+    ).toBe('hazard');
+
+    const forgedBossDungeon: DungeonFloor = {
+      ...afterFlee.dungeon,
+      encounters: afterFlee.dungeon.encounters.map((e) =>
+        e.id === primaryEncounterId ? { ...e, tier: 'boss', disengageGraceSteps: 3 } : e,
+      ),
+    };
+    expect(computeExploreAutoWalkPath(forgedBossDungeon, 3, 1, outDirs, outX, outY)).toBe(0);
+    expect(
+      classifyExploreHoverTileKind({
+        dungeon: forgedBossDungeon,
+        tileX: 2,
+        tileY: 1,
+      }),
+    ).toBe('hazard');
+
+    // 6. Runtime auto-walk next-step guard (`isExploreAutoWalkNextStepBlockedByHazard`) matches:
+    //    allows stepping onto a disengaged encounter when grace >= 2, blocks when grace === 1 / non-fled / boss.
+    const scene = new ExploreScene() as unknown as {
+      isExploreAutoWalkNextStepBlockedByHazard(
+        dungeon: DungeonFloor,
+        nextX: number,
+        nextY: number,
+        isFinalStep: boolean,
+      ): boolean;
+    };
+    expect(scene.isExploreAutoWalkNextStepBlockedByHazard(afterFlee.dungeon, 2, 1, false)).toBe(
+      false,
+    );
+    expect(scene.isExploreAutoWalkNextStepBlockedByHazard(afterWait1.dungeon, 2, 1, false)).toBe(
+      false,
+    );
+    expect(scene.isExploreAutoWalkNextStepBlockedByHazard(afterWait2.dungeon, 2, 1, false)).toBe(
+      true,
+    );
+    expect(scene.isExploreAutoWalkNextStepBlockedByHazard(nonFledDungeon, 2, 1, false)).toBe(true);
+    expect(scene.isExploreAutoWalkNextStepBlockedByHazard(forgedBossDungeon, 2, 1, false)).toBe(
+      true,
+    );
   });
 });
