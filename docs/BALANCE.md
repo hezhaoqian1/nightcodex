@@ -135,9 +135,9 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
 | 批次 | 配置 | 种子范围 | 局数 | 校准前结果哈希 | 校准后结果哈希 | 连续复跑一致性 |
 |---|---|---|---:|---|---|---|
 | 快速观测集（新档） | `--codex-bonus=0` | `10001..10100` | 100 | — | `ed3c455d2f999676` | 100% 逐位一致 |
-| 快速观测集（50% 兽谱） | `--codex-bonus=0.12` | `10001..10100` | 100 | — | `25b9ec806d30e9c3` | 100% 逐位一致 |
+| 快速观测集（历史 `+12%` 基准） | `--codex-bonus=0.12`（`sim.ts` 历史压测档；实机 50% 兽谱为 `+5%`、满谱上限 `+10%`） | `10001..10100` | 100 | — | `25b9ec806d30e9c3` | 100% 逐位一致 |
 | 门禁基准集（新档） | `--codex-bonus=0` | `10001..11000` | 1000 | `99a1afaddd2fd7b9` | `9416096acd5c6564` | 100% 逐位一致（`0` 告警） |
-| 门禁基准集（50% 兽谱） | `--codex-bonus=0.12` | `10001..11000` | 1000 | `dc7b54d80ca3d4dc` | `772bc413b6c6e4c3` | 100% 逐位一致（`0` 遗物告警） |
+| 门禁基准集（历史 `+12%` 基准） | `--codex-bonus=0.12`（`sim.ts` 历史压测档；实机 50% 兽谱为 `+5%`、满谱上限 `+10%`） | `10001..11000` | 1000 | `dc7b54d80ca3d4dc` | `772bc413b6c6e4c3` | 100% 逐位一致（`0` 遗物告警） |
 
 ### 2.2 校准前后核心指标对比（`N = 1000`, `MaxFloor = 5`, `seeds 10001..11000`）
 
@@ -1468,7 +1468,7 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - 修正 `docs/CODEX.md` §20.1（及 `docs/BALANCE.md` §11.47）中误引的不存在名称 `回廊风铃` 为规范稀有 `+180%` 遗物名 **`回廊编磬`**（`relic_corridor_chime`）；
    - 清除 `relic_threshold_buckler`（守槛木牌）与 `relic_mist_lantern`（藏雾提灯）在 `src/data/relics.ts`、`docs/CODEX.md` 与 `docs/BALANCE.md` 中的虚假 `跨族` 宣称，如实注明仅幽鸣族技能附带「回声」，并在 `tests/data-validate.test.ts` 新增 `[R51 P1-3]` 永久守卫。
 3. **`[R51 P1-4]` `relic_cinder_hook`（焦铁裂钩）残薪易伤队负收益修复（与 `relic_alkali_spike` 代价互换）**：
-   - 将 `relic_cinder_hook`（残薪易伤 `+2`）由 `max_hp_mult: 0.97` 换配 **`bond_rate_bonus: -0.03`**（全队结契成功率 `-3%`），将 `relic_alkali_spike`（蚀渊易伤 `+2`）由 `bond_rate_bonus: -0.04` 换配 **`max_hp_mult: 0.97`**（全队最大气血 `-3%`），四族易伤罕见档保持 4/4 正交代价（敌意 / 回血 / 结契 / 气血）与 `>= 3%` 底线；
+   - 将 `relic_cinder_hook`（残薪易伤 `+2`）由 `max_hp_mult: 0.97` 换配 **`bond_rate_bonus: -0.03`**（全队结契成功率 `-3%`），将 `relic_alkali_spike`（蚀渊易伤 `+2`）由 `bond_rate_bonus: -0.04` 暂配 `max_hp_mult: 0.97`（后续于 R54 统一校准为现行 **`damage_mult: 0.97`** 全队直伤 `-3%`、引爆不受减成，详见 §11.49 与 `docs/CODEX.md` §20.1），四族易伤罕见档保持 4/4 正交代价与 `>= 3%` 底线；
    - `relic_cinder_hook` 在全部四组残薪易伤队均转为显著正收益并严胜普通 `缺锋短锥`（含原负收益的 `emberVuln-hook` `539 < 543 → 576 > 543` 与 `emberVuln-beacon` `1277 < 1298 → 1373 > 1297`），`relic_alkali_spike` 在三组蚀渊易伤队均保持正收益且 `< 稀有 裂甲断戈`。
 4. **`[R52b P1-1/P1-2]` 终审双 P1 RED-FIRST 清零**：
    - **`[R52b P1-1]`**：清洗全库最后 5 处残余旧版怒气术语（`relics.ts:343,732` `兽怒 → 兽性`、`affixes.ts:724` `兽怒 → 敌意`、`species.ts:966` `降全阵 10 怒 → 降全阵 10 敌意`、`docs/CODEX.md:571` `-10 怒 → -10 敌意`），并同步澄清 `ember_hook_rend`（`skills.ts:3557` / `docs/CODEX.md:482`）先剥 14 盾再打 14 穿盾金伤（不剥盾）；在 `tests/data-validate.test.ts` 扩展 `legacyAngerRe` 永久拦截 `兽怒` 及含数字的旧怒气词；
@@ -1694,4 +1694,4 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=4000` 样本内 `10001`（**`476f8ff0e1933eba`**）：F1–3 **`30.0%`** / 通关 **`20.0%`**（`19.95%`） / **`0` `[dominant_relic]`、`0` `[weak_relic]`**（11 条物种 flags：2 `[dominant_species]` / 9 `[weak_species]`）；
    - `sim.ts N=4000` 样本外 `50001`（**`2daa9c92d92b0d0a`**）：F1–3 **`29.5%`** / 通关 **`19.7%`**（10 条 flags：1 `[dominant_species]` / 8 `[weak_species]` / 1 `[weak_relic]` `relic_frost_ewer`）；
    - `sim.ts N=8000` 大样本 `10001`（**`f05f91d9aa70ef27`**）：F1–3 **`29.8%`** / 通关 **`20.3%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.5%`（成功 `53.4%`） / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B 告警**（仅 7 条 `[weak_species]`：`corrode_moss` / `seal_stele` / `echo_eave` / `ember_candle` / `seal_lacquer` / `ember_chain` / `echo_flint`）；
-   - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（50% 图谱基准，**`a9bdeda124bc827d`**）：F1–3 **`14.1%`** / 通关 **`40.7%`** / 均层 `4.66` / 均回合 `5.55` / 结契 `79.8%`（成功 `53.1%`）。
+   - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（`sim.ts` 历史 `+12%` 压测基准，实机 50% 兽谱为 `500 bp = +5%`、满谱上限 `1000 bp = +10%`，详见 `docs/PARITY.md` §5 项 ⑪，**`a9bdeda124bc827d`**）：F1–3 **`14.1%`** / 通关 **`40.7%`** / 均层 `4.66` / 均回合 `5.55` / 结契 `79.8%`（成功 `53.1%`）。
