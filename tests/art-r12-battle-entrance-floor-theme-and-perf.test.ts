@@ -2882,3 +2882,270 @@ describe('Audit f8541d75 [P2-2] — Unified Cache Invalidation & Re-Entrancy Epo
     expect(rec3.getSaveDepth()).toBe(0);
   });
 });
+
+describe('Audit c721e482 [P1-6][P2-1] — Bidirectional Measure Cache Sync & Sanitized Seed Resolution', () => {
+  it('disposeBattleEntranceCaches(ctxA) invalidates active directors bound to ctxA without hurting ctxB, global dispose invalidates all active directors, and re-entrant measureText disposal does not write back stale width or ctx', () => {
+    const dirA = new BattleEntranceDirector();
+    const dirA2 = new BattleEntranceDirector();
+    const dirB = new BattleEntranceDirector();
+
+    dirA.start(makeStartOptions({ isBoss: true, floor: 4, enemyName: '镇碑兽尊' }));
+    dirA.update(1.1);
+    dirA2.start(makeStartOptions({ isBoss: false, floor: 2, enemyName: '蚀苔灵' }));
+    dirA2.update(0.7);
+    dirB.start(makeStartOptions({ isBoss: true, floor: 5, enemyName: '幽钟尊者' }));
+    dirB.update(1.1);
+
+    const snapABefore = { ...dirA.getSnapshot() };
+    expect(snapABefore.active).toBe(true);
+    expect(snapABefore.phase).toBe('arrive');
+    expect(dirA2.getSnapshot().phase).toBe('arrive');
+    expect(dirB.getSnapshot().phase).toBe('arrive');
+
+    const recA = createTestRecorder();
+    const recB = createTestRecorder();
+    const measureSpyA = vi.spyOn(recA.ctx, 'measureText');
+    const measureSpyB = vi.spyOn(recB.ctx, 'measureText');
+
+    // Warm dirA & dirA2 on ctxA, and dirB on ctxB
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(2);
+
+    dirA2.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirA2.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(4);
+
+    dirB.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirB.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyB).toHaveBeenCalledTimes(2);
+
+    // Invalid primitive inputs must not disturb either ctxA or ctxB caches
+    disposeBattleEntranceCaches(42 as unknown as CanvasRenderingContext2D);
+    disposeBattleEntranceCaches('bad' as unknown as CanvasRenderingContext2D);
+    disposeBattleEntranceCaches(Symbol('x') as unknown as CanvasRenderingContext2D);
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirA2.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirB.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(4);
+    expect(measureSpyB).toHaveBeenCalledTimes(2);
+
+    // 1. Direct per-ctx disposeBattleEntranceCaches(ctxA) invalidates BOTH dirA and dirA2
+    //    without hurting dirB bound to ctxB or interrupting active animation state.
+    disposeBattleEntranceCaches(recA.ctx);
+    expect(dirA.isActive()).toBe(true);
+    expect(dirA.getSnapshot().phase).toBe(snapABefore.phase);
+    expect(dirA.getSnapshot().elapsedMs).toBe(snapABefore.elapsedMs);
+
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(6);
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(6);
+
+    dirA2.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(8);
+    dirA2.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(8);
+
+    // dirB on ctxB stays cached!
+    dirB.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyB).toHaveBeenCalledTimes(2);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+
+    // 2. Direct global disposeBattleEntranceCaches() invalidates ALL active directors (ctxA & ctxB)
+    disposeBattleEntranceCaches();
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(10);
+    dirA2.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(12);
+    dirB.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyB).toHaveBeenCalledTimes(4);
+
+    // Steady-state draws after global dispose re-hit caches
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirA2.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirB.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(12);
+    expect(measureSpyB).toHaveBeenCalledTimes(4);
+
+    // Global dispose with null also invalidates all active directors
+    disposeBattleEntranceCaches(null);
+    dirA.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dirB.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(14);
+    expect(measureSpyB).toHaveBeenCalledTimes(6);
+
+    // 3a. Re-entrant disposeBattleEntranceCaches(ctx) inside title measureText must NOT write back stale width/ctx
+    const reentrantTitleDir = new BattleEntranceDirector();
+    reentrantTitleDir.start(makeStartOptions({ isBoss: true, floor: 3, enemyName: '镇碑兽尊' }));
+    reentrantTitleDir.update(1.1);
+    const recReTitle = createTestRecorder();
+    let titleMeasureCall = 0;
+    const measureSpyReTitle = vi.spyOn(recReTitle.ctx, 'measureText').mockImplementation(() => {
+      titleMeasureCall += 1;
+      if (titleMeasureCall === 1) {
+        disposeBattleEntranceCaches(recReTitle.ctx);
+        return { width: 520 } as TextMetrics;
+      }
+      return { width: 120 } as TextMetrics;
+    });
+
+    reentrantTitleDir.drawOverlay(recReTitle.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReTitle).toHaveBeenCalledTimes(2);
+    expect(Reflect.get(reentrantTitleDir, 'bannerMeasureCtx')).toBeNull();
+    expect(Reflect.get(reentrantTitleDir, 'bannerMainWidth')).toBe(-1);
+    expect(Reflect.get(reentrantTitleDir, 'bannerSubWidth')).toBe(-1);
+
+    // Next draw MUST re-measure both title & subtitle fresh and then cache cleanly
+    reentrantTitleDir.drawOverlay(recReTitle.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReTitle).toHaveBeenCalledTimes(4);
+    expect(Reflect.get(reentrantTitleDir, 'bannerMeasureCtx')).toBe(recReTitle.ctx);
+    expect(Reflect.get(reentrantTitleDir, 'bannerMainWidth')).toBe(120);
+    expect(Reflect.get(reentrantTitleDir, 'bannerSubWidth')).toBe(120);
+
+    reentrantTitleDir.drawOverlay(recReTitle.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReTitle).toHaveBeenCalledTimes(4);
+
+    // 3b. Re-entrant disposeBattleEntranceCaches(ctx) inside subtitle measureText must NOT keep stale title width or ctx
+    const reentrantSubDir = new BattleEntranceDirector();
+    reentrantSubDir.start(makeStartOptions({ isBoss: true, floor: 3, enemyName: '镇碑兽尊' }));
+    reentrantSubDir.update(1.1);
+    const recReSub = createTestRecorder();
+    let subMeasureCall = 0;
+    const measureSpyReSub = vi.spyOn(recReSub.ctx, 'measureText').mockImplementation(() => {
+      subMeasureCall += 1;
+      if (subMeasureCall === 1) {
+        return { width: 500 } as TextMetrics;
+      }
+      if (subMeasureCall === 2) {
+        disposeBattleEntranceCaches(recReSub.ctx);
+        return { width: 480 } as TextMetrics;
+      }
+      return { width: 110 } as TextMetrics;
+    });
+
+    reentrantSubDir.drawOverlay(recReSub.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReSub).toHaveBeenCalledTimes(2);
+    expect(Reflect.get(reentrantSubDir, 'bannerMeasureCtx')).toBeNull();
+    expect(Reflect.get(reentrantSubDir, 'bannerMainWidth')).toBe(-1);
+    expect(Reflect.get(reentrantSubDir, 'bannerSubWidth')).toBe(-1);
+
+    // Next draw re-measures both title & subtitle with post-disposal width (110), then caches
+    reentrantSubDir.drawOverlay(recReSub.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReSub).toHaveBeenCalledTimes(4);
+    expect(Reflect.get(reentrantSubDir, 'bannerMeasureCtx')).toBe(recReSub.ctx);
+    expect(Reflect.get(reentrantSubDir, 'bannerMainWidth')).toBe(110);
+    expect(Reflect.get(reentrantSubDir, 'bannerSubWidth')).toBe(110);
+
+    reentrantSubDir.drawOverlay(recReSub.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReSub).toHaveBeenCalledTimes(4);
+
+    // 3c. Re-entrant global disposeBattleEntranceCaches() inside measureText also prevents stale write-back
+    const reentrantGlobalDir = new BattleEntranceDirector();
+    reentrantGlobalDir.start(makeStartOptions({ isBoss: false, floor: 1, enemyName: '渊蚀灵' }));
+    reentrantGlobalDir.update(0.7);
+    const recReGlobal = createTestRecorder();
+    let globalMeasureCall = 0;
+    const measureSpyReGlobal = vi.spyOn(recReGlobal.ctx, 'measureText').mockImplementation(() => {
+      globalMeasureCall += 1;
+      if (globalMeasureCall === 1) {
+        disposeBattleEntranceCaches();
+        return { width: 460 } as TextMetrics;
+      }
+      return { width: 105 } as TextMetrics;
+    });
+
+    reentrantGlobalDir.drawOverlay(recReGlobal.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReGlobal).toHaveBeenCalledTimes(2);
+    expect(Reflect.get(reentrantGlobalDir, 'bannerMeasureCtx')).toBeNull();
+    expect(Reflect.get(reentrantGlobalDir, 'bannerMainWidth')).toBe(-1);
+    expect(Reflect.get(reentrantGlobalDir, 'bannerSubWidth')).toBe(-1);
+
+    reentrantGlobalDir.drawOverlay(recReGlobal.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReGlobal).toHaveBeenCalledTimes(4);
+    reentrantGlobalDir.drawOverlay(recReGlobal.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyReGlobal).toHaveBeenCalledTimes(4);
+
+    expect(recA.getSaveDepth()).toBe(0);
+    expect(recB.getSaveDepth()).toBe(0);
+    expect(recReTitle.getSaveDepth()).toBe(0);
+    expect(recReSub.getSaveDepth()).toBe(0);
+    expect(recReGlobal.getSaveDepth()).toBe(0);
+  });
+
+  it('BattleEntranceDirector.start sanitizes non-string/Symbol/null-proto/throwing enemyName before resolveSeed and enters active state cleanly without throwing', () => {
+    const nullProto = Object.create(null) as unknown;
+    const throwingToString = {
+      toString() {
+        throw new Error('boom');
+      },
+    };
+    const throwingToPrimitive = {
+      [Symbol.toPrimitive]() {
+        throw new Error('boom-primitive');
+      },
+    };
+
+    const hostileEnemyNames: ReadonlyArray<{ readonly label: string; readonly value: unknown }> = [
+      { label: 'Symbol', value: Symbol('x') },
+      { label: 'Object.create(null)', value: nullProto },
+      { label: 'throwing toString()', value: throwingToString },
+      { label: 'throwing Symbol.toPrimitive', value: throwingToPrimitive },
+      { label: 'number', value: 12345 },
+      { label: 'plain object', value: { name: 'foo' } },
+    ];
+
+    // Baseline director with empty enemyName and auto-resolved seed for determinism comparison
+    const baseline = new BattleEntranceDirector();
+    baseline.start({
+      ...makeStartOptions({ seed: undefined }),
+      enemyName: '',
+    });
+    const baselineSeed = Reflect.get(baseline, 'seed');
+
+    for (const entry of hostileEnemyNames) {
+      const director = new BattleEntranceDirector();
+      expect(
+        () =>
+          director.start({
+            ...makeStartOptions({ seed: undefined }),
+            enemyName: entry.value as unknown as string,
+          }),
+        `${entry.label} with omitted seed must not throw`,
+      ).not.toThrow();
+
+      expect(director.isActive(), `${entry.label}: isActive()`).toBe(true);
+      expect(director.getSnapshot().active, `${entry.label}: snapshot.active`).toBe(true);
+      expect(Reflect.get(director, 'seed'), `${entry.label}: deterministic fallback seed`).toBe(
+        baselineSeed,
+      );
+
+      // Step through alert -> wipe -> arrive and draw cleanly without throwing or non-finite values
+      const rec = createTestRecorder();
+      director.update(0.08);
+      expect(() =>
+        director.drawExploreAlert(rec.ctx, 640, 360, 48, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      director.update(0.3);
+      expect(() => director.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+      director.update(0.32);
+      expect(() => director.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+      expect(rec.nonFinite).toEqual([]);
+      expect(rec.domainErrors).toEqual([]);
+      expect(rec.getSaveDepth()).toBe(0);
+
+      // Also verify non-finite seed (NaN) falls through to resolveSeed safely
+      const nanSeedDir = new BattleEntranceDirector();
+      expect(
+        () =>
+          nanSeedDir.start({
+            ...makeStartOptions({ seed: Number.NaN }),
+            enemyName: entry.value as unknown as string,
+          }),
+        `${entry.label} with NaN seed must not throw`,
+      ).not.toThrow();
+      expect(nanSeedDir.isActive()).toBe(true);
+      expect(nanSeedDir.getSnapshot().active).toBe(true);
+    }
+  });
+});

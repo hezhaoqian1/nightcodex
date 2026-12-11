@@ -522,7 +522,7 @@ function getOrCreateAmbientWashGradient(
     candidate.addColorStop(1, palette.ambientEdgeClear);
 
     if (epoch === atmosphereCacheEpoch) {
-      let slots = existingSlots;
+      let slots = ambientWashGradientCacheByCtx.get(ctx);
       if (slots === undefined) {
         slots = new Array<CanvasGradient | undefined>(AMBIENT_WASH_FLOOR_SLOTS);
         ambientWashGradientCacheByCtx.set(ctx, slots);
@@ -1227,6 +1227,7 @@ function drawBossCeremonialElevation(
   cy: number,
   outerRx: number,
   outerRy: number,
+  width: number,
   height: number,
   baseAlpha: number,
   breath: number,
@@ -1293,14 +1294,34 @@ function drawBossCeremonialElevation(
   if (finOffsetY > maxSafeFinOffsetY) {
     finOffsetY = maxSafeFinOffsetY;
   }
-  const ewFinRx = Math.max(3.5, Math.min(5.2, outerRx * 0.0155));
+  const targetEwFinRx = Math.max(3.5, Math.min(5.2, outerRx * 0.0155));
   const ewFinRy = Math.max(1.5, Math.min(1.85, outerRy * 0.03));
-  const finOffsetX = Math.max(outerRx * 1.155, auraRx + ewFinRx + 1.5);
+  const targetFinOffsetX = Math.max(outerRx * 1.155, auraRx + targetEwFinRx + 1.5);
   ctx.fillStyle = palette.bossFinialFill;
   fillDiamond(ctx, cx, cy - finOffsetY, finRx, finRy);
   fillDiamond(ctx, cx, cy + finOffsetY, finRx, finRy);
-  fillDiamond(ctx, cx - finOffsetX, cy, ewFinRx, ewFinRy);
-  fillDiamond(ctx, cx + finOffsetX, cy, ewFinRx, ewFinRy);
+
+  // Guard E/W finials against Boss aura outer raster edge (auraRx + 1.40),
+  // 5F tier3Rx inner raster edge (outerRx * 1.18 - 1.175), and canvas horizontal bounds [1, width - 1],
+  // while keeping 1280x720 and 1024x640 desktop geometry bit-identical.
+  const ewSafePad = 1.0;
+  const minEwEdge = auraRx + 1.4 + ewSafePad;
+  const maxEwEdge = Math.min(outerRx * 1.18 - 1.175 - ewSafePad, cx - 1, width - cx - 1);
+  if (
+    targetFinOffsetX - targetEwFinRx >= minEwEdge &&
+    targetFinOffsetX + targetEwFinRx <= maxEwEdge
+  ) {
+    fillDiamond(ctx, cx - targetFinOffsetX, cy, targetEwFinRx, ewFinRy);
+    fillDiamond(ctx, cx + targetFinOffsetX, cy, targetEwFinRx, ewFinRy);
+  } else {
+    const availW = maxEwEdge - minEwEdge;
+    if (availW >= 2.4) {
+      const compactEwFinRx = Math.min(targetEwFinRx, availW * 0.5);
+      const compactFinOffsetX = minEwEdge + availW * 0.5;
+      fillDiamond(ctx, cx - compactFinOffsetX, cy, compactEwFinRx, ewFinRy);
+      fillDiamond(ctx, cx + compactFinOffsetX, cy, compactEwFinRx, ewFinRy);
+    }
+  }
 }
 
 /**
@@ -1477,6 +1498,7 @@ export function drawFloorBattleDaisAtmosphere(
         daisCy,
         outerRx,
         outerRy,
+        width,
         height,
         baseAlpha,
         breath,

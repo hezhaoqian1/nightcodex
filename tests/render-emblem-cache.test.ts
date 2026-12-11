@@ -44,8 +44,10 @@ interface RecordedDrawImage {
 interface MockCanvas2DOptions {
   omitDrawImage?: boolean;
   throwOnDrawImage?: boolean;
+  onDrawImage?: (image: MockCanvasElement) => void;
   omitBeginPath?: boolean;
   throwOnBeginPath?: boolean;
+  onBeginPath?: () => void;
   initialTransform?: MockTransformMatrix | null;
   omitGetTransform?: boolean;
   throwOnGetTransform?: boolean;
@@ -315,6 +317,9 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
 
   if (!options?.omitBeginPath) {
     rawCtx.beginPath = () => {
+      if (options?.onBeginPath !== undefined) {
+        options.onBeginPath();
+      }
       if (options?.throwOnBeginPath) {
         throw new Error('beginPath failed in mock');
       }
@@ -351,6 +356,9 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
       dw: number,
       dh: number,
     ) => {
+      if (options?.onDrawImage !== undefined) {
+        options.onDrawImage(image);
+      }
       if (options?.throwOnDrawImage) {
         throw new Error('drawImage failed in mock');
       }
@@ -403,6 +411,7 @@ interface StubbedOffscreenCanvasHandle {
   setThrowOnConstruct(flag: boolean): void;
   setThrowOnGetContext(flag: boolean): void;
   setThrowOnZeroDimensionsForNew(opts?: { width?: boolean; height?: boolean }): void;
+  setOnConstruct(cb?: (canvas: MockCanvasElement) => void): void;
   setOnGetContext(cb?: (canvas: MockCanvasElement) => void): void;
   setOffscreenCtxOptions(opts?: MockCanvas2DOptions): void;
   restore(): void;
@@ -415,6 +424,7 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
   let throwOnConstruct = false;
   let throwOnGetContext = false;
   let throwOnZeroForNew: { width?: boolean; height?: boolean } | undefined;
+  let onConstruct: ((canvas: MockCanvasElement) => void) | undefined;
   let onGetContext: ((canvas: MockCanvasElement) => void) | undefined;
   let offscreenCtxOptions: MockCanvas2DOptions | undefined;
 
@@ -443,6 +453,9 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
       this.heightHistory = [initialHeight];
       this.ctxRecord = createMockCanvas2D(offscreenCtxOptions);
       canvases.push(this);
+      if (onConstruct !== undefined) {
+        onConstruct(this);
+      }
     }
 
     get width(): number {
@@ -512,6 +525,9 @@ function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
     },
     setThrowOnZeroDimensionsForNew(opts?: { width?: boolean; height?: boolean }) {
       throwOnZeroForNew = opts;
+    },
+    setOnConstruct(cb?: (canvas: MockCanvasElement) => void) {
+      onConstruct = cb;
     },
     setOnGetContext(cb?: (canvas: MockCanvasElement) => void) {
       onGetContext = cb;
@@ -2564,5 +2580,417 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     drawClanEmblem(recoveredAfterMixed.ctx, 'echo', 32, 32, 24);
     expect(recoveredAfterMixed.drawImages.length).toBe(1);
     expect(getEmblemCacheStats().size).toBe(1);
+  });
+
+  it('[c721e482 P1-7] guards cache miss OffscreenCanvas construction and offscreen vector rendering against reentrant disposeEmblemCaches()', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const zeroStats = {
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    };
+
+    // 1) Reentrant disposeEmblemCaches() inside new OffscreenCanvas() -> orphan canvas released, stats strictly zero
+    const warmRec = createMockCanvas2D();
+    drawClanEmblem(warmRec.ctx, 'corrode', 32, 32, 24);
+    const prevCanvas = activeOffscreenStub.canvases[0]!;
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let disposeTriggered = false;
+    activeOffscreenStub.setOnConstruct(() => {
+      if (!disposeTriggered) {
+        disposeTriggered = true;
+        disposeEmblemCaches();
+      }
+    });
+    const ctorIdx = activeOffscreenStub.canvases.length;
+    const ctorRec = createMockCanvas2D();
+    drawClanEmblem(ctorRec.ctx, 'seal', 32, 32, 24);
+    activeOffscreenStub.setOnConstruct(undefined);
+
+    const orphanFromCtor = activeOffscreenStub.canvases[ctorIdx]!;
+    expect(disposeTriggered).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(prevCanvas.width).toBe(0);
+    expect(prevCanvas.height).toBe(0);
+    expect(orphanFromCtor.maxWidthSet()).toBeGreaterThan(0);
+    expect(orphanFromCtor.width).toBe(0);
+    expect(orphanFromCtor.height).toBe(0);
+    expect(ctorRec.getSaveDepth()).toBe(0);
+    expect(ctorRec.paintOps.length + ctorRec.drawImages.length).toBeGreaterThan(0);
+
+    // 1b) Reentrant disposeEmblemCaches() inside offCanvas.getContext('2d') (normal & null return)
+    const warmGetCtx = createMockCanvas2D();
+    drawClanEmblem(warmGetCtx.ctx, 'corrode', 32, 32, 24);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let getCtxDisposed = false;
+    activeOffscreenStub.setOnGetContext(() => {
+      if (!getCtxDisposed) {
+        getCtxDisposed = true;
+        disposeEmblemCaches();
+      }
+    });
+    const getCtxIdx = activeOffscreenStub.canvases.length;
+    const getCtxRec = createMockCanvas2D();
+    drawClanEmblem(getCtxRec.ctx, 'echo', 32, 32, 24);
+    activeOffscreenStub.setOnGetContext(undefined);
+
+    const orphanFromGetCtx = activeOffscreenStub.canvases[getCtxIdx]!;
+    expect(getCtxDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(orphanFromGetCtx.maxWidthSet()).toBeGreaterThan(0);
+    expect(orphanFromGetCtx.width).toBe(0);
+    expect(orphanFromGetCtx.height).toBe(0);
+    expect(getCtxRec.getSaveDepth()).toBe(0);
+    expect(getCtxRec.paintOps.length + getCtxRec.drawImages.length).toBeGreaterThan(0);
+
+    // getContext('2d') calls disposeEmblemCaches() and returns null -> orphan released, new-epoch init breaker NOT polluted
+    let getCtxNullDisposed = false;
+    activeOffscreenStub.setReturnNullContext(true);
+    activeOffscreenStub.setOnGetContext(() => {
+      if (!getCtxNullDisposed) {
+        getCtxNullDisposed = true;
+        disposeEmblemCaches();
+      }
+    });
+    const getCtxNullIdx = activeOffscreenStub.canvases.length;
+    const getCtxNullRec = createMockCanvas2D();
+    drawClanEmblem(getCtxNullRec.ctx, 'ember', 32, 32, 24);
+    activeOffscreenStub.setOnGetContext(undefined);
+
+    const orphanFromGetCtxNull = activeOffscreenStub.canvases[getCtxNullIdx]!;
+    expect(getCtxNullDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(orphanFromGetCtxNull.width).toBe(0);
+    expect(orphanFromGetCtxNull.height).toBe(0);
+    expect(getCtxNullRec.paintOps.length).toBeGreaterThan(0);
+    expect(getCtxNullRec.getSaveDepth()).toBe(0);
+
+    // 4 new-epoch null-context failures (< 5 threshold) must still recover on call 5
+    for (let i = 0; i < 4; i += 1) {
+      drawClanEmblem(createMockCanvas2D().ctx, 'ember', 32, 32, 24);
+    }
+    activeOffscreenStub.setReturnNullContext(false);
+    const healthyAfterGetCtxNull = createMockCanvas2D();
+    drawClanEmblem(healthyAfterGetCtxNull.ctx, 'ember', 32, 32, 24);
+    expect(healthyAfterGetCtxNull.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+    disposeEmblemCaches();
+
+    // 2) Reentrant disposeEmblemCaches() inside offscreen vector drawing (normal return) -> orphan released, stats zero
+    const warmRec2 = createMockCanvas2D();
+    drawElementEmblem(warmRec2.ctx, 'metal', 32, 32, 24);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let vectorDisposed = false;
+    activeOffscreenStub.setOffscreenCtxOptions({
+      onBeginPath: () => {
+        if (!vectorDisposed) {
+          vectorDisposed = true;
+          disposeEmblemCaches();
+        }
+      },
+    });
+    const vecIdx = activeOffscreenStub.canvases.length;
+    const vecRec = createMockCanvas2D();
+    drawElementEmblem(vecRec.ctx, 'fire', 32, 32, 24);
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+
+    const orphanFromVec = activeOffscreenStub.canvases[vecIdx]!;
+    expect(vectorDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(orphanFromVec.maxWidthSet()).toBeGreaterThan(0);
+    expect(orphanFromVec.width).toBe(0);
+    expect(orphanFromVec.height).toBe(0);
+    expect(orphanFromVec.ctxRecord.getSaveDepth()).toBe(0);
+    expect(vecRec.getSaveDepth()).toBe(0);
+    expect(vecRec.paintOps.length + vecRec.drawImages.length).toBeGreaterThan(0);
+
+    // 3) Reentrant disposeEmblemCaches() + throw inside offscreen vector drawing -> orphan released, stats zero,
+    //    AND stale init failure MUST NOT pollute the new epoch's OffscreenCanvas failure counter
+    let vectorThrowDisposed = false;
+    activeOffscreenStub.setOffscreenCtxOptions({
+      onBeginPath: () => {
+        if (!vectorThrowDisposed) {
+          vectorThrowDisposed = true;
+          disposeEmblemCaches();
+        }
+      },
+      throwOnBeginPath: true,
+    });
+    const vecThrowIdx = activeOffscreenStub.canvases.length;
+    const vecThrowRec = createMockCanvas2D();
+    expect(() => drawRoomMarker(vecThrowRec.ctx, 'boss', 32, 32, 24)).not.toThrow();
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+
+    const orphanFromVecThrow = activeOffscreenStub.canvases[vecThrowIdx]!;
+    expect(vectorThrowDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(orphanFromVecThrow.width).toBe(0);
+    expect(orphanFromVecThrow.height).toBe(0);
+    expect(orphanFromVecThrow.ctxRecord.getSaveDepth()).toBe(0);
+    expect(vecThrowRec.paintOps.length).toBeGreaterThan(0);
+    expect(vecThrowRec.drawImages.length).toBe(0);
+    expect(vecThrowRec.getSaveDepth()).toBe(0);
+
+    // 4 new-epoch init failures (< 5 threshold) must NOT latch the breaker if the stale pre-dispose failure was ignored
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
+    for (let i = 0; i < 4; i += 1) {
+      drawRoomMarker(createMockCanvas2D().ctx, 'vault', 32, 32, 24);
+    }
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    const healthyAfterVecThrow = createMockCanvas2D();
+    drawRoomMarker(healthyAfterVecThrow.ctx, 'vault', 32, 32, 24);
+    expect(healthyAfterVecThrow.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+  });
+
+  it('[c721e482 P1-7] guards cache miss ctx.drawImage reentrant disposeEmblemCaches() (normal return & throw) without leaking canvases, stats, or circuit-breaker strikes', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const zeroStats = {
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    };
+
+    // 1) Cache miss ctx.drawImage calls disposeEmblemCaches() and returns normally
+    const warmRec = createMockCanvas2D();
+    drawClanEmblem(warmRec.ctx, 'corrode', 32, 32, 24);
+    const warmCanvas = activeOffscreenStub.canvases[0]!;
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let missNormalDisposed = false;
+    const missNormalRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (!missNormalDisposed) {
+          missNormalDisposed = true;
+          disposeEmblemCaches();
+        }
+      },
+    });
+    const missNormalIdx = activeOffscreenStub.canvases.length;
+    drawClanEmblem(missNormalRec.ctx, 'ember', 32, 32, 24);
+
+    const orphanMissNormal = activeOffscreenStub.canvases[missNormalIdx]!;
+    expect(missNormalDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(warmCanvas.width).toBe(0);
+    expect(warmCanvas.height).toBe(0);
+    expect(orphanMissNormal.maxWidthSet()).toBeGreaterThan(0);
+    expect(orphanMissNormal.width).toBe(0);
+    expect(orphanMissNormal.height).toBe(0);
+    expect(missNormalRec.drawImages.length).toBe(1);
+    expect(missNormalRec.paintOps.length).toBe(0);
+    expect(missNormalRec.getSaveDepth()).toBe(0);
+
+    // Subsequent normal draw caches cleanly in the new epoch
+    const nextAfterNormal = createMockCanvas2D();
+    drawClanEmblem(nextAfterNormal.ctx, 'ember', 32, 32, 24);
+    expect(nextAfterNormal.drawImages.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().misses).toBe(1);
+    expect(getEmblemCacheStats().hits).toBe(0);
+
+    // 2) Cache miss ctx.drawImage calls disposeEmblemCaches() and throws ->
+    //    stats zeroed, orphan released, direct vector fallback runs cleanly, AND neither per-ctx nor global breaker is polluted
+    let shouldDisposeAndThrow = true;
+    let shouldThrowOnly = false;
+    const missThrowRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (shouldDisposeAndThrow) {
+          shouldDisposeAndThrow = false;
+          disposeEmblemCaches();
+          throw new Error('miss drawImage failed after reentrant dispose');
+        }
+        if (shouldThrowOnly) {
+          throw new Error('new-epoch transient drawImage failure');
+        }
+      },
+    });
+    const missThrowIdx = activeOffscreenStub.canvases.length;
+    expect(() => drawStatusGlyph(missThrowRec.ctx, 'shield', 32, 32, 24)).not.toThrow();
+
+    const orphanMissThrow = activeOffscreenStub.canvases[missThrowIdx]!;
+    expect(shouldDisposeAndThrow).toBe(false);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(orphanMissThrow.maxWidthSet()).toBeGreaterThan(0);
+    expect(orphanMissThrow.width).toBe(0);
+    expect(orphanMissThrow.height).toBe(0);
+    expect(missThrowRec.drawImages.length).toBe(0);
+    expect(missThrowRec.paintOps.length).toBeGreaterThan(0);
+    expect(missThrowRec.getSaveDepth()).toBe(0);
+
+    // Verify per-ctx breaker was NOT polluted in new epoch: 4 subsequent failures on missThrowRec (< 5) still allow call 5 to cache
+    shouldThrowOnly = true;
+    for (let i = 0; i < 4; i += 1) {
+      drawStatusGlyph(missThrowRec.ctx, 'shield', 32, 32, 24);
+    }
+    shouldThrowOnly = false;
+    missThrowRec.reset();
+    drawStatusGlyph(missThrowRec.ctx, 'shield', 32, 32, 24);
+    expect(missThrowRec.drawImages.length).toBe(1);
+    expect(missThrowRec.paintOps.length).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // Verify global drawImage breaker was NOT polluted in new epoch:
+    // reentrant dispose + throw on ctx0, then 4 distinct throwing contexts fail miss drawImage, then healthy ctx MUST still cache
+    let globalDisposeThrowDone = false;
+    const globalTriggerRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (!globalDisposeThrowDone) {
+          globalDisposeThrowDone = true;
+          disposeEmblemCaches();
+          throw new Error('global miss drawImage throw after dispose');
+        }
+      },
+    });
+    expect(() => drawRelicCategoryEmblem(globalTriggerRec.ctx, 'combat', 32, 32, 24)).not.toThrow();
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+
+    for (let i = 0; i < 4; i += 1) {
+      const badCtx = createMockCanvas2D({ throwOnDrawImage: true });
+      drawRelicCategoryEmblem(badCtx.ctx, 'combat', 32, 32, 24);
+    }
+    const healthyGlobalRec = createMockCanvas2D();
+    drawRelicCategoryEmblem(healthyGlobalRec.ctx, 'combat', 32, 32, 24);
+    expect(healthyGlobalRec.drawImages.length).toBe(1);
+    expect(healthyGlobalRec.paintOps.length).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(1);
+  });
+
+  it('[c721e482 P1-7] guards cache hit ctx.drawImage reentrant disposeEmblemCaches() (normal return & throw) without corrupting hits, stats, or circuit breakers', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const zeroStats = {
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    };
+
+    // 1) Cache hit ctx.drawImage calls disposeEmblemCaches() and returns normally -> hits MUST stay 0 (not 1)
+    const warmRec = createMockCanvas2D();
+    drawElementEmblem(warmRec.ctx, 'water', 32, 32, 24);
+    const cachedCanvas = activeOffscreenStub.canvases[0]!;
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().misses).toBe(1);
+    expect(getEmblemCacheStats().hits).toBe(0);
+
+    let hitNormalDisposed = false;
+    const hitNormalRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (!hitNormalDisposed) {
+          hitNormalDisposed = true;
+          disposeEmblemCaches();
+        }
+      },
+    });
+    drawElementEmblem(hitNormalRec.ctx, 'water', 32, 32, 24);
+
+    expect(hitNormalDisposed).toBe(true);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(cachedCanvas.width).toBe(0);
+    expect(cachedCanvas.height).toBe(0);
+    expect(hitNormalRec.drawImages.length).toBe(1);
+    expect(hitNormalRec.paintOps.length).toBe(0);
+    expect(hitNormalRec.getSaveDepth()).toBe(0);
+
+    // 2) Cache hit ctx.drawImage calls disposeEmblemCaches() and throws ->
+    //    stats zeroed, safe direct vector fallback with saveDepth === 0, AND per-ctx failure counter NOT polluted
+    const warmRec2 = createMockCanvas2D();
+    drawClanEmblem(warmRec2.ctx, 'echo', 32, 32, 24);
+    const cachedCanvas2 = activeOffscreenStub.canvases[activeOffscreenStub.canvases.length - 1]!;
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let hitShouldDisposeAndThrow = true;
+    let hitShouldThrowOnly = false;
+    const hitThrowRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (hitShouldDisposeAndThrow) {
+          hitShouldDisposeAndThrow = false;
+          disposeEmblemCaches();
+          throw new Error('hit drawImage failed after reentrant dispose');
+        }
+        if (hitShouldThrowOnly) {
+          throw new Error('new-epoch transient hit drawImage failure');
+        }
+      },
+    });
+    expect(() => drawClanEmblem(hitThrowRec.ctx, 'echo', 32, 32, 24)).not.toThrow();
+
+    expect(hitShouldDisposeAndThrow).toBe(false);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+    expect(cachedCanvas2.width).toBe(0);
+    expect(cachedCanvas2.height).toBe(0);
+    expect(hitThrowRec.drawImages.length).toBe(0);
+    expect(hitThrowRec.paintOps.length).toBeGreaterThan(0);
+    expect(hitThrowRec.getSaveDepth()).toBe(0);
+
+    // Re-warm cache in new epoch, then run 4 transient hit failures on hitThrowRec (< 5 threshold);
+    // 5th healthy call on hitThrowRec MUST still hit the cache (proving stale pre-dispose failure did not pollute new epoch)
+    const warmRec3 = createMockCanvas2D();
+    drawClanEmblem(warmRec3.ctx, 'echo', 32, 32, 24);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    hitShouldThrowOnly = true;
+    for (let i = 0; i < 4; i += 1) {
+      drawClanEmblem(hitThrowRec.ctx, 'echo', 32, 32, 24);
+    }
+    hitShouldThrowOnly = false;
+    hitThrowRec.reset();
+    drawClanEmblem(hitThrowRec.ctx, 'echo', 32, 32, 24);
+    expect(hitThrowRec.drawImages.length).toBe(1);
+    expect(hitThrowRec.paintOps.length).toBe(0);
+    expect(hitThrowRec.getSaveDepth()).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().hits).toBe(1);
+
+    // 3) Stale pre-dispose hit returning normally MUST NOT reset new-epoch per-ctx failure strikes
+    disposeEmblemCaches();
+    const warmRec4 = createMockCanvas2D();
+    drawStatusGlyph(warmRec4.ctx, 'charge', 32, 32, 24);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    let reentrantEpoch1Disposed = false;
+    let reentrantEpoch1Throw = false;
+    const staleResetRec = createMockCanvas2D({
+      onDrawImage: () => {
+        if (!reentrantEpoch1Disposed) {
+          reentrantEpoch1Disposed = true;
+          disposeEmblemCaches();
+          // Inside the new epoch, accumulate 4 consecutive drawImage failures on staleResetRec
+          reentrantEpoch1Throw = true;
+          for (let i = 0; i < 4; i += 1) {
+            drawStatusGlyph(staleResetRec.ctx, 'charge', 32, 32, 24);
+          }
+          reentrantEpoch1Throw = false;
+          // Outer stale hit now returns normally — MUST NOT clear the 4 new-epoch strikes!
+          return;
+        }
+        if (reentrantEpoch1Throw) {
+          throw new Error('new-epoch drawImage failure inside callback');
+        }
+      },
+    });
+    drawStatusGlyph(staleResetRec.ctx, 'charge', 32, 32, 24);
+    expect(getEmblemCacheStats()).toEqual(zeroStats);
+
+    // 1 more failure in the new epoch reaches 5 and latches staleResetRec (proving outer stale hit did not reset it)
+    reentrantEpoch1Throw = true;
+    drawStatusGlyph(staleResetRec.ctx, 'charge', 32, 32, 24);
+    reentrantEpoch1Throw = false;
+    staleResetRec.reset();
+    drawStatusGlyph(staleResetRec.ctx, 'charge', 32, 32, 24);
+    expect(staleResetRec.drawImages.length).toBe(0);
+    expect(staleResetRec.paintOps.length).toBeGreaterThan(0);
+    expect(staleResetRec.getSaveDepth()).toBe(0);
   });
 });
