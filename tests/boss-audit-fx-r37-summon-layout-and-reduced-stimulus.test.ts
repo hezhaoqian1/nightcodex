@@ -654,6 +654,98 @@ describe('[FX-R37-5][P2] BossStageDirector reducedStimulus shard stillness & 0.6
     }
   });
 
+  it('[R24-2][P2] avoids back-row [J] pill horizontally on compact viewports (cy < 292 where backPillTopY - badgeH - 2 < minSafeY)', () => {
+    const w = 960;
+    const h = 540;
+    const slotPos = { x: 760, y: 250 }; // backPillTopY = 178, maxAbovePillY = 150 < minSafeY (192)
+    const backPillTopY = Math.round(slotPos.y - 72);
+    const pillGuardLeft = slotPos.x - 64;
+    const pillGuardRight = slotPos.x + 64;
+
+    // Case 1: With concurrent interrupt + summon overlapping preferredY on compact viewport.
+    // At w=960, bossPos={x:540,y:260} puts interruptRect at ~[334..746]. Setting blockerSlot.x=720
+    // puts the [J] pill guard at [656..784] straddling interruptRect.x2=746:
+    // - Pre-fix (L2532 clamped maxAbovePillY=192): Pass 1 (avoidPillZone=false) sidesteps interrupt to x=755,
+    //   overlapping [656..784] -> FAILS.
+    // - Post-fix (maxAbovePillY=150 < minSafeY=192): Passes 1-3 short-circuit, Pass 4 (avoidPillZone=true)
+    //   places summon at x>=792, clearing both interruptRect and [J] pill -> PASSES.
+    const blockerSlot = { x: 720, y: 250 }; // backPillTopY = 178
+    const blockerPillLeft = blockerSlot.x - 64;
+    const blockerPillRight = blockerSlot.x + 64;
+    const dirWithBlocker = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dirWithBlocker.beginStep();
+    dirWithBlocker.triggerChargeInterrupt({
+      ultimateName: '焚渊赤炉',
+      selfDamage: 18,
+      vulnerableApplied: 2,
+      bossPos: { x: 540, y: 260 },
+      seed: 242,
+    });
+    dirWithBlocker.triggerSummonArrival({
+      speciesName: '淤蚀兽',
+      slotPos: blockerSlot,
+    });
+    dirWithBlocker.update(120);
+
+    const rec1 = createDetailedBossCanvas({ fontAwareMeasure: true });
+    dirWithBlocker.drawOverlay(rec1.ctx, w, h);
+
+    const intDraw = rec1.texts.find((t) => t.text.includes('打断成功'));
+    const sumDraw1 = rec1.texts.find((t) => t.text.includes('增援入阵'));
+    expect(intDraw?.box).toBeTruthy();
+    expect(sumDraw1?.box).toBeTruthy();
+    const sumBox1 = sumDraw1!.box!;
+    expect(boxesOverlap(intDraw!.box!, sumBox1)).toBe(false);
+    expect(sumBox1.minY).toBeGreaterThanOrEqual(192);
+    expect(sumBox1.minX).toBeGreaterThanOrEqual(VIEWPORT.safePadding);
+    expect(sumBox1.maxX).toBeLessThanOrEqual(w - VIEWPORT.safePadding);
+    // Since badge cannot fit vertically above backPillTopY (178 < 192), it MUST clear the [J] pill horizontally!
+    const overlapsPill1 =
+      sumBox1.maxY > backPillTopY - 2 && sumBox1.maxX > blockerPillLeft && sumBox1.minX < blockerPillRight;
+    expect(overlapsPill1, `compact summon+interrupt ${JSON.stringify(sumBox1)} overlaps [J] pill [${blockerPillLeft}..${blockerPillRight}]`).toBe(false);
+    assertArtCompliance(rec1);
+
+    // Case 2: Standalone summon on compact viewport (no ceremony blocker, but preferredY=192 overlaps backPillTopY=178)
+    const dirSolo = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dirSolo.beginStep();
+    dirSolo.triggerSummonArrival({
+      speciesName: '苔蚀兽',
+      slotPos,
+    });
+    dirSolo.update(120);
+
+    const rec2 = createDetailedBossCanvas({ fontAwareMeasure: true });
+    dirSolo.drawOverlay(rec2.ctx, w, h);
+
+    const sumDraw2 = rec2.texts.find((t) => t.text.includes('增援入阵'));
+    expect(sumDraw2?.box).toBeTruthy();
+    const sumBox2 = sumDraw2!.box!;
+    expect(sumBox2.minY).toBeGreaterThanOrEqual(192);
+    expect(sumBox2.minX).toBeGreaterThanOrEqual(VIEWPORT.safePadding);
+    expect(sumBox2.maxX).toBeLessThanOrEqual(w - VIEWPORT.safePadding);
+    const overlapsPill2 =
+      sumBox2.maxY > backPillTopY - 2 && sumBox2.maxX > pillGuardLeft && sumBox2.minX < pillGuardRight;
+    expect(overlapsPill2, `compact solo summon ${JSON.stringify(sumBox2)} overlaps [J] pill [${pillGuardLeft}..${pillGuardRight}]`).toBe(false);
+    assertArtCompliance(rec2);
+
+    // Case 3: Ultra-tiny viewport (w=180, h=300, blockerCount=0) where all 5 passes return false ->
+    // fallback branch degrades cleanly with zero NaN/crash/OOB.
+    const dirTiny = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dirTiny.beginStep();
+    dirTiny.triggerSummonArrival({
+      speciesName: '苔蚀兽',
+      slotPos: { x: 90, y: 200 },
+    });
+    dirTiny.update(120);
+    const rec3 = createDetailedBossCanvas({ fontAwareMeasure: true });
+    expect(() => dirTiny.drawOverlay(rec3.ctx, 180, 300)).not.toThrow();
+    const sumDraw3 = rec3.texts.find((t) => t.text.includes('增援入阵'));
+    expect(sumDraw3?.box).toBeTruthy();
+    expect(Number.isFinite(sumDraw3!.box!.minX)).toBe(true);
+    expect(Number.isFinite(sumDraw3!.box!.minY)).toBe(true);
+    assertArtCompliance(rec3);
+  });
+
   it('upholds R69-B7J redlines: zero shadowBlur, zero @ts-ignore, zero forbidden terms in bossStage.ts', () => {
     const src = fs.readFileSync(path.resolve(process.cwd(), 'src/render/bossStage.ts'), 'utf8');
     expect(src).not.toContain('shadowBlur');
