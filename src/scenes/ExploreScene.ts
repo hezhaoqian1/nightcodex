@@ -4752,6 +4752,7 @@ export class ExploreScene extends Phaser.Scene {
   private stageFontTrackedCanonical: string | null = null;
   private readonly stageFontStack: Array<string | null> = [];
   private stageFontStackDepth = 0;
+  private stageFontStackBase = 0;
   private prewarmedStageCreatureCtx: CanvasRenderingContext2D | null = null;
   private readonly prewarmedStageCreatureKeys = new Set<string>();
   private pendingFloorPrewarmSpecs: CreatureRenderSpec[] = [];
@@ -6425,6 +6426,13 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropSecretBits = 0;
     this.battleSurfacePrewarmAttempted = false;
     this.lastFlushedBattleCombatantSig = '';
+    if (this.railSpriteCache != null) {
+      for (const badgeCanvas of this.railSpriteCache.values()) {
+        safeZeroCanvas(badgeCanvas);
+      }
+      this.railSpriteCache.clear();
+    }
+    this.releaseSettlementBackdropCanvas();
     if (this.stageCtx != null) {
       this.setCtxFont(this.stageCtx, FONT_MONO_12);
     }
@@ -15131,17 +15139,25 @@ export class ExploreScene extends Phaser.Scene {
     const prevCtx = this.stageFontTrackCtx;
     const prevFont = this.stageFontTrackedCanonical;
     const prevDepth = this.stageFontStackDepth;
+    const prevBase = this.stageFontStackBase;
     this.stageFontTrackCtx = Array.isArray(this.stageFontStack) ? ctx : null;
     this.stageFontTrackedCanonical = null;
+    this.stageFontStackBase = prevDepth;
     try {
       this.drawStageFrameBody(ctx, vm, w, h);
     } finally {
       this.stageFontTrackCtx = prevCtx;
-      this.stageFontTrackedCanonical = prevFont;
+      this.stageFontTrackedCanonical = prevCtx === ctx ? null : prevFont;
       if (Array.isArray(this.stageFontStack)) {
         for (let i = prevDepth; i < this.stageFontStackDepth; i += 1) this.stageFontStack[i] = null;
+        if (prevCtx === ctx) {
+          for (let i = prevBase; i < prevDepth; i += 1) {
+            if (this.stageFontStack[i] === null) this.stageFontStack[i] = '';
+          }
+        }
       }
       this.stageFontStackDepth = prevDepth;
+      this.stageFontStackBase = prevBase;
     }
   }
 
@@ -19535,7 +19551,7 @@ export class ExploreScene extends Phaser.Scene {
   private restoreStageCtxFont(ctx: CanvasRenderingContext2D): void {
     ctx.restore();
     if (this.stageFontTrackCtx === ctx) {
-      if (Array.isArray(this.stageFontStack) && this.stageFontStackDepth > 0) {
+      if (Array.isArray(this.stageFontStack) && this.stageFontStackDepth > this.stageFontStackBase) {
         const saved = this.stageFontStack[--this.stageFontStackDepth];
         this.stageFontStack[this.stageFontStackDepth] = null;
         this.stageFontTrackedCanonical =
@@ -19549,7 +19565,7 @@ export class ExploreScene extends Phaser.Scene {
   private invalidateTrackedStageFont(): void {
     this.stageFontTrackedCanonical = null;
     if (Array.isArray(this.stageFontStack)) {
-      for (let i = 0; i < this.stageFontStackDepth; i += 1) {
+      for (let i = this.stageFontStackBase; i < this.stageFontStackDepth; i += 1) {
         if (this.stageFontStack[i] === null) this.stageFontStack[i] = '';
       }
     }
@@ -19559,6 +19575,7 @@ export class ExploreScene extends Phaser.Scene {
     this.stageFontTrackCtx = null;
     this.stageFontTrackedCanonical = null;
     this.stageFontStackDepth = 0;
+    this.stageFontStackBase = 0;
     if (Array.isArray(this.stageFontStack)) this.stageFontStack.length = 0;
   }
 
@@ -19587,7 +19604,11 @@ export class ExploreScene extends Phaser.Scene {
       if (isTracked && currentFont !== null) {
         this.stageFontTrackedCanonical = currentFont;
         if (Array.isArray(this.stageFontStack)) {
-          for (let i = this.stageFontStackDepth - 1; i >= 0 && this.stageFontStack[i] === null; i -= 1) {
+          for (
+            let i = this.stageFontStackDepth - 1;
+            i >= this.stageFontStackBase && this.stageFontStack[i] === null;
+            i -= 1
+          ) {
             this.stageFontStack[i] = currentFont;
           }
         }

@@ -3033,12 +3033,11 @@ function drawLanternLightPool(
   const clampedPeakAlpha = Math.min(1, peakAlpha);
   const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
   if (sprite !== null) {
-    const prevAlpha = ctx.globalAlpha;
     try {
       ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
       ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
     } finally {
-      ctx.globalAlpha = prevAlpha;
+      ctx.globalAlpha = baseAlpha;
     }
     return;
   }

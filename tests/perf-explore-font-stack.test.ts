@@ -158,6 +158,7 @@ interface SceneFontAccess {
   currentVm: UiViewModel;
   stageFontTrackCtx?: CanvasRenderingContext2D | null;
   stageFontTrackedCanonical?: string | null;
+  stageFontStack?: Array<string | null>;
   stageFontStackDepth?: number;
   secretRevealBurst?: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
   vfx: {
@@ -165,6 +166,10 @@ interface SceneFontAccess {
     getActiveEffectCount(): number;
   };
   drawStageFrame(ctx: CanvasRenderingContext2D, vm: UiViewModel, w: number, h: number): void;
+  drawStageFrameBody(ctx: CanvasRenderingContext2D, vm: UiViewModel, w: number, h: number): void;
+  saveStageCtxFont(ctx: CanvasRenderingContext2D): void;
+  restoreStageCtxFont(ctx: CanvasRenderingContext2D): void;
+  invalidateTrackedStageFont(): void;
   drawFixedTurnOrderRail(
     ctx: CanvasRenderingContext2D,
     battle: BattleView,
@@ -539,6 +544,100 @@ describe('ExploreScene font-stack optimization: parity, >=70% getter read reduct
     expect(rec.fontReadCount).toBe(1);
     expect(rec.fontWriteCount).toBe(1);
     expect(rec.ctx.font).toBe(canonicalizeBlinkFont(FONT_MONO_12));
+  });
+
+  it('[Audit-F1] isolates outer stageFontStack slots and invalidates stale prevFont across same-ctx re-entrant drawStageFrame calls', () => {
+    const access = createScene();
+    const rec = createFontRecorder(FONT_MONO_12);
+    const battleVm = createPreviewViewModelSource('battle').getSnapshot();
+    const settlementVm = createPreviewViewModelSource('settlement').getSnapshot();
+
+    // Warm canonical font map once
+    access.setCtxFont(rec.ctx, FONT_MONO_12);
+    access.setCtxFont(rec.ctx, FONT_MONO_12_BOLD);
+
+    // Case 1: Same-ctx re-entrant drawStageFrame mutates ctx.font without an outer ctx.save/restore.
+    // Outer frame resumes and re-requests FONT_MONO_12 -> MUST NOT short-circuit on stale prevFont!
+    let innerTriggered = false;
+    let outerFontAfterReentry = '';
+    const origBody = access.drawStageFrameBody.bind(access);
+    vi.spyOn(access, 'drawStageFrameBody').mockImplementation((ctx, vm, w, h) => {
+      if (!innerTriggered) {
+        innerTriggered = true;
+        access.setCtxFont(ctx, FONT_MONO_12);
+        access.drawStageFrame(ctx, settlementVm, w, h);
+        access.setCtxFont(ctx, FONT_MONO_12);
+        outerFontAfterReentry = ctx.font;
+        return;
+      }
+      // Inner frame mutates ctx.font directly (like vfx/overlay) without save/restore
+      rec.setExternalFontRaw('700 18px serif');
+      access.invalidateTrackedStageFont();
+      void origBody;
+    });
+    access.drawStageFrame(rec.ctx, battleVm, VIEWPORT.width, VIEWPORT.height);
+    expect(innerTriggered).toBe(true);
+    expect(outerFontAfterReentry).toBe(canonicalizeBlinkFont(FONT_MONO_12));
+    vi.restoreAllMocks();
+
+    // Case 2A: Cross-ctx re-entry — outer frame saves deferred null slot at stack[0] on rec.ctx,
+    // re-entrant inner drawStageFrame on rec2.ctx calls setCtxFont and invalidateTrackedStageFont ->
+    // MUST NOT overwrite outer stack[0]!
+    const rec2 = createFontRecorder(FONT_MONO_12);
+    let outerSlotAfterCrossSet: string | null | undefined = 'unset';
+    let outerSlotAfterCrossInvalidate: string | null | undefined = 'unset';
+    let case2Phase = 0;
+    vi.spyOn(access, 'drawStageFrameBody').mockImplementation((ctx, vm, w, h) => {
+      if (case2Phase === 0) {
+        case2Phase = 1;
+        access.saveStageCtxFont(ctx);
+        expect(access.stageFontStack?.[0]).toBeNull();
+        access.drawStageFrame(rec2.ctx, settlementVm, w, h);
+        outerSlotAfterCrossSet = access.stageFontStack?.[0];
+        case2Phase = 2;
+        access.drawStageFrame(rec2.ctx, settlementVm, w, h);
+        outerSlotAfterCrossInvalidate = access.stageFontStack?.[0];
+        access.restoreStageCtxFont(ctx);
+        return;
+      }
+      if (case2Phase === 1) {
+        access.setCtxFont(ctx, FONT_MONO_12_BOLD);
+        return;
+      }
+      access.invalidateTrackedStageFont();
+    });
+    rec.setExternalFontRaw('20px serif');
+    access.drawStageFrame(rec.ctx, battleVm, VIEWPORT.width, VIEWPORT.height);
+    expect(outerSlotAfterCrossSet).toBeNull();
+    expect(outerSlotAfterCrossInvalidate).toBeNull();
+    expect(access.stageFontStackDepth ?? 0).toBe(0);
+    expect(rec.getSaveDepth()).toBe(0);
+    vi.restoreAllMocks();
+
+    // Case 2B: Same-ctx re-entry inside deferred outer save — inner mutates ctx.font to FONT_MONO_12_BOLD
+    // without save/restore; outer calls setCtxFont(FONT_MONO_12) then restoreStageCtxFont() (restoring real '20px serif'),
+    // then calls setCtxFont(FONT_MONO_12_BOLD) -> MUST NOT skip based on backfilled inner font!
+    let case2bPhase = 0;
+    let outerFontAfterRestore = '';
+    vi.spyOn(access, 'drawStageFrameBody').mockImplementation((ctx, vm, w, h) => {
+      if (case2bPhase === 0) {
+        case2bPhase = 1;
+        access.saveStageCtxFont(ctx);
+        access.drawStageFrame(ctx, settlementVm, w, h);
+        // Inner left ctx.font = FONT_MONO_12_BOLD; outer sets FONT_MONO_12 then restores ('20px serif')
+        access.setCtxFont(ctx, FONT_MONO_12);
+        access.restoreStageCtxFont(ctx);
+        access.setCtxFont(ctx, FONT_MONO_12_BOLD);
+        outerFontAfterRestore = ctx.font;
+        return;
+      }
+      access.setCtxFont(ctx, FONT_MONO_12_BOLD);
+    });
+    rec.setExternalFontRaw('20px serif');
+    access.drawStageFrame(rec.ctx, battleVm, VIEWPORT.width, VIEWPORT.height);
+    expect(outerFontAfterRestore).toBe(canonicalizeBlinkFont(FONT_MONO_12_BOLD));
+    expect(access.stageFontStackDepth ?? 0).toBe(0);
+    expect(rec.getSaveDepth()).toBe(0);
   });
 
   it('enforces zero static redlines across ExploreScene.ts and perf-explore-font-stack.test.ts', () => {

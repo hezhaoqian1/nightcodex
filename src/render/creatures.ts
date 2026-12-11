@@ -3447,6 +3447,7 @@ function dispatchClanPass(
 const MAX_FLASH_SCRATCH_DIM = 1024;
 let sharedFlashScratch: HTMLCanvasElement | null = null;
 let sharedFlashScratchCtx: CanvasRenderingContext2D | null = null;
+let sharedFlashScratchBusy = false;
 
 function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
   if (canvas === null || canvas === undefined) {
@@ -3573,6 +3574,7 @@ function tryDrawWithSourceAtopFlash(
   basePass: RenderPass,
 ): boolean {
   if (
+    sharedFlashScratchBusy ||
     typeof document === 'undefined' ||
     document === null ||
     typeof document.createElement !== 'function' ||
@@ -3604,64 +3606,69 @@ function tryDrawWithSourceAtopFlash(
     return false;
   }
 
-  let scratch: HTMLCanvasElement | null = sharedFlashScratch;
-  let sCtx: CanvasRenderingContext2D | null = null;
+  sharedFlashScratchBusy = true;
   try {
-    if (!scratch) {
-      scratch = document.createElement('canvas');
-      if (scratch == null) {
-        return false;
+    let scratch: HTMLCanvasElement | null = sharedFlashScratch;
+    let sCtx: CanvasRenderingContext2D | null = null;
+    try {
+      if (!scratch) {
+        scratch = document.createElement('canvas');
+        if (scratch == null) {
+          return false;
+        }
+        sharedFlashScratch = scratch;
       }
-      sharedFlashScratch = scratch;
+      // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
+      if (scratch.width < pixelDim || scratch.height < pixelDim) {
+        scratch.width = Math.max(scratch.width, pixelDim);
+        scratch.height = Math.max(scratch.height, pixelDim);
+      }
+      sCtx = typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
+    } catch {
+      if (scratch !== null && scratch !== sharedFlashScratch) {
+        safeZeroCanvas(scratch);
+      }
+      releaseSharedFlashScratch();
+      return false;
     }
-    // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
-    if (scratch.width < pixelDim || scratch.height < pixelDim) {
-      scratch.width = Math.max(scratch.width, pixelDim);
-      scratch.height = Math.max(scratch.height, pixelDim);
+    if (!sCtx) {
+      releaseSharedFlashScratch();
+      return false;
     }
-    sCtx = typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
-  } catch {
-    if (scratch !== null && scratch !== sharedFlashScratch) {
-      safeZeroCanvas(scratch);
+    sharedFlashScratchCtx = sCtx;
+
+    sCtx.save();
+    try {
+      sCtx.setTransform(1, 0, 0, 1, 0, 0);
+      sCtx.clearRect(0, 0, scratch.width, scratch.height);
+      sCtx.setTransform(scaleFactor, 0, 0, scaleFactor, 0, 0);
+      sCtx.translate(logicalDim / 2, logicalDim / 2);
+
+      renderCreatureLayers(sCtx, spec, genome, m, bodyScale, bodyOffsetY, basePass, false, true);
+
+      sCtx.globalCompositeOperation = 'source-atop';
+      sCtx.globalAlpha *= m.flash;
+      sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
+      sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
+    } finally {
+      sCtx.restore();
     }
-    releaseSharedFlashScratch();
-    return false;
-  }
-  if (!sCtx) {
-    releaseSharedFlashScratch();
-    return false;
-  }
-  sharedFlashScratchCtx = sCtx;
 
-  sCtx.save();
-  try {
-    sCtx.setTransform(1, 0, 0, 1, 0, 0);
-    sCtx.clearRect(0, 0, scratch.width, scratch.height);
-    sCtx.setTransform(scaleFactor, 0, 0, scaleFactor, 0, 0);
-    sCtx.translate(logicalDim / 2, logicalDim / 2);
-
-    renderCreatureLayers(sCtx, spec, genome, m, bodyScale, bodyOffsetY, basePass, false, true);
-
-    sCtx.globalCompositeOperation = 'source-atop';
-    sCtx.globalAlpha *= m.flash;
-    sCtx.fillStyle = makeFlashGradient(sCtx, m.r);
-    sCtx.fillRect(-logicalDim / 2, -logicalDim / 2, logicalDim, logicalDim);
+    ctx.drawImage(
+      scratch,
+      0,
+      0,
+      pixelDim,
+      pixelDim,
+      -logicalDim / 2,
+      -logicalDim / 2,
+      logicalDim,
+      logicalDim,
+    );
+    return true;
   } finally {
-    sCtx.restore();
+    sharedFlashScratchBusy = false;
   }
-
-  ctx.drawImage(
-    scratch,
-    0,
-    0,
-    pixelDim,
-    pixelDim,
-    -logicalDim / 2,
-    -logicalDim / 2,
-    logicalDim,
-    logicalDim,
-  );
-  return true;
 }
 
 /**

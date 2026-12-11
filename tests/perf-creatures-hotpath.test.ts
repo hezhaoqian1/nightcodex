@@ -1430,4 +1430,132 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     expect(bossRec.getSaveDepth()).toBe(0);
     expect(bossRec.paintOps.length).toBeGreaterThan(0);
   });
+
+  it('[Audit-F2] guards sharedFlashScratch against re-entrant hit-flash drawCreature calls (no mid-render clearRect or zeroing)', () => {
+    disposeCreatureCaches();
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let scratchClearRectCalls = 0;
+    let forceNullInnerCtx = false;
+    let createdScratch: {
+      width: number;
+      height: number;
+      getContext: (kind: string) => CanvasRenderingContext2D | null;
+    } | null = null;
+
+    const scratchRec = createWorldParityRecorder();
+    const origClearRect = scratchRec.ctx.clearRect.bind(scratchRec.ctx);
+    scratchRec.ctx.clearRect = (x: number, y: number, w: number, h: number) => {
+      scratchClearRectCalls += 1;
+      origClearRect(x, y, w, h);
+    };
+
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement(tag: string) {
+          if (tag !== 'canvas') return {};
+          const c = {
+            width: 0,
+            height: 0,
+            getContext(kind: string) {
+              if (kind !== '2d' || forceNullInnerCtx) return null;
+              return scratchRec.ctx;
+            },
+          };
+          createdScratch = c;
+          return c;
+        },
+      },
+    });
+
+    try {
+      const innerSpec: CreatureRenderSpec = {
+        speciesId: 'echo_eave',
+        clan: 'echo',
+        element: 'water',
+        hitFlash: 1,
+      };
+
+      // Variant 1: Re-entrant hit-flash drawCreature triggered from spec.affixes getter while outer is mid-render on sharedFlashScratch
+      let reentered1 = false;
+      let innerClearRectsDuringOuter = -1;
+      const innerHost1 = createWorldParityRecorder();
+      const outerHost1 = createWorldParityRecorder();
+      let outerBlitDims1: readonly [number, number] = [0, 0];
+      const origDrawImg1 = outerHost1.ctx.drawImage.bind(outerHost1.ctx);
+      outerHost1.ctx.drawImage = ((...args: unknown[]) => {
+        const src = args[0] as { width?: number; height?: number } | null;
+        outerBlitDims1 = [src?.width ?? 0, src?.height ?? 0];
+        return (origDrawImg1 as (...a: unknown[]) => void)(...args);
+      }) as CanvasRenderingContext2D['drawImage'];
+
+      const outerSpec1: CreatureRenderSpec = {
+        speciesId: 'ember_candle',
+        clan: 'ember',
+        element: 'fire',
+        hitFlash: 1,
+        get affixes() {
+          if (!reentered1) {
+            reentered1 = true;
+            const beforeInner = scratchClearRectCalls;
+            drawCreature(innerHost1.ctx, innerSpec, 64, 64, 84, 0);
+            innerClearRectsDuringOuter = scratchClearRectCalls - beforeInner;
+          }
+          return [];
+        },
+      };
+
+      drawCreature(outerHost1.ctx, outerSpec1, 64, 64, 128, 0);
+      expect(reentered1).toBe(true);
+      expect(innerClearRectsDuringOuter, 're-entrant inner hit-flash must not clearRect outer sharedFlashScratch').toBe(0);
+      expect(outerBlitDims1[0]).toBeGreaterThan(0);
+      expect(outerBlitDims1[1]).toBeGreaterThan(0);
+      expect(innerHost1.paintOps.length).toBeGreaterThan(0);
+      expect(outerHost1.getSaveDepth()).toBe(0);
+      expect(innerHost1.getSaveDepth()).toBe(0);
+
+      // Variant 2: Re-entrant inner hit-flash sees null getContext('2d') -> MUST NOT release/zero outer sharedFlashScratch!
+      let reentered2 = false;
+      const innerHost2 = createWorldParityRecorder();
+      const outerHost2 = createWorldParityRecorder();
+      let outerBlitDims2: readonly [number, number] = [0, 0];
+      const origDrawImg2 = outerHost2.ctx.drawImage.bind(outerHost2.ctx);
+      outerHost2.ctx.drawImage = ((...args: unknown[]) => {
+        const src = args[0] as { width?: number; height?: number } | null;
+        outerBlitDims2 = [src?.width ?? 0, src?.height ?? 0];
+        return (origDrawImg2 as (...a: unknown[]) => void)(...args);
+      }) as CanvasRenderingContext2D['drawImage'];
+
+      const outerSpec2: CreatureRenderSpec = {
+        speciesId: 'ember_candle',
+        clan: 'ember',
+        element: 'fire',
+        hitFlash: 1,
+        get affixes() {
+          if (!reentered2) {
+            reentered2 = true;
+            forceNullInnerCtx = true;
+            try {
+              drawCreature(innerHost2.ctx, innerSpec, 64, 64, 84, 0);
+            } finally {
+              forceNullInnerCtx = false;
+            }
+          }
+          return [];
+        },
+      };
+
+      drawCreature(outerHost2.ctx, outerSpec2, 64, 64, 128, 0);
+      expect(reentered2).toBe(true);
+      expect(createdScratch).not.toBeNull();
+      expect(outerBlitDims2[0], 'outer sharedFlashScratch width must stay non-zero').toBeGreaterThan(0);
+      expect(outerBlitDims2[1], 'outer sharedFlashScratch height must stay non-zero').toBeGreaterThan(0);
+      expect(innerHost2.paintOps.length).toBeGreaterThan(0);
+    } finally {
+      if (prevDocDesc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDocDesc);
+      disposeCreatureCaches();
+    }
+  });
 });

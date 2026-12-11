@@ -101,6 +101,7 @@ interface SpyCanvas2D {
   readonly ctx: CanvasRenderingContext2D;
   gradCalls: number;
   fillRectCalls: number;
+  readonly fillRectRecords: Array<{ readonly fillStyle: string; readonly x: number; readonly y: number; readonly w: number; readonly h: number }>;
   drawImageCalls: number;
   readonly drawImageSources: unknown[];
   resetCounters(): void;
@@ -110,11 +111,13 @@ function createSpyCanvas2D(): SpyCanvas2D {
   const spy: SpyCanvas2D = {
     gradCalls: 0,
     fillRectCalls: 0,
+    fillRectRecords: [],
     drawImageCalls: 0,
     drawImageSources: [],
     resetCounters() {
       spy.gradCalls = 0;
       spy.fillRectCalls = 0;
+      spy.fillRectRecords.length = 0;
       spy.drawImageCalls = 0;
       spy.drawImageSources.length = 0;
     },
@@ -141,8 +144,15 @@ function createSpyCanvas2D(): SpyCanvas2D {
       setLineDash() {},
       getLineDash: () => [],
       clearRect() {},
-      fillRect() {
+      fillRect(x: number, y: number, w: number, h: number) {
         spy.fillRectCalls += 1;
+        spy.fillRectRecords.push({
+          fillStyle: String(spy.ctx.fillStyle),
+          x,
+          y,
+          w,
+          h,
+        });
       },
       strokeRect() {},
       drawImage(src: unknown) {
@@ -971,6 +981,67 @@ describe('A2 [P1]: handleDirectCanvasContextRestored clears & zeroes battleSpotl
       expect(uninitAccess.battleBackdropDungeonRef).toBeNull();
       expect(uninitAccess.battleBackdropSecretRoomsRef).toBeUndefined();
       uninitScene.dispose();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-F3] clears & zeroes railSpriteCache and settlementBackdropCanvas on contextrestored and forces fresh rebuild', () => {
+    activeDom = installAuditDom({ search: '?seed=6202' });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = false;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneAuditAccess;
+    const readAccess = (): ExploreSceneAuditAccess => scene as unknown as ExploreSceneAuditAccess;
+    scene.create();
+
+    try {
+      const sampleSpec = {
+        speciesId: 'echo_eave',
+        clan: 'lamp' as const,
+        element: 'water' as const,
+        facing: 'right' as const,
+      };
+      const settlementVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+
+      // Populate railSpriteCache & settlementBackdropCanvas
+      access.prewarmSingleRailSprite(sampleSpec);
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      const oldBadge = access.railSpriteCache.get('echo_eave|lamp|water|right');
+      const oldSettlement = readAccess().settlementBackdropCanvas;
+      expect(oldBadge).toBeDefined();
+      expect(oldBadge!.width).toBe(28);
+      expect(oldBadge!.height).toBe(28);
+      expect(oldSettlement).not.toBeNull();
+      expect(oldSettlement!.width).toBe(VIEWPORT.width);
+      expect(oldSettlement!.height).toBe(VIEWPORT.height);
+
+      // Fire contextrestored -> both caches MUST be zeroed and cleared
+      access.usingDirectGameCanvas = true;
+      access.handleDirectCanvasContextRestored();
+
+      expect(access.railSpriteCache.size, 'railSpriteCache must be cleared on contextrestored').toBe(0);
+      expect(oldBadge!.width, 'old rail badge canvas width must be zeroed').toBe(0);
+      expect(oldBadge!.height, 'old rail badge canvas height must be zeroed').toBe(0);
+      expect(readAccess().settlementBackdropCanvas, 'settlementBackdropCanvas must be nulled').toBeNull();
+      expect(readAccess().settlementBackdropKey).toBe('');
+      expect(oldSettlement!.width, 'old settlement backdrop width must be zeroed').toBe(0);
+      expect(oldSettlement!.height, 'old settlement backdrop height must be zeroed').toBe(0);
+
+      // Subsequent prewarm & settlement render MUST allocate fresh canvases
+      access.prewarmSingleRailSprite(sampleSpec);
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      const freshBadge = access.railSpriteCache.get('echo_eave|lamp|water|right');
+      const freshSettlement = readAccess().settlementBackdropCanvas;
+      expect(freshBadge).toBeDefined();
+      expect(freshBadge).not.toBe(oldBadge);
+      expect(freshBadge!.width).toBe(28);
+      expect(freshSettlement).not.toBeNull();
+      expect(freshSettlement).not.toBe(oldSettlement);
+      expect(freshSettlement!.width).toBe(VIEWPORT.width);
     } finally {
       scene.dispose();
     }
@@ -1927,7 +1998,13 @@ describe('A126 P2 Closures: newly-created warmCanvas throw zeroing & throwing-pr
       expect(fracBackdrop).not.toBeNull();
       expect(fracBackdrop!.width).toBe(801);
       expect(fracBackdrop!.height).toBe(601);
-      expect(fracBackdrop!.canvasSpy!.fillRectCalls).toBeGreaterThan(0);
+      expect(fracBackdrop!.canvasSpy!.fillRectRecords).toContainEqual({
+        fillStyle: '#0B0F1A',
+        x: 0,
+        y: 0,
+        w: 801,
+        h: 601,
+      });
 
       // 5. renderSettlementStage requests { alpha: false } and zeroes + falls back cleanly on null context
       const settlementVm: UiViewModel = { ...access.currentVm, phase: 'victory' };

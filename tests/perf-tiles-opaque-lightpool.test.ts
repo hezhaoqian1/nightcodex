@@ -825,4 +825,54 @@ describe('drawLanternLightPool sprite fast path: zero inner save/restore & excep
     doc.createElement = origCreateElement;
     expect(tileCtx4.ops.some((o) => o.op === 'radialGrad')).toBe(true);
   });
+
+  it('[Audit-F4] restores spec-compliant ctx.globalAlpha to baseAlpha (1) rather than leaving dimmed alpha when initial globalAlpha is NaN or undefined', () => {
+    activeDom = installSpyDom('normal');
+
+    for (const initialRaw of [Number.NaN, undefined as unknown as number]) {
+      let currentAlpha: unknown = initialRaw;
+      const base = createSpyCtx();
+      const postLightPoolFillAlphas: number[] = [];
+      let sawSpriteDrawImage = false;
+      const origDrawImage = base.ctx.drawImage.bind(base.ctx);
+      const origFillRect = base.ctx.fillRect.bind(base.ctx);
+
+      Object.defineProperty(base.ctx, 'globalAlpha', {
+        configurable: true,
+        get: () => currentAlpha as number,
+        set: (v: unknown) => {
+          // HTML5 Canvas2D §4.12.5.1.14: ignore non-finite or out-of-range assignments
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1) {
+            currentAlpha = v;
+          }
+        },
+      });
+      base.ctx.drawImage = ((...args: unknown[]) => {
+        sawSpriteDrawImage = true;
+        return (origDrawImage as (...a: unknown[]) => void)(...args);
+      }) as CanvasRenderingContext2D['drawImage'];
+      base.ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
+        if (sawSpriteDrawImage) {
+          postLightPoolFillAlphas.push(base.ctx.globalAlpha);
+        }
+        origFillRect(x, y, w, h);
+      }) as CanvasRenderingContext2D['fillRect'];
+
+      drawDungeonTile(
+        base.ctx,
+        { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+        0,
+        0,
+        48,
+        0.25,
+      );
+
+      expect(sawSpriteDrawImage).toBe(true);
+      expect(base.ctx.globalAlpha).toBe(1);
+      expect(postLightPoolFillAlphas.length).toBeGreaterThan(0);
+      for (const a of postLightPoolFillAlphas) {
+        expect(a).toBe(1);
+      }
+    }
+  });
 });
