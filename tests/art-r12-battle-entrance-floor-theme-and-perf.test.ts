@@ -288,15 +288,13 @@ describe('Stage 7 R10 — Zero Per-Frame withAlpha Churn & Gradient Circuit Brea
 
     const rec = createTestRecorder();
 
-    // Warm ONLY the 2 banner gradient half-heights (no-subtitle and with-subtitle) once on `rec.ctx`
+    // prewarm() alone must warm BOTH banner gradient half-heights (halfH=42 subtitled & halfH=29 subtitle-less)
     const warmDir = new FreshDirector();
     warmDir.prewarm(rec.ctx, VIEWPORT.width, VIEWPORT.height);
-    warmDir.start(makeStartOptions({ isBoss: false, enemyName: '' }));
-    warmDir.update(0.7);
-    warmDir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec.getLinearGradientCalls()).toBe(2);
 
     // Now spy on Map.prototype.set, Map.prototype.delete, and Number.prototype.toFixed
-    // across 60+ frames covering alert, wipe (mid-sweep + seam + motes), and arrive for normal, boss, and all 5 floors!
+    // across 60+ frames covering alert, wipe (mid-sweep + seam + motes), and arrive for normal, boss, subtitle-less, and all 5 floors!
     const mapSetSpy = vi.spyOn(Map.prototype, 'set');
     const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
     const toFixedSpy = vi.spyOn(Number.prototype, 'toFixed');
@@ -304,7 +302,9 @@ describe('Stage 7 R10 — Zero Per-Frame withAlpha Churn & Gradient Circuit Brea
     try {
       const cases: ReadonlyArray<Partial<BattleEntranceStartOptions>> = [
         { isBoss: false, floor: undefined, seed: 1001 },
+        { isBoss: false, floor: undefined, enemyName: '', seed: 1003 },
         { isBoss: true, floor: undefined, seed: 1002 },
+        { isBoss: true, floor: undefined, enemyName: '', seed: 1004 },
         { isBoss: false, floor: 1, seed: 1011 },
         { isBoss: false, floor: 2, seed: 1012 },
         { isBoss: false, floor: 3, seed: 1013 },
@@ -312,6 +312,7 @@ describe('Stage 7 R10 — Zero Per-Frame withAlpha Churn & Gradient Circuit Brea
         { isBoss: false, floor: 5, seed: 1015 },
         { isBoss: true, floor: 3, seed: 1023 },
         { isBoss: true, floor: 5, seed: 1025 },
+        { isBoss: true, floor: 5, enemyName: '', seed: 1026 },
       ];
 
       let totalFrames = 0;
@@ -327,6 +328,7 @@ describe('Stage 7 R10 — Zero Per-Frame withAlpha Churn & Gradient Circuit Brea
       }
 
       expect(totalFrames).toBeGreaterThanOrEqual(400);
+      expect(rec.getLinearGradientCalls()).toBe(2);
       expect(mapSetSpy).not.toHaveBeenCalled();
       expect(mapDeleteSpy).not.toHaveBeenCalled();
       expect(toFixedSpy).not.toHaveBeenCalled();
@@ -1535,6 +1537,13 @@ describe('Stage 7 R14 — 1F–5F Boss Battle Entrance Floor-Crest Distinctness'
           o.pathBounds.maxY - o.pathBounds.minY >= 50,
       );
       expect(tabletOuterRim?.pathBounds).toBeDefined();
+      const innerHairline = mobNoSubRec.ops.find(
+        (o) =>
+          o.op === 'stroke' &&
+          o.strokeStyle === bossInnerHairline &&
+          o.pathBounds !== undefined,
+      );
+      expect(innerHairline?.pathBounds).toBeDefined();
       const topRailBacking = mobNoSubRec.ops.find(
         (o) =>
           o.op === 'fill' &&
@@ -1543,9 +1552,56 @@ describe('Stage 7 R14 — 1F–5F Boss Battle Entrance Floor-Crest Distinctness'
           Math.abs((o.pathBounds.minX + o.pathBounds.maxX) * 0.5 - 180) < 1,
       );
       expect(topRailBacking?.pathBounds).toBeDefined();
+      const topRailTicks = mobNoSubRec.ops.find(
+        (o) =>
+          o.op === 'stroke' &&
+          o.strokeStyle === theme.bannerDividerStroke &&
+          o.pathBounds !== undefined,
+      );
+      expect(topRailTicks?.pathBounds).toBeDefined();
+      const topRailInlay = mobNoSubCrestFills.find(
+        (o) =>
+          o.pathBounds !== undefined &&
+          Math.abs((o.pathBounds.minX + o.pathBounds.maxX) * 0.5 - 180) < 1,
+      );
+      expect(topRailInlay?.pathBounds).toBeDefined();
       expect(topRailBacking!.pathBounds!.minY).toBeGreaterThan(
         tabletOuterRim!.pathBounds!.minY + 1.2 + 0.5,
       );
+
+      // [F3]/[F6] Explicit vertical clearance between subtitle-less top-rail crest + flanking ticks
+      // and BOTH BANNER_INNER_HAIRLINE_BOSS (-halfH + 4 + 0.55) AND Boss title outline upper bound (-14.1)
+      const tabletCy =
+        (tabletOuterRim!.pathBounds!.minY + tabletOuterRim!.pathBounds!.maxY) * 0.5;
+      const tabletHalfH =
+        (tabletOuterRim!.pathBounds!.maxY - tabletOuterRim!.pathBounds!.minY) * 0.5;
+      expect(tabletHalfH).toBeCloseTo(29, 3);
+      const innerHairlineLowerLocalY = -tabletHalfH + 4 + innerHairline!.lineWidth * 0.5;
+      const bossTitleUpperLocalY = -14.1;
+      expect(
+        topRailBacking!.pathBounds!.minY - tabletCy,
+        `F${floor} top-rail backing clears BANNER_INNER_HAIRLINE_BOSS by > 1.0px`,
+      ).toBeGreaterThan(innerHairlineLowerLocalY + 1.0);
+      expect(
+        topRailInlay!.pathBounds!.minY - tabletCy,
+        `F${floor} top-rail inlay clears BANNER_INNER_HAIRLINE_BOSS by > 1.0px`,
+      ).toBeGreaterThan(innerHairlineLowerLocalY + 1.0);
+      expect(
+        topRailTicks!.pathBounds!.minY - topRailTicks!.lineWidth * 0.5 - tabletCy,
+        `F${floor} top-rail flanking ticks clear BANNER_INNER_HAIRLINE_BOSS by > 1.0px`,
+      ).toBeGreaterThan(innerHairlineLowerLocalY + 1.0);
+      expect(
+        topRailBacking!.pathBounds!.maxY - tabletCy,
+        `F${floor} top-rail backing clears Boss title upper bound (-14.1) by > 1.0px`,
+      ).toBeLessThan(bossTitleUpperLocalY - 1.0);
+      expect(
+        topRailInlay!.pathBounds!.maxY - tabletCy,
+        `F${floor} top-rail inlay clears Boss title upper bound (-14.1) by > 1.0px`,
+      ).toBeLessThan(bossTitleUpperLocalY - 1.0);
+      expect(
+        topRailTicks!.pathBounds!.maxY + topRailTicks!.lineWidth * 0.5 - tabletCy,
+        `F${floor} top-rail flanking ticks clear Boss title upper bound (-14.1) by > 1.0px`,
+      ).toBeLessThan(bossTitleUpperLocalY - 1.0);
       const noSubBounds = mobNoSubRec.getOverallBounds();
       expect(noSubBounds.minX).toBeGreaterThanOrEqual(VIEWPORT.safePadding);
       expect(noSubBounds.maxX).toBeLessThanOrEqual(360 - VIEWPORT.safePadding);
@@ -1587,6 +1643,51 @@ describe('Stage 7 R14 — 1F–5F Boss Battle Entrance Floor-Crest Distinctness'
         ),
         `F${floor} compact 320x640 no-subtitle Boss paints top-rail flanking ticks`,
       ).toBe(true);
+      const compactOuterRim = compactNoSubRec.ops.find(
+        (o) =>
+          o.op === 'stroke' &&
+          o.strokeStyle === PALETTE.dangerCoral &&
+          o.lineWidth === 2.4 &&
+          o.pathBounds !== undefined &&
+          o.pathBounds.maxY - o.pathBounds.minY >= 50,
+      );
+      const compactBacking = compactNoSubRec.ops.find(
+        (o) =>
+          o.op === 'fill' &&
+          o.fillStyle === PALETTE.inkDeep &&
+          o.pathBounds !== undefined &&
+          Math.abs((o.pathBounds.minX + o.pathBounds.maxX) * 0.5 - 160) < 1,
+      );
+      const compactTicks = compactNoSubRec.ops.find(
+        (o) =>
+          o.op === 'stroke' &&
+          o.strokeStyle === theme.bannerDividerStroke &&
+          o.pathBounds !== undefined,
+      );
+      expect(compactOuterRim?.pathBounds).toBeDefined();
+      expect(compactBacking?.pathBounds).toBeDefined();
+      expect(compactTicks?.pathBounds).toBeDefined();
+      const compactCy =
+        (compactOuterRim!.pathBounds!.minY + compactOuterRim!.pathBounds!.maxY) * 0.5;
+      const compactScale =
+        (compactOuterRim!.pathBounds!.maxY - compactOuterRim!.pathBounds!.minY) / 58;
+      expect(
+        (compactBacking!.pathBounds!.minY - compactCy) / compactScale,
+        `F${floor} compact studless top-rail backing clears BANNER_INNER_HAIRLINE_BOSS`,
+      ).toBeGreaterThan(-29 + 4 + 0.55 + 1.0);
+      expect(
+        (compactTicks!.pathBounds!.minY - compactCy) / compactScale - compactTicks!.lineWidth * 0.5,
+        `F${floor} compact studless top-rail ticks clear BANNER_INNER_HAIRLINE_BOSS`,
+      ).toBeGreaterThan(-29 + 4 + 0.55 + 1.0);
+      expect(
+        (compactBacking!.pathBounds!.maxY - compactCy) / compactScale,
+        `F${floor} compact studless top-rail backing clears Boss title upper bound`,
+      ).toBeLessThan(-14.1 - 1.0);
+      expect(
+        (compactTicks!.pathBounds!.maxY - compactCy) / compactScale + compactTicks!.lineWidth * 0.5,
+        `F${floor} compact studless top-rail ticks clear Boss title upper bound`,
+      ).toBeLessThan(-14.1 - 1.0);
+
       const compactBounds = compactNoSubRec.getOverallBounds();
       expect(compactBounds.minX).toBeGreaterThanOrEqual(0);
       expect(compactBounds.maxX).toBeLessThanOrEqual(320);
@@ -1821,10 +1922,9 @@ describe('Stage 7 R14 — 1F–5F Boss Battle Entrance Floor-Crest Distinctness'
 
     const rec = createTestRecorder();
     const warmDir = new FreshDirector();
+    // prewarm() alone must warm BOTH halfH=42 (subtitled) and halfH=29 (subtitle-less) gradients
     warmDir.prewarm(rec.ctx, VIEWPORT.width, VIEWPORT.height);
-    warmDir.start(makeStartOptions({ isBoss: true, floor: 1, enemyName: '' }));
-    warmDir.update(1.1);
-    warmDir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec.getLinearGradientCalls()).toBe(2);
 
     const mapSetSpy = vi.spyOn(Map.prototype, 'set');
     const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
@@ -1835,25 +1935,28 @@ describe('Stage 7 R14 — 1F–5F Boss Battle Entrance Floor-Crest Distinctness'
       const dir = new FreshDirector();
       const floors: ReadonlyArray<BattleEntranceFloor | undefined> = [1, 2, 3, 4, 5, undefined];
       for (const floor of floors) {
-        dir.start(
-          makeStartOptions({
-            isBoss: true,
-            floor,
-            enemyName: `镇守-${floor ?? 'legacy'}`,
-            seed: 90000 + (floor ?? 0),
-          }),
-        );
-        for (let frame = 0; frame < 70 && dir.isActive(); frame += 1) {
-          dir.update(0.025);
-          const vpW = frame % 2 === 0 ? VIEWPORT.width : 360;
-          const vpH = frame % 2 === 0 ? VIEWPORT.height : 640;
-          dir.drawExploreAlert(rec.ctx, vpW * 0.5, vpH * 0.5, 48, vpW, vpH);
-          dir.drawOverlay(rec.ctx, vpW, vpH);
-          totalFrames += 1;
+        for (const enemyName of [`镇守-${floor ?? 'legacy'}`, '']) {
+          dir.start(
+            makeStartOptions({
+              isBoss: true,
+              floor,
+              enemyName,
+              seed: 90000 + (floor ?? 0) + (enemyName.length === 0 ? 100 : 0),
+            }),
+          );
+          for (let frame = 0; frame < 70 && dir.isActive(); frame += 1) {
+            dir.update(0.025);
+            const vpW = frame % 2 === 0 ? VIEWPORT.width : 360;
+            const vpH = frame % 2 === 0 ? VIEWPORT.height : 640;
+            dir.drawExploreAlert(rec.ctx, vpW * 0.5, vpH * 0.5, 48, vpW, vpH);
+            dir.drawOverlay(rec.ctx, vpW, vpH);
+            totalFrames += 1;
+          }
         }
       }
 
       expect(totalFrames).toBeGreaterThanOrEqual(300);
+      expect(rec.getLinearGradientCalls()).toBe(2);
       expect(mapSetSpy).not.toHaveBeenCalled();
       expect(mapDeleteSpy).not.toHaveBeenCalled();
       expect(toFixedSpy).not.toHaveBeenCalled();
@@ -1915,6 +2018,152 @@ describe('Stage 7 R14 — 1F–5F Boss Battle Entrance Floor-Crest Distinctness'
           expect(hostileRec.domainErrors).toEqual([]);
         }
       }
+    }
+  });
+});
+
+describe('Audit 1aa2dcae [F7] (P2) — Partial/Empty Canvas2D Stub & Extreme Dimension Boundary Guards', () => {
+  it('cleanly no-ops on {} and partial Canvas2D stubs omitting required draw primitives across prewarm(), drawExploreAlert(), and drawOverlay()', () => {
+    const requiredPrimitives = [
+      'save',
+      'restore',
+      'translate',
+      'scale',
+      'rotate',
+      'beginPath',
+      'closePath',
+      'moveTo',
+      'lineTo',
+      'fill',
+      'stroke',
+      'fillRect',
+      'fillText',
+      'strokeText',
+    ] as const;
+
+    const emptyStub = {} as unknown as CanvasRenderingContext2D;
+    const prewarmDir = new BattleEntranceDirector();
+    prewarmDir.start(makeStartOptions({ isBoss: true, floor: 4, enemyName: '镇碑兽尊' }));
+    expect(() => prewarmDir.prewarm(emptyStub, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+    expect(prewarmDir.isActive()).toBe(true);
+    expect(prewarmDir.getFloor()).toBe(4);
+
+    // Alert phase on {} stub
+    prewarmDir.update(0.1);
+    expect(prewarmDir.getSnapshot().phase).toBe('alert');
+    expect(() =>
+      prewarmDir.drawExploreAlert(emptyStub, 640, 360, 48, VIEWPORT.width, VIEWPORT.height),
+    ).not.toThrow();
+
+    // Wipe phase on {} stub
+    prewarmDir.update(0.45);
+    expect(prewarmDir.getSnapshot().phase).toBe('wipe');
+    expect(() =>
+      prewarmDir.drawOverlay(emptyStub, VIEWPORT.width, VIEWPORT.height),
+    ).not.toThrow();
+
+    // Arrive phase on {} stub
+    prewarmDir.update(0.55);
+    expect(prewarmDir.getSnapshot().phase).toBe('arrive');
+    expect(() =>
+      prewarmDir.drawOverlay(emptyStub, VIEWPORT.width, VIEWPORT.height),
+    ).not.toThrow();
+
+    // Omitting ANY single required primitive must cleanly no-op with 0 save() calls
+    for (const omitted of requiredPrimitives) {
+      let saveCalls = 0;
+      const partial: Record<string, unknown> = {
+        save: () => {
+          saveCalls += 1;
+        },
+        restore: () => {},
+        translate: () => {},
+        scale: () => {},
+        rotate: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        fill: () => {},
+        stroke: () => {},
+        fillRect: () => {},
+        fillText: () => {},
+        strokeText: () => {},
+      };
+      delete partial[omitted];
+      const stubCtx = partial as unknown as CanvasRenderingContext2D;
+
+      const d = new BattleEntranceDirector();
+      expect(() => d.prewarm(stubCtx, VIEWPORT.width, VIEWPORT.height), `prewarm omit ${omitted}`).not.toThrow();
+
+      d.start(makeStartOptions({ isBoss: true, floor: 3, enemyName: '镇守尊灵' }));
+      d.update(0.1);
+      expect(
+        () => d.drawExploreAlert(stubCtx, 640, 360, 48, VIEWPORT.width, VIEWPORT.height),
+        `alert omit ${omitted}`,
+      ).not.toThrow();
+
+      d.update(0.45);
+      expect(d.getSnapshot().phase).toBe('wipe');
+      expect(
+        () => d.drawOverlay(stubCtx, VIEWPORT.width, VIEWPORT.height),
+        `wipe omit ${omitted}`,
+      ).not.toThrow();
+
+      d.update(0.55);
+      expect(d.getSnapshot().phase).toBe('arrive');
+      expect(
+        () => d.drawOverlay(stubCtx, VIEWPORT.width, VIEWPORT.height),
+        `arrive omit ${omitted}`,
+      ).not.toThrow();
+
+      expect(saveCalls, `omit ${omitted} must never call ctx.save()`).toBe(0);
+    }
+  });
+
+  it('cleanly no-ops without non-finite draw args or throwing when width or height overflows width*1.25 / height*1.25 (e.g., Number.MAX_VALUE)', () => {
+    const extremeDims: ReadonlyArray<readonly [number, number]> = [
+      [Number.MAX_VALUE, 720],
+      [1280, Number.MAX_VALUE],
+      [Number.MAX_VALUE, Number.MAX_VALUE],
+      [Number.MAX_VALUE * 0.9, 720],
+    ];
+
+    for (const [w, h] of extremeDims) {
+      const rec = createTestRecorder();
+      const dir = new BattleEntranceDirector();
+
+      expect(() => dir.prewarm(rec.ctx, w, h), `prewarm(${w}, ${h})`).not.toThrow();
+
+      // Normal ink-wash wipe mid-sweep (wp ~ 0.31) & peak seam (wp = 0.5)
+      dir.start(makeStartOptions({ isBoss: false, floor: 4 }));
+      dir.update(0.08);
+      expect(dir.getSnapshot().phase).toBe('alert');
+      expect(() => dir.drawExploreAlert(rec.ctx, 640, 360, 48, w, h)).not.toThrow();
+
+      dir.update(0.23); // elapsed = 310ms -> wipe mid-sweep where span = width + maxTooth*2 + 8 would overflow
+      expect(dir.getSnapshot().phase).toBe('wipe');
+      expect(() => dir.drawOverlay(rec.ctx, w, h)).not.toThrow();
+
+      dir.update(0.07); // elapsed = 380ms -> wp = 0.5
+      expect(dir.getSnapshot().phase).toBe('wipe');
+      expect(() => dir.drawOverlay(rec.ctx, w, h)).not.toThrow();
+
+      dir.update(0.32); // elapsed = 700ms -> arrive
+      expect(dir.getSnapshot().phase).toBe('arrive');
+      expect(() => dir.drawOverlay(rec.ctx, w, h)).not.toThrow();
+
+      // Reduced wipe
+      const redDir = new BattleEntranceDirector();
+      redDir.start(makeStartOptions({ reducedMotion: true, floor: 2 }));
+      redDir.update(0.23);
+      expect(redDir.getSnapshot().phase).toBe('wipe');
+      expect(() => redDir.drawOverlay(rec.ctx, w, h)).not.toThrow();
+
+      expect(rec.nonFinite, `(${w}, ${h}): zero non-finite draw args`).toEqual([]);
+      expect(rec.domainErrors, `(${w}, ${h}): zero domain errors`).toEqual([]);
+      expect(rec.ops, `(${w}, ${h}): cleanly no-ops`).toHaveLength(0);
+      expect(rec.getSaveDepth(), `(${w}, ${h}): saveDepth === 0`).toBe(0);
     }
   });
 });
