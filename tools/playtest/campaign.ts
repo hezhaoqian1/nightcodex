@@ -46,7 +46,9 @@ import {
 import {
   captureTaggedScreenshot,
   configureMotionPreset,
+  dispatchDirectDomClick,
   playRunOnPage,
+  settlePreGameplayReady,
   validateBattleEntries,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
@@ -329,8 +331,8 @@ export function deriveExpectedEmbarkSeed(baseSeed: number, runsAttempted: number
 }
 
 /**
- * Mirrors `ExploreScene` post-F5 Base Camp reload (`src/scenes/ExploreScene.ts:8035-8045`) + Run 2
- * `launchHubRun` embark (`src/scenes/ExploreScene.ts:11495-11509`):
+ * Mirrors `ExploreScene` post-F5 Base Camp reload (`src/scenes/ExploreScene.ts` `create`) + Run 2
+ * `launchHubRun` embark (`src/scenes/ExploreScene.ts` `launchHubRun`):
  * `await page.reload()` constructs the post-reload `runState` strictly from `browserModes` with NO
  * `prevState`, so pre-F5 `shadowRun1` mode flags must NEVER be forwarded into Run 2 (otherwise
  * `?legacy=1` inherits all 11 mature flags from `shadowRun1` via empty `explicitOverrides`).
@@ -825,16 +827,92 @@ async function verifySettlementAndStorage(
   };
 }
 
-export async function clickSavePillAndBlur(
-  page: Pick<CdpPage, 'clickSelector' | 'evaluate'>,
-): Promise<boolean> {
-  const clicked = await page.clickSelector('.nc-save-pill');
-  if (clicked) {
-    await page.evaluate<void>(
-      '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
-    );
+export interface PostReloadManualSaveCheckResult {
+  readonly anchoredPostF5: boolean;
+  readonly clickedSavePill: boolean;
+  readonly postReloadSave: LoadResult<RunSavePayload>;
+  readonly reloadPausedMs: number;
+}
+
+/**
+ * Anchors `postReload` gameplay telemetry symmetrically (matching Run 1 & standard startup) BEFORE
+ * verifying `.nc-save-pill` manual save persistence so:
+ * 1. Extra 26-stage deferred GPU warmup rAFs never drain in unbudgeted `boot`,
+ * 2. Real user-facing `ExploreScene.flushSaveManually()` (clicked via zero-FSL `dispatchDirectDomClick`
+ *    + 1 unpaused paint rAF) stays budgeted under `gameplay`, and
+ * 3. ONLY pure harness `localStorage` readback polling runs inside `runWithPerfPaused` and is added
+ *    to `reloadPausedMs` (`R26 Audit #1 [P1]`).
+ */
+export async function runPostReloadManualSaveCheck(options: {
+  readonly page: Pick<CdpPage, 'evaluate' | 'waitAnimationFrame'>;
+  readonly reloadWallStart: number;
+  readonly preReloadSavedAt: number | null;
+  readonly now?: () => number;
+  readonly settlePreGameplay?: () => Promise<void>;
+  readonly anchorGameplay?: () => Promise<boolean>;
+  readonly waitTickGap?: () => Promise<void>;
+  readonly clickSavePillDirect?: () => Promise<boolean>;
+  readonly runStoragePollPaused?: (
+    fn: () => Promise<LoadResult<RunSavePayload>>,
+  ) => Promise<{ readonly result: LoadResult<RunSavePayload>; readonly pausedMs: number }>;
+  readonly pollStorageAfterClick?: () => Promise<LoadResult<RunSavePayload>>;
+  readonly readStorageOnce?: () => Promise<LoadResult<RunSavePayload>>;
+}): Promise<PostReloadManualSaveCheckResult> {
+  const now = options.now ?? (() => Date.now());
+  const settlePreGameplay =
+    options.settlePreGameplay ?? (() => settlePreGameplayReady(options.page));
+  const anchorGameplay =
+    options.anchorGameplay ?? (() => markGameplayReadyAndAnchor(options.page as CdpPage));
+  const waitTickGap = options.waitTickGap ?? (() => sleep(10));
+  const clickSavePillDirect =
+    options.clickSavePillDirect ?? (() => dispatchDirectDomClick(options.page, '.nc-save-pill'));
+  const readStorageOnce =
+    options.readStorageOnce ??
+    (async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(options.page as CdpPage))));
+  const pollStorageAfterClick =
+    options.pollStorageAfterClick ??
+    (() =>
+      pollUntil(
+        readStorageOnce,
+        (res) =>
+          res.status === 'ok' &&
+          options.preReloadSavedAt !== null &&
+          res.data.savedAt > options.preReloadSavedAt,
+        1500,
+        20,
+      ));
+  const runStoragePollPaused =
+    options.runStoragePollPaused ??
+    ((fn: () => Promise<LoadResult<RunSavePayload>>) =>
+      runWithPerfPaused(options.page as CdpPage, fn));
+
+  await settlePreGameplay();
+  const anchoredPostF5 = await anchorGameplay();
+  const reloadReadyPausedMs = Math.max(0, now() - options.reloadWallStart);
+
+  // Keep user-facing `ExploreScene.flushSaveManually()` + its paint rAF unpaused inside gameplay
+  // using zero-FSL direct DOM click (no `scrollIntoView` / `getBoundingClientRect`).
+  await waitTickGap();
+  const clickedSavePill = await clickSavePillDirect();
+  if (clickedSavePill) {
+    await options.page.waitAnimationFrame();
   }
-  return clicked;
+
+  // Pause perf recording strictly around harness-only `localStorage` readback polling.
+  // Skip the 1500ms poll when `preReloadSavedAt === null` since the `savedAt > preReloadSavedAt`
+  // predicate can never become true.
+  const { result: postReloadSave, pausedMs: storagePollPausedMs } = await runStoragePollPaused(
+    () =>
+      clickedSavePill && options.preReloadSavedAt !== null
+        ? pollStorageAfterClick()
+        : readStorageOnce(),
+  );
+  return {
+    anchoredPostF5,
+    clickedSavePill,
+    postReloadSave,
+    reloadPausedMs: reloadReadyPausedMs + Math.max(0, storagePollPausedMs),
+  };
 }
 
 /**
@@ -990,7 +1068,7 @@ export async function runBaseCampCampaign(
     await page.navigate(bootUrl);
     await waitForAppReady(page);
     const motion1 = await configureMotionPreset(page, options.preset);
-    await sleep(60);
+    await settlePreGameplayReady(page);
     const anchoredRun1 = await markGameplayReadyAndAnchor(page);
     if (!anchoredRun1) {
       failureReasons.push(`[${label}-run1] markGameplayReadyAndAnchor timed out before Run 1 start`);
@@ -1726,36 +1804,25 @@ export async function runBaseCampCampaign(
           domSyncedAfterReload = syncRes.errors.length === 0;
           reloadErrors.push(...syncRes.errors);
 
-          // Anchor gameplay perf recording BEFORE live post-F5 manual save interaction so
-          // ExploreScene.manualSave() serialization + localStorage write + HUD redraw are budgeted
-          // under gameplay (never leaked into unbudgeted `boot`).
-          const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
-          exactReloadPausedMs = Math.max(0, Date.now() - reloadWallStart);
-          if (!anchoredPostF5) {
+          // Symmetrically anchor post-F5 gameplay perf recording FIRST (matching Run 1 & standard
+          // startup), then verify `.nc-save-pill` manual save via zero-FSL direct DOM click inside
+          // budgeted gameplay while pausing perf strictly for harness `localStorage` readback polling
+          // (`R26 Audit #1 [P1]`).
+          const postReloadManualCheck = await runPostReloadManualSaveCheck({
+            page,
+            reloadWallStart,
+            preReloadSavedAt,
+          });
+          exactReloadPausedMs = postReloadManualCheck.reloadPausedMs;
+          if (!postReloadManualCheck.anchoredPostF5) {
             reloadErrors.push(
-              `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 manual save`,
+              `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 resume`,
             );
           }
-
-          // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
-          // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
-          await sleep(10);
-          const clickedSavePill = await clickSavePillAndBlur(page);
-          const postReloadSave = clickedSavePill
-            ? await pollUntil(
-                async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
-                (res) =>
-                  res.status === 'ok' &&
-                  preReloadSavedAt !== null &&
-                  res.data.savedAt > preReloadSavedAt,
-                1500,
-                20,
-              )
-            : loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page)));
           const postReloadCheck = validatePostReloadRunSave({
             preReloadSavedAt,
-            clickedSavePill,
-            postReloadSave,
+            clickedSavePill: postReloadManualCheck.clickedSavePill,
+            postReloadSave: postReloadManualCheck.postReloadSave,
             expectedBaseline: expectedPreRunBaseline,
             context: `${label}-run2/midRunF5/${trigger}`,
           });

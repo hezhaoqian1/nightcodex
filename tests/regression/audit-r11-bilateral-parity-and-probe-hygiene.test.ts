@@ -67,6 +67,7 @@ import {
   isLowHzFramePacing,
   isLowHzMedianMs,
   resolveEffectiveMeasuredHz,
+  type BrowserErrorEvent,
   type CdpPage,
 } from '../../tools/playtest/cdp';
 import {
@@ -89,18 +90,24 @@ import {
 } from '../../tools/playtest/probe';
 import {
   computeBaseCampRevealTimeoutMs,
+  configureMotionPreset,
+  dispatchDirectDomClick,
   extractEnemySpeciesIds,
+  hasConcurrentNonRewardExploreOffer,
   playRunOnPage,
+  resolveConcurrentShrineClickSelector,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
+  settlePreGameplayReady,
+  toReloadSegmentMetrics,
   validateBattleEntries,
   validateCrossRunHzComparability,
   validateRunPerfBudget,
   waitForBaseCampOpen,
 } from '../../tools/playtest/playthrough';
 import {
-  clickSavePillAndBlur,
   resolveCampaignMeasuredHz,
+  runPostReloadManualSaveCheck,
   runWithPerfPaused,
   settleRun2EmbarkAndVerify,
 } from '../../tools/playtest/campaign';
@@ -117,6 +124,7 @@ import {
   hasConstituentLowHz,
   parseCliArgs,
   validateCampaignCrossMotionBattleEntries,
+  validateWalkBurstPerf,
 } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
@@ -192,6 +200,7 @@ interface ControlledProbeEnv {
   readonly advanceNow: (ms: number) => void;
   readonly getNow: () => number;
   readonly getTelemetry: () => {
+    readonly errors: readonly BrowserErrorEvent[];
     readonly framePacing: FramePacingSummary;
     readonly longTasks: LongTaskSummary;
     readonly resumeTimeoutCount?: number;
@@ -208,6 +217,7 @@ function installControlledProbeEnv(options?: {
   readonly querySelector?: (selector: string) => unknown;
   readonly querySelectorAll?: (selector: string) => unknown[];
   readonly getComputedStyle?: (el: unknown) => unknown;
+  readonly performanceObserverMode?: 'normal' | 'throws' | 'missing';
 }): ControlledProbeEnv {
   const g = globalThis as Record<string, unknown>;
   const prevWin = g.window;
@@ -229,11 +239,17 @@ function installControlledProbeEnv(options?: {
       this.cb = cb;
     }
     observe(opts: { type?: string; entryTypes?: readonly string[] }): void {
+      if (options?.performanceObserverMode === 'throws') {
+        throw new Error('simulated PerformanceObserver longtask failure');
+      }
       if (opts.type === 'longtask' || opts.entryTypes?.includes('longtask')) {
         ltCallback = this.cb;
       }
     }
   }
+
+  const perfObserverCtor =
+    options?.performanceObserverMode === 'missing' ? undefined : FakePerformanceObserver;
 
   const fakeDoc = {
     querySelector: options?.querySelector ?? (() => null),
@@ -248,7 +264,7 @@ function installControlledProbeEnv(options?: {
     document: fakeDoc,
     performance: fakePerf,
     requestAnimationFrame: fakeRaf,
-    PerformanceObserver: FakePerformanceObserver,
+    ...(perfObserverCtor !== undefined ? { PerformanceObserver: perfObserverCtor } : {}),
     addEventListener: (type: string, cb: (ev: unknown) => void, opts?: unknown) => {
       listenerRegistrations.push({ type, options: opts });
       if (type === 'keydown') {
@@ -263,7 +279,11 @@ function installControlledProbeEnv(options?: {
   g.document = fakeDoc;
   g.performance = fakePerf;
   g.requestAnimationFrame = fakeRaf;
-  g.PerformanceObserver = FakePerformanceObserver;
+  if (perfObserverCtor !== undefined) {
+    g.PerformanceObserver = perfObserverCtor;
+  } else {
+    delete g.PerformanceObserver;
+  }
 
   new Function(PASSIVE_PROBE_SCRIPT)();
 
@@ -277,6 +297,7 @@ function installControlledProbeEnv(options?: {
 
   const probe = fakeWin.__ncPlaytestProbe as {
     readonly getTelemetry: () => {
+      readonly errors: readonly BrowserErrorEvent[];
       readonly framePacing: FramePacingSummary;
       readonly longTasks: LongTaskSummary;
     };
@@ -2406,7 +2427,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(plan.simInput).toBeDefined();
     }
 
-    // [R76-2] consistency: bossState={ bossUid: null } MUST match bossState=null on isEffBossTarget (+400 boss kill)
+    // [R76-2] + [r100-4] strict bossUid parity (combat.ts:5321-5334 & liveAdapter.ts:13981-13984):
+    // - bossState=null falls back to firstValidEnemy (`oneHpBoss`) -> +400 boss kill (`cast_echo_wave_via_KeyK`).
+    // - bossState={ bossUid: oneHpBoss.uid } explicitly matches `oneHpBoss` -> identical +400 boss kill.
+    // - bossState={ bossUid: null } fails closed (NO firstValidEnemy fallback) -> does NOT misclassify as Boss!
     const killBossAlly = mkUnit('r16_ka0', 'echo_eave', 'front', {
       hp: 78,
       maxHp: 78,
@@ -2439,12 +2463,25 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       },
     });
     const planNullBossState = decideBattleAction(mkBossKillCheck(null), new BattleUiMirror());
+    expect(planNullBossState.reason).toBe('cast_echo_wave_via_KeyK');
+    const planExplicitBossUid = decideBattleAction(
+      mkBossKillCheck({
+        archetypeId: 'f3_kiln',
+        bossUid: oneHpBoss.uid,
+        phase: 2,
+        maxPhases: 2,
+        charge: null,
+      }),
+      new BattleUiMirror(),
+    );
+    expect(planExplicitBossUid.simInput).toEqual(planNullBossState.simInput);
+    expect(planExplicitBossUid.reason).toBe('cast_echo_wave_via_KeyK');
     const planNullBossUid = decideBattleAction(
       mkBossKillCheck({ archetypeId: 'f3_kiln', bossUid: null, phase: 2, maxPhases: 2, charge: null }),
       new BattleUiMirror(),
     );
-    expect(planNullBossUid.simInput).toEqual(planNullBossState.simInput);
-    expect(planNullBossUid.reason).toBe('cast_echo_wave_via_KeyK');
+    expect(planNullBossUid.reason).not.toBe('cast_echo_wave_via_KeyK');
+    expect(planNullBossUid.simInput.type).toBe('use_skill');
 
     // [R76-3] pactFactors=null and pactFactors.bondCondition=undefined (unbound add path in isEnemyPactConditionAchievable)
     const pactedFront = mkUnit('r16_pf0', 'echo_eave', 'front', { hp: 100, maxHp: 180 });
@@ -3743,48 +3780,83 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     );
     expect(unmeasuredErrs.some((e) => e.includes('unmeasured 0Hz frame pacing'))).toBe(true);
 
-    // (4) Behavioral verification of `clickSavePillAndBlur`: blurs active element ONLY when `.nc-save-pill` click succeeds.
-    const clickedSelectors: string[] = [];
+    // (4) Behavioral verification of zero-FSL `dispatchDirectDomClick` (replaces removed `clickSavePillAndBlur`):
+    // verifies hidden/disabled guards, `.click()`, activeElement `.blur()`, and ZERO layout reads.
     const evalExprs: string[] = [];
-    const clickedRes = await clickSavePillAndBlur({
-      clickSelector: async (sel: string) => {
-        clickedSelectors.push(sel);
-        return true;
+    const clickedRes = await dispatchDirectDomClick(
+      {
+        evaluate: async <T>(expr: string): Promise<T> => {
+          evalExprs.push(expr);
+          return true as T;
+        },
       },
-      evaluate: async <T>(expr: string): Promise<T> => {
-        evalExprs.push(expr);
-        return undefined as T;
-      },
-    });
+      '.nc-save-pill',
+    );
     expect(clickedRes).toBe(true);
-    expect(clickedSelectors).toEqual(['.nc-save-pill']);
     expect(evalExprs.length).toBe(1);
-    expect(evalExprs[0]).toContain('document.activeElement.blur()');
-    // Execute the exact evaluated blur expression against a mock HTMLElement to verify runtime behavior.
+    const expr = evalExprs[0]!;
+    expect(expr).toContain('el.click()');
+    expect(expr).toContain('document.activeElement.blur()');
+    expect(expr).not.toContain('scrollIntoView');
+    expect(expr).not.toContain('getBoundingClientRect');
+
+    let clickCount = 0;
     let blurCount = 0;
     class MockHtmlElement {
+      public hidden = false;
+      public disabled = false;
+      private readonly insideHidden: boolean;
+      constructor(opts?: { hidden?: boolean; disabled?: boolean; insideHidden?: boolean }) {
+        this.hidden = opts?.hidden ?? false;
+        this.disabled = opts?.disabled ?? false;
+        this.insideHidden = opts?.insideHidden ?? false;
+      }
+      closest(sel: string): MockHtmlElement | null {
+        return sel === '[hidden]' && this.insideHidden ? this : null;
+      }
+      click(): void {
+        clickCount += 1;
+      }
       blur(): void {
         blurCount += 1;
       }
     }
-    const runBlurExpr = new Function('document', 'HTMLElement', `return ${evalExprs[0]!};`) as (
-      doc: { activeElement: unknown },
+    const runDirectClickExpr = new Function('document', 'HTMLElement', `return ${expr};`) as (
+      doc: { querySelector: (s: string) => unknown; activeElement: unknown },
       ctor: typeof MockHtmlElement,
-    ) => void;
-    runBlurExpr({ activeElement: new MockHtmlElement() }, MockHtmlElement);
-    runBlurExpr({ activeElement: null }, MockHtmlElement);
+    ) => boolean;
+    const enabledEl = new MockHtmlElement();
+    expect(
+      runDirectClickExpr(
+        { querySelector: () => enabledEl, activeElement: enabledEl },
+        MockHtmlElement,
+      ),
+    ).toBe(true);
+    expect(clickCount).toBe(1);
     expect(blurCount).toBe(1);
-
-    let missedEvalCalls = 0;
-    const missedRes = await clickSavePillAndBlur({
-      clickSelector: async () => false,
-      evaluate: async <T>(): Promise<T> => {
-        missedEvalCalls += 1;
-        return undefined as T;
-      },
-    });
-    expect(missedRes).toBe(false);
-    expect(missedEvalCalls).toBe(0);
+    expect(
+      runDirectClickExpr(
+        { querySelector: () => new MockHtmlElement({ hidden: true }), activeElement: null },
+        MockHtmlElement,
+      ),
+    ).toBe(false);
+    expect(
+      runDirectClickExpr(
+        { querySelector: () => new MockHtmlElement({ insideHidden: true }), activeElement: null },
+        MockHtmlElement,
+      ),
+    ).toBe(false);
+    expect(
+      runDirectClickExpr(
+        { querySelector: () => new MockHtmlElement({ disabled: true }), activeElement: null },
+        MockHtmlElement,
+      ),
+    ).toBe(false);
+    expect(
+      runDirectClickExpr({ querySelector: () => null, activeElement: null }, MockHtmlElement),
+    ).toBe(false);
+    expect(clickCount).toBe(1);
+    expect(blurCount).toBe(1);
   });
 
   it('17. R17-B: docs/PLAYTEST.md CLI commands all parse via parseCliArgs (with portable paths) and screenshots match disk 1:1 with valid PNG headers', () => {
@@ -3800,7 +3872,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const cmdMatches = Array.from(normalizedDoc.matchAll(/tools\/playtest\/run\.ts([^\n`]*)/g));
     expect(cmdMatches.length).toBeGreaterThanOrEqual(8);
     expect(diskPngs.length).toBeGreaterThanOrEqual(20);
-    expect(auditPlaytestDocSyntax(docText, diskPngs)).toEqual([]);
+    expect(auditPlaytestDocSyntax(docText, diskPngs, { repoRoot: REPO_ROOT })).toEqual([]);
 
     // (2) Every disk screenshot has non-trivial size (>2KB) and a valid 8-byte PNG signature.
     const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -6439,5 +6511,670 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         (e) => e.startsWith('motion=both (run2):') && e.includes('ui-reduced'),
       ),
     ).toBe(true);
+  });
+
+  it('R23-AuditFix (#23): occlusion-safe concurrent shrine direct DOM click, endBattleEntry & pausePerfRecording live-drain parity, and symmetrical settlePreGameplayReady/configureMotionPreset', async () => {
+    // (1) R23 #1 + R24 #1/#2/#3 [P0/P1]: hasConcurrentNonRewardExploreOffer requires vaultMode/sanctuaryMode === true,
+    // resolveConcurrentShrineClickSelector targets sim-drainable vault/sanctuary pairs ONLY (excluding deadlocked
+    // altar/eliteTrial), and dispatchDirectDomClick invokes el.click() directly with ZERO layout reads!
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: true,
+        sanctuaryMode: true,
+        pendingVaultId: null,
+        pendingSanctuaryId: '   ',
+      }),
+    ).toBe(false);
+    // Mode flag must be strictly true (matches strategy.ts)
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: false,
+        sanctuaryMode: false,
+        pendingVaultId: 'vault_1',
+        pendingSanctuaryId: 'sanctuary_1',
+      }),
+    ).toBe(false);
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: true,
+        sanctuaryMode: false,
+        pendingVaultId: 'vault_1',
+        pendingSanctuaryId: null,
+      }),
+    ).toBe(true);
+    expect(
+      hasConcurrentNonRewardExploreOffer({
+        vaultMode: false,
+        sanctuaryMode: true,
+        pendingVaultId: null,
+        pendingSanctuaryId: 'sanctuary_1',
+      }),
+    ).toBe(true);
+
+    // Single-modal shrine keeps keyboard dispatch (returns null)
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    // Non-reward input returns null even when concurrent modals are open
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_vault', choice: 'leave' },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    // Sim-deadlocked altar/eliteTrial pairs MUST return null (src/sim/index.ts:7361-7366)
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 0 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: false,
+          altarOpen: true,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: true,
+        },
+      ),
+    ).toBeNull();
+    // Sim-drainable concurrent shrine + vault/sanctuary returns exact card/skip click selector
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 2 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBe('.nc-shrine-backdrop .nc-shrine-card[data-option-index="2"]');
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: true,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBe('.nc-shrine-backdrop .nc-shrine-skip-btn');
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 1.5 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: true,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    // R24 P2 #1 (ac2522de): 3-way concurrent modal with altar/eliteTrial MUST return null,
+    // and negative non-(-1) / non-integer optionIndex (-1.5, -2) MUST return null!
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 0 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: true,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: true,
+          altarOpen: false,
+          eliteTrialOpen: true,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1.5 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -2 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+
+    // Direct DOM click executes el.click() + blurs activeElement WITHOUT calling getBoundingClientRect/scrollIntoView,
+    // bypassing z-index: 56 > 55 occlusion, and rejects disabled or [hidden]-ancestor buttons!
+    {
+      class StubHtmlEl {
+        public hidden = false;
+        public disabled = false;
+        public hiddenAncestor = false;
+        public clickedCount = 0;
+        public blurredCount = 0;
+        public layoutReads = 0;
+        public closest(sel: string): StubHtmlEl | null {
+          return sel === '[hidden]' && this.hiddenAncestor ? this : null;
+        }
+        public click(): void {
+          this.clickedCount += 1;
+        }
+        public blur(): void {
+          this.blurredCount += 1;
+        }
+        public getBoundingClientRect(): never {
+          this.layoutReads += 1;
+          throw new Error('getBoundingClientRect must NOT be called by dispatchDirectDomClick');
+        }
+        public scrollIntoView(): never {
+          this.layoutReads += 1;
+          throw new Error('scrollIntoView must NOT be called by dispatchDirectDomClick');
+        }
+      }
+      const visibleBtn = new StubHtmlEl();
+      const disabledBtn = new StubHtmlEl();
+      disabledBtn.disabled = true;
+      const hiddenBtn = new StubHtmlEl();
+      hiddenBtn.hiddenAncestor = true;
+      const g = globalThis as Record<string, unknown>;
+      const prevDoc = g.document;
+      const prevHtmlEl = g.HTMLElement;
+      g.HTMLElement = StubHtmlEl;
+      g.document = {
+        activeElement: visibleBtn,
+        querySelector: (sel: string) => {
+          if (sel === '.nc-shrine-backdrop .nc-shrine-card[data-option-index="0"]') return visibleBtn;
+          if (sel === '.disabled-btn') return disabledBtn;
+          if (sel === '.hidden-btn') return hiddenBtn;
+          return null;
+        },
+      };
+      try {
+        const evalPage: Pick<CdpPage, 'evaluate'> = {
+          evaluate: async <T>(expr: string): Promise<T> => new Function(`return (${expr});`)() as T,
+        };
+        await expect(
+          dispatchDirectDomClick(
+            evalPage,
+            '.nc-shrine-backdrop .nc-shrine-card[data-option-index="0"]',
+          ),
+        ).resolves.toBe(true);
+        expect(visibleBtn.clickedCount).toBe(1);
+        expect(visibleBtn.blurredCount).toBe(1);
+        expect(visibleBtn.layoutReads).toBe(0);
+        await expect(dispatchDirectDomClick(evalPage, '.disabled-btn')).resolves.toBe(false);
+        expect(disabledBtn.clickedCount).toBe(0);
+        await expect(dispatchDirectDomClick(evalPage, '.hidden-btn')).resolves.toBe(false);
+        expect(hiddenBtn.clickedCount).toBe(0);
+        await expect(dispatchDirectDomClick(evalPage, '.missing-btn')).resolves.toBe(false);
+      } finally {
+        if (prevDoc === undefined) delete g.document;
+        else g.document = prevDoc;
+        if (prevHtmlEl === undefined) delete g.HTMLElement;
+        else g.HTMLElement = prevHtmlEl;
+      }
+    }
+
+    // (2) R23 #2 [P1] + R22 RedTeam P2 #1: endBattleEntry() MUST agree with summarizeLongTasks()
+    // inside active pre-onRaf live drain gap AND exclude strictly pre-ready boot LongTasks touching windowStartTs!
+    probeEnv = installControlledProbeEnv();
+    probeEnv.advanceNow(1000); // now = 2000
+    await markGameplayReady(probeEnv.page); // gameplayReadyTs = 2000
+    probeEnv.tickRaf(0); // prevRafTs = 2000
+    // Strictly pre-ready boot LongTask [1950, 2000] touching gameplayReadyTs === windowStartTs === 2000
+    probeEnv.emitLongTask(1950, 50, 'self');
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.beginBattleEntry()'); // startTs = 2000
+    await pausePerfRecording(probeEnv.page); // pauseStart = 2000
+    probeEnv.advanceNow(20); // now = 2020
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()'); // resumeTs = 2020 (before onRaf!)
+    probeEnv.advanceNow(16); // now = 2036 (within 24ms live drain cap)
+    // Pause-dominated LongTask [2000, 2050]: 20ms pause + 16ms live drain = 36ms/50ms (72% > 50%) -> excluded!
+    probeEnv.emitLongTask(2000, 50, 'self');
+    const preDrainEntry = await probeEnv.page.evaluate<{
+      readonly longTasksCount: number;
+      readonly longTasksMaxMs: number;
+    }>('window.__ncPlaytestProbe.endBattleEntry()');
+    const preDrainTel = probeEnv.getTelemetry();
+    expect(preDrainTel.longTasks.bootCount).toBe(1);
+    expect(preDrainTel.longTasks.gameplayCount).toBe(0);
+    expect(preDrainEntry.longTasksCount).toBe(0);
+    expect(preDrainEntry.longTasksMaxMs).toBe(0);
+
+    // (4) R24 #7 [P2]: back-to-back pausePerfRecording() inside pre-onRaf drain gap closes prior window
+    // using live drain cap [2000, 2036] so PerformanceObserver & summarizeLongTasks stay 100% consistent
+    // (0 unattributed gameplay LongTasks!), while genuine unpaused live battle-entry LongTasks still record!
+    await pausePerfRecording(probeEnv.page); // flushes [2000, 2036] and opens pause #2 at 2036
+    probeEnv.advanceNow(10); // now = 2046
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    probeEnv.tickRaf(0); // finalizes pause #2 at 2046
+    expect(probeEnv.getTelemetry().longTasks.gameplayCount).toBe(0);
+
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.beginBattleEntry()'); // startTs = 2046
+    probeEnv.advanceNow(4); // now = 2050
+    probeEnv.emitLongTask(2050, 55, 'self'); // [2050, 2105] inside [2046, 2110]
+    probeEnv.advanceNow(60); // now = 2110
+    const liveEntry = await probeEnv.page.evaluate<{
+      readonly longTasksCount: number;
+      readonly longTasksMaxMs: number;
+    }>('window.__ncPlaytestProbe.endBattleEntry()');
+    expect(liveEntry.longTasksCount).toBe(1);
+    expect(liveEntry.longTasksMaxMs).toBe(55);
+    probeEnv.restore();
+    probeEnv = null;
+
+    // (3) R23 #3 [P1] + R23 RedTeam P2-2: settlePreGameplayReady runs 1 rAF + settleMs symmetrically,
+    // and configureMotionPreset runs 1 symmetrical rAF even when ui-reduced is already active!
+    vi.useFakeTimers();
+    try {
+      const seq: string[] = [];
+      const mockPage = {
+        waitAnimationFrame: async (): Promise<void> => {
+          seq.push('raf');
+        },
+      };
+      const p = settlePreGameplayReady(mockPage, 60);
+      await vi.advanceTimersByTimeAsync(59);
+      expect(seq).toEqual(['raf']);
+      let resolved = false;
+      void p.then(() => {
+        resolved = true;
+      });
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await p;
+      expect(resolved).toBe(true);
+
+      seq.length = 0;
+      await settlePreGameplayReady(mockPage, 0);
+      expect(seq).toEqual(['raf']);
+
+      // configureMotionPreset symmetry when ui-reduced is already persisted in localStorage
+      let alreadyReducedRafs = 0;
+      const alreadyReducedPage = {
+        waitAnimationFrame: async (): Promise<void> => {
+          alreadyReducedRafs += 1;
+        },
+        clickSelector: async (): Promise<boolean> => {
+          throw new Error('clickSelector must not run when ui-reduced is already active');
+        },
+        evaluate: async <T>(): Promise<T> =>
+          ({
+            motionBtnText: '动画：精简',
+            motionBtnTitle: '减少动画已开启',
+            motionAttr: 'reduced',
+            osReducedMedia: false,
+          }) as T,
+      } as unknown as CdpPage;
+      const alreadyReducedVer = await configureMotionPreset(alreadyReducedPage, 'ui-reduced');
+      expect(alreadyReducedVer.passed).toBe(true);
+      expect(alreadyReducedRafs).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('24. R26 Audit #1/#2/#3/#6: symmetrical postReload save check, fail-closed LongTask observability & repo-relative src citation audit', async () => {
+    // (1) PASSIVE_PROBE_SCRIPT MUST record an explicit probe-error when PerformanceObserver throws or is missing.
+    probeEnv = installControlledProbeEnv({ performanceObserverMode: 'throws' });
+    const throwingTel = probeEnv.getTelemetry();
+    expect(throwingTel.longTasks.supported).toBe(false);
+    expect(
+      throwingTel.errors.some(
+        (e) => e.source === 'probe-error' && e.message.includes('longtask'),
+      ),
+    ).toBe(true);
+    probeEnv.restore();
+    probeEnv = null;
+
+    probeEnv = installControlledProbeEnv({ performanceObserverMode: 'missing' });
+    const missingTel = probeEnv.getTelemetry();
+    expect(missingTel.longTasks.supported).toBe(false);
+    expect(
+      missingTel.errors.some(
+        (e) => e.source === 'probe-error' && e.message.includes('PerformanceObserver'),
+      ),
+    ).toBe(true);
+    probeEnv.restore();
+    probeEnv = null;
+
+    // (2) aggregateProbeTelemetry MUST combine longTasks.supported via logical AND (not OR) across reload segments.
+    const makeSeg = (supported: boolean): ProbeTelemetrySegment => ({
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 60,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        bootFrames: 5,
+        bootMaxFrameMs: 16.8,
+      },
+      longTasks: {
+        supported,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
+      battleEntries: [],
+      rawFrames: {
+        gameplayFrameDeltas: Array.from({ length: 60 }, () => 16.7),
+        bootFrameDeltas: [16.7],
+      },
+    });
+    const segSupported = makeSeg(true);
+    const segUnsupported = makeSeg(false);
+    const mixedAgg = aggregateProbeTelemetry([segSupported, segUnsupported]);
+    expect(mixedAgg.longTasks.supported).toBe(false);
+    expect(aggregateProbeTelemetry([segSupported, segSupported]).longTasks.supported).toBe(true);
+    // 0-segment and 1-segment unsupported fail closed (R25 RedTeam P2-2)
+    expect(aggregateProbeTelemetry([]).longTasks.supported).toBe(false);
+    expect(aggregateProbeTelemetry([segUnsupported]).longTasks.supported).toBe(false);
+    expect(aggregateProbeTelemetry([segSupported]).longTasks.supported).toBe(true);
+
+    // (3) toReloadSegmentMetrics + validateRunPerfBudget + validateWalkBurstPerf MUST fail closed when unsupported/omitted.
+    const preSegMetrics = toReloadSegmentMetrics(segSupported);
+    const postSegMetrics = toReloadSegmentMetrics(segUnsupported);
+    expect(preSegMetrics.longTasksSupported).toBe(true);
+    expect(postSegMetrics.longTasksSupported).toBe(false);
+
+    const runUnsupportedErrs = validateRunPerfBudget(
+      {
+        runLabel: 'r26-unmonitored-run',
+        framePacing: segSupported.framePacing,
+        longTasks: segUnsupported.longTasks,
+      },
+      { preReload: preSegMetrics, postReload: postSegMetrics },
+    );
+    expect(
+      runUnsupportedErrs.some((e) => e.includes('LongTask observer unsupported')),
+    ).toBe(true);
+    expect(
+      runUnsupportedErrs.some((e) => e.includes('postReload') && e.includes('LongTask observer unsupported')),
+    ).toBe(true);
+
+    const wbOmittedErrs = validateWalkBurstPerf({
+      label: 'walk-omitted-lt',
+      framePacing: segSupported.framePacing,
+    });
+    expect(wbOmittedErrs.some((e) => e.includes('LongTask observer unsupported'))).toBe(true);
+
+    const wbUnsupportedErrs = validateWalkBurstPerf({
+      label: 'walk-unsupported-lt',
+      framePacing: segSupported.framePacing,
+      longTasks: segUnsupported.longTasks,
+    });
+    expect(wbUnsupportedErrs.some((e) => e.includes('LongTask observer unsupported'))).toBe(true);
+
+    const wbCleanErrs = validateWalkBurstPerf({
+      label: 'walk-supported-lt',
+      framePacing: segSupported.framePacing,
+      longTasks: segSupported.longTasks,
+    });
+    expect(wbCleanErrs).toEqual([]);
+
+    // (4) R26 #1 [P1]: runPostReloadManualSaveCheck MUST anchor postReload gameplay symmetrically
+    // BEFORE zero-FSL `.nc-save-pill` direct click + 1 unpaused paint rAF, and pause perf STRICTLY
+    // around harness `localStorage` readback polling (excluding the unpaused save-flush slice from reloadPausedMs).
+    const order: string[] = [];
+    let fakeClock = 1000;
+    const postReloadRes = await runPostReloadManualSaveCheck({
+      page: {
+        evaluate: async <T>(): Promise<T> => {
+          throw new Error('unexpected raw evaluate');
+        },
+        waitAnimationFrame: async (): Promise<void> => {
+          order.push('postClickPaintRaf(unpaused)');
+          fakeClock += 17;
+        },
+      },
+      reloadWallStart: 1000,
+      preReloadSavedAt: 500,
+      now: () => fakeClock,
+      settlePreGameplay: async () => {
+        order.push('settlePreGameplay');
+        fakeClock += 77;
+      },
+      anchorGameplay: async () => {
+        order.push('markGameplayReadyAndAnchor');
+        fakeClock += 3;
+        return true;
+      },
+      waitTickGap: async () => {
+        order.push('sleep(unpaused)');
+        fakeClock += 10;
+      },
+      clickSavePillDirect: async () => {
+        order.push('dispatchDirectDomClick(.nc-save-pill,unpaused)');
+        fakeClock += 5;
+        return true;
+      },
+      runStoragePollPaused: async (fn) => {
+        order.push('pausePerfRecording(storagePoll)');
+        const result = await fn();
+        fakeClock += 22;
+        order.push('resumePerfRecording(storagePoll)');
+        return { result, pausedMs: 22 };
+      },
+      pollStorageAfterClick: async () => {
+        order.push('pollLocalStorage');
+        return { status: 'empty' };
+      },
+    });
+    expect(order).toEqual([
+      'settlePreGameplay',
+      'markGameplayReadyAndAnchor',
+      'sleep(unpaused)',
+      'dispatchDirectDomClick(.nc-save-pill,unpaused)',
+      'postClickPaintRaf(unpaused)',
+      'pausePerfRecording(storagePoll)',
+      'pollLocalStorage',
+      'resumePerfRecording(storagePoll)',
+    ]);
+    expect(postReloadRes.anchoredPostF5).toBe(true);
+    expect(postReloadRes.clickedSavePill).toBe(true);
+    // 80ms reloadReadyPausedMs + 22ms storagePollPausedMs = 102ms (excludes 10+5+17=32ms unpaused gameplay!)
+    expect(postReloadRes.reloadPausedMs).toBe(102);
+
+    // R25 RedTeam P2-2 edge cases:
+    // (4b) clickedSavePill === false skips post-click paint rAF and calls readStorageOnce (never pollStorageAfterClick)
+    const missOrder: string[] = [];
+    const missRes = await runPostReloadManualSaveCheck({
+      page: {
+        evaluate: async <T>(): Promise<T> => {
+          throw new Error('unexpected raw evaluate');
+        },
+        waitAnimationFrame: async (): Promise<void> => {
+          missOrder.push('unexpected_raf');
+        },
+      },
+      reloadWallStart: 2000,
+      preReloadSavedAt: 500,
+      now: () => 2040,
+      settlePreGameplay: async () => {
+        missOrder.push('settle');
+      },
+      anchorGameplay: async () => {
+        missOrder.push('anchor_false');
+        return false;
+      },
+      waitTickGap: async () => {
+        missOrder.push('sleep');
+      },
+      clickSavePillDirect: async () => {
+        missOrder.push('click_miss');
+        return false;
+      },
+      runStoragePollPaused: async (fn) => {
+        missOrder.push('paused_start');
+        const result = await fn();
+        missOrder.push('paused_end');
+        return { result, pausedMs: 11 };
+      },
+      pollStorageAfterClick: async () => {
+        missOrder.push('unexpected_poll');
+        return { status: 'empty' };
+      },
+      readStorageOnce: async () => {
+        missOrder.push('read_once');
+        return { status: 'empty' };
+      },
+    });
+    expect(missOrder).toEqual(['settle', 'anchor_false', 'sleep', 'click_miss', 'paused_start', 'read_once', 'paused_end']);
+    expect(missRes.anchoredPostF5).toBe(false);
+    expect(missRes.clickedSavePill).toBe(false);
+    expect(missRes.reloadPausedMs).toBe(51);
+
+    // (4c) clickedSavePill === true with preReloadSavedAt === null skips impossible 1500ms poll and calls readStorageOnce
+    const nullSavedAtOrder: string[] = [];
+    await runPostReloadManualSaveCheck({
+      page: {
+        evaluate: async <T>(): Promise<T> => {
+          throw new Error('unexpected raw evaluate');
+        },
+        waitAnimationFrame: async (): Promise<void> => {
+          nullSavedAtOrder.push('raf');
+        },
+      },
+      reloadWallStart: 3000,
+      preReloadSavedAt: null,
+      now: () => 3010,
+      settlePreGameplay: async () => {},
+      anchorGameplay: async () => true,
+      waitTickGap: async () => {},
+      clickSavePillDirect: async () => true,
+      runStoragePollPaused: async (fn) => ({ result: await fn(), pausedMs: 5 }),
+      pollStorageAfterClick: async () => {
+        nullSavedAtOrder.push('unexpected_poll');
+        return { status: 'empty' };
+      },
+      readStorageOnce: async () => {
+        nullSavedAtOrder.push('read_once');
+        return { status: 'empty' };
+      },
+    });
+    expect(nullSavedAtOrder).toEqual(['raf', 'read_once']);
+
+    // (4d) R25 RedTeam P2-4: formatWalkBurstHeaderLine surfaces (UNSUPPORTED) when longTasks.supported !== true
+    expect(
+      formatWalkBurstHeaderLine({
+        seed: 42,
+        motion: 'normal',
+        passed: false,
+        corridorDir: 'right',
+        corridorMaxTiles: 5,
+        framePacing: segSupported.framePacing,
+        longTasks: segUnsupported.longTasks,
+        errors: [],
+        desyncErrors: [],
+      }),
+    ).toContain('lt=0 (UNSUPPORTED)');
+
+    // (5) R26 #3/#6 + R25 RedTeam P1-1: auditPlaytestDocSyntax catches bare-filename citations, missing files,
+    // out-of-bounds/inverted line ranges, drifted line symbol/CSS-selector citations, `file.ts:symbol` mismatches,
+    // slash-chained second-symbol mismatches, and bogus file-only symbol citations.
+    const stylesLines = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/styles.css'), 'utf8').split(/\r?\n/);
+    const shrineCssLine = stylesLines.findIndex((l) => l.includes('.nc-shrine-backdrop {')) + 1;
+    expect(shrineCssLine).toBeGreaterThan(1);
+    const shrineModalLines = fs
+      .readFileSync(path.resolve(REPO_ROOT, 'src/ui/shrineOfferModal.ts'), 'utf8')
+      .split(/\r?\n/);
+    const hasHigherLine =
+      shrineModalLines.findIndex((l) => l.includes('function hasHigherOpenDialog(')) + 1;
+    expect(hasHigherLine).toBeGreaterThan(1);
+
+    const badDoc = [
+      'Drifted bare: `ExploreScene.ts:13574-13743`',
+      'Bare symbol cite: `combat.ts:isBossTargetEnemy`',
+      'Missing file: `src/does/not-exist.ts:1-5`',
+      'Missing :symbol file: `src/does/not-exist.ts:bogusFn`',
+      'Bogus :symbol: `src/sim/battle/combat.ts:bogusNonExistentFn`',
+      'Missing file-only: `src/does/not-exist.ts` `someFn`',
+      'Out of bounds: `src/ui/styles.css:99999`',
+      'Inverted range: `src/sim/index.ts:20-10`',
+      'Drifted CSS line: `src/ui/styles.css:1-5` `.nc-shrine-backdrop`',
+      'Drifted symbol line: `src/ui/shrineOfferModal.ts:1-5` `hasHigherOpenDialog()`',
+      'Bogus file symbol: `src/scenes/ExploreScene.ts` `definitelyNonExistentHandler()`',
+      'Bogus chained 2nd symbol: `src/sim/index.ts` `hasPendingAltar` / `bogusSecondSym`',
+    ].join('\n');
+    const badDocErrs = auditPlaytestDocSyntax(badDoc, [], { repoRoot: REPO_ROOT });
+    expect(badDocErrs.some((e) => e.includes('repo-relative path') && e.includes('ExploreScene.ts:13574-13743'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('repo-relative path') && e.includes('combat.ts:isBossTargetEnemy'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('file missing') && e.includes('src/does/not-exist.ts:1-5'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('file missing') && e.includes('src/does/not-exist.ts:bogusFn'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('symbol mismatch') && e.includes('src/sim/battle/combat.ts:bogusNonExistentFn'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('file citation missing') && e.includes('src/does/not-exist.ts'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('out of bounds') && e.includes('src/ui/styles.css:99999'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('invalid line range') && e.includes('src/sim/index.ts:20-10'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('symbol mismatch') && e.includes('.nc-shrine-backdrop'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('symbol mismatch') && e.includes('hasHigherOpenDialog()'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('file symbol mismatch') && e.includes('definitelyNonExistentHandler()'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('file symbol mismatch') && e.includes('bogusSecondSym'))).toBe(true);
+
+    const goodDoc = [
+      `Valid CSS line: \`src/ui/styles.css:${shrineCssLine}-${shrineCssLine + 4}\` \`.nc-shrine-backdrop\``,
+      `Valid symbol line: \`src/ui/shrineOfferModal.ts:${hasHigherLine}-${hasHigherLine + 2}\` \`hasHigherOpenDialog()\``,
+      'Valid :symbol cite: `src/sim/battle/combat.ts:isBossTargetEnemy`',
+      'Valid file+chained symbols: `src/sim/index.ts` `hasPendingAltar` / `hasPendingEliteTrial`',
+    ].join('\n');
+    expect(auditPlaytestDocSyntax(goodDoc, [], { repoRoot: REPO_ROOT })).toEqual([]);
   });
 });

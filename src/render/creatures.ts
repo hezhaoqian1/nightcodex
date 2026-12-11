@@ -115,12 +115,50 @@ const SPECIES_GENOME_CACHE = new Map<string, SpeciesVisualGenome>();
 const MAX_SPECIES_GENOME_CACHE = 512;
 
 /**
- * Deterministic silhouette disambiguation overrides for specific live-playtest species pairs
- * whose raw FNV-1a hashes collided onto the same macro bodyForm/crownStyle archetypes:
+ * Deterministic silhouette disambiguation overrides for same-clan species pairs whose
+ * raw FNV-1a hashes collided onto the same macro bodyForm/crownStyle archetypes:
  * - ember_shrine (龛烬兽) vs ember_candle (烛烬兽): broad architectural shrine-eaves + stepped
  *   altar plinth vs tall slender taper-candle spire on footed chalice.
  * - echo_cresset (燎鸣兽) vs echo_flint (燧鸣兽): wide split-crescent winged gong + horned crown +
  *   chime pendants vs tall vertical temple-bell arch + hanging clapper.
+ * - ember_hearth (灶烬兽) & ember_mound (墩烬兽) vs ember_kiln (窑烬兽): broad clay cooking-hearth
+ *   with eave-horns & curved basin, and tall stepped rammed-earth beacon tower with pagoda cap &
+ *   altar plinth, separating the Earth-Ember triplet from ember_kiln's kiln chimney and from
+ *   ember_spring/ember_beacon across elements.
+ * - ember_incense (香烬兽) vs ember_lamp (盏烬兽) & ember_candle (烛烬兽): compact winged incense
+ *   censer crown (飞翼香炉冠) over curved incense-boat tray (弯月香舟) with sweeping smoke-horns,
+ *   distinct from both ember_candle's tall narrow taper spire and ember_lamp's forked hanging lamp.
+ * - ember_locust (槐烬兽) & ember_mulberry (桑烬兽) vs ember_shrine (龛烬兽) & ember_candle (烛烬兽):
+ *   compact twin-horn forked charred locust crown on stepped plinth and halo-crowned mulberry spire
+ *   with chained pendants, cleanly separating Wood-Ember from both ember_shrine and ember_candle.
+ * - corrode_ash (灰蚀兽) vs corrode_fume (瘴蚀兽): slender sweeping ash-sickle with kiln-eave cap
+ *   and trailing ash tendrils vs broad serrated jaw-crescent with twin horns.
+ * - seal_gouge (凿印兽) vs seal_nail (钉印兽) & seal_script (篆印兽): wide notched heavy bronze
+ *   block with twin pointed chisel-blades & horned crest vs tall carved bronze-stud stele.
+ * - echo_conch (螺鸣兽) vs echo_well (井鸣兽) & echo_tide (汐鸣兽): tall tapered temple-conch bell
+ *   dome with sweeping conch horns & hanging sea-chime pendants vs wide winged gong & octagonal tide.
+ * - echo_anvil (砧鸣兽) & echo_ocarina (埙鸣兽) vs echo_chime (磬鸣兽) & echo_conch (螺鸣兽):
+ *   tall bell-finial iron-bar anvil chime and resonant circular clay ocarina ring with horned crest
+ *   & pendants, separating Earth-Echo from echo_chime and breaking cross-element echo_conch parity.
+ * - echo_torch (炬鸣兽) & echo_string (弦鸣兽) vs echo_cresset (燎鸣兽): compact winged fire-torch
+ *   with pagoda cap & spark-studs and compact finial-crowned harp-ring with lute bridge arcs.
+ * - echo_cymbal (钹鸣兽) vs echo_cresset (燎鸣兽) & Metal-Echo siblings: compact circular bronze
+ *   cymbal ring with sweeping horns & lute arcs, eliminating cross-element echo_cresset overlap.
+ * - Stage 7 R16B residual twin/triplet eliminations across all 4 clans:
+ *   - seal_vermilion (朱印兽): tall sleek horned cinnabar stele with curved guard slips, separating
+ *     the Fire-Seal triplet from stepped seal_lacquer & compact twin-scroll seal_wax while clearing
+ *     its cross-element 2:1:0 tuple overlap with seal_mirror/seal_peach.
+ *   - echo_xiao (箫鸣兽), echo_zither (琴鸣兽), echo_drum (鼓鸣兽): compact halo-crowned flute ring
+ *     with wind-chime pendants, compact winged zither gong with lute bridge arcs, and broad ceremonial
+ *     war-drum with hanging chime bars, separating all 5 Wood-Echo siblings cleanly.
+ *   - ember_phosphor (磷烬兽): tall slender ghost-flame pagoda spire with floating halo jewel,
+ *     distinct from all Water-Ember vessels.
+ *   - ember_chain (链烬兽): twin-horn forked forge-chain spire with dangling linked ember-chain
+ *     pendants, separating Metal-Ember from ember_forge/ember_brazier/ember_hook.
+ *   - seal_inscribe (铭印兽): compact twin-scroll bronze inscription plaque with pagoda eaves cap &
+ *     curved guard slips, cleanly separated from all 4 Metal-Seal partners.
+ *   - echo_vessel (瓮鸣兽), corrode_bronze (铜蚀兽), corrode_thorn (棘蚀兽): eliminate residual
+ *     < 0.045 Earth-Echo, Metal-Corrode, and Wood-Corrode pairs across the full 136-pair roster.
  */
 const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGenome>>> = {
   ember_shrine: {
@@ -146,6 +184,190 @@ const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGen
     flankVariant: 2,
     aspectX: 1.08,
     aspectY: 0.94,
+  },
+  ember_hearth: {
+    bodyForm: 0,
+    coreStyle: 2,
+    crownStyle: 0,
+    flankVariant: 0,
+    aspectX: 0.95,
+    aspectY: 0.91,
+  },
+  ember_mound: {
+    bodyForm: 1,
+    coreStyle: 3,
+    crownStyle: 2,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 1.0,
+  },
+  ember_incense: {
+    bodyForm: 3,
+    coreStyle: 2,
+    crownStyle: 0,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  ember_locust: {
+    bodyForm: 2,
+    coreStyle: 3,
+    crownStyle: 0,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 1.0,
+  },
+  ember_mulberry: {
+    bodyForm: 1,
+    coreStyle: 3,
+    crownStyle: 3,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 1.08,
+  },
+  corrode_ash: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 2,
+    flankVariant: 3,
+    aspectX: 0.92,
+    aspectY: 1.07,
+  },
+  seal_gouge: {
+    bodyForm: 1,
+    coreStyle: 3,
+    crownStyle: 0,
+    flankVariant: 1,
+    aspectX: 1.09,
+    aspectY: 0.91,
+  },
+  echo_conch: {
+    bodyForm: 0,
+    coreStyle: 2,
+    crownStyle: 0,
+    flankVariant: 2,
+    aspectX: 1.02,
+    aspectY: 1.09,
+  },
+  echo_anvil: {
+    bodyForm: 0,
+    coreStyle: 2,
+    crownStyle: 1,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 1.09,
+  },
+  echo_ocarina: {
+    bodyForm: 3,
+    coreStyle: 0,
+    crownStyle: 0,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 1.09,
+  },
+  echo_torch: {
+    bodyForm: 1,
+    coreStyle: 0,
+    crownStyle: 2,
+    flankVariant: 1,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_string: {
+    bodyForm: 3,
+    coreStyle: 0,
+    crownStyle: 1,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_cymbal: {
+    bodyForm: 3,
+    coreStyle: 0,
+    crownStyle: 0,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  seal_vermilion: {
+    bodyForm: 0,
+    coreStyle: 3,
+    crownStyle: 0,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 1.09,
+  },
+  echo_xiao: {
+    bodyForm: 3,
+    coreStyle: 0,
+    crownStyle: 3,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_zither: {
+    bodyForm: 1,
+    coreStyle: 0,
+    crownStyle: 3,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_drum: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 3,
+    flankVariant: 2,
+    aspectX: 1.09,
+    aspectY: 1.09,
+  },
+  ember_phosphor: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 3,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 1.09,
+  },
+  ember_chain: {
+    bodyForm: 2,
+    coreStyle: 1,
+    crownStyle: 0,
+    flankVariant: 3,
+    aspectX: 1.09,
+    aspectY: 1.09,
+  },
+  seal_inscribe: {
+    bodyForm: 3,
+    coreStyle: 2,
+    crownStyle: 2,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_vessel: {
+    bodyForm: 1,
+    coreStyle: 0,
+    crownStyle: 0,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  corrode_bronze: {
+    bodyForm: 3,
+    coreStyle: 3,
+    crownStyle: 1,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  corrode_thorn: {
+    bodyForm: 2,
+    coreStyle: 1,
+    crownStyle: 1,
+    flankVariant: 3,
+    aspectX: 1.09,
+    aspectY: 0.91,
   },
 };
 
@@ -458,11 +680,12 @@ function safeCreateLinearGradient(
   x1: number,
   y1: number,
 ): CanvasGradient | null {
-  if (typeof ctx.createLinearGradient !== 'function') {
-    return null;
-  }
   try {
-    const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+    const createFn = ctx.createLinearGradient;
+    if (typeof createFn !== 'function') {
+      return null;
+    }
+    const grad = createFn.call(ctx, x0, y0, x1, y1);
     if (grad == null || typeof grad.addColorStop !== 'function') {
       return null;
     }
@@ -481,11 +704,12 @@ function safeCreateRadialGradient(
   y1: number,
   r1: number,
 ): CanvasGradient | null {
-  if (typeof ctx.createRadialGradient !== 'function') {
-    return null;
-  }
   try {
-    const grad = ctx.createRadialGradient(x0, y0, r0, x1, y1, r1);
+    const createFn = ctx.createRadialGradient;
+    if (typeof createFn !== 'function') {
+      return null;
+    }
+    const grad = createFn.call(ctx, x0, y0, r0, x1, y1, r1);
     if (grad == null || typeof grad.addColorStop !== 'function') {
       return null;
     }
@@ -706,12 +930,13 @@ function getAffixHash(affixId: string): number {
 }
 
 function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): void {
-  if (typeof ctx.setLineDash === 'function') {
-    try {
-      ctx.setLineDash(segments);
-    } catch {
-      // Ignore minimal Canvas2D mocks whose setLineDash throws.
+  try {
+    const setDashFn = ctx.setLineDash;
+    if (typeof setDashFn === 'function') {
+      setDashFn.call(ctx, segments);
     }
+  } catch {
+    // Ignore minimal or hostile Canvas2D mocks whose setLineDash getter or method throws.
   }
 }
 
@@ -756,8 +981,17 @@ function traceEllipseSafe(
   start = 0,
   end = Math.PI * 2,
 ): void {
-  if (typeof ctx.ellipse === 'function') {
-    ctx.ellipse(cx, cy, rx, ry, rot, start, end);
+  let ellipseFn: CanvasRenderingContext2D['ellipse'] | undefined;
+  try {
+    const candidate = ctx.ellipse;
+    if (typeof candidate === 'function') {
+      ellipseFn = candidate;
+    }
+  } catch {
+    ellipseFn = undefined;
+  }
+  if (ellipseFn !== undefined) {
+    ellipseFn.call(ctx, cx, cy, rx, ry, rot, start, end);
     return;
   }
   const safeRx = Math.max(0.001, Math.abs(rx));
@@ -782,8 +1016,17 @@ function safeQuadTo(
   x: number,
   y: number,
 ): void {
-  if (typeof ctx.quadraticCurveTo === 'function') {
-    ctx.quadraticCurveTo(cpx, cpy, x, y);
+  let quadFn: CanvasRenderingContext2D['quadraticCurveTo'] | undefined;
+  try {
+    const candidate = ctx.quadraticCurveTo;
+    if (typeof candidate === 'function') {
+      quadFn = candidate;
+    }
+  } catch {
+    quadFn = undefined;
+  }
+  if (quadFn !== undefined) {
+    quadFn.call(ctx, cpx, cpy, x, y);
   } else {
     ctx.lineTo(x, y);
   }
@@ -958,7 +1201,13 @@ function drawElementMineralMark(
   // Single source of truth: reuse canonical 1-bit WuXing emblems from ./emblems.
   SCRATCH_ELEMENT_EMBLEM_OPTS.color = color;
   SCRATCH_ELEMENT_EMBLEM_OPTS.lineWidth = Math.max(1.15, m.fineStroke * 1.05);
-  drawElementEmblem(ctx, element, cx, cy, Math.max(6, scale * 2.15), SCRATCH_ELEMENT_EMBLEM_OPTS);
+  try {
+    drawElementEmblem(ctx, element, cx, cy, Math.max(6, scale * 2.15), SCRATCH_ELEMENT_EMBLEM_OPTS);
+  } catch {
+    traceDiamond(ctx, cx, cy, Math.max(1.5, scale * 0.62), Math.max(1.7, scale * 0.78));
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
 }
 
 function drawCompactCoreEmblem(
@@ -2276,7 +2525,7 @@ function drawSealClan(
       : bodyForm === 1
         ? m.isTiny ? 0.48 : 0.56
         : bodyForm === 3
-          ? m.isTiny ? 0.41 : 0.45
+          ? m.isTiny ? 0.36 : 0.4
           : m.isTiny ? 0.43 : 0.49) * ax * r,
   );
   const halfH = Math.min(
@@ -2286,7 +2535,7 @@ function drawSealClan(
       : bodyForm === 1
         ? m.isTiny ? 0.43 : 0.47
         : bodyForm === 3
-          ? m.isTiny ? 0.47 : 0.52
+          ? m.isTiny ? 0.34 : 0.38
           : m.isTiny ? 0.52 : 0.6) * ay * r,
   );
   const chamfer = (m.isTiny ? 0.09 : 0.13) * r;
@@ -2298,13 +2547,13 @@ function drawSealClan(
 
   // Symmetrical floating vertical hanging jade tablets (悬矩玉符) flanking left & right
   const baseTabletX =
-    bodyForm === 0 ? 0.73 * r : bodyForm === 1 ? 0.9 * r : bodyForm === 3 ? 0.85 * r : 0.86 * r;
+    bodyForm === 0 ? 0.73 * r : bodyForm === 1 ? 0.9 * r : bodyForm === 3 ? 0.64 * r : 0.86 * r;
   const tabletHalfW = m.isTiny
     ? Math.min(0.11 * r, Math.max(1.15, r * 0.088))
     : r * (g.flankVariant === 3 ? 0.085 : 0.092);
   const tabletX = m.isTiny
-    ? Math.min(0.9 * r - tabletHalfW, Math.max(halfW + 0.2 * r, baseTabletX * 0.92))
-    : Math.min(0.91 * r, Math.max(halfW + 0.24 * r, baseTabletX));
+    ? Math.min(0.9 * r - tabletHalfW, Math.max(halfW + (bodyForm === 3 ? 0.16 : 0.2) * r, baseTabletX * 0.92))
+    : Math.min(0.91 * r, Math.max(halfW + (bodyForm === 3 ? 0.2 : 0.24) * r, baseTabletX));
   const tabletHalfH =
     r *
     (m.isTiny
@@ -2338,7 +2587,7 @@ function drawSealClan(
 
   // Twin horizontal scroll-roller endcaps for bodyForm === 3 (双卷合印)
   if (bodyForm === 3) {
-    const scrollHalfW = Math.min(0.62 * r, halfW + 0.14 * r);
+    const scrollHalfW = Math.min(0.64 * r, halfW + 0.18 * r);
     const scrollHalfH = (m.isTiny ? 0.055 : 0.068) * r;
     for (const signY of SIGN_PAIR) {
       const sy = signY * (halfH + scrollHalfH * 0.65);
@@ -2600,6 +2849,7 @@ function traceEchoOuterFrame(
   bellDomeY: number,
   bellRimY: number,
   bellHalfW: number,
+  ringScaleY: number,
   octW: number,
   octH: number,
   octCh: number,
@@ -2610,9 +2860,9 @@ function traceEchoOuterFrame(
     ctx.beginPath();
     ctx.moveTo(-bellHalfW * 1.12, bellRimY + 0.07 * r);
     ctx.lineTo(-bellHalfW * 0.98, bellRimY - 0.02 * r);
-    safeQuadTo(ctx, -bellHalfW * 0.88, -0.34 * r, -bellHalfW * 0.54, -0.62 * r);
-    safeQuadTo(ctx, 0, bellDomeY - 0.12 * r, bellHalfW * 0.54, -0.62 * r);
-    safeQuadTo(ctx, bellHalfW * 0.88, -0.34 * r, bellHalfW * 0.98, bellRimY - 0.02 * r);
+    safeQuadTo(ctx, -bellHalfW * 0.88, -0.34 * ringScaleY * r, -bellHalfW * 0.54, -0.62 * ringScaleY * r);
+    safeQuadTo(ctx, 0, bellDomeY - 0.12 * r, bellHalfW * 0.54, -0.62 * ringScaleY * r);
+    safeQuadTo(ctx, bellHalfW * 0.88, -0.34 * ringScaleY * r, bellHalfW * 0.98, bellRimY - 0.02 * r);
     ctx.lineTo(bellHalfW * 1.12, bellRimY + 0.07 * r);
   } else if (ringForm === 1) {
     // Twin split crescent gong-arcs (open at both zenith & nadir)
@@ -2695,8 +2945,11 @@ function drawEchoClan(
   const ringForm = g.bodyForm;
   const spindleStyle = g.coreStyle;
 
-  const ringScale = m.isTiny ? 0.95 + (g.aspectX - 0.91) * 0.22 : 0.95 + (g.aspectX - 0.91) * 0.3;
-  const outerR = (m.isTiny ? 0.65 : 0.68) * ringScale * r;
+  const echoFormScaleY = ringForm === 0 ? 1.04 : 1;
+  const ringScale = m.isTiny ? 0.87 + (g.aspectX - 0.91) * 0.68 : 0.86 + (g.aspectX - 0.91) * 0.8;
+  const ringScaleY = Math.min(1.06, Math.max(0.88, g.aspectY * echoFormScaleY));
+  const ringRadialScale = ringForm === 3 ? ringScale * 0.85 + ringScaleY * 0.15 : ringScale;
+  const outerR = (m.isTiny ? 0.65 : 0.68) * ringRadialScale * r;
   const outerBand = (m.isTiny ? 0.092 : 0.128) * r;
   const outerRimExtra = m.isTiny ? Math.max(1.4, m.rimWidth * 0.9) : m.rimWidth * 1.35;
   const outerTotalWidth = outerBand + outerRimExtra;
@@ -2710,7 +2963,7 @@ function drawEchoClan(
     ringScale *
     r;
   const innerBand = (m.isTiny ? 0.074 : 0.088) * r;
-  const innerBaseY = ringForm === 0 ? -0.07 * r : -0.015 * r;
+  const innerBaseY = ringForm === 0 ? -0.07 * ringScaleY * r : -0.015 * ringScaleY * r;
 
   // Subtle harmonic drift on inner jade ring (compact at <= 40px so concentric moats stay crisp)
   const driftAmp = m.isTiny ? 0.01 : 0.022;
@@ -2720,22 +2973,22 @@ function drawEchoClan(
   // Suspended central vertical spindle bob
   const spindleBob = innerBaseY + Math.sin(m.timeSec * 2.6 + g.phase + 0.8) * (m.isTiny ? 0.02 : 0.038) * r;
   const spindleW = (m.isTiny ? 0.1 : 0.12) * r;
-  const spindleH = (m.isTiny ? 0.2 : 0.31) * r;
+  const spindleH = (m.isTiny ? 0.2 : 0.31) * ringScaleY * r;
 
   // Crisp open resonant tuning break angles
   const gapHalfAngle = m.isTiny ? 0.22 * Math.PI : 0.15 * Math.PI;
   const startAng = Math.PI * 0.5 + gapHalfAngle;
   const endAng = Math.PI * 2.5 - gapHalfAngle;
 
-  // Bell-arch dimensions for ringForm === 0 (悬钟鸣拱)
-  const bellDomeY = -0.74 * r;
-  const bellRimY = 0.44 * r;
+  // Bell-arch dimensions for ringForm === 0 (悬钟鸣拱), scaled vertically by clamped g.aspectY
+  const bellDomeY = Math.max(m.isTiny ? -0.78 * r : -0.82 * r, -0.74 * ringScaleY * r);
+  const bellRimY = Math.min(0.49 * r, 0.44 * ringScaleY * r);
   const bellHalfW = 0.58 * ringScale * r;
 
   // Octagonal chime-frame vertices for ringForm === 2 (八角悬磬框)
   const octW = 0.72 * ringScale * r;
-  const octH = 0.64 * ringScale * r;
-  const octCh = 0.25 * ringScale * r;
+  const octH = Math.min(m.isTiny ? 0.66 * r : 0.7 * r, 0.64 * ringScaleY * r);
+  const octCh = Math.min(octW * 0.45, octH * 0.45, 0.25 * ringScale * r);
   const octGapX = 0.3 * ringScale * r;
 
   // Delayed translucent echo ghost ring (medium/large full render only)
@@ -2746,7 +2999,7 @@ function drawEchoClan(
     const prevLineJoin = ctx.lineJoin;
     ctx.translate(ghostShiftX, ghostShiftY);
     try {
-      traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
+      traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
       ctx.strokeStyle = RGBA_CLAN_ECHO_24;
       ctx.lineWidth = Math.max(1.5, outerBand * 0.52);
       ctx.lineCap = 'round';
@@ -2762,12 +3015,12 @@ function drawEchoClan(
   // Species tuning crown node atop chime zenith (all 4 crownStyles enabled at compact & full sizes)
   const echoCrownY =
     ringForm === 0
-      ? Math.max(m.isTiny ? -0.7 * r : -0.78 * r, bellDomeY - outerTotalWidth * 0.35)
+      ? Math.max(m.isTiny ? -0.72 * r : -0.82 * r, bellDomeY - outerTotalWidth * 0.35)
       : ringForm === 1
-        ? -0.52 * r
+        ? Math.max(m.isTiny ? -0.68 * r : -0.74 * r, -0.52 * ringScaleY * r)
         : ringForm === 2
-          ? Math.max(m.isTiny ? -0.7 * r : -0.76 * r, -octH - outerTotalWidth * 0.32)
-          : Math.max(m.isTiny ? -0.7 * r : -0.78 * r, -outerR - outerTotalWidth * 0.36);
+          ? Math.max(m.isTiny ? -0.72 * r : -0.78 * r, -octH - outerTotalWidth * 0.32)
+          : Math.max(m.isTiny ? -0.72 * r : -0.78 * r, -outerR * ringScaleY - outerTotalWidth * 0.36);
   drawCrownMod(
     ctx,
     g.crownStyle,
@@ -2784,12 +3037,12 @@ function drawEchoClan(
     for (const side of SIGN_PAIR) {
       const wingReachX = Math.min(0.96 * r, (m.isTiny ? 0.86 : 0.94) * ringScale * r);
       ctx.beginPath();
-      ctx.moveTo(side * (outerR * 0.88), -0.34 * r);
-      ctx.lineTo(side * wingReachX, -0.44 * r);
-      ctx.lineTo(side * (wingReachX * 0.93), -0.1 * r);
-      ctx.lineTo(side * (wingReachX * 0.96), 0.22 * r);
-      ctx.lineTo(side * (outerR * 0.84), 0.3 * r);
-      ctx.lineTo(side * (outerR * 0.96), 0.02 * r);
+      ctx.moveTo(side * (outerR * 0.88), -0.34 * ringScaleY * r);
+      ctx.lineTo(side * wingReachX, -0.44 * ringScaleY * r);
+      ctx.lineTo(side * (wingReachX * 0.93), -0.1 * ringScaleY * r);
+      ctx.lineTo(side * (wingReachX * 0.96), 0.22 * ringScaleY * r);
+      ctx.lineTo(side * (outerR * 0.84), 0.3 * ringScaleY * r);
+      ctx.lineTo(side * (outerR * 0.96), 0.02 * ringScaleY * r);
       ctx.closePath();
       if (pass === 'flash') {
         fillAndStrokeFlash(ctx, m);
@@ -2808,7 +3061,7 @@ function drawEchoClan(
 
   // Outer chime frame + inner circular celadon-jade resonance ring
   if (pass === 'flash') {
-    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.78);
     ctx.lineWidth = outerTotalWidth;
     ctx.lineCap = 'round';
@@ -2821,14 +3074,14 @@ function drawEchoClan(
     ctx.lineWidth = innerBand + Math.max(0.8, m.fineStroke * 0.6);
     ctx.stroke();
   } else if (pass === 'undiscovered') {
-    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.borderStrong;
     ctx.lineWidth = outerBand + (m.isTiny ? Math.max(1.4, m.rimWidth * 0.88) : Math.max(1.4, m.rimWidth * 1.1));
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = outerBand;
     ctx.lineCap = 'round';
@@ -2847,7 +3100,7 @@ function drawEchoClan(
     }
   } else {
     // Crisp bright outer halo rim behind dark ink chime frame
-    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     if (!m.isLarge) {
       ctx.strokeStyle = m.isTiny ? RGBA_CLAN_ECHO_32 : RGBA_CLAN_ECHO_24;
       ctx.lineWidth = outerTotalWidth + (m.isTiny ? 2.0 : 1.8);
@@ -2862,7 +3115,7 @@ function drawEchoClan(
     ctx.stroke();
 
     // Deep sumi-ink chime frame body
-    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, ringScaleY, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = outerBand;
     ctx.lineCap = 'round';
@@ -2891,8 +3144,8 @@ function drawEchoClan(
         ctx.lineWidth = Math.max(1.2, m.fineStroke * 1.15);
         for (const side of SIGN_PAIR) {
           ctx.beginPath();
-          ctx.moveTo(side * bellHalfW * 0.74, 0.2 * r);
-          ctx.lineTo(side * bellHalfW * 1.02, 0.2 * r);
+          ctx.moveTo(side * bellHalfW * 0.74, 0.2 * ringScaleY * r);
+          ctx.lineTo(side * bellHalfW * 1.02, 0.2 * ringScaleY * r);
           ctx.stroke();
         }
       }
@@ -2946,7 +3199,10 @@ function drawEchoClan(
   if (ringForm === 0) {
     const clapperSwing = Math.sin(m.timeSec * 2.4 + g.phase) * (m.isTiny ? 0.025 : 0.05) * r;
     const clapperTopY = innerOffY + innerR * 0.92;
-    const clapperBobY = (m.isTiny ? 0.72 : 0.77) * r;
+    const clapperBobY = Math.min(
+      m.isTiny ? 0.77 * r : 0.83 * r,
+      (m.isTiny ? 0.72 : 0.77) * ringScaleY * r,
+    );
     const clapperR = (m.isTiny ? 0.08 : 0.105) * r;
 
     ctx.beginPath();
@@ -3216,7 +3472,7 @@ function drawEchoClan(
     const pendBob = Math.sin(m.timeSec * 2.5 + g.phase) * 0.03 * r;
     for (const side of SIGN_PAIR) {
       const px = side * Math.min(m.isTiny ? 0.82 * r : 0.86 * r, baseWaveRadius * 0.94);
-      const py = 0.44 * r + side * pendBob;
+      const py = Math.min(m.isTiny ? 0.52 * r : 0.56 * r, 0.44 * ringScaleY * r) + side * pendBob;
       ctx.beginPath();
       ctx.moveTo(px, py - 0.14 * r);
       ctx.lineTo(px + 0.055 * r, py - 0.06 * r);
@@ -3240,29 +3496,32 @@ function drawEchoClan(
   } else {
     // Lute bridge resonance arcs spanning upper/lower lateral flanks (琴码弧翼)
     const prevLineCap = ctx.lineCap;
-    ctx.lineCap = 'round';
-    ctx.lineWidth = Math.max(1.35, m.fineStroke * 1.2);
-    ctx.strokeStyle =
-      pass === 'flash'
-        ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.85)
-        : pass === 'undiscovered'
-          ? RGBA_BORDER_STRONG_86
-          : m.isTiny
-            ? m.elementColor
-            : PALETTE.jadeBright;
-    const bx = Math.min(m.isTiny ? 0.89 * r : 0.95 * r, baseWaveRadius * 1.02);
-    for (const side of SIGN_PAIR) {
-      ctx.beginPath();
-      ctx.moveTo(side * (bx * 0.68), -0.56 * r);
-      safeQuadTo(ctx, side * bx, -0.34 * r, side * (bx * 0.92), -0.14 * r);
-      ctx.stroke();
+    try {
+      ctx.lineCap = 'round';
+      ctx.lineWidth = Math.max(1.35, m.fineStroke * 1.2);
+      ctx.strokeStyle =
+        pass === 'flash'
+          ? withAlpha(WARM_IVORY_FLASH, m.flash * 0.85)
+          : pass === 'undiscovered'
+            ? RGBA_BORDER_STRONG_86
+            : m.isTiny
+              ? m.elementColor
+              : PALETTE.jadeBright;
+      const bx = Math.min(m.isTiny ? 0.89 * r : 0.95 * r, baseWaveRadius * 1.02);
+      for (const side of SIGN_PAIR) {
+        ctx.beginPath();
+        ctx.moveTo(side * (bx * 0.68), -0.56 * ringScaleY * r);
+        safeQuadTo(ctx, side * bx, -0.34 * ringScaleY * r, side * (bx * 0.92), -0.14 * ringScaleY * r);
+        ctx.stroke();
 
-      ctx.beginPath();
-      ctx.moveTo(side * (bx * 0.68), 0.54 * r);
-      safeQuadTo(ctx, side * bx, 0.32 * r, side * (bx * 0.92), 0.14 * r);
-      ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(side * (bx * 0.68), 0.54 * ringScaleY * r);
+        safeQuadTo(ctx, side * bx, 0.32 * ringScaleY * r, side * (bx * 0.92), 0.14 * ringScaleY * r);
+        ctx.stroke();
+      }
+    } finally {
+      ctx.lineCap = prevLineCap;
     }
-    ctx.lineCap = prevLineCap;
   }
 
   // Floating chime bar rune (rendered at compact & medium/large sizes so runeStyle differentiates all species)
@@ -3278,7 +3537,10 @@ function drawEchoClan(
     (m.isTiny ? (ringForm === 0 ? 0.68 : 0.72) : ringForm === 0 ? 0.78 : SPRITE_NORMALIZED.runeOrbitRadius) *
     r;
   const cxRune = Math.cos(chimeAngle) * chimeOrbit;
-  const cyRune = Math.sin(chimeAngle) * chimeOrbit + Math.sin(m.timeSec * 2.5 + g.phase) * 0.032 * r;
+  const cyRune = Math.max(
+    -0.82 * r,
+    Math.min(0.82 * r, Math.sin(chimeAngle) * chimeOrbit * ringScaleY + Math.sin(m.timeSec * 2.5 + g.phase) * 0.032 * r),
+  );
   drawFloatingRune(
     ctx,
     g.runeStyle,
@@ -3293,11 +3555,15 @@ function drawEchoClan(
   );
   if (m.isLarge) {
     const mirrorAngle = Math.PI - chimeAngle;
+    const mirrorCyRune = Math.max(
+      -0.82 * r,
+      Math.min(0.82 * r, Math.sin(mirrorAngle) * chimeOrbit * ringScaleY - Math.sin(m.timeSec * 2.5 + g.phase) * 0.032 * r),
+    );
     drawFloatingRune(
       ctx,
       ((g.runeStyle + 1) % 4) as StyleIndex4,
       Math.cos(mirrorAngle) * chimeOrbit,
-      Math.sin(mirrorAngle) * chimeOrbit - Math.sin(m.timeSec * 2.5 + g.phase) * 0.032 * r,
+      mirrorCyRune,
       r * 0.082,
       PALETTE.jadeBright,
       m.elementColor,
@@ -4005,55 +4271,62 @@ function hasCreatureDrawPrimitives(ctx: unknown): ctx is CanvasRenderingContext2
     return false;
   }
   const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function' &&
-    typeof c.translate === 'function' &&
-    typeof c.scale === 'function' &&
-    typeof c.rotate === 'function' &&
-    typeof c.beginPath === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    typeof c.closePath === 'function' &&
-    typeof c.fill === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.arc === 'function'
-  );
+  try {
+    return (
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.translate === 'function' &&
+      typeof c.scale === 'function' &&
+      typeof c.rotate === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.closePath === 'function' &&
+      typeof c.fill === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.arc === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function resolveCreatureCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
   if (
     typeof OffscreenCanvas !== 'function' ||
-    (creatureOffscreenInitFailures.get(OffscreenCanvas) ?? 0) >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
-    typeof ctx.drawImage !== 'function'
+    (creatureOffscreenInitFailures.get(OffscreenCanvas) ?? 0) >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES
   ) {
     return 0;
   }
   let m: DOMMatrix | null | undefined = null;
-  if (typeof ctx.getTransform === 'function') {
-    try {
-      m = ctx.getTransform();
-    } catch {
+  try {
+    if (typeof ctx.drawImage !== 'function') {
       return 0;
     }
-  }
-  if (m === null || m === undefined) {
-    return 1;
-  }
-  if (
-    !Number.isFinite(m.a) ||
-    !Number.isFinite(m.b) ||
-    !Number.isFinite(m.c) ||
-    !Number.isFinite(m.d) ||
-    Math.abs(m.b) >= 1e-4 ||
-    Math.abs(m.c) >= 1e-4 ||
-    m.a <= 1e-3 ||
-    m.d <= 1e-3 ||
-    Math.abs(m.a - m.d) >= 1e-3
-  ) {
+    const getTransformFn = ctx.getTransform;
+    if (typeof getTransformFn === 'function') {
+      m = getTransformFn.call(ctx);
+    }
+    if (m === null || m === undefined) {
+      return 1;
+    }
+    if (
+      !Number.isFinite(m.a) ||
+      !Number.isFinite(m.b) ||
+      !Number.isFinite(m.c) ||
+      !Number.isFinite(m.d) ||
+      Math.abs(m.b) >= 1e-4 ||
+      Math.abs(m.c) >= 1e-4 ||
+      m.a <= 1e-3 ||
+      m.d <= 1e-3 ||
+      Math.abs(m.a - m.d) >= 1e-3
+    ) {
+      return 0;
+    }
+    return Math.min(4, Math.max(1, Math.ceil(m.a - 1e-4)));
+  } catch {
     return 0;
   }
-  return Math.min(4, Math.max(1, Math.ceil(m.a - 1e-4)));
 }
 
 function buildCreatureAffixKey(
@@ -4233,9 +4506,28 @@ function tryDrawWithSourceAtopFlash(
   if (
     typeof document !== 'object' ||
     document === null ||
-    typeof document.createElement !== 'function' ||
-    typeof ctx.drawImage !== 'function'
+    typeof document.createElement !== 'function'
   ) {
+    return false;
+  }
+  let scaleFactor = 1;
+  try {
+    if (typeof ctx.drawImage !== 'function') {
+      return false;
+    }
+    const getTransformFn = ctx.getTransform;
+    if (typeof getTransformFn === 'function') {
+      const tr = getTransformFn.call(ctx);
+      if (tr != null) {
+        const sx = Math.hypot(tr.a, tr.b);
+        const sy = Math.hypot(tr.c, tr.d);
+        const maxScale = Math.max(sx, sy);
+        if (Number.isFinite(maxScale) && maxScale > 0) {
+          scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
+        }
+      }
+    }
+  } catch {
     return false;
   }
   const createElement = document.createElement;
@@ -4243,24 +4535,6 @@ function tryDrawWithSourceAtopFlash(
     (flashScratchInitFailures.get(createElement) ?? 0) >= MAX_CONSECUTIVE_FLASH_SCRATCH_FAILURES
   ) {
     return false;
-  }
-
-  let scaleFactor = 1;
-  if (typeof ctx.getTransform === 'function') {
-    let tr: DOMMatrix | null | undefined = null;
-    try {
-      tr = ctx.getTransform();
-    } catch {
-      return false;
-    }
-    if (tr != null) {
-      const sx = Math.hypot(tr.a, tr.b);
-      const sy = Math.hypot(tr.c, tr.d);
-      const maxScale = Math.max(sx, sy);
-      if (Number.isFinite(maxScale) && maxScale > 0) {
-        scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
-      }
-    }
   }
 
   const rimPad = Math.ceil(Math.max(3, m.size * 0.05) + m.rimWidth * 1.15);
@@ -4323,16 +4597,21 @@ function tryDrawWithSourceAtopFlash(
   } catch {
     sCtx = null;
   }
-  if (
-    sCtx == null ||
-    typeof sCtx !== 'object' ||
-    typeof sCtx.save !== 'function' ||
-    typeof sCtx.restore !== 'function' ||
-    typeof sCtx.clearRect !== 'function' ||
-    typeof sCtx.fillRect !== 'function' ||
-    typeof sCtx.translate !== 'function' ||
-    typeof sCtx.setTransform !== 'function'
-  ) {
+  let hasScratchPrimitives = false;
+  try {
+    hasScratchPrimitives =
+      sCtx != null &&
+      typeof sCtx === 'object' &&
+      typeof sCtx.save === 'function' &&
+      typeof sCtx.restore === 'function' &&
+      typeof sCtx.clearRect === 'function' &&
+      typeof sCtx.fillRect === 'function' &&
+      typeof sCtx.translate === 'function' &&
+      typeof sCtx.setTransform === 'function';
+  } catch {
+    hasScratchPrimitives = false;
+  }
+  if (!hasScratchPrimitives || sCtx == null) {
     recordFlashScratchInitFailure(createElement);
     releaseSharedFlashScratch();
     return false;
@@ -4777,13 +5056,17 @@ export function prewarmCreatureRenderer(
   // Require full save/restore + beginPath/rect/clip support; if targetCtx is a minimal stub
   // lacking clipping primitives, NEVER draw unclipped onto the visible context—fall back to
   // an isolated offscreen scratch canvas (or skip safely if offscreen 2D is unavailable).
-  const canClipTargetCtx =
-    targetCtx != null &&
-    hasCreatureDrawPrimitives(targetCtx) &&
-    typeof targetCtx.rect === 'function' &&
-    typeof targetCtx.clip === 'function';
+  let canClipTargetCtx = false;
+  if (targetCtx != null && hasCreatureDrawPrimitives(targetCtx)) {
+    try {
+      canClipTargetCtx =
+        typeof targetCtx.rect === 'function' && typeof targetCtx.clip === 'function';
+    } catch {
+      canClipTargetCtx = false;
+    }
+  }
 
-  if (canClipTargetCtx) {
+  if (canClipTargetCtx && targetCtx != null) {
     let warmed = 0;
     const seen = new Set<string>();
     targetCtx.save();

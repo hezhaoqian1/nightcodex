@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { BATTLE_ENTRANCE_MS, BattleEntranceDirector } from '../../src/render/battleEntrance';
-import type { RunState } from '../../src/sim/index';
+import type { Input as SimInput, RunState } from '../../src/sim/index';
 import {
   CANONICAL_MIN_60HZ,
   effectiveHzFromMedianMs,
@@ -129,6 +129,7 @@ export interface ReloadSegmentMetrics {
   readonly bootMaxFrameMs: number;
   readonly gameplayLongTasks: number;
   readonly bootLongTasks: number;
+  readonly longTasksSupported?: boolean;
 }
 
 export function toReloadSegmentMetrics(
@@ -146,6 +147,7 @@ export function toReloadSegmentMetrics(
     bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
     gameplayLongTasks: seg.longTasks.gameplayCount,
     bootLongTasks: seg.longTasks.bootCount,
+    longTasksSupported: seg.longTasks.supported,
   };
 }
 
@@ -723,6 +725,11 @@ export function validateRunPerfBudget(
       `${run.runLabel}: probe pause-resume rAF drain timed out ${run.resumeTimeoutCount} time(s) (possible >=600ms post-resume stall)`,
     );
   }
+  if (run.longTasks.supported !== true) {
+    errors.push(
+      `${run.runLabel}: LongTask observer unsupported or failed (supported=${String(run.longTasks.supported)}) — cannot verify 0 gameplay LongTasks`,
+    );
+  }
   if (run.longTasks.gameplayCount > 0) {
     errors.push(
       `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
@@ -782,6 +789,11 @@ export function validateRunPerfBudget(
       if (unmeasured) {
         errors.push(
           `${segLabel}: unmeasured reload segment (frames=${seg.frames}, medianMs=${seg.medianMs}ms, effectiveHz=${seg.effectiveHz}Hz)`,
+        );
+      }
+      if (seg.longTasksSupported === false) {
+        errors.push(
+          `${segLabel}: LongTask observer unsupported or failed on reload segment (longTasksSupported=false)`,
         );
       }
       if (seg.gameplayLongTasks > 0) {
@@ -1262,11 +1274,113 @@ export async function verifyMotionPreset(
   return evaluateMotionPresetVerification(preset, dom);
 }
 
+/**
+ * Runs a symmetrical post-ready settle (1 rAF + `settleMs`) before `markGameplayReadyAndAnchor`
+ * across `normal`, `ui-reduced`, `os-reduced`, and mid-run F5 reloads so deferred boot prewarm
+ * slices land symmetrically between `boot` and `gameplay` (R23 Audit #3).
+ */
+export async function settlePreGameplayReady(
+  page: Pick<CdpPage, 'waitAnimationFrame'>,
+  settleMs = 60,
+): Promise<void> {
+  await page.waitAnimationFrame();
+  if (settleMs > 0) {
+    await sleep(settleMs);
+  }
+}
+
+/**
+ * Returns true when an explore `RunState` has a sim-drainable non-reward pending modal (`vault`
+ * or `sanctuary` with its mode flag enabled) active alongside a reward/shrine offer.
+ * Note: `pendingAltarId` and `pendingEliteTrialId` are intentionally excluded because
+ * `src/sim/index.ts:7361-7366` mutually deadlocks with `choose_reward` (`altar_choice_pending` /
+ * `pending_elite_trial_choice` vs `battle_reward_pending` / `shrine_offer_pending`).
+ */
+export function hasConcurrentNonRewardExploreOffer(
+  state: Readonly<{
+    vaultMode?: boolean;
+    sanctuaryMode?: boolean;
+    pendingVaultId?: string | null;
+    pendingSanctuaryId?: string | null;
+  }>,
+): boolean {
+  const hasNonEmpty = (id: unknown): boolean => typeof id === 'string' && id.trim().length > 0;
+  return (
+    (state.vaultMode === true && hasNonEmpty(state.pendingVaultId)) ||
+    (state.sanctuaryMode === true && hasNonEmpty(state.pendingSanctuaryId))
+  );
+}
+
+/**
+ * Resolves a direct `.nc-shrine-backdrop` button selector when `choose_reward` must drain while a
+ * sim-drainable lower-precedence explore modal (`vault` or `sanctuary`) is open in DOM
+ * (`[QA-Scene-ExploreModalKeyOrder]`: `.nc-shrine-backdrop` has `z-index: 55` behind `z-index: 56`
+ * `.nc-vault-backdrop`/`.nc-sanctuary-backdrop` and mounts earlier, causing both `hasHigherOpenDialog()`
+ * and coordinate clicks to be occluded; direct DOM `.click()` invokes the React/DOM click listener
+ * without coordinate hit-test occlusion or forced layout). Returns `null` for normal single-modal
+ * reward offers or non-drainable `altar`/`eliteTrial` pairs.
+ */
+export function resolveConcurrentShrineClickSelector(
+  simInput: SimInput,
+  dom: Pick<
+    DomSnapshot,
+    'shrineOpen' | 'vaultOpen' | 'sanctuaryOpen' | 'altarOpen' | 'eliteTrialOpen'
+  >,
+): string | null {
+  if (simInput.type !== 'choose_reward' || dom.shrineOpen !== true) {
+    return null;
+  }
+  // `src/sim/index.ts:7361-7366` rejects `choose_reward` whenever altar or elite trial is pending,
+  // including 3-way concurrent modal states where vault/sanctuary is also open.
+  if (dom.altarOpen === true || dom.eliteTrialOpen === true) {
+    return null;
+  }
+  const hasDrainableLowerModal = dom.vaultOpen === true || dom.sanctuaryOpen === true;
+  if (!hasDrainableLowerModal) {
+    return null;
+  }
+  if (!Number.isInteger(simInput.optionIndex)) {
+    return null;
+  }
+  if (simInput.optionIndex === -1) {
+    return '.nc-shrine-backdrop .nc-shrine-skip-btn';
+  }
+  if (simInput.optionIndex < 0) {
+    return null;
+  }
+  return `.nc-shrine-backdrop .nc-shrine-card[data-option-index="${simInput.optionIndex}"]`;
+}
+
+/**
+ * Invokes `.click()` directly on a visible, enabled button matching `selector` without calling
+ * `scrollIntoView` or `getBoundingClientRect` (zero forced layout, bypasses `z-index: 56 > 55`
+ * coordinate hit-test occlusion during `[QA-Scene-ExploreModalKeyOrder]` concurrent shrine+vault/sanctuary
+ * states). Blurs active element afterward so subsequent keys stay routed to the stage.
+ */
+export async function dispatchDirectDomClick(
+  page: Pick<CdpPage, 'evaluate'>,
+  selector: string,
+): Promise<boolean> {
+  const clicked = await page.evaluate<boolean>(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.hidden || el.closest('[hidden]') !== null) return false;
+    if ('disabled' in el && Boolean(el.disabled)) return false;
+    el.click();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    return true;
+  })()`);
+  return clicked === true;
+}
+
 export async function configureMotionPreset(
   page: CdpPage,
   preset: MotionPreset,
 ): Promise<MotionVerification> {
   const preNotes: string[] = [];
+  let toggledMotionButton = false;
 
   if (preset === 'ui-reduced') {
     const before = await readDomSnapshot(page);
@@ -1275,6 +1389,7 @@ export async function configureMotionPreset(
       if (!clicked) {
         preNotes.push('Failed to click .nc-motion-btn');
       } else {
+        toggledMotionButton = true;
         const deadline = Date.now() + 1000;
         while (Date.now() < deadline) {
           const cur = await readDomSnapshot(page);
@@ -1290,6 +1405,10 @@ export async function configureMotionPreset(
         await page.waitAnimationFrame();
       }
     }
+  }
+  if (!toggledMotionButton) {
+    // Keep pre-verify rAF tick count symmetrical across normal, os-reduced, and already-reduced ui-reduced.
+    await page.waitAnimationFrame();
   }
 
   const verified = await verifyMotionPreset(page, preset);
@@ -2120,10 +2239,23 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         break;
       }
     } else {
-      for (const key of plan.keys) {
-        await page.pressKey(key);
-        if (!enteringBattle) {
-          await page.waitAnimationFrame();
+      let dispatchedViaClick = false;
+      if (plan.simInput.type === 'choose_reward' && hasConcurrentNonRewardExploreOffer(prevShadow)) {
+        const concurrentDom = await readDomSnapshot(page);
+        const clickSelector = resolveConcurrentShrineClickSelector(plan.simInput, concurrentDom);
+        if (clickSelector !== null) {
+          dispatchedViaClick = await dispatchDirectDomClick(page, clickSelector);
+          if (dispatchedViaClick) {
+            await page.waitAnimationFrame();
+          }
+        }
+      }
+      if (!dispatchedViaClick) {
+        for (const key of plan.keys) {
+          await page.pressKey(key);
+          if (!enteringBattle) {
+            await page.waitAnimationFrame();
+          }
         }
       }
     }

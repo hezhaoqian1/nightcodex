@@ -357,6 +357,11 @@
   line-height: 1.35;
 }
 
+/* R69-B7E (@mon-boss [03:09] [P2]): Keep battle whisper right edge <= 368px at 1280x720 (>= 10px clear of 4-unit turn-order rail x=378px) while preserving base R51/R65 372px explore rule */
+.nc-hud--battle .nc-whisper-bar {
+  max-width: min(352px, calc(50% - 284px));
+}
+
 /* R67-A Finding #2: In battle mode, Boss charge/interrupt warnings carry critical survival copy;
    grant 3 lines and wider budget without altering explore 2-line whisper bounds (<90px bottom). */
 .nc-hud--battle .nc-whisper-bar--warn {
@@ -364,6 +369,14 @@
   -webkit-line-clamp: 3;
   line-clamp: 3;
   line-height: 1.3;
+}
+
+/* R69-B7E R3 (Aud-a8d1 #1 / RedTeam-3aa0 P1-1): Keep battle warn whisper clear of 4-unit turn-order rail (x=370..378) and Boss HUD bar top (y=102) at 1280x720..1439px while preserving R67 baseline rule */
+.nc-hud--battle > .nc-whisper-bar.nc-whisper-bar--warn {
+  max-width: min(352px, calc(50% - 284px));
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  line-height: 1.25;
 }
 
 .nc-save-pill {
@@ -477,16 +490,32 @@
 .nc-battle-action-btn {
   display: block;
   text-align: center;
-  min-height: 26px;
+  min-height: 29px;
   min-width: 0;
   max-width: 100%;
   padding: 3px 6px;
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
+  font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* R69-B7M Top #1: Relax non-dense battle action button horizontal padding (3px 6px -> 3px 9px) while preserving R10 baseline & dense/compact/1080p overrides */
+.nc-battle-action-btn {
+  padding: 3px 9px;
+}
+
+/* R69-B7E Visual Top #2: Elevate clickable [J]/[K]/[P]/[F] buttons above flat read-only factor chips (0,1,0 keeps --pact & --coach-pulse precedence intact) */
+.nc-battle-action-btn:where(:not(:disabled)) {
+  background: var(--nc-bg-elevated);
+  border-color: var(--nc-border-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(237, 230, 214, 0.14),
+    0 1px 2px rgba(11, 15, 26, 0.45);
+  color: var(--nc-text-primary);
 }
 
 .nc-battle-action-btn[data-cross-element="metal"] {
@@ -537,7 +566,7 @@
   border-radius: 2px;
   border: 1px solid rgba(230, 141, 128, 0.72);
   background: rgba(46, 18, 26, 0.92);
-  color: var(--nc-danger-coral);
+  color: #F6C0B7;
   font-weight: 700;
 }
 
@@ -603,24 +632,50 @@
   color: var(--nc-text-primary);
 }
 
-.nc-battle-action-btn--target {
-  border-color: var(--nc-foe-ochre);
-  color: var(--nc-amber-bright);
-  background: rgba(223, 132, 102, 0.14);
+/* R69-B7M Top #1: Deepen enabled [P] pact warm amber fill/text/top-rim pull while keeping (0,1,0) specificity below .nc-btn--coach-pulse & preserving R69-B3 baseline above */
+.nc-battle-action-btn--pact:where(:not(:disabled)) {
+  border-color: var(--nc-amber-primary);
+  background: rgba(58, 40, 18, 0.94);
+  box-shadow:
+    inset 0 1px 0 rgba(242, 197, 124, 0.28),
+    inset 0 0 0 1px rgba(242, 197, 124, 0.24);
+  color: #FCE2B0;
 }
 
-.nc-battle-action-btn--target:hover {
+.nc-battle-action-btn--pact:not(:disabled):hover {
   border-color: var(--nc-amber-bright);
-  background: rgba(226, 164, 79, 0.22);
+  background: rgba(74, 51, 22, 0.96);
+  color: var(--nc-text-primary);
+}
+
+/* R69-B7M Top #1: Separate [Tab] target cycle onto cold teal/jade palette so warm amber belongs exclusively to [P] 结契 */
+.nc-battle-action-btn--target {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+  background: rgba(18, 36, 46, 0.92);
+}
+
+.nc-battle-action-btn--target:not(:disabled):hover {
+  border-color: var(--nc-jade-bright);
+  background: rgba(24, 52, 64, 0.96);
+  color: var(--nc-text-primary);
 }
 
 .nc-battle-action-btn:disabled {
   cursor: not-allowed;
-  background: rgba(14, 20, 34, 0.9);
+  background: rgba(14, 20, 34, 0.92);
   border-style: dashed;
-  border-color: var(--nc-border-strong);
+  border-color: #7C92BE;
   box-shadow: none;
-  color: var(--nc-text-secondary);
+  color: #CBD6E8;
+}
+
+.nc-battle-action-btn:disabled .nc-skill-cost {
+  color: #E8C98F;
+}
+
+.nc-battle-action-btn:disabled .nc-skill-blocked-mark {
+  border-color: var(--nc-danger-coral);
 }
 
 .nc-battle-action-btn--pact:disabled {
@@ -1586,7 +1641,7 @@
 .nc-binding-factors {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   flex-wrap: nowrap;
   flex: 0 0 auto;
   min-width: 0;
@@ -1600,13 +1655,13 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: var(--nc-radius);
   font-size: var(--nc-fs-xs);
   font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
-  background: var(--nc-bg-panel);
+  background: var(--nc-ink-deep);
   border: 1px solid var(--nc-border-strong);
 }
 
@@ -1628,6 +1683,13 @@
   border-style: dashed;
   border-color: var(--nc-danger-coral);
   color: #F4B8AE;
+}
+
+/* R69-B7M Top #1: Brighten negative binding-factor chip & add subtle dark-crimson fill + left breathing room (preserves R68-B1 baseline above) */
+.nc-factor-chip--neg {
+  background: rgba(56, 22, 30, 0.88);
+  color: #FFC7BE;
+  padding-left: 9px;
 }
 
 .nc-condition-pill {
@@ -1905,6 +1967,29 @@
   border-color: var(--nc-amber-primary);
   box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
   background: rgba(34, 46, 74, 0.96);
+}
+
+/* R69-B7E Visual Top #1: Eliminate active/bench staircase & unify portrait/HP baseline across all 3 party cards */
+.nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty) {
+  padding-top: 20px;
+}
+
+.nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty):not(.nc-party-slot--active) {
+  background-image: linear-gradient(
+    180deg,
+    rgba(14, 20, 34, 0.48) 0,
+    rgba(14, 20, 34, 0.48) 17px,
+    rgba(50, 66, 100, 0.45) 17px,
+    rgba(50, 66, 100, 0.45) 18px,
+    transparent 18px
+  );
+}
+
+.nc-party-slot-wrap > .nc-party-slot--active {
+  transform: none;
+  box-shadow:
+    inset 0 2px 0 var(--nc-amber-bright),
+    inset 0 0 0 1px var(--nc-amber-primary);
 }
 
 .nc-party-slot:disabled {
@@ -2255,12 +2340,12 @@
   display: flex;
   align-items: center;
   align-content: flex-start;
-  justify-content: space-between;
+  justify-content: flex-start;
   flex-wrap: wrap;
   min-height: 22px;
   max-height: 44px;
   overflow: hidden;
-  gap: 2px 3px;
+  gap: 3px 4px;
 }
 
 .nc-status-badge {
@@ -2295,13 +2380,11 @@
 }
 
 .nc-status-pills {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: nowrap;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  gap: 3px;
+  display: contents;
+}
+
+.nc-status-pills > .nc-status-badge {
+  flex-shrink: 0;
 }
 
 .nc-status-badge--corrode {
@@ -2471,6 +2554,21 @@
   white-space: nowrap;
 }
 
+.nc-relic-overflow-cue {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.14);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
 .nc-relic-downside-badge {
   appearance: none;
   margin-left: auto;
@@ -2514,6 +2612,21 @@
   background: rgba(54, 24, 32, 0.98);
 }
 
+.nc-relic-downside-badge::after {
+  content: '▸';
+  margin-left: 2px;
+  font-size: var(--nc-fs-xs);
+}
+
+.nc-relic-downside-badge[aria-expanded="true"]::after {
+  content: '▾';
+}
+
+/* R69-B7E R3 [P2-1]: Keep [N 件] + [▾ +N 可滚] grouped flush-right when downside badge is hidden */
+.nc-relic-downside-badge[hidden] + .nc-relic-count {
+  margin-left: auto;
+}
+
 .nc-relic-panel--empty .nc-relic-count {
   display: inline-flex;
   align-items: center;
@@ -2541,6 +2654,19 @@
   padding: 2px 4px 2px 2px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+}
+
+.nc-relic-list--overflow {
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.14) 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.14) 100%
+  );
 }
 
 .nc-relic-list::-webkit-scrollbar,
@@ -2594,7 +2720,11 @@
 }
 
 .nc-synergy-strip--dense::-webkit-scrollbar {
-  height: 3px;
+  height: 4px;
+}
+
+.nc-synergy-strip--dense::-webkit-scrollbar-thumb {
+  background: var(--nc-amber-muted);
 }
 
 .nc-synergy-strip--dense .nc-synergy-pill {
@@ -2608,13 +2738,13 @@
 .nc-synergy-strip--overflow {
   -webkit-mask-image: linear-gradient(
     90deg,
-    var(--nc-ink-deep) calc(100% - 16px),
-    rgba(14, 20, 34, 0.22) 100%
+    var(--nc-ink-deep) calc(100% - 26px),
+    rgba(14, 20, 34, 0.05) 100%
   );
   mask-image: linear-gradient(
     90deg,
-    var(--nc-ink-deep) calc(100% - 16px),
-    rgba(14, 20, 34, 0.22) 100%
+    var(--nc-ink-deep) calc(100% - 26px),
+    rgba(14, 20, 34, 0.05) 100%
   );
 }
 
@@ -2810,6 +2940,11 @@
   left: auto;
   transform: none;
   width: min(328px, calc(100vw - 944px));
+}
+
+/* [AUD-23c8 P2-1]: Narrow battle relic toast to x=[948, 1264] at 1280x720 (8px clear of 940px Boss HUD) while keeping R63 baseline rule intact */
+.nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast {
+  width: min(316px, calc(100vw - 964px));
 }
 
 /* [R63-REAUD-1][P1]: On boss victory settlement, float cleanly in right margin above z-index:60 backdrop with 0px overlap against 748px .nc-settlement-card (x<=1014 at 720p) */
@@ -3093,6 +3228,11 @@
   overflow-wrap: break-word;
 }
 
+.nc-downside-num {
+  color: var(--nc-amber-bright);
+  font-weight: 700;
+}
+
 /* R68-B1: Desktop 2-column downside ledger grid (>=4 active downsides in explore mode) — zero minimap overlap & zero mid-glyph clipping */
 @media (min-width: 1001px) {
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-grid {
@@ -3230,8 +3370,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding-top: 3px;
+  border-top: 1px solid var(--nc-border-subtle);
   font-size: var(--nc-fs-xs);
-  color: var(--nc-text-muted);
+  color: var(--nc-text-secondary);
 }
 
 /* ==========================================================================
@@ -3429,6 +3571,19 @@
   padding: 12px 14px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+  /* R69-B7M Top #2: Soft 18px bottom feather prevents hard row-clip while keeping scrolled-to-bottom last row (>20px above edge) 100% crisp */
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    var(--nc-ink-deep) 0%,
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.22) 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    var(--nc-ink-deep) 0%,
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.22) 100%
+  );
 }
 
 .nc-codex-grid {
@@ -3656,6 +3811,11 @@
 
 .nc-codex-detail-wrap > .nc-codex-detail-pane {
   padding-bottom: 44px;
+}
+
+/* R69-B7C [AUD-8b0e P1-1]: Restore 12px resting clearance when no overflow below to eliminate phantom 720p/1080p scrollbar */
+.nc-codex-detail-wrap:not(.nc-codex-detail-wrap--has-more-below) > .nc-codex-detail-pane {
+  padding-bottom: 12px;
 }
 
 .nc-codex-detail-pane:focus-visible {
@@ -4072,8 +4232,17 @@
     max-width: min(540px, calc(50% - 290px));
   }
 
+  /* R69-B7E R3/R4 [P1-2]/[P2-1]: Scale 1440..1679px battle whisper with 28.91% 4-unit railW=540px hard-cap left edge (>=10px clearance) */
+  .nc-hud--battle .nc-whisper-bar {
+    max-width: min(460px, calc(28.91% - var(--nc-safe-pad) - 10px));
+  }
+
   .nc-hud--battle .nc-whisper-bar--warn {
     max-width: min(540px, calc(50% - 290px));
+  }
+
+  .nc-hud--battle > .nc-whisper-bar.nc-whisper-bar--warn {
+    max-width: min(460px, calc(28.91% - var(--nc-safe-pad) - 10px));
   }
 
   .nc-hud--explore-coach-open .nc-whisper-bar {
@@ -4210,6 +4379,24 @@
   }
   to {
     opacity: 1;
+  }
+}
+
+/* R69-B7E R3/R4 (Aud-a8d1 #2 + RedTeam-1f8c [P1-1]): Match verified <=780px internal budget at <=1120px x >=781px (e.g. 1024x800) so 124px synergy panel clears 94px+40px=134px affix popover with zero flex squash or false overflow cue */
+@media (max-width: 1120px) and (min-height: 781px) {
+  .nc-relic-panel.nc-relic-panel--has-synergies {
+    max-height: 124px;
+    padding: 5px 8px;
+    gap: 3px;
+  }
+
+  .nc-relic-panel > .nc-synergy-strip {
+    padding-top: 2px;
+    max-height: 32px;
+  }
+
+  .nc-relic-panel--has-synergies .nc-relic-list {
+    max-height: 56px;
   }
 }
 
@@ -4367,6 +4554,7 @@
 [data-nc-motion="reduced"] .nc-codex-card,
 [data-nc-motion="reduced"] .nc-shrine-card,
 [data-nc-motion="reduced"] .nc-sanctuary-card,
+[data-nc-motion="reduced"] .nc-vault-card,
 [data-nc-motion="reduced"] .nc-vault-option,
 [data-nc-motion="reduced"] .nc-vault-leave-btn,
 [data-nc-motion="reduced"] .nc-altar-option,
@@ -4391,6 +4579,7 @@
 .nc-motion--reduced .nc-codex-card,
 .nc-motion--reduced .nc-shrine-card,
 .nc-motion--reduced .nc-sanctuary-card,
+.nc-motion--reduced .nc-vault-card,
 .nc-motion--reduced .nc-vault-option,
 .nc-motion--reduced .nc-vault-leave-btn,
 .nc-motion--reduced .nc-altar-option,
@@ -4494,6 +4683,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-option,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-leave-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-option,
@@ -5067,7 +5257,7 @@
 .nc-shrine-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 55;
+  z-index: 57;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5097,6 +5287,12 @@
 
 .nc-shrine-modal.nc-shrine-modal--compact {
   width: min(700px, calc(100% - 32px));
+}
+
+/* R69-B7C [AUD-8b0e P1-2]: Widen 3-card Shrine modal so dual-tag single-line synergy teasers (<=244px) never truncate */
+.nc-shrine-modal:not(.nc-shrine-modal--compact) {
+  width: min(1040px, calc(100vw - 32px));
+  max-width: min(1040px, calc(100vw - 32px));
 }
 
 .nc-shrine-header {
@@ -7767,6 +7963,14 @@
     0 -6px 12px rgba(11, 15, 26, 0.72);
 }
 
+/* R69-B7M Top #3: Unify sticky settlement footer surface & bottom skirt with .nc-settlement-card rgba(18, 25, 43, 0.97) (preserves R44 baseline above) */
+.nc-settlement-actions {
+  background: rgba(18, 25, 43, 0.97);
+  box-shadow:
+    0 24px 0 rgba(18, 25, 43, 0.97),
+    0 -6px 12px rgba(11, 15, 26, 0.72);
+}
+
 .nc-settlement-cta {
   min-height: 38px;
   padding: 6px 20px;
@@ -7823,6 +8027,23 @@
     padding: 1px 5px;
   }
 
+  /* R69-B7E Visual Top #2: Relax factor-chip spacing at 720p when non-compact */
+  .nc-binding-factors:not(.nc-binding-factors--compact) {
+    gap: 5px;
+  }
+
+  .nc-binding-factors:not(.nc-binding-factors--compact) > .nc-factor-chip {
+    padding: 2px 7px;
+  }
+
+  .nc-binding-factors:not(.nc-binding-factors--compact) > .nc-factor-chip--neg {
+    padding-left: 9px;
+  }
+
+  .nc-battle-action-btn {
+    min-height: 28px;
+  }
+
   .nc-bottom-region {
     gap: 12px;
   }
@@ -7842,6 +8063,28 @@
     transform: none;
     padding-top: 18px;
     padding-bottom: 4px;
+  }
+
+  /* R69-B7E Visual Top #1: Unified 720p header/portrait/HP baseline (0px drop) & +6px vertical clearance */
+  .nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty) {
+    min-height: 106px;
+    padding: 18px 8px 4px;
+  }
+
+  /* R69-B7E R2 [P2-1]: Match empty-slot height to 106px so 1-2 beast parties never jump 6px when pacting slot #3 */
+  .nc-party-slot-wrap > .nc-party-slot--empty {
+    min-height: 106px;
+  }
+
+  .nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty):not(.nc-party-slot--active) {
+    background-image: linear-gradient(
+      180deg,
+      rgba(14, 20, 34, 0.48) 0,
+      rgba(14, 20, 34, 0.48) 16px,
+      rgba(50, 66, 100, 0.45) 16px,
+      rgba(50, 66, 100, 0.45) 17px,
+      transparent 17px
+    );
   }
 
   .nc-active-seal {
@@ -7912,8 +8155,13 @@
     gap: 2px;
   }
 
+  .nc-party-slot-wrap > .nc-party-slot .nc-slot-content {
+    gap: 2px;
+  }
+
   .nc-slot-status-row {
     max-height: 40px;
+    gap: 2px 4px;
   }
 
   .nc-coach-strip--explore {
@@ -7944,7 +8192,7 @@
   }
 
   .nc-entrance-skip-hint {
-    bottom: 142px;
+    bottom: 152px;
   }
 
   .nc-skill-popover {
@@ -8113,6 +8361,24 @@
 
   .nc-settlement-delta-chip {
     padding: 0 5px;
+  }
+
+  /* R69-B7M Top #3: Compact 720p settlement vertical rhythm so defeat postmortem clears sticky footer */
+  .nc-settlement-growth-box {
+    gap: 3px;
+  }
+
+  .nc-settlement-bound-box {
+    gap: 5px;
+  }
+
+  .nc-settlement-bound-box > .nc-settlement-unlock-banner {
+    padding: 4px 10px;
+  }
+
+  .nc-settlement-next-hook {
+    padding: 5px 10px;
+    line-height: 1.32;
   }
 
   .nc-vault-backdrop {
@@ -8567,9 +8833,9 @@
     max-height: 56px;
   }
 
-  /* [R64-AUD-2][P1] + [R64-REAUD-2][P1] + R68-B1: Clear 124px synergy relic panel (112+18=130>124), clear 3-row FOE_BACK_SLOTS[0] y=444 (720-12-124-18-120=446>=444), and fit 2 full affixes inside 120px with 0 scrollbar */
+  /* [R64-AUD-2][P1] + [R64-REAUD-2][P1] + R68-B1 + R69-B7E R3 (Aud-a8d1 #2): Clear 124px synergy relic panel above 106px slots (106+20=126>124), clear 3-row FOE_BACK_SLOTS[0] y=444 (720-12-124-20-120=444>=444), and fit 2 full affixes inside 120px */
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
-    bottom: calc(100% + 18px);
+    bottom: calc(100% + 20px);
     max-height: 120px;
     padding: 4px 8px;
     gap: 3px;
@@ -8867,6 +9133,14 @@
   border-color: var(--nc-amber-bright);
   background: var(--nc-bg-elevated);
   box-shadow: 0 0 0 2px rgba(242, 197, 124, 0.28);
+}
+
+.nc-pact-replace-slot:hover:not(:disabled) .nc-pact-replace-slot-cta,
+.nc-pact-replace-slot:focus-visible:not(:disabled) .nc-pact-replace-slot-cta {
+  border-color: var(--nc-amber-bright) !important;
+  background: var(--nc-ink-mid) !important;
+  color: var(--nc-amber-bright) !important;
+  box-shadow: inset 2px 0 0 var(--nc-amber-bright);
 }
 
 .nc-pact-replace-slot--recommended {
@@ -9273,6 +9547,12 @@
     max-width: min(300px, calc(50% - 208px));
   }
 
+  /* R69-B7E R2/R3 [P1-2] + Aud-a8d1 #1: Preserve compact battle whisper & warn clearance vs 4-unit turn-order rail at 1024x640, 960x640, 1280x680 & 1440x680 */
+  .nc-hud--battle .nc-whisper-bar,
+  .nc-hud--battle > .nc-whisper-bar.nc-whisper-bar--warn {
+    max-width: min(280px, calc(50% - 222px));
+  }
+
   .nc-hud--battle .nc-whisper-bar--warn {
     max-width: min(360px, calc(50% - 170px));
   }
@@ -9284,6 +9564,26 @@
 
   .nc-relic-toast-layer--battle .nc-relic-toast {
     width: min(272px, calc(100vw - 744px));
+  }
+
+  /* [AUD-23c8 P2-1]: Narrow compact battle relic toast to x=[832, 1012] at 1024x640 (clear of 820px Boss HUD status badge) & wrap header cleanly */
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast {
+    width: min(192px, calc(100vw - 844px));
+  }
+
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast .nc-relic-toast-head {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast .nc-relic-toast-tag {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast .nc-relic-toast-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   /* [R63-REAUD-1][P1]: At 1024x640, keep victory toast inside right side margin (x=858..1018 > 680px .nc-settlement-card x<=852) */
@@ -9351,6 +9651,11 @@
     gap: 10px;
   }
 
+  .nc-shrine-modal:not(.nc-shrine-modal--compact) {
+    width: min(1000px, calc(100vw - 24px));
+    max-width: min(1000px, calc(100vw - 24px));
+  }
+
   .nc-shrine-cards {
     gap: 9px;
     row-gap: 7px;
@@ -9415,6 +9720,24 @@
   .nc-settlement-growth-box,
   .nc-settlement-bound-box {
     padding: 7px 10px;
+  }
+
+  /* R69-B7M Top #3: Compact 1024x640 settlement vertical rhythm matching 720p postmortem clearance */
+  .nc-settlement-growth-box {
+    gap: 3px;
+  }
+
+  .nc-settlement-bound-box {
+    gap: 5px;
+  }
+
+  .nc-settlement-bound-box > .nc-settlement-unlock-banner {
+    padding: 4px 10px;
+  }
+
+  .nc-settlement-next-hook {
+    padding: 5px 10px;
+    line-height: 1.32;
   }
 
   .nc-pact-replace-backdrop {
@@ -9533,10 +9856,28 @@
 
   .nc-topbar {
     gap: 16px;
+    padding-inline: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
     border-bottom-color: rgba(101, 123, 168, 0.88);
     box-shadow:
       inset 0 -1px 0 var(--nc-border-subtle),
       0 4px 14px rgba(11, 15, 26, 0.42);
+  }
+
+  .nc-audio-mixer-popover {
+    right: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
+  }
+
+  .nc-whisper-bar {
+    left: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
+    max-width: min(460px, calc(50% - max(var(--nc-safe-pad), (100% - 1560px) / 2) - 290px));
+  }
+
+  /* R69-B7E R3/R4 [P1-1]/[P2-1]: Scale 1680x940..2560x1440 battle whisper/warn with 28.91% 4-unit railW=540px hard-cap left edge (>=10px clearance even at QHD 2560x1440) */
+  .nc-hud--battle .nc-whisper-bar,
+  .nc-hud--battle .nc-whisper-bar--warn,
+  .nc-hud--battle > .nc-whisper-bar.nc-whisper-bar--warn {
+    left: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
+    max-width: min(365px, calc(28.91% - max(var(--nc-safe-pad), (100% - 1560px) / 2) - 10px));
   }
 
   .nc-topbar-left,
@@ -9551,6 +9892,7 @@
 
   .nc-minimap-panel {
     width: 236px;
+    right: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
     padding: 10px;
   }
 
@@ -9578,6 +9920,15 @@
   }
 
   .nc-party-slot--active {
+    padding-top: 20px;
+  }
+
+  .nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty) {
+    padding: 20px 10px 7px;
+  }
+
+  .nc-party-slot-wrap > .nc-party-slot--active {
+    transform: none;
     padding-top: 20px;
   }
 
@@ -9643,6 +9994,11 @@
     width: min(760px, calc(100% - 40px));
   }
 
+  .nc-shrine-modal:not(.nc-shrine-modal--compact) {
+    width: min(1140px, calc(100vw - 64px));
+    max-width: min(1140px, calc(100vw - 64px));
+  }
+
   .nc-sanctuary-modal,
   .nc-vault-card,
   .nc-altar-card,
@@ -9701,12 +10057,47 @@
 
   .nc-binding-bar {
     width: min(860px, 100%);
+    padding: 9px 13px;
+    gap: 6px;
   }
 
-  /* [R63-REAUD-3][P2] + [R64-AUD-2][P1]: At 1920x1080 (>=1680x940), shift battle party-affix popover clear of 860px .nc-binding-bar & 170px synergy relic panel (138+40=178>170) */
+  .nc-binding-factors {
+    gap: 7px;
+  }
+
+  .nc-binding-factors .nc-factor-chip {
+    padding: 2px 8px;
+  }
+
+  .nc-binding-factors--compact {
+    gap: 5px;
+  }
+
+  .nc-binding-factors--compact .nc-factor-chip {
+    padding: 2px 7px;
+  }
+
+  .nc-battle-actions {
+    gap: 6px;
+    padding-top: 6px;
+  }
+
+  .nc-battle-action-btn {
+    min-height: 34px;
+    padding: 5px 10px;
+    font-size: var(--nc-fs-sm);
+    line-height: 1.4;
+  }
+
+  .nc-battle-actions--dense .nc-battle-action-btn {
+    padding: 4px 7px;
+    font-size: var(--nc-fs-xs);
+  }
+
+  /* [R63-REAUD-3][P2] + [R64-AUD-2][P1] + R69-B7E R3 (Aud-a8d1 #2): At 1920x1080 (>=1680x940), shift battle party-affix popover clear of 860px .nc-binding-bar & 170px synergy relic panel above 124px slots (124+52=176>170, flush with coach bottom: 188px) */
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
     left: calc(860px + 12px);
-    bottom: calc(100% + 40px);
+    bottom: calc(100% + 52px);
     width: min(380px, calc(100vw - 912px));
   }
 
@@ -9722,10 +10113,13 @@
     max-width: min(460px, calc(100% - var(--nc-safe-pad) * 2 - 876px));
   }
 
-  /* R69-B3: Align battle coach strip flush to centered 1560px .nc-bottom-region right edge (0px overlap with 860px .nc-binding-bar) */
+  /* R69-B3 + R69-B7E: Align battle coach strip flush to centered 1560px .nc-bottom-region right edge & right-column rhythm */
   .nc-hud > .nc-coach-strip--battle {
     left: auto;
     right: max(var(--nc-safe-pad), (100% - 1560px) / 2);
+    bottom: 188px;
+    padding: 9px 14px;
+    border-left: 3px solid var(--nc-amber-primary);
     width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 876px));
     max-width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 876px));
   }
@@ -9752,6 +10146,14 @@
 
   .nc-hud--explore-coach-open .nc-whisper-bar {
     max-width: min(500px, calc(50% - var(--nc-safe-pad) - 394px));
+  }
+}
+
+/* R69-B7E: Keep 1920x1080 explore-coach whisper aligned on 1560px left rail & clear of 760px explore coach (cascades after >=1440x900) */
+@media (min-width: 1680px) and (min-height: 940px) {
+  .nc-hud--explore-coach-open .nc-whisper-bar {
+    left: max(var(--nc-safe-pad), calc((100% - 1560px) / 2));
+    max-width: min(386px, calc(50% - max(var(--nc-safe-pad), (100% - 1560px) / 2) - 394px));
   }
 }
 
@@ -9951,8 +10353,12 @@
 
 @keyframes nc-settlement-card-flip {
   0% {
-    opacity: 0;
+    opacity: 0.85;
     transform: translateY(4px) scale(0.96);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.02);
   }
   100% {
     opacity: 1;
@@ -12196,6 +12602,18 @@
     padding: 1px 6px;
   }
 
+  .nc-binding-factors:not(.nc-binding-factors--compact) {
+    gap: 3px;
+  }
+
+  .nc-binding-factors:not(.nc-binding-factors--compact) > .nc-factor-chip {
+    padding: 1px 5px;
+  }
+
+  .nc-battle-action-btn {
+    min-height: 24px;
+  }
+
   .nc-party-slot {
     min-height: 94px;
     padding: 5px 8px 4px;
@@ -12205,6 +12623,26 @@
     transform: none;
     padding-top: 17px;
     padding-bottom: 3px;
+  }
+
+  .nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty) {
+    min-height: 94px;
+    padding: 17px 8px 3px;
+  }
+
+  .nc-party-slot-wrap > .nc-party-slot--empty {
+    min-height: 94px;
+  }
+
+  .nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty):not(.nc-party-slot--active) {
+    background-image: linear-gradient(
+      180deg,
+      rgba(14, 20, 34, 0.48) 0,
+      rgba(14, 20, 34, 0.48) 15px,
+      rgba(50, 66, 100, 0.45) 15px,
+      rgba(50, 66, 100, 0.45) 16px,
+      transparent 16px
+    );
   }
 
   .nc-active-seal {
@@ -12244,6 +12682,7 @@
 
   .nc-slot-status-row {
     max-height: 40px;
+    gap: 2px 4px;
   }
 
   .nc-relic-list {
@@ -12256,7 +12695,7 @@
   }
 
   .nc-entrance-skip-hint {
-    bottom: 132px;
+    bottom: 146px;
     max-width: 180px;
     padding: 3px 8px;
   }
@@ -12423,6 +12862,10 @@
 }
 
 @media (max-height: 680px) {
+  .nc-entrance-skip-hint {
+    bottom: 132px;
+  }
+
   .nc-relic-popover {
     max-height: 122px;
   }
@@ -12465,6 +12908,14 @@
   .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-desc {
     -webkit-line-clamp: 1;
     line-clamp: 1;
+  }
+}
+
+/* R69-B7E R4 (RedTeam-1f8c [P1-2]): Lift battle affix popover above 124px synergy relic panel at 1024x720/1024x680 & 1280x680/1440x680 where slots shrink to 94px (94+32=126>124) without disturbing <=660px or >=781px baselines */
+@media (min-width: 961px) and (max-width: 1120px) and (min-height: 661px) and (max-height: 780px),
+  (min-width: 1121px) and (min-height: 661px) and (max-height: 680px) {
+  .nc-hud--battle .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    bottom: calc(100% + 32px);
   }
 }
 
@@ -12615,6 +13066,13 @@
   transition-duration: 0.01ms !important;
 }
 
+[data-nc-motion="reduced"] .nc-vault-card,
+[data-nc-motion="reduced"] .nc-vault-option,
+.nc-motion--reduced .nc-vault-card,
+.nc-motion--reduced .nc-vault-option {
+  transition: none !important;
+}
+
 [data-nc-motion="reduced"] .nc-audio-mixer-slider::-webkit-slider-thumb,
 .nc-hud--reduced-motion .nc-audio-mixer-slider::-webkit-slider-thumb,
 .nc-motion--reduced .nc-audio-mixer-slider::-webkit-slider-thumb {
@@ -12670,6 +13128,11 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-search-input,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-search-clear {
     transition-duration: 0.01ms !important;
+  }
+
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-option {
+    transition: none !important;
   }
 
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-audio-mixer-slider::-webkit-slider-thumb {

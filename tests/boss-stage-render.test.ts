@@ -1486,7 +1486,8 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
     expect(directHint?.text).not.toContain('[Tab]');
     expect(directHint?.highlightAction).toBe('skill0');
 
-    // Front-only active skills (corrode_rend / corrode_dissolve: enemy_front) CANNOT hit back-row escort while boss is in front -> falls through to 后排狙击 fallback naming bench ally!
+    // Front-row active skills (corrode_rend / corrode_dissolve: enemy_front) CAN hit back-row escort via manual [Tab]
+    // (combat.ts:3889-3902), so coach guides [Tab] to escort + [J] with highlightAction: null!
     const frontOnlyAlly = {
       ...frontAnchor,
       speciesId: 'corrode_rust',
@@ -1495,14 +1496,32 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       skillIds: ['corrode_rend', 'corrode_dissolve'],
       charge: 1,
     };
-    const fallbackState = makeFumeRun({ phase: 1, party: [frontOnlyAlly, metalBench] });
+    const frontTabState = makeFumeRun({ phase: 1, party: [frontOnlyAlly, metalBench] });
+    const frontTabVm = projectRunStateToViewModel(frontTabState, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    const frontTabHint = resolveBossBattleTacticalHint(frontTabState, frontTabVm, CONTENT_PACK);
+    expect(frontTabHint?.stepTag).toBe('蓄力打断');
+    expect(frontTabHint?.highlightAction).toBeNull();
+    expect(frontTabHint?.text).toContain('[Tab]');
+    expect(frontTabHint?.text).toContain('锈牙裂甲');
+    expect(frontTabHint?.text).toContain('清除护卫「棘蚀兽」打断蓄力');
+    expect(findForbiddenTerm(frontTabHint!.text)).toBeNull();
+
+    // Pure non-attacking active skill (seal_bulwark) cannot hit escort -> falls through to 后排狙击 fallback naming bench ally!
+    const shieldOnlyAlly = {
+      ...frontAnchor,
+      speciesId: 'seal_stele',
+      clan: 'seal' as const,
+      element: 'earth' as const,
+      skillIds: ['seal_bulwark'],
+      charge: 0,
+    };
+    const fallbackState = makeFumeRun({ phase: 1, party: [shieldOnlyAlly, metalBench] });
     const fallbackVm = projectRunStateToViewModel(fallbackState, { content: CONTENT_PACK, selectedTargetIndex: 0 });
     const fallbackHint = resolveBossBattleTacticalHint(fallbackState, fallbackVm, CONTENT_PACK);
     expect(fallbackHint?.stepTag).toBe('蓄力打断');
     expect(fallbackHint?.text).toContain('后排狙击');
     expect(fallbackHint?.text).toContain('檐鸣兽');
-    expect(fallbackHint?.text).not.toContain('锈牙裂甲');
-    expect(fallbackHint?.text).not.toContain('化盾溶骨');
+    expect(fallbackHint?.text).not.toContain('镇石覆印');
     expect(findForbiddenTerm(fallbackHint!.text)).toBeNull();
   });
 

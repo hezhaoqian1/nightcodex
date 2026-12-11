@@ -630,8 +630,8 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
   if (state.relicSynergyMode === true) {
     bonusBp += evaluateRelicSynergiesReadOnly(safeRelics, CONTENT_PACK).bonuses.pactBonusBp;
   }
-  // Mirror `src/sim/battle/relics.ts:737` (clamp profile pactBonusBp FIRST) then
-  // `src/sim/battle/combat.ts:5279-5289, 2749-2763` (add high_bond_sigil + clamp again).
+  // Mirror `src/sim/battle/relics.ts` (`computeRelicCombatProfile` clamp FIRST) then
+  // `src/sim/battle/combat.ts` (`getEliteTrialPactBonusBp` add high_bond_sigil + clamp again).
   bonusBp = Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
   if (
     typeof state.battle?.eliteTrialId === 'string' &&
@@ -685,6 +685,10 @@ function evaluateBondConditionForEnemy(
   return false;
 }
 
+function isNonBlankUid(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 function isSameEnemy(
   a: CreatureInstance | null | undefined,
   b: CreatureInstance | null | undefined,
@@ -692,7 +696,7 @@ function isSameEnemy(
   return (
     a != null &&
     b != null &&
-    (a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid))
+    (a === b || (isNonBlankUid(a.uid) && isNonBlankUid(b.uid) && a.uid === b.uid))
   );
 }
 
@@ -706,7 +710,7 @@ function findPreviewEnemy(
   if (!Array.isArray(previewEnemies)) {
     return undefined;
   }
-  if (typeof enemy.uid === 'string' && enemy.uid.length > 0) {
+  if (isNonBlankUid(enemy.uid)) {
     return previewEnemies.find((e) => e != null && e.uid === enemy.uid);
   }
   if (!Number.isInteger(enemyIdx) || enemyIdx < 0 || enemyIdx >= stateEnemies.length) {
@@ -736,7 +740,7 @@ function findPreviewEnemy(
 function resolveDefaultPactTarget(battle: BattleState): CreatureInstance | null {
   const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
   return (
-    (typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0
+    (isNonBlankUid(battle.pactTargetUid)
       ? battleEnemies.find((e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0)
       : undefined) ??
     battleEnemies.find((e) => e != null && e.hp > 0) ??
@@ -745,9 +749,17 @@ function resolveDefaultPactTarget(battle: BattleState): CreatureInstance | null 
   );
 }
 
+function isBossStateRecord(
+  value: unknown,
+): value is NonNullable<BattleState['bossState']> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
- * Mirrors `src/ui/liveAdapter.ts:12494-12502` (`isBossEnemy`):
- * prefers non-empty `bossState.bossUid`, else falls back to `isSameEnemy(firstValidEnemy, enemy)`.
+ * Mirrors `src/sim/battle/combat.ts` (`resolveIsBossTargetEnemy`) &
+ * `src/ui/liveAdapter.ts` (`isBossEnemy`):
+ * when `bossState` is present, requires a trimmed non-blank `bossUid` matching `enemy.uid`
+ * with ZERO `firstValidEnemy` fallback; only falls back to `firstValidEnemy` when `!bossState`.
  */
 function isBossTargetEnemy(
   battle: BattleState,
@@ -756,14 +768,12 @@ function isBossTargetEnemy(
   if (!battle.isBoss || enemy == null) {
     return false;
   }
-  const bossUid =
-    battle.bossState != null &&
-    typeof battle.bossState.bossUid === 'string' &&
-    battle.bossState.bossUid.length > 0
-      ? battle.bossState.bossUid
-      : null;
-  if (bossUid !== null) {
-    return enemy.uid === bossUid;
+  if (isBossStateRecord(battle.bossState)) {
+    return (
+      isNonBlankUid(battle.bossState.bossUid) &&
+      isNonBlankUid(enemy.uid) &&
+      enemy.uid === battle.bossState.bossUid
+    );
   }
   const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
   const firstValidEnemy = battleEnemies.find((e) => e != null) ?? null;
@@ -771,14 +781,14 @@ function isBossTargetEnemy(
 }
 
 /**
- * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts:12519-12524`:
+ * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts`:
  * multi-phase bosses cannot be pacted before reaching their final phase.
  */
 function isBossPhaseLockedForTarget(battle: BattleState, enemy: CreatureInstance): boolean {
   return (
-    battle.bossState != null &&
-    typeof battle.bossState.bossUid === 'string' &&
-    battle.bossState.bossUid.length > 0 &&
+    isBossStateRecord(battle.bossState) &&
+    isNonBlankUid(battle.bossState.bossUid) &&
+    isNonBlankUid(enemy.uid) &&
     battle.bossState.bossUid === enemy.uid &&
     battle.bossState.phase < battle.bossState.maxPhases
   );
@@ -813,8 +823,7 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
   // When `battle.pactTargetUid` is non-empty, require an exact UID match so stale/mismatched
   // `pactTargetUid` forces fresh recomputation instead of reusing cached factors for another foe;
   // when blank, separate Boss vs Escort by object-reference identity via `resolveDefaultPactTarget`.
-  const hasExplicitPactTargetUid =
-    typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0;
+  const hasExplicitPactTargetUid = isNonBlankUid(battle.pactTargetUid);
   const matchesCachedPactTarget = hasExplicitPactTargetUid
     ? enemy.uid === battle.pactTargetUid
     : isSameEnemy(enemy, resolveDefaultPactTarget(battle));
@@ -1361,16 +1370,20 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
   // OR has an unachievable `advantage_hits` bond condition (no living party member has the counter element).
   // While a boss is actively charging (`bossState.charge`), route focus to the best interrupt target
   // (boss directly, auto back-row snipe, or a killable add for `clear_adds` such as 3F-3 `f3_fume`).
-  const bossCharge = battle.bossState?.charge ?? null;
+  const bossStateRec = isBossStateRecord(battle.bossState) ? battle.bossState : null;
+  const bossCharge = bossStateRec?.charge ?? null;
   const resolvedBossIdx =
-    typeof battle.bossState?.bossUid === 'string' && battle.bossState.bossUid.length > 0
-      ? enemies.findIndex((e) => e != null && e.uid === battle.bossState!.bossUid)
+    bossStateRec !== null
+      ? isNonBlankUid(bossStateRec.bossUid)
+        ? enemies.findIndex(
+            (e) => e != null && isNonBlankUid(e.uid) && e.uid === bossStateRec.bossUid,
+          )
+        : -1
       : enemies.findIndex((e) => e != null);
-  const bossIdx = resolvedBossIdx >= 0 ? resolvedBossIdx : 0;
-  const bossUnit = enemies[bossIdx];
+  const bossUnit = resolvedBossIdx >= 0 ? enemies[resolvedBossIdx] : undefined;
   const activeBossCharge =
     bossCharge !== null && bossUnit != null && bossUnit.hp > 0
-      ? { charge: bossCharge, boss: bossUnit, bossIndex: bossIdx }
+      ? { charge: bossCharge, boss: bossUnit, bossIndex: resolvedBossIdx }
       : null;
 
   const prefixKeys: string[] = [];
@@ -3493,10 +3506,11 @@ export function decideExploreAction(
   const safePartyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   // Explore modal dispatch order matches `src/sim/index.ts` drainable precedence:
-  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` (`src/sim/index.ts:7228-7280`)
-  // and drains cleanly even when `pendingVaultId` or `pendingSanctuaryId` is also present (whereas
-  // `handleChooseVault`/`handleChooseSanctuary` reject while reward/shrine is pending), followed by
-  // `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` matching `ExploreScene.onKeyDown`.
+  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` (`src/sim/index.ts:7356-7470`)
+  // and drains cleanly ahead of `pendingVaultId` / `pendingSanctuaryId` (whose handlers reject while
+  // reward/shrine is pending). Note: `pendingAltarId`/`pendingEliteTrialId` currently mutually reject
+  // with `choose_reward` in `src/sim/index.ts:7361-7366` (tracked in `[QA-Scene-ExploreModalKeyOrder]`);
+  // non-reward tie-break follows `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` (`ExploreScene.onKeyDown`).
 
   // 1. Pending battle reward relic modal (`battleRewardMode: true`; consumed before shrine offer in sim)
   if (hasActivePendingBattleReward(state)) {
