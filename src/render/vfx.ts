@@ -1125,6 +1125,75 @@ function getSkillTierRank(tier: SkillVisualTier | undefined, isDetonate: boolean
   return 0;
 }
 
+function hasAdvantageGoldHighlight(effect: StageEffect): boolean {
+  return effect.isDisadvantage !== true && effect.color === PALETTE.amberBright;
+}
+
+/**
+ * Strict, pairwise order-independent semantic priority comparator for same-beat StageEffect
+ * coalescing. Returns > 0 when `incoming` strictly outranks `existing`, < 0 when `existing`
+ * outranks `incoming`, and 0 on an exact semantic tie.
+ *
+ * Invariance guarantees:
+ * - Strictly pairwise order-independent (`A -> B` vs `B -> A`) across all hierarchy levels.
+ * - All-permutation invariant across multi-way (N >= 3) same-beat coalescing for top-level
+ *   semantics: `isCrit`, advantage gold (`!isDisadvantage && color === PALETTE.amberBright`),
+ *   unresisted priority (`!isDisadvantage`), and monotonic maxima (`skillTier`, `scale`,
+ *   `durationMs`, `isHeavy`, `isDetonate`). Lower-tier tie-breakers compare against the
+ *   accumulated hybrid state when top-level semantics tie.
+ *
+ * Hierarchy:
+ * 1. `isCrit` (crit gold breakthrough always preserves crit semantics)
+ * 2. Advantage gold highlight (`!isDisadvantage && color === PALETTE.amberBright`)
+ * 3. Non-resisted over resisted (`!isDisadvantage`)
+ * 4. `isHeavy` (advantage/ultimate/heavy emphasis over light/standard)
+ * 5. `skillTier` rank (`ultimate`/detonate > `heavy` > unspecified > `light`)
+ * 6. `scale`, then `durationMs`
+ */
+function compareCoalescedVisualPriority(incoming: StageEffect, existing: StageEffect): number {
+  const incomingCrit = incoming.isCrit === true ? 1 : 0;
+  const existingCrit = existing.isCrit === true ? 1 : 0;
+  if (incomingCrit !== existingCrit) {
+    return incomingCrit - existingCrit;
+  }
+
+  const incomingAdv = hasAdvantageGoldHighlight(incoming) ? 1 : 0;
+  const existingAdv = hasAdvantageGoldHighlight(existing) ? 1 : 0;
+  if (incomingAdv !== existingAdv) {
+    return incomingAdv - existingAdv;
+  }
+
+  const incomingUnresisted = incoming.isDisadvantage !== true ? 1 : 0;
+  const existingUnresisted = existing.isDisadvantage !== true ? 1 : 0;
+  if (incomingUnresisted !== existingUnresisted) {
+    return incomingUnresisted - existingUnresisted;
+  }
+
+  const incomingHeavy = incoming.isHeavy ? 1 : 0;
+  const existingHeavy = existing.isHeavy ? 1 : 0;
+  if (incomingHeavy !== existingHeavy) {
+    return incomingHeavy - existingHeavy;
+  }
+
+  const incomingTier = getSkillTierRank(incoming.skillTier, incoming.isDetonate === true);
+  const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
+  if (incomingTier !== existingTier) {
+    return incomingTier - existingTier;
+  }
+
+  if (incoming.scale !== existing.scale) {
+    if (incoming.scale > existing.scale) return 1;
+    if (existing.scale > incoming.scale) return -1;
+  }
+
+  if (incoming.durationMs !== existing.durationMs) {
+    if (incoming.durationMs > existing.durationMs) return 1;
+    if (existing.durationMs > incoming.durationMs) return -1;
+  }
+
+  return 0;
+}
+
 function computeMultiHitArcCurvature(hitIndex: number, hitTotal: number, calm: boolean): number {
   if (calm || hitTotal <= 1 || !Number.isFinite(hitIndex) || hitIndex < 0) {
     return 0;
@@ -2163,16 +2232,25 @@ export class BattleVfxDirector {
           Math.abs(existing.y - effect.y) <= 2 &&
           Math.abs(existing.ageMs - effect.ageMs) <= 30
         ) {
-          if (
-            getSkillTierRank(effect.skillTier, effect.isDetonate === true) >
-              getSkillTierRank(existing.skillTier, existing.isDetonate === true) ||
-            effect.durationMs > existing.durationMs
-          ) {
+          const incomingStronger = compareCoalescedVisualPriority(effect, existing) > 0;
+          const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
+          const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
+          if (incomingTier > existingTier) {
             existing.skillTier = effect.skillTier;
+          }
+          if (incomingStronger) {
+            existing.color = effect.color;
+            existing.secondaryColor = effect.secondaryColor;
           }
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          if (effect.isCrit === true) {
+            existing.isCrit = true;
+          }
+          if (existing.isDisadvantage === true && effect.isDisadvantage !== true) {
+            existing.isDisadvantage = undefined;
+          }
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
           existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
@@ -2239,9 +2317,12 @@ export class BattleVfxDirector {
               return;
             }
           }
+          const incomingBreak = effect.isShieldBreak === true ? 1 : 0;
+          const existingBreak = existing.isShieldBreak === true ? 1 : 0;
           const incomingStronger =
-            effect.scale > existing.scale ||
-            (effect.scale === existing.scale && effect.durationMs > existing.durationMs);
+            incomingBreak !== existingBreak
+              ? incomingBreak > existingBreak
+              : compareCoalescedVisualPriority(effect, existing) > 0;
           if (incomingStronger) {
             existing.color = effect.color;
             existing.secondaryColor = effect.secondaryColor;
@@ -2255,6 +2336,12 @@ export class BattleVfxDirector {
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          if (effect.isCrit === true) {
+            existing.isCrit = true;
+          }
+          if (existing.isDisadvantage === true && effect.isDisadvantage !== true) {
+            existing.isDisadvantage = undefined;
+          }
           existing.isShieldBreak =
             existing.isShieldBreak === true || effect.isShieldBreak === true;
           if (existing.targetId === null && trackedId !== null) {
@@ -2441,22 +2528,25 @@ export class BattleVfxDirector {
             ? existing.targetId === effect.targetId
             : Math.abs(existing.x - effect.x) <= 24 && Math.abs(existing.y - effect.y) <= 24;
         if (sameSource && sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
+          const incomingStronger = compareCoalescedVisualPriority(effect, existing) > 0;
           const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
           const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
           if (incomingTier > existingTier) {
             existing.skillTier = effect.skillTier;
           }
-          if (
-            incomingTier > existingTier ||
-            effect.scale > existing.scale ||
-            (effect.scale === existing.scale && effect.durationMs > existing.durationMs)
-          ) {
+          if (incomingStronger) {
             existing.color = effect.color;
             existing.secondaryColor = effect.secondaryColor;
           }
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          if (effect.isCrit === true) {
+            existing.isCrit = true;
+          }
+          if (existing.isDisadvantage === true && effect.isDisadvantage !== true) {
+            existing.isDisadvantage = undefined;
+          }
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
           existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
@@ -2574,22 +2664,25 @@ export class BattleVfxDirector {
             existing.angle = Math.atan2(farY - nearY, farX - nearX);
           }
 
+          const incomingStronger = compareCoalescedVisualPriority(effect, existing) > 0;
           const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
           const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
           if (incomingTier > existingTier) {
             existing.skillTier = effect.skillTier;
           }
-          if (
-            incomingTier > existingTier ||
-            effect.scale > existing.scale ||
-            (effect.scale === existing.scale && effect.durationMs > existing.durationMs)
-          ) {
+          if (incomingStronger) {
             existing.color = effect.color;
             existing.secondaryColor = effect.secondaryColor;
           }
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          if (effect.isCrit === true) {
+            existing.isCrit = true;
+          }
+          if (existing.isDisadvantage === true && effect.isDisadvantage !== true) {
+            existing.isDisadvantage = undefined;
+          }
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
           existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
@@ -2633,17 +2726,12 @@ export class BattleVfxDirector {
         if (sameSource && sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
           const existingCrit = existing.isCrit === true;
           const incomingCrit = effect.isCrit === true;
+          const incomingStronger = compareCoalescedVisualPriority(effect, existing) > 0;
           const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
           const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
           if (incomingTier > existingTier) {
             existing.skillTier = effect.skillTier;
           }
-          const incomingStronger =
-            (incomingCrit && !existingCrit) ||
-            (incomingCrit === existingCrit &&
-              (incomingTier > existingTier ||
-                effect.scale > existing.scale ||
-                (effect.scale === existing.scale && effect.durationMs > existing.durationMs)));
           if (incomingStronger) {
             existing.color = effect.color;
             existing.secondaryColor = effect.secondaryColor;
@@ -2711,13 +2799,15 @@ export class BattleVfxDirector {
           continue;
         }
         if (Math.abs(existing.ageMs - effect.ageMs) <= 30) {
-          // Same-beat follow-up: preserve max duration/scale so a light hit never downgrades an ultimate residue
-          const incomingStronger =
-            effect.durationMs > existing.durationMs ||
-            (effect.durationMs === existing.durationMs && effect.scale >= existing.scale);
+          // Same-beat follow-up: preserve max tier/duration/scale while prioritizing crit/advantage gold semantics
+          const incomingStronger = compareCoalescedVisualPriority(effect, existing) > 0;
+          const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
+          const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
+          if (incomingTier > existingTier) {
+            existing.skillTier = effect.skillTier;
+          }
           if (incomingStronger) {
             existing.element = effect.element;
-            existing.skillTier = effect.skillTier;
             existing.color = effect.color;
             existing.secondaryColor = effect.secondaryColor;
             existing.angle = effect.angle;
@@ -4749,6 +4839,8 @@ export class BattleVfxDirector {
         targetId,
         label: '',
         isHeavy: isUltimate || isCrit,
+        isCrit: isCrit || undefined,
+        isDisadvantage: isDisadvantage || undefined,
         element,
         skillTier: effectiveTier,
         isDetonate,
@@ -4803,6 +4895,8 @@ export class BattleVfxDirector {
       targetId,
       label: '',
       isHeavy: isUltimate || isCrit,
+      isCrit: isCrit || undefined,
+      isDisadvantage: isDisadvantage || undefined,
       element,
       skillTier: effectiveTier,
       isDetonate,
@@ -4899,6 +4993,8 @@ export class BattleVfxDirector {
       sourceId,
       label: '',
       isHeavy: isUltimate || isCrit,
+      isCrit: isCrit || undefined,
+      isDisadvantage: isDisadvantage || undefined,
       element,
       skillTier: effectiveTier,
       isDetonate,
@@ -5387,6 +5483,7 @@ export class BattleVfxDirector {
         sourceId: event.sourceId,
         label: '',
         isHeavy: isAdvantage,
+        isDisadvantage: isDisadvantage || undefined,
         element: safeElement,
         isBackRow: targetBackRow,
         multiHitIndex: isMultiHit ? multiHitIndex : undefined,
@@ -5723,6 +5820,8 @@ export class BattleVfxDirector {
         sourceId: event.sourceId,
         label: '',
         isHeavy: true,
+        isCrit: true,
+        isDisadvantage: isDisadvantage || undefined,
         element: safeElement,
         isBackRow: isBackRowX(targetPos.x),
         multiHitIndex: isMultiHit ? multiHitIndex : undefined,
