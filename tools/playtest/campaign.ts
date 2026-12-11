@@ -60,6 +60,7 @@ import {
   waitForSettlementSettled,
   type MeasuredHzSample,
   type MotionPreset,
+  type MotionVerification,
   type PlaythroughSummary,
 } from './playthrough';
 import {
@@ -907,6 +908,7 @@ export async function readPreReloadSaveForMidRunF5(options: {
 
 export interface PostReloadManualSaveCheckResult {
   readonly anchoredPostF5: boolean;
+  readonly motionVerification: MotionVerification | null;
   readonly domSync: { readonly dom: DomSnapshot; readonly errors: readonly string[] } | null;
   readonly clickedSavePill: boolean;
   readonly postReloadSave: LoadResult<RunSavePayload>;
@@ -916,17 +918,23 @@ export interface PostReloadManualSaveCheckResult {
 /**
  * Anchors `postReload` gameplay telemetry symmetrically (matching Run 1 & standard startup) BEFORE
  * running `waitForDomSync` and verifying `.nc-save-pill` manual save persistence so:
- * 1. Extra 26-stage deferred GPU warmup rAFs never drain in unbudgeted `boot` (`R27 DeepAudit #5`),
+ * 1. A symmetrical pre-settle rAF + `verifyMotionPreset` runs BEFORE `settlePreGameplayReady` ->
+ *    `markGameplayReadyAndAnchor`, matching `configureMotionPreset` on Run 1 / `run.ts` (`R28 StrictAudit #2`),
  * 2. Real user-facing post-F5 `waitForDomSync` + `ExploreScene.flushSaveManually()` (clicked via
- *    zero-FSL `dispatchDirectDomClick` + 1 unpaused paint rAF) stay budgeted under `gameplay`, and
- * 3. ONLY pure harness `localStorage` readback polling runs inside `runWithPerfPaused` and is added
+ *    zero-FSL `dispatchDirectDomClick` + 1 unpaused paint rAF) stay budgeted under `gameplay`,
+ * 3. `onPostAnchorPausedMs` reports `reloadReadyPausedMs` immediately after anchoring so any
+ *    post-anchor exception never falls back to subtracting unpaused gameplay time, and
+ * 4. ONLY pure harness `localStorage` readback polling runs inside `runWithPerfPaused` and is added
  *    to `reloadPausedMs` (`R26 Audit #1 [P1]`).
  */
 export async function runPostReloadManualSaveCheck(options: {
   readonly page: Pick<CdpPage, 'evaluate' | 'waitAnimationFrame'>;
   readonly reloadWallStart: number;
   readonly preReloadSavedAt: number | null;
+  readonly preset?: MotionPreset;
   readonly now?: () => number;
+  readonly verifyPostReloadMotion?: () => Promise<MotionVerification>;
+  readonly onPostAnchorPausedMs?: (pausedMs: number) => void;
   readonly settlePreGameplay?: () => Promise<void>;
   readonly anchorGameplay?: () => Promise<boolean>;
   readonly verifyDomSynced?: () => Promise<{
@@ -946,6 +954,11 @@ export async function runPostReloadManualSaveCheck(options: {
     options.settlePreGameplay ?? (() => settlePreGameplayReady(options.page));
   const anchorGameplay =
     options.anchorGameplay ?? (() => markGameplayReadyAndAnchor(options.page as CdpPage));
+  const verifyPostReloadMotion =
+    options.verifyPostReloadMotion ??
+    (options.preset !== undefined
+      ? () => verifyMotionPreset(options.page as CdpPage, options.preset!)
+      : null);
   const waitTickGap = options.waitTickGap ?? (() => sleep(10));
   const clickSavePillDirect =
     options.clickSavePillDirect ?? (() => dispatchDirectDomClick(options.page, '.nc-save-pill'));
@@ -969,9 +982,16 @@ export async function runPostReloadManualSaveCheck(options: {
     ((fn: () => Promise<LoadResult<RunSavePayload>>) =>
       runWithPerfPaused(options.page as CdpPage, fn));
 
+  // Match Run 1 / standard startup (`configureMotionPreset`): 1 symmetrical pre-settle rAF
+  // + motion preset rehydration check BEFORE settlePreGameplayReady -> markGameplayReadyAndAnchor.
+  await options.page.waitAnimationFrame();
+  const motionVerification =
+    verifyPostReloadMotion !== null ? await verifyPostReloadMotion() : null;
+
   await settlePreGameplay();
   const anchoredPostF5 = await anchorGameplay();
   const reloadReadyPausedMs = Math.max(0, now() - options.reloadWallStart);
+  options.onPostAnchorPausedMs?.(reloadReadyPausedMs);
 
   // Verify resumed DOM parity AFTER anchoring post-F5 gameplay (symmetrical with Run 1 / standard startup).
   const domSync = options.verifyDomSynced !== undefined ? await options.verifyDomSynced() : null;
@@ -995,6 +1015,7 @@ export async function runPostReloadManualSaveCheck(options: {
   );
   return {
     anchoredPostF5,
+    motionVerification,
     domSync,
     clickedSavePill,
     postReloadSave,
@@ -1518,6 +1539,12 @@ export async function runBaseCampCampaign(
         revealTimeoutMs: 4500,
       });
       f5ReopenedBaseCamp = afterF5Snap.open;
+      const baseCampF5Motion = await verifyMotionPreset(page, options.preset);
+      if (!baseCampF5Motion.passed) {
+        bcErrors.push(
+          `[${label}/basecamp-f5] Motion preset drift after Base Camp F5 (${options.preset}): ${baseCampF5Motion.notes.join('; ')}`,
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       bcErrors.push(`[${label}/basecamp-f5] Base Camp failed to reopen after F5 reload: ${msg}`);
@@ -1884,6 +1911,10 @@ export async function runBaseCampCampaign(
             page,
             reloadWallStart,
             preReloadSavedAt,
+            preset: options.preset,
+            onPostAnchorPausedMs: (pausedMs) => {
+              exactReloadPausedMs = pausedMs;
+            },
             verifyDomSynced: () =>
               waitForDomSync(
                 page,
@@ -1895,6 +1926,14 @@ export async function runBaseCampCampaign(
                 2000,
               ),
           });
+          if (
+            postReloadManualCheck.motionVerification !== null &&
+            !postReloadManualCheck.motionVerification.passed
+          ) {
+            reloadErrors.push(
+              `[${label}-run2/midRunF5/${trigger}] Motion preset drift after mid-run F5 (${options.preset}): ${postReloadManualCheck.motionVerification.notes.join('; ')}`,
+            );
+          }
           if (postReloadManualCheck.domSync !== null) {
             resumedDom = postReloadManualCheck.domSync.dom;
             domSyncedAfterReload = postReloadManualCheck.domSync.errors.length === 0;

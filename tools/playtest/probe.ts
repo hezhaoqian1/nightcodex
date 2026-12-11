@@ -151,6 +151,8 @@ export interface UiLayoutOverflowSample {
   readonly kind:
     | 'whisper_overflow'
     | 'synergy_strip_overflow'
+    | 'synergy_pill_clipped'
+    | 'coach_strip_overflow'
     | 'pact_replace_affix_clipped'
     | 'floor_chip_overflow'
     | 'topbar_overflow';
@@ -1352,7 +1354,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         synergyStripEl.hidden ||
           (typeof synergyStripEl.closest === 'function' && synergyStripEl.closest('[hidden]')),
       );
-      const activePills = !stripHidden ? synergyStripEl.querySelectorAll('.nc-synergy-pill').length : 0;
+      const activePillEls = !stripHidden ? synergyStripEl.querySelectorAll('.nc-synergy-pill') : [];
+      const activePills = activePillEls.length;
       if (activePills > 0) {
         // Horizontal scroll is skipped automatically when styles.css sets overflow-x: auto;
         // vertical clipping (axis='y') is always flagged.
@@ -1370,7 +1373,58 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           'y',
           activePills + ' pills',
         );
+        // @mon-core [R107-Play-1][P1]: even when overflow-x: auto suppresses container overflow,
+        // flag any visible .nc-synergy-pill clipped beyond the strip or viewport right edge!
+        if (typeof synergyStripEl.getBoundingClientRect === 'function') {
+          try {
+            const stripRect = synergyStripEl.getBoundingClientRect();
+            const viewportRight =
+              typeof window !== 'undefined' &&
+              Number.isFinite(window.innerWidth) &&
+              window.innerWidth > 0
+                ? window.innerWidth
+                : stripRect.right;
+            const visibleRight =
+              stripRect.right > 0 ? Math.min(stripRect.right, viewportRight) : viewportRight;
+            if (visibleRight > 0) {
+              for (let i = 0; i < activePillEls.length; i += 1) {
+                const pEl = activePillEls[i];
+                if (
+                  !pEl ||
+                  pEl.hidden ||
+                  (typeof pEl.closest === 'function' && pEl.closest('[hidden]')) ||
+                  typeof pEl.getBoundingClientRect !== 'function'
+                ) {
+                  continue;
+                }
+                const pr = pEl.getBoundingClientRect();
+                if (pr.width > 0 && pr.right > visibleRight + 2) {
+                  uiLayoutOverflows.push({
+                    kind: 'synergy_pill_clipped',
+                    selector: '.nc-synergy-strip .nc-synergy-pill',
+                    axis: 'x',
+                    scrollPx: Math.round(pr.right),
+                    clientPx: Math.round(visibleRight),
+                    sampleText: String(pEl.textContent || '').trim().slice(0, 48),
+                  });
+                }
+              }
+            }
+          } catch {
+            // Ignore rect read errors in minimal headless environments
+          }
+        }
       }
+    }
+    const coachStripEl = document.querySelector('.nc-coach-strip');
+    const coachStripVisible = Boolean(
+      coachStripEl &&
+        !coachStripEl.hidden &&
+        !(typeof coachStripEl.closest === 'function' && coachStripEl.closest('[hidden]')),
+    );
+    if (coachStripVisible && coachStripEl) {
+      checkOverflowEl('coach_strip_overflow', '.nc-coach-strip', coachStripEl, 'x', coachStripEl.textContent);
+      checkOverflowEl('coach_strip_overflow', '.nc-coach-strip', coachStripEl, 'y', coachStripEl.textContent);
     }
     const pactBackdrop = document.querySelector('.nc-pact-replace-backdrop');
     const pactReplaceOpen = Boolean(

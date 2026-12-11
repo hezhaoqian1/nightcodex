@@ -6522,21 +6522,26 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     // `.nc-shrine-backdrop` strictly above all 4 lower explore modals AND playthrough.ts exercises real
     // keyboard dispatch without the retired concurrent-shrine direct-click bypass!
     const stylesSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/styles.css'), 'utf8');
-    const extractZIndex = (selector: string): number => {
+    const extractAllZIndices = (selector: string): readonly number[] => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const m = new RegExp(`${escaped}\\s*\\{[^}]*?z-index:\\s*(\\d+)`, 's').exec(stylesSrc);
-      expect(m, `Expected z-index rule for ${selector}`).not.toBeNull();
-      return Number(m![1]);
+      const re = new RegExp(`${escaped}\\s*\\{[^}]*?z-index:\\s*(\\d+)`, 'gs');
+      const values: number[] = [];
+      for (const m of stylesSrc.matchAll(re)) {
+        values.push(Number(m[1]));
+      }
+      expect(values.length, `Expected at least one z-index rule for ${selector}`).toBeGreaterThan(0);
+      return values;
     };
-    const shrineZ = extractZIndex('.nc-shrine-backdrop');
-    expect(shrineZ).toBeGreaterThan(56);
+    const shrineMinZ = Math.min(...extractAllZIndices('.nc-shrine-backdrop'));
+    expect(shrineMinZ).toBeGreaterThan(56);
     for (const lowerSel of [
       '.nc-vault-backdrop',
       '.nc-sanctuary-backdrop',
       '.nc-altar-backdrop',
       '.nc-elite-trial-backdrop',
     ]) {
-      expect(shrineZ).toBeGreaterThan(extractZIndex(lowerSel));
+      const lowerMaxZ = Math.max(...extractAllZIndices(lowerSel));
+      expect(shrineMinZ).toBeGreaterThan(lowerMaxZ);
     }
     const playthroughSrc = fs.readFileSync(
       path.resolve(REPO_ROOT, 'tools/playtest/playthrough.ts'),
@@ -6827,25 +6832,47 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     });
     expect(wbCleanErrs).toEqual([]);
 
-    // (4) R26 #1 + R27 DeepAudit #5 [P1]: runPostReloadManualSaveCheck MUST anchor postReload gameplay
-    // symmetrically BEFORE waitForDomSync AND zero-FSL `.nc-save-pill` direct click + 1 unpaused paint rAF,
-    // and pause perf STRICTLY around harness `localStorage` readback polling (excluding unpaused waitForDomSync
-    // + save-flush slice from reloadPausedMs).
+    // (4) R26 #1 + R27 DeepAudit #5 + R28 StrictAudit #2 [P1]: runPostReloadManualSaveCheck MUST
+    // execute 1 symmetrical pre-settle rAF + motion preset verification BEFORE settlePreGameplay ->
+    // markGameplayReadyAndAnchor, then run waitForDomSync + `.nc-save-pill` direct click + 1 paint rAF
+    // inside budgeted gameplay, pause perf strictly around localStorage readback, AND preserve
+    // `reloadReadyPausedMs` via `onPostAnchorPausedMs` even if a post-anchor step throws!
     const order: string[] = [];
     let fakeClock = 1000;
+    let postAnchorCallbackMs: number | null = null;
     const postReloadRes = await runPostReloadManualSaveCheck({
       page: {
         evaluate: async <T>(): Promise<T> => {
           throw new Error('unexpected raw evaluate');
         },
         waitAnimationFrame: async (): Promise<void> => {
-          order.push('postClickPaintRaf(unpaused)');
+          order.push(
+            order.includes('markGameplayReadyAndAnchor')
+              ? 'postClickPaintRaf(unpaused)'
+              : 'preSettleSymmetricalRaf',
+          );
           fakeClock += 17;
         },
       },
       reloadWallStart: 1000,
       preReloadSavedAt: 500,
       now: () => fakeClock,
+      verifyPostReloadMotion: async () => {
+        order.push('verifyMotionPreset');
+        fakeClock += 3;
+        return {
+          preset: 'ui-reduced',
+          motionBtnText: '动画：精简',
+          motionBtnTitle: '减少动画已开启',
+          motionAttr: 'reduced',
+          osReducedMedia: false,
+          passed: true,
+          notes: [],
+        };
+      },
+      onPostAnchorPausedMs: (ms) => {
+        postAnchorCallbackMs = ms;
+      },
       settlePreGameplay: async () => {
         order.push('settlePreGameplay');
         fakeClock += 77;
@@ -6882,6 +6909,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       },
     });
     expect(order).toEqual([
+      'preSettleSymmetricalRaf',
+      'verifyMotionPreset',
       'settlePreGameplay',
       'markGameplayReadyAndAnchor',
       'waitForDomSync(unpaused)',
@@ -6893,10 +6922,47 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       'resumePerfRecording(storagePoll)',
     ]);
     expect(postReloadRes.anchoredPostF5).toBe(true);
+    expect(postReloadRes.motionVerification?.passed).toBe(true);
     expect(postReloadRes.domSync?.errors).toEqual([]);
     expect(postReloadRes.clickedSavePill).toBe(true);
-    // 80ms reloadReadyPausedMs + 22ms storagePollPausedMs = 102ms (excludes 19+10+5+17=51ms unpaused gameplay!)
-    expect(postReloadRes.reloadPausedMs).toBe(102);
+    // 100ms reloadReadyPausedMs (17+3+77+3) + 22ms storagePollPausedMs = 122ms (excludes 19+10+5+17=51ms unpaused gameplay!)
+    expect(postAnchorCallbackMs).toBe(100);
+    expect(postReloadRes.reloadPausedMs).toBe(122);
+
+    // Post-anchor throw MUST still report reloadReadyPausedMs via onPostAnchorPausedMs so caller
+    // never falls back to Date.now() - reloadWallStart and subtracts unpaused gameplay time!
+    let throwClock = 5000;
+    let preservedPausedMs: number | null = null;
+    await expect(
+      runPostReloadManualSaveCheck({
+        page: {
+          evaluate: async <T>(): Promise<T> => {
+            throw new Error('unexpected raw evaluate');
+          },
+          waitAnimationFrame: async (): Promise<void> => {
+            throwClock += 16;
+          },
+        },
+        reloadWallStart: 5000,
+        preReloadSavedAt: 500,
+        now: () => throwClock,
+        settlePreGameplay: async () => {
+          throwClock += 60;
+        },
+        anchorGameplay: async () => {
+          throwClock += 4;
+          return true;
+        },
+        onPostAnchorPausedMs: (ms) => {
+          preservedPausedMs = ms;
+        },
+        verifyDomSynced: async () => {
+          throwClock += 900; // unpaused gameplay wall time that must NOT leak into pausedMs!
+          throw new Error('simulated post-anchor verifyDomSynced failure');
+        },
+      }),
+    ).rejects.toThrow('simulated post-anchor verifyDomSynced failure');
+    expect(preservedPausedMs).toBe(80);
 
     // (4a) R27 DeepAudit #5b [P1]: readPreReloadSaveForMidRunF5 keeps ExploreScene's 350ms debounced
     // save unpaused on `explore_checkpoint` while pausing perf strictly around harness localStorage
@@ -6982,24 +7048,34 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(preSyncRes.pausedMs).toBe(4);
 
     // Verify campaign.ts mid-run F5 resumes via waitForAppReady -> runPostReloadManualSaveCheck
-    // (never running waitForDomSync before anchoring post-F5 gameplay!).
+    // (never running waitForDomSync before anchoring post-F5 gameplay!) AND Base Camp F5 verifies motion preset.
     const campaignSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/campaign.ts'), 'utf8');
-    const midRunSection = campaignSrc.slice(
-      campaignSrc.indexOf('midRunReloadOnce: async'),
-      campaignSrc.indexOf('validatePostReloadRunSave({'),
-    );
+    const midRunStartIdx = campaignSrc.indexOf('midRunReloadOnce: async');
+    const midRunEndIdx = campaignSrc.indexOf('validatePostReloadRunSave({', midRunStartIdx);
+    expect(midRunStartIdx).toBeGreaterThan(-1);
+    expect(midRunEndIdx).toBeGreaterThan(midRunStartIdx);
+    const midRunSection = campaignSrc.slice(midRunStartIdx, midRunEndIdx);
     expect(midRunSection).toContain('readPreReloadSaveForMidRunF5');
     expect(midRunSection).toContain('verifyDomSynced:');
+    expect(midRunSection).toContain('onPostAnchorPausedMs:');
     const readyIdx = midRunSection.indexOf('waitForAppReady(');
     const postCheckIdx = midRunSection.indexOf('runPostReloadManualSaveCheck(');
-    const preAnchorDomSyncIdx = midRunSection.indexOf('waitForDomSync(');
     expect(readyIdx).toBeGreaterThan(-1);
     expect(postCheckIdx).toBeGreaterThan(readyIdx);
-    // waitForDomSync only appears inside verifyDomSynced callback of runPostReloadManualSaveCheck!
-    expect(preAnchorDomSyncIdx).toBeGreaterThan(postCheckIdx);
+    const domSyncMatches = Array.from(midRunSection.matchAll(/waitForDomSync\s*\(/g));
+    expect(domSyncMatches.length).toBeGreaterThan(0);
+    for (const m of domSyncMatches) {
+      expect(m.index!).toBeGreaterThan(postCheckIdx);
+    }
+    const baseCampF5StartIdx = campaignSrc.indexOf('// F5 Reload in Base Camp!');
+    const baseCampF5EndIdx = campaignSrc.indexOf('captureShot(\'basecamp-after-f5\')', baseCampF5StartIdx);
+    expect(baseCampF5StartIdx).toBeGreaterThan(-1);
+    expect(baseCampF5EndIdx).toBeGreaterThan(baseCampF5StartIdx);
+    expect(campaignSrc.slice(baseCampF5StartIdx, baseCampF5EndIdx)).toContain('verifyMotionPreset(');
 
-    // R25 RedTeam P2-2 edge cases:
-    // (4b) clickedSavePill === false skips post-click paint rAF and calls readStorageOnce (never pollStorageAfterClick)
+    // R25 RedTeam P2-2 + R28 StrictAudit #2 edge cases:
+    // (4b) clickedSavePill === false runs ONLY the 1 pre-settle symmetrical rAF, skips post-click
+    // paint rAF, and calls readStorageOnce (never pollStorageAfterClick)
     const missOrder: string[] = [];
     const missRes = await runPostReloadManualSaveCheck({
       page: {
@@ -7007,7 +7083,9 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           throw new Error('unexpected raw evaluate');
         },
         waitAnimationFrame: async (): Promise<void> => {
-          missOrder.push('unexpected_raf');
+          missOrder.push(
+            missOrder.includes('click_miss') ? 'unexpected_post_click_raf' : 'pre_settle_raf',
+          );
         },
       },
       reloadWallStart: 2000,
@@ -7042,7 +7120,16 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         return { status: 'empty' };
       },
     });
-    expect(missOrder).toEqual(['settle', 'anchor_false', 'sleep', 'click_miss', 'paused_start', 'read_once', 'paused_end']);
+    expect(missOrder).toEqual([
+      'pre_settle_raf',
+      'settle',
+      'anchor_false',
+      'sleep',
+      'click_miss',
+      'paused_start',
+      'read_once',
+      'paused_end',
+    ]);
     expect(missRes.anchoredPostF5).toBe(false);
     expect(missRes.clickedSavePill).toBe(false);
     expect(missRes.reloadPausedMs).toBe(51);
@@ -7075,7 +7162,101 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         return { status: 'empty' };
       },
     });
-    expect(nullSavedAtOrder).toEqual(['raf', 'read_once']);
+    expect(nullSavedAtOrder).toEqual(['raf', 'raf', 'read_once']);
+
+    // (4e) R28 StrictAudit #3 [P1]: validateCrossRunHzComparability MUST NOT early-return on 0Hz
+    //      and hide <50Hz canonical violations or cross-run drift on remaining positive-Hz runs!
+    const mixedZeroAndLowErrs = validateCrossRunHzComparability(
+      [
+        { label: 'wb', effectiveHz: 0 },
+        { label: 'runA', effectiveHz: 60 },
+        { label: 'runB', effectiveHz: 24 },
+      ],
+      'suite',
+      { requireCanonical60Hz: true },
+    );
+    expect(mixedZeroAndLowErrs.some((e) => e.includes('invalid/unmeasured 0Hz'))).toBe(true);
+    expect(mixedZeroAndLowErrs.some((e) => e.includes('canonical 60Hz requirement violated') && e.includes('runB=24Hz'))).toBe(true);
+    expect(mixedZeroAndLowErrs.some((e) => e.includes('24Hz..60Hz'))).toBe(true);
+
+    // (4f) @mon-core [R107-Play-1][P1] + R28 StrictAudit #4: readUiLayoutOverflows MUST catch
+    //      right-edge clipped `.nc-synergy-pill` inside `overflow-x: auto` `.nc-synergy-strip` AND
+    //      overflowing `.nc-coach-strip`!
+    {
+      const clippedPill = {
+        hidden: false,
+        textContent: '❖ 破盾 3件 · 极鸣',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 1166, right: 1295, width: 129, height: 22 }),
+      };
+      const fittedPill = {
+        hidden: false,
+        textContent: '❖ 灵契 5件 · 极鸣',
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 730, right: 860, width: 130, height: 22 }),
+      };
+      const stripEl = {
+        hidden: false,
+        clientWidth: 526,
+        scrollWidth: 620,
+        clientHeight: 24,
+        scrollHeight: 24,
+        closest: () => null,
+        getBoundingClientRect: () => ({ left: 728, right: 1254, width: 526, height: 24 }),
+        querySelectorAll: (sel: string) => (sel === '.nc-synergy-pill' ? [fittedPill, clippedPill] : []),
+      };
+      const coachEl = {
+        hidden: false,
+        clientWidth: 440,
+        scrollWidth: 492,
+        clientHeight: 60,
+        scrollHeight: 60,
+        textContent: '镇守破盾 · 请切排破盾',
+        closest: () => null,
+      };
+      const layoutWin: Record<string, unknown> = {
+        innerWidth: 1280,
+        performance: { now: () => 0 },
+        requestAnimationFrame: () => 0,
+        addEventListener: () => {},
+        getComputedStyle: (el: unknown) =>
+          el === stripEl ? { overflowX: 'auto', overflowY: 'hidden' } : { overflowX: 'hidden', overflowY: 'hidden' },
+      };
+      const layoutDoc = {
+        querySelector: (sel: string) => {
+          if (sel === '.nc-synergy-strip') return stripEl;
+          if (sel === '.nc-coach-strip') return coachEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      )(layoutWin, layoutDoc, layoutWin.performance, undefined, undefined, undefined);
+      const probeApi = layoutWin.__ncPlaytestProbe as {
+        readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+      };
+      const layoutSamples = probeApi.readUiLayoutOverflows();
+      expect(layoutSamples.some((s) => s.kind === 'synergy_strip_overflow')).toBe(false);
+      expect(
+        layoutSamples.some(
+          (s) =>
+            s.kind === 'synergy_pill_clipped' &&
+            s.scrollPx === 1295 &&
+            s.clientPx === 1254 &&
+            s.sampleText.includes('破盾'),
+        ),
+      ).toBe(true);
+      expect(layoutSamples.some((s) => s.kind === 'coach_strip_overflow' && s.axis === 'x')).toBe(
+        true,
+      );
+    }
 
     // (4d) R25 RedTeam P2-4: formatWalkBurstHeaderLine surfaces (UNSUPPORTED) when longTasks.supported !== true
     expect(
@@ -7107,6 +7288,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
 
     const badDoc = [
       'Drifted bare: `ExploreScene.ts:13574-13743`',
+      'Bare filename cite: `hud.ts`',
       'Bare symbol cite: `combat.ts:isBossTargetEnemy`',
       'Missing file: `src/does/not-exist.ts:1-5`',
       'Missing :symbol file: `src/does/not-exist.ts:bogusFn`',
@@ -7121,6 +7303,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     ].join('\n');
     const badDocErrs = auditPlaytestDocSyntax(badDoc, [], { repoRoot: REPO_ROOT });
     expect(badDocErrs.some((e) => e.includes('repo-relative path') && e.includes('ExploreScene.ts:13574-13743'))).toBe(true);
+    expect(badDocErrs.some((e) => e.includes('repo-relative path') && e.includes('hud.ts'))).toBe(true);
     expect(badDocErrs.some((e) => e.includes('repo-relative path') && e.includes('combat.ts:isBossTargetEnemy'))).toBe(true);
     expect(badDocErrs.some((e) => e.includes('file missing') && e.includes('src/does/not-exist.ts:1-5'))).toBe(true);
     expect(badDocErrs.some((e) => e.includes('file missing') && e.includes('src/does/not-exist.ts:bogusFn'))).toBe(true);
