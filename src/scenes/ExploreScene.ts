@@ -914,6 +914,163 @@ const ALTAR_SPENT_PIP_INK = withAlpha(PALETTE.inkDeep, 0.88);
 const ALTAR_SPENT_PIP_VIS = withAlpha(PALETTE.textMuted, 0.88);
 const ALTAR_SPENT_PIP_EXP = withAlpha(PALETTE.textMuted, 0.8);
 const ALTAR_PROMPT_PILL_BG = withAlpha(PALETTE.bgAbyss, 0.94);
+const PLINTH_SHADOW_FILL = withAlpha(PALETTE.bgAbyss, 0.72);
+const PLINTH_TOP_FILL_FRONT = withAlpha(PALETTE.bgPanel, 0.94);
+const PLINTH_TOP_FILL_BACK = withAlpha(PALETTE.bgPanel, 0.84);
+const ALLY_PLINTH_STROKE_FRONT = withAlpha(PALETTE.allyTeal, 0.92);
+const ALLY_PLINTH_STROKE_BACK = withAlpha(PALETTE.allyTeal, 0.65);
+const ALLY_PLINTH_INNER_FRONT = withAlpha(PALETTE.jadeMid, 0.62);
+const ALLY_PLINTH_INNER_BACK = withAlpha(PALETTE.jadeMid, 0.42);
+const ALLY_PLINTH_CHEVRON_FILL = withAlpha(PALETTE.allyTeal, 0.88);
+const FOE_PLINTH_BOSS_AURA_STROKE = withAlpha(PALETTE.amberPrimary, 0.42);
+const FOE_PLINTH_BOSS_STROKE_FRONT = withAlpha(PALETTE.amberBright, 0.94);
+const FOE_PLINTH_BOSS_STROKE_BACK = withAlpha(PALETTE.amberBright, 0.65);
+const FOE_PLINTH_STROKE_FRONT = withAlpha(PALETTE.foeOchre, 0.94);
+const FOE_PLINTH_STROKE_BACK = withAlpha(PALETTE.foeOchre, 0.65);
+const FOE_PLINTH_INNER_FRONT = withAlpha(PALETTE.foeOchre, 0.56);
+const FOE_PLINTH_INNER_BACK = withAlpha(PALETTE.foeOchre, 0.36);
+const CUE_PILL_STROKE_88_BY_COLOR: ReadonlyMap<string, string> = new Map<string, string>([
+  [PALETTE.clanEmber, withAlpha(PALETTE.clanEmber, 0.88)],
+  [PALETTE.clanCorrode, withAlpha(PALETTE.clanCorrode, 0.88)],
+  [PALETTE.amberBright, withAlpha(PALETTE.amberBright, 0.88)],
+  [PALETTE.clanEcho, withAlpha(PALETTE.clanEcho, 0.88)],
+  [PALETTE.clanSeal, withAlpha(PALETTE.clanSeal, 0.88)],
+]);
+const STATUS_CHIP_STROKE_CORRODE = withAlpha(PALETTE.clanCorrode, 0.85);
+const STATUS_CHIP_STROKE_SEAL = withAlpha(PALETTE.amberBright, 0.85);
+const STATUS_CHIP_STROKE_ECHO = withAlpha(PALETTE.clanEcho, 0.85);
+const STATUS_CHIP_STROKE_EMBER = withAlpha(PALETTE.clanEmber, 0.85);
+const STATUS_CHIP_STROKE_DEBUFF = withAlpha(PALETTE.dangerCoral, 0.85);
+const ELEMENT_RING_STROKE_72: Readonly<Record<ElementId, string>> = {
+  metal: withAlpha(ELEMENT_COLORS.metal, 0.72),
+  wood: withAlpha(ELEMENT_COLORS.wood, 0.72),
+  water: withAlpha(ELEMENT_COLORS.water, 0.72),
+  fire: withAlpha(ELEMENT_COLORS.fire, 0.72),
+  earth: withAlpha(ELEMENT_COLORS.earth, 0.72),
+};
+const ELEMENT_RING_STROKE_72_FALLBACK = withAlpha(PALETTE.textPrimary, 0.72);
+const BATTLE_SPOTLIGHT_STOP_0 = withAlpha(PALETTE.inkWash, 0.28);
+const BATTLE_SPOTLIGHT_STOP_1 = withAlpha(PALETTE.amberPrimary, 0.06);
+const BATTLE_SPOTLIGHT_STOP_2 = withAlpha(PALETTE.bgAbyss, 0);
+const WARMUP_TRAIL_STROKE = withAlpha(PALETTE.foeOchre, 0.72);
+const BATTLE_ARENA_RING_STROKE = withAlpha(PALETTE.borderSubtle, 0.34);
+const TARGET_LOCK_PLINTH_CALM = withAlpha(PALETTE.amberBright, 0.72 + 0.24 * 0.5);
+const BACK_ALLY_HOVER_PLINTH_CALM = withAlpha(PALETTE.amberBright, 0.72 + 0.22 * 0.5);
+const BACK_SNIPE_PLINTH_CALM = withAlpha(PALETTE.jadeBright, 0.68 + 0.24 * 0.5);
+const INTENT_FILL_HEAL = withAlpha(PALETTE.jadeBright, 0.14);
+const INTENT_FILL_SHIELD = withAlpha(PALETTE.allyTeal, 0.14);
+const INTENT_FILL_DEBUFF = withAlpha(PALETTE.weaknessViolet, 0.16);
+const INTENT_FILL_SNIPE_ENRAGED = withAlpha(PALETTE.dangerCoral, 0.22);
+const INTENT_FILL_SNIPE_NORMAL = withAlpha(PALETTE.foeOchre, 0.2);
+const INTENT_FILL_SWEEP = withAlpha(PALETTE.dangerCoral, 0.18);
+const INTENT_FILL_ATTACK_ENRAGED = withAlpha(PALETTE.dangerCoral, 0.16);
+const INTENT_FILL_ATTACK_NORMAL = withAlpha(PALETTE.inkDeep, 0.72);
+const BACK_FOE_DEAD_BORDER_STROKE = withAlpha(PALETTE.borderStrong, 0.92);
+const BACK_FOE_PLATE_STROKE = withAlpha(PALETTE.foeOchre, 0.82);
+const BACK_FOE_DIVIDER_STROKE = withAlpha(PALETTE.borderStrong, 0.9);
+const ENEMY_PLATE_INNER_STROKE = withAlpha(PALETTE.borderSubtle, 0.75);
+const ENEMY_TRAIL_CORRODE_FILL = withAlpha(PALETTE.jadeBright, 0.88);
+const ENEMY_TRAIL_DEFAULT_FILL = withAlpha(PALETTE.amberBright, 0.72);
+const ENEMY_HP_HATCH_STROKE = withAlpha(PALETTE.inkDeep, 0.24);
+const ENEMY_SHIELD_HATCH_STROKE = withAlpha(PALETTE.inkDeep, 0.42);
+const ENEMY_DEFEATED_STRIP_FILL = withAlpha(PALETTE.inkDeep, 0.85);
+const ENEMY_DEFEATED_STRIP_STROKE = withAlpha(PALETTE.borderStrong, 0.86);
+const SETTLEMENT_BACKDROP_VEIL = withAlpha(PALETTE.bgAbyss, 0.78);
+const SETTLEMENT_TABLET_GLOW_FILL = withAlpha(PALETTE.bgAbyss, 0.85);
+const SETTLEMENT_TABLET_INNER_STROKE = withAlpha(PALETTE.borderSubtle, 0.85);
+const SETTLEMENT_TABLET_DIVIDER_STROKE = withAlpha(PALETTE.borderStrong, 0.55);
+const STAIRS_LOCKED_RING_STROKE = withAlpha(PALETTE.dangerCoral, 0.85);
+const SHRINE_BURST_CALM_OUTER = withAlpha(PALETTE.jadeBright, 0.62);
+const SHRINE_BURST_CALM_INNER = withAlpha(PALETTE.amberBright, 0.5);
+const BURST_CALM_INK_BACKING_RM = withAlpha(PALETTE.inkDeep, 0.92);
+const BURST_CALM_INK_BACKING_RS = withAlpha(PALETTE.inkDeep, 0.78);
+const TIDE_CALM_JADE_RM = withAlpha(PALETTE.jadeBright, 0.88);
+const TIDE_CALM_JADE_RS = withAlpha(PALETTE.jadeBright, 0.62);
+const TIDE_CALM_WATER_RM = withAlpha(PALETTE.elWater, 0.88);
+const TIDE_CALM_WATER_RS = withAlpha(PALETTE.elWater, 0.62);
+const SANCTUARY_AURA_CALM = withAlpha(PALETTE.allyTeal, 0.1 + 0.06 * 0.5);
+const SANCTUARY_CORE_CALM = withAlpha(PALETTE.jadeBright, 0.1 + 0.05 * 0.5);
+const SANCTUARY_OUTER_RING_CALM = withAlpha(PALETTE.jadeBright, 0.7 + 0.24 * 0.5);
+const SANCTUARY_INNER_RING_VIS = withAlpha(PALETTE.allyTeal, 0.85);
+const SANCTUARY_RING_EXP = withAlpha(PALETTE.allyTeal, 0.58);
+const SANCTUARY_SPENT_FILL_VIS = withAlpha(PALETTE.inkDeep, 0.72 * 0.6);
+const SANCTUARY_SPENT_FILL_EXP = withAlpha(PALETTE.inkDeep, 0.62 * 0.6);
+const SANCTUARY_SPENT_RING_VIS = withAlpha(PALETTE.textMuted, 0.72);
+const SANCTUARY_SPENT_RING_EXP = withAlpha(PALETTE.textMuted, 0.62);
+const SANCTUARY_SPENT_PIP_VIS = withAlpha(PALETTE.textMuted, 0.88);
+const SANCTUARY_SPENT_PIP_EXP = withAlpha(PALETTE.textMuted, 0.78);
+const VAULT_AURA_CALM = withAlpha(PALETTE.amberPrimary, 0.12 + 0.06 * 0.5);
+const VAULT_RING_CALM = withAlpha(PALETTE.jadeBright, 0.78 + 0.2 * 0.5);
+const VAULT_RING_EXP = withAlpha(PALETTE.jadeBright, 0.72);
+const VAULT_COFFER_STROKE_EXP = withAlpha(PALETTE.amberBright, 0.82);
+const VAULT_STRAP_STROKE_EXP = withAlpha(PALETTE.amberPrimary, 0.8);
+const VAULT_SEAL_FILL_EXP = withAlpha(PALETTE.jadeBright, 0.82);
+const VAULT_OPENED_LID_VIS = withAlpha(PALETTE.elEarth, 0.88);
+const VAULT_OPENED_LID_EXP = withAlpha(PALETTE.elEarth, 0.78);
+const ELITE_TRIAL_AURA_CALM = withAlpha(PALETTE.dangerCoral, 0.1 + 0.05 * 0.5);
+const ELITE_TRIAL_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.92);
+const ELITE_TRIAL_ACCENT_RESOLVED = withAlpha(PALETTE.textMuted, 0.48);
+const ELITE_TRIAL_ACCENT_CALM = withAlpha(PALETTE.dangerCoral, 0.85 + 0.14 * 0.5);
+const ELITE_TRIAL_ACCENT_EXP = withAlpha(PALETTE.dangerCoral, 0.6);
+const ELITE_TRIAL_INNER_RESOLVED = withAlpha(PALETTE.textMuted, 0.4);
+const ELITE_TRIAL_INNER_VIS = withAlpha(PALETTE.amberPrimary, 0.92);
+const ELITE_TRIAL_INNER_EXP = withAlpha(PALETTE.amberPrimary, 0.55);
+const ALTAR_AURA_CALM = withAlpha(PALETTE.weaknessViolet, 0.1 + 0.06 * 0.5);
+const ALTAR_OUTER_RING_CALM = withAlpha(PALETTE.weaknessViolet, 0.78 + 0.2 * 0.5);
+const TRAP_RIM_EXP = withAlpha(PALETTE.borderStrong, 0.88);
+const TRAP_SLOT_VIS = withAlpha(PALETTE.borderStrong, 0.92);
+const TRAP_SPIKE_CORAL_EXP = withAlpha(PALETTE.dangerCoral, 0.86);
+const TRAP_SPIKE_GLINT_EXP = withAlpha(PALETTE.textPrimary, 0.86);
+const TRAP_EMBER_RIM_EXP = withAlpha(PALETTE.amberPrimary, 0.86);
+const TRAP_EMBER_CORE_CALM = withAlpha(PALETTE.amberBright, 0.86 + 0.14 * 0.5);
+const TRAP_EMBER_CORE_EXP = withAlpha(PALETTE.amberBright, 0.86);
+const TRAP_EMBER_AURA_CALM = withAlpha(PALETTE.amberPrimary, 0.11 + 0.08 * 0.5);
+const TRAP_SNARE_JADE_EXP = withAlpha(PALETTE.jadeBright, 0.86);
+const TRAP_SNARE_VIOLET_EXP = withAlpha(PALETTE.weaknessViolet, 0.86);
+const TRAP_SNARE_AURA_CALM = withAlpha(PALETTE.jadeBright, 0.08 + 0.05 * 0.5);
+const REMNANT_PACTED_RING_VIS = withAlpha(PALETTE.jadeBright, 0.72);
+const REMNANT_PACTED_RING_EXP = withAlpha(PALETTE.jadeBright, 0.58);
+const REMNANT_PACTED_DOT_VIS = withAlpha(PALETTE.jadeBright, 0.72 * 0.7);
+const REMNANT_PACTED_DOT_EXP = withAlpha(PALETTE.jadeBright, 0.58 * 0.7);
+const REMNANT_DEFEATED_CROSS_VIS = withAlpha(PALETTE.textMuted, 0.84);
+const REMNANT_DEFEATED_CROSS_EXP = withAlpha(PALETTE.textMuted, 0.76);
+const ENCOUNTER_CHASE_GLOW_OUTER = withAlpha(PALETTE.foeOchre, 0.12);
+const ENCOUNTER_FOE_GLOW_14 = withAlpha(PALETTE.foeOchre, 0.14);
+const ENCOUNTER_BOSS_GLOW_14 = withAlpha(PALETTE.amberPrimary, 0.14);
+const ENCOUNTER_CHASE_OUTER_RING_CALM = withAlpha(PALETTE.amberBright, 0.8 + 0.2 * 0.5);
+const ENCOUNTER_CHASE_INNER_RING = withAlpha(PALETTE.foeOchre, 0.92);
+const ENCOUNTER_BOSS_RING_74 = withAlpha(PALETTE.amberBright, 0.74);
+const ENCOUNTER_ELITE_RING_74 = withAlpha(PALETTE.foeOchre, 0.74);
+const ENCOUNTER_COMMON_FLOOR_FILL = withAlpha(PALETTE.inkDeep, 0.28);
+const ENCOUNTER_COMMON_RING_78 = withAlpha(PALETTE.foeOchre, 0.78);
+const CHASING_TRAIL_MAX_SEGMENTS = MAX_TRAIL_POINTS - 1;
+const CHASING_TRAIL_OCHRE_BY_SEG: readonly (readonly string[])[] = Array.from(
+  { length: CHASING_TRAIL_MAX_SEGMENTS + 1 },
+  (_, segCount) =>
+    segCount === 0
+      ? []
+      : Array.from({ length: segCount }, (__, i) =>
+          withAlpha(PALETTE.foeOchre, 0.86 + 0.12 * ((i + 1) / segCount)),
+        ),
+);
+const CHASING_TRAIL_AMBER_BRIGHT_BY_SEG: readonly (readonly string[])[] = Array.from(
+  { length: CHASING_TRAIL_MAX_SEGMENTS + 1 },
+  (_, segCount) =>
+    segCount === 0
+      ? []
+      : Array.from({ length: segCount }, (__, i) =>
+          withAlpha(PALETTE.amberBright, 0.72 + 0.26 * ((i + 1) / segCount)),
+        ),
+);
+const CHASING_TRAIL_AMBER_PRIMARY_BY_SEG: readonly (readonly string[])[] = Array.from(
+  { length: CHASING_TRAIL_MAX_SEGMENTS + 1 },
+  (_, segCount) =>
+    segCount === 0
+      ? []
+      : Array.from({ length: segCount }, (__, i) =>
+          withAlpha(PALETTE.amberPrimary, 0.72 + 0.26 * ((i + 1) / segCount)),
+        ),
+);
 const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> = {
   up: { dx: 0, dy: -1 },
   down: { dx: 0, dy: 1 },
@@ -3340,6 +3497,7 @@ interface RoamerScoutPillRectCacheEntry {
 interface PrimaryFoeStatusChip {
   readonly text: string;
   readonly color: string;
+  readonly strokeColor: string;
 }
 
 const MAX_BACK_FOE_MINI_LAYOUT_CACHE = 8;
@@ -3393,10 +3551,20 @@ function getCachedPrimaryFoeStatusChips(
             : st.tone === 'ember'
               ? PALETTE.clanEmber
               : PALETTE.dangerCoral;
+    const strokeColor =
+      st.tone === 'corrode'
+        ? STATUS_CHIP_STROKE_CORRODE
+        : st.tone === 'seal'
+          ? STATUS_CHIP_STROKE_SEAL
+          : st.tone === 'echo'
+            ? STATUS_CHIP_STROKE_ECHO
+            : st.tone === 'ember'
+              ? STATUS_CHIP_STROKE_EMBER
+              : STATUS_CHIP_STROKE_DEBUFF;
     if (chips === null) {
       chips = [];
     }
-    chips.push({ text, color });
+    chips.push({ text, color, strokeColor });
   }
   const result = chips ?? EMPTY_PRIMARY_FOE_STATUS_CHIPS;
   PRIMARY_FOE_STATUS_CHIPS_CACHE.set(statuses, result);
@@ -3562,7 +3730,7 @@ function drawOctagonalPlinth(
   ctx.save();
   // Ground shadow
   traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.08, 1.12, 6);
-  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+  ctx.fillStyle = PLINTH_SHADOW_FILL;
   ctx.fill();
 
   // Carved stone base thickness
@@ -3572,21 +3740,21 @@ function drawOctagonalPlinth(
 
   // Top face
   traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 0);
-  ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
+  ctx.fillStyle = isFront ? PLINTH_TOP_FILL_FRONT : PLINTH_TOP_FILL_BACK;
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.allyTeal, isFront ? 0.92 : 0.65);
+  ctx.strokeStyle = isFront ? ALLY_PLINTH_STROKE_FRONT : ALLY_PLINTH_STROKE_BACK;
   ctx.lineWidth = isFront ? 2 : 1.4;
   ctx.stroke();
 
   // Inner carved jade ring
   traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 0.76, 0.74, 0);
-  ctx.strokeStyle = withAlpha(PALETTE.jadeMid, isFront ? 0.62 : 0.42);
+  ctx.strokeStyle = isFront ? ALLY_PLINTH_INNER_FRONT : ALLY_PLINTH_INNER_BACK;
   ctx.lineWidth = 1;
   ctx.stroke();
 
   // Subtle ally chevron marker on front rim for shape redundancy
   if (isFront) {
-    ctx.fillStyle = withAlpha(PALETTE.allyTeal, 0.88);
+    ctx.fillStyle = ALLY_PLINTH_CHEVRON_FILL;
     ctx.beginPath();
     ctx.moveTo(cx, cy + ry - 2);
     ctx.lineTo(cx + 6, cy + ry - 8);
@@ -3630,13 +3798,13 @@ function drawDiamondPlinth(
   ctx.save();
   // Ground shadow
   traceDiamond(ctx, cx, cy, rx, ry, 1.1, 1.14, 6);
-  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+  ctx.fillStyle = PLINTH_SHADOW_FILL;
   ctx.fill();
 
   // Boss aura ring
   if (isBoss) {
     traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
-    ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
+    ctx.strokeStyle = FOE_PLINTH_BOSS_AURA_STROKE;
     ctx.lineWidth = 1.5;
     ctx.setLineDash(DASH_RETICLE_WIDE);
     ctx.stroke();
@@ -3650,18 +3818,21 @@ function drawDiamondPlinth(
 
   // Top face
   traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 0);
-  ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
+  ctx.fillStyle = isFront ? PLINTH_TOP_FILL_FRONT : PLINTH_TOP_FILL_BACK;
   ctx.fill();
-  ctx.strokeStyle = withAlpha(
-    isBoss ? PALETTE.amberBright : PALETTE.foeOchre,
-    isFront ? 0.94 : 0.65,
-  );
+  ctx.strokeStyle = isBoss
+    ? isFront
+      ? FOE_PLINTH_BOSS_STROKE_FRONT
+      : FOE_PLINTH_BOSS_STROKE_BACK
+    : isFront
+      ? FOE_PLINTH_STROKE_FRONT
+      : FOE_PLINTH_STROKE_BACK;
   ctx.lineWidth = isFront ? 2 : 1.4;
   ctx.stroke();
 
   // Inner carved facet
   traceDiamond(ctx, cx, cy, rx, ry, 0.72, 0.7, 0);
-  ctx.strokeStyle = withAlpha(PALETTE.foeOchre, isFront ? 0.56 : 0.36);
+  ctx.strokeStyle = isFront ? FOE_PLINTH_INNER_FRONT : FOE_PLINTH_INNER_BACK;
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();
@@ -3679,7 +3850,7 @@ function drawCuePill(
   traceRoundedRect(ctx, px, pillY, pw, pillH, 3);
   ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
   ctx.fill();
-  ctx.strokeStyle = withAlpha(color, 0.88);
+  ctx.strokeStyle = CUE_PILL_STROKE_88_BY_COLOR.get(color) ?? withAlpha(color, 0.88);
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
@@ -6403,6 +6574,21 @@ export class ExploreScene extends Phaser.Scene {
       this.canonicalFontByRaw.clear();
     }
     this.canonicalFontCtx = null;
+    if (this.backFoeMiniLayoutCache instanceof Map) {
+      this.backFoeMiniLayoutCache.clear();
+    }
+    this.backFoeMiniLayoutCtx = null;
+    this.backFoeMiniFastCache = new WeakMap<UnitView, BackFoeMiniFastCacheEntry>();
+    this.backFoeDeadPlateCache = new WeakMap<UnitView, BackFoeDeadPlateCacheEntry>();
+    if (this.mono12WidthCache instanceof Map) {
+      this.mono12WidthCache.clear();
+    }
+    this.mono12WidthCtx = null;
+    if (this.stageTextWidthCache instanceof Map) {
+      this.stageTextWidthCache.clear();
+    }
+    this.stageTextWidthCount = 0;
+    this.stageTextWidthCtx = null;
     this.resetStageFontTracking();
     if (this.stageCtx != null) {
       releaseCreatureContextCache(this.stageCtx);
@@ -7544,15 +7730,15 @@ export class ExploreScene extends Phaser.Scene {
     }
     try {
       sCtx.clearRect(0, 0, backingW, backingH);
-      sCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+      sCtx.fillStyle = PLINTH_SHADOW_FILL;
       sCtx.fillRect(0, 0, backingW, backingH);
 
       const spotCx = 605;
       const spotCy = 312;
       const spotlight = sCtx.createRadialGradient(spotCx, spotCy, 36, spotCx, spotCy, 460);
-      spotlight.addColorStop(0, withAlpha(PALETTE.inkWash, 0.28));
-      spotlight.addColorStop(0.55, withAlpha(PALETTE.amberPrimary, 0.06));
-      spotlight.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
+      spotlight.addColorStop(0, BATTLE_SPOTLIGHT_STOP_0);
+      spotlight.addColorStop(0.55, BATTLE_SPOTLIGHT_STOP_1);
+      spotlight.addColorStop(1, BATTLE_SPOTLIGHT_STOP_2);
       sCtx.fillStyle = spotlight;
       sCtx.fillRect(0, 0, backingW, backingH);
     } catch (err) {
@@ -8088,7 +8274,7 @@ export class ExploreScene extends Phaser.Scene {
         );
         wCtx.save();
         try {
-          wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
+          wCtx.strokeStyle = WARMUP_TRAIL_STROKE;
           wCtx.lineWidth = 2;
           wCtx.setLineDash(DASH_WARMUP);
           wCtx.beginPath();
@@ -15511,7 +15697,7 @@ export class ExploreScene extends Phaser.Scene {
         const sx = originX + (stairsPos.x + 0.5) * tileSize;
         const sy = originY + (stairsPos.y + 0.5) * tileSize;
         ctx.save();
-        ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
+        ctx.strokeStyle = STAIRS_LOCKED_RING_STROKE;
         ctx.lineWidth = 1.6;
         ctx.setLineDash(DASH_STAIRS_LOCKED);
         ctx.beginPath();
@@ -15939,12 +16125,12 @@ export class ExploreScene extends Phaser.Scene {
       const sy = originY + (this.shrineBurst.y + 0.5) * tileSize;
       if (this.reducedStimulus) {
         ctx.save();
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.62);
+        ctx.strokeStyle = SHRINE_BURST_CALM_OUTER;
         ctx.lineWidth = 2.0;
         ctx.beginPath();
         ctx.arc(sx, sy, tileSize * 0.44, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.5);
+        ctx.strokeStyle = SHRINE_BURST_CALM_INNER;
         ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.arc(sx, sy, tileSize * 0.3, 0, Math.PI * 2);
@@ -15995,9 +16181,11 @@ export class ExploreScene extends Phaser.Scene {
           if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.34;
-            const backingAlpha = this.reducedMotion ? 0.92 : 0.78;
+            const backingStroke = this.reducedMotion
+              ? BURST_CALM_INK_BACKING_RM
+              : BURST_CALM_INK_BACKING_RS;
             const ringAlpha = this.reducedMotion ? 0.88 : 0.62;
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
+            ctx.strokeStyle = backingStroke;
             ctx.lineWidth = 4.0;
             ctx.beginPath();
             ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
@@ -16008,7 +16196,7 @@ export class ExploreScene extends Phaser.Scene {
             ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
             ctx.stroke();
 
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
+            ctx.strokeStyle = backingStroke;
             ctx.lineWidth = 3.3;
             ctx.beginPath();
             ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
@@ -16096,27 +16284,28 @@ export class ExploreScene extends Phaser.Scene {
           if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.32;
-            const backingAlpha = this.reducedMotion ? 0.92 : 0.78;
-            const ringAlpha = this.reducedMotion ? 0.88 : 0.62;
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
+            const backingStroke = this.reducedMotion
+              ? BURST_CALM_INK_BACKING_RM
+              : BURST_CALM_INK_BACKING_RS;
+            ctx.strokeStyle = backingStroke;
             ctx.lineWidth = 4.0;
             ctx.beginPath();
             ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, ringAlpha);
+            ctx.strokeStyle = this.reducedMotion ? TIDE_CALM_JADE_RM : TIDE_CALM_JADE_RS;
             ctx.lineWidth = 2.0;
             ctx.beginPath();
             ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
             ctx.stroke();
 
             ctx.setLineDash(DASH_EMPTY);
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
+            ctx.strokeStyle = backingStroke;
             ctx.lineWidth = 3.4;
             ctx.beginPath();
             ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
             ctx.stroke();
             ctx.setLineDash(DASH_CORRODE_RING);
-            ctx.strokeStyle = withAlpha(PALETTE.elWater, ringAlpha);
+            ctx.strokeStyle = this.reducedMotion ? TIDE_CALM_WATER_RM : TIDE_CALM_WATER_RS;
             ctx.lineWidth = 1.4;
             ctx.beginPath();
             ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
@@ -16490,12 +16679,17 @@ export class ExploreScene extends Phaser.Scene {
       return false;
     }
     const pos = this.runState.dungeon.playerPos;
-    return (
-      Array.isArray(this.runState.dungeon.sanctuaries) &&
-      this.runState.dungeon.sanctuaries.some(
-        (s) => s != null && !s.used && s.pos != null && s.pos.x === pos.x && s.pos.y === pos.y,
-      )
-    );
+    const sanctuaries = this.runState.dungeon.sanctuaries;
+    if (!Array.isArray(sanctuaries)) {
+      return false;
+    }
+    for (let i = 0; i < sanctuaries.length; i += 1) {
+      const s = sanctuaries[i];
+      if (s != null && !s.used && s.pos != null && s.pos.x === pos.x && s.pos.y === pos.y) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private drawSanctuaryHearths(
@@ -16514,7 +16708,8 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.save();
     try {
-      for (const sanctuary of sanctuaries) {
+      for (let i = 0; i < sanctuaries.length; i += 1) {
+        const sanctuary: NonNullable<DungeonFloor['sanctuaries']>[number] | undefined = sanctuaries[i];
         if (sanctuary == null || sanctuary.pos == null) {
           continue;
         }
@@ -16531,29 +16726,35 @@ export class ExploreScene extends Phaser.Scene {
           if (vis) {
             // Zero-allocation concentric teal-jade lantern glow around unused sanctuary hearth
             const auraR = tileSize * (0.48 + 0.04 * pulse);
-            ctx.fillStyle = withAlpha(PALETTE.allyTeal, 0.1 + 0.06 * pulse);
+            ctx.fillStyle = calm
+              ? SANCTUARY_AURA_CALM
+              : withAlpha(PALETTE.allyTeal, 0.1 + 0.06 * pulse);
             ctx.beginPath();
             ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.1 + 0.05 * pulse);
+            ctx.fillStyle = calm
+              ? SANCTUARY_CORE_CALM
+              : withAlpha(PALETTE.jadeBright, 0.1 + 0.05 * pulse);
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * 0.34, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.7 + 0.24 * pulse);
+            ctx.strokeStyle = calm
+              ? SANCTUARY_OUTER_RING_CALM
+              : withAlpha(PALETTE.jadeBright, 0.7 + 0.24 * pulse);
             ctx.lineWidth = 1.8;
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * (0.4 + 0.025 * pulse), 0, Math.PI * 2);
             ctx.stroke();
 
-            ctx.strokeStyle = withAlpha(PALETTE.allyTeal, 0.85);
+            ctx.strokeStyle = SANCTUARY_INNER_RING_VIS;
             ctx.lineWidth = 1.25;
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * 0.31, 0, Math.PI * 2);
             ctx.stroke();
           } else {
-            ctx.strokeStyle = withAlpha(PALETTE.allyTeal, 0.58);
+            ctx.strokeStyle = SANCTUARY_RING_EXP;
             ctx.lineWidth = 1.3;
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * 0.36, 0, Math.PI * 2);
@@ -16561,13 +16762,12 @@ export class ExploreScene extends Phaser.Scene {
           }
         } else {
           // Spent hearth: dimmed ash ring + high-contrast center ember pip (>= 3.8:1 across 1F–5F & CVD)
-          const ashAlpha = vis ? 0.72 : 0.62;
-          ctx.fillStyle = withAlpha(PALETTE.inkDeep, ashAlpha * 0.6);
+          ctx.fillStyle = vis ? SANCTUARY_SPENT_FILL_VIS : SANCTUARY_SPENT_FILL_EXP;
           ctx.beginPath();
           ctx.arc(cx, cy, tileSize * 0.28, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.strokeStyle = withAlpha(PALETTE.textMuted, ashAlpha);
+          ctx.strokeStyle = vis ? SANCTUARY_SPENT_RING_VIS : SANCTUARY_SPENT_RING_EXP;
           ctx.lineWidth = 1.5;
           ctx.setLineDash(DASH_SANCTUARY_SPENT);
           ctx.beginPath();
@@ -16576,12 +16776,12 @@ export class ExploreScene extends Phaser.Scene {
           ctx.setLineDash(DASH_EMPTY);
 
           const pipR = Math.max(2, tileSize * 0.06);
-          ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+          ctx.fillStyle = ALTAR_SPENT_PIP_INK;
           ctx.beginPath();
           ctx.arc(cx, cy, pipR + 1, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = withAlpha(PALETTE.textMuted, vis ? 0.88 : 0.78);
+          ctx.fillStyle = vis ? SANCTUARY_SPENT_PIP_VIS : SANCTUARY_SPENT_PIP_EXP;
           ctx.beginPath();
           ctx.arc(cx, cy, pipR, 0, Math.PI * 2);
           ctx.fill();
@@ -16613,7 +16813,7 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    drawHaloTextInPlace(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     this.restoreStageCtxFont(ctx);
   }
 
@@ -16628,12 +16828,17 @@ export class ExploreScene extends Phaser.Scene {
       return false;
     }
     const pos = this.runState.dungeon.playerPos;
-    return (
-      Array.isArray(this.runState.dungeon.vaults) &&
-      this.runState.dungeon.vaults.some(
-        (v) => v != null && !v.opened && v.pos != null && v.pos.x === pos.x && v.pos.y === pos.y,
-      )
-    );
+    const vaults = this.runState.dungeon.vaults;
+    if (!Array.isArray(vaults)) {
+      return false;
+    }
+    for (let i = 0; i < vaults.length; i += 1) {
+      const v = vaults[i];
+      if (v != null && !v.opened && v.pos != null && v.pos.x === pos.x && v.pos.y === pos.y) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private drawVaultLandmark(
@@ -16692,19 +16897,23 @@ export class ExploreScene extends Phaser.Scene {
 
           if (vis) {
             // Subtle warm amber lantern aura (zero allocations)
-            ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.12 + 0.06 * pulse);
+            ctx.fillStyle = calm
+              ? VAULT_AURA_CALM
+              : withAlpha(PALETTE.amberPrimary, 0.12 + 0.06 * pulse);
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * (0.48 + 0.03 * pulse), 0, Math.PI * 2);
             ctx.fill();
 
             // Outer jade seal ring (>= 6.5:1 across Normal/Protanopia/Deuteranopia)
-            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.78 + 0.2 * pulse);
+            ctx.strokeStyle = calm
+              ? VAULT_RING_CALM
+              : withAlpha(PALETTE.jadeBright, 0.78 + 0.2 * pulse);
             ctx.lineWidth = 1.8;
             ctx.beginPath();
             ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
             ctx.stroke();
           } else {
-            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.72);
+            ctx.strokeStyle = VAULT_RING_EXP;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
@@ -16723,13 +16932,13 @@ export class ExploreScene extends Phaser.Scene {
           ctx.closePath();
           ctx.fill();
 
-          ctx.strokeStyle = vis ? PALETTE.amberBright : withAlpha(PALETTE.amberBright, 0.82);
+          ctx.strokeStyle = vis ? PALETTE.amberBright : VAULT_COFFER_STROKE_EXP;
           ctx.lineWidth = 1.9;
           ctx.stroke();
 
           // Horizontal lid seam + twin vertical bronze clasp straps
           const strapX = halfW * 0.46;
-          ctx.strokeStyle = vis ? PALETTE.amberPrimary : withAlpha(PALETTE.amberPrimary, 0.8);
+          ctx.strokeStyle = vis ? PALETTE.amberPrimary : VAULT_STRAP_STROKE_EXP;
           ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.moveTo(cx - halfW, seamY);
@@ -16742,7 +16951,7 @@ export class ExploreScene extends Phaser.Scene {
 
           // Central jade seal diamond clasp
           const sealR = Math.max(3, tileSize * 0.095);
-          ctx.fillStyle = vis ? PALETTE.jadeBright : withAlpha(PALETTE.jadeBright, 0.82);
+          ctx.fillStyle = vis ? PALETTE.jadeBright : VAULT_SEAL_FILL_EXP;
           ctx.beginPath();
           ctx.moveTo(cx, seamY - sealR);
           ctx.lineTo(cx + sealR * 0.88, seamY);
@@ -16752,11 +16961,11 @@ export class ExploreScene extends Phaser.Scene {
           ctx.fill();
         } else {
           // Opened vault: subdued unsealed bronze stone plinth (>= 3.0:1 across Normal/Protanopia/Deuteranopia)
-          const plinthAlpha = vis ? 0.88 : 0.78;
+          const plinthStroke = vis ? SANCTUARY_SPENT_PIP_VIS : SANCTUARY_SPENT_PIP_EXP;
           const baseW = tileSize * 0.25;
           const baseH = tileSize * 0.16;
 
-          ctx.strokeStyle = withAlpha(PALETTE.textMuted, plinthAlpha);
+          ctx.strokeStyle = plinthStroke;
           ctx.lineWidth = 1.4;
           ctx.setLineDash(DASH_VAULT_OPENED);
           ctx.beginPath();
@@ -16766,12 +16975,12 @@ export class ExploreScene extends Phaser.Scene {
 
           ctx.fillStyle = PALETTE.inkDeep;
           ctx.fillRect(cx - baseW, cy - baseH * 0.35, baseW * 2, baseH * 1.45);
-          ctx.strokeStyle = withAlpha(PALETTE.textMuted, plinthAlpha);
+          ctx.strokeStyle = plinthStroke;
           ctx.lineWidth = 1.6;
           ctx.strokeRect(cx - baseW, cy - baseH * 0.35, baseW * 2, baseH * 1.45);
 
           // Unsealed tilted bronze lid rim resting behind the open cavity
-          ctx.strokeStyle = withAlpha(PALETTE.elEarth, plinthAlpha);
+          ctx.strokeStyle = vis ? VAULT_OPENED_LID_VIS : VAULT_OPENED_LID_EXP;
           ctx.lineWidth = 1.5;
           ctx.beginPath();
           ctx.moveTo(cx - baseW * 0.92, cy - baseH * 0.55);
@@ -16796,11 +17005,17 @@ export class ExploreScene extends Phaser.Scene {
       return false;
     }
     const pos = this.runState.dungeon.playerPos;
-    return (
-      this.runState.dungeon.altars?.some(
-        (a) => a != null && !a.used && a.pos != null && a.pos.x === pos.x && a.pos.y === pos.y,
-      ) === true
-    );
+    const altars = this.runState.dungeon.altars;
+    if (!Array.isArray(altars)) {
+      return false;
+    }
+    for (let i = 0; i < altars.length; i += 1) {
+      const a = altars[i];
+      if (a != null && !a.used && a.pos != null && a.pos.x === pos.x && a.pos.y === pos.y) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private isPlayerOnUnresolvedEliteTrial(vm: UiViewModel): boolean {
@@ -16814,12 +17029,17 @@ export class ExploreScene extends Phaser.Scene {
       return false;
     }
     const pos = this.runState.dungeon.playerPos;
-    return (
-      this.runState.dungeon.eliteTrials?.some(
-        (t) =>
-          t != null && !t.resolved && t.pos != null && t.pos.x === pos.x && t.pos.y === pos.y,
-      ) === true
-    );
+    const trials = this.runState.dungeon.eliteTrials;
+    if (!Array.isArray(trials)) {
+      return false;
+    }
+    for (let i = 0; i < trials.length; i += 1) {
+      const t = trials[i];
+      if (t != null && !t.resolved && t.pos != null && t.pos.x === pos.x && t.pos.y === pos.y) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private drawEliteTrialLandmark(
@@ -16878,18 +17098,18 @@ export class ExploreScene extends Phaser.Scene {
         }
         const outerR = tileSize * (trial.resolved ? 0.34 : 0.42 + (vis ? 0.02 * pulse : 0));
         const innerR = tileSize * 0.24;
-        const accentColor = trial.resolved ? PALETTE.textMuted : PALETTE.dangerCoral;
-        const innerColor = trial.resolved ? PALETTE.textMuted : PALETTE.amberPrimary;
 
         if (!trial.resolved && vis) {
-          ctx.fillStyle = withAlpha(PALETTE.dangerCoral, 0.1 + 0.05 * pulse);
+          ctx.fillStyle = calm
+            ? ELITE_TRIAL_AURA_CALM
+            : withAlpha(PALETTE.dangerCoral, 0.1 + 0.05 * pulse);
           ctx.beginPath();
           ctx.arc(cx, cy, tileSize * (0.46 + 0.02 * pulse), 0, Math.PI * 2);
           ctx.fill();
         }
 
         // Crisp dark-ink backed diamond crest for Elite Trial Chamber
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+        ctx.strokeStyle = ELITE_TRIAL_INK_BACKING;
         ctx.lineWidth = 3.8;
         ctx.beginPath();
         ctx.moveTo(cx, cy - outerR);
@@ -16899,7 +17119,13 @@ export class ExploreScene extends Phaser.Scene {
         ctx.closePath();
         ctx.stroke();
 
-        ctx.strokeStyle = withAlpha(accentColor, trial.resolved ? 0.48 : vis ? 0.85 + 0.14 * pulse : 0.6);
+        ctx.strokeStyle = trial.resolved
+          ? ELITE_TRIAL_ACCENT_RESOLVED
+          : vis
+            ? calm
+              ? ELITE_TRIAL_ACCENT_CALM
+              : withAlpha(PALETTE.dangerCoral, 0.85 + 0.14 * pulse)
+            : ELITE_TRIAL_ACCENT_EXP;
         ctx.lineWidth = 1.9;
         ctx.beginPath();
         ctx.moveTo(cx, cy - outerR);
@@ -16909,7 +17135,11 @@ export class ExploreScene extends Phaser.Scene {
         ctx.closePath();
         ctx.stroke();
 
-        ctx.strokeStyle = withAlpha(innerColor, trial.resolved ? 0.4 : vis ? 0.92 : 0.55);
+        ctx.strokeStyle = trial.resolved
+          ? ELITE_TRIAL_INNER_RESOLVED
+          : vis
+            ? ELITE_TRIAL_INNER_VIS
+            : ELITE_TRIAL_INNER_EXP;
         ctx.lineWidth = 1.3;
         ctx.beginPath();
         ctx.moveTo(cx, cy - innerR);
@@ -16945,8 +17175,8 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const safeTime = Number.isFinite(animTime) ? animTime : 0;
-    const pulse =
-      this.reducedMotion || this.reducedStimulus ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.7);
+    const calm = this.reducedMotion || this.reducedStimulus;
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.7);
 
     ctx.save();
     try {
@@ -16985,7 +17215,9 @@ export class ExploreScene extends Phaser.Scene {
           if (vis) {
             // Soft pulsing ceremonial violet aura (zero per-frame allocations via Tier-1 palette table)
             const auraR = tileSize * (0.48 + 0.03 * pulse);
-            ctx.fillStyle = withAlpha(PALETTE.weaknessViolet, 0.1 + 0.06 * pulse);
+            ctx.fillStyle = calm
+              ? ALTAR_AURA_CALM
+              : withAlpha(PALETTE.weaknessViolet, 0.1 + 0.06 * pulse);
             ctx.beginPath();
             ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
             ctx.fill();
@@ -16998,7 +17230,9 @@ export class ExploreScene extends Phaser.Scene {
             ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
             ctx.stroke();
 
-            ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, 0.78 + 0.2 * pulse);
+            ctx.strokeStyle = calm
+              ? ALTAR_OUTER_RING_CALM
+              : withAlpha(PALETTE.weaknessViolet, 0.78 + 0.2 * pulse);
             ctx.lineWidth = 1.9;
             ctx.beginPath();
             ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
@@ -17113,7 +17347,7 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    drawHaloTextInPlace(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     this.restoreStageCtxFont(ctx);
   }
 
@@ -17138,7 +17372,7 @@ export class ExploreScene extends Phaser.Scene {
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+      drawHaloTextInPlace(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     } finally {
       this.restoreStageCtxFont(ctx);
     }
@@ -17201,7 +17435,7 @@ export class ExploreScene extends Phaser.Scene {
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+      drawHaloTextInPlace(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     } finally {
       this.restoreStageCtxFont(ctx);
     }
@@ -17269,10 +17503,8 @@ export class ExploreScene extends Phaser.Scene {
           // Triggered / disarmed spent plate: flattened darkened plate with muted borderStrong rim & recessed cross slot (>= 3.0:1 across 1F-5F & CVD)
           const half = tileSize * 0.25;
           const cham = tileSize * 0.06;
-          const rimColor = vis ? PALETTE.borderStrong : withAlpha(PALETTE.borderStrong, 0.88);
-          const slotColor = vis
-            ? withAlpha(PALETTE.borderStrong, 0.92)
-            : withAlpha(PALETTE.borderStrong, 0.88);
+          const rimColor = vis ? PALETTE.borderStrong : TRAP_RIM_EXP;
+          const slotColor = vis ? TRAP_SLOT_VIS : TRAP_RIM_EXP;
 
           ctx.fillStyle = PALETTE.inkDeep;
           ctx.beginPath();
@@ -17308,8 +17540,8 @@ export class ExploreScene extends Phaser.Scene {
           // 断刃石板: chamfered dark slate iron plate + twin opposing jagged steel-coral blade wedges + textPrimary edge glint
           const half = tileSize * 0.3;
           const cham = tileSize * 0.075;
-          const coralColor = vis ? PALETTE.dangerCoral : withAlpha(PALETTE.dangerCoral, 0.86);
-          const glintColor = vis ? PALETTE.textPrimary : withAlpha(PALETTE.textPrimary, 0.86);
+          const coralColor = vis ? PALETTE.dangerCoral : TRAP_SPIKE_CORAL_EXP;
+          const glintColor = vis ? PALETTE.textPrimary : TRAP_SPIKE_GLINT_EXP;
 
           ctx.fillStyle = PALETTE.inkDeep;
           ctx.beginPath();
@@ -17329,7 +17561,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.stroke();
 
           // Recessed center pressure seam
-          ctx.strokeStyle = vis ? PALETTE.borderStrong : withAlpha(PALETTE.borderStrong, 0.88);
+          ctx.strokeStyle = vis ? PALETTE.borderStrong : TRAP_RIM_EXP;
           ctx.lineWidth = 1.1;
           ctx.beginPath();
           ctx.moveTo(cx, cy - half * 0.72);
@@ -17377,14 +17609,18 @@ export class ExploreScene extends Phaser.Scene {
         } else if (trap.kind === 'ember_vent') {
           // 余烬风口: recessed bronze vent grill with 3 glowing warm-amber vent slots (deterministic breathing under full motion, static under reduced motion)
           const outerR = tileSize * 0.31;
-          const rimColor = vis ? PALETTE.amberPrimary : withAlpha(PALETTE.amberPrimary, 0.86);
-          const slotBaseColor = vis ? PALETTE.amberPrimary : withAlpha(PALETTE.amberPrimary, 0.86);
+          const rimColor = vis ? PALETTE.amberPrimary : TRAP_EMBER_RIM_EXP;
+          const slotBaseColor = rimColor;
           const slotCoreColor = vis
-            ? withAlpha(PALETTE.amberBright, 0.86 + 0.14 * pulse)
-            : withAlpha(PALETTE.amberBright, 0.86);
+            ? calm
+              ? TRAP_EMBER_CORE_CALM
+              : withAlpha(PALETTE.amberBright, 0.86 + 0.14 * pulse)
+            : TRAP_EMBER_CORE_EXP;
 
           if (vis) {
-            ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.11 + 0.08 * pulse);
+            ctx.fillStyle = calm
+              ? TRAP_EMBER_AURA_CALM
+              : withAlpha(PALETTE.amberPrimary, 0.11 + 0.08 * pulse);
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * (0.4 + 0.03 * pulse), 0, Math.PI * 2);
             ctx.fill();
@@ -17416,11 +17652,13 @@ export class ExploreScene extends Phaser.Scene {
           // 蚀雾机关 (corrode_snare): concentric stone snare ring with jade-violet tension filaments & inner core
           const outerR = tileSize * 0.31;
           const innerR = tileSize * 0.155;
-          const jadeColor = vis ? PALETTE.jadeBright : withAlpha(PALETTE.jadeBright, 0.86);
-          const violetColor = vis ? PALETTE.weaknessViolet : withAlpha(PALETTE.weaknessViolet, 0.86);
+          const jadeColor = vis ? PALETTE.jadeBright : TRAP_SNARE_JADE_EXP;
+          const violetColor = vis ? PALETTE.weaknessViolet : TRAP_SNARE_VIOLET_EXP;
 
           if (vis) {
-            ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.08 + 0.05 * pulse);
+            ctx.fillStyle = calm
+              ? TRAP_SNARE_AURA_CALM
+              : withAlpha(PALETTE.jadeBright, 0.08 + 0.05 * pulse);
             ctx.beginPath();
             ctx.arc(cx, cy, tileSize * (0.39 + 0.02 * pulse), 0, Math.PI * 2);
             ctx.fill();
@@ -17499,7 +17737,7 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    drawHaloTextInPlace(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     this.restoreStageCtxFont(ctx);
   }
 
@@ -17513,7 +17751,9 @@ export class ExploreScene extends Phaser.Scene {
     }
     const { tileSize, originX, originY } = metrics;
     ctx.save();
-    for (const enc of dungeon.encounters) {
+    const encounters = dungeon.encounters;
+    for (let i = 0; i < encounters.length; i += 1) {
+      const enc: DungeonFloor['encounters'][number] | undefined = encounters[i];
       if (enc == null || !enc.resolved || enc.pos == null) {
         continue;
       }
@@ -17525,22 +17765,20 @@ export class ExploreScene extends Phaser.Scene {
       }
       const cx = originX + (enc.pos.x + 0.5) * tileSize;
       const cy = originY + (enc.pos.y + 0.5) * tileSize;
-      const pactedAlpha = vis ? 0.72 : 0.58;
-      const defeatedAlpha = vis ? 0.84 : 0.76;
       const wasPacted = this.pactedEncounterIds.has(enc.id);
       if (wasPacted) {
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, pactedAlpha);
+        ctx.strokeStyle = vis ? REMNANT_PACTED_RING_VIS : REMNANT_PACTED_RING_EXP;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.arc(cx, cy, tileSize * 0.24, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.fillStyle = withAlpha(PALETTE.jadeBright, pactedAlpha * 0.7);
+        ctx.fillStyle = vis ? REMNANT_PACTED_DOT_VIS : REMNANT_PACTED_DOT_EXP;
         ctx.beginPath();
         ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
         ctx.fill();
       } else {
         const arm = tileSize * 0.16;
-        ctx.strokeStyle = withAlpha(PALETTE.textMuted, defeatedAlpha);
+        ctx.strokeStyle = vis ? REMNANT_DEFEATED_CROSS_VIS : REMNANT_DEFEATED_CROSS_EXP;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(cx - arm, cy - arm);
@@ -17565,8 +17803,9 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.save();
     try {
-      const inkBacking = withAlpha(PALETTE.inkDeep, 0.88);
-      for (const enc of dungeon.encounters) {
+      const inkBacking = ALTAR_SPENT_PIP_INK;
+      for (let eIdx = 0; eIdx < dungeon.encounters.length; eIdx += 1) {
+        const enc = dungeon.encounters[eIdx];
         if (enc == null || enc.resolved || enc.aiState !== 'chasing') {
           continue;
         }
@@ -17576,6 +17815,18 @@ export class ExploreScene extends Phaser.Scene {
         }
 
         const segmentCount = trail.length - 1;
+        const ochreLut =
+          segmentCount <= CHASING_TRAIL_MAX_SEGMENTS
+            ? CHASING_TRAIL_OCHRE_BY_SEG[segmentCount]
+            : undefined;
+        const amberBrightLut =
+          segmentCount <= CHASING_TRAIL_MAX_SEGMENTS
+            ? CHASING_TRAIL_AMBER_BRIGHT_BY_SEG[segmentCount]
+            : undefined;
+        const amberPrimaryLut =
+          segmentCount <= CHASING_TRAIL_MAX_SEGMENTS
+            ? CHASING_TRAIL_AMBER_PRIMARY_BY_SEG[segmentCount]
+            : undefined;
         for (let i = 0; i < segmentCount; i += 1) {
           const ptA = trail[i];
           const ptB = trail[i + 1];
@@ -17605,7 +17856,7 @@ export class ExploreScene extends Phaser.Scene {
 
           // Warm amber-ochre dashed trajectory segment
           ctx.setLineDash(DASH_RETICLE_WIDE);
-          ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.86 + 0.12 * t);
+          ctx.strokeStyle = ochreLut?.[i] ?? withAlpha(PALETTE.foeOchre, 0.86 + 0.12 * t);
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(ax, ay);
@@ -17622,7 +17873,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.arc(midX, midY, midR + 1, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.26 * t);
+          ctx.fillStyle = amberBrightLut?.[i] ?? withAlpha(PALETTE.amberBright, 0.72 + 0.26 * t);
           ctx.beginPath();
           ctx.arc(midX, midY, midR, 0, Math.PI * 2);
           ctx.fill();
@@ -17647,7 +17898,8 @@ export class ExploreScene extends Phaser.Scene {
           ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
           ctx.stroke();
 
-          ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.72 + 0.26 * t);
+          ctx.strokeStyle =
+            amberPrimaryLut?.[i] ?? withAlpha(PALETTE.amberPrimary, 0.72 + 0.26 * t);
           ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
@@ -17658,7 +17910,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.arc(cx, cy, dotR + 1, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.86 + 0.12 * t);
+          ctx.fillStyle = ochreLut?.[i] ?? withAlpha(PALETTE.foeOchre, 0.86 + 0.12 * t);
           ctx.beginPath();
           ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
           ctx.fill();
@@ -17684,31 +17936,32 @@ export class ExploreScene extends Phaser.Scene {
       const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
       const auraR = tileSize * (0.54 + 0.04 * pulse);
       // Zero-allocation concentric ochre glow instead of per-frame createRadialGradient
-      ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.12);
+      ctx.fillStyle = ENCOUNTER_CHASE_GLOW_OUTER;
       ctx.beginPath();
       ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.14);
+      ctx.fillStyle = ENCOUNTER_FOE_GLOW_14;
       ctx.beginPath();
       ctx.arc(cx, cy, auraR * 0.68, 0, Math.PI * 2);
       ctx.fill();
 
       // Outer breathing amberBright alert ring
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.8 + 0.2 * pulse);
+      ctx.strokeStyle = calm
+        ? ENCOUNTER_CHASE_OUTER_RING_CALM
+        : withAlpha(PALETTE.amberBright, 0.8 + 0.2 * pulse);
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * (0.46 + 0.025 * pulse), 0, Math.PI * 2);
       ctx.stroke();
 
       // Inner foeOchre alert ring
-      ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.92);
+      ctx.strokeStyle = ENCOUNTER_CHASE_INNER_RING;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * 0.38, 0, Math.PI * 2);
       ctx.stroke();
     } else if (tier === 'boss' || tier === 'elite') {
-      const ringColor = tier === 'boss' ? PALETTE.amberPrimary : PALETTE.foeOchre;
-      ctx.fillStyle = withAlpha(ringColor, 0.14);
+      ctx.fillStyle = tier === 'boss' ? ENCOUNTER_BOSS_GLOW_14 : ENCOUNTER_FOE_GLOW_14;
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * 0.44, 0, Math.PI * 2);
       ctx.fill();
@@ -17720,21 +17973,18 @@ export class ExploreScene extends Phaser.Scene {
       ctx.arc(cx, cy, tileSize * 0.42, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(
-        tier === 'boss' ? PALETTE.amberBright : PALETTE.foeOchre,
-        0.74,
-      );
+      ctx.strokeStyle = tier === 'boss' ? ENCOUNTER_BOSS_RING_74 : ENCOUNTER_ELITE_RING_74;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * 0.42, 0, Math.PI * 2);
       ctx.stroke();
     } else {
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.28);
+      ctx.fillStyle = ENCOUNTER_COMMON_FLOOR_FILL;
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.78);
+      ctx.strokeStyle = ENCOUNTER_COMMON_RING_78;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
@@ -18088,7 +18338,7 @@ export class ExploreScene extends Phaser.Scene {
         if (spotlightOverlay !== null) {
           cacheCtx.drawImage(spotlightOverlay, 0, 0);
         } else {
-          cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+          cacheCtx.fillStyle = PLINTH_SHADOW_FILL;
           cacheCtx.fillRect(0, 0, backingW, backingH);
         }
         this.battleBackdropCanvas = cache;
@@ -18129,7 +18379,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // Fallback for non-DOM test contexts
     drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+    ctx.fillStyle = PLINTH_SHADOW_FILL;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -18149,7 +18399,7 @@ export class ExploreScene extends Phaser.Scene {
       if (this.battleSpotlightCanvas !== null) {
         ctx.drawImage(this.battleSpotlightCanvas, 0, 0);
       } else {
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+        ctx.fillStyle = PLINTH_SHADOW_FILL;
         ctx.fillRect(0, 0, width, height);
       }
     } else {
@@ -18205,7 +18455,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // Subtle carved stage arena ring linking front positions
     ctx.save();
-    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.34);
+    ctx.strokeStyle = BATTLE_ARENA_RING_STROKE;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.ellipse(605, 356, 330, 62, 0, 0, Math.PI * 2);
@@ -18543,7 +18793,9 @@ export class ExploreScene extends Phaser.Scene {
     const plinthY = pos.y + size * 0.37;
     const rx = size * 0.72;
     const ry = size * 0.25;
-    ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.24 * pulse);
+    ctx.strokeStyle = calm
+      ? TARGET_LOCK_PLINTH_CALM
+      : withAlpha(PALETTE.amberBright, 0.72 + 0.24 * pulse);
     ctx.lineWidth = 1.6;
     ctx.setLineDash(DASH_RETICLE_WIDE);
     ctx.beginPath();
@@ -18623,7 +18875,9 @@ export class ExploreScene extends Phaser.Scene {
     const plinthY = pos.y + size * 0.37;
     const rx = size * 0.66;
     const ry = size * 0.22;
-    ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.22 * pulse);
+    ctx.strokeStyle = calm
+      ? BACK_ALLY_HOVER_PLINTH_CALM
+      : withAlpha(PALETTE.amberBright, 0.72 + 0.22 * pulse);
     ctx.lineWidth = 1.5;
     ctx.setLineDash(DASH_RETICLE_WIDE);
     ctx.beginPath();
@@ -18659,7 +18913,9 @@ export class ExploreScene extends Phaser.Scene {
     const plinthY = pos.y + size * 0.37;
     const rx = size * 0.68;
     const ry = size * 0.23;
-    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.68 + 0.24 * pulse);
+    ctx.strokeStyle = calm
+      ? BACK_SNIPE_PLINTH_CALM
+      : withAlpha(PALETTE.jadeBright, 0.68 + 0.24 * pulse);
     ctx.lineWidth = 1.5;
     ctx.setLineDash(DASH_SEAL_SLOW);
     ctx.beginPath();
@@ -19128,7 +19384,7 @@ export class ExploreScene extends Phaser.Scene {
       case 'heal': {
         const core = intent.skillName ? `回复 · ${intent.skillName} · 无直伤` : intent.label;
         visual = {
-          fill: withAlpha(PALETTE.jadeBright, 0.14),
+          fill: INTENT_FILL_HEAL,
           border: PALETTE.jadeBright,
           textColor: PALETTE.jadeBright,
           plateText: `+ ${core}`,
@@ -19139,7 +19395,7 @@ export class ExploreScene extends Phaser.Scene {
       case 'shield': {
         const core = intent.skillName ? `叠盾 · ${intent.skillName} · 无直伤` : intent.label;
         visual = {
-          fill: withAlpha(PALETTE.allyTeal, 0.14),
+          fill: INTENT_FILL_SHIELD,
           border: PALETTE.allyTeal,
           textColor: PALETTE.jadeBright,
           plateText: `■ ${core}`,
@@ -19150,7 +19406,7 @@ export class ExploreScene extends Phaser.Scene {
       case 'debuff': {
         const core = intent.skillName ? `削弱 · ${intent.skillName} · 无直伤` : intent.label;
         visual = {
-          fill: withAlpha(PALETTE.weaknessViolet, 0.16),
+          fill: INTENT_FILL_DEBUFF,
           border: PALETTE.weaknessViolet,
           textColor: PALETTE.weaknessViolet,
           plateText: `◆ ${core}`,
@@ -19160,7 +19416,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       case 'snipe':
         visual = {
-          fill: isEnraged ? withAlpha(PALETTE.dangerCoral, 0.22) : withAlpha(PALETTE.foeOchre, 0.2),
+          fill: isEnraged ? INTENT_FILL_SNIPE_ENRAGED : INTENT_FILL_SNIPE_NORMAL,
           border: isEnraged ? PALETTE.dangerCoral : PALETTE.foeOchre,
           textColor: PALETTE.amberBright,
           plateText: `▲ ${intent.label || `袭后排 · 预计 ${estDmg} 伤`}`,
@@ -19169,7 +19425,7 @@ export class ExploreScene extends Phaser.Scene {
         break;
       case 'sweep':
         visual = {
-          fill: withAlpha(PALETTE.dangerCoral, 0.18),
+          fill: INTENT_FILL_SWEEP,
           border: PALETTE.dangerCoral,
           textColor: PALETTE.amberBright,
           plateText: `▲ ${intent.label || `群攻 · 预计 ${estDmg} 伤 (后排60%)`}`,
@@ -19179,7 +19435,7 @@ export class ExploreScene extends Phaser.Scene {
       case 'attack':
       default:
         visual = {
-          fill: isEnraged ? withAlpha(PALETTE.dangerCoral, 0.16) : withAlpha(PALETTE.inkDeep, 0.72),
+          fill: isEnraged ? INTENT_FILL_ATTACK_ENRAGED : INTENT_FILL_ATTACK_NORMAL,
           border: isEnraged ? PALETTE.dangerCoral : PALETTE.borderStrong,
           textColor: isEnraged ? PALETTE.amberBright : PALETTE.textSecondary,
           plateText: `▶ ${intent.label || `前锋 · 预计 ${estDmg} 伤`}`,
@@ -19856,7 +20112,7 @@ export class ExploreScene extends Phaser.Scene {
       traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
       ctx.fillStyle = 'rgba(11, 15, 26, 0.78)';
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.92);
+      ctx.strokeStyle = BACK_FOE_DEAD_BORDER_STROKE;
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -20136,9 +20392,7 @@ export class ExploreScene extends Phaser.Scene {
     traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
     ctx.fillStyle = 'rgba(14, 20, 34, 0.94)';
     ctx.fill();
-    ctx.strokeStyle = isSelectedTarget
-      ? PALETTE.amberBright
-      : withAlpha(PALETTE.foeOchre, 0.82);
+    ctx.strokeStyle = isSelectedTarget ? PALETTE.amberBright : BACK_FOE_PLATE_STROKE;
     ctx.lineWidth = isSelectedTarget ? 1.75 : 1.1;
     ctx.stroke();
 
@@ -20155,12 +20409,13 @@ export class ExploreScene extends Phaser.Scene {
     const hasOwnElemColor =
       typeof foe.element === 'string' &&
       Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
-    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.bgAbyss;
     ctx.fill();
-    ctx.strokeStyle = withAlpha(elemColor, 0.72);
+    ctx.strokeStyle = hasOwnElemColor
+      ? ELEMENT_RING_STROKE_72[foe.element]
+      : ELEMENT_RING_STROKE_72_FALLBACK;
     ctx.lineWidth = 0.9;
     ctx.stroke();
     if (hasOwnElemColor) {
@@ -20183,7 +20438,7 @@ export class ExploreScene extends Phaser.Scene {
 
     let nextRowY = pillY + 21.5;
     if (intentVisual !== null) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
+      ctx.strokeStyle = BACK_FOE_DIVIDER_STROKE;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
@@ -20204,7 +20459,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (hasStatuses) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
+      ctx.strokeStyle = BACK_FOE_DIVIDER_STROKE;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
@@ -20610,7 +20865,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineWidth = isEnraged || isSelectedTarget ? 1.6 : 1.25;
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.75);
+    ctx.strokeStyle = ENEMY_PLATE_INNER_STROKE;
     ctx.lineWidth = 1;
     ctx.strokeRect(plateX + 2.5, plateY + 2.5, plateW - 5, plateH - 5);
 
@@ -20704,7 +20959,7 @@ export class ExploreScene extends Phaser.Scene {
         traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
         ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
         ctx.fill();
-        ctx.strokeStyle = withAlpha(chip.color, 0.85);
+        ctx.strokeStyle = chip.strokeColor;
         ctx.lineWidth = 1;
         ctx.stroke();
 
@@ -20743,9 +20998,7 @@ export class ExploreScene extends Phaser.Scene {
     const trailStart = hpW + shieldW;
     if (trailW > trailStart) {
       const isCorrodeTrail = this.foeTrailToneByUid.get(foe.instanceId) === 'corrode';
-      ctx.fillStyle = isCorrodeTrail
-        ? withAlpha(PALETTE.jadeBright, 0.88)
-        : withAlpha(PALETTE.amberBright, 0.72);
+      ctx.fillStyle = isCorrodeTrail ? ENEMY_TRAIL_CORRODE_FILL : ENEMY_TRAIL_DEFAULT_FILL;
       ctx.fillRect(barX + trailStart, barY, trailW - trailStart, barH);
       if (trailStart > 0) {
         ctx.fillStyle = PALETTE.inkDeep;
@@ -20763,7 +21016,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.fillRect(barX, barY, hpW, barH);
 
       // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.24);
+      ctx.strokeStyle = ENEMY_HP_HATCH_STROKE;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       for (let d = -barH; d < hpW + barH; d += 8) {
@@ -20811,7 +21064,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.fillRect(shX, barY, shieldW, barH);
 
       // 135° diagonal hatch lines for colorblind-safe shield redundancy
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.42);
+      ctx.strokeStyle = ENEMY_SHIELD_HATCH_STROKE;
       ctx.lineWidth = 2;
       ctx.beginPath();
       for (let d = -barH; d < shieldW + barH; d += 6) {
@@ -20904,9 +21157,9 @@ export class ExploreScene extends Phaser.Scene {
       const intentY = plateY + 78;
       ctx.lineJoin = 'miter';
       ctx.lineCap = 'butt';
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.85);
+      ctx.fillStyle = ENEMY_DEFEATED_STRIP_FILL;
       ctx.fillRect(barX, plateY + 70, barW, 18);
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.86);
+      ctx.strokeStyle = ENEMY_DEFEATED_STRIP_STROKE;
       ctx.lineWidth = 1;
       ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
 
@@ -20984,7 +21237,7 @@ export class ExploreScene extends Phaser.Scene {
               cacheCtx.fillRect(0, 0, backingW, backingH);
             }
             drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
-            cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+            cacheCtx.fillStyle = SETTLEMENT_BACKDROP_VEIL;
             cacheCtx.fillRect(0, 0, backingW, backingH);
             this.settlementBackdropCanvas = cache;
             this.settlementBackdropKey = key;
@@ -21008,7 +21261,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
     } else {
       drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+      ctx.fillStyle = SETTLEMENT_BACKDROP_VEIL;
       ctx.fillRect(0, 0, width, height);
     }
 
@@ -21061,7 +21314,7 @@ export class ExploreScene extends Phaser.Scene {
     this.saveStageCtxFont(ctx);
     // Outer ink drop glow
     traceRoundedRect(ctx, tabletX - 4, tabletY - 4, tabletW + 8, tabletH + 8, 6);
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.85);
+    ctx.fillStyle = SETTLEMENT_TABLET_GLOW_FILL;
     ctx.fill();
 
     // Carved stone tablet body
@@ -21073,7 +21326,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
 
     // Inner recessed ink border
-    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.85);
+    ctx.strokeStyle = SETTLEMENT_TABLET_INNER_STROKE;
     ctx.lineWidth = 1;
     ctx.strokeRect(tabletX + 6.5, tabletY + 6.5, tabletW - 13, tabletH - 13);
 
@@ -21088,7 +21341,7 @@ export class ExploreScene extends Phaser.Scene {
     drawHaloText(ctx, title, centerX, tabletY + 52, accentColor, 4, tabletW - 40);
 
     // Ornamental divider line
-    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.55);
+    ctx.strokeStyle = SETTLEMENT_TABLET_DIVIDER_STROKE;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(tabletX + 48, tabletY + 86);
@@ -21132,7 +21385,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineWidth = 1.25;
     ctx.stroke();
 
-    drawHaloText(ctx, promptLine, centerX, promptY + promptH * 0.5 + 0.5, PALETTE.amberBright, 2.5);
+    drawHaloTextInPlace(ctx, promptLine, centerX, promptY + promptH * 0.5 + 0.5, PALETTE.amberBright, 2.5);
     this.restoreStageCtxFont(ctx);
   }
 
