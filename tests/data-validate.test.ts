@@ -5864,8 +5864,13 @@ describe('CodexDataset static validation', () => {
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     const unlocksLines = unlocksDoc.split(/\r?\n/);
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
 
-    // 1. [R67 F1/P1] Live src/sim vs tools/balance/sim.ts active cooldown cadence proof (cooldown: 2 blocks 2 full subsequent turns in src/sim vs 1 in sim.ts)
+    // 1. [R67 F1/P1] Live src/sim vs tools/balance/sim.ts active cooldown cadence proof (cooldown: 2 blocks 2 full subsequent turns in src/sim vs 1 in sim.ts; 28 active cooldown skills)
+    const cooldownSkills = CODEX_DATASET.skills.filter((s) => s.cost.type === 'cooldown');
+    expect(cooldownSkills, '[R67 F1] exact 28 cooldown skills matching PARITY.md item 9').toHaveLength(28);
+    expect(cooldownSkills.every((s) => s.trigger === 'active'), '[R67 F1] all 28 cooldown skills are active').toBe(true);
+
     const cdRun0 = createRun(42, {
       starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_eave' }, { speciesId: 'ember_candle' }],
       content: CONTENT_PACK,
@@ -5887,7 +5892,17 @@ describe('CodexDataset static validation', () => {
       liveT3Retry.lastEvents.some((e) => e.type === 'action_ignored' && e.reason === 'skill_on_cooldown'),
       '[R67 F1] live src/sim rejects Turn-3 recast of cooldown:2 skill',
     ).toBe(true);
-    // Meanwhile sim.ts runStandaloneBattleTrace decrements on cast turn and accepts Turn-3 recast
+    // T3 actual: basic attack (slot 0) -> cooldown clears; T4 recast is accepted
+    liveCdState = step(liveCdState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(liveCdState.battle?.skillCooldowns[`${mossUid}:uni_moss_dew`] ?? 0, '[R67 F1] live src/sim clears cooldown entering Turn 4').toBe(0);
+    const liveT4Recast = step(liveCdState, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    expect(
+      liveT4Recast.lastEvents.some((e) => e.type === 'action_ignored'),
+      '[R67 F1] live src/sim accepts Turn-4 recast of cooldown:2 skill',
+    ).toBe(false);
+    expect(liveT4Recast.battle?.skillCooldowns[`${mossUid}:uni_moss_dew`], '[R67 F1] live src/sim re-applies cooldown=2 on Turn-4 recast').toBe(2);
+
+    // Meanwhile sim.ts runStandaloneBattleTrace rejects Turn-2 recast (proving cooldown is active), decrements on cast turn, and accepts Turn-3 recast
     const simCdTrace = runStandaloneBattleTrace(CODEX_DATASET, {
       mode: 'normalized_entry',
       seed: 42,
@@ -5896,51 +5911,134 @@ describe('CodexDataset static validation', () => {
       enemySpeciesId: 'seal_stele',
       actions: [
         { type: 'use_skill', skillIndex: 2 },
+        { type: 'use_skill', skillIndex: 2 },
         { type: 'use_skill', skillIndex: 0 },
         { type: 'use_skill', skillIndex: 2 },
       ],
     });
-    expect(simCdTrace.steps[2]?.actionConsumedTurn, '[R67 F1] sim.ts accepts Turn-3 recast of cooldown:2 skill').toBe(true);
-    expect(simCdTrace.steps[2]?.actionRejectedReason, '[R67 F1] sim.ts has no cooldown rejection on Turn 3').toBeNull();
+    expect(simCdTrace.steps[0]?.actionConsumedTurn, '[R67 F1] sim.ts accepts Turn-1 cast of uni_moss_dew').toBe(true);
+    expect(simCdTrace.steps[1]?.actionConsumedTurn, '[R67 F1] sim.ts rejects Turn-2 recast of cooldown:2 skill').toBe(false);
+    expect(simCdTrace.steps[1]?.actionRejectedReason, '[R67 F1] sim.ts rejects Turn-2 recast with skill_on_cooldown').toBe('skill_on_cooldown');
+    expect(simCdTrace.steps[2]?.actionConsumedTurn, '[R67 F1] sim.ts consumes Turn-2 basic attack').toBe(true);
+    expect(simCdTrace.steps[3]?.actionConsumedTurn, '[R67 F1] sim.ts accepts Turn-3 recast of cooldown:2 skill').toBe(true);
+    expect(simCdTrace.steps[3]?.actionRejectedReason, '[R67 F1] sim.ts has no cooldown rejection on Turn 3').toBeNull();
     expect(parityDoc, '[R67 F1] docs/PARITY.md §5 must disclose active cooldown 1-turn cadence divergence').toMatch(
       /advanceSkillCooldownsBatch[^\n]*sim\.ts:1372-1373/,
     );
 
-    // 2. [R67 F2/P1] Live src/sim vs sim.ts enemy enemy_all / enemy_back player-bench targeting + bench on_hit passive proof
+    // 2. [R67 F2/P1] Live src/sim vs sim.ts enemy enemy_all (0.60x) & enemy_back (1.00x) player-bench targeting + bench on_hit passive proof
     const benchRun0 = createRun(77, {
       starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'ember_shrine' }, { speciesId: 'seal_stele' }],
       content: CONTENT_PACK,
     });
-    const benchShrineHpBefore = benchRun0.party.members[1]!.hp;
-    const fumeEnemy = createEnemyCreatureFromSlot({ speciesId: 'corrode_fume', row: 'front', levelScaleBp: 5500 }, 0, 1, CONTENT_PACK);
+    const frontMossUid = benchRun0.party.members[0]!.uid;
+    const benchShrine = benchRun0.party.members[1]!;
+    const benchShrineHpBefore = benchShrine.hp;
+
+    // 2a. enemy_all (corrode_haze, cost:none, power:7, fire): set charge=0 so corrode_sulfur (charge:1) is unaffordable and selectEnemySkill deterministically casts corrode_haze
+    const hazeSkill = skillById.get('corrode_haze')!;
+    const hazePower = hazeSkill.effects.find((e) => e.kind === 'damage')!.power!;
+    const fumeEnemyRaw = createEnemyCreatureFromSlot({ speciesId: 'corrode_fume', row: 'front', levelScaleBp: 5500 }, 0, 1, CONTENT_PACK);
+    const fumeEnemy = { ...fumeEnemyRaw, charge: 0 };
     const benchBattle = createInitialBattleState(benchRun0.dungeon.encounters[0]!, [fumeEnemy], benchRun0.party, 0, CONTENT_PACK);
-    // Force fume intent to corrode_haze (enemy_all) on Turn 1
-    const hazeIdx = fumeEnemy.skillIds.indexOf('corrode_haze');
-    expect(hazeIdx).toBeGreaterThanOrEqual(0);
-    const forcedBattle = {
-      ...benchBattle,
-      enemyIntents: benchBattle.enemyIntents.map((intent, idx) =>
-        idx === 0 ? { ...intent, skillId: 'corrode_haze', skillIndex: hazeIdx } : intent,
-      ),
-    };
-    const afterHaze = step({ ...benchRun0, phase: 'battle' as const, battle: forcedBattle }, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const afterHaze = step({ ...benchRun0, phase: 'battle', battle: benchBattle }, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const hazeBenchHits = afterHaze.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === fumeEnemy.uid && e.skillId === 'corrode_haze' && e.targetUid === benchShrine.uid,
+    );
+    const hazeFrontHits = afterHaze.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === fumeEnemy.uid && e.skillId === 'corrode_haze' && e.targetUid === frontMossUid,
+    );
+    expect(hazeFrontHits, '[R67 F2] live src/sim corrode_haze (enemy_all) hits active front unit').toHaveLength(1);
+    expect(hazeBenchHits, '[R67 F2] live src/sim corrode_haze (enemy_all) hits benched ember_shrine').toHaveLength(1);
+    const expectedHazeBench60 = computeIntegerSkillDamage({
+      attackerAtk: fumeEnemy.atk,
+      skillPower: 100,
+      basePower: hazePower,
+      ...(fumeEnemy.powerScaleBp !== undefined ? { powerScaleBp: fumeEnemy.powerScaleBp } : {}),
+      attackElement: hazeSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 6000,
+    }).totalDamage;
+    const expectedHazeBench100 = computeIntegerSkillDamage({
+      attackerAtk: fumeEnemy.atk,
+      skillPower: 100,
+      basePower: hazePower,
+      ...(fumeEnemy.powerScaleBp !== undefined ? { powerScaleBp: fumeEnemy.powerScaleBp } : {}),
+      attackElement: hazeSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 10000,
+    }).totalDamage;
+    const hazeBenchTotal = hazeBenchHits[0]!.type === 'attack_resolved' ? hazeBenchHits[0]!.damage + hazeBenchHits[0]!.blockedByShield : -1;
+    expect(hazeBenchTotal, '[R67 F2] enemy_all hits player bench at exact 0.60x weight').toBe(expectedHazeBench60);
+    expect(expectedHazeBench60, '[R67 F2] 0.60x bench hit is strictly lower than 1.00x').toBeLessThan(expectedHazeBench100);
     expect(afterHaze.party.members[1]!.hp, '[R67 F2] live src/sim enemy_all damages benched ember_shrine').toBeLessThan(benchShrineHpBefore);
     expect(getStatusStacks(afterHaze.party.members[1]!, 'ember'), '[R67 F2] live src/sim triggers benched ember_shrine on_hit ember_flare').toBeGreaterThanOrEqual(1);
 
-    // Also prove enemy_back (echo_bell) directly hits benched ember_shrine at 1.00x and fires ember_flare
-    const eaveEnemy = createEnemyCreatureFromSlot({ speciesId: 'echo_eave', row: 'front', levelScaleBp: 5500 }, 0, 1, CONTENT_PACK);
+    // 2b. enemy_back (echo_bell, cost:none, power:8 x 2 hits, metal): set charge=0 so echo_eave deterministically casts echo_bell bypassing active front unit onto bench at 1.00x
+    const bellSkill = skillById.get('echo_bell')!;
+    const bellPower = bellSkill.effects.find((e) => e.kind === 'damage')!.power!;
+    const eaveEnemyRaw = createEnemyCreatureFromSlot({ speciesId: 'echo_eave', row: 'front', levelScaleBp: 5500 }, 0, 1, CONTENT_PACK);
+    const eaveEnemy = { ...eaveEnemyRaw, charge: 0 };
     const eaveBattle = createInitialBattleState(benchRun0.dungeon.encounters[0]!, [eaveEnemy], benchRun0.party, 0, CONTENT_PACK);
-    const bellIdx = eaveEnemy.skillIds.indexOf('echo_bell');
-    expect(bellIdx).toBeGreaterThanOrEqual(0);
-    const forcedBell = {
-      ...eaveBattle,
-      enemyIntents: eaveBattle.enemyIntents.map((intent, idx) =>
-        idx === 0 ? { ...intent, skillId: 'echo_bell', skillIndex: bellIdx } : intent,
-      ),
-    };
-    const afterBell = step({ ...benchRun0, phase: 'battle' as const, battle: forcedBell }, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const afterBell = step({ ...benchRun0, phase: 'battle', battle: eaveBattle }, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const bellBenchHits = afterBell.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === eaveEnemy.uid && e.skillId === 'echo_bell' && e.targetUid === benchShrine.uid,
+    );
+    const bellFrontHits = afterBell.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === eaveEnemy.uid && e.skillId === 'echo_bell' && e.targetUid === frontMossUid,
+    );
+    expect(bellFrontHits, '[R67 F2] live src/sim enemy_back (echo_bell) bypasses active front unit').toHaveLength(0);
+    expect(bellBenchHits, '[R67 F2] live src/sim enemy_back (echo_bell) lands both hits directly on first alive bench unit').toHaveLength(2);
+    const expectedBellBench100 = computeIntegerSkillDamage({
+      attackerAtk: eaveEnemy.atk,
+      skillPower: 100,
+      basePower: bellPower,
+      ...(eaveEnemy.powerScaleBp !== undefined ? { powerScaleBp: eaveEnemy.powerScaleBp } : {}),
+      attackElement: bellSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 10000,
+    }).totalDamage;
+    const expectedBellBench60 = computeIntegerSkillDamage({
+      attackerAtk: eaveEnemy.atk,
+      skillPower: 100,
+      basePower: bellPower,
+      ...(eaveEnemy.powerScaleBp !== undefined ? { powerScaleBp: eaveEnemy.powerScaleBp } : {}),
+      attackElement: bellSkill.element,
+      defenderDef: benchShrine.def,
+      defenderElement: benchShrine.element,
+      defenderRow: 'back',
+      rowWeightBp: 6000,
+    }).totalDamage;
+    const bellBenchTotal = bellBenchHits[0]!.type === 'attack_resolved' ? bellBenchHits[0]!.damage + bellBenchHits[0]!.blockedByShield : -1;
+    expect(bellBenchTotal, '[R67 F2] enemy_back hits player bench at exact 1.00x weight').toBe(expectedBellBench100);
+    expect(expectedBellBench100, '[R67 F2] 1.00x enemy_back bench hit strictly exceeds 0.60x cover').toBeGreaterThan(expectedBellBench60);
     expect(afterBell.party.members[1]!.hp, '[R67 F2] live src/sim enemy_back directly damages benched ember_shrine').toBeLessThan(benchShrineHpBefore);
     expect(getStatusStacks(afterBell.party.members[1]!, 'ember'), '[R67 F2] live src/sim enemy_back triggers benched on_hit ember_flare').toBeGreaterThanOrEqual(1);
+
+    // 2c. Headless sim.ts counterpart: runStandaloneBattleTrace leaves benched party[1] (ember_shrine) completely untouched under BOTH corrode_fume (enemy_all) and echo_eave (enemy_back)
+    for (const enemySpeciesId of ['corrode_fume', 'echo_eave'] as const) {
+      const simBenchTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+        mode: 'normalized_entry',
+        seed: 77,
+        floor: 1,
+        starterSpeciesIds: ['corrode_moss', 'ember_shrine', 'seal_stele'],
+        enemySpeciesId,
+        actions: [{ type: 'use_skill', skillIndex: 2 }],
+      });
+      const frame0Bench = simBenchTrace.frames[0]!.party[1]!;
+      const frame1Bench = simBenchTrace.frames[1]!.party[1]!;
+      const frame0Front = simBenchTrace.frames[0]!.party[0]!;
+      const frame1Front = simBenchTrace.frames[1]!.party[0]!;
+      expect(frame1Front.hp, `[R67 F2] sim.ts directs ${enemySpeciesId} damage onto active front unit`).toBeLessThan(frame0Front.hp);
+      expect(frame1Bench.hp, `[R67 F2] sim.ts leaves benched ember_shrine HP untouched against ${enemySpeciesId}`).toBe(frame0Bench.hp);
+      expect(frame1Bench.shield, `[R67 F2] sim.ts leaves benched ember_shrine shield untouched against ${enemySpeciesId}`).toBe(frame0Bench.shield);
+    }
 
     expect(parityDoc, '[R67 F2] docs/PARITY.md §5 must disclose enemy enemy_all/enemy_back player-bench targeting divergence').toMatch(
       /enemy_all[^\n]*enemy_back[^\n]*备战席/,
@@ -5960,6 +6058,7 @@ describe('CodexDataset static validation', () => {
     expect(kettleUnlock.detail, '[R67 F3b] unlocks.ts starter_ember_kettle must disclose 主战回合末').toContain('主战回合末');
     expect(kettleUnlock.detail, '[R67 F3b] unlocks.ts starter_ember_kettle must disclose 仅残薪').toMatch(/仅残薪/);
     const kettleDocRow = unlocksLines.find((l) => l.includes('`starter_ember_kettle`')) ?? '';
+    expect(kettleDocRow, '[R67 F3b] docs/UNLOCKS.md starter_ember_kettle row must disclose 主战回合末').toContain('主战回合末');
     expect(kettleDocRow, '[R67 F3b] docs/UNLOCKS.md starter_ember_kettle row must disclose 仅残薪').toMatch(/仅残薪/);
 
     // 4. [R67 F4/P2] docs/CODEX.md §4.3 seal_edict includes +8 on_enter shield & §20.1 relic_mist_lantern includes ×2.50 and echo-only scope
