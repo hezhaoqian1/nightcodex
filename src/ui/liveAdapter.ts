@@ -13179,6 +13179,7 @@ function simulatePactHintBossChargeInterrupt(
     statusMap.delete('seal');
     statusMap.delete('vulnerable');
     statusMap.delete('charge_lock');
+    statusMap.delete('pending_echo');
     if (preserveVuln > 0) {
       statusMap.set('vulnerable', preserveVuln);
     }
@@ -14914,7 +14915,7 @@ function refineAlreadyMetWeaknessInterruptLabel(
       : 2;
   const curWeak =
     bossWeakness !== undefined && Number.isFinite(bossWeakness)
-      ? Math.max(0, Math.floor(bossWeakness))
+      ? Math.min(5, Math.max(0, Math.floor(bossWeakness)))
       : 0;
   if (curWeak < requiredWeakness) {
     return label;
