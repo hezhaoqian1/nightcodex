@@ -4737,6 +4737,10 @@ export class ExploreScene extends Phaser.Scene {
   private viewportResizeSeq = 0;
   private canonicalFontCtx: CanvasRenderingContext2D | null = null;
   private readonly canonicalFontByRaw = new Map<string, string>();
+  private stageFontTrackCtx: CanvasRenderingContext2D | null = null;
+  private stageFontTrackedCanonical: string | null = null;
+  private readonly stageFontStack: Array<string | null> = [];
+  private stageFontStackDepth = 0;
   private prewarmedStageCreatureCtx: CanvasRenderingContext2D | null = null;
   private readonly prewarmedStageCreatureKeys = new Set<string>();
   private pendingFloorPrewarmSpecs: CreatureRenderSpec[] = [];
@@ -6387,6 +6391,7 @@ export class ExploreScene extends Phaser.Scene {
       this.canonicalFontByRaw.clear();
     }
     this.canonicalFontCtx = null;
+    this.resetStageFontTracking();
     if (this.stageCtx != null) {
       releaseCreatureContextCache(this.stageCtx);
       releaseTileContextCaches(this.stageCtx);
@@ -15106,7 +15111,25 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private drawStageFrame(
+  private drawStageFrame(ctx: CanvasRenderingContext2D, vm: UiViewModel, w: number, h: number): void {
+    const prevCtx = this.stageFontTrackCtx;
+    const prevFont = this.stageFontTrackedCanonical;
+    const prevDepth = this.stageFontStackDepth;
+    this.stageFontTrackCtx = Array.isArray(this.stageFontStack) ? ctx : null;
+    this.stageFontTrackedCanonical = null;
+    try {
+      this.drawStageFrameBody(ctx, vm, w, h);
+    } finally {
+      this.stageFontTrackCtx = prevCtx;
+      this.stageFontTrackedCanonical = prevFont;
+      if (Array.isArray(this.stageFontStack)) {
+        for (let i = prevDepth; i < this.stageFontStackDepth; i += 1) this.stageFontStack[i] = null;
+      }
+      this.stageFontStackDepth = prevDepth;
+    }
+  }
+
+  private drawStageFrameBody(
     ctx: CanvasRenderingContext2D,
     vm: UiViewModel,
     w: number,
@@ -15191,7 +15214,7 @@ export class ExploreScene extends Phaser.Scene {
       this.scratchEntranceExploreOpts.dungeonView = dungeonView;
       this.scratchEntranceExploreOpts.cameraOverride = focusPos;
       this.scratchEntranceExploreOpts.spritesOverride = this.battleEntranceExploreSprites;
-      ctx.save();
+      this.saveStageCtxFont(ctx);
       try {
         if (entSnap.cameraZoom > 1.0005) {
           ctx.translate(w * 0.5, h * 0.5);
@@ -15210,13 +15233,15 @@ export class ExploreScene extends Phaser.Scene {
           const ex = metrics.originX + (entSnap.enemyWorldPos.x + 0.5) * metrics.tileSize;
           const ey = metrics.originY + (entSnap.enemyWorldPos.y + 0.5) * metrics.tileSize;
           this.battleEntrance.drawExploreAlert(ctx, ex, ey, metrics.tileSize, w, h);
+          this.invalidateTrackedStageFont();
         }
       } finally {
         this.scratchEntranceExploreOpts.dungeonView = undefined;
         this.scratchEntranceExploreOpts.spritesOverride = EMPTY_STAGE_ENCOUNTER_SPRITES;
-        ctx.restore();
+        this.restoreStageCtxFont(ctx);
       }
       this.battleEntrance.drawOverlay(ctx, w, h);
+      this.invalidateTrackedStageFont();
     } else if (vm.phase === 'battle' && vm.battle !== null) {
       this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
       if (entSnap.active) {
@@ -15225,18 +15250,20 @@ export class ExploreScene extends Phaser.Scene {
             vm.battle.bossStage !== undefined
               ? computeBossArriveBannerLayout(w, h)
               : computeBattleArriveBannerLayout(w, h);
-          ctx.save();
+          this.saveStageCtxFont(ctx);
           try {
             ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
             if (bannerLayout.scale !== 1) {
               ctx.scale(bannerLayout.scale, bannerLayout.scale);
             }
             this.battleEntrance.drawOverlay(ctx, bannerLayout.directorWidth, h);
+            this.invalidateTrackedStageFont();
           } finally {
-            ctx.restore();
+            this.restoreStageCtxFont(ctx);
           }
         } else {
           this.battleEntrance.drawOverlay(ctx, w, h);
+          this.invalidateTrackedStageFont();
         }
         if (vm.battle.bossStage !== undefined && entSnap.bannerAlpha > 0.01) {
           const calm = this.reducedMotion || this.reducedStimulus;
@@ -15249,6 +15276,7 @@ export class ExploreScene extends Phaser.Scene {
             h,
             entSnap.bannerAlpha,
           );
+          this.invalidateTrackedStageFont();
         }
       }
     } else if (this.battleOutroView !== null && this.battleOutroRemainingSec > 0) {
@@ -15257,6 +15285,7 @@ export class ExploreScene extends Phaser.Scene {
       this.renderSettlementStage(ctx, vm, w, h);
       if (this.bossStageDirector.isActive()) {
         this.bossStageDirector.drawOverlay(ctx, w, h);
+        this.invalidateTrackedStageFont();
       }
     } else {
       if (this.pendingExploreSynergyHudMeasure) {
@@ -15275,6 +15304,7 @@ export class ExploreScene extends Phaser.Scene {
       this.renderExploreStage(ctx, vm, w, h);
       if (this.bossStageDirector.isActive()) {
         this.bossStageDirector.drawOverlay(ctx, w, h);
+        this.invalidateTrackedStageFont();
       }
     }
   }
@@ -15419,7 +15449,7 @@ export class ExploreScene extends Phaser.Scene {
       const shakeAmp = (1 - shakeP) * (1 - shakeP) * 2.5;
       const shakeX = Math.sin(shakeP * Math.PI * 6) * shakeAmp;
       const shakeY = Math.cos(shakeP * Math.PI * 4) * shakeAmp * 0.6;
-      ctx.save();
+      this.saveStageCtxFont(ctx);
       ctx.translate(shakeX, shakeY);
     }
 
@@ -16288,10 +16318,11 @@ export class ExploreScene extends Phaser.Scene {
       (this.vfx.getActiveEffectCount() > 0 || this.vfx.getActiveParticleCount() > 0)
     ) {
       this.vfx.draw(ctx, width, height, 'all');
+      this.invalidateTrackedStageFont();
     }
     } finally {
       if (hasSecretRevealShake) {
-        ctx.restore();
+        this.restoreStageCtxFont(ctx);
       }
     }
   }
@@ -16534,8 +16565,8 @@ export class ExploreScene extends Phaser.Scene {
     const label = '◎ 已立于憩息火盆旁 · 按 [E] 或 [Enter] 启炉休整';
     const accent = PALETTE.jadeBright;
 
-    ctx.save();
-    ctx.font = FONT_MONO_13;
+    this.saveStageCtxFont(ctx);
+    this.setCtxFont(ctx, FONT_MONO_13);
     const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
@@ -16551,7 +16582,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private isPlayerOnUnopenedVault(vm: UiViewModel): boolean {
@@ -17034,8 +17065,8 @@ export class ExploreScene extends Phaser.Scene {
     const label = '❖ 已立于血契古坛旁 · 按 [E] 或 [Enter] 启坛立契';
     const accent = PALETTE.weaknessViolet;
 
-    ctx.save();
-    ctx.font = FONT_MONO_13;
+    this.saveStageCtxFont(ctx);
+    this.setCtxFont(ctx, FONT_MONO_13);
     const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
@@ -17051,16 +17082,16 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private drawEliteTrialPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
     const label = '❖ 已立于精锐试炼坛旁 · 按 [E] 或 [Enter] 再次迎战';
     const accent = PALETTE.amberBright;
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     try {
-      ctx.font = FONT_MONO_13;
+      this.setCtxFont(ctx, FONT_MONO_13);
       const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
       const pillH = 30;
       const pillX = Math.round((width - pillW) * 0.5);
@@ -17077,7 +17108,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.textBaseline = 'middle';
       drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     } finally {
-      ctx.restore();
+      this.restoreStageCtxFont(ctx);
     }
   }
 
@@ -17121,9 +17152,9 @@ export class ExploreScene extends Phaser.Scene {
     const label = '◈ 石壁裂隙 · 撞击裂墙或按 [E] 破开暗室';
     const accent = PALETTE.jadeBright;
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     try {
-      ctx.font = FONT_MONO_13;
+      this.setCtxFont(ctx, FONT_MONO_13);
       const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
       const pillH = 30;
       const pillX = Math.round((width - pillW) * 0.5);
@@ -17140,7 +17171,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.textBaseline = 'middle';
       drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     } finally {
-      ctx.restore();
+      this.restoreStageCtxFont(ctx);
     }
   }
 
@@ -17420,8 +17451,8 @@ export class ExploreScene extends Phaser.Scene {
     const label = '◆ 已立于藏器宝库旁 · 按 [E] 或 [Enter] 启封宝匣';
     const accent = PALETTE.amberBright;
 
-    ctx.save();
-    ctx.font = FONT_MONO_13;
+    this.saveStageCtxFont(ctx);
+    this.setCtxFont(ctx, FONT_MONO_13);
     const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
     const pillH = 30;
     const pillX = Math.round((width - pillW) * 0.5);
@@ -17437,7 +17468,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private drawResolvedRemnants(
@@ -17688,7 +17719,7 @@ export class ExploreScene extends Phaser.Scene {
     chasing: boolean,
     viewportWidth: number,
   ): void {
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     this.setCtxFont(ctx, FONT_MONO_12);
     const pillW = this.measureMono12CeilWidth(ctx, label) + 16;
     const pillH = 20;
@@ -17716,7 +17747,7 @@ export class ExploreScene extends Phaser.Scene {
       PALETTE.amberBright,
       2.5,
     );
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private drawRoamerScoutPill(
@@ -17732,7 +17763,7 @@ export class ExploreScene extends Phaser.Scene {
     hasBottomPromptPill: boolean,
     hasRelicToast = false,
   ): void {
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     this.setCtxFont(ctx, FONT_MONO_12);
     const textW = this.measureMono12CeilWidth(ctx, scout.label);
     const emblemPadLeft = 26;
@@ -17866,7 +17897,7 @@ export class ExploreScene extends Phaser.Scene {
       2.4,
       rect.width - emblemPadLeft - padRight + 2,
     );
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private drawStairsPromptPill(
@@ -17879,7 +17910,7 @@ export class ExploreScene extends Phaser.Scene {
       : '石阶被镇守封印 · 尚不可下探';
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     this.setCtxFont(ctx, FONT_MONO_13);
     const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
     const pillH = 30;
@@ -17896,7 +17927,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawHaloTextInPlace(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   // ===========================================================================
@@ -18134,7 +18165,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // 2. Combat stage world (subject to damped camera shake, clamped to ±6px combined)
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     ctx.translate(camX, camY);
 
     // Subtle carved stage arena ring linking front positions
@@ -18247,6 +18278,7 @@ export class ExploreScene extends Phaser.Scene {
     // World-space VFX (shatter rings, impact sparks, particles) beneath enemy status/mini-plates, target/snipe pills & clan ribbons so telemetry stays razor-sharp
     if (!isWarmup) {
       this.vfx.draw(ctx, width, height, 'world');
+      this.invalidateTrackedStageFont();
     }
 
     const drawStagePlates = entrance === null || entrance.plateAlpha > 0.01;
@@ -18283,7 +18315,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
 
-      ctx.save();
+      this.saveStageCtxFont(ctx);
       if (entrance !== null) {
         ctx.translate(0, entrance.plateOffsetY);
         ctx.globalAlpha *= entrance.plateAlpha;
@@ -18417,16 +18449,16 @@ export class ExploreScene extends Phaser.Scene {
           baseFloorHostility,
         );
       }
-      ctx.restore();
+      this.restoreStageCtxFont(ctx);
     }
 
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
 
     // Fixed Anchor #1: Invariant Turn Order Rail at BATTLE_FIXED_ANCHORS.turnOrderRail (640, 68)
     // Drawn BEFORE overlay VFX so callouts & boss intro banner never get buried behind drawBossHudBar.
     // Suppressed during post-pact outro (hidePrimaryFoePlate) so bound foe never lingers alive on the rail.
     if (drawStagePlates) {
-      ctx.save();
+      this.saveStageCtxFont(ctx);
       if (entrance !== null) {
         ctx.translate(0, entrance.plateOffsetY);
         ctx.globalAlpha *= entrance.plateAlpha;
@@ -18437,16 +18469,19 @@ export class ExploreScene extends Phaser.Scene {
       if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
         const calm = this.reducedMotion || this.reducedStimulus;
         drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width);
+        this.invalidateTrackedStageFont();
       }
-      ctx.restore();
+      this.restoreStageCtxFont(ctx);
     }
 
     // Overlay VFX cleanly on top (Fixed Anchor #3 callouts & boss intro banner)
     if (!isWarmup) {
       this.vfx.draw(ctx, width, height, 'overlay');
+      this.invalidateTrackedStageFont();
 
       if (this.bossStageDirector.isActive()) {
         this.bossStageDirector.drawOverlay(ctx, width, height);
+        this.invalidateTrackedStageFont();
       }
     }
   }
@@ -18497,7 +18532,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.25;
     const label = resolveFrontTargetReticleLabel(hasAutoBackSnipe);
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     this.setCtxFont(ctx, FONT_MONO_12_BOLD);
     const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
     const pillH = 20;
@@ -18528,7 +18563,7 @@ export class ExploreScene extends Phaser.Scene {
       PALETTE.amberBright,
       2.2,
     );
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private drawBackAllyHoverReticle(
@@ -18983,7 +19018,7 @@ export class ExploreScene extends Phaser.Scene {
         ? '[J] 越排满伤'
         : `${formatBackSnipeKeyPrefix(backSnipeKeys)} 越排满伤`;
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     this.setCtxFont(ctx, FONT_MONO_12_BOLD);
     const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
     const pillH = 20;
@@ -19032,7 +19067,7 @@ export class ExploreScene extends Phaser.Scene {
       PALETTE.jadeBright,
       2.2,
     );
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private resolveIntentVisual(intent: EnemyIntentView, isEnraged: boolean): IntentVisual {
@@ -19298,7 +19333,7 @@ export class ExploreScene extends Phaser.Scene {
     const safeSlideX = Number.isFinite(slideX) ? slideX : 0;
     const hoveredLiving = isHovered && !isFainted;
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     if (safeAlpha < 0.999) {
       ctx.globalAlpha *= safeAlpha;
     }
@@ -19340,7 +19375,7 @@ export class ExploreScene extends Phaser.Scene {
       isFainted ? PALETTE.textMuted : PALETTE.amberBright,
       2,
     );
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private drawUnitClanTelemetryRibbon(
@@ -19414,7 +19449,7 @@ export class ExploreScene extends Phaser.Scene {
     const overflowW = overflowCount > 0 ? 30 : 0;
     const availableW = maxRowW - (overflowCount > 0 ? overflowW + gap : 0);
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     this.setCtxFont(ctx, FONT_MONO_12);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -19459,7 +19494,7 @@ export class ExploreScene extends Phaser.Scene {
         overflowW - 4,
       );
     }
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private readCtxFontSafe(ctx: CanvasRenderingContext2D): string | null {
@@ -19469,6 +19504,43 @@ export class ExploreScene extends Phaser.Scene {
     } catch {
       return null;
     }
+  }
+
+  private saveStageCtxFont(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    if (this.stageFontTrackCtx === ctx && Array.isArray(this.stageFontStack)) {
+      this.stageFontStack[this.stageFontStackDepth++] = this.stageFontTrackedCanonical;
+    }
+  }
+
+  private restoreStageCtxFont(ctx: CanvasRenderingContext2D): void {
+    ctx.restore();
+    if (this.stageFontTrackCtx === ctx) {
+      if (Array.isArray(this.stageFontStack) && this.stageFontStackDepth > 0) {
+        const saved = this.stageFontStack[--this.stageFontStackDepth];
+        this.stageFontStack[this.stageFontStackDepth] = null;
+        this.stageFontTrackedCanonical =
+          typeof saved === 'string' && saved.length > 0 ? saved : null;
+      } else {
+        this.invalidateTrackedStageFont();
+      }
+    }
+  }
+
+  private invalidateTrackedStageFont(): void {
+    this.stageFontTrackedCanonical = null;
+    if (Array.isArray(this.stageFontStack)) {
+      for (let i = 0; i < this.stageFontStackDepth; i += 1) {
+        if (this.stageFontStack[i] === null) this.stageFontStack[i] = '';
+      }
+    }
+  }
+
+  private resetStageFontTracking(): void {
+    this.stageFontTrackCtx = null;
+    this.stageFontTrackedCanonical = null;
+    this.stageFontStackDepth = 0;
+    if (Array.isArray(this.stageFontStack)) this.stageFontStack.length = 0;
   }
 
   private setCtxFont(ctx: CanvasRenderingContext2D, font: string): void {
@@ -19484,9 +19556,24 @@ export class ExploreScene extends Phaser.Scene {
     if (this.canonicalFontCtx !== ctx) {
       fontMap.clear();
       this.canonicalFontCtx = ctx;
+      if (this.stageFontTrackCtx === ctx) this.invalidateTrackedStageFont();
     }
-    const currentFont = this.readCtxFontSafe(ctx);
+    const isTracked = this.stageFontTrackCtx === ctx;
     const cachedCanonical = fontMap.get(font);
+    let currentFont: string | null;
+    if (isTracked && this.stageFontTrackedCanonical !== null) {
+      currentFont = this.stageFontTrackedCanonical;
+    } else {
+      currentFont = this.readCtxFontSafe(ctx);
+      if (isTracked && currentFont !== null) {
+        this.stageFontTrackedCanonical = currentFont;
+        if (Array.isArray(this.stageFontStack)) {
+          for (let i = this.stageFontStackDepth - 1; i >= 0 && this.stageFontStack[i] === null; i -= 1) {
+            this.stageFontStack[i] = currentFont;
+          }
+        }
+      }
+    }
     if (currentFont !== null) {
       if (cachedCanonical !== undefined && currentFont === cachedCanonical) {
         return;
@@ -19499,9 +19586,13 @@ export class ExploreScene extends Phaser.Scene {
         return;
       }
     }
+    if (isTracked && currentFont === null) {
+      this.invalidateTrackedStageFont();
+    }
     try {
       ctx.font = font;
     } catch {
+      if (isTracked) this.invalidateTrackedStageFont();
       return;
     }
     if (cachedCanonical === undefined) {
@@ -19511,7 +19602,12 @@ export class ExploreScene extends Phaser.Scene {
           fontMap.clear();
         }
         fontMap.set(font, realized);
+        if (isTracked) this.stageFontTrackedCanonical = realized;
+      } else if (isTracked) {
+        this.stageFontTrackedCanonical = null;
       }
+    } else if (isTracked) {
+      this.stageFontTrackedCanonical = cachedCanonical;
     }
   }
 
@@ -19540,6 +19636,9 @@ export class ExploreScene extends Phaser.Scene {
         this.canonicalFontByRaw.clear();
       }
       this.canonicalFontCtx = null;
+    }
+    if (this.stageFontTrackCtx === ctx) {
+      this.invalidateTrackedStageFont();
     }
   }
 
@@ -19665,7 +19764,7 @@ export class ExploreScene extends Phaser.Scene {
         : null;
     const pillY = Math.round(pos.y + BATTLE_BACK_SPRITE_SIZE * 0.5 + 8);
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     try {
       this.setCtxFont(ctx, FONT_MONO_12);
 
@@ -20103,7 +20202,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     } finally {
-      ctx.restore();
+      this.restoreStageCtxFont(ctx);
     }
   }
 
@@ -20182,7 +20281,7 @@ export class ExploreScene extends Phaser.Scene {
               ? '遭追袭'
               : '我先手';
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     const turnLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, turnLabel);
     const tagLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, tagLabel);
     const leftPad = Math.max(82, turnLabelW + 24);
@@ -20421,7 +20520,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.fillText('›', startX + i * slotStride + arrowOffset, anchor.y + 0.5);
       }
     }
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   private drawEnemyStatusPlate(
@@ -20446,7 +20545,7 @@ export class ExploreScene extends Phaser.Scene {
     const plateX = Math.round(plateAnchor.cx - plateW * 0.5);
     const plateY = plateAnchor.y;
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     // Framed nocturnal panel backdrop
     traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 3);
     ctx.fillStyle = 'rgba(18, 25, 43, 0.94)';
@@ -20775,7 +20874,7 @@ export class ExploreScene extends Phaser.Scene {
       );
     }
 
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   // ===========================================================================
@@ -20906,7 +21005,7 @@ export class ExploreScene extends Phaser.Scene {
         : `兽谱留存（${vm.codex.boundSpeciesCount}/${vm.codex.totalSpecies}）· ${vm.codex.globalBonusSummary}`;
     const promptLine = '按 [R] 携带兽谱开启下一夜下潜';
 
-    ctx.save();
+    this.saveStageCtxFont(ctx);
     // Outer ink drop glow
     traceRoundedRect(ctx, tabletX - 4, tabletY - 4, tabletW + 8, tabletH + 8, 6);
     ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.85);
@@ -20932,7 +21031,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textBaseline = 'middle';
 
     // Title (22px serif bold)
-    ctx.font = FONT_SERIF_22_BOLD;
+    this.setCtxFont(ctx, FONT_SERIF_22_BOLD);
     drawHaloText(ctx, title, centerX, tabletY + 52, accentColor, 4, tabletW - 40);
 
     // Ornamental divider line
@@ -20944,7 +21043,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
 
     // Stats line (13px mono)
-    ctx.font = FONT_MONO_13_MED;
+    this.setCtxFont(ctx, FONT_MONO_13_MED);
     drawHaloText(
       ctx,
       statsLine,
@@ -20956,7 +21055,7 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Codex persistence line (12px sans)
-    ctx.font = FONT_SANS_12_MED;
+    this.setCtxFont(ctx, FONT_SANS_12_MED);
     drawHaloText(
       ctx,
       codexLine,
@@ -20968,7 +21067,7 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Prompt pill (13px)
-    ctx.font = FONT_MONO_13;
+    this.setCtxFont(ctx, FONT_MONO_13);
     const promptW = this.measureFontCeilWidth(ctx, FONT_MONO_13, promptLine) + 28;
     const promptH = 28;
     const promptX = Math.round(centerX - promptW * 0.5);
@@ -20981,7 +21080,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
 
     drawHaloText(ctx, promptLine, centerX, promptY + promptH * 0.5 + 0.5, PALETTE.amberBright, 2.5);
-    ctx.restore();
+    this.restoreStageCtxFont(ctx);
   }
 
   // ===========================================================================
@@ -21152,6 +21251,7 @@ export class ExploreScene extends Phaser.Scene {
       this.canonicalFontByRaw.clear();
     }
     this.canonicalFontCtx = null;
+    this.resetStageFontTracking();
     if (this.prewarmedStageCreatureKeys instanceof Set) {
       this.prewarmedStageCreatureKeys.clear();
     }
