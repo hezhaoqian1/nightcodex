@@ -720,9 +720,21 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       });
       obs.observe({ entryTypes: ['longtask'] });
       longTaskSupported = true;
+    } else {
+      probeErrors.push({
+        source: 'probe-error',
+        message: 'PerformanceObserver unavailable; cannot observe longtask entries',
+        timestampMs: Date.now(),
+      });
     }
-  } catch {
+  } catch (err) {
     longTaskSupported = false;
+    const msg = err && err.message ? String(err.message) : String(err);
+    probeErrors.push({
+      source: 'probe-error',
+      message: 'PerformanceObserver longtask observe failed: ' + msg,
+      timestampMs: Date.now(),
+    });
   }
 
   // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
@@ -3025,7 +3037,7 @@ export function aggregateProbeTelemetry(
   const battleEntries: BattleEntryMetric[] = [];
   const perSegmentSlowFrames: AttributedSlowFrameEvent[][] = [];
   const perSegmentGameplayEvents: AttributedLongTaskEvent[][] = [];
-  let supported = false;
+  let supported = segments.length > 0;
   let bootCount = 0;
   let bootMaxMs = 0;
   let gameplayCount = 0;
@@ -3074,7 +3086,7 @@ export function aggregateProbeTelemetry(
       );
     }
 
-    if (seg.longTasks.supported) supported = true;
+    if (!seg.longTasks.supported) supported = false;
     bootCount += seg.longTasks.bootCount;
     if (seg.longTasks.bootMaxMs > bootMaxMs) bootMaxMs = seg.longTasks.bootMaxMs;
     gameplayCount += seg.longTasks.gameplayCount;

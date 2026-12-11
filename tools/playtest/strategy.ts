@@ -630,8 +630,8 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
   if (state.relicSynergyMode === true) {
     bonusBp += evaluateRelicSynergiesReadOnly(safeRelics, CONTENT_PACK).bonuses.pactBonusBp;
   }
-  // Mirror `src/sim/battle/relics.ts:737` (clamp profile pactBonusBp FIRST) then
-  // `src/sim/battle/combat.ts:5279-5289, 2749-2763` (add high_bond_sigil + clamp again).
+  // Mirror `src/sim/battle/relics.ts` (`computeRelicCombatProfile` clamp FIRST) then
+  // `src/sim/battle/combat.ts` (`getEliteTrialPactBonusBp` add high_bond_sigil + clamp again).
   bonusBp = Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
   if (
     typeof state.battle?.eliteTrialId === 'string' &&
@@ -756,8 +756,8 @@ function isBossStateRecord(
 }
 
 /**
- * Mirrors `src/sim/battle/combat.ts:5282-5363` (`resolveIsBossTargetEnemy`) &
- * `src/ui/liveAdapter.ts:13966-13985` (`isBossEnemy`):
+ * Mirrors `src/sim/battle/combat.ts` (`resolveIsBossTargetEnemy`) &
+ * `src/ui/liveAdapter.ts` (`isBossEnemy`):
  * when `bossState` is present, requires a trimmed non-blank `bossUid` matching `enemy.uid`
  * with ZERO `firstValidEnemy` fallback; only falls back to `firstValidEnemy` when `!bossState`.
  */
@@ -3509,8 +3509,8 @@ export function decideExploreAction(
   // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` (`src/sim/index.ts:7356-7470`)
   // and drains cleanly ahead of `pendingVaultId` / `pendingSanctuaryId` (whose handlers reject while
   // reward/shrine is pending). Note: `pendingAltarId`/`pendingEliteTrialId` currently mutually reject
-  // with `choose_reward` in `src/sim/index.ts:7360-7365` (tracked in `[QA-Scene-ExploreModalKeyOrder]`);
-  // non-reward tie-break follows `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` (`ExploreScene.handleKeyDown`).
+  // with `choose_reward` in `src/sim/index.ts:7361-7366` (tracked in `[QA-Scene-ExploreModalKeyOrder]`);
+  // non-reward tie-break follows `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` (`ExploreScene.onKeyDown`).
 
   // 1. Pending battle reward relic modal (`battleRewardMode: true`; consumed before shrine offer in sim)
   if (hasActivePendingBattleReward(state)) {

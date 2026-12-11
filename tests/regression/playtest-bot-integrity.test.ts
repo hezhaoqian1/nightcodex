@@ -3084,6 +3084,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         bootMaxFrameMs: 42.5,
         gameplayLongTasks: 0,
         bootLongTasks: 1,
+        longTasksSupported: true,
       });
 
       // Behavioral formatter checks for #14 (integrity line), #15 (reloadSegments low-Hz tag), & #16 (walkBurst header)
@@ -9168,33 +9169,57 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         expect(after.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
       }
 
-      // (e) ExploreScene.handleKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
-      // plus explicit verification of the current `src/sim/index.ts:7360-7365` mutual-deadlock pairs
-      // (filed in `[QA-Scene-ExploreModalKeyOrder]`): neither `choose_reward` nor `choose_altar`/
-      // `choose_elite_trial` can drain when paired until sim fixes the mutual guard.
-      const altarAndTrial: RunState = {
-        ...baseWithNodes,
-        pendingAltarId: altarNode.id,
-        pendingEliteTrialId: trialNode.id,
-      };
-      expect(decideExploreAction(altarAndTrial, { stepsOnFloor: 5, battlesOnFloor: 0 }).simInput.type).toBe(
-        'choose_altar',
-      );
-      expect(
-        decideExploreAction(
-          { ...baseWithNodes, pendingEliteTrialId: trialNode.id, pendingVaultId: vaultNode.id },
-          { stepsOnFloor: 5, battlesOnFloor: 0 },
-        ).simInput.type,
-      ).toBe('choose_elite_trial');
-      expect(
-        decideExploreAction(
-          { ...baseWithNodes, pendingVaultId: vaultNode.id, pendingSanctuaryId: sanctuaryNode.id },
-          { stepsOnFloor: 5, battlesOnFloor: 0 },
-        ).simInput.type,
-      ).toBe('choose_vault');
+      // (e) ExploreScene.onKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
+      // PLUS real `stepShadow()` verification of ALL current mutual-deadlock pairs in `src/sim/index.ts`
+      // (`R26 Audit #6 [P2]`: `src/sim/index.ts:7361-7366`, `2247-2255`, `2490-2498`, `3131-3139`, `3228-3236`):
+      // lock BOTH `decideExploreAction` tie-break AND the real sim mutual-rejection reasons so any
+      // upstream sim fix that makes these pairs drainable immediately surfaces here.
+      const nonRewardPairs = [
+        {
+          patch: { pendingAltarId: altarNode.id, pendingEliteTrialId: trialNode.id },
+          expectedBotType: 'choose_altar' as const,
+          firstInput: { type: 'choose_altar' as const, choice: 'leave' as const },
+          firstRejectReason: 'pending_elite_trial_choice',
+          secondInput: { type: 'choose_elite_trial' as const, choice: 'leave' as const },
+          secondRejectReason: 'altar_choice_pending',
+        },
+        {
+          patch: { pendingEliteTrialId: trialNode.id, pendingVaultId: vaultNode.id },
+          expectedBotType: 'choose_elite_trial' as const,
+          firstInput: { type: 'choose_elite_trial' as const, choice: 'leave' as const },
+          firstRejectReason: 'vault_choice_pending',
+          secondInput: { type: 'choose_vault' as const, choice: 'leave' as const },
+          secondRejectReason: 'pending_elite_trial_choice',
+        },
+        {
+          patch: { pendingVaultId: vaultNode.id, pendingSanctuaryId: sanctuaryNode.id },
+          expectedBotType: 'choose_vault' as const,
+          firstInput: { type: 'choose_vault' as const, choice: 'leave' as const },
+          firstRejectReason: 'sanctuary_choice_pending',
+          secondInput: { type: 'choose_sanctuary' as const, choice: 'leave' as const },
+          secondRejectReason: 'vault_choice_pending',
+        },
+      ] as const;
 
-      // Document & lock the real `src/sim/index.ts:7360-7365` mutual deadlock between ShrineOffer and Altar
-      // (both `choose_reward` and `choose_altar` emit `action_ignored` today).
+      for (const pair of nonRewardPairs) {
+        const st: RunState = { ...baseWithNodes, ...pair.patch };
+        expect(decideExploreAction(st, { stepsOnFloor: 5, battlesOnFloor: 0 }).simInput.type).toBe(
+          pair.expectedBotType,
+        );
+        expect(
+          stepShadow(st, pair.firstInput).lastEvents.some(
+            (ev) => ev.type === 'action_ignored' && ev.reason === pair.firstRejectReason,
+          ),
+        ).toBe(true);
+        expect(
+          stepShadow(st, pair.secondInput).lastEvents.some(
+            (ev) => ev.type === 'action_ignored' && ev.reason === pair.secondRejectReason,
+          ),
+        ).toBe(true);
+      }
+
+      // Document & lock the real `src/sim/index.ts:7361-7366` mutual deadlocks between ShrineOffer
+      // and Altar / EliteTrial (both directions emit `action_ignored` today).
       const shrineAndAltar: RunState = {
         ...baseWithNodes,
         pendingShrineOffer: {
@@ -9210,6 +9235,25 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       ).toBe(true);
       expect(
         stepShadow(shrineAndAltar, { type: 'choose_altar', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
+        ),
+      ).toBe(true);
+
+      const shrineAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_trial_deadlock',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingEliteTrialId: trialNode.id,
+      };
+      expect(
+        stepShadow(shrineAndTrial, { type: 'choose_reward', optionIndex: 0 }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'pending_elite_trial_choice',
+        ),
+      ).toBe(true);
+      expect(
+        stepShadow(shrineAndTrial, { type: 'choose_elite_trial', choice: 'leave' }).lastEvents.some(
           (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
         ),
       ).toBe(true);

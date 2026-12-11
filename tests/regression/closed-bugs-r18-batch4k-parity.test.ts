@@ -2849,110 +2849,228 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       battle.enemyAdvantageHitsByUid,
       isBossPhaseLockedForPact(battle.bossState, bossEnemy),
     );
-      // Real CONTENT_PACK `ember_kiln` defines `bondCondition: { kind: 'hp_below_pct', value: 50 }`;
-      // Phase-1 opening shield break leaves HP > 50% so `conditionMet` stays false across all 3 layers.
-      expect(battle.pactFactors).toEqual(expectedBossFactors);
-      expect(battle.pactFactors.conditionMet).toBe(false);
+    // Real CONTENT_PACK `ember_kiln` defines `bondCondition: { kind: 'hp_below_pct', value: 50 }`;
+    // Phase-1 opening shield break leaves HP > 50% so `conditionMet` stays false across all 3 layers.
+    expect(battle.pactFactors).toEqual(expectedBossFactors);
+    expect(battle.pactFactors.conditionMet).toBe(false);
 
-      // `liveAdapter.ts` + `verifyDomMatchesShadow` parity for lead boss (index 0) and escort (index 1)
-      const vmBoss = projectRunStateToViewModel(entered!, {
-        content: CONTENT_PACK,
+    // `liveAdapter.ts` + `verifyDomMatchesShadow` parity for lead boss (index 0) and escort (index 1)
+    const vmBoss = projectRunStateToViewModel(entered!, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    expect(vmBoss.battle?.foes[0]?.isBoss).toBe(true);
+    expect(vmBoss.battle?.binding?.targetInstanceId).toBe(bossEnemy.uid);
+    expect(vmBoss.battle?.binding?.chancePct).toBe(Math.round(battle.pactFactors.chanceBp / 100));
+    expect(vmBoss.battle?.binding?.conditionMet).toBe(battle.pactFactors.conditionMet);
+    expect(vmBoss.battle?.binding?.bondConditionLabel).toBe(
+      formatBondConditionLabel(battle.pactFactors.bondCondition),
+    );
+    expect(
+      verifyDomMatchesShadow(buildBattleDomSnapshotFromViewModel(vmBoss, entered!), entered!, {
         selectedTargetIndex: 0,
-      });
-      expect(vmBoss.battle?.foes[0]?.isBoss).toBe(true);
-      expect(vmBoss.battle?.binding?.targetInstanceId).toBe(bossEnemy.uid);
-      expect(vmBoss.battle?.binding?.chancePct).toBe(Math.round(battle.pactFactors.chanceBp / 100));
-      expect(vmBoss.battle?.binding?.conditionMet).toBe(battle.pactFactors.conditionMet);
-      expect(vmBoss.battle?.binding?.bondConditionLabel).toBe(
-        formatBondConditionLabel(battle.pactFactors.bondCondition),
+        checkBindingChance: true,
+        context: 'r100_4_enterBattle_on_enter_boss',
+      }),
+    ).toEqual([]);
+
+    expect(battle.enemies[1]?.hp ?? 0).toBeGreaterThan(0);
+    const vmEscort = projectRunStateToViewModel(entered!, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmEscort.battle?.foes[1]?.isBoss).toBe(false);
+    expect(
+      verifyDomMatchesShadow(buildBattleDomSnapshotFromViewModel(vmEscort, entered!), entered!, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+        context: 'r100_4_enterBattle_on_enter_escort',
+      }),
+    ).toEqual([]);
+
+    // Paired sub-case (`R24 RedTeam P2 #2`): clone `CONTENT_PACK` with `ember_kiln.bondCondition = undefined`
+    // so `enterBattle` `on_enter` shield break exercises BOTH `isBossTargetEnemy(..., hasBossState=true)`
+    // attaching `{ kind: 'shield_broken' }` AND `isBossPhaseLockedForPact` overriding `brokenEnemyUids`
+    // (`conditionMet === false` + phase-lock UI label)!
+    const packWithoutKilnCond = {
+      ...CONTENT_PACK,
+      species: CONTENT_PACK.species.map((sp) =>
+        sp.id === 'ember_kiln' ? { ...sp, bondCondition: undefined } : sp,
+      ),
+    };
+    let enteredPhaseLock: RunState | null = null;
+    for (const d of DIRS) {
+      const px = bossNode.pos.x - d.dx;
+      const py = bossNode.pos.y - d.dy;
+      if (px < 0 || py < 0 || px >= width || py >= height || tiles[py * width + px] === 'wall') {
+        continue;
+      }
+      const candidate = step(
+        {
+          ...state,
+          party: {
+            ...state.party,
+            activeIndex: 0,
+            members: [boostedBamboo, ...state.party.members.slice(1)],
+          },
+          dungeon: {
+            ...state.dungeon,
+            playerPos: { x: px, y: py },
+            encounters,
+            shrines,
+          },
+        },
+        { type: 'move', dir: d.dir },
+        packWithoutKilnCond,
       );
-      expect(
-        verifyDomMatchesShadow(buildBattleDomSnapshotFromViewModel(vmBoss, entered!), entered!, {
+      if (candidate.phase === 'battle' && candidate.battle !== null) {
+        enteredPhaseLock = candidate;
+        break;
+      }
+    }
+    expect(enteredPhaseLock).not.toBeNull();
+    const plBattle = enteredPhaseLock!.battle!;
+    const plBoss = plBattle.enemies[0]!;
+    expect(plBattle.enemyShieldBroken).toBe(true);
+    expect(plBattle.brokenEnemyUids).toContain(plBoss.uid);
+    expect(plBattle.pactFactors.bondCondition).toEqual({ kind: 'shield_broken' });
+    // Despite shield broken on enter, Phase 1/2 `isBossPhaseLockedForPact` MUST hold `conditionMet === false`!
+    expect(plBattle.pactFactors.conditionMet).toBe(false);
+    const vmPlBoss = projectRunStateToViewModel(enteredPhaseLock!, {
+      content: packWithoutKilnCond,
+      selectedTargetIndex: 0,
+    });
+    expect(vmPlBoss.battle?.binding?.conditionMet).toBe(false);
+    expect(vmPlBoss.battle?.binding?.bondConditionLabel).toBe('需先将镇守压入终阶（当前 1/2 阶）');
+    expect(
+      verifyDomMatchesShadow(
+        buildBattleDomSnapshotFromViewModel(vmPlBoss, enteredPhaseLock!),
+        enteredPhaseLock!,
+        {
           selectedTargetIndex: 0,
           checkBindingChance: true,
-          context: 'r100_4_enterBattle_on_enter_boss',
-        }),
-      ).toEqual([]);
+          context: 'r100_4_enterBattle_on_enter_phase_locked_fallback',
+        },
+      ),
+    ).toEqual([]);
+  });
 
-      expect(battle.enemies[1]?.hp ?? 0).toBeGreaterThan(0);
-      const vmEscort = projectRunStateToViewModel(entered!, {
+  it('[R26 #5][P2] live step() refreshes battle.pactTargetUid after killing current target & strategy recomputes fresh factors if pactTargetUid is stale/dead', () => {
+    // (a) Real multi-enemy battle via step(): killing the current `pactTargetUid` enemy MUST advance
+    // `battle.pactTargetUid` to a living enemy UID (never leaving a stale dead UID while foes survive).
+    let multiBattle: RunState | null = null;
+    for (let seed = 700; seed < 900 && multiBattle === null; seed += 1) {
+      let cur = createRun(seed, {
         content: CONTENT_PACK,
-        selectedTargetIndex: 1,
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
       });
-      expect(vmEscort.battle?.foes[1]?.isBoss).toBe(false);
-      expect(
-        verifyDomMatchesShadow(buildBattleDomSnapshotFromViewModel(vmEscort, entered!), entered!, {
-          selectedTargetIndex: 1,
-          checkBindingChance: true,
-          context: 'r100_4_enterBattle_on_enter_escort',
-        }),
-      ).toEqual([]);
-
-      // Paired sub-case (`R24 RedTeam P2 #2`): clone `CONTENT_PACK` with `ember_kiln.bondCondition = undefined`
-      // so `enterBattle` `on_enter` shield break exercises BOTH `isBossTargetEnemy(..., hasBossState=true)`
-      // attaching `{ kind: 'shield_broken' }` AND `isBossPhaseLockedForPact` overriding `brokenEnemyUids`
-      // (`conditionMet === false` + phase-lock UI label)!
-      const packWithoutKilnCond = {
-        ...CONTENT_PACK,
-        species: CONTENT_PACK.species.map((sp) =>
-          sp.id === 'ember_kiln' ? { ...sp, bondCondition: undefined } : sp,
-        ),
-      };
-      let enteredPhaseLock: RunState | null = null;
-      for (const d of DIRS) {
-        const px = bossNode.pos.x - d.dx;
-        const py = bossNode.pos.y - d.dy;
-        if (px < 0 || py < 0 || px >= width || py >= height || tiles[py * width + px] === 'wall') {
-          continue;
-        }
-        const candidate = step(
-          {
-            ...state,
-            party: {
-              ...state.party,
-              activeIndex: 0,
-              members: [boostedBamboo, ...state.party.members.slice(1)],
-            },
-            dungeon: {
-              ...state.dungeon,
-              playerPos: { x: px, y: py },
-              encounters,
-              shrines,
-            },
-          },
-          { type: 'move', dir: d.dir },
-          packWithoutKilnCond,
-        );
-        if (candidate.phase === 'battle' && candidate.battle !== null) {
-          enteredPhaseLock = candidate;
+      for (let i = 0; i < 60; i += 1) {
+        if (cur.phase === 'battle' && cur.battle !== null) {
+          if (cur.battle.enemies.filter((e) => e.hp > 0).length >= 2) {
+            multiBattle = cur;
+            break;
+          }
           break;
         }
+        const plan = decideExploreAction(cur, { stepsOnFloor: i, battlesOnFloor: 0 });
+        cur = step(cur, plan.simInput, CONTENT_PACK);
       }
-      expect(enteredPhaseLock).not.toBeNull();
-      const plBattle = enteredPhaseLock!.battle!;
-      const plBoss = plBattle.enemies[0]!;
-      expect(plBattle.enemyShieldBroken).toBe(true);
-      expect(plBattle.brokenEnemyUids).toContain(plBoss.uid);
-      expect(plBattle.pactFactors.bondCondition).toEqual({ kind: 'shield_broken' });
-      // Despite shield broken on enter, Phase 1/2 `isBossPhaseLockedForPact` MUST hold `conditionMet === false`!
-      expect(plBattle.pactFactors.conditionMet).toBe(false);
-      const vmPlBoss = projectRunStateToViewModel(enteredPhaseLock!, {
-        content: packWithoutKilnCond,
-        selectedTargetIndex: 0,
-      });
-      expect(vmPlBoss.battle?.binding?.conditionMet).toBe(false);
-      expect(vmPlBoss.battle?.binding?.bondConditionLabel).toBe('需先将镇守压入终阶（当前 1/2 阶）');
-      expect(
-        verifyDomMatchesShadow(
-          buildBattleDomSnapshotFromViewModel(vmPlBoss, enteredPhaseLock!),
-          enteredPhaseLock!,
-          {
-            selectedTargetIndex: 0,
-            checkBindingChance: true,
-            context: 'r100_4_enterBattle_on_enter_phase_locked_fallback',
-          },
-        ),
-      ).toEqual([]);
+    }
+    expect(multiBattle).not.toBeNull();
+    const b0 = multiBattle!.battle!;
+    const lead0 = b0.enemies[0]!;
+    const second0 = b0.enemies[1]!;
+    const lethalPartyLead = {
+      ...multiBattle!.party.members[0]!,
+      atk: 9999,
+      hp: 9999,
+      maxHp: 9999,
+    };
+    // Normalize relics to [] so `pactBonusBp = 0` is deterministic regardless of Floor 1 shrines
+    // encountered during seed search (`R25 RedTeam P2-3`).
+    const preKill: RunState = {
+      ...multiBattle!,
+      relics: [],
+      relicSynergyMode: false,
+      party: {
+        ...multiBattle!.party,
+        activeIndex: 0,
+        members: [lethalPartyLead, ...multiBattle!.party.members.slice(1)],
+      },
+      battle: {
+        ...b0,
+        awaitingAction: 'player',
+        pactTargetUid: lead0.uid,
+        enemies: [
+          { ...lead0, hp: 1, shield: 0 },
+          { ...second0, hp: 9999, maxHp: 9999 },
+          ...b0.enemies.slice(2),
+        ],
+      },
+    };
+    const afterKill = step(preKill, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(afterKill.phase).toBe('battle');
+    expect(afterKill.battle).not.toBeNull();
+    expect(afterKill.battle!.enemies[0]!.hp).toBe(0);
+    expect(afterKill.battle!.enemies[1]!.hp).toBeGreaterThan(0);
+    expect(afterKill.battle!.pactTargetUid).toBe(second0.uid);
+
+    // (b) Synthetic stale dead `pactTargetUid` + poisoned cached `pactFactors` (`chanceBp: 9900`):
+    // `strategy.ts` MUST NOT reuse stale `battle.pactFactors` for living enemy index 1; it recomputes
+    // fresh factors matching `computePactFactors` for `second0`.
+    const poisonedBattle: RunState = {
+      ...afterKill,
+      battle: {
+        ...afterKill.battle!,
+        pactTargetUid: lead0.uid, // stale dead foe UID!
+        pactFactors: {
+          ...afterKill.battle!.pactFactors,
+          chanceBp: 9900,
+          conditionMet: true,
+        },
+      },
+    };
+    const freshSecondFactors = computePactFactors(
+      poisonedBattle.battle!.enemies[1]!,
+      poisonedBattle.party,
+      poisonedBattle.floorHostility,
+      false,
+      poisonedBattle.battle!.enemyShieldBroken,
+      poisonedBattle.battle!.enemies.filter((e) => e.hp > 0).length,
+      CONTENT_PACK,
+      poisonedBattle.battle!.enemyAdvantageHits,
+      0,
+      poisonedBattle.battle!.brokenEnemyUids,
+      poisonedBattle.battle!.enemyAdvantageHitsByUid,
+      false,
+    );
+    const freshPct = Math.round(freshSecondFactors.chanceBp / 100);
+    expect(freshPct).not.toBe(99);
+    const domWithFreshChance = buildBattleDomSnapshotFromViewModel(
+      projectRunStateToViewModel(afterKill, { content: CONTENT_PACK, selectedTargetIndex: 1 }),
+      afterKill,
+    );
+    // `verifyDomMatchesShadow` against `poisonedBattle` MUST expect `freshPct` (passes against fresh DOM)
+    // and MUST reject the stale poisoned `99%` chance!
+    expect(
+      verifyDomMatchesShadow(
+        { ...domWithFreshChance, bindingChancePct: freshPct },
+        poisonedBattle,
+        { selectedTargetIndex: 1, checkBindingChance: true, context: 'r26_5_stale_pact_uid_fresh' },
+      ),
+    ).toEqual([]);
+    const staleDomErrs = verifyDomMatchesShadow(
+      { ...domWithFreshChance, bindingChancePct: 99 },
+      poisonedBattle,
+      { selectedTargetIndex: 1, checkBindingChance: true, context: 'r26_5_stale_pact_uid_poison' },
+    );
+    expect(
+      staleDomErrs.some((e) => e.includes('binding chance mismatch') && e.includes(`shadow=${freshPct}%`)),
+    ).toBe(true);
   });
 });
 

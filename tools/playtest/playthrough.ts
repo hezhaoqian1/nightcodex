@@ -129,6 +129,7 @@ export interface ReloadSegmentMetrics {
   readonly bootMaxFrameMs: number;
   readonly gameplayLongTasks: number;
   readonly bootLongTasks: number;
+  readonly longTasksSupported?: boolean;
 }
 
 export function toReloadSegmentMetrics(
@@ -146,6 +147,7 @@ export function toReloadSegmentMetrics(
     bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
     gameplayLongTasks: seg.longTasks.gameplayCount,
     bootLongTasks: seg.longTasks.bootCount,
+    longTasksSupported: seg.longTasks.supported,
   };
 }
 
@@ -723,6 +725,11 @@ export function validateRunPerfBudget(
       `${run.runLabel}: probe pause-resume rAF drain timed out ${run.resumeTimeoutCount} time(s) (possible >=600ms post-resume stall)`,
     );
   }
+  if (run.longTasks.supported !== true) {
+    errors.push(
+      `${run.runLabel}: LongTask observer unsupported or failed (supported=${String(run.longTasks.supported)}) — cannot verify 0 gameplay LongTasks`,
+    );
+  }
   if (run.longTasks.gameplayCount > 0) {
     errors.push(
       `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
@@ -782,6 +789,11 @@ export function validateRunPerfBudget(
       if (unmeasured) {
         errors.push(
           `${segLabel}: unmeasured reload segment (frames=${seg.frames}, medianMs=${seg.medianMs}ms, effectiveHz=${seg.effectiveHz}Hz)`,
+        );
+      }
+      if (seg.longTasksSupported === false) {
+        errors.push(
+          `${segLabel}: LongTask observer unsupported or failed on reload segment (longTasksSupported=false)`,
         );
       }
       if (seg.gameplayLongTasks > 0) {
@@ -1281,7 +1293,7 @@ export async function settlePreGameplayReady(
  * Returns true when an explore `RunState` has a sim-drainable non-reward pending modal (`vault`
  * or `sanctuary` with its mode flag enabled) active alongside a reward/shrine offer.
  * Note: `pendingAltarId` and `pendingEliteTrialId` are intentionally excluded because
- * `src/sim/index.ts:7360-7365` mutually deadlocks with `choose_reward` (`altar_choice_pending` /
+ * `src/sim/index.ts:7361-7366` mutually deadlocks with `choose_reward` (`altar_choice_pending` /
  * `pending_elite_trial_choice` vs `battle_reward_pending` / `shrine_offer_pending`).
  */
 export function hasConcurrentNonRewardExploreOffer(
@@ -1318,7 +1330,7 @@ export function resolveConcurrentShrineClickSelector(
   if (simInput.type !== 'choose_reward' || dom.shrineOpen !== true) {
     return null;
   }
-  // `src/sim/index.ts:7360-7365` rejects `choose_reward` whenever altar or elite trial is pending,
+  // `src/sim/index.ts:7361-7366` rejects `choose_reward` whenever altar or elite trial is pending,
   // including 3-way concurrent modal states where vault/sanctuary is also open.
   if (dom.altarOpen === true || dom.eliteTrialOpen === true) {
     return null;
