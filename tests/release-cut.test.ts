@@ -1739,7 +1739,8 @@ describe('Commit 11 Pre-Audit R1 regressions (Findings 1-6 + archive-backed smok
         expect(res.failureReasons[0], tc.name).toMatch(tc.pattern);
       }
 
-      // Finding 3: preflight built aggregateSha256 'aaaa...', but distDir was replaced before pack ran
+      // Finding 3 & Post-C11 P1 #3: preflight built aggregateSha256 'aaaa...', but distDir was replaced before pack ran
+      // Case A: Fresh target — MUST NOT create stray unverified .tar.gz or .sha256 on disk
       const spyVerify = vi.fn();
       const mismatchReport = await runReleaseCut(
         {
@@ -1772,6 +1773,37 @@ describe('Commit 11 Pre-Audit R1 regressions (Findings 1-6 + archive-backed smok
       expect(mismatchReport.archivePath).toBeNull();
       expect(mismatchReport.archiveSha256).toBeNull();
       expect(mismatchReport.aggregateSha256).toBe('a'.repeat(64));
+      expect(fs.existsSync(outArchive)).toBe(false);
+      expect(fs.existsSync(`${outArchive}.sha256`)).toBe(false);
+
+      // Case B: Pre-existing verified archive — MUST NOT be overwritten when provenance mismatches
+      const existingArchive = path.join(tmpRoot, 'release', 'existing-verified.tar.gz');
+      const existingSha = `${existingArchive}.sha256`;
+      fs.mkdirSync(path.dirname(existingArchive), { recursive: true });
+      fs.writeFileSync(existingArchive, 'PRIOR-VERIFIED-ARCHIVE-SENTINEL', 'utf8');
+      fs.writeFileSync(existingSha, 'PRIOR-SHA256-SENTINEL\n', 'utf8');
+      const preserveReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          outFile: existingArchive,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: 'a'.repeat(64),
+              });
+            },
+            verifyArchive: spyVerify,
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(preserveReport.ok).toBe(false);
+      expect(preserveReport.steps.find((s) => s.id === 'pack')?.status).toBe('failed');
+      expect(fs.readFileSync(existingArchive, 'utf8')).toBe('PRIOR-VERIFIED-ARCHIVE-SENTINEL');
+      expect(fs.readFileSync(existingSha, 'utf8')).toBe('PRIOR-SHA256-SENTINEL\n');
 
       // Finding 5: packArchive returns ok=false with empty strings -> report fields are null and human report never prints "Package    : @"
       const packFailReport = await runReleaseCut(

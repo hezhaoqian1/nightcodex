@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -35,6 +35,7 @@ import {
   runPreviewSmoke,
   selectCanonicalScreenshots,
   startSubpathStaticServer,
+  startVitePreviewServer,
   waitForPortFree,
   type PreviewPlaythroughDigest,
   type PreviewSmokeReport,
@@ -3171,5 +3172,85 @@ describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & 
       `Archive: ${archiveReport.archive!.archivePath} (files=16, sha256=${'a'.repeat(64)}, buildSha256=${'b'.repeat(64)})`,
     );
     expect(withArchive).toContain(`Checksum: ${archiveReport.archive!.sha256FilePath}`);
+  });
+
+  it('Post-C11 Audit P2 #4: startVitePreviewServer passes --bypass-lock so isolated-port preview smoke succeeds while another vite preview runs in the repo', async () => {
+    const sandbox = makeTempDir('nightcodex-preview-lock-');
+    const dist1 = path.join(sandbox, 'dist1');
+    const dist2 = path.join(sandbox, 'dist2');
+    fs.mkdirSync(dist1, { recursive: true });
+    fs.mkdirSync(dist2, { recursive: true });
+    fs.writeFileSync(path.join(dist1, 'index.html'), '<!doctype html><html><body>DIST1</body></html>\n', 'utf8');
+    fs.writeFileSync(path.join(dist2, 'index.html'), '<!doctype html><html><body>DIST2</body></html>\n', 'utf8');
+
+    const getFreePort = (): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+          srv.close((closeErr) => (closeErr ? reject(closeErr) : resolve(port)));
+        });
+      });
+
+    const port1 = await getFreePort();
+    let port2 = await getFreePort();
+    if (port2 === port1) {
+      port2 = await getFreePort();
+    }
+
+    const viteBin = path.join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+    const firstChild = spawn(
+      process.execPath,
+      [viteBin, 'preview', '--host', '127.0.0.1', '--port', String(port1), '--strictPort', '--outDir', dist1],
+      { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+    );
+
+    let secondHandle: Awaited<ReturnType<typeof startVitePreviewServer>> | null = null;
+    try {
+      // Wait for first Vite preview server (which acquires node_modules/.vite/lock/*.json) to become ready
+      await new Promise<void>((resolve, reject) => {
+        const detector = createPreviewReadyLineDetector(port1);
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for first vite preview')), 10_000);
+        const onData = (chunk: Buffer): void => {
+          if (detector.pushChunk(chunk)) {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        firstChild.stdout?.on('data', onData);
+        firstChild.stderr?.on('data', onData);
+        firstChild.once('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`First vite preview exited early with code ${String(code)}`));
+        });
+      });
+
+      secondHandle = await startVitePreviewServer({
+        repoRoot: REPO_ROOT,
+        distDir: dist2,
+        port: port2,
+      });
+      const resp = await fetch(`http://127.0.0.1:${port2}/`);
+      expect(resp.status).toBe(200);
+      const html = await resp.text();
+      expect(html).toContain('DIST2');
+    } finally {
+      if (secondHandle !== null) {
+        await secondHandle.stop();
+      }
+      if (firstChild.exitCode === null) {
+        firstChild.kill();
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2000);
+          firstChild.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 });

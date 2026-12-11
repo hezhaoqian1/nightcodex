@@ -22,6 +22,7 @@ import {
   parseBuildCliArgs,
   runReleaseBuild,
   runSingleCleanBuild,
+  scanArtifactExternalUrls,
   verifyBuildOutput,
   type BuildManifest,
   type ReleaseBuildPassResult,
@@ -3074,5 +3075,141 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     } finally {
       fs.rmSync(tmpOut, { recursive: true, force: true });
     }
+  });
+
+  it('Post-C11 Audit P1 #1 & P1 #2: single-pass CSS Syntax L3 tokenizer blocks unquoted url(./x/*) wipeout and backslash/hex-escaped @import/url/image-set identifiers without false positives or O(N^2) blowup', () => {
+    // 1. P1 #1: Unquoted <url-token> containing /* must NOT wipe subsequent stylesheet rules
+    for (const [label, relPath, content] of [
+      [
+        'css-url-comment-eof',
+        'assets/index-AAA11111.css',
+        ".a{background:url(./x/*)}body{background:url('//cdn.evil/bg.png')}",
+      ],
+      [
+        'css-url-comment-trailing-close',
+        'assets/index-AAA11111.css',
+        ".a{background:url(./x/*)}body{background:url('//cdn.evil/bg.png')}/* end */",
+      ],
+      [
+        'css-url-comment-import',
+        'assets/index-AAA11111.css',
+        ".a{background:url(./x/*)}@import '//cdn.evil/font.css';",
+      ],
+      [
+        'css-url-comment-imageset',
+        'assets/index-AAA11111.css',
+        ".a{background:url(./x/*)}body{background-image:image-set('//cdn.evil/bg.png' 1x)}",
+      ],
+      [
+        'html-style-url-comment-escaped-https',
+        'index.html',
+        '<!doctype html><html><head><style>.a{background:url(./x/*)}body{background:url("https:\\2f\\2f cdn.evil/bg.png")}</style></head><body></body></html>',
+      ],
+      // R2 P1 #1: CSS Syntax Level 3 §4.3.6/§4.3.15 <bad-url-token> recovery must stop at ')' and never swallow subsequent rules
+      [
+        'bad-url-dquote-recovery',
+        'assets/index-AAA11111.css',
+        ".a{background:url(a\"b)}body{background:url('//cdn.evil/bg.png')}",
+      ],
+      [
+        'bad-url-squote-same-recovery',
+        'assets/index-AAA11111.css',
+        ".a{background:url(a'b)}body{background:url('//cdn.evil/bg.png')}",
+      ],
+      [
+        'bad-url-squote-trailing-empty-recovery',
+        'assets/index-AAA11111.css',
+        ".a{background:url(a'b)}body{background:url(\"//cdn.evil/bg.png\")}.c{content:''}",
+      ],
+      [
+        'bad-url-dquote-import-recovery',
+        'assets/index-AAA11111.css',
+        ".a{background:url(a\"b)}@import '//cdn.evil/font.css';",
+      ],
+      [
+        'bad-url-dquote-imageset-recovery',
+        'assets/index-AAA11111.css',
+        ".a{background:url(a\"b)}body{background-image:image-set('//cdn.evil/bg.png' 1x)}",
+      ],
+      [
+        'html-style-bad-url-recovery',
+        'index.html',
+        "<!doctype html><html><head><style>.a{background:url(a\"b)}body{background:url('//cdn.evil/bg.png')}</style></head><body></body></html>",
+      ],
+      [
+        'legacy-url-comment-quoted-still-caught',
+        'assets/index-AAA11111.css',
+        'body{background:url(/*c*/"//cdn.evil/bg.png")}',
+      ],
+    ] as const) {
+      const res = scanArtifactExternalUrls({ relPosixPath: relPath, content });
+      expect(res.findings.length, `P1 #1 bypass "${label}" must be caught`).toBeGreaterThan(0);
+      expect(
+        res.findings.some((f) => f.value.includes('cdn.evil')),
+        `P1 #1 finding value for "${label}": ${JSON.stringify(res.findings)}`,
+      ).toBe(true);
+    }
+
+    // 2. P1 #2: CSS Syntax Level 3 backslash/hex-escaped identifiers in .css and HTML <style>/style="..."
+    for (const [label, css] of [
+      ['at-hex-import', "@\\69mport '//cdn.evil/font.css';"],
+      ['at-bsol-import', "@\\import '//cdn.evil/font.css';"],
+      ['hex-url-quoted', "body{background:\\75rl('//cdn.evil/bg.png')}"],
+      ['hex-url-space-consumed', "body{background:\\75 rl('//cdn.evil/bg.png')}"],
+      ['mid-hex-url-unquoted', 'body{background:u\\72l(//cdn.evil/bg.png)}'],
+      ['bsol-url-escaped-https', "body{background:ur\\l('https:\\2f\\2f cdn.evil/bg.png')}"],
+      ['hex-imageset', "body{background-image:\\69mage-set('//cdn.evil/bg.png' 1x)}"],
+      ['webkit-hex-imageset', "body{background-image:-webkit-\\69mage-set('//cdn.evil/bg.png' 1x)}"],
+    ] as const) {
+      const cssRes = scanArtifactExternalUrls({
+        relPosixPath: 'assets/index-AAA11111.css',
+        content: css,
+      });
+      expect(cssRes.findings.length, `P1 #2 CSS bypass "${label}" must be caught`).toBeGreaterThan(0);
+      expect(cssRes.findings.some((f) => f.value.includes('cdn.evil')), label).toBe(true);
+
+      const styleTagRes = scanArtifactExternalUrls({
+        relPosixPath: 'index.html',
+        content: `<!doctype html><html><head><style>${css}</style></head><body></body></html>`,
+      });
+      expect(styleTagRes.findings.length, `P1 #2 <style> bypass "${label}" must be caught`).toBeGreaterThan(0);
+    }
+
+    const inlineAttrRes = scanArtifactExternalUrls({
+      relPosixPath: 'index.html',
+      content:
+        '<!doctype html><html><body><div style="background:\\75rl(\'//cdn.evil/inline.png\')"></div></body></html>',
+    });
+    expect(inlineAttrRes.findings.some((f) => f.value.includes('//cdn.evil/inline.png'))).toBe(true);
+
+    // 3. Benign non-matching identifiers & benign url(./x/*) / url(a"b) must produce 0 false positives
+    for (const benignCss of [
+      '.a{background:url(./x/*)}',
+      '.a{background:url(a"b)}',
+      "body{background:\\75  rl('//not-a-url-call')}",
+      "body{background:my-url('//not-a-url-call')}",
+      ".a{content:'image-set(\"//not-a-url\")'}",
+    ]) {
+      const okRes = scanArtifactExternalUrls({
+        relPosixPath: 'assets/index-AAA11111.css',
+        content: benignCss,
+      });
+      expect(okRes.findings, `Benign CSS must not false-positive: ${benignCss}`).toEqual([]);
+    }
+
+    // 4. Linear O(N) complexity check on 100k+ char pathological unclosed/nested CSS
+    const stressCss = [
+      'image-set('.repeat(12_000),
+      'url('.repeat(12_000),
+      `\\75rl("${'\\aa\n'.repeat(4_000)}`,
+    ].join('\n');
+    const t0 = performance.now();
+    const stressRes = scanArtifactExternalUrls({
+      relPosixPath: 'assets/index-AAA11111.css',
+      content: stressCss,
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(stressRes.findings).toEqual([]);
+    expect(elapsedMs).toBeLessThan(250);
   });
 });

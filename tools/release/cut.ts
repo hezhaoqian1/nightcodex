@@ -1258,21 +1258,25 @@ export async function runReleaseCut(
         }
       }
 
+      const preflightAggSha = nonEmptyString(preflightReport?.buildSummary?.aggregateSha256);
+      if (preflightAggSha === null) {
+        throw new Error(
+          'Cannot pack release archive: preflight buildSummary.aggregateSha256 provenance is missing.',
+        );
+      }
+
       const packArchiveFn = runners.packArchive ?? packReleaseArchive;
       packReport = packArchiveFn({
         distDir: safeOutDir,
         outDir: effectiveReleaseDir,
         outFile: effectiveOutFile,
+        expectedAggregateSha256: preflightAggSha,
         repoRoot: resolvedRepoRoot,
       });
       const packDurationMs = roundMs(performance.now() - packStart);
       if (packReport.ok) {
-        const preflightAggSha = nonEmptyString(preflightReport?.buildSummary?.aggregateSha256);
-        if (preflightAggSha === null || packReport.aggregateSha256 !== preflightAggSha) {
-          const mismatchErr =
-            preflightAggSha === null
-              ? 'Cannot verify packed build provenance: preflight buildSummary.aggregateSha256 is missing.'
-              : `Packed build aggregateSha256 mismatch vs preflight: preflight=${preflightAggSha}, packed=${String(packReport.aggregateSha256)}.`;
+        if (packReport.aggregateSha256 !== preflightAggSha) {
+          const mismatchErr = `Packed build aggregateSha256 mismatch vs preflight: preflight=${preflightAggSha}, packed=${String(packReport.aggregateSha256)}.`;
           steps.push({
             id: 'pack',
             label: packLabel,

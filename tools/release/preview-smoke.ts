@@ -1389,7 +1389,7 @@ export function createPreviewReadyLineDetector(port: number): {
   };
 }
 
-async function startVitePreviewServer(options: {
+export async function startVitePreviewServer(options: {
   readonly repoRoot: string;
   readonly distDir: string;
   readonly port: number;
@@ -1421,6 +1421,7 @@ async function startVitePreviewServer(options: {
     '--port',
     String(options.port),
     '--strictPort',
+    '--bypass-lock',
     ...(pathsEqual(options.distDir, defaultDistDir) ? [] : ['--outDir', options.distDir]),
   ];
 

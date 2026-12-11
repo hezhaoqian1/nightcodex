@@ -1675,6 +1675,7 @@ export function packReleaseArchive(options: {
   readonly distDir: string;
   readonly outDir?: string | null;
   readonly outFile?: string | null;
+  readonly expectedAggregateSha256?: string | null;
   readonly repoRoot?: string;
 }): ReleasePackReport {
   const start = performance.now();
@@ -1720,6 +1721,15 @@ export function packReleaseArchive(options: {
     fs.readFileSync(manifestDiskPath, 'utf8'),
     BUILD_MANIFEST_FILENAME,
   );
+  if (
+    options.expectedAggregateSha256 !== undefined &&
+    options.expectedAggregateSha256 !== null &&
+    manifest.aggregateSha256 !== options.expectedAggregateSha256
+  ) {
+    throw new Error(
+      `Packed build aggregateSha256 mismatch vs expected provenance: expected=${options.expectedAggregateSha256}, manifest=${manifest.aggregateSha256}.`,
+    );
+  }
 
   const distEntries = collectRegularDistEntries(resolvedDistDir);
   const actualFileMap = buildActualFileMap(distEntries);

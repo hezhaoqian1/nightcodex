@@ -1018,10 +1018,6 @@ const NAMED_HTML_CHAR_REFS: ReadonlyMap<string, string> = new Map<string, string
 
 const EXTERNAL_URL_FULL_RE =
   /(?:https?|wss?):\/\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+/gi;
-const CSS_URL_CALL_RE =
-  /url\(\s*(?:"((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^'\\\r\n\f])*)'|((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?|[^0-9a-fA-F\r\n\f])|[^)'"\s\\])+))/gi;
-const CSS_IMPORT_RULE_RE =
-  /@import\s*(?:"((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^'\\\r\n\f])*)')/gi;
 const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
   'src',
   'href',
@@ -1164,57 +1160,288 @@ function consumeCssStringEscape(css: string, backslashIndex: number): number {
   return backslashIndex + 2;
 }
 
-function stripCssComments(css: string): string {
-  if (!css.includes('/*')) {
-    return css;
+function isValidCssEscapeAt(css: string, pos: number): boolean {
+  if (pos + 1 >= css.length || css.charCodeAt(pos) !== 92) {
+    return false;
   }
+  const next = css.charCodeAt(pos + 1);
+  return next !== 10 && next !== 13 && next !== 12;
+}
+
+function decodeCssEscapeAt(
+  css: string,
+  backslashIndex: number,
+): { readonly decoded: string; readonly nextIndex: number } {
   const len = css.length;
-  let out = '';
-  let i = 0;
-  let inQuote = 0; // 0 = none, 34 = '"', 39 = "'"
+  if (backslashIndex + 1 >= len) {
+    return { decoded: '\ufffd', nextIndex: len };
+  }
+  const next = css.charCodeAt(backslashIndex + 1);
+  if (isAsciiHexDigit(next)) {
+    let hexEnd = backslashIndex + 2;
+    const maxHexEnd = Math.min(len, backslashIndex + 7);
+    while (hexEnd < maxHexEnd && isAsciiHexDigit(css.charCodeAt(hexEnd))) {
+      hexEnd += 1;
+    }
+    const cp = Number.parseInt(css.slice(backslashIndex + 1, hexEnd), 16);
+    const decoded =
+      Number.isSafeInteger(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
+        ? String.fromCodePoint(cp)
+        : '\ufffd';
+    if (hexEnd < len && isAsciiWhitespace(css.charCodeAt(hexEnd))) {
+      hexEnd +=
+        css.charCodeAt(hexEnd) === 13 && hexEnd + 1 < len && css.charCodeAt(hexEnd + 1) === 10
+          ? 2
+          : 1;
+    }
+    return { decoded, nextIndex: hexEnd };
+  }
+  return { decoded: css[backslashIndex + 1]!, nextIndex: backslashIndex + 2 };
+}
+
+function isCssIdentStartChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code >= 0x80
+  );
+}
+
+function isCssIdentChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    isCssIdentStartChar(code) ||
+    code === 45
+  );
+}
+
+function wouldStartCssIdent(css: string, pos: number): boolean {
+  const len = css.length;
+  if (pos >= len) {
+    return false;
+  }
+  const ch = css.charCodeAt(pos);
+  if (isCssIdentStartChar(ch)) {
+    return true;
+  }
+  if (ch === 92) {
+    return isValidCssEscapeAt(css, pos);
+  }
+  if (ch === 45 && pos + 1 < len) {
+    const next = css.charCodeAt(pos + 1);
+    return isCssIdentStartChar(next) || next === 45 || isValidCssEscapeAt(css, pos + 1);
+  }
+  return false;
+}
+
+function consumeCssIdentSequence(
+  css: string,
+  startIndex: number,
+): { readonly value: string; readonly endIndex: number } {
+  const len = css.length;
+  let i = startIndex;
+  let value = '';
   while (i < len) {
     const ch = css.charCodeAt(i);
-    if (inQuote !== 0) {
-      if (ch === 92 && i + 1 < len) {
-        const nextIdx = consumeCssStringEscape(css, i);
-        out += css.slice(i, nextIdx);
-        i = nextIdx;
-        continue;
-      }
-      // CSS Syntax Level 3 §4.3.5: unescaped LF/CR/FF terminates an unterminated string token.
-      if (ch === inQuote || ch === 10 || ch === 13 || ch === 12) {
-        inQuote = 0;
-      }
-      out += css[i]!;
+    if (isCssIdentChar(ch)) {
+      value += css[i]!;
       i += 1;
       continue;
     }
-    // CSS Syntax Level 3 §4.3.1: unquoted backslash escape (non-newline) consumes 2 chars
-    // so "\/*" does not start a comment and '\"' does not invert quote state.
-    if (ch === 92 && i + 1 < len) {
-      const next = css.charCodeAt(i + 1);
-      if (next !== 10 && next !== 13 && next !== 12) {
-        out += css.slice(i, i + 2);
-        i += 2;
-        continue;
-      }
+    if (ch === 92 && isValidCssEscapeAt(css, i)) {
+      const esc = decodeCssEscapeAt(css, i);
+      value += esc.decoded;
+      i = esc.nextIndex;
+      continue;
     }
-    if (ch === 34 || ch === 39) {
-      inQuote = ch;
-      out += css[i]!;
+    break;
+  }
+  return { value, endIndex: i };
+}
+
+function consumeCssStringToken(
+  css: string,
+  quoteStartIndex: number,
+): { readonly value: string; readonly endIndex: number } {
+  const len = css.length;
+  const quote = css.charCodeAt(quoteStartIndex);
+  let i = quoteStartIndex + 1;
+  const rawStart = i;
+  let rawEnd = i;
+  while (i < len) {
+    const inner = css.charCodeAt(i);
+    if (inner === 92 && i + 1 < len) {
+      i = consumeCssStringEscape(css, i);
+      rawEnd = i;
+      continue;
+    }
+    if (inner === quote) {
+      rawEnd = i;
+      i += 1;
+      break;
+    }
+    if (inner === 10 || inner === 13 || inner === 12) {
+      // CSS Syntax Level 3 §4.3.5: unescaped LF/CR/FF terminates a bad-string token.
+      rawEnd = i;
+      i += 1;
+      break;
+    }
+    i += 1;
+    rawEnd = i;
+  }
+  const value = rawEnd > rawStart ? unescapeCssStringValue(css.slice(rawStart, rawEnd)) : '';
+  return { value, endIndex: i };
+}
+
+function scanCssExternalUrlTargets(
+  cssText: string,
+  onUrlTarget: (rawTarget: string) => void,
+): void {
+  const len = cssText.length;
+  let i = 0;
+  let parenDepth = 0;
+  const imageSetParenDepths: number[] = [];
+  let expectImportString = false;
+
+  while (i < len) {
+    const ch = cssText.charCodeAt(i);
+
+    // Whitespace preserves @import expectation per CSS Syntax Level 3.
+    if (isAsciiWhitespace(ch)) {
       i += 1;
       continue;
     }
-    if (ch === 47 && i + 1 < len && css.charCodeAt(i + 1) === 42) {
-      const end = css.indexOf('*/', i + 2);
-      out += ' ';
+
+    // Top-level CSS comments (/* ... */) preserve @import expectation and are NEVER matched inside
+    // string tokens or unquoted <url-token>s.
+    if (ch === 47 && i + 1 < len && cssText.charCodeAt(i + 1) === 42) {
+      const end = cssText.indexOf('*/', i + 2);
       i = end === -1 ? len : end + 2;
       continue;
     }
-    out += css[i]!;
+
+    // Quoted CSS string token (§4.3.5)
+    if (ch === 34 || ch === 39) {
+      const str = consumeCssStringToken(cssText, i);
+      i = str.endIndex;
+      if ((expectImportString || imageSetParenDepths.length > 0) && str.value.length > 0) {
+        onUrlTarget(str.value);
+      }
+      expectImportString = false;
+      continue;
+    }
+
+    // At-keyword (@import, including CSS-escaped identifiers like @\69mport or @\import)
+    if (ch === 64) {
+      expectImportString = false;
+      if (wouldStartCssIdent(cssText, i + 1)) {
+        const atIdent = consumeCssIdentSequence(cssText, i + 1);
+        i = atIdent.endIndex;
+        if (toAsciiLower(atIdent.value) === 'import') {
+          expectImportString = true;
+        }
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
+    // Ident-like token (url(...), image-set(...), -webkit-image-set(...), including CSS escapes)
+    if (wouldStartCssIdent(cssText, i)) {
+      expectImportString = false;
+      const ident = consumeCssIdentSequence(cssText, i);
+      i = ident.endIndex;
+      if (i < len && cssText.charCodeAt(i) === 40) {
+        const lowerFn = toAsciiLower(ident.value);
+        i += 1; // consume '('
+        if (lowerFn === 'url') {
+          while (i < len && isAsciiWhitespace(cssText.charCodeAt(i))) {
+            i += 1;
+          }
+          if (i < len && (cssText.charCodeAt(i) === 34 || cssText.charCodeAt(i) === 39)) {
+            const str = consumeCssStringToken(cssText, i);
+            i = str.endIndex;
+            if (str.value.length > 0) {
+              onUrlTarget(str.value);
+            }
+            parenDepth += 1;
+          } else {
+            // Unquoted <url-token> / <bad-url-token> per CSS Syntax Level 3 §4.3.6 & §4.3.15:
+            // '/*' is literal (not a comment) and error recovery stops strictly at the first unescaped ')'.
+            const urlBodyStart = i;
+            let urlBodyEnd = len;
+            let rawUrl = '';
+            while (i < len) {
+              const uc = cssText.charCodeAt(i);
+              if (uc === 41) {
+                urlBodyEnd = i;
+                i += 1;
+                break;
+              }
+              if (uc === 92 && isValidCssEscapeAt(cssText, i)) {
+                const esc = decodeCssEscapeAt(cssText, i);
+                rawUrl += esc.decoded;
+                i = esc.nextIndex;
+                continue;
+              }
+              rawUrl += cssText[i]!;
+              i += 1;
+            }
+            if (rawUrl.length > 0) {
+              onUrlTarget(rawUrl);
+            }
+            // Defense-in-depth (bounded strictly inside url(...)): extract embedded quoted strings
+            // such as url(/*c*/"//...") without ever consuming past the closing ')'.
+            if (urlBodyEnd > urlBodyStart) {
+              const urlBody = cssText.slice(urlBodyStart, urlBodyEnd);
+              if (urlBody.includes('"') || urlBody.includes("'")) {
+                let j = 0;
+                while (j < urlBody.length) {
+                  const bc = urlBody.charCodeAt(j);
+                  if (bc === 92 && isValidCssEscapeAt(urlBody, j)) {
+                    j = decodeCssEscapeAt(urlBody, j).nextIndex;
+                    continue;
+                  }
+                  if (bc === 34 || bc === 39) {
+                    const embedded = consumeCssStringToken(urlBody, j);
+                    j = embedded.endIndex;
+                    if (embedded.value.length > 0) {
+                      onUrlTarget(embedded.value);
+                    }
+                    continue;
+                  }
+                  j += 1;
+                }
+              }
+            }
+          }
+        } else if (lowerFn === 'image-set' || lowerFn === '-webkit-image-set') {
+          parenDepth += 1;
+          imageSetParenDepths.push(parenDepth);
+        } else {
+          parenDepth += 1;
+        }
+      }
+      continue;
+    }
+
+    expectImportString = false;
+    if (ch === 40) {
+      parenDepth += 1;
+    } else if (ch === 41) {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+        while (
+          imageSetParenDepths.length > 0 &&
+          imageSetParenDepths[imageSetParenDepths.length - 1]! > parenDepth
+        ) {
+          imageSetParenDepths.pop();
+        }
+      }
+    }
     i += 1;
   }
-  return out;
 }
 
 function unescapeCssStringValue(raw: string): string {
@@ -1328,111 +1555,6 @@ function extractMetaRefreshUrl(decodedContent: string): string | null {
   return decodedContent.slice(pos).replace(/[\t\n\f\r ]+$/, '');
 }
 
-function isCssIdentChar(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 45 ||
-    code === 95 ||
-    code >= 0x80
-  );
-}
-
-function extractCssImageSetStringArgs(strippedCss: string): string[] {
-  if (!strippedCss.toLowerCase().includes('image-set(')) {
-    return [];
-  }
-  const results: string[] = [];
-  const len = strippedCss.length;
-  let i = 0;
-  let parenDepth = 0;
-  const imageSetParenDepths: number[] = [];
-
-  while (i < len) {
-    const ch = strippedCss.charCodeAt(i);
-
-    // CSS Syntax Level 3 §4.3.1: unquoted backslash escape (non-newline)
-    if (ch === 92 && i + 1 < len) {
-      const next = strippedCss.charCodeAt(i + 1);
-      if (next !== 10 && next !== 13 && next !== 12) {
-        i += 2;
-        continue;
-      }
-      i += 1;
-      continue;
-    }
-
-    // Consume CSS string token once in linear time; emit decoded value only when inside image-set(...)
-    if (ch === 34 || ch === 39) {
-      const quote = ch;
-      i += 1;
-      const rawStart = i;
-      let rawEnd = i;
-      while (i < len) {
-        const inner = strippedCss.charCodeAt(i);
-        if (inner === 92 && i + 1 < len) {
-          i = consumeCssStringEscape(strippedCss, i);
-          rawEnd = i;
-          continue;
-        }
-        if (inner === quote) {
-          rawEnd = i;
-          i += 1;
-          break;
-        }
-        if (inner === 10 || inner === 13 || inner === 12) {
-          // CSS Syntax Level 3 §4.3.5: unescaped newline terminates a bad-string token.
-          rawEnd = i;
-          i += 1;
-          break;
-        }
-        i += 1;
-        rawEnd = i;
-      }
-      if (imageSetParenDepths.length > 0 && rawEnd > rawStart) {
-        const decoded = unescapeCssStringValue(strippedCss.slice(rawStart, rawEnd));
-        if (decoded.length > 0) {
-          results.push(decoded);
-        }
-      }
-      continue;
-    }
-
-    if (i === 0 || !isCssIdentChar(strippedCss.charCodeAt(i - 1))) {
-      if (ch === 45 && matchesAsciiLowerAt(strippedCss, i, '-webkit-image-set(')) {
-        parenDepth += 1;
-        imageSetParenDepths.push(parenDepth);
-        i += 18;
-        continue;
-      }
-      if ((ch === 105 || ch === 73) && matchesAsciiLowerAt(strippedCss, i, 'image-set(')) {
-        parenDepth += 1;
-        imageSetParenDepths.push(parenDepth);
-        i += 10;
-        continue;
-      }
-    }
-
-    if (ch === 40) {
-      parenDepth += 1;
-    } else if (ch === 41) {
-      if (parenDepth > 0) {
-        parenDepth -= 1;
-        while (
-          imageSetParenDepths.length > 0 &&
-          imageSetParenDepths[imageSetParenDepths.length - 1]! > parenDepth
-        ) {
-          imageSetParenDepths.pop();
-        }
-      }
-    }
-    i += 1;
-  }
-
-  return results;
-}
-
 export interface ArtifactExternalUrlFinding {
   readonly kind: 'external-url' | 'css-proto-rel' | 'html-proto-rel' | 'html-syntax';
   readonly value: string;
@@ -1527,18 +1649,7 @@ export function scanArtifactExternalUrls(options: {
   };
 
   const checkCssUrlsInText = (cssText: string): void => {
-    const stripped = stripCssComments(cssText);
-    for (const match of stripped.matchAll(CSS_URL_CALL_RE)) {
-      const rawTarget = unescapeCssStringValue(match[1] ?? match[2] ?? match[3] ?? '');
-      inspectCssUrlTarget(rawTarget);
-    }
-    for (const match of stripped.matchAll(CSS_IMPORT_RULE_RE)) {
-      const quoted = match[1] ?? match[2] ?? '';
-      inspectCssUrlTarget(unescapeCssStringValue(quoted));
-    }
-    for (const rawArg of extractCssImageSetStringArgs(stripped)) {
-      inspectCssUrlTarget(rawArg);
-    }
+    scanCssExternalUrlTargets(cssText, inspectCssUrlTarget);
   };
 
   scanPlainUrlsInText(content, 0, content.length, false);
