@@ -53,7 +53,7 @@ import {
   type MetaProgress,
   type StorageLike,
 } from '../src/save/storage';
-import { ExploreScene } from '../src/scenes/ExploreScene';
+import { EXPLORE_AUTOSAVE_POLICY, ExploreScene } from '../src/scenes/ExploreScene';
 import {
   stateHash,
   step,
@@ -485,7 +485,7 @@ afterEach(() => {
 });
 
 describe('Stage 5.1 — AutosaveController Wiring into ExploreScene', () => {
-  it('enforces the 12-step continuous-movement backstop without waiting for keyup', () => {
+  it('enforces the 20-step continuous-movement backstop without waiting for keyup', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-11T00:00:00.000Z'));
 
@@ -496,31 +496,31 @@ describe('Stage 5.1 — AutosaveController Wiring into ExploreScene', () => {
 
     try {
       const startState = priv.runState!;
-      const steps = makeExploreStepSequence(startState, DEFAULT_AUTOSAVE_POLICY.maxDirtySteps);
+      const steps = makeExploreStepSequence(startState, EXPLORE_AUTOSAVE_POLICY.maxDirtySteps);
       env.storage.ops.length = 0;
 
-      // Hold ArrowRight continuously across all 12 steps (100ms apart -> total 1100ms < 2500ms)
+      // Hold ArrowRight continuously across all 20 steps (50ms apart -> total 950ms < 2500ms)
       priv.heldMoveDirs.push({ code: 'ArrowRight', dir: 'right' });
 
-      for (let i = 0; i < DEFAULT_AUTOSAVE_POLICY.maxDirtySteps - 1; i += 1) {
+      for (let i = 0; i < EXPLORE_AUTOSAVE_POLICY.maxDirtySteps - 1; i += 1) {
         const s = steps[i]!;
         priv.runState = s.next;
         priv.persistProgressAfterStep(s.prev, s.next, s.input);
-        vi.advanceTimersByTime(100);
+        vi.advanceTimersByTime(50);
       }
 
-      // Steps 1..11 MUST remain debounced/deferred while continuous movement is active
+      // Steps 1..19 MUST remain debounced/deferred while continuous movement is active
       expect(env.storage.ops.filter((op) => op === `set:${RUN_STORAGE_KEY}`)).toHaveLength(0);
       expect(priv.runSaveDirty).toBe(true);
       expect(priv.autosaveController).not.toBeNull();
       expect(priv.autosaveController!.getSnapshot().dirtySteps).toBe(
-        DEFAULT_AUTOSAVE_POLICY.maxDirtySteps - 1,
+        EXPLORE_AUTOSAVE_POLICY.maxDirtySteps - 1,
       );
 
-      // Step 12 MUST trigger synchronous max_dirty_steps_backstop even while ArrowRight is STILL held!
-      const step12 = steps[DEFAULT_AUTOSAVE_POLICY.maxDirtySteps - 1]!;
-      priv.runState = step12.next;
-      priv.persistProgressAfterStep(step12.prev, step12.next, step12.input);
+      // Step 20 MUST trigger synchronous max_dirty_steps_backstop even while ArrowRight is STILL held!
+      const backstopStep = steps[EXPLORE_AUTOSAVE_POLICY.maxDirtySteps - 1]!;
+      priv.runState = backstopStep.next;
+      priv.persistProgressAfterStep(backstopStep.prev, backstopStep.next, backstopStep.input);
 
       expect(env.storage.ops.filter((op) => op === `set:${RUN_STORAGE_KEY}`)).toHaveLength(1);
       expect(priv.runSaveDirty).toBe(false);
@@ -533,7 +533,7 @@ describe('Stage 5.1 — AutosaveController Wiring into ExploreScene', () => {
       const loaded = loadRunSave(env.storage);
       expect(loaded.status).toBe('ok');
       if (loaded.status === 'ok') {
-        expect(stateHash(loaded.data.state)).toBe(stateHash(step12.next));
+        expect(stateHash(loaded.data.state)).toBe(stateHash(backstopStep.next));
       }
     } finally {
       scene.dispose();

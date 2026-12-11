@@ -10987,16 +10987,56 @@ export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolea
   return state.relics.some((relic) => !held.has(relic.id));
 }
 
+function codexHasExpandedRosterEvidence(
+  codex: CodexSnapshot,
+  authoritativeTotal: number,
+  knownSpeciesLookup: ReadonlyMap<string, SpeciesDef> | ReadonlySet<string> | null,
+): boolean {
+  const pacted = isNonNegSafeInt(codex.pactedSpeciesCount) ? codex.pactedSpeciesCount : 0;
+  if (pacted > authoritativeTotal) {
+    return true;
+  }
+  if (!isPlainRecord(codex.entries)) {
+    return false;
+  }
+  const entryKeys = Object.keys(codex.entries);
+  if (entryKeys.length > authoritativeTotal) {
+    return true;
+  }
+  if (knownSpeciesLookup !== null) {
+    for (let i = 0; i < entryKeys.length; i += 1) {
+      if (!knownSpeciesLookup.has(entryKeys[i]!)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function normalizeCodexTotal(
   codex: CodexSnapshot,
   authoritativeTotal: number | null,
+  options?: {
+    readonly preserveHigherTotal?: boolean;
+    readonly knownSpeciesLookup?: ReadonlyMap<string, SpeciesDef> | ReadonlySet<string> | null;
+  },
 ): CodexSnapshot {
   if (authoritativeTotal === null) {
     return codex;
   }
   const pacted = isNonNegSafeInt(codex.pactedSpeciesCount) ? codex.pactedSpeciesCount : 0;
   const prevTotal = isNonNegSafeInt(codex.totalSpeciesCount) ? codex.totalSpeciesCount : 0;
-  const totalSpeciesCount = Math.max(prevTotal, authoritativeTotal, pacted);
+  const preserveExpandedTotal =
+    prevTotal > authoritativeTotal &&
+    (options?.preserveHigherTotal === true ||
+      codexHasExpandedRosterEvidence(
+        codex,
+        authoritativeTotal,
+        options?.knownSpeciesLookup ?? null,
+      ));
+  const totalSpeciesCount = preserveExpandedTotal
+    ? Math.max(prevTotal, authoritativeTotal, pacted)
+    : Math.max(authoritativeTotal, pacted);
   const globalBonusBp =
     totalSpeciesCount > 0 ? Math.min(1000, Math.floor((pacted * 1000) / totalSpeciesCount)) : 0;
   if (codex.totalSpeciesCount === totalSpeciesCount && codex.globalBonusBp === globalBonusBp) {
@@ -11214,10 +11254,30 @@ export function resolveBootPlan(
     isPositiveSafeInt(defaults.authoritativeTotalSpecies)
       ? defaults.authoritativeTotalSpecies
       : null;
+  const knownSpeciesLookup: ReadonlyMap<string, SpeciesDef> | ReadonlySet<string> | null =
+    defaults.content !== undefined
+      ? defaults.content === CONTENT_PACK
+        ? KNOWN_SPECIES_BY_ID
+        : new Set(defaults.content.species.map((sp) => sp.id))
+      : authoritativeTotal === CONTENT_PACK.species.length
+        ? KNOWN_SPECIES_BY_ID
+        : null;
   const healedInitialCodex: CodexSnapshot | undefined =
-    rawMetaData === null ? undefined : normalizeCodexTotal(rawMetaData.codex, authoritativeTotal);
+    rawMetaData === null
+      ? undefined
+      : normalizeCodexTotal(rawMetaData.codex, authoritativeTotal, {
+          preserveHigherTotal: true,
+          knownSpeciesLookup,
+        });
+  const metaSupportsHigherTotal = (runTotal: number): boolean =>
+    rawMetaData !== null &&
+    isPositiveSafeInt(rawMetaData.codex.totalSpeciesCount) &&
+    rawMetaData.codex.totalSpeciesCount >= runTotal;
   const healResumedRun = (state: RunState): RunState => {
-    const normalizedCodex = normalizeCodexTotal(state.codex, authoritativeTotal);
+    const normalizedCodex = normalizeCodexTotal(state.codex, authoritativeTotal, {
+      preserveHigherTotal: metaSupportsHigherTotal(state.codex.totalSpeciesCount),
+      knownSpeciesLookup,
+    });
     return normalizedCodex === state.codex ? state : { ...state, codex: normalizedCodex };
   };
   const metaData = rawMetaData;

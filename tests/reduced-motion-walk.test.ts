@@ -450,12 +450,16 @@ describe('OS prefers-reduced-motion: reduce preserves continuous spatial walk/ro
     try {
       const { fakeWindow } = installReducedMotionWindow('');
       let runSaveWrites = 0;
+      let totalRunStorageWrites = 0;
       const origSetItem = fakeWindow.localStorage.setItem;
       const spyStorage = {
         getItem: fakeWindow.localStorage.getItem,
         setItem: (k: string, v: string) => {
           if (k.includes('.run.')) {
-            runSaveWrites += 1;
+            totalRunStorageWrites += 1;
+            if (!k.endsWith('.bak')) {
+              runSaveWrites += 1;
+            }
           }
           origSetItem(k, v);
         },
@@ -489,16 +493,18 @@ describe('OS prefers-reduced-motion: reduce preserves continuous spatial walk/ro
         }
         vi.advanceTimersByTime(500); // settle pre-path save
         runSaveWrites = 0;
+        totalRunStorageWrites = 0;
 
         liveScene.onKeyDown(makeKeyEv('ArrowLeft', false));
         for (let f = 0; f < 130; f += 1) {
           liveScene.update(2000 + f * 16.67, 16.67);
           vi.advanceTimersByTime(17);
         }
-        // Zero synchronous run-save writes while direction key is still held down
+        // Zero synchronous run-save writes (primary or shadow .bak) while direction key is still held down
+        expect(totalRunStorageWrites).toBe(0);
         expect(runSaveWrites).toBe(0);
 
-        // Releasing key flushes the deferred run save cleanly
+        // Releasing key flushes the deferred run save cleanly (1 logical primary write + shadow .bak rotation)
         liveScene.onKeyUp(makeKeyEv('ArrowLeft', false));
         vi.advanceTimersByTime(450);
         expect(runSaveWrites).toBe(1);
