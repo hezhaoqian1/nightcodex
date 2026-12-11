@@ -9516,6 +9516,17 @@ function countAlertableEncountersNearVault(
   }
 
   const maxWalkDistance = alertRadius + 4;
+  const rawPlayerPos = dungeon.playerPos;
+  const playerPos =
+    isFinitePoint(rawPlayerPos) &&
+    Number.isInteger(rawPlayerPos.x) &&
+    Number.isInteger(rawPlayerPos.y) &&
+    rawPlayerPos.x >= 0 &&
+    rawPlayerPos.x < width &&
+    rawPlayerPos.y >= 0 &&
+    rawPlayerPos.y < height
+      ? rawPlayerPos
+      : null;
   let walkDistMap: Int32Array | null = null;
   let count = 0;
 
@@ -9538,6 +9549,12 @@ function countAlertableEncountersNearVault(
       continue;
     }
     if (Math.abs(ex - origin.x) + Math.abs(ey - origin.y) > alertRadius) {
+      continue;
+    }
+    if (
+      playerPos !== null &&
+      Math.abs(ex - playerPos.x) + Math.abs(ey - playerPos.y) <= 1
+    ) {
       continue;
     }
 
@@ -10815,6 +10832,194 @@ function summarizeFloorDescentRecovery(
   };
 }
 
+interface ResolvedEncounterMoveCandidate {
+  readonly ev: Extract<SimEvent, { readonly type: 'encounter_moved' }>;
+  readonly eventIndex: number;
+  readonly encounterKey: string;
+  readonly displayName: string;
+  readonly tierRank: 0 | 1 | 2;
+  readonly isChasing: boolean;
+  readonly dist: number;
+}
+
+function resolveEncounterMoveCandidate(
+  ev: Extract<SimEvent, { readonly type: 'encounter_moved' }>,
+  state: RunState,
+  index: ContentIndex,
+  eventIndex: number,
+): ResolvedEncounterMoveCandidate | null {
+  const { dungeon } = state;
+  if (
+    !isFinitePoint(ev.to) ||
+    !isRecord(dungeon) ||
+    typeof dungeon.width !== 'number' ||
+    !Number.isInteger(dungeon.width) ||
+    dungeon.width <= 0 ||
+    !Number.isInteger(ev.to.x) ||
+    !Number.isInteger(ev.to.y) ||
+    ev.to.x < 0 ||
+    ev.to.x >= dungeon.width ||
+    ev.to.y < 0 ||
+    !Array.isArray(dungeon.visible)
+  ) {
+    return null;
+  }
+  const toIdx = ev.to.y * dungeon.width + ev.to.x;
+  if (toIdx < 0 || toIdx >= dungeon.visible.length || dungeon.visible[toIdx] !== true) {
+    return null;
+  }
+  const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
+  const encounterKey = isNonEmptyUid(ev.encounterId) ? ev.encounterId : '';
+  const enc =
+    encounterKey.length > 0
+      ? encounters.find((e) => isRecord(e) && e.id === encounterKey)
+      : undefined;
+  const isBossEnc =
+    isRecord(enc) &&
+    (enc.tier === 'boss' || (enc as { readonly isBoss?: unknown }).isBoss === true);
+  const isEliteEnc = !isBossEnc && isRecord(enc) && enc.tier === 'elite';
+  const tierRank: 0 | 1 | 2 = isBossEnc ? 0 : isEliteEnc ? 1 : 2;
+  const speciesKey =
+    isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
+  const maskedName = isBossEnc ? '未知镇守' : isEliteEnc ? '未知精锐' : '未知夜兽';
+  let displayName = maskedName;
+  if (speciesKey.length > 0) {
+    const codexEntries =
+      isRecord(state.codex) && isRecord(state.codex.entries) ? state.codex.entries : null;
+    let discovered = true;
+    if (codexEntries !== null) {
+      const entry = Object.prototype.hasOwnProperty.call(codexEntries, speciesKey)
+        ? codexEntries[speciesKey]
+        : undefined;
+      discovered =
+        isRecord(entry) &&
+        (safeNonNegInt(entry.seenCount, 0) > 0 || safeNonNegInt(entry.pactedCount, 0) > 0);
+    }
+    if (discovered) {
+      const resolved = resolveNameWithIndex(speciesKey, index);
+      if (isBossEnc) {
+        displayName =
+          resolved === '未知异兽'
+            ? '未知镇守'
+            : resolved.startsWith('镇守')
+              ? resolved
+              : `镇守·${resolved}`;
+      } else if (isEliteEnc) {
+        displayName =
+          resolved === '未知异兽'
+            ? '未知精锐'
+            : resolved.startsWith('精锐')
+              ? resolved
+              : `精锐·${resolved}`;
+      } else {
+        displayName = resolved;
+      }
+    }
+  }
+  const dist = isFinitePoint(dungeon.playerPos)
+    ? Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y)
+    : Number.POSITIVE_INFINITY;
+  return {
+    ev,
+    eventIndex,
+    encounterKey,
+    displayName,
+    tierRank,
+    isChasing: ev.aiState === 'chasing',
+    dist,
+  };
+}
+
+function formatSingleEncounterMoveCandidate(
+  candidate: ResolvedEncounterMoveCandidate,
+  prefix: string,
+): string {
+  if (candidate.isChasing) {
+    if (!Number.isFinite(candidate.dist)) {
+      return `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`;
+    }
+    return `${prefix}${candidate.displayName} 追击至 (${candidate.ev.to.x}, ${candidate.ev.to.y}) · 距 ${candidate.dist} 格`;
+  }
+  return `${prefix}${candidate.displayName} 游荡至 (${candidate.ev.to.x}, ${candidate.ev.to.y})`;
+}
+
+function pickPrimaryEncounterMoveCandidate(
+  candidates: readonly ResolvedEncounterMoveCandidate[],
+): ResolvedEncounterMoveCandidate {
+  let best = candidates[0]!;
+  for (let i = 1; i < candidates.length; i += 1) {
+    const cur = candidates[i]!;
+    if (
+      cur.tierRank < best.tierRank ||
+      (cur.tierRank === best.tierRank && cur.dist < best.dist) ||
+      (cur.tierRank === best.tierRank &&
+        cur.dist === best.dist &&
+        cur.eventIndex > best.eventIndex)
+    ) {
+      best = cur;
+    }
+  }
+  return best;
+}
+
+function formatCollapsedEncounterMovesWhisper(
+  lastEvents: readonly SimEvent[],
+  state: RunState,
+  index: ContentIndex,
+  prefix: string,
+): string | null {
+  const byId = new Map<string, ResolvedEncounterMoveCandidate>();
+  const anonymous: ResolvedEncounterMoveCandidate[] = [];
+  for (let i = 0; i < lastEvents.length; i += 1) {
+    const ev = lastEvents[i];
+    if (!isRecord(ev) || ev.type !== 'encounter_moved') {
+      continue;
+    }
+    const candidate = resolveEncounterMoveCandidate(ev, state, index, i);
+    if (candidate === null) {
+      continue;
+    }
+    if (candidate.encounterKey.length > 0) {
+      byId.set(candidate.encounterKey, candidate);
+    } else {
+      anonymous.push(candidate);
+    }
+  }
+  const candidates: ResolvedEncounterMoveCandidate[] = [...byId.values(), ...anonymous];
+  if (candidates.length === 0) {
+    return null;
+  }
+  const chasing = candidates.filter((c) => c.isChasing);
+  if (chasing.length === 1) {
+    return formatSingleEncounterMoveCandidate(chasing[0]!, prefix);
+  }
+  if (chasing.length >= 2) {
+    const primary = pickPrimaryEncounterMoveCandidate(chasing);
+    let minDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < chasing.length; i += 1) {
+      const d = chasing[i]!.dist;
+      if (d < minDist) {
+        minDist = d;
+      }
+    }
+    if (!Number.isFinite(primary.dist)) {
+      return `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵追近`;
+    }
+    if (Number.isFinite(minDist) && minDist < primary.dist) {
+      return `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵 · 最近距 ${minDist} 格`;
+    }
+    return `${prefix}${primary.displayName} 等 ${chasing.length} 股追兵 · 距 ${primary.dist} 格`;
+  }
+  if (candidates.length === 1) {
+    return formatSingleEncounterMoveCandidate(candidates[0]!, prefix);
+  }
+  const primaryIdle = pickPrimaryEncounterMoveCandidate(candidates);
+  if (Number.isFinite(primaryIdle.dist)) {
+    return `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡 · 距 ${primaryIdle.dist} 格`;
+  }
+  return `${prefix}${primaryIdle.displayName} 等 ${candidates.length} 处游荡`;
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -10829,69 +11034,28 @@ function formatWhisperForEvent(
   const { dungeon } = state;
   switch (ev.type) {
     case 'encounter_triggered': {
-      const name = resolveNameWithIndex(ev.speciesId, index);
+      const baseName = resolveNameWithIndex(ev.speciesId, index);
+      const name =
+        ev.tier === 'boss'
+          ? baseName === '未知异兽'
+            ? '未知镇守'
+            : baseName.startsWith('镇守')
+              ? baseName
+              : `镇守·${baseName}`
+          : ev.tier === 'elite'
+            ? baseName === '未知异兽'
+              ? '未知精锐'
+              : baseName.startsWith('精锐')
+                ? baseName
+                : `精锐·${baseName}`
+            : baseName;
       return ev.initiatedBy === 'enemy'
         ? `${prefix}遭 ${name} 追袭进入遭遇战`
         : `${prefix}迎面遭遇 ${name}`;
     }
     case 'encounter_moved': {
-      if (
-        !isFinitePoint(ev.to) ||
-        !isRecord(dungeon) ||
-        typeof dungeon.width !== 'number' ||
-        !Number.isInteger(dungeon.width) ||
-        dungeon.width <= 0 ||
-        !Number.isInteger(ev.to.x) ||
-        !Number.isInteger(ev.to.y) ||
-        ev.to.x < 0 ||
-        ev.to.x >= dungeon.width ||
-        ev.to.y < 0 ||
-        !Array.isArray(dungeon.visible)
-      ) {
-        return null;
-      }
-      const toIdx = ev.to.y * dungeon.width + ev.to.x;
-      if (toIdx < 0 || toIdx >= dungeon.visible.length || dungeon.visible[toIdx] !== true) {
-        return null;
-      }
-      const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
-      const enc = isNonEmptyUid(ev.encounterId)
-        ? encounters.find((e) => isRecord(e) && e.id === ev.encounterId)
-        : undefined;
-      const speciesKey =
-        isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
-      const maskedName =
-        isRecord(enc) && enc.tier === 'boss'
-          ? '未知镇守'
-          : isRecord(enc) && enc.tier === 'elite'
-            ? '未知精锐'
-            : '未知夜兽';
-      let name = maskedName;
-      if (speciesKey.length > 0) {
-        const codexEntries =
-          isRecord(state.codex) && isRecord(state.codex.entries) ? state.codex.entries : null;
-        let discovered = true;
-        if (codexEntries !== null) {
-          const entry = Object.prototype.hasOwnProperty.call(codexEntries, speciesKey)
-            ? codexEntries[speciesKey]
-            : undefined;
-          discovered =
-            isRecord(entry) &&
-            (safeNonNegInt(entry.seenCount, 0) > 0 || safeNonNegInt(entry.pactedCount, 0) > 0);
-        }
-        if (discovered) {
-          name = resolveNameWithIndex(speciesKey, index);
-        }
-      }
-      if (ev.aiState === 'chasing') {
-        if (!isFinitePoint(dungeon.playerPos)) {
-          return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y})`;
-        }
-        const dist =
-          Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y);
-        return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y}) · 距 ${dist} 格`;
-      }
-      return `${prefix}${name} 游荡至 (${ev.to.x}, ${ev.to.y})`;
+      const candidate = resolveEncounterMoveCandidate(ev, state, index, eventIndex ?? 0);
+      return candidate !== null ? formatSingleEncounterMoveCandidate(candidate, prefix) : null;
     }
     case 'pact_resolved': {
       const name = resolveNameWithIndex(ev.speciesId, index);
@@ -11373,8 +11537,64 @@ function formatWhisperForEvent(
         const gainPart = ev.relicId
           ? `获「${relicDef?.name ?? ev.relicId}」`
           : `全队+${safeNonNegInt(ev.healed ?? 0, 0)}血充能+1`;
-        const alertCount = ev.alertedEncounterIds?.length ?? 0;
+        const alertCount = Array.isArray(ev.alertedEncounterIds)
+          ? ev.alertedEncounterIds.length
+          : 0;
         const hostDelta = safeNonNegInt(ev.hostilityDelta ?? 0, 0);
+        let adjacentThreatCount = 0;
+        let adjacentBoss = false;
+        let adjacentElite = false;
+        if (
+          isRecord(dungeon) &&
+          isFinitePoint(dungeon.playerPos) &&
+          Array.isArray(dungeon.encounters)
+        ) {
+          const alertedSet =
+            alertCount > 0
+              ? new Set(
+                  ev.alertedEncounterIds!.filter(
+                    (id): id is string => typeof id === 'string' && id.length > 0,
+                  ),
+                )
+              : null;
+          for (let j = 0; j < dungeon.encounters.length; j += 1) {
+            const enc = dungeon.encounters[j];
+            if (!isRecord(enc) || enc.resolved === true || !isFinitePoint(enc.pos)) {
+              continue;
+            }
+            const isThreat =
+              enc.aiState === 'chasing' ||
+              (alertedSet !== null && typeof enc.id === 'string' && alertedSet.has(enc.id));
+            if (!isThreat) {
+              continue;
+            }
+            const md =
+              Math.abs(enc.pos.x - dungeon.playerPos.x) +
+              Math.abs(enc.pos.y - dungeon.playerPos.y);
+            if (md <= 1) {
+              adjacentThreatCount += 1;
+              if (
+                enc.tier === 'boss' ||
+                (enc as { readonly isBoss?: unknown }).isBoss === true
+              ) {
+                adjacentBoss = true;
+              } else if (enc.tier === 'elite') {
+                adjacentElite = true;
+              }
+            }
+          }
+        }
+        if (adjacentThreatCount > 0) {
+          const closeTag = adjacentBoss
+            ? '镇守已贴身拦截'
+            : adjacentElite
+              ? '精锐追兵已贴身拦截'
+              : '追兵已贴身拦截';
+          if (alertCount > 0) {
+            return `${prefix}破印夺珍·${gainPart}·惊${alertCount}兽·敌意+${hostDelta}·${closeTag}`;
+          }
+          return `${prefix}破印夺珍·${gainPart}·敌意+${hostDelta}·${closeTag}`;
+        }
         return `${prefix}破印夺珍·${gainPart}·惊${alertCount}兽·敌意+${hostDelta}`;
       }
       const skimGain = ev.relicId
@@ -11811,6 +12031,7 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'encounter_triggered',
   'floor_descended',
   'shrine_claimed',
+  'reward_chosen',
   'battle_reward_claimed',
   'battle_reward_skipped',
   'sanctuary_entered',
@@ -12365,10 +12586,18 @@ function formatLatestWhisper(
     const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
   }
+  let handledEncounterMoves = false;
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
     if (!isRecord(ev)) continue;
     if (ev.type === 'shield_broken' && isShieldBrokenOnFaintedBattleUnit(ev, state, lastEvents)) {
+      continue;
+    }
+    if (ev.type === 'encounter_moved') {
+      if (handledEncounterMoves) continue;
+      handledEncounterMoves = true;
+      const collapsed = formatCollapsedEncounterMovesWhisper(lastEvents, state, index, prefix);
+      if (collapsed !== null) return collapsed;
       continue;
     }
     const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
@@ -15335,6 +15564,7 @@ export interface DefeatPostmortemInput {
   readonly bossArchetypeId?: BossArchetypeId | null;
   readonly codexBoundCount: number;
   readonly partySpeciesIds?: readonly string[];
+  readonly availableSanctuaryCount?: number;
 }
 
 const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
@@ -15590,10 +15820,23 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   }
 
   // Case 6: Fallback defeat on Floor 1 or Floor 3+
-  if (enemyName !== null) {
-    return `复盘：面对「${enemyName}」可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换人并借神龛整备续航。`;
+  const availableSanctuaryCount =
+    typeof input.availableSanctuaryCount === 'number' &&
+    Number.isFinite(input.availableSanctuaryCount)
+      ? Math.max(0, Math.floor(input.availableSanctuaryCount))
+      : null;
+  const noSanctuaryAvailable =
+    availableSanctuaryCount === 0 || (availableSanctuaryCount === null && floorReached <= 1);
+  if (noSanctuaryAvailable) {
+    if (enemyName !== null) {
+      return `复盘：面对「${enemyName}」借五行克制抢先手，避开高危精锐，残血按 [1/2/3] 换人或 [F] 暂避。`;
+    }
+    return '复盘：遇强敌可借五行克制抢先手，先避高危精锐，残血或中减益时按 [1/2/3] 换阵或 [F] 暂避。';
   }
-  return '复盘：遇强敌可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换阵并借神龛整备续航。';
+  if (enemyName !== null) {
+    return `复盘：面对「${enemyName}」借五行克制抢先手，残血或中减益时按 [1/2/3] 换人并借憩息火盆续航。`;
+  }
+  return '复盘：遇强敌可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换阵并借憩息火盆续航。';
 }
 
 function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: string): boolean {
@@ -16022,6 +16265,19 @@ function projectSettlement(
   const bossArchetypeId = wasBossDefeat
     ? resolveBossArchetypeFromState(state, lastBattleBossArchetypeId)
     : null;
+  let availableSanctuaryCount = 0;
+  if (
+    state.sanctuaryMode === true &&
+    isRecord(state.dungeon) &&
+    Array.isArray(state.dungeon.sanctuaries)
+  ) {
+    for (let i = 0; i < state.dungeon.sanctuaries.length; i += 1) {
+      const sanctuary = state.dungeon.sanctuaries[i];
+      if (isRecord(sanctuary) && sanctuary.used !== true && isFinitePoint(sanctuary.pos)) {
+        availableSanctuaryCount += 1;
+      }
+    }
+  }
   const defeatPostmortem = isVictoryOutcome
     ? null
     : buildDefeatPostmortemTip({
@@ -16036,6 +16292,7 @@ function projectSettlement(
         bossArchetypeId,
         codexBoundCount: boundCount,
         partySpeciesIds,
+        availableSanctuaryCount,
       });
 
   return {
