@@ -1342,4 +1342,119 @@ describe('PactReplaceModal source hygiene & Nightcodex hard redlines', () => {
     expect(harvestRuleMatches![0]).toMatch(/padding:\s*2px\s+12px/);
     expect(harvestRuleMatches![0]).toMatch(/gap:\s*2px/);
   });
+
+  it('[74019aa4 P0-4 & P1-1] bounds sparse 1e7 slots/affixes, caps dense slots <= 12, blocks Array.prototype[0] hotkey hijack, rejects slotIndex=1e25 parseInt aliasing, clamps 1e25 stats & strips control chars', () => {
+    activeHarness = installDomHarness();
+    const onSelectSlot = vi.fn();
+    const modal = mountPactReplaceModal(activeHarness.host as unknown as HTMLElement, {
+      onSelectSlot,
+    });
+    const arrayProto = Array.prototype as unknown as Record<number, unknown>;
+    const origProto0 = Object.getOwnPropertyDescriptor(arrayProto, 0);
+    try {
+      // 1. Sparse 1e7 slots + sparse 1e7 affixes + Array.prototype[0] hotkey hijack
+      const protoUnit = makeUnit({ speciesId: 'seal_stele', name: '原型污染兽' });
+      Object.defineProperty(arrayProto, 0, {
+        value: {
+          slotIndex: 0,
+          isLivingActive: false,
+          unit: protoUnit,
+          id: 'proto_affix',
+          name: '原型污染词条',
+          summary: '不应出现',
+          polarity: 'positive',
+        },
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+
+      const sparseAffixes = new Array(1e7);
+      const benchWithSparseAffixes = makeUnit({
+        speciesId: 'corrode_moss',
+        name: '苔蚀\u0000兽\n测试',
+        hp: 1e25,
+        maxHp: 1e25,
+        shield: 1e25,
+        affixes: sparseAffixes as unknown as UnitView['affixes'],
+      });
+      const sparseSlots = new Array(1e7);
+      sparseSlots[1] = {
+        slotIndex: 1,
+        isLivingActive: false,
+        unit: benchWithSparseAffixes,
+      };
+
+      const t0 = performance.now();
+      modal.open({
+        targetIndex: 0,
+        targetName: '残薪\u0007兽',
+        targetRoleLabel: '速攻\u001f定位',
+        targetBaseStats: { maxHp: 1e25, atk: 1e25, def: 1e25, spd: 1e25 },
+        chancePct: 50,
+        slots: sparseSlots as unknown as PactReplaceRequest['slots'],
+      });
+      expect(performance.now() - t0).toBeLessThan(200);
+
+      // Pressing [1] must NOT confirm Array.prototype[0] slotIndex=0
+      activeHarness.dispatchKeyDown({ code: 'Digit1', key: '1' });
+      expect(onSelectSlot).not.toHaveBeenCalled();
+
+      const modalText = activeHarness.host.textContent;
+      expect(modalText).not.toContain('原型污染兽');
+      expect(modalText).not.toContain('原型污染词条');
+      expect(modalText).not.toMatch(/\d+e\+\d+/i);
+      expect(modalText).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+      // 2. Dense 1000 slots capped strictly <= 12 rendered buttons & canvases
+      const denseSlots = Array.from({ length: 1000 }, (_, i) => ({
+        slotIndex: i,
+        isLivingActive: false,
+        isRecommended: false,
+        unit: makeUnit({ speciesId: 'corrode_moss', name: `后备兽${i}` }),
+      }));
+      modal.open({
+        targetIndex: 0,
+        targetName: '碑印兽',
+        chancePct: 50,
+        slots: denseSlots,
+      });
+      expect(activeHarness.host.findAllByClass('nc-pact-replace-slot').length).toBeLessThanOrEqual(
+        12,
+      );
+
+      // 3. [P1-1] slotIndex: 1e25 MUST NOT render or parseInt("1e+25", 10) -> 1 replacing slot 1!
+      onSelectSlot.mockClear();
+      modal.open({
+        targetIndex: 0,
+        targetName: '碑印兽',
+        chancePct: 50,
+        slots: [
+          {
+            slotIndex: 1,
+            isLivingActive: false,
+            isRecommended: false,
+            unit: makeUnit({ speciesId: 'corrode_moss', name: '真实一号位' }),
+          },
+          {
+            slotIndex: 1e25,
+            isLivingActive: false,
+            isRecommended: false,
+            unit: makeUnit({ speciesId: 'ember_candle', name: '越界槽位' }),
+          },
+        ],
+      });
+      const renderedBtns = activeHarness.host.findAllByClass('nc-pact-replace-slot');
+      expect(renderedBtns.length).toBe(1);
+      expect(renderedBtns[0]!.textContent).toContain('真实一号位');
+      expect(renderedBtns[0]!.textContent).not.toContain('越界槽位');
+    } finally {
+      if (origProto0 === undefined) {
+        delete arrayProto[0];
+      } else {
+        Object.defineProperty(arrayProto, 0, origProto0);
+      }
+      modal.destroy();
+    }
+  });
 });

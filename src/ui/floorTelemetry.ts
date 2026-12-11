@@ -32,6 +32,18 @@ export const FLOOR_STAIRS_LABELS: Readonly<Record<FloorStairsStatus, string>> = 
   unlocked: '石阶·已启',
 };
 
+const MAX_TELEMETRY_DIM = 128;
+const MAX_TELEMETRY_CELLS = 16_384;
+const MAX_TELEMETRY_NODES = 1024;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function getOwnProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(rec, key) ? rec[key] : undefined;
+}
+
 function isWalkableTile(tile: unknown): boolean {
   return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
 }
@@ -41,10 +53,15 @@ function isInBoundsPoint(
   width: number,
   height: number,
 ): pos is Point {
-  if (!pos || !Number.isInteger(pos.x) || !Number.isInteger(pos.y)) {
+  if (!isPlainRecord(pos)) {
     return false;
   }
-  return pos.x >= 0 && pos.x < width && pos.y >= 0 && pos.y < height;
+  const x = getOwnProp(pos, 'x');
+  const y = getOwnProp(pos, 'y');
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isInteger(x) || !Number.isInteger(y)) {
+    return false;
+  }
+  return x >= 0 && x < width && y >= 0 && y < height;
 }
 
 function isTileExploredAt(
@@ -57,14 +74,19 @@ function isTileExploredAt(
     return false;
   }
   const idx = pos.y * width + pos.x;
-  return explored[idx] === true;
+  return (
+    idx >= 0 &&
+    idx < explored.length &&
+    Object.prototype.hasOwnProperty.call(explored, idx) &&
+    explored[idx] === true
+  );
 }
 
 export function computeFloorTelemetry(
   dungeon: DungeonFloor | null | undefined,
   modes?: FloorTelemetryModeFlags,
 ): FloorTelemetryView {
-  if (!dungeon) {
+  if (!isPlainRecord(dungeon)) {
     return {
       exploredPct: 0,
       remainingRoamers: 0,
@@ -75,24 +97,31 @@ export function computeFloorTelemetry(
     };
   }
 
-  const allowSanctuaries = modes === undefined || modes.sanctuaryMode === true;
-  const allowVaults = modes === undefined || modes.vaultMode === true;
-  const allowTraps = modes === undefined || modes.trapMode === true;
-  const allowAltars = modes === undefined || modes.altarMode === true;
+  const dungeonRec = dungeon as unknown as Record<string, unknown>;
+  const safeModes = isPlainRecord(modes) ? (modes as unknown as Record<string, unknown>) : null;
+  const allowSanctuaries = safeModes === null || getOwnProp(safeModes, 'sanctuaryMode') === true;
+  const allowVaults = safeModes === null || getOwnProp(safeModes, 'vaultMode') === true;
+  const allowTraps = safeModes === null || getOwnProp(safeModes, 'trapMode') === true;
+  const allowAltars = safeModes === null || getOwnProp(safeModes, 'altarMode') === true;
 
+  const rawWidth = getOwnProp(dungeonRec, 'width');
+  const rawHeight = getOwnProp(dungeonRec, 'height');
   const width =
-    typeof dungeon.width === 'number' && Number.isFinite(dungeon.width) && dungeon.width > 0
-      ? Math.floor(dungeon.width)
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0
+      ? Math.min(MAX_TELEMETRY_DIM, Math.floor(rawWidth))
       : 0;
   const height =
-    typeof dungeon.height === 'number' && Number.isFinite(dungeon.height) && dungeon.height > 0
-      ? Math.floor(dungeon.height)
+    typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0
+      ? Math.min(MAX_TELEMETRY_DIM, Math.floor(rawHeight))
       : 0;
-  const totalCells = width * height;
+  const totalCells = Math.min(width * height, MAX_TELEMETRY_CELLS);
 
-  const tiles = Array.isArray(dungeon.tiles) ? dungeon.tiles : [];
-  const visible = Array.isArray(dungeon.visible) ? dungeon.visible : [];
-  const explored = Array.isArray(dungeon.explored) ? dungeon.explored : [];
+  const rawTiles = getOwnProp(dungeonRec, 'tiles');
+  const rawVisible = getOwnProp(dungeonRec, 'visible');
+  const rawExplored = getOwnProp(dungeonRec, 'explored');
+  const tiles = Array.isArray(rawTiles) ? rawTiles : [];
+  const visible = Array.isArray(rawVisible) ? rawVisible : [];
+  const explored = Array.isArray(rawExplored) ? rawExplored : [];
   const scanCells = Math.min(totalCells, tiles.length);
 
   let totalWalkable = 0;
@@ -100,12 +129,19 @@ export function computeFloorTelemetry(
   let exploredStairsTileFound = false;
 
   for (let i = 0; i < scanCells; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(tiles, i)) {
+      continue;
+    }
     const tile = tiles[i];
     if (!isWalkableTile(tile)) {
       continue;
     }
     totalWalkable += 1;
-    if (explored[i] === true) {
+    if (
+      i < explored.length &&
+      Object.prototype.hasOwnProperty.call(explored, i) &&
+      explored[i] === true
+    ) {
       exploredWalkable += 1;
       if (tile === 'stairs_down') {
         exploredStairsTileFound = true;
@@ -119,24 +155,33 @@ export function computeFloorTelemetry(
       : Math.max(0, Math.min(100, Math.floor((exploredWalkable * 100) / totalWalkable)));
 
   let remainingRoamers = 0;
-  if (Array.isArray(dungeon.encounters)) {
-    for (let i = 0; i < dungeon.encounters.length; i += 1) {
-      const enc = dungeon.encounters[i];
-      if (enc !== undefined && enc !== null && enc.resolved !== true) {
+  const rawEncounters = getOwnProp(dungeonRec, 'encounters');
+  if (Array.isArray(rawEncounters)) {
+    const limit = Math.min(rawEncounters.length, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawEncounters, i)) {
+        continue;
+      }
+      const enc = rawEncounters[i];
+      if (isPlainRecord(enc) && getOwnProp(enc, 'resolved') !== true) {
         remainingRoamers += 1;
       }
     }
   }
 
   let discoveredUnclaimedRelics = 0;
-  if (totalCells > 0 && Array.isArray(dungeon.shrines)) {
-    for (let i = 0; i < dungeon.shrines.length; i += 1) {
-      const shrine = dungeon.shrines[i];
+  const rawShrines = getOwnProp(dungeonRec, 'shrines');
+  if (totalCells > 0 && Array.isArray(rawShrines)) {
+    const limit = Math.min(rawShrines.length, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawShrines, i)) {
+        continue;
+      }
+      const shrine = rawShrines[i];
       if (
-        shrine !== undefined &&
-        shrine !== null &&
-        shrine.claimed !== true &&
-        isTileExploredAt(shrine.pos, width, height, explored)
+        isPlainRecord(shrine) &&
+        getOwnProp(shrine, 'claimed') !== true &&
+        isTileExploredAt(getOwnProp(shrine, 'pos') as Point | null | undefined, width, height, explored)
       ) {
         discoveredUnclaimedRelics += 1;
       }
@@ -144,14 +189,18 @@ export function computeFloorTelemetry(
   }
 
   let discoveredUnclaimedSanctuaries = 0;
-  if (allowSanctuaries && totalCells > 0 && Array.isArray(dungeon.sanctuaries)) {
-    for (let i = 0; i < dungeon.sanctuaries.length; i += 1) {
-      const sanctuary = dungeon.sanctuaries[i];
+  const rawSanctuaries = getOwnProp(dungeonRec, 'sanctuaries');
+  if (allowSanctuaries && totalCells > 0 && Array.isArray(rawSanctuaries)) {
+    const limit = Math.min(rawSanctuaries.length, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawSanctuaries, i)) {
+        continue;
+      }
+      const sanctuary = rawSanctuaries[i];
       if (
-        typeof sanctuary === 'object' &&
-        sanctuary !== null &&
-        sanctuary.used !== true &&
-        isTileExploredAt(sanctuary.pos, width, height, explored)
+        isPlainRecord(sanctuary) &&
+        getOwnProp(sanctuary, 'used') !== true &&
+        isTileExploredAt(getOwnProp(sanctuary, 'pos') as Point | null | undefined, width, height, explored)
       ) {
         discoveredUnclaimedSanctuaries += 1;
       }
@@ -159,14 +208,18 @@ export function computeFloorTelemetry(
   }
 
   let discoveredUnopenedVaults = 0;
-  if (allowVaults && totalCells > 0 && Array.isArray(dungeon.vaults)) {
-    for (let i = 0; i < dungeon.vaults.length; i += 1) {
-      const vault = dungeon.vaults[i];
+  const rawVaults = getOwnProp(dungeonRec, 'vaults');
+  if (allowVaults && totalCells > 0 && Array.isArray(rawVaults)) {
+    const limit = Math.min(rawVaults.length, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawVaults, i)) {
+        continue;
+      }
+      const vault = rawVaults[i];
       if (
-        typeof vault === 'object' &&
-        vault !== null &&
-        vault.opened !== true &&
-        isTileExploredAt(vault.pos, width, height, explored)
+        isPlainRecord(vault) &&
+        getOwnProp(vault, 'opened') !== true &&
+        isTileExploredAt(getOwnProp(vault, 'pos') as Point | null | undefined, width, height, explored)
       ) {
         discoveredUnopenedVaults += 1;
       }
@@ -174,16 +227,20 @@ export function computeFloorTelemetry(
   }
 
   let discoveredActiveTraps = 0;
-  if (allowTraps && totalCells > 0 && Array.isArray(dungeon.traps)) {
-    for (let i = 0; i < dungeon.traps.length; i += 1) {
-      const trap = dungeon.traps[i];
+  const rawTraps = getOwnProp(dungeonRec, 'traps');
+  if (allowTraps && totalCells > 0 && Array.isArray(rawTraps)) {
+    const limit = Math.min(rawTraps.length, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawTraps, i)) {
+        continue;
+      }
+      const trap = rawTraps[i];
       if (
-        typeof trap === 'object' &&
-        trap !== null &&
-        trap.triggered !== true &&
-        trap.disarmed !== true &&
-        trap.visible !== false &&
-        isTileExploredAt(trap.pos, width, height, explored)
+        isPlainRecord(trap) &&
+        getOwnProp(trap, 'triggered') !== true &&
+        getOwnProp(trap, 'disarmed') !== true &&
+        getOwnProp(trap, 'visible') !== false &&
+        isTileExploredAt(getOwnProp(trap, 'pos') as Point | null | undefined, width, height, explored)
       ) {
         discoveredActiveTraps += 1;
       }
@@ -191,31 +248,37 @@ export function computeFloorTelemetry(
   }
 
   let altarUnspent = 0;
-  if (allowAltars && totalCells > 0 && Array.isArray(dungeon.altars)) {
-    for (let i = 0; i < dungeon.altars.length; i += 1) {
-      const altar = dungeon.altars[i];
+  const rawAltars = getOwnProp(dungeonRec, 'altars');
+  if (allowAltars && totalCells > 0 && Array.isArray(rawAltars)) {
+    const limit = Math.min(rawAltars.length, MAX_TELEMETRY_NODES);
+    for (let i = 0; i < limit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawAltars, i)) {
+        continue;
+      }
+      const altar = rawAltars[i];
+      const pos = isPlainRecord(altar) ? (getOwnProp(altar, 'pos') as Point | null | undefined) : undefined;
       if (
-        typeof altar === 'object' &&
-        altar !== null &&
-        altar.used !== true &&
-        (isTileExploredAt(altar.pos, width, height, explored) ||
-          isTileExploredAt(altar.pos, width, height, visible))
+        isPlainRecord(altar) &&
+        getOwnProp(altar, 'used') !== true &&
+        (isTileExploredAt(pos, width, height, explored) ||
+          isTileExploredAt(pos, width, height, visible))
       ) {
         altarUnspent += 1;
       }
     }
   }
 
+  const rawStairsPos = getOwnProp(dungeonRec, 'stairsPos') as Point | null | undefined;
   const stairsDiscovered =
     totalCells > 0 &&
-    (isInBoundsPoint(dungeon.stairsPos, width, height)
-      ? isTileExploredAt(dungeon.stairsPos, width, height, explored)
+    (isInBoundsPoint(rawStairsPos, width, height)
+      ? isTileExploredAt(rawStairsPos, width, height, explored)
       : exploredStairsTileFound);
 
   let stairsStatus: FloorStairsStatus;
   if (!stairsDiscovered) {
     stairsStatus = 'undiscovered';
-  } else if (dungeon.stairsUnlocked !== true) {
+  } else if (getOwnProp(dungeonRec, 'stairsUnlocked') !== true) {
     stairsStatus = 'locked_boss';
   } else {
     stairsStatus = 'unlocked';
