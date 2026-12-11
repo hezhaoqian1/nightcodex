@@ -1,5 +1,10 @@
 import path from 'node:path';
-import { BATTLE_ENTRANCE_MS, BattleEntranceDirector } from '../../src/render/battleEntrance';
+import {
+  BATTLE_ENTRANCE_FAST_NON_BOSS_MS,
+  BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS,
+  BATTLE_ENTRANCE_MS,
+  BattleEntranceDirector,
+} from '../../src/render/battleEntrance';
 import type { Input as SimInput, RunState } from '../../src/sim/index';
 import {
   CANONICAL_MIN_60HZ,
@@ -168,25 +173,40 @@ const BATTLE_ENTRANCE_TIMINGS_CACHE = new Map<string, BattleEntranceExpectedTimi
 export function resolveBattleEntranceTimings(
   preset: MotionPreset,
   isBoss: boolean,
+  fastNonBoss = false,
 ): BattleEntranceExpectedTimings {
   const reducedMotion = preset === 'ui-reduced';
-  const cacheKey = reducedMotion ? 'reduced' : isBoss ? 'boss' : 'normal';
+  const effectiveFastNonBoss = fastNonBoss === true && !isBoss;
+  const cacheKey = reducedMotion
+    ? effectiveFastNonBoss
+      ? 'reduced-fast'
+      : 'reduced'
+    : isBoss
+      ? 'boss'
+      : effectiveFastNonBoss
+        ? 'normal-fast'
+        : 'normal';
   const cached = BATTLE_ENTRANCE_TIMINGS_CACHE.get(cacheKey);
   if (cached !== undefined) {
     return cached;
   }
 
   const expectedTotalMs: number = reducedMotion
-    ? BATTLE_ENTRANCE_MS.reducedTotal
+    ? effectiveFastNonBoss
+      ? BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.totalMs
+      : BATTLE_ENTRANCE_MS.reducedTotal
     : isBoss
       ? BATTLE_ENTRANCE_MS.bossTotal
-      : BATTLE_ENTRANCE_MS.normalTotal;
+      : effectiveFastNonBoss
+        ? BATTLE_ENTRANCE_FAST_NON_BOSS_MS.totalMs
+        : BATTLE_ENTRANCE_MS.normalTotal;
 
   const director = new BattleEntranceDirector();
   const sampleAt = (ms: number): { readonly hudAlpha: number; readonly inputLocked: boolean } => {
     director.start({
       isBoss,
       reducedMotion,
+      ...(effectiveFastNonBoss ? { fastNonBoss: true } : {}),
       enemyWorldPos: { x: 1, y: 0 },
       playerWorldPos: { x: 0, y: 0 },
       seed: 1,
@@ -2193,8 +2213,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     if (enteringBattle) {
       const isBoss = nextShadow.battle?.isBoss === true;
+      const fastNonBoss =
+        !isBoss && (nextShadow.stats?.battlesWon ?? prevShadow.stats?.battlesWon ?? 0) >= 1;
       const { expectedTotalMs, expectedInputUnlockMs, exactHudThresholdMs } =
-        resolveBattleEntranceTimings(options.preset, isBoss);
+        resolveBattleEntranceTimings(options.preset, isBoss, fastNonBoss);
       await beginBattleEntry(page, expectedTotalMs, exactHudThresholdMs, {
         floor: nextShadow.floor,
         isBoss,

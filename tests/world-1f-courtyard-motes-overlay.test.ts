@@ -761,17 +761,40 @@ describe('[WORLD-VIS-1F] 1F「残灯外庭」Live Warm Courtyard Lantern-Mote & 
       makeCell(0, 0, { walkable: false, fog: 'hidden', marker: 'none' }),
     ];
 
-    // 2a. Strict clipping to visible walkable tiles only
+    // 2a. Strict clipping to visible walkable tiles within emitter envelope, horizontally run-merged
     const clipRec = createRecordingCtx();
     drawCourtyardLanternMotesOverlay(clipRec.ctx, mixedCells, originX, originY, tileSize, theme1, 0.7);
     expect(clipRec.counts.clip).toBe(1);
-    const expectedRects = [visWalkA, visWalkB, visWalkC].map((c) => ({
-      x: originX + c.x * tileSize,
-      y: originY + c.y * tileSize,
-      w: tileSize,
-      h: tileSize,
-    }));
-    expect(clipRec.clips[0]?.rects).toEqual(expectedRects);
+    const expectedMergedRects: readonly RecordedRectGeom[] = [
+      {
+        x: originX + visWalkA.x * tileSize,
+        y: originY + visWalkA.y * tileSize,
+        w: tileSize * 2,
+        h: tileSize,
+      },
+      {
+        x: originX + visWalkC.x * tileSize,
+        y: originY + visWalkC.y * tileSize,
+        w: tileSize,
+        h: tileSize,
+      },
+    ];
+    expect(clipRec.clips[0]?.rects).toEqual(expectedMergedRects);
+    const coveredKeys = new Set<string>();
+    for (const r of clipRec.clips[0]?.rects ?? []) {
+      const cols = Math.round(r.w / tileSize);
+      expect(cols).toBeGreaterThanOrEqual(1);
+      expect(r.w).toBeCloseTo(cols * tileSize, 4);
+      expect(r.h).toBeCloseTo(tileSize, 4);
+      const gx0 = Math.round((r.x - originX) / tileSize);
+      const gy = Math.round((r.y - originY) / tileSize);
+      for (let dx = 0; dx < cols; dx += 1) {
+        coveredKeys.add(`${gx0 + dx},${gy}`);
+      }
+    }
+    expect(coveredKeys).toEqual(
+      new Set([`${visWalkA.x},${visWalkA.y}`, `${visWalkB.x},${visWalkB.y}`, `${visWalkC.x},${visWalkC.y}`]),
+    );
 
     // Wall/explored/hidden lantern/landmark cells must NEVER become emitters:
     // every single mote stays strictly inside [cx - maxDrift, cx + maxDrift] x [cy - maxDrift, cy + maxDrift] of visWalkA

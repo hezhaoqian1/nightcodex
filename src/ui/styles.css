@@ -678,6 +678,27 @@
   border-color: var(--nc-danger-coral);
 }
 
+/* R69-B7U [R102 P2-7]: Preserve 2px solid cross-element semantic left stripe even when a skill button is disabled */
+.nc-battle-action-btn[data-cross-element="metal"]:disabled {
+  border-left: 2px solid var(--nc-el-metal);
+}
+
+.nc-battle-action-btn[data-cross-element="wood"]:disabled {
+  border-left: 2px solid var(--nc-el-wood);
+}
+
+.nc-battle-action-btn[data-cross-element="water"]:disabled {
+  border-left: 2px solid var(--nc-el-water);
+}
+
+.nc-battle-action-btn[data-cross-element="fire"]:disabled {
+  border-left: 2px solid var(--nc-el-fire);
+}
+
+.nc-battle-action-btn[data-cross-element="earth"]:disabled {
+  border-left: 2px solid var(--nc-el-earth);
+}
+
 .nc-battle-action-btn--pact:disabled {
   cursor: not-allowed;
   background: rgba(16, 22, 38, 0.96);
@@ -1271,6 +1292,32 @@
   box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.35);
 }
 
+/* R69-B7W [R106 P2-3]: Preserve 2px solid WuXing element left stripe when a cross-element skill slot is inspected (enabled & disabled) */
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="metal"],
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="metal"]:disabled {
+  border-left: 2px solid var(--nc-el-metal);
+}
+
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="wood"],
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="wood"]:disabled {
+  border-left: 2px solid var(--nc-el-wood);
+}
+
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="water"],
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="water"]:disabled {
+  border-left: 2px solid var(--nc-el-water);
+}
+
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="fire"],
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="fire"]:disabled {
+  border-left: 2px solid var(--nc-el-fire);
+}
+
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="earth"],
+.nc-skill-slot--inspected > .nc-battle-action-btn[data-cross-element="earth"]:disabled {
+  border-left: 2px solid var(--nc-el-earth);
+}
+
 .nc-pact-slot {
   display: inline-flex;
   flex-shrink: 0;
@@ -1690,6 +1737,41 @@
   background: rgba(56, 22, 30, 0.88);
   color: #FFC7BE;
   padding-left: 9px;
+}
+
+/* R69-B7U Top #1 (V1 #4): Further lift Boss-battle negative factor chips to high-contrast blush over deep crimson (preserves standalone .nc-factor-chip--neg baseline) */
+.nc-binding-factors > .nc-factor-chip--neg {
+  background: rgba(68, 22, 32, 0.92);
+  border-color: #F08B7E;
+  color: #FFD8D0;
+}
+
+/* R69-B7W [R107-Play-3][P2]: Give F5 Boss compact binding factors discrete elevated chip surfaces & 5px separation (preserves base .nc-binding-factors--compact) */
+.nc-binding-factors.nc-binding-factors--compact {
+  gap: 5px;
+}
+
+.nc-binding-factors.nc-binding-factors--compact > .nc-factor-chip {
+  padding: 1px 6px;
+  background: rgba(24, 34, 56, 0.94);
+  border-color: rgba(122, 146, 178, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(14, 20, 34, 0.65);
+}
+
+.nc-binding-factors.nc-binding-factors--compact > .nc-factor-chip--pos {
+  border-color: var(--nc-ally-teal);
+  background: rgba(18, 42, 48, 0.94);
+}
+
+.nc-binding-factors.nc-binding-factors--compact > .nc-factor-chip--clan {
+  border-color: var(--nc-amber-primary);
+  background: rgba(46, 34, 18, 0.94);
+}
+
+.nc-binding-factors.nc-binding-factors--compact > .nc-factor-chip--neg {
+  border-color: #F08B7E;
+  background: rgba(68, 22, 32, 0.94);
+  color: #FFD8D0;
 }
 
 .nc-condition-pill {
@@ -2674,10 +2756,6 @@
   scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
 }
 
-.nc-relic-list--overflow::-webkit-scrollbar-thumb {
-  background: var(--nc-amber-primary);
-}
-
 .nc-relic-list::-webkit-scrollbar,
 .nc-synergy-strip::-webkit-scrollbar {
   width: 5px;
@@ -2701,6 +2779,35 @@
   background: var(--nc-amber-muted);
 }
 
+/* R69-B7U [R105 P1-1]: Place amber overflow scrollbar thumb AFTER base thumb rule + raise specificity so Chromium/Edge/Safari keep 8.46:1 amber cue */
+.nc-relic-list--overflow::-webkit-scrollbar-thumb {
+  background: var(--nc-amber-primary);
+}
+
+.nc-relic-list.nc-relic-list--overflow::-webkit-scrollbar-thumb {
+  background: var(--nc-amber-primary);
+}
+
+.nc-relic-list.nc-relic-list--overflow::-webkit-scrollbar-thumb:hover {
+  background: var(--nc-amber-bright);
+}
+
+/* R69-B7W [R107-Play-1][P1]: High-contrast visible synergy overflow cue in .nc-relic-header (17px tall matching .nc-relic-overflow-cue) */
+.nc-synergy-overflow-cue {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-ally-teal);
+  background: rgba(20, 44, 52, 0.94);
+  color: var(--nc-jade-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
 .nc-synergy-strip {
   display: flex;
   align-items: center;
@@ -2714,6 +2821,7 @@
   gap: 4px 5px;
   padding-top: 4px;
   border-top: 1px solid var(--nc-border-subtle);
+  border-right: 2px solid transparent;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   overscroll-behavior: contain;
@@ -2755,6 +2863,34 @@
     var(--nc-ink-deep) calc(100% - 26px),
     rgba(14, 20, 34, 0.05) 100%
   );
+}
+
+/* R69-B7W R2 [5a85eef8 P1-1]: Keep rightmost 2px dashed amber border 100% unmasked (>= 7.0:1 WCAG 1.4.11) and place amber overflow scrollbar thumb after base & dense thumb rules */
+.nc-synergy-strip.nc-synergy-strip--overflow {
+  border-right: 2px dashed rgba(226, 164, 79, 0.88);
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    var(--nc-ink-deep) calc(100% - 22px),
+    rgba(14, 20, 34, 0.35) calc(100% - 2px),
+    var(--nc-ink-deep) calc(100% - 2px),
+    var(--nc-ink-deep) 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    var(--nc-ink-deep) calc(100% - 22px),
+    rgba(14, 20, 34, 0.35) calc(100% - 2px),
+    var(--nc-ink-deep) calc(100% - 2px),
+    var(--nc-ink-deep) 100%
+  );
+  scrollbar-color: var(--nc-amber-primary) var(--nc-ink-deep);
+}
+
+.nc-synergy-strip.nc-synergy-strip--overflow::-webkit-scrollbar-thumb {
+  background: var(--nc-amber-primary);
+}
+
+.nc-synergy-strip.nc-synergy-strip--overflow::-webkit-scrollbar-thumb:hover {
+  background: var(--nc-amber-bright);
 }
 
 .nc-synergy-pill {
@@ -3596,6 +3732,11 @@
   );
 }
 
+/* R69-B7U [R102 P1-2]: Keep scrolled-to-bottom last Codex grid row >= 6px clear above 18px bottom feather mask across all viewports */
+.nc-codex-body > .nc-codex-grid-pane {
+  padding-bottom: 24px;
+}
+
 .nc-codex-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
@@ -3826,6 +3967,11 @@
 /* R69-B7C [AUD-8b0e P1-1]: Restore 12px resting clearance when no overflow below to eliminate phantom 720p/1080p scrollbar */
 .nc-codex-detail-wrap:not(.nc-codex-detail-wrap--has-more-below) > .nc-codex-detail-pane {
   padding-bottom: 12px;
+}
+
+/* R69-B7U Top #2 (V1 #3): Give overflowing Codex detail pane 48px bottom clearance so scrolled text clears the 34px cue veil by 14px */
+.nc-codex-detail-wrap.nc-codex-detail-wrap--has-more-below > .nc-codex-detail-pane {
+  padding-bottom: 48px;
 }
 
 .nc-codex-detail-pane:focus-visible {
@@ -4146,6 +4292,11 @@
     min-width: min(224px, calc(100% - 586px));
     max-width: min(396px, calc(100% - 586px));
     padding: 6px 8px;
+  }
+
+  .nc-relic-header {
+    gap: 4px;
+    flex-wrap: wrap;
   }
 
   .nc-relic-panel--empty {
@@ -4513,6 +4664,17 @@
     inset 0 0 0 1px rgba(242, 197, 124, 0.36),
     0 0 0 1px rgba(242, 197, 124, 0.42);
   animation: nc-coach-amber-pulse 1.5s ease-in-out infinite;
+}
+
+/* R69-B7U Top #1 (V1 #2): Keep coached enabled [P] pact CTA richer & brighter than normal warm-amber [P] (never washed out at 0.22 alpha), keeping (0,2,0) specificity so [data-nc-motion="reduced"] 2px static amber ring & :hover (0,3,0) stay intact */
+.nc-battle-action-btn--pact.nc-btn--coach-pulse:where(:not(:disabled)) {
+  border-color: #FCE2B0;
+  background: rgba(56, 38, 15, 0.96);
+  color: #FFF4D8;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 216, 0.36),
+    inset 0 0 0 1px rgba(242, 197, 124, 0.56),
+    0 0 0 1px rgba(242, 197, 124, 0.48);
 }
 
 @keyframes nc-panel-enter {
@@ -8896,6 +9058,11 @@
     max-width: min(344px, calc(100% - 532px));
   }
 
+  .nc-relic-header {
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
   .nc-relic-panel--empty {
     min-width: auto;
   }
@@ -9952,6 +10119,11 @@
     padding: 20px 10px 7px;
   }
 
+  /* R69-B7U Top #1 (V1 #1/#4): Extra bottom breathing room for 1080p party buff badges without shifting card baseline */
+  .nc-party-slot-wrap > .nc-party-slot:not(.nc-party-slot--empty) {
+    padding-bottom: 10px;
+  }
+
   .nc-party-slot-wrap > .nc-party-slot--active {
     transform: none;
     padding-top: 20px;
@@ -10098,7 +10270,8 @@
     gap: 5px;
   }
 
-  .nc-binding-factors--compact .nc-factor-chip {
+  .nc-binding-factors--compact .nc-factor-chip,
+  .nc-binding-factors.nc-binding-factors--compact > .nc-factor-chip {
     padding: 2px 7px;
   }
 
@@ -10117,6 +10290,12 @@
   .nc-battle-actions--dense .nc-battle-action-btn {
     padding: 4px 7px;
     font-size: var(--nc-fs-xs);
+  }
+
+  /* R69-B7U Top #1 (V1 #1/#4): Let all 6 1080p Boss buttons (including skill/pact slot wrappers) keep legible sm font & horizontal breathing room inside 860px bar */
+  .nc-battle-actions.nc-battle-actions--dense .nc-battle-action-btn {
+    padding: 5px 9px;
+    font-size: var(--nc-fs-sm);
   }
 
   /* [R63-REAUD-3][P2] + [R64-AUD-2][P1] + R69-B7E R3 (Aud-a8d1 #2): At 1920x1080 (>=1680x940), shift battle party-affix popover clear of 860px .nc-binding-bar & 170px synergy relic panel above 124px slots (124+52=176>170, flush with coach bottom: 188px) */
@@ -11398,6 +11577,16 @@
 .nc-btn.nc-basecamp-loadout-chip:hover:not(:disabled):not(.nc-basecamp-loadout-chip--locked):not(.nc-basecamp-loadout-chip--selected) {
   border-color: var(--nc-amber-primary);
   background: var(--nc-bg-elevated);
+  box-shadow: inset 0 0 0 1px rgba(226, 164, 79, 0.28);
+}
+
+/* R69-B7U Top #3 (V1 #7): Make unlocked-available loadout chips (e.g. 夜巡竹灯) pop clearly with solid teal border vs dashed locked pills */
+.nc-btn.nc-basecamp-loadout-chip:not(.nc-basecamp-loadout-chip--locked):not(.nc-basecamp-loadout-chip--selected):not(:disabled) {
+  border-style: solid;
+  border-color: var(--nc-ally-teal);
+  background: rgba(24, 42, 58, 0.94);
+  color: var(--nc-text-primary);
+  box-shadow: inset 0 0 0 1px rgba(104, 195, 183, 0.24);
 }
 
 .nc-btn.nc-basecamp-loadout-chip:active:not(:disabled):not(.nc-basecamp-loadout-chip--locked) {
@@ -11438,6 +11627,17 @@
   background: var(--nc-ink-deep);
   color: var(--nc-text-secondary);
   box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* R69-B7W (V4-B7U live catch): Keep unlocked BaseCamp loadout chips solid teal even when disabled in preview mode, preserving cursor: not-allowed & dashed locked pills */
+.nc-btn.nc-basecamp-loadout-chip:disabled:not(.nc-basecamp-loadout-chip--locked):not(.nc-basecamp-loadout-chip--selected) {
+  border-style: solid;
+  border-color: var(--nc-ally-teal);
+  background: rgba(24, 42, 58, 0.94);
+  color: var(--nc-text-primary);
+  box-shadow: inset 0 0 0 1px rgba(104, 195, 183, 0.24);
   cursor: not-allowed;
   transform: none;
 }
@@ -11872,6 +12072,11 @@
     gap: 10px;
   }
 
+  /* R69-B7U [R102 P2-6]: Seal sticky embark bar flush against bottom of BaseCamp squad column at 1080p */
+  .nc-basecamp-body > .nc-basecamp-squad-col {
+    padding-bottom: 0;
+  }
+
   .nc-basecamp-squad-slots {
     gap: 8px;
   }
@@ -11951,6 +12156,11 @@
     gap: 3px;
     padding-bottom: 4px;
     scroll-padding-bottom: 52px;
+  }
+
+  /* R69-B7U [R102 P2-6]: Seal sticky embark bar flush against bottom of BaseCamp squad column at 720p */
+  .nc-basecamp-body > .nc-basecamp-squad-col {
+    padding-bottom: 0;
   }
 
   .nc-basecamp-squad-slots {

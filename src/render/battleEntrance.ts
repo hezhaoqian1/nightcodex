@@ -25,6 +25,16 @@ export const BATTLE_ENTRANCE_MS = {
   reducedTotal: 840,
 } as const;
 
+export const BATTLE_ENTRANCE_FAST_NON_BOSS_MS = {
+  totalMs: 420,
+  unlockMs: 280,
+} as const;
+
+export const BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS = {
+  totalMs: 360,
+  unlockMs: 200,
+} as const;
+
 export type BattleEntranceMode = 'normal' | 'boss' | 'reduced';
 export type BattleEntrancePhase = 'idle' | 'alert' | 'wipe' | 'arrive';
 export type BattleEntranceFloor = 1 | 2 | 3 | 4 | 5;
@@ -32,6 +42,7 @@ export type BattleEntranceFloor = 1 | 2 | 3 | 4 | 5;
 export interface BattleEntranceStartOptions {
   readonly isBoss: boolean;
   readonly reducedMotion: boolean;
+  readonly fastNonBoss?: boolean;
   readonly enemyWorldPos: Point2D;
   readonly playerWorldPos: Point2D;
   readonly enemyName?: string;
@@ -223,6 +234,40 @@ const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
     bannerFadeOutStartMs: 400,
     bannerOutMs: 100,
   },
+};
+
+const FAST_NON_BOSS_TIMINGS: ModeTimings = {
+  totalMs: BATTLE_ENTRANCE_FAST_NON_BOSS_MS.totalMs,
+  alertEndMs: 70,
+  wipeEndMs: 200,
+  wipeMidMs: 135,
+  zoomMax: 1.14,
+  slideDistPx: 180,
+  slideDurationMs: 100,
+  staggerMs: 25,
+  unitFadeMs: 75,
+  plateDurationMs: 90,
+  hudFadeMs: BATTLE_ENTRANCE_FAST_NON_BOSS_MS.unlockMs - 200,
+  bannerInMs: 55,
+  bannerFadeOutStartMs: 140,
+  bannerOutMs: 80,
+};
+
+const FAST_REDUCED_NON_BOSS_TIMINGS: ModeTimings = {
+  totalMs: BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.totalMs,
+  alertEndMs: 60,
+  wipeEndMs: BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.unlockMs,
+  wipeMidMs: 130,
+  zoomMax: 1.0,
+  slideDistPx: 0,
+  slideDurationMs: 1,
+  staggerMs: 0,
+  unitFadeMs: 1,
+  plateDurationMs: 1,
+  hudFadeMs: 1,
+  bannerInMs: 40,
+  bannerFadeOutStartMs: 110,
+  bannerOutMs: 50,
 };
 
 const BANNER_BG_TOP = withAlpha(PALETTE.inkDeep, 0.96);
@@ -733,6 +778,7 @@ export class BattleEntranceDirector {
   private active = false;
   private mode: BattleEntranceMode = 'normal';
   private isBoss = false;
+  private fastNonBoss = false;
   private floor: BattleEntranceFloor | null = null;
   private elapsedMs = 0;
   private totalMs = 0;
@@ -810,7 +856,8 @@ export class BattleEntranceDirector {
     this.isBoss = options.isBoss === true;
     this.floor = resolveEntranceFloor(options.floor);
     this.mode = options.reducedMotion ? 'reduced' : this.isBoss ? 'boss' : 'normal';
-    const timings = MODE_TIMINGS[this.mode];
+    this.fastNonBoss = options.fastNonBoss === true && !this.isBoss;
+    const timings = this.getActiveTimings();
 
     this.totalMs = timings.totalMs;
     this.elapsedMs = 0;
@@ -886,6 +933,7 @@ export class BattleEntranceDirector {
     this.active = false;
     this.mode = 'normal';
     this.isBoss = false;
+    this.fastNonBoss = false;
     this.floor = null;
     this.elapsedMs = 0;
     this.totalMs = 0;
@@ -1167,6 +1215,7 @@ export class BattleEntranceDirector {
     const prevActive = this.active;
     const prevMode = this.mode;
     const prevIsBoss = this.isBoss;
+    const prevFastNonBoss = this.fastNonBoss;
     const prevFloor = this.floor;
     const prevElapsedMs = this.elapsedMs;
     const prevTotalMs = this.totalMs;
@@ -1237,6 +1286,7 @@ export class BattleEntranceDirector {
       this.active = prevActive;
       this.mode = prevMode;
       this.isBoss = prevIsBoss;
+      this.fastNonBoss = prevFastNonBoss;
       this.floor = prevFloor;
       this.elapsedMs = prevElapsedMs;
       this.totalMs = prevTotalMs;
@@ -1312,9 +1362,21 @@ export class BattleEntranceDirector {
     }
   }
 
+  private getActiveTimings(): ModeTimings {
+    if (this.fastNonBoss && !this.isBoss) {
+      if (this.mode === 'normal') {
+        return FAST_NON_BOSS_TIMINGS;
+      }
+      if (this.mode === 'reduced') {
+        return FAST_REDUCED_NON_BOSS_TIMINGS;
+      }
+    }
+    return MODE_TIMINGS[this.mode];
+  }
+
   private recomputeSnapshot(): void {
     const snap = this.snapshot;
-    const timings = MODE_TIMINGS[this.mode];
+    const timings = this.getActiveTimings();
 
     snap.mode = this.mode;
     snap.elapsedMs = this.elapsedMs;

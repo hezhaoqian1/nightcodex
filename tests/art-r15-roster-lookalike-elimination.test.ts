@@ -2385,7 +2385,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     expect(alphas[alphas.length - 1]).toBeCloseTo(0.8 * 0.85, 6);
   });
 
-  it('[P1-3] keeps drawSealClan bodyForm === 3 twin scroll endcaps (incl. stroke half-width) strictly inside flanking jade tablets at 28px / 96px / 128px', () => {
+  it('[P1-3 / 83ed20fe P1-2] keeps drawSealClan bodyForm === 3 twin scroll endcaps strictly clear of flanking jade tablets (both half-strokes deducted) across [22, 28, 64, 96, 128] x [full, undiscovered, flash] and >= 1.2px gap for seal_jade@96px/128px', () => {
     const src = fs.readFileSync(creaturesPath, 'utf8');
     const parsedOverrides = parseSpeciesGenomeOverrides(src);
 
@@ -2394,13 +2394,19 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
       return resolveEffectiveOuterTuple(sp.id, parsedOverrides).startsWith('3:');
     });
     const ids = bodyForm3Seals.map((sp) => sp.id);
-    expect(ids).toContain('seal_wax');
+    expect(ids).toContain('seal_jade');
     expect(ids).toContain('seal_inscribe');
-    expect(bodyForm3Seals.length).toBeGreaterThanOrEqual(2);
+    expect(ids).toContain('seal_wax');
+    expect(ids).toContain('seal_ink');
+    expect(ids).toContain('seal_gate');
+    expect(bodyForm3Seals.length).toBeGreaterThanOrEqual(5);
+
+    type SealPass = 'full' | 'undiscovered' | 'flash';
 
     const measureSealScrollVsTablets = (
       spec: CreatureRenderSpec,
       size: number,
+      pass: SealPass,
     ): {
       readonly scrollOuterEdge: number;
       readonly tabletInnerEdge: number;
@@ -2409,11 +2415,13 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     } => {
       let inBodySpace = false;
       let localTx = 0;
+      let localTy = 0;
+      const tfStack: Array<{ inBodySpace: boolean; localTx: number; localTy: number }> = [];
       let fillStyle: unknown = PALETTE.inkDeep;
       let strokeStyle: unknown = PALETTE.inkDeep;
-      let lastFillOnPath: unknown = null;
       let lineWidth = 1;
       let curXs: number[] = [];
+      let curYs: number[] = [];
       let lastX = 0;
       let lastY = 0;
       let scrollOuterEdge = 0;
@@ -2446,56 +2454,71 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
         miterLimit: 10,
         globalAlpha: 1,
         globalCompositeOperation: 'source-over',
-        save: noop,
-        restore: noop,
+        save(): void {
+          tfStack.push({ inBodySpace, localTx, localTy });
+        },
+        restore(): void {
+          const prev = tfStack.pop();
+          if (prev !== undefined) {
+            inBodySpace = prev.inBodySpace;
+            localTx = prev.localTx;
+            localTy = prev.localTy;
+          }
+        },
         setLineDash: noop,
         rotate: noop,
-        translate(tx: number, _ty: number): void {
+        translate(tx: number, ty: number): void {
           if (inBodySpace) {
             localTx += tx;
+            localTy += ty;
           }
         },
         scale(sx: number, sy: number): void {
           if (!inBodySpace && sx > 0 && sy > 0) {
             inBodySpace = true;
             localTx = 0;
+            localTy = 0;
           }
         },
         beginPath(): void {
           curXs = [];
-          lastFillOnPath = null;
+          curYs = [];
         },
         closePath: noop,
         moveTo(x: number, y: number): void {
           lastX = x;
           lastY = y;
           curXs.push(localTx + x);
+          curYs.push(y);
         },
         lineTo(x: number, y: number): void {
           lastX = x;
           lastY = y;
           curXs.push(localTx + x);
+          curYs.push(y);
         },
         quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
           const x0 = lastX;
+          const y0 = lastY;
           for (let step = 1; step <= 10; step += 1) {
             const t = step / 10;
             const mt = 1 - t;
             curXs.push(localTx + mt * mt * x0 + 2 * mt * t * cpx + t * t * x);
+            curYs.push(mt * mt * y0 + 2 * mt * t * cpy + t * t * y);
           }
           lastX = x;
           lastY = y;
-          void cpy;
         },
         bezierCurveTo(
           cp1x: number,
-          _cp1y: number,
+          cp1y: number,
           cp2x: number,
-          _cp2y: number,
+          cp2y: number,
           x: number,
           y: number,
         ): void {
           const x0 = lastX;
+          const y0 = lastY;
           for (let step = 1; step <= 10; step += 1) {
             const t = step / 10;
             const mt = 1 - t;
@@ -2506,43 +2529,58 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
                 3 * mt * t * t * cp2x +
                 t * t * t * x,
             );
+            curYs.push(
+              mt * mt * mt * y0 +
+                3 * mt * mt * t * cp1y +
+                3 * mt * t * t * cp2y +
+                t * t * t * y,
+            );
           }
           lastX = x;
           lastY = y;
         },
-        arc(x: number, _y: number, rad: number): void {
+        arc(x: number, y: number, rad: number): void {
           curXs.push(localTx + x - rad, localTx + x + rad);
+          curYs.push(y - rad, y + rad);
         },
         ellipse: noop,
-        rect(x: number, _y: number, w: number): void {
+        rect(x: number, y: number, w: number, h: number): void {
           curXs.push(localTx + x, localTx + x + w);
+          curYs.push(y, y + h);
         },
-        fill(): void {
-          lastFillOnPath = fillStyle;
-        },
+        fill: noop,
         stroke(): void {
           if (!inBodySpace || curXs.length === 0) return;
+          const matchesPassStroke =
+            pass === 'full'
+              ? strokeStyle === CLAN_COLORS.seal
+              : pass === 'undiscovered'
+                ? strokeStyle === PALETTE.borderStrong
+                : typeof strokeStyle === 'string' && strokeStyle.startsWith('rgba(255, 246, 223,');
+          if (!matchesPassStroke) return;
+
           const minX = Math.min(...curXs);
           const maxX = Math.max(...curXs);
+          const midY = (Math.min(...curYs) + Math.max(...curYs)) * 0.5;
+          // Twin horizontal scroll endcaps sit symmetrically at x=0 and offset sy != 0 (8-vertex chamfered rects)
           if (
-            localTx === 0 &&
+            Math.abs(localTx) < 1e-4 &&
+            Math.abs(localTy) < 1e-4 &&
             curXs.length === 8 &&
             Math.abs(minX + maxX) < 1e-4 &&
-            lastFillOnPath === PALETTE.inkMid &&
-            strokeStyle === CLAN_COLORS.seal
+            Math.abs(midY) > 1e-4
           ) {
             scrollCount += 1;
             const edge = maxX + lineWidth * 0.5;
             if (edge > scrollOuterEdge) scrollOuterEdge = edge;
           } else if (
             Math.abs(localTx) > 1e-4 &&
-            strokeStyle === CLAN_COLORS.seal &&
-            (lastFillOnPath === PALETTE.jadeMid ||
-              (typeof lastFillOnPath === 'object' && lastFillOnPath !== null))
+            curXs.length >= 6 &&
+            Math.abs(midY) < 1e-4
           ) {
             tabletCount += 1;
             for (const bx of curXs) {
-              const inner = Math.abs(bx);
+              const inner = Math.abs(bx) - lineWidth * 0.5;
               if (inner < tabletInnerEdge) tabletInnerEdge = inner;
             }
           }
@@ -2552,30 +2590,50 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
         getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
       } as unknown as CanvasRenderingContext2D;
 
-      drawCreature(ctx, spec, size * 0.5, size * 0.5, size, 0);
+      const renderSpec: CreatureRenderSpec =
+        pass === 'undiscovered'
+          ? { ...spec, undiscovered: true }
+          : pass === 'flash'
+            ? { ...spec, hitFlash: 0.8 }
+            : spec;
+      drawCreature(ctx, renderSpec, size * 0.5, size * 0.5, size, 0);
       return { scrollOuterEdge, tabletInnerEdge, scrollCount, tabletCount };
     };
 
     const collisions: string[] = [];
+    const jadeGaps: string[] = [];
     for (const sp of bodyForm3Seals) {
       const tuple = resolveEffectiveOuterTuple(sp.id, parsedOverrides);
-      for (const size of [28, 96, 128] as const) {
-        const res = measureSealScrollVsTablets(
-          { speciesId: sp.id, clan: sp.clan, element: sp.element },
-          size,
-        );
-        expect(res.scrollCount, `${sp.id}@${size}px scrollCount`).toBe(2);
-        expect(res.tabletCount, `${sp.id}@${size}px tabletCount`).toBe(2);
-        if (!(res.scrollOuterEdge < res.tabletInnerEdge)) {
-          collisions.push(
-            `${sp.id}(tuple=${tuple})@${size}px scrollOuterEdge=${res.scrollOuterEdge.toFixed(3)} >= tabletInnerEdge=${res.tabletInnerEdge.toFixed(3)}`,
+      for (const size of [22, 28, 64, 96, 128] as const) {
+        for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+          const res = measureSealScrollVsTablets(
+            { speciesId: sp.id, clan: sp.clan, element: sp.element },
+            size,
+            pass,
           );
+          expect(res.scrollCount, `${sp.id}@${size}px(${pass}) scrollCount`).toBe(2);
+          expect(res.tabletCount, `${sp.id}@${size}px(${pass}) tabletCount`).toBe(2);
+          const gap = res.tabletInnerEdge - res.scrollOuterEdge;
+          if (!(gap > 0)) {
+            collisions.push(
+              `${sp.id}(tuple=${tuple})@${size}px(${pass}) scrollOuterEdge=${res.scrollOuterEdge.toFixed(3)} >= tabletInnerEdge=${res.tabletInnerEdge.toFixed(3)} (gap=${gap.toFixed(3)})`,
+            );
+          }
+          if (sp.id === 'seal_jade' && (size === 96 || size === 128) && !(gap >= 1.2)) {
+            jadeGaps.push(
+              `${sp.id}@${size}px(${pass}) gap=${gap.toFixed(3)} < 1.200`,
+            );
+          }
         }
       }
     }
     expect(
       collisions,
-      'All bodyForm === 3 seal species scroll endcaps (incl. half stroke) must stay strictly inside flanking jade tablets',
+      'All bodyForm === 3 seal species scroll endcaps must maintain positive stroke-to-stroke clearance from flanking jade tablets across [22, 28, 64, 96, 128] x [full, undiscovered, flash]',
+    ).toEqual([]);
+    expect(
+      jadeGaps,
+      'seal_jade at 96px and 128px must retain >= 1.2px crisp stroke-to-stroke dark gap',
     ).toEqual([]);
   });
 });

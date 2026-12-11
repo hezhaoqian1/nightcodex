@@ -304,12 +304,12 @@ describe('VFX Callout Hotpath Parity, Performance & Exception Safety', () => {
       digests[sc.name] = fastRec.digest();
     }
 
-    // Golden SHA-256 parity digests locked on unmodified main@50222154
+    // Golden SHA-256 parity digests locked on main@50222154 + R69-B7T WCAG AA subtle-minor calloutClarity textPrimary
     expect(digests).toEqual({
       full_no_relic: '34005752bd529f25bdd786e0',
       full_with_relic_hidpi: 'a5c3aa6e2693b193f558c543',
       reduced_motion_relic: 'c318927839cfe8b5d3677ee4',
-      reduced_stimulus_clarity: 'c5648388818859dcc084f5ad',
+      reduced_stimulus_clarity: '8b0878453649e77ff94a516f',
     });
   });
 

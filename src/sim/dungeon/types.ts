@@ -49,6 +49,12 @@ export interface EncounterNode {
   readonly aiState: EncounterAiState;
   readonly aggroRadius: number;
   readonly resolved: boolean;
+  /**
+   * Optional remaining explore-step disengage grace after fleeing this non-boss
+   * encounter (positive integer `1..3`; strictly omitted when `0`/inactive so
+   * non-fled and post-grace states have zero `stateHash` drift).
+   */
+  readonly disengageGraceSteps?: number;
 }
 
 export interface ShrineNode {
