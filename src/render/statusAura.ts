@@ -59,6 +59,46 @@ const HEX_SIN: readonly number[] = [
   -0.8660254037844386,
 ];
 
+// Precomputed invariant RGBA strings (computed once at module load to eliminate hot-path withAlpha lookups).
+const RGBA_INK_52 = withAlpha(PALETTE.inkDeep, 0.52);
+const RGBA_INK_55 = withAlpha(PALETTE.inkDeep, 0.55);
+const RGBA_INK_58 = withAlpha(PALETTE.inkDeep, 0.58);
+const RGBA_INK_62 = withAlpha(PALETTE.inkDeep, 0.62);
+const RGBA_INK_68 = withAlpha(PALETTE.inkDeep, 0.68);
+const RGBA_INK_74 = withAlpha(PALETTE.inkDeep, 0.74);
+const RGBA_INK_76 = withAlpha(PALETTE.inkDeep, 0.76);
+const RGBA_INK_78 = withAlpha(PALETTE.inkDeep, 0.78);
+const RGBA_INK_80 = withAlpha(PALETTE.inkDeep, 0.8);
+const RGBA_INK_85 = withAlpha(PALETTE.inkDeep, 0.85);
+const RGBA_INK_88 = withAlpha(PALETTE.inkDeep, 0.88);
+const RGBA_INK_92 = withAlpha(PALETTE.inkDeep, 0.92);
+const RGBA_INK_94 = withAlpha(PALETTE.inkDeep, 0.94);
+const RGBA_INK_95 = withAlpha(PALETTE.inkDeep, 0.95);
+const RGBA_CORRODE_78 = withAlpha(PALETTE.clanCorrode, 0.78);
+const RGBA_JADE_56 = withAlpha(PALETTE.jadeBright, 0.56);
+const RGBA_JADE_80 = withAlpha(PALETTE.jadeBright, 0.8);
+const RGBA_JADE_95 = withAlpha(PALETTE.jadeBright, 0.95);
+const RGBA_FIRE_52 = withAlpha(PALETTE.elFire, 0.52);
+const RGBA_FIRE_92 = withAlpha(PALETTE.elFire, 0.92);
+const RGBA_AMBER_BRIGHT_55 = withAlpha(PALETTE.amberBright, 0.55);
+const RGBA_AMBER_BRIGHT_80 = withAlpha(PALETTE.amberBright, 0.8);
+const RGBA_AMBER_BRIGHT_95 = withAlpha(PALETTE.amberBright, 0.95);
+const RGBA_AMBER_PRIMARY_82 = withAlpha(PALETTE.amberPrimary, 0.82);
+const RGBA_CLAN_SEAL_80 = withAlpha(PALETTE.clanSeal, 0.8);
+const RGBA_CORAL_72 = withAlpha(PALETTE.dangerCoral, 0.72);
+const RGBA_CORAL_78 = withAlpha(PALETTE.dangerCoral, 0.78);
+const RGBA_CORAL_90 = withAlpha(PALETTE.dangerCoral, 0.9);
+const RGBA_CORAL_92 = withAlpha(PALETTE.dangerCoral, 0.92);
+const RGBA_CORAL_96 = withAlpha(PALETTE.dangerCoral, 0.96);
+const RGBA_WEAKNESS_82 = withAlpha(PALETTE.weaknessViolet, 0.82);
+const RGBA_ECHO_RING_NORMAL: readonly [string, string, string] = [withAlpha(PALETTE.clanEcho, 0.84), withAlpha(PALETTE.jadeBright, 0.68), withAlpha(PALETTE.clanEcho, 0.52)];
+const RGBA_ECHO_RING_CALM_DENSE: readonly [string, string, string] = [withAlpha(PALETTE.clanEcho, 0.76), withAlpha(PALETTE.jadeBright, 0.6), withAlpha(PALETTE.clanEcho, 0.44)];
+const WEAKNESS_LEVELS = [0.2, 0.4, 0.6, 0.8, 1] as const;
+const RGBA_WEAKNESS_ARC_NORMAL = WEAKNESS_LEVELS.map((k) => withAlpha(PALETTE.weaknessViolet, 0.78 + k * 0.2));
+const RGBA_WEAKNESS_ARC_CALM_DENSE = WEAKNESS_LEVELS.map((k) => withAlpha(PALETTE.weaknessViolet, 0.68 + k * 0.12));
+const RGBA_WEAKNESS_INNER_ARC = WEAKNESS_LEVELS.map((k) => withAlpha(PALETTE.weaknessViolet, 0.56 + k * 0.22));
+const RGBA_WEAKNESS_CHEVRON_NORMAL = WEAKNESS_LEVELS.map((k) => withAlpha(PALETTE.weaknessViolet, 0.92 + k * 0.08));
+
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) {
     return v > hi ? hi : lo;
@@ -332,7 +372,7 @@ function drawCorrodePlinthArc(
 ): void {
   const ryScale = isFront ? 1 : 0.72;
   ctx.lineCap = 'round';
-  ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.78);
+  ctx.strokeStyle = RGBA_CORRODE_78;
   ctx.lineWidth = Math.max(0.7, (isFront ? 2.2 : 1.5) * sizeFactor);
   safeSetLineDash(ctx, DASH_CORRODE_RING);
   traceEllipseArc(ctx, plinthX, plinthY, size * 0.52, size * 0.18 * ryScale, 0.22, Math.PI * 1.18);
@@ -356,7 +396,7 @@ function drawSealSlowShackle(
   const ry = size * (isFront ? 0.21 : 0.15);
 
   // Dark ink backing for crisp contrast over any stage floor
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.55);
+  ctx.strokeStyle = RGBA_INK_55;
   ctx.lineWidth = Math.max(1.2, (isFront ? 3.4 : 2.4) * sizeFactor);
   traceEllipseArc(ctx, plinthX, plinthY, rx, ry, 0, TWO_PI);
   ctx.stroke();
@@ -394,19 +434,18 @@ function drawEchoAura(
     return;
   }
   const calmDense = calmMotion && dense;
+  const echoRingStyles = calmDense ? RGBA_ECHO_RING_CALM_DENSE : RGBA_ECHO_RING_NORMAL;
   const pulse = calmMotion ? 0 : Math.sin(animTime * 3.4) * (2.6 * sizeFactor);
   ctx.lineCap = 'round';
 
   for (let i = 0; i < rings; i += 1) {
     const ringR = safeRadius(r * (0.96 + i * 0.14) + pulse);
     const arcSpan = Math.PI * (0.25 - i * 0.025);
-    const alpha = clamp((calmDense ? 0.76 : 0.84) - i * 0.16, 0.28, 0.92);
-    const color = i === 1 ? PALETTE.jadeBright : PALETTE.clanEcho;
     const lw = Math.max(0.7, (isFront ? 2.1 - i * 0.25 : 1.5 - i * 0.18) * sizeFactor);
 
     // Subtle dark ink halo on primary arc for instant legibility
     if (i === 0) {
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.52);
+      ctx.strokeStyle = RGBA_INK_52;
       ctx.lineWidth = lw + Math.max(0.8, 1.4 * sizeFactor);
       ctx.beginPath();
       ctx.arc(cx, cy, ringR, -arcSpan, arcSpan);
@@ -416,7 +455,7 @@ function drawEchoAura(
       ctx.stroke();
     }
 
-    ctx.strokeStyle = withAlpha(color, alpha);
+    ctx.strokeStyle = echoRingStyles[i] ?? echoRingStyles[2];
     ctx.lineWidth = lw;
     // Right flanking resonance arc
     ctx.beginPath();
@@ -431,7 +470,7 @@ function drawEchoAura(
     if (i === 0 && !dense) {
       const innerR = safeRadius(ringR - (isFront ? 2.8 : 2.0) * sizeFactor);
       const innerSpan = arcSpan * 0.78;
-      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.56);
+      ctx.strokeStyle = RGBA_JADE_56;
       ctx.lineWidth = Math.max(0.6, (isFront ? 1.1 : 0.85) * sizeFactor);
       ctx.beginPath();
       ctx.arc(cx, cy, innerR, -innerSpan, innerSpan);
@@ -452,8 +491,8 @@ function drawEchoAura(
     const nodeR = safeRadius((isFront ? 3.6 : 2.6) * sizeFactor * nodePulse);
 
     ctx.lineJoin = 'miter';
-    ctx.fillStyle = withAlpha(PALETTE.jadeBright, calmDense ? 0.8 : 0.95);
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.76 : 0.88);
+    ctx.fillStyle = calmDense ? RGBA_JADE_80 : RGBA_JADE_95;
+    ctx.strokeStyle = calmDense ? RGBA_INK_76 : RGBA_INK_88;
     ctx.lineWidth = Math.max(0.6, (isFront ? 1.2 : 0.95) * sizeFactor);
 
     if (dense) {
@@ -611,7 +650,7 @@ function drawShieldBarrier(
   // 6. Six bright corner crystal nodes along hexagon vertices
   const nodeR = Math.max(1.2, (isFront ? 2.8 : 2.0) * sizeFactor * (0.85 + strength * 0.3));
   ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.8 + shimmer * 0.18);
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.78);
+  ctx.strokeStyle = RGBA_INK_78;
   ctx.lineWidth = Math.max(0.55, (isFront ? 1.0 : 0.8) * sizeFactor);
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + (HEX_COS[i] ?? 0) * hexR;
@@ -669,7 +708,7 @@ function drawCorrodeMiasmaAndDrops(
     const rightEnd = Math.PI * 0.36 - sway;
 
     safeSetLineDash(ctx, DASH_CORRODE_RING);
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.58);
+    ctx.strokeStyle = RGBA_INK_58;
     ctx.lineWidth = inkMiasmaW;
     ctx.beginPath();
     ctx.arc(cx, arcCenterY, arcR, leftStart, leftEnd);
@@ -678,7 +717,7 @@ function drawCorrodeMiasmaAndDrops(
     ctx.arc(cx, arcCenterY, arcR, rightStart, rightEnd);
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.78);
+    ctx.strokeStyle = RGBA_CORRODE_78;
     ctx.lineWidth = mainMiasmaW;
     ctx.beginPath();
     ctx.arc(cx, arcCenterY, arcR, leftStart, leftEnd);
@@ -700,7 +739,7 @@ function drawCorrodeMiasmaAndDrops(
     const rightEndB = Math.PI * 0.38 - sway;
 
     // Dark ink backing for readability over any creature silhouette
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.58);
+    ctx.strokeStyle = RGBA_INK_58;
     ctx.lineWidth = inkMiasmaW;
     ctx.beginPath();
     ctx.arc(cx, arcCenterY, arcR, leftStartA, leftEndA);
@@ -716,7 +755,7 @@ function drawCorrodeMiasmaAndDrops(
     ctx.stroke();
 
     // Main verdigris miasma stroke
-    ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.78);
+    ctx.strokeStyle = RGBA_CORRODE_78;
     ctx.lineWidth = mainMiasmaW;
     ctx.beginPath();
     ctx.arc(cx, arcCenterY, arcR, leftStartA, leftEndA);
@@ -813,9 +852,9 @@ function drawFlameTongue(
   safeQuadTo(ctx, ax + fw * 1.18 + sway * 0.45, ay - fh * 0.36, ax + fw * 0.75, ay);
   safeQuadTo(ctx, ax, ay + fw * 0.42, ax - fw * 0.75, ay);
   ctx.closePath();
-  ctx.fillStyle = withAlpha(PALETTE.elFire, calmMotion ? 0.52 : 0.92);
+  ctx.fillStyle = calmMotion ? RGBA_FIRE_52 : RGBA_FIRE_92;
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmMotion ? 0.62 : 0.92);
+  ctx.strokeStyle = calmMotion ? RGBA_INK_62 : RGBA_INK_92;
   ctx.lineWidth = outlineWidth;
   ctx.stroke();
 
@@ -831,7 +870,7 @@ function drawFlameTongue(
   );
   safeQuadTo(ctx, ax + fw * 0.54 + sway * 0.28, ay - fh * 0.28, ax + fw * 0.38, ay - fh * 0.04);
   ctx.closePath();
-  ctx.fillStyle = withAlpha(PALETTE.amberBright, calmMotion ? 0.55 : 0.95);
+  ctx.fillStyle = calmMotion ? RGBA_AMBER_BRIGHT_55 : RGBA_AMBER_BRIGHT_95;
   ctx.fill();
 }
 
@@ -945,8 +984,8 @@ function drawSealTablets(
   const arcDipRy = size * (isFront ? 0.1 : 0.072);
   const baseY = plinthY - (isFront ? 4.5 : 3.2) * sizeFactor;
   const fillColor = sealSlow > 0 ? PALETTE.amberBright : PALETTE.clanSeal;
-  const tabletFillStyle = calmDense ? withAlpha(fillColor, 0.8) : fillColor;
-  const tabletInkStyle = calmDense ? withAlpha(PALETTE.inkDeep, 0.8) : PALETTE.inkDeep;
+  const tabletFillStyle = calmDense ? (sealSlow > 0 ? RGBA_AMBER_BRIGHT_80 : RGBA_CLAN_SEAL_80) : fillColor;
+  const tabletInkStyle = calmDense ? RGBA_INK_80 : PALETTE.inkDeep;
   const frameW = Math.max(0.75, (isFront ? 1.5 : 1.15) * sizeFactor);
   const glyphW = Math.max(0.6, (isFront ? 1.25 : 0.95) * sizeFactor);
 
@@ -1010,7 +1049,7 @@ function drawChargeLockSeal(
   ctx.lineJoin = 'miter';
 
   // Crossed horizontal restraint bar segments (softened in dense 3+ stacks to keep silhouette clear)
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, dense ? 0.68 : 0.92);
+  ctx.strokeStyle = dense ? RGBA_INK_68 : RGBA_INK_92;
   ctx.lineWidth = inkBarW;
   ctx.beginPath();
   ctx.moveTo(cx - halfSpan, barY - crossDy);
@@ -1019,7 +1058,7 @@ function drawChargeLockSeal(
   ctx.lineTo(cx + halfSpan, barY - crossDy);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, dense ? 0.72 : 0.9);
+  ctx.strokeStyle = dense ? RGBA_CORAL_72 : RGBA_CORAL_90;
   ctx.lineWidth = coralBarW;
   ctx.beginPath();
   ctx.moveTo(cx - halfSpan, barY - crossDy);
@@ -1065,13 +1104,13 @@ function drawChargeLockSeal(
     ctx.lineTo(cx + midHalf, barY + midHalf);
     ctx.lineTo(cx - midHalf, barY + midHalf);
     ctx.closePath();
-    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.74);
+    ctx.fillStyle = RGBA_INK_74;
     ctx.fill();
-    ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.78);
+    ctx.strokeStyle = RGBA_CORAL_78;
     ctx.lineWidth = claspStrokeW;
     ctx.stroke();
 
-    ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.82);
+    ctx.fillStyle = RGBA_AMBER_PRIMARY_82;
     for (let side = -1; side <= 1; side += 2) {
       ctx.beginPath();
       ctx.arc(cx + side * halfSpan, barY, rivetR, 0, TWO_PI);
@@ -1091,7 +1130,7 @@ function drawChargeLockSeal(
     ctx.lineTo(lx + claspHalfW, barY + claspHalfH);
     ctx.lineTo(lx - claspHalfW, barY + claspHalfH);
     ctx.closePath();
-    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.94);
+    ctx.fillStyle = RGBA_INK_94;
     ctx.fill();
     ctx.strokeStyle = PALETTE.dangerCoral;
     ctx.lineWidth = claspStrokeW;
@@ -1114,7 +1153,7 @@ function drawChargeLockSeal(
   ctx.lineTo(cx + midHalf, barY + midHalf);
   ctx.lineTo(cx - midHalf, barY + midHalf);
   ctx.closePath();
-  ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.95);
+  ctx.fillStyle = RGBA_INK_95;
   ctx.fill();
   ctx.strokeStyle = PALETTE.dangerCoral;
   ctx.lineWidth = claspStrokeW;
@@ -1172,11 +1211,11 @@ function drawVulnerableBreachMarks(
     ctx.lineTo(tipX - dir * wx * 0.36, centerY + wy * 0.3);
     ctx.lineTo(tipX - dir * wx, centerY + wy);
 
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.78 : 0.92);
+    ctx.strokeStyle = calmDense ? RGBA_INK_78 : RGBA_INK_92;
     ctx.lineWidth = backW;
     ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.96);
+    ctx.strokeStyle = RGBA_CORAL_96;
     ctx.lineWidth = coralW;
     ctx.stroke();
 
@@ -1190,11 +1229,11 @@ function drawVulnerableBreachMarks(
       ctx.lineTo(outerTipX, centerY);
       ctx.lineTo(outerTipX - dir * owx, centerY + owy);
 
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.85);
+      ctx.strokeStyle = RGBA_INK_85;
       ctx.lineWidth = echoBackW;
       ctx.stroke();
 
-      ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, vulnerableStacks >= 2 ? 0.92 : 0.72);
+      ctx.strokeStyle = vulnerableStacks >= 2 ? RGBA_CORAL_92 : RGBA_CORAL_72;
       ctx.lineWidth = echoCoralW;
       ctx.stroke();
     }
@@ -1243,7 +1282,7 @@ function drawWeaknessCrown(
   const rightEnd = Math.PI * 1.92;
 
   // High-contrast dark inkDeep halo backing
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.74 : 0.88);
+  ctx.strokeStyle = calmDense ? RGBA_INK_74 : RGBA_INK_88;
   ctx.lineWidth = haloW;
   traceEllipseArc(ctx, cx, arcCenterY, crownRx, crownRy, leftStart, leftEnd);
   ctx.stroke();
@@ -1251,10 +1290,7 @@ function drawWeaknessCrown(
   ctx.stroke();
 
   // Primary amethyst crown arcs
-  ctx.strokeStyle = withAlpha(
-    PALETTE.weaknessViolet,
-    calmDense ? 0.68 + intensity * 0.12 : 0.78 + intensity * 0.2,
-  );
+  ctx.strokeStyle = (calmDense ? RGBA_WEAKNESS_ARC_CALM_DENSE : RGBA_WEAKNESS_ARC_NORMAL)[stacks - 1] ?? PALETTE.weaknessViolet;
   ctx.lineWidth = mainW;
   traceEllipseArc(ctx, cx, arcCenterY, crownRx, crownRy, leftStart, leftEnd);
   ctx.stroke();
@@ -1263,7 +1299,7 @@ function drawWeaknessCrown(
 
   // At >= 3 stacks, reinforce fracture severity with an inner dashed amethyst arc (trimmed in dense 3+ stacks)
   if (stacks >= 3 && !dense) {
-    ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, 0.56 + intensity * 0.22);
+    ctx.strokeStyle = RGBA_WEAKNESS_INNER_ARC[stacks - 1] ?? PALETTE.weaknessViolet;
     ctx.lineWidth = Math.max(0.7, (isFront ? 1.35 : 1.0) * sizeFactor);
     safeSetLineDash(ctx, DASH_WEAKNESS_CROWN);
     traceEllipseArc(
@@ -1287,8 +1323,8 @@ function drawWeaknessCrown(
   const chevCount = dense ? Math.min(3, stacks) : stacks;
   const spanHalf = 0.26 + chevCount * 0.1;
 
-  ctx.fillStyle = withAlpha(PALETTE.weaknessViolet, calmDense ? 0.82 : 0.92 + intensity * 0.08);
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.78 : 0.95);
+  ctx.fillStyle = calmDense ? RGBA_WEAKNESS_82 : (RGBA_WEAKNESS_CHEVRON_NORMAL[stacks - 1] ?? PALETTE.weaknessViolet);
+  ctx.strokeStyle = calmDense ? RGBA_INK_78 : RGBA_INK_95;
   ctx.lineWidth = chevStrokeW;
 
   if (dense) {
