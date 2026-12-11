@@ -76,6 +76,7 @@ import {
   type BattleEntranceSnapshot,
 } from '../render/battleEntrance';
 import {
+  disposeBattleStageAtmosphereCaches,
   drawFloorBattleDaisAtmosphere,
   type BattleStageAtmosphereParams,
 } from '../render/battleStageAtmosphere';
@@ -8197,6 +8198,7 @@ export class ExploreScene extends Phaser.Scene {
       const restoredCtx = this.stageCtx;
       safeRun(() => releaseCreatureContextCache(restoredCtx));
       safeRun(() => releaseTileContextCaches(restoredCtx));
+      safeRun(() => disposeBattleStageAtmosphereCaches(restoredCtx));
     }
     safeRun(() => releaseTileFloorCache());
     safeRun(() => disposeCreatureCaches());
@@ -24757,9 +24759,19 @@ export class ExploreScene extends Phaser.Scene {
       warmCtx = null;
     }
     if (warmCtx != null) {
-      this.releaseCachedTextMetricsForCtx(warmCtx);
-      releaseCreatureContextCache(warmCtx);
-      disposeBattleEntranceCaches(warmCtx);
+      const ctxToRelease = warmCtx;
+      const safeRun = (fn: () => void): void => {
+        try {
+          fn();
+        } catch {
+          // Best-effort warmup context cache release; never block remaining disposers or canvas zeroing.
+        }
+      };
+      safeRun(() => this.releaseCachedTextMetricsForCtx(ctxToRelease));
+      safeRun(() => releaseCreatureContextCache(ctxToRelease));
+      safeRun(() => releaseTileContextCaches(ctxToRelease));
+      safeRun(() => disposeBattleEntranceCaches(ctxToRelease));
+      safeRun(() => disposeBattleStageAtmosphereCaches(ctxToRelease));
     }
     zeroCanvasSafe(canvas);
   }
@@ -26416,6 +26428,7 @@ export class ExploreScene extends Phaser.Scene {
         safeRun(() => disposeCreatureCaches());
         safeRun(() => disposeEmblemCaches());
         safeRun(() => disposeBattleEntranceCaches());
+        safeRun(() => disposeBattleStageAtmosphereCaches());
         safeRun(() => this.haloTextAtlas?.dispose());
         safeRun(() => {
           if (this.vfx != null) {
@@ -26690,6 +26703,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => disposeCreatureCaches());
     safeRun(() => disposeEmblemCaches());
     safeRun(() => disposeBattleEntranceCaches());
+    safeRun(() => disposeBattleStageAtmosphereCaches());
     safeRun(() => this.haloTextAtlas?.dispose());
     safeRun(() => {
       if (this.vfx != null) {
