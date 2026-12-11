@@ -282,6 +282,7 @@ const CLAN_TACTICAL_ROLE_SHORT: Readonly<Record<ClanId, string>> = {
 
 interface SpeciesPreviewMeta {
   readonly clan: ClanId;
+  readonly element: ElementId;
   readonly maxHp: number;
   readonly atk: number;
   readonly def: number;
@@ -293,6 +294,7 @@ const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
     sp.id,
     {
       clan: sp.clan,
+      element: sp.element,
       maxHp: sp.baseStats.maxHp,
       atk: sp.baseStats.atk,
       def: sp.baseStats.def,
@@ -300,6 +302,114 @@ const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
     },
   ]),
 );
+
+const CLAN_DIFF_SHORT_NAMES: Readonly<Record<ClanId, string>> = {
+  corrode: '蚀渊',
+  seal: '刻印',
+  echo: '幽鸣',
+  ember: '残薪',
+};
+
+type PactReplaceDiffTone = 'positive' | 'tradeoff' | 'warn' | 'neutral';
+
+interface PactReplaceDiffChip {
+  readonly tone: PactReplaceDiffTone;
+  readonly label: string;
+  readonly title: string;
+}
+
+function buildReplacementTacticalDiffChips(
+  unitEl: ElementId | null,
+  unitClan: ClanId | null,
+  targetEl: ElementId | null,
+  targetClan: ClanId | null,
+  beforeElCounts: ReadonlyMap<ElementId, number>,
+  beforeClanCounts: ReadonlyMap<ClanId, number>,
+): readonly PactReplaceDiffChip[] {
+  const chips: PactReplaceDiffChip[] = [];
+
+  if (targetEl !== null && unitEl !== null) {
+    const unitElLabel = ELEMENT_LABELS[unitEl];
+    const targetElLabel = ELEMENT_LABELS[targetEl];
+    if (unitEl === targetEl) {
+      chips.push({
+        tone: 'neutral',
+        label: `◇ 保持${unitElLabel}行`,
+        title: `目标同为${unitElLabel}行，替换后五行覆盖不变`,
+      });
+    } else {
+      const addsNewElement = (beforeElCounts.get(targetEl) ?? 0) === 0;
+      const losesUniqueElement = (beforeElCounts.get(unitEl) ?? 0) === 1;
+      if (addsNewElement) {
+        chips.push({
+          tone: 'positive',
+          label: `▲ 补${targetElLabel}行`,
+          title: `替换后新增${targetElLabel}行覆盖，扩展五行克制与破招手段`,
+        });
+      }
+      if (losesUniqueElement) {
+        chips.push({
+          tone: 'warn',
+          label: `▼ 失唯一${unitElLabel}行`,
+          title: `该席位是队内唯一${unitElLabel}行，替换后将失去${unitElLabel}行克制与破招覆盖`,
+        });
+      }
+      if (!addsNewElement && !losesUniqueElement) {
+        chips.push({
+          tone: 'neutral',
+          label: `◇ 换${targetElLabel}行（不失覆盖）`,
+          title: `队内已有其他${unitElLabel}行成员，换入${targetElLabel}行不会丢失五行覆盖`,
+        });
+      }
+    }
+  }
+
+  if (targetClan !== null && unitClan !== null) {
+    const targetShort = CLAN_DIFF_SHORT_NAMES[targetClan];
+    const targetFull = CLAN_LABELS[targetClan].name;
+    const unitShort = CLAN_DIFF_SHORT_NAMES[unitClan];
+    const unitFull = CLAN_LABELS[unitClan].name;
+    const beforeTarget = beforeClanCounts.get(targetClan) ?? 0;
+    const beforeSlot = beforeClanCounts.get(unitClan) ?? 0;
+
+    if (unitClan === targetClan) {
+      if (beforeSlot >= 2) {
+        chips.push({
+          tone: 'neutral',
+          label: `◇ 保${targetShort}×${beforeSlot}`,
+          title: `替换后队内仍保持 ${beforeSlot} 只${targetFull}，同族配对不变`,
+        });
+      }
+    } else {
+      const afterTarget = beforeTarget + 1;
+      const afterSlot = beforeSlot - 1;
+      if (afterTarget >= 2) {
+        chips.push({
+          tone: 'positive',
+          label: `▲ 凑${targetShort}×${afterTarget}`,
+          title: `替换后队内${targetFull}达 ${afterTarget} 只，便于打同族连携并提升后续同族结契率`,
+        });
+      }
+      if (beforeSlot >= 2) {
+        if (afterSlot < 2) {
+          chips.push({
+            tone: 'warn',
+            label: `▼ 断${unitShort}×${beforeSlot}`,
+            title: `替换后队内${unitFull}将由 ${beforeSlot} 只降至 1 只，失去同族配对连携`,
+          });
+        } else {
+          chips.push({
+            tone: 'tradeoff',
+            label: `◆ 降${unitShort}×${beforeSlot}→${afterSlot}`,
+            title: `替换后队内${unitFull}由 ${beforeSlot} 只降至 ${afterSlot} 只`,
+          });
+        }
+      }
+    }
+  }
+
+  return chips;
+}
 
 const CODEX_ONLY_DEFAULT_LABEL = '[0] 仅结契入谱（保留当前三兽）';
 const CODEX_ONLY_RECOMMENDED_LABEL = '◆ 推荐仅入谱 · [0] 仅结契入谱（保留当前三兽）';
@@ -822,13 +932,14 @@ export function mountPactReplaceModal(
       normalizedTargetSpeciesId.length > 0
         ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
         : undefined;
-    const resolvedClan = safeTargetClan ?? speciesPreview?.clan;
+    const resolvedClan: ClanId | null = safeTargetClan ?? speciesPreview?.clan ?? null;
+    const resolvedElement: ElementId | null = safeTargetElement ?? speciesPreview?.element ?? null;
     const customRole =
       typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
     const roleShort =
       customRole.length > 0
         ? customRole
-        : resolvedClan !== undefined &&
+        : resolvedClan !== null &&
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
@@ -929,6 +1040,21 @@ export function mountPactReplaceModal(
     }
     renderedSlotCanvases = [];
     slotsGrid.replaceChildren();
+
+    const beforeElCounts = new Map<ElementId, number>();
+    const beforeClanCounts = new Map<ClanId, number>();
+    for (let i = 0; i < safeSlots.length; i += 1) {
+      const s = safeSlots[i];
+      if (!isRenderableSlot(s)) continue;
+      const el = resolveSafeElement(s.unit.element);
+      if (el !== null) {
+        beforeElCounts.set(el, (beforeElCounts.get(el) ?? 0) + 1);
+      }
+      const cl = resolveSafeClan(s.unit.clan);
+      if (cl !== null) {
+        beforeClanCounts.set(cl, (beforeClanCounts.get(cl) ?? 0) + 1);
+      }
+    }
 
     for (let displayIdx = 0; displayIdx < safeSlots.length; displayIdx += 1) {
       const slot = safeSlots[displayIdx];
@@ -1119,11 +1245,41 @@ export function mountPactReplaceModal(
         btn.appendChild(summaryEl);
       }
 
+      const diffChips: readonly PactReplaceDiffChip[] = !isLivingActive
+        ? buildReplacementTacticalDiffChips(
+            safeUnitElement,
+            safeUnitClan,
+            resolvedElement,
+            resolvedClan,
+            beforeElCounts,
+            beforeClanCounts,
+          )
+        : [];
+      if (diffChips.length > 0) {
+        const diffRow = createEl('div', 'nc-pact-replace-diff');
+        diffRow.dataset.section = 'tactical-diff';
+        for (let i = 0; i < diffChips.length; i += 1) {
+          const chip = diffChips[i]!;
+          const chipEl = createEl(
+            'span',
+            `nc-pact-replace-diff-chip nc-pact-replace-diff-chip--${chip.tone}`,
+            chip.label,
+          );
+          chipEl.title = chip.title;
+          diffRow.appendChild(chipEl);
+        }
+        btn.appendChild(diffRow);
+      }
+
+      const diffAriaSuffix =
+        diffChips.length > 0
+          ? `，阵容变化：${diffChips.map((chip) => chip.label).join('、')}`
+          : '';
       btn.setAttribute(
         'aria-label',
         isLivingActive
           ? `席位 ${displaySlotNumber} ${unit.name}，当前主战不可替换`
-          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}`,
+          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}${diffAriaSuffix}`,
       );
 
       renderedSlotButtons.push({
