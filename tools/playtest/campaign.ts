@@ -47,6 +47,7 @@ import {
   captureTaggedScreenshot,
   configureMotionPreset,
   playRunOnPage,
+  settlePreGameplayReady,
   validateBattleEntries,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
@@ -990,7 +991,7 @@ export async function runBaseCampCampaign(
     await page.navigate(bootUrl);
     await waitForAppReady(page);
     const motion1 = await configureMotionPreset(page, options.preset);
-    await sleep(60);
+    await settlePreGameplayReady(page);
     const anchoredRun1 = await markGameplayReadyAndAnchor(page);
     if (!anchoredRun1) {
       failureReasons.push(`[${label}-run1] markGameplayReadyAndAnchor timed out before Run 1 start`);
@@ -1726,19 +1727,10 @@ export async function runBaseCampCampaign(
           domSyncedAfterReload = syncRes.errors.length === 0;
           reloadErrors.push(...syncRes.errors);
 
-          // Anchor gameplay perf recording BEFORE live post-F5 manual save interaction so
-          // ExploreScene.manualSave() serialization + localStorage write + HUD redraw are budgeted
-          // under gameplay (never leaked into unbudgeted `boot`).
-          const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
-          exactReloadPausedMs = Math.max(0, Date.now() - reloadWallStart);
-          if (!anchoredPostF5) {
-            reloadErrors.push(
-              `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 manual save`,
-            );
-          }
-
-          // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
-          // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
+          // Run harness-only post-F5 manual save rewrite check BEFORE arming postReload gameplay perf
+          // recording (`settlePreGameplayReady` -> `markGameplayReadyAndAnchor`) so `.nc-save-pill`
+          // `scrollIntoView`/`getBoundingClientRect` FSL and 20ms `localStorage` polling never pollute
+          // Run 2 `postReload` gameplay telemetry or inflate `gameplayWallDurationMs` (R24 Audit #4).
           await sleep(10);
           const clickedSavePill = await clickSavePillAndBlur(page);
           const postReloadSave = clickedSavePill
@@ -1765,6 +1757,17 @@ export async function runBaseCampCampaign(
             preRunUnboundStarterIds = postReloadCheck.preRunUnboundStarterIds;
           }
           reloadErrors.push(...postReloadCheck.errors);
+
+          // Run symmetrical pre-gameplay settle (matching Run 1 & standard boot) and anchor post-F5
+          // gameplay perf recording once harness verification is complete.
+          await settlePreGameplayReady(page);
+          const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
+          exactReloadPausedMs = Math.max(0, Date.now() - reloadWallStart);
+          if (!anchoredPostF5) {
+            reloadErrors.push(
+              `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 resume`,
+            );
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           reloadErrors.push(`[${label}-run2/midRunF5/${trigger}] Reload readiness failed: ${msg}`);

@@ -9027,7 +9027,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       ).toBe(2);
     });
 
-    it('[R21-AuditFix #5a] decideExploreAction modal priority matches src/sim/index.ts drainable precedence (BattleReward -> ShrineOffer -> Altar -> EliteTrial -> Vault -> Sanctuary) with zero action_ignored', () => {
+    it('[R21-AuditFix #5a] decideExploreAction matches src/sim/index.ts drainable pairs (BattleReward/ShrineOffer + Vault/Sanctuary & single modals with zero action_ignored) and locks sim mutual-deadlock awareness for Altar/EliteTrial', () => {
       const validRelicIds = CONTENT_PACK.relics.slice(0, 5).map((r) => r.id);
       expect(validRelicIds).toHaveLength(5);
 
@@ -9077,7 +9077,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       };
 
       // (a) BattleReward (2 relics) + ShrineOffer (3 relics):
-      // src/sim/index.ts:7228-7280 consumes pendingBattleReward BEFORE pendingShrineOffer!
+      // src/sim/index.ts:7356-7470 consumes pendingBattleReward BEFORE pendingShrineOffer!
       // Before R21-AuditFix, strategy.ts checked ShrineOffer first and could pick optionIndex=2 -> invalid_reward_option!
       const battleRewardAndShrine: RunState = {
         ...baseWithNodes,
@@ -9168,13 +9168,18 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         expect(after.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
       }
 
-      // (e) ExploreScene.onKeyDown priority tie-break between non-reward modals: Altar > EliteTrial > Vault > Sanctuary
-      expect(
-        decideExploreAction(
-          { ...baseWithNodes, pendingAltarId: altarNode.id, pendingEliteTrialId: trialNode.id },
-          { stepsOnFloor: 5, battlesOnFloor: 0 },
-        ).simInput.type,
-      ).toBe('choose_altar');
+      // (e) ExploreScene.handleKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
+      // plus explicit verification of the current `src/sim/index.ts:7360-7365` mutual-deadlock pairs
+      // (filed in `[QA-Scene-ExploreModalKeyOrder]`): neither `choose_reward` nor `choose_altar`/
+      // `choose_elite_trial` can drain when paired until sim fixes the mutual guard.
+      const altarAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingAltarId: altarNode.id,
+        pendingEliteTrialId: trialNode.id,
+      };
+      expect(decideExploreAction(altarAndTrial, { stepsOnFloor: 5, battlesOnFloor: 0 }).simInput.type).toBe(
+        'choose_altar',
+      );
       expect(
         decideExploreAction(
           { ...baseWithNodes, pendingEliteTrialId: trialNode.id, pendingVaultId: vaultNode.id },
@@ -9187,6 +9192,27 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           { stepsOnFloor: 5, battlesOnFloor: 0 },
         ).simInput.type,
       ).toBe('choose_vault');
+
+      // Document & lock the real `src/sim/index.ts:7360-7365` mutual deadlock between ShrineOffer and Altar
+      // (both `choose_reward` and `choose_altar` emit `action_ignored` today).
+      const shrineAndAltar: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_deadlock',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingAltarId: altarNode.id,
+      };
+      expect(
+        stepShadow(shrineAndAltar, { type: 'choose_reward', optionIndex: 0 }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'altar_choice_pending',
+        ),
+      ).toBe(true);
+      expect(
+        stepShadow(shrineAndAltar, { type: 'choose_altar', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
+        ),
+      ).toBe(true);
     });
   });
 });

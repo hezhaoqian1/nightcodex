@@ -9,7 +9,7 @@
  *   `selectedTargetIndex` (`0` / `1` / `2`), blank/empty `uid: ''` object-reference
  *   identity (`isSameEnemy`), non-first `bossState.bossUid`, AND real `.nc-binding-bar`
  *   DOM parsing via `PASSIVE_PROBE_SCRIPT.readDom()` (both standard `▼ 契修 -13%` and
- *   compact `▼契-13%` chips matching `src/ui/hud.ts:5334-5340`, condition pill, flee
+ *   compact `▼契-13%` chips matching `src/ui/hud.ts` (`factorBonusChip`), condition pill, flee
  *   disabled state, and `第 N/M 层` floor badge).
  * - Guard #2 (`R85`, `0b4f4c86` + `4ea723d8`):
  *   Blood Pact Altar (`sight_pact` at `visionRadius >= 10` without vision relics;
@@ -1482,7 +1482,7 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     });
 
     // Equip real negative-pact-bonus relic (`relic_fracture_mirror` -> -1300bp = -13%) so liveAdapter,
-    // hud.ts:5334-5340, PASSIVE_PROBE_SCRIPT.readDom(), and verifyDomMatchesShadow align end-to-end!
+    // `src/ui/hud.ts` (`factorBonusChip`), PASSIVE_PROBE_SCRIPT.readDom(), and verifyDomMatchesShadow align end-to-end!
     const fractureMirrorRelic: RelicInstance = {
       id: 'relic_fracture_mirror',
       active: true,
@@ -1561,239 +1561,391 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     const syntheticSnap = buildBattleDomSnapshotFromViewModel(vm, battleState);
     expect(syntheticSnap.floorBadgeText).toBe('第 1/5 层');
 
-    interface MockDomNode {
-      hidden?: boolean;
-      disabled?: boolean;
-      textContent: string;
-      title?: string;
-      dataset?: Record<string, string>;
-      classList?: { readonly contains: (cls: string) => boolean };
-      closest?: (sel: string) => MockDomNode | null;
-      querySelector?: (sel: string) => MockDomNode | null;
-      querySelectorAll?: (sel: string) => readonly MockDomNode[];
-    }
-
-    const mkClassList = (classes: readonly string[]): { readonly contains: (cls: string) => boolean } => {
-      const set = new Set(classes);
-      return { contains: (cls: string) => set.has(cls) };
+    // Headless DOM container for mounting real `mountHud(stageShell)` (`src/ui/hud.ts`) and wiring its
+    // live rendered DOM tree directly into `PASSIVE_PROBE_SCRIPT.readDom()` with zero parallel hand-written mocks.
+    const stubCanvasCtx = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      shadowBlur: 0,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      setLineDash() {},
+      getLineDash: () => [],
+      save() {},
+      restore() {},
+      setTransform() {},
+      translate() {},
+      scale() {},
+      rotate() {},
+      clearRect() {},
+      fillRect() {},
+      strokeRect() {},
+      beginPath() {},
+      closePath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      bezierCurveTo() {},
+      arc() {},
+      ellipse() {},
+      rect() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      fillText() {},
     };
 
-    // Render real `mountHud` (`src/ui/hud.ts`) into a lightweight headless DOM container so the
-    // `.nc-factor-chip` copy (`▼ 契修 -13%` standard vs `▼契-13%` compact) comes directly from live
-    // `src/ui/hud.ts` rather than hand-typed strings in this test (R22 Audit Finding #6).
-    const renderRealHudFactorChips = (
-      targetVm: UiViewModel,
-      useCompactLabels: boolean,
-    ): readonly { readonly text: string; readonly classes: readonly string[] }[] => {
-      const stubCanvasCtx = {
-        fillStyle: '',
-        strokeStyle: '',
-        lineWidth: 1,
-        globalAlpha: 1,
-        shadowBlur: 0,
-        lineCap: 'butt',
-        lineJoin: 'miter',
-        miterLimit: 10,
-        setLineDash() {},
-        getLineDash: () => [],
-        save() {},
-        restore() {},
-        setTransform() {},
-        translate() {},
-        scale() {},
-        rotate() {},
-        clearRect() {},
-        fillRect() {},
-        strokeRect() {},
-        beginPath() {},
-        closePath() {},
-        moveTo() {},
-        lineTo() {},
-        quadraticCurveTo() {},
-        bezierCurveTo() {},
-        arc() {},
-        ellipse() {},
-        rect() {},
-        clip() {},
-        fill() {},
-        stroke() {},
-        fillText() {},
-      };
-      class MinimalEl {
-        public readonly tagName: string;
-        public parentNode: MinimalEl | null = null;
-        public id = '';
-        public hidden = false;
-        public disabled = false;
-        public type = '';
-        public title = '';
-        public tabIndex = 0;
-        public isContentEditable = false;
-        public width = 0;
-        public height = 0;
-        public readonly style: Record<string, string> = {};
-        public readonly dataset: Record<string, string | undefined> = {};
-        public readonly attributes = new Map<string, string>();
-        public readonly children: MinimalEl[] = [];
-        private _className = '';
-        private _text = '';
-        public readonly classList = {
-          add: (...tokens: string[]): void => {
-            for (const tok of tokens) this.classList.toggle(tok, true);
-          },
-          remove: (...tokens: string[]): void => {
-            for (const tok of tokens) this.classList.toggle(tok, false);
-          },
-          contains: (tok: string): boolean => this._className.split(/\s+/).filter(Boolean).includes(tok),
-          toggle: (tok: string, force?: boolean): boolean => {
-            const parts = this._className.split(/\s+/).filter(Boolean);
-            const has = parts.includes(tok);
-            const want = force === undefined ? !has : force;
-            if (want && !has) parts.push(tok);
-            else if (!want && has) parts.splice(parts.indexOf(tok), 1);
-            this._className = parts.join(' ');
-            return want;
-          },
-        };
-        constructor(tag: string) {
-          this.tagName = tag.toUpperCase();
+    const dataAttrToDatasetKey = (attrName: string): string =>
+      attrName
+        .slice(5)
+        .replace(/-([a-z])/g, (_match, ch: string) => ch.toUpperCase());
+
+    const splitSelectorList = (selector: string): string[] => {
+      const parts: string[] = [];
+      let current = '';
+      let bracketDepth = 0;
+      let quote: '"' | "'" | null = null;
+      for (let i = 0; i < selector.length; i += 1) {
+        const ch = selector.charAt(i);
+        if (quote !== null) {
+          current += ch;
+          if (ch === quote) quote = null;
+          continue;
         }
-        public get className(): string {
-          return this._className;
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          current += ch;
+          continue;
         }
-        public set className(v: string) {
-          this._className = v;
+        if (ch === '[') {
+          bracketDepth += 1;
+          current += ch;
+          continue;
         }
-        public get parentElement(): MinimalEl | null {
-          return this.parentNode;
+        if (ch === ']') {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+          current += ch;
+          continue;
         }
-        public get textContent(): string {
-          return this.children.length === 0
-            ? this._text
-            : this._text + this.children.map((c) => c.textContent).join('');
+        if (ch === ',' && bracketDepth === 0) {
+          const trimmed = current.trim();
+          if (trimmed.length > 0) parts.push(trimmed);
+          current = '';
+          continue;
         }
-        public set textContent(v: string) {
-          this._text = v;
-          for (const c of this.children) c.parentNode = null;
-          this.children.length = 0;
+        current += ch;
+      }
+      const trimmed = current.trim();
+      if (trimmed.length > 0) parts.push(trimmed);
+      return parts;
+    };
+
+    const splitDescendantParts = (selector: string): string[] => {
+      const parts: string[] = [];
+      let current = '';
+      let bracketDepth = 0;
+      let quote: '"' | "'" | null = null;
+      for (let i = 0; i < selector.length; i += 1) {
+        const ch = selector.charAt(i);
+        if (quote !== null) {
+          current += ch;
+          if (ch === quote) quote = null;
+          continue;
         }
-        public appendChild<T extends MinimalEl>(child: T): T {
-          if (child.parentNode !== null) {
-            const idx = child.parentNode.children.indexOf(child);
-            if (idx >= 0) child.parentNode.children.splice(idx, 1);
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          current += ch;
+          continue;
+        }
+        if (ch === '[') {
+          bracketDepth += 1;
+          current += ch;
+          continue;
+        }
+        if (ch === ']') {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+          current += ch;
+          continue;
+        }
+        if (/\s/.test(ch) && bracketDepth === 0) {
+          if (current.length > 0) {
+            parts.push(current);
+            current = '';
           }
-          child.parentNode = this;
-          this.children.push(child);
-          return child;
+          continue;
         }
-        public replaceChildren(...nodes: MinimalEl[]): void {
-          for (const c of this.children) c.parentNode = null;
-          this.children.length = 0;
-          this._text = '';
-          for (const n of nodes) this.appendChild(n);
-        }
-        public remove(): void {
-          if (this.parentNode !== null) {
-            const idx = this.parentNode.children.indexOf(this);
-            if (idx >= 0) this.parentNode.children.splice(idx, 1);
-            this.parentNode = null;
+        current += ch;
+      }
+      if (current.length > 0) parts.push(current);
+      return parts;
+    };
+
+    const matchesCompound = (el: MinimalEl, compound: string): boolean => {
+      let pos = 0;
+      const len = compound.length;
+      if (len === 0) return false;
+      const tagMatch = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(compound);
+      if (tagMatch !== null) {
+        if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+        pos = tagMatch[0].length;
+      } else if (compound[0] === '*') {
+        pos = 1;
+      }
+      while (pos < len) {
+        const rest = compound.slice(pos);
+        if (rest[0] === '.') {
+          const clsMatch = /^\.([a-zA-Z0-9_-]+)/.exec(rest);
+          if (clsMatch === null || clsMatch[1] === undefined) return false;
+          if (!el.classList.contains(clsMatch[1])) return false;
+          pos += clsMatch[0].length;
+        } else if (rest[0] === '#') {
+          const idMatch = /^#([a-zA-Z0-9_-]+)/.exec(rest);
+          if (idMatch === null || idMatch[1] === undefined) return false;
+          if (el.id !== idMatch[1]) return false;
+          pos += idMatch[0].length;
+        } else if (rest[0] === '[') {
+          const attrMatch =
+            /^\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/.exec(rest);
+          if (attrMatch === null || attrMatch[1] === undefined) return false;
+          const attrName = attrMatch[1];
+          const expectedVal = attrMatch[2] ?? attrMatch[3] ?? attrMatch[4];
+          if (expectedVal === undefined) {
+            if (!el.hasAttribute(attrName)) return false;
+          } else if (el.getAttribute(attrName) !== expectedVal) {
+            return false;
           }
+          pos += attrMatch[0].length;
+        } else if (rest[0] === ':') {
+          throw new Error(`MinimalEl does not support CSS pseudo-classes in selector: "${compound}"`);
+        } else {
+          throw new Error(`MinimalEl does not support CSS token "${rest}" in selector: "${compound}"`);
         }
-        public setAttribute(k: string, v: string): void {
-          this.attributes.set(k, String(v));
-          if (k === 'id') this.id = String(v);
+      }
+      return true;
+    };
+
+    const matchesComplex = (el: MinimalEl, complexSelector: string): boolean => {
+      const parts = splitDescendantParts(complexSelector);
+      for (const part of parts) {
+        if (part === '>' || part === '+' || part === '~' || /^[>+~]|[>+~]$/.test(part)) {
+          throw new Error(
+            `MinimalEl does not support CSS combinator "${part}" in selector: "${complexSelector}"`,
+          );
         }
-        public getAttribute(k: string): string | null {
-          return this.attributes.get(k) ?? null;
-        }
-        public removeAttribute(k: string): void {
-          this.attributes.delete(k);
-        }
-        public addEventListener(): void {}
-        public removeEventListener(): void {}
-        public blur(): void {}
-        public focus(): void {}
-        public contains(other: MinimalEl | null): boolean {
-          let cur = other;
-          while (cur !== null) {
-            if (cur === this) return true;
+      }
+      const lastPart = parts[parts.length - 1];
+      if (lastPart === undefined || !matchesCompound(el, lastPart)) return false;
+      let cur: MinimalEl | null = el.parentNode;
+      for (let i = parts.length - 2; i >= 0; i -= 1) {
+        const ancestorPart = parts[i];
+        if (ancestorPart === undefined) return false;
+        let matched = false;
+        while (cur !== null) {
+          if (matchesCompound(cur, ancestorPart)) {
+            matched = true;
             cur = cur.parentNode;
+            break;
           }
-          return false;
+          cur = cur.parentNode;
         }
-        public closest(): MinimalEl | null {
-          return null;
-        }
-        public getContext(kind: string): unknown {
-          return this.tagName === 'CANVAS' && kind === '2d' ? stubCanvasCtx : null;
-        }
-        public findAll(pred: (el: MinimalEl) => boolean): MinimalEl[] {
-          const out: MinimalEl[] = [];
-          if (pred(this)) out.push(this);
-          for (const c of this.children) out.push(...c.findAll(pred));
-          return out;
-        }
+        if (!matched) return false;
       }
-
-      const g = globalThis as Record<string, unknown>;
-      const prevWin = g.window;
-      const prevDoc = g.document;
-      const prevHtmlEl = g.HTMLElement;
-      const prevEl = g.Element;
-      const host = new MinimalEl('div');
-      g.document = {
-        createElement: (tag: string) => new MinimalEl(tag),
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      };
-      g.window = {
-        innerWidth: 1280,
-        innerHeight: 720,
-        devicePixelRatio: 1,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        matchMedia: () => ({ matches: false }),
-      };
-      g.HTMLElement = MinimalEl;
-      g.Element = MinimalEl;
-      let hud: ReturnType<typeof mountHud> | null = null;
-      try {
-        hud = mountHud(host as unknown as HTMLElement);
-        const bindingVm = targetVm.battle!.binding!;
-        const adjustedVm: UiViewModel = {
-          ...targetVm,
-          battle: {
-            ...targetVm.battle!,
-            binding: {
-              ...bindingVm,
-              bondConditionLabel: useCompactLabels ? '需先破盾后再以属性克制连击目标单位' : '先破护盾',
-              bondConditionProgress: useCompactLabels ? '破盾 0/1' : null,
-            },
-          },
-        };
-        hud.update(adjustedVm);
-        const visibleChips = host.findAll(
-          (el) => el.classList.contains('nc-factor-chip') && !el.hidden,
-        );
-        expect(visibleChips.length).toBeGreaterThan(0);
-        const expectedPrefix = useCompactLabels ? '契' : '契修';
-        expect(visibleChips.some((el) => el.textContent.includes(expectedPrefix))).toBe(true);
-        return visibleChips.map((el) => ({
-          text: el.textContent,
-          classes: el.className.split(/\s+/).filter(Boolean),
-        }));
-      } finally {
-        hud?.destroy();
-        if (prevWin === undefined) delete g.window;
-        else g.window = prevWin;
-        if (prevDoc === undefined) delete g.document;
-        else g.document = prevDoc;
-        if (prevHtmlEl === undefined) delete g.HTMLElement;
-        else g.HTMLElement = prevHtmlEl;
-        if (prevEl === undefined) delete g.Element;
-        else g.Element = prevEl;
-      }
+      return true;
     };
+
+    class MinimalEl {
+      public readonly tagName: string;
+      public parentNode: MinimalEl | null = null;
+      public id = '';
+      private _hidden = false;
+      public disabled = false;
+      public type = '';
+      public title = '';
+      public tabIndex = 0;
+      public isContentEditable = false;
+      public width = 0;
+      public height = 0;
+      public readonly style: Record<string, string> = {};
+      public readonly dataset: Record<string, string | undefined> = {};
+      public readonly attributes = new Map<string, string>();
+      public readonly children: MinimalEl[] = [];
+      private _className = '';
+      private _text = '';
+      public readonly classList = {
+        add: (...tokens: string[]): void => {
+          for (const tok of tokens) this.classList.toggle(tok, true);
+        },
+        remove: (...tokens: string[]): void => {
+          for (const tok of tokens) this.classList.toggle(tok, false);
+        },
+        contains: (tok: string): boolean =>
+          this._className.split(/\s+/).filter(Boolean).includes(tok),
+        toggle: (tok: string, force?: boolean): boolean => {
+          const parts = this._className.split(/\s+/).filter(Boolean);
+          const has = parts.includes(tok);
+          const want = force === undefined ? !has : force;
+          if (want && !has) parts.push(tok);
+          else if (!want && has) parts.splice(parts.indexOf(tok), 1);
+          this._className = parts.join(' ');
+          return want;
+        },
+      };
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      public get hidden(): boolean {
+        return this._hidden;
+      }
+      public set hidden(v: boolean) {
+        this._hidden = Boolean(v);
+        if (this._hidden) {
+          this.attributes.set('hidden', '');
+        } else {
+          this.attributes.delete('hidden');
+        }
+      }
+      public get className(): string {
+        return this._className;
+      }
+      public set className(v: string) {
+        this._className = v;
+      }
+      public get parentElement(): MinimalEl | null {
+        return this.parentNode;
+      }
+      public get textContent(): string {
+        return this.children.length === 0
+          ? this._text
+          : this._text + this.children.map((c) => c.textContent).join('');
+      }
+      public set textContent(v: string) {
+        this._text = v;
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+      }
+      public appendChild<T extends MinimalEl>(child: T): T {
+        if (child.parentNode !== null) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx >= 0) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      }
+      public replaceChildren(...nodes: MinimalEl[]): void {
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+        this._text = '';
+        for (const n of nodes) this.appendChild(n);
+      }
+      public remove(): void {
+        if (this.parentNode !== null) {
+          const idx = this.parentNode.children.indexOf(this);
+          if (idx >= 0) this.parentNode.children.splice(idx, 1);
+          this.parentNode = null;
+        }
+      }
+      public hasAttribute(k: string): boolean {
+        if (k === 'hidden') return this._hidden;
+        if (k === 'id') return this.id.length > 0 || this.attributes.has('id');
+        if (k === 'class') return this._className.length > 0 || this.attributes.has('class');
+        if (k.startsWith('data-')) {
+          return this.dataset[dataAttrToDatasetKey(k)] !== undefined;
+        }
+        return this.attributes.has(k);
+      }
+      public setAttribute(k: string, v: string): void {
+        const str = String(v);
+        if (k === 'hidden') {
+          this.hidden = true;
+          this.attributes.set('hidden', str);
+          return;
+        }
+        this.attributes.set(k, str);
+        if (k === 'id') this.id = str;
+        else if (k === 'class') this._className = str;
+        else if (k.startsWith('data-')) {
+          this.dataset[dataAttrToDatasetKey(k)] = str;
+        }
+      }
+      public getAttribute(k: string): string | null {
+        if (k === 'hidden') {
+          return this._hidden ? (this.attributes.get('hidden') ?? '') : null;
+        }
+        if (k === 'id') return this.attributes.get('id') ?? (this.id.length > 0 ? this.id : null);
+        if (k === 'class') {
+          return this._className.length > 0
+            ? this._className
+            : (this.attributes.get('class') ?? null);
+        }
+        if (k.startsWith('data-')) {
+          const dsVal = this.dataset[dataAttrToDatasetKey(k)];
+          return dsVal !== undefined ? dsVal : null;
+        }
+        const direct = this.attributes.get(k);
+        return direct !== undefined ? direct : null;
+      }
+      public removeAttribute(k: string): void {
+        if (k === 'hidden') {
+          this.hidden = false;
+          return;
+        }
+        this.attributes.delete(k);
+        if (k === 'id') this.id = '';
+        else if (k === 'class') this._className = '';
+        else if (k.startsWith('data-')) {
+          delete this.dataset[dataAttrToDatasetKey(k)];
+        }
+      }
+      public addEventListener(): void {}
+      public removeEventListener(): void {}
+      public blur(): void {}
+      public focus(): void {}
+      public contains(other: MinimalEl | null): boolean {
+        let cur = other;
+        while (cur !== null) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      public matches(selector: string): boolean {
+        return splitSelectorList(selector).some((part) => matchesComplex(this, part));
+      }
+      public closest(selector: string): MinimalEl | null {
+        let cur: MinimalEl | null = this;
+        while (cur !== null) {
+          if (cur.matches(selector)) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      }
+      public querySelector(selector: string): MinimalEl | null {
+        for (const child of this.children) {
+          if (child.matches(selector)) return child;
+          const nested = child.querySelector(selector);
+          if (nested !== null) return nested;
+        }
+        return null;
+      }
+      public querySelectorAll(selector: string): MinimalEl[] {
+        const out: MinimalEl[] = [];
+        const walk = (node: MinimalEl): void => {
+          for (const child of node.children) {
+            if (child.matches(selector)) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      public getContext(kind: string): unknown {
+        return this.tagName === 'CANVAS' && kind === '2d' ? stubCanvasCtx : null;
+      }
+    }
 
     const runProbeReadDom = (opts: {
       readonly useCompactLabels: boolean;
@@ -1805,137 +1957,52 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     }): DomSnapshot => {
       const binding = vm.battle!.binding!;
       const bonusPct = opts.bonusPctOverride ?? binding.breakdown.relicAffixBonusPct ?? 0;
-      const vmForHud: UiViewModel =
-        opts.bonusPctOverride === undefined
-          ? vm
-          : {
-              ...vm,
-              battle: {
-                ...vm.battle!,
-                binding: {
-                  ...binding,
-                  breakdown: {
-                    ...binding.breakdown,
-                    relicAffixBonusPct: bonusPct,
-                  },
-                },
-              },
-            };
-      const renderedChips = renderRealHudFactorChips(vmForHud, opts.useCompactLabels);
-      const condMet = opts.conditionMet ?? binding.conditionMet;
-      const fleeDisabled = opts.fleeDisabled ?? vm.battle!.canFlee === false;
+      const adjustedVm: UiViewModel = {
+        ...vm,
+        battle: {
+          ...vm.battle!,
+          ...(opts.fleeDisabled !== undefined ? { canFlee: !opts.fleeDisabled } : {}),
+          ...(opts.fleeDisabled === false ? { isBoss: false } : {}),
+          binding: {
+            ...binding,
+            targetName: opts.targetNameOverride ?? binding.targetName,
+            conditionMet: opts.conditionMet ?? binding.conditionMet,
+            bondConditionLabel: opts.useCompactLabels
+              ? '需先破盾后再以属性克制连击目标单位'
+              : '先破护盾',
+            bondConditionProgress: opts.useCompactLabels ? '破盾 0/1' : null,
+            breakdown: {
+              ...binding.breakdown,
+              relicAffixBonusPct: bonusPct,
+            },
+          },
+        },
+      };
 
-      const floorBadgeEl: MockDomNode = {
-        hidden: false,
-        textContent: opts.floorBadgeText ?? `第 ${String(vm.dungeon.floor)}/${String(vm.dungeon.maxFloor)} 层`,
-        closest: () => null,
-      };
-      const stepPillEl: MockDomNode = {
-        hidden: false,
-        textContent: `步数 ${String(battleState.stats.stepsTaken)}`,
-        querySelector: (sel: string) => {
-          if (sel === 'span') return { textContent: '步数' };
-          if (sel === 'strong') return { textContent: String(battleState.stats.stepsTaken) };
-          return null;
-        },
-      };
-      const relicSlotNodes: readonly MockDomNode[] = vm.relics.map((r) => ({
-        textContent: r.name,
-        dataset: { relicId: r.id },
-      }));
-      const relicListEl: MockDomNode = {
-        hidden: false,
-        textContent: '',
-        querySelectorAll: (sel: string) =>
-          sel === '.nc-relic-slot[data-relic-id]' ? relicSlotNodes : [],
-      };
-      const factorChips: readonly MockDomNode[] = renderedChips.map((chip) => ({
-        hidden: false,
-        textContent: chip.text,
-        classList: mkClassList(chip.classes),
-      }));
-      const conditionPillEl: MockDomNode = {
-        hidden: false,
-        textContent: binding.bondConditionLabel ?? '',
-        classList: mkClassList([
-          'nc-condition-pill',
-          condMet ? 'nc-condition-pill--met' : 'nc-condition-pill--unmet',
-        ]),
-      };
-      const fleeBtnEl: MockDomNode = {
-        hidden: false,
-        disabled: fleeDisabled,
-        textContent: '撤离',
-        closest: () => null,
-      };
-      const battleTurnEl: MockDomNode = {
-        hidden: false,
-        textContent: `第 ${String(vm.battle!.turn)} 回合`,
-        closest: () => null,
-      };
-      const partySlotNodes: readonly MockDomNode[] = vm.party.map((unit) => ({
-        textContent: `${unit.name} ${String(unit.hp)}/${String(unit.maxHp)}`,
-        classList: mkClassList([
-          'nc-party-slot',
-          ...(unit.isActive ? ['nc-party-slot--active'] : []),
-        ]),
-        querySelector: (sel: string) => {
-          if (sel === '.nc-slot-name') return { textContent: unit.name };
-          if (sel === '.nc-hp-text') return { textContent: `${String(unit.hp)}/${String(unit.maxHp)}` };
-          return null;
-        },
-      }));
+      const stageShell = new MinimalEl('div');
+      stageShell.className = 'nc-stage-shell';
+      stageShell.dataset.ncMotion = 'full';
 
       const fakeDoc = {
-        querySelector: (sel: string): MockDomNode | null => {
-          switch (sel) {
-            case '.nc-floor-badge':
-              return floorBadgeEl;
-            case '.nc-relic-count':
-              return { textContent: `${String(vm.relics.length)} 件` };
-            case '.nc-relic-list':
-              return relicListEl;
-            case '.nc-codex-btn':
-              return {
-                textContent: `兽谱 (${String(vm.codex.boundSpeciesCount)}/${String(CONTENT_PACK.species.length)})`,
-              };
-            case '.nc-minimap-panel':
-              return { hidden: true, textContent: '' };
-            case '.nc-floor-telemetry':
-              return { hidden: true, textContent: '', closest: () => null };
-            case '.nc-motion-btn':
-              return { textContent: '正常', title: '正常' };
-            case '.nc-stage-shell':
-              return { textContent: '', dataset: { ncMotion: 'normal' } };
-            case '.nc-binding-bar':
-              return { hidden: false, textContent: '', closest: () => null };
-            case '.nc-binding-target-name':
-              return { textContent: opts.targetNameOverride ?? binding.targetName };
-            case '.nc-binding-chance-value':
-              return { textContent: `${String(binding.chancePct)}%` };
-            case '.nc-condition-pill':
-              return conditionPillEl;
-            case '.nc-battle-action-btn--flee':
-              return fleeBtnEl;
-            case '.nc-binding-bar .nc-meta-pill':
-              return battleTurnEl;
-            default:
-              return null;
-          }
-        },
-        querySelectorAll: (sel: string): readonly MockDomNode[] => {
-          if (sel === '.nc-topbar-left .nc-meta-pill') return [stepPillEl];
-          if (sel === '.nc-binding-factors .nc-factor-chip') return factorChips;
-          if (sel === '.nc-party-slot') return partySlotNodes;
-          return [];
-        },
+        createElement: (tag: string): MinimalEl => new MinimalEl(tag),
+        addEventListener: (): void => {},
+        removeEventListener: (): void => {},
+        querySelector: (sel: string): MinimalEl | null =>
+          stageShell.matches(sel) ? stageShell : stageShell.querySelector(sel),
+        querySelectorAll: (sel: string): readonly MinimalEl[] =>
+          stageShell.matches(sel)
+            ? [stageShell, ...stageShell.querySelectorAll(sel)]
+            : stageShell.querySelectorAll(sel),
       };
 
       const g = globalThis as Record<string, unknown>;
       const prevWin = g.window;
       const prevDoc = g.document;
+      const prevHtmlEl = g.HTMLElement;
+      const prevEl = g.Element;
       const prevPerf = g.performance;
       const prevRaf = g.requestAnimationFrame;
+      const prevCancelRaf = g.cancelAnimationFrame;
       const prevPerfObs = g.PerformanceObserver;
       const canvasCtor = g.CanvasRenderingContext2D as
         | { prototype?: Record<string, unknown> }
@@ -1946,22 +2013,64 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       const prevFillRect = canvasProto?.fillRect;
       const fakeWin: Record<string, unknown> = {
         document: fakeDoc,
+        innerWidth: 1280,
+        innerHeight: 720,
+        devicePixelRatio: 1,
         performance: { now: () => 1000 },
         requestAnimationFrame: () => 0,
+        cancelAnimationFrame: () => {},
         matchMedia: () => ({ matches: false }),
         addEventListener: () => {},
         removeEventListener: () => {},
       };
       g.window = fakeWin;
       g.document = fakeDoc;
+      g.HTMLElement = MinimalEl;
+      g.Element = MinimalEl;
       g.performance = fakeWin.performance;
       g.requestAnimationFrame = fakeWin.requestAnimationFrame;
+      g.cancelAnimationFrame = fakeWin.cancelAnimationFrame;
       g.PerformanceObserver = undefined;
+
+      let hud: ReturnType<typeof mountHud> | null = null;
       try {
+        hud = mountHud(stageShell as unknown as HTMLElement, {
+          onUseSkill: () => {},
+          onAttemptPact: () => {},
+          onFlee: () => {},
+        });
+        hud.update(adjustedVm);
+
+        if (opts.floorBadgeText !== undefined) {
+          const floorBadgeEl = stageShell.querySelector('.nc-floor-badge');
+          expect(floorBadgeEl).not.toBeNull();
+          floorBadgeEl!.textContent = opts.floorBadgeText;
+        }
+
+        // Verify mutually exclusive standard vs compact `.nc-factor-chip` rendering scoped to `.nc-binding-factors`.
+        const visibleChips = stageShell
+          .querySelectorAll('.nc-binding-factors .nc-factor-chip')
+          .filter((el) => !el.hidden && el.closest('[hidden]') === null);
+        expect(visibleChips.length).toBeGreaterThan(0);
+        if (opts.useCompactLabels) {
+          expect(
+            visibleChips.some((el) => /^[▲▼]契[+-]?\d+%$/.test(el.textContent.trim())),
+          ).toBe(true);
+          expect(visibleChips.some((el) => el.textContent.includes('契修'))).toBe(false);
+        } else {
+          expect(
+            visibleChips.some((el) => /^[▲▼]\s+契修\s+[+-]?\d+%$/.test(el.textContent.trim())),
+          ).toBe(true);
+          expect(
+            visibleChips.some((el) => /^[▲▼]契[+-]?\d+%$/.test(el.textContent.trim())),
+          ).toBe(false);
+        }
+
         new Function(PASSIVE_PROBE_SCRIPT)();
         const probe = fakeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot };
         return probe.readDom();
       } finally {
+        hud?.destroy();
         if (canvasProto !== undefined) {
           if (prevDrawImage === undefined) delete canvasProto.drawImage;
           else canvasProto.drawImage = prevDrawImage;
@@ -1974,10 +2083,16 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
         else g.window = prevWin;
         if (prevDoc === undefined) delete g.document;
         else g.document = prevDoc;
+        if (prevHtmlEl === undefined) delete g.HTMLElement;
+        else g.HTMLElement = prevHtmlEl;
+        if (prevEl === undefined) delete g.Element;
+        else g.Element = prevEl;
         if (prevPerf === undefined) delete g.performance;
         else g.performance = prevPerf;
         if (prevRaf === undefined) delete g.requestAnimationFrame;
         else g.requestAnimationFrame = prevRaf;
+        if (prevCancelRaf === undefined) delete g.cancelAnimationFrame;
+        else g.cancelAnimationFrame = prevCancelRaf;
         if (prevPerfObs === undefined) delete g.PerformanceObserver;
         else g.PerformanceObserver = prevPerfObs;
       }
@@ -1989,6 +2104,11 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(domNormal.floorBadgeText).toBe('第 1/5 层');
     expect(domNormal.floor).toBe(1);
     expect(domNormal.maxFloors).toBe(5);
+    expect(domNormal.motionBtnText).toBe('动画：完整');
+    expect(domNormal.motionAttr).toBe('full');
+    expect(domNormal.relicCount).toBe(1);
+    expect(domNormal.relicIds).toEqual(['relic_fracture_mirror']);
+    expect(domNormal.battleTurn).toBe(2);
     expect(domNormal.bindingBarVisible).toBe(true);
     expect(domNormal.bindingTargetName).toBe(vm.battle!.binding!.targetName);
     expect(domNormal.bindingChancePct).toBe(vm.battle!.binding!.chancePct);
