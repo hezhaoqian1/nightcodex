@@ -11967,6 +11967,18 @@
   }
 }
 
+/* M5-C live 1200x720 fix: dock .nc-binding-bar > .nc-skill-popover in the open 299-380px right bay
+   beside 778px .nc-binding-bar (bottom: 0) so [I] 详解 clears both foeFront and allyFront (0px overlap) */
+@media (min-width: 1121px) and (max-width: 1220px) {
+  .nc-binding-bar > .nc-skill-popover {
+    left: calc(100% + 12px);
+    right: auto;
+    bottom: 0;
+    width: min(380px, calc(100vw - 822px));
+    max-width: min(380px, calc(100vw - 822px));
+  }
+}
+
 /* R49 P1-3: at 1024x640 (961-1120px), dock .nc-skill-popover in the open 324px right bay beside 668px .nc-binding-bar, 100% clear of allyFront (X=275..585, Y=230..365) */
 @media (min-width: 961px) and (max-width: 1120px) {
   .nc-binding-bar > .nc-skill-popover {

@@ -727,5 +727,34 @@ describe('M5-C Slice C1-B — Skill Popover Specific Interrupt Reason Badge', ()
     const block960 = extractMediaBody(stripped, /@media\s*\(\s*max-width:\s*960px\s*\)/, true);
     expect(block960).toMatch(/\.nc-target-popover[^{]*\{[^}]*left:\s*0/);
     expect(block960).toMatch(/\.nc-target-popover[^{]*\{[^}]*right:\s*auto/);
+
+    // 4. Live 1200x720 fix: @media (min-width: 1121px) and (max-width: 1220px) docks
+    // .nc-binding-bar > .nc-skill-popover in the open right bay (bottom: 0) so [I] 详解
+    // clears foeFront and allyFront completely while preserving R26/R49 <=1220px contracts.
+    const block1121To1220 = extractMediaBody(
+      stripped,
+      /@media\s*\(\s*min-width:\s*1121px\s*\)\s*and\s*\(\s*max-width:\s*1220px\s*\)/,
+    );
+    expect(
+      block1121To1220.length,
+      'Missing @media (min-width: 1121px) and (max-width: 1220px) right-bay dock for .nc-skill-popover',
+    ).toBeGreaterThan(0);
+    const skill1121To1220 = /\.nc-binding-bar\s*>\s*\.nc-skill-popover\s*\{([^}]*)\}/.exec(
+      block1121To1220,
+    );
+    expect(
+      skill1121To1220,
+      'Missing .nc-binding-bar > .nc-skill-popover rule inside 1121-1220px media block',
+    ).not.toBeNull();
+    expect(skill1121To1220![1]).toMatch(/left:\s*calc\(\s*100%\s*\+\s*12px\s*\)/);
+    expect(skill1121To1220![1]).toMatch(/right:\s*auto/);
+    expect(skill1121To1220![1]).toMatch(/bottom:\s*0(?:\s*;|\s*$)/);
+    expect(skill1121To1220![1]).toMatch(
+      /width:\s*min\(\s*380px\s*,\s*calc\(\s*100vw\s*-\s*822px\s*\)\s*\)/,
+    );
+    expect(skill1121To1220![1]).toMatch(
+      /max-width:\s*min\(\s*380px\s*,\s*calc\(\s*100vw\s*-\s*822px\s*\)\s*\)/,
+    );
+    expect(skill1121To1220![1]).not.toMatch(/bottom:\s*calc\(\s*100%/);
   });
 });
