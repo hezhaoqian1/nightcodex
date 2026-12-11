@@ -1116,8 +1116,7 @@ export function drawFloorCoupledSealPedestal(
     return;
   }
 
-  const baseAlpha =
-    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+  const baseAlpha = readSafeGlobalAlpha(ctx);
   if (baseAlpha <= 0) {
     return;
   }
@@ -1145,7 +1144,7 @@ export function drawFloorCoupledSealPedestal(
       const rShoulder = rPolyIn + (rMaxSafe - rPolyIn) * 0.54;
       const rChip = rPolyInNe + (rMaxSafe - rPolyInNe) * 0.34;
 
-      ctx.globalAlpha = baseAlpha * 0.72;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.72);
       ctx.fillStyle = p.wallShadowInk;
       ctx.beginPath();
       for (let q = 0; q < 4; q += 1) {
@@ -1180,7 +1179,7 @@ export function drawFloorCoupledSealPedestal(
       const rShStroke = rEdgeIn + (rCrest - rEdgeIn) * 0.36;
       const rChipStroke = rEdgeIn + (rCrest - rEdgeIn) * 0.22;
 
-      ctx.globalAlpha = baseAlpha * 0.58;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.58);
       ctx.strokeStyle = p.wallTrimStrong;
       ctx.lineWidth = rimLw;
       ctx.beginPath();
@@ -1205,7 +1204,7 @@ export function drawFloorCoupledSealPedestal(
       const rMossIn = rMinSafe + mossHw + 0.05;
       const rMossOut = rMaxSafe - mossHw - 0.05;
 
-      ctx.globalAlpha = baseAlpha * 0.48;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.48);
       ctx.strokeStyle = p.accentMid;
       ctx.lineWidth = mossLw;
       ctx.beginPath();
@@ -1227,7 +1226,7 @@ export function drawFloorCoupledSealPedestal(
       const rWing = rPolyIn + (rMaxSafe - rPolyIn) * 0.44;
       const rMidOuter = rPolyIn + (rMaxSafe - rPolyIn) * 0.82;
 
-      ctx.globalAlpha = baseAlpha * 0.72;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.72);
       ctx.fillStyle = p.wallShadowInk;
       ctx.beginPath();
       for (let q = 0; q < 4; q += 1) {
@@ -1256,7 +1255,7 @@ export function drawFloorCoupledSealPedestal(
       const rSideOut = rMaxSafe - bhw - 0.02;
       const rSideMid = rSideEdge + (rSideOut - rSideEdge) * 0.52;
 
-      ctx.globalAlpha = baseAlpha * 0.68;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.68);
       ctx.strokeStyle = p.wallTrimStrong;
       ctx.lineWidth = bracketLw;
       ctx.beginPath();
@@ -1281,7 +1280,7 @@ export function drawFloorCoupledSealPedestal(
       const studMid = (studIn + studOut) * 0.5;
       const studTang = band * 0.42;
 
-      ctx.globalAlpha = baseAlpha * 0.74;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.74);
       ctx.fillStyle = p.accentMid;
       ctx.beginPath();
       for (let q = 0; q < 4; q += 1) {
@@ -1304,7 +1303,7 @@ export function drawFloorCoupledSealPedestal(
       const rPolyIn = rMinSafe * PEDESTAL_INV_COS6 + 0.01;
       const rStep = rPolyIn + (rMaxSafe - rPolyIn) * 0.56;
 
-      ctx.globalAlpha = baseAlpha * 0.78;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.78);
       ctx.fillStyle = p.crackInk;
       ctx.beginPath();
       for (let q = 0; q < 4; q += 1) {
@@ -1327,7 +1326,7 @@ export function drawFloorCoupledSealPedestal(
       const rBarIn = rMinSafe + 0.03;
       const rBarOut = Math.sqrt(rMaxSafe * rMaxSafe - barHw * barHw) - 0.03;
 
-      ctx.globalAlpha = baseAlpha * 0.72;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.72);
       ctx.strokeStyle = p.wallTrimSubtle;
       ctx.lineWidth = barLw;
       ctx.beginPath();
@@ -1349,7 +1348,7 @@ export function drawFloorCoupledSealPedestal(
       const rLipIn = (rMinSafe + lipHw + 0.02) * PEDESTAL_INV_COS7;
       const rLipSide = rLipIn + (rLipOuter - rLipIn) * 0.42;
 
-      ctx.globalAlpha = baseAlpha * 0.62;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.62);
       ctx.strokeStyle = p.wallTrimStrong;
       ctx.lineWidth = lipLw;
       ctx.beginPath();
@@ -1368,7 +1367,7 @@ export function drawFloorCoupledSealPedestal(
       const shadowArcLw = Math.min(band * 0.54, Math.max(0.65, 1.3 * scale));
       const rShadowArc = rMinSafe + shadowArcLw * 0.5 + band * 0.08;
 
-      ctx.globalAlpha = baseAlpha * 0.72;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.72);
       ctx.strokeStyle = p.wallShadowInk;
       ctx.lineWidth = shadowArcLw;
       ctx.beginPath();
@@ -1398,7 +1397,7 @@ export function drawFloorCoupledSealPedestal(
       const mainArcLw = Math.min(band * 0.38, Math.max(0.55, 1.0 * scale));
       const rMainArc = rMaxSafe - mainArcLw * 0.5 - band * 0.08;
 
-      ctx.globalAlpha = baseAlpha * 0.68;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.68);
       ctx.strokeStyle = p.wallTrimStrong;
       ctx.lineWidth = mainArcLw;
       ctx.beginPath();
@@ -1429,7 +1428,7 @@ export function drawFloorCoupledSealPedestal(
         const echoArcLw = Math.min(band * 0.28, Math.max(0.55, 0.8 * scale));
         const rEchoArc = rMinSafe + echoArcLw * 0.5 + band * 0.06;
 
-        ctx.globalAlpha = baseAlpha * 0.56;
+        writeSafeGlobalAlpha(ctx, baseAlpha * 0.56);
         ctx.strokeStyle = p.accentMid;
         ctx.lineWidth = echoArcLw;
         ctx.beginPath();
@@ -1468,7 +1467,7 @@ export function drawFloorCoupledSealPedestal(
       const studMid = (studIn + studOut) * 0.5;
       const studTang = band * 0.45;
 
-      ctx.globalAlpha = baseAlpha * 0.82;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.82);
       ctx.fillStyle = p.wallTrimStrong;
       ctx.beginPath();
       for (let q = 0; q < 4; q += 1) {
@@ -1487,6 +1486,7 @@ export function drawFloorCoupledSealPedestal(
       ctx.fill();
     }
   } finally {
+    writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
   }
 }
@@ -1517,10 +1517,9 @@ function drawFloorRoomSeal(
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
   const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
 
+  const sealBaseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
   try {
-    const sealBaseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
 
@@ -1532,14 +1531,14 @@ function drawFloorRoomSeal(
         style.glowColor === PALETTE.amberPrimary && canDrawImage ? getLanternGlowSprite() : null;
       let drewCachedGlow = false;
       if (cachedGlow !== null && canDrawImage) {
-        ctx.globalAlpha = sealBaseAlpha * (0.42 + 0.34 * pulse);
+        writeSafeGlobalAlpha(ctx, sealBaseAlpha * (0.42 + 0.34 * pulse));
         try {
           ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
           drewCachedGlow = true;
         } catch {
           drewCachedGlow = false;
         } finally {
-          ctx.globalAlpha = sealBaseAlpha;
+          writeSafeGlobalAlpha(ctx, sealBaseAlpha);
         }
       }
       if (!drewCachedGlow) {
@@ -1555,14 +1554,14 @@ function drawFloorRoomSeal(
             stopsOk = false;
           }
           if (stopsOk) {
-            ctx.globalAlpha = sealBaseAlpha * (0.52 + 0.48 * pulse);
+            writeSafeGlobalAlpha(ctx, sealBaseAlpha * (0.52 + 0.48 * pulse));
             try {
               ctx.fillStyle = aura;
               ctx.beginPath();
               ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
               ctx.fill();
             } finally {
-              ctx.globalAlpha = sealBaseAlpha;
+              writeSafeGlobalAlpha(ctx, sealBaseAlpha);
             }
           }
         }
@@ -1602,7 +1601,7 @@ function drawFloorRoomSeal(
 
     // Semantic inlaid ring inside the engraved stone groove.
     if (isPulsing) {
-      ctx.globalAlpha = sealBaseAlpha * (0.44 + 0.38 * pulse);
+      writeSafeGlobalAlpha(ctx, sealBaseAlpha * (0.44 + 0.38 * pulse));
       ctx.strokeStyle = style.ringAccent;
     } else {
       ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.44 : 0.48);
@@ -1612,14 +1611,14 @@ function drawFloorRoomSeal(
     ctx.arc(cx, cy, ringR * 0.85, 0, Math.PI * 2);
     ctx.stroke();
     if (isPulsing) {
-      ctx.globalAlpha = sealBaseAlpha;
+      writeSafeGlobalAlpha(ctx, sealBaseAlpha);
     }
 
     // Four subtle cardinal bronze astrolabe ticks.
     const tickInner = ringR * 0.84;
     const tickOuter = ringR * 1.04;
     if (isPulsing) {
-      ctx.globalAlpha = sealBaseAlpha * (0.56 + 0.32 * pulse);
+      writeSafeGlobalAlpha(ctx, sealBaseAlpha * (0.56 + 0.32 * pulse));
       ctx.strokeStyle = style.ringAccent;
     } else {
       ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 : 0.42);
@@ -1636,14 +1635,14 @@ function drawFloorRoomSeal(
     ctx.lineTo(cx + tickOuter, cy);
     ctx.stroke();
     if (isPulsing) {
-      ctx.globalAlpha = sealBaseAlpha;
+      writeSafeGlobalAlpha(ctx, sealBaseAlpha);
     }
 
     // Boss seal gains an additional segmented amber outer crest ring.
     if (tile.marker === 'boss') {
       const outerR = Math.min(size * 0.46, ringR * (1.16 + 0.04 * pulse));
       if (isPulsing) {
-        ctx.globalAlpha = sealBaseAlpha * (0.35 + 0.35 * pulse);
+        writeSafeGlobalAlpha(ctx, sealBaseAlpha * (0.35 + 0.35 * pulse));
         ctx.strokeStyle = PALETTE.amberBright;
       } else {
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35);
@@ -1657,7 +1656,7 @@ function drawFloorRoomSeal(
         ctx.stroke();
       }
       if (isPulsing) {
-        ctx.globalAlpha = sealBaseAlpha;
+        writeSafeGlobalAlpha(ctx, sealBaseAlpha);
       }
     }
 
@@ -1684,6 +1683,7 @@ function drawFloorRoomSeal(
       drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
     }
   } finally {
+    writeSafeGlobalAlpha(ctx, sealBaseAlpha);
     ctx.restore();
   }
 }
@@ -1753,13 +1753,12 @@ function drawWallRoomSeal(
   const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
   const theme = getFloorTheme(tile.floor);
 
+  const baseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
   try {
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
     safeSetLineDash(ctx, EMPTY_LINE_DASH);
-    const baseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
 
     // Soft compact pulsing aura strictly inside the raised wall cap for pulsing markers (`exit`, `boss`).
     // Modulates globalAlpha with constant color stops so continuous pulse floats never churn WITH_ALPHA_CACHE.
@@ -1771,14 +1770,14 @@ function drawWallRoomSeal(
           style.glowColor === PALETTE.amberPrimary && canDrawImage ? getLanternGlowSprite() : null;
         let drewCachedGlow = false;
         if (cachedGlow !== null && canDrawImage) {
-          ctx.globalAlpha = baseAlpha * (0.42 + 0.34 * pulse);
+          writeSafeGlobalAlpha(ctx, baseAlpha * (0.42 + 0.34 * pulse));
           try {
             ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
             drewCachedGlow = true;
           } catch {
             drewCachedGlow = false;
           } finally {
-            ctx.globalAlpha = baseAlpha;
+            writeSafeGlobalAlpha(ctx, baseAlpha);
           }
         }
         if (!drewCachedGlow) {
@@ -1794,14 +1793,14 @@ function drawWallRoomSeal(
               stopsOk = false;
             }
             if (stopsOk) {
-              ctx.globalAlpha = baseAlpha * (0.52 + 0.48 * pulse);
+              writeSafeGlobalAlpha(ctx, baseAlpha * (0.52 + 0.48 * pulse));
               try {
                 ctx.fillStyle = aura;
                 ctx.beginPath();
                 ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
                 ctx.fill();
               } finally {
-                ctx.globalAlpha = baseAlpha;
+                writeSafeGlobalAlpha(ctx, baseAlpha);
               }
             }
           }
@@ -1850,7 +1849,7 @@ function drawWallRoomSeal(
       ctx.lineWidth = Math.max(0.7, 1.05 * scale);
       if (pulses && isVisible) {
         ctx.strokeStyle = style.ringAccent;
-        ctx.globalAlpha = baseAlpha * (0.44 + 0.38 * pulse);
+        writeSafeGlobalAlpha(ctx, baseAlpha * (0.44 + 0.38 * pulse));
       } else {
         ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.44 : 0.56);
       }
@@ -1858,7 +1857,7 @@ function drawWallRoomSeal(
       ctx.arc(cx, cy, inlayR, 0, Math.PI * 2);
       ctx.stroke();
       if (pulses && isVisible) {
-        ctx.globalAlpha = baseAlpha;
+        writeSafeGlobalAlpha(ctx, baseAlpha);
       }
     }
 
@@ -1869,7 +1868,7 @@ function drawWallRoomSeal(
       ctx.lineWidth = Math.max(0.7, 1.0 * scale);
       if (pulses && isVisible) {
         ctx.strokeStyle = style.ringAccent;
-        ctx.globalAlpha = baseAlpha * (0.56 + 0.32 * pulse);
+        writeSafeGlobalAlpha(ctx, baseAlpha * (0.56 + 0.32 * pulse));
       } else {
         ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 : 0.44);
       }
@@ -1884,7 +1883,7 @@ function drawWallRoomSeal(
       ctx.lineTo(cx + tickOuter, cy);
       ctx.stroke();
       if (pulses && isVisible) {
-        ctx.globalAlpha = baseAlpha;
+        writeSafeGlobalAlpha(ctx, baseAlpha);
       }
     }
 
@@ -1893,7 +1892,7 @@ function drawWallRoomSeal(
       ctx.lineWidth = Math.max(0.65, 1.05 * scale);
       if (isVisible) {
         ctx.strokeStyle = PALETTE.amberBright;
-        ctx.globalAlpha = baseAlpha * (0.35 + 0.35 * pulse);
+        writeSafeGlobalAlpha(ctx, baseAlpha * (0.35 + 0.35 * pulse));
       } else {
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35);
       }
@@ -1905,7 +1904,7 @@ function drawWallRoomSeal(
         ctx.stroke();
       }
       if (isVisible) {
-        ctx.globalAlpha = baseAlpha;
+        writeSafeGlobalAlpha(ctx, baseAlpha);
       }
     }
 
@@ -1933,6 +1932,7 @@ function drawWallRoomSeal(
       drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
     }
   } finally {
+    writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
   }
 }
@@ -2117,13 +2117,13 @@ function drawDungeonTileInternal(
         ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
         ctx.fillRect(x, y, size, size);
         if (hasMarker && !deferWallSeal) {
+          const baseAlpha = readSafeGlobalAlpha(ctx);
           ctx.save();
           try {
-            const baseAlpha =
-              typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
-            ctx.globalAlpha = baseAlpha * 0.78;
+            writeSafeGlobalAlpha(ctx, baseAlpha * 0.78);
             drawWallRoomSeal(ctx, tile, x, y, size, t);
           } finally {
+            writeSafeGlobalAlpha(ctx, baseAlpha);
             ctx.restore();
           }
         }
@@ -2137,13 +2137,13 @@ function drawDungeonTileInternal(
       ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_FLOOR_FOG_ALPHA);
       ctx.fillRect(x, y, size, size);
       if (tile.marker !== 'none') {
+        const baseAlpha = readSafeGlobalAlpha(ctx);
         ctx.save();
         try {
-          const baseAlpha =
-            typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
-          ctx.globalAlpha = baseAlpha * 0.78;
+          writeSafeGlobalAlpha(ctx, baseAlpha * 0.78);
           drawFloorRoomSeal(ctx, tile, x, y, size, t);
         } finally {
+          writeSafeGlobalAlpha(ctx, baseAlpha);
           ctx.restore();
         }
       }
@@ -2197,10 +2197,9 @@ export function drawPlayerToken(
   const pulse = Math.sin(t * 2.4);
   const bobY = pulse * (size * 0.014);
 
+  const tokenBaseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
   try {
-    const tokenBaseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
     safeSetLineDash(ctx, EMPTY_LINE_DASH);
@@ -2211,14 +2210,14 @@ export function drawPlayerToken(
     const glowSprite = canDrawImage ? getLanternGlowSprite() : null;
     let drewAuraSprite = false;
     if (glowSprite !== null && canDrawImage) {
-      ctx.globalAlpha = tokenBaseAlpha * (0.62 + 0.1 * pulse);
+      writeSafeGlobalAlpha(ctx, tokenBaseAlpha * (0.62 + 0.1 * pulse));
       try {
         ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
         drewAuraSprite = true;
       } catch {
         drewAuraSprite = false;
       } finally {
-        ctx.globalAlpha = tokenBaseAlpha;
+        writeSafeGlobalAlpha(ctx, tokenBaseAlpha);
       }
     }
     if (!drewAuraSprite) {
@@ -2234,14 +2233,14 @@ export function drawPlayerToken(
           stopsOk = false;
         }
         if (stopsOk) {
-          ctx.globalAlpha = tokenBaseAlpha * (0.85 + 0.15 * pulse);
+          writeSafeGlobalAlpha(ctx, tokenBaseAlpha * (0.85 + 0.15 * pulse));
           try {
             ctx.fillStyle = aura;
             ctx.beginPath();
             ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
             ctx.fill();
           } finally {
-            ctx.globalAlpha = tokenBaseAlpha;
+            writeSafeGlobalAlpha(ctx, tokenBaseAlpha);
           }
         }
       }
@@ -2253,13 +2252,13 @@ export function drawPlayerToken(
 
     // Subtle directional compass halo ring.
     const haloR = radius * (0.9 + 0.03 * pulse);
-    ctx.globalAlpha = tokenBaseAlpha * (0.48 + 0.08 * pulse);
+    writeSafeGlobalAlpha(ctx, tokenBaseAlpha * (0.48 + 0.08 * pulse));
     ctx.strokeStyle = PALETTE.amberPrimary;
     ctx.lineWidth = Math.max(1, 1.2 * scale);
     ctx.beginPath();
     ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.globalAlpha = tokenBaseAlpha;
+    writeSafeGlobalAlpha(ctx, tokenBaseAlpha);
 
     // North directional chevron + subtle E/S/W anchor ticks on the halo ring.
     const chevronTipY = cy - haloR - radius * 0.16;
@@ -2355,14 +2354,14 @@ export function drawPlayerToken(
 
     let drewCoreSprite = false;
     if (glowSprite !== null && typeof ctx.drawImage === 'function') {
-      ctx.globalAlpha = tokenBaseAlpha * 0.95;
+      writeSafeGlobalAlpha(ctx, tokenBaseAlpha * 0.95);
       try {
         ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
         drewCoreSprite = true;
       } catch {
         drewCoreSprite = false;
       } finally {
-        ctx.globalAlpha = tokenBaseAlpha;
+        writeSafeGlobalAlpha(ctx, tokenBaseAlpha);
       }
     }
     if (!drewCoreSprite) {
@@ -2424,6 +2423,7 @@ export function drawPlayerToken(
     ctx.lineTo(cx + coreW * 0.55, coreY + coreH + scale * 0.7);
     ctx.stroke();
   } finally {
+    writeSafeGlobalAlpha(ctx, tokenBaseAlpha);
     ctx.restore();
   }
 }
@@ -2818,6 +2818,7 @@ function drawDoorwayThresholdSill(
   const medLw = Math.max(0.9, Math.min(1.8, tileSize * 0.032));
   const medHalf = medLw * 0.5;
 
+  const baseAlpha = !isVisible ? readSafeGlobalAlpha(ctx) : 1;
   ctx.save();
   try {
     ctx.lineCap = 'butt';
@@ -2838,11 +2839,7 @@ function drawDoorwayThresholdSill(
     }
 
     if (!isVisible) {
-      const baseAlpha =
-        typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-          ? ctx.globalAlpha
-          : 1;
-      ctx.globalAlpha = baseAlpha * DOORWAY_THRESHOLD_EXPLORED_ALPHA;
+      writeSafeGlobalAlpha(ctx, baseAlpha * DOORWAY_THRESHOLD_EXPLORED_ALPHA);
     }
 
     if (floor === 1) {
@@ -3040,6 +3037,9 @@ function drawDoorwayThresholdSill(
       ctx.stroke();
     }
   } finally {
+    if (!isVisible) {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+    }
     ctx.restore();
   }
 }
@@ -4117,15 +4117,14 @@ function drawLanternLightPool(
   if (!Number.isFinite(radius) || !Number.isFinite(peakAlpha) || radius <= 0 || peakAlpha <= 0) {
     return;
   }
-  const baseAlpha =
-    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+  const baseAlpha = readSafeGlobalAlpha(ctx);
   const clampedPeakAlpha = Math.min(1, peakAlpha);
   const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
   if (sprite !== null) {
     let drewSprite = false;
     ctx.save();
     try {
-      ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
+      writeSafeGlobalAlpha(ctx, baseAlpha * clampedPeakAlpha);
       try {
         ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
         drewSprite = true;
@@ -4133,7 +4132,7 @@ function drawLanternLightPool(
         drewSprite = false;
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeSafeGlobalAlpha(ctx, baseAlpha);
       ctx.restore();
     }
     if (drewSprite) {
@@ -4154,13 +4153,13 @@ function drawLanternLightPool(
   }
   ctx.save();
   try {
-    ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
+    writeSafeGlobalAlpha(ctx, baseAlpha * clampedPeakAlpha);
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fill();
   } finally {
-    ctx.globalAlpha = baseAlpha;
+    writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
   }
 }
@@ -5908,6 +5907,8 @@ function renderStaticTilesToContext(
       if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
         continue;
       }
+      const isExploredSeal = cell.fog === 'explored';
+      const baseAlpha = isExploredSeal ? readSafeGlobalAlpha(targetCtx) : 1;
       targetCtx.save();
       try {
         if (typeof targetCtx.rect === 'function' && typeof targetCtx.clip === 'function') {
@@ -5915,12 +5916,8 @@ function renderStaticTilesToContext(
           targetCtx.rect(tx, ty, tileSize, tileSize);
           targetCtx.clip();
         }
-        if (cell.fog === 'explored') {
-          const baseAlpha =
-            typeof targetCtx.globalAlpha === 'number' && Number.isFinite(targetCtx.globalAlpha)
-              ? targetCtx.globalAlpha
-              : 1;
-          targetCtx.globalAlpha = baseAlpha * 0.78;
+        if (isExploredSeal) {
+          writeSafeGlobalAlpha(targetCtx, baseAlpha * 0.78);
         }
         SCRATCH_TILE_INPUT.floor = floor;
         SCRATCH_TILE_INPUT.gridX = cell.x;
@@ -5932,6 +5929,9 @@ function renderStaticTilesToContext(
         SCRATCH_TILE_INPUT.corridorAxis = 'none';
         drawWallRoomSeal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
       } finally {
+        if (isExploredSeal) {
+          writeSafeGlobalAlpha(targetCtx, baseAlpha);
+        }
         targetCtx.restore();
       }
     }
@@ -7805,8 +7805,7 @@ function drawCorrodeTideOverlayInternal(
   const safeT = Number.isFinite(t) ? t : 0;
   const scale = tileSize / TILE_METRICS.size;
   const sillClearBase = tileSize * 0.14;
-  const baseAlpha =
-    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+  const baseAlpha = readSafeGlobalAlpha(ctx);
 
   ctx.save();
   try {
@@ -7895,7 +7894,7 @@ function drawCorrodeTideOverlayInternal(
       const sillInset = sillClearBase + calmLw * 0.5;
       ctx.save();
       try {
-        ctx.globalAlpha = baseAlpha * 0.58;
+        writeSafeGlobalAlpha(ctx, baseAlpha * 0.58);
         ctx.strokeStyle = p.accentBright;
         ctx.lineWidth = calmLw;
         ctx.lineCap = 'square';
@@ -7954,9 +7953,9 @@ function drawCorrodeTideOverlayInternal(
           SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
         }
       } finally {
+        writeSafeGlobalAlpha(ctx, baseAlpha);
         ctx.restore();
       }
-      ctx.globalAlpha = baseAlpha;
     } else if (phase === 'warning') {
       const pulse = 0.5 + 0.5 * Math.sin(safeT * 5.2);
       const inset = tileSize * 0.08;
@@ -7969,7 +7968,7 @@ function drawCorrodeTideOverlayInternal(
       // Layer 1: Lighter pulsing caution wash (peak 0.12 -> strictly dimmer than active 'surge' fill).
       ctx.save();
       try {
-        ctx.globalAlpha = baseAlpha * (0.07 + 0.05 * pulse);
+        writeSafeGlobalAlpha(ctx, baseAlpha * (0.07 + 0.05 * pulse));
         ctx.fillStyle = p.accentMid;
         ctx.beginPath();
         for (let i = 0; i < floodedCount; i += 1) {
@@ -7992,15 +7991,15 @@ function drawCorrodeTideOverlayInternal(
         }
         ctx.fill();
       } finally {
+        writeSafeGlobalAlpha(ctx, baseAlpha);
         ctx.restore();
       }
-      ctx.globalAlpha = baseAlpha;
 
       // Layer 2: Pulsing broken corner L-brackets ONLY (no solid perimeter box; trough 0.60 clears >= 3.7:1,
       // peak 0.80 clears >= 5.2:1 while staying strictly < 'surge' solid rim 0.82).
       ctx.save();
       try {
-        ctx.globalAlpha = baseAlpha * (0.6 + 0.2 * pulse);
+        writeSafeGlobalAlpha(ctx, baseAlpha * (0.6 + 0.2 * pulse));
         ctx.strokeStyle = p.accentBright;
         ctx.lineWidth = warnLw;
         ctx.lineCap = 'square';
@@ -8061,9 +8060,9 @@ function drawCorrodeTideOverlayInternal(
           SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
         }
       } finally {
+        writeSafeGlobalAlpha(ctx, baseAlpha);
         ctx.restore();
       }
-      ctx.globalAlpha = baseAlpha;
     } else {
       // 'surge': active corrosive sheen (strictly brighter than 'warning' while preserving >= 4.5:1 AA foreground contrast)
       // + full solid brighter luminous rim + stronger animated horizontal ripples.
@@ -8169,7 +8168,7 @@ function drawCorrodeTideOverlayInternal(
         const rippleSillPad = rimSillInset + surgeRimLw * 0.5 + rippleHalfLw;
         ctx.save();
         try {
-          ctx.globalAlpha = baseAlpha * (0.4 + 0.16 * ripplePulse);
+          writeSafeGlobalAlpha(ctx, baseAlpha * (0.4 + 0.16 * ripplePulse));
           ctx.strokeStyle = p.accentBright;
           ctx.lineWidth = rippleLw;
           ctx.lineCap = 'round';
@@ -8286,13 +8285,14 @@ function drawCorrodeTideOverlayInternal(
           }
           ctx.stroke();
         } finally {
+          writeSafeGlobalAlpha(ctx, baseAlpha);
           ctx.restore();
         }
-        ctx.globalAlpha = baseAlpha;
       }
     }
   } finally {
     SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
+    writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
   }
 }
@@ -8521,11 +8521,10 @@ export function drawPatrolLanternBeacon(
   const rx = r;
   const ry = r * 1.06;
 
+  const baseAlpha = readSafeGlobalAlpha(ctx);
   ctx.save();
   try {
     safeSetLineDash(ctx, EMPTY_LINE_DASH);
-    const baseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
 
     // 1. Ground contact shadow (shrinks subtly as the lantern bobs upward, i.e. negative bob in +Y-down Canvas2D;
     //    smoothly faded out and suppressed when corner-hovering over a room seal so no dark blob hits the rim).
@@ -8534,13 +8533,13 @@ export function drawPatrolLanternBeacon(
     if (shadowFade > 0) {
       const bobNorm = bobAmp > 0 ? bob / bobAmp : 0;
       const shadowScale = 1 + bobNorm * 0.12;
-      ctx.globalAlpha = baseAlpha * 0.52 * shadowFade;
+      writeSafeGlobalAlpha(ctx, baseAlpha * 0.52 * shadowFade);
       ctx.fillStyle = p.abyssBg;
       fillScaledEllipse(ctx, cx, cy + effSize * 0.3, r * 0.72 * shadowScale, r * 0.28 * shadowScale);
-      ctx.globalAlpha = baseAlpha;
+      writeSafeGlobalAlpha(ctx, baseAlpha);
     }
 
-    // 2. Outer warm breathing aura disc (ctx.globalAlpha + PALETTE.amberPrimary -> zero withAlpha churn).
+    // 2. Outer warm breathing aura disc (globalAlpha + PALETTE.amberPrimary -> zero withAlpha churn).
     //    When corner-hovering (beaconScale < 1), tighten the aura peak so it clears the pulsing 'boss'
     //    outer crest arc across all tile sizes while preserving visible breathing and keeping centered beacons bit-identical.
     let auraR = r * (1.42 + 0.1 * breath);
@@ -8565,15 +8564,15 @@ export function drawPatrolLanternBeacon(
     }
     ctx.save();
     try {
-      ctx.globalAlpha = baseAlpha * (0.14 + 0.08 * breath);
+      writeSafeGlobalAlpha(ctx, baseAlpha * (0.14 + 0.08 * breath));
       ctx.fillStyle = PALETTE.amberPrimary;
       ctx.beginPath();
       ctx.arc(cx, ly, auraR, 0, Math.PI * 2);
       ctx.fill();
     } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
       ctx.restore();
     }
-    ctx.globalAlpha = baseAlpha;
 
     // 3. Hanging bronze bail ring (top) & lower bronze finial drop (ink outline + antique bronze).
     const bailY = ly - ry * 1.12;
@@ -8679,6 +8678,7 @@ export function drawPatrolLanternBeacon(
     );
     ctx.fill();
   } finally {
+    writeSafeGlobalAlpha(ctx, baseAlpha);
     ctx.restore();
   }
 }
