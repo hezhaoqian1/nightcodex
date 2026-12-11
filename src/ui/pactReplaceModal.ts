@@ -325,8 +325,12 @@ function buildReplacementTacticalDiffChips(
   targetClan: ClanId | null,
   beforeElCounts: ReadonlyMap<ElementId, number>,
   beforeClanCounts: ReadonlyMap<ClanId, number>,
+  isFainted = false,
 ): readonly PactReplaceDiffChip[] {
   const chips: PactReplaceDiffChip[] = [];
+  const faintedNote = isFainted
+    ? '（该席位当前已力竭，本战暂无法出战或提供同族结契加成，仅影响休整后全队配置）'
+    : '';
 
   if (targetEl !== null && unitEl !== null) {
     const unitElLabel = ELEMENT_LABELS[unitEl];
@@ -351,7 +355,7 @@ function buildReplacementTacticalDiffChips(
         chips.push({
           tone: 'warn',
           label: `▼ 失唯一${unitElLabel}行`,
-          title: `该席位是队内唯一${unitElLabel}行，替换后将失去${unitElLabel}行克制与破招覆盖`,
+          title: `该席位是队内唯一${unitElLabel}行，替换后将失去${unitElLabel}行克制与破招覆盖${faintedNote}`,
         });
       }
       if (!addsNewElement && !losesUniqueElement) {
@@ -395,13 +399,13 @@ function buildReplacementTacticalDiffChips(
           chips.push({
             tone: 'warn',
             label: `▼ 断${unitShort}×${beforeSlot}`,
-            title: `替换后队内${unitFull}将由 ${beforeSlot} 只降至 1 只，失去同族配对连携`,
+            title: `替换后队内${unitFull}将由 ${beforeSlot} 只降至 1 只，失去同族配对连携${faintedNote}`,
           });
         } else {
           chips.push({
             tone: 'tradeoff',
             label: `◆ 降${unitShort}×${beforeSlot}→${afterSlot}`,
-            title: `替换后队内${unitFull}由 ${beforeSlot} 只降至 ${afterSlot} 只`,
+            title: `替换后队内${unitFull}由 ${beforeSlot} 只降至 ${afterSlot} 只${faintedNote}`,
           });
         }
       }
@@ -894,38 +898,6 @@ export function mountPactReplaceModal(
 
     const safeTargetClan = resolveSafeClan(request.targetClan);
     const safeTargetElement = resolveSafeElement(request.targetElement);
-
-    if (safeTargetClan !== null && safeTargetElement !== null) {
-      targetMetaBadge.hidden = false;
-      targetMetaBadge.textContent = `${CLAN_LABELS[safeTargetClan].name} · ${ELEMENT_LABELS[safeTargetElement]}行`;
-    } else if (safeTargetClan !== null || safeTargetElement !== null) {
-      targetMetaBadge.hidden = false;
-      targetMetaBadge.textContent = formatClanElementLabel(safeTargetClan, safeTargetElement);
-    } else {
-      targetMetaBadge.hidden = true;
-      targetMetaBadge.textContent = '';
-    }
-
-    if (
-      typeof request.targetSpeciesId === 'string' &&
-      request.targetSpeciesId.trim().length > 0 &&
-      safeTargetClan !== null &&
-      safeTargetElement !== null
-    ) {
-      targetSpriteCanvas.hidden = false;
-      drawMiniSprite(
-        targetSpriteCanvas,
-        request.targetSpeciesId,
-        safeTargetClan,
-        safeTargetElement,
-        'left',
-      );
-    } else {
-      targetSpriteCanvas.hidden = true;
-      targetSpriteCanvas.width = 0;
-      targetSpriteCanvas.height = 0;
-    }
-
     const normalizedTargetSpeciesId =
       typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
     const speciesPreview =
@@ -934,6 +906,37 @@ export function mountPactReplaceModal(
         : undefined;
     const resolvedClan: ClanId | null = safeTargetClan ?? speciesPreview?.clan ?? null;
     const resolvedElement: ElementId | null = safeTargetElement ?? speciesPreview?.element ?? null;
+
+    if (resolvedClan !== null && resolvedElement !== null) {
+      targetMetaBadge.hidden = false;
+      targetMetaBadge.textContent = `${CLAN_LABELS[resolvedClan].name} · ${ELEMENT_LABELS[resolvedElement]}行`;
+    } else if (resolvedClan !== null || resolvedElement !== null) {
+      targetMetaBadge.hidden = false;
+      targetMetaBadge.textContent = formatClanElementLabel(resolvedClan, resolvedElement);
+    } else {
+      targetMetaBadge.hidden = true;
+      targetMetaBadge.textContent = '';
+    }
+
+    if (
+      normalizedTargetSpeciesId.length > 0 &&
+      resolvedClan !== null &&
+      resolvedElement !== null
+    ) {
+      targetSpriteCanvas.hidden = false;
+      drawMiniSprite(
+        targetSpriteCanvas,
+        normalizedTargetSpeciesId,
+        resolvedClan,
+        resolvedElement,
+        'left',
+      );
+    } else {
+      targetSpriteCanvas.hidden = true;
+      targetSpriteCanvas.width = 0;
+      targetSpriteCanvas.height = 0;
+    }
+
     const customRole =
       typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
     const roleShort =
@@ -1084,9 +1087,8 @@ export function mountPactReplaceModal(
       const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
       const isDuplicateRecommended =
         isRecommended &&
-        typeof request.targetSpeciesId === 'string' &&
-        request.targetSpeciesId.length > 0 &&
-        unit.speciesId === request.targetSpeciesId;
+        normalizedTargetSpeciesId.length > 0 &&
+        unit.speciesId === normalizedTargetSpeciesId;
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
         : isDuplicateRecommended
@@ -1253,6 +1255,7 @@ export function mountPactReplaceModal(
             resolvedClan,
             beforeElCounts,
             beforeClanCounts,
+            isFainted,
           )
         : [];
       if (diffChips.length > 0) {

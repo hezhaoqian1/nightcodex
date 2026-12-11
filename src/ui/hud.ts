@@ -3570,6 +3570,11 @@ export function mountHud(
   let lastTargetInspectBtnVisible = false;
   let lastTargetInspectBtnActive = false;
   let lastTargetPopoverKey = '';
+  let lastTargetMemoBattleRef: BattleView | null = null;
+  let lastPartyAffixMemoSlot: number | null = null;
+  let lastPartyAffixMemoUnitRef: UnitView | null = null;
+  let lastPartyAffixMemoBattlePhase = false;
+  let lastPartyAffixMemoAlphaReady = true;
   let pactPopoverHovered = false;
   let pactPopoverFocused = false;
   let pactPopoverHoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
@@ -3701,6 +3706,7 @@ export function mountHud(
     targetInspectorPinned = false;
     targetInspectorHovered = false;
     targetInspectorFocused = false;
+    lastTargetMemoBattleRef = null;
     if (!targetPopover.hidden || lastTargetPopoverKey !== '') {
       lastTargetPopoverKey = '';
       targetPopover.hidden = true;
@@ -3782,6 +3788,14 @@ export function mountHud(
     const unit = resolveCurrentTargetFoe(battle);
     if (!battle || !unit) {
       closeTargetPopover();
+      return;
+    }
+    if (
+      !targetPopover.hidden &&
+      lastTargetPopoverKey !== '' &&
+      lastTargetMemoBattleRef === battle
+    ) {
+      syncTargetInspectButtonState();
       return;
     }
 
@@ -4160,6 +4174,7 @@ export function mountHud(
       targetPopover.hidden = false;
       root.classList.add('nc-hud--target-open');
     }
+    lastTargetMemoBattleRef = battle;
     syncTargetInspectButtonState();
   }
 
@@ -4823,9 +4838,10 @@ export function mountHud(
       typeof binding.pactSetupHint === 'string' ? binding.pactSetupHint.trim() : '';
     const showShiftPNote = lastPactHasInteractiveActions && lastPactIsPartyFull && canPactNow;
 
+    const hasBreakdown = breakdown != null;
     const nextKey =
       `${safeTargetName}\u0000${chance}\u0000${safeRem ?? ''}/${safeMax ?? ''}\u0000${statusLocked ? 1 : 0}\u0000${statusText}\u0000` +
-      `${basePct ?? ''}|${weakBonus}|${sameClanCount}|${sameClanBonus}|${hostilityPenalty}|${safeTargetH ?? ''}|${safeFloorH ?? ''}|${safeEnrage}|${bonusPct}\u0000` +
+      `${hasBreakdown ? 1 : 0}|${basePct ?? ''}|${weakBonus}|${sameClanCount}|${sameClanBonus}|${hostilityPenalty}|${safeTargetH ?? ''}|${safeFloorH ?? ''}|${safeEnrage}|${bonusPct}\u0000` +
       `${bonusDetails.join('|')}\u0000${rawHint}\u0000${showShiftPNote ? 1 : 0}`;
 
     if (lastPactPopoverKey !== nextKey) {
@@ -4848,44 +4864,46 @@ export function mountHud(
       );
       bodyNodes.push(statusRow);
 
-      const factorsWrap = createEl('div', 'nc-pact-pop-factors nc-num');
-      if (basePct !== null) {
-        factorsWrap.appendChild(createEl('span', 'nc-pact-pop-chip', `基础 ${basePct}%`));
-      }
-      const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
-      factorsWrap.appendChild(
-        createEl(
-          'span',
-          weakBonus > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip',
-          `虚弱 ${weakSigned}%`,
-        ),
-      );
-      const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
-      factorsWrap.appendChild(
-        createEl(
-          'span',
-          sameClanBonus > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip',
-          `同族×${sameClanCount} ${clanSigned}%`,
-        ),
-      );
-      factorsWrap.appendChild(
-        createEl(
-          'span',
-          hostilityPenalty > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--neg' : 'nc-pact-pop-chip',
-          `敌意 -${hostilityPenalty}%`,
-        ),
-      );
-      if (bonusPct !== 0) {
-        const signedBonus = bonusPct > 0 ? `+${bonusPct}` : String(bonusPct);
+      if (hasBreakdown) {
+        const factorsWrap = createEl('div', 'nc-pact-pop-factors nc-num');
+        if (basePct !== null) {
+          factorsWrap.appendChild(createEl('span', 'nc-pact-pop-chip', `基础 ${basePct}%`));
+        }
+        const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
         factorsWrap.appendChild(
           createEl(
             'span',
-            bonusPct > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip nc-pact-pop-chip--neg',
-            `契修 ${signedBonus}%`,
+            weakBonus > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip',
+            `虚弱 ${weakSigned}%`,
           ),
         );
+        const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
+        factorsWrap.appendChild(
+          createEl(
+            'span',
+            sameClanBonus > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip',
+            `同族×${sameClanCount} ${clanSigned}%`,
+          ),
+        );
+        factorsWrap.appendChild(
+          createEl(
+            'span',
+            hostilityPenalty > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--neg' : 'nc-pact-pop-chip',
+            `敌意 -${hostilityPenalty}%`,
+          ),
+        );
+        if (bonusPct !== 0) {
+          const signedBonus = bonusPct > 0 ? `+${bonusPct}` : String(bonusPct);
+          factorsWrap.appendChild(
+            createEl(
+              'span',
+              bonusPct > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip nc-pact-pop-chip--neg',
+              `契修 ${signedBonus}%`,
+            ),
+          );
+        }
+        bodyNodes.push(factorsWrap);
       }
-      bodyNodes.push(factorsWrap);
 
       const detailParts: string[] = [];
       if (safeTargetH !== null && safeFloorH !== null) {
@@ -5007,6 +5025,8 @@ export function mountHud(
 
   function closePartyAffixPopover(): void {
     inspectedPartySlot = null;
+    lastPartyAffixMemoSlot = null;
+    lastPartyAffixMemoUnitRef = null;
     if (!partyAffixPopover.hidden || lastPartyAffixPopoverKey !== '') {
       lastPartyAffixPopoverKey = '';
       partyAffixPopover.hidden = true;
@@ -5025,10 +5045,21 @@ export function mountHud(
       closePartyAffixPopover();
       return;
     }
+    const alphaReady = currentBattleHudAlpha >= 1;
+    if (
+      !partyAffixPopover.hidden &&
+      lastPartyAffixPopoverKey !== '' &&
+      lastPartyAffixMemoSlot === inspectedPartySlot &&
+      lastPartyAffixMemoUnitRef === unit &&
+      lastPartyAffixMemoBattlePhase === lastIsPartyBattlePhase &&
+      lastPartyAffixMemoAlphaReady === alphaReady
+    ) {
+      return;
+    }
     const safeAffixes = getSafeUnitAffixes(unit.affixes);
     const isFainted = safeInt(unit.hp, 0) <= 0;
     const showBattleTactical =
-      lastIsPartyBattlePhase && currentBattleHudAlpha >= 1 && !isFainted;
+      lastIsPartyBattlePhase && alphaReady && !isFainted;
 
     const switchRow =
       showBattleTactical &&
@@ -5152,6 +5183,10 @@ export function mountHud(
       partyAffixPopover.hidden = false;
       root.classList.add('nc-hud--party-affix-open');
     }
+    lastPartyAffixMemoSlot = inspectedPartySlot;
+    lastPartyAffixMemoUnitRef = unit;
+    lastPartyAffixMemoBattlePhase = lastIsPartyBattlePhase;
+    lastPartyAffixMemoAlphaReady = alphaReady;
   }
 
   const relicPanel = createEl('section', 'nc-relic-panel nc-panel-frame');
@@ -6276,9 +6311,9 @@ export function mountHud(
         : `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`
       : '';
 
-    const { breakdown } = binding;
+    const breakdown = binding.breakdown ?? null;
     const bonusPct =
-      breakdown.relicAffixBonusPct !== undefined
+      breakdown !== null && breakdown.relicAffixBonusPct !== undefined
         ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
         : 0;
     const hasBonus = bonusPct !== 0;
@@ -6292,7 +6327,7 @@ export function mountHud(
     }
 
     const basePctVal =
-      breakdown.basePct !== undefined ? safeInt(breakdown.basePct, 0) : null;
+      breakdown !== null && breakdown.basePct !== undefined ? safeInt(breakdown.basePct, 0) : null;
     const nextFactorBaseKey =
       basePctVal !== null ? `${basePctVal}|${useCompactLabels ? 1 : 0}` : 'hidden';
     if (nextFactorBaseKey !== lastFactorBaseKey) {
@@ -6313,81 +6348,111 @@ export function mountHud(
       }
     }
 
-    const weakBonus = safeSignedInt(breakdown.weaknessBonusPct, 0);
-    const sameClanCount = safeInt(breakdown.sameClanCount, 0);
-    const sameClanBonus = safeSignedInt(breakdown.sameClanBonusPct, 0);
-    const hostilityPenalty = Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0));
-
-    const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
-    const nextFactorWeakKey = `${weakBonus}|${useCompactLabels ? 1 : 0}`;
-    if (nextFactorWeakKey !== lastFactorWeakKey) {
-      lastFactorWeakKey = nextFactorWeakKey;
-      factorWeakText.textContent = useCompactLabels
-        ? `▲弱${weakSigned}%`
-        : `▲ 虚弱 ${weakSigned}%`;
-      const weakTip = `目标虚弱结契加成（${weakSigned}%）`;
-      factorWeakChip.title = weakTip;
-      factorWeakChip.setAttribute('aria-label', weakTip);
-    }
-
-    const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
-    const nextFactorClanKey = `${sameClanCount}|${sameClanBonus}|${useCompactLabels ? 1 : 0}`;
-    if (nextFactorClanKey !== lastFactorClanKey) {
-      lastFactorClanKey = nextFactorClanKey;
-      factorClanText.textContent = useCompactLabels
-        ? `▲同×${sameClanCount}${clanSigned}%`
-        : `▲ 同族×${sameClanCount} ${clanSigned}%`;
-      const clanTip = `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%）`;
-      factorClanChip.title = clanTip;
-      factorClanChip.setAttribute('aria-label', clanTip);
-    }
-
-    const rawFloorHostility = breakdown.floorHostility;
-    const rawTargetHostility = breakdown.targetHostility;
-    const hasDetailedHostility =
-      (rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)) ||
-      (rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility));
-    const safeFloorH =
-      rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)
-        ? safeInt(rawFloorHostility, 0)
-        : null;
-    const safeTargetH =
-      rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility)
-        ? safeInt(rawTargetHostility, 0)
-        : null;
-    const safeEffectiveH =
-      binding.effectiveHostility !== undefined && Number.isFinite(binding.effectiveHostility)
-        ? safeInt(binding.effectiveHostility, 0)
-        : safeFloorH !== null || safeTargetH !== null
-          ? Math.max(0, (safeFloorH ?? 0) + (safeTargetH ?? 0))
-          : null;
-    const nextFactorHostKey = hasDetailedHostility
-      ? `${hostilityPenalty}|${useCompactLabels ? 1 : 0}|d|${safeEffectiveH ?? 'n'}|${safeFloorH ?? 'n'}|${safeTargetH ?? 'n'}`
-      : `${hostilityPenalty}|${useCompactLabels ? 1 : 0}`;
-    if (nextFactorHostKey !== lastFactorHostKey) {
-      lastFactorHostKey = nextFactorHostKey;
-      factorHostText.textContent = useCompactLabels
-        ? `▼敌-${hostilityPenalty}%`
-        : `▼ 敌意 -${hostilityPenalty}%`;
-      let hostTip: string;
-      if (hasDetailedHostility && safeEffectiveH !== null) {
-        const sourceDetail =
-          safeFloorH !== null && safeTargetH !== null
-            ? `目标单体敌意 ${safeTargetH} + 本层敌意 ${safeFloorH}，含初始敌意与战中激怒`
-            : safeTargetH !== null
-              ? `目标单体敌意 ${safeTargetH}，含初始敌意与战中激怒`
-              : `含本层敌意 ${safeFloorH} 与目标自身敌意`;
-        hostTip = `综合敌意 ${safeEffectiveH}（${sourceDetail}），压低结契率 -${hostilityPenalty}%（约每 2 点敌意 -1%）；结契失败会推高敌意，可通过安抚技缓和目标敌意或于憩息火盆敛息降低本层敌意`;
-      } else {
-        hostTip = `综合敌意（本层敌意 + 目标自身敌意）带来的结契减益（-${hostilityPenalty}%；结契失败会推高敌意，可通过安抚技或火盆敛息降低）`;
+    if (breakdown === null) {
+      if (lastFactorWeakKey !== 'hidden') {
+        lastFactorWeakKey = 'hidden';
+        factorWeakChip.hidden = true;
+        factorWeakText.textContent = '';
+        factorWeakChip.title = '';
+        factorWeakChip.removeAttribute('aria-label');
       }
-      factorHostChip.title = hostTip;
-      factorHostChip.setAttribute('aria-label', hostTip);
+      if (lastFactorClanKey !== 'hidden') {
+        lastFactorClanKey = 'hidden';
+        factorClanChip.hidden = true;
+        factorClanText.textContent = '';
+        factorClanChip.title = '';
+        factorClanChip.removeAttribute('aria-label');
+      }
+      if (lastFactorHostKey !== 'hidden') {
+        lastFactorHostKey = 'hidden';
+        factorHostChip.hidden = true;
+        factorHostText.textContent = '';
+        factorHostChip.title = '';
+        factorHostChip.removeAttribute('aria-label');
+      }
+    } else {
+      const weakBonus = safeSignedInt(breakdown.weaknessBonusPct, 0);
+      const sameClanCount = safeInt(breakdown.sameClanCount, 0);
+      const sameClanBonus = safeSignedInt(breakdown.sameClanBonusPct, 0);
+      const hostilityPenalty = Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0));
+
+      const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
+      const nextFactorWeakKey = `${weakBonus}|${useCompactLabels ? 1 : 0}`;
+      if (nextFactorWeakKey !== lastFactorWeakKey) {
+        lastFactorWeakKey = nextFactorWeakKey;
+        factorWeakChip.hidden = false;
+        factorWeakText.textContent = useCompactLabels
+          ? `▲弱${weakSigned}%`
+          : `▲ 虚弱 ${weakSigned}%`;
+        const weakTip = `目标虚弱结契加成（${weakSigned}%）`;
+        factorWeakChip.title = weakTip;
+        factorWeakChip.setAttribute('aria-label', weakTip);
+      }
+
+      const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
+      const nextFactorClanKey = `${sameClanCount}|${sameClanBonus}|${useCompactLabels ? 1 : 0}`;
+      if (nextFactorClanKey !== lastFactorClanKey) {
+        lastFactorClanKey = nextFactorClanKey;
+        factorClanChip.hidden = false;
+        factorClanText.textContent = useCompactLabels
+          ? `▲同×${sameClanCount}${clanSigned}%`
+          : `▲ 同族×${sameClanCount} ${clanSigned}%`;
+        const clanTip = `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%）`;
+        factorClanChip.title = clanTip;
+        factorClanChip.setAttribute('aria-label', clanTip);
+      }
+
+      const rawFloorHostility = breakdown.floorHostility;
+      const rawTargetHostility = breakdown.targetHostility;
+      const hasDetailedHostility =
+        (rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)) ||
+        (rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility));
+      const safeFloorH =
+        rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)
+          ? safeInt(rawFloorHostility, 0)
+          : null;
+      const safeTargetH =
+        rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility)
+          ? safeInt(rawTargetHostility, 0)
+          : null;
+      const safeEffectiveH =
+        binding.effectiveHostility !== undefined && Number.isFinite(binding.effectiveHostility)
+          ? safeInt(binding.effectiveHostility, 0)
+          : safeFloorH !== null || safeTargetH !== null
+            ? Math.max(0, (safeFloorH ?? 0) + (safeTargetH ?? 0))
+            : null;
+      const nextFactorHostKey = hasDetailedHostility
+        ? `${hostilityPenalty}|${useCompactLabels ? 1 : 0}|d|${safeEffectiveH ?? 'n'}|${safeFloorH ?? 'n'}|${safeTargetH ?? 'n'}`
+        : `${hostilityPenalty}|${useCompactLabels ? 1 : 0}`;
+      if (nextFactorHostKey !== lastFactorHostKey) {
+        lastFactorHostKey = nextFactorHostKey;
+        factorHostChip.hidden = false;
+        factorHostText.textContent = useCompactLabels
+          ? `▼敌-${hostilityPenalty}%`
+          : `▼ 敌意 -${hostilityPenalty}%`;
+        let hostTip: string;
+        if (hasDetailedHostility && safeEffectiveH !== null) {
+          const sourceDetail =
+            safeFloorH !== null && safeTargetH !== null
+              ? `目标单体敌意 ${safeTargetH} + 本层敌意 ${safeFloorH}，含初始敌意与战中激怒`
+              : safeTargetH !== null
+                ? `目标单体敌意 ${safeTargetH}，含初始敌意与战中激怒`
+                : `含本层敌意 ${safeFloorH} 与目标自身敌意`;
+          hostTip = `综合敌意 ${safeEffectiveH}（${sourceDetail}），压低结契率 -${hostilityPenalty}%（约每 2 点敌意 -1%）；结契失败会推高敌意，可通过安抚技缓和目标敌意或于憩息火盆敛息降低本层敌意`;
+        } else {
+          hostTip = `综合敌意（本层敌意 + 目标自身敌意）带来的结契减益（-${hostilityPenalty}%；结契失败会推高敌意，可通过安抚技或火盆敛息降低）`;
+        }
+        factorHostChip.title = hostTip;
+        factorHostChip.setAttribute('aria-label', hostTip);
+      }
     }
 
-    const rawBonusDetails = (
-      breakdown as typeof breakdown & { readonly relicAffixBonusDetails?: readonly string[] }
-    ).relicAffixBonusDetails;
+    const rawBonusDetails =
+      breakdown !== null
+        ? (
+            breakdown as typeof breakdown & { readonly relicAffixBonusDetails?: readonly string[] }
+          ).relicAffixBonusDetails
+        : undefined;
     const bonusDetails: string[] = [];
     if (Array.isArray(rawBonusDetails)) {
       for (let i = 0; i < rawBonusDetails.length; i += 1) {
@@ -8259,6 +8324,11 @@ export function mountHud(
     currentInspectedBattle = null;
     lastTargetInspectBtnVisible = false;
     lastTargetInspectBtnActive = false;
+    lastTargetMemoBattleRef = null;
+    lastPartyAffixMemoSlot = null;
+    lastPartyAffixMemoUnitRef = null;
+    lastPartyAffixMemoBattlePhase = false;
+    lastPartyAffixMemoAlphaReady = true;
     lastPactActiveAllyAlive = true;
     lastPactIsPartyFull = false;
     lastPactHasInteractiveActions = false;

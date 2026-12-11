@@ -538,6 +538,55 @@ describe('M5-C Slice C6 — Full-Party [P] Pact Replace Modal Tactical Coverage 
         .map((c) => c.textContent);
       expect(fallbackTexts).toContain('▲ 补木行');
       expect(fallbackTexts).toContain('▼ 失唯一水行');
+      // Audit 4f88159d [P2 #4]: speciesPreview fallback ALSO populates header badge & target sprite
+      const metaBadge = activeDom.host.findByClass('nc-pact-replace-target-meta')!;
+      const spriteCanvas = activeDom.host.findByClass('nc-pact-replace-target-sprite')!;
+      expect(metaBadge.hidden).toBe(false);
+      expect(metaBadge.textContent).toBe('蚀渊族 · 木行');
+      expect(spriteCanvas.hidden).toBe(false);
+
+      // Padded targetSpeciesId ('  corrode_moss  ') matches ◆ 同名推荐 badge & fainted bench warn tooltip notes 已力竭
+      modal.open({
+        targetIndex: 0,
+        targetName: '苔蚀兽',
+        targetSpeciesId: '  corrode_moss  ',
+        chancePct: 64,
+        recommendedSlotIndex: 1,
+        slots: [
+          makeSlot(0, makeUnit({ instanceId: 'g0', speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth', isActive: true }), {
+            isLivingActive: true,
+          }),
+          makeSlot(1, makeUnit({ instanceId: 'g1', speciesId: 'corrode_moss', name: '苔蚀兽', clan: 'corrode', element: 'wood', hp: 0 }), {
+            isRecommended: true,
+          }),
+          makeSlot(2, makeUnit({ instanceId: 'g2', speciesId: 'corrode_fume', name: '瘴蚀兽', clan: 'corrode', element: 'fire', hp: 50 })),
+        ],
+      });
+      const cardsPadded = activeDom.host.findAllByClass('nc-pact-replace-slot');
+      expect(cardsPadded[1]!.findByClass('nc-pact-replace-badge')!.textContent).toBe('◆ 同名推荐');
+      // Replace fainted slot 1 with another element/clan to test fainted warn tooltip clarity
+      modal.open({
+        targetIndex: 0,
+        targetName: '鸣甲兽',
+        targetClan: 'echo',
+        targetElement: 'metal',
+        chancePct: 60,
+        slots: [
+          makeSlot(0, makeUnit({ instanceId: 'h0', speciesId: 'corrode_fume', name: '瘴蚀兽', clan: 'corrode', element: 'fire', isActive: true }), {
+            isLivingActive: true,
+          }),
+          makeSlot(1, makeUnit({ instanceId: 'h1', speciesId: 'corrode_moss', name: '苔蚀兽', clan: 'corrode', element: 'wood', hp: 0 })),
+          makeSlot(2, makeUnit({ instanceId: 'h2', speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth', hp: 70 })),
+        ],
+      });
+      const faintedWarnChips = activeDom.host
+        .findAllByClass('nc-pact-replace-slot')[1]!
+        .findByClass('nc-pact-replace-diff')!
+        .findAllByClass('nc-pact-replace-diff-chip--warn');
+      expect(faintedWarnChips.length).toBeGreaterThanOrEqual(2);
+      for (const chip of faintedWarnChips) {
+        expect(chip.title).toContain('已力竭');
+      }
 
       // Missing/invalid target clan/element/speciesId -> omits .nc-pact-replace-diff cleanly without throwing
       expect(() =>

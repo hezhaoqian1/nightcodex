@@ -923,6 +923,26 @@ describe('M5-C Slice C5 — [P] Pact Binding Breakdown Popover (.nc-pact-popover
       expect(malTxt).not.toContain('NaN');
       expect(malTxt).not.toContain('Infinity');
 
+      // Audit 4f88159d [P1 #1]: missing/null binding.breakdown must NOT throw in renderBinding,
+      // hides main factor chips, and omits .nc-pact-pop-factors instead of fabricating +0%/-0% chips
+      const partialNoBreakdownVm = makeBaseBattleVm({
+        chancePct: 68,
+        enrageStacks: 2,
+        breakdown: undefined as unknown as BindingTelemetryView['breakdown'],
+      });
+      expect(() => hud.update(partialNoBreakdownVm, { isPreview: false })).not.toThrow();
+      expect(pactPopover.hidden).toBe(false);
+      expect(pactPopover.textContent).toContain('68%');
+      expect(pactPopover.findByClass('nc-pact-pop-factors')).toBeNull();
+      expect(pactPopover.textContent).not.toContain('虚弱 +0%');
+      expect(pactPopover.textContent).not.toContain('同族×0');
+      expect(pactPopover.textContent).not.toContain('敌意 -0%');
+      expect(pactPopover.textContent).toContain('激怒×2');
+      // Restoring a valid breakdown re-shows factor chips cleanly
+      hud.update(vm, { isPreview: false });
+      expect(pactPopover.findByClass('nc-pact-pop-factors')).not.toBeNull();
+      expect(pactPopover.textContent).toContain('基础 45%');
+
       // destroy() cleans up 100% of listeners
       hud.destroy();
       expect(pactSlot.listeners).toHaveLength(0);

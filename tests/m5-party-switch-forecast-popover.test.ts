@@ -1578,6 +1578,17 @@ describe('M5-C Slice C4 — Battle Switch-Forecast & EOT Warning Card inside .nc
       const sigEnd = hudSrc.indexOf('\nfunction ', sigStart + 1);
       const sigBody = hudSrc.slice(sigStart, sigEnd > sigStart ? sigEnd : sigStart + 3000);
       expect(sigBody).not.toContain('getSafeUnitAffixes(');
+
+      // Audit 4f88159d [P2 #5]: syncTargetPopover & syncPartyAffixPopover must ref-memoize unchanged open steady frames
+      const targetPopStart = hudSrc.indexOf('function syncTargetPopover(');
+      expect(targetPopStart).toBeGreaterThan(-1);
+      const targetPopHead = hudSrc.slice(targetPopStart, targetPopStart + 900);
+      expect(targetPopHead).toContain('lastTargetMemoBattleRef === battle');
+
+      const partyPopStart = hudSrc.indexOf('function syncPartyAffixPopover(');
+      expect(partyPopStart).toBeGreaterThan(-1);
+      const partyPopHead = hudSrc.slice(partyPopStart, partyPopStart + 1000);
+      expect(partyPopHead).toContain('lastPartyAffixMemoUnitRef === unit');
     } finally {
       hud.destroy();
     }
