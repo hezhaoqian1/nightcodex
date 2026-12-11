@@ -12,6 +12,7 @@ import {
 } from '../src/sim/battle/relics';
 import { RELIC_SYNERGY_TAGS } from '../src/sim/battle/relicSynergy';
 import {
+  STATUS_CORRODE,
   STATUS_PENDING_ECHO,
   addStatusStacks,
   decayTransientStatuses,
@@ -6067,6 +6068,195 @@ describe('CodexDataset static validation', () => {
     const mistRow = codexLines.find((l) => l.startsWith('| `relic_mist_lantern` |')) ?? '';
     expect(mistRow, '[R67 F4] CODEX §20.1 relic_mist_lantern must cite ×2.50').toContain('×2.50');
     expect(mistRow, '[R67 F4] CODEX §20.1 relic_mist_lantern must cite 仅幽鸣族技能附带回声').toContain('仅幽鸣族技能附带回声');
+  });
+
+  it('[R68 F1/F2/F3/F4/F5] closes 4d2dc439 4xP1+1xP2 with live Codex-cap & on_hit echo/corrode non-trigger proofs, 23/23 zero-charge active 不蓄能, alkali_spike doc sync, and 96/96 affix bonusTag CODEX parity', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const balanceLines = balanceDoc.split(/\r?\n/);
+    const cellsOf = (id: string): string[] => {
+      const line = codexLines.find((l) => l.startsWith(`| \`${id}\` |`)) ?? '';
+      return line.split('|').map((c) => c.trim());
+    };
+
+    // 1. [R68 F1/P1] Live src/sim Codex globalBonusBp cap proof (50% = 500bp/+5%, 100% hard cap = 1000bp/+10% even when 1200bp passed) vs sim.ts --codex-bonus=0.12 & RECRUIT_FLOOR_GROWTH
+    const halfEntries: Record<string, { speciesId: string; seenCount: number; pactedCount: number; discoveredAffixes: readonly string[] }> = {};
+    for (const sp of CODEX_DATASET.species.slice(0, 42)) {
+      halfEntries[sp.id] = { speciesId: sp.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] };
+    }
+    const fullEntries: Record<string, { speciesId: string; seenCount: number; pactedCount: number; discoveredAffixes: readonly string[] }> = {};
+    for (const sp of CODEX_DATASET.species) {
+      fullEntries[sp.id] = { speciesId: sp.id, seenCount: 1, pactedCount: 1, discoveredAffixes: [] };
+    }
+    const baseRun = createRun(101, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+    });
+    const halfRun = createRun(101, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      codex: { entries: halfEntries, pactedSpeciesCount: 42, totalSpeciesCount: 84, globalBonusBp: 500 },
+    });
+    const overCapRun = createRun(101, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      codex: { entries: fullEntries, pactedSpeciesCount: 84, totalSpeciesCount: 84, globalBonusBp: 1200 },
+    });
+    expect(baseRun.party.members[0]!.maxHp, '[R68 F1] base corrode_moss maxHp=84').toBe(84);
+    expect(halfRun.codex.globalBonusBp, '[R68 F1] live 50% Codex (42/84) = 500bp (+5%)').toBe(500);
+    expect(halfRun.party.members[0]!.maxHp, '[R68 F1] live 50% Codex corrode_moss maxHp=88').toBe(88);
+    expect(overCapRun.codex.globalBonusBp, '[R68 F1] live Codex globalBonusBp hard-clamped at 1000bp (+10%)').toBe(1000);
+    expect(overCapRun.party.members[0]!.maxHp, '[R68 F1] live 100% Codex corrode_moss maxHp=92 (< sim.ts 0.12 -> 94)').toBe(92);
+
+    expect(parityDoc, '[R68 F1] docs/PARITY.md §5 must disclose item 11 codexBonus 1000bp/+10% cap vs sim.ts --codex-bonus=0.12').toMatch(
+      /⑪[^\n]*codexBonus[^\n]*1000\s*bp/,
+    );
+    expect(parityDoc, '[R68 F1] docs/PARITY.md §5 must disclose RECRUIT_FLOOR_GROWTH divergence').toMatch(
+      /RECRUIT_FLOOR_GROWTH[^\n]*\+3/,
+    );
+    const balLine1697 = balanceLines.find((l) => l.includes('a9bdeda124bc827d')) ?? '';
+    expect(balLine1697, '[R68 F1] docs/BALANCE.md §11.60 must clarify --codex-bonus=0.12 is sim.ts historical benchmark vs live 50% +5% / 100% cap +10%').toMatch(
+      /10%|实机.*5%/,
+    );
+
+    // 2. [R68 F2/P1] ALL non-charge-cost active skills (none / cooldown / hp_pct / stacks) with total charge gain === 0 (23/23) must disclose 不蓄能 in BOTH skills.ts (<= 92 chars) and CODEX.md §7
+    const allZeroChargeNonChargeCostActives = CODEX_DATASET.skills.filter(
+      (s) =>
+        s.trigger === 'active' &&
+        s.cost.type !== 'charge' &&
+        (s.chargeGain ?? 0) === 0 &&
+        !s.effects.some((e) => e.kind === 'gain_charge' && (e.chargeGain ?? 0) > 0),
+    );
+    expect(allZeroChargeNonChargeCostActives, '[R68 F2] exact 23 zero-charge non-charge-cost active skills (9 none/cooldown + 8 hp_pct + 6 stacks)').toHaveLength(23);
+    for (const sk of allZeroChargeNonChargeCostActives) {
+      expect(sk.description.length, `[R68 F2] ${sk.id} description <= 92 chars`).toBeLessThanOrEqual(92);
+      expect(sk.description, `[R68 F2] ${sk.id} (${sk.cost.type}) must disclose 不蓄能 in skills.ts`).toContain('不蓄能');
+      expect(cellsOf(sk.id)[8] ?? '', `[R68 F2] ${sk.id} (${sk.cost.type}) must disclose 不蓄能 in CODEX.md §7`).toContain('不蓄能');
+    }
+
+    // 3. [R68 F3/P1] Live step() proofs: on_hit DOES trigger on pure detonate_status (corrode_bloom -> seal_glare), and NEVER triggers on Echo discharge (echo_discharge -> corrode_lime), corrode EOT DoT (benched ember_shrine -> ember_flare), or self-HP recoil (ember_clay ember_crack -> ember_flare)
+    // 3a. Live step() Echo discharge non-trigger proof (exercises combat.ts caller pipeline)
+    const echoStepRun = createRun(88, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const mossWithEcho = setStatusStacks(echoStepRun.party.members[0]!, STATUS_PENDING_ECHO, 12, 1);
+    const echoParty = { ...echoStepRun.party, members: [mossWithEcho, echoStepRun.party.members[1]!, echoStepRun.party.members[2]!] as const };
+    const loamRaw = createEnemyCreatureFromSlot({ speciesId: 'corrode_loam', row: 'front', levelScaleBp: 5000 }, 0, 1, CONTENT_PACK);
+    const loamEnemy = { ...loamRaw, hp: 80, shield: 0, charge: 0 };
+    const echoStepBattle = createInitialBattleState(echoStepRun.dungeon.encounters[0]!, [loamEnemy], echoParty, 0, CONTENT_PACK);
+    const afterEchoStep = step({ ...echoStepRun, phase: 'battle', party: echoParty, battle: echoStepBattle }, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const echoDischargeEvt = afterEchoStep.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
+    expect(echoDischargeEvt, '[R68 F3a] live step() emits echo_discharge attack_resolved').toBeDefined();
+    expect(echoDischargeEvt?.type === 'attack_resolved' ? echoDischargeEvt.damage : 0, '[R68 F3a] echo_discharge dealt 12 real HP dmg to 0-shield corrode_loam').toBe(12);
+    expect(echoDischargeEvt?.type === 'attack_resolved' ? echoDischargeEvt.blockedByShield : -1, '[R68 F3a] echo_discharge hit unshielded HP').toBe(0);
+    expect(getStatusStacks(afterEchoStep.party.members[0]!, 'vulnerable'), '[R68 F3a] echo_discharge does NOT trigger corrode_lime on_hit (0 vulnerable)').toBe(0);
+
+    // 3b. Live step() pure detonate_status POSITIVE control (corrode_bloom has 0 damage effects, only detonate_status -> MUST trigger seal_mirror on_hit seal_glare)
+    const detRun = createRun(90, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const mirrorRaw = createEnemyCreatureFromSlot({ speciesId: 'seal_mirror', row: 'front', levelScaleBp: 10000 }, 0, 1, CONTENT_PACK);
+    const mirrorCorroded = setStatusStacks({ ...mirrorRaw, hp: 90, shield: 0, charge: 0 }, STATUS_CORRODE, 3, 1);
+    const detBattle = createInitialBattleState(detRun.dungeon.encounters[0]!, [mirrorCorroded], detRun.party, 0, CONTENT_PACK);
+    const bloomIdx = detRun.party.members[0]!.skillIds.indexOf('corrode_bloom');
+    expect(bloomIdx).toBeGreaterThanOrEqual(0);
+    const afterDet = step({ ...detRun, phase: 'battle', battle: detBattle }, { type: 'use_skill', skillIndex: bloomIdx }, CONTENT_PACK);
+    expect(afterDet.battle!.enemies[0]!.hp, '[R68 F3b] pure detonate_status corrode_bloom dealt real HP dmg to seal_mirror').toBeLessThan(90);
+    expect(
+      afterDet.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.targetUid === detRun.party.members[0]!.uid && e.statusId === 'seal' && e.stacks === 2,
+      ),
+      '[R68 F3b] pure detonate_status DOES trigger on_hit seal_glare (emits +2 seal status_applied)',
+    ).toBe(true);
+
+    // 3c. Live step() self-HP recoil (ember_recoil) non-trigger proof: ember_clay (owns BOTH hp_pct ember_crack and on_hit ember_flare) KOs 10-HP 0-shield enemy -> takes real HP recoil, 0 ember gained
+    const recoilRun = createRun(91, {
+      starterParty: [{ speciesId: 'ember_clay' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const clayBeforeHp = recoilRun.party.members[0]!.hp;
+    const crackIdx = recoilRun.party.members[0]!.skillIds.indexOf('ember_crack');
+    expect(crackIdx).toBeGreaterThanOrEqual(0);
+    const tinyEnemy = {
+      ...createEnemyCreatureFromSlot({ speciesId: 'corrode_moss', row: 'front', levelScaleBp: 5000 }, 0, 1, CONTENT_PACK),
+      hp: 5,
+      shield: 0,
+      spd: 1,
+    };
+    const recoilBattle = createInitialBattleState(recoilRun.dungeon.encounters[0]!, [tinyEnemy], recoilRun.party, 0, CONTENT_PACK);
+    const afterRecoil = step({ ...recoilRun, phase: 'battle', battle: recoilBattle }, { type: 'use_skill', skillIndex: crackIdx }, CONTENT_PACK);
+    expect(afterRecoil.phase, '[R68 F3c] ember_crack KO ends battle cleanly before enemy retaliation').toBe('explore');
+    expect(
+      afterRecoil.lastEvents.some((e) => e.type === 'attack_resolved' && e.actorUid === tinyEnemy.uid),
+      '[R68 F3c] enemy never attacked ember_clay',
+    ).toBe(false);
+    expect(
+      afterRecoil.lastEvents.some((e) => e.type === 'status_applied' && e.targetUid === recoilRun.party.members[0]!.uid && e.statusId === 'ember'),
+      '[R68 F3c] self-HP recoil does NOT trigger on_hit ember_flare',
+    ).toBe(false);
+    const recoilEvt = afterRecoil.lastEvents.find(
+      (e) => e.type === 'status_damage' && e.targetUid === recoilRun.party.members[0]!.uid && e.statusId === 'ember_recoil',
+    );
+    expect(recoilEvt, '[R68 F3c] ember_clay actually paid ember_recoil self-HP cost').toBeDefined();
+    expect(recoilEvt?.type === 'status_damage' ? recoilEvt.damage : 0, '[R68 F3c] ember_recoil dealt > 0 real HP loss').toBeGreaterThan(0);
+    expect(afterRecoil.party.members[0]!.hp, '[R68 F3c] post-battle hp bounded by starting hp').toBeLessThanOrEqual(clayBeforeHp);
+
+    // 3d. Live step() Corrode EOT DoT non-trigger proof: benched player ember_shrine (0 shield, 2 corrode) takes real corrode EOT HP dmg -> gains 0 ember from ember_flare
+    const mossLeadRun = createRun(89, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'ember_shrine' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const corrodedBenchShrine = setStatusStacks({ ...mossLeadRun.party.members[1]!, hp: 80, shield: 0 }, STATUS_CORRODE, 2, 1);
+    const partyWithCorrodedBench = {
+      ...mossLeadRun.party,
+      members: [mossLeadRun.party.members[0]!, corrodedBenchShrine, mossLeadRun.party.members[2]!] as const,
+    };
+    const steleEnemy = createEnemyCreatureFromSlot({ speciesId: 'seal_stele', row: 'front', levelScaleBp: 5000 }, 0, 1, CONTENT_PACK);
+    const dotBattle = createInitialBattleState(mossLeadRun.dungeon.encounters[0]!, [steleEnemy], partyWithCorrodedBench, 0, CONTENT_PACK);
+    const afterDot = step({ ...mossLeadRun, phase: 'battle', party: partyWithCorrodedBench, battle: dotBattle }, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const benchShrineAfterDot = afterDot.party.members[1]!;
+    expect(benchShrineAfterDot.hp, '[R68 F3d] corrode EOT dealt real HP dmg to benched ember_shrine').toBeLessThan(80);
+    expect(getStatusStacks(benchShrineAfterDot, 'ember'), '[R68 F3d] corrode EOT HP dmg does NOT trigger on_hit ember_flare').toBe(0);
+
+    const codexOnHitRule = codexLines.find((l) => l.includes('**`on_hit`')) ?? '';
+    expect(codexOnHitRule, '[R68 F3] CODEX §5.2 on_hit must disclose echo discharge, corrode DoT & self-recoil exclusions').toMatch(
+      /余响.*腐蚀.*自损|不含余响.*腐蚀/,
+    );
+    const onHitSkills = CODEX_DATASET.skills.filter((s) => s.trigger === 'on_hit');
+    expect(onHitSkills, '[R68 F3] exact 6 on_hit passive skills').toHaveLength(6);
+    for (const sk of onHitSkills) {
+      expect(sk.description.length, `[R68 F3] on_hit ${sk.id} description <= 92 chars`).toBeLessThanOrEqual(92);
+      expect(sk.description, `[R68 F3] on_hit ${sk.id} must NOT falsely exclude detonate via 直伤`).not.toMatch(/直伤/);
+      expect(sk.description, `[R68 F3] on_hit ${sk.id} must disclose 不含余响/腐蚀`).toMatch(/余响[^\n]*腐蚀|腐蚀[^\n]*余响/);
+      expect(cellsOf(sk.id)[8] ?? '', `[R68 F3] CODEX §7 on_hit ${sk.id} must NOT falsely exclude detonate via 直伤`).not.toMatch(/直伤/);
+      expect(cellsOf(sk.id)[8] ?? '', `[R68 F3] CODEX §7 on_hit ${sk.id} must disclose 不含余响/腐蚀`).toMatch(/余响[^\n]*腐蚀|腐蚀[^\n]*余响/);
+    }
+
+    // 4. [R68 F4/P1] docs/BALANCE.md §11.48 & §11.49 & docs/CODEX.md:1121 sync live relic_alkali_spike (damage_mult: 0.97) and disclose shared damage_mult axis with global relic_serrated_pike (-4% vs -3%)
+    const balAlkaliLine = balanceLines.find((l) => l.includes('relic_alkali_spike') && l.includes('max_hp_mult: 0.97')) ?? '';
+    expect(balAlkaliLine, '[R68 F4] docs/BALANCE.md §11.48 historical max_hp_mult note must clarify R54 switched to live damage_mult: 0.97').toMatch(
+      /R54.*damage_mult:\s*0\.97/,
+    );
+    const balSec1149Line = balanceLines.find((l) => l.includes('[R54 P1-2 & P1-4]')) ?? '';
+    expect(balSec1149Line, '[R68 F4] docs/BALANCE.md §11.49 must record R54 relic_alkali_spike switch to damage_mult 0.97').toMatch(
+      /relic_alkali_spike.*damage_mult\s+0\.97/,
+    );
+    const codexAlkaliRow = codexLines.find((l) => l.startsWith('| `relic_alkali_spike` |')) ?? '';
+    expect(codexAlkaliRow, '[R68 F4] CODEX §20.1 relic_alkali_spike must transparently disclose shared damage_mult axis with global relic_serrated_pike').toMatch(
+      /错锋铜矛.*-4%|relic_serrated_pike/,
+    );
+
+    // 5. [R68 F5/P2] All 96/96 affixes in docs/CODEX.md must include their exact bonusTag (closing 8 missing non-clan bonusStatus rows in §10.2 / §12.2 / §14.2)
+    for (const af of CODEX_DATASET.affixes) {
+      if (!af.bonusTag) continue;
+      const row = codexLines.find((l) => l.startsWith(`| \`${af.id}\` |`)) ?? '';
+      expect(row, `[R68 F5] CODEX.md row for ${af.id} must exist`).not.toBe('');
+      expect(row, `[R68 F5] CODEX.md row for ${af.id} must list bonusTag \`${af.bonusTag}\``).toContain(`\`${af.bonusTag}\``);
+    }
   });
 
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
