@@ -1011,7 +1011,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(lowHint!.highlightAction).toBeNull();
     assertCleanTerminology(lowHint!.text);
 
-    // 5. Targeting back add (`selectedTargetIndex: 1`) -> bindingView targets add, NOT boss -> null
+    // 5. Targeting back add (`selectedTargetIndex: 1`) -> off-target Priority 3 coaches [Tab] -> [P] with highlightAction: null (R20 #3 [P1])
     const targetingAdd = makeFloor3BossBattle({
       bossSpeciesId: 'corrode_abyss',
       bossShield: 0,
@@ -1021,7 +1021,17 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
       pactChanceBp: 5000,
       selectedTargetIndex: 1,
     });
-    expect(resolveBossBattleTacticalHint(targetingAdd.state, targetingAdd.vm, CONTENT_PACK)).toBeNull();
+    const offTargetHint = resolveBossBattleTacticalHint(
+      targetingAdd.state,
+      targetingAdd.vm,
+      CONTENT_PACK,
+    );
+    expect(offTargetHint).not.toBeNull();
+    expect(offTargetHint!.mode).toBe('battle_pact');
+    expect(offTargetHint!.stepTag).toBe('破盾契机');
+    expect(offTargetHint!.highlightAction).toBeNull();
+    expect(offTargetHint!.text).toContain('先按 [Tab] 切回镇守');
+    assertCleanTerminology(offTargetHint!.text);
   });
 
   it('RedTeam R1 regressions: P1-1 fallback boss, P1-2 single-target vs AoE Tab targeting, P2-3 empty brokenEnemyUids, P2-4 pierce-shield omission, P2-5 maxHp/overflow safety', () => {
