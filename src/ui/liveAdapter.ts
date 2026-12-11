@@ -9526,6 +9526,9 @@ function countAlertableEncountersNearVault(
       enc.resolved === true ||
       enc.aiState !== 'idle' ||
       enc.tier === 'boss' ||
+      (typeof enc.disengageGraceSteps === 'number' &&
+        Number.isInteger(enc.disengageGraceSteps) &&
+        enc.disengageGraceSteps > 0) ||
       !isRecord(enc.pos) ||
       !Number.isInteger(enc.pos.x) ||
       !Number.isInteger(enc.pos.y)
@@ -11588,7 +11591,7 @@ function formatWhisperForEvent(
     }
     case 'fled':
       return ev.succeeded
-        ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
+        ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}，可短暂穿身脱离）`
         : isRecord(state.battle) && state.battle.isBoss === true
           ? `${prefix}镇守不可撤退`
           : isRecord(state.battle) && state.battle.allowEvade === false
