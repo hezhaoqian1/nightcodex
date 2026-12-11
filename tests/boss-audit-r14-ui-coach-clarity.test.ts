@@ -693,10 +693,14 @@ describe('R14 Track B #4: Boss tactical coach manual rowTarget=back override & s
     expect(hintManual!.text).toContain('檐铃惊夜');
     expect(hintManual!.highlightAction).toBe('skill0');
 
-    // 4. Tactical coach WITHOUT manual lock (hasManualTargetSelection = false) still suppresses auto-back-snipe echo_bell!
+    // 4. Tactical coach WITHOUT manual lock (hasManualTargetSelection = false) guides [Tab] lock onto Boss
+    // before casting rowTarget='back' echo_bell, and MUST keep highlightAction === null (never blind-pulse [J]!).
     const vmAuto = projectRunStateToViewModel(state, { content: CONTENT_PACK });
     const hintAuto = resolveBossBattleTacticalHint(state, vmAuto, CONTENT_PACK, false);
-    expect(hintAuto?.text ?? '').not.toContain('檐铃惊夜');
+    expect(hintAuto).not.toBeNull();
+    expect(hintAuto!.text).toContain('[Tab]');
+    expect(hintAuto!.text).toContain('檐铃惊夜');
+    expect(hintAuto!.highlightAction).toBeNull();
 
     // 5. Even when hasManualTargetSelection = true, if bindingView is null (unverified target),
     // rowTarget='back' relaxation must NOT fire.
