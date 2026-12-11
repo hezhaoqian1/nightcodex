@@ -162,6 +162,7 @@ const MAX_BATTLE_ENEMIES_SCAN = 32;
 const MAX_BATTLE_INTENTS_SCAN = 64;
 const MAX_TRIGGERED_ONCE_KEYS_SCAN = 256;
 const MAX_MEMBER_AFFIXES_SCAN = 32;
+const MAX_SIGNED_HOSTILITY_OPERAND = 1_000_000_000_000_000;
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
 const UNSAFE_DISPLAY_KEYS_LOWER: ReadonlySet<string> = new Set([
@@ -337,6 +338,29 @@ function safeNonNegInt(value: number, fallback = 0): number {
     return fallback;
   }
   return Math.max(0, Math.floor(value));
+}
+
+function clampSignedHostilityOperand(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return 0;
+  }
+  const truncated = Math.trunc(value);
+  if (truncated < -MAX_SIGNED_HOSTILITY_OPERAND) {
+    return -MAX_SIGNED_HOSTILITY_OPERAND;
+  }
+  if (truncated > MAX_SIGNED_HOSTILITY_OPERAND) {
+    return MAX_SIGNED_HOSTILITY_OPERAND;
+  }
+  return truncated === 0 ? 0 : truncated;
+}
+
+function computeEffectiveHostilityView(floorHostility: unknown, targetHostility: unknown): number {
+  return clampIntView(
+    clampSignedHostilityOperand(floorHostility) + clampSignedHostilityOperand(targetHostility),
+    0,
+    MAX_DISPLAY_COUNT,
+    0,
+  );
 }
 
 function bpToTenths(bp: number): number {
@@ -983,9 +1007,21 @@ function computeSelfHpCostDeltaBp(
       if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
       if (trig.oncePerBattle === true && triggeredOnceKeys !== undefined) {
         const onceKey = `relic:${relic.id}:${trigIdx}`;
-        const alreadyTriggered = Array.isArray(triggeredOnceKeys)
-          ? triggeredOnceKeys.includes(onceKey)
-          : triggeredOnceKeys instanceof Set && triggeredOnceKeys.has(onceKey);
+        let alreadyTriggered = false;
+        if (Array.isArray(triggeredOnceKeys)) {
+          const limit = Math.min(triggeredOnceKeys.length, MAX_TRIGGERED_ONCE_KEYS_SCAN);
+          for (let keyIdx = 0; keyIdx < limit; keyIdx += 1) {
+            if (
+              Object.prototype.hasOwnProperty.call(triggeredOnceKeys, keyIdx) &&
+              triggeredOnceKeys[keyIdx] === onceKey
+            ) {
+              alreadyTriggered = true;
+              break;
+            }
+          }
+        } else if (triggeredOnceKeys instanceof Set) {
+          alreadyTriggered = triggeredOnceKeys.has(onceKey);
+        }
         if (alreadyTriggered) {
           continue;
         }
@@ -1743,7 +1779,8 @@ function resolvePreviewAttackerMods(
     }
   }
 
-  for (const affixId of attacker.affixes ?? []) {
+  for (const affixId of copyBoundedOwnArray<unknown>(attacker.affixes, MAX_MEMBER_AFFIXES_SCAN)) {
+    if (typeof affixId !== 'string') continue;
     const def = index.affixesById.get(affixId);
     if (!def?.effects) continue;
     for (let trigIdx = 0; trigIdx < def.effects.length; trigIdx += 1) {
@@ -1990,7 +2027,11 @@ function simulateSkillImpact(
 
   const casterStatuses = buildPreviewStatusMap(unit);
   const simConsumedOnce = new Set<string>(
-    Array.isArray(triggeredOnceKeys) || triggeredOnceKeys instanceof Set ? triggeredOnceKeys : [],
+    Array.isArray(triggeredOnceKeys)
+      ? copyBoundedOwnArray<string>(triggeredOnceKeys, MAX_TRIGGERED_ONCE_KEYS_SCAN)
+      : triggeredOnceKeys instanceof Set
+        ? triggeredOnceKeys
+        : [],
   );
 
   const allEnemySims: TargetPreviewSim[] = livingEnemies.map((enemy) => ({
@@ -3562,9 +3603,13 @@ function simulateUnitSwitchIncoming(
       onHitTriggered: boolean;
     }
 
+    const safeEnemyIntents = copyBoundedOwnArray<EnemyIntent>(
+      battle.enemyIntents,
+      MAX_BATTLE_INTENTS_SCAN,
+    );
     const intentByActorUid = new Map<string, EnemyIntent>();
-    for (const intent of battle.enemyIntents ?? []) {
-      if (intent && typeof intent.actorUid === 'string' && !intentByActorUid.has(intent.actorUid)) {
+    for (const intent of safeEnemyIntents) {
+      if (isRecord(intent) && typeof intent.actorUid === 'string' && !intentByActorUid.has(intent.actorUid)) {
         intentByActorUid.set(intent.actorUid, intent);
       }
     }
@@ -3689,8 +3734,8 @@ function simulateUnitSwitchIncoming(
     let bossWeaknessAttemptedDuringTurn = false;
     let simBossPhase: 1 | 2 | 3 = sanitizeBossPhase(battle.bossState?.phase);
 
-    for (const intent of battle.enemyIntents ?? []) {
-      if (!intent) {
+    for (const intent of safeEnemyIntents) {
+      if (!isRecord(intent)) {
         continue;
       }
       const actorEntry = livingByUid.get(intent.actorUid);
@@ -7506,11 +7551,9 @@ function projectUnit(
     ...(bondStatusBadge !== undefined ? { bondStatusBadge } : {}),
     ...(switchForecast !== undefined ? { switchForecast } : {}),
     ...(eotWarning !== undefined ? { eotWarning } : {}),
-    affixes: Array.isArray(unit.affixes)
-      ? unit.affixes
-          .filter((id): id is string => typeof id === 'string')
-          .map((id) => projectAffix(id, index))
-      : [],
+    affixes: copyBoundedOwnArray<unknown>(unit.affixes, MAX_MEMBER_AFFIXES_SCAN)
+      .filter((id): id is string => typeof id === 'string')
+      .map((id) => projectAffix(id, index)),
     ...(skills.length > 0 ? { skills } : {}),
   };
 }
@@ -9573,7 +9616,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     if (addedIds.has(member.speciesId)) continue;
     const datasetEntry = SPECIES_BY_ID.get(member.speciesId);
     const habitat = formatHabitat(index.habitatBySpecies.get(member.speciesId));
-    const memberAffixes: readonly unknown[] = Array.isArray(member.affixes) ? member.affixes : [];
+    const memberAffixes = copyBoundedOwnArray<unknown>(member.affixes, MAX_MEMBER_AFFIXES_SCAN);
     entries.push({
       speciesId: member.speciesId,
       name: resolveNameWithIndex(member.speciesId, index),
@@ -11220,8 +11263,9 @@ function computeMemberAffixPactBonusBpSumView(
   ) {
     return 0;
   }
+  const safeAffixes = copyBoundedOwnArray<unknown>(member.affixes, MAX_MEMBER_AFFIXES_SCAN);
   let bonusBp = 0;
-  for (const affixId of member.affixes) {
+  for (const affixId of safeAffixes) {
     if (typeof affixId !== 'string') continue;
     const affixDef = index.affixesById.get(affixId);
     const val = affixDef?.statMod?.pactBonusBp;
@@ -11350,8 +11394,12 @@ function collectRelicAndAffixPactBonusDetailsView(
     activeMember.hp > 0 &&
     Array.isArray(activeMember.affixes)
   ) {
-    for (let i = 0; i < activeMember.affixes.length; i += 1) {
-      const affixId = activeMember.affixes[i];
+    const safeActiveAffixes = copyBoundedOwnArray<unknown>(
+      activeMember.affixes,
+      MAX_MEMBER_AFFIXES_SCAN,
+    );
+    for (let i = 0; i < safeActiveAffixes.length; i += 1) {
+      const affixId = safeActiveAffixes[i];
       if (typeof affixId !== 'string') continue;
       const affixDef = index.affixesById.get(affixId);
       const rawVal = affixDef?.statMod?.pactBonusBp;
@@ -12057,12 +12105,10 @@ function computePactSetupHint(
 
   const backRowEnemyTarget = livingEnemies.find((e) => e.row === 'back') ?? rawPactTarget;
   const targetCurWeak = clampIntView(rawPactTarget.weakness, 0, 5, 0);
-  const targetCurHostility = safeNonNegInt(rawPactTarget.hostility, 0);
-  const floorHostility =
-    typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
-      ? Math.floor(state.floorHostility)
-      : 0;
-  const curEffectiveHostility = Math.max(0, floorHostility + targetCurHostility);
+  const curEffectiveHostility = computeEffectiveHostilityView(
+    state.floorHostility,
+    rawPactTarget.hostility,
+  );
 
   const safeRelics = readBoundedRelics(state.relics);
   const relicPactBonusBpSum = computeRelicOnlyPactBonusBpSumView(safeRelics, index);
@@ -12378,8 +12424,10 @@ function computePactSetupHint(
       const projectedWeak = clampIntView(postEotTarget.weakness, 0, 5, targetCurWeak);
       const weakGainBp = Math.max(0, projectedWeak - targetCurWeak) * 800;
 
-      const nextTargetHostility = safeNonNegInt(postEotTarget.hostility, 0);
-      const nextEffectiveHostility = Math.max(0, floorHostility + nextTargetHostility);
+      const nextEffectiveHostility = computeEffectiveHostilityView(
+        state.floorHostility,
+        postEotTarget.hostility,
+      );
       const hostilityDrop = Math.max(0, curEffectiveHostility - nextEffectiveHostility);
       const calmGainBp = hostilityDrop * 50;
 
@@ -12549,19 +12597,9 @@ function projectBattle(
         sameClanCount += 1;
       }
     }
-    const signedFloorHostility =
-      typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
-        ? Math.trunc(state.floorHostility)
-        : 0;
-    const signedTargetHostility =
-      typeof rawPactTarget.hostility === 'number' && Number.isFinite(rawPactTarget.hostility)
-        ? Math.trunc(rawPactTarget.hostility)
-        : 0;
-    const hostility = clampIntView(
-      signedFloorHostility + signedTargetHostility,
-      0,
-      MAX_DISPLAY_COUNT,
-      0,
+    const hostility = computeEffectiveHostilityView(
+      state.floorHostility,
+      rawPactTarget.hostility,
     );
     const weaknessBp = weakness * 800;
     const sameClanBp = sameClanCount * 800;
@@ -12660,11 +12698,17 @@ function projectBattle(
   const safeBossMaxPhasesForLabel = isRecord(battle.bossState)
     ? sanitizeBossMaxPhases(battle.bossState.maxPhases)
     : 1;
-  const safeFloorHostilityForBinding = safeNonNegInt(state.floorHostility, 0);
-  const safeTargetHostilityForBinding = safeNonNegInt(rawPactTarget?.hostility ?? 0, 0);
-  const safeEffectiveHostility = safeNonNegInt(
-    effectivePactFactors?.hostility as number,
-    safeFloorHostilityForBinding + safeTargetHostilityForBinding,
+  const safeFloorHostilityForBinding = clampIntView(state.floorHostility, 0, MAX_DISPLAY_COUNT, 0);
+  const safeTargetHostilityForBinding = clampIntView(rawPactTarget?.hostility, 0, MAX_DISPLAY_COUNT, 0);
+  const computedEffectiveHostility = computeEffectiveHostilityView(
+    state.floorHostility,
+    rawPactTarget?.hostility,
+  );
+  const safeEffectiveHostility = clampIntView(
+    effectivePactFactors?.hostility as number | undefined,
+    0,
+    MAX_DISPLAY_COUNT,
+    computedEffectiveHostility,
   );
   const safeEnrageStacks = safeNonNegInt(battle.enemyEnrageStacks, 0);
   const binding: BindingTelemetryView | null =
@@ -13006,10 +13050,7 @@ function projectBossStageView(
     phaseThresholdsBp: bossState.phaseThresholdsBp,
     weakness: safeNonNegInt(bossEnemy.weakness, 0),
     enrageStacks: safeNonNegInt(enrageStacks, 0),
-    effectiveHostility: Math.max(
-      0,
-      safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
-    ),
+    effectiveHostility: computeEffectiveHostilityView(floorHostility, bossEnemy.hostility),
     ...(statuses.length > 0 ? { statuses } : {}),
     isSelectedTarget:
       isLivingHp(bossEnemy.hp) && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
