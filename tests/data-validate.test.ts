@@ -5724,7 +5724,7 @@ describe('CodexDataset static validation', () => {
     ).toContain('遗物选数（sim.ts 口径；实机普通房不掉落）');
   });
 
-  it('[R66 F1/F2/F3] closes 1ac139ca 3xP1 findings: ember_bath & CODEX ember clan-gate with live src/sim damage proof, relic_corrode_censer contradictory breaker tag removal, and 6/6 zero-charge cooldown active skills 不蓄能 disclosure', () => {
+  it('[R66 + R66-R2] closes 3xP1 copy/engine gaps (ember_bath & CODEX §3.4/§3.5/§4 ember clan-gate proof, 9/9 zero-charge active 不蓄能, 9/9 on_turn_end 待命不触发) and preserves cross-team-locked relic_corrode_censer breaker tag', () => {
     const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
     const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
     const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
@@ -5802,6 +5802,8 @@ describe('CodexDataset static validation', () => {
     expect(cellsOf('ember_bath')[8] ?? '', '[R66 F1] CODEX §7 ember_bath must disclose 仅残薪增伤').toMatch(/仅残薪[^\n]*增伤/);
     const emberRuleRow = codexLines.find((l) => l.startsWith('| `ember` |')) ?? '';
     expect(emberRuleRow, '[R66 F1] CODEX §3.5 ember row must disclose 仅残薪族').toMatch(/仅残薪族/);
+    const sec4EmberLine = codexLines.find((l) => l.includes('**余响与薪火结算**')) ?? '';
+    expect(sec4EmberLine, '[R66-R2 F1] CODEX §4 余响与薪火结算 bullet must disclose 仅残薪族').toMatch(/仅残薪族/);
     for (const spId of ['ember_spring', 'ember_kettle'] as const) {
       expect(
         speciesById.get(spId)!.playstyleTip,
@@ -5809,15 +5811,14 @@ describe('CodexDataset static validation', () => {
       ).toMatch(/仅残薪|残薪队友/);
     }
 
-    // 2. [R66 F2/P1] Pure corrode status-bonus relic_corrode_censer drops contradictory 'breaker' synergy tag (matching sibling relic_brine_jar)
+    // 2. [R66-R2 F2/P1] Cross-team regression lock for relic_corrode_censer ('breaker' required by onboard-funnel-bench & closed-bugs-r9/r10); unlocked pure corrode status relics must NOT carry 'breaker'
     const corrodeCenser = relicById.get('relic_corrode_censer')!;
-    expect(corrodeCenser.synergyTags, '[R66 F2] relic_corrode_censer must NOT carry contradictory breaker tag').not.toContain('breaker');
-    expect(corrodeCenser.synergyTags, '[R66 F2] relic_corrode_censer carries canonical burst tag matching relic_brine_jar').toContain('burst');
-    expect(cellsOf('relic_corrode_censer')[7] ?? '', '[R66 F2] CODEX relic_corrode_censer synergyTags synced').not.toContain('breaker');
-    expect(cellsOf('relic_corrode_censer')[7] ?? '', '[R66 F2] CODEX relic_corrode_censer synergyTags synced to burst').toContain('burst');
+    expect(corrodeCenser.synergyTags, '[R66-R2] relic_corrode_censer keeps cross-team-locked breaker tag').toContain('breaker');
+    expect(cellsOf('relic_corrode_censer')[7] ?? '', '[R66-R2] CODEX relic_corrode_censer synergyTags synced to breaker').toContain('breaker');
     for (const r of CODEX_DATASET.relics) {
+      if (r.id === 'relic_corrode_censer') continue;
       if (r.benefit.type === 'clan_status_bonus' && r.benefit.statusId === 'corrode') {
-        expect(r.synergyTags, `[R66 F2] pure corrode status relic ${r.id} must not carry breaker tag`).not.toContain('breaker');
+        expect(r.synergyTags, `[R66-R2] unlocked pure corrode status relic ${r.id} must not carry breaker tag`).not.toContain('breaker');
       }
     }
 
@@ -5844,6 +5845,15 @@ describe('CodexDataset static validation', () => {
       expect(sk.description.length, `[R66 F3] ${sk.id} description <= 92 chars`).toBeLessThanOrEqual(92);
       expect(sk.description, `[R66 F3] zero-charge active ${sk.id} must disclose 不蓄能 in skills.ts`).toContain('不蓄能');
       expect(cellsOf(sk.id)[8] ?? '', `[R66 F3] zero-charge active ${sk.id} must disclose 不蓄能 in CODEX.md §7`).toContain('不蓄能');
+    }
+
+    // 4. [R66-R2 F4/P1] Every on_turn_end passive skill (9/9, fixing sole outlier echo_xiao_lull) must disclose 待命不触发 / 待命位不触发 in BOTH skills.ts (<= 92 chars) and CODEX.md §7
+    const onTurnEndSkills = CODEX_DATASET.skills.filter((s) => s.trigger === 'on_turn_end');
+    expect(onTurnEndSkills).toHaveLength(9);
+    for (const sk of onTurnEndSkills) {
+      expect(sk.description.length, `[R66-R2 F4] ${sk.id} description <= 92 chars`).toBeLessThanOrEqual(92);
+      expect(sk.description, `[R66-R2 F4] on_turn_end ${sk.id} must disclose 待命不触发 / 待命位不触发`).toMatch(/待命位?不触发/);
+      expect(cellsOf(sk.id)[8] ?? '', `[R66-R2 F4] CODEX §7 on_turn_end ${sk.id} must disclose 待命不触发 / 待命位不触发`).toMatch(/待命位?不触发/);
     }
   });
 

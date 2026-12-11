@@ -3372,7 +3372,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['passive', 'on_turn_end', 'calm', 'bond_setup', 'echo', 'wood'],
-    description: '回合末触发：主战回合末轻奏竹箫，为敌单体续叠 1 层「回声」并平息 6 点敌意。',
+    description: '回合末触发（待命位不触发）：主战回合末轻奏竹箫，为敌单体续叠 1 层「回声」并平息 6 点敌意。',
   },
   {
     id: 'echo_anvil_tap',
