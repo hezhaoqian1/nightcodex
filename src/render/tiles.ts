@@ -8393,7 +8393,7 @@ function drawCorrodeTideOverlayInternal(
             edgeMask,
             cell.marker === 'boss'
               ? bossClearRadius
-              : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+              : edgeMask !== 0 && !hasKnownRoomMarkerStyle(cell.marker)
                 ? 0
                 : undefined,
           );
@@ -8468,7 +8468,7 @@ function drawCorrodeTideOverlayInternal(
               edgeMask,
               cell.marker === 'boss'
                 ? visibleBossClearRadius
-                : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+                : edgeMask !== 0 && !hasKnownRoomMarkerStyle(cell.marker)
                   ? 0
                   : undefined,
             );
@@ -8575,7 +8575,7 @@ function drawCorrodeTideOverlayInternal(
               edgeMask,
               cell.marker === 'boss'
                 ? visibleBossClearRadius
-                : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+                : edgeMask !== 0 && !hasKnownRoomMarkerStyle(cell.marker)
                   ? 0
                   : undefined,
             );
@@ -8702,7 +8702,7 @@ function drawCorrodeTideOverlayInternal(
             edgeMask,
             cell.marker === 'boss'
               ? visibleBossClearRadius
-              : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+              : edgeMask !== 0 && !hasKnownRoomMarkerStyle(cell.marker)
                 ? 0
                 : undefined,
             connectedMask,
