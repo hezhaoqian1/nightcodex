@@ -247,6 +247,12 @@ class FakeElement {
   public onGetBoundingClientRect: ((el: FakeElement) => void) | null = null;
   public canvasSpy: SpyCanvas2D | null = null;
   public forceNullContext = false;
+  public rejectOpaqueContextMode: 'none' | 'null' | 'undefined' = 'none';
+  public readonly contextRequests: Array<{
+    readonly kind: string;
+    readonly hasOptions: boolean;
+    readonly options: unknown;
+  }> = [];
   public throwOnZeroWidth = false;
   public throwOnZeroHeight = false;
   private readonly attrs = new Map<string, string>();
@@ -398,8 +404,21 @@ class FakeElement {
     return this.rect;
   }
 
-  public getContext(kind: string): CanvasRenderingContext2D | null {
+  public getContext(kind: string, options?: unknown): CanvasRenderingContext2D | null {
+    const hasOptions = arguments.length >= 2;
+    this.contextRequests.push({ kind, hasOptions, options });
     if (kind !== '2d' || this.forceNullContext) return null;
+    const wantsOpaque =
+      hasOptions &&
+      typeof options === 'object' &&
+      options !== null &&
+      (options as { readonly alpha?: unknown }).alpha === false;
+    if (wantsOpaque) {
+      if (this.rejectOpaqueContextMode === 'null') return null;
+      if (this.rejectOpaqueContextMode === 'undefined') {
+        return undefined as unknown as CanvasRenderingContext2D | null;
+      }
+    }
     if (this.canvasSpy === null) {
       this.canvasSpy = createSpyCanvas2D();
     }
@@ -1814,6 +1833,159 @@ describe('A126 P2 Closures: newly-created warmCanvas throw zeroing & throwing-pr
       expect(access.railSpriteCache.has('stale-0|lamp|water|left')).toBe(false);
       expect(access.railSpriteCache.size).toBe(2);
       expect(stageSpy.drawImageCalls).toBe(2);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Perf-OpaqueBackdrop] requests { alpha: false } on battleBackdropCanvas & settlementBackdropCanvas with clean null-context fallback while preserving alpha on spotlight & rail badges', () => {
+    activeDom = installAuditDom({ search: '?seed=7204' });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene();
+    const access = scene as unknown as ExploreSceneAuditAccess;
+    scene.create();
+
+    try {
+      // 1. Prewarm must lock battleBackdropCanvas as opaque { alpha: false } while keeping battleSpotlightCanvas alpha-bearing
+      access.battleBackdropCanvas = null;
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropKey = '';
+      expect(access.ensureBattleSurfacePrewarm()).toBe(true);
+      const readAccess = (): ExploreSceneAuditAccess => scene as unknown as ExploreSceneAuditAccess;
+      const prewarmedBackdrop = readAccess().battleBackdropCanvas;
+      const prewarmedSpotlight = readAccess().battleSpotlightCanvas;
+      expect(prewarmedBackdrop).not.toBeNull();
+      expect(prewarmedSpotlight).not.toBeNull();
+      expect(prewarmedBackdrop!.contextRequests[0]).toEqual({
+        kind: '2d',
+        hasOptions: true,
+        options: { alpha: false },
+      });
+      expect(
+        prewarmedSpotlight!.contextRequests.some(
+          (r) =>
+            r.hasOptions &&
+            typeof r.options === 'object' &&
+            r.options !== null &&
+            (r.options as { readonly alpha?: unknown }).alpha === false,
+        ),
+      ).toBe(false);
+
+      // 2. Direct bake & drawCachedBattleBackdrop on a fresh canvas requests { alpha: false }
+      access.battleBackdropCanvas = null;
+      access.battleBackdropKey = '';
+      stageSpy.resetCounters();
+      access.drawCachedBattleBackdrop(stageSpy.ctx, VIEWPORT.width, VIEWPORT.height);
+      const bakedBackdrop = readAccess().battleBackdropCanvas;
+      expect(bakedBackdrop).not.toBeNull();
+      expect(bakedBackdrop!.contextRequests[0]).toEqual({
+        kind: '2d',
+        hasOptions: true,
+        options: { alpha: false },
+      });
+      expect(stageSpy.drawImageCalls).toBe(1);
+
+      // 3. When { alpha: false } getContext returns null or undefined, zero canvas cleanly & fall back to direct stage draw without redundant retry
+      const doc = globalThis.document as unknown as {
+        createElement: (tag: string) => FakeElement;
+      };
+      const origCreateElement = doc.createElement;
+      for (const mode of ['null', 'undefined'] as const) {
+        access.battleBackdropCanvas = null;
+        access.battleBackdropKey = '';
+        let createdBackdrop: FakeElement | null = null;
+        doc.createElement = (tag: string) => {
+          const el = origCreateElement(tag);
+          if (tag.toLowerCase() === 'canvas' && createdBackdrop === null) {
+            createdBackdrop = el;
+            el.rejectOpaqueContextMode = mode;
+          }
+          return el;
+        };
+        stageSpy.resetCounters();
+        access.drawCachedBattleBackdrop(stageSpy.ctx, VIEWPORT.width, VIEWPORT.height);
+        doc.createElement = origCreateElement;
+        expect(createdBackdrop).not.toBeNull();
+        expect(createdBackdrop!.contextRequests).toEqual([
+          { kind: '2d', hasOptions: true, options: { alpha: false } },
+        ]);
+        expect(createdBackdrop!.width).toBe(0);
+        expect(createdBackdrop!.height).toBe(0);
+        expect(readAccess().battleBackdropCanvas).toBeNull();
+        expect(stageSpy.drawImageSources).not.toContain(createdBackdrop);
+        expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+      }
+
+      // 4. Fractional viewport on opaque battleBackdropCanvas pre-fills bgAbyss over ceil backing to prevent uninitialized edge slivers
+      access.battleBackdropCanvas = null;
+      access.battleBackdropKey = '';
+      access.drawCachedBattleBackdrop(stageSpy.ctx, 800.5, 600.5);
+      const fracBackdrop = readAccess().battleBackdropCanvas;
+      expect(fracBackdrop).not.toBeNull();
+      expect(fracBackdrop!.width).toBe(801);
+      expect(fracBackdrop!.height).toBe(601);
+      expect(fracBackdrop!.canvasSpy!.fillRectCalls).toBeGreaterThan(0);
+
+      // 5. renderSettlementStage requests { alpha: false } and zeroes + falls back cleanly on null context
+      const settlementVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      stageSpy.resetCounters();
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      const settledCanvas = readAccess().settlementBackdropCanvas;
+      expect(settledCanvas).not.toBeNull();
+      expect(settledCanvas!.contextRequests[0]).toEqual({
+        kind: '2d',
+        hasOptions: true,
+        options: { alpha: false },
+      });
+      expect(stageSpy.drawImageCalls).toBe(1);
+
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      let fallbackSettled: FakeElement | null = null;
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas' && fallbackSettled === null) {
+          fallbackSettled = el;
+          el.rejectOpaqueContextMode = 'null';
+        }
+        return el;
+      };
+      stageSpy.resetCounters();
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height);
+      doc.createElement = origCreateElement;
+      expect(fallbackSettled).not.toBeNull();
+      expect(fallbackSettled!.contextRequests).toEqual([
+        { kind: '2d', hasOptions: true, options: { alpha: false } },
+      ]);
+      expect(fallbackSettled!.width).toBe(0);
+      expect(fallbackSettled!.height).toBe(0);
+      expect(readAccess().settlementBackdropCanvas).toBeNull();
+      expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+
+      // 6. Rail creature badge sprites MUST remain alpha-bearing (transparent portraits)
+      access.railSpriteCache.clear();
+      access.prewarmSingleRailSprite({
+        speciesId: 'echo_eave',
+        clan: 'lamp',
+        element: 'water',
+        facing: 'right',
+      });
+      const railBadge = access.railSpriteCache.get('echo_eave|lamp|water|right');
+      expect(railBadge).toBeDefined();
+      expect(
+        railBadge!.contextRequests.some(
+          (r) =>
+            r.hasOptions &&
+            typeof r.options === 'object' &&
+            r.options !== null &&
+            (r.options as { readonly alpha?: unknown }).alpha === false,
+        ),
+      ).toBe(false);
     } finally {
       scene.dispose();
     }

@@ -4515,6 +4515,17 @@ function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
   }
 }
 
+const OPAQUE_BACKDROP_CONTEXT_OPTS: CanvasRenderingContext2DSettings = { alpha: false };
+
+function getOpaqueBackdropContext2D(
+  canvas: HTMLCanvasElement,
+): CanvasRenderingContext2D | null {
+  if (typeof canvas.getContext !== 'function') {
+    return null;
+  }
+  return canvas.getContext('2d', OPAQUE_BACKDROP_CONTEXT_OPTS) ?? null;
+}
+
 export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
@@ -7831,13 +7842,11 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (backdrop !== null) {
         let bCtx: CanvasRenderingContext2D | null = null;
-        if (typeof backdrop.getContext === 'function') {
-          try {
-            bCtx = backdrop.getContext('2d') ?? null;
-          } catch {
-            bCtx = null;
-            ok = false;
-          }
+        try {
+          bCtx = getOpaqueBackdropContext2D(backdrop);
+        } catch {
+          bCtx = null;
+          ok = false;
         }
         if (bCtx !== null) {
           try {
@@ -18052,9 +18061,12 @@ export class ExploreScene extends Phaser.Scene {
         cache.width = backingW;
         cache.height = backingH;
       }
-      const cacheCtx =
-        typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
+      const cacheCtx = getOpaqueBackdropContext2D(cache);
       if (cacheCtx !== null) {
+        if (backingW !== width || backingH !== height) {
+          cacheCtx.fillStyle = PALETTE.bgAbyss;
+          cacheCtx.fillRect(0, 0, backingW, backingH);
+        }
         drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
         const spotlightOverlay = this.ensureBattleSpotlightCanvas(width, height);
         if (spotlightOverlay !== null) {
@@ -20944,9 +20956,12 @@ export class ExploreScene extends Phaser.Scene {
             cache.width = backingW;
             cache.height = backingH;
           }
-          const cacheCtx =
-            typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
+          const cacheCtx = getOpaqueBackdropContext2D(cache);
           if (cacheCtx !== null) {
+            if (backingW !== width || backingH !== height) {
+              cacheCtx.fillStyle = PALETTE.bgAbyss;
+              cacheCtx.fillRect(0, 0, backingW, backingH);
+            }
             drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
             cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
             cacheCtx.fillRect(0, 0, backingW, backingH);
