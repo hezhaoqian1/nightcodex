@@ -2506,8 +2506,8 @@ describe('RedTeam a6527b8e Part B + A-P2-1 regressions (liveAdapter)', () => {
           actorUid: foe0.uid,
           skillId: 'basic_strike',
           targetSide: 'player',
+          targetRow: 'front',
           estimatedDamage: 9999,
-          willBreakShield: false,
         },
         configurable: true,
         writable: true,
@@ -2532,11 +2532,12 @@ describe('RedTeam a6527b8e Part B + A-P2-1 regressions (liveAdapter)', () => {
       const vm = projectRunStateToViewModel(sparseState, { content: CONTENT_PACK });
       expect(Date.now() - t0).toBeLessThan(300);
       expect(vm.battle?.enemyIntents).toEqual([]);
-      for (const unit of vm.party) {
-        if (unit.switchForecast) {
-          expect(unit.switchForecast.estimatedIncomingDamage).toBe(0);
-          expect(unit.switchForecast.lethalRisk).toBe(false);
-        }
+      const benchUnits = vm.party.filter((u) => !u.isActive && u.hp > 0);
+      expect(benchUnits.length).toBeGreaterThan(0);
+      for (const unit of benchUnits) {
+        expect(unit.switchForecast).toBeDefined();
+        expect(unit.switchForecast!.estimatedIncomingDamage).toBe(0);
+        expect(unit.switchForecast!.lethalRisk).toBe(false);
       }
     } finally {
       if (prevProto0 === undefined) {
@@ -2645,7 +2646,7 @@ describe('RedTeam a6527b8e Part B + A-P2-1 regressions (liveAdapter)', () => {
           members: [
             {
               ...activeAlly,
-              speciesId: 'echo_eave',
+              speciesId: 'uncovered_audit_beast',
               affixes: sparseAffixes,
             },
           ],
@@ -2654,9 +2655,12 @@ describe('RedTeam a6527b8e Part B + A-P2-1 regressions (liveAdapter)', () => {
       const tCodex = Date.now();
       const vmCodex = projectRunStateToViewModel(codexSparseState, { content: CONTENT_PACK });
       expect(Date.now() - tCodex).toBeLessThan(300);
-      const entry = vmCodex.codex.entries.find((e) => e.speciesId === 'echo_eave');
-      expect(entry).toBeDefined();
-      expect(entry?.signatureAffixes).toEqual([]);
+      const uncoveredEntry = vmCodex.codex.entries.find(
+        (e) => e.speciesId === 'uncovered_audit_beast',
+      );
+      expect(uncoveredEntry).toBeDefined();
+      expect(uncoveredEntry!.signatureAffixes).toEqual([]);
+      expect(vmCodex.party[0]?.affixes).toEqual([]);
 
       // 2. computeSelfHpCostDeltaBp with 1e7 sparse triggeredOnceKeys + Array.prototype[0] forged onceKey
       const testRelicId = 'test_once_self_hp_relic';
