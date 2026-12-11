@@ -64,6 +64,17 @@ export interface ElementalCombatVoiceInput extends ProceduralVoiceResources {
   readonly gainScale?: number;
   readonly pitchDetuneRatio?: number;
   readonly reducedStimulus?: boolean;
+  /**
+   * Optional factory returning a static post-envelope `BiquadFilterNode` already connected to `dest`
+   * (constant type/frequency/Q, zero AudioParam automation). When omitted, falls back to a tracked
+   * per-voice transient filter registered into `nodes` and connected to `dest`.
+   */
+  readonly acquireStaticFilter?: (
+    type: BiquadFilterType,
+    freqHz: number,
+    q: number,
+    startTimeSec?: number,
+  ) => BiquadFilterNode;
 }
 
 export interface LevelUpVoiceOptions {
@@ -659,6 +670,23 @@ function createTrackedFilter(
   return filter;
 }
 
+function acquireStaticPostEnvelopeFilter(
+  b: ElementBuildContext,
+  type: BiquadFilterType,
+  frequencyHz: number,
+  q: number,
+  t: number,
+): BiquadFilterNode {
+  const safeHz = sanitizeFrequency(frequencyHz, b.ctx.sampleRate);
+  const safeQ = sanitizeQ(q);
+  if (b.acquireStaticFilter !== undefined) {
+    return b.acquireStaticFilter(type, safeHz, safeQ, t);
+  }
+  const filter = createTrackedFilter(b.ctx, b.nodes, type, safeHz, safeQ, t);
+  filter.connect(b.dest);
+  return filter;
+}
+
 function createTrackedEnvelopeGain(
   ctx: AudioContext,
   nodes: AudioNode[],
@@ -734,6 +762,7 @@ interface ElementBuildContext {
   readonly rng: () => number;
   readonly sources: AudioScheduledSourceNode[];
   readonly nodes: AudioNode[];
+  readonly acquireStaticFilter: ElementalCombatVoiceInput['acquireStaticFilter'];
 }
 
 /**
@@ -1334,15 +1363,14 @@ function buildEarthVoice(b: ElementBuildContext): void {
  * Adds a D-minor pentatonic harmonic bloom layer for `ultimate` / `advantage` hits.
  */
 function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId): void {
-  const { ctx, dest, t, effectiveBloomPeak, cutoffMul, decayMul, sources, nodes } = b;
+  const { ctx, t, effectiveBloomPeak, cutoffMul, decayMul, sources, nodes } = b;
   const bloomHz = ELEMENT_BLOOM_HZ[element];
   const tBloom = t + 0.014;
   const hasOctave = b.tier === 'ultimate';
   const fundWeight = hasOctave ? 0.72 : 1.0;
   const octWeight = 0.28;
 
-  const bloomLp = createTrackedFilter(ctx, nodes, 'lowpass', 2200 * cutoffMul, 0.8, tBloom);
-  bloomLp.connect(dest);
+  const bloomLp = acquireStaticPostEnvelopeFilter(b, 'lowpass', 2200 * cutoffMul, 0.8, tBloom);
 
   const bloomOsc = createTrackedOscillator(ctx, sources, 'sine');
   setParamValue(bloomOsc.frequency, detuneFreq(bloomHz, b.pitchDetuneRatio, ctx.sampleRate), tBloom);
@@ -1387,17 +1415,15 @@ function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId):
  * Adds a crystalline bronze crit overtone (`A4 440Hz + 2.76x = 1214.4Hz`) + extra impact snap.
  */
 function appendCritAccentLayer(b: ElementBuildContext): void {
-  const { ctx, dest, t, effectiveCritPeak, cutoffMul, decayMul, sources, nodes } = b;
+  const { ctx, t, effectiveCritPeak, cutoffMul, decayMul, sources, nodes } = b;
 
-  const critLp = createTrackedFilter(
-    ctx,
-    nodes,
+  const critLp = acquireStaticPostEnvelopeFilter(
+    b,
     'lowpass',
     Math.min(2600, 2600 * cutoffMul),
     0.85,
     t,
   );
-  critLp.connect(dest);
 
   // Extra percussive impact snap (crisp triangle pitch drop)
   const snapOsc = createTrackedOscillator(ctx, sources, 'triangle');
@@ -1515,13 +1541,12 @@ function appendResistedDeflectLayer(b: ElementBuildContext, peakGain: number): v
  * crisp triangle ping (1046.5Hz C6 -> 880Hz A5 through BP 1150Hz) + delicate jade sparkle (1760Hz A6).
  */
 function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): void {
-  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
+  const { ctx, t, pitchDetuneRatio, sources, nodes } = c;
   const startHz = detuneFreq(1046.5, pitchDetuneRatio, ctx.sampleRate);
   const endHz = detuneFreq(880.0, pitchDetuneRatio, ctx.sampleRate);
   const sparkleHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
 
-  const deflectBp = createTrackedFilter(ctx, nodes, 'bandpass', 1150, 2.4, t);
-  deflectBp.connect(dest);
+  const deflectBp = acquireStaticPostEnvelopeFilter(c, 'bandpass', 1150, 2.4, t);
 
   const deflectOsc = createTrackedOscillator(ctx, sources, 'triangle');
   deflectOsc.frequency.value = startHz;
@@ -1540,8 +1565,7 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
   deflectOsc.start(t);
   deflectOsc.stop(deflectEnd + 0.006);
 
-  const sparkleLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200, 0.8, t);
-  sparkleLp.connect(dest);
+  const sparkleLp = acquireStaticPostEnvelopeFilter(c, 'lowpass', 3200, 0.8, t);
 
   const sparkleOsc = createTrackedOscillator(ctx, sources, 'sine');
   sparkleOsc.frequency.value = sparkleHz;
@@ -1565,13 +1589,12 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
  * sine sweep (1318.5Hz E6 -> 1760Hz A6 -> 987.8Hz B5 through LP 3600Hz).
  */
 function appendShieldPierceLayer(c: ElementBuildContext, gainScale: number): void {
-  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
+  const { ctx, t, pitchDetuneRatio, sources, nodes } = c;
   const startHz = detuneFreq(1318.5, pitchDetuneRatio, ctx.sampleRate);
   const apexHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
   const tailHz = detuneFreq(987.8, pitchDetuneRatio, ctx.sampleRate);
 
-  const pierceLp = createTrackedFilter(ctx, nodes, 'lowpass', 3600, 0.9, t);
-  pierceLp.connect(dest);
+  const pierceLp = acquireStaticPostEnvelopeFilter(c, 'lowpass', 3600, 0.9, t);
 
   const pierceOsc = createTrackedOscillator(ctx, sources, 'sine');
   pierceOsc.frequency.value = startHz;
@@ -1864,6 +1887,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     rng: input.rng,
     sources: input.sources,
     nodes: input.nodes,
+    acquireStaticFilter: input.acquireStaticFilter,
   };
 
   switch (element) {

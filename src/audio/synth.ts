@@ -1498,6 +1498,16 @@ export class NightcodexAudio {
           gainScale: effectiveGainScale,
           pitchDetuneRatio: acquisition.pitchDetuneRatio,
           ...(isCalm ? { reducedStimulus: true } : {}),
+          acquireStaticFilter: (type, freqHz, q, filterStartSec) =>
+            this.getOrCreateStaticSfxFilter(
+              ctx,
+              voiceDest,
+              type,
+              freqHz,
+              q,
+              filterStartSec ?? effectiveSec,
+              nodes,
+            ),
         });
       }, false, effectiveSec);
     } catch {
