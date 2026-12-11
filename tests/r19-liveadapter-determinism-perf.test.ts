@@ -557,10 +557,10 @@ describe('R19 Finding 6b [P1]: Tab target cycling reuses enemy-incoming switch f
       getSelectedTargetIndex: () => selectedTargetIndex,
     });
 
-    // Warmup target = 0 (metal foe): runs incoming simulation once per bench ally (2 bench allies * 2 reads) + 1 projectBattle read = 5.
+    // Warmup target = 0 (metal foe): runs incoming simulation once per bench ally (2 bench allies * 1 single-copy bounded read) + 1 projectBattle read = 3.
     const vm0 = source.getSnapshot();
     const warmupReads = intentSpy.getReadCount();
-    expect(warmupReads).toBe(5);
+    expect(warmupReads).toBe(3);
     const uncached0 = projectRunStateToViewModel(state, {
       content: CONTENT_PACK,
       selectedTargetIndex: 0,
@@ -641,7 +641,7 @@ describe('R19 Finding 6b [P1]: Tab target cycling reuses enemy-incoming switch f
 
     const source = createLiveViewModelSource(() => currentState, adapterOptions);
     const vmBase = source.getSnapshot();
-    expect(baseSpy.getReadCount()).toBe(5);
+    expect(baseSpy.getReadCount()).toBe(3);
 
     // 1. Battle mutation (spiked enemy intent damage) -> invalidates and reflects lethalRisk immediately!
     const lethalIntents: readonly EnemyIntent[] = baseState.battle!.enemyIntents.map((intent) => ({
@@ -657,7 +657,7 @@ describe('R19 Finding 6b [P1]: Tab target cycling reuses enemy-incoming switch f
       battle: lethalBattleSpy.spiedBattle,
     };
     const vmLethalBattle = source.getSnapshot();
-    expect(lethalBattleSpy.getReadCount()).toBe(5);
+    expect(lethalBattleSpy.getReadCount()).toBe(3);
     expect(vmLethalBattle.party[1]?.switchForecast?.lethalRisk).toBe(true);
     expect(vmLethalBattle.party[1]?.switchForecast?.estimatedIncomingDamage).toBeGreaterThan(
       vmBase.party[1]?.switchForecast?.estimatedIncomingDamage ?? 0,
@@ -684,7 +684,7 @@ describe('R19 Finding 6b [P1]: Tab target cycling reuses enemy-incoming switch f
       },
     };
     const vmLowHpBench = source.getSnapshot();
-    expect(baseSpy.getReadCount()).toBe(5);
+    expect(baseSpy.getReadCount()).toBe(3);
     expect(vmLowHpBench.party[1]?.switchForecast?.lethalRisk).toBe(true);
     expect(vmLowHpBench).toEqual(
       projectRunStateToViewModel(currentState, {
@@ -713,7 +713,7 @@ describe('R19 Finding 6b [P1]: Tab target cycling reuses enemy-incoming switch f
       ],
     };
     const vmRelicAdded = source.getSnapshot();
-    expect(baseSpy.getReadCount()).toBe(5);
+    expect(baseSpy.getReadCount()).toBe(3);
     expect(vmRelicAdded).toEqual(
       projectRunStateToViewModel(currentState, {
         content: CONTENT_PACK,
@@ -725,7 +725,7 @@ describe('R19 Finding 6b [P1]: Tab target cycling reuses enemy-incoming switch f
     baseSpy.reset();
     adapterOptions.content = undefined;
     const vmNoContent = source.getSnapshot();
-    expect(baseSpy.getReadCount()).toBe(5);
+    expect(baseSpy.getReadCount()).toBe(3);
     expect(vmNoContent).toEqual(
       projectRunStateToViewModel(currentState, {
         content: undefined,
@@ -745,7 +745,7 @@ describe('R19 Finding 6b [P1]: Tab target cycling reuses enemy-incoming switch f
     baseSpy.reset();
     currentState = baseState;
     const vmReentered = source.getSnapshot();
-    expect(baseSpy.getReadCount()).toBe(5);
+    expect(baseSpy.getReadCount()).toBe(3);
     expect(vmReentered).toEqual(
       projectRunStateToViewModel(baseState, {
         content: CONTENT_PACK,
