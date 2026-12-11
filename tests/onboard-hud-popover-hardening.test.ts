@@ -11,7 +11,8 @@
  *     `Object.create(null)` support, `Symbol` immunity, `polarity` CSS class whitelist,
  *     `:` / `|` / `\u0000` / `\u001f` signature collision immunity, and 0 steady-frame DOM writes.
  * [W12-2] `renderRelics` & `syncRelicPopover` (single relic + downside ledger):
- *   - Sparse 1e7 `relics` (`MAX_HUD_RELIC_SCAN = 64`) & `synergyTags` (`MAX_HUD_SYNERGY_TAG_SCAN = 16`),
+ *   - Sparse 1e7 `relics` (`MAX_HUD_RELIC_SCAN = 256`) & `synergyTags` (`MAX_HUD_SYNERGY_TAG_SCAN = 16`),
+ *     full real `CONTENT_PACK.relics` (>= 108 relics) non-truncation regression,
  *     object-typed `Array.prototype[0]` injection immunity, `Object.create(proto)` isolation,
  *     `Object.create(null)` support, `Symbol` full-field immunity, `category` CSS class whitelist,
  *     `1e25`/`NaN`/`Infinity`/`Symbol` `charges` clamping to `0..999`, empty `upside`/`downside`
@@ -20,10 +21,15 @@
  * [W12-3] `renderRelicSynergies` & `syncRelicPopover` (synergy popover):
  *   - Sparse 1e7 `synergies` (`MAX_HUD_SYNERGY_SCAN = 32`), object-typed `Array.prototype[0]`
  *     injection immunity, `Object.create(proto)` isolation, `Object.create(null)` support,
- *     `Symbol` immunity, `1e25`/`NaN`/`Infinity` `count` clamping to `0..99`, `\u001e`/`\u001f`
- *     signature collision immunity, and 0 steady-frame DOM writes.
+ *     `Symbol` immunity, `1e25`/`NaN`/`Infinity`/`-3` `count` clamping to `tierMin..99`,
+ *     tier-1 empty `nextBonusSummary` honest fallback, single-write same-frame popover sync,
+ *     `\u001e`/`\u001f` signature collision immunity, and 0 steady-frame writes.
  * [W12-4] Real `createRun + projectRunStateToViewModel -> mountHud` integration acceptance
- *   + full static redline guard on `src/ui/hud.ts`.
+ *   + full static redline guard on `src/ui/hud.ts` (incl. innerHTML/outerHTML/insertAdjacentHTML).
+ * [W12-R2] Audit 48d9069a closure:
+ *   - [P1-1] `updatePartySlot` & `formatSwitchBadgeTooltip` shared own-property normalization
+ *     for `switchForecast`, `eotWarning`, `statuses`, `clanTelemetry`, `isActive` & sig delimiters.
+ *   - [P1-4] `renderBinding` top-half `Symbol` immunity & bounded `foes`/`allies`/`codex.entries` scans.
  */
 
 import fs from 'node:fs';
@@ -982,9 +988,9 @@ describe('[W12-2] renderRelics & syncRelicPopover bounded scan, prototype/Symbol
           const sparseRelics = new Array<RelicView>(1e7);
           sparseRelics[1] = nullProtoRelic as unknown as RelicView;
           sparseRelics[2] = inheritedRelic;
-          sparseRelics[64] = {
-            id: 'r_oob_64',
-            name: '超限遗物六十四',
+          sparseRelics[256] = {
+            id: 'r_oob_256',
+            name: '超限遗物二五六',
             category: 'combat',
             upside: '超限增益',
             downside: '超限代价',
@@ -1024,7 +1030,7 @@ describe('[W12-2] renderRelics & syncRelicPopover bounded scan, prototype/Symbol
           expect(downsideBadge.textContent).toBe('▼ 代价 ×1');
           expect(downsideBadge.title).not.toContain('原型偷渡遗物');
           expect(downsideBadge.title).not.toContain('继承遗物');
-          expect(downsideBadge.title).not.toContain('超限遗物六十四');
+          expect(downsideBadge.title).not.toContain('超限遗物二五六');
 
           // Click relic button -> opens single-relic popover cleanly
           relicBtns[0]!.click();
@@ -1279,6 +1285,79 @@ describe('[W12-2] renderRelics & syncRelicPopover bounded scan, prototype/Symbol
       hud.destroy();
     }
   });
+
+  it('[P1-2] renders the full real CONTENT_PACK.relics catalog (>= 108 relics) without truncation and accounts for every concrete downside', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const allDefs = CONTENT_PACK.relics;
+      expect(allDefs.length).toBeGreaterThanOrEqual(108);
+
+      const baseRun = createRun(20261211, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        relicSynergyMode: true,
+      });
+      const fullCatalogRelics: RelicInstance[] = allDefs.map((def) => ({
+        id: def.id,
+        charges: 0,
+        maxCharges: null,
+        active: true,
+        triggeredCount: 0,
+      }));
+      const vm = projectRunStateToViewModel(
+        { ...baseRun, relics: fullCatalogRelics },
+        { content: CONTENT_PACK },
+      );
+      expect(vm.relics).toHaveLength(allDefs.length);
+
+      hud.update(vm, { isPreview: false });
+
+      const relicCount = activeDom.host.findByClass('nc-relic-count')!;
+      expect(relicCount.textContent).toBe(`${allDefs.length} 件`);
+
+      const relicBtns = activeDom.host.findAllByClass('nc-relic-slot');
+      expect(relicBtns).toHaveLength(allDefs.length);
+
+      const noDownsideMarkers = new Set([
+        '无',
+        '无代价',
+        '无额外代价',
+        '暂无',
+        '暂无代价',
+        '无负效',
+        '无负面效果',
+        '无副作用',
+        '—',
+        '-',
+        'none',
+        'n/a',
+      ]);
+      const expectedDownsides = vm.relics.filter((r) => {
+        const d = (r.downside ?? '').trim();
+        return r.active && (r.charges === null || r.charges > 0) && d.length > 0 && !noDownsideMarkers.has(d.toLowerCase());
+      });
+      const downsideBadge = activeDom.host.findByClass('nc-relic-downside-badge')!;
+      expect(downsideBadge.hidden).toBe(false);
+      expect(downsideBadge.textContent).toBe(`▼ 代价 ×${expectedDownsides.length}`);
+
+      // Clicking the very last relic (index >= 107, well past old 64 cap) opens its popover cleanly
+      const lastRelic = vm.relics[vm.relics.length - 1]!;
+      relicBtns[relicBtns.length - 1]!.click();
+      const popover = activeDom.host.findByClass('nc-relic-popover')!;
+      const popName = activeDom.host.findByClass('nc-relic-pop-name')!;
+      expect(popover.hidden).toBe(false);
+      expect(popName.textContent).toBe(lastRelic.name);
+
+      // Steady frame with full catalog rendered -> 0 DOM mutations
+      activeDom.counters.reset();
+      hud.update(vm, { isPreview: false });
+      expect(activeDom.counters.total, activeDom.counters.ops.join(', ')).toBe(0);
+    } finally {
+      hud.destroy();
+    }
+  });
 });
 
 // =============================================================================
@@ -1407,12 +1486,59 @@ describe('[W12-3] renderRelicSynergies & syncRelicPopover bounded scan, prototyp
           expect(popFoot.textContent).toContain('同类词条：99 件');
           expect(popover.textContent).not.toMatch(/e\+/i);
 
-          // Click echo pill -> Symbol optional fields never leak in popover
+          // Click echo pill -> Symbol optional fields never leak in popover & tier-1 empty nextBonusSummary gives honest fallback ([P2-2])
           pills[1]!.click();
+          const popDescsInner = activeDom!.host.findAllByClass('nc-relic-pop-desc');
           expect(popName.textContent).toBe('✦ 幽鸣共鸣（2件）');
+          expect(popDescsInner[1]!.textContent).toBe('再携 1 件同类词条遗物可升格 3 件极鸣');
+          expect(popover.textContent).not.toContain('已达满阶极鸣');
           expect(popover.textContent).not.toContain('Symbol');
         },
       );
+
+      // [P2-1] & [P2-2]: count lower bound clamped to tier minimum (2 for tier 1, 3 for tier 2) & tier-1 null nextBonusSummary honest fallback
+      const negCountTier2: RelicSynergyBadgeView = {
+        tag: 'ember',
+        label: '残薪',
+        count: -3,
+        tier: 2,
+        nextThreshold: null,
+        pillLabel: '',
+        activeBonusSummary: '燃血极鸣 +20%',
+        nextBonusSummary: null,
+        tooltip: '',
+      };
+      const zeroCountTier1EmptyNext: RelicSynergyBadgeView = {
+        tag: 'echo',
+        label: '幽鸣',
+        count: 0,
+        tier: 1,
+        nextThreshold: 3,
+        pillLabel: '',
+        activeBonusSummary: '回响增伤 +10%',
+        nextBonusSummary: null,
+        tooltip: '',
+      };
+      hud.update(
+        makeHudVm({ relicSynergies: [negCountTier2, zeroCountTier1EmptyNext] }),
+        { isPreview: false },
+      );
+      const clampedPills = activeDom.host.findAllByClass('nc-synergy-pill');
+      expect(clampedPills).toHaveLength(2);
+      expect(clampedPills[0]!.textContent).toBe('❖ 残薪 3件·极鸣');
+      expect(clampedPills[0]!.textContent).not.toContain('0件');
+      expect(clampedPills[1]!.textContent).toBe('✦ 幽鸣 2件');
+      expect(clampedPills[1]!.textContent).not.toContain('0件');
+      clampedPills[1]!.click();
+      const popDescsClamp = activeDom.host.findAllByClass('nc-relic-pop-desc');
+      expect(activeDom.host.findByClass('nc-relic-pop-name')!.textContent).toBe('✦ 幽鸣共鸣（2件）');
+      expect(popDescsClamp[1]!.textContent).toBe('再携 1 件同类词条遗物可升格 3 件极鸣');
+      expect(activeDom.host.findByClass('nc-relic-popover')!.textContent).not.toContain('已达满阶极鸣');
+      clampedPills[0]!.click();
+      expect(activeDom.host.findByClass('nc-relic-pop-name')!.textContent).toBe('❖ 残薪共鸣（3件）');
+      expect(popDescsClamp[1]!.textContent).toBe('已达满阶极鸣，全部共鸣加成常驻生效');
+      activeDom.dispatchKeyDown('Escape');
+      expect(activeDom.host.findByClass('nc-relic-popover')!.hidden).toBe(true);
 
       // Control char `\u001e` / `\u001f` collision check in renderRelicSynergies & syncRelicPopover
       const synCtrlA: RelicSynergyBadgeView = {
@@ -1473,6 +1599,106 @@ describe('[W12-3] renderRelicSynergies & syncRelicPopover bounded scan, prototyp
       hud.destroy();
     }
   });
+
+  it('[P2-3] performs at most 1 relicPopover content write when relics & synergies both change in the same frame, and 0 popover writes when unrelated list changes', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const relicA: RelicView = {
+        id: 'r_p23_a',
+        name: '青灯甲',
+        category: 'combat',
+        upside: '攻击 +6%',
+        downside: '受击 +3%',
+        charges: null,
+        active: true,
+      };
+      const relicB: RelicView = {
+        id: 'r_p23_b',
+        name: '青灯乙',
+        category: 'combat',
+        upside: '攻击 +8%',
+        downside: '受击 +4%',
+        charges: null,
+        active: true,
+      };
+      const synA: RelicSynergyBadgeView = {
+        tag: 'ember',
+        label: '残薪',
+        count: 2,
+        tier: 1,
+        nextThreshold: 3,
+        pillLabel: '✦ 残薪 2件',
+        activeBonusSummary: '残薪加成甲',
+        nextBonusSummary: '残薪极鸣甲',
+        tooltip: '残薪提示甲',
+      };
+      const synB: RelicSynergyBadgeView = {
+        ...synA,
+        count: 3,
+        tier: 2,
+        nextThreshold: null,
+        pillLabel: '❖ 残薪 3件·极鸣',
+        activeBonusSummary: '残薪加成乙',
+        nextBonusSummary: null,
+        tooltip: '残薪提示乙',
+      };
+
+      // Open synergy popover first
+      hud.update(makeHudVm({ relics: [relicA], relicSynergies: [synA] }), { isPreview: false });
+      activeDom.host.findByClass('nc-synergy-pill')!.click();
+      const popover = activeDom.host.findByClass('nc-relic-popover')!;
+      const popName = activeDom.host.findByClass('nc-relic-pop-name')!;
+      expect(popover.hidden).toBe(false);
+      expect(popName.textContent).toBe('✦ 残薪共鸣（2件）');
+
+      // 1. Both relics AND synergies change in the SAME frame while synergy popover is open -> popName written EXACTLY ONCE (not twice!)
+      activeDom.counters.reset();
+      hud.update(makeHudVm({ relics: [relicA, relicB], relicSynergies: [synB] }), {
+        isPreview: false,
+      });
+      const dualChangePopNameWrites = activeDom.counters.ops.filter(
+        (op) => op === 'nc-relic-pop-name:textContent',
+      );
+      expect(dualChangePopNameWrites).toHaveLength(1);
+      expect(popName.textContent).toBe('❖ 残薪共鸣（3件）');
+
+      // 2. ONLY relics change while synergy popover is open -> 0 redundant popover rewrites!
+      activeDom.counters.reset();
+      hud.update(makeHudVm({ relics: [relicA], relicSynergies: [synB] }), { isPreview: false });
+      const relicOnlyPopNameWrites = activeDom.counters.ops.filter(
+        (op) => op === 'nc-relic-pop-name:textContent',
+      );
+      expect(relicOnlyPopNameWrites).toHaveLength(0);
+      expect(popover.hidden).toBe(false);
+      expect(popName.textContent).toBe('❖ 残薪共鸣（3件）');
+
+      // 3. Switch to single-relic popover, then ONLY synergies change -> 0 redundant popover rewrites!
+      activeDom.host.findByClass('nc-relic-slot')!.click();
+      expect(popName.textContent).toBe('青灯甲');
+      activeDom.counters.reset();
+      hud.update(makeHudVm({ relics: [relicA], relicSynergies: [synA] }), { isPreview: false });
+      const synOnlyPopNameWrites = activeDom.counters.ops.filter(
+        (op) => op === 'nc-relic-pop-name:textContent',
+      );
+      expect(synOnlyPopNameWrites).toHaveLength(0);
+      expect(popName.textContent).toBe('青灯甲');
+
+      // 4. Both relics AND synergies change while single-relic popover is open -> popName written EXACTLY ONCE!
+      const relicAUpdated: RelicView = { ...relicA, name: '青灯甲·改' };
+      activeDom.counters.reset();
+      hud.update(makeHudVm({ relics: [relicAUpdated], relicSynergies: [synB] }), {
+        isPreview: false,
+      });
+      const dualRelicOpenWrites = activeDom.counters.ops.filter(
+        (op) => op === 'nc-relic-pop-name:textContent',
+      );
+      expect(dualRelicOpenWrites).toHaveLength(1);
+      expect(popName.textContent).toBe('青灯甲·改');
+    } finally {
+      hud.destroy();
+    }
+  });
 });
 
 // =============================================================================
@@ -1496,9 +1722,28 @@ describe('[W12-4] Real createRun -> projectRunStateToViewModel -> mountHud integ
         rollStarterAffixes: true,
       });
 
-      // Pick >= 2 real relics from CONTENT_PACK sharing a synergy tag so real tier >= 1 synergy activates
+      // [P1-3] Explicitly pick >= 2 real relics from CONTENT_PACK sharing a synergy tag WITH concrete downsides
+      const noDownsideMarkers = new Set([
+        '无',
+        '无代价',
+        '无额外代价',
+        '暂无',
+        '暂无代价',
+        '无负效',
+        '无负面效果',
+        '无副作用',
+        '—',
+        '-',
+        'none',
+        'n/a',
+      ]);
+      const hasConcreteSummary = (def: typeof CONTENT_PACK.relics[number]): boolean => {
+        const s = typeof def.downsideSummary === 'string' ? def.downsideSummary.trim() : '';
+        return s.length > 0 && !noDownsideMarkers.has(s.toLowerCase());
+      };
       const byTag = new Map<string, typeof CONTENT_PACK.relics[number][]>();
       for (const rel of CONTENT_PACK.relics) {
+        if (!hasConcreteSummary(rel)) continue;
         for (const tag of rel.synergyTags ?? []) {
           const arr = byTag.get(tag) ?? [];
           arr.push(rel);
@@ -1560,16 +1805,15 @@ describe('[W12-4] Real createRun -> projectRunStateToViewModel -> mountHud integ
       hud.update(vm, { isPreview: false });
       expect(activeDom.counters.total, activeDom.counters.ops.join(', ')).toBe(0);
 
-      // 3. Downside ledger popover on real double-edge relics (if present)
+      // 3. Downside ledger popover on real double-edge relics (unconditional strong assertions — [P1-3])
       const downsideBadge = activeDom.host.findByClass('nc-relic-downside-badge')!;
-      if (!downsideBadge.hidden) {
-        downsideBadge.click();
-        expect(relicPopover.hidden).toBe(false);
-        assertCleanPlayerCopy(relicPopover.textContent, 'live downside ledger popover');
-        activeDom.counters.reset();
-        hud.update(vm, { isPreview: false });
-        expect(activeDom.counters.total, activeDom.counters.ops.join(', ')).toBe(0);
-      }
+      expect(downsideBadge.hidden).toBe(false);
+      downsideBadge.click();
+      expect(relicPopover.hidden).toBe(false);
+      assertCleanPlayerCopy(relicPopover.textContent, 'live downside ledger popover');
+      activeDom.counters.reset();
+      hud.update(vm, { isPreview: false });
+      expect(activeDom.counters.total, activeDom.counters.ops.join(', ')).toBe(0);
 
       // 4. Synergy popover on real active synergy pill
       const synPill = activeDom.host.findByClass('nc-synergy-pill')!;
@@ -1600,5 +1844,617 @@ describe('[W12-4] Real createRun -> projectRunStateToViewModel -> mountHud integ
     expect(hudSrc, 'src/ui/hud.ts JSON.stringify').not.toContain('JSON.stringify');
     expect(hudSrc, 'src/ui/hud.ts Math.random').not.toMatch(/\bMath\.random\b/);
     expect(hudSrc, 'src/ui/hud.ts Western star ★').not.toContain('★');
+    expect(hudSrc, 'src/ui/hud.ts innerHTML').not.toMatch(/\binnerHTML\b/);
+    expect(hudSrc, 'src/ui/hud.ts outerHTML').not.toMatch(/\bouterHTML\b/);
+    expect(hudSrc, 'src/ui/hud.ts insertAdjacentHTML').not.toMatch(/\binsertAdjacentHTML\b/);
+  });
+});
+
+// =============================================================================
+// [W12-R2 P1-1] updatePartySlot & formatSwitchBadgeTooltip Full Normalization Closure
+// =============================================================================
+
+describe('[W12-R2 P1-1] updatePartySlot & formatSwitchBadgeTooltip shared own-property normalization, Symbol/CSS/undefined/collision closure', () => {
+  it('survives Symbol injection across switchForecast, eotWarning, statuses & clanTelemetry without crashing', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const sym = Symbol('evil_party_slot');
+
+      // 1. switchForecast.badgeTone = Symbol
+      const benchSwitchSym = makeUnit({
+        instanceId: 'u_sw_sym',
+        name: '换阵兽',
+        isActive: false,
+        switchForecast: {
+          matchup: 'neutral',
+          counteredByEnemyElement: null,
+          countersEnemyElement: null,
+          estimatedIncomingDamage: 10,
+          estimatedNetDamage: 10,
+          highRisk: false,
+          lethalRisk: false,
+          isForcedSwitch: false,
+          badgeLabel: '换入',
+          badgeTone: sym as unknown as NonNullable<UnitView['switchForecast']>['badgeTone'],
+          tooltip: sym as unknown as string,
+        },
+      });
+
+      // 2. eotWarning.totalDamage = Symbol
+      const eotSym = makeUnit({
+        instanceId: 'u_eot_sym',
+        name: '侵蚀兽',
+        isActive: true,
+        eotWarning: {
+          corrodeDamage: sym as unknown as number,
+          echoDamage: sym as unknown as number,
+          totalDamage: sym as unknown as number,
+          netHpDamage: sym as unknown as number,
+          lethalRisk: false,
+          badgeLabel: '末-9',
+          tooltip: sym as unknown as string,
+        },
+      });
+
+      // 3 & 4. statuses (Symbol id/tone) + clanTelemetry (Symbol shred/eot/slow/ember)
+      const statusAndTelSym = makeUnit({
+        instanceId: 'u_st_tel_sym',
+        name: '状态兽',
+        clan: 'ember',
+        isActive: false,
+        statuses: [
+          {
+            id: sym as unknown as string,
+            shortLabel: '蚀',
+            stacks: 2,
+            duration: 1,
+            tone: sym as unknown as NonNullable<UnitView['statuses']>[number]['tone'],
+          },
+          {
+            id: 'seal',
+            shortLabel: '印',
+            stacks: 3,
+            duration: 2,
+            tone: 'seal',
+          },
+          {
+            id: 'corrode',
+            shortLabel: '腐',
+            stacks: 1,
+            duration: 1,
+            tone: 'corrode',
+          },
+        ],
+        clanTelemetry: {
+          corrodeStacks: 1,
+          corrodeDefShred: sym as unknown as number,
+          corrodeEotDamage: sym as unknown as number,
+          sealStacks: 3,
+          sealSlow: sym as unknown as number,
+          echoStacks: 0,
+          pendingEcho: 0,
+          emberStacks: 1,
+          emberBonusPct: sym as unknown as number,
+        },
+      });
+
+      expect(() =>
+        hud.update(makeHudVm({ party: [eotSym, benchSwitchSym, statusAndTelSym] }), {
+          isPreview: false,
+        }),
+      ).not.toThrow();
+
+      const wraps = activeDom.host.findAllByClass('nc-party-slot-wrap');
+      // Slot 0: eotWarning.totalDamage = Symbol -> safely coerced to 0, eot badge hidden
+      const eotBadge0 = wraps[0]!.findByClass('nc-eot-badge')!;
+      expect(eotBadge0.hidden).toBe(true);
+
+      // Slot 1: switchForecast.badgeTone = Symbol -> falls back safely to 'risk', no Symbol/undefined leak
+      const swBadge1 = wraps[1]!.findByClass('nc-switch-badge')!;
+      expect(swBadge1.hidden).toBe(false);
+      expect(swBadge1.className).toBe('nc-switch-badge nc-switch-badge--risk nc-num');
+      expect(swBadge1.title).not.toContain('undefined');
+      expect(swBadge1.title).not.toContain('Symbol');
+      expect(swBadge1.getAttribute('aria-label')).not.toContain('undefined');
+      expect(swBadge1.getAttribute('aria-label')).not.toContain('Symbol');
+
+      // Slot 2: statuses & clanTelemetry survived Symbol with safe tone fallback 'debuff'
+      const statusWrap2 = wraps[2]!.findByClass('nc-status-pills')!;
+      expect(statusWrap2.hidden).toBe(false);
+      expect(statusWrap2.children[0]!.className).toBe('nc-status-badge nc-status-badge--debuff nc-num');
+      expect(statusWrap2.textContent).not.toContain('Symbol');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('blocks switchForecast & status CSS class injection, eliminates undefined switch tooltips, clamps 1e25 EOT/status/telemetry, isolates prototypes & prevents delimiter collisions', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const injectedBench = makeUnit({
+        instanceId: 'u_inj',
+        name: '防注兽',
+        clan: 'ember',
+        isActive: false,
+        switchForecast: {
+          matchup: 'neutral',
+          counteredByEnemyElement: null,
+          countersEnemyElement: null,
+          estimatedIncomingDamage: 15,
+          estimatedNetDamage: 15,
+          highRisk: false,
+          lethalRisk: false,
+          isForcedSwitch: false,
+          badgeLabel: '换入\u001f测',
+          badgeTone: 'advantage evil-sw-cls injected' as unknown as NonNullable<
+            UnitView['switchForecast']
+          >['badgeTone'],
+          tooltip: '',
+        },
+        eotWarning: {
+          corrodeDamage: 1e25,
+          echoDamage: 0,
+          totalDamage: 1e25,
+          netHpDamage: 1e25,
+          lethalRisk: true,
+          badgeLabel: '末-999',
+          tooltip: '',
+        },
+        statuses: [
+          {
+            id: 'corrode',
+            shortLabel: '蚀\u001f印',
+            stacks: 1e25,
+            duration: 1e25,
+            tone: 'corrode evil-st-cls injected' as unknown as NonNullable<
+              UnitView['statuses']
+            >[number]['tone'],
+          },
+        ],
+        clanTelemetry: {
+          corrodeStacks: 5,
+          corrodeDefShred: 1e25,
+          corrodeEotDamage: 1e25,
+          sealStacks: 0,
+          sealSlow: 1e25,
+          echoStacks: 0,
+          pendingEcho: 0,
+          emberStacks: 3,
+          emberBonusPct: 1e25,
+        },
+      });
+
+      hud.update(makeHudVm({ party: [injectedBench] }), { isPreview: false });
+
+      const wrap0 = activeDom.host.findAllByClass('nc-party-slot-wrap')[0]!;
+      const swBadge = wrap0.findByClass('nc-switch-badge')!;
+      expect(swBadge.hidden).toBe(false);
+      expect(swBadge.className).toBe('nc-switch-badge nc-switch-badge--risk nc-num');
+      expect(swBadge.className).not.toContain('evil-sw-cls');
+      expect(swBadge.textContent).toBe('换入 测');
+      expect(swBadge.title.length).toBeGreaterThan(0);
+      expect(swBadge.title).not.toContain('undefined');
+      expect(swBadge.getAttribute('aria-label')).toBe(swBadge.title);
+      expect(swBadge.title).not.toMatch(CONTROL_CHAR_RE);
+
+      const eotBadge = wrap0.findByClass('nc-eot-badge')!;
+      expect(eotBadge.hidden).toBe(false);
+      expect(eotBadge.title).not.toMatch(/e\+/i);
+      expect(eotBadge.title).toContain('999999');
+
+      const statusWrap = wrap0.findByClass('nc-status-pills')!;
+      expect(statusWrap.hidden).toBe(false);
+      const firstChip = statusWrap.children[0]!;
+      expect(firstChip.className).toBe('nc-status-badge nc-status-badge--debuff nc-num');
+      expect(firstChip.className).not.toContain('evil-st-cls');
+      expect(firstChip.textContent).toBe('蚀 印999');
+      expect(firstChip.textContent).not.toMatch(/e\+/i);
+      expect(firstChip.title).not.toMatch(/e\+/i);
+      expect(firstChip.title).toContain('999');
+
+      // Prototype-only sub-objects + sparse 1e7 statuses + Array.prototype[0] injection MUST NOT leak
+      withArrayProto0(
+        {
+          id: 'corrode',
+          shortLabel: '原型蚀',
+          stacks: 5,
+          duration: 3,
+          tone: 'corrode',
+        },
+        () => {
+          const sparseStatuses = new Array<NonNullable<UnitView['statuses']>[number]>(1e7);
+          sparseStatuses[16] = {
+            id: 'seal',
+            shortLabel: '超限印',
+            stacks: 4,
+            duration: 2,
+            tone: 'seal',
+          };
+          const protoUnit = Object.create({ isActive: true }) as Record<string, unknown>;
+          protoUnit.instanceId = 'u_proto_sub';
+          protoUnit.speciesId = 'echo_eave';
+          protoUnit.name = '隔原兽';
+          protoUnit.side = 'ally';
+          protoUnit.clan = 'ember';
+          protoUnit.element = 'fire';
+          protoUnit.row = 'front';
+          protoUnit.isBoss = false;
+          protoUnit.hp = 50;
+          protoUnit.maxHp = 60;
+          protoUnit.shield = 0;
+          protoUnit.weakness = 0;
+          protoUnit.hostility = 0;
+          protoUnit.charge = 1;
+          protoUnit.maxCharge = 3;
+          protoUnit.affixes = [];
+          protoUnit.switchForecast = Object.create({
+            matchup: 'advantage',
+            badgeTone: 'advantage',
+            badgeLabel: '原型克',
+            tooltip: '原型换阵提示',
+            highRisk: false,
+            lethalRisk: false,
+          });
+          protoUnit.eotWarning = Object.create({
+            totalDamage: 12,
+            netHpDamage: 12,
+            lethalRisk: true,
+            badgeLabel: '原型末-12',
+            tooltip: '原型侵蚀提示',
+          });
+          protoUnit.statuses = sparseStatuses;
+          protoUnit.clanTelemetry = Object.create({
+            corrodeDefShred: 8,
+            corrodeEotDamage: 12,
+            sealSlow: 4,
+            emberBonusPct: 40,
+          });
+
+          const t0 = performance.now();
+          hud.update(makeHudVm({ party: [protoUnit as unknown as UnitView] }), {
+            isPreview: false,
+          });
+          expect(performance.now() - t0).toBeLessThan(200);
+
+          expect(swBadge.hidden).toBe(true);
+          expect(eotBadge.hidden).toBe(true);
+          expect(statusWrap.hidden).toBe(true);
+          expect(wrap0.textContent).not.toContain('原型');
+          expect(wrap0.textContent).not.toContain('超限印');
+          expect(wrap0.findByClass('nc-party-slot')!.classList.contains('nc-party-slot--active')).toBe(
+            false,
+          );
+        },
+      );
+
+      // Delimiter collision immunity for switchForecast (`|`), eotWarning (`|`), statuses (`:` / `|`)
+      const colUnitA = makeUnit({
+        instanceId: 'u_delim',
+        isActive: false,
+        switchForecast: {
+          matchup: 'advantage',
+          counteredByEnemyElement: null,
+          countersEnemyElement: null,
+          estimatedIncomingDamage: 5,
+          estimatedNetDamage: 5,
+          highRisk: false,
+          lethalRisk: false,
+          isForcedSwitch: false,
+          badgeLabel: '甲|乙',
+          badgeTone: 'advantage',
+          tooltip: '丙',
+        },
+        eotWarning: {
+          corrodeDamage: 5,
+          echoDamage: 0,
+          totalDamage: 5,
+          netHpDamage: 5,
+          lethalRisk: false,
+          badgeLabel: '末|甲',
+          tooltip: '乙',
+        },
+        statuses: [
+          { id: 'a:b', shortLabel: '丙', stacks: 2, duration: 1, tone: 'debuff' },
+        ],
+      });
+      const colUnitB = makeUnit({
+        instanceId: 'u_delim',
+        isActive: false,
+        switchForecast: {
+          ...colUnitA.switchForecast!,
+          badgeLabel: '甲',
+          tooltip: '乙|丙',
+        },
+        eotWarning: {
+          ...colUnitA.eotWarning!,
+          badgeLabel: '末',
+          tooltip: '甲|乙',
+        },
+        statuses: [
+          { id: 'a', shortLabel: 'b:丙', stacks: 2, duration: 1, tone: 'debuff' },
+        ],
+      });
+
+      hud.update(makeHudVm({ party: [colUnitA] }), { isPreview: false });
+      expect(swBadge.textContent).toBe('甲|乙');
+      expect(swBadge.title).toBe('丙');
+      expect(eotBadge.textContent).toBe('末|甲');
+      expect(eotBadge.title).toBe('乙');
+      expect(statusWrap.children[0]!.textContent).toBe('丙2');
+
+      const vmColB = makeHudVm({ party: [colUnitB] });
+      hud.update(vmColB, { isPreview: false });
+      expect(swBadge.textContent).toBe('甲');
+      expect(swBadge.title).toBe('乙|丙');
+      expect(eotBadge.textContent).toBe('末');
+      expect(eotBadge.title).toBe('甲|乙');
+      expect(statusWrap.children[0]!.textContent).toBe('b:丙2');
+
+      // Steady identical frame -> strictly 0 DOM writes
+      activeDom.counters.reset();
+      hud.update(vmColB, { isPreview: false });
+      expect(activeDom.counters.total, activeDom.counters.ops.join(', ')).toBe(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// [W12-R2 P1-4] renderBinding Top-Half Symbol Immunity & Bounded Scans
+// =============================================================================
+
+describe('[W12-R2 P1-4] renderBinding top-half Symbol crash immunity & bounded foes/allies/codex scans', () => {
+  it('survives Symbol injection across battle & binding fields and non-record binding without crashing', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+      onCycleTarget: () => {},
+    });
+    try {
+      const sym = Symbol('evil_binding');
+      const baseVm = makeHudVm();
+      const baseBattle = baseVm.battle!;
+
+      // 1. Non-record binding (Symbol) must hide bindingBar cleanly without throwing
+      expect(() =>
+        hud.update(
+          makeHudVm({
+            battle: {
+              ...baseBattle,
+              binding: sym as unknown as NonNullable<UiViewModel['battle']>['binding'],
+            },
+          }),
+          { isPreview: false },
+        ),
+      ).not.toThrow();
+      expect(activeDom.host.findByClass('nc-binding-bar')!.hidden).toBe(true);
+
+      // 2. Symbol-contaminated binding + battle + foe.hp + ally.hp
+      const symBattle = {
+        ...baseBattle,
+        turn: sym,
+        livingFoeCount: sym,
+        enemyEnrageStacks: sym,
+        selectedTargetName: sym,
+        selectedTargetRow: sym,
+        fleeHostilityDelta: sym,
+        foes: [
+          {
+            ...baseBattle.foes[0]!,
+            instanceId: sym,
+            speciesId: sym,
+            name: sym,
+            hp: sym,
+            row: sym,
+          },
+        ],
+        allies: [
+          {
+            ...baseBattle.allies[0]!,
+            isActive: true,
+            hp: sym,
+            element: sym,
+          },
+        ],
+        binding: {
+          targetInstanceId: sym,
+          targetSpeciesId: sym,
+          targetName: sym,
+          targetElement: sym,
+          targetRow: sym,
+          targetShield: sym,
+          targetHp: sym,
+          targetMaxHp: sym,
+          chancePct: sym,
+          attemptsRemaining: sym,
+          maxAttempts: sym,
+          enrageStacks: sym,
+          effectiveHostility: sym,
+          bondConditionLabel: sym,
+          bondConditionProgress: sym,
+          conditionMet: true,
+          pactSetupHint: sym,
+          breakdown: {
+            basePct: sym,
+            weaknessBonusPct: sym,
+            sameClanCount: sym,
+            sameClanBonusPct: sym,
+            hostilityPenaltyPct: sym,
+          },
+        },
+      } as unknown as UiViewModel['battle'];
+
+      expect(() =>
+        hud.update(makeHudVm({ battle: symBattle }), { isPreview: false }),
+      ).not.toThrow();
+
+      const bindingBar = activeDom.host.findByClass('nc-binding-bar')!;
+      expect(bindingBar.hidden).toBe(false);
+      expect(bindingBar.textContent).not.toContain('Symbol');
+      expect(bindingBar.textContent).not.toContain('NaN');
+      expect(bindingBar.textContent).not.toContain('undefined');
+      expect(bindingBar.textContent).not.toMatch(CONTROL_CHAR_RE);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('bounds sparse 1e7 foes, allies & codex.entries and blocks Array.prototype[0] injection', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+      onCycleTarget: () => {},
+    });
+    try {
+      const baseVm = makeHudVm();
+      const baseBattle = baseVm.battle!;
+
+      withArrayProto0(
+        {
+          instanceId: 'proto_foe_0',
+          speciesId: 'echo_eave',
+          name: '原型偷渡敌兽',
+          row: 'front',
+          isActive: true,
+          hp: 99,
+          maxHp: 99,
+          element: 'fire',
+          boundCount: 7,
+        },
+        () => {
+          const sparseFoes = new Array<UnitView>(1e7);
+          sparseFoes[1] = makeUnit({
+            instanceId: 'foe_real_1',
+            speciesId: 'corrode_moss',
+            name: '腐苔兽',
+            side: 'foe',
+            row: 'back',
+            hp: 40,
+            maxHp: 50,
+          });
+          sparseFoes[16] = makeUnit({
+            instanceId: 'foe_oob_16',
+            speciesId: 'ember_candle',
+            name: '超限敌兽',
+            side: 'foe',
+            row: 'front',
+            hp: 50,
+            maxHp: 50,
+          });
+          sparseFoes[9_999_999] = makeUnit({
+            instanceId: 'foe_oob_tail',
+            speciesId: 'ember_candle',
+            name: '末尾敌兽',
+            side: 'foe',
+            row: 'front',
+            hp: 50,
+            maxHp: 50,
+          });
+
+          const sparseAllies = new Array<UnitView>(1e7);
+          sparseAllies[1] = makeUnit({
+            instanceId: 'ally_real_1',
+            speciesId: 'echo_eave',
+            name: '檐鸣兽',
+            side: 'ally',
+            isActive: true,
+            hp: 50,
+            maxHp: 60,
+          });
+          sparseAllies[16] = makeUnit({
+            instanceId: 'ally_oob_16',
+            name: '超限队友',
+            side: 'ally',
+            isActive: false,
+            hp: 50,
+            maxHp: 60,
+          });
+
+          const sparseCodexEntries = new Array<NonNullable<UiViewModel['codex']>['entries'][number]>(
+            1e7,
+          );
+          sparseCodexEntries[2] = {
+            speciesId: 'corrode_moss',
+            name: '腐苔兽',
+            clan: 'corrode',
+            element: 'water',
+            rarity: 'common',
+            discovered: true,
+            boundCount: 3,
+            lore: '',
+            bondConditionLabel: '',
+          } as unknown as NonNullable<UiViewModel['codex']>['entries'][number];
+          sparseCodexEntries[256] = {
+            speciesId: 'oob_species',
+            name: '超限种',
+            clan: 'corrode',
+            element: 'water',
+            rarity: 'common',
+            discovered: true,
+            boundCount: 9,
+            lore: '',
+            bondConditionLabel: '',
+          } as unknown as NonNullable<UiViewModel['codex']>['entries'][number];
+
+          const vm = makeHudVm({
+            battle: {
+              ...baseBattle,
+              livingFoeCount: undefined,
+              selectedTargetName: undefined,
+              selectedTargetRow: undefined,
+              foes: sparseFoes,
+              allies: sparseAllies,
+              binding: {
+                ...baseBattle.binding!,
+                targetInstanceId: 'foe_real_1',
+                targetSpeciesId: '',
+                targetName: '腐苔兽',
+                targetRow: 'back',
+                chancePct: 68,
+                conditionMet: true,
+                attemptsRemaining: 2,
+                maxAttempts: 2,
+              },
+            },
+            codex: {
+              ...(baseVm.codex ?? {
+                totalSpecies: 1,
+                discoveredCount: 1,
+                boundCount: 1,
+                entries: [],
+              }),
+              entries: sparseCodexEntries,
+            },
+          });
+
+          const t0 = performance.now();
+          expect(() => hud.update(vm, { isPreview: false })).not.toThrow();
+          expect(performance.now() - t0).toBeLessThan(200);
+
+          const codexPill = activeDom!.host.findByClass('nc-binding-codex-pill')!;
+          expect(codexPill.hidden).toBe(false);
+          expect(codexPill.textContent).toBe('✓ 已入谱');
+          expect(codexPill.title).toContain('已结契 3 次');
+          // Front foe at index 0 (Array.prototype[0]) and index 16 (OOB) MUST NOT block frontCleared!
+          const targetMeta = activeDom!.host.findByClass('nc-binding-target-meta')!;
+          expect(targetMeta.textContent).toContain('后100%');
+          expect(activeDom!.host.findByClass('nc-binding-bar')!.textContent).not.toContain(
+            '原型偷渡敌兽',
+          );
+
+          // Steady frame -> 0 DOM mutations
+          activeDom!.counters.reset();
+          hud.update(vm, { isPreview: false });
+          expect(activeDom!.counters.total, activeDom!.counters.ops.join(', ')).toBe(0);
+        },
+      );
+    } finally {
+      hud.destroy();
+    }
   });
 });
