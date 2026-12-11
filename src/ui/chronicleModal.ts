@@ -65,7 +65,18 @@ function isDocumentRootElement(value: unknown): boolean {
   if (typeof document === 'undefined' || value === null || value === undefined) {
     return false;
   }
-  return value === document.body || value === document.documentElement;
+  try {
+    if (value === document.body) {
+      return true;
+    }
+  } catch {
+    // Ignore restricted/throwing document.body getter and continue checking documentElement.
+  }
+  try {
+    return value === document.documentElement;
+  } catch {
+    return false;
+  }
 }
 
 function isNodeInside(root: HTMLElement, target: unknown): boolean {
@@ -456,12 +467,16 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   if (target === null || typeof target !== 'object') {
     return false;
   }
+  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
   try {
-    const el = target as { readonly tagName?: string; readonly isContentEditable?: boolean };
     if (el.isContentEditable === true) {
       return true;
     }
-    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  } catch {
+    // Ignore restricted/throwing isContentEditable getter and continue checking tagName.
+  }
+  try {
+    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   } catch {
     return false;
@@ -557,7 +572,7 @@ export function mountChronicleModal(
 
   const readStylePropSafe = (
     style: unknown,
-    prop: 'display' | 'visibility' | 'zIndex',
+    prop: 'display' | 'visibility' | 'zIndex' | 'position',
   ): unknown => {
     if (typeof style !== 'object' || style === null) {
       return undefined;
@@ -567,6 +582,57 @@ export function mountChronicleModal(
     } catch {
       return undefined;
     }
+  };
+
+  const isFlexOrGridDisplay = (value: unknown): boolean => {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized.includes('flex') || normalized.includes('grid');
+  };
+
+  const isCssWideKeyword = (value: string): boolean =>
+    value === 'inherit' ||
+    value === 'initial' ||
+    value === 'unset' ||
+    value === 'revert' ||
+    value === 'revert-layer';
+
+  const isStaticPositionIgnoringZIndex = (
+    el: unknown,
+    inlineStyle: unknown,
+    computedStyle: CSSStyleDeclaration | null | undefined,
+  ): boolean => {
+    const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
+    const inlinePos =
+      typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
+    let isStatic = false;
+    if (inlinePos === 'static') {
+      isStatic = true;
+    } else if (inlinePos === '' || isCssWideKeyword(inlinePos)) {
+      const resolvedComputed =
+        computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
+      const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+      const computedPos =
+        typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
+      isStatic = computedPos === 'static';
+    }
+    if (!isStatic) {
+      return false;
+    }
+    const parent = getNextParent(el);
+    if (isNonElementNode(parent)) {
+      return true;
+    }
+    const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
+    const parentInline =
+      typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
+    if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
+      return !isFlexOrGridDisplay(parentInline);
+    }
+    const parentComputed = getComputedStyleSafe(parent);
+    return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
   };
 
   const isHiddenStyleValues = (style: unknown): boolean => {
@@ -599,14 +665,14 @@ export function mountChronicleModal(
       } catch {
         // Ignore restricted/proxy DOM closest() errors and continue ancestor walk.
       }
-      const visited = new Set<unknown>();
+      const visitedInline = new Set<unknown>();
       let cur: unknown = el;
       let depth = 0;
       while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-        if (isNonElementNode(cur) || visited.has(cur)) {
+        if (isNonElementNode(cur) || visitedInline.has(cur)) {
           break;
         }
-        visited.add(cur);
+        visitedInline.add(cur);
         depth += 1;
         const candidate = cur as {
           readonly hidden?: unknown;
@@ -634,6 +700,17 @@ export function mountChronicleModal(
         if (isHiddenStyleValues(getInlineStyleSafe(cur))) {
           return false;
         }
+        cur = getNextParent(cur);
+      }
+      const visitedComputed = new Set<unknown>();
+      cur = el;
+      depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (isNonElementNode(cur) || visitedComputed.has(cur)) {
+          break;
+        }
+        visitedComputed.add(cur);
+        depth += 1;
         const computed = getComputedStyleSafe(cur);
         if (computed !== null && isHiddenStyleValues(computed)) {
           return false;
@@ -669,16 +746,23 @@ export function mountChronicleModal(
       let depth = 0;
       let outermost: number | null = null;
       while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
-        if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur) || visited.has(cur)) {
+        if (
+          (stopAt !== null && stopAt !== undefined && cur === stopAt) ||
+          isNonElementNode(cur) ||
+          visited.has(cur)
+        ) {
           break;
         }
         visited.add(cur);
         depth += 1;
-        let parsed = parseEffectiveZIndex(readStylePropSafe(getInlineStyleSafe(cur), 'zIndex'));
+        const inlineStyle = getInlineStyleSafe(cur);
+        let computed: CSSStyleDeclaration | null | undefined = undefined;
+        let parsed = parseEffectiveZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
         if (parsed === null) {
-          parsed = parseEffectiveZIndex(readStylePropSafe(getComputedStyleSafe(cur), 'zIndex'));
+          computed = getComputedStyleSafe(cur);
+          parsed = parseEffectiveZIndex(readStylePropSafe(computed, 'zIndex'));
         }
-        if (parsed !== null) {
+        if (parsed !== null && !isStaticPositionIgnoringZIndex(cur, inlineStyle, computed)) {
           outermost = parsed;
         }
         cur = getNextParent(cur);
@@ -734,6 +818,22 @@ export function mountChronicleModal(
     }
   };
 
+  const canRestorePreviousFocusBeforeClose = (): boolean => {
+    const target = previouslyFocused;
+    if (target === null) {
+      return false;
+    }
+    try {
+      return (
+        !isDocumentRootElement(target) &&
+        captureShouldRestoreFocusBeforeClose() &&
+        isElementVisible(target)
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
@@ -741,9 +841,7 @@ export function mountChronicleModal(
       return;
     }
     try {
-      if (!isDocumentRootElement(target) && isElementVisible(target)) {
-        focusElementSafely(target);
-      }
+      focusElementSafely(target);
     } catch {
       // Ignore restricted/detached DOM focus errors.
     }
@@ -1239,7 +1337,17 @@ export function mountChronicleModal(
           activeDialog = null;
         }
       }
-      const selfZ = getEffectiveZIndex(dialog, container) ?? 0;
+
+      const compareAgainstDialog = (
+        other: unknown,
+        fallbackBoundary: unknown,
+      ): { readonly selfZ: number; readonly otherZ: number } => {
+        const stopBoundary = findLowestCommonAncestor(dialog, other) ?? fallbackBoundary;
+        return {
+          selfZ: getEffectiveZIndex(dialog, stopBoundary) ?? 0,
+          otherZ: getEffectiveZIndex(other, stopBoundary) ?? 0,
+        };
+      };
 
       let dialogs: ArrayLike<Element> | null = null;
       try {
@@ -1261,13 +1369,15 @@ export function mountChronicleModal(
           const scanLen = Math.min(Math.floor(rawLength), MAX_DIALOG_SCAN);
           let selfIdx = -1;
           let activeDialogIdx = -1;
+          const snapshot: Array<HTMLElement | undefined> = [];
           for (let i = 0; i < scanLen; i += 1) {
             let dlg: HTMLElement | undefined;
             try {
               dlg = dialogs[i] as HTMLElement | undefined;
             } catch {
-              continue;
+              dlg = undefined;
             }
+            snapshot.push(dlg);
             if (!dlg) {
               continue;
             }
@@ -1279,31 +1389,32 @@ export function mountChronicleModal(
             }
           }
           if (selfIdx >= 0) {
-            for (let i = 0; i < scanLen; i += 1) {
-              let dlg: HTMLElement | undefined;
-              try {
-                dlg = dialogs[i] as HTMLElement | undefined;
-              } catch {
-                continue;
-              }
+            let activeDialogCompared: { readonly selfZ: number; readonly otherZ: number } | null =
+              null;
+            for (let i = 0; i < snapshot.length; i += 1) {
+              const dlg = snapshot[i];
               if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
                 continue;
               }
-              const otherZ = getEffectiveZIndex(dlg, container) ?? 0;
-              if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
+              const compared = compareAgainstDialog(dlg, container);
+              if (i === activeDialogIdx) {
+                activeDialogCompared = compared;
+              }
+              if (
+                compared.otherZ > compared.selfZ ||
+                (compared.otherZ === compared.selfZ && i > selfIdx)
+              ) {
                 return true;
               }
             }
-            if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+            if (activeDialog !== null && activeDialog !== dialog) {
               if (activeDialogIdx < 0) {
-                const lca = findLowestCommonAncestor(dialog, activeDialog);
-                const selfLcaZ = getEffectiveZIndex(dialog, lca) ?? 0;
-                const activeLcaZ = getEffectiveZIndex(activeDialog, lca) ?? 0;
-                return activeLcaZ >= selfLcaZ;
-              }
-              if (allowSameZEarlierActive) {
-                const activeZ = getEffectiveZIndex(activeDialog, container) ?? 0;
-                if (activeZ >= selfZ) {
+                if (isElementVisible(activeDialog)) {
+                  const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
+                  return otherZ >= selfZ;
+                }
+              } else if (allowSameZEarlierActive && activeDialogCompared !== null) {
+                if (activeDialogCompared.otherZ >= activeDialogCompared.selfZ) {
                   return true;
                 }
               }
@@ -1313,10 +1424,8 @@ export function mountChronicleModal(
         }
       }
       if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
-        const lca = findLowestCommonAncestor(dialog, activeDialog);
-        const selfLcaZ = getEffectiveZIndex(dialog, lca) ?? 0;
-        const activeLcaZ = getEffectiveZIndex(activeDialog, lca) ?? 0;
-        return activeLcaZ >= selfLcaZ;
+        const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
+        return otherZ >= selfZ;
       }
       return false;
     } catch {
@@ -1337,14 +1446,19 @@ export function mountChronicleModal(
     ) {
       return;
     }
+
+    const code = event.code ?? '';
+    const key = event.key ?? '';
+    const isTab = key === 'Tab' || code === 'Tab';
+    const isEscape = key === 'Escape' || code === 'Escape';
+    if (!isTab && !isEscape) {
+      return;
+    }
     if (hasHigherOpenDialog(true)) {
       return;
     }
 
-    const code = event.code ?? '';
-    const key = event.key ?? '';
-
-    if (key === 'Tab' || code === 'Tab') {
+    if (isTab) {
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       const focusables = getModalFocusables();
@@ -1383,7 +1497,7 @@ export function mountChronicleModal(
       return;
     }
 
-    if (key === 'Escape' || code === 'Escape') {
+    if (isEscape) {
       const active = getActiveElementSafe();
       const insideBackupInput = event.target === backupInput || active === backupInput;
       if (insideBackupInput) {
@@ -1445,8 +1559,9 @@ export function mountChronicleModal(
     }
     let shouldRestore = false;
     try {
-      const higherOpen = wasOpen && hasHigherOpenDialog(true);
-      shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      const higherOpen = wasOpen && previouslyFocused !== null && hasHigherOpenDialog(true);
+      shouldRestore =
+        wasOpen && previouslyFocused !== null && !higherOpen && canRestorePreviousFocusBeforeClose();
     } catch {
       shouldRestore = false;
     } finally {
@@ -1461,7 +1576,7 @@ export function mountChronicleModal(
       }
     }
     if (wasOpen) {
-      restoreFocus(shouldRestore && !hasHigherOpenDialog(true));
+      restoreFocus(shouldRestore);
     }
   };
 
@@ -1475,23 +1590,25 @@ export function mountChronicleModal(
     currentIsPreview = Boolean(options?.isPreview);
     currentSpeciesNameById = options?.speciesNameById;
 
+    const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
+
     if (!wasOpen) {
+      if (typeof document !== 'undefined') {
+        const active: unknown = getActiveElementSafe();
+        previouslyFocused =
+          !higherOpenOnEnter &&
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
+      }
       backupAsyncSeq += 1;
       backupInput.value = '';
       setBackupStatus(BACKUP_STATUS_IDLE, 'idle');
       openState = true;
       if (backdrop.hidden) {
         backdrop.hidden = false;
-      }
-      if (typeof document !== 'undefined') {
-        const active: unknown = getActiveElementSafe();
-        previouslyFocused =
-          !hasHigherOpenDialog(false) &&
-          isFocusableLike(active) &&
-          !isDocumentRootElement(active) &&
-          !isNodeInside(backdrop, active)
-            ? active
-            : null;
       }
     } else if (!prevIsPreview && currentIsPreview) {
       backupAsyncSeq += 1;
@@ -1501,7 +1618,7 @@ export function mountChronicleModal(
 
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
 
-    if (!wasOpen && !hasHigherOpenDialog(false)) {
+    if (!wasOpen && !higherOpenOnEnter) {
       focusElementSafely(closeBtn);
     }
   }
@@ -1558,8 +1675,9 @@ export function mountChronicleModal(
     const wasOpen = openState;
     let shouldRestore = false;
     try {
-      const higherOpen = wasOpen && hasHigherOpenDialog(true);
-      shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      const higherOpen = wasOpen && previouslyFocused !== null && hasHigherOpenDialog(true);
+      shouldRestore =
+        wasOpen && previouslyFocused !== null && !higherOpen && canRestorePreviousFocusBeforeClose();
     } catch {
       shouldRestore = false;
     } finally {

@@ -33,11 +33,47 @@ interface FocusableLike {
   readonly isConnected?: boolean;
 }
 
+function getWindowSafe(): Window | null {
+  try {
+    return typeof window !== 'undefined' && window !== null ? window : null;
+  } catch {
+    return null;
+  }
+}
+
+function getDocumentSafe(): Document | null {
+  try {
+    return typeof document !== 'undefined' && document !== null ? document : null;
+  } catch {
+    return null;
+  }
+}
+
+function getActiveElementSafe(): unknown {
+  const doc = getDocumentSafe();
+  if (doc === null) {
+    return null;
+  }
+  try {
+    return doc.activeElement ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function isDocumentRootElement(value: unknown): boolean {
-  if (typeof document === 'undefined' || value === null || value === undefined) {
+  if (value === null || value === undefined) {
     return false;
   }
-  return value === document.body || value === document.documentElement;
+  const doc = getDocumentSafe();
+  if (doc === null) {
+    return false;
+  }
+  try {
+    return value === doc.body || value === doc.documentElement;
+  } catch {
+    return false;
+  }
 }
 
 function isNodeInside(root: HTMLElement, target: unknown): boolean {
@@ -47,20 +83,34 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
   if (target === root) {
     return true;
   }
-  if (typeof root.contains === 'function') {
-    try {
+  try {
+    if (typeof root.contains === 'function') {
       return root.contains(target as Node);
-    } catch {
-      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
     }
+  } catch {
+    // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
   }
-  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  const seen = new Set<unknown>();
+  let cur: unknown = null;
+  try {
+    cur = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  } catch {
+    return false;
+  }
   let depth = 0;
-  while (cur !== null && cur !== undefined && depth < 64) {
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
     if (cur === root) {
       return true;
     }
-    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    try {
+      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    } catch {
+      return false;
+    }
     depth += 1;
   }
   return false;
@@ -101,13 +151,24 @@ function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElem
 }
 
 function focusElementSafely(target: FocusableLike | null | undefined): boolean {
-  if (target === null || target === undefined || typeof target.focus !== 'function') {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  if (target.isConnected === false) {
+  try {
+    if (typeof target.focus !== 'function') {
+      return false;
+    }
+  } catch {
     return false;
   }
-  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+  try {
+    if (target.isConnected === false) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  if (getActiveElementSafe() === target) {
     return false;
   }
   try {
@@ -124,11 +185,38 @@ function focusElementSafely(target: FocusableLike | null | undefined): boolean {
 }
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as FocusableLike).focus === 'function'
-  );
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return typeof (value as FocusableLike).focus === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function toDataAttributeName(key: string): string {
+  return `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
+}
+
+function setDatasetValue(el: HTMLElement, key: string, value: string): void {
+  try {
+    const dataset = (el as { readonly dataset?: Record<string, string | undefined> | null })
+      .dataset;
+    if (dataset != null && typeof dataset === 'object') {
+      dataset[key] = value;
+      return;
+    }
+  } catch {
+    // Fall back to setAttribute when dataset getter/setter throws or is read-only.
+  }
+  try {
+    if (typeof el.setAttribute === 'function') {
+      el.setAttribute(toDataAttributeName(key), value);
+    }
+  } catch {
+    // Ignore restricted/read-only DOM stubs whose setAttribute also throws.
+  }
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -238,11 +326,16 @@ export function mountVaultOfferModal(
   let previouslyFocused: FocusableLike | null = null;
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
-    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    const win = getWindowSafe();
+    if (win === null) {
       return null;
     }
     try {
-      return window.getComputedStyle(el as Element) ?? null;
+      const fn = win.getComputedStyle;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return fn.call(win, el as Element) ?? null;
     } catch {
       return null;
     }
@@ -252,174 +345,274 @@ export function mountVaultOfferModal(
     if (typeof node !== 'object' || node === null) {
       return true;
     }
-    if (typeof document !== 'undefined' && node === document) {
+    const doc = getDocumentSafe();
+    if (doc !== null && node === doc) {
       return true;
     }
-    const candidate = node as { readonly nodeType?: unknown };
-    return typeof candidate.nodeType === 'number' && candidate.nodeType !== 1;
-  };
-
-  const getNextParent = (node: {
-    readonly parentElement?: unknown;
-    readonly parentNode?: unknown;
-  }): unknown => {
     try {
-      return node.parentElement !== undefined ? node.parentElement : (node.parentNode ?? null);
-    } catch {
-      return null;
-    }
-  };
-
-  const findLowestCommonAncestor = (a: unknown, b: unknown): unknown => {
-    try {
-      const ancestors = new Set<unknown>();
-      let cur: unknown = a;
-      let depth = 0;
-      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
-        if (isNonElementNode(cur)) {
-          break;
-        }
-        ancestors.add(cur);
-        depth += 1;
-        cur = getNextParent(
-          cur as { readonly parentElement?: unknown; readonly parentNode?: unknown },
-        );
-      }
-      cur = b;
-      depth = 0;
-      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
-        if (isNonElementNode(cur)) {
-          break;
-        }
-        if (ancestors.has(cur)) {
-          return cur;
-        }
-        depth += 1;
-        cur = getNextParent(
-          cur as { readonly parentElement?: unknown; readonly parentNode?: unknown },
-        );
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  };
-
-  const isElementVisible = (el: unknown): boolean => {
-    try {
-      if (isNonElementNode(el)) {
-        return false;
-      }
-      const start = el as {
-        readonly closest?: (selector: string) => unknown;
-      };
-      if (typeof start.closest === 'function') {
-        try {
-          if (start.closest('[hidden]') != null) {
-            return false;
-          }
-        } catch {
-          // Ignore restricted/proxy DOM closest() errors and continue ancestor walk.
-        }
-      }
-      let cur: unknown = el;
-      let depth = 0;
-      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-        if (isNonElementNode(cur)) {
-          break;
-        }
-        depth += 1;
-        const candidate = cur as {
-          readonly hidden?: unknown;
-          readonly getAttribute?: (name: string) => string | null;
-          readonly style?: { readonly display?: unknown; readonly visibility?: unknown };
-          readonly parentElement?: unknown;
-          readonly parentNode?: unknown;
-        };
-        if (candidate.hidden === true) {
-          return false;
-        }
-        if (typeof candidate.getAttribute === 'function') {
-          try {
-            if (
-              candidate.getAttribute('aria-hidden') === 'true' ||
-              candidate.getAttribute('hidden') != null
-            ) {
-              return false;
-            }
-          } catch {
-            // Ignore restricted DOM getAttribute() errors.
-          }
-        }
-        try {
-          const inlineStyle = candidate.style;
-          if (inlineStyle?.display === 'none' || inlineStyle?.visibility === 'hidden') {
-            return false;
-          }
-        } catch {
-          // Ignore restricted/proxy DOM style getter errors and continue to computed style check.
-        }
-        const computed = getComputedStyleSafe(cur);
-        if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
-          return false;
-        }
-        cur = getNextParent(candidate);
-      }
-      return true;
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
     } catch {
       return false;
     }
   };
 
-  const getEffectiveZIndex = (el: unknown, stopAt: unknown): number | null => {
+  const getNextParent = (node: unknown): unknown => {
+    if (typeof node !== 'object' || node === null) {
+      return null;
+    }
+    const candidate = node as {
+      readonly parentElement?: unknown;
+      readonly parentNode?: unknown;
+    };
     try {
-      let cur: unknown = el;
-      let depth = 0;
-      let outermost: number | null = null;
-      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
-        if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
-          break;
-        }
-        depth += 1;
-        const node = cur as {
-          readonly style?: { readonly zIndex?: unknown };
-          readonly parentElement?: unknown;
-          readonly parentNode?: unknown;
-        };
-        let raw: unknown;
-        try {
-          raw = node.style?.zIndex;
-        } catch {
-          raw = undefined;
-        }
-        if (raw === undefined || raw === null || raw === '' || raw === 'auto') {
-          raw = getComputedStyleSafe(cur)?.zIndex;
-        }
-        if (typeof raw === 'number' && Number.isFinite(raw)) {
-          outermost = raw;
-        } else if (typeof raw === 'string') {
-          const trimmed = raw.trim();
-          if (trimmed !== '' && trimmed !== 'auto') {
-            const parsed = Number(trimmed);
-            if (Number.isFinite(parsed)) {
-              outermost = parsed;
-            }
-          }
-        }
-        cur = getNextParent(node);
+      const parentEl = candidate.parentElement;
+      if (parentEl !== undefined && parentEl !== null) {
+        return parentEl;
       }
-      return outermost;
+    } catch {
+      // Fall through to parentNode if parentElement getter throws on restricted stubs.
+    }
+    try {
+      return candidate.parentNode ?? null;
     } catch {
       return null;
     }
   };
 
+  const readStylePropSafe = (
+    style: unknown,
+    prop: 'display' | 'visibility' | 'zIndex' | 'position',
+  ): unknown => {
+    if (style === null || style === undefined || typeof style !== 'object') {
+      return undefined;
+    }
+    try {
+      return (style as Record<string, unknown>)[prop];
+    } catch {
+      return undefined;
+    }
+  };
+
+  const normalizeStyleString = (value: unknown): string =>
+    typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+  const isHiddenDisplay = (value: unknown): boolean => normalizeStyleString(value) === 'none';
+
+  const isHiddenVisibility = (value: unknown): boolean => {
+    const normalized = normalizeStyleString(value);
+    return normalized === 'hidden' || normalized === 'collapse';
+  };
+
+  const isFlexOrGridDisplay = (value: unknown): boolean => {
+    const normalized = normalizeStyleString(value);
+    return normalized.includes('flex') || normalized.includes('grid');
+  };
+
+  const isStaticNonFlexGridItem = (
+    el: unknown,
+    inlineStyle: unknown,
+    computed: CSSStyleDeclaration | null,
+  ): boolean => {
+    const inlinePos = normalizeStyleString(readStylePropSafe(inlineStyle, 'position'));
+    if (inlinePos !== '' && inlinePos !== 'static') {
+      return false;
+    }
+    let effectivePos = inlinePos;
+    if (effectivePos === '') {
+      const resolvedComputed = computed ?? getComputedStyleSafe(el);
+      effectivePos = normalizeStyleString(readStylePropSafe(resolvedComputed, 'position'));
+    }
+    if (effectivePos !== 'static') {
+      return false;
+    }
+    const parent = getNextParent(el);
+    if (isNonElementNode(parent)) {
+      return true;
+    }
+    let parentInlineStyle: unknown = null;
+    try {
+      parentInlineStyle = (parent as { readonly style?: unknown }).style ?? null;
+    } catch {
+      parentInlineStyle = null;
+    }
+    const parentInlineDisplay = normalizeStyleString(
+      readStylePropSafe(parentInlineStyle, 'display'),
+    );
+    if (parentInlineDisplay !== '') {
+      return !isFlexOrGridDisplay(parentInlineDisplay);
+    }
+    const parentComputed = getComputedStyleSafe(parent);
+    return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
+  };
+
+  const findLowestCommonAncestor = (a: unknown, b: unknown): unknown => {
+    if (isNonElementNode(a) || isNonElementNode(b)) {
+      return null;
+    }
+    const ancestors = new Set<unknown>();
+    let curA: unknown = a;
+    let depthA = 0;
+    while (curA !== null && curA !== undefined && typeof curA === 'object' && depthA < 64) {
+      if (isNonElementNode(curA) || ancestors.has(curA)) {
+        break;
+      }
+      ancestors.add(curA);
+      depthA += 1;
+      curA = getNextParent(curA);
+    }
+    let curB: unknown = b;
+    let depthB = 0;
+    const seenB = new Set<unknown>();
+    while (curB !== null && curB !== undefined && typeof curB === 'object' && depthB < 64) {
+      if (isNonElementNode(curB) || seenB.has(curB)) {
+        break;
+      }
+      if (ancestors.has(curB)) {
+        return curB;
+      }
+      seenB.add(curB);
+      depthB += 1;
+      curB = getNextParent(curB);
+    }
+    return null;
+  };
+
+  const isElementVisible = (el: unknown): boolean => {
+    if (isNonElementNode(el)) {
+      return false;
+    }
+    try {
+      const start = el as { readonly closest?: (selector: string) => unknown };
+      if (typeof start.closest === 'function' && start.closest('[hidden]') != null) {
+        return false;
+      }
+    } catch {
+      // Ignore restricted/proxy DOM closest() errors and continue ancestor walk.
+    }
+    const seen = new Set<unknown>();
+    const chain: unknown[] = [];
+    let cur: unknown = el;
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (isNonElementNode(cur) || seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      depth += 1;
+      const candidate = cur as {
+        readonly hidden?: unknown;
+        readonly getAttribute?: (name: string) => unknown;
+        readonly style?: unknown;
+      };
+      try {
+        if (candidate.hidden === true) {
+          return false;
+        }
+      } catch {
+        // Ignore throwing hidden getter on restricted stubs.
+      }
+      try {
+        if (typeof candidate.getAttribute === 'function') {
+          const ariaHidden = candidate.getAttribute('aria-hidden');
+          if (typeof ariaHidden === 'string' && ariaHidden.trim().toLowerCase() === 'true') {
+            return false;
+          }
+          const hiddenAttr = candidate.getAttribute('hidden');
+          if (hiddenAttr !== null && hiddenAttr !== undefined) {
+            return false;
+          }
+        }
+      } catch {
+        // Ignore restricted DOM getAttribute() errors.
+      }
+      let inlineStyle: unknown = null;
+      try {
+        inlineStyle = candidate.style ?? null;
+      } catch {
+        inlineStyle = null;
+      }
+      if (
+        isHiddenDisplay(readStylePropSafe(inlineStyle, 'display')) ||
+        isHiddenVisibility(readStylePropSafe(inlineStyle, 'visibility'))
+      ) {
+        return false;
+      }
+      chain.push(cur);
+      cur = getNextParent(cur);
+    }
+    for (let i = 0; i < chain.length; i += 1) {
+      const computed = getComputedStyleSafe(chain[i]);
+      if (
+        computed !== null &&
+        (isHiddenDisplay(readStylePropSafe(computed, 'display')) ||
+          isHiddenVisibility(readStylePropSafe(computed, 'visibility')))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const parseEffectiveZIndex = (raw: unknown): number | null => {
+    if (typeof raw === 'number') {
+      return Number.isFinite(raw) ? raw : null;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed === '' || trimmed.toLowerCase() === 'auto') {
+        return null;
+      }
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  };
+
+  const getEffectiveZIndex = (el: unknown, stopBoundary: unknown): number | null => {
+    const seen = new Set<unknown>();
+    let cur: unknown = el;
+    let depth = 0;
+    let outermost: number | null = null;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (
+        (stopBoundary !== null && stopBoundary !== undefined && cur === stopBoundary) ||
+        isNonElementNode(cur) ||
+        seen.has(cur)
+      ) {
+        break;
+      }
+      seen.add(cur);
+      depth += 1;
+      let inlineStyle: unknown = null;
+      try {
+        inlineStyle = (cur as { readonly style?: unknown }).style ?? null;
+      } catch {
+        inlineStyle = null;
+      }
+      let computed: CSSStyleDeclaration | null = null;
+      let parsed = parseEffectiveZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
+      if (parsed === null) {
+        computed = getComputedStyleSafe(cur);
+        if (computed !== null) {
+          parsed = parseEffectiveZIndex(readStylePropSafe(computed, 'zIndex'));
+        }
+      }
+      if (parsed !== null && !isStaticNonFlexGridItem(cur, inlineStyle, computed)) {
+        outermost = parsed;
+      }
+      cur = getNextParent(cur);
+    }
+    return outermost;
+  };
+
   const captureShouldRestoreFocusBeforeClose = (): boolean => {
     try {
-      if (typeof document === 'undefined') {
+      const doc = getDocumentSafe();
+      if (doc === null) {
         return true;
       }
-      const active: unknown = document.activeElement ?? null;
+      const active = getActiveElementSafe();
       return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
     } catch {
       return false;
@@ -521,94 +714,267 @@ export function mountVaultOfferModal(
   };
 
   function isEditableEventTarget(target: EventTarget | null): boolean {
-    if (target === null || typeof target !== 'object') {
+    if (target === null || target === undefined || typeof target !== 'object') {
       return false;
     }
-    const el = target as { tagName?: string; isContentEditable?: boolean };
-    if (el.isContentEditable === true) {
-      return true;
+    const el = target as {
+      readonly tagName?: unknown;
+      readonly isContentEditable?: unknown;
+      readonly getAttribute?: (name: string) => unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    try {
+      if (el.isContentEditable === true) {
+        return true;
+      }
+    } catch {
+      // Continue to tagName / attribute checks if isContentEditable getter throws.
     }
-    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    try {
+      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        return true;
+      }
+    } catch {
+      // Continue to contenteditable attribute checks if tagName getter throws.
+    }
+    try {
+      const getAttr = el.getAttribute;
+      if (typeof getAttr === 'function') {
+        const attr = getAttr.call(el, 'contenteditable');
+        if (typeof attr === 'string') {
+          const normalized = attr.trim().toLowerCase();
+          if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') {
+            return true;
+          }
+        }
+      }
+    } catch {
+      // Continue to closest() check if getAttribute throws.
+    }
+    try {
+      const closestFn = el.closest;
+      if (typeof closestFn === 'function') {
+        if (
+          closestFn.call(
+            el,
+            '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]',
+          ) != null
+        ) {
+          return true;
+        }
+      }
+    } catch {
+      // Ignore throwing closest() on restricted stubs/Proxies.
+    }
+    return false;
   }
 
   function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
     try {
-      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      const active = getActiveElementSafe();
       let activeDialog: HTMLElement | null = null;
-      if (active !== null && typeof (active as Element).closest === 'function') {
+      if (active !== null && typeof active === 'object') {
         try {
-          activeDialog =
-            ((active as Element).closest('[role="dialog"]') as HTMLElement | null | undefined) ??
-            null;
+          const closestFn = (active as { readonly closest?: (selector: string) => unknown })
+            .closest;
+          if (typeof closestFn === 'function') {
+            activeDialog =
+              ((closestFn.call(active, '[role="dialog"]') as HTMLElement | null | undefined) ??
+                null);
+          }
         } catch {
           activeDialog = null;
         }
       }
-      const selfZ = getEffectiveZIndex(dialog, container) ?? 0;
 
-      if (typeof container.querySelectorAll === 'function') {
-        let dialogs: ArrayLike<Element> | null = null;
+      type DialogCompareResult =
+        | { readonly relation: 'other-is-child' }
+        | { readonly relation: 'self-is-child' }
+        | { readonly relation: 'disjoint'; readonly selfZ: number; readonly otherZ: number };
+
+      const compareAgainstDialog = (
+        other: unknown,
+        fallbackBoundary: unknown,
+      ): DialogCompareResult => {
+        const lca = findLowestCommonAncestor(dialog, other);
+        if (lca === dialog) {
+          return { relation: 'other-is-child' };
+        }
+        if (lca === other) {
+          return { relation: 'self-is-child' };
+        }
+        const stopBoundary = lca ?? fallbackBoundary;
+        return {
+          relation: 'disjoint',
+          selfZ: getEffectiveZIndex(dialog, stopBoundary) ?? 0,
+          otherZ: getEffectiveZIndex(other, stopBoundary) ?? 0,
+        };
+      };
+
+      const scanDialogList = (
+        root: unknown,
+        fallbackBoundary: unknown,
+      ): {
+        readonly foundSelf: boolean;
+        readonly selfIdx: number;
+        readonly activeDialogIdx: number;
+        readonly snapshot: readonly (HTMLElement | undefined)[];
+        readonly boundary: unknown;
+      } | null => {
+        if (root === null || root === undefined || typeof root !== 'object') {
+          return null;
+        }
+        let dialogs: ArrayLike<Element> | null | undefined = null;
         try {
-          dialogs = container.querySelectorAll('[role="dialog"]');
+          const qsa = (
+            root as { readonly querySelectorAll?: (selector: string) => ArrayLike<Element> }
+          ).querySelectorAll;
+          if (typeof qsa === 'function') {
+            dialogs = qsa.call(root, '[role="dialog"]');
+          }
         } catch {
           dialogs = null;
         }
-        if (dialogs != null && typeof dialogs.length === 'number') {
-          let selfIdx = -1;
-          let activeDialogIdx = -1;
-          for (let i = 0; i < dialogs.length; i += 1) {
-            const dlg = dialogs[i] as HTMLElement | undefined;
-            if (!dlg) {
-              continue;
-            }
-            if (dlg === dialog) {
-              selfIdx = i;
-            }
-            if (activeDialog !== null && dlg === activeDialog) {
-              activeDialogIdx = i;
-            }
+        if (dialogs === null || dialogs === undefined) {
+          return null;
+        }
+        let dialogCount = 0;
+        try {
+          const rawLen = dialogs.length;
+          if (typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0) {
+            dialogCount = Math.min(Math.floor(rawLen), 1024);
           }
-          if (selfIdx >= 0) {
-            for (let i = 0; i < dialogs.length; i += 1) {
-              const dlg = dialogs[i] as HTMLElement | undefined;
-              if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
-                continue;
-              }
-              const otherZ = getEffectiveZIndex(dlg, container) ?? 0;
-              if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
-                return true;
-              }
-            }
-            if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
-              if (activeDialogIdx < 0) {
-                const lca = findLowestCommonAncestor(dialog, activeDialog);
-                const selfLcaZ = getEffectiveZIndex(dialog, lca) ?? 0;
-                const activeLcaZ = getEffectiveZIndex(activeDialog, lca) ?? 0;
-                return activeLcaZ >= selfLcaZ;
-              }
-              if (allowSameZEarlierActive) {
-                const activeZ = getEffectiveZIndex(activeDialog, container) ?? 0;
-                if (activeZ >= selfZ) {
-                  return true;
-                }
-              }
-            }
-            return false;
+        } catch {
+          dialogCount = 0;
+        }
+        let selfIdx = -1;
+        let activeDialogIdx = -1;
+        const snapshot: Array<HTMLElement | undefined> = [];
+        for (let i = 0; i < dialogCount; i += 1) {
+          let dlg: HTMLElement | undefined;
+          try {
+            dlg = dialogs[i] as HTMLElement | undefined;
+          } catch {
+            dlg = undefined;
+          }
+          snapshot.push(dlg);
+          if (!dlg) {
+            continue;
+          }
+          if (dlg === dialog) {
+            selfIdx = i;
+          }
+          if (activeDialog !== null && dlg === activeDialog) {
+            activeDialogIdx = i;
           }
         }
+        return {
+          foundSelf: selfIdx >= 0,
+          selfIdx,
+          activeDialogIdx,
+          snapshot,
+          boundary: fallbackBoundary,
+        };
+      };
+
+      const doc = getDocumentSafe();
+      const docScan = doc !== null ? scanDialogList(doc, null) : null;
+      const scan =
+        docScan !== null && docScan.foundSelf
+          ? docScan
+          : scanDialogList(container, container);
+
+      if (scan !== null && scan.foundSelf) {
+        let activeDialogCmp: DialogCompareResult | null = null;
+        for (let i = 0; i < scan.snapshot.length; i += 1) {
+          const dlg = scan.snapshot[i];
+          if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+            continue;
+          }
+          const cmp = compareAgainstDialog(dlg, scan.boundary);
+          if (i === scan.activeDialogIdx) {
+            activeDialogCmp = cmp;
+          }
+          if (cmp.relation === 'other-is-child') {
+            return true;
+          }
+          if (cmp.relation === 'self-is-child') {
+            continue;
+          }
+          if (cmp.otherZ > cmp.selfZ || (cmp.otherZ === cmp.selfZ && i > scan.selfIdx)) {
+            return true;
+          }
+        }
+        if (activeDialog !== null && activeDialog !== dialog) {
+          if (scan.activeDialogIdx < 0) {
+            if (isElementVisible(activeDialog)) {
+              const cmp = compareAgainstDialog(activeDialog, null);
+              if (cmp.relation === 'other-is-child') {
+                return true;
+              }
+              if (cmp.relation === 'self-is-child') {
+                return false;
+              }
+              return allowSameZEarlierActive
+                ? cmp.otherZ >= cmp.selfZ
+                : cmp.otherZ > cmp.selfZ;
+            }
+          } else if (allowSameZEarlierActive && activeDialogCmp !== null) {
+            if (activeDialogCmp.relation === 'other-is-child') {
+              return true;
+            }
+            if (activeDialogCmp.relation === 'self-is-child') {
+              return false;
+            }
+            if (activeDialogCmp.otherZ >= activeDialogCmp.selfZ) {
+              return true;
+            }
+          }
+        }
+        return false;
       }
       if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
-        const lca = findLowestCommonAncestor(dialog, activeDialog);
-        const selfLcaZ = getEffectiveZIndex(dialog, lca) ?? 0;
-        const activeLcaZ = getEffectiveZIndex(activeDialog, lca) ?? 0;
-        return activeLcaZ >= selfLcaZ;
+        const cmp = compareAgainstDialog(activeDialog, null);
+        if (cmp.relation === 'other-is-child') {
+          return true;
+        }
+        if (cmp.relation === 'self-is-child') {
+          return false;
+        }
+        return allowSameZEarlierActive ? cmp.otherZ >= cmp.selfZ : cmp.otherZ > cmp.selfZ;
       }
       return false;
     } catch {
       return false;
     }
   }
+
+  const isHandledModalKey = (code: string, key: string): boolean =>
+    key === 'Tab' ||
+    code === 'Tab' ||
+    code === 'ArrowLeft' ||
+    code === 'ArrowUp' ||
+    code === 'ArrowRight' ||
+    code === 'ArrowDown' ||
+    key === 'ArrowLeft' ||
+    key === 'ArrowUp' ||
+    key === 'ArrowRight' ||
+    key === 'ArrowDown' ||
+    code === 'Digit1' ||
+    code === 'Numpad1' ||
+    key === '1' ||
+    code === 'Digit2' ||
+    code === 'Numpad2' ||
+    key === '2' ||
+    code === 'Digit0' ||
+    code === 'Numpad0' ||
+    key === '0' ||
+    code === 'KeyS' ||
+    key === 's' ||
+    key === 'S' ||
+    code === 'Escape' ||
+    key === 'Escape';
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || event.defaultPrevented) {
@@ -623,12 +989,21 @@ export function mountVaultOfferModal(
     ) {
       return;
     }
-    if (isEditableEventTarget(event.target) || hasHigherOpenDialog(true)) {
-      return;
-    }
 
     const code = event.code ?? '';
     const key = event.key ?? '';
+    if (!isHandledModalKey(code, key)) {
+      return;
+    }
+    let eventTarget: EventTarget | null = null;
+    try {
+      eventTarget = event.target ?? null;
+    } catch {
+      eventTarget = null;
+    }
+    if (isEditableEventTarget(eventTarget) || hasHigherOpenDialog(true)) {
+      return;
+    }
 
     if (key === 'Tab' || code === 'Tab') {
       // Stop propagation on BOTH wrapping and non-wrapping Tab so battle/stage listeners never intercept it.
@@ -645,7 +1020,7 @@ export function mountVaultOfferModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      const active = getActiveElementSafe();
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
       let targetBtn: HTMLButtonElement | null = null;
@@ -692,7 +1067,7 @@ export function mountVaultOfferModal(
         code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
           ? -1
           : 1;
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = getActiveElementSafe();
       const curIdx = focusables.indexOf(active as HTMLButtonElement);
       const nextIdx =
         curIdx === -1
@@ -747,29 +1122,41 @@ export function mountVaultOfferModal(
     }
   };
 
-  const hasWindowListeners =
-    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
-  if (hasWindowListeners) {
-    window.addEventListener('keydown', onWindowKeyDown, true);
+  let attachedWindow: Window | null = null;
+  {
+    const win = getWindowSafe();
+    if (win !== null) {
+      try {
+        if (typeof win.addEventListener === 'function') {
+          win.addEventListener('keydown', onWindowKeyDown, true);
+          attachedWindow = win;
+        }
+      } catch {
+        attachedWindow = null;
+      }
+    }
   }
 
   leaveBtn.addEventListener('click', onLeaveClick);
   container.appendChild(backdrop);
 
-  function buildOptionButton(config: {
-    readonly choice: 'plunder' | 'skim';
-    readonly modifierClass: string;
-    readonly shortcut: string;
-    readonly tag: string;
-    readonly name: string;
-    readonly upsideText: string;
-    readonly upsideTitle?: string;
-    readonly downsideText: string;
-    readonly cta: string;
-  }): HTMLButtonElement {
+  function buildOptionButton(
+    config: {
+      readonly choice: 'plunder' | 'skim';
+      readonly modifierClass: string;
+      readonly shortcut: string;
+      readonly tag: string;
+      readonly name: string;
+      readonly upsideText: string;
+      readonly upsideTitle?: string;
+      readonly downsideText: string;
+      readonly cta: string;
+    },
+    cleanupSink: (() => void)[],
+  ): HTMLButtonElement {
     const btn = createEl('button', `nc-vault-option ${config.modifierClass}`);
     btn.type = 'button';
-    btn.dataset.choice = config.choice;
+    setDatasetValue(btn, 'choice', config.choice);
 
     const head = createEl('div', 'nc-vault-option-head');
     head.appendChild(createEl('span', 'nc-vault-option-key nc-num', config.shortcut));
@@ -793,8 +1180,8 @@ export function mountVaultOfferModal(
       invokeChoice(config.choice);
     };
     btn.addEventListener('click', handleClick);
-    optionListenerCleanups.push(() => {
-      btn.removeEventListener('click', handleClick);
+    cleanupSink.push(() => {
+      btn.removeEventListener?.('click', handleClick);
     });
 
     return btn;
@@ -825,8 +1212,12 @@ export function mountVaultOfferModal(
           }
         }
         openState = false;
-        if (!backdrop.hidden) {
-          backdrop.hidden = true;
+        try {
+          if (!backdrop.hidden) {
+            backdrop.hidden = true;
+          }
+        } catch {
+          // Ignore throwing backdrop.hidden setter on restricted stubs.
         }
         lastRenderSignature = null;
       }
@@ -838,31 +1229,29 @@ export function mountVaultOfferModal(
 
     const signature = buildPromptSignature(prompt);
 
+    const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
+    let nextPreviouslyFocused = previouslyFocused;
     if (!wasOpen) {
-      if (typeof document !== 'undefined') {
-        const active: unknown = document.activeElement ?? null;
-        previouslyFocused =
-          !hasHigherOpenDialog(false) &&
-          isFocusableLike(active) &&
-          !isDocumentRootElement(active) &&
-          !isNodeInside(backdrop, active)
-            ? active
-            : null;
-      }
+      const active = getActiveElementSafe();
+      nextPreviouslyFocused =
+        !higherOpenOnEnter &&
+        isFocusableLike(active) &&
+        !isDocumentRootElement(active) &&
+        !isNodeInside(backdrop, active)
+          ? active
+          : null;
     }
-
-    openState = true;
 
     if (signature === lastRenderSignature) {
       if (backdrop.hidden) {
         backdrop.hidden = false;
       }
+      previouslyFocused = nextPreviouslyFocused;
+      openState = true;
       return;
     }
-    lastRenderSignature = signature;
 
-    const activeBeforeRender =
-      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const activeBeforeRender = getActiveElementSafe();
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
     const activeOwnedByExternal =
@@ -870,6 +1259,8 @@ export function mountVaultOfferModal(
       activeBeforeRender !== null &&
       !isDocumentRootElement(activeBeforeRender) &&
       !isNodeInside(backdrop, activeBeforeRender);
+    const higherOpenOnRefresh =
+      wasOpen && !hadFocusOnLeave && !activeOwnedByExternal && hasHigherOpenDialog(true);
 
     const safeFloor = safeInt(prompt.floor, 1, 1);
     const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
@@ -889,21 +1280,6 @@ export function mountVaultOfferModal(
     const hasSkimFallbackRelic = Boolean(
       prompt.hasUnownedUncommonRelic ?? prompt.hasUnownedHighTierRelic,
     );
-
-    titleEl.textContent = `第 ${safeFloor} 层 · 藏器宝库`;
-    subtitleEl.textContent = buildVaultSubtitle({
-      hasHighTier,
-      hasCommon,
-      hasSkimFallbackRelic,
-      nearbyCount: safeNearbyCount,
-      hostilityDelta: actualHostilityDelta,
-    });
-    metaEl.textContent =
-      safeNearbyCount > 0
-        ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
-        : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
-
-    clearOptionListeners();
 
     const plunderHealNote =
       safePlunderHeal > 0
@@ -927,27 +1303,6 @@ export function mountVaultOfferModal(
       safeNearbyCount > 0
         ? `▼ 风险：惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
         : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
-
-    const plunderBtn = buildOptionButton({
-      choice: 'plunder',
-      modifierClass: 'nc-vault-option--plunder',
-      shortcut: '[1]',
-      tag: hasHighTier
-        ? safeNearbyCount > 0
-          ? '高险稀珍'
-          : '静谧夺珍'
-        : hasCommon
-          ? safeNearbyCount > 0
-            ? '高险取器'
-            : '静谧取器'
-          : safeNearbyCount > 0
-            ? '高险回元'
-            : '静谧回元',
-      name: '破印夺珍',
-      upsideText: plunderUpside,
-      downsideText: plunderDownside,
-      cta: '按 [1] 或点击破印夺珍',
-    });
 
     const skimHealNote =
       safeSkimHeal > 0
@@ -994,34 +1349,107 @@ export function mountVaultOfferModal(
       skimDownside = '▼ 权衡：仅为主战回血而不触发全队回血与充能；启封后宝匣即空。';
     }
 
-    const skimBtn = buildOptionButton({
-      choice: 'skim',
-      modifierClass: 'nc-vault-option--skim',
-      shortcut: '[2]',
-      tag: '稳健取用',
-      name: '慎启偏匣',
-      upsideText: skimUpside,
-      upsideTitle: skimUpsideTitle,
-      downsideText: skimDownside,
-      cta: '按 [2] 或点击慎启偏匣',
-    });
+    const nextCleanups: (() => void)[] = [];
+    let clearedPreviousListeners = false;
+    try {
+      const plunderBtn = buildOptionButton(
+        {
+          choice: 'plunder',
+          modifierClass: 'nc-vault-option--plunder',
+          shortcut: '[1]',
+          tag: hasHighTier
+            ? safeNearbyCount > 0
+              ? '高险稀珍'
+              : '静谧夺珍'
+            : hasCommon
+              ? safeNearbyCount > 0
+                ? '高险取器'
+                : '静谧取器'
+              : safeNearbyCount > 0
+                ? '高险回元'
+                : '静谧回元',
+          name: '破印夺珍',
+          upsideText: plunderUpside,
+          downsideText: plunderDownside,
+          cta: '按 [1] 或点击破印夺珍',
+        },
+        nextCleanups,
+      );
 
-    currentOptionButtons = [plunderBtn, skimBtn];
-    replaceElementChildren(optionsWrap, currentOptionButtons);
-    if (backdrop.hidden) {
-      backdrop.hidden = false;
+      const skimBtn = buildOptionButton(
+        {
+          choice: 'skim',
+          modifierClass: 'nc-vault-option--skim',
+          shortcut: '[2]',
+          tag: '稳健取用',
+          name: '慎启偏匣',
+          upsideText: skimUpside,
+          upsideTitle: skimUpsideTitle,
+          downsideText: skimDownside,
+          cta: '按 [2] 或点击慎启偏匣',
+        },
+        nextCleanups,
+      );
+
+      titleEl.textContent = `第 ${safeFloor} 层 · 藏器宝库`;
+      subtitleEl.textContent = buildVaultSubtitle({
+        hasHighTier,
+        hasCommon,
+        hasSkimFallbackRelic,
+        nearbyCount: safeNearbyCount,
+        hostilityDelta: actualHostilityDelta,
+      });
+      metaEl.textContent =
+        safeNearbyCount > 0
+          ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
+          : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
+
+      const nextButtons = [plunderBtn, skimBtn];
+      clearedPreviousListeners = true;
+      clearOptionListeners();
+      replaceElementChildren(optionsWrap, nextButtons);
+      optionListenerCleanups = nextCleanups;
+      currentOptionButtons = nextButtons;
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+      previouslyFocused = nextPreviouslyFocused;
+      openState = true;
+      lastRenderSignature = signature;
+    } catch (err) {
+      for (const cleanup of nextCleanups) {
+        try {
+          cleanup();
+        } catch {
+          // Continue detaching uncommitted option listeners on rollback.
+        }
+      }
+      if (!wasOpen || clearedPreviousListeners) {
+        clearOptionListeners();
+        openState = false;
+        lastRenderSignature = null;
+        previouslyFocused = null;
+        try {
+          if (!backdrop.hidden) {
+            backdrop.hidden = true;
+          }
+        } catch {
+          // Ignore throwing backdrop.hidden setter on rollback.
+        }
+      }
+      throw err;
     }
 
-    if (!hasHigherOpenDialog(wasOpen)) {
-      if (!wasOpen) {
+    if (!wasOpen) {
+      if (!higherOpenOnEnter) {
         focusElementSafely(currentOptionButtons[0] ?? leaveBtn);
-      } else if (!hadFocusOnLeave && !activeOwnedByExternal) {
-        const clampedIdx =
-          prevFocusedIdx >= 0
-            ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
-            : 0;
-        focusElementSafely(currentOptionButtons[clampedIdx] ?? leaveBtn);
       }
+    } else if (!hadFocusOnLeave && !activeOwnedByExternal && !higherOpenOnRefresh) {
+      const clampedIdx =
+        prevFocusedIdx >= 0
+          ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
+          : 0;
+      focusElementSafely(currentOptionButtons[clampedIdx] ?? leaveBtn);
     }
   }
 
@@ -1054,21 +1482,43 @@ export function mountVaultOfferModal(
       } catch {
         // Ensure window listener still detaches.
       }
-      try {
-        if (
-          hasWindowListeners &&
-          typeof window !== 'undefined' &&
-          typeof window.removeEventListener === 'function'
-        ) {
-          window.removeEventListener('keydown', onWindowKeyDown, true);
+      if (attachedWindow !== null) {
+        const winToDetach = attachedWindow;
+        attachedWindow = null;
+        try {
+          if (typeof winToDetach.removeEventListener === 'function') {
+            winToDetach.removeEventListener('keydown', onWindowKeyDown, true);
+          }
+        } catch {
+          // Ignore restricted window teardown errors.
         }
-      } catch {
-        // Ignore restricted window teardown errors.
       }
       try {
-        backdrop.remove?.();
+        backdrop.hidden = true;
       } catch {
-        // Ignore restricted DOM removal errors.
+        // Ignore throwing backdrop.hidden setter on restricted stubs.
+      }
+      let removedViaMethod = false;
+      try {
+        const removeBackdrop = (backdrop as { readonly remove?: () => void }).remove;
+        if (typeof removeBackdrop === 'function') {
+          removeBackdrop.call(backdrop);
+          removedViaMethod = backdrop.parentNode === null || backdrop.parentNode === undefined;
+        }
+      } catch {
+        // Fall through to parentNode.removeChild fallback below.
+      }
+      if (!removedViaMethod) {
+        try {
+          const parent = backdrop.parentNode as {
+            readonly removeChild?: (child: Node) => unknown;
+          } | null | undefined;
+          if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+            parent.removeChild(backdrop);
+          }
+        } catch {
+          // Ignore restricted DOM removal errors.
+        }
       }
     }
     if (wasOpen) {
