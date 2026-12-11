@@ -5011,27 +5011,80 @@ export class BattleVfxDirector {
    * deflection ripple + rebounding glancing sparks (`shield_absorb`) when an unbroken
    * shield absorbs part/all of an attack.
    */
-  private hasSameBeatShieldOverlay(
+  private findActiveShieldOverlay(
     kind: 'shield_absorb' | 'shield_pierce',
     targetId: string | null,
     x: number,
     y: number,
+    sourceId: string | null,
+    sourceX: number,
+    sourceY: number,
     startAge: number,
-  ): boolean {
+    baseDuration: number,
+  ): StageEffect | null {
+    const maxSameCastGapMs = 180;
+    const maxCappedExtensionMs = 160;
     for (let i = this.stageEffects.length - 1; i >= 0; i -= 1) {
       const existing = this.stageEffects[i];
-      if (existing === undefined || existing.kind !== kind) {
+      if (existing === undefined || existing.kind !== kind || !isStageEffectActive(existing)) {
         continue;
       }
       const sameTarget =
         targetId !== null && existing.targetId !== null
           ? existing.targetId === targetId
           : Math.abs(existing.x - x) <= 24 && Math.abs(existing.y - y) <= 24;
-      if (sameTarget && Math.abs(existing.ageMs - startAge) <= 30) {
-        return true;
+      if (!sameTarget) {
+        continue;
       }
+      const existingSourceId = typeof existing.sourceId === 'string' ? existing.sourceId : null;
+      if (existingSourceId !== sourceId) {
+        continue;
+      }
+      if (
+        Number.isFinite(existing.sourceX) &&
+        Number.isFinite(existing.sourceY) &&
+        Number.isFinite(sourceX) &&
+        Number.isFinite(sourceY) &&
+        Math.hypot(existing.sourceX - sourceX, existing.sourceY - sourceY) > 2
+      ) {
+        continue;
+      }
+      if (Math.abs(existing.ageMs - startAge) > maxSameCastGapMs) {
+        continue;
+      }
+      const incomingImpactOffsetMs = -startAge;
+      const cappedEndOffsetMs =
+        existing.ageMs > 0
+          ? existing.durationMs - existing.ageMs
+          : baseDuration + maxCappedExtensionMs - Math.max(existing.ageMs, startAge);
+      if (incomingImpactOffsetMs + TIME_EPSILON_MS >= cappedEndOffsetMs) {
+        continue;
+      }
+      return existing;
     }
-    return false;
+    return null;
+  }
+
+  private mergeCalmShieldOverlay(
+    existing: StageEffect,
+    startAge: number,
+    baseDuration: number,
+    scale: number,
+    angle: number,
+  ): void {
+    // Already visible & decaying: never rewind t = ageMs / durationMs or snap calm geometry.
+    if (existing.ageMs > 0) {
+      return;
+    }
+    if (scale > existing.scale) {
+      existing.scale = scale;
+      existing.angle = angle;
+    }
+    const prevAge = existing.ageMs;
+    const mergedAge = prevAge < 0 && startAge < 0 ? Math.max(prevAge, startAge) : 0;
+    const mergedEnd = Math.max(existing.durationMs - prevAge, baseDuration - startAge);
+    existing.ageMs = mergedAge;
+    existing.durationMs = clamp(mergedEnd + mergedAge, baseDuration, baseDuration + 160);
   }
 
   private triggerShieldImpactOverlay(
@@ -5051,18 +5104,29 @@ export class BattleVfxDirector {
     }
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const safeSourceId = typeof event.sourceId === 'string' ? event.sourceId : null;
     const targetBackRow = isBackRowX(targetPos.x);
 
     if (piercesShield) {
-      const coalesced = this.hasSameBeatShieldOverlay(
-        'shield_pierce',
-        event.targetId,
-        targetPos.x,
-        targetPos.y,
-        startAge,
-      );
       const strikeAngle = Math.atan2(dir.y, dir.x);
       const lanceScale = targetBackRow ? 0.84 : 1.0;
+      if (suppressFollowUpParticles) {
+        const existingPierce = this.findActiveShieldOverlay(
+          'shield_pierce',
+          event.targetId,
+          targetPos.x,
+          targetPos.y,
+          safeSourceId,
+          sourcePos.x,
+          sourcePos.y,
+          startAge,
+          360,
+        );
+        if (existingPierce !== null) {
+          this.mergeCalmShieldOverlay(existingPierce, startAge, 360, lanceScale, strikeAngle);
+          return;
+        }
+      }
       const elemColor = isValidElementId(element) ? ELEMENT_COLORS[element] : PALETTE.amberBright;
       this.pushStageEffect({
         kind: 'shield_pierce',
@@ -5082,6 +5146,7 @@ export class BattleVfxDirector {
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
         targetId: event.targetId,
+        sourceId: safeSourceId,
         label: '',
         isHeavy: true,
         element,
@@ -5089,32 +5154,30 @@ export class BattleVfxDirector {
         suppressCoreFlare: true,
       });
 
-      if (!(suppressFollowUpParticles && coalesced)) {
-        const sparkCount = this.resolveParticleBurstCount(4);
-        for (let i = 0; i < sparkCount; i += 1) {
-          const slot = this.acquireParticleSlot();
-          if (!slot) break;
-          const spread = (i % 2 === 0 ? 1 : -1) * (0.14 + rng() * 0.28);
-          const a = strikeAngle + spread;
-          const speed = (160 + rng() * 140) * lanceScale;
-          slot.kind = 'metal_gleam';
-          slot.ageMs = startAge;
-          slot.durationMs = 210 + Math.floor(rng() * 110);
-          slot.x = targetPos.x + dir.x * (16 * lanceScale);
-          slot.y = targetPos.y + dir.y * (16 * lanceScale);
-          slot.vx = Math.cos(a) * speed;
-          slot.vy = Math.sin(a) * speed;
-          slot.ay = 40;
-          slot.drag = 4.6;
-          slot.size = (3.0 + rng() * 2.0) * lanceScale;
-          slot.angle = a;
-          slot.spin = 0;
-          slot.color = i % 2 === 0 ? PALETTE.amberBright : elemColor;
-          slot.accentColor = PALETTE.inkDeep;
-          slot.alpha = 0.9;
-          slot.freezeDuringHitstop = true;
-          slot.suppressCoreFlare = true;
-        }
+      const sparkCount = this.resolveParticleBurstCount(4);
+      for (let i = 0; i < sparkCount; i += 1) {
+        const slot = this.acquireParticleSlot();
+        if (!slot) break;
+        const spread = (i % 2 === 0 ? 1 : -1) * (0.14 + rng() * 0.28);
+        const a = strikeAngle + spread;
+        const speed = (160 + rng() * 140) * lanceScale;
+        slot.kind = 'metal_gleam';
+        slot.ageMs = startAge;
+        slot.durationMs = 210 + Math.floor(rng() * 110);
+        slot.x = targetPos.x + dir.x * (16 * lanceScale);
+        slot.y = targetPos.y + dir.y * (16 * lanceScale);
+        slot.vx = Math.cos(a) * speed;
+        slot.vy = Math.sin(a) * speed;
+        slot.ay = 40;
+        slot.drag = 4.6;
+        slot.size = (3.0 + rng() * 2.0) * lanceScale;
+        slot.angle = a;
+        slot.spin = 0;
+        slot.color = i % 2 === 0 ? PALETTE.amberBright : elemColor;
+        slot.accentColor = PALETTE.inkDeep;
+        slot.alpha = 0.9;
+        slot.freezeDuringHitstop = true;
+        slot.suppressCoreFlare = true;
       }
       return;
     }
@@ -5127,13 +5190,23 @@ export class BattleVfxDirector {
         : Math.atan2(-dir.y, -dir.x);
     const absorbScale =
       (targetBackRow ? 0.82 : 1.0) * clamp(0.88 + shieldAbsorbed * 0.012, 0.88, 1.18);
-    const absorbCoalesced = this.hasSameBeatShieldOverlay(
-      'shield_absorb',
-      event.targetId,
-      targetPos.x,
-      targetPos.y,
-      startAge,
-    );
+    if (suppressFollowUpParticles) {
+      const existingAbsorb = this.findActiveShieldOverlay(
+        'shield_absorb',
+        event.targetId,
+        targetPos.x,
+        targetPos.y,
+        safeSourceId,
+        sourcePos.x,
+        sourcePos.y,
+        startAge,
+        320,
+      );
+      if (existingAbsorb !== null) {
+        this.mergeCalmShieldOverlay(existingAbsorb, startAge, 320, absorbScale, deflectAngle);
+        return;
+      }
+    }
     this.pushStageEffect({
       kind: 'shield_absorb',
       ageMs: startAge,
@@ -5152,6 +5225,7 @@ export class BattleVfxDirector {
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
+      sourceId: safeSourceId,
       label: '',
       isHeavy: false,
       element,
@@ -5159,36 +5233,34 @@ export class BattleVfxDirector {
       suppressCoreFlare: true,
     });
 
-    if (!(suppressFollowUpParticles && absorbCoalesced)) {
-      const reboundCount = this.resolveParticleBurstCount(4);
-      const faceR = (targetBackRow ? 22 : 30) * absorbScale;
-      const faceCos = Math.cos(deflectAngle);
-      const faceSin = Math.sin(deflectAngle);
-      for (let i = 0; i < reboundCount; i += 1) {
-        const slot = this.acquireParticleSlot();
-        if (!slot) break;
-        const side = i % 2 === 0 ? 1 : -1;
-        const bounceAngle = deflectAngle + side * (0.48 + rng() * 0.52);
-        const speed = (135 + rng() * 115) * absorbScale;
-        slot.kind = 'shard';
-        slot.ageMs = startAge;
-        slot.durationMs = 190 + Math.floor(rng() * 100);
-        slot.x = targetPos.x + faceCos * faceR;
-        slot.y = targetPos.y + faceSin * faceR;
-        slot.vx = Math.cos(bounceAngle) * speed;
-        slot.vy = Math.sin(bounceAngle) * speed;
-        slot.ay = 60;
-        slot.drag = 5.0;
-        slot.size = Math.max(3.0, (3.4 + rng() * 2.0) * absorbScale);
-        slot.angle = bounceAngle;
-        slot.spin = 0;
-        slot.color =
-          i === 0 ? PALETTE.amberBright : i % 2 === 1 ? PALETTE.jadeBright : PALETTE.elWater;
-        slot.accentColor = PALETTE.inkDeep;
-        slot.alpha = 0.92;
-        slot.freezeDuringHitstop = true;
-        slot.suppressCoreFlare = true;
-      }
+    const reboundCount = this.resolveParticleBurstCount(4);
+    const faceR = (targetBackRow ? 22 : 30) * absorbScale;
+    const faceCos = Math.cos(deflectAngle);
+    const faceSin = Math.sin(deflectAngle);
+    for (let i = 0; i < reboundCount; i += 1) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+      const side = i % 2 === 0 ? 1 : -1;
+      const bounceAngle = deflectAngle + side * (0.48 + rng() * 0.52);
+      const speed = (135 + rng() * 115) * absorbScale;
+      slot.kind = 'shard';
+      slot.ageMs = startAge;
+      slot.durationMs = 190 + Math.floor(rng() * 100);
+      slot.x = targetPos.x + faceCos * faceR;
+      slot.y = targetPos.y + faceSin * faceR;
+      slot.vx = Math.cos(bounceAngle) * speed;
+      slot.vy = Math.sin(bounceAngle) * speed;
+      slot.ay = 60;
+      slot.drag = 5.0;
+      slot.size = Math.max(3.0, (3.4 + rng() * 2.0) * absorbScale);
+      slot.angle = bounceAngle;
+      slot.spin = 0;
+      slot.color =
+        i === 0 ? PALETTE.amberBright : i % 2 === 1 ? PALETTE.jadeBright : PALETTE.elWater;
+      slot.accentColor = PALETTE.inkDeep;
+      slot.alpha = 0.92;
+      slot.freezeDuringHitstop = true;
+      slot.suppressCoreFlare = true;
     }
   }
 
