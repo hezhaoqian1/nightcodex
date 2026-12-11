@@ -1159,4 +1159,334 @@ describe('M5-C Slice C1-A — 3. Tactical riders cap raised to 3 with 封能/易
     expect(blockedSlot.interruptsBossCharge).toBeUndefined();
     expect(blockedSlot.impactPreview!.effectSummary).not.toContain('触转阶线');
   });
+
+  it('10. [RedTeam 4f88159d Issue #2] aligns SkillTarget=ally_active across simulateSkillImpact, pactSetupHint, Boss interrupt backlash, target label, and rider priority', () => {
+    const pureAllyActiveSupport: SkillDef = {
+      id: 'test_ally_active_pure_support',
+      name: '护主凝息',
+      description: '测试用我方主战纯防御回复技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'ally_active',
+      effect: 'shield',
+      power: 14,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'shield', power: 14 },
+        { kind: 'heal', power: 8 },
+      ],
+    };
+    const allyActiveCalmSkill: SkillDef = {
+      id: 'test_ally_active_calm',
+      name: '安主息敌',
+      description: '测试用我方主战护盾并安抚目标敌意技能',
+      element: 'wood',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'ally_active',
+      effect: 'shield',
+      power: 10,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'shield', power: 10 },
+        { kind: 'calm_hostility', delta: -15 },
+      ],
+    };
+    const allyActiveBackCalmSkill: SkillDef = {
+      id: 'test_ally_active_back_calm',
+      name: '护主远安',
+      description: '测试用我方主战附带后排敌意安抚技能',
+      element: 'wood',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'ally_active',
+      rowTarget: 'back',
+      effect: 'shield',
+      power: 8,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'shield', power: 8 },
+        { kind: 'calm_hostility', delta: -15 },
+      ],
+    };
+    const allyActiveRiderPrioritySkill: SkillDef = {
+      id: 'test_ally_active_rider_priority',
+      name: '御守镇弱',
+      description: '测试用我方主战多辅效附带单体虚弱与安抚技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'ally_active',
+      effect: 'shield',
+      power: 12,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'shield', power: 12 },
+        { kind: 'heal', power: 10 },
+        { kind: 'gain_charge', amount: 1 },
+        { kind: 'apply_status', target: 'target', statusId: 'weakness', stacks: 2 },
+        { kind: 'calm_hostility', delta: -10 },
+      ],
+    };
+    const allyActiveBossLockSkill: SkillDef = {
+      id: 'test_ally_active_boss_lock',
+      name: '镇主封能',
+      description: '测试用我方主战多辅效附带目标封能打断首领技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'ally_active',
+      effect: 'shield',
+      power: 12,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'shield', power: 12 },
+        { kind: 'heal', power: 10 },
+        { kind: 'gain_charge', amount: 1 },
+        { kind: 'apply_status', target: 'target', statusId: 'charge_lock', stacks: 1 },
+      ],
+    };
+    const pack10: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        pureAllyActiveSupport,
+        allyActiveCalmSkill,
+        allyActiveBackCalmSkill,
+        allyActiveRiderPrioritySkill,
+        allyActiveBossLockSkill,
+      ],
+    };
+
+    // 10a + 10c: Pure ally_active support does NOT predict offensive damage; target label is '作用于 我方主战';
+    // apply_status(target:'target') is recorded and non-enemy rider priority keeps shield/heal/charge before weakness.
+    const foeFront = makeUnit({
+      uid: 'foe_front_10',
+      speciesId: 'seal_stele',
+      row: 'front',
+      element: 'earth',
+      hp: 160,
+      maxHp: 160,
+      shield: 0,
+      spd: 5,
+      hostility: 30,
+    });
+    const foeBack = makeUnit({
+      uid: 'foe_back_10',
+      speciesId: 'seal_slip',
+      row: 'back',
+      element: 'wood',
+      hp: 160,
+      maxHp: 160,
+      shield: 0,
+      spd: 5,
+      hostility: 30,
+    });
+    const runSupportAndRiders = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_10',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        hp: 100,
+        maxHp: 140,
+        shield: 0,
+        atk: 20,
+        spd: 30,
+        charge: 2,
+        skillIds: [pureAllyActiveSupport.id, allyActiveRiderPrioritySkill.id],
+      }),
+      enemies: [foeFront, foeBack],
+    });
+    const vmSupport = projectRunStateToViewModel(runSupportAndRiders, {
+      content: pack10,
+      selectedTargetIndex: 0,
+    });
+    const [pureSlot, riderSlot] = vmSupport.battle!.activeSkills!;
+
+    expect(pureSlot!.impactPreview!.targetSummary).toBe('作用于 我方主战');
+    expect(pureSlot!.impactPreview!.matchupTag).toBeNull();
+    expect(pureSlot!.impactPreview!.effectSummary).toBe('护盾 +14 · 回血 +8');
+    expect(pureSlot!.impactPreview!.effectSummary).not.toContain('伤');
+    expect(findForbiddenTerm(pureSlot!.impactPreview!.targetSummary)).toBeNull();
+    expect(findForbiddenTerm(pureSlot!.impactPreview!.effectSummary)).toBeNull();
+
+    // Verify sim parity for pure support: 0 damage to enemy, +8 heal resolved on caster.
+    const afterPure = step(
+      runSupportAndRiders,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      pack10,
+    );
+    expect(sumActualDamageToTarget(afterPure, 'ally_10', pureAllyActiveSupport.id, foeFront.uid)).toBe(0);
+    expect(
+      afterPure.lastEvents.some(
+        (ev) => ev.type === 'heal_resolved' && ev.targetUid === 'ally_10' && ev.amount === 8,
+      ),
+    ).toBe(true);
+
+    // Rider priority & apply_status(target: 'target') on ally_active
+    expect(riderSlot!.impactPreview!.targetSummary).toBe('作用于 我方主战');
+    expect(riderSlot!.impactPreview!.effectSummary).toBe('护盾 +12 · 回血 +10 · 充能 +1 · +2 虚弱');
+    expect(riderSlot!.impactPreview!.effectSummary.indexOf('护盾 +12')).toBeLessThan(
+      riderSlot!.impactPreview!.effectSummary.indexOf('+2 虚弱'),
+    );
+    const afterRider = step(
+      runSupportAndRiders,
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      pack10,
+    );
+    const foeFrontAfterRider = afterRider.battle!.enemies.find((e) => e.uid === foeFront.uid)!;
+    const foeBackAfterRider = afterRider.battle!.enemies.find((e) => e.uid === foeBack.uid)!;
+    expect(foeFrontAfterRider.weakness).toBe(2);
+    expect(foeFrontAfterRider.hostility).toBe(20);
+    expect(foeBackAfterRider.weakness).toBe(0);
+    expect(foeBackAfterRider.hostility).toBe(30);
+
+    // 10b: calm_hostility on ally_active records simCalmAmount on the resolved enemy target (driving pactSetupHint)
+    // and ONLY on that target (matching effects.ts:1168-1174, NOT all enemies).
+    const runCalm = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_calm_10',
+        speciesId: 'echo_eave',
+        element: 'wood',
+        spd: 30,
+        skillIds: [allyActiveCalmSkill.id],
+      }),
+      enemies: [foeFront, foeBack],
+    });
+    const vmCalmTarget0 = projectRunStateToViewModel(runCalm, {
+      content: pack10,
+      selectedTargetIndex: 0,
+    });
+    expect(vmCalmTarget0.battle!.binding!.pactSetupHint).toContain(allyActiveCalmSkill.name);
+    expect(vmCalmTarget0.battle!.activeSkills![0]!.impactPreview!.targetSummary).toBe(
+      '作用于 我方主战',
+    );
+    expect(vmCalmTarget0.battle!.activeSkills![0]!.impactPreview!.effectSummary).toBe(
+      '护盾 +10 · 敌意 -15',
+    );
+    const afterCalm0 = step(runCalm, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack10);
+    expect(afterCalm0.battle!.enemies.find((e) => e.uid === foeFront.uid)!.hostility).toBe(15);
+    expect(afterCalm0.battle!.enemies.find((e) => e.uid === foeBack.uid)!.hostility).toBe(30);
+
+    // With rowTarget: 'back' and no explicit target, calm_hostility hits foeBack (not foeFront),
+    // so pactSetupHint for foeFront MUST remain null (proving ally_active calm does NOT spill to all enemies).
+    const runBackCalm = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_back_calm_10',
+        speciesId: 'echo_eave',
+        element: 'wood',
+        spd: 30,
+        skillIds: [allyActiveBackCalmSkill.id],
+      }),
+      enemies: [foeFront, foeBack],
+    });
+    const vmBackCalmFrontPact = projectRunStateToViewModel(runBackCalm, { content: pack10 });
+    expect(vmBackCalmFrontPact.battle!.binding!.targetInstanceId).toBe(foeFront.uid);
+    expect(vmBackCalmFrontPact.battle!.binding!.pactSetupHint).toBeNull();
+    const afterBackCalm = step(runBackCalm, { type: 'use_skill', skillIndex: 0 }, pack10);
+    expect(afterBackCalm.battle!.enemies.find((e) => e.uid === foeFront.uid)!.hostility).toBe(30);
+    expect(afterBackCalm.battle!.enemies.find((e) => e.uid === foeBack.uid)!.hostility).toBe(15);
+
+    // 10d: ally_active with apply_status(target:'target', statusId:'charge_lock') interrupts charging Boss
+    // and emits '首领触转阶线' when backlash reaches Boss phase floor, respecting the 3-rider + clause cap.
+    const boss10 = makeUnit({
+      uid: 'boss_ally_active_10',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      row: 'front',
+      hp: 112,
+      maxHp: 200,
+      def: 15,
+      shield: 0,
+      spd: 5,
+    });
+    const escort10 = makeUnit({
+      uid: 'escort_10',
+      speciesId: 'seal_slip',
+      element: 'wood',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      spd: 5,
+    });
+    const bossState10 = makeBossState({
+      bossUid: boss10.uid,
+      phase: 1,
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      charge: {
+        ultimateId: 'abyss_deluge',
+        element: 'water',
+        targetRow: 'all',
+        basePower: 180,
+        pierceShield: false,
+        remainingTurns: 1,
+        totalTurns: 2,
+        interruptKinds: ['charge_lock'],
+        backlashDamageBp: 1000,
+        backlashWeakness: 1,
+        backlashVulnerable: 1,
+      },
+    });
+    const runBossInterrupt = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_lock_10',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        hp: 300,
+        maxHp: 300,
+        spd: 30,
+        skillIds: [allyActiveBossLockSkill.id],
+      }),
+      enemies: [boss10, escort10],
+      isBoss: true,
+      bossState: bossState10,
+    });
+
+    // Targeting Boss (slot 0): interrupts Boss charge and emits '首领触转阶线'
+    const vmBossTargeted = projectRunStateToViewModel(runBossInterrupt, {
+      content: pack10,
+      selectedTargetIndex: 0,
+    });
+    const bossLockSlot = vmBossTargeted.battle!.activeSkills![0]!;
+    expect(bossLockSlot.interruptsBossCharge).toBe(true);
+    expect(bossLockSlot.interruptReason).toBe('封能打断');
+    expect(bossLockSlot.impactPreview!.targetSummary).toBe('作用于 我方主战');
+    const lockSummary = bossLockSlot.impactPreview!.effectSummary;
+    expect(lockSummary).toContain('首领触转阶线');
+    expect(lockSummary).toContain('+1 封能');
+    expect(lockSummary.startsWith('护盾 +12')).toBe(true);
+    expect(lockSummary.split(' · ').length).toBeLessThanOrEqual(4);
+    expect(findForbiddenTerm(lockSummary)).toBeNull();
+
+    // Verify sim parity: actually casting onto Boss interrupts charge & triggers phase transition
+    const afterBossLock = step(
+      runBossInterrupt,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      pack10,
+    );
+    expect(
+      afterBossLock.lastEvents.some(
+        (ev) => ev.type === 'boss_charge_interrupted' && ev.bossUid === boss10.uid,
+      ),
+    ).toBe(true);
+    expect(afterBossLock.battle!.bossState!.phase).toBe(2);
+
+    // Targeting escort (slot 1): apply_status(target:'target') hits escort, NOT Boss -> no false interrupt
+    const vmEscortTargeted = projectRunStateToViewModel(runBossInterrupt, {
+      content: pack10,
+      selectedTargetIndex: 1,
+    });
+    const escortLockSlot = vmEscortTargeted.battle!.activeSkills![0]!;
+    expect(escortLockSlot.interruptsBossCharge).toBeUndefined();
+    expect(escortLockSlot.impactPreview!.effectSummary).not.toContain('触转阶线');
+    const afterEscortLock = step(
+      runBossInterrupt,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      pack10,
+    );
+    expect(afterEscortLock.battle!.bossState!.phase).toBe(1);
+  });
 });

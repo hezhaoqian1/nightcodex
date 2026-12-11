@@ -1779,7 +1779,7 @@ function simulateSkillImpact(
   let resolvedTargets: readonly CreatureInstance[];
   if (skillTarget === 'enemy_all') {
     resolvedTargets = livingEnemies;
-  } else if (skillTarget === 'enemy_active') {
+  } else if (skillTarget === 'enemy_active' || skillTarget === 'ally_active') {
     const chosen =
       hasExplicitTarget && primaryTarget !== undefined
         ? primaryTarget
@@ -1927,7 +1927,7 @@ function simulateSkillImpact(
     if (passiveDef.target === 'enemy_all') {
       return allEnemySims.filter((e) => e.simHp > 0);
     }
-    if (passiveDef.target === 'enemy_active') {
+    if (passiveDef.target === 'enemy_active' || passiveDef.target === 'ally_active') {
       if (brokenTarget.simHp > 0) {
         return [brokenTarget];
       }
@@ -2644,6 +2644,8 @@ function formatSkillImpactPreview(
   let targetSummary: string;
   if (skillTarget === 'self') {
     targetSummary = '作用于 自身';
+  } else if (skillTarget === 'ally_active') {
+    targetSummary = '作用于 我方主战';
   } else if (skillTarget === 'ally_all') {
     targetSummary = '作用于 我方全队';
   } else if (skillTarget === 'enemy_all') {
@@ -2808,7 +2810,8 @@ function formatSkillImpactPreview(
     }
     parts.push(...riders.slice(0, maxDamageRiders));
   } else {
-    const isNonEnemyTarget = skillTarget === 'self' || skillTarget === 'ally_all';
+    const isNonEnemyTarget =
+      skillTarget === 'self' || skillTarget === 'ally_active' || skillTarget === 'ally_all';
     const maxNonDamageRiders = isNonEnemyTarget && anyHitsPhaseFloor ? 3 : 4;
     const baseRiders: string[] = [];
     if (isNonEnemyTarget) {
@@ -12078,6 +12081,7 @@ function projectEnemyIntent(
     const isFriendlySupportIntent =
       intent.targetSide === 'enemy' ||
       def?.target === 'self' ||
+      def?.target === 'ally_active' ||
       def?.target === 'ally_all' ||
       (def?.effect === 'shield' && (!hasStructuredEffects || hasPositiveStructuredShield)) ||
       (def?.effect === 'heal' && (!hasStructuredEffects || hasPositiveStructuredHeal));
@@ -12194,7 +12198,12 @@ function projectEnemyIntent(
         ...actsFirstField,
       };
     }
-    if (intent.targetSide === 'enemy' || def?.target === 'self' || def?.target === 'ally_all') {
+    if (
+      intent.targetSide === 'enemy' ||
+      def?.target === 'self' ||
+      def?.target === 'ally_active' ||
+      def?.target === 'ally_all'
+    ) {
       const buffParts: string[] = [`${supportScopeLabel}增益`];
       if (statusTags.length > 0) {
         buffParts.push(statusTags.join('/'));
