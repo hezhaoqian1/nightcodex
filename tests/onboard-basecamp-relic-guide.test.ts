@@ -2101,6 +2101,185 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[48d9069a P2-4] bounds sparse 1e7 arrays and blocks Array.prototype[0] & prototype inheritance across starters, selectedStarterIds, newlyBoundBeasts, and unlockNotices', () => {
+    activeEnv = installFakeDom();
+    const baseView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: createDefaultMetaProgress(CONTENT_PACK),
+    });
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    const arrayProto = Array.prototype as unknown as Record<number, unknown>;
+    const origProto0 = Object.getOwnPropertyDescriptor(arrayProto, 0);
+    try {
+      // 1. Object-typed Array.prototype[0] pollution + sparse 1e7 arrays for starters, newlyBoundBeasts, unlockNotices
+      const validStarter = baseView.starters[0]!;
+      const sparseStarters = new Array(1e7);
+      sparseStarters[1] = validStarter;
+      // Inherited speciesId on prototype must be ignored
+      sparseStarters[2] = Object.create({
+        ...validStarter,
+        speciesId: 'proto_inherited_starter',
+        name: '原型偷渡兽',
+        state: 'unlocked',
+      });
+
+      const sparseHarvestBeasts = new Array(1e7);
+      sparseHarvestBeasts[1] = {
+        speciesId: 'seal_stele',
+        name: '碑印兽',
+        clan: 'seal',
+        element: 'earth',
+      };
+      sparseHarvestBeasts[2] = Object.create({
+        speciesId: 'proto_harvest_beast',
+        name: '原型收获兽',
+        clan: 'echo',
+        element: 'water',
+      });
+
+      const sparseUnlockNotices = new Array(1e7);
+      sparseUnlockNotices[1] = {
+        id: 'notice_real_1',
+        kind: 'starting_relic',
+        title: '真实解锁遗物',
+        detail: '首夜达标',
+      };
+      sparseUnlockNotices[2] = Object.create({
+        id: 'proto_notice',
+        kind: 'starting_relic',
+        title: '原型偷渡解锁',
+        detail: '不应显示',
+      });
+
+      const sparseSelectedIds = new Array(1e7);
+      sparseSelectedIds[1] = validStarter.speciesId;
+
+      Object.defineProperty(arrayProto, 0, {
+        value: {
+          ...validStarter,
+          speciesId: 'proto0_poison_beast',
+          name: '槽零污染兽',
+          id: 'proto0_poison_notice',
+          title: '槽零污染解锁',
+          detail: '污染',
+          kind: 'starting_relic',
+          state: 'unlocked',
+        },
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+
+      const lastRunWithSparse = {
+        outcome: 'defeat' as const,
+        floorReached: 2,
+        maxFloor: 5,
+        turns: 24,
+        battlesWon: 3,
+        relicsCollected: 1,
+        pactsAttempted: 2,
+        pactsSucceeded: 1,
+        newlyBoundSpecies: ['碑印兽'],
+        newlyBoundBeasts: sparseHarvestBeasts,
+        unlockNotices: sparseUnlockNotices,
+        codexBoundBefore: 3,
+        codexBoundAfter: 4,
+        codexTotalSpecies: baseView.codexTotalSpecies,
+        bonusPctBefore: 0.4,
+        bonusPctAfter: 0.5,
+      };
+
+      const t0 = performance.now();
+      ctrl.update(
+        {
+          ...baseView,
+          starters: sparseStarters as unknown as BaseCampView['starters'],
+          selectedStarterIds: sparseSelectedIds as unknown as BaseCampView['selectedStarterIds'],
+          lastRun: lastRunWithSparse as unknown as BaseCampView['lastRun'],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const elapsedObjMs = performance.now() - t0;
+      expect(elapsedObjMs).toBeLessThan(200);
+
+      const textObj = activeEnv.container.textContent;
+      expect(textObj).toContain(validStarter.name);
+      expect(textObj).toContain('碑印兽');
+      expect(textObj).toContain('真实解锁遗物');
+      expect(textObj).not.toContain('槽零污染兽');
+      expect(textObj).not.toContain('槽零污染解锁');
+      expect(textObj).not.toContain('原型偷渡兽');
+      expect(textObj).not.toContain('原型收获兽');
+      expect(textObj).not.toContain('原型偷渡解锁');
+
+      // 2. String-typed Array.prototype[0] pollution on sparse 1e7 selectedStarterIds
+      Object.defineProperty(arrayProto, 0, {
+        value: baseView.starters[1]!.speciesId,
+        configurable: true,
+        writable: true,
+        enumerable: false,
+      });
+      const sparseSelectedOnly1 = new Array(1e7);
+      sparseSelectedOnly1[1] = validStarter.speciesId;
+      const t1 = performance.now();
+      ctrl.update(
+        {
+          ...baseView,
+          selectedStarterIds: sparseSelectedOnly1 as unknown as BaseCampView['selectedStarterIds'],
+          lastRun: null,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const elapsedStrMs = performance.now() - t1;
+      expect(elapsedStrMs).toBeLessThan(200);
+
+      // Only slot 1 (validStarter) should be selected; Array.prototype[0] starter must NOT be pulled into selected slots
+      const filledSlots = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-slot--filled'),
+      );
+      expect(filledSlots.length).toBe(1);
+      expect(filledSlots[0]!.textContent).toContain(validStarter.name);
+      expect(filledSlots[0]!.textContent).not.toContain(baseView.starters[1]!.name);
+
+      // 3. Prototype-inherited starters/selectedStarterIds/newlyBoundBeasts/unlockNotices on view/lastRun itself must be ignored
+      const inheritedView = Object.create({
+        starters: baseView.starters,
+        selectedStarterIds: baseView.selectedStarterIds,
+      }) as Record<string, unknown>;
+      inheritedView.codexBoundCount = 0;
+      inheritedView.codexTotalSpecies = baseView.codexTotalSpecies;
+      inheritedView.globalBonusPct = 0;
+      inheritedView.globalBonusSummary = baseView.globalBonusSummary;
+      inheritedView.runsAttempted = 0;
+      inheritedView.runsCompleted = 0;
+      inheritedView.bestFloor = 0;
+      inheritedView.maxPartySize = 3;
+      inheritedView.defaultStarterIds = [];
+      inheritedView.unlockedCount = 0;
+      inheritedView.lockedCount = 0;
+      inheritedView.lastRun = Object.create({
+        newlyBoundBeasts: [{ speciesId: 'seal_stele', name: '继承收获兽', clan: 'seal', element: 'earth' }],
+        unlockNotices: [{ id: 'inh_n', kind: 'starting_relic', title: '继承解锁', detail: '无' }],
+      });
+      ctrl.update(inheritedView as unknown as BaseCampView, { isPreview: false, reducedMotion: true });
+      expect(
+        activeEnv.container.findAll((el) => el.classList.contains('nc-basecamp-slot--filled')).length,
+      ).toBe(0);
+      expect(activeEnv.container.textContent).not.toContain('继承收获兽');
+      expect(activeEnv.container.textContent).not.toContain('继承解锁');
+    } finally {
+      if (origProto0 === undefined) {
+        delete arrayProto[0];
+      } else {
+        Object.defineProperty(arrayProto, 0, origProto0);
+      }
+      ctrl.destroy();
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');

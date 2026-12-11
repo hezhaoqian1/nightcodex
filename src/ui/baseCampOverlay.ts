@@ -92,6 +92,10 @@ const UNSAFE_RELIC_GUIDE_NAME_RE =
 
 const MAX_STARTING_RELIC_SCAN = 64;
 const MAX_DIFFICULTY_SCAN = 32;
+const MAX_BASE_CAMP_STARTERS_SCAN = 256;
+const MAX_BASE_CAMP_SELECTED_STARTERS_SCAN = 16;
+const MAX_BASE_CAMP_HARVEST_BEASTS_SCAN = 64;
+const MAX_BASE_CAMP_UNLOCK_NOTICES_SCAN = 32;
 const MAX_DIFFICULTY_MASTERY_COUNT = 999_999;
 const MAX_DIFFICULTY_MASTERY_WIN_RATE_BP = 10_000;
 const MAX_DIFFICULTY_MASTERY_FLOOR = 99;
@@ -830,25 +834,43 @@ interface EffectiveStarterCounts {
 }
 
 function resolveSafeStarters(view: unknown): SafeStartersResult {
-  if (!isRecord(view) || !Array.isArray(view.starters) || view.starters.length === 0) {
+  if (!isRecord(view) || !Object.prototype.hasOwnProperty.call(view, 'starters')) {
+    return { starters: [], hadDuplicates: false };
+  }
+  const rawStarters = view.starters;
+  if (!Array.isArray(rawStarters) || rawStarters.length === 0) {
     return { starters: [], hadDuplicates: false };
   }
   const out: BaseCampStarterOptionView[] = [];
   const seenIndexBySpeciesId = new Map<string, number>();
   let hadDuplicates = false;
-  for (let i = 0; i < view.starters.length; i += 1) {
-    const raw = view.starters[i];
-    if (!isRecord(raw) || typeof raw.speciesId !== 'string' || raw.speciesId.length === 0) {
+  const scanLimit = Math.min(rawStarters.length, MAX_BASE_CAMP_STARTERS_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawStarters, i)) {
+      continue;
+    }
+    const raw: unknown = rawStarters[i];
+    if (
+      !isRecord(raw) ||
+      !Object.prototype.hasOwnProperty.call(raw, 'speciesId') ||
+      typeof raw.speciesId !== 'string' ||
+      raw.speciesId.length === 0
+    ) {
       continue;
     }
     const s = raw as unknown as BaseCampStarterOptionView;
+    const rawState = Object.prototype.hasOwnProperty.call(raw, 'state') ? raw.state : undefined;
     const existingIdx = seenIndexBySpeciesId.get(s.speciesId);
     if (existingIdx === undefined) {
       seenIndexBySpeciesId.set(s.speciesId, out.length);
       out.push(s);
     } else {
       hadDuplicates = true;
-      if (out[existingIdx]!.state === 'locked' && s.state !== 'locked') {
+      const existing = out[existingIdx]!;
+      const existingState = Object.prototype.hasOwnProperty.call(existing, 'state')
+        ? existing.state
+        : undefined;
+      if (existingState === 'locked' && rawState !== 'locked') {
         out[existingIdx] = s;
       }
     }
@@ -884,12 +906,20 @@ function resolveEffectiveStarterCounts(
 }
 
 function safeSelectedStarterIds(view: unknown): string[] {
-  if (!isRecord(view) || !Array.isArray(view.selectedStarterIds)) {
+  if (!isRecord(view) || !Object.prototype.hasOwnProperty.call(view, 'selectedStarterIds')) {
+    return [];
+  }
+  const rawIds = view.selectedStarterIds;
+  if (!Array.isArray(rawIds)) {
     return [];
   }
   const out: string[] = [];
-  for (let i = 0; i < view.selectedStarterIds.length; i += 1) {
-    const id = view.selectedStarterIds[i];
+  const scanLimit = Math.min(rawIds.length, MAX_BASE_CAMP_SELECTED_STARTERS_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawIds, i)) {
+      continue;
+    }
+    const id: unknown = rawIds[i];
     if (typeof id === 'string' && id.length > 0) {
       out.push(id);
     }
@@ -898,13 +928,26 @@ function safeSelectedStarterIds(view: unknown): string[] {
 }
 
 function safeHarvestBeasts(lastRun: BaseCampLastRunView): NewlyBoundBeastView[] {
-  if (!Array.isArray(lastRun.newlyBoundBeasts)) {
+  if (!isRecord(lastRun) || !Object.prototype.hasOwnProperty.call(lastRun, 'newlyBoundBeasts')) {
+    return [];
+  }
+  const rawBeasts = lastRun.newlyBoundBeasts;
+  if (!Array.isArray(rawBeasts)) {
     return [];
   }
   const out: NewlyBoundBeastView[] = [];
-  for (let i = 0; i < lastRun.newlyBoundBeasts.length; i += 1) {
-    const b = lastRun.newlyBoundBeasts[i];
-    if (isRecord(b) && typeof b.speciesId === 'string' && b.speciesId.length > 0) {
+  const scanLimit = Math.min(rawBeasts.length, MAX_BASE_CAMP_HARVEST_BEASTS_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawBeasts, i)) {
+      continue;
+    }
+    const b: unknown = rawBeasts[i];
+    if (
+      isRecord(b) &&
+      Object.prototype.hasOwnProperty.call(b, 'speciesId') &&
+      typeof b.speciesId === 'string' &&
+      b.speciesId.length > 0
+    ) {
       out.push(b as unknown as NewlyBoundBeastView);
     }
   }
@@ -912,13 +955,27 @@ function safeHarvestBeasts(lastRun: BaseCampLastRunView): NewlyBoundBeastView[] 
 }
 
 function safeUnlockNotices(lastRun: BaseCampLastRunView): BaseCampUnlockNoticeView[] {
-  if (!Array.isArray(lastRun.unlockNotices)) {
+  if (!isRecord(lastRun) || !Object.prototype.hasOwnProperty.call(lastRun, 'unlockNotices')) {
+    return [];
+  }
+  const rawNotices = lastRun.unlockNotices;
+  if (!Array.isArray(rawNotices)) {
     return [];
   }
   const out: BaseCampUnlockNoticeView[] = [];
-  for (let i = 0; i < lastRun.unlockNotices.length; i += 1) {
-    const n = lastRun.unlockNotices[i];
-    if (isRecord(n) && typeof n.id === 'string' && typeof n.title === 'string') {
+  const scanLimit = Math.min(rawNotices.length, MAX_BASE_CAMP_UNLOCK_NOTICES_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawNotices, i)) {
+      continue;
+    }
+    const n: unknown = rawNotices[i];
+    if (
+      isRecord(n) &&
+      Object.prototype.hasOwnProperty.call(n, 'id') &&
+      Object.prototype.hasOwnProperty.call(n, 'title') &&
+      typeof n.id === 'string' &&
+      typeof n.title === 'string'
+    ) {
       out.push(n as unknown as BaseCampUnlockNoticeView);
     }
   }
@@ -2499,7 +2556,7 @@ export function mountBaseCampOverlay(
     for (let slotIdx = 0; slotIdx < maxParty; slotIdx += 1) {
       const slotNumber = slotIdx + 1;
       const roleLabel = SLOT_ROLE_LABELS[slotIdx] ?? `[${slotNumber}] 后排替补`;
-      const member = selectedOptions[slotIdx];
+      const member = slotIdx < selectedOptions.length ? selectedOptions[slotIdx] : undefined;
 
       if (member) {
         const slotEl = createEl(
