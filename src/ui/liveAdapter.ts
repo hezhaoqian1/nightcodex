@@ -2752,12 +2752,15 @@ function formatSkillImpactPreview(
       parts.push(`约 ${dmgList} 伤${dmgNote}`);
     }
   } else if (skillTarget === 'enemy_active' || skillTarget === 'enemy_all') {
+    const zeroNotes: string[] = [];
     if (detonateMissingStatusId !== null) {
       const stLabel = resolveStatusDisplay(detonateMissingStatusId).shortLabel;
-      parts.push(`零伤（无${stLabel}可爆）`);
-    } else {
-      parts.push(anyHitsPhaseFloor ? '零伤（首领触转阶线）' : '零伤');
+      zeroNotes.push(`无${stLabel}可爆`);
     }
+    if (anyHitsPhaseFloor) {
+      zeroNotes.push('首领触转阶线');
+    }
+    parts.push(zeroNotes.length > 0 ? `零伤（${zeroNotes.join(' · ')}）` : '零伤');
   }
 
   const weaknessStacks = enemyStatusApplied.get('weakness') ?? 0;
@@ -2805,30 +2808,52 @@ function formatSkillImpactPreview(
     }
     parts.push(...riders.slice(0, maxDamageRiders));
   } else {
-    if (skillTarget === 'self' || skillTarget === 'ally_all') {
-      if (selfShieldGain > 0) riders.push(`护盾 +${selfShieldGain}`);
-      if (allyHealAmount > 0) riders.push(`回血 +${allyHealAmount}`);
-      if (chargeGainAmount > 0) riders.push(`充能 +${chargeGainAmount}`);
-      if (weaknessStacks > 0) riders.push(`+${weaknessStacks} 虚弱`);
-      if (calmHostilityAmount > 0) riders.push(`敌意 -${calmHostilityAmount}`);
+    const isNonEnemyTarget = skillTarget === 'self' || skillTarget === 'ally_all';
+    const maxNonDamageRiders = isNonEnemyTarget && anyHitsPhaseFloor ? 3 : 4;
+    const baseRiders: string[] = [];
+    if (isNonEnemyTarget) {
+      if (selfShieldGain > 0) baseRiders.push(`护盾 +${selfShieldGain}`);
+      if (allyHealAmount > 0) baseRiders.push(`回血 +${allyHealAmount}`);
+      if (chargeGainAmount > 0) baseRiders.push(`充能 +${chargeGainAmount}`);
+      if (weaknessStacks > 0) baseRiders.push(`+${weaknessStacks} 虚弱`);
+      if (calmHostilityAmount > 0) baseRiders.push(`敌意 -${calmHostilityAmount}`);
     } else {
-      if (weaknessStacks > 0) riders.push(`+${weaknessStacks} 虚弱`);
-      if (selfShieldGain > 0) riders.push(`护盾 +${selfShieldGain}`);
-      if (calmHostilityAmount > 0) riders.push(`敌意 -${calmHostilityAmount}`);
-      if (allyHealAmount > 0) riders.push(`回血 +${allyHealAmount}`);
-      if (chargeGainAmount > 0) riders.push(`充能 +${chargeGainAmount}`);
+      if (weaknessStacks > 0) baseRiders.push(`+${weaknessStacks} 虚弱`);
+      if (selfShieldGain > 0) baseRiders.push(`护盾 +${selfShieldGain}`);
+      if (calmHostilityAmount > 0) baseRiders.push(`敌意 -${calmHostilityAmount}`);
+      if (allyHealAmount > 0) baseRiders.push(`回血 +${allyHealAmount}`);
+      if (chargeGainAmount > 0) baseRiders.push(`充能 +${chargeGainAmount}`);
     }
-    for (const stId of PREVIEW_STATUS_ORDER) {
+    const priorityStatusRiders: string[] = [];
+    for (const stId of ['charge_lock', 'vulnerable'] as const) {
       const stacks = enemyStatusApplied.get(stId) ?? 0;
       if (stacks > 0) {
-        riders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
+        priorityStatusRiders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
       }
     }
-    const emberGain = selfStatusApplied.get('ember') ?? 0;
-    if (emberGain > 0) {
-      riders.push(`+${emberGain} 烬`);
+    const baseSlots = Math.max(0, maxNonDamageRiders - priorityStatusRiders.length);
+    riders.push(...baseRiders.slice(0, baseSlots));
+    riders.push(...priorityStatusRiders);
+    if (riders.length < maxNonDamageRiders) {
+      for (const stId of PREVIEW_STATUS_ORDER) {
+        if (stId === 'charge_lock' || stId === 'vulnerable') continue;
+        const stacks = enemyStatusApplied.get(stId) ?? 0;
+        if (stacks > 0) {
+          riders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
+          if (riders.length >= maxNonDamageRiders) break;
+        }
+      }
     }
-    parts.push(...riders.slice(0, 4));
+    if (riders.length < maxNonDamageRiders) {
+      const emberGain = selfStatusApplied.get('ember') ?? 0;
+      if (emberGain > 0) {
+        riders.push(`+${emberGain} 烬`);
+      }
+    }
+    parts.push(...riders.slice(0, maxNonDamageRiders));
+    if (isNonEnemyTarget && anyHitsPhaseFloor) {
+      parts.push('首领触转阶线');
+    }
   }
 
   if (parts.length === 0) {
@@ -7434,7 +7459,6 @@ function simulateUnitSwitchIncoming(
           );
         }
         promoteFrontIfFainted();
-        resolveSimBossPostAction();
         flushDeferredEnemyCastCascade(bossSim, ultCascadeRes);
         resolveSimBossPostAction();
       }

@@ -965,4 +965,198 @@ describe('M5-C Slice C1-A — 3. Tactical riders cap raised to 3 with 封能/易
     expect(vmShared.battle!.combatLogEvents).toHaveLength(2);
     expect(vmShared.battle!.combatLogEvents![0]).toBe(vmShared.battle!.recentEvents[0]);
   });
+
+  it('9. [RedTeam 5640f7dd Bug 1] preserves 首领触转阶线 on zero-damage detonate-missing and self/ally_all Boss-interrupt skills, and guards castable===false', () => {
+    const detonateMissingInterruptSkill: SkillDef = {
+      id: 'test_zero_dmg_detonate_missing_interrupt',
+      name: '空蚀封能',
+      description: '测试用零伤引爆缺状态叠加封能打断技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_weakness',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        {
+          kind: 'detonate_status',
+          statusId: 'corrode',
+          from: 'target',
+          consumeAll: true,
+          powerPerStack: 20,
+          bonusEffect: 'damage',
+        },
+        { kind: 'apply_status', target: 'target', statusId: 'charge_lock', stacks: 1 },
+      ],
+    };
+    const selfCrowdedInterruptSkill: SkillDef = {
+      id: 'test_self_crowded_interrupt_backlash',
+      name: '全队护壁封能',
+      description: '测试用自身目标附带敌方全体封能打断技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 12,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'shield', power: 12 },
+        { kind: 'heal', power: 10 },
+        { kind: 'gain_charge', amount: 1 },
+        { kind: 'calm_hostility', delta: -10 },
+        { kind: 'apply_status', target: 'enemy_all', statusId: 'charge_lock', stacks: 1 },
+      ],
+    };
+    const allyAllWeaknessInterruptSkill: SkillDef = {
+      id: 'test_ally_all_weakness_interrupt_backlash',
+      name: '全队凝势叠弱',
+      description: '测试用我方全队目标附带敌方全体叠弱打断技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'ally_all',
+      effect: 'shield',
+      power: 10,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'shield', power: 10 },
+        { kind: 'apply_status', target: 'enemy_all', statusId: 'weakness', stacks: 2 },
+      ],
+    };
+    const pureEnemyLockInterruptSkill: SkillDef = {
+      id: 'test_pure_enemy_lock_interrupt',
+      name: '纯粹封能',
+      description: '测试用敌方单体零伤封能打断技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_weakness',
+      power: 0,
+      cost: { type: 'charge', amount: 2 },
+      effects: [{ kind: 'apply_status', target: 'target', statusId: 'charge_lock', stacks: 1 }],
+    };
+    const pack9: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        detonateMissingInterruptSkill,
+        selfCrowdedInterruptSkill,
+        allyAllWeaknessInterruptSkill,
+        pureEnemyLockInterruptSkill,
+      ],
+    };
+
+    const boss9 = makeUnit({
+      uid: 'boss_zero_dmg_backlash',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      hp: 112,
+      maxHp: 200,
+      def: 15,
+      shield: 0,
+      statuses: [],
+    });
+    const bossState9 = {
+      bossUid: boss9.uid,
+      archetypeId: 'f3_abyss',
+      phase: 1,
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      charge: {
+        ultimateId: 'abyss_deluge',
+        remainingTurns: 1,
+        element: 'water',
+        targetRow: 'all',
+        estimatedPower: 40,
+        pierceShield: false,
+        interruptKinds: ['charge_lock', 'min_weakness'],
+        interruptMinWeakness: 2,
+        backlashDamageBp: 1000,
+        backlashWeakness: 1,
+        backlashVulnerable: 1,
+      },
+      summonCount: 0,
+    } as unknown as NonNullable<NonNullable<RunState['battle']>['bossState']>;
+
+    // 9a: castable checks (1) detonate-missing + backlash, (2a) self crowded + backlash, (2b) ally_all weakness + backlash
+    const run9Castable = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_9',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        atk: 16,
+        charge: 2,
+        skillIds: [
+          detonateMissingInterruptSkill.id,
+          selfCrowdedInterruptSkill.id,
+          allyAllWeaknessInterruptSkill.id,
+        ],
+      }),
+      enemies: [boss9],
+      isBoss: true,
+      bossState: bossState9,
+    });
+    const vm9Castable = projectRunStateToViewModel(run9Castable, { content: pack9 });
+    const [detMissSlot, selfSlot, allyAllSlot] = vm9Castable.battle!.activeSkills!;
+
+    // (1) Zero-damage detonate-missing-status + Boss interrupt backlash hitting phase floor
+    expect(detMissSlot!.interruptsBossCharge).toBe(true);
+    expect(detMissSlot!.impactPreview!.effectSummary).toContain('零伤（无蚀可爆 · 首领触转阶线）');
+    expect(detMissSlot!.impactPreview!.effectSummary).toContain('+1 封能');
+
+    // (2a) self-targeted crowded skill with enemy_all charge_lock: keeps 首领触转阶线, does NOT truncate 封能, respects 3-rider + clause cap (<=4 segments)
+    expect(selfSlot!.interruptsBossCharge).toBe(true);
+    const selfSummary = selfSlot!.impactPreview!.effectSummary;
+    expect(selfSummary).toContain('首领触转阶线');
+    expect(selfSummary).toContain('+1 封能');
+    expect(selfSummary.split(' · ').length).toBeLessThanOrEqual(4);
+
+    // (2b) ally_all-targeted skill with enemy_all weakness interrupting Boss Charge to phase floor
+    expect(allyAllSlot!.interruptsBossCharge).toBe(true);
+    expect(allyAllSlot!.impactPreview!.effectSummary).toContain('首领触转阶线');
+    expect(allyAllSlot!.impactPreview!.effectSummary).toContain('+2 虚弱');
+
+    // (3b) Castable non-damage enemy-targeted interrupt skill DOES show 首领触转阶线
+    const run9PureLockCastable = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_9_lock_ok',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        atk: 16,
+        charge: 2,
+        skillIds: [pureEnemyLockInterruptSkill.id],
+      }),
+      enemies: [boss9],
+      isBoss: true,
+      bossState: bossState9,
+    });
+    const vm9PureLockCastable = projectRunStateToViewModel(run9PureLockCastable, { content: pack9 });
+    const pureLockSlot = vm9PureLockCastable.battle!.activeSkills![0]!;
+    expect(pureLockSlot.castable).toBe(true);
+    expect(pureLockSlot.interruptsBossCharge).toBe(true);
+    expect(pureLockSlot.impactPreview!.effectSummary).toContain('零伤（首领触转阶线）');
+
+    // (3a) castable === false (insufficient charge: 0 < 2, or cooldown) MUST NOT falsely predict Boss interrupt backlash phase floor
+    const run9Blocked = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_9_blocked',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        atk: 16,
+        charge: 0,
+        skillIds: [pureEnemyLockInterruptSkill.id],
+      }),
+      enemies: [boss9],
+      isBoss: true,
+      bossState: bossState9,
+    });
+    const vm9Blocked = projectRunStateToViewModel(run9Blocked, { content: pack9 });
+    const blockedSlot = vm9Blocked.battle!.activeSkills![0]!;
+    expect(blockedSlot.castable).toBe(false);
+    expect(blockedSlot.interruptsBossCharge).toBeUndefined();
+    expect(blockedSlot.impactPreview!.effectSummary).not.toContain('触转阶线');
+  });
 });

@@ -2276,4 +2276,280 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
     expect(fc16!.estimatedIncomingDamage).toBe(actualLoss16);
     expect(fc16!.estimatedNetDamage).toBe(actualLoss16);
   });
+
+  it('17. [RedTeam 5640f7dd Bug 2] matches real step() on Boss Ult survived deferred cascade post-action and Boss hp_pct recoil when hp < rawThresholdFloor', () => {
+    // 17A: Active ally SURVIVES Boss Charged Ultimate; surviving ally on_hit counter drops Boss to Phase 2 floor
+    // during deferred ultCascade -> Phase 2 transition + Phase 2 shield/ember/summon fire AFTER ultCascade (once),
+    // matching combat.ts:3410-3429.
+    const wait17 = makeSkill({
+      id: 'test_rt_wait17',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const allyOnHit17 = makeSkill({
+      id: 'test_rt_ally_on_hit17',
+      element: 'water',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 40,
+      effects: [{ kind: 'damage', power: 40 }],
+    });
+    const bossOnBreak17 = makeSkill({
+      id: 'test_rt_boss_on_break17',
+      element: 'fire',
+      trigger: 'on_break',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 25,
+      effects: [{ kind: 'damage', power: 25 }],
+    });
+    const bossEot17 = makeSkill({
+      id: 'test_rt_boss_eot17',
+      element: 'fire',
+      clan: 'ember',
+      trigger: 'on_turn_end',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 30,
+      effects: [{ kind: 'damage', power: 30 }],
+    });
+    const emberRecoil17 = makeSkill({
+      id: 'test_rt_ember_recoil17',
+      element: 'fire',
+      clan: 'ember',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 100,
+      cost: { type: 'hp_pct', amount: 3000 },
+      effects: [{ kind: 'damage', power: 100 }],
+    });
+    const pack17 = withCustomSkills([wait17, allyOnHit17, bossOnBreak17, bossEot17, emberRecoil17]);
+
+    const act17A = makeUnit({
+      uid: 'p17a_act',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'front',
+      hp: 260,
+      maxHp: 260,
+      def: 12,
+      spd: 30,
+      skillIds: [wait17.id],
+    });
+    const bench17A = makeUnit({
+      uid: 'p17a_bench',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'back',
+      hp: 260,
+      maxHp: 260,
+      shield: 10,
+      atk: 30,
+      def: 12,
+      spd: 25,
+      skillIds: [wait17.id, allyOnHit17.id],
+    });
+    const boss17A = makeUnit({
+      uid: 'boss_kiln_17a',
+      speciesId: 'ember_kiln',
+      element: 'fire',
+      clan: 'ember',
+      row: 'front',
+      hp: 112,
+      maxHp: 200,
+      shield: 0,
+      atk: 26,
+      def: 10,
+      spd: 5,
+      skillIds: [wait17.id, bossOnBreak17.id, bossEot17.id],
+    });
+    const bossState17A = makeBossState(boss17A.uid, {
+      archetypeId: 'f3_kiln',
+      phase: 1,
+      phaseThresholdsBp: [5000],
+      charge: makeCharge({
+        ultimateId: 'kiln_inferno',
+        element: 'fire',
+        targetRow: 'front',
+        basePower: 40,
+        pierceShield: false,
+        remainingTurns: 1,
+        interruptKinds: ['shield_break'],
+        backlashDamageBp: 1000,
+        backlashVulnerable: 1,
+        applySelfEmber: 1,
+      }),
+    });
+    const base17A = makeBattleRun({
+      party: [act17A, bench17A],
+      activeIndex: 0,
+      enemies: [boss17A],
+      encounterId: 'enc_f3_boss_kiln',
+      bossState: bossState17A,
+    });
+    const run17A: RunState = {
+      ...base17A,
+      battle: {
+        ...base17A.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss17A],
+          act17A,
+          base17A.battle!.turn,
+          pack17,
+          base17A.battle!.skillCooldowns,
+          2,
+          [act17A, bench17A],
+          10000,
+          bossState17A,
+        ),
+      },
+    };
+    const after17A = step(run17A, { type: 'switch_active', memberIndex: 1 }, pack17);
+    const actualLoss17A = bench17A.hp - after17A.party.members[1]!.hp;
+    expect(after17A.party.members[1]!.hp).toBeGreaterThan(0);
+    expect(after17A.battle?.bossState?.phase).toBe(2);
+    const vm17A = projectRunStateToViewModel(run17A, { content: pack17 });
+    const fc17A = vm17A.party[1]?.switchForecast;
+    expect(fc17A).toBeDefined();
+    expect(fc17A!.estimatedNetDamage).toBe(actualLoss17A);
+
+    // 17B: Phase 1 Boss with hp < rawThresholdFloor (80 < 100) acting BEFORE player switch_active (spd 35 > 10)
+    // casts 30% hp_pct (60 HP) Ember strike: real step() computes getBossHpFloor().minHp = Math.min(80, 100) = 80,
+    // so combat.ts:2965 clamps spentEnemyHp to 80 (0 recoil), and switchForecast MUST match real step() 1:1.
+    const act17B = makeUnit({
+      uid: 'p17b_act',
+      speciesId: 'seal_stele',
+      element: 'fire',
+      clan: 'seal',
+      row: 'front',
+      hp: 250,
+      maxHp: 250,
+      def: 10,
+      spd: 10,
+      skillIds: [wait17.id],
+    });
+    const bench17B = makeUnit({
+      uid: 'p17b_bench',
+      speciesId: 'seal_stele',
+      element: 'fire',
+      clan: 'seal',
+      row: 'back',
+      hp: 250,
+      maxHp: 250,
+      shield: 0,
+      def: 10,
+      spd: 8,
+      skillIds: [wait17.id],
+    });
+    const boss17B = makeUnit({
+      uid: 'boss_kiln_17b',
+      speciesId: 'ember_kiln',
+      element: 'fire',
+      clan: 'ember',
+      row: 'front',
+      hp: 80,
+      maxHp: 200,
+      shield: 0,
+      atk: 40,
+      def: 10,
+      spd: 35,
+      skillIds: [emberRecoil17.id],
+    });
+    const bossState17B = makeBossState(boss17B.uid, {
+      archetypeId: 'f3_kiln',
+      phase: 1,
+      phaseThresholdsBp: [5000],
+    });
+    const base17B = makeBattleRun({
+      party: [act17B, bench17B],
+      activeIndex: 0,
+      enemies: [boss17B],
+      encounterId: 'enc_f3_boss_kiln',
+      bossState: bossState17B,
+    });
+    const run17B: RunState = {
+      ...base17B,
+      battle: {
+        ...base17B.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss17B],
+          act17B,
+          base17B.battle!.turn,
+          pack17,
+          base17B.battle!.skillCooldowns,
+          2,
+          [act17B, bench17B],
+          10000,
+          bossState17B,
+        ),
+      },
+    };
+    const after17B = step(run17B, { type: 'switch_active', memberIndex: 1 }, pack17);
+    const bossAfter17B = after17B.battle?.enemies.find((e) => e.uid === boss17B.uid);
+    const actualActLoss17B = act17B.hp - after17B.party.members[0]!.hp;
+    const actualBenchLoss17B = bench17B.hp - after17B.party.members[1]!.hp;
+    // Real step() clamps recoil to Math.min(80, 100) = 80 (0 recoil), NOT 20!
+    expect(bossAfter17B?.hp).toBe(80);
+    expect(after17B.battle?.bossState?.phase).toBe(2);
+    expect(actualActLoss17B).toBeGreaterThan(0);
+
+    const vm17B = projectRunStateToViewModel(run17B, { content: pack17 });
+    const fc17B = vm17B.party[1]?.switchForecast;
+    expect(fc17B).toBeDefined();
+    expect(fc17B!.estimatedNetDamage).toBe(actualBenchLoss17B);
+    // Also test bench taking the hit (Boss slower than act? No, Boss hits bench via AoE when faster than act!)
+    const emberRecoilAoe17 = makeSkill({
+      id: 'test_rt_ember_recoil_aoe17',
+      element: 'fire',
+      clan: 'ember',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 100,
+      cost: { type: 'hp_pct', amount: 3000 },
+      effects: [{ kind: 'damage', power: 100 }],
+    });
+    const pack17B2 = withCustomSkills([wait17, emberRecoilAoe17]);
+    const boss17B2 = { ...boss17B, skillIds: [emberRecoilAoe17.id] };
+    const base17B2 = makeBattleRun({
+      party: [act17B, bench17B],
+      activeIndex: 0,
+      enemies: [boss17B2],
+      encounterId: 'enc_f3_boss_kiln',
+      bossState: bossState17B,
+    });
+    const run17B2: RunState = {
+      ...base17B2,
+      battle: {
+        ...base17B2.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss17B2],
+          act17B,
+          base17B2.battle!.turn,
+          pack17B2,
+          base17B2.battle!.skillCooldowns,
+          2,
+          [act17B, bench17B],
+          10000,
+          bossState17B,
+        ),
+      },
+    };
+    const after17B2 = step(run17B2, { type: 'switch_active', memberIndex: 1 }, pack17B2);
+    const actualBenchLoss17B2 = bench17B.hp - after17B2.party.members[1]!.hp;
+    const bossAfter17B2 = after17B2.battle?.enemies.find((e) => e.uid === boss17B2.uid);
+    expect(bossAfter17B2?.hp).toBe(80);
+    expect(actualBenchLoss17B2).toBeGreaterThan(0);
+
+    const vm17B2 = projectRunStateToViewModel(run17B2, { content: pack17B2 });
+    const fc17B2 = vm17B2.party[1]?.switchForecast;
+    expect(fc17B2).toBeDefined();
+    expect(fc17B2!.estimatedIncomingDamage).toBe(actualBenchLoss17B2);
+    expect(fc17B2!.estimatedNetDamage).toBe(actualBenchLoss17B2);
+  });
 });
