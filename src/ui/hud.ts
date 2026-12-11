@@ -176,6 +176,32 @@ function hasConcreteRelicDownside(relic: RelicView): boolean {
   return !NO_DOWNSIDE_MARKERS.has(raw.toLowerCase());
 }
 
+const EMBEDDED_PHASE_PROGRESS_RE = /[（(]\s*(?:当前\s*)?\d+\s*\/\s*\d+\s*阶\s*[）)]/;
+const PHASE_PROGRESS_TOKEN_RE = /^\d+\/\d+阶$/;
+
+function hasEmbeddedBondProgress(label: string, progress: string): boolean {
+  const compactProgress = progress.replace(/\s+/g, '');
+  if (compactProgress.length === 0) {
+    return false;
+  }
+  if (PHASE_PROGRESS_TOKEN_RE.test(compactProgress) && EMBEDDED_PHASE_PROGRESS_RE.test(label)) {
+    return true;
+  }
+  let openIdx = -1;
+  for (let i = 0; i < label.length; i += 1) {
+    const ch = label[i];
+    if (ch === '（' || ch === '(') {
+      openIdx = i + 1;
+    } else if ((ch === '）' || ch === ')') && openIdx >= 0) {
+      if (label.slice(openIdx, i).replace(/\s+/g, '').includes(compactProgress)) {
+        return true;
+      }
+      openIdx = -1;
+    }
+  }
+  return false;
+}
+
 const AFFIX_POLARITY_GLYPHS: Readonly<Record<UnitView['affixes'][number]['polarity'], string>> = {
   positive: '▲',
   tradeoff: '◆',
@@ -2626,6 +2652,9 @@ export function mountHud(
   let lastSynergyStripOverflow = false;
   let lastRelicListOverflow = false;
   let lastRelicListHiddenCount = 0;
+  let lastMeasuredRelicClientH = 0;
+  let lastMeasuredRelicScrollH = 0;
+  let lastMeasuredSynergyOverflowOrigin: number | null = null;
   let currentActiveDownsides: readonly RelicView[] = [];
   let lastRelicDownsideKey = 'hidden';
   let hoveredDownsideLedger = false;
@@ -4743,6 +4772,7 @@ export function mountHud(
     }
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
       lastSynergyStripWasUnmeasured = false;
+      lastMeasuredSynergyOverflowOrigin = null;
       if (lastSynergyStripOverflow) {
         lastSynergyStripOverflow = false;
         setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
@@ -4763,8 +4793,15 @@ export function mountHud(
       typeof synergyStrip.getBoundingClientRect === 'function' &&
       typeof lastPill.getBoundingClientRect === 'function'
     ) {
-      const stripRect = synergyStrip.getBoundingClientRect();
-      const pillRect = lastPill.getBoundingClientRect();
+      let stripRect: DOMRect | null = null;
+      let pillRect: DOMRect | null = null;
+      try {
+        stripRect = synergyStrip.getBoundingClientRect();
+        pillRect = lastPill.getBoundingClientRect();
+      } catch {
+        stripRect = null;
+        pillRect = null;
+      }
       if (
         stripRect != null &&
         pillRect != null &&
@@ -4775,7 +4812,11 @@ export function mountHud(
         Number.isFinite(pillRect.width) &&
         pillRect.width > 0
       ) {
+        const rawScrollL = synergyStrip.scrollLeft;
+        const scrollL =
+          typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
         lastSynergyStripWasUnmeasured = false;
+        lastMeasuredSynergyOverflowOrigin = pillRect.right - stripRect.right + scrollL;
         hasRightOverflow = pillRect.right - stripRect.right > 2;
       }
     }
@@ -4788,6 +4829,7 @@ export function mountHud(
       const scrollL = typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
       const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
       lastSynergyStripWasUnmeasured = isHeadlessUnmeasured;
+      lastMeasuredSynergyOverflowOrigin = isHeadlessUnmeasured ? null : scrollW - clientW;
       hasRightOverflow = isHeadlessUnmeasured
         ? currentActiveSynergies.length >= 5
         : scrollW - clientW - scrollL > 2;
@@ -4868,6 +4910,8 @@ export function mountHud(
 
   function measureRelicListOverflow(): RelicListOverflowMeasurement {
     if (currentRelics.length === 0 || relicList.hidden) {
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
       return { overflow: false, hiddenCount: 0, unmeasured: false };
     }
     if (isSynergyStripAncestorHidden()) {
@@ -4885,6 +4929,8 @@ export function mountHud(
     const scrollT = typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
     const isHeadlessUnmeasured = clientH === 0 && scrollH === 0;
     if (isHeadlessUnmeasured) {
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
       const fallbackOverflow = currentRelics.length >= 11;
       return {
         overflow: fallbackOverflow,
@@ -4894,13 +4940,20 @@ export function mountHud(
         unmeasured: currentRelics.length >= 6,
       };
     }
+    lastMeasuredRelicClientH = clientH;
+    lastMeasuredRelicScrollH = scrollH;
     const hasBottomOverflow = scrollH - clientH - scrollT > 2;
     if (!hasBottomOverflow) {
       return { overflow: false, hiddenCount: 0, unmeasured: false };
     }
     let hiddenCount = 0;
     if (typeof relicList.getBoundingClientRect === 'function') {
-      const listRect = relicList.getBoundingClientRect();
+      let listRect: DOMRect | null = null;
+      try {
+        listRect = relicList.getBoundingClientRect();
+      } catch {
+        listRect = null;
+      }
       if (
         listRect != null &&
         Number.isFinite(listRect.top) &&
@@ -4917,7 +4970,12 @@ export function mountHud(
           for (let i = 0; i < children.length; i += 1) {
             const child = children[i];
             if (child != null && typeof child.getBoundingClientRect === 'function') {
-              const childRect = child.getBoundingClientRect();
+              let childRect: DOMRect | null = null;
+              try {
+                childRect = child.getBoundingClientRect();
+              } catch {
+                childRect = null;
+              }
               if (
                 childRect != null &&
                 Number.isFinite(childRect.top) &&
@@ -4950,11 +5008,7 @@ export function mountHud(
     return { overflow: true, hiddenCount, unmeasured: false };
   }
 
-  function applyRelicListOverflow(measured: RelicListOverflowMeasurement): void {
-    needsRelicOverflowSync = false;
-    if (!needsSynergyOverflowSync) {
-      cancelPendingSynergyOverflowRaf();
-    }
+  function commitRelicListOverflowDom(measured: RelicListOverflowMeasurement): void {
     lastRelicListWasUnmeasured = measured.unmeasured;
     if (
       lastRelicListOverflow === measured.overflow &&
@@ -4981,6 +5035,14 @@ export function mountHud(
       relicOverflowCue.title = '';
       relicOverflowCue.removeAttribute('aria-label');
     }
+  }
+
+  function applyRelicListOverflow(measured: RelicListOverflowMeasurement): void {
+    needsRelicOverflowSync = false;
+    if (!needsSynergyOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
+    commitRelicListOverflowDom(measured);
   }
 
   function syncRelicListOverflow(): void {
@@ -5043,6 +5105,8 @@ export function mountHud(
     const hasSynergies = active.length > 0;
     if (lastRelicPanelHasSynergies !== hasSynergies) {
       lastRelicPanelHasSynergies = hasSynergies;
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
       setElementClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
       if (currentRelics.length > 0 && !relicList.hidden && (hasSynergies || lastRelicListOverflow)) {
         scheduleRelicListOverflowSync();
@@ -5136,6 +5200,7 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
+    lastMeasuredSynergyOverflowOrigin = null;
     scheduleSynergyStripOverflowSync();
     lastRenderedSynergyPopoverTag = null;
     lastRenderedRelicPopoverContentKey = '';
@@ -5144,13 +5209,17 @@ export function mountHud(
     }
   }
 
-  function clearRelicList(): void {
+  function clearRelicList(preserveMeasuredDims = false): void {
     for (const canvas of relicCanvases) {
       releaseCanvas(canvas);
     }
     relicCanvases.length = 0;
     relicButtonById.clear();
     relicList.replaceChildren();
+    if (!preserveMeasuredDims) {
+      lastMeasuredRelicClientH = 0;
+      lastMeasuredRelicScrollH = 0;
+    }
     lastRenderedRelicPopoverId = null;
     lastRenderedRelicPopoverContentKey = '';
   }
@@ -5242,7 +5311,7 @@ export function mountHud(
       }
     }
 
-    clearRelicList();
+    clearRelicList(skipOverflowSync);
     setElementClass(relicPanel, 'nc-relic-panel--empty', isEmpty);
 
     if (isEmpty) {
@@ -5492,13 +5561,66 @@ export function mountHud(
     syncRelicPopover();
   };
 
+  const onRelicListScroll = (): void => {
+    if (destroyed || currentRelics.length === 0 || relicList.hidden) {
+      return;
+    }
+    // R69-B7Q R2 [8c068d0e P1-3]: Only mutate DOM synchronously when overflow boolean flips across
+    // the scroll-bottom boundary (0 sync DOM writes mid-scroll -> zero +N estimate flicker & zero
+    // Write-then-Read reflow); coalesce authoritative child-rect count into a single rAF.
+    if (lastMeasuredRelicClientH > 0 && lastMeasuredRelicScrollH > 0) {
+      const rawScrollT = relicList.scrollTop;
+      const scrollT =
+        typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+      const hasBottomOverflow =
+        lastMeasuredRelicScrollH - lastMeasuredRelicClientH - scrollT > 2;
+      if (hasBottomOverflow !== lastRelicListOverflow) {
+        if (!hasBottomOverflow) {
+          commitRelicListOverflowDom({ overflow: false, hiddenCount: 0, unmeasured: false });
+        } else {
+          const hiddenFrac = Math.max(
+            0,
+            (lastMeasuredRelicScrollH - lastMeasuredRelicClientH - scrollT) /
+              lastMeasuredRelicScrollH,
+          );
+          const estHidden = Math.max(
+            1,
+            Math.min(currentRelics.length - 1, Math.round(currentRelics.length * hiddenFrac)),
+          );
+          commitRelicListOverflowDom({ overflow: true, hiddenCount: estHidden, unmeasured: false });
+        }
+      }
+    }
+    scheduleRelicListOverflowSync();
+  };
+
+  const onSynergyStripScroll = (): void => {
+    if (destroyed || currentActiveSynergies.length === 0 || synergyStrip.hidden) {
+      return;
+    }
+    // R69-B7Q [8c068d0e P1-3]: Zero-reflow immediate scroll sync from cached rAF overflow origin
+    // (reads ONLY scrollLeft, zero sync getBoundingClientRect/clientWidth/scrollWidth), then
+    // coalesces authoritative rect measurement into a single rAF.
+    if (lastMeasuredSynergyOverflowOrigin !== null) {
+      const rawScrollL = synergyStrip.scrollLeft;
+      const scrollL =
+        typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
+      const hasRightOverflow = lastMeasuredSynergyOverflowOrigin - scrollL > 2;
+      if (lastSynergyStripOverflow !== hasRightOverflow) {
+        lastSynergyStripOverflow = hasRightOverflow;
+        setElementClass(synergyStrip, 'nc-synergy-strip--overflow', hasRightOverflow);
+      }
+    }
+    scheduleSynergyStripOverflowSync();
+  };
+
   relicList.addEventListener('click', onRelicClick);
   relicList.addEventListener('mouseover', onRelicPointerOver);
-  relicList.addEventListener('scroll', syncRelicListOverflow, { passive: true });
+  relicList.addEventListener('scroll', onRelicListScroll, { passive: true });
   synergyStrip.addEventListener('click', onSynergyClick);
   synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
   synergyStrip.addEventListener('focusin', onSynergyFocusIn);
-  synergyStrip.addEventListener('scroll', syncSynergyStripOverflow, { passive: true });
+  synergyStrip.addEventListener('scroll', onSynergyStripScroll, { passive: true });
   relicDownsideBadge.addEventListener('click', onDownsideClick);
   relicDownsideBadge.addEventListener('mouseover', onDownsidePointerOver);
   relicDownsideBadge.addEventListener('focusin', onDownsideFocusIn);
@@ -5847,7 +5969,10 @@ export function mountHud(
     const hasBondCondition = rawBondConditionLabel.length > 0;
     const progressText = safeTrim(binding.bondConditionProgress);
     const hasBondProgress = progressText.length > 0;
-    const progressSuffix = hasBondProgress ? `（${progressText}）` : '';
+    const progressSuffix =
+      hasBondProgress && !hasEmbeddedBondProgress(rawBondConditionLabel, progressText)
+        ? `（${progressText}）`
+        : '';
     const conditionText = hasBondCondition
       ? binding.conditionMet
         ? activeAllyAlive || attemptsExhausted
@@ -7118,6 +7243,13 @@ export function mountHud(
       return;
     }
     if (synergyNeedsOverflowCheck || relicNeedsOverflowCheck) {
+      if (synergyNeedsOverflowCheck) {
+        lastMeasuredSynergyOverflowOrigin = null;
+      }
+      if (relicNeedsOverflowCheck) {
+        lastMeasuredRelicClientH = 0;
+        lastMeasuredRelicScrollH = 0;
+      }
       cancelPendingSynergyOverflowRaf();
     }
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
@@ -7889,11 +8021,11 @@ export function mountHud(
     relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
     relicList.removeEventListener('click', onRelicClick);
     relicList.removeEventListener('mouseover', onRelicPointerOver);
-    relicList.removeEventListener('scroll', syncRelicListOverflow);
+    relicList.removeEventListener('scroll', onRelicListScroll);
     synergyStrip.removeEventListener('click', onSynergyClick);
     synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
     synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
-    synergyStrip.removeEventListener('scroll', syncSynergyStripOverflow);
+    synergyStrip.removeEventListener('scroll', onSynergyStripScroll);
     relicDownsideBadge.removeEventListener('click', onDownsideClick);
     relicDownsideBadge.removeEventListener('mouseover', onDownsidePointerOver);
     relicDownsideBadge.removeEventListener('focusin', onDownsideFocusIn);
@@ -7945,6 +8077,9 @@ export function mountHud(
     lastSynergyStripWasUnmeasured = false;
     lastRelicListOverflow = false;
     lastRelicListHiddenCount = 0;
+    lastMeasuredRelicClientH = 0;
+    lastMeasuredRelicScrollH = 0;
+    lastMeasuredSynergyOverflowOrigin = null;
     lastRelicListWasUnmeasured = false;
     setElementClass(relicList, 'nc-relic-list--overflow', false);
     relicOverflowCue.hidden = true;

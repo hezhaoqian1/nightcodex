@@ -9169,11 +9169,12 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         expect(after.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
       }
 
-      // (e) ExploreScene.onKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
-      // PLUS real `stepShadow()` verification of the 3 non-reward mutual-rejection pairs in
-      // `src/sim/index.ts` (`handleChooseVault` / `handleChooseAltar` / `handleChooseEliteTrial` /
-      // `handleChooseSanctuary`) AND `[QA-Sim-RewardAltarMutualDeadlock]` (`eaf0eb8c`) clean 2-step
-      // drain verification for ShrineOffer/BattleReward + Altar/EliteTrial!
+      // (e) ExploreScene.handleKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
+      // PLUS real `stepShadow()` verification of remaining non-reward mutual-rejection pairs
+      // (`R26 Audit #6 [P2]`: `src/sim/index.ts` `2247-2255`, `2490-2498`, `3131-3139`, `3228-3236`)
+      // AND [QA-Sim-RewardAltarMutualDeadlock] clean 2-step drain verification (choose_reward now
+      // drains ShrineOffer / BattleReward FIRST ahead of Altar / EliteTrial, while choose_altar /
+      // choose_elite_trial still reject while reward/shrine is pending).
       const nonRewardPairs = [
         {
           patch: { pendingAltarId: altarNode.id, pendingEliteTrialId: trialNode.id },
@@ -9218,8 +9219,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         ).toBe(true);
       }
 
-      // ShrineOffer + Altar (`eaf0eb8c`): handleChooseAltar rejects shrine_offer_pending, while
-      // choose_reward drains ShrineOffer first -> Altar drains cleanly next!
+      // ShrineOffer + Altar: handleChooseAltar rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> Altar drains cleanly next!
       const shrineAndAltar: RunState = {
         ...baseWithNodes,
         pendingShrineOffer: {
@@ -9245,8 +9245,33 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(afterE2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
       expect(afterE2.pendingAltarId).toBeUndefined();
 
-      // BattleReward + EliteTrial (`eaf0eb8c`): handleChooseEliteTrial rejects battle_reward_pending,
-      // while choose_reward drains BattleReward first -> EliteTrial drains cleanly next!
+      // ShrineOffer + EliteTrial: handleChooseEliteTrial rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> EliteTrial drains cleanly next!
+      const shrineAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_trial_deadlock',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingEliteTrialId: trialNode.id,
+      };
+      expect(
+        stepShadow(shrineAndTrial, { type: 'choose_elite_trial', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
+        ),
+      ).toBe(true);
+      const planS1 = decideExploreAction(shrineAndTrial, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planS1.simInput.type).toBe('choose_reward');
+      const afterS1 = stepShadow(shrineAndTrial, planS1.simInput);
+      expect(afterS1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterS1.pendingShrineOffer).toBeUndefined();
+      expect(afterS1.pendingEliteTrialId).toBe(trialNode.id);
+      const planS2 = decideExploreAction(afterS1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planS2.simInput.type).toBe('choose_elite_trial');
+      const afterS2 = stepShadow(afterS1, planS2.simInput);
+      expect(afterS2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterS2.pendingEliteTrialId).toBeUndefined();
+
+      // BattleReward + EliteTrial: handleChooseEliteTrial rejects battle_reward_pending, while choose_reward drains BattleReward first -> EliteTrial drains cleanly next!
       const rewardAndTrial: RunState = {
         ...baseWithNodes,
         pendingBattleReward: {
