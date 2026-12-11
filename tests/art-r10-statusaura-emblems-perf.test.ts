@@ -2206,4 +2206,308 @@ describe('[Stage 7 R15] emblems.ts zero runtime withAlpha churn, boundary/primit
     expect(withAlphaSpy).toHaveBeenCalledTimes(0);
     expect(mapSetSpy).toHaveBeenCalledTimes(0);
   });
+
+  it('[d1c1deba P2-1] guards throwing optional ctx/offCtx property getters (setLineDash, drawImage, getTransform, m.a..m.d, fillRect, strokeRect, bezierCurveTo, quadraticCurveTo, HiDPI offCtx.scale) without throwing, leaking save(), or leaking offCanvas', () => {
+    const defineThrowingGetter = (target: object, prop: string): void => {
+      Object.defineProperty(target, prop, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`hostile getter threw on ${prop}`);
+        },
+      });
+    };
+
+    const callAllFive = (
+      ctx: CanvasRenderingContext2D,
+      opts?: { readonly bypassCache?: boolean },
+    ): void => {
+      drawClanEmblem(ctx, 'seal', 32, 32, 24, opts);
+      drawElementEmblem(ctx, 'water', 32, 32, 24, opts);
+      drawElementEmblem(ctx, 'water', 32, 32, 16, opts);
+      drawElementEmblem(ctx, 'fire', 32, 32, 24, opts);
+      drawRoomMarker(ctx, 'vault', 32, 32, 24, opts);
+      drawStatusGlyph(ctx, 'shield', 32, 32, 24, opts);
+      drawRelicCategoryEmblem(ctx, 'dungeon', 32, 32, 24, opts);
+    };
+
+    // 1. Valid ctx with throwing getters on each optional ctx method (both cached and bypassCache paths)
+    activeOffscreen = installOffscreenHarness();
+    const throwingOptionalGetters = [
+      'setLineDash',
+      'drawImage',
+      'getTransform',
+      'fillRect',
+      'strokeRect',
+      'bezierCurveTo',
+      'quadraticCurveTo',
+    ] as const;
+
+    for (const prop of throwingOptionalGetters) {
+      disposeEmblemCaches();
+      const rec = createEmblemAlphaRecorder();
+      defineThrowingGetter(rec.ctx as unknown as object, prop);
+
+      for (const bypassCache of [true, false]) {
+        rec.reset();
+        expect(
+          () => callAllFive(rec.ctx, { bypassCache }),
+          `throwing ctx.${prop} getter (bypassCache=${bypassCache})`,
+        ).not.toThrow();
+        expect(rec.getSaveDepth(), `ctx.${prop} bypass=${bypassCache}: saveDepth`).toBe(0);
+        expect(rec.nonFiniteArgs, `ctx.${prop} bypass=${bypassCache}: nonFiniteArgs`).toEqual([]);
+        if (bypassCache || prop === 'drawImage' || prop === 'getTransform') {
+          expect(
+            rec.paints.length,
+            `ctx.${prop} bypass=${bypassCache}: rendered via vector fallback`,
+          ).toBeGreaterThan(0);
+        }
+      }
+    }
+
+    // 2. Valid ctx whose getTransform() returns a DOMMatrix with throwing a/b/c/d getters -> safe fallback
+    disposeEmblemCaches();
+    const hostileMatrixRec = createEmblemAlphaRecorder();
+    (hostileMatrixRec.ctx as unknown as Record<string, unknown>).getTransform = () => {
+      const m: Record<string, unknown> = {};
+      defineThrowingGetter(m, 'a');
+      defineThrowingGetter(m, 'b');
+      defineThrowingGetter(m, 'c');
+      defineThrowingGetter(m, 'd');
+      return m;
+    };
+    expect(() => callAllFive(hostileMatrixRec.ctx, { bypassCache: false })).not.toThrow();
+    expect(hostileMatrixRec.getSaveDepth()).toBe(0);
+    expect(hostileMatrixRec.nonFiniteArgs).toEqual([]);
+    expect(hostileMatrixRec.paints.length).toBeGreaterThan(0);
+    expect(getEmblemCacheStats().size).toBe(0);
+
+    // 3. Valid ctx whose optional rect/curve methods themselves throw on invocation -> clean line/path fallback
+    const throwingOptionalMethods = [
+      'fillRect',
+      'strokeRect',
+      'bezierCurveTo',
+      'quadraticCurveTo',
+    ] as const;
+    for (const prop of throwingOptionalMethods) {
+      const rec = createEmblemAlphaRecorder();
+      (rec.ctx as unknown as Record<string, unknown>)[prop] = () => {
+        throw new Error(`hostile method ${prop}() threw`);
+      };
+      expect(() => callAllFive(rec.ctx, { bypassCache: true }), `throwing ctx.${prop}()`).not.toThrow();
+      expect(rec.getSaveDepth(), `ctx.${prop}(): saveDepth`).toBe(0);
+      expect(rec.nonFiniteArgs, `ctx.${prop}(): nonFiniteArgs`).toEqual([]);
+      expect(rec.paints.length, `ctx.${prop}(): fell back to path drawing`).toBeGreaterThan(0);
+    }
+
+    // 4. HiDPI ctx (scaleFactor=2) with throwing offCtx.scale getter MUST NOT throw, MUST release offCanvas & fall back to vector;
+    //    1x DPR ctx (scaleFactor=1) MUST skip offCtx.scale entirely (0 reads on scale getter) and cache cleanly.
+    activeOffscreen.restore();
+    activeOffscreen = null;
+    disposeEmblemCaches();
+
+    const prevOffDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    const createdCanvases: Array<{
+      width: number;
+      height: number;
+      maxWidth: number;
+      maxHeight: number;
+      getOffSaveDepth: () => number;
+    }> = [];
+    let scaleGetterReads = 0;
+
+    class HostileScaleOffscreenCanvas {
+      public width: number;
+      public height: number;
+      public readonly maxWidth: number;
+      public readonly maxHeight: number;
+      private readonly offRec: ReturnType<typeof createEmblemAlphaRecorder>;
+
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        this.maxWidth = w;
+        this.maxHeight = h;
+        this.offRec = createEmblemAlphaRecorder();
+        Object.defineProperty(this.offRec.ctx as unknown as object, 'scale', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            scaleGetterReads += 1;
+            throw new Error('hostile offCtx.scale getter threw');
+          },
+        });
+        createdCanvases.push(this);
+      }
+
+      getOffSaveDepth(): number {
+        return this.offRec.getSaveDepth();
+      }
+
+      getContext(type: string): CanvasRenderingContext2D | null {
+        return type === '2d' ? this.offRec.ctx : null;
+      }
+    }
+
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: HostileScaleOffscreenCanvas,
+    });
+    try {
+      // 4a. HiDPI scaleFactor === 2 -> throwing offCtx.scale getter releases offCanvas & falls back to vector
+      const hidpiRec = createEmblemAlphaRecorder();
+      (hidpiRec.ctx as unknown as Record<string, unknown>).getTransform = () => ({
+        a: 2,
+        b: 0,
+        c: 0,
+        d: 2,
+        e: 0,
+        f: 0,
+      });
+
+      expect(() => drawClanEmblem(hidpiRec.ctx, 'corrode', 32, 32, 24)).not.toThrow();
+      expect(hidpiRec.getSaveDepth()).toBe(0);
+      expect(hidpiRec.paints.length).toBeGreaterThan(0);
+      expect(createdCanvases.length).toBe(1);
+      expect(createdCanvases[0]!.maxWidth).toBeGreaterThan(0);
+      expect(createdCanvases[0]!.width).toBe(0);
+      expect(createdCanvases[0]!.height).toBe(0);
+      expect(createdCanvases[0]!.getOffSaveDepth()).toBe(0);
+      expect(getEmblemCacheStats().size).toBe(0);
+      expect(scaleGetterReads).toBe(1);
+
+      // 4b. 1x DPR scaleFactor === 1 -> skips offCtx.scale(1, 1) completely (0 additional reads on scale getter) and caches cleanly
+      disposeEmblemCaches();
+      scaleGetterReads = 0;
+      const dpr1Rec = createMockEmblemCtx();
+      expect(() => drawElementEmblem(dpr1Rec.ctx, 'metal', 32, 32, 24)).not.toThrow();
+      expect(scaleGetterReads).toBe(0);
+      expect(dpr1Rec.getSaveDepth()).toBe(0);
+      expect(dpr1Rec.drawImageSuccesses.length).toBe(1);
+      expect(dpr1Rec.paintOps.length).toBe(0);
+      expect(getEmblemCacheStats().size).toBe(1);
+    } finally {
+      if (prevOffDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffDesc);
+      }
+    }
+  });
+
+  it('[d1c1deba P2-2] guards hostile throwing options getters (color, lineWidth, monochrome, bypassCache) and prevents TOCTOU multi-read NaN bypass on options.lineWidth & options.color', () => {
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+
+    const callAllFive = (ctx: CanvasRenderingContext2D, opts: unknown): void => {
+      const typedOpts = opts as Parameters<typeof drawClanEmblem>[5];
+      drawClanEmblem(ctx, 'echo', 32, 32, 24, typedOpts);
+      drawElementEmblem(ctx, 'metal', 32, 32, 24, typedOpts);
+      drawRoomMarker(ctx, 'sanctuary', 32, 32, 24, typedOpts);
+      drawStatusGlyph(ctx, 'ally', 32, 32, 24, typedOpts);
+      drawRelicCategoryEmblem(ctx, 'combat', 32, 32, 24, typedOpts);
+    };
+
+    // 1. Individual throwing getters on color, lineWidth, monochrome, bypassCache + all-throwing options object
+    const optionKeys = ['color', 'lineWidth', 'monochrome', 'bypassCache'] as const;
+    for (const key of optionKeys) {
+      const rec = createEmblemAlphaRecorder();
+      const hostileOpts: Record<string, unknown> = { bypassCache: true };
+      Object.defineProperty(hostileOpts, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`hostile options.${key} getter threw`);
+        },
+      });
+      expect(() => callAllFive(rec.ctx, hostileOpts), `throwing options.${key}`).not.toThrow();
+      expect(rec.getSaveDepth(), `options.${key}: saveDepth`).toBe(0);
+      expect(rec.nonFiniteArgs, `options.${key}: nonFiniteArgs`).toEqual([]);
+      expect(rec.paints.length, `options.${key}: fell back to default render`).toBeGreaterThan(0);
+    }
+
+    const allThrowingOpts = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('hostile options Proxy getter threw');
+        },
+      },
+    );
+    const proxyRec = createEmblemAlphaRecorder();
+    expect(() => callAllFive(proxyRec.ctx, allThrowingOpts)).not.toThrow();
+    expect(proxyRec.getSaveDepth()).toBe(0);
+    expect(proxyRec.nonFiniteArgs).toEqual([]);
+    expect(proxyRec.paints.length).toBeGreaterThan(0);
+
+    // 2. TOCTOU non-idempotent options.lineWidth getter (returns 2 on 1st read, NaN on 2nd+ read):
+    //    MUST read lineWidth at most ONCE per draw call, emit 0 nonFiniteArgs, and apply finite lineWidth === 2.
+    const entryPoints: ReadonlyArray<{
+      readonly label: string;
+      readonly draw: (ctx: CanvasRenderingContext2D, opts: Parameters<typeof drawClanEmblem>[5]) => void;
+    }> = [
+      { label: 'drawClanEmblem', draw: (ctx, opts) => drawClanEmblem(ctx, 'echo', 32, 32, 24, opts) },
+      { label: 'drawElementEmblem', draw: (ctx, opts) => drawElementEmblem(ctx, 'metal', 32, 32, 24, opts) },
+      { label: 'drawRoomMarker', draw: (ctx, opts) => drawRoomMarker(ctx, 'sanctuary', 32, 32, 24, opts) },
+      { label: 'drawStatusGlyph', draw: (ctx, opts) => drawStatusGlyph(ctx, 'ally', 32, 32, 24, opts) },
+      {
+        label: 'drawRelicCategoryEmblem',
+        draw: (ctx, opts) => drawRelicCategoryEmblem(ctx, 'combat', 32, 32, 24, opts),
+      },
+    ];
+
+    for (const ep of entryPoints) {
+      const rec = createEmblemAlphaRecorder();
+      const recordedLineWidths: number[] = [];
+      const origDesc = Object.getOwnPropertyDescriptor(rec.ctx as unknown as object, 'lineWidth')!;
+      Object.defineProperty(rec.ctx as unknown as object, 'lineWidth', {
+        configurable: true,
+        enumerable: true,
+        get: origDesc.get,
+        set(v: number) {
+          recordedLineWidths.push(v);
+          origDesc.set!.call(this, v);
+        },
+      });
+
+      let lwReads = 0;
+      const toctouLwOpts = {
+        bypassCache: true,
+        get lineWidth(): number {
+          lwReads += 1;
+          return lwReads === 1 ? 2 : Number.NaN;
+        },
+      };
+
+      expect(() => ep.draw(rec.ctx, toctouLwOpts), `${ep.label}: TOCTOU lineWidth`).not.toThrow();
+      expect(lwReads, `${ep.label}: options.lineWidth read at most once`).toBe(1);
+      expect(rec.getSaveDepth(), `${ep.label}: saveDepth`).toBe(0);
+      expect(rec.nonFiniteArgs, `${ep.label}: 0 nonFiniteArgs`).toEqual([]);
+      expect(recordedLineWidths, `${ep.label}: applied finite lineWidth === 2`).toContain(2);
+      for (const writtenLw of recordedLineWidths) {
+        expect(Number.isFinite(writtenLw), `${ep.label}: every written lineWidth is finite`).toBe(true);
+      }
+      expect(rec.paints.length, `${ep.label}: rendered paints`).toBeGreaterThan(0);
+
+      // Also verify TOCTOU non-idempotent options.color getter (returns '#D4A857' on 1st read, undefined on 2nd+)
+      rec.reset();
+      let colorReads = 0;
+      const toctouColorOpts = {
+        bypassCache: true,
+        get color(): string | undefined {
+          colorReads += 1;
+          return colorReads === 1 ? '#D4A857' : undefined;
+        },
+      };
+      expect(() => ep.draw(rec.ctx, toctouColorOpts as Parameters<typeof drawClanEmblem>[5]), `${ep.label}: TOCTOU color`).not.toThrow();
+      expect(colorReads, `${ep.label}: options.color read at most once`).toBe(1);
+      expect(rec.getSaveDepth(), `${ep.label}: TOCTOU color saveDepth`).toBe(0);
+      expect(rec.paints.length, `${ep.label}: TOCTOU color paints`).toBeGreaterThan(0);
+      expect(rec.paints[0]!.style, `${ep.label}: TOCTOU color applied`).toBe('#D4A857');
+    }
+
+    expect(withAlphaSpy).toHaveBeenCalledTimes(0);
+    expect(mapSetSpy).toHaveBeenCalledTimes(0);
+  });
 });

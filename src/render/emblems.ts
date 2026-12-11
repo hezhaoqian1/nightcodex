@@ -275,9 +275,14 @@ function fillRectSafe(
   w: number,
   h: number,
 ): void {
-  if (typeof ctx.fillRect === 'function') {
-    ctx.fillRect(x, y, w, h);
-    return;
+  try {
+    const fillRect = ctx.fillRect;
+    if (typeof fillRect === 'function') {
+      fillRect.call(ctx, x, y, w, h);
+      return;
+    }
+  } catch {
+    // Fall back to explicit path fill when fillRect getter or method throws.
   }
   ctx.beginPath();
   ctx.moveTo(x, y);
@@ -295,9 +300,14 @@ function strokeRectSafe(
   w: number,
   h: number,
 ): void {
-  if (typeof ctx.strokeRect === 'function') {
-    ctx.strokeRect(x, y, w, h);
-    return;
+  try {
+    const strokeRect = ctx.strokeRect;
+    if (typeof strokeRect === 'function') {
+      strokeRect.call(ctx, x, y, w, h);
+      return;
+    }
+  } catch {
+    // Fall back to explicit path stroke when strokeRect getter or method throws.
   }
   ctx.beginPath();
   ctx.moveTo(x, y);
@@ -305,6 +315,66 @@ function strokeRectSafe(
   ctx.lineTo(x + w, y + h);
   ctx.lineTo(x, y + h);
   ctx.closePath();
+  ctx.stroke();
+}
+
+function readBezierCurveToSafe(
+  ctx: EmblemDrawContext,
+): EmblemDrawContext['bezierCurveTo'] | null {
+  try {
+    const fn = ctx.bezierCurveTo;
+    return typeof fn === 'function' ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function readQuadraticCurveToSafe(
+  ctx: EmblemDrawContext,
+): EmblemDrawContext['quadraticCurveTo'] | null {
+  try {
+    const fn = ctx.quadraticCurveTo;
+    return typeof fn === 'function' ? fn : null;
+  } catch {
+    return null;
+  }
+}
+
+function strokeDoubleCrestWaveSafe(
+  ctx: EmblemDrawContext,
+  quadraticCurveTo: EmblemDrawContext['quadraticCurveTo'] | null,
+  x0: number,
+  y0: number,
+  cp1x: number,
+  cp1y: number,
+  midX: number,
+  midY: number,
+  cp2x: number,
+  cp2y: number,
+  x2: number,
+  y2: number,
+  fallbackY1: number,
+  fallbackY2: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  let drewQuad = false;
+  if (quadraticCurveTo !== null) {
+    try {
+      quadraticCurveTo.call(ctx, cp1x, cp1y, midX, midY);
+      quadraticCurveTo.call(ctx, cp2x, cp2y, x2, y2);
+      drewQuad = true;
+    } catch {
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+    }
+  }
+  if (!drewQuad) {
+    ctx.lineTo(cp1x, fallbackY1);
+    ctx.lineTo(midX, midY);
+    ctx.lineTo(cp2x, fallbackY2);
+    ctx.lineTo(x2, y2);
+  }
   ctx.stroke();
 }
 
@@ -338,11 +408,34 @@ function isDrawable(
   );
 }
 
+function readBooleanOptionSafe(
+  options: EmblemOptions | undefined,
+  key: 'monochrome' | 'bypassCache',
+): boolean {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return false;
+  }
+  try {
+    return options[key] === true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveCustomColor(options?: EmblemOptions): string | undefined {
-  if (typeof options?.color !== 'string') {
+  if (options === null || options === undefined || typeof options !== 'object') {
     return undefined;
   }
-  const trimmed = options.color.trim();
+  let raw: unknown;
+  try {
+    raw = options.color;
+  } catch {
+    return undefined;
+  }
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
@@ -358,14 +451,21 @@ function resolvePrimaryColor(
 }
 
 function resolveLineWidth(size: number, options?: EmblemOptions): number {
-  if (
-    options?.lineWidth !== undefined &&
-    typeof options.lineWidth === 'number' &&
-    Number.isFinite(options.lineWidth) &&
-    options.lineWidth > 0 &&
-    Number.isFinite(options.lineWidth * 10)
-  ) {
-    return options.lineWidth;
+  if (options !== null && options !== undefined && typeof options === 'object') {
+    let raw: unknown;
+    try {
+      raw = options.lineWidth;
+    } catch {
+      raw = undefined;
+    }
+    if (
+      typeof raw === 'number' &&
+      Number.isFinite(raw) &&
+      raw > 0 &&
+      Number.isFinite(raw * 10)
+    ) {
+      return raw;
+    }
   }
   return size < 12 ? Math.max(1.0, size * 0.115) : Math.max(1.5, size * 0.095);
 }
@@ -384,12 +484,13 @@ function setupEmblemContext(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'miter';
   ctx.miterLimit = 2.6;
-  if (typeof ctx.setLineDash === 'function') {
-    try {
-      ctx.setLineDash(EMPTY_LINE_DASH);
-    } catch {
-      // Degrade cleanly on minimal Canvas2D mocks whose setLineDash throws.
+  try {
+    const setLineDash = ctx.setLineDash;
+    if (typeof setLineDash === 'function') {
+      setLineDash.call(ctx, EMPTY_LINE_DASH);
     }
+  } catch {
+    // Degrade cleanly on minimal Canvas2D mocks whose setLineDash getter or method throws.
   }
 }
 
@@ -416,36 +517,56 @@ function resolveCacheScaleFactor(
     (emblemGlobalDrawImageFailures.get(offscreenCtor) ?? 0);
   if (
     totalGlobalFailures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
-    (emblemCtxDrawImageFailures.get(ctx) ?? 0) >= MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES ||
-    typeof ctx.drawImage !== 'function'
+    (emblemCtxDrawImageFailures.get(ctx) ?? 0) >= MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES
   ) {
     return 0;
   }
-  let m: DOMMatrix | null | undefined = null;
-  if (typeof ctx.getTransform === 'function') {
-    try {
-      m = ctx.getTransform();
-    } catch {
+  try {
+    const drawImage = ctx.drawImage;
+    if (typeof drawImage !== 'function') {
       return 0;
     }
+  } catch {
+    return 0;
+  }
+  let m: DOMMatrix | null | undefined = null;
+  try {
+    const getTransform = ctx.getTransform;
+    if (typeof getTransform === 'function') {
+      m = getTransform.call(ctx);
+    }
+  } catch {
+    return 0;
   }
   if (m === null || m === undefined) {
     return 1;
   }
+  let a: number;
+  let b: number;
+  let c: number;
+  let d: number;
+  try {
+    a = m.a;
+    b = m.b;
+    c = m.c;
+    d = m.d;
+  } catch {
+    return 0;
+  }
   if (
-    !Number.isFinite(m.a) ||
-    !Number.isFinite(m.b) ||
-    !Number.isFinite(m.c) ||
-    !Number.isFinite(m.d) ||
-    Math.abs(m.b) >= 1e-4 ||
-    Math.abs(m.c) >= 1e-4 ||
-    m.a <= 1e-3 ||
-    m.d <= 1e-3 ||
-    Math.abs(m.a - m.d) >= 1e-3
+    !Number.isFinite(a) ||
+    !Number.isFinite(b) ||
+    !Number.isFinite(c) ||
+    !Number.isFinite(d) ||
+    Math.abs(b) >= 1e-4 ||
+    Math.abs(c) >= 1e-4 ||
+    a <= 1e-3 ||
+    d <= 1e-3 ||
+    Math.abs(a - d) >= 1e-3
   ) {
     return 0;
   }
-  return Math.min(4, Math.max(1, Math.ceil(m.a - 1e-4)));
+  return Math.min(4, Math.max(1, Math.ceil(a - 1e-4)));
 }
 
 function drawCachedEmblem<T extends string>(
@@ -539,17 +660,30 @@ function drawCachedEmblem<T extends string>(
   let offCtx: EmblemDrawContext | null = null;
   try {
     offCanvas = new offscreenCtor(pxSize, pxSize);
-    if (offCanvas && typeof offCanvas.getContext === 'function') {
-      offCtx = offCanvas.getContext('2d');
+    if (offCanvas) {
+      const getContext = offCanvas.getContext;
+      if (typeof getContext === 'function') {
+        offCtx = getContext.call(offCanvas, '2d') as EmblemDrawContext | null;
+      }
     }
   } catch {
     offCtx = null;
   }
-  if (
-    !offCanvas ||
-    !isValidCanvasContext(offCtx) ||
-    (scaleFactor !== 1 && typeof offCtx.scale !== 'function')
-  ) {
+  let offScale: EmblemDrawContext['scale'] | null = null;
+  let validOffCtx = offCanvas !== null && isValidCanvasContext(offCtx);
+  if (validOffCtx && offCtx !== null && scaleFactor !== 1) {
+    try {
+      const scaleFn = offCtx.scale;
+      if (typeof scaleFn === 'function') {
+        offScale = scaleFn;
+      } else {
+        validOffCtx = false;
+      }
+    } catch {
+      validOffCtx = false;
+    }
+  }
+  if (!offCanvas || !validOffCtx || offCtx === null) {
     recordEmblemOffscreenInitFailure(offscreenCtor);
     if (offCanvas !== null) {
       releaseOffscreenCanvas(offCanvas);
@@ -563,8 +697,8 @@ function drawCachedEmblem<T extends string>(
     offCtx.save();
     try {
       writeGlobalAlphaSafe(offCtx, 1);
-      if (typeof offCtx.scale === 'function') {
-        offCtx.scale(scaleFactor, scaleFactor);
+      if (scaleFactor !== 1 && offScale !== null) {
+        offScale.call(offCtx, scaleFactor, scaleFactor);
       }
       renderVector(
         offCtx,
@@ -860,7 +994,7 @@ export function drawClanEmblem(
   ) {
     return;
   }
-  const monochrome = options?.monochrome === true;
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(CLAN_COLORS[clan], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
@@ -875,7 +1009,7 @@ export function drawClanEmblem(
     lw,
     monochrome,
     false,
-    options?.bypassCache === true,
+    readBooleanOptionSafe(options, 'bypassCache'),
     renderClanEmblemVector,
   );
 }
@@ -953,31 +1087,41 @@ function renderElementEmblemVector(
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         const isSmall = r < 7.8;
-        const hasBezier = typeof ctx.bezierCurveTo === 'function';
-        const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+        const bezierCurveTo = readBezierCurveToSafe(ctx);
+        const quadraticCurveTo = readQuadraticCurveToSafe(ctx);
 
         // Solid teardrop core at top
         const dropBottomY = (isSmall ? -0.08 : -0.14) * r;
         ctx.beginPath();
         ctx.moveTo(0, -0.96 * r);
-        if (hasBezier) {
-          ctx.bezierCurveTo(
-            0.38 * r,
-            -0.54 * r,
-            0.42 * r,
-            dropBottomY - 0.04 * r,
-            0,
-            dropBottomY,
-          );
-          ctx.bezierCurveTo(
-            -0.42 * r,
-            dropBottomY - 0.04 * r,
-            -0.38 * r,
-            -0.54 * r,
-            0,
-            -0.96 * r,
-          );
-        } else {
+        let drewDrop = false;
+        if (bezierCurveTo !== null) {
+          try {
+            bezierCurveTo.call(
+              ctx,
+              0.38 * r,
+              -0.54 * r,
+              0.42 * r,
+              dropBottomY - 0.04 * r,
+              0,
+              dropBottomY,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.42 * r,
+              dropBottomY - 0.04 * r,
+              -0.38 * r,
+              -0.54 * r,
+              0,
+              -0.96 * r,
+            );
+            drewDrop = true;
+          } catch {
+            ctx.beginPath();
+            ctx.moveTo(0, -0.96 * r);
+          }
+        }
+        if (!drewDrop) {
           // Polygonal teardrop fallback for minimal mocks lacking bezierCurveTo
           const dropMidY = (-0.96 * r + dropBottomY) * 0.5;
           ctx.lineTo(0.26 * r, dropMidY);
@@ -991,46 +1135,58 @@ function renderElementEmblemVector(
 
         if (isSmall) {
           // Single bold double-crest wave at <= 18px so bottom pixels never crowd or blur
-          ctx.beginPath();
-          ctx.moveTo(-0.90 * r, 0.56 * r);
-          if (hasQuad) {
-            ctx.quadraticCurveTo(-0.45 * r, 0.24 * r, 0, 0.54 * r);
-            ctx.quadraticCurveTo(0.45 * r, 0.84 * r, 0.90 * r, 0.48 * r);
-          } else {
-            ctx.lineTo(-0.45 * r, 0.395 * r);
-            ctx.lineTo(0, 0.54 * r);
-            ctx.lineTo(0.45 * r, 0.675 * r);
-            ctx.lineTo(0.90 * r, 0.48 * r);
-          }
-          ctx.stroke();
+          strokeDoubleCrestWaveSafe(
+            ctx,
+            quadraticCurveTo,
+            -0.90 * r,
+            0.56 * r,
+            -0.45 * r,
+            0.24 * r,
+            0,
+            0.54 * r,
+            0.45 * r,
+            0.84 * r,
+            0.90 * r,
+            0.48 * r,
+            0.395 * r,
+            0.675 * r,
+          );
         } else {
           // Upper wavy crest arc
-          ctx.beginPath();
-          ctx.moveTo(-0.88 * r, 0.36 * r);
-          if (hasQuad) {
-            ctx.quadraticCurveTo(-0.44 * r, 0.10 * r, 0, 0.34 * r);
-            ctx.quadraticCurveTo(0.44 * r, 0.58 * r, 0.88 * r, 0.30 * r);
-          } else {
-            ctx.lineTo(-0.44 * r, 0.225 * r);
-            ctx.lineTo(0, 0.34 * r);
-            ctx.lineTo(0.44 * r, 0.45 * r);
-            ctx.lineTo(0.88 * r, 0.30 * r);
-          }
-          ctx.stroke();
+          strokeDoubleCrestWaveSafe(
+            ctx,
+            quadraticCurveTo,
+            -0.88 * r,
+            0.36 * r,
+            -0.44 * r,
+            0.10 * r,
+            0,
+            0.34 * r,
+            0.44 * r,
+            0.58 * r,
+            0.88 * r,
+            0.30 * r,
+            0.225 * r,
+            0.45 * r,
+          );
 
           // Lower stacked wavy crest arc (kept inside bounds)
-          ctx.beginPath();
-          ctx.moveTo(-0.72 * r, 0.78 * r);
-          if (hasQuad) {
-            ctx.quadraticCurveTo(-0.36 * r, 0.54 * r, 0, 0.76 * r);
-            ctx.quadraticCurveTo(0.36 * r, 0.94 * r, 0.72 * r, 0.72 * r);
-          } else {
-            ctx.lineTo(-0.36 * r, 0.655 * r);
-            ctx.lineTo(0, 0.76 * r);
-            ctx.lineTo(0.36 * r, 0.84 * r);
-            ctx.lineTo(0.72 * r, 0.72 * r);
-          }
-          ctx.stroke();
+          strokeDoubleCrestWaveSafe(
+            ctx,
+            quadraticCurveTo,
+            -0.72 * r,
+            0.78 * r,
+            -0.36 * r,
+            0.54 * r,
+            0,
+            0.76 * r,
+            0.36 * r,
+            0.94 * r,
+            0.72 * r,
+            0.72 * r,
+            0.655 * r,
+            0.84 * r,
+          );
         }
         break;
       }
@@ -1038,89 +1194,106 @@ function renderElementEmblemVector(
       case 'fire': {
         // Layered double-tongue lantern flame (outer pointed silhouette +
         // genuinely transparent inner hollow cutout flame via evenodd fill).
+        const bezierCurveTo = readBezierCurveToSafe(ctx);
         ctx.beginPath();
 
-        if (typeof ctx.bezierCurveTo === 'function') {
-          // Outer double-tongue lantern flame contour
-          ctx.moveTo(0.06 * r, -0.96 * r);
-          ctx.bezierCurveTo(
-            0.42 * r,
-            -0.56 * r,
-            0.84 * r,
-            -0.16 * r,
-            0.76 * r,
-            0.34 * r,
-          );
-          ctx.bezierCurveTo(
-            0.68 * r,
-            0.78 * r,
-            0.34 * r,
-            0.96 * r,
-            0,
-            0.96 * r,
-          );
-          ctx.bezierCurveTo(
-            -0.44 * r,
-            0.96 * r,
-            -0.82 * r,
-            0.68 * r,
-            -0.82 * r,
-            0.22 * r,
-          );
-          ctx.bezierCurveTo(
-            -0.82 * r,
-            -0.06 * r,
-            -0.74 * r,
-            -0.28 * r,
-            -0.56 * r,
-            -0.50 * r,
-          );
-          ctx.bezierCurveTo(
-            -0.48 * r,
-            -0.28 * r,
-            -0.36 * r,
-            -0.16 * r,
-            -0.24 * r,
-            -0.20 * r,
-          );
-          ctx.bezierCurveTo(
-            -0.14 * r,
-            -0.50 * r,
-            -0.08 * r,
-            -0.76 * r,
-            0.06 * r,
-            -0.96 * r,
-          );
-          ctx.closePath();
+        let drewBezier = false;
+        if (bezierCurveTo !== null) {
+          try {
+            // Outer double-tongue lantern flame contour
+            ctx.moveTo(0.06 * r, -0.96 * r);
+            bezierCurveTo.call(
+              ctx,
+              0.42 * r,
+              -0.56 * r,
+              0.84 * r,
+              -0.16 * r,
+              0.76 * r,
+              0.34 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              0.68 * r,
+              0.78 * r,
+              0.34 * r,
+              0.96 * r,
+              0,
+              0.96 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.44 * r,
+              0.96 * r,
+              -0.82 * r,
+              0.68 * r,
+              -0.82 * r,
+              0.22 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.82 * r,
+              -0.06 * r,
+              -0.74 * r,
+              -0.28 * r,
+              -0.56 * r,
+              -0.50 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.48 * r,
+              -0.28 * r,
+              -0.36 * r,
+              -0.16 * r,
+              -0.24 * r,
+              -0.20 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.14 * r,
+              -0.50 * r,
+              -0.08 * r,
+              -0.76 * r,
+              0.06 * r,
+              -0.96 * r,
+            );
+            ctx.closePath();
 
-          // Inner hollow cutout flame contour
-          ctx.moveTo(0.04 * r, -0.14 * r);
-          ctx.bezierCurveTo(
-            0.32 * r,
-            0.12 * r,
-            0.38 * r,
-            0.42 * r,
-            0.24 * r,
-            0.56 * r,
-          );
-          ctx.bezierCurveTo(
-            0.14 * r,
-            0.66 * r,
-            -0.12 * r,
-            0.66 * r,
-            -0.24 * r,
-            0.56 * r,
-          );
-          ctx.bezierCurveTo(
-            -0.38 * r,
-            0.42 * r,
-            -0.28 * r,
-            0.12 * r,
-            0.04 * r,
-            -0.14 * r,
-          );
-          ctx.closePath();
-        } else {
+            // Inner hollow cutout flame contour
+            ctx.moveTo(0.04 * r, -0.14 * r);
+            bezierCurveTo.call(
+              ctx,
+              0.32 * r,
+              0.12 * r,
+              0.38 * r,
+              0.42 * r,
+              0.24 * r,
+              0.56 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              0.14 * r,
+              0.66 * r,
+              -0.12 * r,
+              0.66 * r,
+              -0.24 * r,
+              0.56 * r,
+            );
+            bezierCurveTo.call(
+              ctx,
+              -0.38 * r,
+              0.42 * r,
+              -0.28 * r,
+              0.12 * r,
+              0.04 * r,
+              -0.14 * r,
+            );
+            ctx.closePath();
+            drewBezier = true;
+          } catch {
+            ctx.beginPath();
+          }
+        }
+        if (!drewBezier) {
           // Polygonal double-tongue flame fallback for minimal mocks lacking bezierCurveTo
           ctx.moveTo(0.06 * r, -0.96 * r);
           ctx.lineTo(0.58 * r, -0.28 * r);
@@ -1204,7 +1377,7 @@ export function drawElementEmblem(
   ) {
     return;
   }
-  const monochrome = options?.monochrome === true;
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(ELEMENT_COLORS[element], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
@@ -1219,7 +1392,7 @@ export function drawElementEmblem(
     lw,
     monochrome,
     false,
-    options?.bypassCache === true,
+    readBooleanOptionSafe(options, 'bypassCache'),
     renderElementEmblemVector,
   );
 }
@@ -1715,7 +1888,7 @@ export function drawRoomMarker(
   ) {
     return;
   }
-  const monochrome = options?.monochrome === true;
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(ROOM_MARKER_COLORS[marker], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
@@ -1731,7 +1904,7 @@ export function drawRoomMarker(
     lw,
     monochrome,
     hasCustomColor,
-    options?.bypassCache === true,
+    readBooleanOptionSafe(options, 'bypassCache'),
     renderRoomMarkerVector,
   );
 }
@@ -1893,7 +2066,7 @@ export function drawStatusGlyph(
   ) {
     return;
   }
-  const monochrome = options?.monochrome === true;
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(STATUS_GLYPH_COLORS[kind], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
@@ -1908,7 +2081,7 @@ export function drawStatusGlyph(
     lw,
     monochrome,
     false,
-    options?.bypassCache === true,
+    readBooleanOptionSafe(options, 'bypassCache'),
     renderStatusGlyphVector,
   );
 }
@@ -2027,7 +2200,7 @@ export function drawRelicCategoryEmblem(
   ) {
     return;
   }
-  const monochrome = options?.monochrome === true;
+  const monochrome = readBooleanOptionSafe(options, 'monochrome');
   const customColor = resolveCustomColor(options);
   const primary = resolvePrimaryColor(RELIC_CATEGORY_COLORS[category], monochrome, customColor);
   const lw = resolveLineWidth(size, options);
@@ -2042,7 +2215,7 @@ export function drawRelicCategoryEmblem(
     lw,
     monochrome,
     false,
-    options?.bypassCache === true,
+    readBooleanOptionSafe(options, 'bypassCache'),
     renderRelicCategoryEmblemVector,
   );
 }
