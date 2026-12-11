@@ -630,6 +630,30 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
       expect(turnPill!.title).not.toContain('[J/K/L]');
       expect(turnPill!.getAttribute('aria-label')).toBe(turnPill!.title);
       assertCleanPlayerCopy(turnPill!.title, 'turnPill:battle-to-explore-same-turn');
+
+      // 7. [6bb7cc13 P2-1] Settled terminal phases (victory & gameover) with the EXACT SAME turn (7)
+      //    must switch turnPill away from explore WASD guidance and keep 0 writes on steady settled frames.
+      for (const terminalPhase of ['victory', 'gameover'] as const) {
+        const terminalVm: UiViewModel = {
+          ...backToExploreSameTurnVm,
+          phase: terminalPhase,
+          dungeon: { ...backToExploreSameTurnVm.dungeon, turn: 7, chasingCount: 0 },
+        };
+        hud.update(terminalVm, { isPreview: false });
+        expect(turnPill!.title, `turnPill:${terminalPhase}`).toContain('7');
+        expect(turnPill!.title, `turnPill:${terminalPhase}`).toContain('已结案');
+        expect(turnPill!.title, `turnPill:${terminalPhase}`).not.toContain('WASD');
+        expect(turnPill!.title, `turnPill:${terminalPhase}`).not.toContain('[J/K/L]');
+        expect(turnPill!.getAttribute('aria-label')).toBe(turnPill!.title);
+        assertCleanPlayerCopy(turnPill!.title, `turnPill:${terminalPhase}`);
+
+        activeDom.counters.reset();
+        hud.update(terminalVm, { isPreview: false });
+        expect(
+          activeDom.counters.total,
+          `steady ${terminalPhase} writes: ${activeDom.counters.ops.join(', ')}`,
+        ).toBe(0);
+      }
     } finally {
       hud.destroy();
     }

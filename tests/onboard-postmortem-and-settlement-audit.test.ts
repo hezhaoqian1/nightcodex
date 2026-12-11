@@ -2741,4 +2741,121 @@ describe('RedTeam a6527b8e Part B + A-P2-1 regressions (liveAdapter)', () => {
       }
     }
   });
+
+  it('[6bb7cc13 P1-1, P1-2, P1-3] bounds codex discoveredAffixes, battle.brokenEnemyUids, and settlement lastBattleEnemies against 1e7 sparse DoS and Array.prototype[0] injection', () => {
+    const battleState = createTwoEnemyBattleState(20260427);
+    const foe0 = battleState.battle!.enemies[0]!;
+    const sampleAffixId = CONTENT_PACK.affixes[0]!.id;
+    const prevProto0 = Object.getOwnPropertyDescriptor(Array.prototype, '0');
+
+    try {
+      // 1. [P1-1] projectCodex: both pack species & extra codexEntries discoveredAffixes 1e7 sparse + Array.prototype[0]
+      Object.defineProperty(Array.prototype, '0', {
+        value: sampleAffixId,
+        configurable: true,
+        writable: true,
+      });
+      const sparseDiscovered1 = new Array(1e7) as string[];
+      const sparseDiscovered2 = new Array(1e7) as string[];
+      const codexAffixState: RunState = {
+        ...battleState,
+        codex: {
+          ...battleState.codex,
+          entries: {
+            echo_eave: {
+              speciesId: 'echo_eave',
+              seenCount: 2,
+              pactedCount: 1,
+              discoveredAffixes: sparseDiscovered1,
+            },
+            custom_extra_beast: {
+              speciesId: 'custom_extra_beast',
+              seenCount: 1,
+              pactedCount: 1,
+              discoveredAffixes: sparseDiscovered2,
+            },
+          },
+        },
+      };
+      const tP11 = Date.now();
+      const vmP11 = projectRunStateToViewModel(codexAffixState, { content: CONTENT_PACK });
+      expect(Date.now() - tP11).toBeLessThan(300);
+      const packEntry = vmP11.codex.entries.find((e) => e.speciesId === 'echo_eave');
+      const extraEntry = vmP11.codex.entries.find((e) => e.speciesId === 'custom_extra_beast');
+      expect(packEntry).toBeDefined();
+      expect(packEntry!.signatureAffixes).toEqual([]);
+      expect(extraEntry).toBeDefined();
+      expect(extraEntry!.signatureAffixes).toEqual([]);
+
+      // 2. [P1-2] computeEnemyBondProgress shield_broken: 1e7 sparse brokenEnemyUids + Array.prototype[0] = foe0.uid
+      Object.defineProperty(Array.prototype, '0', {
+        value: foe0.uid,
+        configurable: true,
+        writable: true,
+      });
+      const sparseBrokenUids = new Array(1e7) as string[];
+      const shieldState: RunState = {
+        ...battleState,
+        battle: {
+          ...battleState.battle!,
+          enemyShieldBroken: false,
+          brokenEnemyUids: sparseBrokenUids,
+          bossState: {
+            bossUid: foe0.uid,
+            archetypeId: 'f3_kiln',
+            phase: 2,
+            maxPhases: 2,
+            phaseThresholdsBp: [5000],
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            charge: null,
+          },
+          pactFactors: {
+            ...battleState.battle!.pactFactors!,
+            bondCondition: { kind: 'shield_broken' },
+            conditionMet: false,
+          },
+        },
+      };
+      const tP12 = Date.now();
+      const vmP12 = projectRunStateToViewModel(shieldState, { content: CONTENT_PACK });
+      expect(Date.now() - tP12).toBeLessThan(300);
+      const foe0View = vmP12.battle?.foes.find((e) => e.instanceId === foe0.uid);
+      expect(foe0View).toBeDefined();
+      expect(foe0View!.bondStatusBadge?.met).toBe(false);
+      expect(foe0View!.bondStatusBadge?.label).toBe('待破盾');
+      expect(vmP12.battle?.binding?.conditionMet).toBe(false);
+
+      // 3. [P1-3] resolveKnownBattleEnemyName: gameover status death with 1e7 sparse lastBattleEnemies + Array.prototype[0]
+      Object.defineProperty(Array.prototype, '0', {
+        value: { speciesId: 'echo_eave', hp: 10, row: 'front' },
+        configurable: true,
+        writable: true,
+      });
+      const sparseLastEnemies = new Array(1e7) as NonNullable<RunState['battle']>['enemies'];
+      const gameoverState: RunState = {
+        ...battleState,
+        phase: 'gameover',
+        battle: null,
+        stats: {
+          ...battleState.stats,
+          deathCause: 'corrode',
+        },
+      };
+      const tP13 = Date.now();
+      const vmP13 = projectRunStateToViewModel(gameoverState, {
+        content: CONTENT_PACK,
+        lastBattleEnemies: sparseLastEnemies,
+      });
+      expect(Date.now() - tP13).toBeLessThan(300);
+      expect(vmP13.settlement?.deathCauseName).toBe('侵蚀余毒');
+      expect(vmP13.settlement?.deathCauseName).not.toContain('檐鸣兽');
+    } finally {
+      if (prevProto0 === undefined) {
+        Reflect.deleteProperty(Array.prototype, '0');
+      } else {
+        Object.defineProperty(Array.prototype, '0', prevProto0);
+      }
+    }
+  });
 });

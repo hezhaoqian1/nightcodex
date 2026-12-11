@@ -810,9 +810,21 @@ export function computeEnemyBondProgress(
   }
   switch (condition.kind) {
     case 'shield_broken': {
-      const met = Array.isArray(battle.brokenEnemyUids)
-        ? battle.brokenEnemyUids.includes(enemy.uid)
-        : battle.enemyShieldBroken === true;
+      let met = false;
+      if (Array.isArray(battle.brokenEnemyUids)) {
+        const limit = Math.min(battle.brokenEnemyUids.length, MAX_BATTLE_ENEMIES_SCAN);
+        for (let i = 0; i < limit; i += 1) {
+          if (
+            Object.prototype.hasOwnProperty.call(battle.brokenEnemyUids, i) &&
+            battle.brokenEnemyUids[i] === enemy.uid
+          ) {
+            met = true;
+            break;
+          }
+        }
+      } else {
+        met = battle.enemyShieldBroken === true;
+      }
       return {
         badge: { label: met ? '破盾✓' : '待破盾', met },
         progress: null,
@@ -9553,8 +9565,9 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     const habitat = formatHabitat(index.habitatBySpecies.get(sp.id));
     const speciesSkills = discovered ? projectCodexSpeciesSkills(sp.skillIds, index) : [];
     const notes = discovered ? extractCodexNotes(sp.description) : {};
-    const discoveredAffixes =
-      isRecord(rec) && Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
+    const discoveredAffixes = isRecord(rec)
+      ? copyBoundedOwnArray<unknown>(rec.discoveredAffixes, MAX_MEMBER_AFFIXES_SCAN)
+      : [];
     entries.push({
       speciesId: sp.id,
       name: sp.name,
@@ -9590,7 +9603,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     const visual = resolveVisualClanForSpecies(speciesId);
     const datasetEntry = SPECIES_BY_ID.get(speciesId);
     const habitat = formatHabitat(index.habitatBySpecies.get(speciesId));
-    const recAffixes = Array.isArray(rec.discoveredAffixes) ? rec.discoveredAffixes : [];
+    const recAffixes = copyBoundedOwnArray<unknown>(rec.discoveredAffixes, MAX_MEMBER_AFFIXES_SCAN);
     entries.push({
       speciesId,
       name: resolveNameWithIndex(speciesId, index),
@@ -13076,7 +13089,8 @@ function resolveKnownBattleEnemyName(
   enemies: readonly CreatureInstance[] | undefined,
   index: ContentIndex,
 ): string | null {
-  if (!Array.isArray(enemies) || enemies.length === 0) {
+  const safeEnemies = copyBoundedOwnArray<CreatureInstance>(enemies, MAX_BATTLE_ENEMIES_SCAN);
+  if (safeEnemies.length === 0) {
     return null;
   }
   const ordered: CreatureInstance[] = [];
@@ -13084,10 +13098,9 @@ function resolveKnownBattleEnemyName(
   const livingOther: CreatureInstance[] = [];
   const faintedFront: CreatureInstance[] = [];
   const faintedOther: CreatureInstance[] = [];
-  for (const enemy of enemies) {
+  for (const enemy of safeEnemies) {
     if (
-      enemy === undefined ||
-      enemy === null ||
+      !isRecord(enemy) ||
       typeof enemy.speciesId !== 'string' ||
       enemy.speciesId.trim().length === 0
     ) {
@@ -14210,7 +14223,9 @@ export function createLiveViewModelSource(
       if (state.phase === 'battle' && isRecord(state.battle)) {
         lastBattleRunSeed = state.seed;
         lastBattleFloor = state.floor;
-        lastBattleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : undefined;
+        lastBattleEnemies = Array.isArray(state.battle.enemies)
+          ? copyBoundedOwnArray<CreatureInstance>(state.battle.enemies, MAX_BATTLE_ENEMIES_SCAN)
+          : undefined;
         lastBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
       } else if (
         state.phase === 'explore' ||

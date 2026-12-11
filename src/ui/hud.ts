@@ -1587,9 +1587,15 @@ function formatFloorHostilityTooltip(floorHostility: number): string {
   return `本层敌意 ${floorHostility}（全局警戒）：撤退脱战、破印宝库、燃灯疗伤或结契失败会抬高此值，直接叠加入战中每只夜兽的综合敌意（不等同于单只目标自身敌意；约每 2 点压低 1% 结契率，可在憩息火盆敛息降低）`;
 }
 
-function formatTurnPillTooltip(turn: number, isBattle: boolean): string {
-  if (isBattle) {
+function formatTurnPillTooltip(
+  turn: number,
+  phaseKind: 'battle' | 'settled' | 'explore',
+): string {
+  if (phaseKind === 'battle') {
     return `当前步数 ${turn}（战斗中：按 [J/K/L] 施技、[1/2/3] 换阵、[P] 结契、[Tab] 切目标）`;
+  }
+  if (phaseKind === 'settled') {
+    return `本局共行 ${turn} 步（本局已结案，可查战果或开启新局）`;
   }
   return `本局已行 ${turn} 步（方向键或 WASD 探索夜墟，按 [C] 查兽谱、[1/2/3] 换领队、[E] 交互）`;
 }
@@ -2751,7 +2757,7 @@ export function mountHud(
   const turnPill = createEl('span', 'nc-meta-pill');
   const turnLabel = createEl('span', undefined, '步数');
   const turnValue = createEl('strong', 'nc-num', '0');
-  const initialTurnTip = formatTurnPillTooltip(0, false);
+  const initialTurnTip = formatTurnPillTooltip(0, 'explore');
   turnPill.title = initialTurnTip;
   turnPill.setAttribute('aria-label', initialTurnTip);
   turnPill.appendChild(turnLabel);
@@ -6324,10 +6330,15 @@ export function mountHud(
       // Default always stays `'full'`; OS `prefers-reduced-motion` only lowers shake/flash stimuli.
       motionMode = 'full';
     }
-    const isBattlePhase = safePhase === 'battle';
+    const turnPhaseKind: 'battle' | 'settled' | 'explore' =
+      safePhase === 'battle'
+        ? 'battle'
+        : safePhase === 'victory' || safePhase === 'gameover'
+          ? 'settled'
+          : 'explore';
     const isReducedMode = motionMode === 'reduced';
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${safeFloorTitle}\u0000${safeTurn}\u0000${isBattlePhase ? 1 : 0}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}\u0000${safeFloorTitle}\u0000${safeTurn}\u0000${turnPhaseKind}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${safeAudioMuted ? 1 : 0}`;
@@ -6336,7 +6347,7 @@ export function mountHud(
       floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
       floorTitle.textContent = safeFloorTitle;
       turnValue.textContent = String(safeTurn);
-      const turnTip = formatTurnPillTooltip(safeTurn, isBattlePhase);
+      const turnTip = formatTurnPillTooltip(safeTurn, turnPhaseKind);
       turnPill.title = turnTip;
       turnPill.setAttribute('aria-label', turnTip);
       if (safeHostility !== null) {

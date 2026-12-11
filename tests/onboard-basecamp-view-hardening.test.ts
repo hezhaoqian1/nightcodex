@@ -2146,6 +2146,57 @@ describe('[W13-5] Full CONTENT_PACK end-to-end parity & static source redline au
     expect(orphanSelectedView.selectedStartingRelicId).toBeNull();
     expect(orphanSelectedView.startingRelicOptions?.every((o) => !o.selected)).toBe(true);
     assertViewSanitized(orphanSelectedView, 'orphan selectedStartingRelicId');
+
+    // 3. [6bb7cc13 P1-4] Direct buildBaseCampView must align with buildRelicAndDifficultyOptions:
+    //    - locked relic/difficulty options cannot remain selected: true
+    //    - orphan or locked selectedStartingRelicId falls back to null
+    //    - orphan or locked selectedDifficultyId falls back to unlocked 'standard' (or first unlocked)
+    const directMismatchView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: freshMeta,
+      startingRelicOptions: [
+        {
+          id: 'relic_night_lantern',
+          name: '夜巡竹灯',
+          upside: '探索视野 +1',
+          downside: '入战敌意 +5',
+          unlocked: false,
+          selected: true,
+          conditionLabel: '兽谱累计入谱 6 种夜兽',
+          progressLabel: '0/6',
+        },
+      ],
+      selectedStartingRelicId: 'relic_removed_from_pack',
+      difficultyOptions: [
+        {
+          id: 'standard',
+          name: '常规夜行',
+          description: '标准难度',
+          badgeLabel: null,
+          unlocked: true,
+          selected: false,
+          conditionLabel: '默认已解锁',
+          progressLabel: null,
+        },
+        {
+          id: 'ashen',
+          name: '余烬难行',
+          description: '进阶难度',
+          badgeLabel: '进阶',
+          unlocked: false,
+          selected: true,
+          conditionLabel: '通关 1 次后解锁',
+          progressLabel: '0/1',
+        },
+      ],
+      selectedDifficultyId: 'ashen',
+    });
+    expect(directMismatchView.selectedStartingRelicId).toBeNull();
+    expect(directMismatchView.startingRelicOptions?.[0]?.unlocked).toBe(false);
+    expect(directMismatchView.startingRelicOptions?.[0]?.selected).toBe(false);
+    expect(directMismatchView.selectedDifficultyId).toBe('standard');
+    expect(directMismatchView.difficultyOptions?.find((d) => d.id === 'ashen')?.selected).toBe(false);
+    assertViewSanitized(directMismatchView, '6bb7cc13 P1-4 direct buildBaseCampView alignment');
   });
 
   it('passes all static source redlines and exports bounded scan constants in src/ui/baseCampView.ts', () => {
