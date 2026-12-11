@@ -1414,7 +1414,11 @@ export class BattleEntranceDirector {
         ? floorTheme.moteSecondaryHex
         : PALETTE.clanEmber;
     const moteHex2 =
-      !this.isBoss && floorTheme !== null ? floorTheme.moteAshHex : PALETTE.textMuted;
+      floorTheme !== null
+        ? this.isBoss
+          ? floorTheme.seamSecondaryHex
+          : floorTheme.moteAshHex
+        : PALETTE.textMuted;
     const moteHex3 = floorTheme !== null ? floorTheme.moteGlintHex : PALETTE.jadeBright;
 
     ctx.save();
@@ -1730,6 +1734,20 @@ export class BattleEntranceDirector {
         ctx.strokeStyle = primaryRim;
         ctx.lineWidth = 1.5;
         ctx.stroke();
+
+        if (isBoss && floorTheme !== null) {
+          // Carved inner floor-crest diamond inlay inside both Boss seal studs
+          const inlayR = 2.6;
+          ctx.beginPath();
+          traceDiamond(ctx, -innerX, 0, inlayR, inlayR);
+          ctx.fillStyle = floorTheme.bannerSecondaryRim;
+          ctx.fill();
+
+          ctx.beginPath();
+          traceDiamond(ctx, innerX, 0, inlayR, inlayR);
+          ctx.fillStyle = floorTheme.bannerSecondaryRim;
+          ctx.fill();
+        }
       }
 
       // 2. Dark-ink chamfered seal tablet body + outer drop halo
@@ -1781,16 +1799,65 @@ export class BattleEntranceDirector {
 
       if (hasSubtitle) {
         const ruleHalfW = Math.min(halfW - 26, Math.max(48, subW * 0.65));
-        ctx.beginPath();
-        ctx.moveTo(-ruleHalfW, 6);
-        ctx.lineTo(ruleHalfW, 6);
-        ctx.strokeStyle = isBoss
-          ? BANNER_DIVIDER_BOSS
-          : floorTheme !== null
-            ? floorTheme.bannerDividerStroke
-            : BANNER_DIVIDER_DEFAULT;
-        ctx.lineWidth = 1.0;
-        ctx.stroke();
+        if (isBoss && floorTheme !== null) {
+          // Split crimson Boss divider wings framing a carved floor-crest micro-diamond & flanking ticks
+          const crestRx = 3.2;
+          const crestRy = 2.6;
+          const tickInnerX = crestRx + 2.6;
+          const tickOuterX = Math.min(ruleHalfW - 6, tickInnerX + 10);
+          const wingInnerX = tickOuterX + 2.5;
+
+          ctx.beginPath();
+          if (wingInnerX < ruleHalfW - 2) {
+            ctx.moveTo(-ruleHalfW, 6);
+            ctx.lineTo(-wingInnerX, 6);
+            ctx.moveTo(wingInnerX, 6);
+            ctx.lineTo(ruleHalfW, 6);
+          } else {
+            ctx.moveTo(-ruleHalfW, 6);
+            ctx.lineTo(ruleHalfW, 6);
+          }
+          ctx.strokeStyle = BANNER_DIVIDER_BOSS;
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+
+          if (tickOuterX > tickInnerX + 1) {
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(-tickOuterX, 6);
+            ctx.lineTo(-tickInnerX, 6);
+            ctx.moveTo(tickInnerX, 6);
+            ctx.lineTo(tickOuterX, 6);
+            ctx.moveTo(-tickOuterX, 4.2);
+            ctx.lineTo(-tickOuterX, 7.8);
+            ctx.moveTo(tickOuterX, 4.2);
+            ctx.lineTo(tickOuterX, 7.8);
+            ctx.strokeStyle = floorTheme.bannerDividerStroke;
+            ctx.lineWidth = 1.35;
+            ctx.stroke();
+          }
+
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 6, crestRx + 1.0, crestRy + 1.0);
+          ctx.fillStyle = PALETTE.inkDeep;
+          ctx.fill();
+
+          ctx.beginPath();
+          traceDiamond(ctx, 0, 6, crestRx, crestRy);
+          ctx.fillStyle = floorTheme.bannerSecondaryRim;
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(-ruleHalfW, 6);
+          ctx.lineTo(ruleHalfW, 6);
+          ctx.strokeStyle = isBoss
+            ? BANNER_DIVIDER_BOSS
+            : floorTheme !== null
+              ? floorTheme.bannerDividerStroke
+              : BANNER_DIVIDER_DEFAULT;
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+        }
 
         ctx.font = `600 ${subtitleFontPx}px ${FONT_SANS}`;
         drawOutlinedText(
@@ -1802,6 +1869,35 @@ export class BattleEntranceDirector {
           3.0,
           maxTextW,
         );
+      } else if (isBoss && floorTheme !== null) {
+        // Compact centered top-rail floor-crest micro-diamond + flanking ticks for subtitle-less Boss tablets
+        const crestY = -halfH + 5;
+        const crestRx = 3.2;
+        const crestRy = 2.2;
+        const tickInnerX = crestRx + 2.6;
+        const tickOuterX = Math.min(halfW - 14, tickInnerX + 10);
+
+        if (tickOuterX > tickInnerX + 1) {
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-tickOuterX, crestY);
+          ctx.lineTo(-tickInnerX, crestY);
+          ctx.moveTo(tickInnerX, crestY);
+          ctx.lineTo(tickOuterX, crestY);
+          ctx.strokeStyle = floorTheme.bannerDividerStroke;
+          ctx.lineWidth = 1.35;
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        traceDiamond(ctx, 0, crestY, crestRx + 0.8, crestRy + 0.8);
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fill();
+
+        ctx.beginPath();
+        traceDiamond(ctx, 0, crestY, crestRx, crestRy);
+        ctx.fillStyle = floorTheme.bannerSecondaryRim;
+        ctx.fill();
       }
     } finally {
       writeGlobalAlphaSafe(ctx, baseAlpha);
