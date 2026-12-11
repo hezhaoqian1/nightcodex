@@ -1096,6 +1096,8 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     let totalSameClanElemPairs = 0;
     let globalMinRadial96 = Number.POSITIVE_INFINITY;
     let globalMinRadial28 = Number.POSITIVE_INFINITY;
+    let compactMetalSealPairMin28: number | null = null;
+    const COMPACT_METAL_SEAL_28_FLOOR = 0.026;
     const floorFailures96: string[] = [];
     const floorFailures28: string[] = [];
     for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
@@ -1124,7 +1126,13 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
         const isKnownCompactMetalSealPair =
           (spA.id === 'seal_script' && spB.id === 'seal_nail') ||
           (spA.id === 'seal_nail' && spB.id === 'seal_script');
-        if (!isKnownCompactMetalSealPair && d28 < 0.045) {
+        if (isKnownCompactMetalSealPair) {
+          compactMetalSealPairMin28 = d28;
+          expect(
+            d28,
+            `[P2-3] seal_script vs seal_nail @28px must stay >= ${COMPACT_METAL_SEAL_28_FLOOR} (full=${f28.toFixed(4)} sil=${s28.toFixed(4)})`,
+          ).toBeGreaterThanOrEqual(COMPACT_METAL_SEAL_28_FLOOR);
+        } else if (d28 < 0.045) {
           floorFailures28.push(
             `[${spA.clan}/${spA.element}] ${spA.id} vs ${spB.id} @28px full=${f28.toFixed(4)} sil=${s28.toFixed(4)} (< 0.045)`,
           );
@@ -1132,10 +1140,12 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
       }
     }
     expect(totalSameClanElemPairs).toBe(136);
+    expect(compactMetalSealPairMin28).not.toBeNull();
+    expect(compactMetalSealPairMin28!).toBeGreaterThanOrEqual(COMPACT_METAL_SEAL_28_FLOOR);
     expect(floorFailures96, 'Zero pairs out of all 136 same-clan+same-element pairs may fall below 0.045 at 96px').toEqual([]);
     expect(floorFailures28, 'Zero non-exempt pairs across all 136 same-clan+same-element pairs may fall below 0.045 at 28px').toEqual([]);
     expect(globalMinRadial96).toBeGreaterThanOrEqual(0.045);
-    expect(globalMinRadial28).toBeGreaterThan(0);
+    expect(globalMinRadial28).toBeGreaterThanOrEqual(COMPACT_METAL_SEAL_28_FLOOR);
   });
 
   it('closes P1-2: wires g.aspectY into drawEchoClan and eliminates cross-element same-clan undiscovered silhouette collisions for all overridden species', () => {
@@ -2373,5 +2383,199 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     expect(alphas.slice(waveAlphaIdx + 1).some((a) => Math.abs(a - 0.8 * 0.92) < 1e-6)).toBe(true);
     // Secondary floating rune at the very end must see 0.8 * 0.85 = 0.68 (proving zero 0.76 leak)
     expect(alphas[alphas.length - 1]).toBeCloseTo(0.8 * 0.85, 6);
+  });
+
+  it('[P1-3] keeps drawSealClan bodyForm === 3 twin scroll endcaps (incl. stroke half-width) strictly inside flanking jade tablets at 28px / 96px / 128px', () => {
+    const src = fs.readFileSync(creaturesPath, 'utf8');
+    const parsedOverrides = parseSpeciesGenomeOverrides(src);
+
+    const bodyForm3Seals = CONTENT_PACK.species.filter((sp) => {
+      if (sp.clan !== 'seal') return false;
+      return resolveEffectiveOuterTuple(sp.id, parsedOverrides).startsWith('3:');
+    });
+    const ids = bodyForm3Seals.map((sp) => sp.id);
+    expect(ids).toContain('seal_wax');
+    expect(ids).toContain('seal_inscribe');
+    expect(bodyForm3Seals.length).toBeGreaterThanOrEqual(2);
+
+    const measureSealScrollVsTablets = (
+      spec: CreatureRenderSpec,
+      size: number,
+    ): {
+      readonly scrollOuterEdge: number;
+      readonly tabletInnerEdge: number;
+      readonly scrollCount: number;
+      readonly tabletCount: number;
+    } => {
+      let inBodySpace = false;
+      let localTx = 0;
+      let fillStyle: unknown = PALETTE.inkDeep;
+      let strokeStyle: unknown = PALETTE.inkDeep;
+      let lastFillOnPath: unknown = null;
+      let lineWidth = 1;
+      let curXs: number[] = [];
+      let lastX = 0;
+      let lastY = 0;
+      let scrollOuterEdge = 0;
+      let tabletInnerEdge = Number.POSITIVE_INFINITY;
+      let scrollCount = 0;
+      let tabletCount = 0;
+
+      const noop = (): void => {};
+      const ctx = {
+        get fillStyle(): unknown {
+          return fillStyle;
+        },
+        set fillStyle(v: unknown) {
+          fillStyle = v;
+        },
+        get strokeStyle(): unknown {
+          return strokeStyle;
+        },
+        set strokeStyle(v: unknown) {
+          strokeStyle = v;
+        },
+        get lineWidth(): number {
+          return lineWidth;
+        },
+        set lineWidth(v: number) {
+          lineWidth = v;
+        },
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save: noop,
+        restore: noop,
+        setLineDash: noop,
+        rotate: noop,
+        translate(tx: number, _ty: number): void {
+          if (inBodySpace) {
+            localTx += tx;
+          }
+        },
+        scale(sx: number, sy: number): void {
+          if (!inBodySpace && sx > 0 && sy > 0) {
+            inBodySpace = true;
+            localTx = 0;
+          }
+        },
+        beginPath(): void {
+          curXs = [];
+          lastFillOnPath = null;
+        },
+        closePath: noop,
+        moveTo(x: number, y: number): void {
+          lastX = x;
+          lastY = y;
+          curXs.push(localTx + x);
+        },
+        lineTo(x: number, y: number): void {
+          lastX = x;
+          lastY = y;
+          curXs.push(localTx + x);
+        },
+        quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+          const x0 = lastX;
+          for (let step = 1; step <= 10; step += 1) {
+            const t = step / 10;
+            const mt = 1 - t;
+            curXs.push(localTx + mt * mt * x0 + 2 * mt * t * cpx + t * t * x);
+          }
+          lastX = x;
+          lastY = y;
+          void cpy;
+        },
+        bezierCurveTo(
+          cp1x: number,
+          _cp1y: number,
+          cp2x: number,
+          _cp2y: number,
+          x: number,
+          y: number,
+        ): void {
+          const x0 = lastX;
+          for (let step = 1; step <= 10; step += 1) {
+            const t = step / 10;
+            const mt = 1 - t;
+            curXs.push(
+              localTx +
+                mt * mt * mt * x0 +
+                3 * mt * mt * t * cp1x +
+                3 * mt * t * t * cp2x +
+                t * t * t * x,
+            );
+          }
+          lastX = x;
+          lastY = y;
+        },
+        arc(x: number, _y: number, rad: number): void {
+          curXs.push(localTx + x - rad, localTx + x + rad);
+        },
+        ellipse: noop,
+        rect(x: number, _y: number, w: number): void {
+          curXs.push(localTx + x, localTx + x + w);
+        },
+        fill(): void {
+          lastFillOnPath = fillStyle;
+        },
+        stroke(): void {
+          if (!inBodySpace || curXs.length === 0) return;
+          const minX = Math.min(...curXs);
+          const maxX = Math.max(...curXs);
+          if (
+            localTx === 0 &&
+            curXs.length === 8 &&
+            Math.abs(minX + maxX) < 1e-4 &&
+            lastFillOnPath === PALETTE.inkMid &&
+            strokeStyle === CLAN_COLORS.seal
+          ) {
+            scrollCount += 1;
+            const edge = maxX + lineWidth * 0.5;
+            if (edge > scrollOuterEdge) scrollOuterEdge = edge;
+          } else if (
+            Math.abs(localTx) > 1e-4 &&
+            strokeStyle === CLAN_COLORS.seal &&
+            (lastFillOnPath === PALETTE.jadeMid ||
+              (typeof lastFillOnPath === 'object' && lastFillOnPath !== null))
+          ) {
+            tabletCount += 1;
+            for (const bx of curXs) {
+              const inner = Math.abs(bx);
+              if (inner < tabletInnerEdge) tabletInnerEdge = inner;
+            }
+          }
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+
+      drawCreature(ctx, spec, size * 0.5, size * 0.5, size, 0);
+      return { scrollOuterEdge, tabletInnerEdge, scrollCount, tabletCount };
+    };
+
+    const collisions: string[] = [];
+    for (const sp of bodyForm3Seals) {
+      const tuple = resolveEffectiveOuterTuple(sp.id, parsedOverrides);
+      for (const size of [28, 96, 128] as const) {
+        const res = measureSealScrollVsTablets(
+          { speciesId: sp.id, clan: sp.clan, element: sp.element },
+          size,
+        );
+        expect(res.scrollCount, `${sp.id}@${size}px scrollCount`).toBe(2);
+        expect(res.tabletCount, `${sp.id}@${size}px tabletCount`).toBe(2);
+        if (!(res.scrollOuterEdge < res.tabletInnerEdge)) {
+          collisions.push(
+            `${sp.id}(tuple=${tuple})@${size}px scrollOuterEdge=${res.scrollOuterEdge.toFixed(3)} >= tabletInnerEdge=${res.tabletInnerEdge.toFixed(3)}`,
+          );
+        }
+      }
+    }
+    expect(
+      collisions,
+      'All bodyForm === 3 seal species scroll endcaps (incl. half stroke) must stay strictly inside flanking jade tablets',
+    ).toEqual([]);
   });
 });
