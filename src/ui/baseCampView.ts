@@ -869,13 +869,14 @@ function sanitizeStartingRelicOptions(raw: unknown): readonly BaseCampRelicOptio
     const rawProgress = getOwnProp(item, 'progressLabel');
     const cleanedProgress =
       typeof rawProgress === 'string' ? sanitizeControlChars(rawProgress).trim() : '';
+    const unlocked = getOwnProp(item, 'unlocked') === true;
     out.push({
       id,
       name: readOwnSanitizedString(item, 'name'),
       upside: readOwnSanitizedString(item, 'upside'),
       downside: readOwnSanitizedString(item, 'downside'),
-      unlocked: getOwnProp(item, 'unlocked') === true,
-      selected: getOwnProp(item, 'selected') === true,
+      unlocked,
+      selected: unlocked && getOwnProp(item, 'selected') === true,
       conditionLabel: readOwnSanitizedString(item, 'conditionLabel'),
       progressLabel: cleanedProgress.length > 0 ? cleanedProgress : null,
     });
@@ -906,13 +907,14 @@ function sanitizeDifficultyOptions(raw: unknown): readonly BaseCampDifficultyOpt
     const rawProgress = getOwnProp(item, 'progressLabel');
     const cleanedProgress =
       typeof rawProgress === 'string' ? sanitizeControlChars(rawProgress).trim() : '';
+    const unlocked = getOwnProp(item, 'unlocked') === true;
     out.push({
       id,
       name: readOwnSanitizedString(item, 'name'),
       description: readOwnSanitizedString(item, 'description'),
       badgeLabel: cleanedBadge.length > 0 ? cleanedBadge : null,
-      unlocked: getOwnProp(item, 'unlocked') === true,
-      selected: getOwnProp(item, 'selected') === true,
+      unlocked,
+      selected: unlocked && getOwnProp(item, 'selected') === true,
       conditionLabel: readOwnSanitizedString(item, 'conditionLabel'),
       progressLabel: cleanedProgress.length > 0 ? cleanedProgress : null,
     });
@@ -1566,6 +1568,10 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
 
   const rawStartingRelicOptions =
     safeInput !== null ? getOwnProp(safeInput, 'startingRelicOptions') : undefined;
+  const startingRelicOptions =
+    rawStartingRelicOptions !== undefined
+      ? sanitizeStartingRelicOptions(rawStartingRelicOptions)
+      : undefined;
   const rawSelectedStartingRelicId =
     safeInput !== null ? getOwnProp(safeInput, 'selectedStartingRelicId') : undefined;
   const sanitizedSelectedStartingRelicId =
@@ -1573,22 +1579,47 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       ? sanitizeControlChars(rawSelectedStartingRelicId).trim()
       : '';
   const selectedStartingRelicId =
-    sanitizedSelectedStartingRelicId.length > 0 && !isUnsafeKey(sanitizedSelectedStartingRelicId)
+    startingRelicOptions !== undefined &&
+    sanitizedSelectedStartingRelicId.length > 0 &&
+    !isUnsafeKey(sanitizedSelectedStartingRelicId) &&
+    startingRelicOptions.some((o) => o.unlocked && o.id === sanitizedSelectedStartingRelicId)
       ? sanitizedSelectedStartingRelicId
       : null;
 
   const rawDifficultyOptions =
     safeInput !== null ? getOwnProp(safeInput, 'difficultyOptions') : undefined;
+  const difficultyOptions =
+    rawDifficultyOptions !== undefined
+      ? sanitizeDifficultyOptions(rawDifficultyOptions)
+      : undefined;
   const rawSelectedDifficultyId =
     safeInput !== null ? getOwnProp(safeInput, 'selectedDifficultyId') : undefined;
   const sanitizedSelectedDifficultyId =
     typeof rawSelectedDifficultyId === 'string'
       ? sanitizeControlChars(rawSelectedDifficultyId).trim()
       : '';
+  const unlockedDiffIds = new Set<string>();
+  let firstUnlockedDiffId: string | null = null;
+  if (difficultyOptions !== undefined) {
+    for (const opt of difficultyOptions) {
+      if (opt.unlocked) {
+        unlockedDiffIds.add(opt.id);
+        if (firstUnlockedDiffId === null) {
+          firstUnlockedDiffId = opt.id;
+        }
+      }
+    }
+  }
   const selectedDifficultyId =
-    sanitizedSelectedDifficultyId.length > 0 && !isUnsafeKey(sanitizedSelectedDifficultyId)
+    sanitizedSelectedDifficultyId.length > 0 &&
+    !isUnsafeKey(sanitizedSelectedDifficultyId) &&
+    unlockedDiffIds.has(sanitizedSelectedDifficultyId)
       ? sanitizedSelectedDifficultyId
-      : 'standard';
+      : unlockedDiffIds.has('standard')
+        ? 'standard'
+        : firstUnlockedDiffId !== null
+          ? firstUnlockedDiffId
+          : 'standard';
 
   const rawChronicle = safeInput !== null ? getOwnProp(safeInput, 'chronicle') : undefined;
 
@@ -1607,15 +1638,15 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
     lockedCount,
     starters,
     lastRun,
-    ...(rawStartingRelicOptions !== undefined
+    ...(startingRelicOptions !== undefined
       ? {
-          startingRelicOptions: sanitizeStartingRelicOptions(rawStartingRelicOptions),
+          startingRelicOptions,
           selectedStartingRelicId,
         }
       : {}),
-    ...(rawDifficultyOptions !== undefined
+    ...(difficultyOptions !== undefined
       ? {
-          difficultyOptions: sanitizeDifficultyOptions(rawDifficultyOptions),
+          difficultyOptions,
           selectedDifficultyId,
         }
       : {}),
