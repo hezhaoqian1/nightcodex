@@ -1865,11 +1865,75 @@ export function resolveBossBattleTacticalHint(
     );
     const manualTargetOnBoss =
       hasManualTargetSelection && bindingView !== null && bindingView.targetInstanceId === boss.uid;
+    const unitMeetsTargetStackCost = (target: CreatureInstance, def: SkillDef): boolean => {
+      const cost = def.cost != null && typeof def.cost === 'object' ? def.cost : undefined;
+      if (
+        cost !== undefined &&
+        cost.type === 'stacks' &&
+        cost.from === 'target' &&
+        typeof cost.statusId === 'string' &&
+        cost.statusId.trim().length > 0
+      ) {
+        if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) {
+          return false;
+        }
+        const required = Math.floor(cost.amount);
+        if (required > 0 && getUnitStatusStacks(target, cost.statusId.trim()) < required) {
+          return false;
+        }
+      }
+      return true;
+    };
+    const isSlotCastableForBoss = (
+      slot: SkillSlotView | null | undefined,
+      def: SkillDef | undefined,
+    ): boolean => {
+      if (slot == null) return false;
+      if (slot.castable !== false) {
+        return def === undefined || unitMeetsTargetStackCost(boss, def);
+      }
+      if (
+        def === undefined ||
+        def.trigger !== 'active' ||
+        def.cost == null ||
+        def.cost.type !== 'stacks' ||
+        def.cost.from !== 'target' ||
+        typeof slot.blockedReason !== 'string' ||
+        !slot.blockedReason.startsWith('需目标「') ||
+        (typeof slot.cooldownRemaining === 'number' && slot.cooldownRemaining > 0)
+      ) {
+        return false;
+      }
+      const cdKey = `${activeMember.uid}:${def.id}`;
+      const cooldowns = state.battle?.skillCooldowns;
+      const rawCd =
+        cooldowns !== undefined &&
+        cooldowns !== null &&
+        Object.prototype.hasOwnProperty.call(cooldowns, cdKey)
+          ? cooldowns[cdKey]
+          : 0;
+      if (
+        rawCd !== undefined &&
+        rawCd !== null &&
+        (typeof rawCd !== 'number' || !Number.isFinite(rawCd) || rawCd > 0)
+      ) {
+        return false;
+      }
+      const previewedOtherTarget =
+        targetingOtherFoe ||
+        (def.target !== 'enemy_all' &&
+          def.rowTarget === 'back' &&
+          boss.row === 'front' &&
+          hasLivingBackFoe &&
+          !manualTargetOnBoss);
+      return previewedOtherTarget && unitMeetsTargetStackCost(boss, def);
+    };
     const skillCanPressBoss = (
       def: SkillDef,
       caster: CreatureInstance,
       requireShieldDamage: boolean,
       requireDirectHit: boolean,
+      allowManualBackRowLock = false,
     ): boolean => {
       if (
         def.trigger !== 'active' ||
@@ -1885,8 +1949,12 @@ export function resolveBossBattleTacticalHint(
         def.rowTarget === 'back' &&
         boss.row === 'front' &&
         hasLivingBackFoe &&
-        !manualTargetOnBoss
+        !manualTargetOnBoss &&
+        !allowManualBackRowLock
       ) {
+        return false;
+      }
+      if (!unitMeetsTargetStackCost(boss, def)) {
         return false;
       }
       if (Array.isArray(def.effects) && def.effects.length > 0) {
@@ -2008,11 +2076,13 @@ export function resolveBossBattleTacticalHint(
       const isCounterSlot = (
         slot: (typeof activeSlots)[number],
         allowElementFallback: boolean,
+        allowManualBackRowLock = false,
       ): boolean => {
-        if (slot == null || slot.castable === false) return false;
+        if (slot == null) return false;
         const def = skillById?.get(slot.id);
+        if (!isSlotCastableForBoss(slot, def)) return false;
         if (def !== undefined) {
-          if (!skillCanPressBoss(def, activeMember, false, true)) {
+          if (!skillCanPressBoss(def, activeMember, false, true, allowManualBackRowLock)) {
             return false;
           }
           return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
@@ -2043,11 +2113,28 @@ export function resolveBossBattleTacticalHint(
         );
       };
       const counterSlot =
-        activeSlots.find((slot) => isCounterSlot(slot, false)) ??
-        activeSlots.find((slot) => isCounterSlot(slot, true));
+        (targetingOtherFoe
+          ? activeSlots.find(
+              (slot) =>
+                slot != null &&
+                skillById?.get(slot.id)?.target === 'enemy_all' &&
+                isCounterSlot(slot, false, false),
+            )
+          : undefined) ??
+        activeSlots.find((slot) => isCounterSlot(slot, false, false)) ??
+        activeSlots.find((slot) => isCounterSlot(slot, true, false)) ??
+        (bindingView !== null
+          ? activeSlots.find((slot) => isCounterSlot(slot, false, true))
+          : undefined);
       if (counterSlot !== undefined) {
         const def = skillById?.get(counterSlot.id);
         const isAoe = def?.target === 'enemy_all';
+        const needsManualBossLock =
+          !isAoe &&
+          def?.rowTarget === 'back' &&
+          boss.row === 'front' &&
+          hasLivingBackFoe &&
+          !manualTargetOnBoss;
         const shieldClause = bossShield > 0 && !bossCharge.pierceShield ? `（余盾 ${bossShield}）` : '';
         const chargeHeadline = bossCharge.pierceShield ? `${chargeModeTag}${pierceWarn}` : `${chargeModeTag}${shieldClause}`;
         const actionPhrase = `以${counterElemLabel}行克制技「${counterSlot.name}」优先打断触发反噬与虚弱`;
@@ -2056,6 +2143,14 @@ export function resolveBossBattleTacticalHint(
             mode: 'battle_attack',
             stepTag: '蓄力打断',
             text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 切回镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+            highlightAction: null,
+          };
+        }
+        if (needsManualBossLock) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力${chargeHeadline}！先点击镇守或连按 [Tab] 切回镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
             highlightAction: null,
           };
         }
@@ -2115,11 +2210,13 @@ export function resolveBossBattleTacticalHint(
       const isCounterShieldSlot = (
         slot: (typeof activeSlots)[number],
         allowElementFallback: boolean,
+        allowManualBackRowLock = false,
       ): boolean => {
-        if (slot == null || slot.castable === false) return false;
+        if (slot == null) return false;
         const def = skillById?.get(slot.id);
+        if (!isSlotCastableForBoss(slot, def)) return false;
         if (def !== undefined) {
-          if (!skillCanPressBoss(def, activeMember, true, false)) {
+          if (!skillCanPressBoss(def, activeMember, true, false, allowManualBackRowLock)) {
             return false;
           }
           return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
@@ -2150,11 +2247,28 @@ export function resolveBossBattleTacticalHint(
         );
       };
       const counterShieldSlot =
-        activeSlots.find((slot) => isCounterShieldSlot(slot, false)) ??
-        activeSlots.find((slot) => isCounterShieldSlot(slot, true));
+        (targetingOtherFoe
+          ? activeSlots.find(
+              (slot) =>
+                slot != null &&
+                skillById?.get(slot.id)?.target === 'enemy_all' &&
+                isCounterShieldSlot(slot, false, false),
+            )
+          : undefined) ??
+        activeSlots.find((slot) => isCounterShieldSlot(slot, false, false)) ??
+        activeSlots.find((slot) => isCounterShieldSlot(slot, true, false)) ??
+        (bindingView !== null
+          ? activeSlots.find((slot) => isCounterShieldSlot(slot, false, true))
+          : undefined);
       if (counterShieldSlot !== undefined) {
         const def = skillById?.get(counterShieldSlot.id);
         const isAoe = def?.target === 'enemy_all';
+        const needsManualBossLock =
+          !isAoe &&
+          def?.rowTarget === 'back' &&
+          boss.row === 'front' &&
+          hasLivingBackFoe &&
+          !manualTargetOnBoss;
         const shieldClause = bossShield > 0 && !bossCharge.pierceShield ? `（余盾 ${bossShield}）` : '';
         const chargeHeadline = bossCharge.pierceShield ? `${chargeModeTag}${pierceWarn}` : `${chargeModeTag}${shieldClause}`;
         const actionPhrase = `施放克制技「${counterShieldSlot.name}」优先压盾破壁`;
@@ -2163,6 +2277,14 @@ export function resolveBossBattleTacticalHint(
             mode: 'battle_attack',
             stepTag: '蓄力打断',
             text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 切回镇守，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
+            highlightAction: null,
+          };
+        }
+        if (needsManualBossLock) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力${chargeHeadline}！先点击镇守或连按 [Tab] 切回镇守，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
             highlightAction: null,
           };
         }
@@ -2182,81 +2304,138 @@ export function resolveBossBattleTacticalHint(
         : [];
       const inspectControlSkill = (
         def: SkillDef,
-      ): { readonly interrupts: boolean; readonly hitsAllEnemies: boolean } => {
-        if (def.trigger !== 'active') return { interrupts: false, hitsAllEnemies: false };
-        const backLocked =
+      ): {
+        readonly interrupts: boolean;
+        readonly hitsAllEnemies: boolean;
+        readonly needsManualBossLock: boolean;
+      } => {
+        if (def.trigger !== 'active' || !unitMeetsTargetStackCost(boss, def)) {
+          return { interrupts: false, hitsAllEnemies: false, needsManualBossLock: false };
+        }
+        const backAutoSnipesAway =
           def.target !== 'enemy_all' &&
           def.rowTarget === 'back' &&
           boss.row === 'front' &&
           hasLivingBackFoe &&
           !manualTargetOnBoss;
+        const canManuallyLockBack = backAutoSnipesAway && bindingView !== null;
         if (def.effects !== undefined && def.effects.length > 0) {
-          let hasLock = false;
+          let hasLockDirect = false;
+          let hasLockViaTab = false;
           let lockAoe = def.target === 'enemy_all';
-          let weakGain = 0;
+          let weakGainDirect = 0;
+          let weakGainViaTab = 0;
           let weakAoe = def.target === 'enemy_all';
           for (const ef of def.effects) {
             if (ef.kind === 'apply_status' && ef.stacks > 0) {
               const targetsEnemyAll = ef.target === 'enemy_all';
               const targetsEnemySingle =
-                ef.target !== 'self' && ef.target !== 'ally_all' && !targetsEnemyAll && !backLocked;
+                ef.target !== 'self' && ef.target !== 'ally_all' && !targetsEnemyAll;
               if (!targetsEnemyAll && !targetsEnemySingle) continue;
-              if (ef.statusId === 'charge_lock') {
-                hasLock = true;
-                if (targetsEnemyAll) lockAoe = true;
-              } else if (ef.statusId === 'weakness') {
-                weakGain += ef.stacks;
-                if (targetsEnemyAll) weakAoe = true;
+              if (targetsEnemyAll || !backAutoSnipesAway) {
+                if (ef.statusId === 'charge_lock') {
+                  hasLockDirect = true;
+                  if (targetsEnemyAll) lockAoe = true;
+                } else if (ef.statusId === 'weakness') {
+                  weakGainDirect += ef.stacks;
+                  if (targetsEnemyAll) weakAoe = true;
+                }
+              } else if (canManuallyLockBack) {
+                if (ef.statusId === 'charge_lock') {
+                  hasLockViaTab = true;
+                } else if (ef.statusId === 'weakness') {
+                  weakGainViaTab += ef.stacks;
+                }
               }
-            } else if (
-              ef.kind === 'detonate_status' &&
-              ef.bonusEffect === 'weakness' &&
-              !backLocked
-            ) {
-              const stackSource = ef.from === 'self' ? activeMember : boss;
-              const avail = getUnitStatusStacks(stackSource, ef.statusId);
-              if (avail > 0) {
-                // Mirror effects.ts:868,939: detonate bonus weakness adds clampInt(stacks, 1, 3).
-                const gain = Math.max(1, Math.min(3, avail));
-                weakGain += gain;
-                if (def.target === 'enemy_all') weakAoe = true;
+            } else if (ef.kind === 'detonate_status' && ef.bonusEffect === 'weakness') {
+              if (!backAutoSnipesAway || canManuallyLockBack) {
+                const stackSource = ef.from === 'self' ? activeMember : boss;
+                const avail = getUnitStatusStacks(stackSource, ef.statusId);
+                if (avail > 0) {
+                  // Mirror effects.ts:868,939: detonate bonus weakness adds clampInt(stacks, 1, 3).
+                  const gain = Math.max(1, Math.min(3, avail));
+                  if (!backAutoSnipesAway) {
+                    weakGainDirect += gain;
+                    if (def.target === 'enemy_all') weakAoe = true;
+                  } else {
+                    weakGainViaTab += gain;
+                  }
+                }
               }
             }
           }
-          if (wantsChargeLock && hasLock) {
-            return { interrupts: true, hitsAllEnemies: lockAoe };
+          if (wantsChargeLock && hasLockDirect) {
+            return { interrupts: true, hitsAllEnemies: lockAoe, needsManualBossLock: false };
           }
-          if (wantsMinWeakness && weakGain > 0 && bossWeakness + weakGain >= requiredWeakness) {
-            return { interrupts: true, hitsAllEnemies: weakAoe };
+          if (wantsMinWeakness && weakGainDirect > 0 && bossWeakness + weakGainDirect >= requiredWeakness) {
+            return { interrupts: true, hitsAllEnemies: weakAoe, needsManualBossLock: false };
           }
-          return { interrupts: false, hitsAllEnemies: false };
+          if (wantsChargeLock && hasLockViaTab) {
+            return { interrupts: true, hitsAllEnemies: false, needsManualBossLock: true };
+          }
+          if (
+            wantsMinWeakness &&
+            weakGainDirect + weakGainViaTab > 0 &&
+            bossWeakness + weakGainDirect + weakGainViaTab >= requiredWeakness
+          ) {
+            return { interrupts: true, hitsAllEnemies: false, needsManualBossLock: true };
+          }
+          return { interrupts: false, hitsAllEnemies: false, needsManualBossLock: false };
         }
-        if (backLocked) return { interrupts: false, hitsAllEnemies: false };
+        if (backAutoSnipesAway && !canManuallyLockBack) {
+          return { interrupts: false, hitsAllEnemies: false, needsManualBossLock: false };
+        }
         const legacyWeak =
           def.effect === 'apply_weakness'
             ? Math.max(1, def.weaknessStacks ?? 1)
             : (def.weaknessStacks ?? 0);
         if (wantsMinWeakness && legacyWeak > 0 && bossWeakness + legacyWeak >= requiredWeakness) {
-          return { interrupts: true, hitsAllEnemies: def.target === 'enemy_all' };
+          return {
+            interrupts: true,
+            hitsAllEnemies: def.target === 'enemy_all',
+            needsManualBossLock: backAutoSnipesAway,
+          };
         }
-        return { interrupts: false, hitsAllEnemies: false };
+        return { interrupts: false, hitsAllEnemies: false, needsManualBossLock: false };
       };
-      let matchedControl: {
+      let directControl: {
         readonly slot: (typeof activeSlots)[number];
         readonly hitsAllEnemies: boolean;
       } | null = null;
+      let tabControl: {
+        readonly slot: (typeof activeSlots)[number];
+        readonly hitsAllEnemies: boolean;
+        readonly needsManualBossLock: boolean;
+      } | null = null;
       for (const slot of activeSlots) {
-        if (slot == null || slot.castable === false) continue;
+        if (slot == null) continue;
         const def = skillById?.get(slot.id);
-        if (def === undefined) continue;
+        if (def === undefined || !isSlotCastableForBoss(slot, def)) continue;
         const check = inspectControlSkill(def);
-        if (check.interrupts) {
-          matchedControl = { slot, hitsAllEnemies: check.hitsAllEnemies };
+        if (!check.interrupts) continue;
+        const requiresTab = check.needsManualBossLock || (targetingOtherFoe && !check.hitsAllEnemies);
+        if (!requiresTab) {
+          directControl = { slot, hitsAllEnemies: check.hitsAllEnemies };
           break;
         }
+        if (tabControl === null) {
+          tabControl = {
+            slot,
+            hitsAllEnemies: check.hitsAllEnemies,
+            needsManualBossLock: check.needsManualBossLock,
+          };
+        }
       }
+      const matchedControl =
+        directControl !== null
+          ? { ...directControl, needsManualBossLock: false }
+          : tabControl;
       if (matchedControl !== null) {
-        const { slot: controlSlot, hitsAllEnemies: isAoe } = matchedControl;
+        const {
+          slot: controlSlot,
+          hitsAllEnemies: isAoe,
+          needsManualBossLock,
+        } = matchedControl;
         const controlHint: OnboardingHintView =
           targetingOtherFoe && !isAoe
             ? {
@@ -2265,12 +2444,19 @@ export function resolveBossBattleTacticalHint(
                 text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！先按 [Tab] 切回镇守，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
                 highlightAction: null,
               }
-            : {
-                mode: 'battle_attack',
-                stepTag: '蓄力打断',
-                text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
-                highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
-              };
+            : needsManualBossLock && !isAoe
+              ? {
+                  mode: 'battle_attack',
+                  stepTag: '蓄力打断',
+                  text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！先点击镇守或连按 [Tab] 切回镇守，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+                  highlightAction: null,
+                }
+              : {
+                  mode: 'battle_attack',
+                  stepTag: '蓄力打断',
+                  text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+                  highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
+                };
         if (!wantsClearAdds || !targetingAdd || livingAddsCount !== 1) {
           return controlHint;
         }
@@ -2282,20 +2468,10 @@ export function resolveBossBattleTacticalHint(
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
         : [];
+      const manualTargetOnAdd = hasManualTargetSelection && targetingAdd;
       const skillCanHitAdd = (
-        slot: (typeof activeSlots)[number],
         def: SkillDef | undefined,
       ): boolean => {
-        const rowTarget = def?.rowTarget ?? slot.rowTarget;
-        const isAoe = def?.target === 'enemy_all';
-        if (
-          !isAoe &&
-          rowTarget === 'front' &&
-          livingAdd.row === 'back' &&
-          boss.row === 'front'
-        ) {
-          return false;
-        }
         if (def === undefined) {
           return true;
         }
@@ -2306,6 +2482,9 @@ export function resolveBossBattleTacticalHint(
           def.effect === 'heal' ||
           def.effect === 'shield'
         ) {
+          return false;
+        }
+        if (def.target !== 'enemy_all' && !unitMeetsTargetStackCost(livingAdd, def)) {
           return false;
         }
         if (def.effects !== undefined && def.effects.length > 0) {
@@ -2326,30 +2505,54 @@ export function resolveBossBattleTacticalHint(
         return def.effect === 'damage' && def.power > 0;
       };
       let directAddSlot: (typeof activeSlots)[number] | undefined;
-      let singleAddSlot: (typeof activeSlots)[number] | undefined;
+      let readySingleAddSlot: (typeof activeSlots)[number] | undefined;
+      let tabSingleAddSlot: (typeof activeSlots)[number] | undefined;
       for (const slot of activeSlots) {
         if (slot == null || slot.castable === false) continue;
         const def = skillById?.get(slot.id);
-        if (!skillCanHitAdd(slot, def)) continue;
+        if (!skillCanHitAdd(def)) continue;
+        const isAoe = def?.target === 'enemy_all';
         const rowTarget = def?.rowTarget ?? slot.rowTarget;
         const autoHitsAdd =
-          def?.target === 'enemy_all' ||
+          isAoe ||
           (!hasManualTargetSelection && rowTarget === 'back' && livingAdd.row === 'back');
+        const frontNeedsManualAddLock =
+          !isAoe &&
+          rowTarget === 'front' &&
+          livingAdd.row === 'back' &&
+          boss.row === 'front' &&
+          !manualTargetOnAdd;
+        // Skip 70%-penalized front-row single-target chipping when 2+ back adds live and
+        // an alternative interrupt route exists (so bench interrupts / OR fallbacks win).
+        if (frontNeedsManualAddLock && livingAddsCount >= 2 && hasAltInterrupt) {
+          continue;
+        }
+        const slotNeedsTab = !autoHitsAdd && (!targetingAdd || frontNeedsManualAddLock);
         if (autoHitsAdd) {
           if (directAddSlot === undefined) directAddSlot = slot;
-        } else if (singleAddSlot === undefined) {
-          singleAddSlot = slot;
+        } else if (!slotNeedsTab) {
+          if (readySingleAddSlot === undefined) readySingleAddSlot = slot;
+        } else if (tabSingleAddSlot === undefined) {
+          tabSingleAddSlot = slot;
         }
       }
       const chosenSlot = targetingAdd
-        ? (singleAddSlot ?? directAddSlot)
-        : (directAddSlot ?? singleAddSlot);
+        ? (readySingleAddSlot ?? directAddSlot ?? tabSingleAddSlot)
+        : (directAddSlot ?? readySingleAddSlot ?? tabSingleAddSlot);
       if (chosenSlot !== undefined) {
         const chosenDef = skillById?.get(chosenSlot.id);
+        const chosenIsAoe = chosenDef?.target === 'enemy_all';
         const chosenRowTarget = chosenDef?.rowTarget ?? chosenSlot.rowTarget;
         const autoHitsAdd =
-          chosenDef?.target === 'enemy_all' ||
+          chosenIsAoe ||
           (!hasManualTargetSelection && chosenRowTarget === 'back' && livingAdd.row === 'back');
+        const chosenFrontNeedsManualAddLock =
+          !chosenIsAoe &&
+          chosenRowTarget === 'front' &&
+          livingAdd.row === 'back' &&
+          boss.row === 'front' &&
+          !manualTargetOnAdd;
+        const chosenNeedsTab = !autoHitsAdd && (!targetingAdd || chosenFrontNeedsManualAddLock);
         const multiAddPrefix =
           livingAddsCount >= 2
             ? hasAltInterrupt
@@ -2358,17 +2561,17 @@ export function resolveBossBattleTacticalHint(
             : '';
         const clearActionClause =
           livingAddsCount >= 2
-            ? chosenDef?.target === 'enemy_all'
+            ? chosenIsAoe
               ? hasAltInterrupt
                 ? '群攻压低护卫以清场打断！'
                 : `群攻压低剩余 ${livingAddsCount} 名护卫以触发清场打断！`
-              : hasAltInterrupt
-                ? !targetingAdd && !autoHitsAdd
-                  ? '先行击破！'
-                  : `先行击破护卫「${addName}」！`
-                : `先行击破护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
+              : chosenNeedsTab
+                ? '先行击破！'
+                : hasAltInterrupt
+                  ? `先行击破护卫「${addName}」！`
+                  : `先行击破护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
             : `清除护卫「${addName}」打断蓄力！`;
-        if (!targetingAdd && !autoHitsAdd) {
+        if (chosenNeedsTab) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
@@ -2391,14 +2594,18 @@ export function resolveBossBattleTacticalHint(
 
     if (bossCharge.remainingTurns >= 2) {
       if (wantsCounterElement) {
-        const benchCounterIdx = members.findIndex((member, idx) => {
+        let directBenchCounter: { readonly idx: number; readonly skillName: string } | null = null;
+        let tabBenchCounter: { readonly idx: number; readonly skillName: string } | null = null;
+        for (let idx = 0; idx < members.length; idx += 1) {
+          const member = members[idx];
           if (idx === activePartyIndex || member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
-            return false;
+            continue;
           }
           const unitView = findPartyUnitView(snapshot, member, idx);
-          if (isPartyUnitSwitchLethal(snapshot, member, unitView)) return false;
+          if (isPartyUnitSwitchLethal(snapshot, member, unitView)) continue;
           const skillIds = getEffectiveSkillIds(member);
           let activeCount = 0;
+          let memberTabSkillName: string | null = null;
           for (const sid of skillIds) {
             const def = skillById?.get(sid);
             if (def !== undefined && def.trigger !== 'active') {
@@ -2409,27 +2616,50 @@ export function resolveBossBattleTacticalHint(
             }
             activeCount += 1;
             if (
-              def !== undefined &&
-              skillCanPressBoss(def, member, false, true) &&
-              isBenchSkillReadyNextTurn(def, member) &&
-              getWuXingAdvantageTarget(def.element ?? member.element) === boss.element
+              def === undefined ||
+              !isBenchSkillReadyNextTurn(def, member) ||
+              getWuXingAdvantageTarget(def.element ?? member.element) !== boss.element
             ) {
-              return true;
+              continue;
+            }
+            if (skillCanPressBoss(def, member, false, true, false)) {
+              directBenchCounter = { idx, skillName: def.name };
+              break;
+            }
+            if (
+              bindingView !== null &&
+              memberTabSkillName === null &&
+              skillCanPressBoss(def, member, false, true, true)
+            ) {
+              memberTabSkillName = def.name;
             }
           }
-          return false;
-        });
-        if (benchCounterIdx >= 0) {
+          if (directBenchCounter !== null) {
+            break;
+          }
+          if (tabBenchCounter === null && memberTabSkillName !== null) {
+            tabBenchCounter = { idx, skillName: memberTabSkillName };
+          }
+        }
+        const chosenBenchCounter = directBenchCounter ?? tabBenchCounter;
+        if (chosenBenchCounter !== null) {
+          const benchCounterIdx = chosenBenchCounter.idx;
           const benchCounter = members[benchCounterIdx]!;
           const benchName = resolveUnitDisplayName(
             benchCounter,
             findPartyUnitView(snapshot, benchCounter, benchCounterIdx),
             content,
           );
+          const needsTabOnSwitch = directBenchCounter === null;
+          const benchBossLockClause = targetingOtherFoe
+            ? '后按 [Tab] 切回镇守'
+            : '后点击镇守或连按 [Tab] 切回镇守';
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以${counterElemLabel}行克制技打断触发反噬与虚弱！`,
+            text: needsTabOnSwitch
+              ? `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」${benchBossLockClause}，下回合施放「${chosenBenchCounter.skillName}」以${counterElemLabel}行克制打断！`
+              : `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以${counterElemLabel}行克制技打断触发反噬与虚弱！`,
             highlightAction: null,
           };
         }
@@ -2449,13 +2679,19 @@ export function resolveBossBattleTacticalHint(
         }
       }
       if (wantsChargeLock || wantsMinWeakness) {
-        let benchControlMatch: {
+        let directBenchControl: {
           readonly slotNumber: number;
           readonly name: string;
           readonly skillName: string;
           readonly kindLabel: string;
         } | null = null;
-        for (let idx = 0; idx < members.length && benchControlMatch === null; idx += 1) {
+        let tabBenchControl: {
+          readonly slotNumber: number;
+          readonly name: string;
+          readonly skillName: string;
+          readonly kindLabel: string;
+        } | null = null;
+        for (let idx = 0; idx < members.length && directBenchControl === null; idx += 1) {
           const member = members[idx];
           if (idx === activePartyIndex || member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
             continue;
@@ -2477,44 +2713,54 @@ export function resolveBossBattleTacticalHint(
             if (!isBenchSkillReadyNextTurn(def, member)) {
               continue;
             }
-            const backLocked =
+            const backAutoSnipesAway =
               def.target !== 'enemy_all' &&
               def.rowTarget === 'back' &&
               boss.row === 'front' &&
               hasLivingBackFoe &&
               !manualTargetOnBoss;
-            let hasLock = false;
-            let weakGain = 0;
+            const canManuallyLockBack = backAutoSnipesAway && bindingView !== null;
+            let hasLockDirect = false;
+            let hasLockViaTab = false;
+            let weakGainDirect = 0;
+            let weakGainViaTab = 0;
             if (def.effects !== undefined && def.effects.length > 0) {
               for (const ef of def.effects) {
                 if (ef.kind === 'apply_status' && ef.stacks > 0) {
                   const targetsEnemyAll = ef.target === 'enemy_all';
                   const targetsEnemySingle =
-                    ef.target !== 'self' && ef.target !== 'ally_all' && !targetsEnemyAll && !backLocked;
+                    ef.target !== 'self' && ef.target !== 'ally_all' && !targetsEnemyAll;
                   if (!targetsEnemyAll && !targetsEnemySingle) continue;
-                  if (ef.statusId === 'charge_lock') hasLock = true;
-                  else if (ef.statusId === 'weakness') weakGain += ef.stacks;
-                } else if (
-                  ef.kind === 'detonate_status' &&
-                  ef.bonusEffect === 'weakness' &&
-                  !backLocked
-                ) {
-                  const stackSource = ef.from === 'self' ? member : boss;
-                  const rawAvail = getUnitStatusStacks(stackSource, ef.statusId);
-                  const avail = ef.statusId === 'corrode' ? Math.max(0, rawAvail - 1) : rawAvail;
-                  if (avail > 0) {
-                    weakGain += Math.max(1, Math.min(3, avail));
+                  if (targetsEnemyAll || !backAutoSnipesAway) {
+                    if (ef.statusId === 'charge_lock') hasLockDirect = true;
+                    else if (ef.statusId === 'weakness') weakGainDirect += ef.stacks;
+                  } else if (canManuallyLockBack) {
+                    if (ef.statusId === 'charge_lock') hasLockViaTab = true;
+                    else if (ef.statusId === 'weakness') weakGainViaTab += ef.stacks;
+                  }
+                } else if (ef.kind === 'detonate_status' && ef.bonusEffect === 'weakness') {
+                  if (!backAutoSnipesAway || canManuallyLockBack) {
+                    const stackSource = ef.from === 'self' ? member : boss;
+                    const rawAvail = getUnitStatusStacks(stackSource, ef.statusId);
+                    const avail = ef.statusId === 'corrode' ? Math.max(0, rawAvail - 1) : rawAvail;
+                    if (avail > 0) {
+                      const gain = Math.max(1, Math.min(3, avail));
+                      if (!backAutoSnipesAway) weakGainDirect += gain;
+                      else weakGainViaTab += gain;
+                    }
                   }
                 }
               }
-            } else if (!backLocked) {
-              weakGain =
+            } else if (!backAutoSnipesAway || canManuallyLockBack) {
+              const legacyWeak =
                 def.effect === 'apply_weakness'
                   ? Math.max(1, def.weaknessStacks ?? 1)
                   : (def.weaknessStacks ?? 0);
+              if (!backAutoSnipesAway) weakGainDirect = legacyWeak;
+              else weakGainViaTab = legacyWeak;
             }
-            if (wantsChargeLock && hasLock) {
-              benchControlMatch = {
+            if (wantsChargeLock && hasLockDirect) {
+              directBenchControl = {
                 slotNumber: idx + 1,
                 name: resolveUnitDisplayName(member, memberView, content),
                 skillName: def.name,
@@ -2522,8 +2768,8 @@ export function resolveBossBattleTacticalHint(
               };
               break;
             }
-            if (wantsMinWeakness && weakGain > 0 && bossWeakness + weakGain >= requiredWeakness) {
-              benchControlMatch = {
+            if (wantsMinWeakness && weakGainDirect > 0 && bossWeakness + weakGainDirect >= requiredWeakness) {
+              directBenchControl = {
                 slotNumber: idx + 1,
                 name: resolveUnitDisplayName(member, memberView, content),
                 skillName: def.name,
@@ -2531,13 +2777,41 @@ export function resolveBossBattleTacticalHint(
               };
               break;
             }
+            if (tabBenchControl === null) {
+              if (wantsChargeLock && hasLockViaTab) {
+                tabBenchControl = {
+                  slotNumber: idx + 1,
+                  name: resolveUnitDisplayName(member, memberView, content),
+                  skillName: def.name,
+                  kindLabel: '施加封能',
+                };
+              } else if (
+                wantsMinWeakness &&
+                weakGainDirect + weakGainViaTab > 0 &&
+                bossWeakness + weakGainDirect + weakGainViaTab >= requiredWeakness
+              ) {
+                tabBenchControl = {
+                  slotNumber: idx + 1,
+                  name: resolveUnitDisplayName(member, memberView, content),
+                  skillName: def.name,
+                  kindLabel: bossWeakness >= requiredWeakness ? '再施虚弱' : '叠满虚弱',
+                };
+              }
+            }
           }
         }
+        const benchControlMatch = directBenchControl ?? tabBenchControl;
         if (benchControlMatch !== null) {
+          const needsTabOnSwitch = directBenchControl === null;
+          const benchBossLockClause = targetingOtherFoe
+            ? '后按 [Tab] 切回镇守'
+            : '后点击镇守或连按 [Tab] 切回镇守';
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchControlMatch.slotNumber}] 切出「${benchControlMatch.name}」下回合施放「${benchControlMatch.skillName}」${benchControlMatch.kindLabel}打断触发反噬与虚弱！`,
+            text: needsTabOnSwitch
+              ? `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchControlMatch.slotNumber}] 切出「${benchControlMatch.name}」${benchBossLockClause}，下回合施放「${benchControlMatch.skillName}」${benchControlMatch.kindLabel}打断！`
+              : `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！可按 [${benchControlMatch.slotNumber}] 切出「${benchControlMatch.name}」下回合施放「${benchControlMatch.skillName}」${benchControlMatch.kindLabel}打断触发反噬与虚弱！`,
             highlightAction: null,
           };
         }

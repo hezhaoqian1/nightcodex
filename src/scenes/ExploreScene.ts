@@ -17859,8 +17859,9 @@ export class ExploreScene extends Phaser.Scene {
         ) {
           this.bossStageDirector.clearStalePriorTurnBanners();
           this.vfx.clearPendingExternalFlashes?.();
-        } else if (normalizeBossStage(vm.battle?.bossStage)?.charge != null) {
-          this.bossStageDirector?.clearStaleInterruptBanner?.();
+        } else {
+          this.bossStageDirector?.clearStalePriorTurnBanners?.();
+          this.vfx?.clearPendingExternalFlashes?.();
         }
         const firstPhaseChangedEv =
           firstPhaseChangedIdx >= 0 ? lastEvents[firstPhaseChangedIdx] : undefined;
@@ -18436,7 +18437,7 @@ export class ExploreScene extends Phaser.Scene {
               break;
           }
         }
-      } else if (normalizeBossStage(vm.battle?.bossStage)?.charge != null) {
+      } else if (state.phase === 'battle' && normalizeBossStage(vm.battle?.bossStage) !== null) {
         const isNonAdvancingStep =
           lastEvents.length === 0 ||
           lastEvents.every(
@@ -18450,7 +18451,8 @@ export class ExploreScene extends Phaser.Scene {
             clearedPendingBossCeremoniesInStep = true;
           }
           this.bossStageDirector?.beginStep?.();
-          this.bossStageDirector?.clearStaleInterruptBanner?.();
+          this.bossStageDirector?.clearStalePriorTurnBanners?.();
+          this.vfx?.clearPendingExternalFlashes?.();
         }
       }
 
