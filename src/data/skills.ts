@@ -401,7 +401,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 1, target: 'self' } },
     ],
     tags: ['passive', 'on_hit', 'ember', 'wood'],
-    description: '【受击直伤扣血触发·每回合限 1 次·余响/腐蚀/自损不触发】每当受直伤扣血，暗燃回涨 1 层「薪火」，受击越频次轮引燃或炼盾越强。',
+    description: '【受击扣血触发·每回合限 1 次·护盾全挡/余响/腐蚀/自损不触发】受技或引爆扣血时，暗燃回涨 1 层「薪火」，受击越频次轮引燃或炼盾越强。',
   },
   {
     id: 'ember_furnace',
@@ -1038,7 +1038,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['universal', 'passive', 'on_hit', 'shield', 'weakness', 'bond_setup', 'earth'],
-    description: '【受击直伤扣血触发·每回合限 1 次·余响/腐蚀不触发】护盾全挡不触发；受攻扣血时自动自凝 7 点护盾并令来袭者陷入 1 层「虚弱」。',
+    description: '【受击扣血触发·每回合限 1 次·护盾全挡/余响/腐蚀不触发】受攻或引爆扣血时，自动自凝 7 点护盾并令来袭者陷入 1 层「虚弱」。',
   },
   {
     id: 'uni_root_crack',
@@ -1100,7 +1100,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'heal', power: 6 },
     ],
     tags: ['universal', 'passive', 'on_hit', 'echo', 'calm', 'heal', 'bond_setup', 'water'],
-    description: '【受击直伤扣血触发·每回合限 1 次·余响/腐蚀不触发】护盾全挡不触发；潮声反荡令来袭者附 1 层「回声」并降 8 点敌意，同时自愈 6 点气血。',
+    description: '【受击扣血触发·每回合限 1 次·护盾全挡/余响/腐蚀不触发】受攻或引爆扣血时，潮声反荡令来袭者附 1 层「回声」并降 8 点敌意，同时自愈 6 点气血。',
   },
   {
     id: 'uni_lantern_mend',
@@ -1185,7 +1185,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['passive', 'on_hit', 'corrode', 'vulnerable', 'earth'],
-    description: '受击直伤扣血触发（每回合限 1 次，护盾全挡/余响/腐蚀不触发）：生灰反扑来袭者，施 1 层「腐蚀」与 2 层「易伤」（回合末各 -1，次轮留 +12% 承伤）。',
+    description: '受击扣血触发（每回合限 1 次，护盾全挡/余响/腐蚀不触发）：生灰反扑来袭者，施 1 层「腐蚀」与 2 层「易伤」（回合末各 -1，次轮留 +12% 承伤）。',
   },
   {
     id: 'corrode_amalgam',
@@ -1302,7 +1302,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'gain_charge', chargeGain: 1 },
     ],
     tags: ['passive', 'on_hit', 'seal', 'water'],
-    description: '受击直伤扣血触发（护盾全挡/余响/腐蚀不触发，每回合限 1 次）：水鉴反照向来袭者落刻 2 层「印记」，并使自身 +1 充能（受「封能」阻断）。',
+    description: '受击扣血触发（护盾全挡/余响/腐蚀不触发，每回合限 1 次）：水鉴反照向来袭者落刻 2 层「印记」，并使自身 +1 充能（受「封能」阻断）。',
   },
   {
     id: 'seal_sear',
@@ -3336,7 +3336,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['passive', 'on_hit', 'shield', 'charge', 'calm', 'bond_setup', 'seal', 'earth'],
     description:
-      '受击直伤扣血触发（护盾全挡/余响/腐蚀不触发，每回合限 1 次）：自凝 3 盾并回 1 充能（受封能阻断），反落攻方 1 印并平息 6 点敌意。',
+      '受击扣血触发（护盾全挡/余响/腐蚀不触发，每回合限 1 次）：自凝 3 盾并回 1 充能（受封能阻断），反落攻方 1 印并平息 6 点敌意。',
   },
 
   // --- 幽鸣族 Batch 8B (echo) — 新增 6 技（5 主动 + 1 回合末被动） ---

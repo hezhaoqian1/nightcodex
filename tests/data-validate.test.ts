@@ -6136,32 +6136,76 @@ describe('CodexDataset static validation', () => {
       expect(cellsOf(sk.id)[8] ?? '', `[R68 F2] ${sk.id} (${sk.cost.type}) must disclose 不蓄能 in CODEX.md §7`).toContain('不蓄能');
     }
 
-    // 3. [R68 F3/P1] Live src/sim proof that on_hit (ember_flare) NEVER triggers on Echo discharge (dischargePendingEcho) or corrode EOT DoT, and all 6/6 on_hit skills + CODEX §5.2 disclose exclusions
-    const ohRun = createRun(88, {
-      starterParty: [{ speciesId: 'ember_shrine' }, { speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+    // 3. [R68 F3/P1] Live step() proofs: on_hit DOES trigger on pure detonate_status (corrode_bloom -> seal_glare), and NEVER triggers on Echo discharge (echo_discharge -> corrode_lime), corrode EOT DoT (benched ember_shrine -> ember_flare), or self-HP recoil (ember_clay ember_crack -> ember_flare)
+    // 3a. Live step() Echo discharge non-trigger proof (exercises combat.ts caller pipeline)
+    const echoStepRun = createRun(88, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
       content: CONTENT_PACK,
     });
-    const shrineEnemy = createEnemyCreatureFromSlot({ speciesId: 'ember_shrine', row: 'front', levelScaleBp: 10000 }, 0, 1, CONTENT_PACK);
-    const shrineNoShield = { ...shrineEnemy, hp: 80, maxHp: 102, shield: 0, statuses: [] as typeof shrineEnemy.statuses };
-    const echoCaster = setStatusStacks(ohRun.party.members[1]!, STATUS_PENDING_ECHO, 10, 1);
-    const echoOut = dischargePendingEcho({
-      sourceSide: 'player',
-      sourceIndex: 0,
-      partyMembers: [echoCaster],
-      activeIndex: 0,
-      enemies: [shrineNoShield],
-      enemyShieldBroken: false,
-      damageDealt: 0,
-      damageTaken: 0,
-      creaturesLost: 0,
-      events: [],
-    });
-    expect(echoOut.discharged, '[R68 F3] dischargePendingEcho discharged 10 dmg').toBe(true);
-    expect(echoOut.enemies[0]!.hp, '[R68 F3] dischargePendingEcho dealt 10 real HP dmg to ember_shrine').toBe(70);
-    expect(getStatusStacks(echoOut.enemies[0]!, 'ember'), '[R68 F3] dischargePendingEcho does NOT trigger on_hit ember_flare').toBe(0);
-    expect('damagedTargetIndices' in echoOut, '[R68 F3] dischargePendingEcho does not emit damagedTargetIndices').toBe(false);
+    const mossWithEcho = setStatusStacks(echoStepRun.party.members[0]!, STATUS_PENDING_ECHO, 12, 1);
+    const echoParty = { ...echoStepRun.party, members: [mossWithEcho, echoStepRun.party.members[1]!, echoStepRun.party.members[2]!] as const };
+    const loamRaw = createEnemyCreatureFromSlot({ speciesId: 'corrode_loam', row: 'front', levelScaleBp: 5000 }, 0, 1, CONTENT_PACK);
+    const loamEnemy = { ...loamRaw, hp: 80, shield: 0, charge: 0 };
+    const echoStepBattle = createInitialBattleState(echoStepRun.dungeon.encounters[0]!, [loamEnemy], echoParty, 0, CONTENT_PACK);
+    const afterEchoStep = step({ ...echoStepRun, phase: 'battle', party: echoParty, battle: echoStepBattle }, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
+    const echoDischargeEvt = afterEchoStep.lastEvents.find((e) => e.type === 'attack_resolved' && e.skillId === 'echo_discharge');
+    expect(echoDischargeEvt, '[R68 F3a] live step() emits echo_discharge attack_resolved').toBeDefined();
+    expect(echoDischargeEvt?.type === 'attack_resolved' ? echoDischargeEvt.damage : 0, '[R68 F3a] echo_discharge dealt 12 real HP dmg to 0-shield corrode_loam').toBe(12);
+    expect(echoDischargeEvt?.type === 'attack_resolved' ? echoDischargeEvt.blockedByShield : -1, '[R68 F3a] echo_discharge hit unshielded HP').toBe(0);
+    expect(getStatusStacks(afterEchoStep.party.members[0]!, 'vulnerable'), '[R68 F3a] echo_discharge does NOT trigger corrode_lime on_hit (0 vulnerable)').toBe(0);
 
-    // Corrode EOT DoT non-trigger proof: put 2 corrode on benched player ember_shrine (0 shield) against single-target front enemy seal_stele while player casts non-damaging uni_moss_dew -> benched ember_shrine takes real corrode EOT HP dmg and gains 0 ember from ember_flare
+    // 3b. Live step() pure detonate_status POSITIVE control (corrode_bloom has 0 damage effects, only detonate_status -> MUST trigger seal_mirror on_hit seal_glare)
+    const detRun = createRun(90, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const mirrorRaw = createEnemyCreatureFromSlot({ speciesId: 'seal_mirror', row: 'front', levelScaleBp: 10000 }, 0, 1, CONTENT_PACK);
+    const mirrorCorroded = setStatusStacks({ ...mirrorRaw, hp: 90, shield: 0, charge: 0 }, STATUS_CORRODE, 3, 1);
+    const detBattle = createInitialBattleState(detRun.dungeon.encounters[0]!, [mirrorCorroded], detRun.party, 0, CONTENT_PACK);
+    const bloomIdx = detRun.party.members[0]!.skillIds.indexOf('corrode_bloom');
+    expect(bloomIdx).toBeGreaterThanOrEqual(0);
+    const afterDet = step({ ...detRun, phase: 'battle', battle: detBattle }, { type: 'use_skill', skillIndex: bloomIdx }, CONTENT_PACK);
+    expect(afterDet.battle!.enemies[0]!.hp, '[R68 F3b] pure detonate_status corrode_bloom dealt real HP dmg to seal_mirror').toBeLessThan(90);
+    expect(
+      afterDet.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.targetUid === detRun.party.members[0]!.uid && e.statusId === 'seal' && e.stacks === 2,
+      ),
+      '[R68 F3b] pure detonate_status DOES trigger on_hit seal_glare (emits +2 seal status_applied)',
+    ).toBe(true);
+
+    // 3c. Live step() self-HP recoil (ember_recoil) non-trigger proof: ember_clay (owns BOTH hp_pct ember_crack and on_hit ember_flare) KOs 10-HP 0-shield enemy -> takes real HP recoil, 0 ember gained
+    const recoilRun = createRun(91, {
+      starterParty: [{ speciesId: 'ember_clay' }, { speciesId: 'echo_eave' }, { speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+    });
+    const clayBeforeHp = recoilRun.party.members[0]!.hp;
+    const crackIdx = recoilRun.party.members[0]!.skillIds.indexOf('ember_crack');
+    expect(crackIdx).toBeGreaterThanOrEqual(0);
+    const tinyEnemy = {
+      ...createEnemyCreatureFromSlot({ speciesId: 'corrode_moss', row: 'front', levelScaleBp: 5000 }, 0, 1, CONTENT_PACK),
+      hp: 5,
+      shield: 0,
+      spd: 1,
+    };
+    const recoilBattle = createInitialBattleState(recoilRun.dungeon.encounters[0]!, [tinyEnemy], recoilRun.party, 0, CONTENT_PACK);
+    const afterRecoil = step({ ...recoilRun, phase: 'battle', battle: recoilBattle }, { type: 'use_skill', skillIndex: crackIdx }, CONTENT_PACK);
+    expect(afterRecoil.phase, '[R68 F3c] ember_crack KO ends battle cleanly before enemy retaliation').toBe('explore');
+    expect(
+      afterRecoil.lastEvents.some((e) => e.type === 'attack_resolved' && e.actorUid === tinyEnemy.uid),
+      '[R68 F3c] enemy never attacked ember_clay',
+    ).toBe(false);
+    expect(
+      afterRecoil.lastEvents.some((e) => e.type === 'status_applied' && e.targetUid === recoilRun.party.members[0]!.uid && e.statusId === 'ember'),
+      '[R68 F3c] self-HP recoil does NOT trigger on_hit ember_flare',
+    ).toBe(false);
+    const recoilEvt = afterRecoil.lastEvents.find(
+      (e) => e.type === 'status_damage' && e.targetUid === recoilRun.party.members[0]!.uid && e.statusId === 'ember_recoil',
+    );
+    expect(recoilEvt, '[R68 F3c] ember_clay actually paid ember_recoil self-HP cost').toBeDefined();
+    expect(recoilEvt?.type === 'status_damage' ? recoilEvt.damage : 0, '[R68 F3c] ember_recoil dealt > 0 real HP loss').toBeGreaterThan(0);
+    expect(afterRecoil.party.members[0]!.hp, '[R68 F3c] post-battle hp bounded by starting hp').toBeLessThanOrEqual(clayBeforeHp);
+
+    // 3d. Live step() Corrode EOT DoT non-trigger proof: benched player ember_shrine (0 shield, 2 corrode) takes real corrode EOT HP dmg -> gains 0 ember from ember_flare
     const mossLeadRun = createRun(89, {
       starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'ember_shrine' }, { speciesId: 'seal_stele' }],
       content: CONTENT_PACK,
@@ -6175,8 +6219,8 @@ describe('CodexDataset static validation', () => {
     const dotBattle = createInitialBattleState(mossLeadRun.dungeon.encounters[0]!, [steleEnemy], partyWithCorrodedBench, 0, CONTENT_PACK);
     const afterDot = step({ ...mossLeadRun, phase: 'battle', party: partyWithCorrodedBench, battle: dotBattle }, { type: 'use_skill', skillIndex: 2 }, CONTENT_PACK);
     const benchShrineAfterDot = afterDot.party.members[1]!;
-    expect(benchShrineAfterDot.hp, '[R68 F3] corrode EOT dealt real HP dmg to benched ember_shrine').toBeLessThan(80);
-    expect(getStatusStacks(benchShrineAfterDot, 'ember'), '[R68 F3] corrode EOT HP dmg does NOT trigger on_hit ember_flare').toBe(0);
+    expect(benchShrineAfterDot.hp, '[R68 F3d] corrode EOT dealt real HP dmg to benched ember_shrine').toBeLessThan(80);
+    expect(getStatusStacks(benchShrineAfterDot, 'ember'), '[R68 F3d] corrode EOT HP dmg does NOT trigger on_hit ember_flare').toBe(0);
 
     const codexOnHitRule = codexLines.find((l) => l.includes('**`on_hit`')) ?? '';
     expect(codexOnHitRule, '[R68 F3] CODEX §5.2 on_hit must disclose echo discharge, corrode DoT & self-recoil exclusions').toMatch(
@@ -6186,14 +6230,20 @@ describe('CodexDataset static validation', () => {
     expect(onHitSkills, '[R68 F3] exact 6 on_hit passive skills').toHaveLength(6);
     for (const sk of onHitSkills) {
       expect(sk.description.length, `[R68 F3] on_hit ${sk.id} description <= 92 chars`).toBeLessThanOrEqual(92);
+      expect(sk.description, `[R68 F3] on_hit ${sk.id} must NOT falsely exclude detonate via 直伤`).not.toMatch(/直伤/);
       expect(sk.description, `[R68 F3] on_hit ${sk.id} must disclose 不含余响/腐蚀`).toMatch(/余响[^\n]*腐蚀|腐蚀[^\n]*余响/);
+      expect(cellsOf(sk.id)[8] ?? '', `[R68 F3] CODEX §7 on_hit ${sk.id} must NOT falsely exclude detonate via 直伤`).not.toMatch(/直伤/);
       expect(cellsOf(sk.id)[8] ?? '', `[R68 F3] CODEX §7 on_hit ${sk.id} must disclose 不含余响/腐蚀`).toMatch(/余响[^\n]*腐蚀|腐蚀[^\n]*余响/);
     }
 
-    // 4. [R68 F4/P1] docs/BALANCE.md §11.48 & docs/CODEX.md:1121 sync live relic_alkali_spike (damage_mult: 0.97) and disclose shared damage_mult axis with global relic_serrated_pike (-4% vs -3%)
+    // 4. [R68 F4/P1] docs/BALANCE.md §11.48 & §11.49 & docs/CODEX.md:1121 sync live relic_alkali_spike (damage_mult: 0.97) and disclose shared damage_mult axis with global relic_serrated_pike (-4% vs -3%)
     const balAlkaliLine = balanceLines.find((l) => l.includes('relic_alkali_spike') && l.includes('max_hp_mult: 0.97')) ?? '';
     expect(balAlkaliLine, '[R68 F4] docs/BALANCE.md §11.48 historical max_hp_mult note must clarify R54 switched to live damage_mult: 0.97').toMatch(
       /R54.*damage_mult:\s*0\.97/,
+    );
+    const balSec1149Line = balanceLines.find((l) => l.includes('[R54 P1-2 & P1-4]')) ?? '';
+    expect(balSec1149Line, '[R68 F4] docs/BALANCE.md §11.49 must record R54 relic_alkali_spike switch to damage_mult 0.97').toMatch(
+      /relic_alkali_spike.*damage_mult\s+0\.97/,
     );
     const codexAlkaliRow = codexLines.find((l) => l.startsWith('| `relic_alkali_spike` |')) ?? '';
     expect(codexAlkaliRow, '[R68 F4] CODEX §20.1 relic_alkali_spike must transparently disclose shared damage_mult axis with global relic_serrated_pike').toMatch(
