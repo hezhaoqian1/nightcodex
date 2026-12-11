@@ -10981,11 +10981,19 @@ function formatWhisperForEvent(
         ((ev.ultimateId === 'fume_blight' || ev.ultimateId === 'abyss_fume_cataclysm') &&
           inferredChargePhase === 1);
       const ultTags = `${isPierceUlt ? ' · 穿盾' : ''}${isBackRowUlt ? ' · 后排狙击' : ''}`;
-      const interruptHint = formatInterruptInstruction(
+      const interruptMinWeakness = isRecord(bossState?.charge)
+        ? bossState.charge.interruptMinWeakness
+        : undefined;
+      const interruptHint = refineAlreadyMetWeaknessInterruptLabel(
+        formatInterruptInstruction(
+          ev.interruptKinds,
+          bossElement,
+          interruptMinWeakness,
+          hasLivingAdds,
+        ),
         ev.interruptKinds,
-        bossElement,
-        isRecord(bossState?.charge) ? bossState.charge.interruptMinWeakness : undefined,
-        hasLivingAdds,
+        interruptMinWeakness,
+        bossEnemy?.weakness,
       );
       return `${prefix}首领开始蓄力「${meta.ultimateName}」（剩余 ${ev.remainingTurns} 回合${shieldPart}${ultTags}）· ${interruptHint}`;
     }
@@ -14721,6 +14729,32 @@ function projectBattle(
   };
 }
 
+function refineAlreadyMetWeaknessInterruptLabel(
+  label: string,
+  interruptKinds: readonly BossInterruptKind[] | undefined,
+  interruptMinWeakness: number | undefined,
+  bossWeakness: number | undefined,
+): string {
+  if (!Array.isArray(interruptKinds) || !interruptKinds.includes('min_weakness')) {
+    return label;
+  }
+  const requiredWeakness =
+    interruptMinWeakness !== undefined && Number.isFinite(interruptMinWeakness)
+      ? Math.max(1, Math.min(5, Math.floor(interruptMinWeakness)))
+      : 2;
+  const curWeak =
+    bossWeakness !== undefined && Number.isFinite(bossWeakness)
+      ? Math.max(0, Math.floor(bossWeakness))
+      : 0;
+  if (curWeak < requiredWeakness) {
+    return label;
+  }
+  return label.replace(
+    `施弱至≥${requiredWeakness}`,
+    `蓄力期再施弱即破(已有${curWeak}层)`,
+  );
+}
+
 function projectBossStageView(
   bossState: BossBattleState,
   enemies: readonly CreatureInstance[],
@@ -14867,28 +14901,17 @@ function projectBossStageView(
   const isBossDefeated = safeBossHp <= 0 || isBossPacted;
   let chargeInterruptLabel = '';
   if (!isBossDefeated && rawCharge !== null) {
-    chargeInterruptLabel = formatInterruptInstruction(
+    chargeInterruptLabel = refineAlreadyMetWeaknessInterruptLabel(
+      formatInterruptInstruction(
+        rawCharge.interruptKinds,
+        safeBossElement,
+        rawCharge.interruptMinWeakness,
+        hasLivingAdds,
+      ),
       rawCharge.interruptKinds,
-      safeBossElement,
       rawCharge.interruptMinWeakness,
-      hasLivingAdds,
+      bossEnemy.weakness,
     );
-    const requiredWeakness =
-      rawCharge.interruptMinWeakness !== undefined &&
-      Number.isFinite(rawCharge.interruptMinWeakness)
-        ? Math.max(1, Math.min(5, Math.floor(rawCharge.interruptMinWeakness)))
-        : 2;
-    const curWeak = safeNonNegInt(bossEnemy.weakness, 0);
-    if (
-      Array.isArray(rawCharge.interruptKinds) &&
-      rawCharge.interruptKinds.includes('min_weakness') &&
-      curWeak >= requiredWeakness
-    ) {
-      chargeInterruptLabel = chargeInterruptLabel.replace(
-        `施弱至≥${requiredWeakness}`,
-        `再施弱触发(已${curWeak}/${requiredWeakness})`,
-      );
-    }
   }
   const charge: BossStageChargeView | null =
     !isBossDefeated && rawCharge !== null
