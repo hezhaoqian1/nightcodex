@@ -14,7 +14,8 @@
  *   and no pure white or pure black hex literals.
  * - Metal stays strictly razor-angular (0 `bezierCurveTo` calls across all 4 phases).
  * - Full `reducedMotion` & `reducedStimulus` suppression (0 time-varying rotations/flickers,
- *   fill alpha <= 0.25 & 0% ivory glow in `reducedMotion`, 0.35x ivory glow in `reducedStimulus`).
+ *   fill alpha <= 0.25 in `reducedMotion`, 0% `#FFF6DF` ivory glow in `reducedMotion` &
+ *   `reducedStimulus` render paths; `resolveIvoryAlpha` retains its 0.35x helper contract).
  * - Safe on minimal Canvas2D mocks lacking `ellipse`, `quadraticCurveTo`, or `bezierCurveTo`.
  */
 
@@ -184,6 +185,16 @@ export function isResistedStrike(effect: ElementalEffectView): boolean {
     return false;
   }
   return effect.isDisadvantage === true && effect.isCrit !== true;
+}
+
+function isPlainLightOrResistedStrike(effect: ElementalEffectView, resisted: boolean): boolean {
+  return (
+    resisted ||
+    (effect.isCrit !== true &&
+      !effect.isHeavy &&
+      effect.skillTier === 'light' &&
+      effect.isDetonate !== true)
+  );
 }
 
 export function isAdvantageStrike(effect: ElementalEffectView): boolean {
@@ -895,7 +906,19 @@ export function drawCastSigil(
       const dR = Math.min(backRow ? 28 : 38, (15 + 10 * e) * s);
       ctx.beginPath();
       traceDiamond(ctx, 0, 0, dR, dR);
-      if (!suppressFlare) {
+      const plainLightOrResisted =
+        isResistedStrike(effect) ||
+        (effect.isCrit !== true &&
+          !effect.isHeavy &&
+          effect.skillTier === 'light' &&
+          effect.isDetonate !== true &&
+          effect.color !== PALETTE.amberBright);
+      if (opts.reducedStimulus) {
+        if (!plainLightOrResisted && alpha * 0.2 > 0.005) {
+          ctx.fillStyle = withAlpha(PALETTE.elMetal, Math.min(0.16, alpha * 0.16 * fillMul));
+          ctx.fill();
+        }
+      } else if (!suppressFlare) {
         const diamondIvoryAlpha = resolveIvoryAlpha(alpha * 0.2, opts);
         if (diamondIvoryAlpha > 0.005) {
           ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, diamondIvoryAlpha);
@@ -906,7 +929,10 @@ export function drawCastSigil(
       ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.35));
       ctx.stroke();
 
-      const tickIvoryAlpha = resolveIvoryAlpha(alpha * 0.85 * coreFlareMul, opts);
+      const tickIvoryAlpha =
+        opts.reducedStimulus || suppressFlare
+          ? 0
+          : resolveIvoryAlpha(alpha * 0.85 * coreFlareMul, opts);
       if (tickIvoryAlpha > 0.005) {
         const tickLen = Math.min(backRow ? 46 : 62, dR * (isUlt ? 1.55 : 1.3));
         ctx.beginPath();
@@ -1018,7 +1044,10 @@ export function drawCastSigil(
         ctx.closePath();
         ctx.fillStyle = withAlpha(PALETTE.elWater, alpha * 0.56 * fillMul);
         ctx.fill();
-        const crestIvoryAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
+        const crestIvoryAlpha =
+          opts.reducedStimulus || suppressFlare
+            ? 0
+            : resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
         if (crestIvoryAlpha > 0.005) {
           ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, crestIvoryAlpha);
           ctx.lineWidth = 1.4;
@@ -1746,7 +1775,10 @@ export function drawElementProjectile(
           ctx.fillStyle = withAlpha(c === 0 ? PALETTE.elWater : PALETTE.jadeBright, alpha * 0.54 * fillMul);
           ctx.fill();
 
-          const waveFoamAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
+          const waveFoamAlpha =
+            opts.reducedStimulus || suppressFlare
+              ? 0
+              : resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
           if (waveFoamAlpha > 0.005) {
             ctx.beginPath();
             ctx.moveTo(tailX, arcY0 + baseShift);
@@ -1795,7 +1827,10 @@ export function drawElementProjectile(
         ctx.fillStyle = withAlpha(c === 0 ? PALETTE.elWater : PALETTE.jadeBright, alpha * 0.52 * fillMul);
         ctx.fill();
 
-        const waveFoamAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
+        const waveFoamAlpha =
+          opts.reducedStimulus || suppressFlare
+            ? 0
+            : resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
         if (waveFoamAlpha > 0.005) {
           ctx.beginPath();
           ctx.moveTo(tailX + segLen * 0.1, baseShift - upY * 2 * s);
@@ -1920,7 +1955,10 @@ export function drawElementProjectile(
           ctx.fill();
         }
 
-        const fireCoreAlpha = resolveIvoryAlpha(alpha * 0.92 * coreFlareMul, opts);
+        const fireCoreAlpha =
+          opts.reducedStimulus || suppressFlare
+            ? 0
+            : resolveIvoryAlpha(alpha * 0.92 * coreFlareMul, opts);
         if (fireCoreAlpha > 0.005) {
           ctx.beginPath();
           ctx.moveTo(tailX, arcY0);
@@ -2082,7 +2120,10 @@ export function drawElementProjectile(
         ctx.stroke();
       }
 
-      const fireCoreAlpha = resolveIvoryAlpha(alpha * 0.92 * coreFlareMul, opts);
+      const fireCoreAlpha =
+        opts.reducedStimulus || suppressFlare
+          ? 0
+          : resolveIvoryAlpha(alpha * 0.92 * coreFlareMul, opts);
       if (fireCoreAlpha > 0.005) {
         ctx.beginPath();
         ctx.moveTo(tailX + segLen * 0.18, 0);
@@ -2141,7 +2182,8 @@ export function drawFireStrike(
   }
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
-  const calm = rm || opts.reducedStimulus;
+  const rs = opts.reducedStimulus;
+  const calm = rm || rs;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
   const s = effect.scale;
@@ -2150,13 +2192,16 @@ export function drawFireStrike(
   const sBaseClamp = Math.min(backRow ? 0.88 : 1.15, s);
   const sCurlClamp = Math.min(backRow ? 0.88 : 1.2, s);
   const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
-  const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
+  const motionMul = rs ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const resisted = isResistedStrike(effect);
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
-  const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
-  const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
+  const fillMul = (!rm && rs ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
+  const strokeMul = (!rm && rs ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
   const suppressFlare = effect.suppressCoreFlare === true || resisted;
+  const plainLightOrResisted = isPlainLightOrResistedStrike(effect, resisted);
+  const showCoreFill = !rm && (rs ? !plainLightOrResisted : !suppressFlare);
+  const showMineralRidge = !rm && (rs ? plainLightOrResisted : suppressFlare);
   const coronaR = Math.min(backRow ? 43 : 66, (26 + 20 * safeE) * s);
   const innerR = Math.min(backRow ? 34 : 54, (16 + 12 * safeE) * s);
 
@@ -2238,8 +2283,9 @@ export function drawFireStrike(
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Translucent inner flame core lick (suppressed in reducedMotion or governor-suppressed flare)
-    if (!rm && !suppressFlare) {
+    // Translucent inner flame core lick (damped non-ivory amber in reducedStimulus for comfortFills &
+    // steady/live parity; stroke-only mineral ridge on plain light / resisted / full governor-suppressed flare)
+    if (showCoreFill) {
       const coreH = h * 0.54;
       const coreW = halfW * 0.42;
       ctx.beginPath();
@@ -2266,10 +2312,12 @@ export function drawFireStrike(
         ctx.lineTo(baseX + coreW, baseY - 2);
       }
       ctx.closePath();
-      ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.46, opts));
+      ctx.fillStyle = rs
+        ? withAlpha(PALETTE.amberPrimary, Math.min(0.22, safeAlpha * 0.22 * fillMul))
+        : withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.46, opts));
       ctx.fill();
-    } else if (!rm && suppressFlare) {
-      // Subtle non-ivory mineral inner ridge when core flare is suppressed (stroke-only, 0 #FFF6DF)
+    } else if (showMineralRidge) {
+      // Subtle non-ivory mineral inner ridge when core flare is suppressed or on plain light/resisted strikes (stroke-only, 0 #FFF6DF)
       const coreH = h * 0.5;
       const ridgeAlpha = Math.min(0.32, safeAlpha * 0.32 * strokeMul);
       if (ridgeAlpha > 0.005) {
@@ -2391,7 +2439,10 @@ export function drawWaterStrike(
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  const foamAlpha = resolveIvoryAlpha(safeAlpha * 0.86 * coreFlareMul, opts);
+  const foamAlpha =
+    opts.reducedStimulus || suppressFlare
+      ? 0
+      : resolveIvoryAlpha(safeAlpha * 0.86 * coreFlareMul, opts);
   if (foamAlpha > 0.005) {
     ctx.beginPath();
     ctx.moveTo(-span * 0.86, 5 * sBaseClamp);
@@ -2437,7 +2488,10 @@ export function drawWaterStrike(
     ctx.closePath();
     ctx.fillStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.18 * resistFillMul : 0.4 * fillMul));
     ctx.fill();
-    const ultFoamAlpha = resolveIvoryAlpha(safeAlpha * 0.82 * coreFlareMul, opts);
+    const ultFoamAlpha =
+      opts.reducedStimulus || suppressFlare
+        ? 0
+        : resolveIvoryAlpha(safeAlpha * 0.82 * coreFlareMul, opts);
     if (ultFoamAlpha > 0.005) {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ultFoamAlpha);
       ctx.lineWidth = Math.max(1.1, 2.0 * sClamp * (1 - safeT * 0.35));
@@ -2617,7 +2671,8 @@ export function drawMetalStrike(
   }
   const safeT = clamp(t, 0, 1);
   const rm = opts.reducedMotion;
-  const calm = rm || opts.reducedStimulus;
+  const rs = opts.reducedStimulus;
+  const calm = rm || rs;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
   const safeAlpha = clamp(alpha, 0, 1);
   const s = effect.scale;
@@ -2628,8 +2683,8 @@ export function drawMetalStrike(
   const resisted = isResistedStrike(effect);
   const resistFillMul = resisted ? RESISTED_FILL_FACTOR : 1;
   const resistStrokeMul = resisted ? RESISTED_STROKE_FACTOR : 1;
-  const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
-  const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
+  const fillMul = (!rm && rs ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
+  const strokeMul = (!rm && rs ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
   const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
   const bladeLen = Math.min(backRow ? 44 : 68, (48 + 22 * safeE) * s);
   const halfW =
@@ -2660,7 +2715,8 @@ export function drawMetalStrike(
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    const coreStrokeAlpha = resolveIvoryAlpha(safeAlpha * 0.92 * coreFlareMul, opts);
+    const coreStrokeAlpha =
+      rs || suppressFlare ? 0 : resolveIvoryAlpha(safeAlpha * 0.92 * coreFlareMul, opts);
     if (coreStrokeAlpha > 0.005) {
       ctx.beginPath();
       ctx.moveTo(-bladeLen * 0.94, 0);
@@ -2683,7 +2739,8 @@ export function drawMetalStrike(
     ctx.stroke();
 
     if (effect.skillTier === 'heavy' || isUltimate) {
-      const outerGleamAlpha = resolveIvoryAlpha(safeAlpha * 0.56 * coreFlareMul, opts);
+      const outerGleamAlpha =
+        rs || suppressFlare ? 0 : resolveIvoryAlpha(safeAlpha * 0.56 * coreFlareMul, opts);
       if (outerGleamAlpha > 0.005) {
         const outerY = offsetY * 1.45;
         ctx.beginPath();
@@ -2699,15 +2756,27 @@ export function drawMetalStrike(
     }
   }
 
-  // 2. Crisp 4-point specular metallic glint right at the X-intersection (stroke-only in reducedMotion or governor-suppressed flare)
+  // 2. Crisp 4-point specular metallic glint right at the X-intersection
+  //    (damped non-ivory elMetal fill in reducedStimulus for comfortFills & steady/live parity;
+  //     stroke-only mineral inner cross-edge on plain light / resisted / full governor-suppressed flare)
+  const plainLightOrResisted = isPlainLightOrResistedStrike(effect, resisted);
+  const showGlintFill = !rm && (rs ? !plainLightOrResisted : !suppressFlare);
+  const showInnerCross = !rm && (rs ? plainLightOrResisted : suppressFlare);
   const glintR = Math.min(backRow ? 26 : 36, (16 + 12 * safeE) * s);
   ctx.beginPath();
   traceFourPointStar(ctx, 0, 0, glintR, glintR * 0.16);
-  if (!rm && !suppressFlare) {
-    const glintFillAlpha = resolveIvoryAlpha(safeAlpha * 0.82, opts);
-    if (glintFillAlpha > 0.005) {
-      ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintFillAlpha);
-      ctx.fill();
+  if (showGlintFill) {
+    if (rs) {
+      if (safeAlpha * 0.82 > 0.005) {
+        ctx.fillStyle = withAlpha(PALETTE.elMetal, Math.min(0.22, safeAlpha * 0.22 * fillMul));
+        ctx.fill();
+      }
+    } else {
+      const glintFillAlpha = resolveIvoryAlpha(safeAlpha * 0.82, opts);
+      if (glintFillAlpha > 0.005) {
+        ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintFillAlpha);
+        ctx.fill();
+      }
     }
   }
   ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.34 * resistStrokeMul : 0.82 * strokeMul));
@@ -2717,7 +2786,7 @@ export function drawMetalStrike(
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  if (!rm && suppressFlare) {
+  if (showInnerCross) {
     // Subtle non-ivory mineral inner cross-edge at the X-intersection (stroke-only, 0 #FFF6DF, 0 curves)
     const innerEdgeR = glintR * 0.62;
     const innerEdgeAlpha = Math.min(0.32, safeAlpha * 0.32 * strokeMul);
@@ -3033,7 +3102,7 @@ export function drawUltimateSealRing(
   const detLw = Math.max(1, 1.8 * (1 - geomT * 0.45));
   const sealInkAlpha = safeAlpha * (rm ? 0.3 * resistStrokeMul : 0.78 * strokeMul);
   const outerRingColor =
-    resisted &&
+    (resisted || calm || effect.suppressCoreFlare === true) &&
     typeof effect.secondaryColor === 'string' &&
     effect.secondaryColor.trim().toUpperCase() === WARM_IVORY_GLOW
       ? isValidElementId(effect.element)
@@ -3728,7 +3797,11 @@ export function drawAoeSweepEffect(
         ctx.lineTo(midX, upY * calmBand * 0.55);
         ctx.lineTo(spanLen, 0);
       }
-      ctx.strokeStyle = withAlpha(elemColor, calmAlpha);
+      const calmFallbackColor =
+        typeof elemColor === 'string' && elemColor.trim().toUpperCase() === WARM_IVORY_GLOW
+          ? PALETTE.amberPrimary
+          : elemColor;
+      ctx.strokeStyle = withAlpha(calmFallbackColor, calmAlpha);
       ctx.lineWidth = 2.0;
       ctx.stroke();
     }
@@ -4107,7 +4180,13 @@ export function drawAoeSweepEffect(
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84);
       ctx.lineWidth = Math.max(2.0, 6.2 * (1 - t * 0.35));
       ctx.stroke();
-      ctx.strokeStyle = withAlpha(elemColor, alpha * 0.92);
+      const fallbackColor =
+        suppressFlare &&
+        typeof elemColor === 'string' &&
+        elemColor.trim().toUpperCase() === WARM_IVORY_GLOW
+          ? PALETTE.amberPrimary
+          : elemColor;
+      ctx.strokeStyle = withAlpha(fallbackColor, alpha * 0.92);
       ctx.lineWidth = Math.max(1.2, 3.0 * (1 - t * 0.35));
       ctx.stroke();
       break;
