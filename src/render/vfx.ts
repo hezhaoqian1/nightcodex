@@ -461,6 +461,15 @@ interface PendingHitstop {
   readonly durationMs: number;
 }
 
+interface MultiHitCritHitstopBurstState {
+  startClockMs: number;
+  isAoe: boolean;
+  readonly wave0Targets: string[];
+  claimed: boolean;
+  sawFollowUp: boolean;
+  sawWave0: boolean;
+}
+
 interface PendingBindClear {
   delayRemainingMs: number;
   readonly targetId: string | null;
@@ -1765,6 +1774,7 @@ export class BattleVfxDirector {
 
   private hitstopRemainingMs = 0;
   private readonly pendingHitstops: PendingHitstop[] = [];
+  private readonly multiHitCritHitstopBursts = new Map<string, MultiHitCritHitstopBurstState>();
   // Reusable scratch buffers (zero per-frame GC).
   private readonly frameFreezeStarts: number[] = [];
   private readonly frameFreezeEnds: number[] = [];
@@ -1806,6 +1816,9 @@ export class BattleVfxDirector {
   private static readonly MAX_CALLOUTS = 16;
   private static readonly MAX_SHAKES = 4;
   private static readonly MAX_PENDING_HITSTOPS = 16;
+  private static readonly MAX_MULTIHIT_BURST_KEYS = 32;
+  private static readonly MAX_MULTIHIT_WAVE0_TARGETS = 8;
+  private static readonly MULTIHIT_BURST_STALE_MS = 1200;
   private static readonly MAX_PENDING_BIND_CLEARS = 8;
   private static readonly MAX_HIT_FLASHES = 16;
   private static readonly MAX_PENDING_DROPPED_FLASH_CLOCKS = 16;
@@ -3002,6 +3015,7 @@ export class BattleVfxDirector {
     if (this.reducedMotion) {
       this.hitstopRemainingMs = 0;
       this.pendingHitstops.length = 0;
+      this.multiHitCritHitstopBursts.clear();
       this.hitFlashes.length = 0;
       // Purge all active & queued impact_flash stage effects and pending external flash clocks
       // in-place (zero allocations) and stamp suppressCoreFlare on surviving stage effects so
@@ -3871,6 +3885,7 @@ export class BattleVfxDirector {
     this.pendingDroppedGlobalFlashClocksMs.length = 0;
     this.hitstopRemainingMs = 0;
     this.pendingHitstops.length = 0;
+    this.multiHitCritHitstopBursts.clear();
     this.frameFreezeStarts.length = 0;
     this.frameFreezeEnds.length = 0;
     this.pendingBindClearTimers.length = 0;
@@ -4527,6 +4542,7 @@ export class BattleVfxDirector {
    */
   public beginTurnStep(): void {
     this.pendingHitstops.length = 0;
+    this.multiHitCritHitstopBursts.clear();
     this.pendingBindClearTimers.length = 0;
     if (this.pendingExternalFlashClocksMs.length > 0) {
       let extWrite = 0;
@@ -5290,6 +5306,7 @@ export class BattleVfxDirector {
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const isMultiHit = multiHitTotal > 1;
     const isMultiHitFollowUp = isMultiHit && multiHitIndex > 0;
+    const isAoeCast = isAoe || aoeTargetCount > 1;
     const calm = this.reducedMotion || this.isReducedStimulus();
     const isCalmMultiHit = isMultiHit && calm;
     const arcCurvature = isMultiHit
@@ -5300,7 +5317,15 @@ export class BattleVfxDirector {
       : undefined;
 
     if (!isMultiHitFollowUp && !isCalmMultiHit) {
-      this.scheduleHitstop(hitstopMs, safeDelay);
+      const resolvedHitstopMs =
+        isMultiHit && !this.reducedMotion
+          ? this.resolveMultiHitWave0HitstopMs(event, safeDelay, hitstopMs, isAoeCast)
+          : hitstopMs;
+      if (resolvedHitstopMs > 0) {
+        this.scheduleHitstop(resolvedHitstopMs, safeDelay);
+      }
+    } else if (isMultiHitFollowUp && !isCalmMultiHit && !this.reducedMotion) {
+      this.markMultiHitFollowUpSeen(event, safeDelay, isAoeCast);
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
@@ -5702,6 +5727,7 @@ export class BattleVfxDirector {
     const isUltimate = effectiveTier === 'ultimate' || isDetonate;
     const isMultiHit = multiHitTotal > 1;
     const isMultiHitFollowUp = isMultiHit && multiHitIndex > 0;
+    const isAoeCast = isAoe || aoeTargetCount > 1;
     const calm = this.reducedMotion || this.isReducedStimulus();
     const isCalmMultiHit = isMultiHit && calm;
     const arcCurvature = isMultiHit
@@ -5712,7 +5738,13 @@ export class BattleVfxDirector {
       : undefined;
 
     if (!isCalmMultiHit) {
-      this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
+      if (
+        !isMultiHit ||
+        (!this.reducedMotion &&
+          this.tryClaimMultiHitCritHitstop(event, safeDelay, isMultiHitFollowUp, isAoeCast))
+      ) {
+        this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay);
+      }
     }
 
     if (event.sourceId && !isMultiHitFollowUp && !isCalmMultiHit) {
@@ -7615,6 +7647,190 @@ export class BattleVfxDirector {
       return;
     }
     this.applyHitstop(durationMs);
+  }
+
+  private resolveMultiHitBurstKey(event: BattleEventView): string {
+    if (typeof event.sourceId === 'string' && event.sourceId.length > 0) {
+      return event.sourceId;
+    }
+    if (typeof event.targetId === 'string' && event.targetId.length > 0) {
+      return event.targetId;
+    }
+    return '__global__';
+  }
+
+  private isSameMultiHitAoeWave0(
+    existing: MultiHitCritHitstopBurstState | undefined,
+    hitStartClockMs: number,
+    targetId: string | null,
+    isAoeCast: boolean,
+  ): existing is MultiHitCritHitstopBurstState {
+    if (
+      existing === undefined ||
+      !existing.sawWave0 ||
+      Math.abs(hitStartClockMs - existing.startClockMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+    ) {
+      return false;
+    }
+    if (targetId === null) {
+      return isAoeCast && existing.isAoe && existing.wave0Targets.length === 0;
+    }
+    return (
+      (!existing.sawFollowUp || (existing.isAoe && isAoeCast)) &&
+      existing.wave0Targets.length > 0 &&
+      !existing.wave0Targets.includes(targetId)
+    );
+  }
+
+  private isStaleMultiHitBurst(
+    existing: MultiHitCritHitstopBurstState,
+    hitStartClockMs: number,
+  ): boolean {
+    return (
+      hitStartClockMs - existing.startClockMs > BattleVfxDirector.MULTIHIT_BURST_STALE_MS ||
+      hitStartClockMs < existing.startClockMs - UNIT_HIT_FLASH_SAME_BEAT_MS
+    );
+  }
+
+  private setMultiHitBurstState(
+    burstKey: string,
+    hitStartClockMs: number,
+    targetId: string | null,
+    isAoe: boolean,
+    claimed: boolean,
+    sawFollowUp: boolean,
+    sawWave0: boolean,
+  ): void {
+    const existing = this.multiHitCritHitstopBursts.get(burstKey);
+    if (existing !== undefined) {
+      existing.startClockMs = hitStartClockMs;
+      existing.isAoe = isAoe;
+      existing.wave0Targets.length = 0;
+      if (targetId !== null) {
+        existing.wave0Targets.push(targetId);
+      }
+      existing.claimed = claimed;
+      existing.sawFollowUp = sawFollowUp;
+      existing.sawWave0 = sawWave0;
+      return;
+    }
+    while (this.multiHitCritHitstopBursts.size >= BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS) {
+      const oldestKey = this.multiHitCritHitstopBursts.keys().next().value;
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.multiHitCritHitstopBursts.delete(oldestKey);
+    }
+    this.multiHitCritHitstopBursts.set(burstKey, {
+      startClockMs: hitStartClockMs,
+      isAoe,
+      wave0Targets: targetId !== null ? [targetId] : [],
+      claimed,
+      sawFollowUp,
+      sawWave0,
+    });
+  }
+
+  private resolveMultiHitWave0HitstopMs(
+    event: BattleEventView,
+    safeDelay: number,
+    hitstopMs: number,
+    isAoeCast: boolean,
+  ): number {
+    const burstKey = this.resolveMultiHitBurstKey(event);
+    const hitStartClockMs = this.elapsedClockMs + safeDelay;
+    const targetId =
+      typeof event.targetId === 'string' && event.targetId.length > 0 ? event.targetId : null;
+    const claimedCritTierHitstop = hitstopMs >= VFX_TIMING_MS.hitstopCrit;
+    const existing = this.multiHitCritHitstopBursts.get(burstKey);
+    if (this.isSameMultiHitAoeWave0(existing, hitStartClockMs, targetId, isAoeCast)) {
+      if (
+        targetId !== null &&
+        existing.wave0Targets.length < BattleVfxDirector.MAX_MULTIHIT_WAVE0_TARGETS
+      ) {
+        existing.wave0Targets.push(targetId);
+      }
+      if (claimedCritTierHitstop && !existing.claimed) {
+        existing.claimed = true;
+        return hitstopMs;
+      }
+      return 0;
+    }
+    this.setMultiHitBurstState(
+      burstKey,
+      hitStartClockMs,
+      targetId,
+      isAoeCast,
+      claimedCritTierHitstop,
+      false,
+      true,
+    );
+    return hitstopMs;
+  }
+
+  private markMultiHitFollowUpSeen(
+    event: BattleEventView,
+    safeDelay: number,
+    isAoeCast: boolean,
+  ): void {
+    const burstKey = this.resolveMultiHitBurstKey(event);
+    const existing = this.multiHitCritHitstopBursts.get(burstKey);
+    if (existing === undefined) {
+      return;
+    }
+    const hitStartClockMs = this.elapsedClockMs + safeDelay;
+    if (this.isStaleMultiHitBurst(existing, hitStartClockMs)) {
+      this.setMultiHitBurstState(burstKey, hitStartClockMs, null, isAoeCast, false, true, false);
+      return;
+    }
+    existing.sawFollowUp = true;
+  }
+
+  private tryClaimMultiHitCritHitstop(
+    event: BattleEventView,
+    safeDelay: number,
+    isMultiHitFollowUp: boolean,
+    isAoeCast: boolean,
+  ): boolean {
+    const burstKey = this.resolveMultiHitBurstKey(event);
+    const hitStartClockMs = this.elapsedClockMs + safeDelay;
+    const targetId =
+      typeof event.targetId === 'string' && event.targetId.length > 0 ? event.targetId : null;
+    const existing = this.multiHitCritHitstopBursts.get(burstKey);
+
+    if (!isMultiHitFollowUp) {
+      if (this.isSameMultiHitAoeWave0(existing, hitStartClockMs, targetId, isAoeCast)) {
+        if (
+          targetId !== null &&
+          existing.wave0Targets.length < BattleVfxDirector.MAX_MULTIHIT_WAVE0_TARGETS
+        ) {
+          existing.wave0Targets.push(targetId);
+        }
+        if (existing.claimed) {
+          return false;
+        }
+        existing.claimed = true;
+        return true;
+      }
+      this.setMultiHitBurstState(burstKey, hitStartClockMs, targetId, isAoeCast, true, false, true);
+      return true;
+    }
+
+    if (existing !== undefined) {
+      if (this.isStaleMultiHitBurst(existing, hitStartClockMs)) {
+        this.setMultiHitBurstState(burstKey, hitStartClockMs, null, isAoeCast, true, true, false);
+        return true;
+      }
+      existing.sawFollowUp = true;
+      if (existing.claimed) {
+        return false;
+      }
+      existing.claimed = true;
+      return true;
+    }
+
+    this.setMultiHitBurstState(burstKey, hitStartClockMs, null, isAoeCast, true, true, false);
+    return true;
   }
 
   private setUnitHitFlash(unitId: string, durationMs: number, delayMs = 0): void {
