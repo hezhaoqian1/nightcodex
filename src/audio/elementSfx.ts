@@ -116,6 +116,9 @@ const BURST_PITCH_DETUNE_RATIOS: readonly number[] = Object.freeze([
 ]);
 const MIN_PITCH_DETUNE_RATIO = 0.95;
 const MAX_PITCH_DETUNE_RATIO = 1.05;
+/** Bounded micro-detune blending for concurrent multi-hit AoE waves (preserves ascending wave bands). */
+const AOE_MULTIHIT_MICRO_DETUNE_SCALE = 0.35;
+const AOE_MULTIHIT_MICRO_DETUNE_CAP = 0.007;
 
 /** Local D-minor pentatonic frequencies (equal-temperament A4 = 440Hz). */
 const PENTA_D_HZ = Object.freeze({
@@ -615,7 +618,7 @@ function resolveBurstPitchDetune(concurrentTotal: number): number {
 }
 
 function sanitizePitchDetuneRatio(ratio: number | undefined): number {
-  if (ratio === undefined || !Number.isFinite(ratio)) {
+  if (ratio === undefined || !Number.isFinite(ratio) || ratio <= 0) {
     return 1.0;
   }
   return Math.max(MIN_PITCH_DETUNE_RATIO, Math.min(MAX_PITCH_DETUNE_RATIO, ratio));
@@ -1903,13 +1906,29 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     multiHitBodyScale = normalizedHitIdx >= multiHitTotal - 1 ? 0.94 : 0.88;
   }
 
-  // Apply clean musical pitch step on multi-hit follow-ups (> 1.021 max burst detune so cadence
-  // stays strictly ascending across rapid 45ms/90ms staggers), preserving exact burst detune elsewhere.
-  const pitchDetuneRatio =
-    isMultiHit && clampedIdx > 0 ? multiHitPitchMult : basePitchDetuneRatio;
+  const isAoe = input.params.isAoe === true;
+  // Apply clean musical pitch step on multi-hit follow-ups (> 1.021 max burst detune so single-target
+  // cadence stays strictly ascending across rapid 45ms/90ms staggers). For multi-hit AoE waves, blend
+  // a bounded ±0.7% micro-detune from CombatBurstLimiter so simultaneous targets stay phase-unlocked
+  // while every wave band remains strictly ascending (max(wave k) < min(wave k+1) even for 4–5 targets).
+  let pitchDetuneRatio: number;
+  if (isMultiHit && isAoe) {
+    const aoeMicroOffset = Math.max(
+      -AOE_MULTIHIT_MICRO_DETUNE_CAP,
+      Math.min(
+        AOE_MULTIHIT_MICRO_DETUNE_CAP,
+        (basePitchDetuneRatio - 1) * AOE_MULTIHIT_MICRO_DETUNE_SCALE,
+      ),
+    );
+    pitchDetuneRatio = multiHitPitchMult * (1 + aoeMicroOffset);
+  } else if (isMultiHit && clampedIdx > 0) {
+    pitchDetuneRatio = multiHitPitchMult;
+  } else {
+    pitchDetuneRatio = basePitchDetuneRatio;
+  }
 
   const isFirstOrSingleHit = !isMultiHit || rawFloorIdx <= 0;
-  const shouldAddAoeSweep = input.params.isAoe === true && isFirstOrSingleHit;
+  const shouldAddAoeSweep = isAoe && isFirstOrSingleHit;
 
   const element = input.params.element;
   if (!isValidElementId(element)) {
