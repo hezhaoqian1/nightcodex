@@ -3117,9 +3117,14 @@ function drawSealFlankTablet(
   const r = m.r;
   const tx = side * tabletX;
   const ty = side === -1 ? tabletBob : -tabletBob;
+  const useRoundJoin = g.flankVariant === 3 && pass !== 'undiscovered';
+  const prevLineJoin = useRoundJoin ? safeReadLineJoin(ctx) : null;
 
   ctx.translate(tx, ty);
   try {
+    if (useRoundJoin) {
+      safeSetLineJoin(ctx, 'round');
+    }
     traceSealFlankTabletPath(ctx, m.isTiny, g.flankVariant, side, tabletHalfW, tabletHalfH);
     if (pass === 'flash') {
       fillAndStrokeFlash(ctx, m);
@@ -3175,6 +3180,9 @@ function drawSealFlankTablet(
       }
     }
   } finally {
+    if (prevLineJoin !== null) {
+      safeSetLineJoin(ctx, prevLineJoin);
+    }
     ctx.translate(-tx, -ty);
   }
 }
@@ -3285,7 +3293,7 @@ function drawSealClan(
       tabletHalfW * (g.flankVariant === 3 ? 0.675 : 1) -
       scrollStrokeHalf -
       tabletStrokeHalf -
-      (m.isTiny ? 0.025 : 0.035) * r;
+      (m.isTiny ? 0.025 : 0.045) * r;
     const desiredScrollHalfW = Math.max(halfW + 0.04 * r, Math.min(0.64 * r, halfW + 0.14 * r));
     const scrollHalfW = Math.min(
       desiredScrollHalfW,

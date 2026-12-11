@@ -2602,6 +2602,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
 
     const collisions: string[] = [];
     const jadeGaps: string[] = [];
+    const jadeStrictMoatGaps: string[] = [];
     for (const sp of bodyForm3Seals) {
       const tuple = resolveEffectiveOuterTuple(sp.id, parsedOverrides);
       for (const size of [22, 28, 64, 96, 128] as const) {
@@ -2624,6 +2625,16 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
               `${sp.id}@${size}px(${pass}) gap=${gap.toFixed(3)} < 1.200`,
             );
           }
+          if (sp.id === 'seal_jade' && size === 96 && !(gap >= 1.8)) {
+            jadeStrictMoatGaps.push(
+              `${sp.id}@96px(${pass}) gap=${gap.toFixed(3)} < 1.800`,
+            );
+          }
+          if (sp.id === 'seal_jade' && size === 128 && !(gap >= 2.4)) {
+            jadeStrictMoatGaps.push(
+              `${sp.id}@128px(${pass}) gap=${gap.toFixed(3)} < 2.400`,
+            );
+          }
         }
       }
     }
@@ -2635,5 +2646,283 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
       jadeGaps,
       'seal_jade at 96px and 128px must retain >= 1.2px crisp stroke-to-stroke dark gap',
     ).toEqual([]);
+    expect(
+      jadeStrictMoatGaps,
+      'seal_jade non-tiny stroke-to-stroke moat must be >= 1.8px at 96px and >= 2.4px at 128px across [full, undiscovered, flash]',
+    ).toEqual([]);
+  });
+
+  it('[Live-16801 / 9a4ceaf1] strokes every flankVariant === 3 seal curved flank tablet with lineJoin === "round" across [28, 96, 128] x [full, undiscovered, flash], restores caller lineJoin cleanly, and degrades without throwing on hostile lineJoin getter/setter', () => {
+    const src = fs.readFileSync(creaturesPath, 'utf8');
+    const parsedOverrides = parseSpeciesGenomeOverrides(src);
+
+    const flank3Seals = CONTENT_PACK.species.filter((sp) => {
+      if (sp.clan !== 'seal') return false;
+      return resolveEffectiveOuterTuple(sp.id, parsedOverrides).endsWith(':3');
+    });
+    const flank3Ids = flank3Seals.map((sp) => sp.id);
+    expect(flank3Ids).toContain('seal_jade');
+    expect(flank3Seals.length).toBeGreaterThanOrEqual(2);
+
+    type SealPass = 'full' | 'undiscovered' | 'flash';
+
+    const inspectFlank3TabletLineJoins = (
+      spec: CreatureRenderSpec,
+      size: number,
+      pass: SealPass,
+    ): {
+      readonly tabletStrokeJoins: readonly string[];
+      readonly postTabletUntranslateJoins: readonly string[];
+      readonly finalLineJoin: string;
+      readonly saveDepth: number;
+      readonly minSaveDepth: number;
+    } => {
+      let inBodySpace = false;
+      let localTx = 0;
+      let localTy = 0;
+      let lineJoin = 'miter';
+      let strokeStyle: unknown = PALETTE.inkDeep;
+      let saveDepth = 0;
+      let minSaveDepth = 0;
+      const stack: Array<{ inBodySpace: boolean; localTx: number; localTy: number; lineJoin: string }> = [];
+      let curQuadCount = 0;
+      let curPointCount = 0;
+      let sawTabletStrokeAtCurrentTranslate = false;
+      const tabletStrokeJoins: string[] = [];
+      const postTabletUntranslateJoins: string[] = [];
+
+      const noop = (): void => {};
+      const ctx = {
+        fillStyle: PALETTE.inkDeep,
+        get strokeStyle(): unknown {
+          return strokeStyle;
+        },
+        set strokeStyle(v: unknown) {
+          strokeStyle = v;
+        },
+        lineWidth: 1,
+        lineCap: 'butt',
+        get lineJoin(): string {
+          return lineJoin;
+        },
+        set lineJoin(v: string) {
+          lineJoin = v;
+        },
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save(): void {
+          saveDepth += 1;
+          stack.push({ inBodySpace, localTx, localTy, lineJoin });
+        },
+        restore(): void {
+          saveDepth -= 1;
+          if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+          const prev = stack.pop();
+          if (prev !== undefined) {
+            inBodySpace = prev.inBodySpace;
+            localTx = prev.localTx;
+            localTy = prev.localTy;
+            lineJoin = prev.lineJoin;
+          }
+        },
+        setLineDash: noop,
+        rotate: noop,
+        translate(tx: number, ty: number): void {
+          if (inBodySpace) {
+            const wasDisplacedX = Math.abs(localTx) > 1e-4;
+            localTx += tx;
+            localTy += ty;
+            if (wasDisplacedX && Math.abs(localTx) < 1e-4 && sawTabletStrokeAtCurrentTranslate) {
+              postTabletUntranslateJoins.push(lineJoin);
+              sawTabletStrokeAtCurrentTranslate = false;
+            }
+          }
+        },
+        scale(sx: number, sy: number): void {
+          if (!inBodySpace && sx > 0 && sy > 0) {
+            inBodySpace = true;
+            localTx = 0;
+            localTy = 0;
+          }
+        },
+        beginPath(): void {
+          curQuadCount = 0;
+          curPointCount = 0;
+        },
+        closePath: noop,
+        moveTo(): void {
+          curPointCount += 1;
+        },
+        lineTo(): void {
+          curPointCount += 1;
+        },
+        quadraticCurveTo(): void {
+          curQuadCount += 1;
+          curPointCount += 1;
+        },
+        bezierCurveTo(): void {
+          curPointCount += 1;
+        },
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        fill: noop,
+        stroke(): void {
+          if (!inBodySpace || curPointCount === 0) return;
+          const matchesPassStroke =
+            pass === 'full'
+              ? strokeStyle === CLAN_COLORS.seal
+              : pass === 'undiscovered'
+                ? strokeStyle === PALETTE.borderStrong
+                : typeof strokeStyle === 'string' && strokeStyle.startsWith('rgba(255, 246, 223,');
+          if (!matchesPassStroke) return;
+          // flankVariant === 3 crescent tablet is translated horizontally (|localTx| > 0) and traced with 2 quadraticCurveTo cusps
+          if (Math.abs(localTx) > 1e-4 && curQuadCount === 2) {
+            tabletStrokeJoins.push(lineJoin);
+            sawTabletStrokeAtCurrentTranslate = true;
+          }
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+
+      const renderSpec: CreatureRenderSpec =
+        pass === 'undiscovered'
+          ? { ...spec, undiscovered: true }
+          : pass === 'flash'
+            ? { ...spec, hitFlash: 0.8 }
+            : spec;
+      drawCreature(ctx, renderSpec, size * 0.5, size * 0.5, size, 0);
+      return {
+        tabletStrokeJoins,
+        postTabletUntranslateJoins,
+        finalLineJoin: lineJoin,
+        saveDepth,
+        minSaveDepth,
+      };
+    };
+
+    const badJoins: string[] = [];
+    const badRestores: string[] = [];
+    for (const sp of flank3Seals) {
+      for (const size of [28, 96, 128] as const) {
+        for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+          const res = inspectFlank3TabletLineJoins(
+            { speciesId: sp.id, clan: sp.clan, element: sp.element },
+            size,
+            pass,
+          );
+          expect(res.tabletStrokeJoins.length, `${sp.id}@${size}px(${pass}) curved tablet stroke count`).toBe(2);
+          expect(res.postTabletUntranslateJoins.length, `${sp.id}@${size}px(${pass}) untranslate count`).toBe(2);
+          expect(res.saveDepth, `${sp.id}@${size}px(${pass}) saveDepth`).toBe(0);
+          expect(res.minSaveDepth, `${sp.id}@${size}px(${pass}) minSaveDepth`).toBe(0);
+          expect(res.finalLineJoin, `${sp.id}@${size}px(${pass}) final caller lineJoin`).toBe('miter');
+          if (!res.tabletStrokeJoins.every((j) => j === 'round')) {
+            badJoins.push(`${sp.id}@${size}px(${pass}) joins=[${res.tabletStrokeJoins.join(',')}]`);
+          }
+          if (!res.postTabletUntranslateJoins.every((j) => j === 'miter')) {
+            badRestores.push(`${sp.id}@${size}px(${pass}) postTabletJoins=[${res.postTabletUntranslateJoins.join(',')}]`);
+          }
+        }
+      }
+    }
+    expect(
+      badJoins,
+      'Every flankVariant === 3 curved tablet stroke must use lineJoin === "round" to prevent acute cusp miter spikes across [28, 96, 128] x [full, undiscovered, flash]',
+    ).toEqual([]);
+    expect(
+      badRestores,
+      'drawSealFlankTablet must restore caller lineJoin ("miter") cleanly in finally before ctx.translate(-tx, -ty)',
+    ).toEqual([]);
+
+    // Hostile throwing ctx.lineJoin getter/setter/both across flankVariant === 3 seals x [28, 96, 128] x [full, undiscovered, flash]
+    const makeHostileLineJoinCtx = (mode: 'get' | 'set' | 'both') => {
+      let saveDepth = 0;
+      let minSaveDepth = 0;
+      let strokes = 0;
+      const noop = (): void => {};
+      const raw: Record<string, unknown> = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        lineCap: 'butt',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save(): void {
+          saveDepth += 1;
+        },
+        restore(): void {
+          saveDepth -= 1;
+          if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+        },
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        fill: noop,
+        stroke(): void {
+          strokes += 1;
+        },
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      };
+      Object.defineProperty(raw, 'lineJoin', {
+        configurable: true,
+        enumerable: true,
+        get(): unknown {
+          if (mode === 'get' || mode === 'both') {
+            throw new Error('hostile getter on ctx.lineJoin');
+          }
+          return 'miter';
+        },
+        set(): void {
+          if (mode === 'set' || mode === 'both') {
+            throw new Error('hostile setter on ctx.lineJoin');
+          }
+        },
+      });
+      return {
+        ctx: raw as unknown as CanvasRenderingContext2D,
+        getSaveDepth: () => saveDepth,
+        getMinSaveDepth: () => minSaveDepth,
+        getStrokes: () => strokes,
+      };
+    };
+
+    for (const sp of flank3Seals) {
+      for (const mode of ['get', 'set', 'both'] as const) {
+        for (const size of [28, 96, 128] as const) {
+          for (const pass of ['full', 'undiscovered', 'flash'] as const) {
+            const h = makeHostileLineJoinCtx(mode);
+            const renderSpec: CreatureRenderSpec =
+              pass === 'undiscovered'
+                ? { speciesId: sp.id, clan: sp.clan, element: sp.element, undiscovered: true }
+                : pass === 'flash'
+                  ? { speciesId: sp.id, clan: sp.clan, element: sp.element, hitFlash: 0.8 }
+                  : { speciesId: sp.id, clan: sp.clan, element: sp.element };
+            expect(
+              () => drawCreature(h.ctx, renderSpec, size * 0.5, size * 0.5, size, 0),
+              `${sp.id}@${size}px(${pass}) hostile ${mode} on ctx.lineJoin`,
+            ).not.toThrow();
+            expect(h.getSaveDepth()).toBe(0);
+            expect(h.getMinSaveDepth()).toBe(0);
+            expect(h.getStrokes()).toBeGreaterThan(0);
+          }
+        }
+      }
+    }
   });
 });
