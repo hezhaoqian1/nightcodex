@@ -50,10 +50,15 @@ import {
   isLowHzMedianMs,
   type PlaytestEnvironmentInfo,
 } from '../../tools/playtest/cdp';
+import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import {
   evaluateMotionPresetVerification,
   resolveBattleEntranceTimings,
   serializeDomCheckpoint,
+  shouldCaptureBossChargeShot,
+  shouldCaptureLanternLitShot,
+  shouldCaptureTideSurgeShot,
+  shouldSampleMidRunLayoutCheckpoint,
   toReloadSegmentMetrics,
   validateBattleEntries,
   validateCrossRunHzComparability,
@@ -9425,6 +9430,10 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       ];
 
       for (const { label, state } of rewardStates) {
+        // Bilateral check (R28 StrictAudit #2): real projectRunStateToViewModel keeps the reward
+        // modal populated while ExploreScene suppresses lower modals in DOM.
+        const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+        expect(vm.shrineOffer).not.toBeNull();
         // Live ExploreScene suppresses all 4 lower modals while shrine/reward is open -> MUST pass!
         const suppressedDom = buildExploreDom(state, {
           shrineOpen: true,
@@ -9535,6 +9544,261 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           { preReload: baseSeg, postReload: baseSeg },
         ),
       ).toEqual([]);
+    });
+
+    it('#36 (R27-AuditFix / R28 StrictAudit #1, #4 & Visual Hooks: 5F post-boss direct exit stairs, transition-only layout checkpoint sampling, and 2F lantern / 4F dry-dodge tide-surge / boss-charge shot predicates)', () => {
+      // (1) R28 StrictAudit #1 [P1]: After 8bf71856 disperses 5F wild encounters on final-boss
+      //     victory (`floor === maxFloors && stairsUnlocked`), decideExploreAction MUST head straight
+      //     to unlocked 5F stairs (`seek_stairs`) instead of detouring to unused Sanctuary / Shrine / Vault!
+      const raw5 = createShadowRun(2701, 5);
+      // Build a clean 9x5 open corridor: player at (1,2), Sanctuary at (2,2), Shrine at (3,2),
+      // Vault at (4,2), Stairs at (7,2) — all closer than stairs!
+      const w = 9;
+      const h = 5;
+      const tiles: TileKind[] = [];
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          tiles.push(x === 0 || y === 0 || x === w - 1 || y === h - 1 ? 'wall' : 'floor');
+        }
+      }
+      const explored = Array.from({ length: w * h }, () => true);
+      const visible = Array.from({ length: w * h }, () => true);
+      const hurtMembers = raw5.party.members.map((m, idx) => ({
+        ...m,
+        hp: idx === 0 ? Math.max(1, Math.floor(m.maxHp * 0.4)) : Math.max(1, Math.floor(m.maxHp * 0.5)),
+      }));
+      const postBossF5Base: RunState = {
+        ...raw5,
+        phase: 'explore',
+        floor: 5,
+        maxFloors: 5,
+        sanctuaryMode: true,
+        vaultMode: true,
+        shrineChoiceMode: true,
+        party: { ...raw5.party, members: hurtMembers },
+        dungeon: {
+          ...raw5.dungeon,
+          width: w,
+          height: h,
+          tiles,
+          explored,
+          visible,
+          playerPos: { x: 1, y: 2 },
+          stairsPos: { x: 7, y: 2 },
+          stairsUnlocked: true,
+          encounters: [],
+          traps: [],
+          altars: [],
+          eliteTrials: [],
+          secretRooms: [],
+          sanctuaries: [{ id: 'sanc_f5_post', pos: { x: 2, y: 2 }, used: false }],
+          shrines: [{ id: 'shrine_f5_post', pos: { x: 3, y: 2 }, claimed: false }],
+          vaults: [{ id: 'vault_f5_post', pos: { x: 4, y: 2 }, opened: false, alertRadius: 4 }],
+        },
+      };
+      const f5Plan = decideExploreAction(postBossF5Base, { stepsOnFloor: 10, battlesOnFloor: 4 });
+      expect(f5Plan.reason).toBe('seek_stairs');
+      // Even when standing directly on a sanctuary/shrine/vault tile after 5F boss victory, walk to stairs!
+      for (const poiPos of [
+        { x: 2, y: 2 },
+        { x: 3, y: 2 },
+        { x: 4, y: 2 },
+      ]) {
+        const onPoi = {
+          ...postBossF5Base,
+          dungeon: { ...postBossF5Base.dungeon, playerPos: poiPos },
+        };
+        expect(decideExploreAction(onPoi, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason).toBe(
+          'seek_stairs',
+        );
+      }
+      // Control: on Floor 4 (`floor < maxFloors`), hurt party DOES still seek Sanctuary first!
+      const f4HurtControl: RunState = {
+        ...postBossF5Base,
+        floor: 4,
+      };
+      expect(decideExploreAction(f4HurtControl, { stepsOnFloor: 10, battlesOnFloor: 4 }).reason).toBe(
+        'seek_sanctuary',
+      );
+
+      // (2) R28 StrictAudit #4 [P1]: shouldSampleMidRunLayoutCheckpoint fires ONLY on modal-open
+      //     transitions (false -> true) incl. sanctuaryOpen & pactReplaceOpen — NEVER on steady intra-battle turns!
+      const closedFlags = {
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+      };
+      expect(shouldSampleMidRunLayoutCheckpoint(closedFlags, closedFlags)).toBe(false);
+      for (const modalKey of [
+        'shrineOpen',
+        'sanctuaryOpen',
+        'vaultOpen',
+        'altarOpen',
+        'eliteTrialOpen',
+        'pactReplaceOpen',
+      ] as const) {
+        const opened = { ...closedFlags, [modalKey]: true };
+        expect(shouldSampleMidRunLayoutCheckpoint(closedFlags, opened)).toBe(true);
+        // Already-open steady turn MUST NOT re-sample!
+        expect(shouldSampleMidRunLayoutCheckpoint(opened, opened)).toBe(false);
+      }
+
+      // (3) R27 Visual Hooks (shots=ON only): 2F lantern-lit, 4F dry-dodge visible tide-surge, boss-charge
+      const f2LitState: RunState = {
+        ...postBossF5Base,
+        floor: 2,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          steleBraziers: [
+            {
+              id: 'b1',
+              pos: { x: 2, y: 2 },
+              state: 'lit',
+              turnsRemaining: 8,
+              lightRadius: 4,
+              alertRadius: 4,
+            },
+          ],
+        } as unknown as NonNullable<RunState['floorTheme']>,
+      };
+      expect(shouldCaptureLanternLitShot(f2LitState, false)).toBe(true);
+      expect(
+        shouldCaptureLanternLitShot(
+          { ...f2LitState, pendingVaultId: 'vault_f5_post' },
+          true,
+        ),
+      ).toBe(false);
+      const f2UnlitState: RunState = {
+        ...f2LitState,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          steleBraziers: [
+            {
+              id: 'b1',
+              pos: { x: 2, y: 2 },
+              state: 'unlit',
+              turnsRemaining: 0,
+              lightRadius: 4,
+              alertRadius: 4,
+            },
+          ],
+        } as unknown as NonNullable<RunState['floorTheme']>,
+      };
+      expect(shouldCaptureLanternLitShot(f2UnlitState, false)).toBe(false);
+      expect(shouldCaptureLanternLitShot(f2UnlitState, true)).toBe(true);
+
+      const floodMask = Array.from({ length: w * h }, (_, idx) => idx === 2 * w + 3);
+      const f4SurgeVisible: RunState = {
+        ...postBossF5Base,
+        floor: 4,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          corrodeTide: {
+            phase: 'surge',
+            turnsUntilShift: 1,
+            floodedMask: floodMask,
+            surgeDamage: 6,
+          },
+        } as unknown as NonNullable<RunState['floorTheme']>,
+      };
+      // Dry-dodge (triggeredDamageThisStep=false) with >=1 visible flooded tile -> captures tide-surge!
+      expect(shouldCaptureTideSurgeShot(f4SurgeVisible, false)).toBe(true);
+      // Zero visible flooded tiles (all hidden) -> skips empty shot!
+      const f4SurgeInvisible: RunState = {
+        ...f4SurgeVisible,
+        dungeon: {
+          ...f4SurgeVisible.dungeon,
+          visible: Array.from({ length: w * h }, () => false),
+        },
+      };
+      expect(shouldCaptureTideSurgeShot(f4SurgeInvisible, false)).toBe(false);
+      // Pending explore offer suppresses world-canvas tide shot!
+      expect(
+        shouldCaptureTideSurgeShot(
+          { ...f4SurgeVisible, pendingVaultId: 'vault_f5_post' },
+          true,
+        ),
+      ).toBe(false);
+
+      // Boss charge shot: fires ONLY on boss battle turn with active bossState.charge and !pactReplaceOpen
+      const bossChargingState: RunState = {
+        ...postBossF5Base,
+        phase: 'battle',
+        battle: {
+          encounterId: 'enc_boss_charge',
+          turn: 2,
+          isBoss: true,
+          enemies: [],
+          pactTargetUid: 'b0',
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          brokenEnemyUids: [],
+          enemyAdvantageHits: 0,
+          enemyAdvantageHitsByUid: {},
+          enemyIntents: [],
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2000,
+            breakdown: {
+              baseBp: 2000,
+              weaknessBp: 0,
+              sameClanBp: 0,
+              hostilityPenaltyBp: 0,
+            },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          awaitingAction: 'player',
+          skillCooldowns: {},
+          triggeredOnceKeys: [],
+          bossState: {
+            archetypeId: 'f5_abyss_fume',
+            bossUid: 'b0',
+            phase: 2,
+            maxPhases: 3,
+            phaseThresholdsBp: [7000, 3500],
+            summonCount: 1,
+            turnsSinceCharge: 0,
+            charge: {
+              ultimateId: 'boss_ult_fume',
+              element: 'water',
+              targetRow: 'all',
+              basePower: 30,
+              pierceShield: false,
+              remainingTurns: 2,
+              totalTurns: 2,
+              interruptKinds: ['min_weakness'],
+              interruptMinWeakness: 2,
+              backlashDamageBp: 1000,
+              backlashWeakness: 1,
+              backlashVulnerable: 1,
+            },
+          },
+        },
+      };
+      expect(shouldCaptureBossChargeShot(bossChargingState, { pactReplaceOpen: false })).toBe(true);
+      expect(shouldCaptureBossChargeShot(bossChargingState, { pactReplaceOpen: true })).toBe(false);
+      expect(
+        shouldCaptureBossChargeShot(
+          {
+            ...bossChargingState,
+            battle: {
+              ...bossChargingState.battle!,
+              bossState: { ...bossChargingState.battle!.bossState!, charge: null },
+            },
+          },
+          { pactReplaceOpen: false },
+        ),
+      ).toBe(false);
     });
   });
 });

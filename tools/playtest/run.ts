@@ -566,6 +566,16 @@ async function runWalkBurst(
       singleStep: null,
       continuousHold: null,
       framePacing: EMPTY_FRAME_PACING_SUMMARY,
+      longTasks: {
+        supported: false,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
       errors: [],
       warnings: [],
       desyncErrors: [`No safe >=3-tile straight corridor found on Floor 1 for seed=${seed}`],
@@ -1544,6 +1554,16 @@ export function auditPlaytestDocSyntax(
           }
         }
       }
+    }
+
+    // (4) Flag bare backticked `*.(ts|css)` filenames lacking a repo-relative prefix
+    //     (e.g. `` `hud.ts` `` instead of `` `src/ui/hud.ts` `` — R28 StrictAudit #2/#6).
+    const bareFileCiteRe = /`([A-Za-z0-9_.-]+\.(?:ts|css))`/g;
+    for (const m of docText.matchAll(bareFileCiteRe)) {
+      const bareFile = m[1]!;
+      errors.push(
+        `source citation must use repo-relative path (src/..., tools/..., or tests/...): "${bareFile}"`,
+      );
     }
   }
 

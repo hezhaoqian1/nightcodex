@@ -4532,3 +4532,84 @@ describe('[Guard #6][WORLD-AUD-7.1] Vault plunder alert preserves 1-turn blind-c
     expect(midAfter?.aiState).toBe('chasing');
   });
 });
+
+// =============================================================================
+// Guard #7 — Batch 7L (8bf71856 5F Final-Boss Dispersal & 50768b54 Boss Synergy Rewards)
+// =============================================================================
+
+describe('[Guard #7][8ebf28a8] 5F final-boss victory disperses remaining wild encounters & respects relicSynergyMode', () => {
+  it('disperses unresolved non-boss wild encounters on 5F final-boss defeat via stepShadow and emits encounters_dispersed', () => {
+    const f5Battle = enterFloor5Boss(20029, 'corrode_fume', [
+      'seal_stele',
+      'seal_ink',
+      'echo_eave',
+    ]);
+    expect(f5Battle.phase).toBe('battle');
+    expect(f5Battle.floor).toBe(5);
+    expect(f5Battle.maxFloors).toBe(5);
+    expect(f5Battle.battle?.isBoss).toBe(true);
+
+    // Plant 2 unresolved non-boss wild encounters on 5F and set final-phase boss to 1 HP
+    const boss = f5Battle.battle!.enemies[0]!;
+    const wild1: EncounterNode = {
+      id: 'enc_f5_wild_disperse_1',
+      pos: { x: 1, y: 1 },
+      speciesId: 'seal_ink',
+      tier: 'common',
+      resolved: false,
+      aiState: 'chasing',
+      aggroRadius: 3,
+    };
+    const wild2: EncounterNode = {
+      id: 'enc_f5_wild_disperse_2',
+      pos: { x: 2, y: 1 },
+      speciesId: 'echo_eave',
+      tier: 'elite',
+      resolved: false,
+      aiState: 'idle',
+      aggroRadius: 3,
+    };
+    const finishingState: RunState = withConsistentBattleMeta({
+      ...f5Battle,
+      relicSynergyMode: true,
+      dungeon: {
+        ...f5Battle.dungeon,
+        encounters: [
+          ...f5Battle.dungeon.encounters,
+          wild1,
+          wild2,
+        ],
+      },
+      battle: {
+        ...f5Battle.battle!,
+        enemies: [{ ...boss, hp: 1, shield: 0 }],
+        bossState: {
+          ...f5Battle.battle!.bossState!,
+          phase: 3,
+          charge: null,
+        },
+      },
+    });
+
+    const strikeIdx = finishingState.party.members[0]!.skillIds.findIndex((id) => {
+      const sk = CONTENT_PACK.skills.find((s) => s.id === id);
+      return sk?.trigger === 'active' && (sk.effect === 'damage' || sk.effects?.some((e) => e.kind === 'damage'));
+    });
+    expect(strikeIdx).toBeGreaterThanOrEqual(0);
+    const afterVictory = stepShadow(finishingState, { type: 'use_skill', skillIndex: strikeIdx });
+    expect(afterVictory.phase).toBe('explore');
+    expect(afterVictory.dungeon.stairsUnlocked).toBe(true);
+    expect(
+      afterVictory.lastEvents.some((ev) => ev.type === 'encounters_dispersed'),
+    ).toBe(true);
+    for (const wildId of [wild1.id, wild2.id]) {
+      const enc = afterVictory.dungeon.encounters.find((e) => e.id === wildId);
+      expect(enc?.resolved).toBe(true);
+      expect(enc?.aiState).toBe('idle');
+    }
+    // And our post-boss bot decision MUST immediately head straight to unlocked 5F stairs!
+    expect(
+      decideExploreAction(afterVictory, { stepsOnFloor: 15, battlesOnFloor: 3 }).reason,
+    ).toBe('seek_stairs');
+  });
+});

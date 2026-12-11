@@ -1133,7 +1133,7 @@ describe('R22 #5 [P2] Harmonized per-enemy boss EOT decay matches non-boss parit
     expect(getStatusStacks(bossAfter, STATUS_CHARGE_LOCK)).toBe(1);
   });
 
-  it('compound: boss[0] starts with vulnerable=2 (decayed once at i=0 -> 1) and add[1] EOT applies charge_lock=1 + vulnerable=1 + interrupt (+2 protected) -> ends with vulnerable=4 (no double-decay) and charge_lock=0', () => {
+  it('compound: boss[0] starts with vulnerable=2 (decayed once at i=0 -> 1) and add[1] EOT applies charge_lock=1 + vulnerable=1 + interrupt (+2 protected) -> ends with vulnerable=4 and fresh charge_lock=1 ([R23-1] no redundant post-loop decay)', () => {
     const content = withExtraSkills([
       TEST_IDLE_CHARGE,
       TEST_ENEMY_EOT_PIERCE_R22,
@@ -1202,7 +1202,8 @@ describe('R22 #5 [P2] Harmonized per-enemy boss EOT decay matches non-boss parit
     const bossAfter = next.battle!.enemies.find((e) => e.uid === boss.uid)!;
     const addAfter = next.battle!.enemies.find((e) => e.uid === add.uid)!;
     expect(getStatusStacks(bossAfter, STATUS_VULNERABLE)).toBe(4);
-    expect(getStatusStacks(bossAfter, STATUS_CHARGE_LOCK)).toBe(0);
+    // [R23-1]: boss[0] already ran its own EOT decay at i=0, so fresh charge_lock=1 applied during i=1 (add[1] EOT) survives instead of being wiped by a redundant post-loop pass.
+    expect(getStatusStacks(bossAfter, STATUS_CHARGE_LOCK)).toBe(1);
     expect(getStatusStacks(addAfter, STATUS_VULNERABLE)).toBe(0);
     expect(getStatusStacks(addAfter, STATUS_CHARGE_LOCK)).toBe(0);
   });

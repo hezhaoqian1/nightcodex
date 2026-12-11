@@ -72,7 +72,14 @@ function isDocumentRootElement(value: unknown): boolean {
     return false;
   }
   try {
-    return value === document.body || value === document.documentElement;
+    if (value === document.body) {
+      return true;
+    }
+  } catch {
+    // Ignore restricted/throwing document.body getter and continue checking documentElement.
+  }
+  try {
+    return value === document.documentElement;
   } catch {
     return false;
   }
@@ -401,9 +408,20 @@ export function mountAltarOfferModal(
     }
   };
 
+  const getInlineStyleSafe = (el: unknown): unknown => {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    try {
+      return (el as { readonly style?: unknown }).style ?? null;
+    } catch {
+      return null;
+    }
+  };
+
   const readStylePropSafe = (
     style: unknown,
-    prop: 'display' | 'visibility' | 'zIndex',
+    prop: 'display' | 'visibility' | 'zIndex' | 'position',
   ): unknown => {
     if (style === null || style === undefined || typeof style !== 'object') {
       return undefined;
@@ -413,6 +431,57 @@ export function mountAltarOfferModal(
     } catch {
       return undefined;
     }
+  };
+
+  const isFlexOrGridDisplay = (value: unknown): boolean => {
+    if (typeof value !== 'string') {
+      return false;
+    }
+    const normalized = value.trim().toLowerCase();
+    return normalized.includes('flex') || normalized.includes('grid');
+  };
+
+  const isCssWideKeyword = (value: string): boolean =>
+    value === 'inherit' ||
+    value === 'initial' ||
+    value === 'unset' ||
+    value === 'revert' ||
+    value === 'revert-layer';
+
+  const isStaticPositionIgnoringZIndex = (
+    el: unknown,
+    inlineStyle: unknown,
+    computedStyle: CSSStyleDeclaration | null | undefined,
+  ): boolean => {
+    const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
+    const inlinePos =
+      typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
+    let isStatic = false;
+    if (inlinePos === 'static') {
+      isStatic = true;
+    } else if (inlinePos === '' || isCssWideKeyword(inlinePos)) {
+      const resolvedComputed =
+        computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
+      const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+      const computedPos =
+        typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
+      isStatic = computedPos === 'static';
+    }
+    if (!isStatic) {
+      return false;
+    }
+    const parent = getNextParent(el);
+    if (isNonElementNode(parent)) {
+      return true;
+    }
+    const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
+    const parentInline =
+      typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
+    if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
+      return !isFlexOrGridDisplay(parentInline);
+    }
+    const parentComputed = getComputedStyleSafe(parent);
+    return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
   };
 
   const isHiddenDisplay = (value: unknown): boolean =>
@@ -438,19 +507,18 @@ export function mountAltarOfferModal(
     } catch {
       // Fall back to explicit ancestor walk when closest() throws on stub/Proxy nodes.
     }
-    const seen = new Set<unknown>();
+    const seenInline = new Set<unknown>();
     let cur: unknown = el;
     let depth = 0;
     while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if (isNonElementNode(cur) || seen.has(cur)) {
+      if (isNonElementNode(cur) || seenInline.has(cur)) {
         break;
       }
-      seen.add(cur);
+      seenInline.add(cur);
       depth += 1;
       const candidate = cur as {
         readonly hidden?: unknown;
         readonly getAttribute?: (name: string) => unknown;
-        readonly style?: unknown;
       };
       try {
         if (candidate.hidden === true) {
@@ -473,18 +541,24 @@ export function mountAltarOfferModal(
       } catch {
         // Ignore throwing getAttribute() on restricted stubs.
       }
-      let inlineStyle: unknown = null;
-      try {
-        inlineStyle = candidate.style ?? null;
-      } catch {
-        inlineStyle = null;
-      }
+      const inlineStyle = getInlineStyleSafe(cur);
       if (
         isHiddenDisplay(readStylePropSafe(inlineStyle, 'display')) ||
         isHiddenVisibility(readStylePropSafe(inlineStyle, 'visibility'))
       ) {
         return false;
       }
+      cur = getNextParent(cur);
+    }
+    const seenComputed = new Set<unknown>();
+    cur = el;
+    depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (isNonElementNode(cur) || seenComputed.has(cur)) {
+        break;
+      }
+      seenComputed.add(cur);
+      depth += 1;
       const computed = getComputedStyleSafe(cur);
       if (
         computed !== null &&
@@ -528,20 +602,16 @@ export function mountAltarOfferModal(
       }
       seen.add(cur);
       depth += 1;
-      let inlineStyle: unknown = null;
-      try {
-        inlineStyle = (cur as { readonly style?: unknown }).style ?? null;
-      } catch {
-        inlineStyle = null;
-      }
+      const inlineStyle = getInlineStyleSafe(cur);
+      let computed: CSSStyleDeclaration | null | undefined = undefined;
       let parsed = parseEffectiveZIndex(readStylePropSafe(inlineStyle, 'zIndex'));
       if (parsed === null) {
-        const computed = getComputedStyleSafe(cur);
+        computed = getComputedStyleSafe(cur);
         if (computed !== null) {
           parsed = parseEffectiveZIndex(readStylePropSafe(computed, 'zIndex'));
         }
       }
-      if (parsed !== null) {
+      if (parsed !== null && !isStaticPositionIgnoringZIndex(cur, inlineStyle, computed)) {
         outermost = parsed;
       }
       cur = getNextParent(cur);
@@ -593,6 +663,22 @@ export function mountAltarOfferModal(
     }
   };
 
+  const canRestorePreviousFocusBeforeClose = (): boolean => {
+    const target = previouslyFocused;
+    if (target === null) {
+      return false;
+    }
+    try {
+      return (
+        !isDocumentRootElement(target) &&
+        captureShouldRestoreFocusBeforeClose() &&
+        isElementVisible(target)
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
@@ -600,9 +686,7 @@ export function mountAltarOfferModal(
       return;
     }
     try {
-      if (!isDocumentRootElement(target) && isElementVisible(target)) {
-        focusElementSafely(target);
-      }
+      focusElementSafely(target);
     } catch {
       // Ignore restricted/detached DOM focus errors.
     }
@@ -691,12 +775,16 @@ export function mountAltarOfferModal(
     if (target === null || typeof target !== 'object') {
       return false;
     }
+    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
     try {
-      const el = target as { tagName?: string; isContentEditable?: boolean };
       if (el.isContentEditable === true) {
         return true;
       }
-      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    } catch {
+      // Ignore restricted/throwing isContentEditable getter and continue checking tagName.
+    }
+    try {
+      const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     } catch {
       return false;
@@ -776,24 +864,32 @@ export function mountAltarOfferModal(
           }
         }
         if (selfIdx >= 0) {
+          let activeDialogCompared: { readonly selfZ: number; readonly otherZ: number } | null =
+            null;
           for (let i = 0; i < snapshot.length; i += 1) {
             const dlg = snapshot[i];
             if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
               continue;
             }
-            const { selfZ, otherZ } = compareAgainstDialog(dlg, container);
-            if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
+            const compared = compareAgainstDialog(dlg, container);
+            if (i === activeDialogIdx) {
+              activeDialogCompared = compared;
+            }
+            if (
+              compared.otherZ > compared.selfZ ||
+              (compared.otherZ === compared.selfZ && i > selfIdx)
+            ) {
               return true;
             }
           }
-          if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+          if (activeDialog !== null && activeDialog !== dialog) {
             if (activeDialogIdx < 0) {
-              const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
-              return otherZ >= selfZ;
-            }
-            if (allowSameZEarlierActive) {
-              const { selfZ, otherZ } = compareAgainstDialog(activeDialog, container);
-              if (otherZ >= selfZ) {
+              if (isElementVisible(activeDialog)) {
+                const { selfZ, otherZ } = compareAgainstDialog(activeDialog, null);
+                return otherZ >= selfZ;
+              }
+            } else if (allowSameZEarlierActive && activeDialogCompared !== null) {
+              if (activeDialogCompared.otherZ >= activeDialogCompared.selfZ) {
                 return true;
               }
             }
@@ -812,6 +908,35 @@ export function mountAltarOfferModal(
     }
   }
 
+  function isHandledModalKey(code: string, key: string): boolean {
+    return (
+      key === 'Tab' ||
+      code === 'Tab' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown' ||
+      code === 'Digit1' ||
+      code === 'Numpad1' ||
+      key === '1' ||
+      code === 'Digit2' ||
+      code === 'Numpad2' ||
+      key === '2' ||
+      code === 'Digit0' ||
+      code === 'Numpad0' ||
+      key === '0' ||
+      code === 'KeyS' ||
+      key === 's' ||
+      key === 'S' ||
+      code === 'Escape' ||
+      key === 'Escape'
+    );
+  }
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || event.defaultPrevented) {
       return;
@@ -825,12 +950,15 @@ export function mountAltarOfferModal(
     ) {
       return;
     }
-    if (isEditableEventTarget(event.target) || hasHigherOpenDialog(true)) {
-      return;
-    }
 
     const code = event.code ?? '';
     const key = event.key ?? '';
+    if (!isHandledModalKey(code, key)) {
+      return;
+    }
+    if (isEditableEventTarget(event.target) || hasHigherOpenDialog(true)) {
+      return;
+    }
 
     if (key === 'Tab' || code === 'Tab') {
       // Stop propagation on BOTH wrapping and non-wrapping Tab so battle/stage listeners never intercept it.
@@ -1200,7 +1328,7 @@ export function mountAltarOfferModal(
       let shouldRestore = false;
       try {
         const higherOpen = wasOpen && hasHigherOpenDialog(true);
-        shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+        shouldRestore = wasOpen && !higherOpen && canRestorePreviousFocusBeforeClose();
       } catch {
         shouldRestore = false;
       } finally {
@@ -1224,18 +1352,19 @@ export function mountAltarOfferModal(
         lastRenderSignature = null;
       }
       if (wasOpen) {
-        restoreFocus(shouldRestore && !hasHigherOpenDialog(true));
+        restoreFocus(shouldRestore);
       }
       return;
     }
 
     const signature = buildOfferSignature(offer);
+    const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
 
     if (!wasOpen) {
       if (typeof document !== 'undefined') {
         const active = getActiveElementSafe();
         previouslyFocused =
-          !hasHigherOpenDialog(false) &&
+          !higherOpenOnEnter &&
           isFocusableLike(active) &&
           !isDocumentRootElement(active) &&
           !isNodeInside(backdrop, active)
@@ -1264,6 +1393,9 @@ export function mountAltarOfferModal(
       activeBeforeRender !== null &&
       !isDocumentRootElement(activeBeforeRender) &&
       !isNodeInside(backdrop, activeBeforeRender);
+    const higherOpen = wasOpen
+      ? !hadFocusOnLeave && !activeOwnedByExternal && hasHigherOpenDialog(true)
+      : higherOpenOnEnter;
 
     const matchedKindMeta =
       typeof offer.kind === 'string' &&
@@ -1291,7 +1423,7 @@ export function mountAltarOfferModal(
     }
 
     const defaultFocusBtn = offerBtn.disabled ? leaveCardBtn : offerBtn;
-    if (!hasHigherOpenDialog(wasOpen)) {
+    if (!higherOpen) {
       if (!wasOpen) {
         focusElementSafely(defaultFocusBtn ?? leaveBtn);
       } else if (!hadFocusOnLeave && !activeOwnedByExternal) {
@@ -1319,7 +1451,7 @@ export function mountAltarOfferModal(
     let shouldRestore = false;
     try {
       const higherOpen = wasOpen && hasHigherOpenDialog(true);
-      shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      shouldRestore = wasOpen && !higherOpen && canRestorePreviousFocusBeforeClose();
     } catch {
       shouldRestore = false;
     } finally {

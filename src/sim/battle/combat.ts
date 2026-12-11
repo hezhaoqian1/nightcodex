@@ -2024,10 +2024,10 @@ function resolveSpeedOrderedBattleTurn(
   let bossUltPending = false; let bossPacted = false;
   let bossInterruptVulnProtected = 0; const weaknessAttemptedUids = new Set<string>();
   let nextRelics: readonly RelicInstance[] = state.relics;
-  const bossChargingAtStart = bossState != null && bossState.charge != null && enemies.some((e) => e != null && e.uid === bossState?.bossUid && e.hp > 0);
+  const bossChargingAtStart = bossState != null && bossState.charge != null && enemies.some((e) => e != null && e.uid === bossState?.bossUid && e.hp > 0); let activeBossSnap: BossActionSnapshot | null = null; const captureTurnBossSnap = (): BossActionSnapshot | null => { activeBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); return activeBossSnap; };
   const runBossPostAction = (snap: BossActionSnapshot | null): void => {
-    const weaknessAttemptedOnBoss = bossState != null && weaknessAttemptedUids.has(bossState.bossUid); weaknessAttemptedUids.clear(); const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss, protectedVulnerableStacks: bossInterruptVulnProtected });
-    bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected = res.cleansedDebuffs ? res.interruptVulnerableApplied : bossInterruptVulnProtected + res.interruptVulnerableApplied;
+    const effectiveSnap = snap === null ? null : (activeBossSnap ?? snap); const weaknessAttemptedOnBoss = bossState != null && weaknessAttemptedUids.has(bossState.bossUid); weaknessAttemptedUids.clear(); const res = resolveBossPostAction({ bossState, snap: effectiveSnap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss, protectedVulnerableStacks: bossInterruptVulnProtected });
+    bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected = res.cleansedDebuffs ? res.interruptVulnerableApplied : bossInterruptVulnProtected + res.interruptVulnerableApplied; activeBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
   };
 
   const buildPassiveState = (): PassiveExecutionState => {
@@ -2079,6 +2079,7 @@ function resolveSpeedOrderedBattleTurn(
   };
 
   const promoteReplacementIfNeeded = (): boolean => {
+    if ((partyMembers[activeIndex]?.hp ?? 0) <= 0 && bossState != null && activeBossSnap !== null && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(activeBossSnap); }
     while ((partyMembers[activeIndex]?.hp ?? 0) <= 0) {
       const nextAliveIdx = partyMembers.findIndex((member) => member.hp > 0);
       if (nextAliveIdx === -1) {
@@ -2089,6 +2090,7 @@ function resolveSpeedOrderedBattleTurn(
       partyMembers = syncPartyRows(partyMembers, activeIndex);
       if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
       if (enemies.some((enemy) => enemy.hp > 0)) {
+        const enterBossSnap = captureTurnBossSnap();
         const enterState = triggerUnitPassives({
           state: buildPassiveState(),
           ownerSide: 'player',
@@ -2097,11 +2099,9 @@ function resolveSpeedOrderedBattleTurn(
           depth: 0,
           content,
         });
-        applyPassiveState(enterState);
+        applyPassiveState(enterState); if (bossState != null && enterBossSnap !== null && partyMembers.some((member) => member.hp > 0)) { runBossPostAction(enterBossSnap); }
       }
-    }
-    return true;
-  };
+    } return true; };
 
   const promoteReplacementOrGameover = (deathCause: string): RunState | null => {
     return promoteReplacementIfNeeded() ? null : makeGameoverState(deathCause);
@@ -2118,7 +2118,7 @@ function resolveSpeedOrderedBattleTurn(
       if (currentActive == null || currentActive.hp <= 0 || currentActive.uid !== queueActor.uid) {
         continue;
       }
-      const bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      const bossSnap = captureTurnBossSnap();
       if (playerAction.kind === 'switch_active') {
         const incoming = partyMembers[compactedTurn.targetIndex];
         if (incoming == null || incoming.hp <= 0 || compactedTurn.targetIndex === activeIndex) {
@@ -2902,7 +2902,7 @@ function resolveSpeedOrderedBattleTurn(
     if (activeMember == null || activeMember.hp <= 0) {
       break;
     }
-    const enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+    const enemyBossSnap = captureTurnBossSnap();
 
     const livingPartyCount = partyMembers.filter((member) => member != null && member.hp > 0).length;
     const effectiveCooldowns = mergeActiveCooldowns(battle.skillCooldowns, newlyAppliedCooldowns);
@@ -3403,7 +3403,7 @@ function resolveSpeedOrderedBattleTurn(
   }
 
   if (bossUltPending && bossState != null && isBossReleasingUltimateThisTurn(bossState, enemies) && partyMembers.some((member) => member.hp > 0)) {
-    const ultSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+    const ultSnap = captureTurnBossSnap();
     const ultRes = resolveBossUltimateExecution({ bossState, enemies, partyMembers, activeIndex, defenseBp: relicProfile.defenseBp });
     bossState = ultRes.bossState; enemies = syncEnemyRows(ultRes.enemies); partyMembers = ultRes.partyMembers;
     damageTaken += ultRes.damageTaken; creaturesLost += ultRes.creaturesLost; events.push(...ultRes.events);
@@ -3432,7 +3432,7 @@ function resolveSpeedOrderedBattleTurn(
   // End-of-turn deterministic status & passive pipeline (PARITY.md §5):
   // (1) corrode DoT & -1 -> (2) on_turn_end passive -> (3) discharge pending_echo -> (4) decay vulnerable & charge_lock
   if (enemies.some((enemy) => enemy.hp > 0) && partyMembers.some((member) => member.hp > 0)) {
-    const playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+    const playerEotBossSnap = captureTurnBossSnap();
     const endActive = partyMembers[activeIndex];
     if (endActive !== undefined && endActive.hp > 0) {
       const corrodeTick = applyCorrodeEndOfTurn(endActive, 'player');
@@ -3550,7 +3550,7 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
-      const benchEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+      const benchEotBossSnap = captureTurnBossSnap();
       const processedEotUids = new Set<string>();
       if (endActive !== undefined) {
         processedEotUids.add(endActive.uid);
@@ -3617,8 +3617,8 @@ function resolveSpeedOrderedBattleTurn(
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
-      let enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-      const enemyEotCount = enemies.length; const eotDecayedVulnIdx = new Set<number>(); const eotDecayedLockIdx = new Set<number>();
+      let enemyEotBossSnap = captureTurnBossSnap();
+      const enemyEotCount = enemies.length;
       for (let i = 0; i < enemyEotCount; i += 1) {
         const endEnemy = enemies[i];
         if (endEnemy === undefined || endEnemy.hp <= 0) {
@@ -3647,11 +3647,11 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
         if (corrodeTick.fainted) {
-          if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); } continue;
+          if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; } continue;
         }
         if (bossState != null && endEnemy.uid === bossState.bossUid && corrodeTick.damageTotal > 0 && enemyEotBossSnap !== null) {
           runBossPostAction(enemyEotBossSnap);
-          enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+          enemyEotBossSnap = activeBossSnap;
         }
 
         if ((enemies[i]?.hp ?? 0) > 0 && partyMembers.some((member) => member.hp > 0)) {
@@ -3668,7 +3668,7 @@ function resolveSpeedOrderedBattleTurn(
             if (over !== null) {
               return over;
             }
-          } if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); }
+          } if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; }
         }
 
         if ((enemies[i]?.hp ?? 0) > 0 && partyMembers.some((member) => member.hp > 0)) {
@@ -3702,7 +3702,7 @@ function resolveSpeedOrderedBattleTurn(
             effectiveEchoBroken = Array.from(
               new Set(echoRes.brokenTargetIndices.map((idx) => (idx === prevActiveIdxEot ? activeIndex : idx))),
             );
-            if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); } }
+            if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; } }
 
           if (effectiveEchoBroken.length > 0 && (enemies[i]?.hp ?? 0) > 0) {
             const echoBreak = triggerHitAndBreakPassives({
@@ -3720,17 +3720,17 @@ function resolveSpeedOrderedBattleTurn(
                 return over;
               }
             }
-          } if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); }
+          } if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = activeBossSnap; }
         }
 
         const enemyPostEcho = enemies[i];
         if (enemyPostEcho !== undefined && enemyPostEcho.hp > 0) {
-          const decayedUnit = bossState != null ? decayEnemyTransientStatusesForBoss(enemyPostEcho, bossState, bossInterruptVulnProtected) : decayTransientStatuses(enemyPostEcho); if (bossState != null) { if (getStatusStacks(decayedUnit, STATUS_VULNERABLE) < getStatusStacks(enemyPostEcho, STATUS_VULNERABLE)) eotDecayedVulnIdx.add(i); if (getStatusStacks(decayedUnit, STATUS_CHARGE_LOCK) < getStatusStacks(enemyPostEcho, STATUS_CHARGE_LOCK)) eotDecayedLockIdx.add(i); } enemies = enemies.map((unit, idx) => (idx === i ? decayedUnit : unit));
+          const decayedUnit = bossState != null ? decayEnemyTransientStatusesForBoss(enemyPostEcho, bossState, bossInterruptVulnProtected) : decayTransientStatuses(enemyPostEcho); enemies = enemies.map((unit, idx) => (idx === i ? decayedUnit : unit));
         }
       }
       enemies = syncEnemyRows(enemies);
       if (bossState != null) {
-        runBossPostAction(enemyEotBossSnap); enemies = enemies.map((unit, idx) => (idx < enemyEotCount && unit.hp > 0 ? decayEnemyTransientStatusesForBoss(unit, bossState, bossInterruptVulnProtected, eotDecayedVulnIdx.has(idx), eotDecayedLockIdx.has(idx)) : unit));
+        runBossPostAction(enemyEotBossSnap);
         if (enemies.some((e) => e.hp > 0) && partyMembers.some((m) => m.hp > 0)) {
           const turnEndBoss = advanceBossTurnEnd({ bossState, enemies, battleTurn: battle.turn });
           bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); for (const ev of turnEndBoss.events) { if (ev.type === 'shield_broken' && typeof ev.targetUid === 'string' && ev.targetUid.length > 0 && ev.targetUid === ev.targetUid.trim() && !isUnsafeBattleKey(ev.targetUid) && enemies.some((e) => e.uid === ev.targetUid)) { enemyShieldBroken = true; brokenEnemyUids.add(ev.targetUid); } events.push(ev); }
@@ -4732,8 +4732,6 @@ function decayEnemyTransientStatusesForBoss(
   unit: CreatureInstance,
   bossState: BossBattleState | undefined,
   protectedVulnerableStacks: number,
-  skipVulnerable = false,
-  skipChargeLock = false,
 ): CreatureInstance {
   if (
     unit == null ||
@@ -4745,35 +4743,24 @@ function decayEnemyTransientStatusesForBoss(
     return unit;
   }
   if (
-    !skipVulnerable &&
-    !skipChargeLock &&
-    (bossState == null ||
-      unit.uid !== bossState.bossUid ||
-      protectedVulnerableStacks <= 0)
+    bossState == null ||
+    unit.uid !== bossState.bossUid ||
+    protectedVulnerableStacks <= 0
   ) {
     return decayTransientStatuses(unit);
   }
   let next = unit;
-  if (!skipVulnerable) {
-    const vuln = getStatusStacks(next, STATUS_VULNERABLE);
-    if (vuln > 0) {
-      const minVuln =
-        bossState != null &&
-        unit.uid === bossState.bossUid &&
-        protectedVulnerableStacks > 0
-          ? Math.min(vuln, protectedVulnerableStacks)
-          : 0;
-      const nextVuln = Math.max(vuln - 1, minVuln);
-      if (nextVuln !== vuln) {
-        next = setStatusStacks(next, STATUS_VULNERABLE, nextVuln);
-      }
+  const vuln = getStatusStacks(next, STATUS_VULNERABLE);
+  if (vuln > 0) {
+    const minVuln = Math.min(vuln, protectedVulnerableStacks);
+    const nextVuln = Math.max(vuln - 1, minVuln);
+    if (nextVuln !== vuln) {
+      next = setStatusStacks(next, STATUS_VULNERABLE, nextVuln);
     }
   }
-  if (!skipChargeLock) {
-    const lock = getStatusStacks(next, STATUS_CHARGE_LOCK);
-    if (lock > 0) {
-      next = setStatusStacks(next, STATUS_CHARGE_LOCK, lock - 1);
-    }
+  const lock = getStatusStacks(next, STATUS_CHARGE_LOCK);
+  if (lock > 0) {
+    next = setStatusStacks(next, STATUS_CHARGE_LOCK, lock - 1);
   }
   return next;
 }
