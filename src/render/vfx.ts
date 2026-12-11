@@ -14130,6 +14130,10 @@ export class BattleVfxDirector {
       }
 
       const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
+      // Under calloutClarity (locked 0.56 alpha), subtle-minor status tags use moonlit textPrimary
+      // for WCAG 2.1 AA (>= 4.5:1) over the dark abyss pill while twin inset rails retain semantic hues.
+      const textFillColor =
+        this.calloutClarity && isSubtleMinor ? PALETTE.textPrimary : callout.color;
 
       if (calloutElement !== null) {
         const totalW = emblemSize + gap + textW;
@@ -14153,9 +14157,9 @@ export class BattleVfxDirector {
           CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
         );
 
-        drawOutlinedText(ctx, callout.text, textCenterX, 0, callout.color, strokeWidth, maxTextW);
+        drawOutlinedText(ctx, callout.text, textCenterX, 0, textFillColor, strokeWidth, maxTextW);
       } else {
-        drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
+        drawOutlinedText(ctx, callout.text, 0, 0, textFillColor, strokeWidth, maxTextW);
       }
     } finally {
       writeBaseAlphaSafe(ctx, baseAlpha);
