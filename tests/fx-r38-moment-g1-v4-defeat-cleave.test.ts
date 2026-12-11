@@ -500,8 +500,161 @@ function polygonSignedArea(pts: readonly Point2D[]): number {
   return sum * 0.5;
 }
 
-describe('Moment G1 v4.1 — Decisive ±26° Foreground Soul-Snap X-Cleave (drawDefeatRing 5d)', () => {
-  it('activates cleanly at t in [0.02, 0.945] with crisp early onset (>= 0.78 by t=0.07, >= 0.85 by t=0.10) and smooth tail fade with zero step cliff', () => {
+describe('Moment G1 v4.2 — Immediate Hitstop-Frame ±26° Foreground Soul-Snap X-Cleave (drawDefeatRing 5d)', () => {
+  it('reproduces live killing-blow hitstop freeze frame (t=0, ageMs=0) and renders immediate bold ±26° X-cleave (>= 0.62 alpha, >= 11px past back-row columns) + 4 diamond chevrons with 0 fills, 0 calm leaks, and <= 52/68 Boss KO stroke budget across all 5 elements', () => {
+    const pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
+
+    // 1. Live gameplay hitstop freeze-frame reproduction:
+    //    killing advantage hit (75ms hitstopCrit at delayMs=35ms) + triggerUnitDefeat(delayMs=35ms, freezeDuringHitstop=true)
+    //    captured at dt=0.095s (inside hitstop => defeat_ring.ageMs === 0, t === 0.000).
+    const liveDir = new BattleVfxDirector({ maxParticles: 0 });
+    liveDir.trigger(
+      {
+        id: 'ko_live_hitstop_blow',
+        kind: 'hit',
+        sourceId: 'ally_front',
+        targetId: 'foe_back_1',
+        value: 99,
+        effectiveness: 'advantage',
+        label: '克制 -99',
+      },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: pos,
+        element: 'fire',
+        delayMs: 35,
+      },
+    );
+    liveDir.triggerUnitDefeat('foe_back_1', pos, 35, { element: 'fire' });
+    liveDir.update(0.095);
+
+    const liveDefeatFx = getInternals(liveDir).stageEffects.find((e) => e.kind === 'defeat_ring')!;
+    expect(liveDefeatFx, 'defeat_ring active on live hitstop freeze frame').toBeDefined();
+    expect(liveDefeatFx.ageMs, 'hitstop holds defeat_ring frozen at exact ageMs=0 (t=0)').toBe(0);
+    expect(liveDir.getHitstopRemainingMs(), 'hitstop still active at 95ms').toBeGreaterThan(0);
+
+    const liveRec = createCleaveRecorder();
+    liveDir.draw(liveRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(liveRec.nonFiniteCalls, 'live hitstop freeze frame: zero non-finite canvas calls').toEqual([]);
+    expect(liveRec.saveDepth(), 'live hitstop freeze frame: balanced save/restore').toBe(0);
+    expect(liveRec.minSaveDepth(), 'live hitstop freeze frame: no restore underflow').toBeGreaterThanOrEqual(0);
+
+    const livePrimaryBlades = findV4CleaveBlades(liveRec, pos, true).filter((sp) =>
+      isColorTokenMatch(sp.style, ELEMENT_COLORS.fire),
+    );
+    const liveDiamonds = findV4DiamondChevrons(liveRec);
+    expect(livePrimaryBlades.length, 'live hitstop frame must draw 2 primary ±26° X-cleave blades').toBe(2);
+    expect(
+      Math.max(...livePrimaryBlades.map((b) => b.effectiveAlpha)),
+      'live hitstop frame X-cleave alpha >= 0.62',
+    ).toBeGreaterThanOrEqual(0.62);
+    expect(liveDiamonds.length, 'live hitstop frame must draw 4 two-layer diamond chevrons (8 subpaths)').toBe(8);
+
+    // 2. Also verify ExploreScene immediate-hit formula (hit delayMs=0 => 75ms hitstop [0..75ms], defeat delayMs=35ms, dt=0.060s => ageMs=0)
+    const immDir = new BattleVfxDirector({ maxParticles: 0 });
+    immDir.trigger(
+      {
+        id: 'ko_live_imm_hit',
+        kind: 'crit',
+        sourceId: 'ally_front',
+        targetId: 'foe_back_1',
+        value: 120,
+        effectiveness: 'neutral',
+        label: '暴击 -120',
+      },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: pos,
+        element: 'fire',
+        delayMs: 0,
+      },
+    );
+    immDir.triggerUnitDefeat('foe_back_1', pos, 35, { element: 'fire' });
+    immDir.update(0.06);
+    const immFx = getInternals(immDir).stageEffects.find((e) => e.kind === 'defeat_ring')!;
+    expect(immFx.ageMs, 'ExploreScene delayMs=35ms defeat stays frozen at ageMs=0 during 75ms hitstop').toBe(0);
+    expect(immDir.getHitstopRemainingMs()).toBeGreaterThan(0);
+    const immRec = createCleaveRecorder();
+    immDir.draw(immRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(immRec.nonFiniteCalls).toEqual([]);
+    expect(immRec.saveDepth()).toBe(0);
+    expect(
+      findV4CleaveBlades(immRec, pos, true).filter((sp) => isColorTokenMatch(sp.style, ELEMENT_COLORS.fire)).length,
+      'ExploreScene 60ms hitstop frame draws 2 primary ±26° blades',
+    ).toBe(2);
+    expect(findV4DiamondChevrons(immRec).length, 'ExploreScene 60ms hitstop frame draws 8 diamond subpaths').toBe(8);
+
+    // 3. Isolated defeat_ring at exact hitstop freeze frame (t=0, ageMs=0) on back-row (s=0.74 & live 16791 s=0.72):
+    //    0 fills, alpha >= 0.62, breaks >= 11px past vertical columns, 4 convex diamonds, exact Z-order
+    for (const rowScale of [0.74, 0.72] as const) {
+      const isoDir = new BattleVfxDirector({ maxParticles: 0 });
+      isoDir.triggerUnitDefeat('ko_t0_iso', pos, 0, { element: 'fire' });
+      const isoFx = getInternals(isoDir).stageEffects.find((e) => e.kind === 'defeat_ring')!;
+      isoFx.scale = rowScale;
+      isoFx.ageMs = 0;
+
+      const isoRec = createCleaveRecorder();
+      isoDir.draw(isoRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanRecorder(isoRec, `t=0 isolated s=${rowScale}`);
+      expect(isoRec.fills.length, `t=0 s=${rowScale}: 0 fills`).toBe(0);
+
+      const blades = findV4CleaveBlades(isoRec, pos, true);
+      const primary = blades.filter((sp) => isColorTokenMatch(sp.style, ELEMENT_COLORS.fire));
+      const diamonds = findV4DiamondChevrons(isoRec);
+      expect(primary.length, `t=0 s=${rowScale}: 2 primary ±26° blades`).toBe(2);
+      expect(Math.max(...primary.map((b) => b.effectiveAlpha)), `t=0 s=${rowScale}: alpha >= 0.62`).toBeGreaterThanOrEqual(0.62);
+      expect(diamonds.length, `t=0 s=${rowScale}: 8 diamond subpaths (4 x 2 layers)`).toBe(8);
+
+      const cleaveHalfX = Math.max(...primary.map((sp) => Math.abs(sp.points[1]!.x - sp.points[0]!.x) * 0.5));
+      const verticalCols = findVerticalColumns(isoRec);
+      const maxColX = Math.max(...verticalCols.map((c) => Math.abs(c.points[0]!.x - pos.x)));
+      expect(
+        cleaveHalfX - maxColX,
+        `t=0 s=${rowScale}: cleaveHalfX (${cleaveHalfX.toFixed(2)}) breaks >= 11px past back-row columns (${maxColX.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(11);
+
+      const idx5d = new Set([...blades, ...diamonds].map((sp) => sp.strokeIndex));
+      expect(idx5d.size, `t=0 s=${rowScale}: 6 batched 5d strokes`).toBe(6);
+      expect(Math.min(...idx5d)).toBeGreaterThan(Math.max(...verticalCols.map((c) => c.strokeIndex)));
+      expect(Math.max(...idx5d)).toBeLessThan(isoRec.strokes - 16);
+    }
+
+    // 4. Calm-mode zero-leak at t=0 (reducedMotion & reducedStimulus emit 0 blades, 0 diamonds, 0 fills)
+    for (const mode of [
+      { label: 'reducedMotion t=0', opts: { reducedMotion: true, maxParticles: 0 } },
+      { label: 'reducedStimulus t=0', opts: { reducedMotion: false, reducedStimulus: true, maxParticles: 0 } },
+    ] as const) {
+      const calmDir = new BattleVfxDirector(mode.opts);
+      calmDir.triggerUnitDefeat('ko_t0_calm', pos, 0, { element: 'fire', isBoss: true });
+      const calmRec = createCleaveRecorder();
+      calmDir.draw(calmRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanRecorder(calmRec, mode.label);
+      expect(calmRec.fills.length, `${mode.label}: 0 fills`).toBe(0);
+      expect(findV4CleaveBlades(calmRec, pos, true).length, `${mode.label}: 0 5d blades`).toBe(0);
+      expect(findV4DiamondChevrons(calmRec).length, `${mode.label}: 0 5d diamonds`).toBe(0);
+    }
+
+    // 5. Boss KO stroke budget at t=0 across ALL 5 elements + untyped (<= 52 non-mote / <= 68 total, 0 fills)
+    const bossElements: ReadonlyArray<ElementId | undefined> = [...ALL_ELEMENTS, undefined];
+    for (const element of bossElements) {
+      const label = `t=0 boss ${element ?? 'untyped'}`;
+      const bDir = new BattleVfxDirector({ maxParticles: 0 });
+      bDir.triggerUnitDefeat('ko_t0_boss', BATTLE_STAGE_SLOTS.foeFront, 0, {
+        ...(element ? { element } : {}),
+        isBoss: true,
+      });
+      const bRec = createCleaveRecorder();
+      bDir.draw(bRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanRecorder(bRec, label);
+      expect(bRec.fills.length, `${label}: 0 fills`).toBe(0);
+      expect(bRec.strokes - 16, `${label}: non-mote strokes <= 52`).toBeLessThanOrEqual(52);
+      expect(bRec.strokes, `${label}: total strokes <= 68`).toBeLessThanOrEqual(68);
+      expect(findV4CleaveBlades(bRec, BATTLE_STAGE_SLOTS.foeFront, false).length, `${label}: 12 boss blades`).toBe(12);
+      expect(findV4DiamondChevrons(bRec).length, `${label}: 8 diamond subpaths`).toBe(8);
+    }
+  });
+
+  it('activates immediately across t in [0, 0.945] (>= 0.62 at hitstop t=0, smooth ramp >= 0.78 by t=0.07, >= 0.85 by t=0.10) and smooth tail fade with zero step cliff', () => {
     const pos = BATTLE_STAGE_SLOTS.foeBackSlots[1];
 
     const samplePrimaryAlpha = (t: number): number => {
@@ -520,10 +673,13 @@ describe('Moment G1 v4.1 — Decisive ±26° Foreground Soul-Snap X-Cleave (draw
       return Math.max(...primary.map((b) => b.effectiveAlpha));
     };
 
-    // Strictly inactive at or before t=0.02 and at or past t=0.945
-    expect(samplePrimaryAlpha(0)).toBe(0);
-    expect(samplePrimaryAlpha(0.015)).toBe(0);
-    expect(samplePrimaryAlpha(0.02)).toBe(0);
+    // Immediate bold presence on hitstop freeze frame t=0, smooth monotonic ramp into t=0.07, strictly inactive at/past t=0.945
+    const a0 = samplePrimaryAlpha(0);
+    const a015 = samplePrimaryAlpha(0.015);
+    const a02 = samplePrimaryAlpha(0.02);
+    expect(a0, 't=0.000 hitstop freeze frame must immediately render bold foreground alpha >= 0.62').toBeGreaterThanOrEqual(0.62);
+    expect(a015, 't=0.015 ramps smoothly upward from t=0').toBeGreaterThan(a0);
+    expect(a02, 't=0.020 ramps smoothly upward from t=0.015').toBeGreaterThan(a015);
     expect(samplePrimaryAlpha(0.945)).toBe(0);
     expect(samplePrimaryAlpha(0.96)).toBe(0);
 
@@ -714,7 +870,7 @@ describe('Moment G1 v4.1 — Decisive ±26° Foreground Soul-Snap X-Cleave (draw
       { name: 'foeFront', pos: BATTLE_STAGE_SLOTS.foeFront, backRow: false },
       { name: 'foeBackSlots[1]', pos: BATTLE_STAGE_SLOTS.foeBackSlots[1], backRow: true },
     ];
-    const sampleTs = [0.07, 0.1, 0.16, 0.205, 0.58] as const;
+    const sampleTs = [0, 0.07, 0.1, 0.16, 0.205, 0.58] as const;
 
     for (const slot of bossSlots) {
       for (const element of bossElements) {
@@ -960,7 +1116,7 @@ describe('Moment G1 v4.1 — Decisive ±26° Foreground Soul-Snap X-Cleave (draw
     rsDir.triggerUnitDefeat('ko_rs_v4', pos, 0, { element: 'fire', isBoss: true });
 
     let prevMoteXs: number[] | null = null;
-    for (const targetMs of [32, 44, 90, 220, 360] as const) {
+    for (const targetMs of [0, 32, 44, 90, 220, 360] as const) {
       const fx = getInternals(rsDir).stageEffects.find((e) => e.kind === 'defeat_ring')!;
       fx.ageMs = targetMs;
       const rsRec = createCleaveRecorder();

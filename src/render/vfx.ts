@@ -12071,15 +12071,15 @@ export class BattleVfxDirector {
       }
 
       // 5d. Full-mode foreground soul-snap collapse cleave & 4 outward-peeling faceted diamond-snap chevrons
-      //     (painted strictly AFTER vertical light-columns and BEFORE rising motes for t in [0.02, 0.945];
+      //     (painted strictly AFTER vertical light-columns and BEFORE rising motes for t in [0, 0.945];
       //      stroke-only, depth 2, zero curves/fills/ellipses, strictly omitted in calm modes)
-      if (!calm && t >= 0.02 && t <= 0.945) {
-        const snapIn = easeOutCubic(clamp((t - 0.02) / 0.08, 0, 1));
+      if (!calm && t <= 0.945) {
+        const snapIn = 0.78 + 0.22 * easeOutCubic(clamp(t / 0.08, 0, 1));
         const lateTailU = clamp((t - 0.72) / 0.225, 0, 1);
         const lateFadeOut = 1 - lateTailU * Math.sqrt(lateTailU);
         const snapAlpha = 0.92 * Math.sqrt(alpha) * snapIn * lateFadeOut;
         if (snapAlpha > 0.01) {
-          const snapProg = clamp((t - 0.02) / 0.925, 0, 1);
+          const snapProg = clamp(t / 0.945, 0, 1);
           const cleaveEase = easeOutCubic(snapProg);
           const centerY = backRow ? -6 : -10;
           const minLocalY = backRow ? -34 : -66;
@@ -12096,7 +12096,7 @@ export class BattleVfxDirector {
           const cleaveHalfX = Math.min(
             maxReachX,
             (backRow ? 44 : 66) *
-              (0.86 + 0.2 * cleaveEase) *
+              (0.94 + 0.12 * cleaveEase) *
               (isBoss ? 1.14 : 1) *
               (s < 0.5 ? s : Math.max(backRow ? 0.88 : 1, s)),
           );

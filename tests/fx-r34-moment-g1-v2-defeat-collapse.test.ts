@@ -761,7 +761,7 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
     }
   });
 
-  it('maintains 16ms timeline continuity across t=0.018..0.96 (ms=8..428) with crisp easeOutCubic onset, smooth post-onset continuity (maxPostOnsetDelta < 0.12), and zero tail step cliff around t=0.945..0.95', () => {
+  it('maintains 16ms timeline continuity across t=0..0.96 (ms=0..428) with immediate hitstop-frame onset (>= 0.62 at t=0), tight onset continuity (maxFrameDelta < 0.20, maxPostOnsetDelta < 0.12), and zero tail step cliff around t=0.945..0.95', () => {
     const pos = BATTLE_STAGE_SLOTS.foeFront;
 
     const sample5dAlpha = (ageMs: number): number => {
@@ -779,15 +779,19 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
       return Math.max(...blades.map((b) => b.effectiveAlpha));
     };
 
-    // 16ms-step sweep from t=0.018 (8ms) through t=0.97 (428ms)
+    // 16ms-step sweep from t=0 (0ms) through t=0.97 (428ms)
     const samples: Array<{ t: number; alpha: number }> = [];
-    for (let ms = 8; ms <= 428; ms += 16) {
+    for (let ms = 0; ms <= 428; ms += 16) {
       samples.push({ t: ms / 440, alpha: sample5dAlpha(ms) });
     }
 
-    // Strictly inactive at/before t=0.02 and at/past t=0.945
-    expect(sample5dAlpha(0.01 * 440)).toBe(0);
-    expect(sample5dAlpha(0.02 * 440)).toBe(0);
+    // Immediate bold onset at t=0 with smooth monotonic ramp, strictly inactive at/past t=0.945
+    const a0 = sample5dAlpha(0);
+    const a01 = sample5dAlpha(0.01 * 440);
+    const a02 = sample5dAlpha(0.02 * 440);
+    expect(a0, 't=0 hitstop freeze frame must immediately render >= 0.62').toBeGreaterThanOrEqual(0.62);
+    expect(a01, 't=0.01 ramps smoothly upward from t=0').toBeGreaterThan(a0);
+    expect(a02, 't=0.02 ramps smoothly upward from t=0.01').toBeGreaterThan(a01);
     expect(sample5dAlpha(0.945 * 440)).toBe(0);
     expect(sample5dAlpha(0.955 * 440)).toBe(0);
 
@@ -800,7 +804,7 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
     expect(sample5dAlpha(360)).toBeGreaterThan(0.18);
     expect(sample5dAlpha(400)).toBeGreaterThan(0.02);
 
-    // Bounded frame-to-frame deltas (crisp easeOutCubic 2-frame onset + smooth post-onset decay)
+    // Tightly bounded frame-to-frame deltas (zero 0 -> 0.85 onset jump; smooth easeOutCubic ramp & decay)
     let maxFrameDelta = 0;
     let maxPostOnsetDelta = 0;
     let maxTailDelta = 0;
@@ -812,7 +816,7 @@ describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefea
       if (cur.t >= 0.1 && delta > maxPostOnsetDelta) maxPostOnsetDelta = delta;
       if (cur.t >= 0.72 && delta > maxTailDelta) maxTailDelta = delta;
     }
-    expect(maxFrameDelta, '16ms onset delta stays bounded (< 0.76 for crisp easeOutCubic onset)').toBeLessThan(0.76);
+    expect(maxFrameDelta, '16ms onset delta stays tightly bounded (< 0.20, zero dead-frame jump)').toBeLessThan(0.2);
     expect(maxPostOnsetDelta, '16ms post-onset alpha delta stays smooth (< 0.12)').toBeLessThan(0.12);
     expect(maxTailDelta, '16ms tail alpha delta must stay smooth').toBeLessThan(0.12);
 
