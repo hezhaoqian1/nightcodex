@@ -414,28 +414,7 @@ function isElementLike(value: unknown): value is Element {
   } catch {
     // Ignore hostile or cross-realm Element[Symbol.hasInstance].
   }
-  try {
-    if (typeof HTMLElement === 'function' && value instanceof HTMLElement) {
-      return true;
-    }
-  } catch {
-    // Ignore hostile or cross-realm HTMLElement[Symbol.hasInstance].
-  }
-  try {
-    const candidate = value as {
-      readonly tagName?: unknown;
-      readonly nodeType?: unknown;
-    };
-    if (typeof candidate.tagName === 'string' && candidate.tagName.length > 0) {
-      return true;
-    }
-    if (candidate.nodeType === 1) {
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
+  return isHtmlElementLike(value);
 }
 
 function isHtmlElementLike(value: unknown): value is HTMLElement {
@@ -541,6 +520,16 @@ function readDataAttrSafe(el: unknown, datasetKey: string, attrName: string): st
   return null;
 }
 
+function isStrictlyInsideBoundary(boundary: unknown, node: unknown): boolean {
+  if (boundary === undefined || boundary === null) {
+    return true;
+  }
+  if (node === boundary) {
+    return false;
+  }
+  return isNodeInside(boundary as HTMLElement, node);
+}
+
 function findAncestorButtonWithAttr(
   target: unknown,
   selector: string,
@@ -553,27 +542,18 @@ function findAncestorButtonWithAttr(
   }
   let cur: unknown = target;
   let hops = 0;
-  let triedClosest = false;
+  let hitBoundary = false;
+  let firstElementForClosest: unknown = null;
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
     if (boundary !== undefined && cur === boundary) {
+      hitBoundary = true;
       break;
     }
     if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
       return cur;
     }
-    if (!triedClosest && isElementLike(cur)) {
-      triedClosest = true;
-      try {
-        const closestFn = (cur as { readonly closest?: unknown }).closest;
-        if (typeof closestFn === 'function') {
-          const matched = (closestFn as (sel: string) => unknown).call(cur, selector);
-          if (isButtonElementLike(matched)) {
-            return matched;
-          }
-        }
-      } catch {
-        // Fall back to parent walk.
-      }
+    if (firstElementForClosest === null && isElementLike(cur)) {
+      firstElementForClosest = cur;
     }
     const next = getParentNodeSafe(cur);
     if (next === cur) {
@@ -581,6 +561,105 @@ function findAncestorButtonWithAttr(
     }
     cur = next;
     hops += 1;
+  }
+  // Only fall back to closest() for detached/stub targets whose parent chain never reached boundary.
+  if (!hitBoundary && firstElementForClosest !== null) {
+    try {
+      const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
+      if (typeof closestFn === 'function') {
+        const matched = (closestFn as (sel: string) => unknown).call(
+          firstElementForClosest,
+          selector,
+        );
+        if (
+          isButtonElementLike(matched) &&
+          readDataAttrSafe(matched, datasetKey, attrName) !== null &&
+          isStrictlyInsideBoundary(boundary, matched)
+        ) {
+          return matched;
+        }
+      }
+    } catch {
+      // Ignore hostile closest() stub.
+    }
+  }
+  return null;
+}
+
+function findGridActionButton(
+  target: unknown,
+  boundary: HTMLElement,
+):
+  | { readonly kind: 'reset'; readonly button: HTMLButtonElement }
+  | { readonly kind: 'toggle'; readonly button: HTMLButtonElement }
+  | { readonly kind: 'card'; readonly button: HTMLButtonElement; readonly speciesId: string }
+  | null {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return null;
+  }
+  const classifyButton = (
+    candidate: unknown,
+  ):
+    | { readonly kind: 'reset'; readonly button: HTMLButtonElement }
+    | { readonly kind: 'toggle'; readonly button: HTMLButtonElement }
+    | { readonly kind: 'card'; readonly button: HTMLButtonElement; readonly speciesId: string }
+    | null => {
+    if (!isButtonElementLike(candidate)) {
+      return null;
+    }
+    if (readDataAttrSafe(candidate, 'resetFilters', 'data-reset-filters') !== null) {
+      return { kind: 'reset', button: candidate };
+    }
+    if (readDataAttrSafe(candidate, 'toggleUndiscovered', 'data-toggle-undiscovered') !== null) {
+      return { kind: 'toggle', button: candidate };
+    }
+    const speciesId = readDataAttrSafe(candidate, 'speciesId', 'data-species-id');
+    if (speciesId !== null) {
+      return { kind: 'card', button: candidate, speciesId };
+    }
+    return null;
+  };
+  let cur: unknown = target;
+  let hops = 0;
+  let hitBoundary = false;
+  let firstElementForClosest: unknown = null;
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (cur === boundary) {
+      hitBoundary = true;
+      break;
+    }
+    const match = classifyButton(cur);
+    if (match !== null) {
+      return match;
+    }
+    if (firstElementForClosest === null && isElementLike(cur)) {
+      firstElementForClosest = cur;
+    }
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    hops += 1;
+  }
+  if (!hitBoundary && firstElementForClosest !== null) {
+    try {
+      const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
+      if (typeof closestFn === 'function') {
+        const matched = (closestFn as (sel: string) => unknown).call(
+          firstElementForClosest,
+          'button[data-reset-filters], button[data-toggle-undiscovered], button[data-species-id]',
+        );
+        if (isStrictlyInsideBoundary(boundary, matched)) {
+          const match = classifyButton(matched);
+          if (match !== null) {
+            return match;
+          }
+        }
+      }
+    } catch {
+      // Ignore hostile closest() stub.
+    }
   }
   return null;
 }
@@ -1684,6 +1763,9 @@ export function mountCodexModal(
   }
 
   const onWindowResize = (): void => {
+    if (destroyed) {
+      return;
+    }
     invalidateCardGeometryCache();
     queueDetailScrollCue();
   };
@@ -2682,6 +2764,9 @@ export function mountCodexModal(
   // Event Delegation & Keyboard Handling
   // =========================================================================
   const onFilterClick = (event: MouseEvent): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const btn = findAncestorButtonWithAttr(
       event.target,
       'button[data-filter-kind]',
@@ -2730,6 +2815,9 @@ export function mountCodexModal(
   };
 
   const onSearchInput = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const nextVal = typeof searchInput.value === 'string' ? searchInput.value : '';
     if (nextVal === searchQuery) {
       return;
@@ -2740,6 +2828,9 @@ export function mountCodexModal(
   };
 
   const onSearchClearClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const rawVal = typeof searchInput.value === 'string' ? searchInput.value : '';
     if (searchQuery.length === 0 && rawVal.length === 0) {
       return;
@@ -2751,6 +2842,9 @@ export function mountCodexModal(
   };
 
   const onDetailClick = (event: MouseEvent): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const btn = findAncestorButtonWithAttr(
       event.target,
       'button[data-skip-species-id]',
@@ -2784,14 +2878,11 @@ export function mountCodexModal(
   };
 
   const onGridClick = (event: MouseEvent): void => {
-    const resetBtn = findAncestorButtonWithAttr(
-      event.target,
-      'button[data-reset-filters]',
-      'resetFilters',
-      'data-reset-filters',
-      gridContainer,
-    );
-    if (resetBtn) {
+    if (destroyed || !openState) {
+      return;
+    }
+    const action = findGridActionButton(event.target, gridContainer);
+    if (action?.kind === 'reset') {
       floorFilter = 'all';
       clanFilter = 'all';
       elementFilter = 'all';
@@ -2804,14 +2895,7 @@ export function mountCodexModal(
       options?.onUiSound?.('focus');
       return;
     }
-    const toggleBtn = findAncestorButtonWithAttr(
-      event.target,
-      'button[data-toggle-undiscovered]',
-      'toggleUndiscovered',
-      'data-toggle-undiscovered',
-      gridContainer,
-    );
-    if (toggleBtn) {
+    if (action?.kind === 'toggle') {
       undiscoveredCollapsed = !undiscoveredCollapsed;
       renderCodexView();
       const replacementToggle = gridContainer.querySelector?.('button[data-toggle-undiscovered]');
@@ -2821,25 +2905,15 @@ export function mountCodexModal(
       options?.onUiSound?.('focus');
       return;
     }
-    let card = findAncestorButtonWithAttr(
-      event.target,
-      'button[data-species-id]',
-      'speciesId',
-      'data-species-id',
-      gridContainer,
-    );
-    if (!card && event.target !== null && event.target !== undefined) {
+    let speciesId: string | null = action?.kind === 'card' ? action.speciesId : null;
+    if (speciesId === null && event.target !== null && event.target !== undefined) {
       for (const candidate of renderedCardButtons) {
         if (candidate === event.target || isNodeInside(candidate, event.target)) {
-          card = candidate;
+          speciesId = readDataAttrSafe(candidate, 'speciesId', 'data-species-id');
           break;
         }
       }
     }
-    if (!card) {
-      return;
-    }
-    const speciesId = readDataAttrSafe(card, 'speciesId', 'data-species-id');
     if (!speciesId || speciesId === selectedSpeciesId) {
       return;
     }
@@ -2849,16 +2923,25 @@ export function mountCodexModal(
   };
 
   const onBackdropClick = (event: MouseEvent): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     if (event.target === backdrop) {
       close();
     }
   };
 
   const onCloseBtnClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     close();
   };
 
   const onGuideLocateClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const targetId = currentCodex ? (resolvePreferredNextTarget(currentCodex)?.speciesId ?? null) : null;
     if (!targetId) {
       return;
@@ -2898,6 +2981,9 @@ export function mountCodexModal(
   };
 
   const onGuideMissingClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     statusFilter = statusFilter === 'unbound' ? 'all' : 'unbound';
     renderCodexView();
     options?.onUiSound?.('focus');

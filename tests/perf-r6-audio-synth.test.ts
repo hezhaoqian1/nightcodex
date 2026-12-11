@@ -1865,7 +1865,40 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
       audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', relation: 'neutral' }),
     ).toBe(true);
     expect(internals.activeVoices.size).toBe(2);
-    for (const voice of internals.activeVoices) {
+    const activeVoiceList = [...internals.activeVoices];
+    const earthVoice = activeVoiceList[0]!;
+    const fireVoice = activeVoiceList[1]!;
+    expect(
+      earthVoice.borrowedStaticFilter0,
+      'R22-6: steady-state 2-filter earth voice must populate borrowedStaticFilter0',
+    ).toBeDefined();
+    expect(
+      earthVoice.borrowedStaticFilter1,
+      'R22-6: steady-state 2-filter earth voice must populate borrowedStaticFilter1',
+    ).toBeDefined();
+    expect(earthVoice.borrowedStaticFilter2).toBeUndefined();
+    expect(earthVoice.borrowedStaticFilter3).toBeUndefined();
+    expect(
+      fireVoice.borrowedStaticFilter0,
+      'R22-6: steady-state 4-filter fire voice must populate borrowedStaticFilter0',
+    ).toBeDefined();
+    expect(
+      fireVoice.borrowedStaticFilter1,
+      'R22-6: steady-state 4-filter fire voice must populate borrowedStaticFilter1',
+    ).toBeDefined();
+    expect(
+      fireVoice.borrowedStaticFilter2,
+      'R22-6: steady-state 4-filter fire voice must populate borrowedStaticFilter2',
+    ).toBeDefined();
+    expect(
+      fireVoice.borrowedStaticFilter3,
+      'R22-6: steady-state 4-filter fire voice must populate borrowedStaticFilter3',
+    ).toBeDefined();
+    expect(
+      internals.staticSfxFilterInUse!.size,
+      'R22-6: all 6 distinct borrowed filters across active earth + fire voices must be tracked inUse',
+    ).toBe(6);
+    for (const voice of activeVoiceList) {
       expect(
         voice.borrowedStaticFiltersRest,
         'R21-5: steady-state earth (2-filter) & fire (4-filter) voices must allocate zero borrowedStaticFiltersRest arrays',
@@ -1952,6 +1985,191 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
     }
     expect(nestedInternals.staticSfxFilterInUse!.size).toBe(0);
     audioNested.dispose();
+  });
+
+  it('R22-1 (P1): rollback after re-entrant victim re-promotion never orphans newer filter or shrinks/corrupts cache', () => {
+    // --- R22-1 (P1): Re-entrant victim re-promotion during outer evicting rollback ---
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    const flushEnded = (startIdx: number): void => {
+      for (const s of ctx.sources.slice(startIdx)) {
+        s.triggerEnded();
+      }
+    };
+    const playTwiceAndFinish = (fn: () => boolean): void => {
+      for (let i = 0; i < 2; i += 1) {
+        ctx.advanceTime(0.45);
+        const s0 = ctx.sources.length;
+        expect(fn()).toBe(true);
+        flushEnded(s0);
+      }
+    };
+
+    // 1. Prime bind-fail FIRST so its static filter sits at LRU head (slot #0)
+    playTwiceAndFinish(() => audio.playCue('bind-fail'));
+    expect(internals.staticSfxFilters!.size).toBe(1);
+    const initialHead = internals.staticSfxFilters!.entries().next().value as
+      | [string, BiquadFilterNode]
+      | undefined;
+    expect(initialHead).toBeDefined();
+    const [kVictim, fVictimRaw] = initialHead!;
+    const fVictim = fVictimRaw as unknown as TestBiquadFilterNode;
+
+    // 2. Fill remaining 31 slots without touching bind-fail or unit-defeat
+    const elements: ReadonlyArray<ElementId | undefined> = [
+      undefined,
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+    ];
+    for (const element of elements) {
+      if (internals.staticSfxFilters!.size >= 32) {
+        break;
+      }
+      const opts = element !== undefined ? { element } : undefined;
+      playTwiceAndFinish(() => audio.playCue('hit-heavy', opts));
+      if (internals.staticSfxFilters!.size >= 32) break;
+      playTwiceAndFinish(() => audio.playCue('hit-crit', opts));
+      if (internals.staticSfxFilters!.size >= 32) break;
+      playTwiceAndFinish(() => audio.playCue('shield-break', opts));
+      if (internals.staticSfxFilters!.size >= 32) break;
+      playTwiceAndFinish(() =>
+        audio.playBattleEvent(makeTestBattleEvent('ember_recoil', '燃血 -6'), element),
+      );
+      if (internals.staticSfxFilters!.size >= 32) break;
+      playTwiceAndFinish(() =>
+        audio.playBattleEvent(makeTestBattleEvent('weakness_add', '印 +1'), element),
+      );
+    }
+    if (internals.staticSfxFilters!.size < 32) {
+      playTwiceAndFinish(() => audio.playCue('card-flip'));
+    }
+    if (internals.staticSfxFilters!.size < 32) {
+      playTwiceAndFinish(() =>
+        audio.playElementalCombatSfx({ element: 'metal', tier: 'heavy', relation: 'neutral' }),
+      );
+    }
+    if (internals.staticSfxFilters!.size < 32) {
+      playTwiceAndFinish(() =>
+        audio.playElementalCombatSfx({ element: 'wood', tier: 'heavy', relation: 'neutral' }),
+      );
+    }
+    if (internals.staticSfxFilters!.size < 32) {
+      playTwiceAndFinish(() => audio.playCue('ui-click'));
+    }
+    if (internals.staticSfxFilters!.size < 32) {
+      playTwiceAndFinish(() =>
+        audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'neutral' }),
+      );
+    }
+    expect(internals.staticSfxFilters!.size).toBe(32);
+    expect(internals.staticSfxFilterInUse!.size).toBe(0);
+    expect(internals.staticSfxFilters!.has('lowpass|620|1.1')).toBe(false);
+    expect(internals.staticSfxFilters!.entries().next().value?.[0]).toBe(kVictim);
+
+    // 3. Warm unit-defeat ('lowpass|620|1.1') to overflowHits === 2 (non-evicting)
+    for (let rep = 0; rep < 2; rep += 1) {
+      ctx.advanceTime(0.45);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('unit-defeat')).toBe(true);
+      flushEnded(s0);
+    }
+    expect(internals.staticSfxFilters!.has('lowpass|620|1.1')).toBe(false);
+    expect(internals.staticSfxFilters!.entries().next().value?.[0]).toBe(kVictim);
+
+    // 4. Outer unit-defeat promotes 'lowpass|620|1.1' (evicting kVictim/fVictim).
+    //    Inside outer's build(), nested bind-fail fires 3x to re-promote kVictim -> fVictimNew (active!),
+    //    then outer throws!
+    let innerNewFilter: TestBiquadFilterNode | undefined;
+    let innerActiveSources: EndedSourceNode[] = [];
+    ctx.advanceTime(0.45);
+    ctx.onCreateOscillator = () => {
+      ctx.onCreateOscillator = null;
+      expect(internals.staticSfxFilters!.has('lowpass|620|1.1')).toBe(true);
+      expect(internals.staticSfxFilters!.has(kVictim)).toBe(false);
+      // 3x bind-fail: 1st & 2nd bump overflowHits (0->1->2), 3rd re-promotes kVictim -> fVictimNew
+      for (let i = 0; i < 3; i += 1) {
+        ctx.advanceTime(0.45);
+        const s0 = ctx.sources.length;
+        expect(audio.playCue('bind-fail')).toBe(true);
+        if (i < 2) {
+          flushEnded(s0);
+        } else {
+          innerActiveSources = ctx.sources.slice(s0);
+        }
+      }
+      innerNewFilter = internals.staticSfxFilters!.get(kVictim) as unknown as
+        | TestBiquadFilterNode
+        | undefined;
+      expect(innerNewFilter).toBeDefined();
+      expect(innerNewFilter).not.toBe(fVictim);
+      ctx.failOscillatorAfter = 0;
+    };
+    expect(audio.playCue('unit-defeat')).toBe(false);
+    ctx.onCreateOscillator = null;
+    ctx.failOscillatorAfter = null;
+
+    expect(
+      internals.staticSfxFilters!.get(kVictim),
+      'R22-1: rollback must NOT overwrite newer re-promoted kVictim filter with stale fVictim',
+    ).toBe(innerNewFilter as unknown as BiquadFilterNode);
+    expect(innerNewFilter!.disconnectCount).toBe(0);
+    expect(innerNewFilter!.connections.size).toBe(1);
+    expect(
+      fVictim.connections.size,
+      'R22-1: stale deferred-evict fVictim must be cleanly disconnected when kVictim was re-promoted',
+    ).toBe(0);
+    expect(fVictim.disconnectCount).toBeGreaterThanOrEqual(1);
+    expect(internals.staticSfxFilters!.size).toBe(31);
+
+    for (const s of innerActiveSources) {
+      s.triggerEnded();
+    }
+    expect(internals.staticSfxFilterInUse!.size).toBe(0);
+    audio.dispose();
+    for (const f of ctx.filters) {
+      expect(
+        f.connections.size,
+        'R22-1: zero BiquadFilterNode leaks may survive audio.dispose()',
+      ).toBe(0);
+    }
+  });
+
+  it('R22-5 (P2): re-entrant audio.dispose() during build() returning normally never leaks activeVoices or connected nodes', () => {
+    // --- R22-5 (P2): Re-entrant audio.dispose() inside build() when build() returns without throwing ---
+    const ctxDisp = new TestAudioContext(48000, 1.0);
+    const audioDisp = new NightcodexAudio({ createContext: () => ctxDisp.asAudioContext() });
+    expect(audioDisp.unlock()).toBe(true);
+    const dispInternals = viewInternals(audioDisp);
+
+    ctxDisp.advanceTime(0.45);
+    ctxDisp.onCreateOscillator = () => {
+      ctxDisp.onCreateOscillator = null;
+      audioDisp.dispose();
+    };
+    expect(
+      audioDisp.playCue('unit-defeat'),
+      'R22-5: playCue must return false when audio.dispose() ran re-entrantly during voice construction',
+    ).toBe(false);
+    expect(
+      dispInternals.activeVoices.size,
+      'R22-5: disposed engine must never register a leaked activeVoice',
+    ).toBe(0);
+    expect(dispInternals.staticSfxFilterInUse!.size).toBe(0);
+    for (const s of ctxDisp.sources) {
+      expect(s.connections.size, 'R22-5: all mid-build sources must be disconnected').toBe(0);
+    }
+    for (const f of ctxDisp.filters) {
+      expect(f.connections.size, 'R22-5: all mid-build filters must be disconnected').toBe(0);
+    }
+    for (const g of ctxDisp.gains) {
+      expect(g.connections.size, 'R22-5: all mid-build gains must be disconnected').toBe(0);
+    }
   });
 });
 

@@ -3470,7 +3470,7 @@ export function mountHud(
     nextOpen: boolean,
     opts?: { readonly playSound?: boolean; readonly restoreFocus?: boolean },
   ): void {
-    if (mixerOpen === nextOpen) {
+    if (destroyed || mixerOpen === nextOpen) {
       return;
     }
     if (nextOpen && (hasOtherVisibleDialog() || handlers?.isGlobalHotkeyBlocked?.('m') === true)) {
@@ -4365,6 +4365,9 @@ export function mountHud(
   const partySlots: PartySlotRefs[] = [];
   for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
     const slot = buildPartySlot(i, (idx) => {
+      if (destroyed) {
+        return;
+      }
       slot.button.blur();
       handlers?.onSelectPartySlot?.(idx);
     });
@@ -5775,6 +5778,9 @@ export function mountHud(
   }
 
   const onRelicClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5799,6 +5805,9 @@ export function mountHud(
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5810,6 +5819,9 @@ export function mountHud(
   };
 
   const onSynergyClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5833,6 +5845,9 @@ export function mountHud(
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5844,6 +5859,9 @@ export function mountHud(
   };
 
   const onSynergyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5855,7 +5873,7 @@ export function mountHud(
   };
 
   const onDownsideClick = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     pinnedRelicId = null;
@@ -5873,7 +5891,7 @@ export function mountHud(
   };
 
   const onDownsidePointerOver = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5883,7 +5901,7 @@ export function mountHud(
   };
 
   const onDownsideFocusIn = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5893,7 +5911,7 @@ export function mountHud(
   };
 
   const onRelicPanelPointerOut = (event: MouseEvent): void => {
-    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5903,6 +5921,9 @@ export function mountHud(
   };
 
   const onRelicFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5914,7 +5935,7 @@ export function mountHud(
   };
 
   const onRelicPanelFocusOut = (event: FocusEvent): void => {
-    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -6884,6 +6905,9 @@ export function mountHud(
   // Topbar, Battle Action & Global Listeners (cleaned up on destroy)
   // =========================================================================
   const onCodexClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     codexBtn.blur();
     if (mixerOpen) {
       setMixerOpen(false);
@@ -6892,31 +6916,49 @@ export function mountHud(
   };
 
   const onSaveClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     saveBtn.blur();
     handlers?.onManualSave?.();
   };
 
   const onMuteClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     blurSafe(muteBtn);
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     blurSafe(mixerToggleBtn);
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
   const onMixerMuteClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     handlers?.onToggleMute?.();
   };
 
   const onMixerCloseClick = (event?: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     blurSafe(mixerCloseBtn);
     const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
     setMixerOpen(false, { playSound: true, restoreFocus });
   };
 
   const onMasterSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(masterSliderRow.input.value, mixerMasterPct);
     mixerMasterPct = pct;
     applyMixerSliderDom(masterSliderRow, pct);
@@ -6926,6 +6968,9 @@ export function mountHud(
   };
 
   const onSfxSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(sfxSliderRow.input.value, mixerSfxPct);
     mixerSfxPct = pct;
     applyMixerSliderDom(sfxSliderRow, pct);
@@ -6935,6 +6980,9 @@ export function mountHud(
   };
 
   const onAmbienceSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(ambienceSliderRow.input.value, mixerAmbiencePct);
     mixerAmbiencePct = pct;
     applyMixerSliderDom(ambienceSliderRow, pct);
@@ -6944,6 +6992,9 @@ export function mountHud(
   };
 
   const onMixerSliderChange = (): void => {
+    if (destroyed) {
+      return;
+    }
     handlers?.onCommitAudioPreferences?.();
     handlers?.onUiSound?.('focus');
   };
@@ -6978,6 +7029,9 @@ export function mountHud(
   };
 
   const onSkillPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -6988,6 +7042,9 @@ export function mountHud(
   };
 
   const onSkillPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -7000,6 +7057,9 @@ export function mountHud(
   };
 
   const onSkillFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -7061,6 +7121,9 @@ export function mountHud(
     isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
       closePartyAffixPopover();
       return;
@@ -7074,13 +7137,16 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    if (isTargetContainedIn(partyStrip, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(partyStrip, event.relatedTarget)) {
       return;
     }
     closePartyAffixPopover();
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
       closePartyAffixPopover();
       return;
@@ -7094,6 +7160,9 @@ export function mountHud(
   };
 
   const onPartyFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const leftSlot = readInspectedPartySlot(event.target) !== null;
     const leftPopover = isInsidePartyAffixPopover(event.target);
     if (!leftSlot && !leftPopover) {
@@ -7109,7 +7178,7 @@ export function mountHud(
   };
 
   const onPartyWheel = (event: WheelEvent): void => {
-    if (partyAffixPopover.hidden) {
+    if (destroyed || partyAffixPopover.hidden) {
       return;
     }
     if (partyAffixPopover.scrollHeight <= partyAffixPopover.clientHeight) {
@@ -7127,6 +7196,9 @@ export function mountHud(
   };
 
   const onSkillFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -7139,6 +7211,9 @@ export function mountHud(
   };
 
   const onSkill0Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn0.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7146,6 +7221,9 @@ export function mountHud(
   };
 
   const onSkill1Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn1.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7153,6 +7231,9 @@ export function mountHud(
   };
 
   const onSkill2Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn2.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -7160,11 +7241,17 @@ export function mountHud(
   };
 
   const onTargetClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     targetBtn.blur();
     handlers?.onCycleTarget?.();
   };
 
   const onSkillInspectClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillInspectBtn.blur();
     const hasSkills =
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
@@ -7175,28 +7262,43 @@ export function mountHud(
   };
 
   const onPactClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     pactBtn.blur();
     closeSkillPopover();
     handlers?.onAttemptPact?.();
   };
 
   const onFleeClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     fleeBtn.blur();
     closeSkillPopover();
     handlers?.onFlee?.();
   };
 
   const onCoachDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     coachDismissBtn.blur();
     handlers?.onDismissOnboarding?.();
   };
 
   const onRelicToastDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     relicToastDismissBtn.blur();
     handlers?.onDismissRelicToast?.();
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const hasPinnedRelicPopover =
       pinnedRelicId !== null || pinnedSynergyTag !== null || pinnedDownsideLedger;
     if (!mixerOpen && !hasPinnedRelicPopover) {
@@ -7232,7 +7334,7 @@ export function mountHud(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
+    if (destroyed || event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -7619,6 +7721,9 @@ export function mountHud(
   };
 
   const onMotionClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     motionBtn.blur();
     handlers?.onToggleMotionMode?.();
   };

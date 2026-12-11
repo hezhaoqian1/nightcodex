@@ -3907,9 +3907,15 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       cancelledRafIds.push(id);
     };
 
+    const onSelectPartySlot = vi.fn();
+    const onOpenCodex = vi.fn();
+    const onToggleMute = vi.fn();
+    const onUiSound = vi.fn();
     const hud = mountHud(activeDom.host as unknown as HTMLElement, {
-      onToggleMute: vi.fn(),
-      onUiSound: vi.fn(),
+      onSelectPartySlot,
+      onOpenCodex,
+      onToggleMute,
+      onUiSound,
     });
 
     const snap = createPreviewViewModelSource('battle').getSnapshot();
@@ -3975,13 +3981,28 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
     expect(activeDom.host.children.includes(rootEl)).toBe(false);
     expect(activeDom.host.children.includes(toastLayerEl)).toBe(false);
 
-    // Subcase B: global document === null during destroy() must NOT throw or leak window listeners / DOM nodes
+    // R22-2 / R22-6: sabotaged child listener that failed to detach must be a strict no-op after destroy()
+    onSelectPartySlot.mockClear();
+    onUiSound.mockClear();
+    firstSlotBtn.disabled = false;
+    firstSlotBtn.dispatch('click');
+    expect(
+      onSelectPartySlot,
+      'R22-2: sabotaged party slot button must not invoke handlers after hud.destroy()',
+    ).not.toHaveBeenCalled();
+
+    // Subcase B: global document === null during destroy() must NOT throw or leak window listeners / DOM nodes,
+    // AND when document is restored, retained mousedown listener must be a strict no-op (R22-2)
     activeDom.restore();
     activeDom = installFakeDom();
     const origDoc = globalThis.document;
+    const onToggleMute2 = vi.fn();
+    const onOpenCodex2 = vi.fn();
+    const onUiSound2 = vi.fn();
     const hud2 = mountHud(activeDom.host as unknown as HTMLElement, {
-      onToggleMute: vi.fn(),
-      onUiSound: vi.fn(),
+      onToggleMute: onToggleMute2,
+      onOpenCodex: onOpenCodex2,
+      onUiSound: onUiSound2,
     });
     try {
       hud2.update(snap, { isPreview: false });
@@ -3994,8 +4015,67 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(activeDom.windowListeners.filter((l) => l.type === 'resize')).toHaveLength(0);
       expect(activeDom.host.children.includes(root2)).toBe(false);
       expect(activeDom.host.children.includes(toast2)).toBe(false);
+
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      onUiSound2.mockClear();
+      for (const entry of [...activeDom.documentListeners]) {
+        if (entry.type === 'mousedown') {
+          entry.listener({ target: activeDom.host });
+        }
+      }
+      expect(onUiSound2).not.toHaveBeenCalled();
     } finally {
       (globalThis as unknown as { document: unknown }).document = origDoc;
+    }
+
+    // Subcase C (R22-2): sabotaging window.removeEventListener & child removeEventListener leaves zombie listeners
+    // physically attached, yet every post-destroy event dispatch must be a strict no-op
+    activeDom.restore();
+    activeDom = installFakeDom();
+    const origWinRemove = window.removeEventListener;
+    const onToggleMute3 = vi.fn();
+    const onOpenCodex3 = vi.fn();
+    const onUiSound3 = vi.fn();
+    const hud3 = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: onToggleMute3,
+      onOpenCodex: onOpenCodex3,
+      onUiSound: onUiSound3,
+    });
+    try {
+      hud3.update(snap, { isPreview: false });
+      const root3 = activeDom.host.findByClass('nc-hud')!;
+      const toast3 = activeDom.host.findByClass('nc-relic-toast-layer')!;
+      const mixerToggle3 = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const codexBtn3 = activeDom.host.findByClass('nc-codex-btn')!;
+      window.removeEventListener = () => {
+        throw new Error('window.removeEventListener boom');
+      };
+      mixerToggle3.removeEventListener = () => {
+        throw new Error('mixerToggle3.removeEventListener boom');
+      };
+      codexBtn3.removeEventListener = () => {
+        throw new Error('codexBtn3.removeEventListener boom');
+      };
+
+      expect(() => hud3.destroy()).not.toThrow();
+      expect(activeDom.host.children.includes(root3)).toBe(false);
+      expect(activeDom.host.children.includes(toast3)).toBe(false);
+
+      onToggleMute3.mockClear();
+      onOpenCodex3.mockClear();
+      onUiSound3.mockClear();
+      const postDestroyC = activeDom.dispatchWindowKey('c');
+      const postDestroyM = activeDom.dispatchWindowKey('m');
+      expect(postDestroyC.prevented).toBe(false);
+      expect(postDestroyM.prevented).toBe(false);
+      expect(onOpenCodex3).not.toHaveBeenCalled();
+      expect(onToggleMute3).not.toHaveBeenCalled();
+      mixerToggle3.dispatch('click');
+      codexBtn3.dispatch('click');
+      expect(onOpenCodex3).not.toHaveBeenCalled();
+      expect(onUiSound3).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener = origWinRemove;
     }
   });
 

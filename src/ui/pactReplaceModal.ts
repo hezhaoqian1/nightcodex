@@ -205,6 +205,16 @@ function readDataAttrSafe(el: unknown, datasetKey: string, attrName: string): st
   return null;
 }
 
+function isStrictlyInsideBoundary(boundary: unknown, node: unknown): boolean {
+  if (boundary === undefined || boundary === null) {
+    return true;
+  }
+  if (node === boundary) {
+    return false;
+  }
+  return isNodeInside(boundary as HTMLElement, node);
+}
+
 function findAncestorButtonWithAttr(
   target: unknown,
   selector: string,
@@ -217,27 +227,18 @@ function findAncestorButtonWithAttr(
   }
   let cur: unknown = target;
   let hops = 0;
-  let triedClosest = false;
+  let hitBoundary = false;
+  let firstElementForClosest: unknown = null;
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
     if (boundary !== undefined && cur === boundary) {
+      hitBoundary = true;
       break;
     }
     if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
       return cur;
     }
-    if (!triedClosest && isElementLike(cur)) {
-      triedClosest = true;
-      try {
-        const closestFn = (cur as { readonly closest?: unknown }).closest;
-        if (typeof closestFn === 'function') {
-          const matched = (closestFn as (sel: string) => unknown).call(cur, selector);
-          if (isButtonElementLike(matched)) {
-            return matched;
-          }
-        }
-      } catch {
-        // Fall back to parent walk.
-      }
+    if (firstElementForClosest === null && isElementLike(cur)) {
+      firstElementForClosest = cur;
     }
     const next = getParentNodeSafe(cur);
     if (next === cur) {
@@ -245,6 +246,27 @@ function findAncestorButtonWithAttr(
     }
     cur = next;
     hops += 1;
+  }
+  // Only fall back to closest() for detached/stub targets whose parent chain never reached boundary.
+  if (!hitBoundary && firstElementForClosest !== null) {
+    try {
+      const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
+      if (typeof closestFn === 'function') {
+        const matched = (closestFn as (sel: string) => unknown).call(
+          firstElementForClosest,
+          selector,
+        );
+        if (
+          isButtonElementLike(matched) &&
+          readDataAttrSafe(matched, datasetKey, attrName) !== null &&
+          isStrictlyInsideBoundary(boundary, matched)
+        ) {
+          return matched;
+        }
+      }
+    } catch {
+      // Ignore hostile closest() stub.
+    }
   }
   return null;
 }
@@ -1316,16 +1338,25 @@ export function mountPactReplaceModal(
   };
 
   const onCodexOnlyClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     codexOnlyBtn.blur?.();
     confirmSlot(-1);
   };
 
   const onCancelClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     cancelBtn.blur?.();
     cancelModal();
   };
 
   const onBackdropClick = (event: MouseEvent): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     if (event.target === backdrop) {
       cancelModal();
     }
