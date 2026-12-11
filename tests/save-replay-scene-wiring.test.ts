@@ -335,6 +335,21 @@ describe('Stage 5.3A — Deterministic Replay Recorder & NCR1 Wiring in ExploreS
       expect(priv.runState).toBe(runStateBeforeVerify);
       expect(env.storage.ops.length).toBe(0);
 
+      // Out-of-phase inputs (e.g. battle `flee` while exploring) that advance tick remain 100% deterministically verifiable
+      const framesBeforeOutOfPhase = scene.getCurrentRunReplayStatus().frameCount;
+      priv.dispatch({ type: 'flee' });
+      expect(scene.getCurrentRunReplayStatus().frameCount).toBe(framesBeforeOutOfPhase + 1);
+      const afterOutOfPhaseExport = scene.exportCurrentRunReplayCode();
+      expect(afterOutOfPhaseExport.ok).toBe(true);
+      if (afterOutOfPhaseExport.ok) {
+        expect(afterOutOfPhaseExport.finalStateHash).toBe(stateHash(priv.runState!));
+        const afterOutOfPhaseVerify = scene.verifyRunReplayCode(afterOutOfPhaseExport.code);
+        expect(afterOutOfPhaseVerify.ok).toBe(true);
+        if (afterOutOfPhaseVerify.ok) {
+          expect(afterOutOfPhaseVerify.verification.finalStateHash).toBe(stateHash(priv.runState!));
+        }
+      }
+
       // Tampering a payload character fails closed cleanly without throwing
       const midIdx = Math.floor(exported.code.length / 2);
       const flippedChar = exported.code[midIdx] === 'A' ? 'B' : 'A';

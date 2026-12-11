@@ -1278,6 +1278,37 @@ describe('Stage 5.1 — AutosaveController Wiring into ExploreScene', () => {
         activeEnv = null;
       }
     }
+
+    // --- [Post-5.3A Quality Hardening]: Terminal flushSaveManually with metaProgress === null MUST NOT falsely claim meta was saved ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreScenePriv & {
+        persistMeta: boolean;
+        persistRun: boolean;
+        metaProtected: boolean;
+        pendingTerminalSettlementBaseline: MetaProgress | null;
+      };
+      try {
+        priv.baseCampOpen = false;
+        priv.persistMeta = true;
+        priv.persistRun = true;
+        priv.metaProtected = false;
+        priv.pendingTerminalSettlementBaseline = null;
+        priv.metaProgress = null;
+        priv.runState = { ...priv.runState!, phase: 'gameover' };
+        priv.flushSaveManually();
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(priv.saveNotice?.text ?? '').not.toContain('进度已保存');
+        expect(priv.saveNotice?.text ?? '').toContain('本局已结算');
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
   });
 
   it('contains zero originality redline terms in tests/save-autosave-scene-wiring.test.ts', () => {

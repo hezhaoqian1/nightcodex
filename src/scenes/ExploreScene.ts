@@ -8982,6 +8982,9 @@ export class ExploreScene extends Phaser.Scene {
       this.replayUnavailableReason = 'state_replaced';
       return;
     }
+    if (nextState === prevState) {
+      return;
+    }
     try {
       this.replayRecorder.recordTransition(input, nextState);
     } catch (err) {
@@ -9847,7 +9850,9 @@ export class ExploreScene extends Phaser.Scene {
     const wasFailed = this.saveWriteFailed;
     if (this.isBaseCampBlocking() || this.openBaseCampOnCreate) {
       this.runSaveDirty = false;
+      let mutatedStorage = false;
       if (isTerminal && this.persistMeta && this.pendingTerminalSettlementBaseline !== null) {
+        mutatedStorage = true;
         const committed = commitSettledRunToStorage(
           this.pendingTerminalSettlementBaseline,
           state,
@@ -9866,12 +9871,16 @@ export class ExploreScene extends Phaser.Scene {
           this.metaWriteFailed = true;
         }
       } else if (this.persistMeta && this.metaProgress !== null && this.metaWriteFailed === true) {
+        mutatedStorage = true;
         if (saveMetaProgress(this.metaProgress, slotStorage, undefined, { content: CONTENT_PACK }).ok) {
           this.metaWriteFailed = false;
           this.hasSavedProgress = true;
         } else {
           this.metaWriteFailed = true;
         }
+      }
+      if (mutatedStorage) {
+        this.invalidateBaseCampSaveSlotsCache();
       }
       const stillFailed = this.syncAggregateSaveWriteFailed();
       if (wasFailed && !stillFailed) {
@@ -9924,6 +9933,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
       const stillFailed = this.syncAggregateSaveWriteFailed();
+      this.invalidateBaseCampSaveSlotsCache();
       if (wasFailed && !stillFailed) {
         this.saveNotice = null;
         if (!this.cleanedUp) {
@@ -9982,6 +9992,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     const stillFailed = this.syncAggregateSaveWriteFailed();
+    this.invalidateBaseCampSaveSlotsCache();
     if (wasFailed && !stillFailed) {
       this.saveNotice = null;
       if (!this.cleanedUp) {
@@ -10079,7 +10090,6 @@ export class ExploreScene extends Phaser.Scene {
     let metaOk = true;
 
     if (isTerminal && this.persistMeta) {
-      metaAttempted = true;
       if (this.autosaveController != null && this.autosaveController.getSnapshot().dirty) {
         const prevDefer = this.deferTerminalRunClearToWal;
         this.deferTerminalRunClearToWal = true;
@@ -10093,6 +10103,7 @@ export class ExploreScene extends Phaser.Scene {
         this.runSaveDirty = false;
       }
       if (this.pendingTerminalSettlementBaseline !== null) {
+        metaAttempted = true;
         const committed = commitSettledRunToStorage(
           this.pendingTerminalSettlementBaseline,
           state,
@@ -10111,6 +10122,7 @@ export class ExploreScene extends Phaser.Scene {
           this.metaWriteFailed = true;
         }
       } else if (this.metaProgress !== null) {
+        metaAttempted = true;
         metaOk = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
         }).ok;
@@ -10182,7 +10194,7 @@ export class ExploreScene extends Phaser.Scene {
       isTerminal &&
       runOk &&
       !stillFailed &&
-      (this.metaProtected || !this.persistMeta)
+      (this.metaProtected || !this.persistMeta || (this.persistRun && this.metaProgress === null))
     ) {
       this.saveWriteFailed = false;
       this.saveNotice = this.metaProtected
@@ -10190,10 +10202,15 @@ export class ExploreScene extends Phaser.Scene {
             tone: 'warn',
             text: '本局已结算（原兽谱槽已保护）',
           }
-        : {
-            tone: 'saved',
-            text: '本局已结算（局内存档已清理，兽谱未覆写）',
-          };
+        : !this.persistMeta
+          ? {
+              tone: 'saved',
+              text: '本局已结算（局内存档已清理，兽谱未覆写）',
+            }
+          : {
+              tone: 'saved',
+              text: '本局已结算（局内存档已清理）',
+            };
     } else {
       this.saveWriteFailed = true;
       this.saveNotice = {

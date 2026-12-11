@@ -1201,12 +1201,17 @@ function readPlainDenseStringArray(value: unknown, fieldName: string): string[] 
   return out;
 }
 
+let cachedDefaultContentPackFingerprint: string | null = null;
+
 /**
  * Computes a deterministic 16-character lowercase hexadecimal fingerprint over the
  * structural contents of a `ContentPack` (defaults to the live `CONTENT_PACK`).
  */
 export function computeContentPackFingerprint(content?: ContentPack): string {
   const pack: unknown = content === undefined ? CONTENT_PACK : content;
+  if (pack === CONTENT_PACK && cachedDefaultContentPackFingerprint !== null) {
+    return cachedDefaultContentPackFingerprint;
+  }
   if (pack === null || typeof pack !== 'object' || Array.isArray(pack) || isNonPlainObject(pack)) {
     throw new TypeError('computeContentPackFingerprint requires a plain ContentPack object');
   }
@@ -1279,7 +1284,11 @@ export function computeContentPackFingerprint(content?: ContentPack): string {
     { remaining: MAX_CONTENT_PACK_HASH_NODES },
     0,
   );
-  return hasher.digestHex16();
+  const digest = hasher.digestHex16();
+  if (pack === CONTENT_PACK) {
+    cachedDefaultContentPackFingerprint = digest;
+  }
+  return digest;
 }
 
 /**

@@ -961,6 +961,28 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
       'post-invalidation buildCurrentBaseCampView refreshes cache from storage once',
     ).toBeGreaterThan(0);
 
+    // Background silent flush (visibility_hidden) recovering a failed Base Camp meta write MUST invalidate cachedBaseCampSaveSlots
+    priv.baseCampOpen = true;
+    const privSilent = scene as unknown as {
+      metaWriteFailed: boolean;
+      saveWriteFailed: boolean;
+      metaProgress: typeof meta | null;
+      flushSaveSilently: (ev?: 'visibility_hidden' | 'pagehide' | 'beforeunload' | 'dispose') => void;
+    };
+    // Populate cache first
+    priv.refreshViewModel();
+    expect(priv.buildCurrentBaseCampView().saveSlots?.find((s) => s.slotId === 0)?.runsCompleted).toBe(1);
+    // Simulate a failed meta update (runsCompleted: 9) later flushed silently on Alt-Tab
+    privSilent.metaProgress = { ...meta, runsAttempted: 9, runsCompleted: 9 };
+    privSilent.metaWriteFailed = true;
+    privSilent.saveWriteFailed = true;
+    privSilent.flushSaveSilently('visibility_hidden');
+    expect(privSilent.metaWriteFailed).toBe(false);
+    expect(
+      priv.buildCurrentBaseCampView().saveSlots?.find((s) => s.slotId === 0)?.runsCompleted,
+      'flushSaveSilently recovery must invalidate cachedBaseCampSaveSlots',
+    ).toBe(9);
+
     // Closing Base Camp (e.g. via teardown/dispose) MUST clear any active baseCampSaveSlotNotice
     priv.baseCampSaveSlotNotice = { tone: 'warn', text: '测试告警' };
     scene.dispose();
