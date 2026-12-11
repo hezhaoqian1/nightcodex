@@ -334,112 +334,196 @@ export function mountEliteTrialModal(
   const getNextParent = (node: {
     readonly parentElement?: unknown;
     readonly parentNode?: unknown;
-  }): unknown => (node.parentElement !== undefined ? node.parentElement : (node.parentNode ?? null));
+  }): unknown => {
+    try {
+      return node.parentElement !== undefined ? node.parentElement : (node.parentNode ?? null);
+    } catch {
+      return null;
+    }
+  };
+
+  const findLowestCommonAncestor = (a: unknown, b: unknown): unknown => {
+    try {
+      const ancestors = new Set<unknown>();
+      let cur: unknown = a;
+      let depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+        if (isNonElementNode(cur)) {
+          break;
+        }
+        ancestors.add(cur);
+        depth += 1;
+        cur = getNextParent(
+          cur as { readonly parentElement?: unknown; readonly parentNode?: unknown },
+        );
+      }
+      cur = b;
+      depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+        if (isNonElementNode(cur)) {
+          break;
+        }
+        if (ancestors.has(cur)) {
+          return cur;
+        }
+        depth += 1;
+        cur = getNextParent(
+          cur as { readonly parentElement?: unknown; readonly parentNode?: unknown },
+        );
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
 
   const isElementVisible = (el: unknown): boolean => {
-    if (isNonElementNode(el)) {
-      return false;
-    }
-    const start = el as {
-      readonly closest?: (selector: string) => unknown;
-    };
-    if (typeof start.closest === 'function' && start.closest('[hidden]') != null) {
-      return false;
-    }
-    let cur: unknown = el;
-    let depth = 0;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
-      if (isNonElementNode(cur)) {
-        break;
+    try {
+      if (isNonElementNode(el)) {
+        return false;
       }
-      depth += 1;
-      const candidate = cur as {
-        readonly hidden?: unknown;
-        readonly getAttribute?: (name: string) => string | null;
-        readonly style?: { readonly display?: unknown; readonly visibility?: unknown };
-        readonly parentElement?: unknown;
-        readonly parentNode?: unknown;
+      const start = el as {
+        readonly closest?: (selector: string) => unknown;
       };
-      if (candidate.hidden === true) {
-        return false;
+      if (typeof start.closest === 'function') {
+        try {
+          if (start.closest('[hidden]') != null) {
+            return false;
+          }
+        } catch {
+          // Ignore restricted/proxy DOM closest() errors and continue ancestor walk.
+        }
       }
-      if (typeof candidate.getAttribute === 'function' && candidate.getAttribute('aria-hidden') === 'true') {
-        return false;
+      let cur: unknown = el;
+      let depth = 0;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+        if (isNonElementNode(cur)) {
+          break;
+        }
+        depth += 1;
+        const candidate = cur as {
+          readonly hidden?: unknown;
+          readonly getAttribute?: (name: string) => string | null;
+          readonly style?: { readonly display?: unknown; readonly visibility?: unknown };
+          readonly parentElement?: unknown;
+          readonly parentNode?: unknown;
+        };
+        if (candidate.hidden === true) {
+          return false;
+        }
+        if (typeof candidate.getAttribute === 'function') {
+          try {
+            if (
+              candidate.getAttribute('aria-hidden') === 'true' ||
+              candidate.getAttribute('hidden') != null
+            ) {
+              return false;
+            }
+          } catch {
+            // Ignore restricted DOM getAttribute() errors.
+          }
+        }
+        try {
+          const inlineStyle = candidate.style;
+          if (inlineStyle?.display === 'none' || inlineStyle?.visibility === 'hidden') {
+            return false;
+          }
+        } catch {
+          // Ignore restricted/proxy DOM style getter errors and continue to computed style check.
+        }
+        const computed = getComputedStyleSafe(cur);
+        if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
+          return false;
+        }
+        cur = getNextParent(candidate);
       }
-      if (candidate.style?.display === 'none' || candidate.style?.visibility === 'hidden') {
-        return false;
-      }
-      const computed = getComputedStyleSafe(cur);
-      if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
-        return false;
-      }
-      cur = getNextParent(candidate);
+      return true;
+    } catch {
+      return false;
     }
-    return true;
   };
 
   const getEffectiveZIndex = (el: unknown, stopAt: unknown): number | null => {
-    let cur: unknown = el;
-    let depth = 0;
-    let outermost: number | null = null;
-    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
-      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
-        break;
-      }
-      depth += 1;
-      const node = cur as {
-        readonly style?: { readonly zIndex?: unknown };
-        readonly parentElement?: unknown;
-        readonly parentNode?: unknown;
-      };
-      let raw: unknown = node.style?.zIndex;
-      if (raw === undefined || raw === null || raw === '' || raw === 'auto') {
-        raw = getComputedStyleSafe(cur)?.zIndex;
-      }
-      if (typeof raw === 'number' && Number.isFinite(raw)) {
-        outermost = raw;
-      } else if (typeof raw === 'string') {
-        const trimmed = raw.trim();
-        if (trimmed !== '' && trimmed !== 'auto') {
-          const parsed = Number(trimmed);
-          if (Number.isFinite(parsed)) {
-            outermost = parsed;
+    try {
+      let cur: unknown = el;
+      let depth = 0;
+      let outermost: number | null = null;
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+        if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
+          break;
+        }
+        depth += 1;
+        const node = cur as {
+          readonly style?: { readonly zIndex?: unknown };
+          readonly parentElement?: unknown;
+          readonly parentNode?: unknown;
+        };
+        let raw: unknown;
+        try {
+          raw = node.style?.zIndex;
+        } catch {
+          raw = undefined;
+        }
+        if (raw === undefined || raw === null || raw === '' || raw === 'auto') {
+          raw = getComputedStyleSafe(cur)?.zIndex;
+        }
+        if (typeof raw === 'number' && Number.isFinite(raw)) {
+          outermost = raw;
+        } else if (typeof raw === 'string') {
+          const trimmed = raw.trim();
+          if (trimmed !== '' && trimmed !== 'auto') {
+            const parsed = Number(trimmed);
+            if (Number.isFinite(parsed)) {
+              outermost = parsed;
+            }
           }
         }
+        cur = getNextParent(node);
       }
-      cur = getNextParent(node);
+      return outermost;
+    } catch {
+      return null;
     }
-    return outermost;
   };
 
   const captureShouldRestoreFocusBeforeClose = (): boolean => {
-    if (typeof document === 'undefined') {
-      return true;
+    try {
+      if (typeof document === 'undefined') {
+        return true;
+      }
+      const active: unknown = document.activeElement ?? null;
+      return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+    } catch {
+      return false;
     }
-    const active: unknown = document.activeElement ?? null;
-    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
   };
 
   const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (
-      !shouldRestore ||
-      target === null ||
-      isDocumentRootElement(target) ||
-      !isElementVisible(target)
-    ) {
+    if (!shouldRestore || target === null) {
       return;
     }
-    focusElementSafely(target);
+    try {
+      if (!isDocumentRootElement(target) && isElementVisible(target)) {
+        focusElementSafely(target);
+      }
+    } catch {
+      // Ignore restricted/detached DOM focus errors.
+    }
   };
 
   const clearOptionListeners = (): void => {
-    for (const cleanup of optionListenerCleanups) {
-      cleanup();
-    }
+    const cleanups = optionListenerCleanups;
     optionListenerCleanups = [];
     currentOptionButtons = [];
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+      } catch {
+        // Continue removing remaining option listeners.
+      }
+    }
   };
 
   const getModalFocusables = (): readonly HTMLButtonElement[] => {
@@ -522,69 +606,81 @@ export function mountEliteTrialModal(
   }
 
   function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    const activeDialog =
-      active !== null && typeof (active as Element).closest === 'function'
-        ? (((active as Element).closest('[role="dialog"]') as HTMLElement | null | undefined) ?? null)
-        : null;
-    const selfZ = getEffectiveZIndex(dialog, container) ?? 0;
-
-    if (typeof container.querySelectorAll === 'function') {
-      let dialogs: ArrayLike<Element> | null = null;
-      try {
-        dialogs = container.querySelectorAll('[role="dialog"]');
-      } catch {
-        dialogs = null;
-      }
-      if (dialogs !== null && typeof dialogs.length === 'number') {
-        let selfIdx = -1;
-        let activeDialogIdx = -1;
-        for (let i = 0; i < dialogs.length; i += 1) {
-          const dlg = dialogs[i] as HTMLElement | undefined;
-          if (!dlg) {
-            continue;
-          }
-          if (dlg === dialog) {
-            selfIdx = i;
-          }
-          if (activeDialog !== null && dlg === activeDialog) {
-            activeDialogIdx = i;
-          }
+    try {
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      let activeDialog: HTMLElement | null = null;
+      if (active !== null && typeof (active as Element).closest === 'function') {
+        try {
+          activeDialog =
+            ((active as Element).closest('[role="dialog"]') as HTMLElement | null | undefined) ??
+            null;
+        } catch {
+          activeDialog = null;
         }
-        if (selfIdx >= 0) {
+      }
+      const selfZ = getEffectiveZIndex(dialog, container) ?? 0;
+
+      if (typeof container.querySelectorAll === 'function') {
+        let dialogs: ArrayLike<Element> | null = null;
+        try {
+          dialogs = container.querySelectorAll('[role="dialog"]');
+        } catch {
+          dialogs = null;
+        }
+        if (dialogs !== null && typeof dialogs.length === 'number') {
+          let selfIdx = -1;
+          let activeDialogIdx = -1;
           for (let i = 0; i < dialogs.length; i += 1) {
             const dlg = dialogs[i] as HTMLElement | undefined;
-            if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+            if (!dlg) {
               continue;
             }
-            const otherZ = getEffectiveZIndex(dlg, container) ?? 0;
-            if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
-              return true;
+            if (dlg === dialog) {
+              selfIdx = i;
+            }
+            if (activeDialog !== null && dlg === activeDialog) {
+              activeDialogIdx = i;
             }
           }
-          if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
-            if (activeDialogIdx < 0) {
-              const selfRootZ = getEffectiveZIndex(dialog, null) ?? 0;
-              const activeRootZ = getEffectiveZIndex(activeDialog, null) ?? 0;
-              return activeRootZ >= selfRootZ;
-            }
-            if (allowSameZEarlierActive) {
-              const activeZ = getEffectiveZIndex(activeDialog, container) ?? 0;
-              if (activeZ >= selfZ) {
+          if (selfIdx >= 0) {
+            for (let i = 0; i < dialogs.length; i += 1) {
+              const dlg = dialogs[i] as HTMLElement | undefined;
+              if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+                continue;
+              }
+              const otherZ = getEffectiveZIndex(dlg, container) ?? 0;
+              if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
                 return true;
               }
             }
+            if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+              if (activeDialogIdx < 0) {
+                const lca = findLowestCommonAncestor(dialog, activeDialog);
+                const selfLcaZ = getEffectiveZIndex(dialog, lca) ?? 0;
+                const activeLcaZ = getEffectiveZIndex(activeDialog, lca) ?? 0;
+                return activeLcaZ >= selfLcaZ;
+              }
+              if (allowSameZEarlierActive) {
+                const activeZ = getEffectiveZIndex(activeDialog, container) ?? 0;
+                if (activeZ >= selfZ) {
+                  return true;
+                }
+              }
+            }
+            return false;
           }
-          return false;
         }
       }
+      if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+        const lca = findLowestCommonAncestor(dialog, activeDialog);
+        const selfLcaZ = getEffectiveZIndex(dialog, lca) ?? 0;
+        const activeLcaZ = getEffectiveZIndex(activeDialog, lca) ?? 0;
+        return activeLcaZ >= selfLcaZ;
+      }
+      return false;
+    } catch {
+      return false;
     }
-    if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
-      const selfRootZ = getEffectiveZIndex(dialog, null) ?? 0;
-      const activeRootZ = getEffectiveZIndex(activeDialog, null) ?? 0;
-      return activeRootZ >= selfRootZ;
-    }
-    return false;
   }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
@@ -877,17 +973,27 @@ export function mountEliteTrialModal(
       if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
         return;
       }
-      const higherOpen = wasOpen && hasHigherOpenDialog(true);
-      const shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
-      if (openState || lastRenderSignature !== null) {
-        clearOptionListeners();
-        replaceElementChildren(optionsWrap, []);
+      let shouldRestore = false;
+      try {
+        const higherOpen = wasOpen && hasHigherOpenDialog(true);
+        shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+      } catch {
+        shouldRestore = false;
+      } finally {
+        if (openState || lastRenderSignature !== null) {
+          clearOptionListeners();
+          try {
+            replaceElementChildren(optionsWrap, []);
+          } catch {
+            // Ignore restricted DOM teardown errors.
+          }
+        }
+        openState = false;
+        if (!backdrop.hidden) {
+          backdrop.hidden = true;
+        }
+        lastRenderSignature = null;
       }
-      openState = false;
-      if (!backdrop.hidden) {
-        backdrop.hidden = true;
-      }
-      lastRenderSignature = null;
       if (wasOpen) {
         restoreFocus(shouldRestore && !hasHigherOpenDialog(true));
       }
@@ -978,23 +1084,47 @@ export function mountEliteTrialModal(
       return;
     }
     const wasOpen = openState;
-    const higherOpen = wasOpen && hasHigherOpenDialog(true);
-    const shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
-    destroyed = true;
-    openState = false;
-    lastRenderSignature = null;
-    clearOptionListeners();
-    leaveBtn.removeEventListener('click', onLeaveClick);
-    if (
-      hasWindowListeners &&
-      typeof window !== 'undefined' &&
-      typeof window.removeEventListener === 'function'
-    ) {
-      window.removeEventListener('keydown', onWindowKeyDown, true);
+    let shouldRestore = false;
+    try {
+      const higherOpen = wasOpen && hasHigherOpenDialog(true);
+      shouldRestore = wasOpen && !higherOpen ? captureShouldRestoreFocusBeforeClose() : false;
+    } catch {
+      shouldRestore = false;
+    } finally {
+      destroyed = true;
+      openState = false;
+      lastRenderSignature = null;
+      try {
+        clearOptionListeners();
+      } catch {
+        // Ensure remaining listeners still detach.
+      }
+      try {
+        leaveBtn.removeEventListener?.('click', onLeaveClick);
+      } catch {
+        // Ensure window listener still detaches.
+      }
+      try {
+        if (
+          hasWindowListeners &&
+          typeof window !== 'undefined' &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('keydown', onWindowKeyDown, true);
+        }
+      } catch {
+        // Ignore restricted window teardown errors.
+      }
+      try {
+        backdrop.remove?.();
+      } catch {
+        // Ignore restricted DOM removal errors.
+      }
     }
-    backdrop.remove();
     if (wasOpen) {
       restoreFocus(shouldRestore);
+    } else {
+      previouslyFocused = null;
     }
   }
 
