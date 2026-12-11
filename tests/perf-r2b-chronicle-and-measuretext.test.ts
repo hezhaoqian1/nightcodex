@@ -1102,6 +1102,41 @@ describe('R2-B Final Closure: chronicleModal Focus Governance & Zero-Write Close
     expect(activeEnv.stats.focusCalls[0]!.target).toBe(opener);
     expect(activeEnv.stats.focusCalls[0]!.options).toEqual({ preventScroll: true });
   });
+
+  it('[Audit-D3] survives globalThis.document === null across open(), close(), Tab/Escape keydown, and destroy()', () => {
+    activeEnv = installInstrumentedDom();
+    const host = activeEnv.host as unknown as HTMLElement;
+    const summary = makeChronicleSummary();
+    const modal = mountChronicleModal(host, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-0123456789abcdef-AAAA' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+      onClose: vi.fn(),
+    });
+    modal.open(summary);
+
+    const prevDoc = globalThis.document;
+    Object.defineProperty(globalThis, 'document', {
+      value: null,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(() => activeEnv!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' })).not.toThrow();
+      expect(() =>
+        activeEnv!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' }),
+      ).not.toThrow();
+      expect(() => modal.open(summary)).not.toThrow();
+      expect(() => modal.close()).not.toThrow();
+      expect(() => modal.open(summary)).not.toThrow();
+      expect(() => modal.destroy()).not.toThrow();
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: prevDoc,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });
 
 // =============================================================================

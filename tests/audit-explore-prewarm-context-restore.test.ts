@@ -566,6 +566,7 @@ interface ExploreSceneAuditAccess {
   battleBackdropSecretBits: number;
   railSpriteCache: Map<string, FakeElement>;
   settlementBackdropCanvas: FakeElement | null;
+  settlementBackdropKey: string;
   directCanvasTarget: FakeElement | null;
   battleVfxPrewarmed: boolean;
   battleSurfacePrewarmAttempted: boolean;
@@ -578,6 +579,8 @@ interface ExploreSceneAuditAccess {
   };
   ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null;
   ensureBattleSurfacePrewarm(): boolean;
+  ensureGpuWarmupCanvasAndContext(): CanvasRenderingContext2D | null;
+  renderSettlementStage(ctx: CanvasRenderingContext2D, vm: UiViewModel, width: number, height: number): void;
   flushPendingPrewarmForBattle(state: RunState): void;
   bakeBattleBackdropCanvas(width: number, height: number): void;
   drawCachedBattleBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void;
@@ -1514,6 +1517,126 @@ describe('A126 P2 Closures: newly-created warmCanvas throw zeroing & throwing-pr
         ).not.toThrow();
         expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
         expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+      } finally {
+        Object.defineProperty(globalThis, 'document', {
+          value: prevDoc,
+          configurable: true,
+          writable: true,
+        });
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-D2] guards document===null, throwing settlement getContext, 0/NaN dims, and fractional uint32-truncating dims in settlement & prewarm methods', () => {
+    activeDom = installAuditDom({ search: '?seed=7202' });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene();
+    const access = scene as unknown as ExploreSceneAuditAccess;
+    scene.create();
+
+    try {
+      const settlementVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+      const doc = globalThis.document as unknown as { createElement: (tag: string) => FakeElement };
+      const origCreateElement = doc.createElement;
+
+      // 1. Throwing getContext('2d') on settlement canvas must not throw, must zero canvas, and fall back directly
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      let failedSettlementCanvas: FakeElement | null = null;
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas' && failedSettlementCanvas === null) {
+          failedSettlementCanvas = el;
+          el.getContext = () => {
+            throw new Error('simulated settlement backdrop getContext failure');
+          };
+        }
+        return el;
+      };
+      stageSpy.resetCounters();
+      expect(() =>
+        access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      doc.createElement = origCreateElement;
+      expect(failedSettlementCanvas).not.toBeNull();
+      expect(failedSettlementCanvas!.width).toBe(0);
+      expect(failedSettlementCanvas!.height).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+
+      // 2. Invalid non-positive / NaN dimensions must NOT cache 0x0 or drawImage it
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      stageSpy.resetCounters();
+      expect(() => access.renderSettlementStage(stageSpy.ctx, settlementVm, 0, 0)).not.toThrow();
+      expect(() =>
+        access.renderSettlementStage(stageSpy.ctx, settlementVm, Number.NaN, 720),
+      ).not.toThrow();
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(stageSpy.drawImageCalls).toBe(0);
+
+      // 3. Fractional viewport dims (800.5 x 600.5) on uint32-truncating canvas must Math.ceil & hit cache on frame 2
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      let settlementResizes = 0;
+      let wrappedFirst = false;
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas' && !wrappedFirst) {
+          wrappedFirst = true;
+          let rw = 0;
+          let rh = 0;
+          Object.defineProperty(el, 'width', {
+            configurable: true,
+            get: () => rw,
+            set: (v: number) => {
+              rw = Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+              settlementResizes += 1;
+            },
+          });
+          Object.defineProperty(el, 'height', {
+            configurable: true,
+            get: () => rh,
+            set: (v: number) => {
+              rh = Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+            },
+          });
+        }
+        return el;
+      };
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, 800.5, 600.5);
+      const resizesAfterFrame1 = settlementResizes;
+      access.renderSettlementStage(stageSpy.ctx, settlementVm, 800.5, 600.5);
+      doc.createElement = origCreateElement;
+      const settledCanvas = (scene as unknown as ExploreSceneAuditAccess).settlementBackdropCanvas;
+      expect(settledCanvas?.width).toBe(801);
+      expect(settledCanvas?.height).toBe(601);
+      expect(settlementResizes).toBe(resizesAfterFrame1);
+
+      // 4. document === null must not throw in ensureBattleSurfacePrewarm, ensureGpuWarmupCanvasAndContext, or renderSettlementStage
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      const prevDoc = globalThis.document;
+      Object.defineProperty(globalThis, 'document', {
+        value: null,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(() => access.ensureBattleSurfacePrewarm()).not.toThrow();
+        expect(() => access.ensureGpuWarmupCanvasAndContext()).not.toThrow();
+        expect(access.ensureGpuWarmupCanvasAndContext()).toBeNull();
+        stageSpy.resetCounters();
+        expect(() =>
+          access.renderSettlementStage(stageSpy.ctx, settlementVm, VIEWPORT.width, VIEWPORT.height),
+        ).not.toThrow();
+        expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
       } finally {
         Object.defineProperty(globalThis, 'document', {
           value: prevDoc,

@@ -60,11 +60,16 @@ interface FocusableLike {
   readonly isConnected?: boolean;
 }
 
+function getDocumentOrNull(): Document | null {
+  return typeof document !== 'undefined' && document !== null ? document : null;
+}
+
 function isDocumentRootElement(value: unknown): boolean {
-  if (typeof document === 'undefined' || value === null || value === undefined) {
+  const doc = getDocumentOrNull();
+  if (doc === null || value === null || value === undefined) {
     return false;
   }
-  return value === document.body || value === document.documentElement;
+  return value === doc.body || value === doc.documentElement;
 }
 
 function isNodeInside(root: HTMLElement, target: unknown): boolean {
@@ -100,7 +105,8 @@ function focusElementSafely(target: FocusableLike | null | undefined): boolean {
   if (target.isConnected === false) {
     return false;
   }
-  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+  const doc = getDocumentOrNull();
+  if (doc !== null && (doc.activeElement as unknown) === target) {
     return false;
   }
   try {
@@ -400,10 +406,11 @@ export function mountChronicleModal(
   let currentBackupStatusTone: BackupStatusTone = 'idle';
 
   const captureShouldRestoreFocusBeforeClose = (): boolean => {
-    if (typeof document === 'undefined') {
+    const doc = getDocumentOrNull();
+    if (doc === null) {
       return true;
     }
-    const active: unknown = document.activeElement ?? null;
+    const active: unknown = doc.activeElement ?? null;
     return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
   };
 
@@ -863,7 +870,8 @@ export function mountChronicleModal(
   };
 
   const hasHigherOpenDialog = (): boolean => {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const doc = getDocumentOrNull();
+    const active = doc !== null ? (doc.activeElement ?? null) : null;
     if (active !== null && typeof (active as Element).closest === 'function') {
       const activeDialog = (active as Element).closest('[role="dialog"]');
       if (activeDialog !== null && activeDialog !== dialog) {
@@ -922,7 +930,8 @@ export function mountChronicleModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const doc = getDocumentOrNull();
+      const active = doc !== null ? doc.activeElement : null;
       const activeIndex = focusables.indexOf(active as HTMLElement);
       const insideModal = activeIndex >= 0 || active === dialog;
       if (event.shiftKey) {
@@ -941,7 +950,8 @@ export function mountChronicleModal(
       if (event.ctrlKey || event.metaKey || event.altKey) {
         return;
       }
-      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      const doc = getDocumentOrNull();
+      const active = doc !== null ? (doc.activeElement ?? null) : null;
       const insideBackupInput = event.target === backupInput || active === backupInput;
       if (insideBackupInput) {
         event.preventDefault();
@@ -1018,8 +1028,9 @@ export function mountChronicleModal(
     currentSpeciesNameById = options?.speciesNameById;
 
     if (!wasOpen) {
-      if (typeof document !== 'undefined') {
-        const active: unknown = document.activeElement ?? null;
+      const doc = getDocumentOrNull();
+      if (doc !== null) {
+        const active: unknown = doc.activeElement ?? null;
         previouslyFocused =
           isFocusableLike(active) &&
           !isDocumentRootElement(active) &&

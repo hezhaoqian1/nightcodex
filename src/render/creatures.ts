@@ -602,11 +602,17 @@ function makeFlashGradient(ctx: CanvasRenderingContext2D, r: number): CanvasGrad
   return storeCachedGradient(cache, key, grad);
 }
 
+function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(segments);
+  }
+}
+
 function strokeUndiscoveredHull(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
   ctx.fillStyle = PALETTE.inkDeep;
   ctx.fill();
   const prevLineJoin = ctx.lineJoin;
-  ctx.setLineDash(DASH_EMPTY);
+  setLineDashSafe(ctx, DASH_EMPTY);
   ctx.strokeStyle = m.isTiny ? RGBA_BORDER_STRONG_96 : RGBA_BORDER_STRONG_94;
   ctx.lineWidth = m.isTiny ? Math.max(1.5, m.rimWidth * 0.92) : Math.max(1.4, m.rimWidth * 0.92);
   ctx.lineJoin = 'round';
@@ -618,11 +624,11 @@ function strokeUndiscoveredInnerContour(ctx: CanvasRenderingContext2D, m: Render
   if (m.isTiny) return;
   SCRATCH_DASH_PAIR[0] = Math.max(2.5, m.r * 0.1);
   SCRATCH_DASH_PAIR[1] = Math.max(2, m.r * 0.07);
-  ctx.setLineDash(SCRATCH_DASH_PAIR);
+  setLineDashSafe(ctx, SCRATCH_DASH_PAIR);
   ctx.strokeStyle = RGBA_BORDER_STRONG_45;
   ctx.lineWidth = Math.max(1.0, m.fineStroke);
   ctx.stroke();
-  ctx.setLineDash(DASH_EMPTY);
+  setLineDashSafe(ctx, DASH_EMPTY);
 }
 
 function fillAndStrokeFlash(ctx: CanvasRenderingContext2D, m: RenderMetrics): void {
@@ -997,7 +1003,7 @@ function drawBossArchPair(
   if (dashed) {
     SCRATCH_DASH_PAIR[0] = Math.max(3, m.r * 0.12);
     SCRATCH_DASH_PAIR[1] = Math.max(2, m.r * 0.08);
-    ctx.setLineDash(SCRATCH_DASH_PAIR);
+    setLineDashSafe(ctx, SCRATCH_DASH_PAIR);
   }
   ctx.strokeStyle = stroke;
   ctx.lineWidth = width;
@@ -1013,7 +1019,7 @@ function drawBossArchPair(
   ctx.stroke();
 
   if (dashed) {
-    ctx.setLineDash(DASH_EMPTY);
+    setLineDashSafe(ctx, DASH_EMPTY);
   }
 }
 
@@ -3442,15 +3448,31 @@ const MAX_FLASH_SCRATCH_DIM = 1024;
 let sharedFlashScratch: HTMLCanvasElement | null = null;
 let sharedFlashScratchCtx: CanvasRenderingContext2D | null = null;
 
+function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (canvas === null || canvas === undefined) {
+    return;
+  }
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing width.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing height.
+  }
+}
+
 function releaseSharedFlashScratch(): void {
   if (sharedFlashScratchCtx !== null) {
     releaseCreatureContextCache(sharedFlashScratchCtx);
     sharedFlashScratchCtx = null;
   }
   if (sharedFlashScratch !== null) {
-    sharedFlashScratch.width = 0;
-    sharedFlashScratch.height = 0;
+    const prev = sharedFlashScratch;
     sharedFlashScratch = null;
+    safeZeroCanvas(prev);
   }
 }
 
@@ -3552,6 +3574,7 @@ function tryDrawWithSourceAtopFlash(
 ): boolean {
   if (
     typeof document === 'undefined' ||
+    document === null ||
     typeof document.createElement !== 'function' ||
     typeof ctx.drawImage !== 'function'
   ) {
@@ -3560,12 +3583,18 @@ function tryDrawWithSourceAtopFlash(
 
   let scaleFactor = 1;
   if (typeof ctx.getTransform === 'function') {
-    const tr = ctx.getTransform();
-    const sx = Math.hypot(tr.a, tr.b);
-    const sy = Math.hypot(tr.c, tr.d);
-    const maxScale = Math.max(sx, sy);
-    if (Number.isFinite(maxScale) && maxScale > 0) {
-      scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
+    try {
+      const tr = ctx.getTransform();
+      if (tr != null) {
+        const sx = Math.hypot(tr.a, tr.b);
+        const sy = Math.hypot(tr.c, tr.d);
+        const maxScale = Math.max(sx, sy);
+        if (Number.isFinite(maxScale) && maxScale > 0) {
+          scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
+        }
+      }
+    } catch {
+      scaleFactor = 1;
     }
   }
 
@@ -3575,17 +3604,29 @@ function tryDrawWithSourceAtopFlash(
     return false;
   }
 
-  if (!sharedFlashScratch) {
-    sharedFlashScratch = document.createElement('canvas');
+  let scratch: HTMLCanvasElement | null = sharedFlashScratch;
+  let sCtx: CanvasRenderingContext2D | null = null;
+  try {
+    if (!scratch) {
+      scratch = document.createElement('canvas');
+      if (scratch == null) {
+        return false;
+      }
+      sharedFlashScratch = scratch;
+    }
+    // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
+    if (scratch.width < pixelDim || scratch.height < pixelDim) {
+      scratch.width = Math.max(scratch.width, pixelDim);
+      scratch.height = Math.max(scratch.height, pixelDim);
+    }
+    sCtx = typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
+  } catch {
+    if (scratch !== null && scratch !== sharedFlashScratch) {
+      safeZeroCanvas(scratch);
+    }
+    releaseSharedFlashScratch();
+    return false;
   }
-  const scratch = sharedFlashScratch;
-  // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
-  if (scratch.width < pixelDim || scratch.height < pixelDim) {
-    scratch.width = Math.max(scratch.width, pixelDim);
-    scratch.height = Math.max(scratch.height, pixelDim);
-  }
-
-  const sCtx = typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
   if (!sCtx) {
     releaseSharedFlashScratch();
     return false;
@@ -3651,22 +3692,25 @@ export function drawCreature(
 
   const safeTime = typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
   const genome = deriveSpeciesGenome(spec.speciesId);
-  // drawCreature() is strictly synchronous and non-reentrant, so module-level scratch metrics are safe.
-  const m = fillMetrics(SCRATCH_METRICS, spec, size, safeTime, genome);
-  const basePass: RenderPass = m.undiscovered ? 'undiscovered' : 'full';
-  // Frame boss bodies cleanly inside the ceremonial twin-arch back halo & below the amber crown seal.
-  const bossBodyFactor = m.isTiny ? 0.7 : 0.74;
-  const bodyScale = m.breathScale * (m.isBoss ? bossBodyFactor : 1);
-  const bodyOffsetY =
-    (SPRITE_NORMALIZED.bodyCenterY + (m.isBoss ? 0.02 : 0)) * m.r +
-    m.breathY * (m.isBoss ? 0.65 : 1);
 
   ctx.save();
+  // Reuse module-level scratch metrics on normal depth-0 frames (0 allocs); clone when re-entrant.
+  // Claim activeGradCacheDepth AFTER ctx.save() succeeds and BEFORE populating SCRATCH_METRICS so
+  // re-entrancy from wrapped ctx.save() or spec getters can never clobber the outer frame's metrics.
+  const metricsTarget: MutableRenderMetrics =
+    activeGradCacheDepth === 0 ? SCRATCH_METRICS : { ...SCRATCH_METRICS };
   activeGradCacheDepth += 1;
   try {
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(DASH_EMPTY);
-    }
+    const m = fillMetrics(metricsTarget, spec, size, safeTime, genome);
+    const basePass: RenderPass = m.undiscovered ? 'undiscovered' : 'full';
+    // Frame boss bodies cleanly inside the ceremonial twin-arch back halo & below the amber crown seal.
+    const bossBodyFactor = m.isTiny ? 0.7 : 0.74;
+    const bodyScale = m.breathScale * (m.isBoss ? bossBodyFactor : 1);
+    const bodyOffsetY =
+      (SPRITE_NORMALIZED.bodyCenterY + (m.isBoss ? 0.02 : 0)) * m.r +
+      m.breathY * (m.isBoss ? 0.65 : 1);
+
+    setLineDashSafe(ctx, DASH_EMPTY);
     ctx.translate(cx, cy);
     if (spec.facing === 'left') {
       ctx.scale(-1, 1);
@@ -3716,21 +3760,39 @@ export function renderCreatureToCanvas(
   size: number,
   timeSec = 0,
 ): HTMLCanvasElement {
+  if (
+    typeof document === 'undefined' ||
+    document === null ||
+    typeof document.createElement !== 'function'
+  ) {
+    throw new Error('Failed to acquire 2D rendering context for creature canvas.');
+  }
   const pixelSize = Number.isFinite(size) && size > 0 ? Math.max(1, Math.round(size)) : 0;
-  const canvas = document.createElement('canvas');
-  canvas.width = pixelSize;
-  canvas.height = pixelSize;
-
-  const ctx = typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
+  let canvas: HTMLCanvasElement | null = null;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    canvas = document.createElement('canvas');
+    if (canvas == null) {
+      throw new Error('Failed to acquire 2D rendering context for creature canvas.');
+    }
+    canvas.width = pixelSize;
+    canvas.height = pixelSize;
+    ctx = typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
+  } catch {
+    safeZeroCanvas(canvas);
+    throw new Error('Failed to acquire 2D rendering context for creature canvas.');
+  }
   if (!ctx) {
-    canvas.width = 0;
-    canvas.height = 0;
+    safeZeroCanvas(canvas);
     throw new Error('Failed to acquire 2D rendering context for creature canvas.');
   }
 
   if (pixelSize > 0) {
     try {
       drawCreature(ctx, spec, pixelSize / 2, pixelSize / 2, pixelSize, timeSec);
+    } catch (err) {
+      safeZeroCanvas(canvas);
+      throw err;
     } finally {
       releaseCreatureContextCache(ctx);
     }
@@ -3826,7 +3888,11 @@ export function prewarmCreatureRenderer(
     return warmed;
   }
 
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+  if (
+    typeof document === 'undefined' ||
+    document === null ||
+    typeof document.createElement !== 'function'
+  ) {
     return 0;
   }
 
@@ -3839,14 +3905,22 @@ export function prewarmCreatureRenderer(
     }
   }
   const dim = Math.max(32, Math.ceil(minimalSize * 1.15));
-  const scratch = document.createElement('canvas');
-  scratch.width = dim;
-  scratch.height = dim;
-  const ctx =
-    typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
+  let scratch: HTMLCanvasElement | null = null;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    scratch = document.createElement('canvas');
+    if (scratch == null) {
+      return 0;
+    }
+    scratch.width = dim;
+    scratch.height = dim;
+    ctx = typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
+  } catch {
+    safeZeroCanvas(scratch);
+    return 0;
+  }
   if (ctx === null) {
-    scratch.width = 0;
-    scratch.height = 0;
+    safeZeroCanvas(scratch);
     return 0;
   }
 
@@ -3873,8 +3947,7 @@ export function prewarmCreatureRenderer(
     }
   } finally {
     releaseCreatureContextCache(ctx);
-    scratch.width = 0;
-    scratch.height = 0;
+    safeZeroCanvas(scratch);
   }
   return warmed;
 }

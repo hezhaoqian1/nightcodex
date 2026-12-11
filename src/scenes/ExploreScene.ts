@@ -4876,6 +4876,8 @@ export class ExploreScene extends Phaser.Scene {
   private deferredWarmupStarveTicks = 0;
   private settlementBackdropCanvas: HTMLCanvasElement | null = null;
   private settlementBackdropKey = '';
+  private settlementBackdropWidth = 0;
+  private settlementBackdropHeight = 0;
   private hasActiveFoeTrail = false;
   private readonly foeTrailToneByUid = new Map<string, 'corrode' | 'hit'>();
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
@@ -7780,7 +7782,11 @@ export class ExploreScene extends Phaser.Scene {
 
   private ensureBattleSurfacePrewarm(): boolean {
     this.battleSurfacePrewarmAttempted = true;
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return true;
     }
     let ok = true;
@@ -7860,7 +7866,11 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private ensureGpuWarmupCanvasAndContext(): CanvasRenderingContext2D | null {
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return null;
     }
     const warmW = 640;
@@ -19558,10 +19568,13 @@ export class ExploreScene extends Phaser.Scene {
 
   private releaseSettlementBackdropCanvas(): void {
     if (this.settlementBackdropCanvas != null) {
-      safeZeroCanvas(this.settlementBackdropCanvas);
+      const prev = this.settlementBackdropCanvas;
       this.settlementBackdropCanvas = null;
+      safeZeroCanvas(prev);
     }
     this.settlementBackdropKey = '';
+    this.settlementBackdropWidth = 0;
+    this.settlementBackdropHeight = 0;
   }
 
   private clearTransientFloorAndBattleRefs(): void {
@@ -20775,37 +20788,71 @@ export class ExploreScene extends Phaser.Scene {
     width: number,
     height: number,
   ): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
+    const backingW = Math.ceil(width);
+    const backingH = Math.ceil(height);
     const key = this.getBackdropDungeonKey(width, height);
     if (
       typeof document !== 'undefined' &&
+      document !== null &&
       typeof document.createElement === 'function' &&
       (this.settlementBackdropCanvas === null ||
-        this.settlementBackdropCanvas.width !== width ||
-        this.settlementBackdropCanvas.height !== height ||
+        this.settlementBackdropCanvas.width !== backingW ||
+        this.settlementBackdropCanvas.height !== backingH ||
+        this.settlementBackdropWidth !== width ||
+        this.settlementBackdropHeight !== height ||
         this.settlementBackdropKey !== key)
     ) {
-      const cache = this.settlementBackdropCanvas ?? document.createElement('canvas');
-      cache.width = width;
-      cache.height = height;
-      const cacheCtx =
-        typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
-      if (cacheCtx !== null) {
-        drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
-        cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
-        cacheCtx.fillRect(0, 0, width, height);
-        this.settlementBackdropCanvas = cache;
-        this.settlementBackdropKey = key;
-      } else {
-        cache.width = 0;
-        cache.height = 0;
-        if (this.settlementBackdropCanvas === cache) {
-          this.settlementBackdropCanvas = null;
-          this.settlementBackdropKey = '';
+      let cache: HTMLCanvasElement | null = this.settlementBackdropCanvas;
+      const clearSettlementCache = (): void => {
+        if (cache !== null) {
+          if (this.settlementBackdropCanvas === cache) {
+            this.settlementBackdropCanvas = null;
+          }
+          safeZeroCanvas(cache);
         }
+        this.settlementBackdropKey = '';
+        this.settlementBackdropWidth = 0;
+        this.settlementBackdropHeight = 0;
+      };
+      try {
+        if (cache === null) {
+          cache = document.createElement('canvas');
+        }
+        if (cache == null) {
+          clearSettlementCache();
+        } else {
+          if (cache.width !== backingW || cache.height !== backingH) {
+            cache.width = backingW;
+            cache.height = backingH;
+          }
+          const cacheCtx =
+            typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
+          if (cacheCtx !== null) {
+            drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
+            cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+            cacheCtx.fillRect(0, 0, backingW, backingH);
+            this.settlementBackdropCanvas = cache;
+            this.settlementBackdropKey = key;
+            this.settlementBackdropWidth = width;
+            this.settlementBackdropHeight = height;
+          } else {
+            clearSettlementCache();
+          }
+        }
+      } catch {
+        clearSettlementCache();
       }
     }
 
-    if (this.settlementBackdropCanvas !== null) {
+    if (
+      this.settlementBackdropCanvas !== null &&
+      this.settlementBackdropKey === key &&
+      this.settlementBackdropWidth === width &&
+      this.settlementBackdropHeight === height
+    ) {
       ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
     } else {
       drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);

@@ -1220,4 +1220,214 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     }
     expect(pollBench.gradCalls).toBe(0);
   });
+
+  it('[Audit-D1] guards document===null, throwing getTransform/getContext in hit-flash scratch, prewarmCreatureRenderer, and throwing width=0 on disposeCreatureCaches', () => {
+    disposeCreatureCaches();
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const flashSpec: CreatureRenderSpec = {
+      speciesId: 'echo_eave',
+      clan: 'echo',
+      element: 'water',
+      hitFlash: 0.8,
+    };
+
+    try {
+      // 1. document === null must fall back cleanly in drawCreature(hitFlash) and prewarmCreatureRenderer
+      Object.defineProperty(globalThis, 'document', {
+        value: null,
+        configurable: true,
+        writable: true,
+      });
+      const nullDocCtx = createWorldParityRecorder();
+      expect(() => drawCreature(nullDocCtx.ctx, flashSpec, 64, 64, 84, 0)).not.toThrow();
+      expect(nullDocCtx.paintOps.length).toBeGreaterThan(0);
+      expect(nullDocCtx.getSaveDepth()).toBe(0);
+      expect(() => prewarmCreatureRenderer([flashSpec])).not.toThrow();
+      expect(prewarmCreatureRenderer([flashSpec])).toBe(0);
+      // renderCreatureToCanvas must throw normalized Error (not raw TypeError) under document === null
+      expect(() => renderCreatureToCanvas(flashSpec, 64, 0)).toThrow(
+        'Failed to acquire 2D rendering context for creature canvas.',
+      );
+
+      // 2. Throwing getTransform() and throwing getContext('2d') on flash scratch canvas must fall back & zero canvas
+      const createdScratch: Array<{ width: number; height: number; getContext: (k: string) => unknown }> = [];
+      let throwOnGetContext = true;
+      const scratchInner = createFastBenchCtx();
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          createElement: () => {
+            const c = {
+              width: 0,
+              height: 0,
+              getContext: (k: string) => {
+                if (throwOnGetContext) {
+                  throw new Error('simulated flash scratch getContext failure');
+                }
+                return k === '2d' ? scratchInner.ctx : null;
+              },
+            };
+            createdScratch.push(c);
+            return c;
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      // renderCreatureToCanvas with throwing getContext must zero canvas via safeZeroCanvas & throw normalized error
+      const countBeforeRenderThrow = createdScratch.length;
+      expect(() => renderCreatureToCanvas(flashSpec, 64, 0)).toThrow(
+        'Failed to acquire 2D rendering context for creature canvas.',
+      );
+      expect(createdScratch[countBeforeRenderThrow]!.width).toBe(0);
+      expect(createdScratch[countBeforeRenderThrow]!.height).toBe(0);
+
+      const countBeforeFlashThrow = createdScratch.length;
+      const badTransformCtx = createWorldParityRecorder();
+      (badTransformCtx.ctx as unknown as { getTransform: () => unknown }).getTransform = () => {
+        throw new Error('simulated getTransform throw');
+      };
+      expect(() => drawCreature(badTransformCtx.ctx, flashSpec, 64, 64, 84, 0)).not.toThrow();
+      expect(badTransformCtx.getSaveDepth()).toBe(0);
+      expect(createdScratch.length).toBeGreaterThan(countBeforeFlashThrow);
+      expect(createdScratch[countBeforeFlashThrow]!.width).toBe(0);
+      expect(createdScratch[countBeforeFlashThrow]!.height).toBe(0);
+
+      // 3. Throwing width=0 setter on sharedFlashScratch during disposeCreatureCaches must still zero height & release
+      throwOnGetContext = false;
+      const okCtx = createWorldParityRecorder();
+      drawCreature(okCtx.ctx, flashSpec, 64, 64, 84, 0);
+      const liveScratch = createdScratch[createdScratch.length - 1]!;
+      expect(liveScratch.width).toBeGreaterThan(0);
+      let recordedHeight = liveScratch.height;
+      Object.defineProperty(liveScratch, 'width', {
+        configurable: true,
+        get: () => 128,
+        set: (v: number) => {
+          if (v === 0) throw new Error('simulated flash scratch width=0 throw');
+        },
+      });
+      Object.defineProperty(liveScratch, 'height', {
+        configurable: true,
+        get: () => recordedHeight,
+        set: (v: number) => {
+          recordedHeight = v;
+        },
+      });
+      expect(() => disposeCreatureCaches()).not.toThrow();
+      expect(recordedHeight).toBe(0);
+    } finally {
+      if (prevDocDesc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDocDesc);
+      disposeCreatureCaches();
+    }
+  });
+
+  it('[Audit-D4] preserves outer drawCreature SCRATCH_METRICS when a nested renderCreatureToCanvas draws a different species, clan, size, and boss flag', () => {
+    disposeCreatureCaches();
+    const outerBossSpec: CreatureRenderSpec = {
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      isBoss: true,
+    };
+    const innerSmallSpec: CreatureRenderSpec = {
+      speciesId: 'echo_eave',
+      clan: 'echo',
+      element: 'water',
+      isBoss: false,
+    };
+
+    const baseline = createWorldParityRecorder();
+    drawCreature(baseline.ctx, outerBossSpec, 64, 64, 128, 0.35);
+
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const innerCtx = createFastBenchCtx();
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement: () => ({
+          width: 0,
+          height: 0,
+          getContext: (k: string) => (k === '2d' ? innerCtx.ctx : null),
+        }),
+      },
+    });
+    try {
+      const nestedHost = createWorldParityRecorder();
+      const origTranslate = nestedHost.ctx.translate;
+      let triggered = false;
+      nestedHost.ctx.translate = (tx: number, ty: number) => {
+        origTranslate.call(nestedHost.ctx, tx, ty);
+        if (!triggered) {
+          triggered = true;
+          renderCreatureToCanvas(innerSmallSpec, 40, 0);
+        }
+      };
+      drawCreature(nestedHost.ctx, outerBossSpec, 64, 64, 128, 0.35);
+      nestedHost.ctx.translate = origTranslate;
+      expect(triggered).toBe(true);
+      expect(nestedHost.getSaveDepth()).toBe(0);
+      expect(nestedHost.paintOps).toEqual(baseline.paintOps);
+
+      // Also verify re-entrancy triggered directly inside ctx.save() (before activeGradCacheDepth increments!)
+      const saveHost = createWorldParityRecorder();
+      const origSave = saveHost.ctx.save;
+      let saveTriggered = false;
+      saveHost.ctx.save = () => {
+        if (!saveTriggered) {
+          saveTriggered = true;
+          renderCreatureToCanvas(innerSmallSpec, 40, 0);
+        }
+        origSave.call(saveHost.ctx);
+      };
+      drawCreature(saveHost.ctx, outerBossSpec, 64, 64, 128, 0.35);
+      saveHost.ctx.save = origSave;
+      expect(saveTriggered).toBe(true);
+      expect(saveHost.getSaveDepth()).toBe(0);
+      expect(saveHost.paintOps).toEqual(baseline.paintOps);
+    } finally {
+      if (prevDocDesc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDocDesc);
+      disposeCreatureCaches();
+    }
+  });
+
+  it('[Audit-D5] renders undiscovered and boss creatures cleanly on minimal Canvas2D contexts omitting setLineDash', () => {
+    disposeCreatureCaches();
+    const makeNoDashCtx = () => {
+      const rec = createWorldParityRecorder();
+      (rec.ctx as unknown as { setLineDash?: unknown }).setLineDash = undefined;
+      return rec;
+    };
+
+    const undiscoveredRec = makeNoDashCtx();
+    expect(() =>
+      drawCreature(
+        undiscoveredRec.ctx,
+        { speciesId: 'echo_eave', clan: 'echo', element: 'water', undiscovered: true },
+        64,
+        64,
+        84,
+        0,
+      ),
+    ).not.toThrow();
+    expect(undiscoveredRec.getSaveDepth()).toBe(0);
+    expect(undiscoveredRec.paintOps.length).toBeGreaterThan(0);
+
+    const bossRec = makeNoDashCtx();
+    expect(() =>
+      drawCreature(
+        bossRec.ctx,
+        { speciesId: 'ember_candle', clan: 'ember', element: 'fire', isBoss: true },
+        64,
+        64,
+        128,
+        0,
+      ),
+    ).not.toThrow();
+    expect(bossRec.getSaveDepth()).toBe(0);
+    expect(bossRec.paintOps.length).toBeGreaterThan(0);
+  });
 });
