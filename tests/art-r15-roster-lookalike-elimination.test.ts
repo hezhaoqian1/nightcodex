@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { SPRITE_NORMALIZED } from '../src/render/coords';
+import { SPRITE_NORMALIZED, createVisualRng, hashVisualSeed } from '../src/render/coords';
 import {
   disposeCreatureCaches,
   drawCreature,
+  prewarmCreatureRenderer,
   type CreatureRenderSpec,
 } from '../src/render/creatures';
 import { CLAN_COLORS, ELEMENT_COLORS, PALETTE, type ClanId, type ElementId } from '../src/render/palette';
@@ -745,6 +746,74 @@ const COLLISION_PAIRS: ReadonlyArray<{
   },
 ];
 
+function toStyleIndex4(val: number): 0 | 1 | 2 | 3 {
+  const idx = Math.floor(val * 4) % 4;
+  if (idx === 1) return 1;
+  if (idx === 2) return 2;
+  if (idx === 3) return 3;
+  return 0;
+}
+
+interface ParsedGenomeOverride {
+  readonly bodyForm?: 0 | 1 | 2 | 3;
+  readonly crownStyle?: 0 | 1 | 2 | 3;
+  readonly flankVariant?: 0 | 1 | 2 | 3;
+}
+
+function parseSpeciesGenomeOverrides(src: string): Record<string, ParsedGenomeOverride> {
+  const startMarker = 'const SPECIES_GENOME_OVERRIDES:';
+  const startIdx = src.indexOf(startMarker);
+  if (startIdx < 0) {
+    throw new Error('SPECIES_GENOME_OVERRIDES table not found in src/render/creatures.ts');
+  }
+  const openBrace = src.indexOf('= {', startIdx);
+  const closeBlock = src.indexOf('\n};', openBrace);
+  if (openBrace < 0 || closeBlock < 0) {
+    throw new Error('Failed to bound SPECIES_GENOME_OVERRIDES block');
+  }
+  const block = src.slice(openBrace + 3, closeBlock);
+  const result: Record<string, ParsedGenomeOverride> = {};
+  const entryRe = /([a-z0-9_]+)\s*:\s*\{([^}]*)\}/g;
+  let match: RegExpExecArray | null = entryRe.exec(block);
+  while (match !== null) {
+    const id = match[1]!;
+    const body = match[2]!;
+    const readIdx = (field: string): (0 | 1 | 2 | 3) | undefined => {
+      const fm = new RegExp(`\\b${field}\\s*:\\s*([0-3])\\b`).exec(body);
+      return fm ? (Number(fm[1]) as 0 | 1 | 2 | 3) : undefined;
+    };
+    result[id] = {
+      bodyForm: readIdx('bodyForm'),
+      crownStyle: readIdx('crownStyle'),
+      flankVariant: readIdx('flankVariant'),
+    };
+    match = entryRe.exec(block);
+  }
+  return result;
+}
+
+function resolveEffectiveOuterTuple(
+  speciesId: string,
+  overrides: Readonly<Record<string, ParsedGenomeOverride>>,
+): string {
+  const rng = createVisualRng(hashVisualSeed(speciesId));
+  const archRng = createVisualRng(hashVisualSeed(`${speciesId}:arch`));
+  rng(); // phase
+  rng(); // aspectX
+  rng(); // aspectY
+  const baseCrownStyle = toStyleIndex4(rng());
+  rng(); // apertureStyle
+  rng(); // runeStyle
+  const baseBodyForm = toStyleIndex4(archRng());
+  archRng(); // coreStyle
+  const baseFlankVariant = toStyleIndex4(archRng());
+  const ov = overrides[speciesId];
+  const bf = ov?.bodyForm ?? baseBodyForm;
+  const cr = ov?.crownStyle ?? baseCrownStyle;
+  const fl = ov?.flankVariant ?? baseFlankVariant;
+  return `${bf}:${cr}:${fl}`;
+}
+
 /**
  * All overridden species whose same-clan + same-element neighbors must ALL stay
  * unmistakably separated (>= 0.10 radial silhouette distance at both 96px and 28px,
@@ -766,6 +835,7 @@ const OVERRIDDEN_SPECIES_IDS = [
   'echo_ocarina',
   'echo_torch',
   'echo_string',
+  'echo_cymbal',
 ] as const;
 
 afterEach(() => {
@@ -802,11 +872,11 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
           96,
           0,
         ),
-        full28: captureRosterSilhouette({ speciesId: sp.id, clan: sp.clan, element: sp.element }, 16, 16, 28, 0),
+        full28: captureRosterSilhouette({ speciesId: sp.id, clan: sp.clan, element: sp.element }, 14, 14, 28, 0),
         sil28: captureRosterSilhouette(
           { speciesId: sp.id, clan: sp.clan, element: sp.element, undiscovered: true },
-          16,
-          16,
+          14,
+          14,
           28,
           0,
         ),
@@ -854,11 +924,10 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     }
 
     // 2) Exhaustive partner check: EVERY same-clan + same-element partner of EVERY overridden species
-    //    must achieve strong radial silhouette separation (full & undiscovered) at BOTH 96px and 28px:
-    //    - >= 0.10 for all Ember / Corrode / Seal overridden species AND all partners of echo_cresset & echo_anvil
-    //    - >= 0.088 for concentric-ring Echo sibling pairs (drawEchoClan 4-species ring packing ceiling)
-    const overriddenSet = new Set<string>(OVERRIDDEN_SPECIES_IDS);
-    const strictEchoPartnerIds = new Set<string>(['echo_cresset', 'echo_anvil']);
+    //    must achieve uniform >= 0.10 radial silhouette separation (full & undiscovered) at BOTH 96px and 28px.
+    const src = fs.readFileSync(creaturesPath, 'utf8');
+    const parsedOverrides = parseSpeciesGenomeOverrides(src);
+    const overriddenSet = new Set<string>([...OVERRIDDEN_SPECIES_IDS, ...Object.keys(parsedOverrides)]);
     const checkedPairs = new Set<string>();
     const partnerFailures: string[] = [];
 
@@ -873,10 +942,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
         checkedPairs.add(key);
         const a = capturedById.get(spA.id)!;
         const b = capturedById.get(spB.id)!;
-        const minPartnerThreshold =
-          spA.clan !== 'echo' || strictEchoPartnerIds.has(spA.id) || strictEchoPartnerIds.has(spB.id)
-            ? 0.1
-            : 0.088;
+        const minPartnerThreshold = 0.1;
 
         for (const [size, fullA, fullB, silA, silB] of [
           [96, a.full96, b.full96, a.sil96, b.sil96],
@@ -928,6 +994,119 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     expect(globalMinRadial28).toBeGreaterThan(0);
   });
 
+  it('closes P1-2: wires g.aspectY into drawEchoClan and eliminates cross-element same-clan undiscovered silhouette collisions for all overridden species', () => {
+    const src = fs.readFileSync(creaturesPath, 'utf8');
+    const parsedOverrides = parseSpeciesGenomeOverrides(src);
+    const overriddenSet = new Set<string>([...OVERRIDDEN_SPECIES_IDS, ...Object.keys(parsedOverrides)]);
+
+    const silById = new Map<
+      string,
+      {
+        readonly sp: (typeof CONTENT_PACK.species)[number];
+        readonly sil96: RosterSilhouetteCapture;
+        readonly sil28: RosterSilhouetteCapture;
+      }
+    >();
+    for (const sp of CONTENT_PACK.species) {
+      silById.set(sp.id, {
+        sp,
+        sil96: captureRosterSilhouette(
+          { speciesId: sp.id, clan: sp.clan, element: sp.element, undiscovered: true },
+          48,
+          48,
+          96,
+          0,
+        ),
+        sil28: captureRosterSilhouette(
+          { speciesId: sp.id, clan: sp.clan, element: sp.element, undiscovered: true },
+          14,
+          14,
+          28,
+          0,
+        ),
+      });
+    }
+
+    const crossFailures: string[] = [];
+
+    // 1) Explicit cross-element same-clan undiscovered outer-silhouette distinctness (>= 0.10 at 96px & 28px)
+    const crossElementPairs: ReadonlyArray<{
+      readonly a: string;
+      readonly b: string;
+      readonly label: string;
+    }> = [
+      { a: 'echo_conch', b: 'echo_ocarina', label: 'Echo cross-element (echo_conch vs echo_ocarina)' },
+      { a: 'ember_candle', b: 'ember_locust', label: 'Ember cross-element (ember_candle vs ember_locust)' },
+    ];
+    for (const pair of crossElementPairs) {
+      const a = silById.get(pair.a)!;
+      const b = silById.get(pair.b)!;
+      for (const [size, silA, silB] of [
+        [96, a.sil96, b.sil96],
+        [28, a.sil28, b.sil28],
+      ] as const) {
+        if (silA.structuralSignature === silB.structuralSignature) {
+          crossFailures.push(`${pair.label} @${size}px identical undiscovered structuralSignature`);
+        }
+        if (silA.primitiveFamily === silB.primitiveFamily) {
+          crossFailures.push(`${pair.label} @${size}px identical undiscovered primitiveFamily (${silA.primitiveFamily})`);
+        }
+        const silRadial = radialProfileDistance(silA.radialSectors, silB.radialSectors);
+        if (silRadial < 0.1) {
+          crossFailures.push(`${pair.label} @${size}px undiscovered silRadial=${silRadial.toFixed(4)} < 0.10`);
+        }
+      }
+    }
+
+    // 2) No overridden species may share (bodyForm, crownStyle, flankVariant) with ANY other same-clan species
+    const tupleById = new Map<string, string>();
+    for (const sp of CONTENT_PACK.species) {
+      tupleById.set(sp.id, resolveEffectiveOuterTuple(sp.id, parsedOverrides));
+    }
+    for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
+      for (let j = i + 1; j < CONTENT_PACK.species.length; j += 1) {
+        const spA = CONTENT_PACK.species[i]!;
+        const spB = CONTENT_PACK.species[j]!;
+        if (spA.clan !== spB.clan) continue;
+        if (!overriddenSet.has(spA.id) && !overriddenSet.has(spB.id)) continue;
+        const tupA = tupleById.get(spA.id)!;
+        const tupB = tupleById.get(spB.id)!;
+        if (tupA === tupB) {
+          crossFailures.push(
+            `[${spA.clan}] ${spA.id}(${spA.element}) vs ${spB.id}(${spB.element}) share outer tuple bf:cr:fl=${tupA}`,
+          );
+        }
+        const a = silById.get(spA.id)!;
+        const b = silById.get(spB.id)!;
+        if (a.sil96.quantizedGeometrySignature === b.sil96.quantizedGeometrySignature) {
+          crossFailures.push(`[${spA.clan}] ${spA.id} vs ${spB.id} @96px identical undiscovered quantizedGeometrySignature`);
+        }
+        if (a.sil28.quantizedGeometrySignature === b.sil28.quantizedGeometrySignature) {
+          crossFailures.push(`[${spA.clan}] ${spA.id} vs ${spB.id} @28px identical undiscovered quantizedGeometrySignature`);
+        }
+      }
+    }
+
+    // 3) drawEchoClan must actively wire g.aspectY into vertical Echo geometry
+    const echoFnStart = src.indexOf('function drawEchoClan(');
+    const echoFnEnd = src.indexOf('function traceEmberBrazierVessel(', echoFnStart);
+    expect(echoFnStart).toBeGreaterThan(-1);
+    expect(echoFnEnd).toBeGreaterThan(echoFnStart);
+    const echoClanSrc = src.slice(echoFnStart, echoFnEnd);
+    if (!echoClanSrc.includes('g.aspectY')) {
+      crossFailures.push('drawEchoClan does not reference g.aspectY');
+    }
+    const conchSil96 = silById.get('echo_conch')!.sil96;
+    const flintSil96 = silById.get('echo_flint')!.sil96;
+    if (!(conchSil96.height > flintSil96.height + 1.5)) {
+      crossFailures.push(
+        `echo_conch (ay=1.09, h=${conchSil96.height.toFixed(2)}) must render vertically taller than echo_flint (ay=0.93, h=${flintSil96.height.toFixed(2)})`,
+      );
+    }
+
+    expect(crossFailures, 'All P1-2 cross-element silhouette & drawEchoClan g.aspectY checks must pass').toEqual([]);
+  });
+
   it('verifies all 84 species via drawCreature at 96px, 64px, 32px, 28px (and 22px Ember clearance) with zero clipping, zero unpainted paths, saveDepth=0, and 21/21 unique signatures per clan', () => {
     const CLANS: readonly ClanId[] = ['corrode', 'seal', 'echo', 'ember'];
     expect(CONTENT_PACK.species.length).toBe(84);
@@ -936,7 +1115,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
       [48, 48, 96],
       [32, 32, 64],
       [16, 16, 32],
-      [16, 16, 28],
+      [14, 14, 28],
     ] as const) {
       const r = size * SPRITE_NORMALIZED.radiusFactor;
       const halfBox = size <= 40 ? r : size * 0.54;
@@ -970,8 +1149,8 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
           if (size === 28) {
             expect(
               normal.minStrokeY,
-              `${sp.id}@28px stroke top=${normal.minStrokeY.toFixed(2)}px kissed y=0 edge`,
-            ).toBeGreaterThanOrEqual(1.2);
+              `${sp.id}@28px (14,14) stroke top=${normal.minStrokeY.toFixed(2)}px kissed y=0 edge`,
+            ).toBeGreaterThanOrEqual(0.5);
           }
 
           // Hold element fixed to 'metal' to verify pure structural & quantized geometry uniqueness
@@ -995,7 +1174,7 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     const emberSpecies = CONTENT_PACK.species.filter((sp) => sp.clan === 'ember');
     const animTimes = [0, 0.45, 0.9, 1.35, 1.8, 2.25] as const;
     for (const [cx, cy, size, minStrokePx] of [
-      [16, 16, 28, 2.0],
+      [14, 14, 28, 0.5],
       [11, 11, 22, 0.75],
     ] as const) {
       const r = size * SPRITE_NORMALIZED.radiusFactor;
@@ -1037,13 +1216,10 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     });
 
     for (const [cx, cy, size] of [
-      [16, 16, 28],
+      [14, 14, 28],
       [32, 32, 64],
       [48, 48, 96],
     ] as const) {
-      const r = size * SPRITE_NORMALIZED.radiusFactor;
-      const halfBox = size <= 40 ? r : size * 0.54;
-
       for (const spec of specs) {
         // 1) Undiscovered mode: EVERY painted color (hex OR rgba) must be strictly within neutral undiscovered RGB palette
         const undisc = captureRosterSilhouette({ ...spec, undiscovered: true }, cx, cy, size, 0);
@@ -1086,19 +1262,36 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
           ),
           `${spec.speciesId}@${size}px hitFlash must emit warm ivory tint`,
         ).toBe(true);
+      }
+    }
 
-        // 3) Boss mode sweep (28px, 64px, 96px): zero unpainted paths, saveDepth=0, finite args, zero clipping
-        const boss = captureRosterSilhouette({ ...spec, isBoss: true }, cx, cy, size, 0.45);
-        expect(boss.unpaintedPathCount, `${spec.speciesId}@${size}px boss unpainted`).toBe(0);
-        expect(boss.saveDepth, `${spec.speciesId}@${size}px boss saveDepth`).toBe(0);
-        expect(boss.minSaveDepth, `${spec.speciesId}@${size}px boss minSaveDepth`).toBe(0);
-        expect(boss.nonFiniteCalls, `${spec.speciesId}@${size}px boss nonFinite`).toEqual([]);
-        expect(boss.forbiddenColorDetected, `${spec.speciesId}@${size}px boss pure hex`).toBe(false);
-        expect(boss.shadowBlurUsed, `${spec.speciesId}@${size}px boss shadowBlur`).toBe(false);
-        expect(boss.minX, `${spec.speciesId}@${size}px boss clipped left`).toBeGreaterThanOrEqual(cx - halfBox);
-        expect(boss.maxX, `${spec.speciesId}@${size}px boss clipped right`).toBeLessThanOrEqual(cx + halfBox);
-        expect(boss.minY, `${spec.speciesId}@${size}px boss clipped top`).toBeGreaterThanOrEqual(cy - halfBox);
-        expect(boss.maxY, `${spec.speciesId}@${size}px boss clipped bottom`).toBeLessThanOrEqual(cy + halfBox);
+    // 3) Expanded Boss mode sweep (22px, 28px, 64px, 96px x timestamps x facing right/left)
+    const bossTimes = [0, 0.45, 1.1, 2.2] as const;
+    const bossFacings = ['right', 'left'] as const;
+    for (const [cx, cy, size] of [
+      [11, 11, 22],
+      [14, 14, 28],
+      [32, 32, 64],
+      [48, 48, 96],
+    ] as const) {
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      const halfBox = size <= 40 ? r : size * 0.54;
+      for (const spec of specs) {
+        for (const t of bossTimes) {
+          for (const facing of bossFacings) {
+            const boss = captureRosterSilhouette({ ...spec, isBoss: true, facing }, cx, cy, size, t);
+            expect(boss.unpaintedPathCount, `${spec.speciesId}@${size}px t=${t} ${facing} boss unpainted`).toBe(0);
+            expect(boss.saveDepth, `${spec.speciesId}@${size}px t=${t} ${facing} boss saveDepth`).toBe(0);
+            expect(boss.minSaveDepth, `${spec.speciesId}@${size}px t=${t} ${facing} boss minSaveDepth`).toBe(0);
+            expect(boss.nonFiniteCalls, `${spec.speciesId}@${size}px t=${t} ${facing} boss nonFinite`).toEqual([]);
+            expect(boss.forbiddenColorDetected, `${spec.speciesId}@${size}px t=${t} ${facing} boss pure hex`).toBe(false);
+            expect(boss.shadowBlurUsed, `${spec.speciesId}@${size}px t=${t} ${facing} boss shadowBlur`).toBe(false);
+            expect(boss.minX, `${spec.speciesId}@${size}px t=${t} ${facing} boss clipped left`).toBeGreaterThanOrEqual(cx - halfBox);
+            expect(boss.maxX, `${spec.speciesId}@${size}px t=${t} ${facing} boss clipped right`).toBeLessThanOrEqual(cx + halfBox);
+            expect(boss.minY, `${spec.speciesId}@${size}px t=${t} ${facing} boss clipped top`).toBeGreaterThanOrEqual(cy - halfBox);
+            expect(boss.maxY, `${spec.speciesId}@${size}px t=${t} ${facing} boss clipped bottom`).toBeLessThanOrEqual(cy + halfBox);
+          }
+        }
       }
     }
 
@@ -1154,5 +1347,219 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
     expect(src).not.toContain('Math.' + 'random');
     expect(src).not.toMatch(/#(?:000000|ffffff|000|fff)\b/i);
     expect(src).not.toMatch(/setLineDash\s*\(\s*\[/);
+  });
+
+  it('closes P2-3: degrades cleanly with 0 throws and saveDepth === 0 on hostile ctx objects with throwing getters', () => {
+    const makeTrackingCtx = (): {
+      ctx: Record<string, unknown>;
+      getSaveDepth: () => number;
+      getMinSaveDepth: () => number;
+      getPaints: () => number;
+    } => {
+      let saveDepth = 0;
+      let minSaveDepth = 0;
+      let paints = 0;
+      const noop = (): void => {};
+      const ctx: Record<string, unknown> = {
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        save(): void {
+          saveDepth += 1;
+        },
+        restore(): void {
+          saveDepth -= 1;
+          if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+        },
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        clip: noop,
+        clearRect: noop,
+        fillRect: noop,
+        setTransform: noop,
+        fill(): void {
+          paints += 1;
+        },
+        stroke(): void {
+          paints += 1;
+        },
+        drawImage: noop,
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      };
+      return {
+        ctx,
+        getSaveDepth: () => saveDepth,
+        getMinSaveDepth: () => minSaveDepth,
+        getPaints: () => paints,
+      };
+    };
+
+    const defineThrowingGetter = (obj: Record<string, unknown>, prop: string): void => {
+      Object.defineProperty(obj, prop, {
+        configurable: true,
+        enumerable: true,
+        get(): never {
+          throw new Error(`hostile getter on ${prop}`);
+        },
+      });
+    };
+
+    const spec: CreatureRenderSpec = {
+      speciesId: 'echo_ocarina',
+      clan: 'echo',
+      element: 'earth',
+    };
+
+    // 1) Throwing getters on required primitives inspected by hasCreatureDrawPrimitives
+    for (const prop of ['save', 'restore', 'arc'] as const) {
+      const h = makeTrackingCtx();
+      defineThrowingGetter(h.ctx, prop);
+      expect(
+        () => drawCreature(h.ctx as unknown as CanvasRenderingContext2D, spec, 48, 48, 96, 0),
+        `throwing getter on ctx.${prop} must not throw`,
+      ).not.toThrow();
+      expect(h.getSaveDepth()).toBe(0);
+      expect(h.getMinSaveDepth()).toBe(0);
+    }
+
+    // 2) Throwing getter on ctx.setLineDash across normal, undiscovered, and boss passes
+    for (const variant of [
+      spec,
+      { ...spec, undiscovered: true },
+      { ...spec, isBoss: true },
+    ] as const) {
+      const h = makeTrackingCtx();
+      defineThrowingGetter(h.ctx, 'setLineDash');
+      expect(
+        () => drawCreature(h.ctx as unknown as CanvasRenderingContext2D, variant, 48, 48, 96, 0),
+        'throwing getter on ctx.setLineDash must degrade cleanly',
+      ).not.toThrow();
+      expect(h.getSaveDepth()).toBe(0);
+      expect(h.getMinSaveDepth()).toBe(0);
+      expect(h.getPaints()).toBeGreaterThan(0);
+    }
+
+    // 3) Throwing getters on ctx.drawImage and ctx.getTransform with OffscreenCanvas & document active
+    const prevOffscreen = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    class StubOffscreenCanvas {
+      width: number;
+      height: number;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+      }
+      getContext(): CanvasRenderingContext2D {
+        return makeTrackingCtx().ctx as unknown as CanvasRenderingContext2D;
+      }
+    }
+    try {
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: StubOffscreenCanvas,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          createElement: () => ({
+            width: 0,
+            height: 0,
+            getContext: () => makeTrackingCtx().ctx,
+          }),
+        },
+      });
+
+      for (const prop of ['drawImage', 'getTransform'] as const) {
+        // Cache-eligible size (48px -> hits resolveCreatureCacheScaleFactor)
+        const cacheHostile = makeTrackingCtx();
+        defineThrowingGetter(cacheHostile.ctx, prop);
+        expect(
+          () => drawCreature(cacheHostile.ctx as unknown as CanvasRenderingContext2D, spec, 24, 24, 48, 0),
+          `throwing getter on ctx.${prop} at cache size 48px must degrade cleanly`,
+        ).not.toThrow();
+        expect(cacheHostile.getSaveDepth()).toBe(0);
+        expect(cacheHostile.getMinSaveDepth()).toBe(0);
+        expect(cacheHostile.getPaints()).toBeGreaterThan(0);
+
+        // Source-atop hitFlash path (96px + hitFlash > 0 -> hits tryDrawWithSourceAtopFlash)
+        const flashHostile = makeTrackingCtx();
+        defineThrowingGetter(flashHostile.ctx, prop);
+        expect(
+          () =>
+            drawCreature(
+              flashHostile.ctx as unknown as CanvasRenderingContext2D,
+              { ...spec, hitFlash: 0.8 },
+              48,
+              48,
+              96,
+              0,
+            ),
+          `throwing getter on ctx.${prop} during hitFlash must degrade cleanly`,
+        ).not.toThrow();
+        expect(flashHostile.getSaveDepth()).toBe(0);
+        expect(flashHostile.getMinSaveDepth()).toBe(0);
+        expect(flashHostile.getPaints()).toBeGreaterThan(0);
+      }
+    } finally {
+      if (prevOffscreen === undefined) {
+        Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffscreen);
+      }
+      if (prevDocument === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocument);
+      }
+    }
+
+    // 4) Throwing getters on optional drawing helpers (gradients, ellipse, quadraticCurveTo) & prewarm clip/rect
+    for (const prop of [
+      'createLinearGradient',
+      'createRadialGradient',
+      'ellipse',
+      'quadraticCurveTo',
+    ] as const) {
+      const h = makeTrackingCtx();
+      defineThrowingGetter(h.ctx, prop);
+      expect(
+        () => drawCreature(h.ctx as unknown as CanvasRenderingContext2D, spec, 48, 48, 96, 0),
+        `throwing getter on ctx.${prop} must degrade cleanly`,
+      ).not.toThrow();
+      expect(h.getSaveDepth()).toBe(0);
+      expect(h.getMinSaveDepth()).toBe(0);
+      expect(h.getPaints()).toBeGreaterThan(0);
+    }
+
+    for (const prop of ['rect', 'clip'] as const) {
+      const h = makeTrackingCtx();
+      defineThrowingGetter(h.ctx, prop);
+      expect(
+        () => prewarmCreatureRenderer([spec], [64], h.ctx as unknown as CanvasRenderingContext2D),
+        `throwing getter on targetCtx.${prop} in prewarmCreatureRenderer must degrade cleanly`,
+      ).not.toThrow();
+      expect(h.getSaveDepth()).toBe(0);
+      expect(h.getMinSaveDepth()).toBe(0);
+    }
   });
 });
