@@ -12549,8 +12549,20 @@ function projectBattle(
         sameClanCount += 1;
       }
     }
-    const hostility =
-      safeNonNegInt(state.floorHostility, 0) + safeNonNegInt(rawPactTarget.hostility, 0);
+    const signedFloorHostility =
+      typeof state.floorHostility === 'number' && Number.isFinite(state.floorHostility)
+        ? Math.trunc(state.floorHostility)
+        : 0;
+    const signedTargetHostility =
+      typeof rawPactTarget.hostility === 'number' && Number.isFinite(rawPactTarget.hostility)
+        ? Math.trunc(rawPactTarget.hostility)
+        : 0;
+    const hostility = clampIntView(
+      signedFloorHostility + signedTargetHostility,
+      0,
+      MAX_DISPLAY_COUNT,
+      0,
+    );
     const weaknessBp = weakness * 800;
     const sameClanBp = sameClanCount * 800;
     const hostilityPenaltyBp = hostility * 50;
