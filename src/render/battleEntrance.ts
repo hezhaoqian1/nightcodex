@@ -612,6 +612,648 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function setLineCapSafe(ctx: CanvasRenderingContext2D, cap: CanvasLineCap): void {
+  try {
+    ctx.lineCap = cap;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
+function setLineJoinSafe(ctx: CanvasRenderingContext2D, join: CanvasLineJoin): void {
+  try {
+    ctx.lineJoin = join;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
+function setMiterLimitSafe(ctx: CanvasRenderingContext2D, limit: number): void {
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 2;
+  try {
+    ctx.miterLimit = safeLimit;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks.
+  }
+}
+
+/**
+ * Traces a circular arc onto the current path using `ctx.arc` when available and non-throwing,
+ * falling back cleanly to deterministic `moveTo`/`lineTo` polygonal segments (zero heap allocations).
+ */
+function traceArcSafe(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  startAngle: number,
+  endAngle: number,
+  counterclockwise = false,
+  moveFirst = true,
+  fallbackSteps = 8,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(radius) ||
+    radius <= 0 ||
+    !Number.isFinite(startAngle) ||
+    !Number.isFinite(endAngle)
+  ) {
+    return;
+  }
+  const startX = cx + Math.cos(startAngle) * radius;
+  const startY = cy + Math.sin(startAngle) * radius;
+  if (moveFirst) {
+    ctx.moveTo(startX, startY);
+  }
+  let usedNativeArc = false;
+  try {
+    const arcFn = ctx.arc;
+    if (typeof arcFn === 'function') {
+      arcFn.call(ctx, cx, cy, radius, startAngle, endAngle, counterclockwise);
+      usedNativeArc = true;
+    }
+  } catch {
+    // Degrade cleanly when ctx.arc getter or call throws.
+  }
+  if (!usedNativeArc) {
+    let delta = endAngle - startAngle;
+    if (counterclockwise) {
+      if (delta >= 0) {
+        delta -= Math.PI * 2;
+      }
+    } else if (delta <= 0) {
+      delta += Math.PI * 2;
+    }
+    const steps = Math.max(4, fallbackSteps);
+    for (let i = 1; i <= steps; i += 1) {
+      const a = startAngle + (delta * i) / steps;
+      ctx.lineTo(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+    }
+  }
+}
+
+/**
+ * Traces a clockwise Eastern sovereign crown pedestal seated flush on `topY` (`-halfH`)
+ * so it can either render standalone or combine cleanly with `traceChamferedRect` under non-zero winding.
+ */
+function traceBossCrownPedestal(
+  ctx: CanvasRenderingContext2D,
+  topY: number,
+  halfW: number,
+  crownH: number,
+): void {
+  ctx.moveTo(-halfW, topY);
+  ctx.lineTo(-halfW * 0.72, topY - crownH * 0.42);
+  ctx.lineTo(-halfW * 0.46, topY - crownH * 0.28);
+  ctx.lineTo(-halfW * 0.24, topY - crownH * 0.72);
+  ctx.lineTo(0, topY - crownH);
+  ctx.lineTo(halfW * 0.24, topY - crownH * 0.72);
+  ctx.lineTo(halfW * 0.46, topY - crownH * 0.28);
+  ctx.lineTo(halfW * 0.72, topY - crownH * 0.42);
+  ctx.lineTo(halfW, topY);
+  ctx.closePath();
+}
+
+/**
+ * Classic amber-coral triad inner crown ornament subpath used when `isBoss && floor === null`.
+ */
+function traceBossClassicTriadFinial(
+  ctx: CanvasRenderingContext2D,
+  topY: number,
+  halfW: number,
+  crownH: number,
+): void {
+  ctx.moveTo(-halfW * 0.44, topY - crownH * 0.16);
+  ctx.lineTo(0, topY - crownH * 0.78);
+  ctx.lineTo(halfW * 0.44, topY - crownH * 0.16);
+
+  ctx.moveTo(-halfW * 0.68, topY - crownH * 0.26);
+  ctx.lineTo(-halfW * 0.48, topY - crownH * 0.54);
+  ctx.moveTo(halfW * 0.68, topY - crownH * 0.26);
+  ctx.lineTo(halfW * 0.48, topY - crownH * 0.54);
+
+  const jewelR = Math.max(2, crownH * 0.16);
+  traceDiamond(ctx, 0, topY - crownH * 0.42, jewelR, jewelR);
+}
+
+/**
+ * Renders the concentric outer corner-bracket diamond crest and optional 1F–5F floor-distinct
+ * cardinal notches for Boss explore alerts, strictly within the alert bounding envelope.
+ */
+function drawBossAlertCornerCrest(
+  ctx: CanvasRenderingContext2D,
+  baseR: number,
+  outerR: number,
+  floorTheme: FloorEntranceTheme | null,
+): void {
+  const bracketR = baseR * 1.38;
+  const arm = baseR * 0.24;
+
+  // Concentric outer corner-bracket diamond crest at all four cardinal apices
+  setLineCapSafe(ctx, 'round');
+  setLineJoinSafe(ctx, 'miter');
+  setMiterLimitSafe(ctx, 2.5);
+  ctx.beginPath();
+  // Top apex chevron bracket
+  ctx.moveTo(-arm, -bracketR + arm);
+  ctx.lineTo(0, -bracketR);
+  ctx.lineTo(arm, -bracketR + arm);
+  // Right apex chevron bracket
+  ctx.moveTo(bracketR - arm, -arm);
+  ctx.lineTo(bracketR, 0);
+  ctx.lineTo(bracketR - arm, arm);
+  // Bottom apex chevron bracket
+  ctx.moveTo(arm, bracketR - arm);
+  ctx.lineTo(0, bracketR);
+  ctx.lineTo(-arm, bracketR - arm);
+  // Left apex chevron bracket
+  ctx.moveTo(-bracketR + arm, arm);
+  ctx.lineTo(-bracketR, 0);
+  ctx.lineTo(-bracketR + arm, -arm);
+
+  // Subtle mid-edge diagonal bevel corner ticks framing the outer diamond
+  const midOff = bracketR * 0.54;
+  const bevel = baseR * 0.11;
+  ctx.moveTo(-midOff - bevel, -midOff + bevel);
+  ctx.lineTo(-midOff, -midOff);
+  ctx.lineTo(-midOff + bevel, -midOff - bevel);
+
+  ctx.moveTo(midOff - bevel, -midOff - bevel);
+  ctx.lineTo(midOff, -midOff);
+  ctx.lineTo(midOff + bevel, -midOff + bevel);
+
+  ctx.moveTo(midOff + bevel, midOff - bevel);
+  ctx.lineTo(midOff, midOff);
+  ctx.lineTo(midOff - bevel, midOff + bevel);
+
+  ctx.moveTo(-midOff + bevel, midOff + bevel);
+  ctx.lineTo(-midOff, midOff);
+  ctx.lineTo(-midOff - bevel, midOff - bevel);
+
+  ctx.strokeStyle = PALETTE.dangerCoral;
+  ctx.lineWidth = 1.55;
+  ctx.stroke();
+
+  if (floorTheme === null) {
+    return;
+  }
+
+  // Floor-distinct cardinal notches seated strictly within prongOut (<= 1.50 * baseR)
+  const tipR = outerR * 1.15;
+  const nw = baseR * 0.22;
+  const nh = baseR * 0.13;
+  ctx.beginPath();
+  if (floorTheme.floor === 1) {
+    // 1F 残灯外庭: Upturned courtyard eave hooks flanking top & bottom cardinal tips
+    for (let dir = -1; dir <= 1; dir += 2) {
+      const yBase = dir * (tipR - nh * 0.45);
+      const yTip = dir * tipR;
+      ctx.moveTo(-nw * 1.1, yBase);
+      ctx.lineTo(-nw * 0.45, yTip);
+      ctx.lineTo(nw * 0.45, yTip);
+      ctx.lineTo(nw * 1.1, yBase);
+    }
+  } else if (floorTheme.floor === 2) {
+    // 2F 残碑回廊: Asymmetric chiseled broken-stele cap bars
+    for (let dir = -1; dir <= 1; dir += 2) {
+      const yCap = dir * (tipR - nh * 0.2);
+      ctx.moveTo(-nw * 1.15, yCap);
+      ctx.lineTo(-nw * 0.25, yCap);
+      ctx.lineTo(nw * 0.15, dir * (tipR - nh * 0.85));
+      ctx.lineTo(nw * 0.85, yCap);
+    }
+  } else if (floorTheme.floor === 3) {
+    // 3F 镇碑古庭: Rectilinear bronze hui-wen key-fret caps
+    for (let dir = -1; dir <= 1; dir += 2) {
+      const yIn = dir * (tipR - nh * 0.9);
+      const yOut = dir * tipR;
+      ctx.moveTo(-nw * 0.9, yIn);
+      ctx.lineTo(-nw * 0.9, yOut);
+      ctx.lineTo(nw * 0.9, yOut);
+      ctx.lineTo(nw * 0.9, yIn);
+      ctx.lineTo(nw * 0.4, yIn);
+    }
+  } else if (floorTheme.floor === 4) {
+    // 4F 蚀渊暗渠: Aqueduct sluice-grate louver cap + 3 vertical weir teeth
+    for (let dir = -1; dir <= 1; dir += 2) {
+      const yBar = dir * (tipR - nh * 0.22);
+      const yInner = dir * (tipR - nh * 0.95);
+      const yOuter = dir * (tipR + nh * 0.08);
+      ctx.moveTo(-nw * 1.0, yBar);
+      ctx.lineTo(nw * 1.0, yBar);
+      ctx.moveTo(-nw * 0.64, yInner);
+      ctx.lineTo(-nw * 0.64, yOuter);
+      ctx.moveTo(0, yInner);
+      ctx.lineTo(0, yOuter);
+      ctx.moveTo(nw * 0.64, yInner);
+      ctx.lineTo(nw * 0.64, yOuter);
+    }
+  } else {
+    // 5F 幽鸣钟廊: Resonant bell-gallery crescent-moon chalices cradling top & bottom cardinal prongs
+    const arcR = baseR * 0.24;
+    traceArcSafe(ctx, 0, -(tipR + arcR * 0.25), arcR, Math.PI * 0.18, Math.PI * 0.82, false, true, 6);
+    traceArcSafe(ctx, 0, tipR + arcR * 0.25, arcR, Math.PI * 1.18, Math.PI * 1.82, false, true, 6);
+  }
+  ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+  ctx.lineWidth = 1.35;
+  ctx.stroke();
+}
+
+/**
+ * Draws the 1F–5F CVD/monochrome-legible architectural framing motif flanking the arrive banner studs.
+ * Strictly stays inside `[innerX + 1, outerX - 1] x [-halfH + 4, halfH - 4]` with zero heap allocations
+ * and never emits `fill()` with `floorTheme.bannerSecondaryRim` in the flank zone.
+ */
+function drawArriveFloorFlankMotif(
+  ctx: CanvasRenderingContext2D,
+  floorTheme: FloorEntranceTheme,
+  innerX: number,
+  outerX: number,
+  studR: number,
+  halfH: number,
+  primaryRim: string,
+): void {
+  const xStart = innerX + studR + 2;
+  const xLimit = outerX - 1;
+  const availSpan = xLimit - xStart;
+  if (availSpan < 6) {
+    return;
+  }
+
+  const maxY = Math.min(18, Math.max(10, halfH - 6));
+  const motifStroke = floorTheme.bannerSecondaryRim;
+
+  if (floorTheme.floor === 1) {
+    // 1F 残灯外庭: Terraced courtyard eave brackets (stepped upturned timber eave hooks)
+    const span = Math.min(availSpan * 0.84, 28);
+    const xEnd = xStart + span;
+    const h2 = Math.min(clamp(span * 0.56, 6.5, 13.5), (maxY - 7) / 0.72);
+    const h1 = Math.min(clamp(span * 0.36, 4.0, 9.0), h2 * 0.7);
+    const step1X = xStart + span * 0.42;
+    const step2X = xStart + span * 0.8;
+
+    setLineCapSafe(ctx, 'round');
+    setLineJoinSafe(ctx, 'miter');
+    setMiterLimitSafe(ctx, 2.5);
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      // Upper stepped upturned eave bracket
+      ctx.moveTo(side * xStart, -7);
+      ctx.lineTo(side * step1X, -7);
+      ctx.lineTo(side * step1X, -7 - h1 * 0.48);
+      ctx.lineTo(side * step2X, -7 - h1 * 0.48);
+      ctx.lineTo(side * xEnd, -7 - h2 * 0.72);
+      // Lower mirrored eave bracket
+      ctx.moveTo(side * xStart, 7);
+      ctx.lineTo(side * step1X, 7);
+      ctx.lineTo(side * step1X, 7 + h1 * 0.48);
+      ctx.lineTo(side * step2X, 7 + h1 * 0.48);
+      ctx.lineTo(side * xEnd, 7 + h2 * 0.72);
+      // Vertical timber corbel strut linking upper & lower eaves
+      ctx.moveTo(side * step1X, -7);
+      ctx.lineTo(side * step1X, 7);
+    }
+    ctx.strokeStyle = motifStroke;
+    ctx.lineWidth = 1.35;
+    ctx.stroke();
+
+    // Upturned eave-tip accent ticks
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(side * step2X, -7 - h1 * 0.48);
+      ctx.lineTo(side * xEnd, -7 - h2 * 0.72);
+      ctx.moveTo(side * step2X, 7 + h1 * 0.48);
+      ctx.lineTo(side * xEnd, 7 + h2 * 0.72);
+    }
+    ctx.strokeStyle = primaryRim;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    return;
+  }
+
+  if (floorTheme.floor === 2) {
+    // 2F 残碑回廊: Chiseled broken-stele cap pillars (asymmetric notched monolithic slab end-caps)
+    const slabW = Math.min(availSpan * 0.42, clamp(availSpan * 0.34, 5.5, 11.5));
+    const slabH = Math.min(clamp(availSpan * 0.58, 9.0, 16.0), maxY);
+    const xOuter = xLimit;
+    const xInner = Math.max(xStart, xOuter - slabW);
+    const actualW = xOuter - xInner;
+
+    setLineJoinSafe(ctx, 'miter');
+    setMiterLimitSafe(ctx, 2.5);
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.beginPath();
+      ctx.moveTo(side * xInner, slabH * 0.86);
+      ctx.lineTo(side * xOuter, slabH * 0.86);
+      ctx.lineTo(side * xOuter, -slabH * 0.54);
+      ctx.lineTo(side * (xInner + actualW * 0.58), -slabH * 0.32);
+      ctx.lineTo(side * (xInner + actualW * 0.28), -slabH);
+      ctx.lineTo(side * xInner, -slabH * 0.76);
+      ctx.closePath();
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.fill();
+      ctx.strokeStyle = motifStroke;
+      ctx.lineWidth = 1.35;
+      ctx.stroke();
+    }
+
+    // Internal chiseled stele fracture crack & carved notch
+    setLineCapSafe(ctx, 'round');
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      const xMid = xInner + actualW * 0.46;
+      const jog = Math.min(1.5, actualW * 0.18);
+      ctx.moveTo(side * xMid, -slabH * 0.22);
+      ctx.lineTo(side * (xMid + jog), slabH * 0.12);
+      ctx.lineTo(side * (xMid - jog * 0.6), slabH * 0.46);
+    }
+    ctx.strokeStyle = primaryRim;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    return;
+  }
+
+  if (floorTheme.floor === 3) {
+    // 3F 镇碑古庭: Bronze hui-wen key-fret finials (stepped rectilinear bronze seal fret spirals)
+    const span = Math.min(availSpan * 0.78, 26);
+    const xEnd = xStart + span;
+    const u = Math.min(clamp(span * 0.3, 2.8, 6.0), (maxY - 7) / 1.75);
+    if (u < 1.2) {
+      return;
+    }
+
+    setLineCapSafe(ctx, 'square');
+    setLineJoinSafe(ctx, 'miter');
+    setMiterLimitSafe(ctx, 2.5);
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      for (let vDir = -1; vDir <= 1; vDir += 2) {
+        const y0 = vDir * 7;
+        const yOuter = vDir * (7 + u * 1.75);
+        const yInner1 = vDir * (7 + u * 0.38);
+        const yInner2 = vDir * (7 + u * 1.08);
+        const xIn1 = xStart + u * 0.82;
+        const xIn2 = Math.max(xIn1 + 1.2, xEnd - u * 0.72);
+        ctx.moveTo(side * xStart, y0);
+        ctx.lineTo(side * xStart, yOuter);
+        ctx.lineTo(side * xEnd, yOuter);
+        ctx.lineTo(side * xEnd, yInner1);
+        ctx.lineTo(side * xIn1, yInner1);
+        ctx.lineTo(side * xIn1, yInner2);
+        ctx.lineTo(side * xIn2, yInner2);
+      }
+    }
+    ctx.strokeStyle = motifStroke;
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Central vertical bronze seal pin clamping the rail
+    setLineCapSafe(ctx, 'round');
+    ctx.beginPath();
+    const xPin = xStart + span * 0.5;
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(side * xPin, -3.8);
+      ctx.lineTo(side * xPin, 3.8);
+    }
+    ctx.strokeStyle = primaryRim;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    return;
+  }
+
+  if (floorTheme.floor === 4) {
+    // 4F 蚀渊暗渠: Aqueduct sluice-gate culvert grate + suspended corrode-droplet weir notches
+    const span = Math.min(availSpan * 0.86, 30);
+    const xEnd = xStart + span;
+    const gateH = Math.min(clamp(span * 0.56, 8.5, 16.0), maxY);
+    const chamferX = Math.min(span * 0.22, 4.2);
+    const yFrame = gateH * 0.72;
+    const xMid = xStart + span * 0.5;
+
+    setLineJoinSafe(ctx, 'miter');
+    setMiterLimitSafe(ctx, 2.5);
+    // Chamfered dark-stone aqueduct culvert frame filled per side so bounds stay off viewport center
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.beginPath();
+      ctx.moveTo(side * xStart, -5.2);
+      ctx.lineTo(side * (xStart + chamferX), -yFrame);
+      ctx.lineTo(side * (xEnd - chamferX), -yFrame);
+      ctx.lineTo(side * xEnd, -5.2);
+      ctx.lineTo(side * xEnd, 5.2);
+      ctx.lineTo(side * (xEnd - chamferX), yFrame);
+      ctx.lineTo(side * (xStart + chamferX), yFrame);
+      ctx.lineTo(side * xStart, 5.2);
+      ctx.closePath();
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.fill();
+      ctx.strokeStyle = motifStroke;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    }
+
+    // 3 parallel vertical sluice-grate louver ribs inside each culvert opening
+    setLineCapSafe(ctx, 'round');
+    ctx.beginPath();
+    const rib1 = xStart + span * 0.28;
+    const rib2 = xMid;
+    const rib3 = xStart + span * 0.72;
+    const ribH = yFrame - 1.2;
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(side * rib1, -ribH);
+      ctx.lineTo(side * rib1, ribH);
+      ctx.moveTo(side * rib2, -ribH);
+      ctx.lineTo(side * rib2, ribH);
+      ctx.moveTo(side * rib3, -ribH);
+      ctx.lineTo(side * rib3, ribH);
+    }
+    ctx.strokeStyle = motifStroke;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Horizontal weir tie-bar + suspended corrode-droplet tears (filled in primaryRim, never bannerSecondaryRim)
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.moveTo(side * rib1, 0);
+      ctx.lineTo(side * rib3, 0);
+    }
+    ctx.strokeStyle = primaryRim;
+    ctx.lineWidth = 1.15;
+    ctx.stroke();
+
+    const dropW = Math.min(2.2, span * 0.16);
+    const dropTop = yFrame + 0.4;
+    const dropBot = Math.min(maxY, gateH);
+    const dropMidY = (dropTop + dropBot) * 0.5;
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.beginPath();
+      // Lower suspended corrode drop
+      ctx.moveTo(side * xMid, dropTop);
+      ctx.lineTo(side * (xMid + dropW), dropMidY);
+      ctx.lineTo(side * xMid, dropBot);
+      ctx.lineTo(side * (xMid - dropW), dropMidY);
+      ctx.closePath();
+      // Upper mirrored weir notch bead
+      ctx.moveTo(side * xMid, -dropTop);
+      ctx.lineTo(side * (xMid + dropW), -dropMidY);
+      ctx.lineTo(side * xMid, -dropBot);
+      ctx.lineTo(side * (xMid - dropW), -dropMidY);
+      ctx.closePath();
+      ctx.fillStyle = primaryRim;
+      ctx.fill();
+    }
+    return;
+  }
+
+  // 5F 幽鸣钟廊: Resonant bell-gallery crescent-moon arcs & harmonic ripple ticks + twin chime beads
+  const maxRadX = xLimit - innerX - 1.5;
+  const r2 = Math.min(clamp((xLimit - innerX) * 0.72, studR + 3.2, 16.5), maxRadX, maxY - 2);
+  const r1 = Math.max(studR + 1.2, Math.min(r2 - 2.0, r2 * 0.68));
+  if (r2 <= studR + 2.0) {
+    return;
+  }
+
+  setLineCapSafe(ctx, 'round');
+  ctx.beginPath();
+  // Right-side outer & inner resonant bell crescent arcs
+  traceArcSafe(ctx, innerX, 0, r2, -Math.PI * 0.36, Math.PI * 0.36, false, true, 8);
+  traceArcSafe(ctx, innerX, 0, r1, -Math.PI * 0.28, Math.PI * 0.28, false, true, 6);
+  // Left-side mirrored outer & inner resonant bell crescent arcs
+  traceArcSafe(ctx, -innerX, 0, r2, Math.PI * 0.64, Math.PI * 1.36, false, true, 8);
+  traceArcSafe(ctx, -innerX, 0, r1, Math.PI * 0.72, Math.PI * 1.28, false, true, 6);
+  ctx.strokeStyle = motifStroke;
+  ctx.lineWidth = 1.35;
+  ctx.stroke();
+
+  // Harmonic acoustic ripple ticks between inner & outer bell arcs
+  const tickCos = 0.81; // cos(36 deg)
+  const tickSin = 0.59; // sin(36 deg)
+  ctx.beginPath();
+  for (let side = -1; side <= 1; side += 2) {
+    for (let vDir = -1; vDir <= 1; vDir += 2) {
+      ctx.moveTo(side * (innerX + r1 * tickCos), vDir * r1 * tickSin);
+      ctx.lineTo(side * (innerX + r2 * tickCos), vDir * r2 * tickSin);
+    }
+  }
+  ctx.strokeStyle = primaryRim;
+  ctx.lineWidth = 1.15;
+  ctx.stroke();
+
+  // Twin hanging-bell chime beads flanking outer crescent horns (filled in primaryRim, never bannerSecondaryRim)
+  const dotR = 1.5;
+  const dotX = innerX + r2 * 0.5;
+  const dotY = Math.min(maxY - dotR - 0.5, r2 * 0.84);
+  ctx.beginPath();
+  for (let side = -1; side <= 1; side += 2) {
+    traceArcSafe(ctx, side * dotX, -dotY, dotR, 0, Math.PI * 2, false, true, 6);
+    traceArcSafe(ctx, side * dotX, dotY, dotR, 0, Math.PI * 2, false, true, 6);
+  }
+  ctx.fillStyle = primaryRim;
+  ctx.fill();
+}
+
+/**
+ * Renders the carved Eastern Boss crown crest seated atop `-halfH` with a floor-distinct
+ * 1F–5F architectural finial tip. Drawn strictly inside `[-crownHalfW, crownHalfW] x [topY - crownH, topY]`.
+ * Uses `PALETTE.dangerCoral`, `PALETTE.amberPrimary`, `PALETTE.inkDeep`, and stroked `floorTheme.bannerSecondaryRim`
+ * (never stroking `PALETTE.amberBright` or filling `floorTheme.bannerSecondaryRim`) to stay 100%
+ * compatible with compact studless banner checks.
+ */
+function drawBossArriveCrownCrest(
+  ctx: CanvasRenderingContext2D,
+  topY: number,
+  crownHalfW: number,
+  crownH: number,
+  floorTheme: FloorEntranceTheme,
+): void {
+  if (crownH < 8 || crownHalfW < 14) {
+    return;
+  }
+
+  // 1. Carved dark-ink Eastern crown pedestal + crimson rim
+  setLineJoinSafe(ctx, 'miter');
+  setMiterLimitSafe(ctx, 2.5);
+  ctx.beginPath();
+  traceBossCrownPedestal(ctx, topY, crownHalfW, crownH * 0.82);
+  ctx.fillStyle = PALETTE.inkDeep;
+  ctx.fill();
+  ctx.strokeStyle = PALETTE.dangerCoral;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // 2. Floor-distinct architectural finial tip crowning the Boss pedestal
+  setLineCapSafe(ctx, 'round');
+  ctx.beginPath();
+  if (floorTheme.floor === 1) {
+    // 1F 残灯外庭: Upturned pagoda courtyard double-eave finial
+    ctx.moveTo(-crownHalfW * 0.9, topY - crownH * 0.62);
+    ctx.lineTo(-crownHalfW * 0.52, topY - crownH * 0.44);
+    ctx.lineTo(0, topY - crownH);
+    ctx.lineTo(crownHalfW * 0.52, topY - crownH * 0.44);
+    ctx.lineTo(crownHalfW * 0.9, topY - crownH * 0.62);
+    ctx.moveTo(-crownHalfW * 0.42, topY - crownH * 0.24);
+    ctx.lineTo(crownHalfW * 0.42, topY - crownH * 0.24);
+  } else if (floorTheme.floor === 2) {
+    // 2F 残碑回廊: Asymmetric notched broken-stele monolith finial
+    ctx.moveTo(-crownHalfW * 0.62, topY - crownH * 0.18);
+    ctx.lineTo(-crownHalfW * 0.62, topY - crownH * 0.74);
+    ctx.lineTo(-crownHalfW * 0.14, topY - crownH);
+    ctx.lineTo(crownHalfW * 0.18, topY - crownH * 0.62);
+    ctx.lineTo(crownHalfW * 0.58, topY - crownH * 0.78);
+    ctx.lineTo(crownHalfW * 0.58, topY - crownH * 0.18);
+    ctx.moveTo(-crownHalfW * 0.24, topY - crownH * 0.26);
+    ctx.lineTo(-crownHalfW * 0.24, topY - crownH * 0.64);
+  } else if (floorTheme.floor === 3) {
+    // 3F 镇碑古庭: Rectilinear bronze hui-wen key-fret battlement lintel
+    setLineCapSafe(ctx, 'square');
+    ctx.moveTo(-crownHalfW * 0.72, topY - crownH * 0.22);
+    ctx.lineTo(-crownHalfW * 0.72, topY - crownH * 0.72);
+    ctx.lineTo(-crownHalfW * 0.34, topY - crownH * 0.72);
+    ctx.lineTo(-crownHalfW * 0.34, topY - crownH);
+    ctx.lineTo(crownHalfW * 0.34, topY - crownH);
+    ctx.lineTo(crownHalfW * 0.34, topY - crownH * 0.72);
+    ctx.lineTo(crownHalfW * 0.72, topY - crownH * 0.72);
+    ctx.lineTo(crownHalfW * 0.72, topY - crownH * 0.22);
+    ctx.moveTo(-crownHalfW * 0.2, topY - crownH * 0.52);
+    ctx.lineTo(crownHalfW * 0.2, topY - crownH * 0.52);
+  } else if (floorTheme.floor === 4) {
+    // 4F 蚀渊暗渠: Carved aqueduct culvert arch + 3-rib sluice grate + keystone weir notch
+    ctx.moveTo(-crownHalfW * 0.76, topY - crownH * 0.2);
+    ctx.lineTo(-crownHalfW * 0.52, topY - crownH * 0.88);
+    ctx.lineTo(-crownHalfW * 0.14, topY - crownH * 0.88);
+    ctx.lineTo(0, topY - crownH);
+    ctx.lineTo(crownHalfW * 0.14, topY - crownH * 0.88);
+    ctx.lineTo(crownHalfW * 0.52, topY - crownH * 0.88);
+    ctx.lineTo(crownHalfW * 0.76, topY - crownH * 0.2);
+    // 3 vertical sluice-grate louver bars inside the culvert arch
+    ctx.moveTo(-crownHalfW * 0.3, topY - crownH * 0.22);
+    ctx.lineTo(-crownHalfW * 0.3, topY - crownH * 0.84);
+    ctx.moveTo(0, topY - crownH * 0.56);
+    ctx.lineTo(0, topY - crownH * 0.96);
+    ctx.moveTo(crownHalfW * 0.3, topY - crownH * 0.22);
+    ctx.lineTo(crownHalfW * 0.3, topY - crownH * 0.84);
+  } else {
+    // 5F 幽鸣钟廊: Upturned resonant bell-gallery crescent-moon cradle + twin harmonic ticks
+    const arcR = Math.min(crownHalfW * 0.42, crownH * 0.56);
+    traceArcSafe(ctx, 0, topY - crownH, arcR, Math.PI * 0.06, Math.PI * 0.94, false, true, 8);
+    ctx.moveTo(-crownHalfW * 0.68, topY - crownH * 0.44);
+    ctx.lineTo(-crownHalfW * 0.46, topY - crownH * 0.62);
+    ctx.moveTo(crownHalfW * 0.68, topY - crownH * 0.44);
+    ctx.lineTo(crownHalfW * 0.46, topY - crownH * 0.62);
+  }
+  ctx.strokeStyle = floorTheme.bannerSecondaryRim;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // 3. Central gilded Boss seal jewel & inner arch accent (amberPrimary, never amberBright)
+  const jewelR = Math.max(2.1, crownH * 0.16);
+  ctx.beginPath();
+  traceDiamond(ctx, 0, topY - crownH * 0.36, jewelR, jewelR);
+  ctx.fillStyle = PALETTE.amberPrimary;
+  ctx.fill();
+}
+
 /**
  * Complete Canvas2D entry-point primitive guard for battle entrance rendering.
  * Validates all 14 required Canvas2D drawing primitives before any `ctx.save()` is called.
@@ -666,8 +1308,8 @@ function drawOutlinedText(
   if (typeof ctx.strokeText === 'function') {
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = Math.max(1, strokeWidth);
-    ctx.lineJoin = 'round';
-    ctx.miterLimit = 2;
+    setLineJoinSafe(ctx, 'round');
+    setMiterLimitSafe(ctx, 2);
     ctx.strokeText(text, x, y, maxWidth);
   }
   if (typeof ctx.fillText === 'function') {
@@ -991,14 +1633,23 @@ export class BattleEntranceDirector {
     }
 
     const safePad = VIEWPORT.safePadding;
-    const clampMargin = baseR * 1.55;
-    const minX = safePad + clampMargin;
-    const maxX = width - safePad - clampMargin;
+    const effPadX = Math.min(safePad, width * 0.16);
+    const effPadY = Math.min(safePad, height * 0.16);
+    const availHalfX = Math.max(4, width * 0.5 - effPadX);
+    const availHalfY = Math.max(4, height * 0.5 - effPadY);
+    const availHalf = Math.min(availHalfX, availHalfY);
+    const localExtent = baseR * (isReduced ? (isBoss ? 1.58 : 1.48) : 1.86) + 3;
+    const rawExtent = localExtent * popScale;
+    const renderPopScale = rawExtent > availHalf ? popScale * (availHalf / rawExtent) : popScale;
+    const clampMargin = Math.max(baseR * 1.55, localExtent * renderPopScale);
+
+    const minX = effPadX + clampMargin;
+    const maxX = width - effPadX - clampMargin;
     const cx = minX <= maxX ? clamp(enemyScreenX, minX, maxX) : width * 0.5;
 
     const targetY = enemyScreenY - tileSize * 0.85 + liftY;
-    const minY = safePad + clampMargin;
-    const maxY = height - safePad - clampMargin;
+    const minY = effPadY + clampMargin;
+    const maxY = height - effPadY - clampMargin;
     const cy = minY <= maxY ? clamp(targetY, minY, maxY) : height * 0.5;
 
     const floorTheme = this.floor !== null ? FLOOR_ENTRANCE_THEMES[this.floor] : null;
@@ -1014,7 +1665,7 @@ export class BattleEntranceDirector {
     ctx.save();
     try {
       ctx.translate(cx, cy);
-      ctx.scale(popScale, popScale);
+      ctx.scale(renderPopScale, renderPopScale);
       setLineDashSafe(ctx, EMPTY_DASH);
 
       // 1. Expanding resonance diamond pulse (suppressed in reducedMotion)
@@ -1030,7 +1681,7 @@ export class BattleEntranceDirector {
         writeGlobalAlphaSafe(ctx, baseAlpha);
       }
 
-      // 2. Boss outer crimson-gold double seal ring with cardinal corner ticks
+      // 2. Boss outer crimson-gold double seal ring with cardinal corner ticks & corner-bracket crest
       if (isBoss) {
         const outerR = baseR * 1.26;
         ctx.beginPath();
@@ -1060,8 +1711,11 @@ export class BattleEntranceDirector {
         ctx.lineTo(prongOut, 0);
         ctx.strokeStyle = PALETTE.amberPrimary;
         ctx.lineWidth = 1.6;
-        ctx.lineCap = 'round';
+        setLineCapSafe(ctx, 'round');
         ctx.stroke();
+
+        // Concentric outer corner-bracket diamond crest + floor-distinct cardinal notch
+        drawBossAlertCornerCrest(ctx, baseR, outerR, floorTheme);
       }
 
       // 3. Drop shadow + carved dark-ink seal diamond body
@@ -1076,8 +1730,8 @@ export class BattleEntranceDirector {
       ctx.fill();
       ctx.strokeStyle = rimColor;
       ctx.lineWidth = isBoss ? 2.6 : 2.2;
-      ctx.lineJoin = 'miter';
-      ctx.miterLimit = 2.5;
+      setLineJoinSafe(ctx, 'miter');
+      setMiterLimitSafe(ctx, 2.5);
       ctx.stroke();
 
       // Recessed inner jade/gold hairline diamond
@@ -1092,7 +1746,7 @@ export class BattleEntranceDirector {
       const tickStartR = baseR * (isBoss ? 1.28 : 1.08);
       const tickLen = baseR * 0.44 * tickSpread;
 
-      ctx.lineCap = 'round';
+      setLineCapSafe(ctx, 'round');
       // Upper outer twin ticks
       ctx.beginPath();
       ctx.moveTo(-tickStartR * 0.74, -tickStartR * 0.66);
@@ -1646,7 +2300,7 @@ export class BattleEntranceDirector {
           ctx.lineTo(p5x + glintInset, y1);
           ctx.strokeStyle = INK_WASH_SEAM;
           ctx.lineWidth = 4.5;
-          ctx.lineJoin = 'miter';
+          setLineJoinSafe(ctx, 'miter');
           ctx.stroke();
 
           ctx.beginPath();
@@ -1836,24 +2490,31 @@ export class BattleEntranceDirector {
       }
 
       const safePad = VIEWPORT.safePadding;
+      const effPadX = Math.min(safePad, width * 0.16);
+      const effPadY = Math.min(safePad, height * 0.16);
       const maxTabletW = Math.max(120, width - safePad * 2 - 40);
       const tabletW = clamp(Math.max(titleW, subW) + 84, Math.min(240, maxTabletW), maxTabletW);
       const tabletH = hasSubtitle ? 84 : 58;
       const halfW = tabletW * 0.5;
       const halfH = tabletH * 0.5;
 
+      const fitW = Math.max(8, width - effPadX * 2);
+      const fitH = Math.max(8, height - effPadY * 2);
+      const renderScale = Math.min(scale, fitW / (tabletW + 10), fitH / (tabletH + 14));
+
       const cx = width * 0.5;
       const rawCy = height * 0.42;
-      const minCy = safePad + halfH;
-      const maxCy = height - safePad - halfH;
+      const scaledHalfH = halfH * renderScale;
+      const minCy = effPadY + scaledHalfH + 4 * renderScale;
+      const maxCy = height - effPadY - scaledHalfH - 6 * renderScale;
       const cy = minCy <= maxCy ? clamp(rawCy, minCy, maxCy) : height * 0.5;
 
       ctx.translate(cx, cy);
-      ctx.scale(scale, scale);
+      ctx.scale(renderScale, renderScale);
 
-      // 1. Flanking gilded-amber & floor-themed calligraphic accent lines + carved seal studs
+      // 1. Flanking gilded-amber & floor-themed calligraphic accent lines + carved seal studs + 1F–5F motifs
       const floorTheme = this.floor !== null ? FLOOR_ENTRANCE_THEMES[this.floor] : null;
-      const availFlank = Math.max(0, (width * 0.5 - safePad) / scale - halfW - 14);
+      const availFlank = Math.max(0, (width * 0.5 - effPadX) / renderScale - halfW - 14);
       const flankLen = Math.min(availFlank, clamp(width * 0.14, 32, 148));
       const primaryRim = isBoss ? PALETTE.dangerCoral : PALETTE.amberPrimary;
       const secondaryRim = isBoss
@@ -1867,7 +2528,7 @@ export class BattleEntranceDirector {
         const outerX = innerX + flankLen;
         const jadeOuterX = innerX + flankLen * 0.68;
 
-        ctx.lineCap = 'round';
+        setLineCapSafe(ctx, 'round');
         // Primary gold/coral flanking strokes
         ctx.beginPath();
         ctx.moveTo(-innerX, 0);
@@ -1923,17 +2584,36 @@ export class BattleEntranceDirector {
           ctx.fillStyle = floorTheme.bannerSecondaryRim;
           ctx.fill();
         }
+
+        // 1F–5F floor-distinct architectural silhouette framing motifs (skipped when floor === null)
+        if (floorTheme !== null) {
+          drawArriveFloorFlankMotif(ctx, floorTheme, innerX, outerX, studR, halfH, primaryRim);
+        }
       }
 
       // 2. Dark-ink chamfered seal tablet body + outer drop halo
       const chamfer = 12;
+      const headroomWorld = cy - halfH * renderScale - safePad;
+      const showBossCrown = isBoss && headroomWorld >= 14;
+      const crownHalfW = Math.min(halfW - chamfer - 6, clamp(tabletW * 0.14, 24, 38));
+      const crownH = showBossCrown
+        ? Math.min(18, Math.max(0, (headroomWorld - 3.5 * renderScale) / renderScale))
+        : 0;
+      const useLegacyInlineBossCrown = showBossCrown && floorTheme === null && crownH >= 8;
+
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW - 3, -halfH + 2, tabletW + 6, tabletH + 4, chamfer + 1);
+      if (useLegacyInlineBossCrown) {
+        traceBossCrownPedestal(ctx, -halfH + 2, crownHalfW + 2, crownH);
+      }
       ctx.fillStyle = SHADOW_ABYSS_72;
       ctx.fill();
 
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW, -halfH, tabletW, tabletH, chamfer);
+      if (useLegacyInlineBossCrown) {
+        traceBossCrownPedestal(ctx, -halfH, crownHalfW, crownH);
+      }
       const bannerBgGrad = getCachedBannerBgGradient(ctx, halfH);
       ctx.fillStyle = bannerBgGrad ?? PALETTE.bgPanel;
       ctx.fill();
@@ -1941,12 +2621,16 @@ export class BattleEntranceDirector {
       // Outer gilded / crimson-gold rim
       ctx.strokeStyle = primaryRim;
       ctx.lineWidth = isBoss ? 2.4 : 2.0;
-      ctx.lineJoin = 'miter';
+      setLineJoinSafe(ctx, 'miter');
+      setMiterLimitSafe(ctx, 2.5);
       ctx.stroke();
 
       // Recessed inner jade / floor / gold hairline
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW + 4, -halfH + 4, tabletW - 8, tabletH - 8, Math.max(4, chamfer - 3));
+      if (useLegacyInlineBossCrown) {
+        traceBossClassicTriadFinial(ctx, -halfH, crownHalfW, crownH);
+      }
       ctx.strokeStyle = isBoss
         ? BANNER_INNER_HAIRLINE_BOSS
         : floorTheme !== null
@@ -1997,7 +2681,7 @@ export class BattleEntranceDirector {
           ctx.stroke();
 
           if (tickOuterX > tickInnerX + 1) {
-            ctx.lineCap = 'round';
+            setLineCapSafe(ctx, 'round');
             ctx.beginPath();
             ctx.moveTo(-tickOuterX, 6);
             ctx.lineTo(-tickInnerX, 6);
@@ -2053,7 +2737,7 @@ export class BattleEntranceDirector {
         const tickOuterX = Math.min(halfW - 14, tickInnerX + 10);
 
         if (tickOuterX > tickInnerX + 1) {
-          ctx.lineCap = 'round';
+          setLineCapSafe(ctx, 'round');
           ctx.beginPath();
           ctx.moveTo(-tickOuterX, crestY);
           ctx.lineTo(-tickInnerX, crestY);
@@ -2073,6 +2757,11 @@ export class BattleEntranceDirector {
         traceDiamond(ctx, 0, crestY, crestRx, crestRy);
         ctx.fillStyle = floorTheme.bannerSecondaryRim;
         ctx.fill();
+      }
+
+      // 4. Boss sovereign crown finial seated atop -halfH with 1F–5F architectural tip
+      if (showBossCrown && floorTheme !== null && crownH >= 8) {
+        drawBossArriveCrownCrest(ctx, -halfH, crownHalfW, crownH, floorTheme);
       }
     } finally {
       if (
