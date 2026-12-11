@@ -1359,6 +1359,7 @@ function executeSkill(
           const active = getActivePlayer(ctx);
           return active !== undefined ? [active] : [];
         })();
+  const initiallyLivingOpponents = new Set<CombatUnit>(opponents.filter(isAlive));
   const resolvedTargets = resolveTargets(caster, skill, allies, opponents);
   const targets =
     skill.target === 'enemy_single' &&
@@ -1435,7 +1436,18 @@ function executeSkill(
     if (!isAlive(caster)) {
       break;
     }
-    resolveEffect(ctx, caster, skill, eff, targets, allies, opponents, depth, detonatedCostTracker);
+    resolveEffect(
+      ctx,
+      caster,
+      skill,
+      eff,
+      targets,
+      allies,
+      opponents,
+      depth,
+      detonatedCostTracker,
+      initiallyLivingOpponents,
+    );
   }
 
   // Reconcile any unpaid stacks cost remainder (matching src/sim countDetonatedStacksForCost)
@@ -1478,6 +1490,7 @@ function resolveEffect(
     readonly primaryTarget: CombatUnit | undefined;
     consumed: number;
   },
+  initiallyLivingOpponents?: ReadonlySet<CombatUnit>,
 ): void {
   switch (eff.kind) {
     case 'damage': {
@@ -1574,6 +1587,13 @@ function resolveEffect(
         if (stacks <= 0) {
           break;
         }
+        if (
+          ctx.strictLiveParity &&
+          bonus !== 'shield' &&
+          !detTargets.some((t) => isAlive(t) && t.side !== caster.side)
+        ) {
+          break;
+        }
         caster.statuses[det.statusId] = det.consumeAll ? 0 : Math.max(0, stacks - 1);
         if (
           detonatedCostTracker !== undefined &&
@@ -1628,6 +1648,13 @@ function resolveEffect(
       for (const target of detTargets) {
         if (!isAlive(caster)) {
           break;
+        }
+        if (
+          ctx.strictLiveParity &&
+          !isAlive(target) &&
+          !(bonus === 'shield' && initiallyLivingOpponents?.has(target))
+        ) {
+          continue;
         }
         const stacks = target.statuses[det.statusId];
         if (stacks <= 0) {
@@ -3823,6 +3850,8 @@ export function runStandaloneBattleTrace(
           }
           if (canExecuteNow) {
             executeSkill(ctx, active, skill, 0);
+          } else {
+            actionRejectedReason = 'stacks_lost_mid_turn';
           }
         }
         actionConsumedTurn = true;
@@ -3939,6 +3968,8 @@ export function runStandaloneBattleTrace(
               target.bondFailCount += 1;
               applyBondFailure(target);
             }
+          } else {
+            actionRejectedReason = 'pact_condition_invalidated_mid_turn';
           }
         }
         break;
@@ -3950,8 +3981,60 @@ export function runStandaloneBattleTrace(
 
       if (resolvePhase() === 'battle') {
         const endActive = getActivePlayer(ctx);
+        const processedEotUnits = new Set<CombatUnit>();
         if (endActive !== undefined && resolvePhase() === 'battle') {
+          processedEotUnits.add(endActive);
           processEndOfTurnEffects(ctx, endActive);
+          if (!isAlive(endActive) && resolvePhase() === 'battle') {
+            getActivePlayer(ctx);
+          }
+        }
+        if (resolvePhase() === 'battle') {
+          for (let idx = 0; idx < ctx.playerSquad.length; idx += 1) {
+            if (resolvePhase() !== 'battle') {
+              break;
+            }
+            const benchMember = ctx.playerSquad[idx];
+            if (
+              benchMember === undefined ||
+              !isAlive(benchMember) ||
+              processedEotUnits.has(benchMember)
+            ) {
+              continue;
+            }
+            processedEotUnits.add(benchMember);
+            if (benchMember.statuses.corrode > 0) {
+              const dot = Math.max(1, Math.round(benchMember.statuses.corrode * 3 * 0.75));
+              const hadShield = benchMember.shield > 0;
+              let rem = dot;
+              if (benchMember.shield > 0) {
+                const absorbed = Math.min(benchMember.shield, rem);
+                benchMember.shield -= absorbed;
+                rem -= absorbed;
+              }
+              if (hadShield && benchMember.shield === 0) {
+                benchMember.shieldBroken = true;
+              }
+              benchMember.hp = Math.max(0, benchMember.hp - rem);
+              benchMember.statuses.corrode = Math.max(0, benchMember.statuses.corrode - 1);
+              if (!isAlive(benchMember)) {
+                if (idx === ctx.activePlayerIndex && resolvePhase() === 'battle') {
+                  getActivePlayer(ctx);
+                }
+                continue;
+              }
+            }
+            // Only decay transient debuffs on true bench units; a replacement promoted mid-EOT
+            // keeps its transient statuses intact per src/sim's EOT no-spillover contract.
+            if (idx !== ctx.activePlayerIndex && isAlive(benchMember)) {
+              if (benchMember.statuses.vulnerable > 0) {
+                benchMember.statuses.vulnerable -= 1;
+              }
+              if (benchMember.statuses.charge_lock > 0) {
+                benchMember.statuses.charge_lock -= 1;
+              }
+            }
+          }
         }
         if (resolvePhase() === 'battle') {
           for (const enemy of ctx.enemies) {

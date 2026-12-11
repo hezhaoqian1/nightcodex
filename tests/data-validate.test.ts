@@ -5917,4 +5917,69 @@ describe('CodexDataset static validation', () => {
       resShift.errors.some((e) => e.code === 'INVALID_SKILL_NAME' && e.path === 'skills[0].name'),
     ).toBe(false);
   });
+
+  it('[Q10k-1][Q10k-2] blocks sp.skillIds .entries() hijack and eff.kind / sp.bondCondition multi-read TOCTOU', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+
+    // 1. [Q10k-1] Custom .entries() on sp.skillIds must NOT mask broken/duplicate/deadlocking skill refs
+    const sp0 = ds.species[0]!;
+    const badSkillIds = ['broken_q10k_a', 'broken_q10k_b', 'broken_q10k_c'];
+    Object.defineProperty(badSkillIds, 'entries', {
+      configurable: true,
+      value: () => sp0.skillIds.map((id, idx) => [idx, id])[Symbol.iterator](),
+    });
+    const resSkillIdsHijack = validateDataset({
+      ...ds,
+      species: [{ ...sp0, skillIds: badSkillIds as unknown as typeof sp0.skillIds }, ...ds.species.slice(1)],
+    });
+    expect(resSkillIdsHijack.ok).toBe(false);
+    expect(
+      resSkillIdsHijack.errors.some((e) => e.code === 'BROKEN_SKILL_REF' && e.path === 'species[0].skillIds[0]'),
+      'Custom .entries() on sp.skillIds must NOT bypass BROKEN_SKILL_REF checks',
+    ).toBe(true);
+
+    // 2a. [Q10k-2] eff.kind getter flipping 'apply_status' -> 'noop_fake' after 2 reads must be snapshotted once (2 total: 1 scan + 1 structural)
+    let effKindReads = 0;
+    const toctouEff = {
+      get kind() {
+        effKindReads += 1;
+        return (effKindReads <= 2 ? 'apply_status' : 'noop_fake') as 'apply_status';
+      },
+    };
+    const resEffKind = validateDataset({
+      ...ds,
+      skills: [{ ...ds.skills[0]!, effects: [toctouEff] }, ...ds.skills.slice(1)],
+    });
+    expect(effKindReads).toBe(2);
+    expect(
+      resEffKind.errors.some((e) => e.code === 'MISSING_STATUS_PAYLOAD' && e.path === 'skills[0].effects[0]'),
+      'eff.kind TOCTOU must NOT bypass MISSING_STATUS_PAYLOAD',
+    ).toBe(true);
+
+    // 2b. [Q10k-2] sp.bondCondition.type getter flipping 'min_weakness' -> 'shield_broken' after 2 reads must be snapshotted once
+    const rareIdx = ds.species.findIndex((s) => s.rarity === 'rare');
+    expect(rareIdx).toBeGreaterThanOrEqual(0);
+    const rareSp = ds.species[rareIdx]!;
+    let bcTypeReads = 0;
+    const toctouBondCond = {
+      description: '施加弱点后结契',
+      get type() {
+        bcTypeReads += 1;
+        return (bcTypeReads <= 2 ? 'min_weakness' : 'shield_broken') as 'min_weakness';
+      },
+    };
+    const resBondCond = validateDataset({
+      ...ds,
+      species: ds.species.map((s, idx) =>
+        idx === rareIdx ? { ...rareSp, bondCondition: toctouBondCond as unknown as typeof rareSp.bondCondition } : s,
+      ),
+    });
+    expect(bcTypeReads).toBe(2);
+    expect(
+      resBondCond.errors.some(
+        (e) => e.code === 'INVALID_BOND_CONDITION' && e.path === `species[${rareIdx}].bondCondition.stacks`,
+      ),
+      'bondCondition.type TOCTOU must NOT bypass INVALID_BOND_CONDITION for missing stacks',
+    ).toBe(true);
+  });
 });

@@ -3517,5 +3517,551 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         runLiveEngineBench([10001], { maxFloors: hostileProxy as unknown as number }),
       ).toThrow(RangeError);
     });
+
+    it('[Q10k-3] records mid-turn stacks_lost_mid_turn and pact_condition_invalidated_mid_turn rejection reasons in runStandaloneBattleTrace', () => {
+      const waitSkill: SkillDef = {
+        id: 'sk_q10k3_wait',
+        name: '静息',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+        tags: [],
+        description: '静息。',
+      };
+      const heavyHit: SkillDef = {
+        id: 'sk_q10k3_hit',
+        name: '重击',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 60 }],
+        tags: [],
+        description: '造成伤害。',
+      };
+      const enemySelfHeal: SkillDef = {
+        id: 'sk_q10k3_heal',
+        name: '回生',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'heal', power: 80 }],
+        tags: [],
+        description: '回复生命。',
+      };
+      const slowPlayer: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10k3_p',
+        stats: { hp: 200, atk: 30, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10k3_hit', 'sk_q10k3_wait', 'sk_q10k3_wait'],
+      };
+      const fastRareEnemy: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.rarity === 'rare')!,
+        id: 'sp_q10k3_e',
+        stats: { hp: 100, atk: 5, def: 5, spd: 40 },
+        startingShield: 0,
+        bondCondition: { type: 'hp_below_pct', pct: 50, description: '生命低于半数后可结契。' },
+        skillIds: ['sk_q10k3_heal', 'sk_q10k3_heal', 'sk_q10k3_heal'],
+      };
+      // Also test stacks_lost_mid_turn: player applies ember to enemy on T1, T2 queues target-ember stacks skill,
+      // but faster enemy detonates/clears its own ember before player's speed slot.
+      const applyEnemyEmber: SkillDef = {
+        id: 'sk_q10k3_apply_ember',
+        name: '附烬',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'target' } }],
+        tags: [],
+        description: '施加余烬。',
+      };
+      const spendEnemyEmber: SkillDef = {
+        id: 'sk_q10k3_spend_ember',
+        name: '引烬',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'stacks', statusId: 'ember', value: 2, from: 'target' },
+        effects: [{ kind: 'damage', power: 30 }],
+        tags: [],
+        description: '消耗目标余烬造成伤害。',
+      };
+      const enemyPurgeSelfEmber: SkillDef = {
+        id: 'sk_q10k3_purge_ember',
+        name: '散烬',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [
+          {
+            kind: 'detonate_status',
+            detonate: { statusId: 'ember', from: 'self', powerPerStack: 1, consumeAll: true, bonusEffect: 'shield' },
+          },
+        ],
+        tags: [],
+        description: '清散自身余烬化为护盾。',
+      };
+      const slowEmberPlayer: SpeciesDef = {
+        ...slowPlayer,
+        id: 'sp_q10k3_p2',
+        skillIds: ['sk_q10k3_apply_ember', 'sk_q10k3_spend_ember', 'sk_q10k3_wait'],
+      };
+      const fastEmberEnemy: SpeciesDef = {
+        ...fastRareEnemy,
+        id: 'sp_q10k3_e2',
+        skillIds: ['sk_q10k3_purge_ember', 'sk_q10k3_purge_ember', 'sk_q10k3_purge_ember'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [
+          waitSkill,
+          heavyHit,
+          enemySelfHeal,
+          applyEnemyEmber,
+          spendEnemyEmber,
+          enemyPurgeSelfEmber,
+          ...CODEX_DATASET.skills,
+        ],
+        species: [slowPlayer, fastRareEnemy, slowEmberPlayer, fastEmberEnemy, ...CODEX_DATASET.species],
+      };
+
+      // Case 1: pact_condition_invalidated_mid_turn
+      // T1: fast enemy heals (still 100/100), slow player hits for >50 dmg -> enemy drops <50% HP.
+      // T2: player queues attempt_pact (valid at turn start), fast enemy heals back to 100/100 first!
+      const pactTrace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10k3_p'],
+        enemySpeciesId: 'sp_q10k3_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }, { type: 'attempt_pact' }],
+      });
+      expect(pactTrace.frames[1]!.enemies[0]!.hp).toBeLessThan(50);
+      expect(pactTrace.frames[2]!.enemies[0]!.hp).toBe(100);
+      expect(pactTrace.steps[1]!.actionConsumedTurn).toBe(true);
+      expect(pactTrace.steps[1]!.actionRejectedReason).toBe('pact_condition_invalidated_mid_turn');
+
+      // Case 2: stacks_lost_mid_turn
+      // T1: fast enemy purges (0 ember), slow player applies 2 ember to enemy.
+      // T2: player queues spendEnemyEmber (cost 2 target ember, affordable at turn start), fast enemy purges self ember first!
+      const stacksTrace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10k3_p2'],
+        enemySpeciesId: 'sp_q10k3_e2',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 1 },
+        ],
+      });
+      expect(stacksTrace.steps[1]!.actionConsumedTurn).toBe(true);
+      expect(stacksTrace.steps[1]!.actionRejectedReason).toBe('stacks_lost_mid_turn');
+      expect(stacksTrace.frames[2]!.enemies[0]!.hp).toBe(100);
+    });
+
+    it('[Q10k-4] ticks corrode DoT and decays transient debuffs on living bench party members at end of turn in runStandaloneBattleTrace', () => {
+      const waitSkill: SkillDef = {
+        id: 'sk_q10k4_wait',
+        name: '静息',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 0 as unknown as number }],
+        tags: [],
+        description: '静息。',
+      };
+      const applyCorrode3: SkillDef = {
+        id: 'sk_q10k4_corrode',
+        name: '蚀息',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'apply_status', status: { statusId: 'corrode', stacks: 3, target: 'target' } }],
+        tags: [],
+        description: '施加蚀毒。',
+      };
+      const noopHeal: SkillDef = {
+        id: 'sk_q10k4_noop',
+        name: '凝神',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+        tags: [],
+        description: '获得蓄力。',
+      };
+      const pA: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10k4_pa',
+        stats: { hp: 120, atk: 15, def: 20, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10k4_noop', 'sk_q10k4_noop', 'sk_q10k4_noop'],
+      };
+      const pB: SpeciesDef = {
+        ...pA,
+        id: 'sp_q10k4_pb',
+        stats: { hp: 120, atk: 15, def: 20, spd: 30 },
+      };
+      const eCorrode: SpeciesDef = {
+        ...pA,
+        id: 'sp_q10k4_e',
+        stats: { hp: 200, atk: 5, def: 10, spd: 5 },
+        skillIds: ['sk_q10k4_corrode', 'sk_q10k4_noop', 'sk_q10k4_noop'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, applyCorrode3, noopHeal, ...CODEX_DATASET.skills],
+        species: [pA, pB, eCorrode, ...CODEX_DATASET.species],
+      };
+      // T1: pA uses noop, enemy applies 3 corrode to pA; EOT T1 ticks 3 corrode on active pA (round(9*0.75)=7 dmg -> hp=113, corrode 3->2, def=17).
+      // T2: player switches to pB (benching pA with 2 corrode); EOT T2 MUST tick 2 corrode on benched pA (round(6*0.75)=5 dmg -> hp=108, corrode 2->1, def=19).
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10k4_pa', 'sp_q10k4_pb'],
+        enemySpeciesId: 'sp_q10k4_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }, { type: 'switch_active', partyIndex: 1 }],
+      });
+      expect(trace.frames[1]!.party[0]!.hp).toBe(113);
+      expect(trace.frames[1]!.party[0]!.def).toBe(17);
+      expect(trace.frames[2]!.party[0]!.hp).toBe(108);
+      expect(trace.frames[2]!.party[0]!.def).toBe(19);
+    });
+
+    it('[Q10k-5] does not consume detonate_status stacks on dead targets when bonus !== shield in strictLiveParity', () => {
+      const gainEmber3: SkillDef = {
+        id: 'sk_q10k5_gain',
+        name: '聚烬',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'apply_status', status: { statusId: 'ember', stacks: 3, target: 'self' } }],
+        tags: [],
+        description: '获得余烬。',
+      };
+      const killThenDetonate: SkillDef = {
+        id: 'sk_q10k5_kill_det',
+        name: '先斩后引',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [
+          { kind: 'damage', power: 80 },
+          {
+            kind: 'detonate_status',
+            detonate: { statusId: 'ember', from: 'self', powerPerStack: 10, consumeAll: true, bonusEffect: 'damage' },
+          },
+        ],
+        tags: [],
+        description: '先击杀目标再引爆余烬。',
+      };
+      const probeEmber3: SkillDef = {
+        id: 'sk_q10k5_probe',
+        name: '三烬验真',
+        clan: 'ember',
+        element: 'fire',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'stacks', statusId: 'ember', value: 3, from: 'self' },
+        effects: [{ kind: 'damage', power: 20 }],
+        tags: [],
+        description: '消耗三层余烬造成伤害。',
+      };
+      const waitSkill: SkillDef = {
+        id: 'sk_q10k5_wait',
+        name: '静息',
+        clan: 'echo',
+        element: 'metal',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'gain_charge', chargeGain: 1 }],
+        tags: [],
+        description: '获得蓄力。',
+      };
+      const pUnit: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10k5_p',
+        stats: { hp: 200, atk: 25, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10k5_gain', 'sk_q10k5_kill_det', 'sk_q10k5_probe'],
+      };
+      const eWeak: SpeciesDef = {
+        ...pUnit,
+        id: 'sp_q10k5_eweak',
+        stats: { hp: 20, atk: 5, def: 5, spd: 5 },
+        skillIds: ['sk_q10k5_wait', 'sk_q10k5_wait', 'sk_q10k5_wait'],
+      };
+      const eTank: SpeciesDef = {
+        ...eWeak,
+        id: 'sp_q10k5_etank',
+        stats: { hp: 300, atk: 5, def: 10, spd: 5 },
+      };
+      const encTwo: CodexDataset['encounters'][number] = {
+        id: 'enc_q10k5',
+        name: '双敌试炼',
+        kind: 'normal',
+        floorMin: 1,
+        floorMax: 1,
+        weight: 10,
+        enemies: [
+          { speciesId: 'sp_q10k5_eweak', row: 'front', levelScale: 1, extraShield: 0 },
+          { speciesId: 'sp_q10k5_etank', row: 'back', levelScale: 1, extraShield: 0 },
+        ],
+        allowEvade: true,
+        rewardRelicChoices: 0,
+      };
+      // Case 2: target-detonate (bonus: 'damage' vs bonus: 'shield') on dead enemy
+      // Apply 2 corrode to both enemies on T1; on T2 kill eWeak (front) then detonate target corrode (enemy_all):
+      // - bonus: 'damage' must NOT consume corrode on dead eWeak (def stays corroded) while still detonating living eTank
+      // - bonus: 'shield' MUST still harvest corrode from newly-KO'd eWeak (granting shield from both eWeak + eTank)
+      const applyCorrodeAll: SkillDef = {
+        id: 'sk_q10k5_corrode_all',
+        name: '漫蚀',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [{ kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'enemy_all' } }],
+        tags: [],
+        description: '对全体施加蚀毒。',
+      };
+      const killThenTargetDetDmg: SkillDef = {
+        id: 'sk_q10k5_tdet_dmg',
+        name: '斩蚀引爆',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [
+          { kind: 'damage', power: 80 },
+          {
+            kind: 'detonate_status',
+            detonate: { statusId: 'corrode', from: 'target', powerPerStack: 10, consumeAll: true, bonusEffect: 'damage' },
+          },
+        ],
+        tags: [],
+        description: '先击杀前排再引爆目标蚀毒。',
+      };
+      const killThenTargetDetShield: SkillDef = {
+        id: 'sk_q10k5_tdet_sh',
+        name: '斩蚀化盾',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [
+          { kind: 'damage', power: 80 },
+          {
+            kind: 'detonate_status',
+            detonate: { statusId: 'corrode', from: 'target', powerPerStack: 5, consumeAll: true, bonusEffect: 'shield' },
+          },
+        ],
+        tags: [],
+        description: '先击杀前排再化目标蚀毒为护盾。',
+      };
+      const pTargetDet: SpeciesDef = {
+        ...pUnit,
+        id: 'sp_q10k5_ptdet',
+        skillIds: ['sk_q10k5_corrode_all', 'sk_q10k5_tdet_dmg', 'sk_q10k5_tdet_sh'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [
+          gainEmber3,
+          killThenDetonate,
+          probeEmber3,
+          waitSkill,
+          applyCorrodeAll,
+          killThenTargetDetDmg,
+          killThenTargetDetShield,
+          ...CODEX_DATASET.skills,
+        ],
+        species: [pUnit, pTargetDet, eWeak, eTank, ...CODEX_DATASET.species],
+        encounters: [encTwo, ...CODEX_DATASET.encounters],
+      };
+      // Case 1 (det.from === 'self'): T1 gain 3 ember; T2 killThenDetonate kills eWeak on effect 0 -> effect 1 must NOT wipe self ember on dead target!
+      // T3: probeEmber3 (cost 3 self ember) on remaining eTank MUST succeed (actionRejectedReason === null, eTank.hp < 300).
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10k5_p'],
+        enemySpeciesId: 'sp_q10k5_eweak',
+        encounterId: 'enc_q10k5',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 1 },
+          { type: 'use_skill', skillIndex: 2 },
+        ],
+      });
+      expect(trace.frames[2]!.enemies[0]!.hp).toBe(0);
+      expect(trace.steps[2]!.actionRejectedReason).toBeNull();
+      expect(trace.frames[3]!.enemies[1]!.hp).toBeLessThan(300);
+
+      // Case 2a (det.from === 'target', bonus === 'damage'): dead eWeak keeps its remaining 1 corrode stack (def < 5, specifically 4) instead of being wiped to 0 (def 5)
+      const traceTargetDmg = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10k5_ptdet'],
+        enemySpeciesId: 'sp_q10k5_eweak',
+        encounterId: 'enc_q10k5',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 1 },
+        ],
+      });
+      expect(traceTargetDmg.frames[2]!.enemies[0]!.hp).toBe(0);
+      expect(traceTargetDmg.frames[2]!.enemies[0]!.def).toBe(4);
+      // Living eTank had its corrode detonated (0 stacks -> full def 10)
+      expect(traceTargetDmg.frames[2]!.enemies[1]!.def).toBe(10);
+
+      // Case 2b (det.from === 'target', bonus === 'shield'): newly-KO'd eWeak IS still harvested for shield (eWeak def back to 5, shield harvested from BOTH enemies)
+      const traceTargetSh = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10k5_ptdet'],
+        enemySpeciesId: 'sp_q10k5_eweak',
+        encounterId: 'enc_q10k5',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 2 },
+        ],
+      });
+      expect(traceTargetSh.frames[2]!.enemies[0]!.hp).toBe(0);
+      expect(traceTargetSh.frames[2]!.enemies[0]!.def).toBe(5);
+      expect(traceTargetSh.frames[2]!.party[0]!.shield).toBeGreaterThanOrEqual(10);
+    });
+
+    it('[Q10k-6] preserves unpierced shield on pierceShield unit_fainted and replays weakness_applied/status_applied on gameover frame', () => {
+      const fakeLastBattle = {
+        turn: 1,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        pactFactors: { chanceBp: 0, conditionMet: false },
+        enemies: [
+          {
+            uid: 'enemy_0',
+            speciesId: 'echo_eave',
+            row: 'front',
+            hp: 20,
+            maxHp: 20,
+            atk: 20,
+            def: 10,
+            spd: 10,
+            shield: 15,
+            charge: 1,
+            weakness: 0,
+            hostility: 20,
+            statuses: [],
+          },
+          {
+            uid: 'enemy_1',
+            speciesId: 'corrode_moss',
+            row: 'back',
+            hp: 200,
+            maxHp: 200,
+            atk: 40,
+            def: 20,
+            spd: 15,
+            shield: 0,
+            charge: 1,
+            weakness: 0,
+            hostility: 20,
+            statuses: [],
+          },
+        ],
+      };
+      const fakeGameoverState = {
+        phase: 'gameover',
+        battle: null,
+        floorHostility: 0,
+        party: {
+          activeIndex: 0,
+          members: [
+            {
+              uid: 'party_0',
+              speciesId: 'corrode_moss',
+              row: 'front',
+              hp: 0,
+              maxHp: 30,
+              atk: 20,
+              def: 10,
+              spd: 25,
+              shield: 0,
+              charge: 1,
+              weakness: 0,
+              hostility: 0,
+              statuses: [],
+            },
+          ],
+        },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'pierce_ko',
+            damage: 20,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+          { type: 'weakness_applied', targetUid: 'enemy_1', stacks: 2, totalWeakness: 2 },
+          { type: 'status_applied', targetUid: 'enemy_1', statusId: 'corrode', stacks: 2 },
+          { type: 'status_applied', targetUid: 'enemy_1', statusId: 'seal', stacks: 4 },
+        ],
+      };
+      const frame = projectRealBattleFrame(
+        fakeGameoverState as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattle as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(frame.phase).toBe('gameover');
+      // pierceShield KO preserves remaining shield (15), matching src/sim & sim.ts
+      expect(frame.enemies[0]!.hp).toBe(0);
+      expect(frame.enemies[0]!.shield).toBe(15);
+      // weakness_applied + corrode (def 20 -> 17) + seal 4 (spd 15 -> 13) replayed on surviving enemy
+      expect(frame.enemies[1]!.weakness).toBe(2);
+      expect(frame.enemies[1]!.def).toBe(17);
+      expect(frame.enemies[1]!.spd).toBe(13);
+    });
   });
 });
