@@ -2914,6 +2914,8 @@ export function mountHud(
   let lastRelicPanelHasSynergies = false;
   let lastSynergyStripDense = false;
   let lastSynergyStripOverflow = false;
+  let lastSynergyHiddenCount = 0;
+  let lastAuthoritativeSynergyHiddenCount = 0;
   let lastRelicListOverflow = false;
   let lastRelicListHiddenCount = 0;
   let lastMeasuredRelicClientH = 0;
@@ -4936,11 +4938,14 @@ export function mountHud(
   relicDownsideBadge.hidden = true;
   relicDownsideBadge.setAttribute('aria-expanded', 'false');
   const relicCount = createEl('span', 'nc-relic-count nc-num', EMPTY_RELIC_COUNT_LABEL);
+  const synergyOverflowCue = createEl('span', 'nc-synergy-overflow-cue nc-num', '');
+  synergyOverflowCue.hidden = true;
   const relicOverflowCue = createEl('span', 'nc-relic-overflow-cue nc-num', '');
   relicOverflowCue.hidden = true;
   relicHeader.appendChild(relicTitle);
   relicHeader.appendChild(relicDownsideBadge);
   relicHeader.appendChild(relicCount);
+  relicHeader.appendChild(synergyOverflowCue);
   relicHeader.appendChild(relicOverflowCue);
 
   const synergyStrip = createEl('div', 'nc-synergy-strip');
@@ -5321,6 +5326,37 @@ export function mountHud(
     return false;
   }
 
+  function commitSynergyOverflowDom(hasRightOverflow: boolean, hiddenCount: number): void {
+    const safeHiddenCount = hasRightOverflow
+      ? Math.max(0, Math.min(Math.max(0, currentActiveSynergies.length - 1), hiddenCount))
+      : 0;
+    if (
+      lastSynergyStripOverflow === hasRightOverflow &&
+      lastSynergyHiddenCount === safeHiddenCount
+    ) {
+      return;
+    }
+    lastSynergyStripOverflow = hasRightOverflow;
+    lastSynergyHiddenCount = safeHiddenCount;
+    setElementClass(synergyStrip, 'nc-synergy-strip--overflow', hasRightOverflow);
+    if (hasRightOverflow) {
+      const label = safeHiddenCount > 0 ? `▸ +${safeHiddenCount} 共鸣` : '▸ 可横滚';
+      synergyOverflowCue.textContent = label;
+      const tip =
+        safeHiddenCount > 0
+          ? `共鸣条右侧还有 ${safeHiddenCount} 项已激活共鸣未显示，向右横滚查看全部`
+          : '共鸣条右侧仍有已激活共鸣，向右横滚查看全部';
+      synergyOverflowCue.title = tip;
+      synergyOverflowCue.setAttribute('aria-label', tip);
+      synergyOverflowCue.hidden = false;
+    } else {
+      synergyOverflowCue.hidden = true;
+      synergyOverflowCue.textContent = '';
+      synergyOverflowCue.title = '';
+      synergyOverflowCue.removeAttribute('aria-label');
+    }
+  }
+
   function syncSynergyStripOverflow(): void {
     if (destroyed) {
       return;
@@ -5332,10 +5368,8 @@ export function mountHud(
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
       lastSynergyStripWasUnmeasured = false;
       lastMeasuredSynergyOverflowOrigin = null;
-      if (lastSynergyStripOverflow) {
-        lastSynergyStripOverflow = false;
-        setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
-      }
+      lastAuthoritativeSynergyHiddenCount = 0;
+      commitSynergyOverflowDom(false, 0);
       return;
     }
     if (isSynergyStripAncestorHidden()) {
@@ -5343,6 +5377,8 @@ export function mountHud(
       return;
     }
     let hasRightOverflow: boolean | null = null;
+    let hiddenCount = 0;
+    let authoritativeMeasurement = false;
     // Prefer direct child-to-container rect geometry when available in real browsers:
     // `lastPill.right - strip.right` is immune to Chromium vs Firefox/Safari `scrollWidth`
     // differences and avoids null-rect throws on minimal DOM stubs.
@@ -5377,6 +5413,38 @@ export function mountHud(
         lastSynergyStripWasUnmeasured = false;
         lastMeasuredSynergyOverflowOrigin = pillRect.right - stripRect.right + scrollL;
         hasRightOverflow = pillRect.right - stripRect.right > 2;
+        authoritativeMeasurement = true;
+        if (hasRightOverflow) {
+          const children = synergyStrip.children;
+          let offRight = 0;
+          if (children != null && typeof children.length === 'number') {
+            for (let i = 0; i < children.length; i += 1) {
+              const child = children[i];
+              if (child === lastPill) {
+                offRight += 1;
+                continue;
+              }
+              if (child != null && typeof child.getBoundingClientRect === 'function') {
+                let childRect: DOMRect | null = null;
+                try {
+                  childRect = child.getBoundingClientRect();
+                } catch {
+                  childRect = null;
+                }
+                if (
+                  childRect != null &&
+                  Number.isFinite(childRect.right) &&
+                  Number.isFinite(childRect.width) &&
+                  childRect.width > 0 &&
+                  childRect.right > stripRect.right + 2
+                ) {
+                  offRight += 1;
+                }
+              }
+            }
+          }
+          hiddenCount = Math.max(1, offRight);
+        }
       }
     }
     if (hasRightOverflow === null) {
@@ -5392,11 +5460,26 @@ export function mountHud(
       hasRightOverflow = isHeadlessUnmeasured
         ? currentActiveSynergies.length >= 5
         : scrollW - clientW - scrollL > 2;
+      authoritativeMeasurement = !isHeadlessUnmeasured;
+      if (hasRightOverflow) {
+        if (isHeadlessUnmeasured) {
+          hiddenCount = Math.max(1, currentActiveSynergies.length - 4);
+        } else if (scrollW > 0) {
+          const hiddenFrac = Math.max(0, (scrollW - clientW - scrollL) / scrollW);
+          hiddenCount = Math.max(
+            1,
+            Math.min(
+              Math.max(1, currentActiveSynergies.length - 1),
+              Math.round(currentActiveSynergies.length * hiddenFrac),
+            ),
+          );
+        }
+      }
     }
-    if (lastSynergyStripOverflow !== hasRightOverflow) {
-      lastSynergyStripOverflow = hasRightOverflow;
-      setElementClass(synergyStrip, 'nc-synergy-strip--overflow', hasRightOverflow);
+    if (hasRightOverflow && authoritativeMeasurement) {
+      lastAuthoritativeSynergyHiddenCount = hiddenCount;
     }
+    commitSynergyOverflowDom(hasRightOverflow, hiddenCount);
   }
 
   function flushCoalescedOverflowRaf(): void {
@@ -5765,6 +5848,7 @@ export function mountHud(
     }
     synergyStrip.replaceChildren(...pills);
     lastMeasuredSynergyOverflowOrigin = null;
+    lastAuthoritativeSynergyHiddenCount = 0;
     scheduleSynergyStripOverflowSync();
     lastRenderedSynergyPopoverTag = null;
     lastRenderedRelicPopoverContentKey = '';
@@ -6190,8 +6274,15 @@ export function mountHud(
         typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
       const hasRightOverflow = lastMeasuredSynergyOverflowOrigin - scrollL > 2;
       if (lastSynergyStripOverflow !== hasRightOverflow) {
-        lastSynergyStripOverflow = hasRightOverflow;
-        setElementClass(synergyStrip, 'nc-synergy-strip--overflow', hasRightOverflow);
+        if (!hasRightOverflow) {
+          commitSynergyOverflowDom(false, 0);
+        } else {
+          const restoredCount = Math.min(
+            Math.max(0, currentActiveSynergies.length - 1),
+            Math.max(0, lastAuthoritativeSynergyHiddenCount),
+          );
+          commitSynergyOverflowDom(true, restoredCount);
+        }
       }
     }
     scheduleSynergyStripOverflowSync();
@@ -7914,6 +8005,7 @@ export function mountHud(
     if (synergyNeedsOverflowCheck || relicNeedsOverflowCheck) {
       if (synergyNeedsOverflowCheck) {
         lastMeasuredSynergyOverflowOrigin = null;
+        lastAuthoritativeSynergyHiddenCount = 0;
       }
       if (relicNeedsOverflowCheck) {
         lastMeasuredRelicClientH = 0;
@@ -8825,6 +8917,8 @@ export function mountHud(
     lastRelicPanelHasSynergies = false;
     lastSynergyStripDense = false;
     lastSynergyStripOverflow = false;
+    lastSynergyHiddenCount = 0;
+    lastAuthoritativeSynergyHiddenCount = 0;
     lastSynergyStripWasUnmeasured = false;
     lastRelicListOverflow = false;
     lastRelicListHiddenCount = 0;
@@ -8833,6 +8927,12 @@ export function mountHud(
     lastMeasuredSynergyOverflowOrigin = null;
     lastAuthoritativeRelicHiddenCount = 0;
     lastRelicListWasUnmeasured = false;
+    runBestEffort(() => {
+      synergyOverflowCue.hidden = true;
+      synergyOverflowCue.textContent = '';
+      synergyOverflowCue.title = '';
+      synergyOverflowCue.removeAttribute?.('aria-label');
+    });
     runBestEffort(() => {
       setElementClass(relicList, 'nc-relic-list--overflow', false);
     });
