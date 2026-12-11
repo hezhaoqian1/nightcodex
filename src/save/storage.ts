@@ -3363,6 +3363,28 @@ function bossSpecCanSummon(spec: RegisteredBossSaveSpec, maxPhase: number): bool
   return false;
 }
 
+function findBossEnemyForSave(
+  enemies: readonly ValidatedCreatureShape[] | undefined,
+  bossUid?: string | null,
+): ValidatedCreatureShape | undefined {
+  if (enemies === undefined || enemies.length === 0) {
+    return undefined;
+  }
+  if (bossUid !== undefined && bossUid !== null) {
+    if (!isValidNonEmptyId(bossUid)) {
+      return undefined;
+    }
+    for (let i = 0; i < enemies.length; i += 1) {
+      const candidate = enemies[i];
+      if (candidate != null && candidate.uid === bossUid) {
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+  return enemies[0];
+}
+
 function isValidBossBattleStateForSave(
   value: unknown,
   enemyUidSet: ReadonlySet<string>,
@@ -3393,7 +3415,6 @@ function isValidBossBattleStateForSave(
     bossUid.length > MAX_BOSS_ID_LEN_SAVE ||
     bossUid.startsWith('enemy_summon_') ||
     !enemyUidSet.has(bossUid) ||
-    enemies[0]?.uid !== bossUid ||
     (maxPhases !== 2 && maxPhases !== 3) ||
     !isBoundedPositiveInt(phase, maxPhases) ||
     !Array.isArray(phaseThresholdsBp) ||
@@ -3417,10 +3438,11 @@ function isValidBossBattleStateForSave(
   if (spec === undefined) {
     return false;
   }
-  const bossEnemy = enemies[0];
+  const bossEnemy = findBossEnemyForSave(enemies, bossUid);
   if (
     !bossSaveSpecMatchesFloor(spec, floor) ||
     bossEnemy === undefined ||
+    bossEnemy.uid !== bossUid ||
     !spec.leadSpeciesIds.includes(bossEnemy.speciesId) ||
     maxPhases !== spec.maxPhases ||
     phaseThresholdsBp.length !== spec.phaseThresholdsBp.length ||
@@ -6468,11 +6490,16 @@ function isValidRunStateShape(
       allowFallbackEncounters && hasFallbackEncounterSpecies && !hasKnownEncounterSpecies;
     const battleFloor = value['floor'] as number;
     let leadBossAllowedElements: ReadonlySet<string> | undefined;
+    let leadBossUidForElements: string | undefined;
     if (
       isPlainRecord(battle) &&
       battle['isBoss'] === true &&
       isPlainRecord(battle['bossState'])
     ) {
+      const rawBossUidForElements = battle['bossState']['bossUid'];
+      if (isValidNonEmptyId(rawBossUidForElements)) {
+        leadBossUidForElements = rawBossUidForElements;
+      }
       const leadSpec = getRegisteredBossSaveSpec(battle['bossState']['archetypeId']);
       if (
         leadSpec !== undefined &&
@@ -6498,12 +6525,17 @@ function isValidRunStateShape(
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
       battle['enemies'].length > MAX_BATTLE_ENEMIES ||
-      !battle['enemies'].every((enemy, idx) =>
+      !battle['enemies'].every((enemy) =>
         isValidCreatureInstance(
           enemy,
           false,
           allowFallbackBattleEnemies,
-          idx === 0 ? leadBossAllowedElements : undefined,
+          leadBossAllowedElements !== undefined &&
+            leadBossUidForElements !== undefined &&
+            isPlainRecord(enemy) &&
+            enemy['uid'] === leadBossUidForElements
+            ? leadBossAllowedElements
+            : undefined,
           effectiveSkillsById,
           effectiveSpeciesById,
           effectiveAffixesById,
@@ -6582,6 +6614,14 @@ function isValidRunStateShape(
       readonly resolved: boolean;
       readonly tier: string;
     }[];
+    let matchedBattleEncounter:
+      | {
+          readonly id: string;
+          readonly speciesId: string;
+          readonly resolved: boolean;
+          readonly tier: string;
+        }
+      | undefined;
     if (rawBattleEliteTrialId !== undefined) {
       if (
         value['eliteTrialMode'] !== true ||
@@ -6613,6 +6653,7 @@ function isValidRunStateShape(
       ) {
         return false;
       }
+      matchedBattleEncounter = matchedEnc;
       if (
         battle['allowEvade'] !== false &&
         doesContentPackEncounterRequireNoEvade(
@@ -6632,7 +6673,13 @@ function isValidRunStateShape(
         return false;
       }
     } else if (rawBossState === undefined) {
-      if (findRequiredBossSpecForBattle(battleFloor, validatedEnemies[0]?.speciesId) !== undefined) {
+      if (
+        findRequiredBossSpecForBattle(battleFloor, matchedBattleEncounter?.speciesId) !==
+          undefined ||
+        validatedEnemies.some(
+          (enemy) => findRequiredBossSpecForBattle(battleFloor, enemy.speciesId) !== undefined,
+        )
+      ) {
         return false;
       }
     } else {
@@ -6651,7 +6698,10 @@ function isValidRunStateShape(
         return false;
       }
       validatedBossState = rawBossState;
-      validatedBossSpeciesId = validatedEnemies[0]?.speciesId;
+      validatedBossSpeciesId = findBossEnemyForSave(
+        validatedEnemies,
+        validatedBossState.bossUid,
+      )?.speciesId;
     }
     validatedBattleEnemyUids = enemyUidSet;
     validatedBattleEnemies = validatedEnemies;
@@ -6871,9 +6921,13 @@ function isValidRunStateShape(
         validatedEnemies,
         effectiveSkillsById,
       );
+      const bossEnemyForTurn1 =
+        battle['isBoss'] === true
+          ? findBossEnemyForSave(validatedEnemies, validatedBossState?.bossUid)
+          : undefined;
       for (const enemy of validatedEnemies) {
         const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
-        const isBossLead = battle['isBoss'] === true && validatedEnemies[0]?.uid === enemy.uid;
+        const isBossLead = battle['isBoss'] === true && bossEnemyForTurn1?.uid === enemy.uid;
         const enemyBondCond: PactConditionDef | null =
           enemySpec?.bondCondition !== undefined
             ? enemySpec.bondCondition
@@ -6953,8 +7007,12 @@ function isValidRunStateShape(
     if (pactFactors.breakdown.baseBp !== expectedBaseBp) {
       return false;
     }
+    const bossTargetEnemy =
+      battle['isBoss'] === true
+        ? findBossEnemyForSave(validatedEnemies, validatedBossState?.bossUid)
+        : undefined;
     const isBossTarget =
-      battle['isBoss'] === true && validatedEnemies[0]?.uid === pactTargetEnemy.uid;
+      battle['isBoss'] === true && bossTargetEnemy?.uid === pactTargetEnemy.uid;
     const expectedBondCondition: PactConditionDef | null =
       knownTargetSpecies?.bondCondition !== undefined
         ? knownTargetSpecies.bondCondition
@@ -8581,7 +8639,10 @@ function isValidRunStateShape(
     validatedBossState !== undefined &&
     activeBossSpec !== undefined
   ) {
-    const activeBossEnemy = validatedBattleEnemies?.[0];
+    const activeBossEnemy = findBossEnemyForSave(
+      validatedBattleEnemies,
+      validatedBossState.bossUid,
+    );
     const battleTurnNow = battle['turn'] as number;
     const singleBossEv = rawLastEvents.length === 1 ? rawLastEvents[0] : undefined;
     const isNonAdvancingBossEv =
@@ -9248,7 +9309,8 @@ function isValidRunStateShape(
           const expectedSummonScaleBp =
             activeBossSpec.summonScaleBp !== undefined
               ? computeExpectedBossSummonScaleBp(
-                  validatedBattleEnemies?.[0]?.powerScaleBp,
+                  findBossEnemyForSave(validatedBattleEnemies, validatedBossState.bossUid)
+                    ?.powerScaleBp,
                   activeBossSpec.summonScaleBp,
                 )
               : undefined;
@@ -9732,7 +9794,9 @@ function isValidRunStateShape(
         }
         const evPhase = ev['phase'];
         const bossEnemyForBacklash =
-          phase === 'battle' ? validatedBattleEnemies?.[0] : undefined;
+          phase === 'battle'
+            ? findBossEnemyForSave(validatedBattleEnemies, validatedBossState?.bossUid)
+            : undefined;
         const matchesInterruptCharge = (
           spec: RegisteredBossSaveSpec,
           pNum: 1 | 2 | 3,
