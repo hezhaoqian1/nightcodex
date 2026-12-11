@@ -157,7 +157,7 @@ const NODE12_SIN: readonly number[] = Object.freeze([
 
 // Normalized horizontal offsets for 4F aqueduct sluice grate ribs (center omitted to clear keystone diamond).
 const SLUICE_RIB_OFFSETS: readonly number[] = Object.freeze([
-  -0.36, -0.27, -0.18, -0.09, 0.09, 0.18, 0.27, 0.36,
+  -0.24, -0.18, -0.12, -0.06, 0.06, 0.12, 0.18, 0.24,
 ]);
 
 // Normalized radial louver angles for 4F aqueduct inter-ring conduit ribs (disjoint from caustic shimmer arc spans).
@@ -241,14 +241,14 @@ function buildFloorBattleAtmospherePalette(floor: FloorNumber): FloorBattleAtmos
         ambientMidFill: withAlpha(p.accentDark, 0.18),
         ambientEdgeClear: withAlpha(p.floorBase, 0),
         ambientFallbackFill: withAlpha(p.floorWash, 0.2),
-        primaryStroke: withAlpha(p.wallTrimSubtle, 0.34),
-        secondaryStroke: withAlpha(p.wallTrimStrong, 0.18),
-        inlayFill: withAlpha(p.floorBase, 0.32),
+        primaryStroke: withAlpha(p.wallTrimSubtle, 0.3),
+        secondaryStroke: withAlpha(p.wallTrimStrong, 0.14),
+        inlayFill: withAlpha(p.floorBase, 0.36),
         accentStroke: withAlpha(p.accentMid, 0.2),
         ambientRimStroke: withAlpha(p.accentBright, 0.12),
         accentGlintFill: withAlpha(p.wallTrimStrong, 0.17),
-        bossOuterRim: withAlpha(p.accentBright, 0.1),
-        bossInnerAccent: withAlpha(p.wallTrimStrong, 0.17),
+        bossOuterRim: withAlpha(p.accentBright, 0.09),
+        bossInnerAccent: withAlpha(p.wallTrimStrong, 0.13),
         bossFinialFill: withAlpha(p.accentBright, 0.095),
       });
     case 3:
@@ -342,20 +342,24 @@ export function hasBattleAtmosphereDrawPrimitives(
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
   }
-  const c = ctx as Partial<CanvasRenderingContext2D>;
-  return (
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function' &&
-    typeof c.translate === 'function' &&
-    typeof c.scale === 'function' &&
-    typeof c.beginPath === 'function' &&
-    typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    typeof c.closePath === 'function' &&
-    typeof c.arc === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.fill === 'function'
-  );
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.translate === 'function' &&
+      typeof c.scale === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.closePath === 'function' &&
+      typeof c.arc === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.fill === 'function'
+    );
+  } catch {
+    return false;
+  }
 }
 
 function getFiniteGlobalAlpha(ctx: CanvasRenderingContext2D): number {
@@ -379,12 +383,24 @@ function setGlobalAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void 
 }
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: readonly number[]): void {
-  if (typeof ctx.setLineDash === 'function') {
-    try {
-      ctx.setLineDash(segments as number[]);
-    } catch {
-      // Degrade cleanly on minimal or throwing canvas mocks without leaking ctx.save().
+  try {
+    const fn = ctx.setLineDash;
+    if (typeof fn === 'function') {
+      fn.call(ctx, segments as number[]);
     }
+  } catch {
+    // Degrade cleanly on minimal or throwing canvas mocks without leaking ctx.save().
+  }
+}
+
+function getEllipseFnSafe(
+  ctx: CanvasRenderingContext2D,
+): CanvasRenderingContext2D['ellipse'] | null {
+  try {
+    const fn = ctx.ellipse;
+    return typeof fn === 'function' ? fn : null;
+  } catch {
+    return null;
   }
 }
 
@@ -396,8 +412,9 @@ function traceEllipseSafe(
   ry: number,
 ): void {
   ctx.beginPath();
-  if (typeof ctx.ellipse === 'function') {
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, TWO_PI);
+  const ellipseFn = getEllipseFnSafe(ctx);
+  if (ellipseFn !== null) {
+    ellipseFn.call(ctx, cx, cy, rx, ry, 0, 0, TWO_PI);
     return;
   }
   ctx.save();
@@ -420,8 +437,9 @@ function traceEllipticalArcSafe(
   endAngle: number,
 ): void {
   ctx.beginPath();
-  if (typeof ctx.ellipse === 'function') {
-    ctx.ellipse(cx, cy, rx, ry, 0, startAngle, endAngle);
+  const ellipseFn = getEllipseFnSafe(ctx);
+  if (ellipseFn !== null) {
+    ellipseFn.call(ctx, cx, cy, rx, ry, 0, startAngle, endAngle);
     return;
   }
   ctx.save();
@@ -549,7 +567,7 @@ function drawFloor1CourtyardAtmosphere(
   breath: number,
 ): void {
   const octRx = outerRx * 1.05;
-  const octRy = outerRy * 1.09;
+  const octRy = outerRy * 1.07;
 
   // 1. Octagonal outer courtyard flagstone perimeter
   ctx.strokeStyle = palette.primaryStroke;
@@ -587,8 +605,8 @@ function drawFloor1CourtyardAtmosphere(
   const armX = Math.min(Math.max(8, outerRx * 0.045), outerRx * 0.22);
   const armY = Math.min(Math.max(5, outerRy * 0.13), outerRy * 0.28);
   const glintR = Math.max(2.6, Math.min(4.2, outerRy * 0.065));
-  const threshXOff = outerRx * 0.24;
-  const threshYOff = outerRy * 1.065;
+  const threshXOff = outerRx * 0.22;
+  const threshYOff = outerRy * 1.052;
 
   ctx.strokeStyle = palette.accentStroke;
   ctx.lineWidth = 1.3;
@@ -616,19 +634,19 @@ function drawFloor1CourtyardAtmosphere(
       fillDiamond(ctx, gx, gy, glintR * 1.12, glintR * 0.62);
     }
 
-    // Paired north/south warm amber courtyard threshold glints in the unobstructed central gap
+    // Paired north/south warm amber courtyard threshold glints cleanly between octagon edge and Boss companion ring
     for (let i = 0; i < 4; i += 1) {
       const sx = QUAD_SIGN_X[i]!;
       const sy = QUAD_SIGN_Y[i]!;
-      fillDiamond(ctx, cx + sx * threshXOff, cy + sy * threshYOff, glintR * 0.95, glintR * 0.54);
+      fillDiamond(ctx, cx + sx * threshXOff, cy + sy * threshYOff, glintR * 0.95, glintR * 0.42);
     }
 
-    // 4. Faint warm amber floor-edge reflection arcs cleanly outside octagon & threshold glints and inside Boss companion ring
+    // 4. Faint warm amber inner courtyard lantern reflection arcs (disjoint from octagon, seams & Boss rings)
     ctx.strokeStyle = palette.ambientRimStroke;
     ctx.lineWidth = 2.4;
-    traceEllipticalArcSafe(ctx, cx, cy, outerRx * 1.04, outerRy * 1.18, Math.PI * 0.24, Math.PI * 0.76);
+    traceEllipticalArcSafe(ctx, cx, cy, innerRx * 0.92, innerRy * 0.9, Math.PI * 0.22, Math.PI * 0.78);
     ctx.stroke();
-    traceEllipticalArcSafe(ctx, cx, cy, outerRx * 1.04, outerRy * 1.18, Math.PI * 1.24, Math.PI * 1.76);
+    traceEllipticalArcSafe(ctx, cx, cy, innerRx * 0.92, innerRy * 0.9, Math.PI * 1.22, Math.PI * 1.78);
     ctx.stroke();
   } finally {
     ctx.restore();
@@ -653,9 +671,9 @@ function drawFloor2CloisterAtmosphere(
   const steleOffsetY = outerRy * 1.105;
   const bevel = Math.min(3.2, slabHalfW * 0.22, slabHalfH * 0.65);
   const insetX = Math.min(Math.max(3.5, slabHalfW * 0.06), slabHalfW * 0.42);
-  const insetY = Math.min(Math.max(1.2, slabHalfH * 0.25), slabHalfH * 0.42);
+  const insetY = Math.min(Math.max(1.75, slabHalfH * 0.38), slabHalfH * 0.44);
   const innerHalfW = slabHalfW - insetX;
-  const rowOff = Math.max(0.7, (slabHalfH - insetY) * 0.32);
+  const rowOff = Math.max(0.65, (slabHalfH - insetY) * 0.28);
   const capGap = Math.min(4.5, outerRx * 0.014);
   const capW = Math.min(5.5, outerRx * 0.018);
   const capHalfH = slabHalfH * 0.62;
@@ -715,9 +733,9 @@ function drawFloor2CloisterAtmosphere(
   }
 
   // 2. Longitudinal cloister dashed gallery curbs flanking the north & south stele tablets (inside Boss companion ring)
-  const curbHalfW = outerRx * 0.56;
+  const curbHalfW = outerRx * 0.45;
   const curbGapHalfW = outerRx * 0.305;
-  const curbOffsetY = outerRy * 1.02;
+  const curbOffsetY = outerRy * 0.95;
   ctx.strokeStyle = palette.primaryStroke;
   ctx.lineWidth = 1.1;
   setLineDashSafe(ctx, STELE_CURB_DASH);
@@ -932,11 +950,11 @@ function drawFloor4AqueductAtmosphere(
   breath: number,
   causticShiftRad: number,
 ): void {
-  // 1. North & south verdigris aqueduct grated sluice channels (cleanly inside Boss companion ring)
-  const troughHalfW = outerRx * 0.42;
-  const troughH = Math.max(7, outerRy * 0.14);
-  const troughYOff = outerRy * 1.05;
-  const ribPad = Math.min(Math.max(2.3, troughH * 0.26), troughH * 0.38);
+  // 1. North & south verdigris aqueduct grated sluice channels (cleanly inside Boss 1.13*outerRy companion ring)
+  const troughHalfW = outerRx * 0.28;
+  const troughH = Math.max(6.8, outerRy * 0.12);
+  const troughYOff = outerRy * 0.985;
+  const ribPad = Math.min(Math.max(2.1, troughH * 0.26), troughH * 0.38);
 
   for (let dir = -1; dir <= 1; dir += 2) {
     const tyCenter = cy + dir * troughYOff;
@@ -981,7 +999,7 @@ function drawFloor4AqueductAtmosphere(
   const louverInRx = innerRx * 0.96;
   const louverInRy = innerRy * 0.96;
   const louverOutRx = outerRx * 0.9;
-  const louverOutRy = outerRy * 0.9;
+  const louverOutRy = outerRy * 0.88;
   ctx.strokeStyle = palette.accentStroke;
   ctx.lineWidth = 1.15;
   ctx.beginPath();
@@ -1006,8 +1024,8 @@ function drawFloor4AqueductAtmosphere(
       ctx,
       cx,
       cy,
-      midRx * 1.03,
-      midRy * 1.03,
+      midRx * 0.96,
+      midRy * 0.96,
       Math.PI * 0.14 + causticShiftRad,
       Math.PI * 0.42 + causticShiftRad,
     );
@@ -1016,8 +1034,8 @@ function drawFloor4AqueductAtmosphere(
       ctx,
       cx,
       cy,
-      midRx * 0.97,
-      midRy * 0.97,
+      midRx * 0.9,
+      midRy * 0.9,
       Math.PI * 0.58 - causticShiftRad,
       Math.PI * 0.86 - causticShiftRad,
     );
@@ -1026,8 +1044,8 @@ function drawFloor4AqueductAtmosphere(
       ctx,
       cx,
       cy,
-      midRx * 1.03,
-      midRy * 1.03,
+      midRx * 0.96,
+      midRy * 0.96,
       Math.PI * 1.14 - causticShiftRad,
       Math.PI * 1.42 - causticShiftRad,
     );
@@ -1036,8 +1054,8 @@ function drawFloor4AqueductAtmosphere(
       ctx,
       cx,
       cy,
-      midRx * 0.97,
-      midRy * 0.97,
+      midRx * 0.9,
+      midRy * 0.9,
       Math.PI * 1.58 + causticShiftRad,
       Math.PI * 1.86 + causticShiftRad,
     );
@@ -1060,30 +1078,30 @@ function drawFloor5BellGalleryAtmosphere(
   breath: number,
 ): void {
   // 1. Three concentric resonant amethyst-violet harmonic bell-wave arcs flanking west & east
-  //    Nested cleanly around Boss companion (1.085/1.26), Boss aura (1.12/1.32), and Boss E/W finials.
+  //    Nested cleanly around Boss companion (1.085/1.13), Boss aura (1.12/1.185), and Boss E/W finials.
   const tier1Rx = outerRx * 1.03;
-  const tier1Ry = outerRy * 1.04;
+  const tier1Ry = outerRy * 1.0;
   const tier2Rx = outerRx * 1.1025;
-  const tier2Ry = outerRy * 1.29;
+  const tier2Ry = outerRy * 1.1575;
   const tier3Rx = outerRx * 1.18;
-  const tier3Ry = outerRy * 1.36;
+  const tier3Ry = outerRy * 1.24;
 
-  // Inner solid wave pair
+  // Inner solid wave pair (disjoint from intermediate pi/6 nodal dots and Boss companion ring)
   ctx.strokeStyle = palette.secondaryStroke;
   ctx.lineWidth = 1.3;
-  traceEllipticalArcSafe(ctx, cx, cy, tier1Rx, tier1Ry, Math.PI * 0.78, Math.PI * 1.22);
+  traceEllipticalArcSafe(ctx, cx, cy, tier1Rx, tier1Ry, Math.PI * 0.86, Math.PI * 1.14);
   ctx.stroke();
-  traceEllipticalArcSafe(ctx, cx, cy, tier1Rx, tier1Ry, -Math.PI * 0.22, Math.PI * 0.22);
+  traceEllipticalArcSafe(ctx, cx, cy, tier1Rx, tier1Ry, -Math.PI * 0.14, Math.PI * 0.14);
   ctx.stroke();
 
-  // Middle dashed harmonic wave pair (tucked cleanly clear of intermediate nodal dots and Boss companion ring)
+  // Middle dashed harmonic wave pair (tucked cleanly between Boss companion 1.085/1.13 and aura 1.12/1.185)
   ctx.strokeStyle = palette.primaryStroke;
   ctx.lineWidth = 1.15;
   setLineDashSafe(ctx, BELL_WAVE_DASH);
   try {
-    traceEllipticalArcSafe(ctx, cx, cy, tier2Rx, tier2Ry, Math.PI * 0.86, Math.PI * 1.14);
+    traceEllipticalArcSafe(ctx, cx, cy, tier2Rx, tier2Ry, Math.PI * 0.89, Math.PI * 1.11);
     ctx.stroke();
-    traceEllipticalArcSafe(ctx, cx, cy, tier2Rx, tier2Ry, -Math.PI * 0.14, Math.PI * 0.14);
+    traceEllipticalArcSafe(ctx, cx, cy, tier2Rx, tier2Ry, -Math.PI * 0.11, Math.PI * 0.11);
     ctx.stroke();
   } finally {
     setLineDashSafe(ctx, EMPTY_DASH);
@@ -1109,11 +1127,11 @@ function drawFloor5BellGalleryAtmosphere(
   }
 
   // 2. Twelve gold-violet harmonic nodal ticks & tuning pins around the outer harmonic ring
-  const nodeRingRx = outerRx * 1.06;
-  const nodeRingRy = outerRy * 1.09;
+  const nodeRingRx = outerRx * 1.055;
+  const nodeRingRy = outerRy * 1.055;
   const majorInRx = outerRx * 1.045;
   const majorOutRx = outerRx * 1.07;
-  const majorInRy = outerRy * 1.01;
+  const majorInRy = outerRy * 0.99;
   const dotR = Math.max(1.8, Math.min(2.8, outerRy * 0.042));
 
   // Four cardinal harmonic tuning ticks (E/W ticks sit strictly between tier1 1.03*outerRx and Boss 1.085*outerRx / tier2 1.1025*outerRx)
@@ -1141,6 +1159,20 @@ function drawFloor5BellGalleryAtmosphere(
   }
 }
 
+const BATTLE_BANNER_BOTTOM_RESERVE_COMPACT = 252;
+const BATTLE_BANNER_BOTTOM_RESERVE_DESKTOP = 280;
+const BATTLE_BANNER_BOTTOM_RESERVE_TALL = 356;
+
+function resolveBattleBannerBottomY(height: number): number {
+  const reserve =
+    height <= 680
+      ? BATTLE_BANNER_BOTTOM_RESERVE_COMPACT
+      : height <= 780
+        ? BATTLE_BANNER_BOTTOM_RESERVE_DESKTOP
+        : BATTLE_BANNER_BOTTOM_RESERVE_TALL;
+  return height - reserve;
+}
+
 function drawBossCeremonialElevation(
   ctx: CanvasRenderingContext2D,
   palette: FloorBattleAtmospherePalette,
@@ -1148,13 +1180,16 @@ function drawBossCeremonialElevation(
   cy: number,
   outerRx: number,
   outerRy: number,
+  height: number,
   baseAlpha: number,
   breath: number,
 ): void {
+  // Keep vertical Boss rings strictly inside ExploreScene Phase I altar apex (+/-76 @720p)
+  // and resolveBattleBannerBottomY(h), while preserving Art R8-B horizontal radii (1.085 / 1.12).
   const auraRx = outerRx * 1.12;
-  const auraRy = outerRy * 1.32;
+  const auraRy = outerRy * 1.185;
   const companionRx = outerRx * 1.085;
-  const companionRy = outerRy * 1.26;
+  const companionRy = outerRy * 1.13;
 
   // 1. Refined ceremonial double-ring outer aura rim
   ctx.save();
@@ -1199,11 +1234,20 @@ function drawBossCeremonialElevation(
   }
   ctx.stroke();
 
-  // 3. Four cardinal ceremonial finial diamonds nudged cleanly outside the outer aura ring & altar apex
+  // 3. Four cardinal ceremonial finial diamonds seated cleanly between Phase I altar (+/-76)
+  //    and Phase II (+/-84) / Charge Halo (+/-88) while respecting resolveBattleBannerBottomY(h).
   const finRx = Math.max(3.5, Math.min(5.5, outerRx * 0.015));
-  const finRy = Math.max(2.6, Math.min(4.2, outerRy * 0.062));
-  const finOffsetY = auraRy + finRy * 1.8;
-  const finOffsetX = auraRx + finRx * 1.55;
+  const finRy = Math.max(2.0, Math.min(2.2, outerRy * 0.036));
+  const minFinOffsetY = auraRy + finRy + 1.5;
+  let finOffsetY = Math.max(outerRy * 1.3075, minFinOffsetY);
+  const bannerHeadroom = resolveBattleBannerBottomY(height) - cy;
+  if (bannerHeadroom > minFinOffsetY + finRy + 0.4) {
+    const maxSafeFinOffsetY = bannerHeadroom - finRy - 0.4;
+    if (finOffsetY > maxSafeFinOffsetY) {
+      finOffsetY = maxSafeFinOffsetY;
+    }
+  }
+  const finOffsetX = auraRx + finRx * 1.65;
   ctx.fillStyle = palette.bossFinialFill;
   fillDiamond(ctx, cx, cy - finOffsetY, finRx, finRy);
   fillDiamond(ctx, cx, cy + finOffsetY, finRx, finRy);
@@ -1259,7 +1303,7 @@ export function drawFloorBattleDaisAtmosphere(
 
   // Reject extreme finite radii/origins whose scaled outer bounds (including Boss finials) would overflow IEEE-754 finite space.
   const boundRx = Math.max(outerRx * 1.28, outerRx * 1.18 + 16, 28);
-  const boundRy = Math.max(outerRy * 1.52, outerRy * 1.32 + 16, 28);
+  const boundRy = Math.max(outerRy * 1.45, outerRy * 1.24 + 16, 28);
   if (
     !Number.isFinite(boundRx) ||
     !Number.isFinite(boundRy) ||
@@ -1385,6 +1429,7 @@ export function drawFloorBattleDaisAtmosphere(
         daisCy,
         outerRx,
         outerRy,
+        height,
         baseAlpha,
         breath,
       );

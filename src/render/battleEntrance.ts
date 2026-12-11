@@ -356,11 +356,11 @@ export function getBattleEntranceFloorTheme(floor: number): FloorEntranceTheme {
 
 const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
 const MAX_CONSECUTIVE_BANNER_GRADIENT_FAILURES = 5;
-const bannerGradientCacheByCtx = new WeakMap<
+let bannerGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   Map<string, CanvasGradient>
 >();
-const bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+let bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
 
 function recordBannerGradientFailure(ctx: CanvasRenderingContext2D): void {
   const next = (bannerGradientFailuresByCtx.get(ctx) ?? 0) + 1;
@@ -392,18 +392,27 @@ function getCachedBannerBgGradient(
   ) {
     return null;
   }
-  if (typeof ctx.createLinearGradient !== 'function') {
-    return null;
-  }
   let grad: CanvasGradient | null | undefined;
   try {
-    grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH) as CanvasGradient | null | undefined;
-    if (grad == null || typeof grad.addColorStop !== 'function') {
+    const createLinearGradient = ctx.createLinearGradient;
+    if (typeof createLinearGradient !== 'function') {
+      return null;
+    }
+    grad = createLinearGradient.call(ctx, 0, -qHalfH, 0, qHalfH) as
+      | CanvasGradient
+      | null
+      | undefined;
+    if (grad == null) {
       recordBannerGradientFailure(ctx);
       return null;
     }
-    grad.addColorStop(0, BANNER_BG_TOP);
-    grad.addColorStop(1, BANNER_BG_BOTTOM);
+    const addColorStop = grad.addColorStop;
+    if (typeof addColorStop !== 'function') {
+      recordBannerGradientFailure(ctx);
+      return null;
+    }
+    addColorStop.call(grad, 0, BANNER_BG_TOP);
+    addColorStop.call(grad, 1, BANNER_BG_BOTTOM);
   } catch {
     recordBannerGradientFailure(ctx);
     return null;
@@ -419,6 +428,41 @@ function getCachedBannerBgGradient(
   cache.set(key, grad);
   resetBannerGradientFailures(ctx);
   return grad;
+}
+
+/**
+ * Releases cached Canvas2D banner gradients and circuit-breaker failure latches.
+ *
+ * - When `ctx` is provided (non-null object), clears only that context's inner gradient map
+ *   and removes `ctx` from both WeakMaps without affecting other live contexts (e.g., on
+ *   direct-canvas `contextrestored`).
+ * - When `ctx` is omitted (`undefined` or `null`), replaces both WeakMaps with fresh instances
+ *   so all cached gradients and failure latches across all contexts are released (e.g., on
+ *   scene teardown).
+ * - Never throws on `null`, `undefined`, primitives, or hostile/revoked proxies.
+ */
+export function disposeBattleEntranceCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    bannerGradientCacheByCtx = new WeakMap<
+      CanvasRenderingContext2D,
+      Map<string, CanvasGradient>
+    >();
+    bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  try {
+    const existingCache = bannerGradientCacheByCtx.get(ctx);
+    if (existingCache !== undefined) {
+      existingCache.clear();
+    }
+    bannerGradientCacheByCtx.delete(ctx);
+    bannerGradientFailuresByCtx.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -462,19 +506,18 @@ function measureTextWidthSafe(
   text: string,
   fontPx: number,
 ): number {
-  if (typeof ctx.measureText === 'function') {
-    try {
-      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
-      const measured =
-        metrics !== null && metrics !== undefined && typeof metrics.width === 'number'
-          ? metrics.width
-          : Number.NaN;
+  try {
+    const measureText = ctx.measureText;
+    if (typeof measureText === 'function') {
+      const metrics = measureText.call(ctx, text) as { readonly width?: unknown } | null | undefined;
+      const rawWidth = metrics !== null && metrics !== undefined ? metrics.width : Number.NaN;
+      const measured = typeof rawWidth === 'number' ? rawWidth : Number.NaN;
       if (Number.isFinite(measured) && measured > 0) {
         return measured;
       }
-    } catch {
-      // Degrade cleanly on restricted/mock Canvas2D contexts.
     }
+  } catch {
+    // Degrade cleanly on restricted/mock Canvas2D contexts (including throwing getters).
   }
   return text.length * fontPx * 0.72;
 }
@@ -532,12 +575,13 @@ function writeGlobalAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): voi
 }
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
-  if (typeof ctx.setLineDash === 'function') {
-    try {
-      ctx.setLineDash(segments);
-    } catch {
-      // Degrade cleanly on minimal/strict canvas mocks whose setLineDash throws.
+  try {
+    const setLineDash = ctx.setLineDash;
+    if (typeof setLineDash === 'function') {
+      setLineDash.call(ctx, segments);
     }
+  } catch {
+    // Degrade cleanly on minimal/strict canvas mocks whose setLineDash getter or method throws.
   }
 }
 
@@ -825,6 +869,17 @@ export class BattleEntranceDirector {
     this.activeMoteCount = 0;
     this.resetBannerMeasureCache();
     this.recomputeSnapshot();
+  }
+
+  /**
+   * Clears cached banner text measurement metrics and detaches the cached `CanvasRenderingContext2D`
+   * reference without interrupting an active entrance sequence (e.g., on canvas `contextrestored`).
+   * When `ctx` is provided, only clears if the cached context matches `ctx`.
+   */
+  public invalidateRenderCaches(ctx?: CanvasRenderingContext2D | null): void {
+    if (ctx === undefined || ctx === null || this.bannerMeasureCtx === ctx) {
+      this.resetBannerMeasureCache();
+    }
   }
 
   private resetBannerMeasureCache(): void {
