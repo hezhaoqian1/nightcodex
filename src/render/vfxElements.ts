@@ -1712,23 +1712,59 @@ export function drawElementProjectile(
 
     case 'wood': {
       // Sinuous whipping thorn-vine ribbon with triangular barbs & trailing jade leaves
+      const woodBackRow =
+        backRow ||
+        isBackRowX(effect.sourceX) ||
+        isBackRowX(effect.x) ||
+        effect.sourceX >= 886 ||
+        effect.x >= 886;
+      let woodS = woodBackRow ? Math.min(0.96, s) : s;
+      let woodCurvMul = woodBackRow ? 0.55 : 1;
+      let woodAmpScale = 1;
+      if (woodBackRow && (effect.sourceX >= 886 || effect.x >= 886)) {
+        const yEdge =
+          Math.abs(dx) > 1
+            ? effect.sourceY + dy * clamp((886 - effect.sourceX) / dx, 0, 1)
+            : effect.sourceY;
+        const yMinEnd = Math.min(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        const yMaxEnd = Math.max(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        const minHeadroom = Math.min(yMinEnd - 290, 382 - yMaxEnd);
+        if (yMaxEnd > 288 && yMinEnd < 384 && minHeadroom < 36) {
+          const corridorScale = clamp((minHeadroom - 1) / 35, 0.04, 1);
+          woodS *= corridorScale;
+          woodCurvMul *= corridorScale;
+          woodAmpScale = corridorScale;
+        }
+      }
+      const woodStrokeScale = clamp(woodAmpScale * 4, 0.25, 1);
+      const woodCurv = rawCurv * woodCurvMul;
+      const woodArcY0 = arcY0 * woodCurvMul;
+      const woodArcY2 = arcY2 * woodCurvMul;
+      const woodArcCtrlY = arcCtrlY * woodCurvMul;
+      const woodArcMidY = arcMidY * woodCurvMul;
       const vineCount = isUlt ? 2 : 1;
       for (let v = 0; v < vineCount; v++) {
         if (hasCurvature) {
-          const vShift = vineCount === 2 ? (v === 0 ? -5.5 : 5.5) * s : 0;
+          const vShift = vineCount === 2 ? (v === 0 ? -5.5 : 5.5) * woodS : 0;
           ctx.lineCap = 'round';
           ctx.beginPath();
-          ctx.moveTo(tailX, arcY0 + vShift);
+          ctx.moveTo(tailX, woodArcY0 + vShift);
           if (hasQuad) {
-            ctx.quadraticCurveTo(midArcX, arcCtrlY + vShift, headX, arcY2 + vShift);
+            ctx.quadraticCurveTo(midArcX, woodArcCtrlY + vShift, headX, woodArcY2 + vShift);
           } else {
-            ctx.lineTo(midArcX, arcMidY + vShift);
-            ctx.lineTo(headX, arcY2 + vShift);
+            ctx.lineTo(midArcX, woodArcMidY + vShift);
+            ctx.lineTo(headX, woodArcY2 + vShift);
           }
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
           ctx.lineWidth = Math.max(
-            1.6,
-            (isUlt ? 6.4 : isHeavyTier ? 5.4 : 4.6) * s * (1 - t * 0.35),
+            1.6 * woodStrokeScale,
+            (isUlt ? 6.4 : isHeavyTier ? 5.4 : 4.6) * woodS * (1 - t * 0.35),
           );
           ctx.stroke();
 
@@ -1737,8 +1773,8 @@ export function drawElementProjectile(
             alpha * 0.94 * strokeMul,
           );
           ctx.lineWidth = Math.max(
-            1,
-            (isUlt ? 3.2 : isHeavyTier ? 2.8 : 2.4) * s * (1 - t * 0.35),
+            1 * woodStrokeScale,
+            (isUlt ? 3.2 : isHeavyTier ? 2.8 : 2.4) * woodS * (1 - t * 0.35),
           );
           ctx.stroke();
 
@@ -1747,12 +1783,12 @@ export function drawElementProjectile(
             const frac = (b + 0.5) / barbCount;
             const u = tailFrac + (headFrac - tailFrac) * frac;
             const bx = dist * u;
-            const by = 2 * u * (1 - u) * rawCurv + vShift;
+            const by = 2 * u * (1 - u) * woodCurv + vShift;
             const side = (b + v) % 2 === 0 ? -1 : 1;
             ctx.beginPath();
-            ctx.moveTo(bx - 3.5 * s, by);
-            ctx.lineTo(bx + 2 * s, by + side * 8.0 * s);
-            ctx.lineTo(bx + 3.5 * s, by);
+            ctx.moveTo(bx - 3.5 * woodS, by);
+            ctx.lineTo(bx + 2 * woodS, by + side * 8.0 * woodS);
+            ctx.lineTo(bx + 3.5 * woodS, by);
             ctx.closePath();
             ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * 0.88 * fillMul);
             ctx.fill();
@@ -1764,8 +1800,8 @@ export function drawElementProjectile(
             const u = tailFrac + (headFrac - tailFrac) * frac;
             const lx = dist * u;
             const side = (lf + v) % 2 === 0 ? 1 : -1;
-            const ly = 2 * u * (1 - u) * rawCurv + vShift + side * (6 + 3.5 * e) * s;
-            const lr = (5.0 + (lf % 2) * 1.4) * s * (1 - geomT * 0.25);
+            const ly = 2 * u * (1 - u) * woodCurv + vShift + side * (6 + 3.5 * e) * woodS;
+            const lr = (5.0 + (lf % 2) * 1.4) * woodS * (1 - geomT * 0.25);
             ctx.save();
             try {
               ctx.translate(lx, ly);
@@ -1778,7 +1814,7 @@ export function drawElementProjectile(
               );
               ctx.fill();
               ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
-              ctx.lineWidth = 0.9;
+              ctx.lineWidth = 0.9 * woodStrokeScale;
               ctx.stroke();
             } finally {
               ctx.restore();
@@ -1787,7 +1823,7 @@ export function drawElementProjectile(
           continue;
         }
 
-        const amp = (20 + 8 * s) * (v % 2 === 0 ? 1 : -1);
+        const amp = (20 * woodAmpScale + 8 * woodS) * (v % 2 === 0 ? 1 : -1);
         const midX = tailX + segLen * 0.5;
         const c1x = tailX + segLen * 0.25;
         const c2x = tailX + segLen * 0.75;
@@ -1796,8 +1832,8 @@ export function drawElementProjectile(
         traceWoodRibbon(ctx, tailX, headX, midX, c1x, c2x, amp, hasQuad);
         ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
         ctx.lineWidth = Math.max(
-          1.6,
-          (isUlt ? 6.6 : isHeavyTier ? 5.6 : 4.8) * s * (1 - t * 0.35),
+          1.6 * woodStrokeScale,
+          (isUlt ? 6.6 : isHeavyTier ? 5.6 : 4.8) * woodS * (1 - t * 0.35),
         );
         ctx.stroke();
 
@@ -1807,8 +1843,8 @@ export function drawElementProjectile(
           alpha * 0.94 * strokeMul,
         );
         ctx.lineWidth = Math.max(
-          1,
-          (isUlt ? 3.4 : isHeavyTier ? 2.9 : 2.5) * s * (1 - t * 0.35),
+          1 * woodStrokeScale,
+          (isUlt ? 3.4 : isHeavyTier ? 2.9 : 2.5) * woodS * (1 - t * 0.35),
         );
         ctx.stroke();
 
@@ -1819,9 +1855,9 @@ export function drawElementProjectile(
           const by = Math.sin(u * Math.PI * 2) * (-amp * 0.45);
           const side = (b + v) % 2 === 0 ? -1 : 1;
           ctx.beginPath();
-          ctx.moveTo(bx - 3.5 * s, by);
-          ctx.lineTo(bx + 2 * s, by + side * 8.5 * s);
-          ctx.lineTo(bx + 3.5 * s, by);
+          ctx.moveTo(bx - 3.5 * woodS, by);
+          ctx.lineTo(bx + 2 * woodS, by + side * 8.5 * woodS);
+          ctx.lineTo(bx + 3.5 * woodS, by);
           ctx.closePath();
           ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * 0.88 * fillMul);
           ctx.fill();
@@ -1832,8 +1868,8 @@ export function drawElementProjectile(
           const u = (lf + 0.35) / (leafCount + 0.2);
           const lx = tailX + segLen * u;
           const side = (lf + v) % 2 === 0 ? 1 : -1;
-          const ly = Math.sin(u * Math.PI * 2) * (-amp * 0.42) + side * (7 + 4 * e) * s;
-          const lr = (5.2 + (lf % 2) * 1.4) * s * (1 - geomT * 0.25);
+          const ly = Math.sin(u * Math.PI * 2) * (-amp * 0.42) + side * (7 + 4 * e) * woodS;
+          const lr = (5.2 + (lf % 2) * 1.4) * woodS * (1 - geomT * 0.25);
           ctx.save();
           try {
             ctx.translate(lx, ly);
@@ -1846,7 +1882,7 @@ export function drawElementProjectile(
             );
             ctx.fill();
             ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
-            ctx.lineWidth = 0.9;
+            ctx.lineWidth = 0.9 * woodStrokeScale;
             ctx.stroke();
           } finally {
             ctx.restore();
@@ -1858,30 +1894,66 @@ export function drawElementProjectile(
 
     case 'water': {
       // Sweeping curved surging wave-ribbon with foaming warm-ivory crest and spray arcs (always arching skyward!)
+      const waterBackRow =
+        backRow ||
+        isBackRowX(effect.sourceX) ||
+        isBackRowX(effect.x) ||
+        effect.sourceX >= 886 ||
+        effect.x >= 886;
+      let waterS = waterBackRow ? Math.min(0.96, s) : s;
+      let waterCurvMul = waterBackRow ? 0.55 : 1;
+      let waterArchScale = 1;
+      if (waterBackRow && (effect.sourceX >= 886 || effect.x >= 886)) {
+        const yEdge =
+          Math.abs(dx) > 1
+            ? effect.sourceY + dy * clamp((886 - effect.sourceX) / dx, 0, 1)
+            : effect.sourceY;
+        const yMinEnd = Math.min(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        const yMaxEnd = Math.max(
+          effect.sourceX >= 886 ? effect.sourceY : yEdge,
+          effect.x >= 886 ? effect.y : yEdge,
+        );
+        const minHeadroom = Math.min(yMinEnd - 290, 382 - yMaxEnd);
+        if (yMaxEnd > 288 && yMinEnd < 384 && minHeadroom < 39) {
+          const corridorScale = clamp((minHeadroom - 2) / 37, 0.04, 1);
+          waterS *= corridorScale;
+          waterCurvMul *= corridorScale;
+          waterArchScale = corridorScale;
+        }
+      }
+      const waterStrokeScale = clamp(waterArchScale * 4, 0.25, 1);
+      const waterCurv = rawCurv * waterCurvMul;
+      const waterArcY0 = arcY0 * waterCurvMul;
+      const waterArcY2 = arcY2 * waterCurvMul;
+      const waterArcCtrlY = arcCtrlY * waterCurvMul;
+      const waterArcMidY = arcMidY * waterCurvMul;
       const crestCount = isUlt ? 2 : 1;
       for (let c = 0; c < crestCount; c++) {
         if (hasCurvature) {
-          const ribbonHalf = (8.5 + c * 4.5) * s * (1 - geomT * 0.25);
-          const baseShift = -upY * c * 5 * s;
+          const ribbonHalf = (8.5 + c * 4.5) * waterS * (1 - geomT * 0.25);
+          const baseShift = -upY * c * 5 * waterS;
           ctx.beginPath();
-          ctx.moveTo(tailX, arcY0 + baseShift);
+          ctx.moveTo(tailX, waterArcY0 + baseShift);
           if (hasQuad) {
             ctx.quadraticCurveTo(
               midArcX,
-              arcCtrlY + baseShift + upY * ribbonHalf,
+              waterArcCtrlY + baseShift + upY * ribbonHalf,
               headX,
-              arcY2 + baseShift,
+              waterArcY2 + baseShift,
             );
             ctx.quadraticCurveTo(
               midArcX,
-              arcCtrlY + baseShift - upY * ribbonHalf * 0.55,
+              waterArcCtrlY + baseShift - upY * ribbonHalf * 0.55,
               tailX,
-              arcY0 + baseShift,
+              waterArcY0 + baseShift,
             );
           } else {
-            ctx.lineTo(midArcX, arcMidY + baseShift + upY * ribbonHalf);
-            ctx.lineTo(headX, arcY2 + baseShift);
-            ctx.lineTo(midArcX, arcMidY + baseShift - upY * ribbonHalf * 0.55);
+            ctx.lineTo(midArcX, waterArcMidY + baseShift + upY * ribbonHalf);
+            ctx.lineTo(headX, waterArcY2 + baseShift);
+            ctx.lineTo(midArcX, waterArcMidY + baseShift - upY * ribbonHalf * 0.55);
           }
           ctx.closePath();
           ctx.fillStyle = withAlpha(c === 0 ? PALETTE.elWater : PALETTE.jadeBright, alpha * 0.54 * fillMul);
@@ -1892,47 +1964,51 @@ export function drawElementProjectile(
               ? 0
               : resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
           if (waveFoamAlpha > 0.005) {
+            const foamInset = 1.5 * waterArchScale;
             ctx.beginPath();
-            ctx.moveTo(tailX, arcY0 + baseShift);
+            ctx.moveTo(tailX, waterArcY0 + baseShift);
             if (hasQuad) {
               ctx.quadraticCurveTo(
                 midArcX,
-                arcCtrlY + baseShift + upY * (ribbonHalf - 1.5),
+                waterArcCtrlY + baseShift + upY * Math.max(0, ribbonHalf - foamInset),
                 headX,
-                arcY2 + baseShift,
+                waterArcY2 + baseShift,
               );
             } else {
-              ctx.lineTo(midArcX, arcMidY + baseShift + upY * (ribbonHalf - 1.5));
-              ctx.lineTo(headX, arcY2 + baseShift);
+              ctx.lineTo(
+                midArcX,
+                waterArcMidY + baseShift + upY * Math.max(0, ribbonHalf - foamInset),
+              );
+              ctx.lineTo(headX, waterArcY2 + baseShift);
             }
             ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, waveFoamAlpha);
-            ctx.lineWidth = Math.max(1.1, 2.2 * s * (1 - t * 0.35));
+            ctx.lineWidth = Math.max(1.1 * waterStrokeScale, 2.2 * waterS * (1 - t * 0.35));
             ctx.lineCap = 'round';
             ctx.stroke();
           }
           continue;
         }
 
-        const archLift = 22 + 12 * s + c * 11 * s;
-        const baseShift = -upY * c * 8 * s;
+        const archLift = 22 * waterArchScale + 12 * waterS + c * 11 * waterS;
+        const baseShift = -upY * c * 8 * waterS;
         ctx.beginPath();
-        ctx.moveTo(tailX, baseShift - upY * 4 * s);
+        ctx.moveTo(tailX, baseShift - upY * 4 * waterS);
         if (hasQuad) {
           ctx.quadraticCurveTo(
             tailX + segLen * 0.55,
             baseShift + upY * archLift,
             headX,
-            baseShift + upY * 2 * s,
+            baseShift + upY * 2 * waterS,
           );
           ctx.quadraticCurveTo(
             tailX + segLen * 0.5,
             baseShift + upY * archLift * 0.38,
             tailX,
-            baseShift - upY * 4 * s,
+            baseShift - upY * 4 * waterS,
           );
         } else {
           ctx.lineTo(tailX + segLen * 0.55, baseShift + upY * archLift);
-          ctx.lineTo(headX, baseShift + upY * 2 * s);
+          ctx.lineTo(headX, baseShift + upY * 2 * waterS);
           ctx.lineTo(tailX + segLen * 0.5, baseShift + upY * archLift * 0.38);
         }
         ctx.closePath();
@@ -1945,19 +2021,19 @@ export function drawElementProjectile(
             : resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
         if (waveFoamAlpha > 0.005) {
           ctx.beginPath();
-          ctx.moveTo(tailX + segLen * 0.1, baseShift - upY * 2 * s);
+          ctx.moveTo(tailX + segLen * 0.1, baseShift - upY * 2 * waterS);
           if (hasQuad) {
             ctx.quadraticCurveTo(
               tailX + segLen * 0.55,
-              baseShift + upY * (archLift - 2 * s),
+              baseShift + upY * (archLift - 2 * waterS),
               headX,
-              baseShift + upY * 2 * s,
+              baseShift + upY * 2 * waterS,
             );
           } else {
-            ctx.lineTo(headX, baseShift + upY * 2 * s);
+            ctx.lineTo(headX, baseShift + upY * 2 * waterS);
           }
           ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, waveFoamAlpha);
-          ctx.lineWidth = Math.max(1.1, 2.4 * s * (1 - t * 0.35));
+          ctx.lineWidth = Math.max(1.1 * waterStrokeScale, 2.4 * waterS * (1 - t * 0.35));
           ctx.lineCap = 'round';
           ctx.stroke();
         }
@@ -1965,20 +2041,20 @@ export function drawElementProjectile(
 
       const sprayCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
       for (let k = 0; k < sprayCount; k++) {
-        const sx = headX - (10 + k * 12) * s;
+        const sx = headX - (10 + k * 12) * waterS;
         const uSpray = clamp(sx / dist, 0, 1);
         const sy =
-          (hasCurvature ? 2 * uSpray * (1 - uSpray) * rawCurv : 0) + upY * (8 + k * 4.5) * s;
+          (hasCurvature ? 2 * uSpray * (1 - uSpray) * waterCurv : 0) + upY * (8 + k * 4.5) * waterS;
         ctx.beginPath();
         ctx.arc(
           sx,
           sy,
-          Math.max(1.2, (4.2 - k * 0.55) * s * (1 - geomT * 0.3)),
+          Math.max(1.2 * waterArchScale, (4.2 - k * 0.55) * waterS * (1 - geomT * 0.3)),
           upY < 0 ? -Math.PI * 0.8 : -Math.PI * 0.25,
           upY < 0 ? Math.PI * 0.25 : Math.PI * 0.8,
         );
         ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.85 * strokeMul);
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 1.4 * waterStrokeScale;
         ctx.stroke();
       }
       break;
