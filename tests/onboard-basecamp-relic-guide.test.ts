@@ -2606,6 +2606,66 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
       expect(protoText).not.toContain('原型偷渡兽名');
       expect(protoText).not.toContain('原型栖息地');
       expect(protoText).not.toContain('原型定位');
+
+      // [74019aa4 P2-1 & acf76e8f P2-1] Prototype-inherited starter state='unlocked' with own unlockedJustNow=true
+      // MUST NOT trigger false "✦ 新首发已解锁" onboarding guide, and prototype-inherited harvest/squad/roster fields
+      // MUST NOT leak into DOM!
+      const protoJustUnlocked = Object.assign(
+        Object.create({ state: 'unlocked', clan: 'echo', element: 'water' }),
+        {
+          ...s0,
+          unlockedJustNow: true,
+        },
+      ) as Record<string, unknown>;
+      delete protoJustUnlocked.state;
+      delete protoJustUnlocked.clan;
+      delete protoJustUnlocked.element;
+
+      const protoLastRun = Object.create({
+        outcome: 'victory',
+        floorReached: 5,
+        maxFloor: 5,
+        battlesWon: 9,
+        relicsCollected: 4,
+        bonusDeltaLabel: '+9.9%',
+      }) as Record<string, unknown>;
+      protoLastRun.newlyBoundBeasts = [
+        Object.assign(
+          Object.create({ name: '原型收获兽名', clan: 'echo', element: 'water' }),
+          { speciesId: s0.speciesId },
+        ),
+      ];
+      protoLastRun.unlockNotices = [
+        Object.assign(
+          Object.create({ kind: 'starter', detail: '原型详情泄漏' }),
+          { id: 'own_n1', title: '自有标题' },
+        ),
+      ];
+
+      ctrl.update(
+        {
+          ...baseView,
+          runsAttempted: 1,
+          starters: [
+            protoJustUnlocked as unknown as BaseCampStarterOptionView,
+            { ...s1, state: 'unlocked' },
+          ],
+          selectedStarterIds: [s1.speciesId],
+          unlockedCount: 1,
+          lockedCount: 1,
+          lastRun: protoLastRun as unknown as BaseCampView['lastRun'],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+
+      const guideText = activeEnv.container.findByClass('nc-basecamp-first-guide-text')!.textContent;
+      expect(guideText).not.toContain('新首发已解锁');
+      const harvestText = activeEnv.container.findByClass('nc-basecamp-harvest')!.textContent;
+      expect(harvestText).not.toContain('凯旋归夜');
+      expect(harvestText).not.toContain('第 5/5 层');
+      expect(harvestText).not.toContain('+9.9%');
+      expect(harvestText).not.toContain('原型收获兽名');
+      expect(harvestText).not.toContain('原型详情泄漏');
     } finally {
       ctrl.destroy();
     }

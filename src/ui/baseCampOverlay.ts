@@ -542,12 +542,15 @@ function resolveBaseCampOnboardingGuideWithData(
   visibleSelectedIds: readonly string[],
   canSelectStartingRelic = true,
 ): string | null {
-  const runsAttempted = safeInt(view.runsAttempted, 0);
+  const runsAttempted = readOwnSafeInt(view, 'runsAttempted', 0);
   if (runsAttempted > 2) {
     return null;
   }
   const hasJustUnlockedStarter = starters.some(
-    (s) => s.unlockedJustNow === true && s.state !== 'locked' && !visibleSelectedIds.includes(s.speciesId),
+    (s) =>
+      readOwnBool(s, 'unlockedJustNow') &&
+      readOwnStarterState(s) !== 'locked' &&
+      !visibleSelectedIds.includes(s.speciesId),
   );
   if (hasJustUnlockedStarter) {
     return '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。';
@@ -2398,16 +2401,15 @@ export function mountBaseCampOverlay(
     lastHarvestBaseSignature = nextBaseSig;
     clearHarvestDom();
 
-    const floorReached = safeInt(safeLastRun.floorReached, 1);
-    const maxFloor = Math.max(floorReached, safeInt(safeLastRun.maxFloor, floorReached));
-    const battlesWon = safeInt(safeLastRun.battlesWon, 0);
-    const relicsCollected = safeInt(safeLastRun.relicsCollected, 0);
-    const codexBefore = safeInt(safeLastRun.codexBoundBefore, 0);
-    const codexAfter = safeInt(safeLastRun.codexBoundAfter, codexBefore);
-    const codexTotal = Math.max(1, safeInt(safeLastRun.codexTotal, 1));
-    const outcomeTag = safeLastRun.outcome === 'victory' ? '凯旋归夜' : '夜行止步';
-    const safeDeltaLabel =
-      typeof safeLastRun.bonusDeltaLabel === 'string' ? safeLastRun.bonusDeltaLabel.trim() : '';
+    const floorReached = readOwnSafeInt(safeLastRun, 'floorReached', 1);
+    const maxFloor = Math.max(floorReached, readOwnSafeInt(safeLastRun, 'maxFloor', floorReached));
+    const battlesWon = readOwnSafeInt(safeLastRun, 'battlesWon', 0);
+    const relicsCollected = readOwnSafeInt(safeLastRun, 'relicsCollected', 0);
+    const codexBefore = readOwnSafeInt(safeLastRun, 'codexBoundBefore', 0);
+    const codexAfter = readOwnSafeInt(safeLastRun, 'codexBoundAfter', codexBefore);
+    const codexTotal = Math.max(1, readOwnSafeInt(safeLastRun, 'codexTotal', 1));
+    const outcomeTag = readOwnProp(safeLastRun, 'outcome') === 'victory' ? '凯旋归夜' : '夜行止步';
+    const safeDeltaLabel = readOwnSafeStr(safeLastRun, 'bonusDeltaLabel').trim();
     const deltaPart = safeDeltaLabel.length > 0 ? ` · 共鸣 ${safeDeltaLabel}` : '';
 
     harvestSummaryEl.textContent = `上局归来（${outcomeTag}）：第 ${floorReached}/${maxFloor} 层 · 胜 ${battlesWon} 战 · 遗物 ${relicsCollected} 件 · 兽谱 ${codexBefore} → ${codexAfter}/${codexTotal}${deltaPart}`;
@@ -2419,7 +2421,7 @@ export function mountBaseCampOverlay(
     harvestCardsRow.hidden = shownBeasts.length === 0;
     for (let i = 0; i < shownBeasts.length; i += 1) {
       const beast = shownBeasts[i]!;
-      const beastName = safeString(beast.name, beast.speciesId);
+      const beastName = readOwnSafeStr(beast, 'name', beast.speciesId);
       const cardEl = createEl(
         'div',
         instantReveal
@@ -2445,7 +2447,7 @@ export function mountBaseCampOverlay(
         createEl(
           'span',
           'nc-basecamp-harvest-meta',
-          `${getSafeClanMeta(beast.clan).short} · ${getSafeElementLabel(beast.element)}行`,
+          `${getSafeClanMeta(readOwnProp(beast, 'clan')).short} · ${getSafeElementLabel(readOwnProp(beast, 'element'))}行`,
         ),
       );
 
@@ -2482,21 +2484,24 @@ export function mountBaseCampOverlay(
     unlockStripEl.hidden = shownNotices.length === 0;
     for (let i = 0; i < shownNotices.length; i += 1) {
       const notice = shownNotices[i]!;
+      const rawKind = readOwnProp(notice, 'kind');
       const safeKind =
-        notice.kind === 'starter' || notice.kind === 'resonance' || notice.kind === 'milestone'
-          ? notice.kind
+        rawKind === 'starter' || rawKind === 'resonance' || rawKind === 'milestone'
+          ? rawKind
           : 'milestone';
       const pill = createEl(
         'div',
         `nc-basecamp-unlock-pill nc-basecamp-unlock-pill--${safeKind}`,
       );
       pill.dataset.unlockId = notice.id;
-      if (typeof notice.speciesId === 'string' && notice.speciesId.length > 0) {
-        pill.dataset.speciesId = notice.speciesId;
+      const noticeSpeciesId = readOwnSafeStr(notice, 'speciesId');
+      if (noticeSpeciesId.length > 0) {
+        pill.dataset.speciesId = noticeSpeciesId;
       }
-      const fullDetail = safeString(notice.detail).trim();
-      pill.title = fullDetail.length > 0 ? `${notice.title}：${fullDetail}` : notice.title;
-      pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', notice.title));
+      const fullDetail = readOwnSafeStr(notice, 'detail').trim();
+      const noticeTitle = readOwnSafeStr(notice, 'title');
+      pill.title = fullDetail.length > 0 ? `${noticeTitle}：${fullDetail}` : noticeTitle;
+      pill.appendChild(createEl('strong', 'nc-basecamp-unlock-title', noticeTitle));
       if (fullDetail.length > 0) {
         const conciseDetail = formatConciseUnlockDetail(fullDetail);
         pill.appendChild(createEl('span', 'nc-basecamp-unlock-detail', conciseDetail));
@@ -2771,11 +2776,11 @@ export function mountBaseCampOverlay(
       const clans: ClanId[] = [];
       const clanCounts = new Map<ClanId, number>();
       for (const m of selectedOptions) {
-        const safeEl = resolveSafeElementId(m.element);
+        const safeEl = resolveSafeElementId(readOwnProp(m, 'element'));
         if (safeEl !== null && !elements.includes(safeEl)) {
           elements.push(safeEl);
         }
-        const safeCl = resolveSafeClanId(m.clan);
+        const safeCl = resolveSafeClanId(readOwnProp(m, 'clan'));
         if (safeCl !== null) {
           if (!clans.includes(safeCl)) {
             clans.push(safeCl);
@@ -3432,11 +3437,12 @@ export function mountBaseCampOverlay(
         : undefined;
     const lastSelectedStarter =
       lastSelectedId !== undefined
-        ? (starters.find((s) => s.speciesId === lastSelectedId && s.state !== 'locked') ??
+        ? (starters.find((s) => s.speciesId === lastSelectedId && readOwnStarterState(s) !== 'locked') ??
           starters.find((s) => s.speciesId === lastSelectedId))
         : undefined;
     const lastSlotNum = visibleSelectedIds.length;
-    const lastSelectedName = safeString(lastSelectedStarter?.name).trim();
+    const lastSelectedName =
+      lastSelectedStarter !== undefined ? readOwnSafeStr(lastSelectedStarter, 'name').trim() : '';
     const quickSwapHint =
       lastSelectedName.length > 0
         ? `点击替换 [${lastSlotNum}] ${lastSelectedName}`
@@ -3450,7 +3456,7 @@ export function mountBaseCampOverlay(
       if (availabilityFilter === 'locked' && ownState !== 'locked') {
         return false;
       }
-      if (clanFilter !== 'all' && starter.clan !== clanFilter) {
+      if (clanFilter !== 'all' && resolveSafeClanId(readOwnProp(starter, 'clan')) !== clanFilter) {
         return false;
       }
       return true;
@@ -3535,7 +3541,7 @@ export function mountBaseCampOverlay(
         classes.push('nc-starter-card--selected');
       } else {
         classes.push('nc-starter-card--unlocked');
-        if (starter.unlockedJustNow) {
+        if (readOwnBool(starter, 'unlockedJustNow')) {
           classes.push('nc-starter-card--just-unlocked');
         }
         if (isQuickSwap) {

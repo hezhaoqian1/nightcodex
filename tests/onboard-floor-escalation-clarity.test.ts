@@ -25,6 +25,7 @@ import {
   type RunState,
   type SimEvent,
 } from '../src/sim/index';
+import { computeFloorTelemetry } from '../src/ui/floorTelemetry';
 import { createLiveViewModelSource, projectRunStateToViewModel } from '../src/ui/liveAdapter';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
@@ -615,6 +616,106 @@ describe('M4-2A: 2F/3F Floor-Descent & Floor-Theme Arrival Survival Clarity', ()
         'utf8',
       );
       expect(adapterSrc).not.toMatch(/\bMath\.random\b/);
+    });
+  });
+
+  describe('[74019aa4 P0-1 & P0-2] computeFloorTelemetry null/primitive, bounded scan, sparse 1e7 & Array.prototype[0] hardening', () => {
+    it('handles null/primitive/array dungeon and null/primitive modes without throwing', () => {
+      const miniDungeon = {
+        width: 1,
+        height: 1,
+        tiles: ['floor'],
+        explored: [true],
+        visible: [true],
+        encounters: [],
+        shrines: [],
+      };
+      expect(() =>
+        computeFloorTelemetry(miniDungeon as unknown as Parameters<typeof computeFloorTelemetry>[0], null as unknown as Parameters<typeof computeFloorTelemetry>[1]),
+      ).not.toThrow();
+      const resNullModes = computeFloorTelemetry(
+        miniDungeon as unknown as Parameters<typeof computeFloorTelemetry>[0],
+        null as unknown as Parameters<typeof computeFloorTelemetry>[1],
+      );
+      expect(resNullModes.exploredPct).toBe(100);
+
+      for (const badDungeon of [null, undefined, 123, 'bad', Symbol('d'), []]) {
+        const res = computeFloorTelemetry(
+          badDungeon as unknown as Parameters<typeof computeFloorTelemetry>[0],
+        );
+        expect(res.exploredPct).toBe(0);
+        expect(res.remainingRoamers).toBe(0);
+        expect(res.stairsStatus).toBe('undiscovered');
+      }
+    });
+
+    it('caps huge width/height & sparse 1e7 arrays, blocks Array.prototype[0] injection, and rejects primitive encounters/shrines', () => {
+      const arrayProto = Array.prototype as unknown as Record<number, unknown>;
+      const origProto0 = Object.getOwnPropertyDescriptor(arrayProto, 0);
+      try {
+        Object.defineProperty(arrayProto, 0, {
+          value: {
+            resolved: false,
+            claimed: false,
+            used: false,
+            opened: false,
+            triggered: false,
+            disarmed: false,
+            visible: true,
+            pos: { x: 0, y: 0 },
+          },
+          configurable: true,
+          writable: true,
+          enumerable: false,
+        });
+
+        const sparse1e7 = new Array(1e7);
+        const hugeSparseTiles = new Array(1e7);
+        hugeSparseTiles[1] = 'floor';
+        const hugeSparseExplored = new Array(1e7);
+        hugeSparseExplored[1] = true;
+
+        const t0 = performance.now();
+        const res = computeFloorTelemetry({
+          width: 1e7,
+          height: 1,
+          tiles: hugeSparseTiles,
+          explored: hugeSparseExplored,
+          visible: hugeSparseExplored,
+          encounters: sparse1e7,
+          shrines: sparse1e7,
+          sanctuaries: sparse1e7,
+          vaults: sparse1e7,
+          traps: sparse1e7,
+          altars: sparse1e7,
+        } as unknown as Parameters<typeof computeFloorTelemetry>[0]);
+        expect(performance.now() - t0).toBeLessThan(200);
+        expect(res.remainingRoamers).toBe(0);
+        expect(res.discoveredUnclaimedRelics).toBe(0);
+        expect(res.discoveredUnclaimedSanctuaries).toBe(0);
+        expect(res.discoveredUnopenedVaults).toBeUndefined();
+        expect(res.discoveredActiveTraps).toBeUndefined();
+        expect(res.altarUnspent).toBeUndefined();
+
+        // Primitive elements in encounters/shrines MUST NOT increment counts
+        const resPrimitives = computeFloorTelemetry({
+          width: 2,
+          height: 2,
+          tiles: ['floor', 'floor', 'floor', 'floor'],
+          explored: [true, true, true, true],
+          visible: [true, true, true, true],
+          encounters: [42, 'bad', Symbol('x'), null, undefined, []],
+          shrines: [42, 'bad', Symbol('s'), null, undefined, []],
+        } as unknown as Parameters<typeof computeFloorTelemetry>[0]);
+        expect(resPrimitives.remainingRoamers).toBe(0);
+        expect(resPrimitives.discoveredUnclaimedRelics).toBe(0);
+      } finally {
+        if (origProto0 === undefined) {
+          delete arrayProto[0];
+        } else {
+          Object.defineProperty(arrayProto, 0, origProto0);
+        }
+      }
     });
   });
 });
