@@ -124,6 +124,15 @@ import {
   type MetaChronicleSummary,
 } from '../save/chronicle';
 import {
+  createReplayRecorder,
+  decodeReplayCode,
+  encodeReplayCode,
+  replayRun,
+  type ReplayLogV1,
+  type ReplayRecorder,
+  type ReplayVerificationResult,
+} from '../save/replay';
+import {
   copySaveSlot,
   createSlotScopedStorage,
   deleteSaveSlot,
@@ -190,6 +199,7 @@ import {
   type FloorEncounterEntry,
   type FloorThemeRuntimeState,
   type Input,
+  type Loadout,
   type PatrolLanternNode,
   type Point,
   type Rarity,
@@ -4510,6 +4520,48 @@ export const EXPLORE_AUTOSAVE_POLICY: ResolvedAutosavePolicyConfig = Object.free
   maxDirtySteps: 20,
 });
 
+export type RunReplayUnavailableReason =
+  | 'preview_mode'
+  | 'awaiting_embark'
+  | 'resumed_mid_run'
+  | 'state_replaced'
+  | 'input_limit_exceeded'
+  | 'recorder_error'
+  | 'disposed';
+
+export interface RunReplayStatus {
+  readonly available: boolean;
+  readonly frameCount: number;
+  readonly reason: RunReplayUnavailableReason | null;
+}
+
+export type ExportRunReplayResult =
+  | {
+      readonly ok: true;
+      readonly code: string;
+      readonly log: ReplayLogV1;
+      readonly frameCount: number;
+      readonly finalStateHash: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: RunReplayUnavailableReason | string;
+    };
+
+export type VerifyRunReplayResult =
+  | {
+      readonly ok: true;
+      readonly log: ReplayLogV1;
+      readonly verification: ReplayVerificationResult;
+    }
+  | {
+      readonly ok: false;
+      readonly stage: 'decode' | 'verify';
+      readonly reason: string;
+      readonly log?: ReplayLogV1;
+      readonly verification?: ReplayVerificationResult;
+    };
+
 function normalizeMetaProgressCodexForPack(
   meta: MetaProgress,
   authoritativeTotal: number,
@@ -4820,6 +4872,8 @@ export class ExploreScene extends Phaser.Scene {
   private pendingTerminalSettlementBaseline: MetaProgress | null = null;
   private activeSaveSlotId: SaveSlotId = 0;
   private isIsolatedBootMode = false;
+  private replayRecorder: ReplayRecorder | null = null;
+  private replayUnavailableReason: RunReplayUnavailableReason | null = null;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private autosaveController: AutosaveController | null = null;
@@ -6578,6 +6632,8 @@ export class ExploreScene extends Phaser.Scene {
       this.altarModeEnabled = false;
       this.secretRoomModeEnabled = false;
       this.bootSeedBase = DEFAULT_SEED;
+      this.replayRecorder = null;
+      this.replayUnavailableReason = 'preview_mode';
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
     } else {
@@ -6679,6 +6735,8 @@ export class ExploreScene extends Phaser.Scene {
       this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
 
       if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
+        this.replayRecorder = null;
+        this.replayUnavailableReason = 'resumed_mid_run';
         if (runRes.status === 'ok' && runRes.data.preRunBaseline !== undefined) {
           this.preRunBestFloor = runRes.data.preRunBaseline.bestFloor;
           this.preRunUnlockedRelicIds = [...runRes.data.preRunBaseline.unlockedRelicIds];
@@ -6757,12 +6815,18 @@ export class ExploreScene extends Phaser.Scene {
           this.preRunUnboundStarterIds = hubLoadout.starterParty
             .map((spec) => spec.speciesId)
             .filter((id) => (preRunMeta.codex.entries[id]?.pactedCount ?? 0) === 0);
-          this.runState = createRun(freshSeed, hubLoadout);
+          if (bootIntoBaseCamp) {
+            this.replayRecorder = null;
+            this.replayUnavailableReason = 'awaiting_embark';
+            this.runState = createRun(freshSeed, hubLoadout);
+          } else {
+            this.runState = this.startFreshRunWithReplay(freshSeed, hubLoadout);
+          }
         } else {
           this.preRunUnboundStarterIds = DEFAULT_STARTER_PARTY.map((spec) => spec.speciesId).filter(
             (id) => (preRunMeta?.codex.entries[id]?.pactedCount ?? 0) === 0,
           );
-          this.runState = createRun(freshSeed, {
+          const freshLoadout: Loadout = {
             starterParty: DEFAULT_STARTER_PARTY,
             maxFloors: bootPlan.maxFloors,
             content: CONTENT_PACK,
@@ -6772,7 +6836,14 @@ export class ExploreScene extends Phaser.Scene {
             ...(bootPlan.initialUnlockedRelicIds !== undefined
               ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
               : {}),
-          });
+          };
+          if (bootIntoBaseCamp) {
+            this.replayRecorder = null;
+            this.replayUnavailableReason = 'awaiting_embark';
+            this.runState = createRun(freshSeed, freshLoadout);
+          } else {
+            this.runState = this.startFreshRunWithReplay(freshSeed, freshLoadout);
+          }
         }
 
         if (bootIntoBaseCamp) {
@@ -8877,6 +8948,125 @@ export class ExploreScene extends Phaser.Scene {
     return slotId === 0 ? raw : createSlotScopedStorage(raw, slotId);
   }
 
+  private startFreshRunWithReplay(seed: number, loadout: Loadout): RunState {
+    if (this.isPreview) {
+      this.replayRecorder = null;
+      this.replayUnavailableReason = 'preview_mode';
+      return createRun(seed, loadout);
+    }
+    try {
+      const recorder = createReplayRecorder(seed, loadout, {
+        content: CONTENT_PACK,
+        now: () => Date.now(),
+      });
+      this.replayRecorder = recorder;
+      this.replayUnavailableReason = null;
+      return recorder.initialState;
+    } catch {
+      this.replayRecorder = null;
+      this.replayUnavailableReason = 'recorder_error';
+      return createRun(seed, loadout);
+    }
+  }
+
+  private recordReplayTransitionAfterStep(
+    prevState: RunState,
+    input: Input,
+    nextState: RunState,
+  ): void {
+    if (this.replayRecorder === null) {
+      return;
+    }
+    if (this.replayRecorder.getCurrentState() !== prevState) {
+      this.replayRecorder = null;
+      this.replayUnavailableReason = 'state_replaced';
+      return;
+    }
+    try {
+      this.replayRecorder.recordTransition(input, nextState);
+    } catch (err) {
+      this.replayRecorder = null;
+      this.replayUnavailableReason =
+        err instanceof RangeError ? 'input_limit_exceeded' : 'recorder_error';
+    }
+  }
+
+  public canExportCurrentRunReplay(): boolean {
+    return !this.cleanedUp && !this.isPreview && this.replayRecorder !== null;
+  }
+
+  public getCurrentRunReplayStatus(): RunReplayStatus {
+    if (this.cleanedUp) {
+      return { available: false, frameCount: 0, reason: 'disposed' };
+    }
+    if (this.isPreview) {
+      return { available: false, frameCount: 0, reason: 'preview_mode' };
+    }
+    if (this.replayRecorder === null) {
+      return {
+        available: false,
+        frameCount: 0,
+        reason: this.replayUnavailableReason ?? 'resumed_mid_run',
+      };
+    }
+    return {
+      available: true,
+      frameCount: this.replayRecorder.getFrameCount(),
+      reason: null,
+    };
+  }
+
+  public exportCurrentRunReplayCode(): ExportRunReplayResult {
+    const status = this.getCurrentRunReplayStatus();
+    if (!status.available || this.replayRecorder === null) {
+      return { ok: false, reason: status.reason ?? 'resumed_mid_run' };
+    }
+    try {
+      const log = this.replayRecorder.finalize();
+      const encoded = encodeReplayCode(log);
+      if (!encoded.ok) {
+        return { ok: false, reason: encoded.reason };
+      }
+      return {
+        ok: true,
+        code: encoded.code,
+        log,
+        frameCount: log.inputs.length,
+        finalStateHash: log.finalStateHash,
+      };
+    } catch {
+      return { ok: false, reason: 'recorder_error' };
+    }
+  }
+
+  public verifyRunReplayCode(code: string): VerifyRunReplayResult {
+    if (typeof code !== 'string' || code.trim().length === 0) {
+      return { ok: false, stage: 'decode', reason: 'empty_code' };
+    }
+    const decoded = decodeReplayCode(code);
+    if (!decoded.ok) {
+      return { ok: false, stage: 'decode', reason: decoded.reason };
+    }
+    const verification = replayRun(decoded.log, {
+      content: CONTENT_PACK,
+      verifyContentFingerprint: true,
+    });
+    if (!verification.ok) {
+      return {
+        ok: false,
+        stage: 'verify',
+        reason: verification.reason ?? 'verification_failed',
+        log: decoded.log,
+        verification,
+      };
+    }
+    return {
+      ok: true,
+      log: decoded.log,
+      verification,
+    };
+  }
+
   public getActiveSaveSlotId(): SaveSlotId {
     return this.activeSaveSlotId === 1 || this.activeSaveSlotId === 2 ? this.activeSaveSlotId : 0;
   }
@@ -9139,6 +9329,8 @@ export class ExploreScene extends Phaser.Scene {
     this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
 
     if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
+      this.replayRecorder = null;
+      this.replayUnavailableReason = 'resumed_mid_run';
       if (runRes.status === 'ok' && runRes.data.preRunBaseline !== undefined) {
         this.preRunBestFloor = runRes.data.preRunBaseline.bestFloor;
         this.preRunUnlockedRelicIds = [...runRes.data.preRunBaseline.unlockedRelicIds];
@@ -9215,12 +9407,18 @@ export class ExploreScene extends Phaser.Scene {
         this.preRunUnboundStarterIds = hubLoadout.starterParty
           .map((spec) => spec.speciesId)
           .filter((id) => (preRunMeta.codex.entries[id]?.pactedCount ?? 0) === 0);
-        this.runState = createRun(freshSeed, hubLoadout);
+        if (bootIntoBaseCamp) {
+          this.replayRecorder = null;
+          this.replayUnavailableReason = 'awaiting_embark';
+          this.runState = createRun(freshSeed, hubLoadout);
+        } else {
+          this.runState = this.startFreshRunWithReplay(freshSeed, hubLoadout);
+        }
       } else {
         this.preRunUnboundStarterIds = DEFAULT_STARTER_PARTY.map((spec) => spec.speciesId).filter(
           (id) => (preRunMeta?.codex.entries[id]?.pactedCount ?? 0) === 0,
         );
-        this.runState = createRun(freshSeed, {
+        const freshLoadout: Loadout = {
           starterParty: DEFAULT_STARTER_PARTY,
           maxFloors: bootPlan.maxFloors,
           content: CONTENT_PACK,
@@ -9230,7 +9428,14 @@ export class ExploreScene extends Phaser.Scene {
           ...(bootPlan.initialUnlockedRelicIds !== undefined
             ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
             : {}),
-        });
+        };
+        if (bootIntoBaseCamp) {
+          this.replayRecorder = null;
+          this.replayUnavailableReason = 'awaiting_embark';
+          this.runState = createRun(freshSeed, freshLoadout);
+        } else {
+          this.runState = this.startFreshRunWithReplay(freshSeed, freshLoadout);
+        }
       }
       this.activeBattleEncounterId = null;
 
@@ -10849,7 +11054,7 @@ export class ExploreScene extends Phaser.Scene {
     this.preRunUnboundStarterIds = loadout.starterParty
       .map((spec) => spec.speciesId)
       .filter((id) => (codexBeforeRun?.entries[id]?.pactedCount ?? 0) === 0);
-    const freshRun = createRun(nextSeed, loadout);
+    const freshRun = this.startFreshRunWithReplay(nextSeed, loadout);
 
     this.cancelPendingRunSave();
     this.autosaveController?.reset();
@@ -12195,6 +12400,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
+    this.recordReplayTransitionAfterStep(prevState, input, nextState);
     if (
       nextState.phase !== 'battle' ||
       nextState.floor !== prevState.floor ||
@@ -20877,6 +21083,8 @@ export class ExploreScene extends Phaser.Scene {
     this.baseCampOpen = false;
     this.baseCampSaveSlotNotice = null;
     this.invalidateBaseCampSaveSlotsCache();
+    this.replayRecorder = null;
+    this.replayUnavailableReason = 'disposed';
 
     this.pactReplaceModal?.destroy();
     this.pactReplaceModal = null;
