@@ -1210,4 +1210,210 @@ describe('[Tiles Static Cache] incremental patch throw cleanup & pooled backing 
     disposeTileCaches();
     expect(activeDom.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
   });
+
+  it('[B1] clears cachedViewportVignette and zeroes vignette canvas on throw without leaving a blank cached vignette', () => {
+    activeDom = installSpyDom(false);
+    const stage = createSpyCtx(false);
+    const f1View = buildExplorationCorridorView(1, 10, 14);
+    const f2View = buildExplorationCorridorView(2, 10, 14);
+
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0);
+    const vig1 = activeDom.findVignetteCanvas()!;
+    expect(vig1).toBeDefined();
+    expect(vig1.width).toBe(VIEWPORT.width);
+    expect(vig1.height).toBe(VIEWPORT.height);
+
+    const origRadial = vig1.ctxHandle.ctx.createRadialGradient;
+    vig1.ctxHandle.ctx.createRadialGradient = (() => {
+      throw new Error('injected vignette gradient failure');
+    }) as CanvasRenderingContext2D['createRadialGradient'];
+    try {
+      expect(() =>
+        drawDungeonViewport(stage.ctx, f2View, VIEWPORT.width, VIEWPORT.height, 0.1),
+      ).toThrow('injected vignette gradient failure');
+    } finally {
+      vig1.ctxHandle.ctx.createRadialGradient = origRadial;
+    }
+
+    expect(vig1.width).toBe(0);
+    expect(vig1.height).toBe(0);
+
+    const canvasesBeforeRecovery = activeDom.createdCanvases.length;
+    stage.reset();
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0.2);
+    const vigRecovered = activeDom.createdCanvases
+      .slice(canvasesBeforeRecovery)
+      .find((c) => c.maxWidth === VIEWPORT.width && c.maxHeight === VIEWPORT.height);
+    expect(vigRecovered).toBeDefined();
+    expect(vigRecovered).not.toBe(vig1);
+    expect(vigRecovered!.width).toBe(VIEWPORT.width);
+    expect(vigRecovered!.height).toBe(VIEWPORT.height);
+    expect(vigRecovered!.ctxHandle.counts.radialGrad).toBeGreaterThan(0);
+
+    releaseTileFloorCache({ preserveCanvasBacking: true });
+    vigRecovered!.ctxHandle.ctx.createRadialGradient = (() => {
+      throw new Error('injected pooled vignette failure');
+    }) as CanvasRenderingContext2D['createRadialGradient'];
+    expect(() =>
+      drawDungeonViewport(stage.ctx, f2View, VIEWPORT.width, VIEWPORT.height, 0.3),
+    ).toThrow('injected pooled vignette failure');
+    expect(vigRecovered!.width).toBe(0);
+    expect(vigRecovered!.height).toBe(0);
+
+    disposeTileCaches();
+  });
+
+  it('[B2] rounds backing canvas dimensions with Math.ceil so non-integer viewport sizes never trigger per-step canvas reallocation under DOM uint32 truncation', () => {
+    activeDom = installSpyDom(false);
+    const doc = globalThis.document as unknown as {
+      createElement: (tag: string) => FakeCanvas;
+    };
+    const origCreate = doc.createElement;
+    const resizeCounts = new WeakMap<FakeCanvas, number>();
+    doc.createElement = (tag: string) => {
+      const c = origCreate(tag);
+      if (tag === 'canvas') {
+        let w = 0;
+        let h = 0;
+        resizeCounts.set(c, 0);
+        Object.defineProperty(c, 'width', {
+          configurable: true,
+          get: () => w,
+          set: (v: number) => {
+            w = v >>> 0;
+            if (w > c.maxWidth) c.maxWidth = w;
+            resizeCounts.set(c, (resizeCounts.get(c) ?? 0) + 1);
+          },
+        });
+        Object.defineProperty(c, 'height', {
+          configurable: true,
+          get: () => h,
+          set: (v: number) => {
+            h = v >>> 0;
+            if (h > c.maxHeight) c.maxHeight = h;
+          },
+        });
+      }
+      return c;
+    };
+
+    const stage = createSpyCtx(false);
+    const vpW = 800.5;
+    const vpH = 600.5;
+    const v0 = buildExplorationCorridorView(1, 10, 14);
+    const v1 = buildExplorationCorridorView(1, 11, 14);
+
+    drawDungeonViewport(stage.ctx, v0, vpW, vpH, 0);
+    const staticCanvas = activeDom.createdCanvases.find((c) => c.maxWidth > 801 && c.maxHeight > 601)!;
+    expect(staticCanvas).toBeDefined();
+    expect(Number.isInteger(staticCanvas.width)).toBe(true);
+    expect(staticCanvas.width).toBeGreaterThanOrEqual(Math.ceil(vpW));
+    expect(staticCanvas.height).toBeGreaterThanOrEqual(Math.ceil(vpH));
+
+    const resizesAfterInit = resizeCounts.get(staticCanvas) ?? 0;
+    const fillRectsAfterInit = staticCanvas.ctxHandle.counts.fillRect;
+    staticCanvas.ctxHandle.reset();
+
+    drawDungeonViewport(stage.ctx, v1, vpW, vpH, 0.1);
+    expect(resizeCounts.get(staticCanvas)).toBe(resizesAfterInit);
+    expect(staticCanvas.ctxHandle.counts.fillRect).toBeLessThan(fillRectsAfterInit);
+
+    disposeTileCaches();
+  });
+
+  it('[B3] zeroes detached staticCanvas and evicts context gradients if getContext(2d) or fallback cell scan throws before committedOffscreenCache', () => {
+    activeDom = installSpyDom(false);
+    const stage = createSpyCtx(false);
+    const f1View = buildExplorationCorridorView(1, 10, 14);
+
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0);
+    const pooled = activeDom.findStaticDungeonCanvas()!;
+    expect(pooled).toBeDefined();
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 1 });
+
+    const origGetCtx = pooled.getContext;
+    pooled.getContext = () => {
+      throw new Error('injected pooled getContext failure');
+    };
+    try {
+      expect(() =>
+        drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0.1),
+      ).toThrow('injected pooled getContext failure');
+    } finally {
+      pooled.getContext = origGetCtx;
+    }
+    expect(pooled.width).toBe(0);
+    expect(pooled.height).toBe(0);
+    pooled.ctxHandle.reset();
+    drawDungeonTile(pooled.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(pooled.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+
+    const countBeforeScanThrow = activeDom.createdCanvases.length;
+    const throwingCell = {
+      x: 10,
+      y: 14,
+      walkable: true,
+      get fog(): 'visible' {
+        throw new Error('injected cell scan getter failure');
+      },
+      marker: 'none' as const,
+      hasLantern: false,
+    };
+    const brokenView: DungeonRenderView = {
+      ...f1View,
+      cells: [throwingCell],
+    };
+    expect(() =>
+      drawDungeonViewport(stage.ctx, brokenView, VIEWPORT.width, VIEWPORT.height, 0.2),
+    ).toThrow('injected cell scan getter failure');
+    const leaked = activeDom.createdCanvases
+      .slice(countBeforeScanThrow)
+      .filter((c) => c.width > 0 || c.height > 0);
+    expect(leaked).toHaveLength(0);
+
+    disposeTileCaches();
+  });
+
+  it('[B4] completes releaseTileFloorCache/disposeTileCaches when a canvas throws on width=0 and normalizes unclamped keepVignetteFloor', () => {
+    activeDom = installSpyDom(false);
+    const stage = createSpyCtx(false);
+
+    const f5View = buildExplorationCorridorView(5, 10, 14);
+    drawDungeonViewport(stage.ctx, f5View, VIEWPORT.width, VIEWPORT.height, 0);
+    const vig5 = activeDom.findVignetteCanvas()!;
+    const static5 = activeDom.findStaticDungeonCanvas()!;
+    const countBefore = activeDom.createdCanvases.length;
+
+    releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 6 });
+    vig5.ctxHandle.reset();
+    static5.ctxHandle.reset();
+    drawDungeonViewport(stage.ctx, f5View, VIEWPORT.width, VIEWPORT.height, 0.1);
+    expect(activeDom.createdCanvases.length).toBe(countBefore);
+    expect(vig5.ctxHandle.counts.radialGrad).toBe(0);
+    expect(static5.ctxHandle.counts.linearGrad).toBe(0);
+
+    let vigHeight = vig5.height;
+    Object.defineProperty(vig5, 'width', {
+      configurable: true,
+      get: () => VIEWPORT.width,
+      set: (v: number) => {
+        if (v === 0) throw new Error('simulated vignette width=0 throw');
+      },
+    });
+    Object.defineProperty(vig5, 'height', {
+      configurable: true,
+      get: () => vigHeight,
+      set: (v: number) => {
+        vigHeight = v;
+      },
+    });
+
+    expect(() => disposeTileCaches()).not.toThrow();
+    expect(vigHeight).toBe(0);
+    expect(static5.width).toBe(0);
+    expect(static5.height).toBe(0);
+    static5.ctxHandle.reset();
+    drawDungeonTile(static5.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(static5.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+  });
 });

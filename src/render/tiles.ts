@@ -3064,6 +3064,22 @@ function fillViewportVignetteGradient(
   ctx.fillRect(0, 0, width, height);
 }
 
+function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (canvas === null || canvas === undefined) {
+    return;
+  }
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing width.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing height.
+  }
+}
+
 function drawViewportVignette(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -3081,27 +3097,32 @@ function drawViewportVignette(
       cachedViewportVignette.height !== height ||
       cachedViewportVignette.floor !== floor
     ) {
+      const vigW = Math.ceil(width);
+      const vigH = Math.ceil(height);
       const reusedPrev = cachedViewportVignette?.canvas ?? reusableVignetteCanvas;
+      cachedViewportVignette = null;
       reusableVignetteCanvas = null;
       const canvas = reusedPrev ?? document.createElement('canvas');
-      if (canvas.width !== width) {
-        canvas.width = width;
-      }
-      if (canvas.height !== height) {
-        canvas.height = height;
-      }
-      const vCtx =
-        typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
-      if (vCtx) {
-        vCtx.clearRect(0, 0, width, height);
-        fillViewportVignetteGradient(vCtx, width, height, floor);
-        cachedViewportVignette = { width, height, floor, canvas };
-      } else {
-        canvas.width = 0;
-        canvas.height = 0;
-        if (reusedPrev !== null && cachedViewportVignette?.canvas === reusedPrev) {
-          cachedViewportVignette = null;
+      let vCtx: CanvasRenderingContext2D | null = null;
+      try {
+        if (canvas.width !== vigW) {
+          canvas.width = vigW;
         }
+        if (canvas.height !== vigH) {
+          canvas.height = vigH;
+        }
+        vCtx =
+          typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
+        if (vCtx !== null) {
+          vCtx.clearRect(0, 0, vigW, vigH);
+          fillViewportVignetteGradient(vCtx, width, height, floor);
+          cachedViewportVignette = { width, height, floor, canvas };
+        } else {
+          safeZeroCanvas(canvas);
+        }
+      } catch (err) {
+        safeZeroCanvas(canvas);
+        throw err;
       }
     }
     if (
@@ -3504,23 +3525,27 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   const preserveBacking = options?.preserveCanvasBacking === true;
 
   if (preserveBacking) {
-    const keepFloor = options?.keepVignetteFloor;
+    const keepFloor =
+      typeof options?.keepVignetteFloor === 'number' && Number.isFinite(options.keepVignetteFloor)
+        ? resolveFloorNumber(options.keepVignetteFloor)
+        : undefined;
     if (cachedViewportVignette !== null) {
       if (keepFloor !== undefined && cachedViewportVignette.floor === keepFloor) {
         if (
           reusableVignetteCanvas !== null &&
           reusableVignetteCanvas !== cachedViewportVignette.canvas
         ) {
-          reusableVignetteCanvas.width = 0;
-          reusableVignetteCanvas.height = 0;
+          const oldReusableVig = reusableVignetteCanvas;
           reusableVignetteCanvas = null;
+          safeZeroCanvas(oldReusableVig);
         }
       } else {
         const vigCanvas = cachedViewportVignette.canvas;
         cachedViewportVignette = null;
         if (reusableVignetteCanvas !== null && reusableVignetteCanvas !== vigCanvas) {
-          reusableVignetteCanvas.width = 0;
-          reusableVignetteCanvas.height = 0;
+          const oldReusableVig = reusableVignetteCanvas;
+          reusableVignetteCanvas = null;
+          safeZeroCanvas(oldReusableVig);
         }
         reusableVignetteCanvas = vigCanvas.width > 0 && vigCanvas.height > 0 ? vigCanvas : null;
       }
@@ -3556,9 +3581,10 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
       cachedStaticDungeon = null;
 
       if (reusableStaticBacking !== null && reusableStaticBacking.canvas !== prevCanvas) {
-        releaseTileContextCaches(reusableStaticBacking.canvasCtx);
-        reusableStaticBacking.canvas.width = 0;
-        reusableStaticBacking.canvas.height = 0;
+        const oldBacking = reusableStaticBacking;
+        reusableStaticBacking = null;
+        releaseTileContextCaches(oldBacking.canvasCtx);
+        safeZeroCanvas(oldBacking.canvas);
       }
       if (prevCanvas.width > 0 && prevCanvas.height > 0) {
         reusableStaticBacking = {
@@ -3579,38 +3605,38 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
     }
   } else {
     if (cachedViewportVignette !== null) {
-      cachedViewportVignette.canvas.width = 0;
-      cachedViewportVignette.canvas.height = 0;
+      const oldVig = cachedViewportVignette.canvas;
       cachedViewportVignette = null;
+      safeZeroCanvas(oldVig);
     }
     if (reusableVignetteCanvas !== null) {
-      reusableVignetteCanvas.width = 0;
-      reusableVignetteCanvas.height = 0;
+      const oldReusableVig = reusableVignetteCanvas;
       reusableVignetteCanvas = null;
+      safeZeroCanvas(oldReusableVig);
     }
     if (cachedStaticDungeon !== null) {
-      releaseTileContextCaches(cachedStaticDungeon.canvasCtx);
-      cachedStaticDungeon.canvas.width = 0;
-      cachedStaticDungeon.canvas.height = 0;
-      cachedStaticDungeon.gridCells.length = 0;
-      if (cachedStaticDungeon.cellLookup !== null) {
-        cachedStaticDungeon.cellLookup.packed.clear();
-        cachedStaticDungeon.cellLookup = null;
-      }
-      cachedStaticDungeon.dirtyDrawCells.length = 0;
-      cachedStaticDungeon.visibleWalkableCells.length = 0;
-      cachedStaticDungeon.exploredWalkableCells.length = 0;
-      cachedStaticDungeon.visibleWallCells.length = 0;
-      cachedStaticDungeon.activeLanternCells.length = 0;
-      cachedStaticDungeon.animatedSealCells.length = 0;
-      cachedStaticDungeon.animatedLanternSconceCells.length = 0;
+      const prev = cachedStaticDungeon;
       cachedStaticDungeon = null;
+      releaseTileContextCaches(prev.canvasCtx);
+      prev.gridCells.length = 0;
+      if (prev.cellLookup !== null) {
+        prev.cellLookup.packed.clear();
+        prev.cellLookup = null;
+      }
+      prev.dirtyDrawCells.length = 0;
+      prev.visibleWalkableCells.length = 0;
+      prev.exploredWalkableCells.length = 0;
+      prev.visibleWallCells.length = 0;
+      prev.activeLanternCells.length = 0;
+      prev.animatedSealCells.length = 0;
+      prev.animatedLanternSconceCells.length = 0;
+      safeZeroCanvas(prev.canvas);
     }
     if (reusableStaticBacking !== null) {
-      releaseTileContextCaches(reusableStaticBacking.canvasCtx);
-      reusableStaticBacking.canvas.width = 0;
-      reusableStaticBacking.canvas.height = 0;
+      const oldBacking = reusableStaticBacking;
       reusableStaticBacking = null;
+      releaseTileContextCaches(oldBacking.canvasCtx);
+      safeZeroCanvas(oldBacking.canvas);
     }
   }
 
@@ -3640,9 +3666,9 @@ export function disposeTileCaches(): void {
   CORRIDOR_DEPTH_KEY_CACHES[4].clear();
   CORRIDOR_DEPTH_KEY_CACHES[5].clear();
   if (cachedLanternGlowSprite !== null) {
-    cachedLanternGlowSprite.width = 0;
-    cachedLanternGlowSprite.height = 0;
+    const oldGlow = cachedLanternGlowSprite;
     cachedLanternGlowSprite = null;
+    safeZeroCanvas(oldGlow);
   }
 }
 
@@ -7062,8 +7088,8 @@ export function drawDungeonViewport(
     gridHeight > 0 &&
     totalGridCells <= MAX_CACHED_GRID_CELLS;
   const candidatePad = tileSize * 2;
-  const candidateW = width + candidatePad * 2;
-  const candidateH = height + candidatePad * 2;
+  const candidateW = Math.ceil(width) + candidatePad * 2;
+  const candidateH = Math.ceil(height) + candidatePad * 2;
 
   const sameDungeonRef =
     useCache &&
@@ -7163,16 +7189,27 @@ export function drawDungeonViewport(
         }
       }
       staticCanvas = prevCache?.canvas ?? pooledBacking?.canvas ?? document.createElement('canvas');
-      if (staticCanvas.width !== candidateW || staticCanvas.height !== candidateH) {
-        if (prevCache !== null && staticCanvas === prevCache.canvas) {
-          cachedStaticDungeon = null;
+      try {
+        if (staticCanvas.width !== candidateW || staticCanvas.height !== candidateH) {
+          if (prevCache !== null && staticCanvas === prevCache.canvas) {
+            cachedStaticDungeon = null;
+          }
+          staticCanvas.width = candidateW;
+          staticCanvas.height = candidateH;
+          canvasResized = true;
         }
-        staticCanvas.width = candidateW;
-        staticCanvas.height = candidateH;
-        canvasResized = true;
+        staticCtx =
+          typeof staticCanvas.getContext === 'function' ? (staticCanvas.getContext('2d') ?? null) : null;
+      } catch (err) {
+        if (prevCache !== null && staticCanvas === prevCache.canvas) {
+          releaseTileContextCaches(prevCache.canvasCtx);
+          cachedStaticDungeon = null;
+        } else if (pooledBacking !== null && staticCanvas === pooledBacking.canvas) {
+          releaseTileContextCaches(pooledBacking.canvasCtx);
+        }
+        safeZeroCanvas(staticCanvas);
+        throw err;
       }
-      staticCtx =
-        typeof staticCanvas.getContext === 'function' ? (staticCanvas.getContext('2d') ?? null) : null;
       if (staticCtx !== null) {
         pad = candidatePad;
         bufW = candidateW;
@@ -7184,8 +7221,7 @@ export function drawDungeonViewport(
         } else if (pooledBacking !== null && staticCanvas === pooledBacking.canvas) {
           releaseTileContextCaches(pooledBacking.canvasCtx);
         }
-        staticCanvas.width = 0;
-        staticCanvas.height = 0;
+        safeZeroCanvas(staticCanvas);
         staticCanvas = null;
       }
     }
@@ -7313,8 +7349,7 @@ export function drawDungeonViewport(
           );
         } catch (err) {
           releaseTileContextCaches(staticCtx);
-          staticCanvas.width = 0;
-          staticCanvas.height = 0;
+          safeZeroCanvas(staticCanvas);
           throw err;
         }
         if (patchSucceeded) {
@@ -7343,22 +7378,24 @@ export function drawDungeonViewport(
       activeGridCells = patchedCache.hasValidGrid ? patchedCache.gridCells : null;
       showPlayerLight = patchedCache.showPlayerLight;
     } else {
-      if (hasOffscreen && prevCache !== null) {
-        cachedStaticDungeon = null;
-      }
-      const canReuseBuffers =
-        hasOffscreen &&
-        prevCache !== null &&
-        isGridEligible &&
-        prevCache.gridWidth === gridWidth &&
-        prevCache.gridHeight === gridHeight &&
-        prevCache.prevCellStates.length === totalGridCells;
+      let committedOffscreenCache = false;
+      try {
+        if (hasOffscreen && prevCache !== null) {
+          cachedStaticDungeon = null;
+        }
+        const canReuseBuffers =
+          hasOffscreen &&
+          prevCache !== null &&
+          isGridEligible &&
+          prevCache.gridWidth === gridWidth &&
+          prevCache.gridHeight === gridHeight &&
+          prevCache.prevCellStates.length === totalGridCells;
 
-      const prevCellStates = isGridEligible
-        ? canReuseBuffers
-          ? prevCache.prevCellStates
-          : new Uint16Array(totalGridCells)
-        : EMPTY_UINT16;
+        const prevCellStates = isGridEligible
+          ? canReuseBuffers
+            ? prevCache.prevCellStates
+            : new Uint16Array(totalGridCells)
+          : EMPTY_UINT16;
       const nextCellStates =
         hasOffscreen && isGridEligible
           ? canReuseBuffers
@@ -7510,80 +7547,71 @@ export function drawDungeonViewport(
       showPlayerLight = hasValidPlayer && playerCell?.fog !== 'hidden';
 
       const targetCtx = staticCtx ?? ctx;
-      let committedOffscreenCache = false;
+      targetCtx.save();
       try {
-        targetCtx.save();
-        try {
-          if (typeof targetCtx.setLineDash === 'function') {
-            targetCtx.setLineDash(EMPTY_LINE_DASH);
-          }
-          targetCtx.fillStyle = theme.palette.abyssBg;
-          targetCtx.fillRect(0, 0, bufW, bufH);
-
-          renderStaticTilesToContext(
-            targetCtx,
-            onScreenCells,
-            validGrid ? gridCells : null,
-            gridWidth,
-            gridHeight,
-            validGrid ? null : cellLookup,
-            drawOriginX,
-            drawOriginY,
-            tileSize,
-            resolvedFloor,
-          );
-        } finally {
-          targetCtx.restore();
+        if (typeof targetCtx.setLineDash === 'function') {
+          targetCtx.setLineDash(EMPTY_LINE_DASH);
         }
+        targetCtx.fillStyle = theme.palette.abyssBg;
+        targetCtx.fillRect(0, 0, bufW, bufH);
 
-        if (hasOffscreen && staticCanvas !== null) {
-          const sig = sigInfo ?? computeDungeonStaticSignature(dungeon, hasValidPlayer);
-          cachedStaticDungeon = {
-            dungeon,
-            floor: resolvedFloor,
-            sigH1: sig.h1,
-            sigH2: sig.h2,
-            sigWidth: sig.width,
-            sigHeight: sig.height,
-            sigCellCount: sig.cellCount,
-            width,
-            height,
-            pad,
-            tileSize,
-            originX: cacheOriginX,
-            originY: cacheOriginY,
-            lastViewportOriginX: originX,
-            lastViewportOriginY: originY,
-            scrollStreakPxX: 0,
-            scrollStreakPxY: 0,
-            gridWidth,
-            gridHeight,
-            hasValidGrid: validGrid,
-            prevCellStates,
-            nextCellStates,
-            dirtyFlags,
-            gridCells,
-            cellLookup: validGrid ? null : cellLookup,
-            dirtyDrawCells,
-            canvas: staticCanvas,
-            canvasCtx: staticCtx,
-            visibleWalkableCells: visWalk,
-            exploredWalkableCells: expWalk,
-            visibleWallCells: visWall,
-            activeLanternCells: actLantern,
-            animatedSealCells: animSeals,
-            animatedLanternSconceCells: animSconces,
-            showPlayerLight,
-          };
-          committedOffscreenCache = true;
-          ctx.drawImage(staticCanvas, originX - cacheOriginX - pad, originY - cacheOriginY - pad);
-        }
+        renderStaticTilesToContext(
+          targetCtx,
+          onScreenCells,
+          validGrid ? gridCells : null,
+          gridWidth,
+          gridHeight,
+          validGrid ? null : cellLookup,
+          drawOriginX,
+          drawOriginY,
+          tileSize,
+          resolvedFloor,
+        );
       } finally {
-        if (!committedOffscreenCache && hasOffscreen && staticCanvas !== null) {
-          releaseTileContextCaches(staticCtx);
-          staticCanvas.width = 0;
-          staticCanvas.height = 0;
-        }
+        targetCtx.restore();
+      }
+
+      if (hasOffscreen && staticCanvas !== null) {
+        const sig = sigInfo ?? computeDungeonStaticSignature(dungeon, hasValidPlayer);
+        cachedStaticDungeon = {
+          dungeon,
+          floor: resolvedFloor,
+          sigH1: sig.h1,
+          sigH2: sig.h2,
+          sigWidth: sig.width,
+          sigHeight: sig.height,
+          sigCellCount: sig.cellCount,
+          width,
+          height,
+          pad,
+          tileSize,
+          originX: cacheOriginX,
+          originY: cacheOriginY,
+          lastViewportOriginX: originX,
+          lastViewportOriginY: originY,
+          scrollStreakPxX: 0,
+          scrollStreakPxY: 0,
+          gridWidth,
+          gridHeight,
+          hasValidGrid: validGrid,
+          prevCellStates,
+          nextCellStates,
+          dirtyFlags,
+          gridCells,
+          cellLookup: validGrid ? null : cellLookup,
+          dirtyDrawCells,
+          canvas: staticCanvas,
+          canvasCtx: staticCtx,
+          visibleWalkableCells: visWalk,
+          exploredWalkableCells: expWalk,
+          visibleWallCells: visWall,
+          activeLanternCells: actLantern,
+          animatedSealCells: animSeals,
+          animatedLanternSconceCells: animSconces,
+          showPlayerLight,
+        };
+        committedOffscreenCache = true;
+        ctx.drawImage(staticCanvas, originX - cacheOriginX - pad, originY - cacheOriginY - pad);
       }
 
       visibleWalkableCells = visWalk;
@@ -7594,6 +7622,12 @@ export function drawDungeonViewport(
       animatedLanternSconceCells = animSconces;
       activeGridCells = validGrid ? gridCells : null;
       activeCellLookup = validGrid ? null : cellLookup;
+      } finally {
+        if (!committedOffscreenCache && hasOffscreen && staticCanvas !== null) {
+          releaseTileContextCaches(staticCtx);
+          safeZeroCanvas(staticCanvas);
+        }
+      }
     }
   }
 
