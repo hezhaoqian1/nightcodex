@@ -2538,6 +2538,7 @@ export function mountHud(
   let lastMeasuredRelicClientH = 0;
   let lastMeasuredRelicScrollH = 0;
   let lastMeasuredSynergyOverflowOrigin: number | null = null;
+  let lastAuthoritativeRelicHiddenCount = 0;
   let currentActiveDownsides: readonly RelicView[] = [];
   let lastRelicDownsideKey = 'hidden';
   let hoveredDownsideLedger = false;
@@ -4793,6 +4794,7 @@ export function mountHud(
     if (currentRelics.length === 0 || relicList.hidden) {
       lastMeasuredRelicClientH = 0;
       lastMeasuredRelicScrollH = 0;
+      lastAuthoritativeRelicHiddenCount = 0;
       return { overflow: false, hiddenCount: 0, unmeasured: false };
     }
     if (isSynergyStripAncestorHidden()) {
@@ -4923,6 +4925,9 @@ export function mountHud(
     if (!needsSynergyOverflowSync) {
       cancelPendingSynergyOverflowRaf();
     }
+    if (measured.overflow && !measured.unmeasured) {
+      lastAuthoritativeRelicHiddenCount = measured.hiddenCount;
+    }
     commitRelicListOverflowDom(measured);
   }
 
@@ -4981,6 +4986,7 @@ export function mountHud(
       lastRelicPanelHasSynergies = hasSynergies;
       lastMeasuredRelicClientH = 0;
       lastMeasuredRelicScrollH = 0;
+      lastAuthoritativeRelicHiddenCount = 0;
       setElementClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
       if (currentRelics.length > 0 && !relicList.hidden && (hasSynergies || lastRelicListOverflow)) {
         scheduleRelicListOverflowSync();
@@ -5086,6 +5092,7 @@ export function mountHud(
     relicCanvases.length = 0;
     relicButtonById.clear();
     relicList.replaceChildren();
+    lastAuthoritativeRelicHiddenCount = 0;
     if (!preserveMeasuredDims) {
       lastMeasuredRelicClientH = 0;
       lastMeasuredRelicScrollH = 0;
@@ -5435,9 +5442,9 @@ export function mountHud(
     if (destroyed || currentRelics.length === 0 || relicList.hidden) {
       return;
     }
-    // R69-B7Q R2 [8c068d0e P1-3]: Only mutate DOM synchronously when overflow boolean flips across
-    // the scroll-bottom boundary (0 sync DOM writes mid-scroll -> zero +N estimate flicker & zero
-    // Write-then-Read reflow); coalesce authoritative child-rect count into a single rAF.
+    // R69-B7U [R105 P2-2]: Preserve synchronous boundary flip on scroll while eliminating
+    // ratio-estimated +1->+N text flicker by reusing lastAuthoritativeRelicHiddenCount until
+    // the coalesced rAF commits exact child-rect counts (0 mid-scroll DOM writes/reflows).
     if (lastMeasuredRelicClientH > 0 && lastMeasuredRelicScrollH > 0) {
       const rawScrollT = relicList.scrollTop;
       const scrollT =
@@ -5448,16 +5455,15 @@ export function mountHud(
         if (!hasBottomOverflow) {
           commitRelicListOverflowDom({ overflow: false, hiddenCount: 0, unmeasured: false });
         } else {
-          const hiddenFrac = Math.max(
-            0,
-            (lastMeasuredRelicScrollH - lastMeasuredRelicClientH - scrollT) /
-              lastMeasuredRelicScrollH,
+          const restoredCount = Math.min(
+            Math.max(0, currentRelics.length - 1),
+            Math.max(0, lastAuthoritativeRelicHiddenCount),
           );
-          const estHidden = Math.max(
-            1,
-            Math.min(currentRelics.length - 1, Math.round(currentRelics.length * hiddenFrac)),
-          );
-          commitRelicListOverflowDom({ overflow: true, hiddenCount: estHidden, unmeasured: false });
+          commitRelicListOverflowDom({
+            overflow: true,
+            hiddenCount: restoredCount,
+            unmeasured: false,
+          });
         }
       }
     }
@@ -7071,6 +7077,7 @@ export function mountHud(
       if (relicNeedsOverflowCheck) {
         lastMeasuredRelicClientH = 0;
         lastMeasuredRelicScrollH = 0;
+        lastAuthoritativeRelicHiddenCount = 0;
       }
       cancelPendingSynergyOverflowRaf();
     }
@@ -7894,6 +7901,7 @@ export function mountHud(
     lastMeasuredRelicClientH = 0;
     lastMeasuredRelicScrollH = 0;
     lastMeasuredSynergyOverflowOrigin = null;
+    lastAuthoritativeRelicHiddenCount = 0;
     lastRelicListWasUnmeasured = false;
     setElementClass(relicList, 'nc-relic-list--overflow', false);
     relicOverflowCue.hidden = true;
