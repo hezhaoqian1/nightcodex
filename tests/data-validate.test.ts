@@ -5516,8 +5516,9 @@ describe('CodexDataset static validation', () => {
     expect(relicById.get('relic_notched_awl')!.benefitText, '[R64 F1] relic_notched_awl must not imply vulnerable stacks cap at 4 (至多叠至 4 层)').not.toContain('至多叠至 4 层');
     for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'vulnerable')) {
       expect(r.benefitText, `[R64 F1] vulnerable relic ${r.id} must distinguish 4-stack +48% cap vs 99-stack storage`).toMatch(/(?<!\d)4\s*层.*99\s*层|99\s*层.*(?<!\d)4\s*层/);
-      expect(r.benefitText, `[R64-R2] vulnerable relic ${r.id} must not repeat redundant double 4-stack cap prose`).not.toMatch(/4\s*层封顶易伤增幅.*易伤增伤\s*4\s*层封顶/);
+      expect(r.benefitText, `[R64-R2][R64-R3] vulnerable relic ${r.id} must not repeat redundant double 4-stack cap prose`).not.toMatch(/4\s*层.*4\s*层/);
       expect(cellsOf(r.id)[5] ?? '', `[R64 F1] CODEX ${r.id} must distinguish 4-stack +48% cap vs 99-stack storage`).toMatch(/(?<!\d)4\s*层.*99\s*层|99\s*层.*(?<!\d)4\s*层/);
+      expect(cellsOf(r.id)[5] ?? '', `[R64-R3] CODEX ${r.id} must not repeat redundant double 4-stack cap prose`).not.toMatch(/4\s*层.*4\s*层/);
     }
     const vulnRuleLine = codexLines.find((l) => l.startsWith('| `vulnerable` |')) ?? '';
     expect(vulnRuleLine, '[R64 F1] CODEX §3.5 vulnerable rule must note 99-stack storage beyond 4-stack +48% amp cap').toMatch(/`?99`?\s*层/);
@@ -5548,6 +5549,8 @@ describe('CodexDataset static validation', () => {
     expect(relicById.get('relic_mist_lantern')!.synergyTags, '[R64 F4] relic_mist_lantern must retain canonical echo tag').toContain('echo');
 
     // 5. [R64 F5] Affix bond shared ±50% cap with relics & guard bench-wide +6 shield scope + engine proofs + CODEX rare speed floor 8..20
+    const affixOnlyBondProfile = computeRelicCombatProfile([], probeRun.party, CONTENT_PACK);
+    expect(affixOnlyBondProfile.pactBonusBp, '[R64 F5][R64-R3] active affix_gentle_aura alone contributes +500bp pactBonusBp').toBe(500);
     const threeBondRelics = CODEX_DATASET.relics
       .filter((r) => r.benefit.type === 'bond_rate_bonus' && r.benefit.value > 0)
       .slice(0, 3)
