@@ -11977,6 +11977,10 @@
     width: min(380px, calc(100vw - 822px));
     max-width: min(380px, calc(100vw - 822px));
   }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 164px;
+  }
 }
 
 /* R49 P1-3: at 1024x640 (961-1120px), dock .nc-skill-popover in the open 324px right bay beside 668px .nc-binding-bar, 100% clear of allyFront (X=275..585, Y=230..365) */
@@ -12040,6 +12044,10 @@
   }
 
   .nc-battle-log-drawer {
+    max-height: 118px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
     max-height: 118px;
   }
 

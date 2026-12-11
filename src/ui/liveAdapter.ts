@@ -945,12 +945,21 @@ function projectUnitSkills(
             bossState,
           )
         : undefined;
-    const impactPreview =
-      skillSim !== undefined ? formatSkillImpactPreview(skillSim, index) : undefined;
     const bossInterrupt =
       castable && skillSim !== undefined && isRecord(bossState) && isRecord(bossState.charge)
         ? evaluateSkillBossChargeInterrupt(skillSim, bossState)
         : null;
+    const bossInterruptBacklash =
+      bossInterrupt !== null &&
+      skillSim !== undefined &&
+      isRecord(bossState) &&
+      isRecord(bossState.charge)
+        ? resolveBossInterruptBacklashPreview(skillSim, bossState)
+        : undefined;
+    const impactPreview =
+      skillSim !== undefined
+        ? formatSkillImpactPreview(skillSim, index, bossInterruptBacklash)
+        : undefined;
 
     slots.push({
       id: skillId,
@@ -2584,9 +2593,36 @@ function evaluateSkillBossChargeInterrupt(
   return null;
 }
 
+interface BossInterruptBacklashPreview {
+  readonly bossUid: string;
+  readonly backlashDamage: number;
+}
+
+function resolveBossInterruptBacklashPreview(
+  sim: SimulatedSkillImpact,
+  bossState: BossBattleState,
+): BossInterruptBacklashPreview | undefined {
+  const charge = bossState.charge;
+  if (!isRecord(charge)) {
+    return undefined;
+  }
+  const bossSim = sim.allEnemySims.find((t) => t.unit.uid === bossState.bossUid);
+  if (bossSim === undefined) {
+    return undefined;
+  }
+  const safeMaxHp = safeNonNegInt(bossSim.unit.maxHp, 0);
+  const safeBacklashBp = Math.min(10000, safeNonNegInt(charge.backlashDamageBp, 0));
+  if (safeBacklashBp <= 0 || safeMaxHp <= 0) {
+    return undefined;
+  }
+  const rawBacklash = Math.max(1, Math.floor((safeMaxHp * safeBacklashBp) / 10000));
+  return { bossUid: bossState.bossUid, backlashDamage: rawBacklash };
+}
+
 function formatSkillImpactPreview(
   sim: SimulatedSkillImpact,
   index: ContentIndex,
+  bossInterruptBacklash?: BossInterruptBacklashPreview,
 ): SkillImpactPreviewView {
   const {
     skillTarget,
@@ -2656,9 +2692,22 @@ function formatSkillImpactPreview(
     }
   }
 
-  const anyHitsPhaseFloor = allEnemySims.some(
-    (t) => t.hpFloor > 0 && safeNonNegInt(t.unit.hp, 0) > t.hpFloor && t.simHp <= t.hpFloor,
-  );
+  const hitsPhaseFloor = (t: TargetPreviewSim): boolean => {
+    if (t.hpFloor <= 0) {
+      return false;
+    }
+    const startHp = safeNonNegInt(t.unit.hp, 0);
+    if (startHp <= t.hpFloor) {
+      return false;
+    }
+    const afterBacklashHp =
+      bossInterruptBacklash !== undefined && t.unit.uid === bossInterruptBacklash.bossUid
+        ? Math.max(t.hpFloor, t.simHp - bossInterruptBacklash.backlashDamage)
+        : t.simHp;
+    return afterBacklashHp <= t.hpFloor;
+  };
+
+  const anyHitsPhaseFloor = allEnemySims.some(hitsPhaseFloor);
 
   const parts: string[] = [];
   if (anyDamage) {
@@ -2679,8 +2728,10 @@ function formatSkillImpactPreview(
           dmgNotes.push(`削盾 ${t0.initialShield}→${t0.simShield}`);
         }
       }
-      if (anyHitsPhaseFloor) {
+      if (hitsPhaseFloor(t0)) {
         dmgNotes.push('触转阶线');
+      } else if (anyHitsPhaseFloor) {
+        dmgNotes.push('首领触转阶线');
       }
       const dmgNote = dmgNotes.length > 0 ? `（${dmgNotes.join(' · ')}）` : '';
       parts.push(`约 ${t0.totalRawDamage} 伤${dmgNote}`);
@@ -2705,7 +2756,7 @@ function formatSkillImpactPreview(
       const stLabel = resolveStatusDisplay(detonateMissingStatusId).shortLabel;
       parts.push(`零伤（无${stLabel}可爆）`);
     } else {
-      parts.push('零伤');
+      parts.push(anyHitsPhaseFloor ? '零伤（首领触转阶线）' : '零伤');
     }
   }
 
@@ -10559,6 +10610,52 @@ export function projectSimBattleEvents(
   return out;
 }
 
+function projectSimBattleAndCombatLogEvents(
+  events: readonly SimEvent[],
+  tick: number,
+  partyMembers: readonly CreatureInstance[],
+  battleTurn: number | undefined,
+  index: ContentIndex,
+): {
+  readonly recentEvents: readonly BattleEventView[];
+  readonly combatLogEvents?: readonly BattleEventView[];
+} {
+  if (!Array.isArray(events)) {
+    return { recentEvents: [] };
+  }
+  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
+  const turnField: { readonly turn?: number } =
+    eventTurn !== undefined ? { turn: eventTurn } : {};
+  const recentEvents: BattleEventView[] = [];
+  let combatLogEvents: BattleEventView[] | undefined;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
+    const id = `sim_${tick}_${i}`;
+    const standardEv = projectSingleSimBattleEvent(ev, id, safeParty, turnField);
+    if (standardEv !== null) {
+      recentEvents.push(standardEv);
+      if (combatLogEvents !== undefined) {
+        combatLogEvents.push(standardEv);
+      }
+      continue;
+    }
+    if (BOSS_MILESTONE_EVENT_TYPES.has(ev.type)) {
+      const bossMilestoneEv = projectSingleBossMilestoneLogEvent(ev, id, turnField, index);
+      if (bossMilestoneEv !== null) {
+        if (combatLogEvents === undefined) {
+          combatLogEvents = recentEvents.slice();
+        }
+        combatLogEvents.push(bossMilestoneEv);
+      }
+    }
+  }
+  return combatLogEvents !== undefined
+    ? { recentEvents, combatLogEvents }
+    : { recentEvents };
+}
+
 export function projectSimCombatLogEvents(
   events: readonly SimEvent[],
   tick: number,
@@ -13820,24 +13917,13 @@ function projectBattle(
   const isEliteTrial =
     typeof battle.eliteTrialId === 'string' && battle.eliteTrialId.trim().length > 0;
 
-  const recentEvents = projectSimBattleEvents(
+  const { recentEvents, combatLogEvents } = projectSimBattleAndCombatLogEvents(
     state.lastEvents,
     state.tick,
     safePartyMembersForBattle,
     battle.turn,
+    index,
   );
-  const hasBossMilestoneEvent =
-    Array.isArray(state.lastEvents) &&
-    state.lastEvents.some((ev) => isRecord(ev) && BOSS_MILESTONE_EVENT_TYPES.has(ev.type));
-  const combatLogEvents = hasBossMilestoneEvent
-    ? projectSimCombatLogEvents(
-        state.lastEvents,
-        state.tick,
-        safePartyMembersForBattle,
-        battle.turn,
-        index,
-      )
-    : undefined;
 
   return {
     turn: battle.turn,

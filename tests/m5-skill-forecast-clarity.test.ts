@@ -792,4 +792,177 @@ describe('M5-C Slice C1-A — 3. Tactical riders cap raised to 3 with 封能/易
     expect(bothSummary).toContain('+2 易伤');
     expect(bothSummary.split(' · ').length).toBe(4);
   });
+
+  it('8. [RedTeam 56ece27e P2-6 & P2-7] factors castable Boss interrupt backlash into phase-floor warning, distinguishes splashed Boss floor as 首领触转阶线, and shares single-pass BattleEventView refs between recentEvents and combatLogEvents', () => {
+    // 8a. Boss P1 at 107/200 (hpFloor = 100) charging with 1000bp (20) backlash.
+    // A castable counter-element light strike deals <7 direct damage (leaving simHp > 100),
+    // yet its interrupt backlash immediately pushes Boss to 100 -> MUST show 触转阶线!
+    const lowTapInterruptSkill: SkillDef = {
+      id: 'test_low_tap_interrupt_backlash',
+      name: '轻敲破蓄',
+      description: '测试用低直伤克制打断反噬触转阶线技能',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 2,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 2 }],
+    };
+    const pack8: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, lowTapInterruptSkill],
+    };
+    const boss = makeUnit({
+      uid: 'boss_backlash',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      hp: 107,
+      maxHp: 200,
+      def: 20,
+      shield: 0,
+    });
+    const runBacklash = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_int',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        atk: 12,
+        skillIds: [lowTapInterruptSkill.id],
+      }),
+      enemies: [boss],
+      isBoss: true,
+      bossState: {
+        bossUid: boss.uid,
+        archetypeId: 'f3_abyss',
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        charge: {
+          ultimateId: 'abyss_deluge',
+          remainingTurns: 1,
+          element: 'water',
+          targetRow: 'all',
+          estimatedPower: 40,
+          pierceShield: false,
+          interruptKinds: ['counter_element'],
+          backlashDamageBp: 1000,
+          backlashWeakness: 1,
+          backlashVulnerable: 1,
+        },
+        summonCount: 0,
+      } as unknown as NonNullable<NonNullable<RunState['battle']>['bossState']>,
+    });
+
+    const vmBacklash = projectRunStateToViewModel(runBacklash, { content: pack8 });
+    const tapSlot = vmBacklash.battle!.activeSkills![0]!;
+    expect(tapSlot.interruptsBossCharge).toBe(true);
+    expect(tapSlot.impactPreview!.effectSummary).toContain('触转阶线');
+
+    // 8b. Single-target skill targeting escort whose on_break AoE passive splashes Boss down to phase floor
+    // MUST say 首领触转阶线 rather than attributing 触转阶线 to the escort.
+    const escortBreakSkill: SkillDef = {
+      id: 'test_escort_break_hit',
+      name: '碎盾点刺',
+      description: '测试用单体破护卫盾触发溅射技能',
+      element: 'metal',
+      clan: 'seal',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 30,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 30 }],
+    };
+    const onBreakSplashPassive: SkillDef = {
+      id: 'test_on_break_aoe_splash',
+      name: '破盾震波',
+      description: '测试用破盾群攻溅射首领转阶线被动',
+      element: 'earth',
+      clan: 'seal',
+      trigger: 'on_break',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 45,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 45 }],
+    };
+    const packSplash: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, escortBreakSkill, onBreakSplashPassive],
+    };
+    const escort = makeUnit({
+      uid: 'escort_0',
+      speciesId: 'corrode_moss',
+      element: 'wood',
+      hp: 150,
+      maxHp: 150,
+      shield: 5,
+    });
+    const splashedBoss = makeUnit({
+      uid: 'boss_splashed',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      hp: 105,
+      maxHp: 200,
+      def: 8,
+      shield: 0,
+    });
+    const runSplash = makeBattleRun({
+      attacker: makeUnit({
+        uid: 'ally_splash',
+        speciesId: 'seal_stele',
+        element: 'metal',
+        atk: 26,
+        skillIds: [escortBreakSkill.id, onBreakSplashPassive.id],
+      }),
+      enemies: [escort, splashedBoss],
+      isBoss: true,
+      bossState: {
+        bossUid: splashedBoss.uid,
+        archetypeId: 'f3_abyss',
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        charge: null,
+        summonCount: 0,
+      } as unknown as NonNullable<NonNullable<RunState['battle']>['bossState']>,
+    });
+    const vmSplash = projectRunStateToViewModel(runSplash, {
+      content: packSplash,
+      selectedTargetIndex: 0,
+    });
+    const splashSummary = vmSplash.battle!.activeSkills![0]!.impactPreview!.effectSummary;
+    expect(splashSummary).toContain('首领触转阶线');
+
+    // 8c. [P2-7] Single-pass event projection shares identical BattleEventView object references
+    // between recentEvents and combatLogEvents when a Boss milestone occurs.
+    const runSharedEvents: RunState = {
+      ...runBacklash,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: 'ally_int',
+          targetUid: boss.uid,
+          skillId: lowTapInterruptSkill.id,
+          damage: 6,
+          effectiveness: 'advantage',
+          isCrit: false,
+        } as unknown as RunState['lastEvents'][number],
+        {
+          type: 'boss_charge_started',
+          bossUid: boss.uid,
+          archetypeId: 'f3_abyss',
+          ultimateId: 'abyss_deluge',
+          remainingTurns: 2,
+          shieldGained: 40,
+        } as unknown as RunState['lastEvents'][number],
+      ],
+    };
+    const vmShared = projectRunStateToViewModel(runSharedEvents, { content: pack8 });
+    expect(vmShared.battle!.recentEvents).toHaveLength(1);
+    expect(vmShared.battle!.combatLogEvents).toHaveLength(2);
+    expect(vmShared.battle!.combatLogEvents![0]).toBe(vmShared.battle!.recentEvents[0]);
+  });
 });

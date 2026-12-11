@@ -756,5 +756,30 @@ describe('M5-C Slice C1-B — Skill Popover Specific Interrupt Reason Badge', ()
       /max-width:\s*min\(\s*380px\s*,\s*calc\(\s*100vw\s*-\s*822px\s*\)\s*\)/,
     );
     expect(skill1121To1220![1]).not.toMatch(/bottom:\s*calc\(\s*100%/);
+
+    // 5. RedTeam 56ece27e [P2-5]: 1121-1220x720 right-bay skill popover raises --has-impact max-height to 164px
+    //    so C1-A + C1-B never clips .nc-skill-pop-desc, while <=680px short-wide viewports cap <= 118px.
+    const impact1121To1220 =
+      /\.nc-binding-bar\s*>\s*\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(
+        block1121To1220,
+      );
+    expect(
+      impact1121To1220,
+      'Missing 1121-1220px --has-impact max-height rule for .nc-skill-popover',
+    ).not.toBeNull();
+    expect(impact1121To1220![1]).toMatch(/max-height:\s*164px/);
+
+    const block680 = extractMediaBody(stripped, /@media\s*\(\s*max-height:\s*680px\s*\)/, true);
+    const impact680 =
+      /\.nc-binding-bar\s*>\s*\.nc-skill-popover\.nc-skill-popover--has-impact\s*\{([^}]*)\}/.exec(
+        block680,
+      );
+    expect(
+      impact680,
+      'Missing <=680px --has-impact max-height cap for .nc-skill-popover',
+    ).not.toBeNull();
+    const mh680Skill = /max-height:\s*(\d+)px/.exec(impact680![1]!);
+    expect(mh680Skill).not.toBeNull();
+    expect(Number(mh680Skill![1])).toBeLessThanOrEqual(118);
   });
 });
