@@ -198,9 +198,9 @@ function findAncestorButtonWithAttr(
   datasetKey: string,
   attrName: string,
   boundary?: unknown,
-): HTMLButtonElement | null {
+): { readonly button: HTMLButtonElement | null; readonly hitBoundary: boolean } {
   if (target === null || target === undefined || typeof target !== 'object') {
-    return null;
+    return { button: null, hitBoundary: true };
   }
   let cur: unknown = target;
   let hops = 0;
@@ -217,7 +217,7 @@ function findAncestorButtonWithAttr(
       break;
     }
     if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
-      return cur;
+      return { button: cur, hitBoundary: false };
     }
     if (firstElementForClosest === null && isElementLike(cur)) {
       firstElementForClosest = cur;
@@ -243,14 +243,14 @@ function findAncestorButtonWithAttr(
           readDataAttrSafe(matched, datasetKey, attrName) !== null &&
           isStrictlyInsideBoundary(boundary, matched)
         ) {
-          return matched;
+          return { button: matched, hitBoundary: false };
         }
       }
     } catch {
       // Ignore hostile closest() stub.
     }
   }
-  return null;
+  return { button: null, hitBoundary };
 }
 
 function removeElementSafe(el: HTMLElement | null | undefined): void {
@@ -1330,15 +1330,18 @@ export function mountPactReplaceModal(
     if (target === null || target === undefined || typeof target !== 'object') {
       return null;
     }
-    const matched = findAncestorButtonWithAttr(
+    const res = findAncestorButtonWithAttr(
       target,
       'button[data-slot-index]',
       'slotIndex',
       'data-slot-index',
       slotsGrid,
     );
-    if (matched !== null) {
-      return matched;
+    if (res.button !== null) {
+      return res.button;
+    }
+    if (res.hitBoundary) {
+      return null;
     }
     for (const entry of renderedSlotButtons) {
       if (entry.button === target || isNodeInside(entry.button, target)) {

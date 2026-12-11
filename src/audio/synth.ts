@@ -6527,6 +6527,11 @@ export class NightcodexAudio {
       this.disposeVoice(victim);
     }
 
+    if (this.disposed) {
+      this.disposeVoice(voice);
+      throw new Error('NightcodexAudio disposed during voice tracking');
+    }
+
     this.activeVoices.add(voice);
     if (isAmbience) {
       this.ambienceVoices.add(voice);
@@ -6554,6 +6559,11 @@ export class NightcodexAudio {
     } catch (error) {
       this.disposeVoice(voice);
       throw error;
+    }
+
+    if (this.disposed) {
+      this.disposeVoice(voice);
+      throw new Error('NightcodexAudio disposed during voice tracking');
     }
 
     return voice;
