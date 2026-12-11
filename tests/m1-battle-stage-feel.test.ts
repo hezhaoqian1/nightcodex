@@ -1206,6 +1206,11 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
     const postDetCorrodeSkillId = 'test_post_detonate_corrode_p24';
     const postDetEmberSelfSkillId = 'test_post_detonate_ember_self_p24';
     const shieldDetBeforeDmgSkillId = 'test_shield_det_before_dmg_p24';
+    const shieldDetReapplyBeforeDmgSkillId = 'test_shield_det_reapply_before_dmg_p25';
+    const shieldDetTargetReapplySkillId = 'test_shield_det_target_reapply_p25';
+    const shieldDetAoeReapplySkillId = 'test_shield_det_aoe_reapply_p1';
+    const shieldDetAoe2HitReapplySkillId = 'test_shield_det_aoe_2hit_reapply_p1';
+    const partialDetCorrodeOnBreakSkillId = 'test_partial_det_corrode_on_break_p2';
     vi.resetModules();
     vi.doMock('../src/data/content-pack', async () => {
       const actual = await vi.importActual<typeof import('../src/data/content-pack')>(
@@ -1305,6 +1310,144 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
                   bonusEffect: 'shield' as const,
                 },
                 { kind: 'damage' as const, power: 12 },
+              ],
+            },
+            {
+              id: shieldDetReapplyBeforeDmgSkillId,
+              name: '护烬重燃打击',
+              description: '测试用先盾引爆烬再补2层烬后接伤害技能',
+              element: 'fire' as const,
+              clan: 'ember' as const,
+              trigger: 'active' as const,
+              target: 'enemy_single' as const,
+              effect: 'damage' as const,
+              power: 12,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [
+                {
+                  kind: 'detonate_status' as const,
+                  statusId: 'ember',
+                  from: 'self' as const,
+                  consumeAll: true,
+                  powerPerStack: 8,
+                  bonusEffect: 'shield' as const,
+                },
+                {
+                  kind: 'apply_status' as const,
+                  target: 'self' as const,
+                  statusId: 'ember',
+                  stacks: 2,
+                },
+                { kind: 'damage' as const, power: 12 },
+              ],
+            },
+            {
+              id: shieldDetTargetReapplySkillId,
+              name: '蚀盾重蚀打击',
+              description: '测试用先盾引爆目标蚀再补2层蚀后接伤害技能',
+              element: 'water' as const,
+              clan: 'corrode' as const,
+              trigger: 'active' as const,
+              target: 'enemy_single' as const,
+              effect: 'damage' as const,
+              power: 12,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [
+                {
+                  kind: 'detonate_status' as const,
+                  statusId: 'corrode',
+                  from: 'target' as const,
+                  consumeAll: true,
+                  powerPerStack: 8,
+                  bonusEffect: 'shield' as const,
+                },
+                {
+                  kind: 'apply_status' as const,
+                  target: 'target' as const,
+                  statusId: 'corrode',
+                  stacks: 2,
+                },
+                { kind: 'damage' as const, power: 12 },
+              ],
+            },
+            {
+              id: shieldDetAoeReapplySkillId,
+              name: '群蚀盾重蚀扫击',
+              description: '测试用群体先盾引爆蚀再群体补2层蚀后接伤害技能',
+              element: 'water' as const,
+              clan: 'corrode' as const,
+              trigger: 'active' as const,
+              target: 'enemy_all' as const,
+              effect: 'damage' as const,
+              power: 12,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [
+                {
+                  kind: 'detonate_status' as const,
+                  statusId: 'corrode',
+                  from: 'target' as const,
+                  consumeAll: true,
+                  powerPerStack: 8,
+                  bonusEffect: 'shield' as const,
+                },
+                {
+                  kind: 'apply_status' as const,
+                  target: 'enemy_all' as const,
+                  statusId: 'corrode',
+                  stacks: 2,
+                },
+                { kind: 'damage' as const, power: 12 },
+              ],
+            },
+            {
+              id: shieldDetAoe2HitReapplySkillId,
+              name: '群蚀盾双段重蚀扫击',
+              description: '测试用群体先盾引爆蚀再群体补2层蚀后接2段伤害技能',
+              element: 'water' as const,
+              clan: 'corrode' as const,
+              trigger: 'active' as const,
+              target: 'enemy_all' as const,
+              effect: 'damage' as const,
+              power: 10,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [
+                {
+                  kind: 'detonate_status' as const,
+                  statusId: 'corrode',
+                  from: 'target' as const,
+                  consumeAll: true,
+                  powerPerStack: 8,
+                  bonusEffect: 'shield' as const,
+                },
+                {
+                  kind: 'apply_status' as const,
+                  target: 'enemy_all' as const,
+                  statusId: 'corrode',
+                  stacks: 2,
+                },
+                { kind: 'damage' as const, power: 10, hits: 2 },
+              ],
+            },
+            {
+              id: partialDetCorrodeOnBreakSkillId,
+              name: '蚀裂碎盾追击',
+              description: '测试用非清空局部引爆目标1层蚀的破盾被动',
+              element: 'water' as const,
+              clan: 'corrode' as const,
+              trigger: 'on_break' as const,
+              target: 'enemy_all' as const,
+              effect: 'damage' as const,
+              power: 10,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [
+                {
+                  kind: 'detonate_status' as const,
+                  statusId: 'corrode',
+                  from: 'target' as const,
+                  consumeAll: false,
+                  powerPerStack: 6,
+                  bonusEffect: 'damage' as const,
+                },
               ],
             },
           ],
@@ -1686,6 +1829,328 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
       expect((vfxC5.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
       expect((vfxC5.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
       expect(sfxC5.mock.calls[1]?.[0]?.isCrit).toBe(false);
+
+      // --- 13c-vi: [RedTeam 5640f7dd Bug 3] [detonate_status(shield, consumeAll:true), apply_status(same,+2), damage] must NOT wipe the post-detonate +2 stacks ---
+      const sceneC6 = createReloadedScene();
+      const vfxC6 = vi.spyOn(sceneC6.vfx, 'trigger');
+      const sfxC6 = vi.spyOn(sceneC6.audio, 'playElementalCombatSfx');
+      const c6Events: BattleEventView[] = [
+        { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16, effectiveness: 'neutral', label: '16' },
+        { id: 'sim_12_3', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+      ];
+      const c6Sim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'ally_1', statusId: 'ember', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetReapplyBeforeDmgSkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: postDetEmberSelfSkillId, damage: 16 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: postDetEmberSelfSkillId, damage: 12 } as unknown as SimEvent,
+      ];
+      sceneC6.triggerFeedbackForStep(
+        makeBattleRunState(c6Sim),
+        makeVm(makeBattleView({ allies: [{ ...emberAlly, statuses: [] }], foes: [fireFoe1], recentEvents: c6Events })),
+        makeBattleView({ allies: [emberAlly], foes: [fireFoe1] }),
+      );
+      expect((vfxC6.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      // Hit 1 of postDetEmberSelfSkillId MUST still get 'detonate' because post-detonate +2 ember was preserved!
+      expect((vfxC6.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxC6.mock.calls[1]?.[0]?.isCrit).toBe(true);
+      expect((vfxC6.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+
+      // Target-owned variant: [detonate_status(corrode, target, shield, consumeAll:true), apply_status(target, corrode, +2), damage]
+      const sceneC7 = createReloadedScene();
+      const vfxC7 = vi.spyOn(sceneC7.vfx, 'trigger');
+      const sfxC7 = vi.spyOn(sceneC7.audio, 'playElementalCombatSfx');
+      const corrodeFoe = makeUnit({
+        instanceId: 'foe_1',
+        element: 'fire',
+        isActive: true,
+        hp: 100,
+        maxHp: 100,
+        statuses: [{ id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 3, tone: 'debuff' }],
+      });
+      const c7Events: BattleEventView[] = [
+        { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16, effectiveness: 'neutral', label: '16' },
+        { id: 'sim_12_3', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+      ];
+      const c7Sim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetTargetReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: postDetCorrodeSkillId, damage: 16 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: postDetCorrodeSkillId, damage: 12 } as unknown as SimEvent,
+      ];
+      sceneC7.triggerFeedbackForStep(
+        makeBattleRunState(c7Sim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [{ ...corrodeFoe, statuses: [] }], recentEvents: c7Events })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [corrodeFoe] }),
+      );
+      expect((vfxC7.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect((vfxC7.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxC7.mock.calls[1]?.[0]?.isCrit).toBe(true);
+      expect((vfxC7.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+
+      // --- 13c-vii: [RedTeam 6bc9cd06 P1 Triggers A/B/C] AoE [detonate(corrode, target, shield, consumeAll:true), apply_status(enemy_all, corrode, +2), damage] ---
+      // Trigger A: foe_1 faints mid-wave (unit_fainted between foe_1 hit and foe_2 hit) -> foe_2 MUST keep reapplied +2 corrode!
+      const corrodeFoe2 = makeUnit({
+        instanceId: 'foe_2',
+        element: 'fire',
+        isActive: false,
+        row: 'back',
+        hp: 100,
+        maxHp: 100,
+        statuses: [{ id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 3, tone: 'debuff' }],
+      });
+      const sceneC8A = createReloadedScene();
+      const vfxC8A = vi.spyOn(sceneC8A.vfx, 'trigger');
+      const sfxC8A = vi.spyOn(sceneC8A.audio, 'playElementalCombatSfx');
+      const c8AEvents: BattleEventView[] = [
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_4', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 18, effectiveness: 'neutral', label: '18' },
+      ];
+      const c8ASim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'unit_fainted', uid: 'foe_1', side: 'enemy' } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 18 } as unknown as SimEvent,
+      ];
+      sceneC8A.triggerFeedbackForStep(
+        makeBattleRunState(c8ASim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [{ ...corrodeFoe, hp: 0, statuses: [] }, { ...corrodeFoe2, statuses: [] }], recentEvents: c8AEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [corrodeFoe, corrodeFoe2] }),
+      );
+      expect((vfxC8A.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxC8A.mock.calls[2]?.[0]?.isCrit).toBe(true);
+
+      // Trigger B: foe_1 triggers mid-wave on_hit passive attack_resolved before foe_2 is hit -> foe_2 MUST keep reapplied +2 corrode!
+      const sceneC8B = createReloadedScene();
+      const vfxC8B = vi.spyOn(sceneC8B.vfx, 'trigger');
+      const sfxC8B = vi.spyOn(sceneC8B.audio, 'playElementalCombatSfx');
+      const c8BEvents: BattleEventView[] = [
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_3', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 8, effectiveness: 'neutral', label: '8' },
+        { id: 'sim_12_4', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 18, effectiveness: 'neutral', label: '18' },
+      ];
+      const c8BSim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'corrode_seep', damage: 8 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 18 } as unknown as SimEvent,
+      ];
+      sceneC8B.triggerFeedbackForStep(
+        makeBattleRunState(c8BSim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [{ ...corrodeFoe, statuses: [] }, { ...corrodeFoe2, statuses: [] }], recentEvents: c8BEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [corrodeFoe, corrodeFoe2] }),
+      );
+      expect((vfxC8B.mock.calls[3]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxC8B.mock.calls[3]?.[0]?.isCrit).toBe(true);
+
+      // Trigger C: foe_1 shield_broken triggers mid-wave pure-status on_break (+1 corrode to foe_2), then -1 EOT corrode tick -> foe_2 MUST retain 2+1-1 = 2 stacks (NOT 1-1 = 0) and trigger 'detonate'!
+      const sceneC8C = createReloadedScene();
+      const vfxC8C = vi.spyOn(sceneC8C.vfx, 'trigger');
+      const sfxC8C = vi.spyOn(sceneC8C.audio, 'playElementalCombatSfx');
+      const c8CEvents: BattleEventView[] = [
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_7', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 18, effectiveness: 'neutral', label: '18' },
+      ];
+      const c8CSim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'shield_broken', targetUid: 'foe_1' } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 1 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 18 } as unknown as SimEvent,
+      ];
+      sceneC8C.triggerFeedbackForStep(
+        makeBattleRunState(c8CSim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [{ ...corrodeFoe, statuses: [] }, { ...corrodeFoe2, statuses: [] }], recentEvents: c8CEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [corrodeFoe, corrodeFoe2] }),
+      );
+      expect((vfxC8C.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxC8C.mock.calls[2]?.[0]?.isCrit).toBe(true);
+
+      // --- 13c-viii: [RedTeam e3f52ac5 P1 Repro 1 & Repro 2 + P2] ---
+      // Repro 1: Single-target [detonate(shield, consumeAll:true), apply_status(+2), damage] cast twice by same actor (foe_1 then foe_2)
+      // with intervening status_applied(foe_2, +2): Cast #2 consumes pre-Cast-#2 +2 -> 0, reapplies +2 -> 2, then two EOT ticks (-2 -> 0).
+      // Must NOT reuse Cast #1 firstHitIdx to miscount pre-Cast-#2 +2 as post-detonate reapply!
+      const cleanFoe1 = makeUnit({ instanceId: 'foe_1', element: 'fire', isActive: true, hp: 100, maxHp: 100, statuses: [] });
+      const cleanFoe2 = makeUnit({ instanceId: 'foe_2', element: 'fire', isActive: false, row: 'back', hp: 100, maxHp: 100, statuses: [] });
+      const sceneC9A = createReloadedScene();
+      const vfxC9A = vi.spyOn(sceneC9A.vfx, 'trigger');
+      const sfxC9A = vi.spyOn(sceneC9A.audio, 'playElementalCombatSfx');
+      const c9AEvents: BattleEventView[] = [
+        { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_4', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_7', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 16, effectiveness: 'neutral', label: '16' },
+      ];
+      const c9ASim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetTargetReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetTargetReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 16 } as unknown as SimEvent,
+      ];
+      sceneC9A.triggerFeedbackForStep(
+        makeBattleRunState(c9ASim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2], recentEvents: c9AEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2] }),
+      );
+      expect((vfxC9A.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxC9A.mock.calls[2]?.[0]?.isCrit).toBe(false);
+
+      // Repro 2: Intervening boss_phase_changed between Cast #1 (foe_1) and Cast #2 (foe_2 boss) MUST NOT skip Cast #2 consumption!
+      const sceneC9B = createReloadedScene();
+      const vfxC9B = vi.spyOn(sceneC9B.vfx, 'trigger');
+      const sfxC9B = vi.spyOn(sceneC9B.audio, 'playElementalCombatSfx');
+      const c9BEvents: BattleEventView[] = [
+        { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_8', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 16, effectiveness: 'neutral', label: '16' },
+      ];
+      const c9BSim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetTargetReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'boss_phase_changed', bossUid: 'foe_2', phase: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetTargetReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 16 } as unknown as SimEvent,
+      ];
+      sceneC9B.triggerFeedbackForStep(
+        makeBattleRunState(c9BSim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2], recentEvents: c9BEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2] }),
+      );
+      expect((vfxC9B.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxC9B.mock.calls[2]?.[0]?.isCrit).toBe(false);
+
+      // [P2]: AoE mid-wave partial detonate (consumeAll: false, -1) on foe_2 between foe_1 hit and foe_2 hit
+      // foe_2 starts with 2 -> AoE consumes 2->0, reapplies +2 -> mid-wave partial detonate consumes 1 (2->1) -> EOT tick (1->0) -> NO false 'detonate'!
+      const sceneC9C = createReloadedScene();
+      const vfxC9C = vi.spyOn(sceneC9C.vfx, 'trigger');
+      const sfxC9C = vi.spyOn(sceneC9C.audio, 'playElementalCombatSfx');
+      const c9CEvents: BattleEventView[] = [
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_4', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 10, effectiveness: 'neutral', label: '10' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_7', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 16, effectiveness: 'neutral', label: '16' },
+      ];
+      const c9CSim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'shield_broken', targetUid: 'foe_1' } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: partialDetCorrodeOnBreakSkillId, damage: 10 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 16 } as unknown as SimEvent,
+      ];
+      sceneC9C.triggerFeedbackForStep(
+        makeBattleRunState(c9CSim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2], recentEvents: c9CEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [corrodeFoe, corrodeFoe2] }),
+      );
+      expect((vfxC9C.mock.calls[3]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxC9C.mock.calls[3]?.[0]?.isCrit).toBe(false);
+
+      // --- 13c-ix: [RedTeam 4d127b2a P1 #1, P1 #2, P2 #3] ---
+      // [P1 #1]: Multi-hit AoE (hits: 2) must NOT reset priorCastFirstHitIdxByKey on foe_1 hit #2 and wipe foe_2's reapplied +2 corrode!
+      const sceneC10A = createReloadedScene();
+      const vfxC10A = vi.spyOn(sceneC10A.vfx, 'trigger');
+      const sfxC10A = vi.spyOn(sceneC10A.audio, 'playElementalCombatSfx');
+      const c10AEvents: BattleEventView[] = [
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 10, effectiveness: 'neutral', label: '10' },
+        { id: 'sim_12_3', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 10, effectiveness: 'neutral', label: '10' },
+        { id: 'sim_12_4', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 10, effectiveness: 'neutral', label: '10' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 10, effectiveness: 'neutral', label: '10' },
+        { id: 'sim_12_6', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 18, effectiveness: 'neutral', label: '18' },
+      ];
+      const c10ASim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoe2HitReapplySkillId, damage: 10 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoe2HitReapplySkillId, damage: 10 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoe2HitReapplySkillId, damage: 10 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoe2HitReapplySkillId, damage: 10 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 18 } as unknown as SimEvent,
+      ];
+      sceneC10A.triggerFeedbackForStep(
+        makeBattleRunState(c10ASim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2], recentEvents: c10AEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [corrodeFoe, corrodeFoe2] }),
+      );
+      expect((vfxC10A.mock.calls[4]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxC10A.mock.calls.at(-1)?.[0]?.isCrit).toBe(true);
+
+      // [P1 #2]: Mid-wave consumeAll:true detonate WITH post-detonate reapply (+2) must emit -1 cleanse sentinel so outer AoE does NOT double-deduct!
+      const sceneC10B = createReloadedScene();
+      const vfxC10B = vi.spyOn(sceneC10B.vfx, 'trigger');
+      const sfxC10B = vi.spyOn(sceneC10B.audio, 'playElementalCombatSfx');
+      const c10BEvents: BattleEventView[] = [
+        { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_6', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_7', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 18, effectiveness: 'neutral', label: '18' },
+      ];
+      const c10BSim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'shield_broken', targetUid: 'foe_1' } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetTargetReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 18 } as unknown as SimEvent,
+      ];
+      sceneC10B.triggerFeedbackForStep(
+        makeBattleRunState(c10BSim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2], recentEvents: c10BEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [corrodeFoe, corrodeFoe2] }),
+      );
+      expect((vfxC10B.mock.calls[3]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+      expect(sfxC10B.mock.calls.at(-1)?.[0]?.isCrit).toBe(true);
+
+      // [P2 #3]: AoE Cast #1 (foe_1) -> boss_phase_changed(foe_2) -> pre-Cast-#2 +2 -> AoE Cast #2 (foe_2) -> two EOT ticks -> NO false 'detonate'
+      // Exercises post-action boundary clearing of priorCastFirstHitIdxByKey on AoE skills directly!
+      const sceneC10C = createReloadedScene();
+      const vfxC10C = vi.spyOn(sceneC10C.vfx, 'trigger');
+      const sfxC10C = vi.spyOn(sceneC10C.audio, 'playElementalCombatSfx');
+      const c10CEvents: BattleEventView[] = [
+        { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 12, effectiveness: 'neutral', label: '12' },
+        { id: 'sim_12_8', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 16, effectiveness: 'neutral', label: '16' },
+      ];
+      const c10CSim: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'foe_1', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'boss_phase_changed', bossUid: 'foe_2', phase: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'status_applied', targetUid: 'foe_2', statusId: 'corrode', stacks: 2 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: shieldDetAoeReapplySkillId, damage: 12 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'status_damage', targetUid: 'foe_2', statusId: 'corrode', damage: 6 } as unknown as SimEvent,
+        { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: postDetCorrodeSkillId, damage: 16 } as unknown as SimEvent,
+      ];
+      sceneC10C.triggerFeedbackForStep(
+        makeBattleRunState(c10CSim),
+        makeVm(makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2], recentEvents: c10CEvents })),
+        makeBattleView({ allies: [cleanWoodAlly], foes: [cleanFoe1, cleanFoe2] }),
+      );
+      expect((vfxC10C.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+      expect(sfxC10C.mock.calls[2]?.[0]?.isCrit).toBe(false);
     } finally {
       vi.doUnmock('../src/data/content-pack');
       vi.resetModules();

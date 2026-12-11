@@ -766,8 +766,11 @@ interface StageHudRect {
 
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
 interface SkillDetonateHighlightMeta {
+  readonly isAoe: boolean;
   readonly baseDamageHitsBeforeDetonate: number;
   readonly hasPostDetonateDamage: boolean;
+  readonly postDetonateDamageHits: number;
+  readonly postDetonatePreDamageApplyCount: number;
   readonly offensiveDetonate: {
     readonly statusId: string;
     readonly from: 'self' | 'target';
@@ -785,6 +788,8 @@ const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHigh
     const effects = Array.isArray(sk.effects) ? sk.effects : [];
     let baseDamageHitsBeforeDetonate = 0;
     let hasPostDetonateDamage = false;
+    let postDetonateDamageHits = 0;
+    let postDetonatePreDamageApplyCount = 0;
     let sawDetonate = false;
     let offensiveDetonate: SkillDetonateHighlightMeta['offensiveDetonate'] = null;
     let detonateConsume: SkillDetonateHighlightMeta['detonateConsume'] = null;
@@ -803,17 +808,42 @@ const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHigh
         }
         continue;
       }
+      if (
+        e.kind === 'apply_status' &&
+        sawDetonate &&
+        !hasPostDetonateDamage &&
+        detonateConsume !== null &&
+        e.statusId === detonateConsume.statusId
+      ) {
+        const matchesOwnerSide =
+          detonateConsume.from === 'self'
+            ? e.target === 'self' || e.target === 'ally_all'
+            : e.target === 'target' || e.target === 'enemy_all';
+        if (matchesOwnerSide) {
+          postDetonatePreDamageApplyCount += 1;
+        }
+        continue;
+      }
       if (e.kind === 'damage') {
         if (!sawDetonate) {
           baseDamageHitsBeforeDetonate += Math.max(1, Math.floor(e.hits ?? 1));
         } else {
           hasPostDetonateDamage = true;
+          postDetonateDamageHits += Math.max(1, Math.floor(e.hits ?? 1));
         }
       }
     }
     return [
       sk.id,
-      { baseDamageHitsBeforeDetonate, hasPostDetonateDamage, offensiveDetonate, detonateConsume },
+      {
+        isAoe: sk.target === 'enemy_all',
+        baseDamageHitsBeforeDetonate,
+        hasPostDetonateDamage,
+        postDetonateDamageHits,
+        postDetonatePreDamageApplyCount,
+        offensiveDetonate,
+        detonateConsume,
+      },
     ] as const;
   }),
 );
@@ -13353,9 +13383,21 @@ export class ExploreScene extends Phaser.Scene {
                           const scanEnd = Math.min(simIdx, state.lastEvents.length);
                           let priorDetHitsByKey: Map<string, number> | null = null;
                           let priorSelfDetConsumedKeys: Set<string> | null = null;
+                          let priorCastFirstHitIdxByKey: Map<string, number> | null = null;
+                          let priorAoeCastHitCountsByKey: Map<string, Map<string, number>> | null =
+                            null;
+                          let midWaveDeductByIdx: Map<number, number> | null = null;
                           for (let j = 0; j < scanEnd; j += 1) {
                             const priorEv = state.lastEvents[j];
                             if (priorEv == null) continue;
+                            if (
+                              priorEv.type === 'boss_phase_changed' ||
+                              priorEv.type === 'boss_charge_interrupted' ||
+                              priorEv.type === 'active_switched'
+                            ) {
+                              priorCastFirstHitIdxByKey?.clear();
+                              priorAoeCastHitCountsByKey?.clear();
+                            }
                             if (
                               priorEv.type === 'boss_phase_changed' &&
                               priorEv.bossUid === ownerUid &&
@@ -13386,7 +13428,14 @@ export class ExploreScene extends Phaser.Scene {
                               priorEv.targetUid === ownerUid &&
                               priorEv.statusId === detStatusId
                             ) {
+                              const prevStacks = detStatusStacks;
                               detStatusStacks = Math.max(0, detStatusStacks - 1);
+                              if (detStatusStacks < prevStacks) {
+                                if (midWaveDeductByIdx === null) {
+                                  midWaveDeductByIdx = new Map();
+                                }
+                                midWaveDeductByIdx.set(j, prevStacks - detStatusStacks);
+                              }
                             } else if (
                               detStatusId === 'vulnerable' &&
                               priorEv.type === 'boss_charge_interrupted' &&
@@ -13411,6 +13460,39 @@ export class ExploreScene extends Phaser.Scene {
                                   priorDet.from === 'self'
                                     ? priorEv.actorUid
                                     : priorEv.targetUid;
+                                const priorCastKey = `${priorEv.actorUid}|${priorEv.skillId}`;
+                                if (
+                                  priorMeta.isAoe &&
+                                  !priorDet.isOffensive &&
+                                  priorMeta.baseDamageHitsBeforeDetonate === 0 &&
+                                  priorMeta.postDetonatePreDamageApplyCount > 0
+                                ) {
+                                  if (priorCastFirstHitIdxByKey === null) {
+                                    priorCastFirstHitIdxByKey = new Map();
+                                  }
+                                  if (priorAoeCastHitCountsByKey === null) {
+                                    priorAoeCastHitCountsByKey = new Map();
+                                  }
+                                  const hitCounts = priorAoeCastHitCountsByKey.get(priorCastKey);
+                                  const seenTargetHits = hitCounts?.get(priorEv.targetUid) ?? 0;
+                                  const maxHitsPerTarget = Math.max(
+                                    1,
+                                    priorMeta.postDetonateDamageHits,
+                                  );
+                                  if (
+                                    !priorCastFirstHitIdxByKey.has(priorCastKey) ||
+                                    hitCounts === undefined ||
+                                    seenTargetHits >= maxHitsPerTarget
+                                  ) {
+                                    priorCastFirstHitIdxByKey.set(priorCastKey, j);
+                                    priorAoeCastHitCountsByKey.set(
+                                      priorCastKey,
+                                      new Map([[priorEv.targetUid, 1]]),
+                                    );
+                                  } else {
+                                    hitCounts.set(priorEv.targetUid, seenTargetHits + 1);
+                                  }
+                                }
                                 const isCurrentSelfCast =
                                   priorDet.from === 'self' &&
                                   priorEv.actorUid === battleEv.sourceId &&
@@ -13445,9 +13527,114 @@ export class ExploreScene extends Phaser.Scene {
                                         }
                                       }
                                       if (!alreadyConsumedSelfCast) {
-                                        detStatusStacks = priorDet.consumeAll
-                                          ? 0
-                                          : Math.max(0, detStatusStacks - 1);
+                                        let postDetReappliedStacks = 0;
+                                        let midWavePartialDeducted = 0;
+                                        let ownerCleansedMidWave = false;
+                                        if (
+                                          !priorDet.isOffensive &&
+                                          priorMeta.baseDamageHitsBeforeDetonate === 0 &&
+                                          priorMeta.postDetonatePreDamageApplyCount > 0
+                                        ) {
+                                          const firstHitIdx = priorMeta.isAoe
+                                            ? (priorCastFirstHitIdxByKey?.get(priorCastKey) ?? j)
+                                            : j;
+                                          for (let m = firstHitIdx; m < j; m += 1) {
+                                            const midEv = state.lastEvents[m];
+                                            if (midEv == null) continue;
+                                            const midDeduct = midWaveDeductByIdx?.get(m);
+                                            if (
+                                              midDeduct === -1 ||
+                                              (midEv.type === 'boss_phase_changed' &&
+                                                midEv.bossUid === ownerUid &&
+                                                detStatusId !== 'ember')
+                                            ) {
+                                              ownerCleansedMidWave = true;
+                                              break;
+                                            }
+                                            if (midDeduct !== undefined && midDeduct > 0) {
+                                              midWavePartialDeducted += midDeduct;
+                                            }
+                                            if (
+                                              midEv.type === 'status_applied' &&
+                                              midEv.targetUid === ownerUid &&
+                                              midEv.statusId === detStatusId &&
+                                              midEv.stacks > 0
+                                            ) {
+                                              postDetReappliedStacks += Math.floor(midEv.stacks);
+                                            }
+                                          }
+                                          if (!ownerCleansedMidWave) {
+                                            let remainingApplies =
+                                              priorMeta.postDetonatePreDamageApplyCount;
+                                            for (
+                                              let k = firstHitIdx - 1;
+                                              k >= 0 && remainingApplies > 0;
+                                              k -= 1
+                                            ) {
+                                              const backEv = state.lastEvents[k];
+                                              if (backEv == null) continue;
+                                              if (
+                                                backEv.type === 'status_applied' &&
+                                                backEv.targetUid === ownerUid &&
+                                                backEv.statusId === detStatusId &&
+                                                backEv.stacks > 0
+                                              ) {
+                                                postDetReappliedStacks += Math.floor(backEv.stacks);
+                                                remainingApplies -= 1;
+                                                continue;
+                                              }
+                                              if (
+                                                backEv.type === 'attack_resolved' ||
+                                                backEv.type === 'status_damage' ||
+                                                backEv.type === 'boss_phase_changed' ||
+                                                backEv.type === 'boss_charge_interrupted' ||
+                                                backEv.type === 'unit_fainted' ||
+                                                backEv.type === 'active_switched'
+                                              ) {
+                                                break;
+                                              }
+                                            }
+                                          }
+                                        }
+                                        if (!ownerCleansedMidWave) {
+                                          const prevStacks = detStatusStacks;
+                                          if (postDetReappliedStacks > 0) {
+                                            const preDetStacks = Math.max(
+                                              0,
+                                              detStatusStacks +
+                                                midWavePartialDeducted -
+                                                postDetReappliedStacks,
+                                            );
+                                            const postDetBase = priorDet.consumeAll
+                                              ? 0
+                                              : Math.max(0, preDetStacks - 1);
+                                            const remainingAfterMidWave = Math.max(
+                                              0,
+                                              postDetBase +
+                                                postDetReappliedStacks -
+                                                midWavePartialDeducted,
+                                            );
+                                            detStatusStacks = Math.min(
+                                              detStatusStacks,
+                                              Math.min(99, remainingAfterMidWave),
+                                            );
+                                          } else {
+                                            detStatusStacks = priorDet.consumeAll
+                                              ? 0
+                                              : Math.max(0, detStatusStacks - 1);
+                                          }
+                                          if (priorDet.consumeAll) {
+                                            if (midWaveDeductByIdx === null) {
+                                              midWaveDeductByIdx = new Map();
+                                            }
+                                            midWaveDeductByIdx.set(j, -1);
+                                          } else if (detStatusStacks < prevStacks) {
+                                            if (midWaveDeductByIdx === null) {
+                                              midWaveDeductByIdx = new Map();
+                                            }
+                                            midWaveDeductByIdx.set(j, prevStacks - detStatusStacks);
+                                          }
+                                        }
                                       }
                                     }
                                   }
