@@ -487,6 +487,8 @@ export interface BattleEventView {
   readonly value: number | null;
   readonly effectiveness: WuXingRelation | null;
   readonly label: string;
+  /** Optional 1-based battle turn on which this event occurred (projected by liveAdapter). */
+  readonly turn?: number;
 }
 
 export type EnemyIntentKind = 'attack' | 'snipe' | 'sweep' | 'shield' | 'heal' | 'debuff' | 'charge';

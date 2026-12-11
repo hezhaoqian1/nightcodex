@@ -1501,6 +1501,217 @@
   color: var(--nc-jade-bright);
 }
 
+.nc-battle-log-btn {
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-btn.nc-battle-log-btn:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
+.nc-btn.nc-battle-log-btn.nc-btn--active {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-btn.nc-battle-log-btn.nc-btn--active:hover:not(:disabled) {
+  background: var(--nc-amber-bright);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-battle-log-drawer {
+  position: absolute;
+  left: calc(100% + 12px);
+  bottom: 0;
+  z-index: 48;
+  width: min(458px, calc(100vw - 822px));
+  max-height: 164px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: auto;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-battle-log-drawer:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+.nc-battle-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-strong);
+}
+
+.nc-battle-log-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-battle-log-count {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-battle-log-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nc-battle-log-empty {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  padding: 4px 2px;
+}
+
+.nc-battle-log-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-battle-log-turn {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  padding: 1px 6px;
+  border-left: 2px solid var(--nc-amber-primary);
+  background: var(--nc-bg-panel);
+}
+
+.nc-battle-log-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-battle-log-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-indigo);
+}
+
+.nc-battle-log-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nc-battle-log-badge--damage {
+  border-color: var(--nc-foe-ochre);
+  color: var(--nc-foe-ochre);
+}
+
+.nc-battle-log-badge--advantage {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-ally-teal);
+}
+
+.nc-battle-log-badge--disadvantage {
+  border-color: var(--nc-text-muted);
+  color: var(--nc-text-secondary);
+}
+
+.nc-battle-log-badge--break {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-battle-log-badge--echo {
+  border-color: var(--nc-clan-echo);
+  color: var(--nc-clan-echo);
+}
+
+.nc-battle-log-badge--status {
+  border-color: var(--nc-weakness-violet);
+  color: var(--nc-weakness-violet);
+}
+
+.nc-battle-log-badge--interrupt {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-battle-log-badge--phase {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
+}
+
+.nc-battle-log-badge--heal {
+  border-color: var(--nc-el-wood);
+  color: var(--nc-el-wood);
+}
+
+.nc-battle-log-badge--pact {
+  border-color: var(--nc-jade-bright);
+  color: var(--nc-jade-bright);
+}
+
+.nc-battle-log-badge--neutral {
+  border-color: var(--nc-border-strong);
+  color: var(--nc-text-secondary);
+}
+
+.nc-battle-log-text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+  word-break: break-word;
+}
+
 .nc-binding-chance {
   display: inline-flex;
   align-items: baseline;
@@ -3685,6 +3896,11 @@
     padding: 1px 6px;
   }
 
+  .nc-battle-log-btn {
+    min-height: 22px;
+    padding: 1px 6px;
+  }
+
   .nc-binding-target-meta {
     padding: 1px 5px;
   }
@@ -3858,6 +4074,13 @@
 
 /* [M5-C C2]: Hide battle coach strip when current target inspector popover docks in the right battle bay */
 .nc-hud--target-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* [M5-C C3]: Hide battle coach strip when battle combat log drawer docks in the right battle bay */
+.nc-hud--log-open .nc-coach-strip--battle {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -7580,6 +7803,12 @@
     gap: 4px;
   }
 
+  .nc-battle-log-drawer {
+    max-height: 164px;
+    padding: 6px 9px;
+    gap: 4px;
+  }
+
   .nc-skill-popover--has-impact .nc-skill-pop-head {
     flex-wrap: nowrap;
     gap: 6px;
@@ -9259,6 +9488,11 @@
   }
 
   .nc-target-popover {
+    width: min(500px, calc(100vw - 900px));
+    max-height: 220px;
+  }
+
+  .nc-battle-log-drawer {
     width: min(500px, calc(100vw - 900px));
     max-height: 220px;
   }
@@ -11432,6 +11666,13 @@
     bottom: calc(100% + 8px);
     width: min(368px, 100%);
   }
+
+  .nc-battle-log-drawer {
+    left: auto;
+    right: 0;
+    bottom: calc(100% + 8px);
+    width: min(368px, 100%);
+  }
 }
 
 @media (max-width: 1200px) {
@@ -11756,6 +11997,14 @@
     width: min(324px, calc(100vw - 700px));
     max-width: min(380px, 56vw);
   }
+
+  .nc-binding-bar > .nc-battle-log-drawer {
+    left: calc(100% + 8px);
+    right: auto;
+    bottom: 0;
+    width: min(324px, calc(100vw - 700px));
+    max-width: min(380px, 56vw);
+  }
 }
 
 @media (max-height: 680px) {
@@ -11773,6 +12022,10 @@
   }
 
   .nc-target-popover {
+    max-height: 118px;
+  }
+
+  .nc-battle-log-drawer {
     max-height: 118px;
   }
 
@@ -11866,6 +12119,14 @@
 
   .nc-target-popover,
   .nc-binding-bar > .nc-target-popover {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(368px, 100%);
+  }
+
+  .nc-battle-log-drawer,
+  .nc-binding-bar > .nc-battle-log-drawer {
     left: 0;
     right: auto;
     bottom: calc(100% + 8px);

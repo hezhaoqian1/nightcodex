@@ -1,0 +1,1372 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { createRun, step, type RunState } from '../src/sim/index';
+import { mountHud } from '../src/ui/hud';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
+import type { BattleEventView, BattleView, UiViewModel } from '../src/ui/viewModel';
+
+// =============================================================================
+// Instrumented Headless DOM Harness for Battle Combat Log Drawer Tests
+// =============================================================================
+
+interface MutationLog {
+  total: number;
+  ops: string[];
+  reset(): void;
+}
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: unknown) => void;
+  readonly capture: boolean;
+}
+
+class FakeNode {
+  public parentNode: FakeNode | null = null;
+  public isConnected = true;
+}
+
+function matchesSimpleSelector(el: FakeElement, selector: string): boolean {
+  const s = selector.trim();
+  if (s === '[hidden]') return el.hidden;
+  if (s === '[role="dialog"]') return el.getAttribute('role') === 'dialog';
+  if (s.startsWith('.')) return el.classList.contains(s.slice(1));
+  if (s.startsWith('[data-skill-slot]')) return el.dataset.skillSlot !== undefined;
+  if (s.startsWith('[data-slot-index]')) return el.dataset.slotIndex !== undefined;
+  if (s === 'button[data-relic-id]') return el.tagName === 'BUTTON' && el.dataset.relicId !== undefined;
+  if (s === 'button[data-synergy-tag]') return el.tagName === 'BUTTON' && el.dataset.synergyTag !== undefined;
+  return el.tagName.toLowerCase() === s.toLowerCase();
+}
+
+function createNoopCanvasCtx(): CanvasRenderingContext2D {
+  return {
+    save() {},
+    restore() {},
+    setTransform() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    bezierCurveTo() {},
+    arc() {},
+    ellipse() {},
+    rect() {},
+    clip() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    fill() {},
+    stroke() {},
+    setLineDash() {},
+    fillText() {},
+    strokeText() {},
+    measureText: (t: string) => ({ width: t.length * 8 }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    drawImage() {},
+  } as unknown as CanvasRenderingContext2D;
+}
+
+class FakeElement extends FakeNode {
+  public readonly tagName: string;
+  public id = '';
+  public type = '';
+  public tabIndex = -1;
+  public width = 0;
+  public height = 0;
+  public isContentEditable = false;
+  public readonly children: FakeElement[] = [];
+  public readonly attributes = new Map<string, string>();
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly listeners: ListenerEntry[] = [];
+  public readonly style: Record<string, string>;
+  private readonly rawStyle: Record<string, string> = {};
+  private readonly counters: MutationLog;
+  private _className = '';
+  private _hidden = false;
+  private _disabled = false;
+  private _title = '';
+  private _text = '';
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, true);
+      }
+    },
+    remove: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, false);
+      }
+    },
+    contains: (token: string): boolean =>
+      this._className.split(/\s+/).filter(Boolean).includes(token),
+    toggle: (token: string, force?: boolean): boolean => {
+      const list = this._className.split(/\s+/).filter(Boolean);
+      const has = list.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) list.push(token);
+      if (!want && has) list.splice(list.indexOf(token), 1);
+      const next = list.join(' ');
+      if (next !== this._className) {
+        this.className = next;
+      }
+      return want;
+    },
+  };
+
+  constructor(tagName: string, counters: MutationLog) {
+    super();
+    this.tagName = tagName.toUpperCase();
+    this.counters = counters;
+    this.style = new Proxy(this.rawStyle, {
+      set: (target, prop, val) => {
+        const key = String(prop);
+        this.counters.total += 1;
+        this.counters.ops.push(`${this.tagName}.${this._className}.style.${key}`);
+        target[key] = String(val);
+        return true;
+      },
+      get: (target, prop) => target[String(prop)] ?? '',
+    });
+  }
+
+  public get parentElement(): FakeElement | null {
+    return this.parentNode instanceof FakeElement ? this.parentNode : null;
+  }
+
+  public get className(): string {
+    return this._className;
+  }
+  public set className(v: string) {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.className=${v}`);
+    this._className = v;
+  }
+
+  public get hidden(): boolean {
+    return this._hidden;
+  }
+  public set hidden(v: boolean) {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.hidden=${v}`);
+    this._hidden = Boolean(v);
+  }
+
+  public get disabled(): boolean {
+    return this._disabled;
+  }
+  public set disabled(v: boolean) {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.disabled=${v}`);
+    this._disabled = Boolean(v);
+  }
+
+  public get title(): string {
+    return this._title;
+  }
+  public set title(v: string) {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.title`);
+    this._title = v;
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }
+  public set textContent(v: string) {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.textContent`);
+    this._text = v;
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+  }
+
+  public get innerHTML(): string {
+    throw new Error('innerHTML must never be accessed in HUD battle log drawer');
+  }
+  public set innerHTML(_v: string) {
+    throw new Error('innerHTML must never be assigned in HUD battle log drawer');
+  }
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.appendChild(${child.tagName})`);
+    if (child.parentNode instanceof FakeElement) {
+      const idx = child.parentNode.children.indexOf(child);
+      if (idx >= 0) child.parentNode.children.splice(idx, 1);
+    }
+    child.parentNode = this;
+    child.isConnected = this.isConnected;
+    this.children.push(child);
+    return child;
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.replaceChildren(${nodes.length})`);
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+    this._text = '';
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    if (this.parentNode instanceof FakeElement) {
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    this.isConnected = false;
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.setAttribute(${name})`);
+    this.attributes.set(name, String(value));
+    if (name === 'id') this.id = String(value);
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.counters.total += 1;
+    this.counters.ops.push(`${this.tagName}.${this._className}.removeAttribute(${name})`);
+    this.attributes.delete(name);
+  }
+
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    for (const c of this.children) {
+      if (c.contains(target)) return true;
+    }
+    return false;
+  }
+
+  public closest(selector: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (matchesSimpleSelector(cur, selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  public addEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
+    this.listeners.push({ type, listener, capture: Boolean(capture) });
+  }
+
+  public removeEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
+    const cap = Boolean(capture);
+    const idx = this.listeners.findIndex(
+      (entry) => entry.type === type && entry.listener === listener && entry.capture === cap,
+    );
+    if (idx >= 0) this.listeners.splice(idx, 1);
+  }
+
+  public dispatch(type: string, extra: Record<string, unknown> = {}): void {
+    const ev = { target: this, relatedTarget: null, ...extra };
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      for (const entry of [...cur.listeners]) {
+        if (entry.type === type) {
+          entry.listener(ev);
+        }
+      }
+      cur = cur.parentElement;
+    }
+  }
+
+  public click(): void {
+    this.dispatch('click');
+  }
+
+  public blur(): void {}
+  public focus(): void {}
+  public scrollIntoView(): void {}
+  public getContext(): CanvasRenderingContext2D | null {
+    return this.tagName === 'CANVAS' ? createNoopCanvasCtx() : null;
+  }
+
+  public findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (predicate(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+
+  public getRawStyle(prop: string): string | undefined {
+    return this.rawStyle[prop];
+  }
+
+  public collectStyleValues(): string[] {
+    const values = Object.values(this.rawStyle);
+    for (const c of this.children) {
+      values.push(...c.collectStyleValues());
+    }
+    return values;
+  }
+}
+
+class FakeButtonElement extends FakeElement {
+  constructor(counters: MutationLog) {
+    super('button', counters);
+  }
+}
+
+const GLOBAL_KEYS = [
+  'document',
+  'window',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+function installFakeDom() {
+  const prev = new Map<string, PropertyDescriptor | undefined>();
+  for (const k of GLOBAL_KEYS) {
+    prev.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+  }
+
+  const counters: MutationLog = {
+    total: 0,
+    ops: [],
+    reset() {
+      counters.total = 0;
+      counters.ops.length = 0;
+    },
+  };
+
+  const docListeners: ListenerEntry[] = [];
+  const winListeners: ListenerEntry[] = [];
+  const body = new FakeElement('body', counters);
+  const host = new FakeElement('div', counters);
+  body.appendChild(host);
+
+  const fakeDocument = {
+    activeElement: null as FakeElement | null,
+    createElement(tag: string): FakeElement {
+      return tag.toLowerCase() === 'button'
+        ? new FakeButtonElement(counters)
+        : new FakeElement(tag, counters);
+    },
+    addEventListener(type: string, listener: (event: unknown) => void, capture = false) {
+      docListeners.push({ type, listener, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void, capture = false) {
+      const cap = Boolean(capture);
+      const idx = docListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === cap,
+      );
+      if (idx >= 0) docListeners.splice(idx, 1);
+    },
+    querySelectorAll(selector: string): FakeElement[] {
+      return body.findAll((el) => matchesSimpleSelector(el, selector));
+    },
+  };
+
+  const fakeWindow = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    addEventListener(type: string, listener: (event: unknown) => void, capture = false) {
+      winListeners.push({ type, listener, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void, capture = false) {
+      const cap = Boolean(capture);
+      const idx = winListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === cap,
+      );
+      if (idx >= 0) winListeners.splice(idx, 1);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'Node', { value: FakeNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeButtonElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true, writable: true });
+
+  const dispatchDocMouseDown = (target: FakeElement): void => {
+    for (const entry of [...docListeners]) {
+      if (entry.type === 'mousedown') {
+        entry.listener({ target });
+      }
+    }
+  };
+
+  const dispatchWindowKeyDown = (
+    key: string,
+    opts: {
+      readonly target?: FakeElement | null;
+      readonly repeat?: boolean;
+      readonly ctrlKey?: boolean;
+      readonly metaKey?: boolean;
+      readonly altKey?: boolean;
+    } = {},
+  ): { readonly defaultPrevented: boolean } => {
+    let prevented = false;
+    const ev = {
+      key,
+      target: opts.target ?? body,
+      repeat: opts.repeat ?? false,
+      isComposing: false,
+      ctrlKey: opts.ctrlKey ?? false,
+      metaKey: opts.metaKey ?? false,
+      altKey: opts.altKey ?? false,
+      get defaultPrevented() {
+        return prevented;
+      },
+      preventDefault() {
+        prevented = true;
+      },
+    };
+    for (const entry of [...winListeners]) {
+      if (entry.type === 'keydown') {
+        entry.listener(ev);
+      }
+    }
+    return {
+      get defaultPrevented() {
+        return prevented;
+      },
+    };
+  };
+
+  return {
+    body,
+    host,
+    counters,
+    docListeners,
+    winListeners,
+    fakeDocument,
+    dispatchDocMouseDown,
+    dispatchWindowKeyDown,
+    createElement: (tag: string) => fakeDocument.createElement(tag),
+    restore() {
+      for (const k of GLOBAL_KEYS) {
+        const desc = prev.get(k);
+        if (desc) Object.defineProperty(globalThis, k, desc);
+        else Reflect.deleteProperty(globalThis, k);
+      }
+    },
+  };
+}
+
+// =============================================================================
+// Fixture Builders
+// =============================================================================
+
+function makeBattleVm(overrides?: {
+  readonly phase?: UiViewModel['phase'];
+  readonly turn?: number;
+  readonly recentEvents?: readonly BattleEventView[];
+  readonly foeIdPrefix?: string;
+  readonly battle?: BattleView | null;
+}): UiViewModel {
+  const base = createPreviewViewModelSource('battle').getSnapshot();
+  const baseBattle = base.battle!;
+  const prefix = overrides?.foeIdPrefix ?? 'foe';
+  const foes = baseBattle.foes.map((f, idx) => ({
+    ...f,
+    instanceId: `${prefix}_${idx + 1}`,
+  }));
+
+  const battle: BattleView = {
+    ...baseBattle,
+    turn: overrides?.turn ?? 1,
+    foes,
+    binding: baseBattle.binding
+      ? {
+          ...baseBattle.binding,
+          targetInstanceId: foes[0]?.instanceId ?? baseBattle.binding.targetInstanceId,
+        }
+      : null,
+    recentEvents: overrides?.recentEvents ?? [],
+  };
+
+  return {
+    ...base,
+    party: [
+      {
+        ...base.party[0]!,
+        affixes: [
+          { id: 'afx_party_1', name: '青铜锋刃', summary: '首回合攻击提高', polarity: 'positive' },
+        ],
+      },
+      ...base.party.slice(1),
+    ],
+    relics: [
+      {
+        id: 'rel_lantern_log',
+        name: '残灯玉扣',
+        category: 'combat',
+        upside: '每战首次出招增伤 15%',
+        downside: '承受反震 2 点气血',
+        charges: null,
+        active: true,
+      },
+    ],
+    phase: overrides?.phase ?? 'battle',
+    battle: overrides && 'battle' in overrides ? (overrides.battle ?? null) : battle,
+  };
+}
+
+const SLANG_RE = /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池)/;
+const ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
+
+// =============================================================================
+// M5-C Slice C3: Battle Combat Log Drawer Tests
+// =============================================================================
+
+describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () => {
+  let dom: ReturnType<typeof installFakeDom> | null = null;
+
+  afterEach(() => {
+    dom?.restore();
+    dom = null;
+  });
+
+  it('defaults to collapsed beside [I] 详解 in bindingTop, shows empty copy, toggles via click and [H], closes on outside click & [Esc], and resets cache on exit/new battle', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      const hudRoot = dom.host.findByClass('nc-hud')!;
+      const bindingTop = dom.host.findByClass('nc-binding-top')!;
+      const skillBtn = dom.host.findByClass('nc-skill-inspect-btn')!;
+      const logBtn = dom.host.findByClass('nc-battle-log-btn');
+      const drawer = dom.host.findByClass('nc-battle-log-drawer');
+
+      expect(logBtn, 'Missing .nc-battle-log-btn trigger button').not.toBeNull();
+      expect(drawer, 'Missing .nc-battle-log-drawer container').not.toBeNull();
+      expect(logBtn!.tagName).toBe('BUTTON');
+      expect(logBtn!.type).toBe('button');
+      expect(logBtn!.textContent).toBe('[H] 战报');
+      expect(logBtn!.hidden).toBe(true);
+      expect(logBtn!.getAttribute('aria-expanded')).toBe('false');
+      expect(logBtn!.getAttribute('aria-controls')).toBe('nc-battle-log-drawer');
+      expect(logBtn!.parentNode).toBe(bindingTop);
+      // Positioned directly beside skillInspectBtn in bindingTop
+      expect(bindingTop.children.indexOf(logBtn!)).toBe(bindingTop.children.indexOf(skillBtn) + 1);
+
+      expect(drawer!.id).toBe('nc-battle-log-drawer');
+      expect(drawer!.hidden).toBe(true);
+      expect(drawer!.tabIndex).toBe(0);
+
+      // Explore phase keeps both button and drawer hidden and blocks [H]
+      const exploreVm = makeBattleVm({ phase: 'explore', battle: null });
+      hud.update(exploreVm);
+      expect(logBtn!.hidden).toBe(true);
+      expect(drawer!.hidden).toBe(true);
+      const hInExplore = dom.dispatchWindowKeyDown('h');
+      expect(hInExplore.defaultPrevented).toBe(false);
+      expect(drawer!.hidden).toBe(true);
+
+      // Entering battle shows [H] 战报 button while drawer stays collapsed by default
+      const emptyBattleVm = makeBattleVm({ turn: 1, recentEvents: [] });
+      hud.update(emptyBattleVm);
+      expect(logBtn!.hidden).toBe(false);
+      expect(logBtn!.getAttribute('aria-expanded')).toBe('false');
+      expect(drawer!.hidden).toBe(true);
+      expect(hudRoot.classList.contains('nc-hud--log-open')).toBe(false);
+
+      // Click opens drawer with empty state message
+      logBtn!.click();
+      expect(drawer!.hidden).toBe(false);
+      expect(logBtn!.getAttribute('aria-expanded')).toBe('true');
+      expect(logBtn!.classList.contains('nc-btn--active')).toBe(true);
+      expect(hudRoot.classList.contains('nc-hud--log-open')).toBe(true);
+      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 12 条回合流水。');
+
+      // Clicking inside drawer keeps it open; clicking outside closes it
+      dom.dispatchDocMouseDown(drawer!);
+      expect(drawer!.hidden).toBe(false);
+      dom.dispatchDocMouseDown(dom.body);
+      expect(drawer!.hidden).toBe(true);
+      expect(logBtn!.getAttribute('aria-expanded')).toBe('false');
+      expect(logBtn!.classList.contains('nc-btn--active')).toBe(false);
+      expect(hudRoot.classList.contains('nc-hud--log-open')).toBe(false);
+
+      // [H] shortcut toggles open and closed (both lowercase and uppercase)
+      const hOpen = dom.dispatchWindowKeyDown('h');
+      expect(hOpen.defaultPrevented).toBe(true);
+      expect(drawer!.hidden).toBe(false);
+      expect(logBtn!.getAttribute('aria-expanded')).toBe('true');
+
+      const hClose = dom.dispatchWindowKeyDown('H');
+      expect(hClose.defaultPrevented).toBe(true);
+      expect(drawer!.hidden).toBe(true);
+      expect(logBtn!.getAttribute('aria-expanded')).toBe('false');
+
+      // Populate events, open drawer, then exit battle -> auto-closes & clears old combat log cache
+      const vmWithEvent = makeBattleVm({
+        turn: 2,
+        recentEvents: [
+          {
+            id: 'old_ev_1',
+            kind: 'hit',
+            sourceId: emptyBattleVm.battle!.allies[0]!.instanceId,
+            targetId: emptyBattleVm.battle!.foes[0]!.instanceId,
+            value: 22,
+            effectiveness: 'advantage',
+            label: '旧战重击 22',
+          },
+        ],
+      });
+      hud.update(vmWithEvent);
+      logBtn!.click();
+      expect(drawer!.textContent).toContain('旧战重击 22');
+
+      hud.update(exploreVm);
+      expect(drawer!.hidden).toBe(true);
+      expect(logBtn!.hidden).toBe(true);
+      expect(hudRoot.classList.contains('nc-hud--log-open')).toBe(false);
+
+      // Re-entering a new battle with empty events must NOT retain stale logs from previous battle
+      hud.update(makeBattleVm({ turn: 1, recentEvents: [], foeIdPrefix: 'new_foe' }));
+      logBtn!.click();
+      expect(drawer!.textContent).not.toContain('旧战重击 22');
+      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 12 条回合流水。');
+
+      // Direct turn regression (turn 3 -> turn 1) resets cache without needing an explore frame
+      hud.update(
+        makeBattleVm({
+          turn: 3,
+          foeIdPrefix: 'new_foe',
+          recentEvents: [
+            {
+              id: 'b2_ev_1',
+              kind: 'shield_break',
+              sourceId: null,
+              targetId: 'new_foe_1',
+              value: null,
+              effectiveness: null,
+              label: '护盾击破',
+            },
+          ],
+        }),
+      );
+      expect(drawer!.textContent).toContain('护盾击破');
+
+      hud.update(makeBattleVm({ turn: 1, foeIdPrefix: 'new_foe', recentEvents: [] }));
+      expect(drawer!.textContent).not.toContain('护盾击破');
+      expect(drawer!.textContent).toContain('尚无战报记录，出手后将在此留存最近 12 条回合流水。');
+
+      // Direct foe roster switch on same turn also resets cache
+      hud.update(
+        makeBattleVm({
+          turn: 1,
+          foeIdPrefix: 'battle_a_foe',
+          recentEvents: [
+            {
+              id: 'ba_ev_1',
+              kind: 'hit',
+              sourceId: null,
+              targetId: 'battle_a_foe_1',
+              value: 15,
+              effectiveness: 'neutral',
+              label: '初战试探 15',
+            },
+          ],
+        }),
+      );
+      expect(drawer!.textContent).toContain('初战试探 15');
+
+      hud.update(makeBattleVm({ turn: 1, foeIdPrefix: 'battle_b_foe', recentEvents: [] }));
+      expect(drawer!.textContent).not.toContain('初战试探 15');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('deduplicates by ev.id, caps cached log at 12 events across turns, groups newest turn first with semantic badges, and meets copy/art redlines', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      const baseVm = makeBattleVm({ turn: 1 });
+      const allyId = baseVm.battle!.allies[0]!.instanceId;
+      const foeId = baseVm.battle!.foes[0]!.instanceId;
+
+      // Turn 1: 5 events (4 of them will age out once total exceeds 12)
+      const turn1Events: BattleEventView[] = [
+        { id: 't1_1', kind: 'hit', sourceId: allyId, targetId: foeId, value: 11, effectiveness: 'neutral', label: '回合一首击 11' },
+        { id: 't1_2', kind: 'hit', sourceId: allyId, targetId: foeId, value: 12, effectiveness: 'advantage', label: '回合一克制 12' },
+        { id: 't1_3', kind: 'weakness_add', sourceId: null, targetId: foeId, value: 1, effectiveness: null, label: '虚弱 +1' },
+        { id: 't1_4', kind: 'corrode_tick', sourceId: null, targetId: foeId, value: 8, effectiveness: null, label: '蚀 -8' },
+        { id: 't1_5', kind: 'echo_discharge', sourceId: allyId, targetId: foeId, value: 14, effectiveness: 'neutral', label: '回声 14' },
+      ];
+      hud.update(makeBattleVm({ turn: 1, recentEvents: turn1Events }));
+      // Repeat same frame twice to verify ev.id deduplication
+      hud.update(makeBattleVm({ turn: 1, recentEvents: turn1Events }));
+
+      // Turn 2: 5 events covering shield break, interrupt, boss phase shift, heal, status
+      const turn2Events: BattleEventView[] = [
+        { id: 't2_1', kind: 'shield_break', sourceId: allyId, targetId: foeId, value: null, effectiveness: null, label: '破盾' },
+        { id: 't2_2', kind: 'hit', sourceId: allyId, targetId: foeId, value: 18, effectiveness: 'advantage', label: '破招打断首领蓄力' },
+        { id: 't2_3', kind: 'boss_intro', sourceId: null, targetId: foeId, value: 2, effectiveness: null, label: '首领转阶 · 浊渊唤潮' },
+        { id: 't2_4', kind: 'heal', sourceId: allyId, targetId: allyId, value: 16, effectiveness: null, label: '+16' },
+        { id: 't2_5', kind: 'ember_recoil', sourceId: allyId, targetId: allyId, value: 5, effectiveness: null, label: '燃血 -5' },
+      ];
+      hud.update(makeBattleVm({ turn: 2, recentEvents: turn2Events }));
+      hud.update(makeBattleVm({ turn: 2, recentEvents: turn2Events }));
+
+      // Turn 3: 5 events -> total emitted = 15, ring buffer must retain ONLY the latest 12 (t1_4..t3_5)
+      const turn3Events: BattleEventView[] = [
+        { id: 't3_1', kind: 'hit', sourceId: allyId, targetId: foeId, value: 21, effectiveness: 'advantage', label: '命中 21' },
+        { id: 't3_2', kind: 'crit', sourceId: allyId, targetId: foeId, value: 34, effectiveness: 'neutral', label: '暴击 34' },
+        { id: 't3_3', kind: 'echo_discharge', sourceId: allyId, targetId: foeId, value: 19, effectiveness: 'neutral', label: '回声 19' },
+        { id: 't3_4', kind: 'corrode_tick', sourceId: null, targetId: foeId, value: 10, effectiveness: null, label: '蚀 -10' },
+        { id: 't3_5', kind: 'bind_attempt', sourceId: allyId, targetId: foeId, value: 78, effectiveness: null, label: '结契 78%' },
+      ];
+      hud.update(makeBattleVm({ turn: 3, recentEvents: turn3Events }));
+
+      const logBtn = dom.host.findByClass('nc-battle-log-btn')!;
+      const drawer = dom.host.findByClass('nc-battle-log-drawer')!;
+      logBtn.click();
+
+      const items = drawer.findAll((el) => el.classList.contains('nc-battle-log-item'));
+      expect(items.length).toBe(12);
+
+      // Evicted oldest 3 (t1_1, t1_2, t1_3) must be absent; kept 12 (t1_4..t3_5) must be present
+      const fullText = drawer.textContent;
+      expect(fullText).not.toContain('回合一首击 11');
+      expect(fullText).not.toContain('回合一克制 12');
+      expect(fullText).not.toContain('虚弱 +1');
+      expect(fullText).toContain('蚀 -8');
+      expect(fullText).toContain('回声 14');
+      expect(fullText).toContain('破盾');
+      expect(fullText).toContain('破招打断首领蓄力');
+      expect(fullText).toContain('首领转阶 · 浊渊唤潮');
+      expect(fullText).toContain('结契 78%');
+
+      // Turn headers ordered newest first: 第 3 回合 -> 第 2 回合 -> 第 1 回合
+      const turnHeaders = drawer
+        .findAll((el) => el.classList.contains('nc-battle-log-turn'))
+        .map((el) => el.textContent);
+      expect(turnHeaders).toEqual(['第 3 回合', '第 2 回合', '第 1 回合']);
+
+      // Semantic badge tone classes present for advantage, damage, break, echo, status, interrupt, phase
+      const badgeClasses = drawer
+        .findAll((el) => el.classList.contains('nc-battle-log-badge'))
+        .map((el) => el.className);
+      expect(badgeClasses.some((c) => c.includes('nc-battle-log-badge--advantage'))).toBe(true);
+      expect(badgeClasses.some((c) => c.includes('nc-battle-log-badge--damage'))).toBe(true);
+      expect(badgeClasses.some((c) => c.includes('nc-battle-log-badge--break'))).toBe(true);
+      expect(badgeClasses.some((c) => c.includes('nc-battle-log-badge--echo'))).toBe(true);
+      expect(badgeClasses.some((c) => c.includes('nc-battle-log-badge--status'))).toBe(true);
+      expect(badgeClasses.some((c) => c.includes('nc-battle-log-badge--interrupt'))).toBe(true);
+      expect(badgeClasses.some((c) => c.includes('nc-battle-log-badge--phase'))).toBe(true);
+
+      // Copy & art redlines: zero ★, zero forbidden terms, zero slang, zero raw English stats, zero #FFF/#000
+      expect(fullText).not.toContain('★');
+      expect(logBtn.textContent).not.toContain('★');
+      expect(findForbiddenTerm(fullText)).toBeNull();
+      expect(findForbiddenTerm(`${logBtn.textContent} ${logBtn.title}`)).toBeNull();
+      expect(fullText).not.toMatch(SLANG_RE);
+      expect(ENG_STAT_RE.test(fullText)).toBe(false);
+      for (const val of [...logBtn.collectStyleValues(), ...drawer.collectStyleValues()]) {
+        const lower = val.toLowerCase();
+        expect(lower).not.toContain('#ffffff');
+        expect(lower).not.toContain('#000000');
+      }
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('enforces bidirectional mutual exclusion with skillPopover, targetPopover, partyAffixPopover, and relicPopover, plus keyboard safety & battleHudAlpha < 1 guards', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      const vm = makeBattleVm({ turn: 2 });
+      hud.update(vm);
+
+      const logBtn = dom.host.findByClass('nc-battle-log-btn')!;
+      const drawer = dom.host.findByClass('nc-battle-log-drawer')!;
+      const skillBtn = dom.host.findByClass('nc-skill-inspect-btn')!;
+      const skillPop = dom.host.findByClass('nc-skill-popover')!;
+      const targetBtn = dom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+      const firstPartySlot = dom.host.findByClass('nc-party-slot-wrap')!;
+      const partyAffixPop = dom.host.findByClass('nc-party-affix-popover')!;
+      const relicBtn = dom.host.findByClass('nc-relic-slot')!;
+      const relicPop = dom.host.findByClass('nc-relic-popover')!;
+
+      // 1. Bidirectional mutual exclusion with skillPopover
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+      skillBtn.click();
+      expect(skillPop.hidden).toBe(false);
+      expect(drawer.hidden).toBe(true);
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+      expect(skillPop.hidden).toBe(true);
+
+      // 2. Bidirectional mutual exclusion with targetPopover
+      targetBtn.click();
+      expect(targetPop.hidden).toBe(false);
+      expect(drawer.hidden).toBe(true);
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+      expect(targetPop.hidden).toBe(true);
+
+      // 3. Bidirectional mutual exclusion with partyAffixPopover
+      firstPartySlot.dispatch('mouseover');
+      expect(partyAffixPop.hidden).toBe(false);
+      expect(drawer.hidden).toBe(true);
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+      expect(partyAffixPop.hidden).toBe(true);
+
+      // 4. Bidirectional mutual exclusion with relicPopover
+      relicBtn.click();
+      expect(relicPop.hidden).toBe(false);
+      expect(drawer.hidden).toBe(true);
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+      expect(relicPop.hidden).toBe(true);
+
+      // 5. Keyboard safety for [H] & [Esc]: modifier keys ignored
+      for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { repeat: true }] as const) {
+        const res = dom.dispatchWindowKeyDown('h', mod);
+        expect(res.defaultPrevented).toBe(false);
+        expect(drawer.hidden).toBe(false);
+      }
+
+      // 6. Editable input target or activeElement blocks BOTH [H] and [Esc]
+      const inputEl = dom.createElement('input');
+      dom.body.appendChild(inputEl);
+      expect(dom.dispatchWindowKeyDown('h', { target: inputEl }).defaultPrevented).toBe(false);
+      expect(drawer.hidden).toBe(false);
+      expect(dom.dispatchWindowKeyDown('Escape', { target: inputEl }).defaultPrevented).toBe(false);
+      expect(drawer.hidden).toBe(false);
+
+      dom.fakeDocument.activeElement = inputEl;
+      expect(dom.dispatchWindowKeyDown('h').defaultPrevented).toBe(false);
+      expect(drawer.hidden).toBe(false);
+      expect(dom.dispatchWindowKeyDown('Escape').defaultPrevented).toBe(false);
+      expect(drawer.hidden).toBe(false);
+      dom.fakeDocument.activeElement = null;
+      inputEl.remove();
+
+      // 7. Visible [role="dialog"] modal takes priority over BOTH [H] and [Esc]
+      const modalEl = dom.createElement('div');
+      modalEl.setAttribute('role', 'dialog');
+      dom.body.appendChild(modalEl);
+      expect(dom.dispatchWindowKeyDown('h').defaultPrevented).toBe(false);
+      expect(drawer.hidden).toBe(false);
+      expect(dom.dispatchWindowKeyDown('Escape').defaultPrevented).toBe(false);
+      expect(drawer.hidden).toBe(false);
+      modalEl.remove();
+
+      // 8. Normal [Esc] closes open drawer & swallows key; idle [Esc] does NOT swallow key
+      expect(dom.dispatchWindowKeyDown('Escape').defaultPrevented).toBe(true);
+      expect(drawer.hidden).toBe(true);
+      expect(logBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(dom.dispatchWindowKeyDown('Escape').defaultPrevented).toBe(false);
+
+      // 9. battleHudAlpha < 1 auto-closes open drawer and blocks click & [H]; restoring alpha=1 re-enables; inBattleOutro auto-closes
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+      hud.update(vm, { isPreview: false, battleHudAlpha: 0.4 });
+      expect(drawer.hidden).toBe(true);
+      logBtn.click();
+      expect(drawer.hidden).toBe(true);
+      const hDuringFade = dom.dispatchWindowKeyDown('h');
+      expect(hDuringFade.defaultPrevented).toBe(false);
+      expect(drawer.hidden).toBe(true);
+
+      hud.setBattleHudAlpha?.(1);
+      expect(dom.dispatchWindowKeyDown('h').defaultPrevented).toBe(true);
+      expect(drawer.hidden).toBe(false);
+
+      hud.update(vm, { isPreview: false, inBattleOutro: true });
+      expect(drawer.hidden).toBe(true);
+      expect(dom.dispatchWindowKeyDown('h').defaultPrevented).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('skips DOM rebuild while hidden, incurs 0 steady-frame mutations, defends XSS via textContent, guards malformed recentEvents, and leaks 0 listeners on destroy', () => {
+    dom = installFakeDom();
+    const docBefore = dom.docListeners.length;
+    const winBefore = dom.winListeners.length;
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    const xssPayload = '<img src=x onerror=alert(1)>';
+    const initialVm = makeBattleVm({
+      turn: 1,
+      recentEvents: [
+        {
+          id: 'xss_1',
+          kind: 'hit',
+          sourceId: null,
+          targetId: null,
+          value: 17,
+          effectiveness: 'neutral',
+          label: xssPayload,
+        },
+      ],
+    });
+    hud.update(initialVm);
+
+    const logBtn = dom.host.findByClass('nc-battle-log-btn')!;
+    const drawer = dom.host.findByClass('nc-battle-log-drawer')!;
+    const body = dom.host.findByClass('nc-battle-log-body')!;
+    expect(drawer.hidden).toBe(true);
+    expect(body.children.length).toBe(0);
+
+    // Receiving new events while hidden must NOT touch any .nc-battle-log-* DOM nodes
+    const secondVm = makeBattleVm({
+      turn: 2,
+      recentEvents: [
+        {
+          id: 'ev_hidden_2',
+          kind: 'echo_discharge',
+          sourceId: null,
+          targetId: null,
+          value: 20,
+          effectiveness: 'neutral',
+          label: '隐藏态余响 20',
+        },
+      ],
+    });
+    dom.counters.reset();
+    hud.update(secondVm);
+    const logOpsWhileHidden = dom.counters.ops.filter((op) => op.includes('nc-battle-log'));
+    expect(logOpsWhileHidden).toEqual([]);
+    expect(body.children.length).toBe(0);
+
+    // Steady-frame update while hidden -> 0 total HUD DOM mutations
+    dom.counters.reset();
+    hud.update(secondVm);
+    expect(dom.counters.total, dom.counters.ops.join(', ')).toBe(0);
+
+    // Open drawer -> XSS rendered strictly via textContent (innerHTML throws in harness!)
+    logBtn.click();
+    expect(drawer.hidden).toBe(false);
+    expect(drawer.textContent).toContain(xssPayload);
+    expect(drawer.textContent).toContain('隐藏态余响 20');
+
+    // Steady-frame update while OPEN -> 0 total HUD DOM mutations
+    dom.counters.reset();
+    hud.update(secondVm);
+    expect(dom.counters.total, dom.counters.ops.join(', ')).toBe(0);
+
+    // Malformed recentEvents (non-array & sparse/null/invalid kind/empty label) must never crash
+    const nonArrayVm: UiViewModel = {
+      ...secondVm,
+      battle: {
+        ...secondVm.battle!,
+        recentEvents: 'not-an-array' as unknown as readonly BattleEventView[],
+      },
+    };
+    expect(() => hud.update(nonArrayVm)).not.toThrow();
+
+    const malformedEntriesVm: UiViewModel = {
+      ...secondVm,
+      battle: {
+        ...secondVm.battle!,
+        turn: 3,
+        recentEvents: [
+          null,
+          undefined,
+          { id: '', kind: 'hit', label: 'should_skip_empty_id' },
+          {
+            id: 'malformed_valid_1',
+            kind: 'bogus_kind',
+            sourceId: null,
+            targetId: null,
+            value: Number.NaN,
+            effectiveness: 'bogus_rel',
+            label: '   ',
+          },
+        ] as unknown as readonly BattleEventView[],
+      },
+    };
+    expect(() => hud.update(malformedEntriesVm)).not.toThrow();
+    const badges = drawer.findAll((el) => el.classList.contains('nc-battle-log-badge'));
+    expect(badges.some((b) => b.className.includes('bogus_kind'))).toBe(false);
+    expect(drawer.textContent).not.toContain('should_skip_empty_id');
+    expect(drawer.textContent).toContain('战斗动态');
+
+    // Destroy removes all document/window/button listeners with 0 leaks
+    hud.destroy();
+    expect(dom.docListeners.length).toBe(docBefore);
+    expect(dom.winListeners.length).toBe(winBefore);
+    expect(logBtn.listeners.length).toBe(0);
+    expect(drawer.listeners.length).toBe(0);
+  });
+
+  it('enforces styles.css responsive height caps, right-aligned 1121-1220px, narrow <=960px fold-back, coach-strip suppression, zero #FFF/#000, and zero inline positioning in hud.ts', () => {
+    const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    const extractMediaBody = (headerRe: RegExp, last = false): string => {
+      const flags = headerRe.flags.includes('g') ? headerRe.flags : `${headerRe.flags}g`;
+      const re = new RegExp(headerRe.source, flags);
+      let result = '';
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(stripped)) !== null) {
+        const open = stripped.indexOf('{', match.index);
+        if (open < 0) continue;
+        let depth = 0;
+        for (let i = open; i < stripped.length; i += 1) {
+          if (stripped[i] === '{') depth += 1;
+          else if (stripped[i] === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              result = stripped.slice(open + 1, i);
+              break;
+            }
+          }
+        }
+        if (!last && result.length > 0) return result;
+      }
+      return result;
+    };
+
+    // Base .nc-battle-log-drawer rule caps max-height <= 164px (clears FOE_BACK_SLOTS at 1280x720)
+    const baseDrawerMatch = /(?:^|\})\s*\.nc-battle-log-drawer\s*\{([^}]*)\}/.exec(stripped);
+    expect(baseDrawerMatch, 'Missing base .nc-battle-log-drawer rule in styles.css').not.toBeNull();
+    const baseMaxH = /max-height:\s*(\d+)px/.exec(baseDrawerMatch![1]!);
+    expect(baseMaxH, 'Missing base max-height on .nc-battle-log-drawer').not.toBeNull();
+    expect(Number(baseMaxH![1])).toBeLessThanOrEqual(164);
+
+    // Focus-visible outline for keyboard scrolling accessibility
+    expect(stripped).toMatch(/\.nc-battle-log-drawer:focus-visible\s*\{[^}]*outline:/);
+
+    // Coach strip overlap suppression when battle log drawer is open
+    expect(stripped).toMatch(
+      /\.nc-hud--log-open\s+\.nc-coach-strip--battle\s*\{[^}]*visibility:\s*hidden/,
+    );
+
+    // 1280x720 (@media max-height: 780px): max-height <= 164px
+    const block780 = extractMediaBody(/@media\s*\(\s*max-height:\s*780px\s*\)/);
+    const mh780 = /\.nc-battle-log-drawer\s*\{[^}]*max-height:\s*(\d+)px/.exec(block780);
+    expect(mh780, 'Missing <=780px max-height cap for .nc-battle-log-drawer').not.toBeNull();
+    expect(Number(mh780![1])).toBeLessThanOrEqual(164);
+
+    // 1024x640 (@media max-height: 680px): max-height <= 118px
+    const block680 = extractMediaBody(/@media\s*\(\s*max-height:\s*680px\s*\)/, true);
+    const mh680 = /\.nc-battle-log-drawer\s*\{[^}]*max-height:\s*(\d+)px/.exec(block680);
+    expect(mh680, 'Missing <=680px max-height cap for .nc-battle-log-drawer').not.toBeNull();
+    expect(Number(mh680![1])).toBeLessThanOrEqual(118);
+
+    // 1121-1220px (@media max-width: 1220px): right-aligned left: auto; right: 0
+    const block1220 = extractMediaBody(/@media\s*\(\s*max-width:\s*1220px\s*\)/);
+    const log1220 = /\.nc-battle-log-drawer\s*\{([^}]*)\}/.exec(block1220);
+    expect(log1220, 'Missing .nc-battle-log-drawer rule inside @media (max-width: 1220px)').not.toBeNull();
+    expect(log1220![1]).toMatch(/left:\s*auto/);
+    expect(log1220![1]).toMatch(/right:\s*0/);
+
+    // Compact <=1120px button alignment
+    const block1120 = extractMediaBody(
+      /@media\s*\(\s*max-width:\s*1120px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)/,
+    );
+    expect(block1120).toMatch(/\.nc-battle-log-btn\s*\{[^}]*min-height:\s*22px/);
+
+    // Narrow viewport (@media max-width: 960px): folds back to left: 0; bottom: calc(100% + 8px); width: min(368px, 100%)
+    const block960 = extractMediaBody(/@media\s*\(\s*max-width:\s*960px\s*\)/, true);
+    expect(block960).toMatch(/\.nc-battle-log-drawer[^{]*\{[^}]*left:\s*0/);
+    expect(block960).toMatch(/\.nc-battle-log-drawer[^{]*\{[^}]*bottom:\s*calc\(\s*100%\s*\+\s*8px\s*\)/);
+    expect(block960).toMatch(/\.nc-battle-log-drawer[^{]*\{[^}]*width:\s*min\(\s*368px\s*,\s*100%\s*\)/);
+
+    // Zero pure black/white hex across all battle log CSS rules
+    const logCssMatches = stripped.match(/\.nc-battle-log-[^{]+\{[^}]*\}/g) ?? [];
+    expect(logCssMatches.length).toBeGreaterThanOrEqual(6);
+    for (const block of logCssMatches) {
+      expect(block.toLowerCase()).not.toContain('#ffffff');
+      expect(block.toLowerCase()).not.toContain('#000000');
+    }
+
+    // Zero inline positioning/sizing/color styles applied in hud.ts
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+    try {
+      const btn = dom.host.findByClass('nc-battle-log-btn')!;
+      const drawer = dom.host.findByClass('nc-battle-log-drawer')!;
+      for (const prop of [
+        'position',
+        'left',
+        'right',
+        'bottom',
+        'top',
+        'width',
+        'maxHeight',
+        'minHeight',
+        'padding',
+        'color',
+        'background',
+        'backgroundColor',
+      ]) {
+        expect(drawer.getRawStyle(prop), `battleLogDrawer must not set inline style.${prop}`).toBeUndefined();
+        expect(btn.getRawStyle(prop), `battleLogBtn must not set inline style.${prop}`).toBeUndefined();
+      }
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[P1-D1 & P2-D1 & P2-D2] aligns live sim Turn 1 / Turn 2 / forced-switch / boss-intro event turns without +1 shift, renders mirror-species A → B vs self A：, and early-exits steady BattleView refs', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      // 1. Real sim step() -> projectRunStateToViewModel() -> mountHud()
+      let state: RunState = createRun(20261128, {
+        starterParty: [
+          { speciesId: 'echo_eaves' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+      });
+      for (let i = 0; i < 6; i += 1) {
+        if (state.phase === 'battle') break;
+        state = step(state, { type: 'move', dir: i < 5 ? 'up' : 'right' }, CONTENT_PACK);
+      }
+      expect(state.phase).toBe('battle');
+      expect(state.battle).not.toBeNull();
+      expect(state.battle!.turn).toBe(1);
+
+      // Ensure enemy survives Turn 1 + Turn 2 so both turns resolve inside the same battle
+      const tankyEntryState: RunState = {
+        ...state,
+        battle: {
+          ...state.battle!,
+          enemies: state.battle!.enemies.map((enemy) => ({
+            ...enemy,
+            hp: Math.max(enemy.hp, 260),
+            maxHp: Math.max(enemy.maxHp, 260),
+          })),
+        },
+      };
+
+      // Turn 1 resolution: sim increments battle.turn 1 -> 2 on the same frame that emits Turn 1 events
+      const afterTurn1 = step(tankyEntryState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(afterTurn1.phase).toBe('battle');
+      expect(afterTurn1.battle!.turn).toBe(2);
+      const vmTurn1 = projectRunStateToViewModel(afterTurn1, { content: CONTENT_PACK });
+      expect(vmTurn1.battle!.recentEvents.length).toBeGreaterThan(0);
+      for (const ev of vmTurn1.battle!.recentEvents) {
+        expect(ev.turn, `Turn 1 event "${ev.label}" must have turn=1 (not battle.turn=2)`).toBe(1);
+      }
+
+      hud.update(vmTurn1);
+      const logBtn = dom.host.findByClass('nc-battle-log-btn')!;
+      const drawer = dom.host.findByClass('nc-battle-log-drawer')!;
+      logBtn.click();
+      expect(drawer.hidden).toBe(false);
+
+      const headersAfterT1 = drawer
+        .findAll((el) => el.classList.contains('nc-battle-log-turn'))
+        .map((el) => el.textContent);
+      expect(headersAfterT1).toEqual(['第 1 回合']);
+
+      // Turn 2 resolution: sim increments battle.turn 2 -> 3 on the same frame that emits Turn 2 events
+      const afterTurn2 = step(afterTurn1, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(afterTurn2.phase).toBe('battle');
+      expect(afterTurn2.battle!.turn).toBe(3);
+      const vmTurn2 = projectRunStateToViewModel(afterTurn2, { content: CONTENT_PACK });
+      expect(vmTurn2.battle!.recentEvents.length).toBeGreaterThan(0);
+      for (const ev of vmTurn2.battle!.recentEvents) {
+        expect(ev.turn, `Turn 2 event "${ev.label}" must have turn=2 (not battle.turn=3)`).toBe(2);
+      }
+
+      hud.update(vmTurn2);
+      const headersAfterT2 = drawer
+        .findAll((el) => el.classList.contains('nc-battle-log-turn'))
+        .map((el) => el.textContent);
+      expect(headersAfterT2).toEqual(['第 2 回合', '第 1 回合']);
+
+      // Forced replacement switch (active ally hp=0 -> handleBattleSwitch does NOT increment battle.turn=3)
+      const activeIdx = afterTurn2.party.activeIndex;
+      const benchIdx = afterTurn2.party.members.findIndex((m, idx) => idx !== activeIdx && m.hp > 0);
+      expect(benchIdx).toBeGreaterThanOrEqual(0);
+      const faintedActiveState: RunState = {
+        ...afterTurn2,
+        party: {
+          ...afterTurn2.party,
+          members: afterTurn2.party.members.map((m, idx) =>
+            idx === activeIdx ? { ...m, hp: 0 } : m,
+          ),
+        },
+      };
+      const afterForcedSwitch = step(
+        faintedActiveState,
+        { type: 'switch_active', memberIndex: benchIdx },
+        CONTENT_PACK,
+      );
+      expect(afterForcedSwitch.battle!.turn).toBe(3);
+      const vmForcedSwitch = projectRunStateToViewModel(afterForcedSwitch, { content: CONTENT_PACK });
+      const swapEv = vmForcedSwitch.battle!.recentEvents.find((ev) => ev.kind === 'swap');
+      expect(swapEv).toBeDefined();
+      expect(swapEv!.turn).toBe(3);
+
+      // Boss intro at turn=1 stays turn=1
+      const bossEntryState: RunState = {
+        ...tankyEntryState,
+        lastEvents: [
+          {
+            type: 'boss_appeared',
+            encounterId: tankyEntryState.battle!.encounterId,
+            speciesId: tankyEntryState.battle!.enemies[0]!.speciesId,
+            floor: tankyEntryState.floor,
+          },
+          { type: 'phase_changed', from: 'explore', to: 'battle' },
+        ],
+      };
+      const vmBossIntro = projectRunStateToViewModel(bossEntryState, { content: CONTENT_PACK });
+      const introEv = vmBossIntro.battle!.recentEvents.find((ev) => ev.kind === 'boss_intro');
+      expect(introEv).toBeDefined();
+      expect(introEv!.turn).toBe(1);
+
+      // 2. [P2-D2] Same-species mirror match (distinct instanceIds with identical name) renders `A → B：...`, while self-action renders `A：...`
+      const exploreVm = makeBattleVm({ phase: 'explore', battle: null });
+      hud.update(exploreVm);
+      const mirrorBase = makeBattleVm({ turn: 1, foeIdPrefix: 'mirror_foe' });
+      const allyMirror = {
+        ...mirrorBase.battle!.allies[0]!,
+        instanceId: 'mirror_ally_1',
+        name: '苔蚀兽',
+      };
+      const foeMirror = {
+        ...mirrorBase.battle!.foes[0]!,
+        instanceId: 'mirror_foe_1',
+        name: '苔蚀兽',
+      };
+      const mirrorBattle: BattleView = {
+        ...mirrorBase.battle!,
+        allies: [allyMirror, ...mirrorBase.battle!.allies.slice(1)],
+        foes: [foeMirror, ...mirrorBase.battle!.foes.slice(1)],
+        recentEvents: [
+          {
+            id: 'mirror_hit_1',
+            kind: 'hit',
+            sourceId: 'mirror_ally_1',
+            targetId: 'mirror_foe_1',
+            value: 18,
+            effectiveness: 'neutral',
+            label: '命中 18',
+            turn: 1,
+          },
+          {
+            id: 'mirror_self_1',
+            kind: 'ember_recoil',
+            sourceId: 'mirror_ally_1',
+            targetId: 'mirror_ally_1',
+            value: 4,
+            effectiveness: null,
+            label: '燃血 -4',
+            turn: 1,
+          },
+        ],
+      };
+      hud.update({ ...mirrorBase, battle: mirrorBattle });
+      logBtn.click();
+      const mirrorTexts = drawer
+        .findAll((el) => el.classList.contains('nc-battle-log-text'))
+        .map((el) => el.textContent);
+      expect(mirrorTexts).toContain('苔蚀兽 → 苔蚀兽：命中 18');
+      expect(mirrorTexts).toContain('苔蚀兽：燃血 -4');
+      expect(mirrorTexts).not.toContain('苔蚀兽 → 苔蚀兽：燃血 -4');
+
+      // 3. [P2-D1] Steady-frame identical BattleView reference early-exits collectBattleLogEvents (0 extra recentEvents reads)
+      let recentEventsReads = 0;
+      const steadyEvents: readonly BattleEventView[] = [
+        {
+          id: 'steady_ev_1',
+          kind: 'hit',
+          sourceId: 'mirror_ally_1',
+          targetId: 'mirror_foe_1',
+          value: 12,
+          effectiveness: 'neutral',
+          label: '稳态校验 12',
+          turn: 2,
+        },
+      ];
+      const instrumentedBattle: BattleView = {
+        ...mirrorBattle,
+        turn: 2,
+      };
+      Object.defineProperty(instrumentedBattle, 'recentEvents', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          recentEventsReads += 1;
+          return steadyEvents;
+        },
+      });
+      const steadyVm: UiViewModel = { ...mirrorBase, battle: instrumentedBattle };
+      hud.update(steadyVm);
+      expect(recentEventsReads).toBeGreaterThan(0);
+
+      const readsAfterFirst = recentEventsReads;
+      hud.update(steadyVm);
+      hud.update(steadyVm);
+      expect(recentEventsReads).toBe(readsAfterFirst);
+
+      // After exiting battle, resetBattleLogCache() clears lastLoggedBattleRef so re-entering reads again
+      hud.update(exploreVm);
+      hud.update(steadyVm);
+      expect(recentEventsReads).toBeGreaterThan(readsAfterFirst);
+    } finally {
+      hud.destroy();
+    }
+  });
+});

@@ -10109,15 +10109,90 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   };
 }
 
+function resolveBattleEventTurn(
+  events: readonly SimEvent[],
+  battleTurn: number | undefined,
+  partyMembers: readonly CreatureInstance[],
+): number | undefined {
+  if (typeof battleTurn !== 'number' || !Number.isFinite(battleTurn)) {
+    return undefined;
+  }
+  const safeTurn = Math.max(1, Math.round(battleTurn));
+  if (safeTurn <= 1) {
+    return 1;
+  }
+  let hasBattleEntryEvent = false;
+  let hasTurnActionEvent = false;
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
+    if (
+      ev.type === 'boss_appeared' ||
+      ev.type === 'encounter_triggered' ||
+      (ev.type === 'phase_changed' && ev.to === 'battle')
+    ) {
+      hasBattleEntryEvent = true;
+    } else if (
+      ev.type === 'attack_resolved' ||
+      ev.type === 'heal_resolved' ||
+      ev.type === 'attack_missed' ||
+      ev.type === 'shield_broken' ||
+      ev.type === 'weakness_applied' ||
+      ev.type === 'status_applied' ||
+      ev.type === 'status_damage' ||
+      ev.type === 'active_switched' ||
+      ev.type === 'pact_attempted' ||
+      ev.type === 'pact_resolved'
+    ) {
+      hasTurnActionEvent = true;
+    }
+  }
+  if (hasBattleEntryEvent || !hasTurnActionEvent) {
+    return safeTurn;
+  }
+  // Forced replacement switch (handleBattleSwitch when currentActive.hp <= 0) keeps battle.turn unchanged:
+  // events[0] is active_switched from a creature that was already fainted prior to this tick.
+  const firstEv = events[0];
+  if (isRecord(firstEv) && firstEv.type === 'active_switched') {
+    const fromMember =
+      typeof firstEv.fromIndex === 'number' && Number.isInteger(firstEv.fromIndex)
+        ? partyMembers[firstEv.fromIndex]
+        : undefined;
+    const fromIsDead =
+      fromMember == null || !Number.isFinite(fromMember.hp) || fromMember.hp <= 0;
+    if (fromIsDead) {
+      const fromUid =
+        isRecord(fromMember) && typeof fromMember.uid === 'string' ? fromMember.uid : null;
+      const faintedThisTick =
+        fromUid !== null &&
+        events.some(
+          (ev) =>
+            isRecord(ev) &&
+            ev.type === 'unit_fainted' &&
+            ev.side === 'player' &&
+            ev.uid === fromUid,
+        );
+      if (!faintedThisTick) {
+        return safeTurn;
+      }
+    }
+  }
+  return Math.max(1, safeTurn - 1);
+}
+
 export function projectSimBattleEvents(
   events: readonly SimEvent[],
   tick: number,
   partyMembers: readonly CreatureInstance[],
+  battleTurn?: number,
 ): readonly BattleEventView[] {
   if (!Array.isArray(events)) {
     return [];
   }
   const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+  const eventTurn = resolveBattleEventTurn(events, battleTurn, safeParty);
+  const turnField: { readonly turn?: number } =
+    eventTurn !== undefined ? { turn: eventTurn } : {};
   const out: BattleEventView[] = [];
   for (let i = 0; i < events.length; i++) {
     const ev = events[i];
@@ -10142,6 +10217,7 @@ export function projectSimBattleEvents(
             value: totalImpact,
             effectiveness: ev.relation,
             label,
+            ...turnField,
           });
           break;
         }
@@ -10160,6 +10236,7 @@ export function projectSimBattleEvents(
           value: totalImpact,
           effectiveness: ev.relation,
           label,
+          ...turnField,
         });
         break;
       }
@@ -10172,6 +10249,7 @@ export function projectSimBattleEvents(
           value: ev.amount,
           effectiveness: null,
           label: `+${ev.amount}`,
+          ...turnField,
         });
         break;
       case 'attack_missed':
@@ -10183,6 +10261,7 @@ export function projectSimBattleEvents(
           value: null,
           effectiveness: null,
           label: '闪避',
+          ...turnField,
         });
         break;
       case 'shield_broken':
@@ -10194,6 +10273,7 @@ export function projectSimBattleEvents(
           value: null,
           effectiveness: null,
           label: '破盾',
+          ...turnField,
         });
         break;
       case 'weakness_applied':
@@ -10205,6 +10285,7 @@ export function projectSimBattleEvents(
           value: ev.stacks,
           effectiveness: null,
           label: `虚弱 +${ev.stacks}`,
+          ...turnField,
         });
         break;
       case 'status_applied': {
@@ -10220,6 +10301,7 @@ export function projectSimBattleEvents(
           value: ev.stacks,
           effectiveness: null,
           label: `${meta.shortLabel} +${ev.stacks}`,
+          ...turnField,
         });
         break;
       }
@@ -10245,6 +10327,7 @@ export function projectSimBattleEvents(
             value: totalTick,
             effectiveness: null,
             label,
+            ...turnField,
           });
         } else if (ev.statusId === 'ember_recoil') {
           if (safeDamage <= 0) {
@@ -10258,6 +10341,7 @@ export function projectSimBattleEvents(
             value: safeDamage,
             effectiveness: null,
             label: `燃血 -${safeDamage}`,
+            ...turnField,
           });
         }
         break;
@@ -10275,6 +10359,7 @@ export function projectSimBattleEvents(
           value: ev.toIndex,
           effectiveness: null,
           label: '换阵',
+          ...turnField,
         });
         break;
       }
@@ -10287,6 +10372,7 @@ export function projectSimBattleEvents(
           value: bpToDisplayPct(ev.chanceBp),
           effectiveness: null,
           label: '结契',
+          ...turnField,
         });
         break;
       case 'pact_resolved':
@@ -10298,6 +10384,7 @@ export function projectSimBattleEvents(
           value: bpToDisplayPct(ev.chanceBp),
           effectiveness: null,
           label: ev.succeeded ? '结契成功 · 入谱' : '结契失败 · 激怒',
+          ...turnField,
         });
         break;
       case 'boss_appeared':
@@ -10309,6 +10396,7 @@ export function projectSimBattleEvents(
           value: ev.floor,
           effectiveness: null,
           label: `第 ${ev.floor} 层 · 镇庭首领`,
+          ...turnField,
         });
         break;
       default:
@@ -13556,6 +13644,7 @@ function projectBattle(
       state.lastEvents,
       state.tick,
       safePartyMembersForBattle,
+      battle.turn,
     ),
     canFlee: !battle.isBoss && !isEliteTrial && battle.allowEvade !== false,
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
