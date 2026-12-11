@@ -4322,4 +4322,287 @@ describe('Feature C — playTrapTriggerSfx, playEvadeWhooshSfx & playLandmarkRit
       audio.dispose();
     }
   });
+
+  // =========================================================================
+  // R100-Play-1 + 2F Stele Brazier: playLoreVaultChimeSfx, playBossSummonSfx,
+  // playSteleBrazierIgniteSfx & live fled (unit-swap + evade-whoosh) coordination
+  // =========================================================================
+
+  it('R100-Play-1: playLoreVaultChimeSfx gates mute/lock/dispose, throttles 65ms, softens in calm mode, caps at 2, and coordinates cleanly with unlock-chime without leaks', () => {
+    // 1. Solo uncontended unity routing + calm attenuation + clean disposal
+    let normPeak = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+      expect(audio.unlock()).toBe(true);
+
+      const solo = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(solo.played).toBe(true);
+      expect(solo.wrapperGainToSfx).toBeNull();
+      expect(requireDefined(solo.earliestStart, 'lore solo start')).toBeCloseTo(2.0, 6);
+      normPeak = solo.peakIntoSfx;
+      expect(normPeak).toBeGreaterThan(0.05);
+      expect(normPeak).toBeLessThan(0.28);
+
+      // 65ms throttle: 40ms rejected with 0 nodes, 70ms admitted
+      ctx.advanceTime(0.04);
+      const throttled = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(throttled.played).toBe(false);
+      expect(throttled.nodes).toHaveLength(0);
+
+      ctx.advanceTime(0.03); // total 70ms >= 65ms
+      const second = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(second.played).toBe(true);
+
+      // Cap-2 (0.22s window): 3rd call at +140ms rejected with 0 nodes
+      ctx.advanceTime(0.07);
+      const third = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(third.played).toBe(false);
+      expect(third.nodes).toHaveLength(0);
+
+      finishFeatureCSources([solo, second]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+
+      // Mute / background-suspended / disposed gates
+      ctx.advanceTime(0.5);
+      audio.setMuted(true);
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+      audio.setMuted(false);
+      audio.setBackgroundSuspended(true);
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+      audio.setBackgroundSuspended(false);
+      audio.dispose();
+      expect(audio.playLoreVaultChimeSfx()).toBe(false);
+    }
+
+    // 2. Calm mode (reducedStimulus: true) visibly softens peak
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      audio.setReducedStimulus(true);
+
+      const calm = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(calm.played).toBe(true);
+      expect(calm.peakIntoSfx).toBeLessThan(normPeak * 0.85);
+      finishFeatureCSources([calm]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // 3. Cross-cue coordination: live lore_vault with relic (unlock-chime -> playLoreVaultChimeSfx)
+    //    micro-staggers >= 20ms cleanly and leaves 0 leaked nodes
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const chime = captureFeatureCCall(ctx, () => audio.playCue('unlock-chime'));
+      const lore = captureFeatureCCall(ctx, () => audio.playLoreVaultChimeSfx());
+      expect(chime.played).toBe(true);
+      expect(lore.played).toBe(true);
+      const tChime = requireDefined(chime.earliestStart, 'lore combo unlock-chime start');
+      const tLore = requireDefined(lore.earliestStart, 'lore combo chime start');
+      expect(tChime).toBeCloseTo(4.0, 6);
+      expect(tLore - tChime).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+      finishFeatureCSources([chime, lore]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+  });
+
+  it('R100-Play-1: playBossSummonSfx supports all 5 elements + delaySec, throttles 60ms, softens in calm mode, caps at 2, and cross-cue staggers with unit-swap in both orders', () => {
+    let normPeak = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.playBossSummonSfx({ element: 'wood' })).toBe(false);
+      expect(audio.unlock()).toBe(true);
+
+      const solo = captureFeatureCCall(ctx, () =>
+        audio.playBossSummonSfx({ element: 'wood', delaySec: 0.2 }),
+      );
+      expect(solo.played).toBe(true);
+      expect(solo.wrapperGainToSfx).toBeNull();
+      expect(requireDefined(solo.earliestStart, 'boss summon delayed start')).toBeCloseTo(2.2, 6);
+      normPeak = solo.peakIntoSfx;
+      expect(normPeak).toBeGreaterThan(0.05);
+      expect(normPeak).toBeLessThan(0.32);
+      finishFeatureCSources([solo]);
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // All 5 elements spaced cleanly + invalid delaySec clamping
+      ctx.advanceTime(0.6);
+      for (const el of ['metal', 'wood', 'water', 'fire', 'earth'] as const) {
+        const call = captureFeatureCCall(ctx, () =>
+          audio.playBossSummonSfx({ element: el, delaySec: Number.NaN }),
+        );
+        expect(call.played, `element ${el}`).toBe(true);
+        finishFeatureCSources([call]);
+        ctx.advanceTime(0.3);
+      }
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // 60ms throttle + cap-2 (0.22s)
+      const s1 = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'water' }));
+      ctx.advanceTime(0.04);
+      const sThrot = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'water' }));
+      ctx.advanceTime(0.025); // +65ms >= 60ms
+      const s2 = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'fire' }));
+      ctx.advanceTime(0.065); // +130ms < 220ms cap-2
+      const s3 = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'earth' }));
+      expect([s1.played, sThrot.played, s2.played, s3.played]).toEqual([true, false, true, false]);
+      expect(sThrot.nodes).toHaveLength(0);
+      expect(s3.nodes).toHaveLength(0);
+      finishFeatureCSources([s1, s2]);
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // Delayed playBossSummonSfx cancelled cleanly by live setReducedStimulus(true) with 0 leaked nodes
+      ctx.advanceTime(0.5);
+      const delayedSummon = captureFeatureCCall(ctx, () =>
+        audio.playBossSummonSfx({ element: 'fire', delaySec: 0.4 }),
+      );
+      expect(delayedSummon.played).toBe(true);
+      expect(ctx.runningSources.size).toBeGreaterThan(0);
+      audio.setReducedStimulus(true);
+      expect(ctx.runningSources.size).toBe(0);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Calm softening
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      audio.setReducedStimulus(true);
+
+      const calm = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood' }));
+      expect(calm.played).toBe(true);
+      expect(calm.peakIntoSfx).toBeLessThan(normPeak * 0.85);
+      finishFeatureCSources([calm]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Cross-cue coordination in BOTH orders:
+    // Forward (normal boss_summoned): unit-swap -> playBossSummonSfx
+    // Reverse (live full->calm reschedule): playBossSummonSfx -> unit-swap
+    for (const reverse of [false, true]) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const first = reverse
+        ? captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood', delaySec: 0.2 }))
+        : captureFeatureCCall(ctx, () => audio.playCue('unit-swap', { element: 'wood', delaySec: 0.2 }));
+      const second = reverse
+        ? captureFeatureCCall(ctx, () => audio.playCue('unit-swap', { element: 'wood', delaySec: 0.2 }))
+        : captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood', delaySec: 0.2 }));
+
+      expect(first.played).toBe(true);
+      expect(second.played).toBe(true);
+      const tFirst = requireDefined(first.earliestStart, `boss_summoned first (reverse=${reverse})`);
+      const tSecond = requireDefined(second.earliestStart, `boss_summoned second (reverse=${reverse})`);
+      expect(tFirst).toBeCloseTo(4.2, 6);
+      expect(tSecond - tFirst).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+      finishFeatureCSources([first, second]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+  });
+
+  it('2F Stele Brazier & live fled combo: playSteleBrazierIgniteSfx distinguishes quiet vs alerted, softens in calm mode, throttles 65ms, caps at 2, and unit-swap + evade-whoosh micro-stagger cleanly', () => {
+    let quietPeak = 0;
+    let alertedPeak = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.playSteleBrazierIgniteSfx({ alertedEnemies: false })).toBe(false);
+      expect(audio.unlock()).toBe(true);
+
+      const quiet = captureFeatureCCall(ctx, () =>
+        audio.playSteleBrazierIgniteSfx({ alertedEnemies: false }),
+      );
+      expect(quiet.played).toBe(true);
+      expect(quiet.wrapperGainToSfx).toBeNull();
+      quietPeak = quiet.peakIntoSfx;
+      finishFeatureCSources([quiet]);
+
+      ctx.advanceTime(0.4);
+      const alerted = captureFeatureCCall(ctx, () =>
+        audio.playSteleBrazierIgniteSfx({ alertedEnemies: true }),
+      );
+      expect(alerted.played).toBe(true);
+      expect(alerted.wrapperGainToSfx).toBeNull();
+      alertedPeak = alerted.peakIntoSfx;
+      // Alerted adds A2 + E4 + E5 patrol-tension partials -> strictly more oscillators than quiet
+      expect(alerted.sources.length).toBeGreaterThan(quiet.sources.length);
+      finishFeatureCSources([alerted]);
+      expect(ctx.liveNodes.size).toBe(4);
+
+      // 65ms throttle + cap-2 (0.22s)
+      ctx.advanceTime(0.4);
+      const b1 = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: false }));
+      ctx.advanceTime(0.04);
+      const bThrot = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: true }));
+      ctx.advanceTime(0.03); // +70ms >= 65ms
+      const b2 = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: true }));
+      ctx.advanceTime(0.07); // +140ms < 220ms cap-2
+      const b3 = captureFeatureCCall(ctx, () => audio.playSteleBrazierIgniteSfx({ alertedEnemies: false }));
+      expect([b1.played, bThrot.played, b2.played, b3.played]).toEqual([true, false, true, false]);
+      expect(bThrot.nodes).toHaveLength(0);
+      expect(b3.nodes).toHaveLength(0);
+      finishFeatureCSources([b1, b2]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Calm softening for both quiet and alerted
+    for (const tc of [
+      { alertedEnemies: false, normPeak: quietPeak },
+      { alertedEnemies: true, normPeak: alertedPeak },
+    ]) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      audio.setReducedStimulus(true);
+
+      const calm = captureFeatureCCall(ctx, () =>
+        audio.playSteleBrazierIgniteSfx({ alertedEnemies: tc.alertedEnemies }),
+      );
+      expect(calm.played).toBe(true);
+      expect(calm.peakIntoSfx).toBeLessThan(tc.normPeak * 0.85);
+      finishFeatureCSources([calm]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    // Live fled combo: unit-swap(focus) -> playEvadeWhooshSfx({ element: 'wood' }) micro-staggers cleanly
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const swap = captureFeatureCCall(ctx, () => audio.playCue('unit-swap', { variant: 'focus' }));
+      const evade = captureFeatureCCall(ctx, () => audio.playEvadeWhooshSfx({ element: 'wood' }));
+      expect(swap.played).toBe(true);
+      expect(evade.played).toBe(true);
+      const tSwap = requireDefined(swap.earliestStart, 'fled unit-swap start');
+      const tEvade = requireDefined(evade.earliestStart, 'fled evade-whoosh start');
+      expect(tSwap).toBeCloseTo(5.0, 6);
+      expect(tEvade - tSwap).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+      finishFeatureCSources([swap, evade]);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      audio.dispose();
+    }
+  });
 });

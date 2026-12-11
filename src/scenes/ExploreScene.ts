@@ -18310,6 +18310,12 @@ export class ExploreScene extends Phaser.Scene {
               const summonElem = isValidElementId(sp?.element) ? sp.element : undefined;
               const summonAudioDelaySec =
                 summonDelayMs > 0 ? Math.min(0.85, summonDelayMs / 1000) : 0;
+              const summonRescheduleAudio = (nextDelaySec: number): void => {
+                this.audio?.playBossSummonSfx?.({
+                  ...(summonElem !== undefined ? { element: summonElem } : {}),
+                  delaySec: nextDelaySec,
+                });
+              };
               this.scheduleBossCeremony(
                 summonDelayMs,
                 () => {
@@ -18320,6 +18326,7 @@ export class ExploreScene extends Phaser.Scene {
                       audioCue: 'unit-swap',
                       ...(summonElem !== undefined ? { audioElement: summonElem } : {}),
                       audioDelaySec: summonAudioDelaySec,
+                      rescheduleAudio: summonRescheduleAudio,
                     }
                   : undefined,
               );
@@ -18328,8 +18335,13 @@ export class ExploreScene extends Phaser.Scene {
                   ...(summonElem !== undefined ? { element: summonElem } : {}),
                   ...(summonDelayMs > 0 ? { delaySec: summonAudioDelaySec } : {}),
                 });
+                this.audio?.playBossSummonSfx?.({
+                  ...(summonElem !== undefined ? { element: summonElem } : {}),
+                  ...(summonDelayMs > 0 ? { delaySec: summonAudioDelaySec } : {}),
+                });
               } else {
                 this.audio?.playCue?.('unit-swap');
+                this.audio?.playBossSummonSfx?.();
               }
               break;
             }
@@ -18766,6 +18778,9 @@ export class ExploreScene extends Phaser.Scene {
               } else {
                 this.audio?.playCue?.('ui-click', { variant: 'confirm' });
               }
+              if (ev.kind === 'lore_vault') {
+                this.audio?.playLoreVaultChimeSfx?.();
+              }
             }
             break;
           case 'trap_triggered': {
@@ -18825,7 +18840,13 @@ export class ExploreScene extends Phaser.Scene {
             if (state.floorThemeMode !== true) {
               break;
             }
-            this.audio?.playCue?.('unlock-chime');
+            if (typeof this.audio?.playSteleBrazierIgniteSfx === 'function') {
+              const alertedEnemies =
+                Array.isArray(ev.alertedEncounterIds) && ev.alertedEncounterIds.length > 0;
+              this.audio.playSteleBrazierIgniteSfx({ alertedEnemies });
+            } else {
+              this.audio?.playCue?.('unlock-chime');
+            }
             playedUnlockChimeInStep = true;
             break;
           }
@@ -18891,6 +18912,25 @@ export class ExploreScene extends Phaser.Scene {
           case 'fled':
             if (ev.succeeded) {
               this.audio?.playCue?.('unit-swap', { variant: 'focus' });
+              const partyMembers = Array.isArray(state.party?.members)
+                ? state.party.members
+                : undefined;
+              const activeIdx =
+                typeof state.party?.activeIndex === 'number' &&
+                Number.isInteger(state.party.activeIndex) &&
+                state.party.activeIndex >= 0
+                  ? state.party.activeIndex
+                  : 0;
+              const activeMember = partyMembers !== undefined ? partyMembers[activeIdx] : undefined;
+              const fleeElement =
+                activeMember != null && isValidElementId(activeMember.element)
+                  ? activeMember.element
+                  : undefined;
+              if (fleeElement !== undefined) {
+                this.audio?.playEvadeWhooshSfx?.({ element: fleeElement });
+              } else {
+                this.audio?.playEvadeWhooshSfx?.();
+              }
             } else {
               this.audio?.playBlockedThudSfx?.({ kind: 'rejected' });
             }
