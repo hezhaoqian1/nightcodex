@@ -2744,8 +2744,26 @@ function willCorrodeTideSurgeAfterSteps(
 
 // Pre-allocated zero-GC BFS scratch buffers (resized atomically up to MAX_EXPLORE_AUTOWALK_GRID_CELLS).
 let autoWalkBfsCapacity = 4096;
+const MAX_EXPLORE_DISENGAGE_GRACE_STEPS = 3;
+
+function getExploreEncounterDisengageGraceSteps(enc: EncounterNode): number {
+  const raw = enc.disengageGraceSteps;
+  if (
+    enc.resolved === false &&
+    enc.tier !== 'boss' &&
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw > 0
+  ) {
+    return raw > MAX_EXPLORE_DISENGAGE_GRACE_STEPS ? MAX_EXPLORE_DISENGAGE_GRACE_STEPS : raw;
+  }
+  return 0;
+}
+
 let autoWalkBfsVisitedStamp = new Uint32Array(autoWalkBfsCapacity);
 let autoWalkBfsHazardStamp = new Uint32Array(autoWalkBfsCapacity);
+let autoWalkBfsGraceStamp = new Uint32Array(autoWalkBfsCapacity);
+let autoWalkBfsGraceMaxStep = new Uint8Array(autoWalkBfsCapacity);
 let autoWalkBfsQueue = new Int32Array(autoWalkBfsCapacity);
 let autoWalkBfsParentIdx = new Int32Array(autoWalkBfsCapacity);
 let autoWalkBfsParentDir = new Uint8Array(autoWalkBfsCapacity);
@@ -2772,15 +2790,19 @@ function ensureAutoWalkBfsCapacity(requiredCells: number): boolean {
     nextCap = MAX_EXPLORE_AUTOWALK_GRID_CELLS;
   }
   try {
-    // Allocate all 6 buffers into locals first so a thrown RangeError never corrupts static state.
+    // Allocate all 8 buffers into locals first so a thrown RangeError never corrupts static state.
     const nextVisitedStamp = new Uint32Array(nextCap);
     const nextHazardStamp = new Uint32Array(nextCap);
+    const nextGraceStamp = new Uint32Array(nextCap);
+    const nextGraceMaxStep = new Uint8Array(nextCap);
     const nextQueue = new Int32Array(nextCap);
     const nextParentIdx = new Int32Array(nextCap);
     const nextParentDir = new Uint8Array(nextCap);
     const nextDist = new Uint16Array(nextCap);
     autoWalkBfsVisitedStamp = nextVisitedStamp;
     autoWalkBfsHazardStamp = nextHazardStamp;
+    autoWalkBfsGraceStamp = nextGraceStamp;
+    autoWalkBfsGraceMaxStep = nextGraceMaxStep;
     autoWalkBfsQueue = nextQueue;
     autoWalkBfsParentIdx = nextParentIdx;
     autoWalkBfsParentDir = nextParentDir;
@@ -2932,6 +2954,7 @@ export function computeExploreAutoWalkPath(
   autoWalkBfsHazardToken += 1;
   if (autoWalkBfsHazardToken >= 0xfffffff0) {
     autoWalkBfsHazardStamp.fill(0);
+    autoWalkBfsGraceStamp.fill(0);
     autoWalkBfsHazardToken = 1;
   }
   const hazardToken = autoWalkBfsHazardToken;
@@ -2987,7 +3010,15 @@ export function computeExploreAutoWalkPath(
           idx !== targetIdx &&
           (visible !== null ? visible[idx] === true : !requireVisibleMask)
         ) {
-          autoWalkBfsHazardStamp[idx] = hazardToken;
+          const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
+          if (graceSteps >= 2) {
+            if (autoWalkBfsHazardStamp[idx] !== hazardToken) {
+              autoWalkBfsGraceStamp[idx] = hazardToken;
+              autoWalkBfsGraceMaxStep[idx] = graceSteps - 1;
+            }
+          } else {
+            autoWalkBfsHazardStamp[idx] = hazardToken;
+          }
         }
       }
     }
@@ -3051,6 +3082,12 @@ export function computeExploreAutoWalkPath(
         continue;
       }
       if (autoWalkBfsHazardStamp[nIdx] === hazardToken) {
+        continue;
+      }
+      if (
+        autoWalkBfsGraceStamp[nIdx] === hazardToken &&
+        nextDist > autoWalkBfsGraceMaxStep[nIdx]!
+      ) {
         continue;
       }
       autoWalkBfsVisitedStamp[nIdx] = visitToken;
@@ -3345,7 +3382,10 @@ export function classifyExploreHoverTileKind(
         enc.pos.x === tileX &&
         enc.pos.y === tileY
       ) {
-        return 'hazard';
+        const graceSteps = getExploreEncounterDisengageGraceSteps(enc);
+        if (graceSteps < 2 || effectiveSteps > graceSteps - 1) {
+          return 'hazard';
+        }
       }
     }
   }
@@ -7482,6 +7522,9 @@ export class ExploreScene extends Phaser.Scene {
           hasVisibleMask &&
           dungeon.visible[idx] === true
         ) {
+          if (getExploreEncounterDisengageGraceSteps(enc) >= 2) {
+            continue;
+          }
           if (
             !isFinalStep ||
             allowedDestEncounterId === null ||

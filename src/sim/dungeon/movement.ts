@@ -24,6 +24,32 @@ import type {
   RevealSecretRoomResult,
 } from './types';
 
+export const FLEE_DISENGAGE_GRACE_STEPS = 3;
+export const MAX_DISENGAGE_GRACE_STEPS = FLEE_DISENGAGE_GRACE_STEPS;
+
+function getActiveDisengageGraceSteps(enc: EncounterNode): number {
+  const raw = enc.disengageGraceSteps;
+  if (
+    enc.resolved === false &&
+    enc.tier !== 'boss' &&
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw > 0
+  ) {
+    return Math.min(raw, MAX_DISENGAGE_GRACE_STEPS);
+  }
+  return 0;
+}
+
+function omitDisengageGraceSteps(enc: EncounterNode): EncounterNode {
+  if (enc.disengageGraceSteps === undefined) {
+    return enc;
+  }
+  const { disengageGraceSteps: _omitted, ...rest } = enc;
+  void _omitted;
+  return rest;
+}
+
 function manhattan(a: Point, b: Point): number {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
@@ -339,6 +365,7 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
           isPlainObject(e) &&
           typeof e.id === 'string' &&
           e.resolved === false &&
+          getActiveDisengageGraceSteps(e) < 2 &&
           isPlainObject(e.pos) &&
           e.pos.x === targetX &&
           e.pos.y === targetY,
@@ -542,7 +569,7 @@ export function markEncounterResolved(
     return floor;
   }
   const encounters = existingList.map((e, i) =>
-    i === idx ? { ...e, resolved: true } : e,
+    i === idx ? { ...omitDisengageGraceSteps(e), resolved: true } : e,
   );
   const stairsUnlocked =
     floor.stairsUnlocked === true
@@ -1114,7 +1141,8 @@ export function alertEncountersNear(
       !isPlainObject(enc) ||
       typeof enc.id !== 'string' ||
       enc.resolved !== false ||
-      enc.aiState !== 'idle'
+      enc.aiState !== 'idle' ||
+      getActiveDisengageGraceSteps(enc) > 0
     ) {
       continue;
     }
@@ -1552,6 +1580,20 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     }
 
     const dist = manhattan(enc.pos, floor.playerPos);
+    const graceSteps = getActiveDisengageGraceSteps(enc);
+    if (graceSteps > 0) {
+      if (graceSteps === 1 && dist === 0) {
+        const nextEncounters: EncounterNode[] = floor.encounters.slice();
+        nextEncounters[i] = { ...omitDisengageGraceSteps(enc), aiState: 'chasing' };
+        return {
+          floor: { ...floor, encounters: nextEncounters },
+          movedEncounters: [],
+          triggeredEncounterId: enc.id,
+        };
+      }
+      continue;
+    }
+
     if (enc.aiState === 'chasing' && dist <= 1) {
       return {
         floor,
@@ -1629,15 +1671,35 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   };
 
   for (let i = 0; i < nextEncounters.length; i++) {
-    const enc = nextEncounters[i];
+    const rawEnc = nextEncounters[i];
     if (
-      enc === undefined ||
-      !isPlainObject(enc) ||
-      typeof enc.id !== 'string' ||
-      enc.resolved !== false ||
-      !isIntegerPointInBounds(enc.pos, floor.width, floor.height)
+      rawEnc === undefined ||
+      !isPlainObject(rawEnc) ||
+      typeof rawEnc.id !== 'string' ||
+      rawEnc.resolved !== false ||
+      !isIntegerPointInBounds(rawEnc.pos, floor.width, floor.height)
     ) {
       continue;
+    }
+
+    const graceSteps = getActiveDisengageGraceSteps(rawEnc);
+    if (graceSteps > 0) {
+      const nextGrace = graceSteps - 1;
+      const baseEnc =
+        rawEnc.aiState === 'idle' ? rawEnc : { ...rawEnc, aiState: 'idle' as const };
+      nextEncounters[i] =
+        nextGrace > 0
+          ? { ...baseEnc, disengageGraceSteps: nextGrace }
+          : omitDisengageGraceSteps(baseEnc);
+      changed = true;
+      continue;
+    }
+
+    let enc: EncounterNode = rawEnc;
+    if (rawEnc.disengageGraceSteps !== undefined) {
+      enc = omitDisengageGraceSteps(rawEnc);
+      nextEncounters[i] = enc;
+      changed = true;
     }
 
     const dist = manhattan(enc.pos, floor.playerPos);

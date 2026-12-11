@@ -42,6 +42,7 @@ export {
   advanceEncounters,
   alertEncountersNear,
   findPath,
+  FLEE_DISENGAGE_GRACE_STEPS,
   markAltarUsed,
   markEliteTrialResolved,
   markEncounterResolved,
@@ -51,6 +52,7 @@ export {
   markTrapDisarmed,
   markTrapTriggered,
   markVaultOpened,
+  MAX_DISENGAGE_GRACE_STEPS,
   movePlayer,
   revealSecretRoom,
 } from './movement';
