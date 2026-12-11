@@ -43,7 +43,7 @@ npm run release:cut -- --smoke --smoke-port 16796 --smoke-screenshots-dir docs/s
 3. `verify-archive`：独立调用 `verifyReleaseArchive` 复核落盘归档校验和、USTAR/Gzip 确定性头、清单与预算，并核对 SHA-256 与 `pack` 输出一致；
 4. `diff`（可选，传入 `--diff-base <path>` 时触发）：对比基线与**实际打包出的新 `.tar.gz` 归档**，支持 `--fail-on-budget`、`--max-js-raw-delta-kb <kB>`、`--max-js-gzip-delta-kb <kB>`（三项均要求配合 `--diff-base`，且预检与打包阶段始终默认强制体积预算）；
 5. `smoke`（可选，传入 `--smoke` 时懒加载触发）：直接对已验包的 `.tar.gz` 离线归档本体（`--archive` 模式）执行真机预览冒烟并核对归档哈希溯源，支持 `--smoke-port`、`--smoke-seed`、`--smoke-floors`、`--smoke-subpath`、`--smoke-screenshots-dir <dir>`（允许 `docs/screens` 或隔离目录，拒绝符号链接及 `repoRoot`/`src`/`.git` 等受保护路径）、`--skip-dev-parity`（未传 `--smoke` 时传入任意冒烟子参数均直接报错防静默跳过）；
-6. **持久化原子回执（可选，`--report-out <file.json>`）**：前置校验 `.json` 文件名（拦截非法字符与 Windows 保留设备名）、安全父目录（`assertSafeOutDir`）、非符号链接常规文件目标与全路径双向防重叠；阶段执行结束后经同目录临时文件 `flag: 'wx'` 写入并原子 `rename` 落盘（PASS/FAIL 均落盘供 CI 审计，`AbortSignal` 中止时不写入）。
+6. **持久化原子回执（可选，`--report-out <file.json>` 与 `--verify-receipt`）**：前置校验 `.json` 文件名（拦截非法字符与 Windows 保留设备名）、安全父目录（`assertSafeOutDir`）、非符号链接常规文件目标与全路径双向防重叠；阶段执行结束后经同目录临时文件 `flag: 'wx'` 写入并原子 `rename` 落盘（PASS/FAIL 均落盘供 CI 审计，`AbortSignal` 中止时不写入）；若同时传入 `--verify-receipt`，在切包 PASS 落盘后即时调用离线 `verifyReleaseReceipt` 完成端到端闭环与溯源交叉自验真（自验真失败时自动以 `ok: false` 原子覆盖更新磁盘回执，防止陈旧 `ok: true` 误导上游发布流水线）。
 
 ---
 

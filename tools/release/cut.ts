@@ -17,6 +17,7 @@ import {
   type ReleasePreflightReport,
 } from './preflight';
 import type { PreviewSmokeReport, PreviewSmokeRunOptions } from './preview-smoke';
+import { verifyReleaseReceipt, type ReleaseReceiptVerifyReport } from './verify-receipt';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_DIR = path.dirname(THIS_FILE);
@@ -54,6 +55,7 @@ export interface CutCliOptions {
   readonly releaseDir: string | null;
   readonly outFile: string | null;
   readonly reportOut: string | null;
+  readonly verifyReceipt: boolean;
   readonly testWorkers: number;
   readonly diffBase: string | null;
   readonly failOnBudget: boolean;
@@ -76,6 +78,7 @@ export interface ReleaseCutRunners {
   readonly verifyArchive?: typeof verifyReleaseArchive;
   readonly runDiff?: typeof runReleaseDiff;
   readonly runSmoke?: (options: PreviewSmokeRunOptions) => Promise<PreviewSmokeReport>;
+  readonly verifyReceipt?: typeof verifyReleaseReceipt;
 }
 
 export interface RunReleaseCutOptions {
@@ -84,6 +87,7 @@ export interface RunReleaseCutOptions {
   readonly releaseDir?: string | null;
   readonly outFile?: string | null;
   readonly reportOut?: string | null;
+  readonly verifyReceipt?: boolean;
   readonly testWorkers?: number;
   readonly diffBase?: string | null;
   readonly failOnBudget?: boolean;
@@ -130,6 +134,7 @@ export interface ReleaseCutReport {
   readonly verifyArchive: ReleaseVerifyReport | null;
   readonly diff: ReleaseDiffReport | null;
   readonly smoke: PreviewSmokeReport | null;
+  readonly receiptVerification?: ReleaseReceiptVerifyReport | null;
   readonly failureReasons: readonly string[];
 }
 
@@ -660,6 +665,8 @@ export function parseCutCliArgs(
 
   let reportOut: string | null = null;
   let sawReportOut = false;
+  let verifyReceipt = false;
+  let sawVerifyReceipt = false;
 
   let testWorkers = 2;
   let sawTestWorkers = false;
@@ -811,6 +818,12 @@ export function parseCutCliArgs(
       assertRawReportOutNotDirPath(rawVal);
       reportOut = path.resolve(process.cwd(), rawVal);
       sawReportOut = true;
+    } else if (arg === '--verify-receipt') {
+      if (sawVerifyReceipt) {
+        throw new Error('Duplicate --verify-receipt option.');
+      }
+      verifyReceipt = true;
+      sawVerifyReceipt = true;
     } else if (arg === '--test-workers') {
       if (sawTestWorkers) {
         throw new Error('Duplicate --test-workers option.');
@@ -984,6 +997,9 @@ export function parseCutCliArgs(
   if (releaseDir !== null && outFile !== null) {
     throw new Error('Options --release-dir and --out are mutually exclusive.');
   }
+  if (verifyReceipt && reportOut === null) {
+    throw new Error('Option --verify-receipt requires --report-out <file.json>.');
+  }
   if (diffBase === null) {
     if (failOnBudget) {
       throw new Error(
@@ -1024,6 +1040,7 @@ export function parseCutCliArgs(
     releaseDir: outFile === null ? (releaseDir ?? path.join(resolvedRepoRoot, '.vite', 'release')) : null,
     outFile,
     reportOut,
+    verifyReceipt,
     testWorkers,
     diffBase,
     failOnBudget,
@@ -1403,7 +1420,11 @@ export async function runReleaseCut(
     }
   }
 
+  const verifyReceipt = options.verifyReceipt ?? false;
   const rawReportOut = options.reportOut ?? null;
+  if (verifyReceipt && rawReportOut === null) {
+    throw new Error('Option --verify-receipt requires --report-out <file.json>.');
+  }
   let effectiveReportOut: string | null = null;
   let canonicalReportOut: string | null = null;
   if (rawReportOut !== null) {
@@ -1601,6 +1622,238 @@ export async function runReleaseCut(
         report,
         resolvedRepoRoot,
       );
+    }
+
+    if (verifyReceipt && effectiveReportOut !== null && canonicalReportOut !== null && !reportOutConflictBlocked) {
+      if (!report.ok) {
+        return {
+          ...report,
+          receiptVerification: null,
+        };
+      }
+      const tryCanonical = (targetPath: string | null): string | null => {
+        const clean = nonEmptyString(targetPath);
+        if (clean === null) {
+          return null;
+        }
+        try {
+          return resolveCanonicalThroughExistingAncestor(clean);
+        } catch {
+          return null;
+        }
+      };
+      const persistFailedVerifyReceipt = (failedReport: ReleaseCutReport): ReleaseCutReport => {
+        try {
+          writeCutReportAtomic(
+            effectiveReportOut,
+            path.dirname(canonicalReportOut),
+            failedReport,
+            resolvedRepoRoot,
+          );
+          return failedReport;
+        } catch (writeErr: unknown) {
+          const writeMsg = writeErr instanceof Error ? writeErr.message : String(writeErr);
+          return {
+            ...failedReport,
+            failureReasons: [
+              ...failedReport.failureReasons,
+              `[verify-receipt] FAIL (failed to update receipt on disk): ${writeMsg}`,
+            ],
+          };
+        }
+      };
+
+      checkAborted();
+      const verifyReceiptFn = runners.verifyReceipt ?? verifyReleaseReceipt;
+      try {
+        const receiptVerification = verifyReceiptFn({
+          receiptPath: effectiveReportOut,
+          requireFull: mode === 'full',
+          requireSmoke: smoke,
+          requireScreenshots: effectiveSmokeScreenshotsDir !== null,
+        });
+        checkAborted();
+
+        if (receiptVerification.ok) {
+          const verifyProvenanceErrors: string[] = [];
+          if (receiptVerification.errors.length > 0) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt returned ok=true with ${receiptVerification.errors.length} error(s).`,
+            );
+          }
+          if (receiptVerification.resolutionMode !== 'in-place') {
+            verifyProvenanceErrors.push(
+              `verifyReceipt resolutionMode mismatch: expected "in-place", got "${receiptVerification.resolutionMode}".`,
+            );
+          }
+          if (receiptVerification.bundleDir !== null) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt returned unexpected bundleDir "${receiptVerification.bundleDir}" in in-place mode.`,
+            );
+          }
+          const verifiedReceiptCanonical = tryCanonical(receiptVerification.receiptPath);
+          if (
+            verifiedReceiptCanonical === null ||
+            !pathsEqual(verifiedReceiptCanonical, canonicalReportOut)
+          ) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt receiptPath mismatch: expected "${canonicalReportOut}", got "${receiptVerification.receiptPath}".`,
+            );
+          }
+          if (receiptVerification.receiptMode !== mode) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt receiptMode mismatch: expected "${mode}", got "${String(receiptVerification.receiptMode)}".`,
+            );
+          }
+          if (
+            receiptVerification.packageName !== report.packageName ||
+            receiptVerification.packageVersion !== report.packageVersion
+          ) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt package identity mismatch: expected "${String(report.packageName)}@${String(report.packageVersion)}", got "${String(receiptVerification.packageName)}@${String(receiptVerification.packageVersion)}".`,
+            );
+          }
+          if (
+            report.archiveSha256 === null ||
+            receiptVerification.archiveSha256 !== report.archiveSha256
+          ) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt archiveSha256 mismatch: expected "${String(report.archiveSha256)}", got "${String(receiptVerification.archiveSha256)}".`,
+            );
+          }
+          if (
+            report.aggregateSha256 === null ||
+            receiptVerification.aggregateSha256 !== report.aggregateSha256
+          ) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt aggregateSha256 mismatch: expected "${String(report.aggregateSha256)}", got "${String(receiptVerification.aggregateSha256)}".`,
+            );
+          }
+          const expectedArchiveCanonical =
+            report.archivePath !== null ? tryCanonical(report.archivePath) : null;
+          const verifiedArchiveCanonical =
+            receiptVerification.archivePath !== null
+              ? tryCanonical(receiptVerification.archivePath)
+              : null;
+          if (
+            expectedArchiveCanonical === null ||
+            verifiedArchiveCanonical === null ||
+            !pathsEqual(verifiedArchiveCanonical, expectedArchiveCanonical)
+          ) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt archivePath mismatch: expected "${String(report.archivePath)}", got "${String(receiptVerification.archivePath)}".`,
+            );
+          }
+          const expectedShaCanonical =
+            report.sha256FilePath !== null ? tryCanonical(report.sha256FilePath) : null;
+          const verifiedShaCanonical =
+            receiptVerification.sha256FilePath !== null
+              ? tryCanonical(receiptVerification.sha256FilePath)
+              : null;
+          if (
+            expectedShaCanonical === null ||
+            verifiedShaCanonical === null ||
+            !pathsEqual(verifiedShaCanonical, expectedShaCanonical)
+          ) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt sha256FilePath mismatch: expected "${String(report.sha256FilePath)}", got "${String(receiptVerification.sha256FilePath)}".`,
+            );
+          }
+          if (
+            receiptVerification.archiveVerify === null ||
+            !receiptVerification.archiveVerify.ok ||
+            !receiptVerification.archiveVerify.budgetsOk ||
+            receiptVerification.archiveVerify.archiveSha256 !== report.archiveSha256 ||
+            receiptVerification.archiveVerify.aggregateSha256 !== report.aggregateSha256
+          ) {
+            verifyProvenanceErrors.push(
+              'verifyReceipt archiveVerify summary missing, failed, or mismatched with release cut archive/build SHA-256.',
+            );
+          }
+          if (receiptVerification.smokeIncluded !== smoke) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt smokeIncluded mismatch: expected ${String(smoke)}, got ${String(receiptVerification.smokeIncluded)}.`,
+            );
+          }
+          if (
+            !receiptVerification.screenshots.ok ||
+            receiptVerification.screenshots.errors.length > 0
+          ) {
+            verifyProvenanceErrors.push(
+              `verifyReceipt screenshots reported ok=${String(receiptVerification.screenshots.ok)} with ${receiptVerification.screenshots.errors.length} error(s).`,
+            );
+          }
+          if (effectiveSmokeScreenshotsDir !== null && canonicalSmokeScreenshotsDir !== null) {
+            const verifiedShotDir =
+              receiptVerification.screenshots.resolvedDir !== null
+                ? tryCanonical(receiptVerification.screenshots.resolvedDir)
+                : null;
+            const hasAllThreeKinds =
+              receiptVerification.screenshots.files.length === 3 &&
+              (['explore', 'battle', 'final'] as const).every((kind) =>
+                receiptVerification.screenshots.files.some((f) => f.kind === kind && f.ok),
+              );
+            if (
+              !receiptVerification.screenshots.checked ||
+              !receiptVerification.screenshots.required ||
+              !hasAllThreeKinds ||
+              verifiedShotDir === null ||
+              !pathsEqual(verifiedShotDir, canonicalSmokeScreenshotsDir)
+            ) {
+              verifyProvenanceErrors.push(
+                `verifyReceipt screenshots provenance mismatch for required dir "${canonicalSmokeScreenshotsDir}".`,
+              );
+            }
+          }
+
+          if (verifyProvenanceErrors.length === 0) {
+            return {
+              ...report,
+              receiptVerification,
+            };
+          }
+
+          const combinedErrors = [...receiptVerification.errors, ...verifyProvenanceErrors];
+          const normalizedVerification: ReleaseReceiptVerifyReport = {
+            ...receiptVerification,
+            ok: false,
+            errors: combinedErrors,
+          };
+          const firstMismatch = combinedErrors[0] ?? 'verifyReceipt provenance mismatch.';
+          return persistFailedVerifyReceipt({
+            ...report,
+            ok: false,
+            receiptVerification: normalizedVerification,
+            failureReasons: [
+              ...report.failureReasons,
+              `[verify-receipt] FAIL (${combinedErrors.length} error(s)): ${firstMismatch}`,
+            ],
+          });
+        }
+
+        const firstErr =
+          receiptVerification.errors[0] ?? 'Receipt verification reported ok=false.';
+        return persistFailedVerifyReceipt({
+          ...report,
+          ok: false,
+          receiptVerification,
+          failureReasons: [
+            ...report.failureReasons,
+            `[verify-receipt] FAIL (${receiptVerification.errors.length} error(s)): ${firstErr}`,
+          ],
+        });
+      } catch (err: unknown) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        return persistFailedVerifyReceipt({
+          ...report,
+          ok: false,
+          receiptVerification: null,
+          failureReasons: [...report.failureReasons, `[verify-receipt] FAIL: ${msg}`],
+        });
+      }
     }
 
     return report;
@@ -2243,6 +2496,7 @@ export function formatCutUsage(): string {
     '  --release-dir <path>             Archive output directory (default: <repoRoot>/.vite/release)',
     '  --out <file.tar.gz>              Explicit output .tar.gz path (mutually exclusive with --release-dir)',
     '  --report-out <file.json>         Atomically write persistent ReleaseCutReport JSON receipt (PASS or FAIL)',
+    '  --verify-receipt                 Re-verify the written receipt & bundle offline via verify:receipt (requires --report-out)',
     '',
     'Diff Options (all gate flags require --diff-base):',
     '  --diff-base <path>               Baseline release input (build-manifest.json, dist dir, or .tar.gz)',
@@ -2336,6 +2590,17 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
         `  Screenshots: ${screenshots.passed ? 'PASS' : 'FAIL'} (${screenshots.files.length} file(s), dir=${shotDir})`,
       );
     }
+  }
+
+  if (report.receiptVerification !== undefined && report.receiptVerification !== null) {
+    const rv = report.receiptVerification;
+    const shotInfo = rv.screenshots.checked
+      ? `, screenshots=${rv.screenshots.ok ? 'PASS' : 'FAIL'}(${rv.screenshots.files.length}/3)`
+      : '';
+    lines.push('');
+    lines.push(
+      `ReceiptVerify: ${rv.ok ? 'PASS' : 'FAIL'} (${rv.durationMs.toFixed(2)} ms, mode=${rv.resolutionMode}${shotInfo})`,
+    );
   }
 
   if (report.failureReasons.length > 0) {

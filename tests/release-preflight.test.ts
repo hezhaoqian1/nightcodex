@@ -9,6 +9,7 @@ import {
   auditOriginalityRedline,
   auditReleaseToolsCodeQuality,
   auditSimImportPurity,
+  extractStepFailureDiagnosticLines,
   formatPreflightHumanReport,
   formatPreflightUsage,
   parsePreflightCliArgs,
@@ -1073,5 +1074,174 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
     } finally {
       fs.rmSync(tmpDist, { recursive: true, force: true });
     }
+  });
+
+  it('Commit 14: extractStepFailureDiagnosticLines & runNodeCommandStep preserve stderr FAIL/AssertionError details even behind noisy passing stdout and strip ANSI codes', async () => {
+    // 1. Vitest pattern: FAIL + AssertionError on stderr, 30 passing ✓ lines + summary on stdout
+    const noisyStdout = [
+      ...Array.from({ length: 30 }, (_, idx) => ` \x1b[32m✓\x1b[39m tests/passing-${idx}.test.ts (5 tests) 12ms`),
+      ' \x1b[1m\x1b[31mTest Files\x1b[39m\x1b[22m  1 failed | 335 passed (336)',
+      ' \x1b[1mTests\x1b[22m       1 failed | 3691 passed (3692)',
+    ].join('\n');
+    const vitestStderr = [
+      '\x1b[31m FAIL \x1b[39m tests/example-broken.test.ts > suite > breaks loudly',
+      '\x1b[31mAssertionError: expected 1 to be 2\x1b[39m',
+      ' ❯ tests/example-broken.test.ts:42:11',
+    ].join('\n');
+
+    const extracted = extractStepFailureDiagnosticLines(vitestStderr, noisyStdout);
+    expect(extracted.every((line) => !/\x1b\[/.test(line))).toBe(true);
+    expect(extracted.some((line) => line.includes('FAIL  tests/example-broken.test.ts'))).toBe(true);
+    expect(extracted.some((line) => line.includes('AssertionError: expected 1 to be 2'))).toBe(true);
+    expect(extracted.some((line) => line.includes('tests/example-broken.test.ts:42:11'))).toBe(true);
+    expect(extracted.some((line) => line.includes('Test Files  1 failed | 335 passed (336)'))).toBe(true);
+    expect(extracted.some((line) => line.includes('tests/passing-25.test.ts'))).toBe(false);
+
+    // 2. TypeScript compiler errors on stdout with empty stderr
+    const tscStdout = [
+      'tools/release/demo.ts(12,5): error TS2322: Type \'string\' is not assignable to type \'number\'.',
+      'tools/release/demo.ts(19,3): error TS2304: Cannot find name \'missingSymbol\'.',
+    ].join('\n');
+    const tscLines = extractStepFailureDiagnosticLines('', tscStdout);
+    expect(tscLines).toEqual([
+      "tools/release/demo.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+      "tools/release/demo.ts(19,3): error TS2304: Cannot find name 'missingSymbol'.",
+    ]);
+
+    // 3. Generic fallback (no known failure keywords): never drops stderr behind noisy stdout
+    const genericStderr = Array.from({ length: 10 }, (_, idx) => `stderr-detail-${idx}`).join('\n');
+    const genericStdout = Array.from({ length: 25 }, (_, idx) => `stdout-noise-${idx}`).join('\n');
+    const fallbackLines = extractStepFailureDiagnosticLines(genericStderr, genericStdout, 10);
+    expect(fallbackLines.length).toBeLessThanOrEqual(10);
+    expect(fallbackLines.some((l) => l.includes('stderr-detail-9'))).toBe(true);
+    expect(fallbackLines.some((l) => l.includes('stdout-noise-24'))).toBe(true);
+
+    // 4. Live runNodeCommandStep subprocess emitting Vitest-style stderr + 30 passing stdout lines
+    const liveStep = await runNodeCommandStep({
+      id: 'tests',
+      label: 'Synthetic failing test suite',
+      cwd: REPO_ROOT,
+      args: [
+        '-e',
+        [
+          "process.stderr.write('\\x1b[31mFAIL\\x1b[39m tests/live-fail.test.ts > boom\\nAssertionError: expected true to be false\\n ❯ tests/live-fail.test.ts:88:5\\n');",
+          "for (let i = 0; i < 30; i += 1) process.stdout.write(` ✓ tests/ok-${i}.test.ts 5ms\\n`);",
+          "process.stdout.write(' Test Files  1 failed | 30 passed (31)\\n');",
+          'process.exit(1);',
+        ].join(''),
+      ],
+    });
+    expect(liveStep.ok).toBe(false);
+    expect(liveStep.errors.every((e) => !/\x1b\[/.test(e))).toBe(true);
+    expect(liveStep.errors.some((e) => e.includes('FAIL tests/live-fail.test.ts'))).toBe(true);
+    expect(liveStep.errors.some((e) => e.includes('AssertionError: expected true to be false'))).toBe(true);
+    expect(liveStep.errors.some((e) => e.includes('Test Files  1 failed | 30 passed (31)'))).toBe(true);
+
+    // 5. formatPreflightHumanReport displays up to 16 error lines without truncating a 10-line failure block
+    const tenLineReport: ReleasePreflightReport = {
+      ok: false,
+      mode: 'fast',
+      repoRoot: REPO_ROOT,
+      outDir: path.join(REPO_ROOT, 'dist'),
+      wallDurationMs: 100,
+      steps: [
+        {
+          id: 'tests',
+          label: 'Tests',
+          ok: false,
+          durationMs: 90,
+          summary: 'FAIL (exit code 1)',
+          errors: Array.from({ length: 10 }, (_, idx) => `ERR_LINE_${idx}`),
+        },
+      ],
+      buildSummary: null,
+      failureReasons: ['[tests] FAIL'],
+    };
+    const human = formatPreflightHumanReport(tenLineReport);
+    expect(human).toContain('ERR_LINE_9');
+    expect(human).not.toContain('... (+2 more)');
+  });
+
+  it('Commit 14 R1 Audit (Findings #3-#7): closes 17-vs-16 off-by-one, tightens Vitest summary regex, preserves salient lines at maxLines=1/2, balances fallback stderr, and strips OSC/colon-CSI/CR', async () => {
+    // Finding #3: 15 salient lines + 2 summary lines through live runNodeCommandStep -> formatPreflightHumanReport must NOT drop Tests summary behind (+1 more)
+    const heavyStep = await runNodeCommandStep({
+      id: 'tests',
+      label: 'Heavy failing test suite',
+      cwd: REPO_ROOT,
+      args: [
+        '-e',
+        [
+          "for (let i = 0; i < 15; i += 1) process.stderr.write(`FAIL tests/f${i}.test.ts > broken_${i}\\n`);",
+          "process.stdout.write(' Test Files  15 failed | 321 passed (336)\\n');",
+          "process.stdout.write(' Tests       15 failed | 3677 passed (3692)\\n');",
+          'process.exit(1);',
+        ].join(''),
+      ],
+    });
+    expect(heavyStep.ok).toBe(false);
+    expect(heavyStep.errors.length).toBeLessThanOrEqual(16);
+    expect(heavyStep.errors.some((e) => e.includes('Tests       15 failed | 3677 passed (3692)'))).toBe(true);
+    const heavyHuman = formatPreflightHumanReport({
+      ok: false,
+      mode: 'full',
+      repoRoot: REPO_ROOT,
+      outDir: path.join(REPO_ROOT, 'dist'),
+      wallDurationMs: 100,
+      steps: [heavyStep],
+      buildSummary: null,
+      failureReasons: ['[tests] FAIL'],
+    });
+    expect(heavyHuman).toContain('Tests       15 failed | 3677 passed (3692)');
+    expect(heavyHuman).not.toContain('... (+1 more)');
+
+    // Finding #4: Broad "Tests ..." failure lines must NOT be swallowed into summaryMap or overwrite real Vitest summary
+    const swallowedStderr = [
+      'Tests failed: AssertionError: expected 1 to be 2',
+      ...Array.from({ length: 20 }, (_, i) => `at frame_${i}`),
+    ].join('\n');
+    const swallowedOut = extractStepFailureDiagnosticLines(swallowedStderr, '', 5);
+    expect(swallowedOut).toContain('Tests failed: AssertionError: expected 1 to be 2');
+
+    const corruptedSummary = extractStepFailureDiagnosticLines(
+      'FAIL tests/a.test.ts > x\nAssertionError: boom',
+      ' Test Files  1 failed | 10 passed (11)\n Tests       1 failed | 50 passed (51)\n  Tests  cleanup complete',
+    );
+    expect(corruptedSummary.some((l) => l.includes('Tests       1 failed | 50 passed (51)'))).toBe(true);
+    expect(corruptedSummary.some((l) => l.includes('cleanup complete'))).toBe(false);
+
+    // Finding #5: maxLines=1/2 still retains at least 1 salient failure line, and fallback uses unused stdout slots for stderr
+    const limit1 = extractStepFailureDiagnosticLines(
+      'FAIL tests/a.test.ts > boom\nAssertionError: expected 1 to be 2',
+      ' Test Files  1 failed | 10 passed (11)\n Tests       1 failed | 50 passed (51)',
+      1,
+    );
+    expect(limit1).toEqual(['FAIL tests/a.test.ts > boom']);
+
+    const limit2 = extractStepFailureDiagnosticLines(
+      'FAIL tests/a.test.ts > boom\nAssertionError: expected 1 to be 2',
+      ' Test Files  1 failed | 10 passed (11)\n Tests       1 failed | 50 passed (51)',
+      2,
+    );
+    expect(limit2).toEqual(['FAIL tests/a.test.ts > boom', ' Test Files  1 failed | 10 passed (11)']);
+
+    const unbalancedFallback = extractStepFailureDiagnosticLines(
+      Array.from({ length: 20 }, (_, i) => `stderr-${i}`).join('\n'),
+      'stdout-0',
+      16,
+    );
+    expect(unbalancedFallback).toHaveLength(16);
+    expect(unbalancedFallback[0]).toBe('stderr-5');
+    expect(unbalancedFallback[14]).toBe('stderr-19');
+    expect(unbalancedFallback[15]).toBe('stdout-0');
+
+    // Finding #6: OSC hyperlinks, colon-CSI truecolor escapes, and bare \r overwrites must be stripped/split cleanly
+    const oscAndColon = extractStepFailureDiagnosticLines(
+      '\x1b]8;;file:///a.ts\x07FAIL tests/osc.test.ts\x1b]8;;\x07\n\x1b[38:2::255:0:0mFAIL tests/colon.test.ts\x1b[0m\n',
+      ' ✓ tests/ok.test.ts\r FAIL tests/cr.test.ts > boom\n',
+    );
+    expect(oscAndColon.every((l) => !/[\x1b\x07\r]/.test(l))).toBe(true);
+    expect(oscAndColon.some((l) => l.includes('FAIL tests/osc.test.ts'))).toBe(true);
+    expect(oscAndColon.some((l) => l.includes('FAIL tests/colon.test.ts'))).toBe(true);
+    expect(oscAndColon.some((l) => l.includes('FAIL tests/cr.test.ts > boom'))).toBe(true);
   });
 });

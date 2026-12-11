@@ -451,6 +451,7 @@ describe('parseCutCliArgs', () => {
       releaseDir: path.join(REPO_ROOT, '.vite', 'release'),
       outFile: null,
       reportOut: null,
+      verifyReceipt: false,
       testWorkers: 2,
       diffBase: null,
       failOnBudget: false,
@@ -486,6 +487,7 @@ describe('parseCutCliArgs', () => {
           tmpRel,
           '--report-out',
           tmpReport,
+          '--verify-receipt',
           '--test-workers',
           '1',
           '--diff-base',
@@ -517,6 +519,7 @@ describe('parseCutCliArgs', () => {
       releaseDir: path.resolve(tmpRel),
       outFile: null,
       reportOut: path.resolve(tmpReport),
+      verifyReceipt: true,
       testWorkers: 1,
       diffBase: path.resolve(tmpBase),
       failOnBudget: true,
@@ -560,6 +563,7 @@ describe('parseCutCliArgs', () => {
       releaseDir: null,
       outFile: path.resolve(tmpArchive),
       reportOut: path.resolve(tmpReport),
+      verifyReceipt: false,
       testWorkers: 2,
       diffBase: path.resolve(tmpBase),
       failOnBudget: false,
@@ -3738,6 +3742,421 @@ describe('Commit 12: --report-out atomic receipt & --smoke-screenshots-dir', () 
       expect(
         fs.readdirSync(relDir).filter((f) => f.startsWith('.tmp-cut-report-')),
       ).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 14: --verify-receipt requires --report-out, runs real post-write verifyReleaseReceipt on PASS, fails closed on verification mismatch/throw, and skips when cut fails', async () => {
+    // 1. CLI & programmatic rejection of --verify-receipt without --report-out and duplicate --verify-receipt
+    expect(() => parseCutCliArgs(['--verify-receipt'], REPO_ROOT)).toThrow(
+      /--verify-receipt requires --report-out/i,
+    );
+    expect(() =>
+      parseCutCliArgs(['--report-out', 'r.json', '--verify-receipt', '--verify-receipt'], REPO_ROOT),
+    ).toThrow(/Duplicate --verify-receipt/i);
+    expect(formatCutUsage()).toContain('--verify-receipt');
+
+    const tmpRepo = makeTempDir('nightcodex-cut-c14-verify-receipt-');
+    const spyPreflight = vi.fn();
+    try {
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'custom-dist',
+            releaseDir: '.vite/release',
+            verifyReceipt: true,
+            runners: { runPreflight: spyPreflight },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/--verify-receipt requires --report-out/i);
+      expect(spyPreflight).not.toHaveBeenCalled();
+
+      // 2. Real end-to-end PASS: writes receipt.json atomically and verifies it via real verifyReleaseReceipt
+      const receiptPath = path.join(tmpRepo, '.vite', 'release', 'receipt.json');
+      const passRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: '.vite/release/receipt.json',
+          verifyReceipt: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(passRes.ok, passRes.failureReasons.join('\n')).toBe(true);
+      expect(passRes.reportOutPath).toBe(receiptPath);
+      expect(passRes.receiptVerification?.ok).toBe(true);
+      expect(passRes.receiptVerification?.archiveSha256).toBe(passRes.archiveSha256);
+      expect(passRes.receiptVerification?.aggregateSha256).toBe(passRes.aggregateSha256);
+      expect(formatCutHumanReport(passRes)).toContain('ReceiptVerify: PASS');
+
+      // 3. Fail-closed when verifyReceipt reports ok=false (e.g. post-write tampering)
+      const failVerifyRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: '.vite/release/receipt-tamper.json',
+          verifyReceipt: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            verifyReceipt: (opts) => ({
+              ok: false,
+              resolutionMode: 'in-place',
+              receiptPath: opts.receiptPath,
+              bundleDir: null,
+              receiptMode: 'fast',
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              archivePath: null,
+              sha256FilePath: null,
+              archiveSha256: null,
+              aggregateSha256: null,
+              smokeIncluded: false,
+              archiveVerify: null,
+              screenshots: {
+                checked: false,
+                ok: true,
+                required: false,
+                resolvedDir: null,
+                files: [],
+                errors: [],
+              },
+              checks: [],
+              durationMs: 2.5,
+              errors: ['Archive SHA-256 mismatch on post-write verify'],
+            }),
+          },
+        },
+        tmpRepo,
+      );
+      expect(failVerifyRes.ok).toBe(false);
+      expect(failVerifyRes.receiptVerification?.ok).toBe(false);
+      expect(failVerifyRes.failureReasons.some((r) => /\[verify-receipt\] FAIL/i.test(r))).toBe(true);
+      expect(formatCutHumanReport(failVerifyRes)).toContain('ReceiptVerify: FAIL');
+      const onDiskFailVerify = JSON.parse(
+        fs.readFileSync(path.join(tmpRepo, '.vite', 'release', 'receipt-tamper.json'), 'utf8'),
+      ) as ReleaseCutReport;
+      expect(onDiskFailVerify.ok).toBe(false);
+      expect(onDiskFailVerify.receiptVerification?.ok).toBe(false);
+      expect(onDiskFailVerify.failureReasons.some((r) => /\[verify-receipt\] FAIL/i.test(r))).toBe(true);
+
+      // 4. Fail-closed when verifyReceipt throws unexpectedly
+      const throwVerifyRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: '.vite/release/receipt-throw.json',
+          verifyReceipt: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            verifyReceipt: () => {
+              throw new Error('simulated receipt I/O failure');
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(throwVerifyRes.ok).toBe(false);
+      expect(throwVerifyRes.failureReasons.some((r) => /simulated receipt I\/O failure/i.test(r))).toBe(true);
+
+      // 5. When Stage 1 preflight fails, skip post-write verifyReceipt while keeping failed receipt on disk
+      const spyVerifyOnFail = vi.fn();
+      const failedCutReceipt = path.join(tmpRepo, '.vite', 'release', 'failed-cut.json');
+      const failedCutRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: failedCutReceipt,
+          verifyReceipt: true,
+          runners: {
+            runPreflight: async ({ outDir }) =>
+              makeStubPreflightReport(outDir!, { ok: false, failureReasons: ['[tests] FAIL'] }),
+            verifyReceipt: spyVerifyOnFail,
+          },
+        },
+        tmpRepo,
+      );
+      expect(failedCutRes.ok).toBe(false);
+      expect(spyVerifyOnFail).not.toHaveBeenCalled();
+      expect(failedCutRes.receiptVerification ?? null).toBeNull();
+      expect(fs.existsSync(failedCutReceipt)).toBe(true);
+
+      // 6. CLI structured --json error when --verify-receipt is passed without --report-out
+      const cliErrProc = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, CUT_CLI_PATH, '--verify-receipt', '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+      );
+      expect(cliErrProc.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(cliErrProc.stderr)).toBe('');
+      const cliErrPayload = JSON.parse(cliErrProc.stdout) as { ok: boolean; error: string; errors: string[] };
+      expect(cliErrPayload.ok).toBe(false);
+      expect(cliErrPayload.error).toMatch(/--verify-receipt requires --report-out/i);
+      expect(cliErrPayload.errors).toEqual([cliErrPayload.error]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 14 R1 Audit (Findings #1, #2 & #7): cross-checks verifyReceipt provenance, updates on-disk receipt on failure, forwards full/smoke/screenshots policies, honors AbortSignal, and rejects --verify-receipt=foo', async () => {
+    // 1. CLI rejects --verify-receipt=true
+    expect(() => parseCutCliArgs(['--report-out', 'r.json', '--verify-receipt=true'], REPO_ROOT)).toThrow(
+      /Unknown CLI flag/i,
+    );
+
+    const tmpRepo = makeTempDir('nightcodex-cut-c14-r1-');
+    try {
+      const shotsDir = path.join(tmpRepo, 'docs', 'screens');
+      const receiptPath = path.join(tmpRepo, '.vite', 'release', 'full-smoke-receipt.json');
+      let capturedVerifyOpts: Parameters<NonNullable<ReleaseCutRunners['verifyReceipt']>>[0] | null = null;
+
+      // 2. Policy forwarding for mode='full' + smoke=true + smokeScreenshotsDir
+      const fullForwardRes = await runReleaseCut(
+        {
+          mode: 'full',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: receiptPath,
+          smoke: true,
+          smokeScreenshotsDir: shotsDir,
+          skipDevParity: true,
+          verifyReceipt: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return {
+                ...makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                  manifestSha256: built.manifestSha256,
+                }),
+                mode: 'full',
+              };
+            },
+            runSmoke: async (smokeOpts) => {
+              const stub = makeStubSmokeReport(smokeOpts, true, {
+                archiveSha256: sha256Hex(fs.readFileSync(smokeOpts.archivePath!)),
+                aggregateSha256: (
+                  JSON.parse(
+                    fs.readFileSync(path.join(tmpRepo, 'custom-dist', 'build-manifest.json'), 'utf8'),
+                  ) as { aggregateSha256: string }
+                ).aggregateSha256,
+              });
+              return {
+                ...stub,
+                rootPreview: {
+                  ...stub.rootPreview,
+                  screenshots: {
+                    passed: true,
+                    timestamp: '20261212-040000',
+                    outputDir: shotsDir,
+                    files: [
+                      { kind: 'explore', filename: 'e.png', filePath: path.join(shotsDir, 'e.png'), sourceTag: 'e', bytes: 12000 },
+                      { kind: 'battle', filename: 'b.png', filePath: path.join(shotsDir, 'b.png'), sourceTag: 'b', bytes: 13000 },
+                      { kind: 'final', filename: 'f.png', filePath: path.join(shotsDir, 'f.png'), sourceTag: 'f', bytes: 14000 },
+                    ],
+                    errorCount: 0,
+                    desyncErrorCount: 0,
+                    failureReasons: [],
+                  },
+                },
+              };
+            },
+            verifyReceipt: (opts) => {
+              capturedVerifyOpts = opts;
+              const onDisk = JSON.parse(fs.readFileSync(opts.receiptPath, 'utf8')) as ReleaseCutReport;
+              return {
+                ok: true,
+                resolutionMode: 'in-place',
+                receiptPath: opts.receiptPath,
+                bundleDir: null,
+                receiptMode: 'full',
+                packageName: onDisk.packageName,
+                packageVersion: onDisk.packageVersion,
+                archivePath: onDisk.archivePath,
+                sha256FilePath: onDisk.sha256FilePath,
+                archiveSha256: onDisk.archiveSha256,
+                aggregateSha256: onDisk.aggregateSha256,
+                smokeIncluded: true,
+                archiveVerify: onDisk.verifyArchive,
+                screenshots: {
+                  checked: true,
+                  ok: true,
+                  required: true,
+                  resolvedDir: shotsDir,
+                  files: [
+                    { kind: 'explore', filename: 'e.png', resolvedPath: path.join(shotsDir, 'e.png'), expectedBytes: 12000, actualBytes: 12000, width: 1280, height: 720, ok: true },
+                    { kind: 'battle', filename: 'b.png', resolvedPath: path.join(shotsDir, 'b.png'), expectedBytes: 13000, actualBytes: 13000, width: 1280, height: 720, ok: true },
+                    { kind: 'final', filename: 'f.png', resolvedPath: path.join(shotsDir, 'f.png'), expectedBytes: 14000, actualBytes: 14000, width: 1280, height: 720, ok: true },
+                  ],
+                  errors: [],
+                },
+                checks: [],
+                durationMs: 3.1,
+                errors: [],
+              };
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(fullForwardRes.ok, fullForwardRes.failureReasons.join('\n')).toBe(true);
+      expect(capturedVerifyOpts).toEqual({
+        receiptPath,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+
+      // 3. Finding #1 & #2: Mismatched ok=true receiptVerification MUST fail closed AND atomically update receipt.json on disk to ok=false
+      const mismatchReceiptPath = path.join(tmpRepo, '.vite', 'release', 'mismatch-receipt.json');
+      const mismatchRes = await runReleaseCut(
+        {
+          mode: 'full',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: mismatchReceiptPath,
+          verifyReceipt: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return {
+                ...makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                  manifestSha256: built.manifestSha256,
+                }),
+                mode: 'full',
+              };
+            },
+            verifyReceipt: () => ({
+              ok: true,
+              resolutionMode: 'relocated',
+              receiptPath: path.join(tmpRepo, 'other.json'),
+              bundleDir: tmpRepo,
+              receiptMode: 'fast',
+              packageName: 'wrong-pkg',
+              packageVersion: '9.9.9',
+              archivePath: path.join(tmpRepo, 'wrong.tar.gz'),
+              sha256FilePath: path.join(tmpRepo, 'wrong.tar.gz.sha256'),
+              archiveSha256: '0'.repeat(64),
+              aggregateSha256: 'f'.repeat(64),
+              smokeIncluded: true,
+              archiveVerify: null,
+              screenshots: {
+                checked: false,
+                ok: true,
+                required: false,
+                resolvedDir: null,
+                files: [],
+                errors: [],
+              },
+              checks: [],
+              durationMs: 1,
+              errors: ['stale-error'],
+            }),
+          },
+        },
+        tmpRepo,
+      );
+      expect(mismatchRes.ok).toBe(false);
+      expect(mismatchRes.receiptVerification?.ok).toBe(false);
+      expect(mismatchRes.failureReasons.some((r) => /\[verify-receipt\] FAIL/i.test(r))).toBe(true);
+      expect(formatCutHumanReport(mismatchRes)).toContain('ReceiptVerify: FAIL');
+      const onDiskMismatch = JSON.parse(fs.readFileSync(mismatchReceiptPath, 'utf8')) as ReleaseCutReport;
+      expect(onDiskMismatch.ok).toBe(false);
+      expect(onDiskMismatch.failureReasons.some((r) => /\[verify-receipt\] FAIL/i.test(r))).toBe(true);
+
+      // 4. Finding #2: Thrown error in verifyReceipt also updates receipt.json on disk to ok=false
+      const throwReceiptPath = path.join(tmpRepo, '.vite', 'release', 'throw-on-disk.json');
+      const throwRes = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: throwReceiptPath,
+          verifyReceipt: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            verifyReceipt: () => {
+              throw new Error('disk verify crash');
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(throwRes.ok).toBe(false);
+      const onDiskThrow = JSON.parse(fs.readFileSync(throwReceiptPath, 'utf8')) as ReleaseCutReport;
+      expect(onDiskThrow.ok).toBe(false);
+      expect(onDiskThrow.failureReasons.some((r) => /disk verify crash/i.test(r))).toBe(true);
+
+      // 5. Finding #7: AbortSignal firing during verifyReceipt rethrows cleanly without rewriting receipt as non-aborted failure
+      const abortReceiptPath = path.join(tmpRepo, '.vite', 'release', 'abort-verify.json');
+      const ac = new AbortController();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'custom-dist',
+            releaseDir: '.vite/release',
+            reportOut: abortReceiptPath,
+            verifyReceipt: true,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir!);
+                return makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                  manifestSha256: built.manifestSha256,
+                });
+              },
+              verifyReceipt: () => {
+                ac.abort();
+                throw new Error('aborted during verify');
+              },
+            },
+          },
+          tmpRepo,
+          ac.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }

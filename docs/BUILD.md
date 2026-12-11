@@ -175,6 +175,8 @@ npm run verify:receipt -- .vite/release/receipt.json --screenshots-dir docs/scre
 - **离线归档密码学与预算交叉复核**：调用 `verifyReleaseArchive` 独立校验 `.tar.gz` + `.sha256`、USTAR/Gzip 确定性头、清单与预算，并与 `receipt.json`、`receipt.pack`（含 `fileCount`/`archiveBytes`）、`receipt.verifyArchive` 及 `receipt.smoke.archive` 逐字段交叉比对；
 - **3 帧规范 PNG 实测截图验真**：当回执包含截图或传入 `--require-screenshots` / `--screenshots-dir` 时，强制核验 `explore`/`battle`/`final` 三帧唯一齐全、非符号链接常规目录与严格包含、精确磁盘字节数匹配、8 字节 PNG 签名、`IHDR` 块长度 `13` 与分辨率 `>= 320x240`；
 - **策略门禁与机器可读输出**：支持 `--require-full`、`--require-smoke`、`--require-screenshots` 与 `--json`（参数错误时仅向 `stdout` 输出 `{ ok: false, error, errors }`，退出码 `1`）。
+- **一键发版自动闭环验真**：在 `npm run release:cut` 中同时传入 `--report-out <file.json> --verify-receipt`，会在原子落盘回执后自动调用 `verifyReleaseReceipt` 复核磁盘交付包，任何落盘偏差立即置返回码 `1`。
+- **预检失败聚焦诊断**：`npm run verify:release` 的子步骤诊断提取器（`extractStepFailureDiagnosticLines`）自动剥离 ANSI 控制码并优先保留 `stderr` 中的 `FAIL` / `AssertionError` / `error TS` / `Timed out` 与最终汇总行，避免失败用例被尾部通过日志淹没。
 
 ---
 
@@ -191,7 +193,7 @@ npm run verify:receipt -- .vite/release/receipt.json --screenshots-dir docs/scre
 | **一键发版预检闸门** | `npm run verify:release`（或快速档 `-- --fast` / `-- --json`） | 退出码 `0`（串联类型检查、内容库校验、严苛锁步、双次可复现构建与预算、全仓+`dist/` 原创性红线、`src/sim` 导入纯净度、`tools/release` 类型卫生、`dist/` 离线零外部 URL 扫描及单测） |
 | **离线静态归档与验包** | `npm run pack:release` 与 `npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz` | 退出码 `0`（纯 Node 内置零新依赖生成字节确定性 POSIX USTAR `.tar.gz` + `.sha256`，并通过归档头/清单/预算/外链全量校验；完整发版与回滚 SOP 见 `docs/RELEASE.md`） |
 | **跨版本体积与预算对比** | `npm run diff:release -- --base <prev.tar.gz\|manifest\|dist> --head dist --fail-on-budget --max-js-raw-delta-kb 20` | 退出码 `0`（支持 `build-manifest.json` / `dist/` / `.tar.gz` 三源交叉验证，输出逐分块 raw/gzip9 增量与预算余量，并可选启用回归阈值门禁与 `--json`） |
-| **一键端到端发版切片** | `npm run release:cut`（支持 `--fast`、`--diff-base`、`--smoke`、`--smoke-screenshots-dir`、`--report-out`、`--json`） | 退出码 `0`（单命令 fail-fast 串联 `preflight -> pack -> verify-archive -> [diff] -> [smoke]`，可选原子落盘 `ReleaseCutReport` JSON 回执与归档本体真机 3 帧截图；详见 `docs/RELEASE.md`） |
+| **一键端到端发版切片** | `npm run release:cut`（支持 `--fast`、`--diff-base`、`--smoke`、`--smoke-screenshots-dir`、`--report-out`、`--verify-receipt`、`--json`） | 退出码 `0`（单命令 fail-fast 串联 `preflight -> pack -> verify-archive -> [diff] -> [smoke]`，可选原子落盘 `ReleaseCutReport` JSON 回执、归档本体真机 3 帧截图与落盘后 `--verify-receipt` 离线闭环自验真；详见 `docs/RELEASE.md`） |
 
 ---
 

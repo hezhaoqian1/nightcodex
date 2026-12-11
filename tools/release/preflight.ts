@@ -870,6 +870,94 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
   };
 }
 
+const MAX_HUMAN_STEP_ERROR_LINES = 16;
+const ANSI_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9:;<=>?]*[ -/]*[@-~]/g;
+const NODE_EXPERIMENTAL_WARNING_RE =
+  /^(?:\(node:\d+\) ExperimentalWarning:|\(Use `node --trace-warnings)/;
+const PASSING_TEST_LINE_RE = /^\s*[✓✔]\s/;
+const FAILURE_SALIENT_LINE_RE =
+  /^\s*FAIL\b|^\s*[×✕✖]\s|\b(?:AssertionError|TypeError|RangeError|SyntaxError|ReferenceError|EvalError|URIError|Error):|\berror TS\d+:|\bTimed out\b|\bTimeout\b|^\s*❯\s+\S+:\d+|^\s*(?:Expected|Received|Actual):|\bFAILED\b/i;
+const TEST_SUMMARY_LINE_RE =
+  /^\s*(?:Test Files|Tests)\s+(?:\d+\s+(?:failed|passed|skipped|todo|errors?)\b.*\(\d+\)|no tests\b)\s*$/i;
+
+function stripAnsiCodes(text: string): string {
+  return text.replace(ANSI_ESCAPE_RE, '');
+}
+
+function cleanDiagnosticLines(raw: string): string[] {
+  return raw
+    .split(/\r\n|\n|\r/)
+    .map((line) => stripAnsiCodes(line).trimEnd())
+    .filter((line) => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && !NODE_EXPERIMENTAL_WARNING_RE.test(trimmed);
+    });
+}
+
+export function extractStepFailureDiagnosticLines(
+  stderr: string,
+  stdout: string,
+  maxLines: number = MAX_HUMAN_STEP_ERROR_LINES,
+): string[] {
+  const limit = Number.isSafeInteger(maxLines) && maxLines > 0 ? maxLines : MAX_HUMAN_STEP_ERROR_LINES;
+  const stderrLines = cleanDiagnosticLines(stderr);
+  const stdoutLines = cleanDiagnosticLines(stdout);
+  if (stderrLines.length === 0 && stdoutLines.length === 0) {
+    return [];
+  }
+
+  const salient: string[] = [];
+  const seenSalient = new Set<string>();
+  const summaryMap = new Map<'files' | 'tests', string>();
+
+  const scanStream = (lines: readonly string[]): void => {
+    for (const line of lines) {
+      if (TEST_SUMMARY_LINE_RE.test(line)) {
+        const key = /^\s*Test Files\b/i.test(line) ? 'files' : 'tests';
+        summaryMap.set(key, line);
+        continue;
+      }
+      if (!PASSING_TEST_LINE_RE.test(line) && FAILURE_SALIENT_LINE_RE.test(line)) {
+        if (!seenSalient.has(line)) {
+          seenSalient.add(line);
+          salient.push(line);
+        }
+      }
+    }
+  };
+
+  // Prioritize stderr before stdout so Vitest failure reports on stderr are never dropped behind passing stdout lines.
+  scanStream(stderrLines);
+  scanStream(stdoutLines);
+
+  const summaryLines: string[] = [];
+  const filesSummary = summaryMap.get('files');
+  if (filesSummary !== undefined) {
+    summaryLines.push(filesSummary);
+  }
+  const testsSummary = summaryMap.get('tests');
+  if (testsSummary !== undefined) {
+    summaryLines.push(testsSummary);
+  }
+
+  if (salient.length > 0) {
+    const reservedSummary = summaryLines.slice(
+      0,
+      Math.min(summaryLines.length, Math.max(0, limit - 1)),
+    );
+    const salientBudget = Math.max(1, limit - reservedSummary.length);
+    return [...salient.slice(0, salientBudget), ...reservedSummary];
+  }
+
+  // Fallback when no known failure token matched: reserve up to half of slots for stdout (capped by actual stdout lines) so stderr uses any unused stdout capacity.
+  const reservedStdout = Math.min(stdoutLines.length, Math.floor(limit / 2));
+  const stderrQuota = Math.max(1, limit - reservedStdout);
+  const pickedStderr = stderrLines.slice(-stderrQuota);
+  const stdoutQuota = Math.max(0, limit - pickedStderr.length);
+  const pickedStdout = stdoutQuota > 0 ? stdoutLines.slice(-stdoutQuota) : [];
+  return [...pickedStderr, ...pickedStdout];
+}
+
 function appendBounded(buffer: string, chunk: string): string {
   const combined = buffer + chunk;
   if (combined.length <= MAX_CAPTURED_OUTPUT_CHARS) {
@@ -1154,15 +1242,15 @@ export async function runNodeCommandStep(options: {
         finish(true, 'PASS', []);
         return;
       }
-      const tailLines = `${stderr}\n${stdout}`
-        .split(/\r?\n/)
-        .map((line) => line.trimEnd())
-        .filter((line) => line.trim().length > 0)
-        .slice(-12);
+      const diagnosticLines = extractStepFailureDiagnosticLines(
+        stderr,
+        stdout,
+        MAX_HUMAN_STEP_ERROR_LINES - 1,
+      );
       const exitDesc = sig !== null ? `signal ${sig}` : `exit code ${String(code)}`;
       finish(false, `FAIL (${exitDesc})`, [
         `${options.label} failed with ${exitDesc}.`,
-        ...tailLines,
+        ...diagnosticLines,
       ]);
     });
   });
@@ -1467,11 +1555,11 @@ export function formatPreflightHumanReport(report: ReleasePreflightReport): stri
       `  [${statusTag}] ${step.id.padEnd(idWidth)} ${`${step.durationMs.toFixed(1)} ms`.padStart(10)}  ${step.summary}`,
     );
     if (!step.ok) {
-      for (const err of step.errors.slice(0, 8)) {
+      for (const err of step.errors.slice(0, MAX_HUMAN_STEP_ERROR_LINES)) {
         lines.push(`         -> ${err}`);
       }
-      if (step.errors.length > 8) {
-        lines.push(`         -> ... (+${step.errors.length - 8} more)`);
+      if (step.errors.length > MAX_HUMAN_STEP_ERROR_LINES) {
+        lines.push(`         -> ... (+${step.errors.length - MAX_HUMAN_STEP_ERROR_LINES} more)`);
       }
     }
   }
