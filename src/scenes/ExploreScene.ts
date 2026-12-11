@@ -88,7 +88,11 @@ import {
   prewarmBossStageGraphics,
   resolveBossHudLayout,
 } from '../render/bossStage';
-import { BattleVfxDirector, type MutableUnitVfxTransform } from '../render/vfx';
+import {
+  BattleVfxDirector,
+  releaseVfxContextCaches,
+  type MutableUnitVfxTransform,
+} from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
   canDispatchExploreLeadSwap,
@@ -8196,11 +8200,14 @@ export class ExploreScene extends Phaser.Scene {
     this.canonicalFontCtx = null;
     if (this.stageCtx != null) {
       const restoredCtx = this.stageCtx;
+      safeRun(() => this.releaseCachedTextMetricsForCtx(restoredCtx));
       safeRun(() => releaseCreatureContextCache(restoredCtx));
       safeRun(() => releaseTileContextCaches(restoredCtx));
       safeRun(() => disposeBattleStageAtmosphereCaches(restoredCtx));
+      safeRun(() => releaseVfxContextCaches(restoredCtx));
     }
     safeRun(() => releaseTileFloorCache());
+    safeRun(() => disposeTileCaches());
     safeRun(() => disposeCreatureCaches());
     safeRun(() => disposeEmblemCaches());
     safeRun(() => disposeBattleEntranceCaches(this.stageCtx));
@@ -24802,6 +24809,7 @@ export class ExploreScene extends Phaser.Scene {
       safeRun(() => releaseTileContextCaches(ctxToRelease));
       safeRun(() => disposeBattleEntranceCaches(ctxToRelease));
       safeRun(() => disposeBattleStageAtmosphereCaches(ctxToRelease));
+      safeRun(() => releaseVfxContextCaches(ctxToRelease));
     }
     zeroCanvasSafe(canvas);
   }
@@ -26459,6 +26467,7 @@ export class ExploreScene extends Phaser.Scene {
         safeRun(() => disposeEmblemCaches());
         safeRun(() => disposeBattleEntranceCaches());
         safeRun(() => disposeBattleStageAtmosphereCaches());
+        safeRun(() => releaseVfxContextCaches());
         safeRun(() => this.haloTextAtlas?.dispose());
         safeRun(() => {
           if (this.vfx != null) {
@@ -26734,6 +26743,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => disposeEmblemCaches());
     safeRun(() => disposeBattleEntranceCaches());
     safeRun(() => disposeBattleStageAtmosphereCaches());
+    safeRun(() => releaseVfxContextCaches());
     safeRun(() => this.haloTextAtlas?.dispose());
     safeRun(() => {
       if (this.vfx != null) {
