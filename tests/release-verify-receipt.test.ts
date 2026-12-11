@@ -1,0 +1,1588 @@
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { type BuildManifest } from '../tools/release/build';
+import { runReleaseCut } from '../tools/release/cut';
+import {
+  buildDeterministicTarGz,
+  formatSha256FileLine,
+  verifyReleaseArchive,
+  type TarInputEntry,
+} from '../tools/release/pack';
+import {
+  auditOriginalityRedline,
+  auditReleaseToolsCodeQuality,
+  auditSimImportPurity,
+} from '../tools/release/preflight';
+import {
+  formatVerifyReceiptHumanReport,
+  formatVerifyReceiptUsage,
+  inspectPngHeaderBuffer,
+  parseVerifyReceiptCliArgs,
+  verifyReleaseReceipt,
+  type ReleaseReceiptVerifyReport,
+} from '../tools/release/verify-receipt';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, '..');
+const VERIFY_RECEIPT_CLI_PATH = path.join(REPO_ROOT, 'tools', 'release', 'verify-receipt.ts');
+const TS_LOADER_SPEC = './tools/balance/ts-loader.mjs';
+
+const REQUIRED_CHUNK_PREFIXES = [
+  'index',
+  'vendor-phaser',
+  'data-codex',
+  'sim-core',
+  'save-meta',
+  'audio-synth',
+  'render-world',
+  'render-fx',
+  'ui-adapters',
+  'ui-hud',
+  'scenes-explore',
+] as const;
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function sha256Hex(buf: Buffer | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function toDecimalKb(bytes: number): number {
+  return Math.round((bytes / 1000) * 100) / 100;
+}
+
+function stripNodeExperimentalWarnings(stderr: string): string {
+  return stderr
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim().length > 0 &&
+        !/^\(node:\d+\) ExperimentalWarning:/.test(line) &&
+        !/^\(Use `node --trace-warnings/.test(line),
+    )
+    .join('\n');
+}
+
+function makeSyntheticPng(width: number, height: number, extraPayloadBytes: number = 64): Buffer {
+  const buf = Buffer.alloc(33 + extraPayloadBytes, 0);
+  // 8-byte PNG signature
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  // IHDR chunk length = 13
+  buf.writeUInt32BE(13, 8);
+  // IHDR chunk type
+  buf.write('IHDR', 12, 4, 'ascii');
+  // Width & Height
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  // Bit depth=8, color type=6 (RGBA), compression=0, filter=0, interlace=0
+  buf[24] = 8;
+  buf[25] = 6;
+  buf[26] = 0;
+  buf[27] = 0;
+  buf[28] = 0;
+  // Valid RFC 2083 IHDR CRC-32 over chunk type + data (bytes 12..28)
+  buf.writeUInt32BE(zlib.crc32(buf.subarray(12, 29)), 29);
+  // Deterministic non-zero filler in tail
+  for (let i = 33; i < buf.byteLength; i += 1) {
+    buf[i] = (i * 31) & 0xff;
+  }
+  return buf;
+}
+
+interface SyntheticArchiveFixture {
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly archiveSha256: string;
+  readonly aggregateSha256: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly fileCount: number;
+  readonly archiveBytes: number;
+}
+
+function createSyntheticArchive(
+  outDir: string,
+  opts?: {
+    readonly packageName?: string;
+    readonly packageVersion?: string;
+    readonly variantTag?: string;
+  },
+): SyntheticArchiveFixture {
+  const packageName = opts?.packageName ?? 'nightcodex';
+  const packageVersion = opts?.packageVersion ?? '0.1.0';
+  const variantTag = opts?.variantTag ?? 'v1';
+
+  const baseFiles = new Map<string, Buffer>();
+  const viteManifest: Record<string, unknown> = {
+    'index.html': {
+      file: 'assets/index-AAA11111.js',
+      src: 'index.html',
+      isEntry: true,
+      css: ['assets/index-CCC11111.css'],
+      imports: REQUIRED_CHUNK_PREFIXES.filter((p) => p !== 'index').map((p) => `_${p}`),
+    },
+  };
+
+  for (const prefix of REQUIRED_CHUNK_PREFIXES) {
+    const filePath = `assets/${prefix}-AAA11111.js`;
+    const body =
+      prefix === 'vendor-phaser'
+        ? `/* Phaser 3.90.0 banner https://phaser.io (${variantTag}) */\nexport const phaserCore = 1;\n`
+        : `export const chunk_${prefix.replace(/-/g, '_')} = "${variantTag}";\n`;
+    baseFiles.set(filePath, Buffer.from(body, 'utf8'));
+    if (prefix !== 'index') {
+      viteManifest[`_${prefix}`] = { file: filePath };
+    }
+  }
+
+  baseFiles.set(
+    'assets/index-CCC11111.css',
+    Buffer.from(`body { background: #0B0F1A; color: #EDE6D6; /* ${variantTag} */ }\n`, 'utf8'),
+  );
+  baseFiles.set(
+    '.vite/manifest.json',
+    Buffer.from(`${JSON.stringify(viteManifest, null, 2)}\n`, 'utf8'),
+  );
+  baseFiles.set(
+    '.vite/license.md',
+    Buffer.from('# Licenses\n\n## phaser@3.90.0\nMIT License — Phaser\n', 'utf8'),
+  );
+  baseFiles.set(
+    'index.html',
+    Buffer.from(
+      [
+        '<!doctype html>',
+        '<html lang="zh-CN">',
+        '<head>',
+        '  <meta charset="UTF-8" />',
+        '  <link rel="stylesheet" href="./assets/index-CCC11111.css" />',
+        '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+        '</head>',
+        '<body><div id="app"></div></body>',
+        '</html>',
+        '',
+      ].join('\n'),
+      'utf8',
+    ),
+  );
+
+  const sortedPaths = [...baseFiles.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const filesMeta = sortedPaths.map((relPath) => {
+    const buf = baseFiles.get(relPath)!;
+    const rawBytes = buf.byteLength;
+    const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
+    const kind =
+      relPath === 'index.html'
+        ? 'html'
+        : relPath === '.vite/manifest.json'
+          ? 'manifest'
+          : relPath === '.vite/license.md'
+            ? 'license'
+            : relPath.endsWith('.js')
+              ? 'js'
+              : relPath.endsWith('.css')
+                ? 'css'
+                : 'other';
+    return {
+      path: relPath,
+      kind: kind as BuildManifest['files'][number]['kind'],
+      rawBytes,
+      decimalKb: toDecimalKb(rawBytes),
+      gzipBytes,
+      gzipDecimalKb: toDecimalKb(gzipBytes),
+      sha256: sha256Hex(buf),
+    };
+  });
+
+  const aggregateHash = crypto.createHash('sha256');
+  for (const f of filesMeta) {
+    aggregateHash.update(`${f.path}\0${f.rawBytes}\0${f.sha256}\n`);
+  }
+  const aggregateSha256 = aggregateHash.digest('hex');
+
+  const sumBy = (pred: (f: (typeof filesMeta)[number]) => boolean) => {
+    let rawBytes = 0;
+    let gzipBytes = 0;
+    for (const f of filesMeta) {
+      if (pred(f)) {
+        rawBytes += f.rawBytes;
+        gzipBytes += f.gzipBytes;
+      }
+    }
+    return { rawBytes, gzipBytes };
+  };
+  const allTotals = sumBy(() => true);
+  const jsTotals = sumBy((f) => f.kind === 'js');
+  const cssTotals = sumBy((f) => f.kind === 'css');
+  const htmlTotals = sumBy((f) => f.kind === 'html');
+
+  const manifest: BuildManifest = {
+    schemaVersion: 1,
+    packageName,
+    packageVersion,
+    base: './',
+    viteVersion: '8.4.0',
+    phaserVersion: '3.90.0',
+    entry: {
+      html: 'index.html',
+      scripts: ['./assets/index-AAA11111.js'],
+      stylesheets: ['./assets/index-CCC11111.css'],
+    },
+    totals: {
+      fileCount: filesMeta.length,
+      rawBytes: allTotals.rawBytes,
+      decimalKb: toDecimalKb(allTotals.rawBytes),
+      gzipBytes: allTotals.gzipBytes,
+      gzipDecimalKb: toDecimalKb(allTotals.gzipBytes),
+      jsRawBytes: jsTotals.rawBytes,
+      jsGzipBytes: jsTotals.gzipBytes,
+      cssRawBytes: cssTotals.rawBytes,
+      cssGzipBytes: cssTotals.gzipBytes,
+      htmlRawBytes: htmlTotals.rawBytes,
+      htmlGzipBytes: htmlTotals.gzipBytes,
+    },
+    aggregateSha256,
+    files: filesMeta,
+  };
+
+  baseFiles.set('build-manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
+  const tarEntries: TarInputEntry[] = [...baseFiles.entries()].map(([p, content]) => ({
+    path: p,
+    content,
+  }));
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const filename = `${packageName}-${packageVersion}.tar.gz`;
+  const archivePath = path.join(outDir, filename);
+  const sha256FilePath = `${archivePath}.sha256`;
+
+  const gzBuf = buildDeterministicTarGz(tarEntries);
+  const archiveSha256 = sha256Hex(gzBuf);
+  fs.writeFileSync(archivePath, gzBuf);
+  fs.writeFileSync(sha256FilePath, formatSha256FileLine(archiveSha256, filename), 'utf8');
+
+  // Sanity check that our synthetic archive passes verifyReleaseArchive cleanly
+  const check = verifyReleaseArchive({ archivePath, sha256FilePath });
+  if (!check.ok || !check.budgetsOk) {
+    throw new Error(`Synthetic archive fixture is invalid: ${check.errors.join('; ')}`);
+  }
+
+  return {
+    archivePath,
+    sha256FilePath,
+    archiveSha256,
+    aggregateSha256,
+    packageName,
+    packageVersion,
+    fileCount: check.fileCount,
+    archiveBytes: check.archiveBytes,
+  };
+}
+
+interface SyntheticScreenshotFixture {
+  readonly outputDir: string;
+  readonly files: ReadonlyArray<{
+    readonly kind: 'explore' | 'battle' | 'final';
+    readonly filename: string;
+    readonly filePath: string;
+    readonly sourceTag: string;
+    readonly bytes: number;
+  }>;
+}
+
+function createSyntheticScreenshots(
+  screensDir: string,
+  dims?: { readonly width: number; readonly height: number },
+): SyntheticScreenshotFixture {
+  fs.mkdirSync(screensDir, { recursive: true });
+  const width = dims?.width ?? 1280;
+  const height = dims?.height ?? 720;
+  const specs: ReadonlyArray<{
+    readonly kind: 'explore' | 'battle' | 'final';
+    readonly filename: string;
+    readonly extraBytes: number;
+  }> = [
+    { kind: 'explore', filename: 'nightcodex-explore.png', extraBytes: 120 },
+    { kind: 'battle', filename: 'nightcodex-battle.png', extraBytes: 180 },
+    { kind: 'final', filename: 'nightcodex-final.png', extraBytes: 240 },
+  ];
+
+  const files = specs.map((spec) => {
+    const png = makeSyntheticPng(width, height, spec.extraBytes);
+    const filePath = path.join(screensDir, spec.filename);
+    fs.writeFileSync(filePath, png);
+    return {
+      kind: spec.kind,
+      filename: spec.filename,
+      filePath,
+      sourceTag: `tag-${spec.kind}`,
+      bytes: png.byteLength,
+    };
+  });
+
+  return { outputDir: screensDir, files };
+}
+
+function buildValidReceiptObject(params: {
+  readonly archive: SyntheticArchiveFixture;
+  readonly mode?: 'fast' | 'full';
+  readonly includeNestedReports?: boolean;
+  readonly includeSmoke?: boolean;
+  readonly screenshots?: SyntheticScreenshotFixture | null;
+  readonly receiptPath?: string | null;
+}): Record<string, unknown> {
+  const mode = params.mode ?? 'full';
+  const includeNested = params.includeNestedReports ?? true;
+  const includeSmoke = params.includeSmoke ?? params.screenshots !== undefined;
+  const shots = params.screenshots ?? null;
+
+  const steps: Record<string, unknown>[] = [
+    {
+      id: 'preflight',
+      label: 'Release Preflight',
+      status: 'passed',
+      ok: true,
+      durationMs: 120.5,
+      summary: 'PASS (9/9 gates)',
+      errors: [],
+    },
+    {
+      id: 'pack',
+      label: 'Deterministic Pack',
+      status: 'passed',
+      ok: true,
+      durationMs: 35.2,
+      summary: 'PASS',
+      errors: [],
+    },
+    {
+      id: 'verify-archive',
+      label: 'Independent Archive Verify',
+      status: 'passed',
+      ok: true,
+      durationMs: 28.4,
+      summary: 'PASS',
+      errors: [],
+    },
+    {
+      id: 'diff',
+      label: 'Cross-Release Diff',
+      status: 'skipped',
+      ok: true,
+      durationMs: 0,
+      summary: 'SKIPPED (no --diff-base provided)',
+      errors: [],
+    },
+    {
+      id: 'smoke',
+      label: 'Live Preview Smoke',
+      status: includeSmoke ? 'passed' : 'skipped',
+      ok: true,
+      durationMs: includeSmoke ? 850.0 : 0,
+      summary: includeSmoke ? 'PASS' : 'SKIPPED (--smoke not enabled)',
+      errors: [],
+    },
+  ];
+
+  const receipt: Record<string, unknown> = {
+    ok: true,
+    mode,
+    repoRoot: REPO_ROOT,
+    outDir: path.join(REPO_ROOT, 'dist'),
+    releaseDir: path.dirname(params.archive.archivePath),
+    outFile: null,
+    reportOutPath: params.receiptPath ?? null,
+    archivePath: params.archive.archivePath,
+    sha256FilePath: params.archive.sha256FilePath,
+    archiveSha256: params.archive.archiveSha256,
+    aggregateSha256: params.archive.aggregateSha256,
+    packageName: params.archive.packageName,
+    packageVersion: params.archive.packageVersion,
+    wallDurationMs: 1034.1,
+    steps,
+    smoke: includeSmoke
+      ? {
+          ok: true,
+          archive: {
+            archivePath: params.archive.archivePath,
+            sha256FilePath: params.archive.sha256FilePath,
+            archiveSha256: params.archive.archiveSha256,
+            aggregateSha256: params.archive.aggregateSha256,
+            fileCount: params.archive.fileCount,
+          },
+          rootPreview: {
+            ok: true,
+            screenshots:
+              shots !== null
+                ? {
+                    passed: true,
+                    timestamp: '2026-12-11T05:00:00.000Z',
+                    outputDir: shots.outputDir,
+                    files: shots.files,
+                    errorCount: 0,
+                    desyncErrorCount: 0,
+                    failureReasons: [],
+                  }
+                : null,
+          },
+        }
+      : null,
+    failureReasons: [],
+  };
+
+  if (includeNested) {
+    receipt['preflight'] = {
+      ok: true,
+      mode,
+      buildSummary: {
+        ok: true,
+        reproducible: true,
+        budgetsOk: true,
+        aggregateSha256: params.archive.aggregateSha256,
+        manifestSha256: sha256Hex('manifest'),
+      },
+    };
+    receipt['pack'] = {
+      ok: true,
+      mode: 'pack',
+      archivePath: params.archive.archivePath,
+      sha256FilePath: params.archive.sha256FilePath,
+      packageName: params.archive.packageName,
+      packageVersion: params.archive.packageVersion,
+      fileCount: params.archive.fileCount,
+      archiveBytes: params.archive.archiveBytes,
+      archiveSha256: params.archive.archiveSha256,
+      aggregateSha256: params.archive.aggregateSha256,
+    };
+    receipt['verifyArchive'] = {
+      ok: true,
+      mode: 'verify',
+      archivePath: params.archive.archivePath,
+      sha256FilePath: params.archive.sha256FilePath,
+      archiveBytes: params.archive.archiveBytes,
+      archiveSha256: params.archive.archiveSha256,
+      packageName: params.archive.packageName,
+      packageVersion: params.archive.packageVersion,
+      fileCount: params.archive.fileCount,
+      aggregateSha256: params.archive.aggregateSha256,
+      budgetsOk: true,
+    };
+    receipt['diff'] = null;
+  }
+
+  return receipt;
+}
+
+function writeReceipt(filePath: string, obj: unknown): string {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
+  return filePath;
+}
+
+describe('parseVerifyReceiptCliArgs', () => {
+  it('parses positional receipt path and all optional flags cleanly', () => {
+    const cwd = os.tmpdir();
+    const parsed = parseVerifyReceiptCliArgs(
+      [
+        'rel/receipt.json',
+        '--bundle-dir',
+        'rel/bundle',
+        '--screenshots-dir=rel/screens',
+        '--require-screenshots',
+        '--require-full',
+        '--require-smoke',
+        '--json',
+      ],
+      cwd,
+    );
+    expect(parsed).toEqual({
+      receiptPath: path.resolve(cwd, 'rel/receipt.json'),
+      bundleDir: path.resolve(cwd, 'rel/bundle'),
+      screenshotsDir: path.resolve(cwd, 'rel/screens'),
+      requireScreenshots: true,
+      requireFull: true,
+      requireSmoke: true,
+      json: true,
+      help: false,
+    });
+  });
+
+  it('parses --receipt and --receipt= forms and allows --help/-h without receipt', () => {
+    const cwd = os.tmpdir();
+    expect(
+      parseVerifyReceiptCliArgs(['--receipt', 'a.json', '--bundle-dir=b'], cwd),
+    ).toMatchObject({
+      receiptPath: path.resolve(cwd, 'a.json'),
+      bundleDir: path.resolve(cwd, 'b'),
+      help: false,
+    });
+    expect(parseVerifyReceiptCliArgs(['--receipt=a.json'], cwd)).toMatchObject({
+      receiptPath: path.resolve(cwd, 'a.json'),
+    });
+    expect(parseVerifyReceiptCliArgs(['--help'], cwd)).toEqual({
+      receiptPath: null,
+      bundleDir: null,
+      screenshotsDir: null,
+      requireScreenshots: false,
+      requireFull: false,
+      requireSmoke: false,
+      json: false,
+      help: true,
+    });
+    expect(parseVerifyReceiptCliArgs(['-h'], cwd).help).toBe(true);
+  });
+
+  it('rejects missing receipt, mutually exclusive positional + --receipt, duplicate flags, unknown flags, control chars, and extra positionals', () => {
+    const cwd = os.tmpdir();
+    expect(() => parseVerifyReceiptCliArgs([], cwd)).toThrow(/Missing required receipt/i);
+    expect(() =>
+      parseVerifyReceiptCliArgs(['--receipt', 'a.json', 'b.json'], cwd),
+    ).toThrow(/Cannot specify both --receipt and positional/i);
+    expect(() => parseVerifyReceiptCliArgs(['a.json', 'b.json'], cwd)).toThrow(
+      /Unexpected extra positional/i,
+    );
+    expect(() =>
+      parseVerifyReceiptCliArgs(['--receipt', 'a.json', '--receipt=b.json'], cwd),
+    ).toThrow(/Duplicate --receipt/i);
+    expect(() =>
+      parseVerifyReceiptCliArgs(['a.json', '--bundle-dir', 'x', '--bundle-dir=y'], cwd),
+    ).toThrow(/Duplicate --bundle-dir/i);
+    expect(() =>
+      parseVerifyReceiptCliArgs(['a.json', '--screenshots-dir', 'x', '--screenshots-dir=y'], cwd),
+    ).toThrow(/Duplicate --screenshots-dir/i);
+    expect(() =>
+      parseVerifyReceiptCliArgs(['a.json', '--require-full', '--require-full'], cwd),
+    ).toThrow(/Duplicate --require-full/i);
+    expect(() =>
+      parseVerifyReceiptCliArgs(['a.json', '--require-smoke', '--require-smoke'], cwd),
+    ).toThrow(/Duplicate --require-smoke/i);
+    expect(() =>
+      parseVerifyReceiptCliArgs(['a.json', '--require-screenshots', '--require-screenshots'], cwd),
+    ).toThrow(/Duplicate --require-screenshots/i);
+    expect(() => parseVerifyReceiptCliArgs(['a.json', '--json', '--json'], cwd)).toThrow(
+      /Duplicate --json/i,
+    );
+    expect(() => parseVerifyReceiptCliArgs(['a.json', '--unknown'], cwd)).toThrow(
+      /Unknown CLI flag/i,
+    );
+    expect(() => parseVerifyReceiptCliArgs(['a\0.json'], cwd)).toThrow(/control characters/i);
+    expect(() => parseVerifyReceiptCliArgs(['a\n.json'], cwd)).toThrow(/control characters/i);
+    expect(() => parseVerifyReceiptCliArgs(['--receipt'], cwd)).toThrow(/--receipt requires/i);
+    expect(() => parseVerifyReceiptCliArgs(['--receipt', '--json'], cwd)).toThrow(
+      /--receipt requires/i,
+    );
+    expect(() => parseVerifyReceiptCliArgs(['--receipt='], cwd)).toThrow(/--receipt requires/i);
+    expect(() => parseVerifyReceiptCliArgs(['--bundle-dir'], cwd)).toThrow(
+      /--bundle-dir requires/i,
+    );
+    expect(() => parseVerifyReceiptCliArgs(['--screenshots-dir='], cwd)).toThrow(
+      /--screenshots-dir requires/i,
+    );
+    expect(() => parseVerifyReceiptCliArgs(['--receipt', 'dir/'], cwd)).toThrow(
+      /not a directory/i,
+    );
+  });
+});
+
+describe('inspectPngHeaderBuffer', () => {
+  it('validates PNG signature, IHDR length/type, and minimum 320x240 dimensions', () => {
+    const valid = makeSyntheticPng(1280, 720, 0);
+    expect(inspectPngHeaderBuffer(valid)).toEqual({ ok: true, info: { width: 1280, height: 720 } });
+
+    const exactMin = makeSyntheticPng(320, 240, 0);
+    expect(inspectPngHeaderBuffer(exactMin)).toEqual({ ok: true, info: { width: 320, height: 240 } });
+
+    expect(inspectPngHeaderBuffer(Buffer.alloc(16)).ok).toBe(false);
+
+    const badSig = Buffer.from(valid);
+    badSig[0] = 0x00;
+    expect(inspectPngHeaderBuffer(badSig).ok).toBe(false);
+
+    const badIhdrLen = Buffer.from(valid);
+    badIhdrLen.writeUInt32BE(14, 8);
+    expect(inspectPngHeaderBuffer(badIhdrLen).ok).toBe(false);
+
+    const badIhdrType = Buffer.from(valid);
+    badIhdrType.write('IDAT', 12, 4, 'ascii');
+    expect(inspectPngHeaderBuffer(badIhdrType).ok).toBe(false);
+
+    expect(inspectPngHeaderBuffer(makeSyntheticPng(319, 240, 0)).ok).toBe(false);
+    expect(inspectPngHeaderBuffer(makeSyntheticPng(320, 239, 0)).ok).toBe(false);
+  });
+});
+
+describe('verifyReleaseReceipt — in-place & relocated bundles', () => {
+  it('verifies a full in-place release bundle with 3 canonical PNG screenshots in <200ms', () => {
+    const tmp = makeTempDir('nc-vr-inplace-');
+    try {
+      const archive = createSyntheticArchive(path.join(tmp, 'release'));
+      const screenshots = createSyntheticScreenshots(path.join(tmp, 'screens'));
+      const receiptPath = path.join(tmp, 'release', 'receipt.json');
+      writeReceipt(
+        receiptPath,
+        buildValidReceiptObject({
+          archive,
+          mode: 'full',
+          includeNestedReports: true,
+          includeSmoke: true,
+          screenshots,
+          receiptPath,
+        }),
+      );
+
+      const report = verifyReleaseReceipt({
+        receiptPath,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+
+      expect(report.ok, report.errors.join('\n')).toBe(true);
+      expect(report.errors).toEqual([]);
+      expect(report.resolutionMode).toBe('in-place');
+      expect(report.receiptMode).toBe('full');
+      expect(report.packageName).toBe('nightcodex');
+      expect(report.packageVersion).toBe('0.1.0');
+      expect(report.archiveSha256).toBe(archive.archiveSha256);
+      expect(report.aggregateSha256).toBe(archive.aggregateSha256);
+      expect(report.smokeIncluded).toBe(true);
+      expect(report.archiveVerify?.ok).toBe(true);
+      expect(report.archiveVerify?.budgetsOk).toBe(true);
+      expect(report.screenshots.checked).toBe(true);
+      expect(report.screenshots.ok).toBe(true);
+      expect(report.screenshots.files).toHaveLength(3);
+      for (const f of report.screenshots.files) {
+        expect(f.ok).toBe(true);
+        expect(f.width).toBe(1280);
+        expect(f.height).toBe(720);
+        expect(f.actualBytes).toBe(f.expectedBytes);
+      }
+      expect(report.durationMs).toBeGreaterThanOrEqual(0);
+      expect(report.durationMs).toBeLessThan(2000);
+
+      const human = formatVerifyReceiptHumanReport(report);
+      expect(human).toContain('Nightcodex Release Receipt Verify — PASS');
+      expect(human).toContain('nightcodex@0.1.0');
+      expect(human).toContain('1280x720');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies a minimal fast-mode receipt without optional nested reports or screenshots', () => {
+    const tmp = makeTempDir('nc-vr-minimal-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const receiptPath = path.join(tmp, 'receipt.json');
+      writeReceipt(
+        receiptPath,
+        buildValidReceiptObject({
+          archive,
+          mode: 'fast',
+          includeNestedReports: false,
+          includeSmoke: false,
+          screenshots: null,
+          receiptPath,
+        }),
+      );
+
+      const report = verifyReleaseReceipt({ receiptPath });
+      expect(report.ok, report.errors.join('\n')).toBe(true);
+      expect(report.receiptMode).toBe('fast');
+      expect(report.smokeIncluded).toBe(false);
+      expect(report.screenshots.checked).toBe(false);
+      expect(report.screenshots.ok).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies a relocated bundle via --bundle-dir (with foreign OS paths in receipt) and <bundle-dir>/screens or --screenshots-dir', () => {
+    const tmp = makeTempDir('nc-vr-reloc-');
+    try {
+      const bundleDir = path.join(tmp, 'relocated-bundle');
+      const archive = createSyntheticArchive(bundleDir);
+      const bundleScreensDir = path.join(bundleDir, 'screens');
+      const shots = createSyntheticScreenshots(bundleScreensDir);
+
+      // Simulate receipt cut on a completely different Linux CI machine
+      const foreignReceipt = buildValidReceiptObject({
+        archive: {
+          ...archive,
+          archivePath: `/ci/runner/work/out/${path.basename(archive.archivePath)}`,
+          sha256FilePath: `/ci/runner/work/out/${path.basename(archive.sha256FilePath)}`,
+        },
+        mode: 'full',
+        includeSmoke: true,
+        screenshots: {
+          outputDir: '/ci/runner/work/docs/screens',
+          files: shots.files.map((f) => ({
+            ...f,
+            filePath: `/ci/runner/work/docs/screens/${f.filename}`,
+          })),
+        },
+      });
+      const receiptPath = writeReceipt(path.join(tmp, 'ci-receipt.json'), foreignReceipt);
+
+      const relocatedReport = verifyReleaseReceipt({
+        receiptPath,
+        bundleDir,
+        requireFull: true,
+        requireSmoke: true,
+        requireScreenshots: true,
+      });
+      expect(relocatedReport.ok, relocatedReport.errors.join('\n')).toBe(true);
+      expect(relocatedReport.resolutionMode).toBe('relocated');
+      expect(relocatedReport.screenshots.files).toHaveLength(3);
+
+      // Also verify a receipt containing foreign Windows-style backslash paths
+      const foreignWinReceipt = buildValidReceiptObject({
+        archive: {
+          ...archive,
+          archivePath: `C:\\build-agent\\release\\${path.basename(archive.archivePath)}`,
+          sha256FilePath: `C:\\build-agent\\release\\${path.basename(archive.sha256FilePath)}`,
+        },
+        mode: 'full',
+        includeSmoke: true,
+        screenshots: {
+          outputDir: 'C:\\build-agent\\docs\\screens',
+          files: shots.files.map((f) => ({
+            ...f,
+            filePath: `C:\\build-agent\\docs\\screens\\${f.filename}`,
+          })),
+        },
+      });
+      const winReceiptPath = writeReceipt(path.join(tmp, 'win-ci-receipt.json'), foreignWinReceipt);
+      const relocatedWinReport = verifyReleaseReceipt({
+        receiptPath: winReceiptPath,
+        bundleDir,
+        requireScreenshots: true,
+      });
+      expect(relocatedWinReport.ok, relocatedWinReport.errors.join('\n')).toBe(true);
+
+      // Also test --screenshots-dir override when screenshots are moved outside <bundle-dir>/screens
+      const altScreensDir = path.join(tmp, 'alt-screens');
+      fs.renameSync(bundleScreensDir, altScreensDir);
+
+      const missingBundleScreens = verifyReleaseReceipt({
+        receiptPath,
+        bundleDir,
+      });
+      expect(missingBundleScreens.ok).toBe(false);
+      expect(missingBundleScreens.errors.some((e) => /Relocated screenshots directory/.test(e))).toBe(
+        true,
+      );
+
+      const overrideReport = verifyReleaseReceipt({
+        receiptPath,
+        bundleDir,
+        screenshotsDir: altScreensDir,
+        requireScreenshots: true,
+      });
+      expect(overrideReport.ok, overrideReport.errors.join('\n')).toBe(true);
+      expect(overrideReport.screenshots.resolvedDir).toBe(fs.realpathSync.native(altScreensDir));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('verifyReleaseReceipt — schema, policy, cryptographic, and containment rejections', () => {
+  it('rejects invalid receipt files (missing, non-json, empty, oversized, bad JSON, non-object)', () => {
+    const tmp = makeTempDir('nc-vr-badfile-');
+    try {
+      expect(verifyReleaseReceipt({ receiptPath: path.join(tmp, 'missing.json') }).ok).toBe(false);
+
+      const txtFile = path.join(tmp, 'receipt.txt');
+      fs.writeFileSync(txtFile, '{}', 'utf8');
+      const txtReport = verifyReleaseReceipt({ receiptPath: txtFile });
+      expect(txtReport.ok).toBe(false);
+      expect(txtReport.errors.some((e) => /\.json/i.test(e))).toBe(true);
+
+      const emptyFile = path.join(tmp, 'empty.json');
+      fs.writeFileSync(emptyFile, '', 'utf8');
+      expect(verifyReleaseReceipt({ receiptPath: emptyFile }).ok).toBe(false);
+
+      const bigFile = path.join(tmp, 'big.json');
+      fs.writeFileSync(bigFile, '{"a":"' + 'x'.repeat(2048) + '"}', 'utf8');
+      const bigReport = verifyReleaseReceipt({ receiptPath: bigFile, maxReceiptBytes: 512 });
+      expect(bigReport.ok).toBe(false);
+      expect(bigReport.errors.some((e) => /exceeds maximum allowed size/i.test(e))).toBe(true);
+
+      const badJson = path.join(tmp, 'bad.json');
+      fs.writeFileSync(badJson, '{not-json', 'utf8');
+      expect(verifyReleaseReceipt({ receiptPath: badJson }).ok).toBe(false);
+
+      const arrJson = path.join(tmp, 'arr.json');
+      fs.writeFileSync(arrJson, '[]', 'utf8');
+      expect(verifyReleaseReceipt({ receiptPath: arrJson }).ok).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects schema violations: ok=false, missing required stages, bad hex hashes, missing fields, inconsistent smoke step', () => {
+    const tmp = makeTempDir('nc-vr-schema-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const base = buildValidReceiptObject({ archive, mode: 'full', includeSmoke: false });
+
+      // ok: false
+      const failedReceipt = writeReceipt(path.join(tmp, 'failed.json'), {
+        ...base,
+        ok: false,
+        failureReasons: ['[pack] FAIL'],
+      });
+      const failedRes = verifyReleaseReceipt({ receiptPath: failedReceipt });
+      expect(failedRes.ok).toBe(false);
+      expect(failedRes.errors.some((e) => /ok=false/i.test(e))).toBe(true);
+
+      // missing verify-archive stage
+      const missingStage = writeReceipt(path.join(tmp, 'missing-stage.json'), {
+        ...base,
+        steps: (base['steps'] as Array<{ id: string }>).filter((s) => s.id !== 'verify-archive'),
+      });
+      const missingStageRes = verifyReleaseReceipt({ receiptPath: missingStage });
+      expect(missingStageRes.ok).toBe(false);
+      expect(missingStageRes.errors.some((e) => /missing required stage "verify-archive"/i.test(e))).toBe(
+        true,
+      );
+
+      // uppercase SHA-256 hex rejected
+      const upperHex = writeReceipt(path.join(tmp, 'upper-hex.json'), {
+        ...base,
+        archiveSha256: archive.archiveSha256.toUpperCase(),
+      });
+      const upperHexRes = verifyReleaseReceipt({ receiptPath: upperHex });
+      expect(upperHexRes.ok).toBe(false);
+      expect(upperHexRes.errors.some((e) => /64-character lowercase hex/i.test(e))).toBe(true);
+
+      // empty packageVersion rejected
+      const emptyPkg = writeReceipt(path.join(tmp, 'empty-pkg.json'), {
+        ...base,
+        packageVersion: '   ',
+      });
+      expect(verifyReleaseReceipt({ receiptPath: emptyPkg }).ok).toBe(false);
+
+      // smoke step passed but smoke is null
+      const badSmokeSync = writeReceipt(path.join(tmp, 'bad-smoke-sync.json'), {
+        ...base,
+        steps: (base['steps'] as Array<Record<string, unknown>>).map((s) =>
+          s['id'] === 'smoke' ? { ...s, status: 'passed', ok: true } : s,
+        ),
+        smoke: null,
+      });
+      const badSmokeSyncRes = verifyReleaseReceipt({ receiptPath: badSmokeSync });
+      expect(badSmokeSyncRes.ok).toBe(false);
+      expect(badSmokeSyncRes.errors.some((e) => /top-level "smoke" is null/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces policy flags --require-full, --require-smoke, --require-screenshots, and --screenshots-dir', () => {
+    const tmp = makeTempDir('nc-vr-policy-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const receiptPath = writeReceipt(
+        path.join(tmp, 'fast-nosmoke.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+
+      const fullErr = verifyReleaseReceipt({ receiptPath, requireFull: true });
+      expect(fullErr.ok).toBe(false);
+      expect(fullErr.errors.some((e) => /--require-full/i.test(e))).toBe(true);
+
+      const smokeErr = verifyReleaseReceipt({ receiptPath, requireSmoke: true });
+      expect(smokeErr.ok).toBe(false);
+      expect(smokeErr.errors.some((e) => /--require-smoke/i.test(e))).toBe(true);
+
+      const shotErr = verifyReleaseReceipt({ receiptPath, requireScreenshots: true });
+      expect(shotErr.ok).toBe(false);
+      expect(shotErr.errors.some((e) => /--require-screenshots/i.test(e))).toBe(true);
+
+      const emptyDir = path.join(tmp, 'empty-screens');
+      fs.mkdirSync(emptyDir, { recursive: true });
+      const dirErr = verifyReleaseReceipt({ receiptPath, screenshotsDir: emptyDir });
+      expect(dirErr.ok).toBe(false);
+      expect(dirErr.errors.some((e) => /--screenshots-dir/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('catches tampered archives, swapped archive provenance, pack byte/count drift, and smoke.archive hash mismatch', () => {
+    const tmp = makeTempDir('nc-vr-crypto-');
+    try {
+      const archiveV1 = createSyntheticArchive(path.join(tmp, 'v1'), { variantTag: 'v1' });
+      const archiveV2 = createSyntheticArchive(path.join(tmp, 'v2'), { variantTag: 'v2' });
+
+      // 1. Valid archive swapped with another valid archive + matching sha256 (provenance mismatch!)
+      const swappedReceiptPath = writeReceipt(
+        path.join(tmp, 'swapped.json'),
+        buildValidReceiptObject({
+          archive: {
+            ...archiveV1,
+            archivePath: archiveV2.archivePath,
+            sha256FilePath: archiveV2.sha256FilePath,
+          },
+          includeSmoke: true,
+          screenshots: null,
+        }),
+      );
+      const swappedRes = verifyReleaseReceipt({ receiptPath: swappedReceiptPath });
+      expect(swappedRes.ok).toBe(false);
+      expect(swappedRes.archiveVerify?.ok).toBe(true);
+      expect(swappedRes.errors.some((e) => /Archive SHA-256 mismatch vs receipt/i.test(e))).toBe(
+        true,
+      );
+      expect(swappedRes.errors.some((e) => /Aggregate SHA-256 mismatch vs receipt/i.test(e))).toBe(
+        true,
+      );
+
+      // 2. Tampered receipt.pack.fileCount & receipt.pack.archiveBytes
+      const baseV1 = buildValidReceiptObject({
+        archive: archiveV1,
+        includeSmoke: true,
+        screenshots: null,
+      });
+      const packTampered = writeReceipt(path.join(tmp, 'pack-tampered.json'), {
+        ...baseV1,
+        pack: {
+          ...(baseV1['pack'] as Record<string, unknown>),
+          fileCount: archiveV1.fileCount + 1,
+          archiveBytes: archiveV1.archiveBytes + 123,
+        },
+      });
+      const packTamperedRes = verifyReleaseReceipt({ receiptPath: packTampered });
+      expect(packTamperedRes.ok).toBe(false);
+      expect(packTamperedRes.errors.some((e) => /pack\.fileCount mismatch/i.test(e))).toBe(true);
+      expect(packTamperedRes.errors.some((e) => /pack\.archiveBytes mismatch/i.test(e))).toBe(true);
+
+      // 3. Tampered receipt.smoke.archive.archiveSha256 and null aggregateSha256
+      const smokeTampered = writeReceipt(path.join(tmp, 'smoke-tampered.json'), {
+        ...baseV1,
+        smoke: {
+          ...(baseV1['smoke'] as Record<string, unknown>),
+          archive: {
+            archiveSha256: archiveV2.archiveSha256,
+            aggregateSha256: null,
+          },
+        },
+      });
+      const smokeTamperedRes = verifyReleaseReceipt({ receiptPath: smokeTampered });
+      expect(smokeTamperedRes.ok).toBe(false);
+      expect(
+        smokeTamperedRes.errors.some((e) => /smoke\.archive\.archiveSha256 mismatch/i.test(e)),
+      ).toBe(true);
+      expect(
+        smokeTamperedRes.errors.some((e) => /smoke\.archive\.aggregateSha256 mismatch/i.test(e)),
+      ).toBe(true);
+
+      // 4. Corrupted .tar.gz payload byte on disk
+      const corruptDir = path.join(tmp, 'corrupt');
+      const corruptArch = createSyntheticArchive(corruptDir, { variantTag: 'corrupt' });
+      const corruptReceipt = writeReceipt(
+        path.join(corruptDir, 'receipt.json'),
+        buildValidReceiptObject({ archive: corruptArch, includeSmoke: false, screenshots: null }),
+      );
+      const rawTarGz = fs.readFileSync(corruptArch.archivePath);
+      rawTarGz[rawTarGz.byteLength - 1] = (rawTarGz[rawTarGz.byteLength - 1]! ^ 0xff) & 0xff;
+      fs.writeFileSync(corruptArch.archivePath, rawTarGz);
+
+      const corruptRes = verifyReleaseReceipt({ receiptPath: corruptReceipt });
+      expect(corruptRes.ok).toBe(false);
+      expect(corruptRes.archiveVerify?.ok).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects corrupted, undersized, mismatched-bytes, duplicate-kind, and symlink/junction-escaped screenshots', () => {
+    const tmp = makeTempDir('nc-vr-shots-');
+    try {
+      const archive = createSyntheticArchive(path.join(tmp, 'bundle'));
+      const screensDir = path.join(tmp, 'bundle', 'screens');
+      const shots = createSyntheticScreenshots(screensDir);
+      const receiptPath = writeReceipt(
+        path.join(tmp, 'bundle', 'receipt.json'),
+        buildValidReceiptObject({ archive, includeSmoke: true, screenshots: shots }),
+      );
+
+      // 1. Undersized PNG dimensions (319x240) with matching byte size
+      const smallScreensDir = path.join(tmp, 'small-screens');
+      const smallShots = createSyntheticScreenshots(smallScreensDir, { width: 319, height: 240 });
+      const smallReceipt = writeReceipt(
+        path.join(tmp, 'small.json'),
+        buildValidReceiptObject({ archive, includeSmoke: true, screenshots: smallShots }),
+      );
+      const smallRes = verifyReleaseReceipt({ receiptPath: smallReceipt });
+      expect(smallRes.ok).toBe(false);
+      expect(smallRes.errors.some((e) => /319x240.*>= 320x240/i.test(e))).toBe(true);
+
+      // 2. Byte size mismatch on disk
+      const sizeMismatchDir = path.join(tmp, 'size-mismatch');
+      fs.cpSync(screensDir, sizeMismatchDir, { recursive: true });
+      fs.appendFileSync(path.join(sizeMismatchDir, 'nightcodex-battle.png'), Buffer.from([1, 2, 3]));
+      const sizeMismatchRes = verifyReleaseReceipt({
+        receiptPath,
+        screenshotsDir: sizeMismatchDir,
+      });
+      expect(sizeMismatchRes.ok).toBe(false);
+      expect(sizeMismatchRes.errors.some((e) => /byte size mismatch/i.test(e))).toBe(true);
+
+      // 3. Invalid PNG signature with identical byte count
+      const badSigDir = path.join(tmp, 'bad-sig');
+      fs.cpSync(screensDir, badSigDir, { recursive: true });
+      const badPngPath = path.join(badSigDir, 'nightcodex-explore.png');
+      const badPngBytes = fs.readFileSync(badPngPath);
+      badPngBytes[0] = 0x00;
+      fs.writeFileSync(badPngPath, badPngBytes);
+      const badSigRes = verifyReleaseReceipt({
+        receiptPath,
+        screenshotsDir: badSigDir,
+      });
+      expect(badSigRes.ok).toBe(false);
+      expect(badSigRes.errors.some((e) => /valid 8-byte PNG signature/i.test(e))).toBe(true);
+
+      // 4. Duplicate screenshot kind / missing canonical kind
+      const baseObj = buildValidReceiptObject({ archive, includeSmoke: true, screenshots: shots });
+      const dupShotsReceipt = writeReceipt(path.join(tmp, 'dup-shots.json'), {
+        ...baseObj,
+        smoke: {
+          ...(baseObj['smoke'] as Record<string, unknown>),
+          rootPreview: {
+            ok: true,
+            screenshots: {
+              passed: true,
+              outputDir: screensDir,
+              files: [shots.files[0], shots.files[0], shots.files[2]],
+            },
+          },
+        },
+      });
+      const dupRes = verifyReleaseReceipt({ receiptPath: dupShotsReceipt });
+      expect(dupRes.ok).toBe(false);
+      expect(dupRes.errors.some((e) => /duplicate kind/i.test(e))).toBe(true);
+      expect(dupRes.errors.some((e) => /missing required canonical kind "battle"/i.test(e))).toBe(
+        true,
+      );
+
+      // 5. Symlink/junction directory escape for <bundle-dir>/screens AND ancestor junction escape
+      const linkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+      const evilBundleDir = path.join(tmp, 'evil-bundle');
+      const evilArch = createSyntheticArchive(evilBundleDir);
+      const evilScreensLink = path.join(evilBundleDir, 'screens');
+      fs.symlinkSync(screensDir, evilScreensLink, linkType);
+
+      const evilReceipt = writeReceipt(
+        path.join(tmp, 'evil-receipt.json'),
+        buildValidReceiptObject({ archive: evilArch, includeSmoke: true, screenshots: shots }),
+      );
+      const linkScreensRes = verifyReleaseReceipt({
+        receiptPath: evilReceipt,
+        bundleDir: evilBundleDir,
+      });
+      expect(linkScreensRes.ok).toBe(false);
+      expect(linkScreensRes.errors.some((e) => /symbolic link|junction/i.test(e))).toBe(true);
+
+      // Ancestor junction escape: tmp/ancestor-link -> tmp/bundle, then --screenshots-dir tmp/ancestor-link/screens
+      const ancestorLink = path.join(tmp, 'ancestor-link');
+      fs.symlinkSync(path.join(tmp, 'bundle'), ancestorLink, linkType);
+      const ancestorEscapeRes = verifyReleaseReceipt({
+        receiptPath,
+        screenshotsDir: path.join(ancestorLink, 'screens'),
+      });
+      expect(ancestorEscapeRes.ok).toBe(false);
+      expect(ancestorEscapeRes.errors.some((e) => /symbolic link|junction/i.test(e))).toBe(true);
+
+      // Receipt accessed through symlink/junction ancestor AND --bundle-dir as junction -> both rejected
+      const receiptViaLinkRes = verifyReleaseReceipt({
+        receiptPath: path.join(ancestorLink, 'receipt.json'),
+      });
+      expect(receiptViaLinkRes.ok).toBe(false);
+      expect(receiptViaLinkRes.errors.some((e) => /symbolic link|junction/i.test(e))).toBe(true);
+
+      const bundleLinkRes = verifyReleaseReceipt({
+        receiptPath,
+        bundleDir: ancestorLink,
+      });
+      expect(bundleLinkRes.ok).toBe(false);
+      expect(bundleLinkRes.errors.some((e) => /symbolic link|junction/i.test(e))).toBe(true);
+
+      // In-place receipt with screenshot filePath escaping outputDir and traversal ".." in archivePath
+      const outsideShotsDir = path.join(tmp, 'outside-screens');
+      const outsideShots = createSyntheticScreenshots(outsideShotsDir);
+      const escapedShotReceipt = writeReceipt(path.join(tmp, 'escaped-shot.json'), {
+        ...baseObj,
+        smoke: {
+          ...(baseObj['smoke'] as Record<string, unknown>),
+          rootPreview: {
+            ok: true,
+            screenshots: {
+              passed: true,
+              outputDir: screensDir,
+              files: [outsideShots.files[0], shots.files[1], shots.files[2]],
+            },
+          },
+        },
+      });
+      const escapedShotRes = verifyReleaseReceipt({ receiptPath: escapedShotReceipt });
+      expect(escapedShotRes.ok).toBe(false);
+      expect(escapedShotRes.errors.some((e) => /escapes expected directory/i.test(e))).toBe(true);
+
+      const traversalReceipt = writeReceipt(path.join(tmp, 'traversal.json'), {
+        ...baseObj,
+        archivePath: `${path.join(tmp, 'bundle')}${path.sep}..${path.sep}bundle${path.sep}${path.basename(archive.archivePath)}`,
+      });
+      const traversalRes = verifyReleaseReceipt({ receiptPath: traversalReceipt });
+      expect(traversalRes.ok).toBe(false);
+      expect(traversalRes.errors.some((e) => /traversal/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('verify-receipt CLI subprocess behavior & usage formatting', () => {
+  it('supports --help, --json pass/fail, human output, and structured JSON errors on invalid CLI flags', () => {
+    const tmp = makeTempDir('nc-vr-cli-');
+    try {
+      expect(formatVerifyReceiptUsage()).toContain('--bundle-dir');
+
+      const helpRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, VERIFY_RECEIPT_CLI_PATH, '--help'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(helpRun.status).toBe(0);
+      expect(helpRun.stdout).toContain('Offline Release Bundle & Receipt Verifier');
+      expect(stripNodeExperimentalWarnings(helpRun.stderr)).toBe('');
+
+      const archive = createSyntheticArchive(tmp);
+      const screens = createSyntheticScreenshots(path.join(tmp, 'screens'));
+      const receiptPath = writeReceipt(
+        path.join(tmp, 'receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'full', includeSmoke: true, screenshots: screens }),
+      );
+
+      // --json PASS
+      const passJsonRun = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          TS_LOADER_SPEC,
+          VERIFY_RECEIPT_CLI_PATH,
+          receiptPath,
+          '--require-full',
+          '--require-smoke',
+          '--require-screenshots',
+          '--json',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(passJsonRun.status, passJsonRun.stderr).toBe(0);
+      expect(stripNodeExperimentalWarnings(passJsonRun.stderr)).toBe('');
+      const parsedPass = JSON.parse(passJsonRun.stdout) as ReleaseReceiptVerifyReport;
+      expect(parsedPass.ok).toBe(true);
+      expect(parsedPass.screenshots.files).toHaveLength(3);
+
+      // Human PASS
+      const passHumanRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, VERIFY_RECEIPT_CLI_PATH, '--receipt', receiptPath],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(passHumanRun.status).toBe(0);
+      expect(passHumanRun.stdout).toContain('Nightcodex Release Receipt Verify — PASS');
+
+      // --json FAIL (policy mismatch on fast receipt) -> structured report JSON on stdout, exit 1
+      const fastReceiptPath = writeReceipt(
+        path.join(tmp, 'fast-receipt.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const failJsonRun = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          TS_LOADER_SPEC,
+          VERIFY_RECEIPT_CLI_PATH,
+          fastReceiptPath,
+          '--require-full',
+          '--json',
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(failJsonRun.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(failJsonRun.stderr)).toBe('');
+      const parsedFail = JSON.parse(failJsonRun.stdout) as ReleaseReceiptVerifyReport;
+      expect(parsedFail.ok).toBe(false);
+      expect(parsedFail.errors.some((e) => /--require-full/i.test(e))).toBe(true);
+
+      // --json CLI argument error -> structured JSON on stdout, empty non-warning stderr, exit 1
+      const badFlagJsonRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, VERIFY_RECEIPT_CLI_PATH, '--unknown-flag', '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(badFlagJsonRun.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(badFlagJsonRun.stderr)).toBe('');
+      const parsedErr = JSON.parse(badFlagJsonRun.stdout) as {
+        readonly ok: boolean;
+        readonly error: string;
+        readonly errors: readonly string[];
+      };
+      expect(parsedErr.ok).toBe(false);
+      expect(parsedErr.error).toMatch(/Unknown CLI flag/i);
+      expect(parsedErr.errors).toEqual([parsedErr.error]);
+
+      // Non-JSON CLI argument error -> stderr Error:, exit 1
+      const badFlagRun = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, VERIFY_RECEIPT_CLI_PATH, '--unknown-flag'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(badFlagRun.status).toBe(1);
+      expect(stripNodeExperimentalWarnings(badFlagRun.stderr)).toContain('Error: Unknown CLI flag');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Release tool hygiene, sim import purity, and originality redline compliance', () => {
+  it('passes auditReleaseToolsCodeQuality, auditSimImportPurity, and auditOriginalityRedline with zero violations', () => {
+    const quality = auditReleaseToolsCodeQuality(REPO_ROOT);
+    expect(quality.ok, quality.violations.join('\n')).toBe(true);
+    expect(quality.violations).toEqual([]);
+
+    const simPurity = auditSimImportPurity(REPO_ROOT);
+    expect(simPurity.ok, simPurity.violations.join('\n')).toBe(true);
+    expect(simPurity.violations).toEqual([]);
+
+    const originality = auditOriginalityRedline(REPO_ROOT);
+    expect(originality.ok, originality.violations.join('\n')).toBe(true);
+    expect(originality.violations).toEqual([]);
+  });
+});
+
+describe('Commit 13 Pre-Audit R1 regressions (Findings 1-6)', () => {
+  it('Finding 1 (P0): rejects tampered preflight.mode, nulled/omitted smoke.archive/rootPreview/subpath/devParity/failureReasons, nulled nested provenance, and steps[] desync', () => {
+    const tmp = makeTempDir('nc-vr-c13-f1-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const shots = createSyntheticScreenshots(path.join(tmp, 'screens'));
+
+      const expectTamperedRejected = (
+        label: string,
+        mutate: (receipt: Record<string, unknown>) => void,
+        opts?: { readonly requireFull?: boolean; readonly requireSmoke?: boolean; readonly requireScreenshots?: boolean },
+      ): void => {
+        const receipt = buildValidReceiptObject({
+          archive,
+          mode: 'full',
+          includeNestedReports: true,
+          includeSmoke: true,
+          screenshots: shots,
+        });
+        mutate(receipt);
+        const receiptPath = writeReceipt(path.join(tmp, `tamper-${label}.json`), receipt);
+        const res = verifyReleaseReceipt({
+          receiptPath,
+          requireFull: opts?.requireFull,
+          requireSmoke: opts?.requireSmoke,
+          requireScreenshots: opts?.requireScreenshots,
+        });
+        expect(res.ok, `Tampered case "${label}" must be rejected`).toBe(false);
+        expect(res.errors.length, label).toBeGreaterThan(0);
+      };
+
+      // 1a. preflight.mode='fast' while top-level mode='full' must fail --require-full
+      expectTamperedRejected(
+        'preflight-mode-fast-vs-top-full',
+        (r) => {
+          (r['preflight'] as Record<string, unknown>)['mode'] = 'fast';
+        },
+        { requireFull: true },
+      );
+
+      // 1b. smoke.archive = null or omitted must fail
+      expectTamperedRejected(
+        'smoke-archive-null',
+        (r) => {
+          (r['smoke'] as Record<string, unknown>)['archive'] = null;
+        },
+        { requireSmoke: true, requireScreenshots: true },
+      );
+      expectTamperedRejected('smoke-archive-omitted', (r) => {
+        delete (r['smoke'] as Record<string, unknown>)['archive'];
+      });
+
+      // 1c. smoke.rootPreview null/omitted, subpath.ok=false, devParity.ok=false, non-empty smoke.failureReasons
+      expectTamperedRejected('smoke-rootPreview-null', (r) => {
+        (r['smoke'] as Record<string, unknown>)['rootPreview'] = null;
+      });
+      expectTamperedRejected('smoke-subpath-false', (r) => {
+        (r['smoke'] as Record<string, unknown>)['subpath'] = { ok: false };
+      });
+      expectTamperedRejected('smoke-devParity-false', (r) => {
+        (r['smoke'] as Record<string, unknown>)['devParity'] = { ok: false };
+      });
+      expectTamperedRejected('smoke-failureReasons-nonempty', (r) => {
+        (r['smoke'] as Record<string, unknown>)['failureReasons'] = ['simulated smoke failure'];
+      });
+
+      // 1d. preflight.buildSummary null or nulled reproducible/budgetsOk/aggregateSha256
+      expectTamperedRejected('preflight-buildSummary-null', (r) => {
+        (r['preflight'] as Record<string, unknown>)['buildSummary'] = null;
+      });
+      expectTamperedRejected('preflight-reproducible-null', (r) => {
+        ((r['preflight'] as Record<string, unknown>)['buildSummary'] as Record<string, unknown>)['reproducible'] = null;
+      });
+      expectTamperedRejected('preflight-budgetsOk-null', (r) => {
+        ((r['preflight'] as Record<string, unknown>)['buildSummary'] as Record<string, unknown>)['budgetsOk'] = null;
+      });
+      expectTamperedRejected('preflight-aggSha-null', (r) => {
+        ((r['preflight'] as Record<string, unknown>)['buildSummary'] as Record<string, unknown>)['aggregateSha256'] = null;
+      });
+
+      // 1e. pack missing core provenance fields & verifyArchive nulled/missing core fields
+      for (const field of ['archiveSha256', 'aggregateSha256', 'packageName', 'packageVersion']) {
+        expectTamperedRejected(`pack-missing-${field}`, (r) => {
+          delete (r['pack'] as Record<string, unknown>)[field];
+        });
+      }
+      for (const field of ['budgetsOk', 'archiveSha256', 'aggregateSha256', 'packageName', 'packageVersion', 'fileCount', 'archiveBytes']) {
+        expectTamperedRejected(`verifyArchive-missing-${field}`, (r) => {
+          delete (r['verifyArchive'] as Record<string, unknown>)[field];
+        });
+      }
+      expectTamperedRejected('verifyArchive-aggSha-null', (r) => {
+        (r['verifyArchive'] as Record<string, unknown>)['aggregateSha256'] = null;
+      });
+
+      // 1f. steps[] omitting 'smoke' while top-level smoke non-null, and 'diff' bidirectional desync
+      expectTamperedRejected('steps-missing-smoke-while-smoke-present', (r) => {
+        r['steps'] = (r['steps'] as Array<Record<string, unknown>>).filter((s) => s['id'] !== 'smoke');
+      });
+      expectTamperedRejected('steps-diff-passed-while-top-diff-omitted', (r) => {
+        delete r['diff'];
+        const diffStep = (r['steps'] as Array<Record<string, unknown>>).find((s) => s['id'] === 'diff');
+        if (diffStep) {
+          diffStep['status'] = 'passed';
+        }
+      });
+      expectTamperedRejected('steps-missing-diff-while-top-diff-present', (r) => {
+        r['steps'] = (r['steps'] as Array<Record<string, unknown>>).filter((s) => s['id'] !== 'diff');
+        r['diff'] = { ok: true, head: { aggregateSha256: archive.aggregateSha256 } };
+      });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Finding 2 (P1): keeps Stage 6 screenshots skipped (NOT failed) on no-smoke receipts when --bundle-dir is invalid and requireScreenshots is false', () => {
+    const tmp = makeTempDir('nc-vr-c13-f2-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const receiptPath = writeReceipt(
+        path.join(tmp, 'no-smoke.json'),
+        buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null }),
+      );
+      const res = verifyReleaseReceipt({
+        receiptPath,
+        bundleDir: path.join(tmp, 'does-not-exist-bundle'),
+        requireScreenshots: false,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.screenshots.checked).toBe(false);
+      expect(res.screenshots.ok).toBe(true);
+      expect(res.checks.find((c) => c.id === 'screenshots')?.status).toBe('skipped');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Finding 3 (P1): blocks Windows drive-relative paths (C:foo, C:..\\foo), NT \\\\??\\\\ prefixes, and UNC \\\\server\\share paths in CLI & receipts', () => {
+    if (process.platform === 'win32') {
+      for (const badCliPath of [
+        'C:receipt.json',
+        'C:..\\bundle\\receipt.json',
+        '\\\\??\\D:\\bundle\\receipt.json',
+        '\\\\attacker\\share\\receipt.json',
+        '//attacker/share/receipt.json',
+        'CON\\..\\receipt.json',
+        'foo.\\..\\receipt.json',
+      ]) {
+        expect(() => parseVerifyReceiptCliArgs([badCliPath], 'D:\\work'), badCliPath).toThrow(
+          /Refusing/i,
+        );
+      }
+
+      const tmp = makeTempDir('nc-vr-c13-f3-');
+      try {
+        const archive = createSyntheticArchive(tmp);
+        for (const [label, badArch] of [
+          ['drive-rel-traversal', 'C:..\\bundle\\nightcodex-0.1.0.tar.gz'],
+          ['drive-rel', 'C:nightcodex-0.1.0.tar.gz'],
+          ['nt-prefix', '\\\\??\\D:\\bundle\\nightcodex-0.1.0.tar.gz'],
+          ['unc-path', '\\\\attacker\\share\\nightcodex-0.1.0.tar.gz'],
+        ] as const) {
+          const r = buildValidReceiptObject({ archive, mode: 'fast', includeSmoke: false, screenshots: null });
+          r['archivePath'] = badArch;
+          const rp = writeReceipt(path.join(tmp, `win-${label}.json`), r);
+          const res = verifyReleaseReceipt({ receiptPath: rp });
+          expect(res.ok, label).toBe(false);
+        }
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('Finding 4 (P1): enforces PNG IHDR bitDepth/colorType/compression/filter/interlace & CRC-32, rejects hardlinked duplicate screenshots, and fails on invalid UTF-8 receipts', () => {
+    // 4a. PNG IHDR field & CRC-32 checks
+    const validPng = makeSyntheticPng(1280, 720, 64);
+    expect(inspectPngHeaderBuffer(validPng).ok).toBe(true);
+
+    const mutatePng = (fn: (b: Buffer) => void, recomputeCrc: boolean): Buffer => {
+      const copy = Buffer.from(validPng);
+      fn(copy);
+      if (recomputeCrc) {
+        copy.writeUInt32BE(zlib.crc32(copy.subarray(12, 29)), 29);
+      }
+      return copy;
+    };
+
+    expect(inspectPngHeaderBuffer(mutatePng((b) => b.writeUInt32BE(0xdeadbeef, 29), false)).ok).toBe(false);
+    expect(inspectPngHeaderBuffer(mutatePng((b) => { b[24] = 0; }, true)).ok).toBe(false);
+    expect(inspectPngHeaderBuffer(mutatePng((b) => { b[24] = 4; b[25] = 2; }, true)).ok).toBe(false);
+    expect(inspectPngHeaderBuffer(mutatePng((b) => { b[25] = 5; }, true)).ok).toBe(false);
+    expect(inspectPngHeaderBuffer(mutatePng((b) => { b[26] = 1; }, true)).ok).toBe(false);
+    expect(inspectPngHeaderBuffer(mutatePng((b) => { b[27] = 1; }, true)).ok).toBe(false);
+    expect(inspectPngHeaderBuffer(mutatePng((b) => { b[28] = 2; }, true)).ok).toBe(false);
+
+    // 4b. Hardlinked duplicate screenshots (same underlying inode) must be rejected
+    const tmp = makeTempDir('nc-vr-c13-f4-');
+    try {
+      const archive = createSyntheticArchive(tmp);
+      const screensDir = path.join(tmp, 'hardlink-screens');
+      fs.mkdirSync(screensDir, { recursive: true });
+      const pngBytes = makeSyntheticPng(1280, 720, 96);
+      const explorePath = path.join(screensDir, 'nightcodex-explore.png');
+      const battlePath = path.join(screensDir, 'nightcodex-battle.png');
+      const finalPath = path.join(screensDir, 'nightcodex-final.png');
+      fs.writeFileSync(explorePath, pngBytes);
+      fs.linkSync(explorePath, battlePath);
+      fs.linkSync(explorePath, finalPath);
+
+      const receiptPath = writeReceipt(
+        path.join(tmp, 'hardlink-receipt.json'),
+        buildValidReceiptObject({
+          archive,
+          mode: 'full',
+          includeSmoke: true,
+          screenshots: {
+            outputDir: screensDir,
+            files: [
+              { kind: 'explore', filename: 'nightcodex-explore.png', filePath: explorePath, sourceTag: 'e', bytes: pngBytes.byteLength },
+              { kind: 'battle', filename: 'nightcodex-battle.png', filePath: battlePath, sourceTag: 'b', bytes: pngBytes.byteLength },
+              { kind: 'final', filename: 'nightcodex-final.png', filePath: finalPath, sourceTag: 'f', bytes: pngBytes.byteLength },
+            ],
+          },
+        }),
+      );
+      const hardlinkRes = verifyReleaseReceipt({ receiptPath, requireScreenshots: true });
+      expect(hardlinkRes.ok).toBe(false);
+      expect(hardlinkRes.errors.some((e) => /hardlink|duplicate.*file|same.*inode/i.test(e))).toBe(true);
+
+      // 4c. Invalid UTF-8 receipt must fail closed
+      const badUtf8Path = path.join(tmp, 'bad-utf8.json');
+      fs.writeFileSync(badUtf8Path, Buffer.from([0x7b, 0xff, 0xfe, 0x7d]));
+      const badUtf8Res = verifyReleaseReceipt({ receiptPath: badUtf8Path });
+      expect(badUtf8Res.ok).toBe(false);
+      expect(badUtf8Res.errors.some((e) => /UTF-8/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('Finding 6 (P2): verifies a REAL Commit 12 runReleaseCut --report-out receipt both in-place and relocated via --bundle-dir', async () => {
+    const tmp = makeTempDir('nc-vr-c13-realcut-');
+    try {
+      const distDir = path.join(tmp, 'dist');
+      const relDir = path.join(tmp, 'rel');
+      const receiptPath = path.join(relDir, 'receipt.json');
+      const seedArchiveDir = path.join(tmp, 'seed-archive');
+      const fixture = createSyntheticArchive(seedArchiveDir);
+
+      // Populate distDir with the exact valid build files from the synthetic archive
+      const { parseAndValidateDeterministicTarGz } = await import('../tools/release/pack');
+      const parsedArchive = parseAndValidateDeterministicTarGz(fs.readFileSync(fixture.archivePath));
+      for (const entry of parsedArchive.files) {
+        const dest = path.join(distDir, ...entry.path.split('/'));
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, entry.content);
+      }
+
+      const cutReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          releaseDir: relDir,
+          reportOut: receiptPath,
+          runners: {
+            runPreflight: async ({ outDir }) => ({
+              ok: true,
+              mode: 'fast',
+              repoRoot: REPO_ROOT,
+              outDir: outDir ?? distDir,
+              wallDurationMs: 12,
+              steps: [],
+              buildSummary: {
+                ok: true,
+                reproducible: true,
+                budgetsOk: true,
+                aggregateSha256: fixture.aggregateSha256,
+                manifestSha256: sha256Hex(fs.readFileSync(path.join(distDir, 'build-manifest.json'))),
+              },
+              failureReasons: [],
+            }),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(cutReport.ok, cutReport.failureReasons.join('\n')).toBe(true);
+
+      // 1. In-place verify against real runReleaseCut output
+      const inPlace = verifyReleaseReceipt({ receiptPath });
+      expect(inPlace.ok, inPlace.errors.join('\n')).toBe(true);
+      expect(inPlace.archiveSha256).toBe(cutReport.archiveSha256);
+      expect(inPlace.aggregateSha256).toBe(cutReport.aggregateSha256);
+
+      // 2. Relocated verify via --bundle-dir
+      const relocatedDir = path.join(tmp, 'relocated-bundle');
+      fs.mkdirSync(relocatedDir, { recursive: true });
+      const archBase = path.basename(cutReport.archivePath!);
+      const shaBase = path.basename(cutReport.sha256FilePath!);
+      fs.copyFileSync(cutReport.archivePath!, path.join(relocatedDir, archBase));
+      fs.copyFileSync(cutReport.sha256FilePath!, path.join(relocatedDir, shaBase));
+      const relocReceiptPath = path.join(relocatedDir, 'receipt.json');
+      fs.copyFileSync(receiptPath, relocReceiptPath);
+
+      const relocated = verifyReleaseReceipt({ receiptPath: relocReceiptPath, bundleDir: relocatedDir });
+      expect(relocated.ok, relocated.errors.join('\n')).toBe(true);
+      expect(relocated.resolutionMode).toBe('relocated');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

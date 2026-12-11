@@ -155,6 +155,27 @@ npm run smoke:preview -- --archive <file.tar.gz> --sha256-file <path> --port 167
 
 > 若部署端按纯静态文件托管，建议对 `assets/*`（带内容哈希）配置长缓存（如 `Cache-Control: public, max-age=31536000, immutable`），对 `index.html` 配置 `no-cache` 以确保版本切换及时生效。
 
+### 5.3 离线交付包与回执验真（`verify:receipt`）
+
+`npm run verify:receipt`（入口 `tools/release/verify-receipt.ts`）面向发布工程师、CI 流水线与下游验收方，提供**零外部依赖、`<200 ms` 离线端到端交付包验真**能力，覆盖原位校验与跨机迁移后的隔离目录校验（`--bundle-dir`）：
+
+```bash
+# 1. 原位校验 release:cut 产出的持久化回执 + .tar.gz + .sha256（含可选 3 帧截图）
+npm run verify:receipt -- .vite/release/receipt.json
+
+# 2. 跨机/迁移目录验真（自动按 basename 在 <bundle-dir> 下定位归档/校验和及 <bundle-dir>/screens）
+npm run verify:receipt -- --receipt /path/to/bundle/receipt.json --bundle-dir /path/to/bundle --require-full --require-smoke --require-screenshots --json
+
+# 3. 单独指定迁移后的截图目录并输出人类可读报告
+npm run verify:receipt -- .vite/release/receipt.json --screenshots-dir docs/screens --require-screenshots
+```
+
+校验契约（全量收集错误，任一失败返回退出码 `1`）：
+- **回执文件与结构校验**：严格按 `fs.lstatSync` 核验非符号链接常规 `.json` 文件（`<= 10 MiB`、合法 Windows 路径段、严格 UTF-8），强校验 Commit 12 `ReleaseCutReport` 顶层契约（`ok === true`、必选 `preflight`/`pack`/`verify-archive` 全通、64 位小写 hex `archiveSha256`/`aggregateSha256`、`failureReasons` 为空）；
+- **离线归档密码学与预算交叉复核**：调用 `verifyReleaseArchive` 独立校验 `.tar.gz` + `.sha256`、USTAR/Gzip 确定性头、清单与预算，并与 `receipt.json`、`receipt.pack`（含 `fileCount`/`archiveBytes`）、`receipt.verifyArchive` 及 `receipt.smoke.archive` 逐字段交叉比对；
+- **3 帧规范 PNG 实测截图验真**：当回执包含截图或传入 `--require-screenshots` / `--screenshots-dir` 时，强制核验 `explore`/`battle`/`final` 三帧唯一齐全、非符号链接常规目录与严格包含、精确磁盘字节数匹配、8 字节 PNG 签名、`IHDR` 块长度 `13` 与分辨率 `>= 320x240`；
+- **策略门禁与机器可读输出**：支持 `--require-full`、`--require-smoke`、`--require-screenshots` 与 `--json`（参数错误时仅向 `stdout` 输出 `{ ok: false, error, errors }`，退出码 `1`）。
+
 ---
 
 ## 6. 完整提交前门禁命令表

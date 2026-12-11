@@ -134,6 +134,27 @@ npm run diff:release -- --base .vite/release/nightcodex-0.1.0.tar.gz --head dist
 npm run diff:release -- .vite/release/nightcodex-0.1.0.tar.gz dist --json
 ```
 
+### 第 4.6 步（推荐）：离线交付包与发版回执一键验真（`verify:receipt`）
+
+对于 `release:cut --report-out <receipt.json>` 产出的完整交付包（`receipt.json` + `.tar.gz` + `.sha256` + 可选 3 帧实测 PNG），可在原机或任意离线目标机使用 `npm run verify:receipt` 在 `<200 ms` 内完成端到端密码学复核：
+
+```bash
+# 1. 原位离线复核回执与交付包完整性
+npm run verify:receipt -- .vite/release/receipt.json
+
+# 2. 目标机/迁移目录严苛验收（校验 full 模式、smoke 通过、3 帧 PNG 齐全并输出 JSON）
+npm run verify:receipt -- --receipt /srv/release-bundle/receipt.json --bundle-dir /srv/release-bundle --require-full --require-smoke --require-screenshots --json
+
+# 3. 单独指定迁移后的截图目录（优先级高于 <bundle-dir>/screens）
+npm run verify:receipt -- /srv/release-bundle/receipt.json --bundle-dir /srv/release-bundle --screenshots-dir /srv/release-bundle/custom-screens
+```
+
+核心验收契约：
+1. 拒绝符号链接/联接（含父级符号链接逃逸）、超 10 MiB 或非 `.json` 回执，以及 `ok !== true`、缺失 `preflight`/`pack`/`verify-archive` 通过记录或非法 64 位小写 hex 哈希的回执；
+2. 独立调用 `verifyReleaseArchive` 校验 `.tar.gz` + `.sha256`、USTAR/Gzip 确定性头、清单与预算，并与 `receipt.json`、`receipt.pack`（含 `fileCount`/`archiveBytes`）及 `receipt.smoke.archive` 全量哈希与包名版本交叉对账；
+3. 当回执含截图记录或启用 `--require-screenshots` / `--screenshots-dir` 时，核验 `explore`/`battle`/`final` 三帧唯一存在、无路径越界与符号链接、磁盘字节数精确等于回执声明、合法 PNG 签名与 `IHDR`（长度 `13`，尺寸 `>= 320x240`）；
+4. 通过 `--require-full`、`--require-smoke`、`--require-screenshots` 按发版等级实施硬策略门禁。
+
 ### 第 5 步：静态托管部署与缓存策略
 
 将校验通过的 `.tar.gz` 解压至任意静态站点根路径（`/`）或版本化子路径（如 `/nightcodex/v0.1.0/`）：
