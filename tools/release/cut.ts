@@ -1,0 +1,1776 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import { assertSafeOutDir } from './build';
+import { runReleaseDiff, type ReleaseDiffReport } from './diff';
+import {
+  packReleaseArchive,
+  verifyReleaseArchive,
+  type ReleasePackReport,
+  type ReleaseVerifyReport,
+} from './pack';
+import {
+  runReleasePreflight,
+  type PreflightMode,
+  type ReleasePreflightReport,
+} from './preflight';
+import type { PreviewSmokeReport, PreviewSmokeRunOptions } from './preview-smoke';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
+
+export const DEFAULT_CUT_SMOKE_PORT = 16780;
+export const DEFAULT_CUT_SMOKE_SEED = 42;
+export const DEFAULT_CUT_SMOKE_FLOORS = 5;
+export const DEFAULT_CUT_SMOKE_SUBPATH = '/nightcodex/v0.1.0/';
+
+const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
+  /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
+const INVALID_ARCHIVE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
+
+export type CutStageId = 'preflight' | 'pack' | 'verify-archive' | 'diff' | 'smoke';
+export type CutStepStatus = 'passed' | 'failed' | 'skipped';
+
+export interface CutCliOptions {
+  readonly mode: PreflightMode;
+  readonly outDir: string;
+  readonly releaseDir: string | null;
+  readonly outFile: string | null;
+  readonly testWorkers: number;
+  readonly diffBase: string | null;
+  readonly failOnBudget: boolean;
+  readonly maxJsRawDeltaKb: number | null;
+  readonly maxJsGzipDeltaKb: number | null;
+  readonly smoke: boolean;
+  readonly smokePort: number;
+  readonly smokeSeed: number;
+  readonly smokeFloors: number;
+  readonly smokeSubpath: string;
+  readonly skipDevParity: boolean;
+  readonly json: boolean;
+  readonly help: boolean;
+}
+
+export interface ReleaseCutRunners {
+  readonly runPreflight?: typeof runReleasePreflight;
+  readonly packArchive?: typeof packReleaseArchive;
+  readonly verifyArchive?: typeof verifyReleaseArchive;
+  readonly runDiff?: typeof runReleaseDiff;
+  readonly runSmoke?: (options: PreviewSmokeRunOptions) => Promise<PreviewSmokeReport>;
+}
+
+export interface RunReleaseCutOptions {
+  readonly mode?: PreflightMode;
+  readonly outDir?: string;
+  readonly releaseDir?: string | null;
+  readonly outFile?: string | null;
+  readonly testWorkers?: number;
+  readonly diffBase?: string | null;
+  readonly failOnBudget?: boolean;
+  readonly maxJsRawDeltaKb?: number | null;
+  readonly maxJsGzipDeltaKb?: number | null;
+  readonly smoke?: boolean;
+  readonly smokePort?: number;
+  readonly smokeSeed?: number;
+  readonly smokeFloors?: number;
+  readonly smokeSubpath?: string;
+  readonly skipDevParity?: boolean;
+  readonly runners?: ReleaseCutRunners;
+}
+
+export interface CutStepRecord {
+  readonly id: CutStageId;
+  readonly label: string;
+  readonly status: CutStepStatus;
+  readonly ok: boolean;
+  readonly durationMs: number;
+  readonly summary: string;
+  readonly errors: readonly string[];
+}
+
+export interface ReleaseCutReport {
+  readonly ok: boolean;
+  readonly mode: PreflightMode;
+  readonly repoRoot: string;
+  readonly outDir: string;
+  readonly releaseDir: string | null;
+  readonly outFile: string | null;
+  readonly archivePath: string | null;
+  readonly sha256FilePath: string | null;
+  readonly archiveSha256: string | null;
+  readonly aggregateSha256: string | null;
+  readonly packageName: string | null;
+  readonly packageVersion: string | null;
+  readonly wallDurationMs: number;
+  readonly steps: readonly CutStepRecord[];
+  readonly preflight: ReleasePreflightReport | null;
+  readonly pack: ReleasePackReport | null;
+  readonly verifyArchive: ReleaseVerifyReport | null;
+  readonly diff: ReleaseDiffReport | null;
+  readonly smoke: PreviewSmokeReport | null;
+  readonly failureReasons: readonly string[];
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function roundMs(ms: number): number {
+  return normalizeZero(Math.round(ms * 100) / 100);
+}
+
+function normalizePathForCompare(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const rootPrefix = path.parse(resolved).root;
+  let normalized = resolved;
+  while (normalized.length > rootPrefix.length && normalized.endsWith(path.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function isSameOrSubpath(parent: string, candidate: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normCandidate = normalizePathForCompare(candidate);
+  if (normParent === normCandidate) {
+    return true;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function safeRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return resolveStrictRealpath(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function resolveStrictRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(resolved)
+    : fs.realpathSync(resolved);
+}
+
+function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const missingSegments: string[] = [];
+  let cursor = resolved;
+  for (;;) {
+    let ancestorStat: fs.Stats | null = null;
+    try {
+      ancestorStat = fs.lstatSync(cursor);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOTDIR') {
+        throw new Error(`Existing ancestor of "${inputPath}" is not a directory.`);
+      }
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+    }
+
+    if (ancestorStat !== null) {
+      let realAncestor: string;
+      try {
+        realAncestor = resolveStrictRealpath(cursor);
+      } catch (err: unknown) {
+        if (ancestorStat.isSymbolicLink()) {
+          throw new Error(`Unresolvable symbolic link ancestor "${cursor}" of "${inputPath}".`);
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Unable to resolve canonical path for ancestor "${cursor}" of "${inputPath}": ${msg}`,
+        );
+      }
+
+      if (missingSegments.length > 0) {
+        let realStat: fs.Stats;
+        try {
+          realStat = fs.statSync(realAncestor);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Unable to inspect resolved ancestor "${cursor}" of "${inputPath}": ${msg}`,
+          );
+        }
+        if (!realStat.isDirectory()) {
+          throw new Error(
+            `Existing ancestor "${realAncestor}" of "${inputPath}" is not a directory.`,
+          );
+        }
+        return path.join(realAncestor, ...missingSegments.reverse());
+      }
+      return realAncestor;
+    }
+
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return resolved;
+    }
+    missingSegments.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+function assertSafeArchiveTargetFile(targetPath: string, label: string): void {
+  let stat: fs.Stats | null = null;
+  try {
+    stat = fs.lstatSync(targetPath);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Refusing ${label} "${targetPath}": cannot inspect target (${msg}).`);
+  }
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Refusing ${label} "${targetPath}": target must not be a symbolic link.`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(
+      `Refusing ${label} "${targetPath}": target already exists and is a directory or non-regular file.`,
+    );
+  }
+}
+
+function assertValidArchiveFilename(basename: string): void {
+  if (
+    !basename.toLowerCase().endsWith('.tar.gz') ||
+    basename.length <= '.tar.gz'.length ||
+    basename.trim() !== basename ||
+    basename.endsWith('.') ||
+    INVALID_ARCHIVE_FILENAME_CHARS_RE.test(basename) ||
+    WINDOWS_RESERVED_ARCHIVE_BASENAME_RE.test(basename)
+  ) {
+    throw new Error(
+      `Invalid output archive filename "${basename}": must be a clean filename ending with ".tar.gz".`,
+    );
+  }
+}
+
+function sanitizePackageSegment(raw: string, label: string): string {
+  const trimmed = raw.trim();
+  const safe = trimmed.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (safe.length === 0 || safe === '.' || safe === '..') {
+    throw new Error(`Invalid ${label} "${raw}" for archive filename.`);
+  }
+  return safe;
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isValidSubpathPrefix(subpath: string): boolean {
+  if (
+    subpath.length <= 1 ||
+    !subpath.startsWith('/') ||
+    !subpath.endsWith('/') ||
+    subpath.includes('\0') ||
+    subpath.includes('\\') ||
+    subpath.includes('?') ||
+    subpath.includes('#') ||
+    /\s/.test(subpath) ||
+    /%2f|%5c/i.test(subpath)
+  ) {
+    return false;
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(subpath);
+  } catch {
+    return false;
+  }
+
+  if (
+    !decoded.startsWith('/') ||
+    !decoded.endsWith('/') ||
+    decoded.includes('\0') ||
+    decoded.includes('\\') ||
+    decoded.includes('?') ||
+    decoded.includes('#') ||
+    decoded.includes('..') ||
+    /\s/.test(decoded)
+  ) {
+    return false;
+  }
+
+  const rawInner = subpath.slice(1, -1);
+  const decodedInner = decoded.slice(1, -1);
+  if (rawInner.length === 0 || decodedInner.length === 0) {
+    return false;
+  }
+
+  for (const segment of rawInner.split('/')) {
+    if (segment.length === 0 || segment === '.' || segment === '..') {
+      return false;
+    }
+  }
+  for (const segment of decodedInner.split('/')) {
+    if (segment.length === 0 || segment === '.' || segment === '..' || segment.includes(':')) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function parseTestWorkersArg(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid --test-workers="${raw}" (expected integer 1 or 2).`);
+  }
+  const parsed = Number(trimmed);
+  if (parsed !== 1 && parsed !== 2) {
+    throw new Error(`Invalid --test-workers="${raw}" (expected integer 1 or 2).`);
+  }
+  return parsed;
+}
+
+function parseNonNegFiniteNumberArg(raw: string, flag: string): number {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected finite number >= 0).`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected finite number >= 0).`);
+  }
+  return normalizeZero(parsed);
+}
+
+function parseStrictBoundedIntArg(raw: string, flag: string, min: number, max: number): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected integer in [${min}, ${max}]).`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected integer in [${min}, ${max}]).`);
+  }
+  return parsed;
+}
+
+function parseStrictNonNegIntArg(raw: string, flag: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected non-negative safe integer).`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`Invalid ${flag}="${raw}" (expected non-negative safe integer).`);
+  }
+  return parsed;
+}
+
+function validatePathValue(raw: string, flag: string): string {
+  if (raw.trim().length === 0 || raw.includes('\0')) {
+    throw new Error(`Option ${flag} requires a non-empty valid path.`);
+  }
+  return path.resolve(process.cwd(), raw);
+}
+
+export function parseCutCliArgs(
+  argv: readonly string[],
+  repoRoot: string = REPO_ROOT,
+): CutCliOptions {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+
+  let mode: PreflightMode = 'full';
+  let sawFast = false;
+  let sawFull = false;
+
+  let outDir = path.join(resolvedRepoRoot, 'dist');
+  let sawOutDir = false;
+
+  let releaseDir: string | null = null;
+  let sawReleaseDir = false;
+
+  let outFile: string | null = null;
+  let sawOutFile = false;
+
+  let testWorkers = 2;
+  let sawTestWorkers = false;
+
+  let diffBase: string | null = null;
+  let sawDiffBase = false;
+  let failOnBudget = false;
+  let maxJsRawDeltaKb: number | null = null;
+  let sawMaxJsRawDeltaKb = false;
+  let maxJsGzipDeltaKb: number | null = null;
+  let sawMaxJsGzipDeltaKb = false;
+
+  let smoke = false;
+  let smokePort = DEFAULT_CUT_SMOKE_PORT;
+  let sawSmokePort = false;
+  let smokeSeed = DEFAULT_CUT_SMOKE_SEED;
+  let sawSmokeSeed = false;
+  let smokeFloors = DEFAULT_CUT_SMOKE_FLOORS;
+  let sawSmokeFloors = false;
+  let smokeSubpath = DEFAULT_CUT_SMOKE_SUBPATH;
+  let sawSmokeSubpath = false;
+  let skipDevParity = false;
+
+  let json = false;
+  let help = false;
+
+  const consumePathArg = (
+    flag: string,
+    idx: number,
+  ): { readonly resolved: string; readonly nextIdx: number } => {
+    const next = argv[idx + 1];
+    if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+      throw new Error(`Option ${flag} requires a non-empty valid path.`);
+    }
+    return {
+      resolved: path.resolve(process.cwd(), next),
+      nextIdx: idx + 1,
+    };
+  };
+
+  const consumeRawArg = (
+    flag: string,
+    idx: number,
+    expectation: string,
+  ): { readonly value: string; readonly nextIdx: number } => {
+    const next = argv[idx + 1];
+    if (next === undefined || next.trim().length === 0) {
+      throw new Error(`Option ${flag} requires ${expectation}.`);
+    }
+    return { value: next, nextIdx: idx + 1 };
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--fast') {
+      sawFast = true;
+      mode = 'fast';
+    } else if (arg === '--full') {
+      sawFull = true;
+      mode = 'full';
+    } else if (arg === '--fail-on-budget') {
+      failOnBudget = true;
+    } else if (arg === '--smoke') {
+      smoke = true;
+    } else if (arg === '--skip-dev-parity') {
+      skipDevParity = true;
+    } else if (arg === '--out-dir') {
+      if (sawOutDir) {
+        throw new Error('Duplicate --out-dir option.');
+      }
+      const { resolved, nextIdx } = consumePathArg('--out-dir', i);
+      outDir = resolved;
+      sawOutDir = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--out-dir=')) {
+      if (sawOutDir) {
+        throw new Error('Duplicate --out-dir option.');
+      }
+      outDir = validatePathValue(arg.slice('--out-dir='.length), '--out-dir');
+      sawOutDir = true;
+    } else if (arg === '--release-dir') {
+      if (sawReleaseDir) {
+        throw new Error('Duplicate --release-dir option.');
+      }
+      const { resolved, nextIdx } = consumePathArg('--release-dir', i);
+      releaseDir = resolved;
+      sawReleaseDir = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--release-dir=')) {
+      if (sawReleaseDir) {
+        throw new Error('Duplicate --release-dir option.');
+      }
+      releaseDir = validatePathValue(arg.slice('--release-dir='.length), '--release-dir');
+      sawReleaseDir = true;
+    } else if (arg === '--out') {
+      if (sawOutFile) {
+        throw new Error('Duplicate --out option.');
+      }
+      const { resolved, nextIdx } = consumePathArg('--out', i);
+      outFile = resolved;
+      sawOutFile = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--out=')) {
+      if (sawOutFile) {
+        throw new Error('Duplicate --out option.');
+      }
+      outFile = validatePathValue(arg.slice('--out='.length), '--out');
+      sawOutFile = true;
+    } else if (arg === '--test-workers') {
+      if (sawTestWorkers) {
+        throw new Error('Duplicate --test-workers option.');
+      }
+      const { value, nextIdx } = consumeRawArg('--test-workers', i, 'an integer value (1 or 2)');
+      testWorkers = parseTestWorkersArg(value);
+      sawTestWorkers = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--test-workers=')) {
+      if (sawTestWorkers) {
+        throw new Error('Duplicate --test-workers option.');
+      }
+      testWorkers = parseTestWorkersArg(arg.slice('--test-workers='.length));
+      sawTestWorkers = true;
+    } else if (arg === '--diff-base') {
+      if (sawDiffBase) {
+        throw new Error('Duplicate --diff-base option.');
+      }
+      const { resolved, nextIdx } = consumePathArg('--diff-base', i);
+      diffBase = resolved;
+      sawDiffBase = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--diff-base=')) {
+      if (sawDiffBase) {
+        throw new Error('Duplicate --diff-base option.');
+      }
+      diffBase = validatePathValue(arg.slice('--diff-base='.length), '--diff-base');
+      sawDiffBase = true;
+    } else if (arg === '--max-js-raw-delta-kb') {
+      if (sawMaxJsRawDeltaKb) {
+        throw new Error('Duplicate --max-js-raw-delta-kb option.');
+      }
+      const { value, nextIdx } = consumeRawArg('--max-js-raw-delta-kb', i, 'a finite number >= 0');
+      maxJsRawDeltaKb = parseNonNegFiniteNumberArg(value, '--max-js-raw-delta-kb');
+      sawMaxJsRawDeltaKb = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--max-js-raw-delta-kb=')) {
+      if (sawMaxJsRawDeltaKb) {
+        throw new Error('Duplicate --max-js-raw-delta-kb option.');
+      }
+      maxJsRawDeltaKb = parseNonNegFiniteNumberArg(
+        arg.slice('--max-js-raw-delta-kb='.length),
+        '--max-js-raw-delta-kb',
+      );
+      sawMaxJsRawDeltaKb = true;
+    } else if (arg === '--max-js-gzip-delta-kb') {
+      if (sawMaxJsGzipDeltaKb) {
+        throw new Error('Duplicate --max-js-gzip-delta-kb option.');
+      }
+      const { value, nextIdx } = consumeRawArg('--max-js-gzip-delta-kb', i, 'a finite number >= 0');
+      maxJsGzipDeltaKb = parseNonNegFiniteNumberArg(value, '--max-js-gzip-delta-kb');
+      sawMaxJsGzipDeltaKb = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--max-js-gzip-delta-kb=')) {
+      if (sawMaxJsGzipDeltaKb) {
+        throw new Error('Duplicate --max-js-gzip-delta-kb option.');
+      }
+      maxJsGzipDeltaKb = parseNonNegFiniteNumberArg(
+        arg.slice('--max-js-gzip-delta-kb='.length),
+        '--max-js-gzip-delta-kb',
+      );
+      sawMaxJsGzipDeltaKb = true;
+    } else if (arg === '--smoke-port') {
+      if (sawSmokePort) {
+        throw new Error('Duplicate --smoke-port option.');
+      }
+      const { value, nextIdx } = consumeRawArg('--smoke-port', i, 'an integer in [1024, 65535]');
+      smokePort = parseStrictBoundedIntArg(value, '--smoke-port', 1024, 65535);
+      sawSmokePort = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--smoke-port=')) {
+      if (sawSmokePort) {
+        throw new Error('Duplicate --smoke-port option.');
+      }
+      smokePort = parseStrictBoundedIntArg(
+        arg.slice('--smoke-port='.length),
+        '--smoke-port',
+        1024,
+        65535,
+      );
+      sawSmokePort = true;
+    } else if (arg === '--smoke-seed') {
+      if (sawSmokeSeed) {
+        throw new Error('Duplicate --smoke-seed option.');
+      }
+      const { value, nextIdx } = consumeRawArg('--smoke-seed', i, 'a non-negative safe integer');
+      smokeSeed = parseStrictNonNegIntArg(value, '--smoke-seed');
+      sawSmokeSeed = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--smoke-seed=')) {
+      if (sawSmokeSeed) {
+        throw new Error('Duplicate --smoke-seed option.');
+      }
+      smokeSeed = parseStrictNonNegIntArg(arg.slice('--smoke-seed='.length), '--smoke-seed');
+      sawSmokeSeed = true;
+    } else if (arg === '--smoke-floors') {
+      if (sawSmokeFloors) {
+        throw new Error('Duplicate --smoke-floors option.');
+      }
+      const { value, nextIdx } = consumeRawArg('--smoke-floors', i, 'an integer in [1, 5]');
+      smokeFloors = parseStrictBoundedIntArg(value, '--smoke-floors', 1, 5);
+      sawSmokeFloors = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--smoke-floors=')) {
+      if (sawSmokeFloors) {
+        throw new Error('Duplicate --smoke-floors option.');
+      }
+      smokeFloors = parseStrictBoundedIntArg(
+        arg.slice('--smoke-floors='.length),
+        '--smoke-floors',
+        1,
+        5,
+      );
+      sawSmokeFloors = true;
+    } else if (arg === '--smoke-subpath') {
+      if (sawSmokeSubpath) {
+        throw new Error('Duplicate --smoke-subpath option.');
+      }
+      const { value, nextIdx } = consumeRawArg(
+        '--smoke-subpath',
+        i,
+        'a subpath starting and ending with "/"',
+      );
+      if (!isValidSubpathPrefix(value)) {
+        throw new Error(
+          `Invalid --smoke-subpath="${value}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+        );
+      }
+      smokeSubpath = value;
+      sawSmokeSubpath = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--smoke-subpath=')) {
+      if (sawSmokeSubpath) {
+        throw new Error('Duplicate --smoke-subpath option.');
+      }
+      const value = arg.slice('--smoke-subpath='.length);
+      if (!isValidSubpathPrefix(value)) {
+        throw new Error(
+          `Invalid --smoke-subpath="${value}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+        );
+      }
+      smokeSubpath = value;
+      sawSmokeSubpath = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    } else {
+      throw new Error(`Unexpected positional argument: ${arg}`);
+    }
+  }
+
+  if (sawFast && sawFull) {
+    throw new Error('Options --fast and --full are mutually exclusive.');
+  }
+  if (releaseDir !== null && outFile !== null) {
+    throw new Error('Options --release-dir and --out are mutually exclusive.');
+  }
+  if (diffBase === null) {
+    if (failOnBudget) {
+      throw new Error(
+        'Option --fail-on-budget requires --diff-base <path> (note: preflight and pack always enforce release size budgets).',
+      );
+    }
+    if (maxJsRawDeltaKb !== null) {
+      throw new Error('Option --max-js-raw-delta-kb requires --diff-base <path>.');
+    }
+    if (maxJsGzipDeltaKb !== null) {
+      throw new Error('Option --max-js-gzip-delta-kb requires --diff-base <path>.');
+    }
+  }
+  if (!smoke) {
+    if (sawSmokePort) {
+      throw new Error('Option --smoke-port requires --smoke.');
+    }
+    if (sawSmokeSeed) {
+      throw new Error('Option --smoke-seed requires --smoke.');
+    }
+    if (sawSmokeFloors) {
+      throw new Error('Option --smoke-floors requires --smoke.');
+    }
+    if (sawSmokeSubpath) {
+      throw new Error('Option --smoke-subpath requires --smoke.');
+    }
+    if (skipDevParity) {
+      throw new Error('Option --skip-dev-parity requires --smoke.');
+    }
+  }
+
+  return {
+    mode,
+    outDir,
+    releaseDir: outFile === null ? (releaseDir ?? path.join(resolvedRepoRoot, '.vite', 'release')) : null,
+    outFile,
+    testWorkers,
+    diffBase,
+    failOnBudget,
+    maxJsRawDeltaKb,
+    maxJsGzipDeltaKb,
+    smoke,
+    smokePort,
+    smokeSeed,
+    smokeFloors,
+    smokeSubpath,
+    skipDevParity,
+    json,
+    help,
+  };
+}
+
+function formatSignedKb(kb: number): string {
+  const fixed = normalizeZero(kb).toFixed(2);
+  return kb > 0 ? `+${fixed} kB` : `${fixed} kB`;
+}
+
+function deriveExpectedArchivePathFromJsonMeta(
+  jsonPath: string,
+  nameKey: string,
+  versionKey: string,
+  releaseDir: string,
+): string | null {
+  try {
+    const stat = fs.lstatSync(jsonPath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0 || stat.size > 4 * 1024 * 1024) {
+      return null;
+    }
+    const parsed: unknown = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+    if (!isPlainObject(parsed)) {
+      return null;
+    }
+    const pkgName = parsed[nameKey];
+    const pkgVer = parsed[versionKey];
+    if (typeof pkgName !== 'string' || typeof pkgVer !== 'string') {
+      return null;
+    }
+    const safeName = sanitizePackageSegment(pkgName, nameKey);
+    const safeVer = sanitizePackageSegment(pkgVer, versionKey);
+    const filename = `${safeName}-${safeVer}.tar.gz`;
+    assertValidArchiveFilename(filename);
+    return path.join(releaseDir, filename);
+  } catch {
+    return null;
+  }
+}
+
+function deriveExpectedArchivePathFromDistManifest(
+  distDir: string,
+  releaseDir: string,
+): string | null {
+  return deriveExpectedArchivePathFromJsonMeta(
+    path.join(distDir, BUILD_MANIFEST_FILENAME),
+    'packageName',
+    'packageVersion',
+    releaseDir,
+  );
+}
+
+function deriveExpectedArchivePathFromPackageJson(
+  repoRoot: string,
+  releaseDir: string,
+): string | null {
+  return deriveExpectedArchivePathFromJsonMeta(
+    path.join(repoRoot, 'package.json'),
+    'name',
+    'version',
+    releaseDir,
+  );
+}
+
+export async function runReleaseCut(
+  options: RunReleaseCutOptions | CutCliOptions = {},
+  repoRoot: string = REPO_ROOT,
+  signal?: AbortSignal,
+): Promise<ReleaseCutReport> {
+  const wallStart = performance.now();
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const runners: ReleaseCutRunners = 'runners' in options && options.runners !== undefined ? options.runners : {};
+
+  const mode: PreflightMode = options.mode ?? 'full';
+  if (mode !== 'fast' && mode !== 'full') {
+    throw new Error(`Invalid cut mode "${String(mode)}" (expected "fast" or "full").`);
+  }
+
+  const testWorkers = options.testWorkers ?? 2;
+  if (testWorkers !== 1 && testWorkers !== 2) {
+    throw new Error(`Invalid testWorkers "${String(testWorkers)}" (expected 1 or 2).`);
+  }
+
+  if (
+    options.outDir !== undefined &&
+    (typeof options.outDir !== 'string' || options.outDir.trim().length === 0 || options.outDir.includes('\0'))
+  ) {
+    throw new Error('Option --out-dir requires a non-empty valid path.');
+  }
+  const requestedOutDir =
+    options.outDir !== undefined
+      ? path.resolve(resolvedRepoRoot, options.outDir)
+      : path.join(resolvedRepoRoot, 'dist');
+  const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
+  const canonicalOutDir = resolveCanonicalThroughExistingAncestor(safeOutDir);
+
+  const rawReleaseDir = options.releaseDir ?? null;
+  const rawOutFile = options.outFile ?? null;
+  if (rawReleaseDir !== null && rawOutFile !== null) {
+    throw new Error('Options --release-dir and --out are mutually exclusive.');
+  }
+
+  let effectiveReleaseDir: string | null = null;
+  let effectiveOutFile: string | null = null;
+  let predictedDefaultArchive: string | null = null;
+
+  if (rawOutFile !== null) {
+    if (typeof rawOutFile !== 'string' || rawOutFile.trim().length === 0 || rawOutFile.includes('\0')) {
+      throw new Error('Option --out requires a non-empty valid path.');
+    }
+    const resolvedOutFile = path.resolve(resolvedRepoRoot, rawOutFile);
+    const outBasename = path.basename(resolvedOutFile);
+    assertValidArchiveFilename(outBasename);
+    const safeOutParent = assertSafeOutDir(path.dirname(resolvedOutFile), resolvedRepoRoot);
+    const canonicalOutParent = resolveCanonicalThroughExistingAncestor(safeOutParent);
+    if (isSameOrSubpath(canonicalOutDir, canonicalOutParent)) {
+      throw new Error(`Refusing to write release archive inside --out-dir "${safeOutDir}".`);
+    }
+    const candidateOutFile = path.join(safeOutParent, outBasename);
+    assertSafeArchiveTargetFile(candidateOutFile, 'archive output --out');
+    assertSafeArchiveTargetFile(`${candidateOutFile}.sha256`, 'archive checksum sidecar');
+    const canonicalOutFile = resolveCanonicalThroughExistingAncestor(candidateOutFile);
+    const canonicalOutSha = resolveCanonicalThroughExistingAncestor(`${candidateOutFile}.sha256`);
+    if (
+      isSameOrSubpath(canonicalOutDir, canonicalOutFile) ||
+      isSameOrSubpath(canonicalOutFile, canonicalOutDir) ||
+      isSameOrSubpath(canonicalOutDir, canonicalOutSha) ||
+      isSameOrSubpath(canonicalOutSha, canonicalOutDir)
+    ) {
+      throw new Error(
+        `Refusing archive output --out "${candidateOutFile}" overlapping --out-dir "${safeOutDir}".`,
+      );
+    }
+    effectiveOutFile = candidateOutFile;
+  } else {
+    if (
+      rawReleaseDir !== null &&
+      (typeof rawReleaseDir !== 'string' || rawReleaseDir.trim().length === 0 || rawReleaseDir.includes('\0'))
+    ) {
+      throw new Error('Option --release-dir requires a non-empty valid path.');
+    }
+    const targetReleaseDir =
+      rawReleaseDir !== null
+        ? path.resolve(resolvedRepoRoot, rawReleaseDir)
+        : path.join(resolvedRepoRoot, '.vite', 'release');
+    const safeReleaseDir = assertSafeOutDir(targetReleaseDir, resolvedRepoRoot);
+    const canonicalReleaseDir = resolveCanonicalThroughExistingAncestor(safeReleaseDir);
+    if (isSameOrSubpath(canonicalOutDir, canonicalReleaseDir)) {
+      throw new Error(`Refusing to write release archive inside --out-dir "${safeOutDir}".`);
+    }
+    effectiveReleaseDir = safeReleaseDir;
+    predictedDefaultArchive = deriveExpectedArchivePathFromPackageJson(
+      resolvedRepoRoot,
+      effectiveReleaseDir,
+    );
+    if (predictedDefaultArchive !== null) {
+      assertSafeArchiveTargetFile(predictedDefaultArchive, 'expected archive output');
+      assertSafeArchiveTargetFile(
+        `${predictedDefaultArchive}.sha256`,
+        'expected archive checksum sidecar',
+      );
+      const canonicalPredicted = resolveCanonicalThroughExistingAncestor(predictedDefaultArchive);
+      const canonicalPredictedSha = resolveCanonicalThroughExistingAncestor(
+        `${predictedDefaultArchive}.sha256`,
+      );
+      if (
+        isSameOrSubpath(canonicalOutDir, canonicalPredicted) ||
+        isSameOrSubpath(canonicalPredicted, canonicalOutDir) ||
+        isSameOrSubpath(canonicalOutDir, canonicalPredictedSha) ||
+        isSameOrSubpath(canonicalPredictedSha, canonicalOutDir)
+      ) {
+        throw new Error(
+          `Refusing expected archive output "${predictedDefaultArchive}" overlapping --out-dir "${safeOutDir}".`,
+        );
+      }
+    }
+  }
+
+  const rawDiffBase = options.diffBase ?? null;
+  const failOnBudget = options.failOnBudget ?? false;
+  const rawMaxJsRawDeltaKb = options.maxJsRawDeltaKb ?? null;
+  const rawMaxJsGzipDeltaKb = options.maxJsGzipDeltaKb ?? null;
+
+  let maxJsRawDeltaKb: number | null = null;
+  if (rawMaxJsRawDeltaKb !== null) {
+    if (typeof rawMaxJsRawDeltaKb !== 'number' || !Number.isFinite(rawMaxJsRawDeltaKb) || rawMaxJsRawDeltaKb < 0) {
+      throw new Error(
+        `Invalid --max-js-raw-delta-kb="${String(rawMaxJsRawDeltaKb)}" (expected finite number >= 0).`,
+      );
+    }
+    maxJsRawDeltaKb = normalizeZero(rawMaxJsRawDeltaKb);
+  }
+
+  let maxJsGzipDeltaKb: number | null = null;
+  if (rawMaxJsGzipDeltaKb !== null) {
+    if (
+      typeof rawMaxJsGzipDeltaKb !== 'number' ||
+      !Number.isFinite(rawMaxJsGzipDeltaKb) ||
+      rawMaxJsGzipDeltaKb < 0
+    ) {
+      throw new Error(
+        `Invalid --max-js-gzip-delta-kb="${String(rawMaxJsGzipDeltaKb)}" (expected finite number >= 0).`,
+      );
+    }
+    maxJsGzipDeltaKb = normalizeZero(rawMaxJsGzipDeltaKb);
+  }
+
+  let resolvedDiffBase: string | null = null;
+  if (rawDiffBase === null) {
+    if (failOnBudget) {
+      throw new Error(
+        'Option --fail-on-budget requires --diff-base <path> (note: preflight and pack always enforce release size budgets).',
+      );
+    }
+    if (maxJsRawDeltaKb !== null) {
+      throw new Error('Option --max-js-raw-delta-kb requires --diff-base <path>.');
+    }
+    if (maxJsGzipDeltaKb !== null) {
+      throw new Error('Option --max-js-gzip-delta-kb requires --diff-base <path>.');
+    }
+  } else {
+    if (typeof rawDiffBase !== 'string' || rawDiffBase.trim().length === 0 || rawDiffBase.includes('\0')) {
+      throw new Error('Option --diff-base requires a non-empty valid path.');
+    }
+    resolvedDiffBase = path.resolve(resolvedRepoRoot, rawDiffBase);
+    const canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
+    if (isSameOrSubpath(canonicalOutDir, canonicalDiffBase)) {
+      throw new Error(
+        `Refusing --diff-base "${resolvedDiffBase}" inside build --out-dir "${safeOutDir}" (preflight cleans --out-dir before diff runs).`,
+      );
+    }
+    if (isSameOrSubpath(canonicalDiffBase, canonicalOutDir)) {
+      throw new Error(
+        `Refusing --diff-base "${resolvedDiffBase}" because it overlaps build --out-dir "${safeOutDir}" (preflight cleans and writes --out-dir before diff runs).`,
+      );
+    }
+    if (effectiveOutFile !== null) {
+      const canonicalOutFile = resolveCanonicalThroughExistingAncestor(effectiveOutFile);
+      const canonicalOutSha = resolveCanonicalThroughExistingAncestor(`${effectiveOutFile}.sha256`);
+      if (
+        isSameOrSubpath(canonicalDiffBase, canonicalOutFile) ||
+        isSameOrSubpath(canonicalDiffBase, canonicalOutSha)
+      ) {
+        throw new Error(
+          `Refusing --diff-base "${resolvedDiffBase}" because it collides with archive output --out "${effectiveOutFile}".`,
+        );
+      }
+    } else if (effectiveReleaseDir !== null) {
+      const canonicalReleaseDir = resolveCanonicalThroughExistingAncestor(effectiveReleaseDir);
+      if (isSameOrSubpath(canonicalDiffBase, canonicalReleaseDir)) {
+        throw new Error(
+          `Refusing --diff-base "${resolvedDiffBase}" because archive output --release-dir "${effectiveReleaseDir}" is inside or equal to the diff baseline.`,
+        );
+      }
+      if (predictedDefaultArchive !== null) {
+        const canonicalPredicted = resolveCanonicalThroughExistingAncestor(predictedDefaultArchive);
+        const canonicalPredictedSha = resolveCanonicalThroughExistingAncestor(
+          `${predictedDefaultArchive}.sha256`,
+        );
+        if (
+          pathsEqual(canonicalDiffBase, canonicalPredicted) ||
+          pathsEqual(canonicalDiffBase, canonicalPredictedSha)
+        ) {
+          throw new Error(
+            `Refusing --diff-base "${resolvedDiffBase}" because it collides with expected archive output "${predictedDefaultArchive}". Specify a different --out or --release-dir, or copy the baseline archive first.`,
+          );
+        }
+      }
+    }
+    if (runners.runDiff === undefined) {
+      let baseStat: fs.Stats;
+      try {
+        baseStat = fs.lstatSync(resolvedDiffBase);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Release diff baseline "${resolvedDiffBase}" cannot be inspected: ${msg}`);
+      }
+      if (baseStat.isSymbolicLink()) {
+        throw new Error(`Release diff baseline "${resolvedDiffBase}" must not be a symbolic link.`);
+      }
+      if (!baseStat.isFile() && !baseStat.isDirectory()) {
+        throw new Error(
+          `Release diff baseline "${resolvedDiffBase}" must be a regular file or directory.`,
+        );
+      }
+    }
+  }
+
+  const smoke = options.smoke ?? false;
+  const smokePort = options.smokePort ?? DEFAULT_CUT_SMOKE_PORT;
+  const smokeSeed = options.smokeSeed ?? DEFAULT_CUT_SMOKE_SEED;
+  const smokeFloors = options.smokeFloors ?? DEFAULT_CUT_SMOKE_FLOORS;
+  const smokeSubpath = options.smokeSubpath ?? DEFAULT_CUT_SMOKE_SUBPATH;
+  const skipDevParity = options.skipDevParity ?? false;
+
+  if (!Number.isSafeInteger(smokePort) || smokePort < 1024 || smokePort > 65535) {
+    throw new Error(`Invalid --smoke-port="${String(smokePort)}" (expected integer in [1024, 65535]).`);
+  }
+  if (!Number.isSafeInteger(smokeSeed) || smokeSeed < 0) {
+    throw new Error(`Invalid --smoke-seed="${String(smokeSeed)}" (expected non-negative safe integer).`);
+  }
+  if (!Number.isSafeInteger(smokeFloors) || smokeFloors < 1 || smokeFloors > 5) {
+    throw new Error(`Invalid --smoke-floors="${String(smokeFloors)}" (expected integer in [1, 5]).`);
+  }
+  if (typeof smokeSubpath !== 'string' || !isValidSubpathPrefix(smokeSubpath)) {
+    throw new Error(
+      `Invalid --smoke-subpath="${String(smokeSubpath)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+    );
+  }
+  if (!smoke && skipDevParity) {
+    throw new Error('Option --skip-dev-parity requires --smoke.');
+  }
+
+  const checkAborted = (): void => {
+    if (signal?.aborted) {
+      throw new Error('Release cut aborted by signal.');
+    }
+  };
+  checkAborted();
+
+  if (runners.runPreflight === undefined) {
+    const innerFlag = process.env['NIGHTCODEX_PREFLIGHT_INNER']?.trim().toLowerCase();
+    if (innerFlag === '1' || innerFlag === 'true') {
+      throw new Error(
+        'Refusing recursive release cut execution while NIGHTCODEX_PREFLIGHT_INNER is set.',
+      );
+    }
+  }
+
+  const steps: CutStepRecord[] = [];
+  let preflightReport: ReleasePreflightReport | null = null;
+  let packReport: ReleasePackReport | null = null;
+  let verifyReport: ReleaseVerifyReport | null = null;
+  let diffReport: ReleaseDiffReport | null = null;
+  let smokeReport: PreviewSmokeReport | null = null;
+  let packStepPassed = false;
+  let haltedByStage: CutStageId | null = null;
+
+  const nonEmptyString = (value: string | null | undefined): string | null =>
+    typeof value === 'string' && value.length > 0 ? value : null;
+
+  const pushSkipped = (id: CutStageId, label: string, reason: string): void => {
+    steps.push({
+      id,
+      label,
+      status: 'skipped',
+      ok: true,
+      durationMs: 0,
+      summary: `SKIPPED (${reason})`,
+      errors: [],
+    });
+  };
+
+  const finalizeReport = (): ReleaseCutReport => {
+    checkAborted();
+    const failureReasons: string[] = [];
+    for (const step of steps) {
+      if (step.status === 'failed') {
+        const firstErr = step.errors[0];
+        failureReasons.push(
+          `[${step.id}] ${step.summary}${firstErr !== undefined ? `: ${firstErr}` : ''}`,
+        );
+      }
+    }
+
+    const verifiedPack = packStepPassed && packReport !== null && packReport.ok ? packReport : null;
+    const verifiedVerify = verifyReport !== null && verifyReport.ok ? verifyReport : null;
+
+    return {
+      ok: failureReasons.length === 0,
+      mode,
+      repoRoot: resolvedRepoRoot,
+      outDir: safeOutDir,
+      releaseDir: effectiveReleaseDir,
+      outFile: effectiveOutFile,
+      archivePath: verifiedPack !== null ? nonEmptyString(verifiedPack.archivePath) : null,
+      sha256FilePath: verifiedPack !== null ? nonEmptyString(verifiedPack.sha256FilePath) : null,
+      archiveSha256: verifiedPack !== null ? nonEmptyString(verifiedPack.archiveSha256) : null,
+      aggregateSha256:
+        (verifiedPack !== null ? nonEmptyString(verifiedPack.aggregateSha256) : null) ??
+        nonEmptyString(preflightReport?.buildSummary?.aggregateSha256) ??
+        null,
+      packageName:
+        (verifiedPack !== null ? nonEmptyString(verifiedPack.packageName) : null) ??
+        (verifiedVerify !== null ? nonEmptyString(verifiedVerify.packageName) : null),
+      packageVersion:
+        (verifiedPack !== null ? nonEmptyString(verifiedPack.packageVersion) : null) ??
+        (verifiedVerify !== null ? nonEmptyString(verifiedVerify.packageVersion) : null),
+      wallDurationMs: roundMs(performance.now() - wallStart),
+      steps,
+      preflight: preflightReport,
+      pack: packReport,
+      verifyArchive: verifyReport,
+      diff: diffReport,
+      smoke: smokeReport,
+      failureReasons,
+    };
+  };
+
+  // Stage 1: Release preflight (typecheck, data validation, strict parity, reproducible build, 4 audits, tests)
+  const preflightLabel = `Release preflight (mode=${mode}, workers=${testWorkers})`;
+  const preflightStart = performance.now();
+  try {
+    const runPreflightFn = runners.runPreflight ?? runReleasePreflight;
+    preflightReport = await runPreflightFn({
+      mode,
+      outDir: safeOutDir,
+      repoRoot: resolvedRepoRoot,
+      testWorkers,
+      signal,
+    });
+    const preflightDurationMs = roundMs(performance.now() - preflightStart);
+    const preflightConsistencyErrors: string[] = [];
+    let verifiedPreflightSha: string | null = null;
+    if (preflightReport.ok) {
+      const bs = preflightReport.buildSummary;
+      if (bs === null) {
+        preflightConsistencyErrors.push(
+          'Release preflight succeeded without reporting required buildSummary provenance.',
+        );
+      } else {
+        if (!bs.ok) {
+          preflightConsistencyErrors.push('Release preflight buildSummary reported ok=false.');
+        }
+        if (bs.reproducible !== true) {
+          preflightConsistencyErrors.push(
+            `Release preflight buildSummary reported reproducible=${String(bs.reproducible)}.`,
+          );
+        }
+        if (bs.budgetsOk !== true) {
+          preflightConsistencyErrors.push(
+            `Release preflight buildSummary reported budgetsOk=${String(bs.budgetsOk)}.`,
+          );
+        }
+        verifiedPreflightSha = nonEmptyString(bs.aggregateSha256);
+        if (verifiedPreflightSha === null) {
+          preflightConsistencyErrors.push(
+            'Release preflight buildSummary omitted required aggregateSha256.',
+          );
+        }
+      }
+    }
+    if (preflightReport.ok && preflightConsistencyErrors.length === 0 && verifiedPreflightSha !== null) {
+      steps.push({
+        id: 'preflight',
+        label: preflightLabel,
+        status: 'passed',
+        ok: true,
+        durationMs: preflightDurationMs,
+        summary: `PASS (${preflightReport.steps.length}/${preflightReport.steps.length} checks, sha=${verifiedPreflightSha.slice(0, 12)})`,
+        errors: [],
+      });
+    } else {
+      const errs = [
+        ...preflightConsistencyErrors,
+        ...(preflightReport.failureReasons.length > 0
+          ? preflightReport.failureReasons
+          : preflightConsistencyErrors.length === 0
+            ? ['Release preflight reported ok=false.']
+            : []),
+      ];
+      steps.push({
+        id: 'preflight',
+        label: preflightLabel,
+        status: 'failed',
+        ok: false,
+        durationMs: preflightDurationMs,
+        summary: `FAIL (${errs.length} failure(s))`,
+        errors: errs,
+      });
+      haltedByStage = 'preflight';
+    }
+  } catch (err: unknown) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    steps.push({
+      id: 'preflight',
+      label: preflightLabel,
+      status: 'failed',
+      ok: false,
+      durationMs: roundMs(performance.now() - preflightStart),
+      summary: 'FAIL',
+      errors: [msg],
+    });
+    haltedByStage = 'preflight';
+  }
+  checkAborted();
+
+  // Stage 2: Deterministic offline archive packaging
+  const packLabel = 'Deterministic release archive pack (.tar.gz + .sha256)';
+  if (haltedByStage !== null) {
+    pushSkipped('pack', packLabel, `fail-fast after ${haltedByStage} failure`);
+  } else {
+    const packStart = performance.now();
+    try {
+      // Prevent self-clobbering --diff-base and unsafe archive targets when packing into --release-dir
+      if (effectiveOutFile === null && effectiveReleaseDir !== null) {
+        const expectedArchivePath = deriveExpectedArchivePathFromDistManifest(
+          safeOutDir,
+          effectiveReleaseDir,
+        );
+        if (expectedArchivePath !== null) {
+          assertSafeArchiveTargetFile(expectedArchivePath, 'expected archive output');
+          assertSafeArchiveTargetFile(
+            `${expectedArchivePath}.sha256`,
+            'expected archive checksum sidecar',
+          );
+          const canonicalExpectedArchive =
+            resolveCanonicalThroughExistingAncestor(expectedArchivePath);
+          const canonicalExpectedSha = resolveCanonicalThroughExistingAncestor(
+            `${expectedArchivePath}.sha256`,
+          );
+          if (
+            isSameOrSubpath(canonicalOutDir, canonicalExpectedArchive) ||
+            isSameOrSubpath(canonicalExpectedArchive, canonicalOutDir) ||
+            isSameOrSubpath(canonicalOutDir, canonicalExpectedSha) ||
+            isSameOrSubpath(canonicalExpectedSha, canonicalOutDir)
+          ) {
+            throw new Error(
+              `Refusing expected archive output "${expectedArchivePath}" overlapping --out-dir "${safeOutDir}".`,
+            );
+          }
+          if (resolvedDiffBase !== null) {
+            const canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
+            if (
+              pathsEqual(canonicalDiffBase, canonicalExpectedArchive) ||
+              pathsEqual(canonicalDiffBase, canonicalExpectedSha)
+            ) {
+              throw new Error(
+                `Refusing to overwrite --diff-base "${resolvedDiffBase}" with newly packed archive "${expectedArchivePath}". Specify a different --out or --release-dir, or copy the baseline archive first.`,
+              );
+            }
+          }
+        }
+      }
+
+      const packArchiveFn = runners.packArchive ?? packReleaseArchive;
+      packReport = packArchiveFn({
+        distDir: safeOutDir,
+        outDir: effectiveReleaseDir,
+        outFile: effectiveOutFile,
+        repoRoot: resolvedRepoRoot,
+      });
+      const packDurationMs = roundMs(performance.now() - packStart);
+      if (packReport.ok) {
+        const preflightAggSha = nonEmptyString(preflightReport?.buildSummary?.aggregateSha256);
+        if (preflightAggSha === null || packReport.aggregateSha256 !== preflightAggSha) {
+          const mismatchErr =
+            preflightAggSha === null
+              ? 'Cannot verify packed build provenance: preflight buildSummary.aggregateSha256 is missing.'
+              : `Packed build aggregateSha256 mismatch vs preflight: preflight=${preflightAggSha}, packed=${String(packReport.aggregateSha256)}.`;
+          steps.push({
+            id: 'pack',
+            label: packLabel,
+            status: 'failed',
+            ok: false,
+            durationMs: packDurationMs,
+            summary: 'FAIL (1 error(s))',
+            errors: [mismatchErr],
+          });
+          haltedByStage = 'pack';
+        } else {
+          packStepPassed = true;
+          steps.push({
+            id: 'pack',
+            label: packLabel,
+            status: 'passed',
+            ok: true,
+            durationMs: packDurationMs,
+            summary: `PASS (${path.basename(packReport.archivePath)}, ${packReport.archiveBytes} B, ${packReport.fileCount} files, sha=${packReport.archiveSha256.slice(0, 12)})`,
+            errors: [],
+          });
+        }
+      } else {
+        const errs =
+          packReport.errors.length > 0 ? packReport.errors : ['Release archive packing reported ok=false.'];
+        steps.push({
+          id: 'pack',
+          label: packLabel,
+          status: 'failed',
+          ok: false,
+          durationMs: packDurationMs,
+          summary: `FAIL (${errs.length} error(s))`,
+          errors: errs,
+        });
+        haltedByStage = 'pack';
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      steps.push({
+        id: 'pack',
+        label: packLabel,
+        status: 'failed',
+        ok: false,
+        durationMs: roundMs(performance.now() - packStart),
+        summary: 'FAIL',
+        errors: [msg],
+      });
+      haltedByStage = 'pack';
+    }
+  }
+  checkAborted();
+
+  // Stage 3: Independent on-disk archive + checksum verification
+  const verifyLabel = 'Offline archive & SHA-256 verification';
+  if (haltedByStage !== null || packReport === null) {
+    pushSkipped('verify-archive', verifyLabel, `fail-fast after ${haltedByStage ?? 'pack'} failure`);
+  } else {
+    const verifyStart = performance.now();
+    try {
+      const verifyArchiveFn = runners.verifyArchive ?? verifyReleaseArchive;
+      verifyReport = verifyArchiveFn({
+        archivePath: packReport.archivePath,
+        sha256FilePath: packReport.sha256FilePath,
+      });
+      const verifyDurationMs = roundMs(performance.now() - verifyStart);
+      const consistencyErrors: string[] = [...verifyReport.errors];
+      if (verifyReport.ok) {
+        if (verifyReport.archiveSha256 !== packReport.archiveSha256) {
+          consistencyErrors.push(
+            `Verified archive SHA-256 mismatch: packed=${packReport.archiveSha256}, verified=${verifyReport.archiveSha256}.`,
+          );
+        }
+        if (verifyReport.archiveBytes !== packReport.archiveBytes) {
+          consistencyErrors.push(
+            `Verified archive byte length mismatch: packed=${packReport.archiveBytes}, verified=${verifyReport.archiveBytes}.`,
+          );
+        }
+        if (verifyReport.fileCount !== packReport.fileCount) {
+          consistencyErrors.push(
+            `Verified archive file count mismatch: packed=${packReport.fileCount}, verified=${verifyReport.fileCount}.`,
+          );
+        }
+        if (verifyReport.aggregateSha256 !== packReport.aggregateSha256) {
+          consistencyErrors.push(
+            `Verified build aggregateSha256 mismatch: packed=${packReport.aggregateSha256}, verified=${String(verifyReport.aggregateSha256)}.`,
+          );
+        }
+        if (!verifyReport.budgetsOk) {
+          consistencyErrors.push('Verified archive reported budgetsOk=false.');
+        }
+      }
+      const verifyOk = verifyReport.ok && consistencyErrors.length === 0;
+      if (verifyOk) {
+        steps.push({
+          id: 'verify-archive',
+          label: verifyLabel,
+          status: 'passed',
+          ok: true,
+          durationMs: verifyDurationMs,
+          summary: `PASS (${verifyReport.fileCount} files, budgets=PASS, sha=${verifyReport.archiveSha256.slice(0, 12)})`,
+          errors: [],
+        });
+      } else {
+        const errs =
+          consistencyErrors.length > 0 ? consistencyErrors : ['Archive verification reported ok=false.'];
+        steps.push({
+          id: 'verify-archive',
+          label: verifyLabel,
+          status: 'failed',
+          ok: false,
+          durationMs: verifyDurationMs,
+          summary: `FAIL (${errs.length} error(s))`,
+          errors: errs,
+        });
+        haltedByStage = 'verify-archive';
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      steps.push({
+        id: 'verify-archive',
+        label: verifyLabel,
+        status: 'failed',
+        ok: false,
+        durationMs: roundMs(performance.now() - verifyStart),
+        summary: 'FAIL',
+        errors: [msg],
+      });
+      haltedByStage = 'verify-archive';
+    }
+  }
+  checkAborted();
+
+  // Stage 4: Optional cross-version size & budget diff against packed archive
+  const diffLabel = 'Cross-version release size & budget diff';
+  if (resolvedDiffBase === null) {
+    pushSkipped('diff', diffLabel, '--diff-base not provided');
+  } else if (haltedByStage !== null || packReport === null) {
+    pushSkipped('diff', diffLabel, `fail-fast after ${haltedByStage ?? 'verify-archive'} failure`);
+  } else {
+    const diffStart = performance.now();
+    try {
+      const runDiffFn = runners.runDiff ?? runReleaseDiff;
+      diffReport = runDiffFn(
+        {
+          basePath: resolvedDiffBase,
+          headPath: packReport.archivePath,
+          failOnBudget,
+          maxJsRawDeltaKb,
+          maxJsGzipDeltaKb,
+        },
+        resolvedRepoRoot,
+      );
+      const diffDurationMs = roundMs(performance.now() - diffStart);
+      const jsRawDeltaStr = formatSignedKb(diffReport.totalsDiff.jsRawBytes.deltaDecimalKb);
+      const jsGzipDeltaStr = formatSignedKb(diffReport.totalsDiff.jsGzipBytes.deltaDecimalKb);
+      const diffConsistencyErrors: string[] = [];
+      if (diffReport.head.aggregateSha256 !== packReport.aggregateSha256) {
+        diffConsistencyErrors.push(
+          `Diff head aggregateSha256 mismatch vs packed archive: packed=${packReport.aggregateSha256}, diffHead=${diffReport.head.aggregateSha256}.`,
+        );
+      }
+      if (diffReport.ok && diffConsistencyErrors.length === 0) {
+        steps.push({
+          id: 'diff',
+          label: diffLabel,
+          status: 'passed',
+          ok: true,
+          durationMs: diffDurationMs,
+          summary: `PASS (jsRaw=${jsRawDeltaStr}, jsGzip=${jsGzipDeltaStr}, gates=${diffReport.gates.checks.length})`,
+          errors: [],
+        });
+      } else {
+        const errs = [
+          ...diffConsistencyErrors,
+          ...(diffReport.gates.failures.length > 0
+            ? diffReport.gates.failures
+            : diffConsistencyErrors.length === 0
+              ? ['Release diff gate evaluation reported ok=false.']
+              : []),
+        ];
+        steps.push({
+          id: 'diff',
+          label: diffLabel,
+          status: 'failed',
+          ok: false,
+          durationMs: diffDurationMs,
+          summary: `FAIL (${errs.length} failure(s), jsRaw=${jsRawDeltaStr}, jsGzip=${jsGzipDeltaStr})`,
+          errors: errs,
+        });
+        haltedByStage = 'diff';
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      steps.push({
+        id: 'diff',
+        label: diffLabel,
+        status: 'failed',
+        ok: false,
+        durationMs: roundMs(performance.now() - diffStart),
+        summary: 'FAIL',
+        errors: [msg],
+      });
+      haltedByStage = 'diff';
+    }
+  }
+  checkAborted();
+
+  // Stage 5: Optional live browser preview smoke against packed archive (lazy-loaded only when --smoke is set)
+  const smokeLabel = `Live browser archive preview smoke (port=${smokePort}, floors=${smokeFloors})`;
+  if (!smoke) {
+    pushSkipped('smoke', smokeLabel, '--smoke not enabled');
+  } else if (haltedByStage !== null || packReport === null) {
+    pushSkipped('smoke', smokeLabel, `fail-fast after ${haltedByStage ?? 'pack'} failure`);
+  } else {
+    const smokeStart = performance.now();
+    try {
+      const smokeRunner =
+        runners.runSmoke ?? (await import('./preview-smoke')).runPreviewSmoke;
+      smokeReport = await smokeRunner({
+        repoRoot: resolvedRepoRoot,
+        archivePath: packReport.archivePath,
+        sha256FilePath: packReport.sha256FilePath,
+        port: smokePort,
+        seed: smokeSeed,
+        floors: smokeFloors,
+        subpath: smokeSubpath,
+        screenshotsDir: null,
+        skipDevParity,
+        signal,
+      });
+      const smokeDurationMs = roundMs(performance.now() - smokeStart);
+      const smokeProvenanceErrors: string[] = [];
+      if (smokeReport.ok) {
+        if (smokeReport.archive === undefined || smokeReport.archive === null) {
+          smokeProvenanceErrors.push(
+            'Preview smoke succeeded without reporting verified archive provenance metadata.',
+          );
+        } else {
+          if (smokeReport.archive.archiveSha256 !== packReport.archiveSha256) {
+            smokeProvenanceErrors.push(
+              `Smoke archive SHA-256 mismatch vs packed archive: packed=${packReport.archiveSha256}, smoked=${smokeReport.archive.archiveSha256}.`,
+            );
+          }
+          if (smokeReport.archive.aggregateSha256 !== packReport.aggregateSha256) {
+            smokeProvenanceErrors.push(
+              `Smoke archive aggregateSha256 mismatch vs packed archive: packed=${String(packReport.aggregateSha256)}, smoked=${String(smokeReport.archive.aggregateSha256)}.`,
+            );
+          }
+        }
+      }
+      if (smokeReport.ok && smokeProvenanceErrors.length === 0) {
+        const devLabel = smokeReport.devParitySkipped
+          ? 'SKIPPED'
+          : smokeReport.devParity?.ok
+            ? 'PASS'
+            : 'FAIL';
+        steps.push({
+          id: 'smoke',
+          label: smokeLabel,
+          status: 'passed',
+          ok: true,
+          durationMs: smokeDurationMs,
+          summary: `PASS (archive=PASS, root=PASS, subpath=PASS, devParity=${devLabel})`,
+          errors: [],
+        });
+      } else {
+        const errs = [
+          ...smokeProvenanceErrors,
+          ...(smokeReport.failureReasons.length > 0
+            ? smokeReport.failureReasons
+            : smokeProvenanceErrors.length === 0
+              ? ['Preview smoke reported ok=false.']
+              : []),
+        ];
+        steps.push({
+          id: 'smoke',
+          label: smokeLabel,
+          status: 'failed',
+          ok: false,
+          durationMs: smokeDurationMs,
+          summary: `FAIL (${errs.length} failure(s))`,
+          errors: errs,
+        });
+        haltedByStage = 'smoke';
+      }
+    } catch (err: unknown) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      steps.push({
+        id: 'smoke',
+        label: smokeLabel,
+        status: 'failed',
+        ok: false,
+        durationMs: roundMs(performance.now() - smokeStart),
+        summary: 'FAIL',
+        errors: [msg],
+      });
+      haltedByStage = 'smoke';
+    }
+  }
+
+  return finalizeReport();
+}
+
+export function formatCutUsage(): string {
+  return [
+    'Usage: node --import ./tools/balance/ts-loader.mjs tools/release/cut.ts [options]',
+    '',
+    'End-to-end release pipeline (fail-fast):',
+    '  1. preflight       Run release preflight gates (typecheck, data, parity, reproducible build, audits, tests)',
+    '  2. pack            Pack deterministic offline .tar.gz archive + .sha256 checksum',
+    '  3. verify-archive  Verify on-disk archive checksum, USTAR/gzip headers, manifest & budgets',
+    '  4. diff            (Optional) Compare baseline vs packed release archive & check delta gates',
+    '  5. smoke           (Optional) Run headless Chrome preview/subpath/dev smoke on verified build',
+    '',
+    'Preflight & Output Options:',
+    '  --fast                           Use fast release & guardrail test tier in preflight',
+    '  --full                           Use full Vitest suite in preflight (default)',
+    '  --test-workers <1|2>             Vitest worker cap for preflight (default: 2; max 2)',
+    '  --out-dir <path>                 Build output directory (default: <repoRoot>/dist)',
+    '  --release-dir <path>             Archive output directory (default: <repoRoot>/.vite/release)',
+    '  --out <file.tar.gz>              Explicit output .tar.gz path (mutually exclusive with --release-dir)',
+    '',
+    'Diff Options (all gate flags require --diff-base):',
+    '  --diff-base <path>               Baseline release input (build-manifest.json, dist dir, or .tar.gz)',
+    '  --fail-on-budget                 Assert head build size budget gate inside diff report (requires --diff-base)',
+    '  --max-js-raw-delta-kb <kB>       Fail if total JS raw delta exceeds <kB> (finite >= 0; requires --diff-base)',
+    '  --max-js-gzip-delta-kb <kB>      Fail if total JS gzip9 delta exceeds <kB> (finite >= 0; requires --diff-base)',
+    '',
+    'Live Preview Smoke Options (sub-flags require --smoke):',
+    '  --smoke                          Run live preview smoke against the packed .tar.gz archive (--archive mode)',
+    `  --smoke-port <1024..65535>       Loopback port for preview smoke (default: ${DEFAULT_CUT_SMOKE_PORT})`,
+    `  --smoke-seed <int>=0             Deterministic run seed for preview smoke (default: ${DEFAULT_CUT_SMOKE_SEED})`,
+    `  --smoke-floors <1..5>            Dungeon floors for preview smoke (default: ${DEFAULT_CUT_SMOKE_FLOORS})`,
+    `  --smoke-subpath </.../>          Subpath prefix for preview smoke (default: ${DEFAULT_CUT_SMOKE_SUBPATH})`,
+    '  --skip-dev-parity                Skip vite dev parity & destroy check inside smoke stage',
+    '',
+    'Common Options:',
+    '  --json                           Emit machine-readable ReleaseCutReport JSON to stdout',
+    '  -h, --help                       Show this help message',
+  ].join('\n');
+}
+
+export function formatCutHumanReport(report: ReleaseCutReport): string {
+  const lines: string[] = [];
+  lines.push(
+    `Nightcodex Release Cut — ${report.ok ? 'PASS' : 'FAIL'} (mode=${report.mode}, ${report.wallDurationMs.toFixed(2)} ms)`,
+  );
+  if (report.packageName !== null && report.packageVersion !== null) {
+    lines.push(`Package    : ${report.packageName}@${report.packageVersion}`);
+  }
+  lines.push(`Output Dir : ${report.outDir}`);
+  if (report.archivePath !== null) {
+    lines.push(`Archive    : ${report.archivePath}`);
+  }
+  if (report.sha256FilePath !== null) {
+    lines.push(`Checksum   : ${report.sha256FilePath}`);
+  }
+  if (report.archiveSha256 !== null) {
+    lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+  }
+  if (report.aggregateSha256 !== null) {
+    lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+  }
+  lines.push('');
+
+  const idWidth = Math.max(16, ...report.steps.map((s) => s.id.length)) + 2;
+  for (const step of report.steps) {
+    const tag = step.status === 'passed' ? 'PASS' : step.status === 'failed' ? 'FAIL' : 'SKIP';
+    lines.push(
+      `  [${tag}] ${step.id.padEnd(idWidth)} ${`${step.durationMs.toFixed(1)} ms`.padStart(10)}  ${step.summary}`,
+    );
+    if (step.status === 'failed') {
+      for (const err of step.errors.slice(0, 8)) {
+        lines.push(`         -> ${err}`);
+      }
+      if (step.errors.length > 8) {
+        lines.push(`         -> ... (+${step.errors.length - 8} more)`);
+      }
+    }
+  }
+
+  if (report.diff !== null) {
+    const { totalsDiff } = report.diff;
+    lines.push('');
+    lines.push(
+      `Diff Summary : base=${report.diff.base.packageName}@${report.diff.base.packageVersion} [${report.diff.base.aggregateSha256.slice(0, 12)}] -> head=${report.diff.head.packageName}@${report.diff.head.packageVersion} [${report.diff.head.aggregateSha256.slice(0, 12)}]`,
+    );
+    lines.push(
+      `  JS Raw     : ${totalsDiff.jsRawBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsRawBytes.headDecimalKb.toFixed(2)} kB (${formatSignedKb(totalsDiff.jsRawBytes.deltaDecimalKb)})`,
+    );
+    lines.push(
+      `  JS Gzip9   : ${totalsDiff.jsGzipBytes.baseDecimalKb.toFixed(2)} -> ${totalsDiff.jsGzipBytes.headDecimalKb.toFixed(2)} kB (${formatSignedKb(totalsDiff.jsGzipBytes.deltaDecimalKb)})`,
+    );
+  }
+
+  if (report.smoke !== null) {
+    lines.push('');
+    lines.push(
+      `Smoke Summary: ${report.smoke.ok ? 'PASS' : 'FAIL'} (port=${report.smoke.options.port}, floors=${report.smoke.options.floors}, subpath=${report.smoke.options.subpath}, devParity=${report.smoke.devParitySkipped ? 'SKIPPED' : report.smoke.devParity?.ok ? 'PASS' : 'FAIL'})`,
+    );
+  }
+
+  if (report.failureReasons.length > 0) {
+    lines.push('');
+    lines.push(`Failures (${report.failureReasons.length}):`);
+    for (const reason of report.failureReasons) {
+      lines.push(`  - ${reason}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  return pathsEqual(safeRealpath(entryArg), safeRealpath(THIS_FILE));
+}
+
+async function runCli(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  const wantsJson = rawArgs.includes('--json');
+  const abortController = new AbortController();
+  let receivedSignal: NodeJS.Signals | null = null;
+  const onSigInt = (): void => {
+    receivedSignal = 'SIGINT';
+    abortController.abort();
+  };
+  const onSigTerm = (): void => {
+    receivedSignal = 'SIGTERM';
+    abortController.abort();
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+
+  try {
+    const options = parseCutCliArgs(rawArgs, REPO_ROOT);
+    if (options.help) {
+      process.stdout.write(`${formatCutUsage()}\n`);
+      return;
+    }
+
+    const report = await runReleaseCut(options, REPO_ROOT, abortController.signal);
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatCutHumanReport(report)}\n`);
+    }
+
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      const errorPayload: Record<string, unknown> = {
+        ok: false,
+        error: message,
+        errors: [message],
+      };
+      if (receivedSignal !== null) {
+        errorPayload['signal'] = receivedSignal;
+      }
+      process.stdout.write(`${JSON.stringify(errorPayload, null, 2)}\n`);
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else {
+      process.exitCode = 1;
+    }
+  } finally {
+    process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
+  }
+}
+
+if (isMainModule()) {
+  void runCli();
+}

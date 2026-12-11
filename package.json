@@ -14,6 +14,7 @@
     "pack:release": "node --import ./tools/balance/ts-loader.mjs tools/release/pack.ts",
     "diff:release": "node --import ./tools/balance/ts-loader.mjs tools/release/diff.ts",
     "smoke:preview": "node --import ./tools/balance/ts-loader.mjs tools/release/preview-smoke.ts",
+    "release:cut": "node --import ./tools/balance/ts-loader.mjs tools/release/cut.ts",
     "preview": "vite preview --host 127.0.0.1 --port 16780",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",

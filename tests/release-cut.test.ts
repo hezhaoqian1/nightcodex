@@ -1,0 +1,2137 @@
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import type { BuildManifest } from '../tools/release/build';
+import {
+  DEFAULT_CUT_SMOKE_FLOORS,
+  DEFAULT_CUT_SMOKE_PORT,
+  DEFAULT_CUT_SMOKE_SEED,
+  DEFAULT_CUT_SMOKE_SUBPATH,
+  formatCutHumanReport,
+  formatCutUsage,
+  parseCutCliArgs,
+  runReleaseCut,
+  type ReleaseCutReport,
+  type ReleaseCutRunners,
+} from '../tools/release/cut';
+import {
+  auditOriginalityRedline,
+  auditReleaseToolsCodeQuality,
+  auditSimImportPurity,
+  type ReleasePreflightReport,
+} from '../tools/release/preflight';
+import type { PreviewSmokeReport, PreviewSmokeRunOptions } from '../tools/release/preview-smoke';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, '..');
+const CUT_CLI_PATH = path.join(REPO_ROOT, 'tools', 'release', 'cut.ts');
+const TS_LOADER_SPEC = './tools/balance/ts-loader.mjs';
+
+const REQUIRED_CHUNK_PREFIXES = [
+  'index',
+  'vendor-phaser',
+  'data-codex',
+  'sim-core',
+  'save-meta',
+  'audio-synth',
+  'render-world',
+  'render-fx',
+  'ui-adapters',
+  'ui-hud',
+  'scenes-explore',
+] as const;
+
+function makeTempDir(prefix: string): string {
+  const created = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(created)
+    : fs.realpathSync(created);
+}
+
+function sha256Hex(buf: Buffer | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function toDecimalKb(bytes: number): number {
+  return Math.round((bytes / 1000) * 100) / 100;
+}
+
+function stripNodeExperimentalWarnings(stderr: string): string {
+  return stderr
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim().length > 0 &&
+        !/^\(node:\d+\) ExperimentalWarning:/.test(line) &&
+        !/^\(Use `node --trace-warnings/.test(line),
+    )
+    .join('\n');
+}
+
+/**
+ * Writes a 100% valid synthetic dist directory that satisfies verifyBuildOutput,
+ * evaluateBuildBudgets, packReleaseArchive, verifyReleaseArchive, and runReleaseDiff.
+ */
+function writeSyntheticValidDist(
+  distDir: string,
+  options?: {
+    readonly packageName?: string;
+    readonly packageVersion?: string;
+    readonly extraSimCoreBytes?: number;
+  },
+): { readonly manifest: BuildManifest; readonly manifestSha256: string } {
+  fs.rmSync(distDir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
+  fs.mkdirSync(path.join(distDir, '.vite'), { recursive: true });
+
+  const packageName = options?.packageName ?? 'nightcodex';
+  const packageVersion = options?.packageVersion ?? '0.1.0';
+  const extraSimCoreBytes = options?.extraSimCoreBytes ?? 0;
+
+  const filesByRel = new Map<string, Buffer>();
+  const viteManifest: Record<string, unknown> = {
+    'index.html': {
+      file: 'assets/index-AAA11111.js',
+      src: 'index.html',
+      isEntry: true,
+      css: ['assets/index-CCC11111.css'],
+      imports: REQUIRED_CHUNK_PREFIXES.filter((p) => p !== 'index').map((p) => `_${p}`),
+    },
+  };
+
+  for (const prefix of REQUIRED_CHUNK_PREFIXES) {
+    const filePath = `assets/${prefix}-AAA11111.js`;
+    let body =
+      prefix === 'vendor-phaser'
+        ? '/* Phaser 3.90.0 banner https://phaser.io */\nexport const phaserCore = 1;\n'
+        : `export const chunk_${prefix.replace(/-/g, '_')} = 1;\n`;
+    if (prefix === 'sim-core' && extraSimCoreBytes > 0) {
+      const paddingBlocks: string[] = [];
+      let len = 0;
+      let idx = 0;
+      while (len < extraSimCoreBytes) {
+        const token = sha256Hex(`pad:${idx}`);
+        paddingBlocks.push(token);
+        len += token.length;
+        idx += 1;
+      }
+      body += `export const pad = "${paddingBlocks.join('').slice(0, extraSimCoreBytes)}";\n`;
+    }
+    filesByRel.set(filePath, Buffer.from(body, 'utf8'));
+    if (prefix !== 'index') {
+      viteManifest[`_${prefix}`] = { file: filePath };
+    }
+  }
+
+  filesByRel.set(
+    'assets/index-CCC11111.css',
+    Buffer.from('body { background: #0B0F1A; color: #EDE6D6; }\n', 'utf8'),
+  );
+  filesByRel.set(
+    '.vite/manifest.json',
+    Buffer.from(`${JSON.stringify(viteManifest, null, 2)}\n`, 'utf8'),
+  );
+  filesByRel.set(
+    '.vite/license.md',
+    Buffer.from('# Licenses\n\n## phaser@3.90.0\nMIT License — Phaser\n', 'utf8'),
+  );
+  filesByRel.set(
+    'index.html',
+    Buffer.from(
+      [
+        '<!doctype html>',
+        '<html lang="zh-CN">',
+        '<head>',
+        '  <meta charset="utf-8">',
+        '  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">',
+        '  <link rel="stylesheet" href="./assets/index-CCC11111.css">',
+        '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+        '</head>',
+        '<body><div id="app"></div></body>',
+        '</html>',
+        '',
+      ].join('\n'),
+      'utf8',
+    ),
+  );
+
+  const sortedPaths = Array.from(filesByRel.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const filesMeta: BuildManifest['files'][number][] = [];
+  const aggregateLines: string[] = [];
+  let totalRaw = 0;
+  let totalGzip = 0;
+  let jsRaw = 0;
+  let jsGzip = 0;
+  let cssRaw = 0;
+  let cssGzip = 0;
+  let htmlRaw = 0;
+  let htmlGzip = 0;
+
+  for (const rel of sortedPaths) {
+    const buf = filesByRel.get(rel)!;
+    const diskPath = path.join(distDir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+    fs.writeFileSync(diskPath, buf);
+
+    const rawBytes = buf.byteLength;
+    const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
+    const sha256 = sha256Hex(buf);
+    const kind =
+      rel === 'index.html'
+        ? 'html'
+        : rel.endsWith('.js')
+          ? 'js'
+          : rel.endsWith('.css')
+            ? 'css'
+            : rel === '.vite/manifest.json'
+              ? 'manifest'
+              : rel === '.vite/license.md'
+                ? 'license'
+                : 'other';
+
+    totalRaw += rawBytes;
+    totalGzip += gzipBytes;
+    if (kind === 'js') {
+      jsRaw += rawBytes;
+      jsGzip += gzipBytes;
+    } else if (kind === 'css') {
+      cssRaw += rawBytes;
+      cssGzip += gzipBytes;
+    } else if (kind === 'html') {
+      htmlRaw += rawBytes;
+      htmlGzip += gzipBytes;
+    }
+
+    filesMeta.push({
+      path: rel,
+      kind,
+      rawBytes,
+      decimalKb: toDecimalKb(rawBytes),
+      gzipBytes,
+      gzipDecimalKb: toDecimalKb(gzipBytes),
+      sha256,
+    });
+    aggregateLines.push(`${rel}\0${rawBytes}\0${sha256}\n`);
+  }
+
+  const manifest: BuildManifest = {
+    schemaVersion: 1,
+    packageName,
+    packageVersion,
+    base: './',
+    phaserVersion: '3.90.0',
+    viteVersion: '8.4.0',
+    entry: {
+      html: 'index.html',
+      scripts: ['./assets/index-AAA11111.js'],
+      stylesheets: ['./assets/index-CCC11111.css'],
+    },
+    totals: {
+      fileCount: filesMeta.length,
+      rawBytes: totalRaw,
+      decimalKb: toDecimalKb(totalRaw),
+      gzipBytes: totalGzip,
+      gzipDecimalKb: toDecimalKb(totalGzip),
+      jsRawBytes: jsRaw,
+      jsGzipBytes: jsGzip,
+      cssRawBytes: cssRaw,
+      cssGzipBytes: cssGzip,
+      htmlRawBytes: htmlRaw,
+      htmlGzipBytes: htmlGzip,
+    },
+    files: filesMeta,
+    aggregateSha256: sha256Hex(aggregateLines.join('')),
+  };
+
+  const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+  fs.writeFileSync(path.join(distDir, 'build-manifest.json'), manifestText, 'utf8');
+  return { manifest, manifestSha256: sha256Hex(manifestText) };
+}
+
+function makeStubPreflightReport(
+  outDir: string,
+  opts: {
+    readonly ok: boolean;
+    readonly mode?: 'fast' | 'full';
+    readonly aggregateSha256?: string;
+    readonly manifestSha256?: string;
+    readonly failureReasons?: readonly string[];
+  },
+): ReleasePreflightReport {
+  return {
+    ok: opts.ok,
+    mode: opts.mode ?? 'fast',
+    repoRoot: REPO_ROOT,
+    outDir,
+    wallDurationMs: 12.5,
+    steps: [
+      {
+        id: 'typecheck',
+        label: 'TypeScript typecheck',
+        ok: opts.ok,
+        durationMs: 12.5,
+        summary: opts.ok ? 'PASS' : 'FAIL',
+        errors: opts.ok ? [] : [...(opts.failureReasons ?? ['typecheck failed'])],
+      },
+    ],
+    buildSummary:
+      opts.aggregateSha256 !== undefined
+        ? {
+            ok: opts.ok,
+            reproducible: opts.ok,
+            budgetsOk: opts.ok,
+            aggregateSha256: opts.aggregateSha256,
+            manifestSha256: opts.manifestSha256 ?? sha256Hex('manifest'),
+          }
+        : null,
+    failureReasons: opts.ok ? [] : [...(opts.failureReasons ?? ['[typecheck] FAIL: typecheck failed'])],
+  };
+}
+
+function makeStubSmokeReport(
+  opts: PreviewSmokeRunOptions,
+  passed: boolean,
+  archiveMeta?: {
+    readonly archiveSha256: string;
+    readonly aggregateSha256: string;
+    readonly fileCount?: number;
+  },
+): PreviewSmokeReport {
+  const dummyDigest = {
+    runLabel: `root-seed${opts.seed}`,
+    url: `http://127.0.0.1:${opts.port}/`,
+    seed: opts.seed,
+    floors: opts.floors,
+    outcome: 'victory' as const,
+    finalPhase: 'victory',
+    finalStateHash: 'deadbeef',
+    browserDomDigest: 'cafebabe',
+    floorReached: opts.floors,
+    finalFloor: opts.floors,
+    stepsTaken: 42,
+    battlesWon: 5,
+    pactsSucceeded: 2,
+    relicsCollected: 3,
+    emittedChunkUrls: [],
+    emittedChunkCount: 11,
+    httpErrors: [],
+    loadingFailures: [],
+    framePacing: {
+      totalFrames: 120,
+      medianMs: 16.6,
+      effectiveHz: 60,
+      maxFrameMs: 20.0,
+      p95Ms: 17.0,
+      p99Ms: 18.5,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 3.4,
+      bootFrames: 10,
+      bootMaxFrameMs: 22.0,
+    },
+    longTasks: {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    },
+    perfBudgetNotes: [],
+    errorCount: 0,
+    desyncErrorCount: 0,
+    errors: [],
+    desyncErrors: [],
+    passed,
+  };
+  return {
+    ok: passed,
+    environment: {
+      gitSha: '90f2fd5a',
+      chromeVersion: 'Chrome/130.0',
+      gpuDisabled: false,
+      rendererMode: 'hardware-gpu',
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+      measuredHz: 60,
+    },
+    options: {
+      port: opts.port,
+      seed: opts.seed,
+      floors: opts.floors,
+      subpath: opts.subpath,
+      distDir: opts.distDir ?? path.join(REPO_ROOT, 'dist'),
+      screenshotsDir: opts.screenshotsDir,
+      skipDevParity: opts.skipDevParity,
+      ...(opts.archivePath !== undefined && opts.archivePath !== null
+        ? {
+            archivePath: opts.archivePath,
+            sha256FilePath: opts.sha256FilePath ?? `${opts.archivePath}.sha256`,
+          }
+        : {}),
+    },
+    ...(opts.archivePath !== undefined && opts.archivePath !== null
+      ? {
+          archive: {
+            archivePath: opts.archivePath,
+            sha256FilePath: opts.sha256FilePath ?? `${opts.archivePath}.sha256`,
+            archiveSha256: archiveMeta?.archiveSha256 ?? 'a'.repeat(64),
+            aggregateSha256: archiveMeta?.aggregateSha256 ?? 'b'.repeat(64),
+            fileCount: archiveMeta?.fileCount ?? 16,
+          },
+        }
+      : {}),
+    rootPreview: {
+      ok: passed,
+      url: `http://127.0.0.1:${opts.port}/`,
+      smoke: {
+        ok: passed,
+        url: `http://127.0.0.1:${opts.port}/`,
+        canvasWidth: 1280,
+        canvasHeight: 720,
+        canvasNonBlank: passed,
+        emittedChunkUrls: [],
+        emittedChunkCount: 11,
+        jsChunkCount: 11,
+        cssChunkCount: 1,
+        httpErrors: [],
+        loadingFailures: [],
+        resizeChecks: [],
+        pagehideSave: {
+          passed,
+          actionKey: 'ArrowRight',
+          rawPresent: true,
+          status: 'ok',
+          stateHash: 'deadbeef',
+          expectedStateHash: 'deadbeef',
+          hashMatched: true,
+          stepsTaken: 1,
+          expectedStepsTaken: 1,
+        },
+        unloadErrorCount: 0,
+        errors: [],
+        failureReasons: passed ? [] : ['Root preview canvas blank'],
+      },
+      playthrough: dummyDigest,
+      screenshots: null,
+      failureReasons: passed ? [] : ['Root preview canvas blank'],
+    },
+    subpath: {
+      ok: passed,
+      url: `http://127.0.0.1:${opts.port}${opts.subpath}`,
+      subpathPrefix: opts.subpath,
+      rootAsset404Verified: true,
+      rootIndex404Verified: true,
+      canvasNonBlank: passed,
+      playthrough: dummyDigest,
+      parityVsRootPreview: { passed: true, diffs: [] },
+      failureReasons: [],
+    },
+    devParitySkipped: opts.skipDevParity,
+    devParity: null,
+    wallDurationMs: 25,
+    failureReasons: passed ? [] : ['Root preview canvas blank'],
+  };
+}
+
+describe('parseCutCliArgs', () => {
+  it('returns documented defaults when no flags are provided', () => {
+    expect(parseCutCliArgs([], REPO_ROOT)).toEqual({
+      mode: 'full',
+      outDir: path.join(REPO_ROOT, 'dist'),
+      releaseDir: path.join(REPO_ROOT, '.vite', 'release'),
+      outFile: null,
+      testWorkers: 2,
+      diffBase: null,
+      failOnBudget: false,
+      maxJsRawDeltaKb: null,
+      maxJsGzipDeltaKb: null,
+      smoke: false,
+      smokePort: DEFAULT_CUT_SMOKE_PORT,
+      smokeSeed: DEFAULT_CUT_SMOKE_SEED,
+      smokeFloors: DEFAULT_CUT_SMOKE_FLOORS,
+      smokeSubpath: DEFAULT_CUT_SMOKE_SUBPATH,
+      skipDevParity: false,
+      json: false,
+      help: false,
+    });
+  });
+
+  it('parses all flags in both space-separated and equals forms', () => {
+    const tmpOut = path.join(os.tmpdir(), 'nc-cut-dist');
+    const tmpRel = path.join(os.tmpdir(), 'nc-cut-rel');
+    const tmpBase = path.join(os.tmpdir(), 'nc-cut-base.tar.gz');
+    const tmpArchive = path.join(os.tmpdir(), 'nc-cut-out.tar.gz');
+
+    expect(
+      parseCutCliArgs(
+        [
+          '--fast',
+          '--out-dir',
+          tmpOut,
+          '--release-dir',
+          tmpRel,
+          '--test-workers',
+          '1',
+          '--diff-base',
+          tmpBase,
+          '--fail-on-budget',
+          '--max-js-raw-delta-kb',
+          '12.5',
+          '--max-js-gzip-delta-kb',
+          '4',
+          '--smoke',
+          '--smoke-port',
+          '16796',
+          '--smoke-seed',
+          '99',
+          '--smoke-floors',
+          '3',
+          '--smoke-subpath',
+          '/game/v2/',
+          '--skip-dev-parity',
+          '--json',
+        ],
+        REPO_ROOT,
+      ),
+    ).toEqual({
+      mode: 'fast',
+      outDir: path.resolve(tmpOut),
+      releaseDir: path.resolve(tmpRel),
+      outFile: null,
+      testWorkers: 1,
+      diffBase: path.resolve(tmpBase),
+      failOnBudget: true,
+      maxJsRawDeltaKb: 12.5,
+      maxJsGzipDeltaKb: 4,
+      smoke: true,
+      smokePort: 16796,
+      smokeSeed: 99,
+      smokeFloors: 3,
+      smokeSubpath: '/game/v2/',
+      skipDevParity: true,
+      json: true,
+      help: false,
+    });
+
+    expect(
+      parseCutCliArgs(
+        [
+          '--full',
+          `--out-dir=${tmpOut}`,
+          `--out=${tmpArchive}`,
+          '--test-workers=2',
+          `--diff-base=${tmpBase}`,
+          '--max-js-raw-delta-kb=0',
+          '--max-js-gzip-delta-kb=.5',
+          '--smoke',
+          '--smoke-port=16800',
+          '--smoke-seed=0',
+          '--smoke-floors=1',
+          '--smoke-subpath=/sub/',
+          '-h',
+        ],
+        REPO_ROOT,
+      ),
+    ).toEqual({
+      mode: 'full',
+      outDir: path.resolve(tmpOut),
+      releaseDir: null,
+      outFile: path.resolve(tmpArchive),
+      testWorkers: 2,
+      diffBase: path.resolve(tmpBase),
+      failOnBudget: false,
+      maxJsRawDeltaKb: 0,
+      maxJsGzipDeltaKb: 0.5,
+      smoke: true,
+      smokePort: 16800,
+      smokeSeed: 0,
+      smokeFloors: 1,
+      smokeSubpath: '/sub/',
+      skipDevParity: false,
+      json: false,
+      help: true,
+    });
+  });
+
+  it('rejects mutual exclusions, duplicates, dependent flags without parent, invalid bounds, NUL bytes, unknown flags, and positionals', () => {
+    const validBase = path.join(os.tmpdir(), 'base.tar.gz');
+
+    // Mutual exclusions
+    expect(() => parseCutCliArgs(['--fast', '--full'], REPO_ROOT)).toThrow(/mutually exclusive/i);
+    expect(() =>
+      parseCutCliArgs(['--release-dir', 'a', '--out', 'b.tar.gz'], REPO_ROOT),
+    ).toThrow(/mutually exclusive/i);
+
+    // Duplicates
+    expect(() => parseCutCliArgs(['--out-dir', 'a', '--out-dir=b'], REPO_ROOT)).toThrow(/Duplicate --out-dir/i);
+    expect(() => parseCutCliArgs(['--release-dir', 'a', '--release-dir=b'], REPO_ROOT)).toThrow(/Duplicate --release-dir/i);
+    expect(() => parseCutCliArgs(['--out', 'a.tar.gz', '--out=b.tar.gz'], REPO_ROOT)).toThrow(/Duplicate --out/i);
+    expect(() => parseCutCliArgs(['--test-workers', '1', '--test-workers=2'], REPO_ROOT)).toThrow(/Duplicate --test-workers/i);
+    expect(() => parseCutCliArgs(['--diff-base', 'a', '--diff-base=b'], REPO_ROOT)).toThrow(/Duplicate --diff-base/i);
+    expect(() =>
+      parseCutCliArgs(['--diff-base', validBase, '--max-js-raw-delta-kb', '1', '--max-js-raw-delta-kb=2'], REPO_ROOT),
+    ).toThrow(/Duplicate --max-js-raw-delta-kb/i);
+    expect(() =>
+      parseCutCliArgs(['--diff-base', validBase, '--max-js-gzip-delta-kb', '1', '--max-js-gzip-delta-kb=2'], REPO_ROOT),
+    ).toThrow(/Duplicate --max-js-gzip-delta-kb/i);
+    expect(() =>
+      parseCutCliArgs(['--smoke', '--smoke-port', '16780', '--smoke-port=16781'], REPO_ROOT),
+    ).toThrow(/Duplicate --smoke-port/i);
+    expect(() =>
+      parseCutCliArgs(['--smoke', '--smoke-seed', '1', '--smoke-seed=2'], REPO_ROOT),
+    ).toThrow(/Duplicate --smoke-seed/i);
+    expect(() =>
+      parseCutCliArgs(['--smoke', '--smoke-floors', '1', '--smoke-floors=2'], REPO_ROOT),
+    ).toThrow(/Duplicate --smoke-floors/i);
+    expect(() =>
+      parseCutCliArgs(['--smoke', '--smoke-subpath', '/a/', '--smoke-subpath=/b/'], REPO_ROOT),
+    ).toThrow(/Duplicate --smoke-subpath/i);
+
+    // Diff gates without --diff-base
+    expect(() => parseCutCliArgs(['--fail-on-budget'], REPO_ROOT)).toThrow(/--fail-on-budget requires --diff-base/i);
+    expect(() => parseCutCliArgs(['--max-js-raw-delta-kb', '10'], REPO_ROOT)).toThrow(
+      /--max-js-raw-delta-kb requires --diff-base/i,
+    );
+    expect(() => parseCutCliArgs(['--max-js-gzip-delta-kb=5'], REPO_ROOT)).toThrow(
+      /--max-js-gzip-delta-kb requires --diff-base/i,
+    );
+
+    // Smoke sub-flags without --smoke (even with default values!)
+    expect(() => parseCutCliArgs(['--smoke-port', String(DEFAULT_CUT_SMOKE_PORT)], REPO_ROOT)).toThrow(
+      /--smoke-port requires --smoke/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke-seed', String(DEFAULT_CUT_SMOKE_SEED)], REPO_ROOT)).toThrow(
+      /--smoke-seed requires --smoke/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke-floors', String(DEFAULT_CUT_SMOKE_FLOORS)], REPO_ROOT)).toThrow(
+      /--smoke-floors requires --smoke/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke-subpath', DEFAULT_CUT_SMOKE_SUBPATH], REPO_ROOT)).toThrow(
+      /--smoke-subpath requires --smoke/i,
+    );
+    expect(() => parseCutCliArgs(['--skip-dev-parity'], REPO_ROOT)).toThrow(
+      /--skip-dev-parity requires --smoke/i,
+    );
+
+    // Invalid numbers & bounds
+    expect(() => parseCutCliArgs(['--test-workers', '0'], REPO_ROOT)).toThrow(/--test-workers/i);
+    expect(() => parseCutCliArgs(['--test-workers=3'], REPO_ROOT)).toThrow(/--test-workers/i);
+    expect(() => parseCutCliArgs(['--diff-base', validBase, '--max-js-raw-delta-kb', '-1'], REPO_ROOT)).toThrow(
+      /--max-js-raw-delta-kb/i,
+    );
+    expect(() => parseCutCliArgs(['--diff-base', validBase, '--max-js-raw-delta-kb=NaN'], REPO_ROOT)).toThrow(
+      /--max-js-raw-delta-kb/i,
+    );
+    expect(() =>
+      parseCutCliArgs(['--diff-base', validBase, '--max-js-gzip-delta-kb=Infinity'], REPO_ROOT),
+    ).toThrow(/--max-js-gzip-delta-kb/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-port', '1023'], REPO_ROOT)).toThrow(/--smoke-port/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-port=65536'], REPO_ROOT)).toThrow(/--smoke-port/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-seed', '-1'], REPO_ROOT)).toThrow(/--smoke-seed/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-floors', '0'], REPO_ROOT)).toThrow(/--smoke-floors/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-floors=6'], REPO_ROOT)).toThrow(/--smoke-floors/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-subpath', '/'], REPO_ROOT)).toThrow(/--smoke-subpath/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-subpath', '/a/../b/'], REPO_ROOT)).toThrow(
+      /--smoke-subpath/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-subpath=/a/%2fb/'], REPO_ROOT)).toThrow(
+      /--smoke-subpath/i,
+    );
+
+    // Missing/empty/NUL paths, unknown flags, positionals
+    expect(() => parseCutCliArgs(['--out-dir'], REPO_ROOT)).toThrow(/--out-dir requires/i);
+    expect(() => parseCutCliArgs(['--out-dir', '--json'], REPO_ROOT)).toThrow(/--out-dir requires/i);
+    expect(() => parseCutCliArgs(['--out-dir='], REPO_ROOT)).toThrow(/--out-dir requires/i);
+    expect(() => parseCutCliArgs(['--out-dir=bad\0path'], REPO_ROOT)).toThrow(/--out-dir requires/i);
+    expect(() => parseCutCliArgs(['--release-dir=bad\0path'], REPO_ROOT)).toThrow(/--release-dir requires/i);
+    expect(() => parseCutCliArgs(['--out=bad\0.tar.gz'], REPO_ROOT)).toThrow(/--out requires/i);
+    expect(() => parseCutCliArgs(['--diff-base=bad\0.tar.gz'], REPO_ROOT)).toThrow(/--diff-base requires/i);
+    expect(() => parseCutCliArgs(['--unknown-flag'], REPO_ROOT)).toThrow(/Unknown CLI flag/i);
+    expect(() => parseCutCliArgs(['unexpected-positional'], REPO_ROOT)).toThrow(/Unexpected positional/i);
+  });
+});
+
+describe('formatCutUsage & formatCutHumanReport', () => {
+  it('renders complete usage help and PASS minimal, PASS full (diff + smoke), and FAIL human reports', () => {
+    const usage = formatCutUsage();
+    for (const token of [
+      'tools/release/cut.ts',
+      '--fast',
+      '--full',
+      '--out-dir',
+      '--release-dir',
+      '--out',
+      '--test-workers',
+      '--diff-base',
+      '--fail-on-budget',
+      '--max-js-raw-delta-kb',
+      '--max-js-gzip-delta-kb',
+      '--smoke',
+      '--smoke-port',
+      '--smoke-floors',
+      '--smoke-subpath',
+      '--skip-dev-parity',
+      '--json',
+    ]) {
+      expect(usage).toContain(token);
+    }
+
+    const basePass: ReleaseCutReport = {
+      ok: true,
+      mode: 'fast',
+      repoRoot: REPO_ROOT,
+      outDir: path.join(REPO_ROOT, 'dist'),
+      releaseDir: path.join(REPO_ROOT, '.vite', 'release'),
+      outFile: null,
+      archivePath: path.join(REPO_ROOT, '.vite', 'release', 'nightcodex-0.1.0.tar.gz'),
+      sha256FilePath: path.join(REPO_ROOT, '.vite', 'release', 'nightcodex-0.1.0.tar.gz.sha256'),
+      archiveSha256: 'a'.repeat(64),
+      aggregateSha256: 'b'.repeat(64),
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      wallDurationMs: 420.5,
+      steps: [
+        {
+          id: 'preflight',
+          label: 'Release preflight',
+          status: 'passed',
+          ok: true,
+          durationMs: 300.1,
+          summary: 'PASS (9/9 checks)',
+          errors: [],
+        },
+        {
+          id: 'pack',
+          label: 'Pack',
+          status: 'passed',
+          ok: true,
+          durationMs: 80.2,
+          summary: 'PASS (nightcodex-0.1.0.tar.gz)',
+          errors: [],
+        },
+        {
+          id: 'verify-archive',
+          label: 'Verify',
+          status: 'passed',
+          ok: true,
+          durationMs: 40.2,
+          summary: 'PASS (16 files)',
+          errors: [],
+        },
+        {
+          id: 'diff',
+          label: 'Diff',
+          status: 'skipped',
+          ok: true,
+          durationMs: 0,
+          summary: 'SKIPPED (--diff-base not provided)',
+          errors: [],
+        },
+        {
+          id: 'smoke',
+          label: 'Smoke',
+          status: 'skipped',
+          ok: true,
+          durationMs: 0,
+          summary: 'SKIPPED (--smoke not enabled)',
+          errors: [],
+        },
+      ],
+      preflight: null,
+      pack: null,
+      verifyArchive: null,
+      diff: null,
+      smoke: null,
+      failureReasons: [],
+    };
+
+    const minimalText = formatCutHumanReport(basePass);
+    expect(minimalText).toContain('Nightcodex Release Cut — PASS');
+    expect(minimalText).toContain('Package    : nightcodex@0.1.0');
+    expect(minimalText).toContain('[PASS] preflight');
+    expect(minimalText).toContain('[SKIP] diff');
+    expect(minimalText).toContain('[SKIP] smoke');
+    expect(minimalText).not.toContain('Failures (');
+
+    const failText = formatCutHumanReport({
+      ...basePass,
+      ok: false,
+      archivePath: null,
+      sha256FilePath: null,
+      archiveSha256: null,
+      steps: [
+        {
+          id: 'preflight',
+          label: 'Release preflight',
+          status: 'failed',
+          ok: false,
+          durationMs: 120,
+          summary: 'FAIL (1 failure(s))',
+          errors: ['[typecheck] FAIL: TS2322'],
+        },
+        {
+          id: 'pack',
+          label: 'Pack',
+          status: 'skipped',
+          ok: true,
+          durationMs: 0,
+          summary: 'SKIPPED (fail-fast after preflight failure)',
+          errors: [],
+        },
+      ],
+      failureReasons: ['[preflight] FAIL (1 failure(s)): [typecheck] FAIL: TS2322'],
+    });
+    expect(failText).toContain('Nightcodex Release Cut — FAIL');
+    expect(failText).toContain('[FAIL] preflight');
+    expect(failText).toContain('-> [typecheck] FAIL: TS2322');
+    expect(failText).toContain('Failures (1):');
+  });
+});
+
+describe('runReleaseCut programmatic orchestration & real archive/diff round-trips', () => {
+  it('rejects pre-aborted AbortSignal, unsafe paths, and --diff-base self-clobber BEFORE running preflight', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-guards-');
+    const tmpDist = path.join(tmpRoot, 'dist');
+    const tmpRel = path.join(tmpRoot, 'release');
+    const spyPreflight = vi.fn();
+
+    try {
+      // Pre-aborted signal
+      const ac = new AbortController();
+      ac.abort();
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: tmpDist, releaseDir: tmpRel, runners: { runPreflight: spyPreflight } },
+          REPO_ROOT,
+          ac.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+      expect(spyPreflight).not.toHaveBeenCalled();
+
+      // Unsafe outDir (protected repo dir)
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: path.join(REPO_ROOT, 'src'), releaseDir: tmpRel, runners: { runPreflight: spyPreflight } },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/Refusing unsafe outDir/i);
+
+      // Archive output inside outDir
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: tmpDist, releaseDir: path.join(tmpDist, 'nested'), runners: { runPreflight: spyPreflight } },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/inside --out-dir/i);
+
+      // Invalid archive filename via --out
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: tmpDist, outFile: path.join(tmpRel, 'bad.zip'), runners: { runPreflight: spyPreflight } },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/\.tar\.gz/i);
+
+      // --diff-base inside --out-dir
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: path.join(tmpDist, 'build-manifest.json'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/inside build --out-dir/i);
+
+      // --diff-base colliding with --out
+      const sameArchive = path.join(tmpRel, 'same.tar.gz');
+      fs.mkdirSync(tmpRel, { recursive: true });
+      fs.writeFileSync(sameArchive, 'dummy', 'utf8');
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            outFile: sameArchive,
+            diffBase: sameArchive,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/collides with archive output --out/i);
+
+      // --diff-base colliding with predicted default package archive inside --release-dir
+      const predictedArchive = path.join(tmpRel, 'nightcodex-0.1.0.tar.gz');
+      fs.writeFileSync(predictedArchive, 'dummy', 'utf8');
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: predictedArchive,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/collides with expected archive output/i);
+
+      // --diff-base directory containing --release-dir or --out must be rejected to prevent baseline pollution
+      const baseDir = path.join(tmpRoot, 'baseline-dist');
+      fs.mkdirSync(baseDir, { recursive: true });
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: path.join(baseDir, 'nested-rel'),
+            diffBase: baseDir,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/inside or equal to the diff baseline/i);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            outFile: path.join(baseDir, 'head.tar.gz'),
+            diffBase: baseDir,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/collides with archive output --out/i);
+
+      // Non-existent --diff-base fails before preflight when using real diff runner
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: path.join(tmpRoot, 'missing-baseline.tar.gz'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/cannot be inspected/i);
+
+      expect(spyPreflight).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('fails fast when preflight fails and NEVER creates an archive or runs downstream stages', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-failfast-');
+    const tmpDist = path.join(tmpRoot, 'dist');
+    const tmpRel = path.join(tmpRoot, 'release');
+    const spyPack = vi.fn();
+    const spyVerify = vi.fn();
+    const spyDiff = vi.fn();
+    const spySmoke = vi.fn();
+
+    try {
+      const report = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: tmpDist,
+          releaseDir: tmpRel,
+          diffBase: path.join(tmpRoot, 'base.tar.gz'),
+          smoke: true,
+          runners: {
+            runPreflight: async ({ outDir }) =>
+              makeStubPreflightReport(outDir ?? tmpDist, {
+                ok: false,
+                failureReasons: ['[parity:strict] FAIL: seed 17 diverged'],
+              }),
+            packArchive: spyPack,
+            verifyArchive: spyVerify,
+            runDiff: spyDiff,
+            runSmoke: spySmoke,
+          },
+        },
+        REPO_ROOT,
+      );
+
+      expect(report.ok).toBe(false);
+      expect(report.archivePath).toBeNull();
+      expect(report.pack).toBeNull();
+      expect(report.verifyArchive).toBeNull();
+      expect(report.diff).toBeNull();
+      expect(report.smoke).toBeNull();
+      expect(fs.existsSync(tmpRel)).toBe(false);
+      expect(spyPack).not.toHaveBeenCalled();
+      expect(spyVerify).not.toHaveBeenCalled();
+      expect(spyDiff).not.toHaveBeenCalled();
+      expect(spySmoke).not.toHaveBeenCalled();
+
+      expect(report.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:failed',
+        'pack:skipped',
+        'verify-archive:skipped',
+        'diff:skipped',
+        'smoke:skipped',
+      ]);
+      expect(report.failureReasons[0]).toContain('[preflight]');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs real pack + verify-archive + diff round-trip (0-delta PASS, tight delta gate FAIL-FAST before smoke, and full 5-stage PASS with smoke)', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-roundtrip-');
+    const distBase = path.join(tmpRoot, 'dist-base');
+    const distHeadSame = path.join(tmpRoot, 'dist-head-same');
+    const distHeadGrown = path.join(tmpRoot, 'dist-head-grown');
+    const baseArchivePath = path.join(tmpRoot, 'archives', 'baseline.tar.gz');
+    const sameArchivePath = path.join(tmpRoot, 'archives', 'head-same.tar.gz');
+    const grownArchivePath = path.join(tmpRoot, 'archives', 'head-grown.tar.gz');
+
+    try {
+      // 1. Cut baseline archive (preflight stub writes real valid dist -> real pack -> real verify-archive)
+      const baseCut = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distBase,
+          outFile: baseArchivePath,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distBase);
+              return makeStubPreflightReport(outDir ?? distBase, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+
+      expect(baseCut.ok, baseCut.failureReasons.join('\n')).toBe(true);
+      expect(baseCut.archivePath).toBe(baseArchivePath);
+      expect(baseCut.sha256FilePath).toBe(`${baseArchivePath}.sha256`);
+      expect(fs.existsSync(baseArchivePath)).toBe(true);
+      expect(fs.existsSync(`${baseArchivePath}.sha256`)).toBe(true);
+      expect(baseCut.archiveSha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(baseCut.verifyArchive?.ok).toBe(true);
+      expect(baseCut.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:passed',
+        'pack:passed',
+        'verify-archive:passed',
+        'diff:skipped',
+        'smoke:skipped',
+      ]);
+
+      // 2. Cut identical head archive with --diff-base=<baseline> + --fail-on-budget + 0 kB ceiling + --smoke
+      let capturedSmokeOpts: PreviewSmokeRunOptions | null = null;
+      const sameCut = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distHeadSame,
+          outFile: sameArchivePath,
+          diffBase: baseArchivePath,
+          failOnBudget: true,
+          maxJsRawDeltaKb: 0,
+          maxJsGzipDeltaKb: 0,
+          smoke: true,
+          smokePort: 16796,
+          smokeSeed: 77,
+          smokeFloors: 2,
+          smokeSubpath: '/nightcodex/test/',
+          skipDevParity: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distHeadSame);
+              return makeStubPreflightReport(outDir ?? distHeadSame, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            runSmoke: async (smokeOpts) => {
+              capturedSmokeOpts = smokeOpts;
+              return makeStubSmokeReport(smokeOpts, true, {
+                archiveSha256: baseCut.archiveSha256!,
+                aggregateSha256: baseCut.aggregateSha256!,
+              });
+            },
+          },
+        },
+        REPO_ROOT,
+      );
+
+      expect(sameCut.ok, sameCut.failureReasons.join('\n')).toBe(true);
+      expect(sameCut.archiveSha256).toBe(baseCut.archiveSha256); // 100% bit-for-bit deterministic!
+      expect(sameCut.diff?.ok).toBe(true);
+      expect(sameCut.diff?.base.inputKind).toBe('tar-gz');
+      expect(sameCut.diff?.head.inputKind).toBe('tar-gz');
+      expect(sameCut.diff?.head.inputPath).toBe(sameArchivePath);
+      expect(sameCut.diff?.totalsDiff.jsRawBytes.deltaBytes).toBe(0);
+      expect(sameCut.diff?.totalsDiff.jsGzipBytes.deltaBytes).toBe(0);
+      expect(sameCut.diff?.gates.checks.map((c) => c.id)).toEqual([
+        'head-budget',
+        'max-js-raw-delta-kb',
+        'max-js-gzip-delta-kb',
+      ]);
+      expect(capturedSmokeOpts).toMatchObject({
+        archivePath: sameArchivePath,
+        sha256FilePath: `${sameArchivePath}.sha256`,
+        port: 16796,
+        seed: 77,
+        floors: 2,
+        subpath: '/nightcodex/test/',
+        skipDevParity: true,
+      });
+      expect((capturedSmokeOpts as PreviewSmokeRunOptions | null)?.distDir).toBeUndefined();
+      expect(sameCut.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:passed',
+        'pack:passed',
+        'verify-archive:passed',
+        'diff:passed',
+        'smoke:passed',
+      ]);
+
+      const humanFull = formatCutHumanReport(sameCut);
+      expect(humanFull).toContain('Nightcodex Release Cut — PASS');
+      expect(humanFull).toContain('Diff Summary :');
+      expect(humanFull).toContain('Smoke Summary: PASS');
+
+      // 3. Cut grown head archive (+4,000 B in sim-core) with tight 1 kB JS raw delta gate -> diff FAIL & smoke SKIPPED!
+      const spySmokeOnDiffFail = vi.fn();
+      const grownCut = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distHeadGrown,
+          outFile: grownArchivePath,
+          diffBase: baseArchivePath,
+          maxJsRawDeltaKb: 1,
+          smoke: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distHeadGrown, {
+                extraSimCoreBytes: 4000,
+              });
+              return makeStubPreflightReport(outDir ?? distHeadGrown, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            runSmoke: spySmokeOnDiffFail,
+          },
+        },
+        REPO_ROOT,
+      );
+
+      expect(grownCut.ok).toBe(false);
+      expect(grownCut.diff?.ok).toBe(false);
+      expect(grownCut.diff?.totalsDiff.jsRawBytes.deltaBytes).toBeGreaterThan(3500);
+      expect(spySmokeOnDiffFail).not.toHaveBeenCalled();
+      expect(grownCut.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:passed',
+        'pack:passed',
+        'verify-archive:passed',
+        'diff:failed',
+        'smoke:skipped',
+      ]);
+      expect(grownCut.failureReasons[0]).toContain('[diff]');
+      expect(grownCut.failureReasons[0]).toMatch(/exceeds --max-js-raw-delta-kb ceiling/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('halts cleanly on verify-archive mismatch and reports smoke failure accurately', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-stage-fails-');
+    const distDir = path.join(tmpRoot, 'dist');
+    const outArchive = path.join(tmpRoot, 'release', 'cut.tar.gz');
+
+    try {
+      // Verify-archive failure halts before smoke
+      const spySmoke = vi.fn();
+      const badVerifyReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          outFile: outArchive,
+          smoke: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            verifyArchive: (opts) => ({
+              ok: false,
+              mode: 'verify',
+              archivePath: opts.archivePath,
+              sha256FilePath: opts.sha256FilePath ?? `${opts.archivePath}.sha256`,
+              archiveBytes: 123,
+              archiveSha256: '0'.repeat(64),
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              fileCount: 0,
+              aggregateSha256: null,
+              budgetsOk: false,
+              durationMs: 1,
+              errors: ['Archive SHA-256 mismatch: simulated tampering'],
+            }),
+            runSmoke: spySmoke,
+          },
+        },
+        REPO_ROOT,
+      );
+
+      expect(badVerifyReport.ok).toBe(false);
+      expect(spySmoke).not.toHaveBeenCalled();
+      expect(badVerifyReport.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:passed',
+        'pack:passed',
+        'verify-archive:failed',
+        'diff:skipped',
+        'smoke:skipped',
+      ]);
+
+      // Smoke failure sets report.ok=false while preserving verified archive receipt
+      const badSmokeReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          outFile: outArchive,
+          smoke: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            runSmoke: async (smokeOpts) => makeStubSmokeReport(smokeOpts, false),
+          },
+        },
+        REPO_ROOT,
+      );
+
+      expect(badSmokeReport.ok).toBe(false);
+      expect(badSmokeReport.archivePath).toBe(outArchive);
+      expect(badSmokeReport.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:passed',
+        'pack:passed',
+        'verify-archive:passed',
+        'diff:skipped',
+        'smoke:failed',
+      ]);
+      expect(badSmokeReport.failureReasons[0]).toContain('[smoke]');
+
+      // Mid-flight AbortSignal during smoke rethrows cleanly instead of returning a non-aborted report
+      const midAbort = new AbortController();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            outFile: outArchive,
+            smoke: true,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir ?? distDir);
+                return makeStubPreflightReport(outDir ?? distDir, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                  manifestSha256: built.manifestSha256,
+                });
+              },
+              runSmoke: async (smokeOpts) => {
+                midAbort.abort();
+                return makeStubSmokeReport(smokeOpts, true);
+              },
+            },
+          },
+          REPO_ROOT,
+          midAbort.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Node v26 strip-only CLI, recursion guard, lazy smoke import & repo hygiene audits', () => {
+  it('supports --help (exit 0) and emits structured --json error payloads with empty non-warning stderr on invalid flags', () => {
+    const helpProc = spawnSync(
+      process.execPath,
+      ['--import', TS_LOADER_SPEC, CUT_CLI_PATH, '--help'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(helpProc.error).toBeUndefined();
+    expect(helpProc.status).toBe(0);
+    expect(stripNodeExperimentalWarnings(helpProc.stderr)).toBe('');
+    expect(helpProc.stdout.trim()).toBe(formatCutUsage());
+
+    const invalidFlagProc = spawnSync(
+      process.execPath,
+      ['--import', TS_LOADER_SPEC, CUT_CLI_PATH, '--unknown-cut-flag', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(invalidFlagProc.error).toBeUndefined();
+    expect(invalidFlagProc.status).toBe(1);
+    expect(stripNodeExperimentalWarnings(invalidFlagProc.stderr)).toBe('');
+    const invalidPayload = JSON.parse(invalidFlagProc.stdout) as {
+      ok: boolean;
+      error: string;
+      errors: string[];
+    };
+    expect(invalidPayload.ok).toBe(false);
+    expect(invalidPayload.error).toMatch(/Unknown CLI flag/i);
+    expect(invalidPayload.errors).toEqual([invalidPayload.error]);
+
+    const depErrProc = spawnSync(
+      process.execPath,
+      ['--import', TS_LOADER_SPEC, CUT_CLI_PATH, '--max-js-raw-delta-kb', '10', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(depErrProc.error).toBeUndefined();
+    expect(depErrProc.status).toBe(1);
+    expect(stripNodeExperimentalWarnings(depErrProc.stderr)).toBe('');
+    const depPayload = JSON.parse(depErrProc.stdout) as {
+      ok: boolean;
+      error: string;
+      errors: string[];
+    };
+    expect(depPayload.ok).toBe(false);
+    expect(depPayload.error).toMatch(/--max-js-raw-delta-kb requires --diff-base/i);
+    expect(depPayload.errors).toEqual([depPayload.error]);
+  });
+
+  it('blocks recursive execution immediately when NIGHTCODEX_PREFLIGHT_INNER=1 (CLI + programmatic)', () => {
+    const start = Date.now();
+    const cliProc = spawnSync(
+      process.execPath,
+      ['--import', TS_LOADER_SPEC, CUT_CLI_PATH, '--fast', '--json'],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, NIGHTCODEX_PREFLIGHT_INNER: '1' },
+      },
+    );
+    expect(cliProc.error).toBeUndefined();
+    expect(cliProc.status).toBe(1);
+    expect(Date.now() - start).toBeLessThan(8000);
+    expect(stripNodeExperimentalWarnings(cliProc.stderr)).toBe('');
+    const payload = JSON.parse(cliProc.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(payload.ok).toBe(false);
+    expect(payload.error).toMatch(/recursive|NIGHTCODEX_PREFLIGHT_INNER/i);
+    expect(payload.errors).toEqual([payload.error]);
+
+    const progProc = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        TS_LOADER_SPEC,
+        '--input-type=module',
+        '-e',
+        `import { runReleaseCut } from './tools/release/cut.ts'; try { await runReleaseCut({ mode: 'fast' }); console.log('ALLOWED'); } catch (e) { console.log('BLOCKED:' + (e instanceof Error ? e.message : String(e))); }`,
+      ],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, NIGHTCODEX_PREFLIGHT_INNER: '1' },
+      },
+    );
+    expect(progProc.error).toBeUndefined();
+    expect(progProc.status).toBe(0);
+    expect(progProc.stdout).toMatch(/BLOCKED:.*NIGHTCODEX_PREFLIGHT_INNER/i);
+  });
+
+  it('does NOT eagerly import preview-smoke or playtest modules when loading tools/release/cut.ts', async () => {
+    const source = fs.readFileSync(CUT_CLI_PATH, 'utf8');
+    // Parse with OXC AST so multi-line or commented static imports cannot bypass this check.
+    const { parseSync } = await import('rolldown/experimental');
+    const parsed = parseSync(CUT_CLI_PATH, source, { lang: 'ts', sourceType: 'module' });
+    expect(parsed.errors).toEqual([]);
+    let sawTypeOnlyPreviewSmokeImport = false;
+    for (const stmt of parsed.program.body) {
+      if (stmt.type !== 'ImportDeclaration') {
+        continue;
+      }
+      const spec = stmt.source.value;
+      if (!/(?:preview-smoke|playtest)/i.test(spec)) {
+        continue;
+      }
+      const isTypeOnlyDecl =
+        stmt.importKind === 'type' ||
+        (stmt.specifiers.length > 0 &&
+          stmt.specifiers.every((s) => s.type === 'ImportSpecifier' && s.importKind === 'type'));
+      expect(isTypeOnlyDecl, `Eager runtime import of "${spec}" is forbidden in tools/release/cut.ts`).toBe(
+        true,
+      );
+      if (spec === './preview-smoke') {
+        sawTypeOnlyPreviewSmokeImport = true;
+      }
+    }
+    expect(sawTypeOnlyPreviewSmokeImport).toBe(true);
+    expect(source).toContain("import('./preview-smoke')");
+  });
+
+  it('passes OXC AST strip-only/type-safety, sim import purity, and originality redline audits across the repo', () => {
+    const codeQuality = auditReleaseToolsCodeQuality(REPO_ROOT);
+    expect(codeQuality.ok, codeQuality.violations.join('\n')).toBe(true);
+    expect(codeQuality.scannedFiles).toBeGreaterThanOrEqual(6);
+    expect(codeQuality.violations).toEqual([]);
+
+    const simPurity = auditSimImportPurity(REPO_ROOT);
+    expect(simPurity.ok, simPurity.violations.join('\n')).toBe(true);
+    expect(simPurity.violations).toEqual([]);
+
+    const originality = auditOriginalityRedline(REPO_ROOT);
+    expect(originality.ok, originality.violations.join('\n')).toBe(true);
+    expect(originality.violations).toEqual([]);
+  });
+});
+
+describe('Commit 11 Pre-Audit R1 regressions (Findings 1-6 + archive-backed smoke wiring)', () => {
+  it('Finding 1 & Finding 2: rejects --out-dir inside --diff-base, symlinked/dir --out & .sha256 targets, symlinked/dangling --diff-base, and Windows reserved --out basenames BEFORE preflight', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-preaudit-f12-');
+    const tmpDist = path.join(tmpRoot, 'dist');
+    const tmpRel = path.join(tmpRoot, 'release');
+    const baseDir = path.join(tmpRoot, 'baseline-dist');
+    const spyPreflight = vi.fn();
+
+    try {
+      fs.mkdirSync(tmpDist, { recursive: true });
+      fs.mkdirSync(tmpRel, { recursive: true });
+      writeSyntheticValidDist(baseDir);
+
+      // Finding 1: --out-dir inside --diff-base must be rejected BEFORE preflight destroys baseline-dist
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: path.join(baseDir, 'assets'),
+            releaseDir: tmpRel,
+            diffBase: baseDir,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/overlaps build --out-dir/i);
+
+      // Finding 2: existing directory at --out or .sha256 sidecar must be rejected BEFORE preflight
+      const dirAsOut = path.join(tmpRel, 'dir-out.tar.gz');
+      fs.mkdirSync(dirAsOut, { recursive: true });
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: tmpDist, outFile: dirAsOut, runners: { runPreflight: spyPreflight } },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/directory|regular file/i);
+      fs.rmSync(dirAsOut, { recursive: true, force: true });
+
+      const dirAsSha = path.join(tmpRel, 'ok-name.tar.gz.sha256');
+      fs.mkdirSync(dirAsSha, { recursive: true });
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            outFile: path.join(tmpRel, 'ok-name.tar.gz'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/directory|regular file/i);
+      fs.rmSync(dirAsSha, { recursive: true, force: true });
+
+      // Finding 2: directory at predicted default archive / .sha256 in --release-dir
+      const predictedShaDir = path.join(tmpRel, 'nightcodex-0.1.0.tar.gz.sha256');
+      fs.mkdirSync(predictedShaDir, { recursive: true });
+      await expect(
+        runReleaseCut(
+          { mode: 'fast', outDir: tmpDist, releaseDir: tmpRel, runners: { runPreflight: spyPreflight } },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/directory|regular file/i);
+      fs.rmSync(predictedShaDir, { recursive: true, force: true });
+
+      // Finding 2: symlink/junction guards (dangling symlink, symlinked diffBase, symlinked --out / .sha256)
+      const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+      const linkedBaseDir = path.join(tmpRoot, 'baseline-link');
+      fs.symlinkSync(baseDir, linkedBaseDir, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: linkedBaseDir,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+
+      const danglingLink = path.join(tmpRoot, 'dangling-link');
+      fs.symlinkSync(path.join(tmpRoot, 'missing-target'), danglingLink, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: danglingLink,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/Unresolvable symbolic link|symbolic link/i);
+
+      // Junctioned --out pointing into distDir must be caught before preflight
+      const junctionOut = path.join(tmpRel, 'evil-out.tar.gz');
+      fs.symlinkSync(tmpDist, junctionOut, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            outFile: junctionOut,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/symbolic link|inside --out-dir/i);
+      fs.rmSync(junctionOut, { recursive: true, force: true });
+
+      // Junctioned .sha256 sidecar pointing at diffBase must be caught before preflight
+      const junctionSha = path.join(tmpRel, 'sidecar-clash.tar.gz.sha256');
+      fs.symlinkSync(baseDir, junctionSha, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            outFile: path.join(tmpRel, 'sidecar-clash.tar.gz'),
+            diffBase: baseDir,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/symbolic link|collides/i);
+      fs.rmSync(junctionSha, { recursive: true, force: true });
+
+      // Windows reserved --out basenames (CON, NUL, COM0, COM¹, LPT0, CONIN$)
+      for (const badName of [
+        'CON.tar.gz',
+        'NUL.tar.gz',
+        'COM0.tar.gz',
+        'COM\u00b9.tar.gz',
+        'LPT0.tar.gz',
+        'CONIN$.tar.gz',
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: tmpDist,
+              outFile: path.join(tmpRel, badName),
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+          badName,
+        ).rejects.toThrow(/Invalid output archive filename/i);
+      }
+
+      // Programmatic invalid numeric thresholds (NaN, Infinity, -1) fail before preflight
+      for (const badOpts of [
+        { diffBase: baseDir, maxJsRawDeltaKb: Number.NaN },
+        { diffBase: baseDir, maxJsRawDeltaKb: Number.POSITIVE_INFINITY },
+        { diffBase: baseDir, maxJsRawDeltaKb: -1 },
+        { diffBase: baseDir, maxJsGzipDeltaKb: Number.NaN },
+        { diffBase: baseDir, maxJsGzipDeltaKb: -0.5 },
+        { smoke: true, smokePort: 80 },
+        { smoke: true, smokeSeed: -1 },
+        { smoke: true, smokeFloors: 6 },
+        { testWorkers: 3 },
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: tmpDist,
+              releaseDir: tmpRel,
+              ...badOpts,
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+        ).rejects.toThrow(/Invalid/i);
+      }
+
+      // Finding 1 (R1 P2 #1): Bidirectional --out-dir vs --out / .sha256 / predictedDefaultArchive / .sha256 overlap BEFORE preflight
+      for (const badOverlap of [
+        {
+          label: 'outDir inside --out',
+          outDir: path.join(tmpRel, 'rc1.tar.gz', 'dist'),
+          outFile: path.join(tmpRel, 'rc1.tar.gz'),
+        },
+        {
+          label: 'outDir inside --out.sha256',
+          outDir: path.join(tmpRel, 'rc1.tar.gz.sha256', 'dist'),
+          outFile: path.join(tmpRel, 'rc1.tar.gz'),
+        },
+        {
+          label: 'outDir equals predictedDefaultArchive',
+          outDir: path.join(tmpRel, 'nightcodex-0.1.0.tar.gz'),
+          releaseDir: tmpRel,
+        },
+        {
+          label: 'outDir inside predictedDefaultArchive.sha256',
+          outDir: path.join(tmpRel, 'nightcodex-0.1.0.tar.gz.sha256', 'dist'),
+          releaseDir: tmpRel,
+        },
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              ...badOverlap,
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+          badOverlap.label,
+        ).rejects.toThrow(/overlapping --out-dir|inside --out-dir/i);
+      }
+
+      expect(spyPreflight).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Finding 3 & Finding 5: fails fast on preflight-vs-pack aggregateSha256 mismatch and suppresses unverified/empty archive fields when pack fails', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-preaudit-f35-');
+    const distDir = path.join(tmpRoot, 'dist');
+    const outArchive = path.join(tmpRoot, 'release', 'cut.tar.gz');
+
+    try {
+      // R1 P2 #2: preflightReport.ok=true with missing or falsified buildSummary / aggregateSha256 must fail closed at Stage 1
+      const badPreflightCases: ReadonlyArray<{
+        readonly name: string;
+        readonly buildSummary: ReleasePreflightReport['buildSummary'];
+        readonly pattern: RegExp;
+      }> = [
+        {
+          name: 'buildSummary=null',
+          buildSummary: null,
+          pattern: /without reporting required buildSummary provenance/i,
+        },
+        {
+          name: 'buildSummary.ok=false',
+          buildSummary: {
+            ok: false,
+            reproducible: true,
+            budgetsOk: true,
+            aggregateSha256: 'a'.repeat(64),
+            manifestSha256: 'b'.repeat(64),
+          },
+          pattern: /buildSummary reported ok=false/i,
+        },
+        {
+          name: 'buildSummary.reproducible=false',
+          buildSummary: {
+            ok: true,
+            reproducible: false,
+            budgetsOk: true,
+            aggregateSha256: 'a'.repeat(64),
+            manifestSha256: 'b'.repeat(64),
+          },
+          pattern: /buildSummary reported reproducible=false/i,
+        },
+        {
+          name: 'buildSummary.budgetsOk=false',
+          buildSummary: {
+            ok: true,
+            reproducible: true,
+            budgetsOk: false,
+            aggregateSha256: 'a'.repeat(64),
+            manifestSha256: 'b'.repeat(64),
+          },
+          pattern: /buildSummary reported budgetsOk=false/i,
+        },
+        {
+          name: 'buildSummary.aggregateSha256=null',
+          buildSummary: {
+            ok: true,
+            reproducible: true,
+            budgetsOk: true,
+            aggregateSha256: null,
+            manifestSha256: 'b'.repeat(64),
+          },
+          pattern: /omitted required aggregateSha256/i,
+        },
+        {
+          name: 'buildSummary.aggregateSha256=""',
+          buildSummary: {
+            ok: true,
+            reproducible: true,
+            budgetsOk: true,
+            aggregateSha256: '',
+            manifestSha256: 'b'.repeat(64),
+          },
+          pattern: /omitted required aggregateSha256/i,
+        },
+      ];
+      for (const tc of badPreflightCases) {
+        const spyPackOnBadPreflight = vi.fn();
+        const res = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            outFile: outArchive,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                writeSyntheticValidDist(outDir ?? distDir);
+                return {
+                  ...makeStubPreflightReport(outDir ?? distDir, { ok: true }),
+                  buildSummary: tc.buildSummary,
+                };
+              },
+              packArchive: spyPackOnBadPreflight,
+            },
+          },
+          REPO_ROOT,
+        );
+        expect(res.ok, tc.name).toBe(false);
+        expect(spyPackOnBadPreflight, tc.name).not.toHaveBeenCalled();
+        expect(res.steps.map((s) => `${s.id}:${s.status}`), tc.name).toEqual([
+          'preflight:failed',
+          'pack:skipped',
+          'verify-archive:skipped',
+          'diff:skipped',
+          'smoke:skipped',
+        ]);
+        expect(res.failureReasons[0], tc.name).toMatch(tc.pattern);
+      }
+
+      // Finding 3: preflight built aggregateSha256 'aaaa...', but distDir was replaced before pack ran
+      const spyVerify = vi.fn();
+      const mismatchReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          outFile: outArchive,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: 'a'.repeat(64),
+              });
+            },
+            verifyArchive: spyVerify,
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(mismatchReport.ok).toBe(false);
+      expect(spyVerify).not.toHaveBeenCalled();
+      expect(mismatchReport.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:passed',
+        'pack:failed',
+        'verify-archive:skipped',
+        'diff:skipped',
+        'smoke:skipped',
+      ]);
+      expect(mismatchReport.failureReasons[0]).toMatch(/aggregateSha256 mismatch/i);
+      expect(mismatchReport.archivePath).toBeNull();
+      expect(mismatchReport.archiveSha256).toBeNull();
+      expect(mismatchReport.aggregateSha256).toBe('a'.repeat(64));
+
+      // Finding 5: packArchive returns ok=false with empty strings -> report fields are null and human report never prints "Package    : @"
+      const packFailReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          outFile: outArchive,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            packArchive: () => ({
+              ok: false,
+              mode: 'pack',
+              distDir,
+              archivePath: '',
+              sha256FilePath: '',
+              archiveSha256: '',
+              archiveBytes: 0,
+              fileCount: 0,
+              aggregateSha256: '',
+              packageName: '',
+              packageVersion: '',
+              durationMs: 1,
+              errors: ['pack failed intentionally'],
+            }),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(packFailReport.ok).toBe(false);
+      expect(packFailReport.archivePath).toBeNull();
+      expect(packFailReport.sha256FilePath).toBeNull();
+      expect(packFailReport.archiveSha256).toBeNull();
+      expect(packFailReport.packageName).toBeNull();
+      expect(packFailReport.packageVersion).toBeNull();
+      const human = formatCutHumanReport(packFailReport);
+      expect(human).not.toContain('Package    : @');
+      expect(human).not.toMatch(/^Archive\s+:\s*$/m);
+      expect(human).not.toMatch(/^ArchiveSHA\s+:\s*$/m);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Finding 4: resolves programmatic relative outDir, releaseDir, outFile, and diffBase against repoRoot rather than process.cwd()', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-reporoot-');
+    try {
+      const baseDist = path.join(tmpRepo, 'baseline-dist');
+      writeSyntheticValidDist(baseDist);
+
+      const report = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          outFile: '.vite/release/rc-rel.tar.gz',
+          diffBase: 'baseline-dist',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const target = outDir ?? path.join(tmpRepo, 'custom-dist');
+              const built = writeSyntheticValidDist(target);
+              return makeStubPreflightReport(target, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(report.ok, report.failureReasons.join('\n')).toBe(true);
+      expect(report.outDir).toBe(path.join(tmpRepo, 'custom-dist'));
+      expect(report.outFile).toBe(path.join(tmpRepo, '.vite', 'release', 'rc-rel.tar.gz'));
+      expect(report.archivePath).toBe(path.join(tmpRepo, '.vite', 'release', 'rc-rel.tar.gz'));
+      expect(fs.existsSync(path.join(tmpRepo, '.vite', 'release', 'rc-rel.tar.gz'))).toBe(true);
+      expect(report.diff?.ok).toBe(true);
+      expect(report.diff?.base.inputPath).toBe(baseDist);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('Finding 6: exercises verifyReport.ok=true consistency mismatches, diff/smoke provenance mismatches, Stage 2 manifest self-clobber, and stage runner exceptions', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-preaudit-f6-');
+    const distDir = path.join(tmpRoot, 'dist');
+    const outArchive = path.join(tmpRoot, 'release', 'cut.tar.gz');
+    const baseDist = path.join(tmpRoot, 'base-dist');
+
+    try {
+      writeSyntheticValidDist(baseDist);
+
+      // 1. verifyReport.ok === true with each consistency mismatch independently
+      const verifyMutations: ReadonlyArray<{
+        readonly name: string;
+        readonly mutate: (orig: ReturnType<typeof import('../tools/release/pack').verifyReleaseArchive>) => ReturnType<typeof import('../tools/release/pack').verifyReleaseArchive>;
+        readonly pattern: RegExp;
+      }> = [
+        { name: 'archiveSha256', mutate: (r) => ({ ...r, archiveSha256: 'f'.repeat(64) }), pattern: /SHA-256 mismatch/i },
+        { name: 'archiveBytes', mutate: (r) => ({ ...r, archiveBytes: r.archiveBytes + 1 }), pattern: /byte length mismatch/i },
+        { name: 'fileCount', mutate: (r) => ({ ...r, fileCount: r.fileCount + 1 }), pattern: /file count mismatch/i },
+        { name: 'aggregateSha256', mutate: (r) => ({ ...r, aggregateSha256: 'e'.repeat(64) }), pattern: /aggregateSha256 mismatch/i },
+        { name: 'budgetsOk', mutate: (r) => ({ ...r, budgetsOk: false }), pattern: /budgetsOk=false/i },
+      ];
+      const { verifyReleaseArchive } = await import('../tools/release/pack');
+      for (const tc of verifyMutations) {
+        const res = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            outFile: outArchive,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir ?? distDir);
+                return makeStubPreflightReport(outDir ?? distDir, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+              verifyArchive: (opts) => tc.mutate(verifyReleaseArchive(opts)),
+            },
+          },
+          REPO_ROOT,
+        );
+        expect(res.ok, tc.name).toBe(false);
+        expect(res.steps.find((s) => s.id === 'verify-archive')?.status, tc.name).toBe('failed');
+        expect(res.failureReasons[0], tc.name).toMatch(tc.pattern);
+      }
+
+      // 2. diffReport.ok === true with mismatched head.aggregateSha256 halts at diff
+      const { runReleaseDiff } = await import('../tools/release/diff');
+      const diffMismatch = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: distDir,
+          outFile: outArchive,
+          diffBase: baseDist,
+          smoke: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runDiff: (opts, root) => {
+              const real = runReleaseDiff(opts, root);
+              return { ...real, head: { ...real.head, aggregateSha256: 'd'.repeat(64) } };
+            },
+            runSmoke: vi.fn(),
+          },
+        },
+        REPO_ROOT,
+      );
+      expect(diffMismatch.ok).toBe(false);
+      expect(diffMismatch.steps.map((s) => `${s.id}:${s.status}`)).toEqual([
+        'preflight:passed',
+        'pack:passed',
+        'verify-archive:passed',
+        'diff:failed',
+        'smoke:skipped',
+      ]);
+      expect(diffMismatch.failureReasons[0]).toMatch(/Diff head aggregateSha256 mismatch/i);
+
+      // 3. R1 P2 #4: Independent Stage 5 smoke provenance tests (missing archive, archiveSha256-only mismatch, aggregateSha256-only mismatch)
+      let latestBuiltAggSha = '';
+      const smokeProvenanceCases: ReadonlyArray<{
+        readonly name: string;
+        readonly makeReport: (smokeOpts: PreviewSmokeRunOptions) => PreviewSmokeReport;
+        readonly pattern: RegExp;
+      }> = [
+        {
+          name: 'archive=undefined',
+          makeReport: (smokeOpts) => {
+            const base = makeStubSmokeReport(smokeOpts, true);
+            const { archive: _omitted, ...withoutArchive } = base;
+            return withoutArchive;
+          },
+          pattern: /without reporting verified archive provenance/i,
+        },
+        {
+          name: 'archive=null',
+          makeReport: (smokeOpts) => ({
+            ...makeStubSmokeReport(smokeOpts, true),
+            archive: null,
+          }),
+          pattern: /without reporting verified archive provenance/i,
+        },
+        {
+          name: 'archiveSha256-only mismatch',
+          makeReport: (smokeOpts) =>
+            makeStubSmokeReport(smokeOpts, true, {
+              archiveSha256: 'c'.repeat(64),
+              aggregateSha256: latestBuiltAggSha,
+            }),
+          pattern: /Smoke archive SHA-256 mismatch/i,
+        },
+        {
+          name: 'aggregateSha256-only mismatch',
+          makeReport: (smokeOpts) =>
+            makeStubSmokeReport(smokeOpts, true, {
+              archiveSha256: sha256Hex(fs.readFileSync(smokeOpts.archivePath!)),
+              aggregateSha256: 'b'.repeat(64),
+            }),
+          pattern: /Smoke archive aggregateSha256 mismatch/i,
+        },
+      ];
+      for (const tc of smokeProvenanceCases) {
+        const res = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            outFile: outArchive,
+            smoke: true,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir ?? distDir);
+                latestBuiltAggSha = built.manifest.aggregateSha256;
+                return makeStubPreflightReport(outDir ?? distDir, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+              runSmoke: async (smokeOpts) => tc.makeReport(smokeOpts),
+            },
+          },
+          REPO_ROOT,
+        );
+        expect(res.ok, tc.name).toBe(false);
+        expect(res.steps.find((s) => s.id === 'smoke')?.status, tc.name).toBe('failed');
+        expect(res.failureReasons[0], tc.name).toMatch(tc.pattern);
+      }
+
+      // 4. Stage 2 manifest self-clobber when repoRoot has no package.json matching dist/build-manifest.json
+      const noPkgRepo = path.join(tmpRoot, 'no-pkg-repo');
+      const noPkgRel = path.join(noPkgRepo, 'rel');
+      fs.mkdirSync(noPkgRel, { recursive: true });
+      const clobberArchive = path.join(noPkgRel, 'custompkg-9.9.9.tar.gz');
+      fs.writeFileSync(clobberArchive, 'existing-baseline', 'utf8');
+      const stage2Clobber = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'dist',
+          releaseDir: 'rel',
+          diffBase: clobberArchive,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!, {
+                packageName: 'custompkg',
+                packageVersion: '9.9.9',
+              });
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+          },
+        },
+        noPkgRepo,
+      );
+      expect(stage2Clobber.ok).toBe(false);
+      expect(stage2Clobber.steps.find((s) => s.id === 'pack')?.status).toBe('failed');
+      expect(stage2Clobber.failureReasons[0]).toMatch(/Refusing to overwrite --diff-base/i);
+      expect(fs.readFileSync(clobberArchive, 'utf8')).toBe('existing-baseline');
+
+      // 5. Stage runner exceptions (stages 1..5 throwing) produce clean FAIL reports with downstream stages skipped
+      const throwCases: ReadonlyArray<{ readonly stage: string; readonly runners: ReleaseCutRunners }> = [
+        {
+          stage: 'preflight',
+          runners: {
+            runPreflight: async () => {
+              throw new Error('preflight boom');
+            },
+          },
+        },
+        {
+          stage: 'pack',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            packArchive: () => {
+              throw new Error('pack boom');
+            },
+          },
+        },
+        {
+          stage: 'verify-archive',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            verifyArchive: () => {
+              throw new Error('verify-archive boom');
+            },
+          },
+        },
+        {
+          stage: 'diff',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runDiff: () => {
+              throw new Error('diff boom');
+            },
+          },
+        },
+        {
+          stage: 'smoke',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir ?? distDir);
+              return makeStubPreflightReport(outDir ?? distDir, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runSmoke: async () => {
+              throw new Error('smoke boom');
+            },
+          },
+        },
+      ];
+      for (const tc of throwCases) {
+        const res = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            outFile: outArchive,
+            diffBase: baseDist,
+            smoke: true,
+            runners: tc.runners,
+          },
+          REPO_ROOT,
+        );
+        expect(res.ok, tc.stage).toBe(false);
+        expect(res.steps.find((s) => s.id === tc.stage)?.status, tc.stage).toBe('failed');
+        expect(res.failureReasons[0], tc.stage).toContain(`${tc.stage} boom`);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

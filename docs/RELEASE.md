@@ -18,7 +18,34 @@
 
 ---
 
-## 2. 标准发版 5 步流水线（SOP）
+## 2. 一键端到端发版与分步流水线（SOP）
+
+### 推荐入口：一键发版切片（`npm run release:cut`）
+
+`npm run release:cut`（入口 `tools/release/cut.ts`）将预检、确定性打包、独立验包、可选跨版本体积对账与可选真机冒烟收敛为**单一 fail-fast 命令**，并在单次执行后输出统一的发布回执（`ReleaseCutReport`，支持 `--json`）：
+
+```bash
+# 1. 标准一键正式发版（全量预检 -> 确定性 .tar.gz + .sha256 打包 -> 独立验包）
+npm run release:cut
+
+# 2. 快速预检 + 跨版本体积/预算对账门禁 + 机器可读 JSON 回执
+#    注意：--diff-base 不可与当前输出目录 (--out-dir) 或目标归档路径重合（防自覆盖）
+npm run release:cut -- --fast --out .vite/release/nightcodex-0.1.0-rc1.tar.gz --diff-base .vite/release/nightcodex-0.1.0.tar.gz --fail-on-budget --max-js-raw-delta-kb 20 --max-js-gzip-delta-kb 8 --json
+
+# 3. 含真机 Chrome 三路冒烟的完整发版切片（仅在传入 --smoke 时按需懒加载 preview-smoke 模块）
+npm run release:cut -- --smoke --smoke-port 16796
+```
+
+`release:cut` 严格按以下 5 阶段 fail-fast 顺序推进，任一前置阶段失败立即中止（绝不打包未通过预检的产物）：
+1. `preflight`：调用 `runReleasePreflight`（支持 `--fast` / `--full`、`--test-workers <1|2>`、`--out-dir <dir>`）；
+2. `pack`：对已通过预检的 `--out-dir` 调用 `packReleaseArchive` 产出 `.tar.gz` 与 `.sha256`（支持 `--release-dir <dir>` 或互斥参数 `--out <file.tar.gz>`）；
+3. `verify-archive`：独立调用 `verifyReleaseArchive` 复核落盘归档校验和、USTAR/Gzip 确定性头、清单与预算，并核对 SHA-256 与 `pack` 输出一致；
+4. `diff`（可选，传入 `--diff-base <path>` 时触发）：对比基线与**实际打包出的新 `.tar.gz` 归档**，支持 `--fail-on-budget`、`--max-js-raw-delta-kb <kB>`、`--max-js-gzip-delta-kb <kB>`（三项均要求配合 `--diff-base`，且预检与打包阶段始终默认强制体积预算）；
+5. `smoke`（可选，传入 `--smoke` 时懒加载触发）：直接对已验包的 `.tar.gz` 离线归档本体（`--archive` 模式）执行真机预览冒烟并核对归档哈希溯源，支持 `--smoke-port`、`--smoke-seed`、`--smoke-floors`、`--smoke-subpath`、`--skip-dev-parity`（未传 `--smoke` 时传入冒烟子参数将直接报错防静默跳过）。
+
+---
+
+### 分步手工执行明细（5 步 SOP）
 
 ### 第 1 步：全链路发布预检闸门（`verify:release`）
 
