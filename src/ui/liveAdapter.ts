@@ -84,6 +84,7 @@ import type {
   RelicView,
   RoomMarker,
   SanctuaryPromptView,
+  ScreenPhase,
   SettlementView,
   ShrineOfferOptionView,
   ShrineOfferView,
@@ -148,8 +149,35 @@ const DIR_LABELS: Readonly<Record<Direction, string>> = {
   right: '东',
 };
 
+const MAX_PARTY_MEMBERS_SCAN = 12;
+const MAX_RELICS_SCAN = 128;
+const MAX_NEWLY_PACTED_SPECIES_SCAN = 128;
+const MAX_DUNGEON_NODES_SCAN = 1024;
+const MAX_LAST_EVENTS_TAIL_SCAN = 256;
+const MAX_SWITCHABLE_PARTY_SLOTS = 3;
+const MAX_HABITAT_FLOOR = 99;
+const MAX_DISPLAY_COUNT = 999_999;
+const MAX_CONTENT_PACK_ITEMS = 4096;
+const MAX_BATTLE_ENEMIES_SCAN = 32;
+const MAX_BATTLE_INTENTS_SCAN = 64;
+const MAX_TRIGGERED_ONCE_KEYS_SCAN = 256;
+const MAX_MEMBER_AFFIXES_SCAN = 32;
+
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/g;
+const UNSAFE_DISPLAY_KEYS_LOWER: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'undefined',
+  'nan',
+  'null',
+]);
+
 function bpToDisplayPct(bp: number): number {
-  if (!Number.isFinite(bp)) {
+  if (typeof bp !== 'number' || !Number.isFinite(bp)) {
     return 0;
   }
   return Math.round(bp / 100);
@@ -163,22 +191,163 @@ function isRecord<T>(value: T): value is T & NarrowRecord<T> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function readOwnProp(obj: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key)
+    ? (obj as Record<string, unknown>)[key]
+    : undefined;
+}
+
+function readOwnArrayItem<T>(arr: readonly T[], index: number): T | undefined {
+  return index >= 0 && index < arr.length && Object.prototype.hasOwnProperty.call(arr, index)
+    ? arr[index]
+    : undefined;
+}
+
+function copyBoundedOwnArray<T>(raw: unknown, maxLen: number): T[] {
+  if (!Array.isArray(raw) || raw.length === 0 || maxLen <= 0) {
+    return [];
+  }
+  const limit = Math.min(raw.length, maxLen);
+  const out: T[] = [];
+  for (let i = 0; i < limit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      continue;
+    }
+    out.push(raw[i] as T);
+  }
+  return out;
+}
+
+function copyBoundedOwnTail<T>(raw: unknown, maxTail: number): T[] {
+  if (!Array.isArray(raw) || raw.length === 0 || maxTail <= 0) {
+    return [];
+  }
+  const len = raw.length;
+  const start = len > maxTail ? len - maxTail : 0;
+  const out: T[] = [];
+  for (let i = start; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      continue;
+    }
+    out.push(raw[i] as T);
+  }
+  return out;
+}
+
+function readBoundedPartyMembers(state: RunState): readonly (CreatureInstance | undefined)[] {
+  if (!isRecord(state) || !isRecord(state.party) || !Array.isArray(state.party.members)) {
+    return [];
+  }
+  const raw = state.party.members;
+  const limit = Math.min(raw.length, MAX_PARTY_MEMBERS_SCAN);
+  const out: (CreatureInstance | undefined)[] = new Array<CreatureInstance | undefined>(limit);
+  for (let i = 0; i < limit; i += 1) {
+    out[i] = Object.prototype.hasOwnProperty.call(raw, i) ? raw[i] : undefined;
+  }
+  return out;
+}
+
+function readBoundedRelics(rawRelics: unknown): readonly RelicInstance[] {
+  return copyBoundedOwnArray<RelicInstance>(rawRelics, MAX_RELICS_SCAN);
+}
+
+function isLivingHp(hp: unknown): boolean {
+  return typeof hp === 'number' && Number.isFinite(hp) && hp > 0;
+}
+
+function sanitizeBossPhase(raw: unknown): 1 | 2 | 3 {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 1;
+  }
+  const n = Math.floor(raw);
+  return n >= 3 ? 3 : n === 2 ? 2 : 1;
+}
+
+function sanitizeBossMaxPhases(raw: unknown): 2 | 3 {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 2;
+  }
+  return Math.floor(raw) >= 3 ? 3 : 2;
+}
+
+function isBossPhaseLockedForUid(bossState: unknown, enemyUid: unknown): boolean {
+  if (!isRecord(bossState) || typeof enemyUid !== 'string' || bossState.bossUid !== enemyUid) {
+    return false;
+  }
+  const phase = bossState.phase;
+  const maxPhases = bossState.maxPhases;
+  return (
+    typeof phase === 'number' &&
+    typeof maxPhases === 'number' &&
+    Number.isFinite(phase) &&
+    Number.isFinite(maxPhases) &&
+    Math.floor(phase) < Math.floor(maxPhases)
+  );
+}
+
+function clampBondConditionValue(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const floored = Math.floor(value);
+  return floored < min ? min : floored > max ? max : floored;
+}
+
+function formatSeedLabel(rawSeed: unknown): string {
+  if (typeof rawSeed === 'number') {
+    if (Number.isFinite(rawSeed) && Math.abs(rawSeed) <= Number.MAX_SAFE_INTEGER) {
+      const normalized = Math.trunc(rawSeed);
+      return `种子 · ${normalized === 0 ? 0 : normalized}`;
+    }
+    return '种子 · 未知';
+  }
+  if (typeof rawSeed === 'string') {
+    const cleaned = rawSeed.replace(CONTROL_CHARS_RE, '').trim();
+    if (cleaned.length > 0 && !UNSAFE_DISPLAY_KEYS_LOWER.has(cleaned.toLowerCase())) {
+      const bounded = cleaned.slice(0, 32).trim();
+      if (bounded.length > 0 && !UNSAFE_DISPLAY_KEYS_LOWER.has(bounded.toLowerCase())) {
+        return `种子 · ${bounded}`;
+      }
+    }
+    return '种子 · 未知';
+  }
+  return '种子 · 未知';
+}
+
+function normalizeRunPhase(rawPhase: unknown): ScreenPhase {
+  if (
+    rawPhase === 'explore' ||
+    rawPhase === 'battle' ||
+    rawPhase === 'gameover' ||
+    rawPhase === 'victory' ||
+    rawPhase === 'base_camp'
+  ) {
+    return rawPhase;
+  }
+  return 'explore';
+}
+
 function safeNonNegInt(value: number, fallback = 0): number {
-  if (!Number.isFinite(value)) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.max(0, Math.floor(value));
 }
 
 function bpToTenths(bp: number): number {
-  if (!Number.isFinite(bp) || bp <= 0) {
+  if (typeof bp !== 'number' || !Number.isFinite(bp) || bp <= 0) {
     return 0;
   }
   return Math.round(Math.min(1000, bp) / 10);
 }
 
 function formatTenthsPct(tenths: number): string {
-  if (!Number.isFinite(tenths) || tenths <= 0) {
+  if (typeof tenths !== 'number' || !Number.isFinite(tenths) || tenths <= 0) {
     return '0%';
   }
   const clean = Math.max(0, Math.round(tenths));
@@ -198,13 +367,22 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     { minFloor: number; maxFloor: number; floorSet: Set<number>; hasBossEncounter: boolean }
   >();
 
-  const recordHabitat = (speciesId: string, floorMin: number, floorMax: number, isBoss: boolean): void => {
-    const id = speciesId.trim();
-    if (id.length === 0 || !Number.isFinite(floorMin) || !Number.isFinite(floorMax)) {
+  const recordHabitat = (speciesId: unknown, floorMin: unknown, floorMax: unknown, isBoss: boolean): void => {
+    if (
+      typeof speciesId !== 'string' ||
+      typeof floorMin !== 'number' ||
+      typeof floorMax !== 'number' ||
+      !Number.isFinite(floorMin) ||
+      !Number.isFinite(floorMax)
+    ) {
       return;
     }
-    const minF = Math.max(1, Math.floor(floorMin));
-    const maxF = Math.max(minF, Math.floor(floorMax));
+    const id = speciesId.trim();
+    if (id.length === 0) {
+      return;
+    }
+    const minF = Math.min(MAX_HABITAT_FLOOR, Math.max(1, Math.floor(floorMin)));
+    const maxF = Math.min(MAX_HABITAT_FLOOR, Math.max(minF, Math.floor(floorMax)));
     let existing = mutableHabitat.get(id);
     if (existing === undefined) {
       existing = {
@@ -224,28 +402,57 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
   };
 
-  if (content) {
-    for (const sp of content.species) {
-      speciesById.set(sp.id, sp);
+  if (isRecord(content)) {
+    const speciesList = copyBoundedOwnArray<SpeciesDef>(content.species, MAX_CONTENT_PACK_ITEMS);
+    for (let i = 0; i < speciesList.length; i += 1) {
+      const sp = speciesList[i];
+      if (isRecord(sp) && typeof sp.id === 'string') {
+        speciesById.set(sp.id, sp);
+      }
     }
-    for (const sk of content.skills) {
-      skillsById.set(sk.id, sk);
+    const skillList = copyBoundedOwnArray<SkillDef>(content.skills, MAX_CONTENT_PACK_ITEMS);
+    for (let i = 0; i < skillList.length; i += 1) {
+      const sk = skillList[i];
+      if (isRecord(sk) && typeof sk.id === 'string') {
+        skillsById.set(sk.id, sk);
+      }
     }
-    for (const afx of content.affixes) {
-      affixesById.set(afx.id, afx);
+    const affixList = copyBoundedOwnArray<AffixDef>(content.affixes, MAX_CONTENT_PACK_ITEMS);
+    for (let i = 0; i < affixList.length; i += 1) {
+      const afx = affixList[i];
+      if (isRecord(afx) && typeof afx.id === 'string') {
+        affixesById.set(afx.id, afx);
+      }
     }
-    for (const rel of content.relics) {
-      relicsById.set(rel.id, rel);
+    const relicList = copyBoundedOwnArray<RelicDef>(content.relics, MAX_CONTENT_PACK_ITEMS);
+    for (let i = 0; i < relicList.length; i += 1) {
+      const rel = relicList[i];
+      if (isRecord(rel) && typeof rel.id === 'string') {
+        relicsById.set(rel.id, rel);
+      }
     }
-    for (const enc of content.encounters) {
+    const encounterList = copyBoundedOwnArray<ContentPack['encounters'][number]>(
+      content.encounters,
+      MAX_CONTENT_PACK_ITEMS,
+    );
+    for (let i = 0; i < encounterList.length; i += 1) {
+      const enc = encounterList[i];
+      if (!isRecord(enc)) continue;
       const isBoss = enc.tier === 'boss';
       recordHabitat(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
-      if (enc.partnerSpeciesId) {
+      if (enc.partnerSpeciesId !== undefined) {
         recordHabitat(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
       }
-      if (enc.enemySlots) {
-        for (const slot of enc.enemySlots) {
-          recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+      if (Array.isArray(enc.enemySlots)) {
+        const slots = copyBoundedOwnArray<{ readonly speciesId?: unknown; readonly row?: unknown }>(
+          enc.enemySlots,
+          MAX_BATTLE_ENEMIES_SCAN,
+        );
+        for (let j = 0; j < slots.length; j += 1) {
+          const slot = slots[j];
+          if (isRecord(slot)) {
+            recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+          }
         }
       }
     }
@@ -337,19 +544,27 @@ export function resolveSpeciesDisplayName(
   speciesId: string,
   content?: ContentPack,
 ): string {
-  if (typeof speciesId !== 'string' || speciesId.trim().length === 0) {
+  if (typeof speciesId !== 'string') {
     return '未知异兽';
   }
-  if (content && Array.isArray(content.species)) {
-    const found = content.species.find((s) => isRecord(s) && s.id === speciesId);
-    if (found && typeof found.name === 'string' && found.name.trim().length > 0) {
-      return found.name;
+  const cleanId = speciesId.replace(CONTROL_CHARS_RE, '').trim();
+  if (cleanId.length === 0 || UNSAFE_DISPLAY_KEYS_LOWER.has(cleanId.toLowerCase())) {
+    return '未知异兽';
+  }
+  if (isRecord(content) && Array.isArray(content.species)) {
+    const speciesList = copyBoundedOwnArray<SpeciesDef>(content.species, MAX_CONTENT_PACK_ITEMS);
+    const found = speciesList.find((s) => isRecord(s) && (s.id === speciesId || s.id === cleanId));
+    if (found && typeof found.name === 'string') {
+      const cleanName = found.name.replace(CONTROL_CHARS_RE, '').trim();
+      if (cleanName.length > 0 && !UNSAFE_DISPLAY_KEYS_LOWER.has(cleanName.toLowerCase())) {
+        return cleanName;
+      }
     }
   }
-  const fromDataset = SPECIES_BY_ID.get(speciesId);
+  const fromDataset = SPECIES_BY_ID.get(speciesId) ?? SPECIES_BY_ID.get(cleanId);
   if (fromDataset) return fromDataset.name;
 
-  const lower = speciesId.toLowerCase();
+  const lower = cleanId.toLowerCase();
   if (lower === 'starter_echo') return '檐鸣兽';
   if (lower === 'starter_seal') return '碑印兽';
   if (lower === 'starter_corrode') return '苔蚀兽';
@@ -359,7 +574,7 @@ export function resolveSpeciesDisplayName(
   if (lower.includes('seal')) return '刻印异兽';
   if (lower.includes('echo')) return '幽鸣异兽';
   if (lower.includes('ember')) return '残薪异兽';
-  return speciesId;
+  return cleanId;
 }
 
 const VISUAL_CLAN_CACHE = new WeakMap<
@@ -480,31 +695,46 @@ export function resolveVisualClanForSpecies(
 }
 
 function resolveNameWithIndex(speciesId: string, index: ContentIndex): string {
-  if (typeof speciesId !== 'string' || speciesId.trim().length === 0) {
+  if (typeof speciesId !== 'string') {
     return '未知异兽';
   }
-  const fromPack = index.speciesById.get(speciesId);
-  if (fromPack && typeof fromPack.name === 'string' && fromPack.name.trim().length > 0) {
-    return fromPack.name;
+  const cleanId = speciesId.replace(CONTROL_CHARS_RE, '').trim();
+  if (cleanId.length === 0 || UNSAFE_DISPLAY_KEYS_LOWER.has(cleanId.toLowerCase())) {
+    return '未知异兽';
   }
-  return resolveSpeciesDisplayName(speciesId);
+  const fromPack = index.speciesById.get(speciesId) ?? index.speciesById.get(cleanId);
+  if (fromPack && typeof fromPack.name === 'string') {
+    const cleanName = fromPack.name.replace(CONTROL_CHARS_RE, '').trim();
+    if (cleanName.length > 0 && !UNSAFE_DISPLAY_KEYS_LOWER.has(cleanName.toLowerCase())) {
+      return cleanName;
+    }
+  }
+  return resolveSpeciesDisplayName(cleanId);
 }
 
 export function formatBondConditionLabel(condition: PactConditionDef | null | undefined): string | null {
-  if (!condition || condition.kind === 'none') {
+  if (!isRecord(condition) || condition.kind === 'none') {
     return null;
   }
   switch (condition.kind) {
     case 'shield_broken':
       return '需先击破其护盾';
-    case 'min_weakness':
-      return `目标需叠满 ${condition.value ?? 1} 层虚弱`;
+    case 'min_weakness': {
+      const req = clampBondConditionValue(condition.value, 1, 99, 1);
+      return `目标需叠满 ${req} 层虚弱`;
+    }
     case 'clear_adds':
       return '需先清除场上随从';
-    case 'advantage_hits':
-      return `需以五行克制命中 ${condition.value ?? 1} 次`;
-    case 'hp_below_pct':
-      return `需将目标生命压至 ${condition.value ?? 50}% 以下`;
+    case 'advantage_hits': {
+      const req = clampBondConditionValue(condition.value, 1, 99, 1);
+      return `需以五行克制命中 ${req} 次`;
+    }
+    case 'hp_below_pct': {
+      const req = clampBondConditionValue(condition.value, 1, 99, 50);
+      return `需将目标生命压至 ${req}% 以下`;
+    }
+    default:
+      return null;
   }
 }
 
@@ -551,7 +781,7 @@ export function computeEnemyBondProgress(
     return null;
   }
   const condition = conditionOverride !== undefined ? conditionOverride : species?.bondCondition;
-  if (!condition || condition.kind === 'none') {
+  if (!isRecord(condition) || condition.kind === 'none') {
     return null;
   }
   switch (condition.kind) {
@@ -565,10 +795,7 @@ export function computeEnemyBondProgress(
       };
     }
     case 'advantage_hits': {
-      const req =
-        condition.value !== undefined && Number.isFinite(condition.value)
-          ? Math.max(1, Math.floor(condition.value))
-          : 1;
+      const req = clampBondConditionValue(condition.value, 1, 99, 1);
       const cur = resolveEnemyAdvantageHitsForUid(enemy.uid, battle);
       const met = cur >= req;
       return {
@@ -577,10 +804,7 @@ export function computeEnemyBondProgress(
       };
     }
     case 'min_weakness': {
-      const req =
-        condition.value !== undefined && Number.isFinite(condition.value)
-          ? Math.max(1, Math.floor(condition.value))
-          : 1;
+      const req = clampBondConditionValue(condition.value, 1, 99, 1);
       const cur = Number.isFinite(enemy.weakness) ? Math.max(0, Math.floor(enemy.weakness)) : 0;
       const met = cur >= req;
       return {
@@ -589,10 +813,7 @@ export function computeEnemyBondProgress(
       };
     }
     case 'hp_below_pct': {
-      const req =
-        condition.value !== undefined && Number.isFinite(condition.value)
-          ? Math.max(1, Math.min(99, Math.floor(condition.value)))
-          : 50;
+      const req = clampBondConditionValue(condition.value, 1, 99, 50);
       const safeMaxHp = Number.isFinite(enemy.maxHp) ? Math.max(0, Math.floor(enemy.maxHp)) : 0;
       const safeHp = Number.isFinite(enemy.hp) ? Math.max(0, Math.floor(enemy.hp)) : 0;
       const pct =
@@ -604,9 +825,10 @@ export function computeEnemyBondProgress(
       };
     }
     case 'clear_adds': {
-      const livingCount = (Array.isArray(battle.enemies) ? battle.enemies : []).filter(
-        (e) => isRecord(e) && Number.isFinite(e.hp) && e.hp > 0,
-      ).length;
+      const livingCount = copyBoundedOwnArray<CreatureInstance>(
+        battle.enemies,
+        MAX_BATTLE_ENEMIES_SCAN,
+      ).filter((e) => isRecord(e) && isLivingHp(e.hp)).length;
       const addsRemaining = Math.max(0, livingCount - 1);
       const met = livingCount <= 1;
       return {
@@ -614,6 +836,8 @@ export function computeEnemyBondProgress(
         progress: met ? null : `余 ${addsRemaining} 随从`,
       };
     }
+    default:
+      return null;
   }
 }
 
@@ -742,11 +966,12 @@ function computeSelfHpCostDeltaBp(
   index: ContentIndex,
   relicSynergyMode?: boolean,
 ): number {
-  if (!Array.isArray(relics) || relics.length === 0) {
+  const boundedRelics = readBoundedRelics(relics);
+  if (boundedRelics.length === 0) {
     return 0;
   }
   let deltaBp = 0;
-  for (const relic of relics) {
+  for (const relic of boundedRelics) {
     if (!isRecord(relic) || !relic.active) continue;
     const def = index.relicsById.get(relic.id);
     if (!def) continue;
@@ -770,7 +995,7 @@ function computeSelfHpCostDeltaBp(
     }
   }
   if (relicSynergyMode === true) {
-    deltaBp += resolveActiveRelicSynergyBonuses(relics, index, true).selfHpCostDeltaBp;
+    deltaBp += resolveActiveRelicSynergyBonuses(boundedRelics, index, true).selfHpCostDeltaBp;
   }
   return Math.max(-7500, Math.min(10000, deltaBp));
 }
@@ -780,11 +1005,12 @@ function computeFleeHostilityDeltaView(
   index: ContentIndex,
 ): number {
   const baseDelta = 10;
-  if (!Array.isArray(relics) || relics.length === 0) {
+  const boundedRelics = readBoundedRelics(relics);
+  if (boundedRelics.length === 0) {
     return baseDelta;
   }
   let deltaBp = 0;
-  for (const relic of relics) {
+  for (const relic of boundedRelics) {
     if (!isRecord(relic) || !relic.active) continue;
     const def = index.relicsById.get(relic.id);
     if (!def) continue;
@@ -1424,14 +1650,15 @@ function resolvePreviewAttackerMods(
       ? undefined
       : Array.isArray(triggeredOnceKeys)
         ? triggeredOnceKeys.length > 0
-          ? new Set<string>(triggeredOnceKeys)
+          ? new Set<string>(copyBoundedOwnArray<string>(triggeredOnceKeys, MAX_TRIGGERED_ONCE_KEYS_SCAN))
           : undefined
         : triggeredOnceKeys instanceof Set
           ? triggeredOnceKeys
           : undefined;
 
-  if (Array.isArray(relics) && relics.length > 0) {
-    for (const relic of relics) {
+  const boundedRelics = readBoundedRelics(relics);
+  if (boundedRelics.length > 0) {
+    for (const relic of boundedRelics) {
       if (!isRecord(relic) || !relic.active) continue;
       const def = index.relicsById.get(relic.id);
       if (!def) continue;
@@ -2655,11 +2882,12 @@ function computePlayerDefenseBpView(
   index: ContentIndex,
   relicSynergyMode?: boolean,
 ): number {
-  if (!Array.isArray(relics) || relics.length === 0) {
+  const boundedRelics = readBoundedRelics(relics);
+  if (boundedRelics.length === 0) {
     return BP_UNIT_VIEW;
   }
   let defenseReduceBp = 0;
-  for (const relic of relics) {
+  for (const relic of boundedRelics) {
     if (!isRecord(relic) || !relic.active) {
       continue;
     }
@@ -2677,7 +2905,7 @@ function computePlayerDefenseBpView(
     }
   }
   if (relicSynergyMode === true) {
-    defenseReduceBp -= resolveActiveRelicSynergyBonuses(relics, index, true).defenseBp;
+    defenseReduceBp -= resolveActiveRelicSynergyBonuses(boundedRelics, index, true).defenseBp;
   }
   return clampIntView(
     BP_UNIT_VIEW - defenseReduceBp,
@@ -3254,13 +3482,12 @@ function simulateUnitSwitchIncoming(
   rawBattleEnemies: readonly (CreatureInstance | null | undefined)[],
   index: ContentIndex,
 ): SwitchIncomingSimResult {
-  const safePartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safePartyMembers = readBoundedPartyMembers(state);
   const safeActiveIndex =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
-  const activeMember = safePartyMembers[safeActiveIndex];
+  const activeMember = safeActiveIndex >= 0 ? safePartyMembers[safeActiveIndex] : undefined;
   const isForcedSwitch =
     !isRecord(activeMember) || !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
 
@@ -3460,7 +3687,7 @@ function simulateUnitSwitchIncoming(
     let bossShieldBrokenSinceCheck = false;
     let bossHitByCounterElementDuringTurn = false;
     let bossWeaknessAttemptedDuringTurn = false;
-    let simBossPhase: 1 | 2 | 3 = battle.bossState?.phase ?? 1;
+    let simBossPhase: 1 | 2 | 3 = sanitizeBossPhase(battle.bossState?.phase);
 
     for (const intent of battle.enemyIntents ?? []) {
       if (!intent) {
@@ -3548,7 +3775,7 @@ function simulateUnitSwitchIncoming(
     );
     const simMemberOnHitTriggered: boolean[] = partyMembers.map(() => false);
     const simConsumedOnce = new Set<string>(
-      Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys : [],
+      copyBoundedOwnArray<string>(battle.triggeredOnceKeys, MAX_TRIGGERED_ONCE_KEYS_SCAN),
     );
 
     const addStatusToMap = (map: Map<string, number>, statusId: string, stacks: number): void => {
@@ -3603,7 +3830,13 @@ function simulateUnitSwitchIncoming(
 
     const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
       const bs = battle.bossState;
-      if (!isRecord(bs) || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
+      if (
+        !isRecord(bs) ||
+        typeof bs.maxPhases !== 'number' ||
+        !Number.isFinite(bs.maxPhases) ||
+        simBossPhase >= Math.floor(bs.maxPhases) ||
+        simEnemy.unit.uid !== bs.bossUid
+      ) {
         return 0;
       }
       const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
@@ -6440,7 +6673,11 @@ function simulateUnitSwitchIncoming(
           }
         }
       }
-      if (simBossPhase < bs.maxPhases) {
+      if (
+        typeof bs.maxPhases === 'number' &&
+        Number.isFinite(bs.maxPhases) &&
+        simBossPhase < Math.floor(bs.maxPhases)
+      ) {
         const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
           ? bs.phaseThresholdsBp[simBossPhase - 1]
           : undefined;
@@ -7453,7 +7690,10 @@ function projectDungeon(state: RunState): DungeonView {
     return y * width + x;
   };
 
-  const rooms = rawDungeon !== null && Array.isArray(rawDungeon.rooms) ? rawDungeon.rooms : [];
+  const rooms = copyBoundedOwnArray<RunState['dungeon']['rooms'][number]>(
+    rawDungeon !== null ? rawDungeon.rooms : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   for (let i = 0; i < rooms.length; i += 1) {
     const room = rooms[i];
     if (!isRecord(room)) continue;
@@ -7482,8 +7722,10 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const shrines =
-    rawDungeon !== null && Array.isArray(rawDungeon.shrines) ? rawDungeon.shrines : [];
+  const shrines = copyBoundedOwnArray<RunState['dungeon']['shrines'][number]>(
+    rawDungeon !== null ? rawDungeon.shrines : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   for (let i = 0; i < shrines.length; i += 1) {
     const shrine = shrines[i];
     if (!isRecord(shrine) || shrine.claimed === true || !isRecord(shrine.pos)) continue;
@@ -7494,10 +7736,11 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const sanctuaries =
-    state.sanctuaryMode === true &&
-    rawDungeon !== null &&
-    Array.isArray(rawDungeon.sanctuaries)
-      ? rawDungeon.sanctuaries
+    state.sanctuaryMode === true && rawDungeon !== null
+      ? copyBoundedOwnArray<NonNullable<RunState['dungeon']['sanctuaries']>[number]>(
+          rawDungeon.sanctuaries,
+          MAX_DUNGEON_NODES_SCAN,
+        )
       : [];
   for (let i = 0; i < sanctuaries.length; i += 1) {
     const sanctuary = sanctuaries[i];
@@ -7509,10 +7752,11 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const vaults =
-    state.vaultMode === true &&
-    rawDungeon !== null &&
-    Array.isArray(rawDungeon.vaults)
-      ? rawDungeon.vaults
+    state.vaultMode === true && rawDungeon !== null
+      ? copyBoundedOwnArray<NonNullable<RunState['dungeon']['vaults']>[number]>(
+          rawDungeon.vaults,
+          MAX_DUNGEON_NODES_SCAN,
+        )
       : [];
   for (let i = 0; i < vaults.length; i += 1) {
     const vault = vaults[i];
@@ -7524,10 +7768,11 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const traps =
-    state.trapMode === true &&
-    rawDungeon !== null &&
-    Array.isArray(rawDungeon.traps)
-      ? rawDungeon.traps
+    state.trapMode === true && rawDungeon !== null
+      ? copyBoundedOwnArray<NonNullable<RunState['dungeon']['traps']>[number]>(
+          rawDungeon.traps,
+          MAX_DUNGEON_NODES_SCAN,
+        )
       : [];
   for (let i = 0; i < traps.length; i += 1) {
     const trap = traps[i];
@@ -7546,16 +7791,32 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const tiles = rawDungeon !== null && Array.isArray(rawDungeon.tiles) ? rawDungeon.tiles : [];
-  const visible =
+  const rawTiles = rawDungeon !== null && Array.isArray(rawDungeon.tiles) ? rawDungeon.tiles : [];
+  const rawVisible =
     rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
-  const explored =
+  const rawExplored =
     rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
+  const tilesLen = Math.min(rawTiles.length, totalCells);
+  const tiles: RunState['dungeon']['tiles'][number][] = new Array(tilesLen);
+  for (let i = 0; i < tilesLen; i += 1) {
+    tiles[i] = readOwnArrayItem(rawTiles, i) ?? 'wall';
+  }
+  const visibleLen = Math.min(rawVisible.length, totalCells);
+  const visible: boolean[] = new Array<boolean>(visibleLen);
+  for (let i = 0; i < visibleLen; i += 1) {
+    visible[i] = readOwnArrayItem(rawVisible, i) === true;
+  }
+  const exploredLen = Math.min(rawExplored.length, totalCells);
+  const explored: boolean[] = new Array<boolean>(exploredLen);
+  for (let i = 0; i < exploredLen; i += 1) {
+    explored[i] = readOwnArrayItem(rawExplored, i) === true;
+  }
   const altars =
-    state.altarMode === true &&
-    rawDungeon !== null &&
-    Array.isArray(rawDungeon.altars)
-      ? rawDungeon.altars
+    state.altarMode === true && rawDungeon !== null
+      ? copyBoundedOwnArray<NonNullable<RunState['dungeon']['altars']>[number]>(
+          rawDungeon.altars,
+          MAX_DUNGEON_NODES_SCAN,
+        )
       : [];
   let altarUnspent = 0;
   for (let i = 0; i < altars.length; i += 1) {
@@ -7568,10 +7829,11 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
   const eliteTrials =
-    state.eliteTrialMode === true &&
-    rawDungeon !== null &&
-    Array.isArray(rawDungeon.eliteTrials)
-      ? rawDungeon.eliteTrials
+    state.eliteTrialMode === true && rawDungeon !== null
+      ? copyBoundedOwnArray<NonNullable<RunState['dungeon']['eliteTrials']>[number]>(
+          rawDungeon.eliteTrials,
+          MAX_DUNGEON_NODES_SCAN,
+        )
       : [];
   let eliteTrialUnresolved = 0;
   for (let i = 0; i < eliteTrials.length; i += 1) {
@@ -7583,8 +7845,10 @@ function projectDungeon(state: RunState): DungeonView {
       eliteTrialUnresolved += 1;
     }
   }
-  const encounters =
-    rawDungeon !== null && Array.isArray(rawDungeon.encounters) ? rawDungeon.encounters : [];
+  const encounters = copyBoundedOwnArray<RunState['dungeon']['encounters'][number]>(
+    rawDungeon !== null ? rawDungeon.encounters : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
 
   let chasingCount = 0;
   for (let i = 0; i < encounters.length; i += 1) {
@@ -7612,10 +7876,11 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const secretRooms =
-    state.secretRoomMode === true &&
-    rawDungeon !== null &&
-    Array.isArray(rawDungeon.secretRooms)
-      ? rawDungeon.secretRooms
+    state.secretRoomMode === true && rawDungeon !== null
+      ? copyBoundedOwnArray<NonNullable<RunState['dungeon']['secretRooms']>[number]>(
+          rawDungeon.secretRooms,
+          MAX_DUNGEON_NODES_SCAN,
+        )
       : [];
   let secretRoomUnclaimed = 0;
   for (let i = 0; i < secretRooms.length; i += 1) {
@@ -7667,15 +7932,30 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const baseFloorTelemetry = computeFloorTelemetry(
-    validDims ? (rawDungeon as RunState['dungeon']) : null,
-    {
-      sanctuaryMode: state.sanctuaryMode === true,
-      vaultMode: state.vaultMode === true,
-      trapMode: state.trapMode === true,
-      altarMode: state.altarMode === true,
-    },
-  );
+  const telemetryDungeon: RunState['dungeon'] | null =
+    validDims && rawDungeon !== null
+      ? ({
+          ...rawDungeon,
+          width,
+          height,
+          tiles,
+          visible,
+          explored,
+          rooms,
+          shrines,
+          sanctuaries,
+          vaults,
+          traps,
+          altars,
+          encounters,
+        } as RunState['dungeon'])
+      : null;
+  const baseFloorTelemetry = computeFloorTelemetry(telemetryDungeon, {
+    sanctuaryMode: state.sanctuaryMode === true,
+    vaultMode: state.vaultMode === true,
+    trapMode: state.trapMode === true,
+    altarMode: state.altarMode === true,
+  });
   const floorTelemetry: FloorTelemetryView =
     altarUnspent > 0 || eliteTrialUnresolved > 0 || secretRoomUnclaimed > 0
       ? {
@@ -7736,13 +8016,14 @@ function projectDungeon(state: RunState): DungeonView {
 }
 
 function projectRelics(state: RunState, index: ContentIndex): readonly RelicView[] {
-  if (!Array.isArray(state.relics)) {
+  const safeRelics = readBoundedRelics(state.relics);
+  if (safeRelics.length === 0) {
     return [];
   }
   const synergyEnabled = state.relicSynergyMode === true;
   const out: RelicView[] = [];
-  for (let i = 0; i < state.relics.length; i += 1) {
-    const inst = state.relics[i];
+  for (let i = 0; i < safeRelics.length; i += 1) {
+    const inst = safeRelics[i];
     if (!isRecord(inst) || typeof inst.id !== 'string') continue;
     const def = index.relicsById.get(inst.id);
     const chargesNum =
@@ -7924,9 +8205,10 @@ export function evaluateRelicSynergiesReadOnly(
     burst: 0,
   };
 
+  const boundedRelics = readBoundedRelics(relics);
   const seenRelicIds = new Set<string>();
-  for (let i = 0; i < relics.length; i += 1) {
-    const relic = relics[i];
+  for (let i = 0; i < boundedRelics.length; i += 1) {
+    const relic = boundedRelics[i];
     if (
       !isRecord(relic) ||
       relic.active !== true ||
@@ -8349,7 +8631,7 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
   if (state.phase !== 'explore') {
     return null;
   }
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const safeRelics = readBoundedRelics(state.relics);
   const synergyContext =
     state.relicSynergyMode === true
       ? {
@@ -8404,10 +8686,10 @@ function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
   if (sanctuaryId.length === 0) {
     return null;
   }
-  const sanctuaries =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
-      ? state.dungeon.sanctuaries
-      : [];
+  const sanctuaries = copyBoundedOwnArray<NonNullable<RunState['dungeon']['sanctuaries']>[number]>(
+    isRecord(state.dungeon) ? state.dungeon.sanctuaries : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   const sanctuary = sanctuaries.find(
     (s) => isRecord(s) && s.id === sanctuaryId && !s.used,
   );
@@ -8416,8 +8698,7 @@ function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
   }
 
   const floorHostility = safeNonNegInt(state.floorHostility, 0);
-  const rawMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawMembers = readBoundedPartyMembers(state);
   let livingCount = 0;
   let faintedCount = 0;
   let partyCount = 0;
@@ -8511,8 +8792,12 @@ function countAlertableEncountersNearVault(
   let walkDistMap: Int32Array | null = null;
   let count = 0;
 
-  for (let i = 0; i < encounters.length; i += 1) {
-    const enc = encounters[i];
+  const boundedEncounters = copyBoundedOwnArray<RunState['dungeon']['encounters'][number]>(
+    encounters,
+    MAX_DUNGEON_NODES_SCAN,
+  );
+  for (let i = 0; i < boundedEncounters.length; i += 1) {
+    const enc = boundedEncounters[i];
     if (
       !isRecord(enc) ||
       enc.resolved === true ||
@@ -8584,8 +8869,10 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
   if (vaultId.length === 0) {
     return null;
   }
-  const vaults =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
+  const vaults = copyBoundedOwnArray<NonNullable<RunState['dungeon']['vaults']>[number]>(
+    isRecord(state.dungeon) ? state.dungeon.vaults : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   const vault = vaults.find((v) => isRecord(v) && v.id === vaultId && !v.opened);
   if (vault === undefined) {
     return null;
@@ -8600,12 +8887,11 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     : 0;
 
   const heldRelicIds = new Set<string>();
-  if (Array.isArray(state.relics)) {
-    for (let i = 0; i < state.relics.length; i += 1) {
-      const r = state.relics[i];
-      if (isRecord(r) && typeof r.id === 'string') {
-        heldRelicIds.add(r.id);
-      }
+  const boundedRelicsForVault = readBoundedRelics(state.relics);
+  for (let i = 0; i < boundedRelicsForVault.length; i += 1) {
+    const r = boundedRelicsForVault[i];
+    if (isRecord(r) && typeof r.id === 'string') {
+      heldRelicIds.add(r.id);
     }
   }
   let hasUnownedHighTierRelic = false;
@@ -8628,8 +8914,7 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     }
   }
 
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const members = readBoundedPartyMembers(state);
   let plunderFallbackTotalHeal = 0;
   for (const member of members) {
     if (!isRecord(member)) continue;
@@ -8688,7 +8973,10 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     return null;
   }
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
-  const altars = rawDungeon !== null && Array.isArray(rawDungeon.altars) ? rawDungeon.altars : [];
+  const altars = copyBoundedOwnArray<NonNullable<RunState['dungeon']['altars']>[number]>(
+    rawDungeon !== null ? rawDungeon.altars : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   const altar = altars.find((a) => isRecord(a) && a.id === altarId && a.used !== true);
   if (
     altar === undefined ||
@@ -8705,8 +8993,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
       ? Math.max(10, Math.min(40, Math.floor(altar.hpCostPct)))
       : 10;
 
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const members = readBoundedPartyMembers(state);
   const memberPreviews: AltarOfferMemberCostPreview[] = [];
   let totalHpSacrificed = 0;
   let anyClampedToOneHp = false;
@@ -8762,12 +9049,11 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         : '需至少 1 名存活成员方可承接命脉血契。';
   } else if (kind === 'charge_pact') {
     const heldRelicIds = new Set<string>();
-    if (Array.isArray(state.relics)) {
-      for (let i = 0; i < state.relics.length; i += 1) {
-        const r = state.relics[i];
-        if (isRecord(r) && typeof r.id === 'string') {
-          heldRelicIds.add(r.id);
-        }
+    const boundedRelicsForAltar = readBoundedRelics(state.relics);
+    for (let i = 0; i < boundedRelicsForAltar.length; i += 1) {
+      const r = boundedRelicsForAltar[i];
+      if (isRecord(r) && typeof r.id === 'string') {
+        heldRelicIds.add(r.id);
       }
     }
     let hasUnownedRelic = false;
@@ -8825,7 +9111,10 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
 
     let hiddenTrapCount = 0;
     if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
-      const traps: readonly unknown[] = rawDungeon.traps;
+      const traps: readonly unknown[] = copyBoundedOwnArray<unknown>(
+        rawDungeon.traps,
+        MAX_DUNGEON_NODES_SCAN,
+      );
       for (let i = 0; i < traps.length; i += 1) {
         const trap: unknown = traps[i];
         if (!isRecord(trap) || trap.triggered === true || trap.disarmed === true) {
@@ -8888,21 +9177,25 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     };
     if (rawDungeon !== null) {
       countUnexploredNode(rawDungeon.stairsPos);
-      if (Array.isArray(rawDungeon.shrines)) {
-        for (let i = 0; i < rawDungeon.shrines.length; i += 1) {
-          const s = rawDungeon.shrines[i];
-          if (isRecord(s) && s.claimed !== true) countUnexploredNode(s.pos);
-        }
+      const boundedShrines = copyBoundedOwnArray<unknown>(rawDungeon.shrines, MAX_DUNGEON_NODES_SCAN);
+      for (let i = 0; i < boundedShrines.length; i += 1) {
+        const s = boundedShrines[i];
+        if (isRecord(s) && s.claimed !== true) countUnexploredNode(s.pos);
       }
-      if (state.sanctuaryMode === true && Array.isArray(rawDungeon.sanctuaries)) {
-        for (let i = 0; i < rawDungeon.sanctuaries.length; i += 1) {
-          const s = rawDungeon.sanctuaries[i];
+      if (state.sanctuaryMode === true) {
+        const boundedSanctuaries = copyBoundedOwnArray<unknown>(
+          rawDungeon.sanctuaries,
+          MAX_DUNGEON_NODES_SCAN,
+        );
+        for (let i = 0; i < boundedSanctuaries.length; i += 1) {
+          const s = boundedSanctuaries[i];
           if (isRecord(s) && s.used !== true) countUnexploredNode(s.pos);
         }
       }
-      if (state.vaultMode === true && Array.isArray(rawDungeon.vaults)) {
-        for (let i = 0; i < rawDungeon.vaults.length; i += 1) {
-          const v = rawDungeon.vaults[i];
+      if (state.vaultMode === true) {
+        const boundedVaults = copyBoundedOwnArray<unknown>(rawDungeon.vaults, MAX_DUNGEON_NODES_SCAN);
+        for (let i = 0; i < boundedVaults.length; i += 1) {
+          const v = boundedVaults[i];
           if (isRecord(v) && v.opened !== true) countUnexploredNode(v.pos);
         }
       }
@@ -8910,15 +9203,23 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         const a = altars[i];
         if (isRecord(a) && a.used !== true) countUnexploredNode(a.pos);
       }
-      if (state.eliteTrialMode === true && Array.isArray(rawDungeon.eliteTrials)) {
-        for (let i = 0; i < rawDungeon.eliteTrials.length; i += 1) {
-          const e = rawDungeon.eliteTrials[i];
+      if (state.eliteTrialMode === true) {
+        const boundedTrials = copyBoundedOwnArray<unknown>(
+          rawDungeon.eliteTrials,
+          MAX_DUNGEON_NODES_SCAN,
+        );
+        for (let i = 0; i < boundedTrials.length; i += 1) {
+          const e = boundedTrials[i];
           if (isRecord(e) && e.resolved !== true) countUnexploredNode(e.pos);
         }
       }
-      if (state.secretRoomMode === true && Array.isArray(rawDungeon.secretRooms)) {
-        for (let i = 0; i < rawDungeon.secretRooms.length; i += 1) {
-          const sr = rawDungeon.secretRooms[i];
+      if (state.secretRoomMode === true) {
+        const boundedSecretRooms = copyBoundedOwnArray<unknown>(
+          rawDungeon.secretRooms,
+          MAX_DUNGEON_NODES_SCAN,
+        );
+        for (let i = 0; i < boundedSecretRooms.length; i += 1) {
+          const sr = boundedSecretRooms[i];
           if (isRecord(sr) && sr.claimed !== true) {
             const anchor = sr.revealed === true ? sr.pos : sr.crackedWallPos;
             countUnexploredNode(anchor);
@@ -9005,8 +9306,10 @@ function projectEliteTrialOffer(
     return null;
   }
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
-  const trials =
-    rawDungeon !== null && Array.isArray(rawDungeon.eliteTrials) ? rawDungeon.eliteTrials : [];
+  const trials = copyBoundedOwnArray<NonNullable<RunState['dungeon']['eliteTrials']>[number]>(
+    rawDungeon !== null ? rawDungeon.eliteTrials : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   const trial = trials.find(
     (t) => isRecord(t) && t.id === eliteTrialId && t.resolved !== true,
   );
@@ -9024,8 +9327,7 @@ function projectEliteTrialOffer(
   const rewardKind: EliteTrialRewardKind = trial.rewardKind;
   const kindMeta = ELITE_TRIAL_KIND_META[kind];
 
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const members = readBoundedPartyMembers(state);
   let livingCount = 0;
   let partyCount = 0;
   for (let i = 0; i < members.length; i += 1) {
@@ -9039,12 +9341,11 @@ function projectEliteTrialOffer(
 
   const floorHostility = safeNonNegInt(state.floorHostility, 0);
   const heldRelicIds = new Set<string>();
-  if (Array.isArray(state.relics)) {
-    for (let i = 0; i < state.relics.length; i += 1) {
-      const r = state.relics[i];
-      if (isRecord(r) && typeof r.id === 'string') {
-        heldRelicIds.add(r.id.trim());
-      }
+  const boundedRelicsForTrial = readBoundedRelics(state.relics);
+  for (let i = 0; i < boundedRelicsForTrial.length; i += 1) {
+    const r = boundedRelicsForTrial[i];
+    if (isRecord(r) && typeof r.id === 'string') {
+      heldRelicIds.add(r.id.trim());
     }
   }
   let hasUnownedRelic = false;
@@ -9217,7 +9518,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       clan: sanitizeClan(sp.clan, sp.id, index),
       element: sanitizeElement(sp.element, sp.id, index),
       discovered,
-      boundCount: isRecord(rec) ? safeNonNegInt(rec.pactedCount, 0) : 0,
+      boundCount: isRecord(rec) ? Math.min(MAX_DISPLAY_COUNT, safeNonNegInt(rec.pactedCount, 0)) : 0,
       rarity: sp.rarity,
       lore: sp.description,
       signatureAffixes: discoveredAffixes
@@ -9253,7 +9554,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
       clan: sanitizeClan(datasetEntry?.clan ?? visual.clan, speciesId, index),
       element: sanitizeElement(datasetEntry?.element ?? visual.element, speciesId, index),
       discovered: rec.seenCount > 0 || rec.pactedCount > 0,
-      boundCount: safeNonNegInt(rec.pactedCount, 0),
+      boundCount: Math.min(MAX_DISPLAY_COUNT, safeNonNegInt(rec.pactedCount, 0)),
       rarity: datasetEntry?.rarity ?? 'common',
       lore: datasetEntry?.lore ?? '夜谱已录兽影。',
       signatureAffixes: recAffixes
@@ -9266,8 +9567,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
   }
 
   // Ensure current party starters appear as bound entries in minimal M0 Codex even if codex.entries is empty.
-  const partyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const partyMembers = readBoundedPartyMembers(state);
   for (const member of partyMembers) {
     if (!isRecord(member) || typeof member.speciesId !== 'string') continue;
     if (addedIds.has(member.speciesId)) continue;
@@ -9308,21 +9608,33 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     return a.speciesId < b.speciesId ? -1 : a.speciesId > b.speciesId ? 1 : 0;
   });
 
-  const discoveredCount = entries.filter((e) => e.discovered).length;
-  const boundCount = Math.max(
-    safeNonNegInt(rawCodex !== null ? rawCodex.pactedSpeciesCount : 0, 0),
-    entries.filter((e) => e.boundCount > 0).length,
+  const discoveredCount = Math.min(
+    MAX_DISPLAY_COUNT,
+    entries.filter((e) => e.discovered).length,
   );
-  const totalSpecies = Math.max(
-    safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0),
-    entries.length,
+  const boundCount = Math.min(
+    MAX_DISPLAY_COUNT,
+    Math.max(
+      safeNonNegInt(rawCodex !== null ? rawCodex.pactedSpeciesCount : 0, 0),
+      entries.filter((e) => e.boundCount > 0).length,
+    ),
+  );
+  const totalSpecies = Math.min(
+    MAX_DISPLAY_COUNT,
+    Math.max(
+      safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0),
+      entries.length,
+    ),
   );
   const completionPct =
-    totalSpecies > 0 ? Math.round((boundCount / totalSpecies) * 100) : 0;
+    totalSpecies > 0
+      ? Math.max(0, Math.min(100, Math.round((boundCount / totalSpecies) * 100)))
+      : 0;
   const rawBonusBp = rawCodex !== null ? rawCodex.globalBonusBp : 0;
-  const safeBonusBp = Number.isFinite(rawBonusBp)
-    ? Math.max(0, Math.min(1000, rawBonusBp))
-    : 0;
+  const safeBonusBp =
+    typeof rawBonusBp === 'number' && Number.isFinite(rawBonusBp)
+      ? Math.max(0, Math.min(1000, rawBonusBp))
+      : 0;
   const bonusPct = bpToDisplayPct(safeBonusBp);
   const bonusTenths = bpToTenths(safeBonusBp);
   const bonusPctLabel = formatTenthsPct(bonusTenths);
@@ -9360,17 +9672,22 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
 export function projectSimBattleEvents(
   events: readonly SimEvent[],
   tick: number,
-  partyMembers: readonly CreatureInstance[],
+  partyMembers: readonly (CreatureInstance | undefined)[],
 ): readonly BattleEventView[] {
-  if (!Array.isArray(events)) {
+  const safeEvents = copyBoundedOwnTail<SimEvent>(events, MAX_LAST_EVENTS_TAIL_SCAN);
+  if (safeEvents.length === 0) {
     return [];
   }
-  const safeParty = Array.isArray(partyMembers) ? partyMembers : [];
+  const safeTick = safeNonNegInt(tick, 0);
+  const safeParty = copyBoundedOwnArray<CreatureInstance | undefined>(
+    partyMembers,
+    MAX_PARTY_MEMBERS_SCAN,
+  );
   const out: BattleEventView[] = [];
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
+  for (let i = 0; i < safeEvents.length; i++) {
+    const ev = safeEvents[i];
     if (!isRecord(ev)) continue;
-    const id = `sim_${tick}_${i}`;
+    const id = `sim_${safeTick}_${i}`;
     switch (ev.type) {
       case 'attack_resolved': {
         const totalImpact = ev.damage + ev.blockedByShield;
@@ -9592,8 +9909,7 @@ function isCodexOnlyPactResolved(
   if (partyUnchangedOnPact) {
     return true;
   }
-  const members =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const members = readBoundedPartyMembers(state);
   const maxSize =
     isRecord(state.party) &&
     typeof state.party.maxSize === 'number' &&
@@ -9699,15 +10015,16 @@ export function formatSecretRoomWhisperFromEvents(
   tick?: number,
   resolveRelicName: (relicId: string) => string = (id) => id,
 ): string | null {
-  if (!Array.isArray(events) || events.length === 0) {
+  const safeEvents = copyBoundedOwnTail<SimEvent>(events, MAX_LAST_EVENTS_TAIL_SCAN);
+  if (safeEvents.length === 0) {
     return null;
   }
-  const prefix =
-    typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
+  const safeTick = Math.min(MAX_DISPLAY_COUNT, safeNonNegInt(tick ?? 0, 0));
+  const prefix = safeTick > 0 ? `#${safeTick} ` : '';
   let claimedEv: Extract<SimEvent, { readonly type: 'secret_room_claimed' }> | null = null;
   let revealedEv: Extract<SimEvent, { readonly type: 'secret_room_revealed' }> | null = null;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i];
+  for (let i = safeEvents.length - 1; i >= 0; i -= 1) {
+    const ev = safeEvents[i];
     if (!isRecord(ev)) continue;
     if (ev.type === 'secret_room_claimed' && claimedEv === null) {
       claimedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_claimed' }>;
@@ -9725,10 +10042,14 @@ export function formatSecretRoomWhisperFromEvents(
 }
 
 function resolveFloorDescendedThemeCue(state: RunState): string | null {
-  if (!isRecord(state) || state.floorThemeMode !== true || !isRecord(state.floorTheme)) {
+  if (!isRecord(state) || readOwnProp(state, 'floorThemeMode') !== true) {
     return null;
   }
-  switch (state.floorTheme.ruleId) {
+  const rawFloorTheme = readOwnProp(state, 'floorTheme');
+  if (!isRecord(rawFloorTheme)) {
+    return null;
+  }
+  switch (readOwnProp(rawFloorTheme, 'ruleId')) {
     case 'stele_mist':
       return '碑廊薄雾：视野缩至 5 格，停步慎行';
     case 'patrol_lantern':
@@ -9747,8 +10068,10 @@ function formatFloorDescendedFeedLine(
   ev: Extract<SimEvent, { readonly type: 'floor_descended' }>,
   prefix: string,
 ): string {
-  const safeFloor = Math.min(99, Math.max(1, safeNonNegInt(ev.floor, 1)));
-  const isBossFloor = ev.isBossFloor === true;
+  const rawFloor = isRecord(ev) ? readOwnProp(ev, 'floor') : undefined;
+  const rawIsBossFloor = isRecord(ev) ? readOwnProp(ev, 'isBossFloor') : undefined;
+  const safeFloor = Math.min(99, Math.max(1, safeNonNegInt(rawFloor as number, 1)));
+  const isBossFloor = rawIsBossFloor === true;
   const safePrefix = typeof prefix === 'string' ? prefix : '';
   const base = `${safePrefix}沿石阶下探至第 ${safeFloor} 层${isBossFloor ? '（镇庭首领层）' : ''}`;
   const themeCue = safeFloor >= 2 ? resolveFloorDescendedThemeCue(state) : null;
@@ -9777,7 +10100,7 @@ function formatWhisperForEvent(
   prefix: string,
   partyUnchangedOnPact = false,
 ): string | null {
-  if (!ev || typeof ev.type !== 'string') {
+  if (!isRecord(ev) || !Object.prototype.hasOwnProperty.call(ev, 'type') || typeof ev.type !== 'string') {
     return null;
   }
   const { dungeon } = state;
@@ -9919,7 +10242,10 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const safeLastEvents = copyBoundedOwnTail<SimEvent>(
+        state.lastEvents,
+        MAX_LAST_EVENTS_TAIL_SCAN,
+      );
       const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const bossDefeatedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_defeated');
       const archId =
@@ -9952,7 +10278,10 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const safeLastEvents = copyBoundedOwnTail<SimEvent>(
+        state.lastEvents,
+        MAX_LAST_EVENTS_TAIL_SCAN,
+      );
       let phaseChangedEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
       for (let i = safeLastEvents.length - 1; i >= 0; i -= 1) {
         const candidate = safeLastEvents[i];
@@ -10004,7 +10333,10 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const safeLastEvents = copyBoundedOwnTail<SimEvent>(
+        state.lastEvents,
+        MAX_LAST_EVENTS_TAIL_SCAN,
+      );
       const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const shiftArchId =
         bossState?.archetypeId ??
@@ -10028,7 +10360,7 @@ function formatWhisperForEvent(
       if (ev.relicRewardGranted) {
         const latestRelic =
           Array.isArray(state.relics) && state.relics.length > 0
-            ? state.relics[state.relics.length - 1]
+            ? readOwnArrayItem(state.relics, state.relics.length - 1)
             : undefined;
         const resolvedRelicId =
           (typeof ev.relicId === 'string' && ev.relicId.length > 0 ? ev.relicId : undefined) ??
@@ -10047,15 +10379,16 @@ function formatWhisperForEvent(
       return `${prefix}第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
     }
     case 'shield_broken': {
-      const safeMembers =
-        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+      const safeMembers = readBoundedPartyMembers(state);
       const brokenAlly = safeMembers.find((m) => isRecord(m) && m.uid === ev.targetUid);
       if (brokenAlly !== undefined) {
         const allyName = resolveNameWithIndex(brokenAlly.speciesId, index);
         return `${prefix}我方「${allyName}」护盾碎裂！`;
       }
-      const safeEnemies =
-        isRecord(state.battle) && Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+      const safeEnemies = copyBoundedOwnArray<CreatureInstance>(
+        isRecord(state.battle) ? state.battle.enemies : undefined,
+        MAX_BATTLE_ENEMIES_SCAN,
+      );
       const brokenFoe = safeEnemies.find((e) => isRecord(e) && e.uid === ev.targetUid);
       if (brokenFoe !== undefined) {
         const foeName = resolveNameWithIndex(brokenFoe.speciesId, index);
@@ -10092,7 +10425,10 @@ function formatWhisperForEvent(
       return `${prefix}残薪燃血消耗 -${safeDamage} 气血`;
     }
     case 'attack_resolved': {
-      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const safeLastEvents = copyBoundedOwnTail<SimEvent>(
+        state.lastEvents,
+        MAX_LAST_EVENTS_TAIL_SCAN,
+      );
       const matchingUltEv =
         safeLastEvents.find(
           (e): e is Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> =>
@@ -10152,7 +10488,7 @@ function formatWhisperForEvent(
     case 'shrine_claimed': {
       const latestRelic =
         Array.isArray(state.relics) && state.relics.length > 0
-          ? state.relics[state.relics.length - 1]
+          ? readOwnArrayItem(state.relics, state.relics.length - 1)
           : undefined;
       const relicDef =
         isRecord(latestRelic) && typeof latestRelic.id === 'string'
@@ -10343,8 +10679,7 @@ function formatWhisperForEvent(
             : ev.kind === 'corrode_snare'
               ? '蚀雾机关'
               : '走廊机关';
-      const safeMembers =
-        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+      const safeMembers = readBoundedPartyMembers(state);
       const actor =
         typeof ev.actorUid === 'string' && ev.actorUid.length > 0
           ? safeMembers.find((m) => isRecord(m) && m.uid === ev.actorUid)
@@ -10363,8 +10698,7 @@ function formatWhisperForEvent(
     }
     case 'corrode_tide_surge': {
       if (state.floorThemeMode !== true) return null;
-      const safeMembers =
-        isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+      const safeMembers = readBoundedPartyMembers(state);
       const actor =
         typeof ev.actorUid === 'string' && ev.actorUid.length > 0
           ? safeMembers.find((m) => isRecord(m) && m.uid === ev.actorUid)
@@ -10402,10 +10736,16 @@ function formatWhisperForEvent(
     case 'run_started':
     case 'run_restarted': {
       const rawCodex = isRecord(state.codex) ? state.codex : null;
-      const bound = safeNonNegInt(rawCodex !== null ? rawCodex.pactedSpeciesCount : 0, 0);
-      const total = Math.max(
-        safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0),
-        index.speciesById.size,
+      const bound = Math.min(
+        MAX_DISPLAY_COUNT,
+        safeNonNegInt(rawCodex !== null ? rawCodex.pactedSpeciesCount : 0, 0),
+      );
+      const total = Math.min(
+        MAX_DISPLAY_COUNT,
+        Math.max(
+          safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0),
+          index.speciesById.size,
+        ),
       );
       const bonusTenths = bpToTenths(rawCodex !== null ? rawCodex.globalBonusBp : 0);
       if (bound > 0 && total > 0 && bonusTenths > 0) {
@@ -10535,8 +10875,7 @@ function formatLatestWhisper(
   if (
     state.phase === 'explore' &&
     isRecord(state.pendingShrineOffer) &&
-    Array.isArray(state.pendingShrineOffer.relicIds) &&
-    state.pendingShrineOffer.relicIds.length > 0
+    copyBoundedOwnArray<unknown>(state.pendingShrineOffer.relicIds, MAX_RELICS_SCAN).length > 0
   ) {
     return '祭坛启封 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
   }
@@ -10547,17 +10886,18 @@ function formatLatestWhisper(
     typeof state.pendingBattleReward.encounterId === 'string' &&
     state.pendingBattleReward.encounterId.trim().length > 0 &&
     (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss') &&
-    Array.isArray(state.pendingBattleReward.relicIds) &&
-    state.pendingBattleReward.relicIds.some((id) => typeof id === 'string' && id.trim().length > 0)
+    copyBoundedOwnArray<unknown>(state.pendingBattleReward.relicIds, MAX_RELICS_SCAN).some(
+      (id) => typeof id === 'string' && id.trim().length > 0,
+    )
   ) {
     return state.pendingBattleReward.source === 'boss'
       ? '镇守战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过'
       : '精锐战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
   }
-  const safeSanctuaries =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
-      ? state.dungeon.sanctuaries
-      : [];
+  const safeSanctuaries = copyBoundedOwnArray<NonNullable<RunState['dungeon']['sanctuaries']>[number]>(
+    isRecord(state.dungeon) ? state.dungeon.sanctuaries : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   if (
     state.phase === 'explore' &&
     state.sanctuaryMode === true &&
@@ -10569,8 +10909,10 @@ function formatLatestWhisper(
   ) {
     return '◎ 憩息火盆 · [1]燃灯 / [2]敛息 / [0]暂留';
   }
-  const safeVaults =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.vaults) ? state.dungeon.vaults : [];
+  const safeVaults = copyBoundedOwnArray<NonNullable<RunState['dungeon']['vaults']>[number]>(
+    isRecord(state.dungeon) ? state.dungeon.vaults : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   if (
     state.phase === 'explore' &&
     state.vaultMode === true &&
@@ -10580,8 +10922,10 @@ function formatLatestWhisper(
   ) {
     return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
   }
-  const safeAltars =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.altars) ? state.dungeon.altars : [];
+  const safeAltars = copyBoundedOwnArray<NonNullable<RunState['dungeon']['altars']>[number]>(
+    isRecord(state.dungeon) ? state.dungeon.altars : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   const trimmedPendingAltarId =
     typeof state.pendingAltarId === 'string' ? state.pendingAltarId.trim() : '';
   if (
@@ -10592,10 +10936,10 @@ function formatLatestWhisper(
   ) {
     return '血契古坛 · [1]献血立契 / [2]暂离保留';
   }
-  const safeEliteTrials =
-    isRecord(state.dungeon) && Array.isArray(state.dungeon.eliteTrials)
-      ? state.dungeon.eliteTrials
-      : [];
+  const safeEliteTrials = copyBoundedOwnArray<NonNullable<RunState['dungeon']['eliteTrials']>[number]>(
+    isRecord(state.dungeon) ? state.dungeon.eliteTrials : undefined,
+    MAX_DUNGEON_NODES_SCAN,
+  );
   const trimmedPendingEliteTrialId =
     typeof state.pendingEliteTrialId === 'string' ? state.pendingEliteTrialId.trim() : '';
   if (
@@ -10608,8 +10952,8 @@ function formatLatestWhisper(
   ) {
     return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
   }
-  const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
-  const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
+  const lastEvents = copyBoundedOwnTail<SimEvent>(state.lastEvents, MAX_LAST_EVENTS_TAIL_SCAN);
+  const tick = Math.min(MAX_DISPLAY_COUNT, safeNonNegInt(state.tick, 0));
   const prefix = tick > 0 ? `#${tick} ` : '';
   if (
     !lastEvents.some(
@@ -10696,12 +11040,14 @@ function formatLatestWhisper(
 function projectEnemyIntent(
   intent: EnemyIntent,
   index: ContentIndex,
-  partyMembers?: readonly CreatureInstance[],
+  partyMembers?: readonly (CreatureInstance | undefined)[],
   bossState?: BossBattleState,
 ): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
   const bossPhase =
-    isRecord(bossState) && intent.actorUid === bossState.bossUid ? bossState.phase : undefined;
+    isRecord(bossState) && intent.actorUid === bossState.bossUid
+      ? sanitizeBossPhase(bossState.phase)
+      : undefined;
   const skillName =
     def?.name ??
     resolveBossUltimateDisplayName(intent.skillId, bossPhase) ??
@@ -10838,7 +11184,7 @@ function computeRelicOnlyPactBonusBpSumView(
   relicSynergyMode?: boolean,
 ): number {
   let bonusBp = 0;
-  const safeRelics = Array.isArray(relics) ? relics : [];
+  const safeRelics = readBoundedRelics(relics);
   for (const relic of safeRelics) {
     if (!isRecord(relic) || !relic.active) {
       continue;
@@ -10907,20 +11253,20 @@ function computeRelicAndAffixPactBonusBpView(
   index: ContentIndex,
   battle?: BattleState | null,
 ): number {
-  const safeMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safeMembers = readBoundedPartyMembers(state);
   const activeIdx =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
-  const activeMember = safeMembers[activeIdx];
+  const activeMember = activeIdx >= 0 ? safeMembers[activeIdx] : undefined;
+  const safeRelics = readBoundedRelics(state.relics);
   const synergyPactBonusBp = resolveActiveRelicSynergyBonuses(
-    state.relics,
+    safeRelics,
     index,
     state.relicSynergyMode,
   ).pactBonusBp;
   const profileBonusBp = clampIntView(
-    computeRelicOnlyPactBonusBpSumView(state.relics, index) +
+    computeRelicOnlyPactBonusBpSumView(safeRelics, index) +
       synergyPactBonusBp +
       computeMemberAffixPactBonusBpSumView(activeMember, index),
     -MAX_PACT_BONUS_BP_VIEW,
@@ -10946,7 +11292,7 @@ function collectRelicAndAffixPactBonusDetailsView(
   battle?: BattleState | null,
 ): readonly string[] {
   const details: string[] = [];
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const safeRelics = readBoundedRelics(state.relics);
   for (let i = 0; i < safeRelics.length; i += 1) {
     const relic = safeRelics[i];
     if (!isRecord(relic) || !relic.active) {
@@ -10992,13 +11338,12 @@ function collectRelicAndAffixPactBonusDetailsView(
     }
   }
 
-  const safeMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safeMembers = readBoundedPartyMembers(state);
   const activeIdx =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
-  const activeMember = safeMembers[activeIdx];
+  const activeMember = activeIdx >= 0 ? safeMembers[activeIdx] : undefined;
   if (
     isRecord(activeMember) &&
     Number.isFinite(activeMember.hp) &&
@@ -11699,15 +12044,13 @@ function computePactSetupHint(
     return null;
   }
 
-  const safePartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safePartyMembers = readBoundedPartyMembers(state);
   const activeIndex =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
       : -1;
   const activeMember = activeIndex >= 0 ? safePartyMembers[activeIndex] : undefined;
-  const activeAllyLiving =
-    isRecord(activeMember) && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
+  const activeAllyLiving = isRecord(activeMember) && isLivingHp(activeMember.hp);
   const partyViewByUid = new Map<string, UnitView>(
     partyViews.map((unit) => [unit.instanceId, unit]),
   );
@@ -11721,7 +12064,7 @@ function computePactSetupHint(
       : 0;
   const curEffectiveHostility = Math.max(0, floorHostility + targetCurHostility);
 
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const safeRelics = readBoundedRelics(state.relics);
   const relicPactBonusBpSum = computeRelicOnlyPactBonusBpSumView(safeRelics, index);
   const synergyPactBonusBp = resolveActiveRelicSynergyBonuses(
     safeRelics,
@@ -11758,7 +12101,7 @@ function computePactSetupHint(
       : currentChanceBp;
 
   const baseTriggeredOnceKeys = new Set<string>(
-    Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys : [],
+    copyBoundedOwnArray<string>(battle.triggeredOnceKeys, MAX_TRIGGERED_ONCE_KEYS_SCAN),
   );
 
   // Precompute outgoing active ally's switch-out `pending_echo` discharge onto livingEnemies[0]
@@ -11797,11 +12140,14 @@ function computePactSetupHint(
 
   for (let memberIdx = 0; memberIdx < safePartyMembers.length; memberIdx += 1) {
     const member = safePartyMembers[memberIdx];
-    if (!isRecord(member) || !Number.isFinite(member.hp) || member.hp <= 0) {
+    if (!isRecord(member) || !isLivingHp(member.hp)) {
       continue;
     }
 
     const isBench = memberIdx !== activeIndex;
+    if (isBench && memberIdx >= MAX_SWITCHABLE_PARTY_SLOTS) {
+      continue;
+    }
     const turnAdvance = isBench && activeAllyLiving;
     if (turnAdvance && outgoingSwitchKillsTarget) {
       // Switch-out pending_echo discharge already kills the pact target.
@@ -12083,6 +12429,9 @@ function computePactSetupHint(
   if (!chosen.isBench) {
     return `提契：[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)`;
   }
+  if (chosen.memberIndex < 0 || chosen.memberIndex >= MAX_SWITCHABLE_PARTY_SLOTS) {
+    return null;
+  }
   return `提契：切[${chosen.memberIndex + 1}]${chosen.memberName}→[${chosen.keyHint}]${chosen.skillName} (+${chosen.deltaPct}%)${chosen.isCountered ? ' · 遭克慎入' : ''}`;
 }
 
@@ -12098,19 +12447,22 @@ function projectBattle(
   }
 
   const rawBattleEnemies = battle.enemies;
-  const rawEnemies = (Array.isArray(rawBattleEnemies) ? rawBattleEnemies : []).filter(
-    (enemy): enemy is CreatureInstance => isRecord(enemy),
+  const rawEnemies = copyBoundedOwnArray<CreatureInstance>(
+    rawBattleEnemies,
+    MAX_BATTLE_ENEMIES_SCAN,
+  ).filter((enemy): enemy is CreatureInstance => isRecord(enemy));
+  const livingFrontIdx = rawEnemies.findIndex(
+    (enemy) => isLivingHp(enemy.hp) && enemy.row === 'front',
   );
-  const livingFrontIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0 && enemy.row === 'front');
-  const firstLivingIdx = rawEnemies.findIndex((enemy) => enemy.hp > 0);
+  const firstLivingIdx = rawEnemies.findIndex((enemy) => isLivingHp(enemy.hp));
   const activeFoeIdx =
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
   const defaultRawPactTarget =
     (battle.pactTargetUid !== null
-      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
+      ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && isLivingHp(enemy.hp))
       : undefined) ??
-    rawEnemies.find((enemy) => enemy.hp > 0) ??
+    rawEnemies.find((enemy) => isLivingHp(enemy.hp)) ??
     rawEnemies[0] ??
     null;
 
@@ -12122,9 +12474,7 @@ function projectBattle(
       ? rawEnemies[selectedTargetIndex]
       : undefined;
   const selectedLivingEnemy =
-    selectedCandidate !== undefined &&
-    Number.isFinite(selectedCandidate.hp) &&
-    selectedCandidate.hp > 0
+    selectedCandidate !== undefined && isLivingHp(selectedCandidate.hp)
       ? selectedCandidate
       : null;
 
@@ -12148,10 +12498,7 @@ function projectBattle(
       speciesDef?.bondCondition ??
       (isBossUnit ? { kind: 'shield_broken' } : undefined);
     const bondProgress = computeEnemyBondProgress(enemy, speciesDef, battle, effectiveCondition);
-    const enemyPhaseLocked =
-      isRecord(battle.bossState) &&
-      battle.bossState.bossUid === enemy.uid &&
-      battle.bossState.phase < battle.bossState.maxPhases;
+    const enemyPhaseLocked = isBossPhaseLockedForUid(battle.bossState, enemy.uid);
     const effectiveBondBadge = enemyPhaseLocked
       ? { label: `待入终阶`, met: false }
       : bondProgress?.badge;
@@ -12196,21 +12543,23 @@ function projectBattle(
       ? Math.max(0, Math.floor(rawPactTarget.weakness))
       : 0;
     let sameClanCount = 0;
-    const safePartyMembers =
-      isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+    const safePartyMembers = readBoundedPartyMembers(state);
     for (const member of safePartyMembers) {
-      if (isRecord(member) && member.hp > 0 && member.clan === rawPactTarget.clan) {
+      if (isRecord(member) && isLivingHp(member.hp) && member.clan === rawPactTarget.clan) {
         sameClanCount += 1;
       }
     }
-    const hostility = Math.max(0, state.floorHostility + (rawPactTarget.hostility ?? 0));
+    const hostility =
+      safeNonNegInt(state.floorHostility, 0) + safeNonNegInt(rawPactTarget.hostility, 0);
     const weaknessBp = weakness * 800;
     const sameClanBp = sameClanCount * 800;
     const hostilityPenaltyBp = hostility * 50;
     const pactBonusBp = computeRelicAndAffixPactBonusBpView(state, index, battle);
-    const chanceBp = Math.max(
+    const chanceBp = clampIntView(
+      baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp,
       500,
-      Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
+      9500,
+      500,
     );
     const bondCondition: PactConditionDef | null =
       speciesDef?.bondCondition !== undefined
@@ -12222,10 +12571,7 @@ function projectBattle(
       bondCondition !== null
         ? computeEnemyBondProgress(rawPactTarget, speciesDef, battle, bondCondition)
         : null;
-    const pactTargetPhaseLocked =
-      isRecord(battle.bossState) &&
-      battle.bossState.bossUid === rawPactTarget.uid &&
-      battle.bossState.phase < battle.bossState.maxPhases;
+    const pactTargetPhaseLocked = isBossPhaseLockedForUid(battle.bossState, rawPactTarget.uid);
     const conditionMet =
       !pactTargetPhaseLocked &&
       (bondCondition === null || bondCondition.kind === 'none'
@@ -12272,7 +12618,9 @@ function projectBattle(
         ? -bpToDisplayPct(-rawBonusBp)
         : 0;
   const relicAffixBonusDetails = collectRelicAndAffixPactBonusDetailsView(state, index, battle);
-  const attemptsRemaining = Math.max(0, (battle.maxPactAttempts ?? 0) - (battle.pactAttempts ?? 0));
+  const safeMaxPactAttempts = safeNonNegInt(battle.maxPactAttempts, 0);
+  const safePactAttempts = safeNonNegInt(battle.pactAttempts, 0);
+  const attemptsRemaining = Math.max(0, safeMaxPactAttempts - safePactAttempts);
   const pactSetupHint =
     pactTarget && effectivePactFactors
       ? computePactSetupHint(
@@ -12288,17 +12636,25 @@ function projectBattle(
         )
       : null;
   const isPactTargetPhaseLocked =
-    isRecord(battle.bossState) &&
-    rawPactTarget !== null &&
-    battle.bossState.bossUid === rawPactTarget.uid &&
-    battle.bossState.phase < battle.bossState.maxPhases;
+    rawPactTarget !== null && isBossPhaseLockedForUid(battle.bossState, rawPactTarget.uid);
   const showPhaseLockLabel =
     isPactTargetPhaseLocked &&
     (effectivePactFactors?.bondCondition == null ||
       effectivePactFactors.bondCondition.kind === 'none' ||
       pactBondProgress?.badge.met === true);
+  const safeBossPhaseForLabel = isRecord(battle.bossState)
+    ? sanitizeBossPhase(battle.bossState.phase)
+    : 1;
+  const safeBossMaxPhasesForLabel = isRecord(battle.bossState)
+    ? sanitizeBossMaxPhases(battle.bossState.maxPhases)
+    : 1;
   const safeFloorHostilityForBinding = safeNonNegInt(state.floorHostility, 0);
   const safeTargetHostilityForBinding = safeNonNegInt(rawPactTarget?.hostility ?? 0, 0);
+  const safeEffectiveHostility = safeNonNegInt(
+    effectivePactFactors?.hostility as number,
+    safeFloorHostilityForBinding + safeTargetHostilityForBinding,
+  );
+  const safeEnrageStacks = safeNonNegInt(battle.enemyEnrageStacks, 0);
   const binding: BindingTelemetryView | null =
     pactTarget && effectivePactFactors
       ? {
@@ -12323,24 +12679,26 @@ function projectBattle(
             ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
           bondConditionLabel: showPhaseLockLabel
-            ? `需先将镇守压入终阶（当前 ${battle.bossState!.phase}/${battle.bossState!.maxPhases} 阶）`
+            ? `需先将镇守压入终阶（当前 ${safeBossPhaseForLabel}/${safeBossMaxPhasesForLabel} 阶）`
             : formatBondConditionLabel(effectivePactFactors.bondCondition),
           bondConditionProgress: showPhaseLockLabel
-            ? `${battle.bossState!.phase}/${battle.bossState!.maxPhases}阶`
+            ? `${safeBossPhaseForLabel}/${safeBossMaxPhasesForLabel}阶`
             : (pactBondProgress?.progress ?? null),
           conditionMet: !isPactTargetPhaseLocked && effectivePactFactors.conditionMet,
           attemptsRemaining,
-          maxAttempts: battle.maxPactAttempts,
-          enrageStacks: battle.enemyEnrageStacks,
-          effectiveHostility: effectivePactFactors.hostility,
+          maxAttempts: safeMaxPactAttempts,
+          enrageStacks: safeEnrageStacks,
+          effectiveHostility: safeEffectiveHostility,
           pactSetupHint,
         }
       : null;
 
-  const safePartyMembersForBattle =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-  const rawIntents = battle.enemyIntents;
-  const enemyIntents: EnemyIntentView[] = (Array.isArray(rawIntents) ? rawIntents : [])
+  const safePartyMembersForBattle = readBoundedPartyMembers(state);
+  const rawIntents = copyBoundedOwnArray<EnemyIntent>(
+    battle.enemyIntents,
+    MAX_BATTLE_INTENTS_SCAN,
+  );
+  const enemyIntents: EnemyIntentView[] = rawIntents
     .filter((intent): intent is EnemyIntent => isRecord(intent))
     .map((intent) => projectEnemyIntent(intent, index, safePartyMembersForBattle, battle.bossState));
 
@@ -12456,7 +12814,7 @@ function projectBattle(
     typeof battle.eliteTrialId === 'string' && battle.eliteTrialId.trim().length > 0;
 
   return {
-    turn: battle.turn,
+    turn: safeNonNegInt(battle.turn, 0),
     allies: partyViews,
     foes,
     binding,
@@ -12469,7 +12827,7 @@ function projectBattle(
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
     isBoss: battle.isBoss,
     ...(isEliteTrial ? { isEliteTrial: true } : {}),
-    enemyEnrageStacks: battle.enemyEnrageStacks,
+    enemyEnrageStacks: safeEnrageStacks,
     enemyIntents,
     turnOrder,
     livingFoeCount,
@@ -12488,12 +12846,12 @@ function projectBossStageView(
   enemyIntents: readonly EnemyIntentView[],
   selectedTargetUid: string | null,
   index: ContentIndex,
-  partyMembers?: readonly CreatureInstance[],
+  partyMembers?: readonly (CreatureInstance | undefined)[],
   activeIndex?: number,
   relics?: readonly RunState['relics'][number][],
   relicSynergyMode?: boolean,
 ): BossStageHudView | undefined {
-  const safeEnemies = Array.isArray(enemies) ? enemies : [];
+  const safeEnemies = copyBoundedOwnArray<CreatureInstance>(enemies, MAX_BATTLE_ENEMIES_SCAN);
   const bossEnemy =
     safeEnemies.find((e) => isRecord(e) && e.uid === bossState.bossUid) ??
     safeEnemies.find((e) => isRecord(e));
@@ -12503,10 +12861,12 @@ function projectBossStageView(
   const bossFoeView = foes.find((f) => f.instanceId === bossEnemy.uid);
   const safeBossClan = sanitizeClan(bossEnemy.clan, bossEnemy.speciesId, index);
   const safeBossElement = sanitizeElement(bossEnemy.element, bossEnemy.speciesId, index);
+  const safeBossPhase = sanitizeBossPhase(bossState.phase);
+  const safeBossMaxPhases = sanitizeBossMaxPhases(bossState.maxPhases);
   const rawCharge = isRecord(bossState.charge) ? bossState.charge : null;
   const meta = getBossPresentationMeta(
     bossState.archetypeId,
-    bossState.phase,
+    safeBossPhase,
     rawCharge?.ultimateId,
     safeBossElement,
   );
@@ -12588,7 +12948,7 @@ function projectBossStageView(
           ultimateId: rawCharge.ultimateId,
           ultimateName: getBossPresentationMeta(
             bossState.archetypeId,
-            bossState.phase,
+            safeBossPhase,
             rawCharge.ultimateId,
             safeBossElement,
           ).ultimateName,
@@ -12628,8 +12988,8 @@ function projectBossStageView(
     hp: safeNonNegInt(bossEnemy.hp, 0),
     maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
     shield: safeNonNegInt(bossEnemy.shield, 0),
-    phase: bossState.phase,
-    maxPhases: bossState.maxPhases,
+    phase: safeBossPhase,
+    maxPhases: safeBossMaxPhases,
     phaseTitle: meta.phaseTitle,
     phaseThresholdsBp: bossState.phaseThresholdsBp,
     weakness: safeNonNegInt(bossEnemy.weakness, 0),
@@ -12639,7 +12999,8 @@ function projectBossStageView(
       safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
     ),
     ...(statuses.length > 0 ? { statuses } : {}),
-    isSelectedTarget: bossEnemy.hp > 0 && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
+    isSelectedTarget:
+      isLivingHp(bossEnemy.hp) && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
     hasLivingAdds,
     charge,
     intentSummary,
@@ -12714,7 +13075,14 @@ const ENCOUNTER_TIER_PRIORITY: Readonly<Record<string, number>> = {
 
 function resolveAdjacentEncounterEnemyName(state: RunState, index: ContentIndex): string | null {
   const dungeon = state.dungeon;
-  if (!dungeon || !Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
+  if (!isRecord(dungeon)) {
+    return null;
+  }
+  const boundedEncounters = copyBoundedOwnArray<RunState['dungeon']['encounters'][number]>(
+    dungeon.encounters,
+    MAX_DUNGEON_NODES_SCAN,
+  );
+  if (boundedEncounters.length === 0) {
     return null;
   }
   const px = dungeon.playerPos?.x;
@@ -12727,7 +13095,7 @@ function resolveAdjacentEncounterEnemyName(state: RunState, index: ContentIndex)
   let bestChaseRank = 99;
   let bestSpeciesId: string | null = null;
 
-  for (const enc of dungeon.encounters) {
+  for (const enc of boundedEncounters) {
     if (!enc || enc.resolved) {
       continue;
     }
@@ -12775,10 +13143,11 @@ function resolveAdjacentEncounterEnemyName(state: RunState, index: ContentIndex)
 }
 
 function hadBattleGameoverEvent(events: RunState['lastEvents']): boolean {
-  if (!Array.isArray(events) || events.length === 0) {
+  const safeEvents = copyBoundedOwnTail<SimEvent>(events, MAX_LAST_EVENTS_TAIL_SCAN);
+  if (safeEvents.length === 0) {
     return false;
   }
-  for (const ev of events) {
+  for (const ev of safeEvents) {
     if (
       ev !== null &&
       typeof ev === 'object' &&
@@ -12836,13 +13205,7 @@ export interface DefeatPostmortemInput {
   readonly partySpeciesIds?: readonly string[];
 }
 
-const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'toString',
-  'valueOf',
-]);
+const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = UNSAFE_DISPLAY_KEYS_LOWER;
 
 const PURE_STATUS_CAUSE_LABELS: ReadonlySet<string> = new Set(
   Object.values(STATUS_DEATH_CAUSE_LABELS),
@@ -12862,11 +13225,11 @@ function sanitizePostmortemCauseName(raw: string | null | undefined): string {
   if (typeof raw !== 'string') {
     return '';
   }
-  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const cleaned = raw.replace(CONTROL_CHARS_RE, '').trim();
   if (
     cleaned.length === 0 ||
     cleaned === '全队力竭' ||
-    UNSAFE_POSTMORTEM_CAUSE_KEYS.has(cleaned)
+    UNSAFE_POSTMORTEM_CAUSE_KEYS.has(cleaned.toLowerCase())
   ) {
     return '';
   }
@@ -12883,32 +13246,46 @@ function extractPostmortemEnemyName(cleanCause: string, maxLen = 16): string | n
     if (
       enemyPart.length === 0 ||
       enemyPart === '全队力竭' ||
-      UNSAFE_POSTMORTEM_CAUSE_KEYS.has(enemyPart) ||
+      UNSAFE_POSTMORTEM_CAUSE_KEYS.has(enemyPart.toLowerCase()) ||
       PURE_STATUS_CAUSE_LABELS.has(enemyPart)
     ) {
       return null;
     }
     const bounded = enemyPart.slice(0, maxLen).trim();
-    return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+    return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded.toLowerCase())
+      ? bounded
+      : null;
   }
   const bounded = cleanCause.slice(0, maxLen).trim();
-  return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+  return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded.toLowerCase())
+    ? bounded
+    : null;
 }
 
 export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string | null {
-  if (!isRecord(input) || input.outcome === 'victory') {
+  if (!isRecord(input) || readOwnProp(input, 'outcome') === 'victory') {
     return null;
   }
-  const floorReached = safeNonNegInt(input.floorReached, 1);
+  const rawFloorReached = readOwnProp(input, 'floorReached');
+  const rawPactsAttempted = readOwnProp(input, 'pactsAttempted');
+  const rawPactsSucceeded = readOwnProp(input, 'pactsSucceeded');
+  const rawRelicsCollected = readOwnProp(input, 'relicsCollected');
+  const rawWasBossDefeat = readOwnProp(input, 'wasBossDefeat');
+  const rawDeathCauseName = readOwnProp(input, 'deathCauseName');
+  const rawBattlesWon = readOwnProp(input, 'battlesWon');
+  const rawCodexBoundCount = readOwnProp(input, 'codexBoundCount');
+  const rawPartySpeciesIds = readOwnProp(input, 'partySpeciesIds');
+
+  const floorReached = safeNonNegInt(rawFloorReached as number, 1);
   const cappedFloor = Math.min(99, floorReached);
-  const pactsAttempted = safeNonNegInt(input.pactsAttempted, 0);
-  const pactsSucceeded = safeNonNegInt(input.pactsSucceeded, 0);
-  const relicsCollected = safeNonNegInt(input.relicsCollected, 0);
-  const wasBossDefeat = input.wasBossDefeat === true;
-  const cleanCause = sanitizePostmortemCauseName(input.deathCauseName);
+  const pactsAttempted = safeNonNegInt(rawPactsAttempted as number, 0);
+  const pactsSucceeded = safeNonNegInt(rawPactsSucceeded as number, 0);
+  const relicsCollected = safeNonNegInt(rawRelicsCollected as number, 0);
+  const wasBossDefeat = rawWasBossDefeat === true;
+  const cleanCause = sanitizePostmortemCauseName(rawDeathCauseName as string | null | undefined);
   const enemyName = extractPostmortemEnemyName(cleanCause, 16);
-  void safeNonNegInt(input.battlesWon, 0);
-  void safeNonNegInt(input.codexBoundCount, 0);
+  void safeNonNegInt(rawBattlesWon as number, 0);
+  void safeNonNegInt(rawCodexBoundCount as number, 0);
 
   // Case 1: Defeated by a floor Boss
   if (wasBossDefeat) {
@@ -12918,11 +13295,15 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
 
   // Case 2: Never attempted a pact during the run
   if (pactsAttempted === 0) {
-    if (Array.isArray(input.partySpeciesIds)) {
+    if (Array.isArray(rawPartySpeciesIds)) {
       let hasAnyValidMember = false;
       let mossIdx = -1;
-      for (let i = 0; i < input.partySpeciesIds.length; i += 1) {
-        const rawId = input.partySpeciesIds[i];
+      const partyLimit = Math.min(rawPartySpeciesIds.length, MAX_PARTY_MEMBERS_SCAN);
+      for (let i = 0; i < partyLimit; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawPartySpeciesIds, i)) {
+          continue;
+        }
+        const rawId = rawPartySpeciesIds[i];
         if (typeof rawId === 'string') {
           const trimmed = rawId.trim();
           if (trimmed.length > 0) {
@@ -12978,7 +13359,14 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
 
 function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: string): boolean {
   const dungeon = state.dungeon;
-  if (!isRecord(dungeon) || !Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
+  if (!isRecord(dungeon)) {
+    return false;
+  }
+  const boundedEncounters = copyBoundedOwnArray<RunState['dungeon']['encounters'][number]>(
+    dungeon.encounters,
+    MAX_DUNGEON_NODES_SCAN,
+  );
+  if (boundedEncounters.length === 0) {
     return false;
   }
   const px = dungeon.playerPos?.x;
@@ -12991,7 +13379,7 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
   const isUnattributedCause = rawDeathCause.length === 0 || rawDeathCause === 'party_defeated';
   let hasAdjacentBoss = false;
   let hasAdjacentNonBoss = false;
-  for (const enc of dungeon.encounters) {
+  for (const enc of boundedEncounters) {
     if (!isRecord(enc) || enc.resolved) {
       continue;
     }
@@ -13035,11 +13423,10 @@ function detectWasBossDefeat(
   if (lastBattleWasBoss === true) {
     return true;
   }
-  if (Array.isArray(state.lastEvents)) {
-    for (const ev of state.lastEvents) {
-      if (isRecord(ev) && typeof ev.type === 'string' && BOSS_DEFEAT_EVENT_TYPES.has(ev.type)) {
-        return true;
-      }
+  const recentLastEvents = copyBoundedOwnTail<SimEvent>(state.lastEvents, MAX_LAST_EVENTS_TAIL_SCAN);
+  for (const ev of recentLastEvents) {
+    if (isRecord(ev) && typeof ev.type === 'string' && BOSS_DEFEAT_EVENT_TYPES.has(ev.type)) {
+      return true;
     }
   }
   const rawStats = isRecord(state.stats) ? state.stats : null;
@@ -13063,9 +13450,13 @@ function detectWasBossDefeat(
     }
     const px = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.x : null;
     const py = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.y : null;
+    const boundedEncounters = copyBoundedOwnArray<RunState['dungeon']['encounters'][number]>(
+      state.dungeon.encounters,
+      MAX_DUNGEON_NODES_SCAN,
+    );
     let hasMatchingUnresolvedBoss = false;
-    for (let i = 0; i < state.dungeon.encounters.length; i += 1) {
-      const enc = state.dungeon.encounters[i];
+    for (let i = 0; i < boundedEncounters.length; i += 1) {
+      const enc = boundedEncounters[i];
       if (!isRecord(enc) || enc.resolved) {
         continue;
       }
@@ -13150,7 +13541,10 @@ function resolveSettledSummaryPrevCodexBound(
     return null;
   }
   for (let i = 0; i < newlyBoundIds.length; i += 1) {
-    if (rawSummary.newlyPactedSpeciesIds[i] !== newlyBoundIds[i]) {
+    if (
+      !Object.prototype.hasOwnProperty.call(rawSummary.newlyPactedSpeciesIds, i) ||
+      rawSummary.newlyPactedSpeciesIds[i] !== newlyBoundIds[i]
+    ) {
       return null;
     }
   }
@@ -13172,8 +13566,7 @@ function countUnboundPartyStartersInMeta(
   if (Object.keys(metaCodexEntries).length === 0) {
     return null;
   }
-  const rawMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawMembers = readBoundedPartyMembers(state);
   let unbound = 0;
   const checked = new Set<string>();
   for (const member of rawMembers) {
@@ -13216,11 +13609,12 @@ function projectSettlement(
   const rawCodex = isRecord(state.codex) ? state.codex : null;
   const seenNewlyBoundIds = new Set<string>();
   const newlyBoundBeasts: NewlyBoundBeastView[] = [];
-  const newlyPactedIds =
-    rawStats !== null && Array.isArray(rawStats.newlyPactedSpeciesIds)
-      ? rawStats.newlyPactedSpeciesIds
-      : [];
-  for (const rawId of newlyPactedIds) {
+  const newlyPactedIds = copyBoundedOwnArray<unknown>(
+    rawStats !== null ? rawStats.newlyPactedSpeciesIds : undefined,
+    MAX_NEWLY_PACTED_SPECIES_SCAN,
+  );
+  for (let i = 0; i < newlyPactedIds.length; i += 1) {
+    const rawId = newlyPactedIds[i];
     const id = typeof rawId === 'string' ? rawId.trim() : '';
     if (id.length === 0 || seenNewlyBoundIds.has(id)) {
       continue;
@@ -13377,16 +13771,14 @@ function projectSettlement(
 
   const floorReached = safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1);
   let relicsCollected = 0;
-  if (Array.isArray(state.relics)) {
-    for (let i = 0; i < state.relics.length; i += 1) {
-      const relic = state.relics[i];
-      if (isRecord(relic) && typeof relic.id === 'string' && relic.id.trim().length > 0) {
-        relicsCollected += 1;
-      }
+  const boundedRelicsForSettlement = readBoundedRelics(state.relics);
+  for (let i = 0; i < boundedRelicsForSettlement.length; i += 1) {
+    const relic = boundedRelicsForSettlement[i];
+    if (isRecord(relic) && typeof relic.id === 'string' && relic.id.trim().length > 0) {
+      relicsCollected += 1;
     }
   }
-  const rawPartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const rawPartyMembers = readBoundedPartyMembers(state);
   const partySpeciesIds: string[] = [];
   for (let i = 0; i < rawPartyMembers.length; i += 1) {
     const member = rawPartyMembers[i];
@@ -13449,7 +13841,9 @@ function computeUncoveredPartyCodexKey(
   const safeEntries = isRecord(codexEntries) ? codexEntries : null;
   let key = '';
   let seen: Set<string> | null = null;
-  for (let i = 0; i < members.length; i += 1) {
+  const memberLimit = Math.min(members.length, MAX_PARTY_MEMBERS_SCAN);
+  for (let i = 0; i < memberLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(members, i)) continue;
     const member = members[i];
     if (!isRecord(member) || typeof member.speciesId !== 'string') continue;
     const speciesId = member.speciesId;
@@ -13465,21 +13859,24 @@ function computeUncoveredPartyCodexKey(
       continue;
     }
     seen.add(speciesId);
-    const affixes = Array.isArray(member.affixes) ? member.affixes : [];
+    const affixes = copyBoundedOwnArray<unknown>(member.affixes, MAX_MEMBER_AFFIXES_SCAN);
     let affixPart = `${affixes.length}:`;
     for (let j = 0; j < affixes.length; j += 1) {
       const rawAffix = affixes[j];
       const affixId = typeof rawAffix === 'string' ? rawAffix : '';
       affixPart += `${affixId.length}:${affixId},`;
     }
-    key += `${speciesId.length}:${speciesId}|${member.clan}|${member.element}|${affixPart};`;
+    const clanKey = typeof member.clan === 'string' ? member.clan : '';
+    const elementKey = typeof member.element === 'string' ? member.element : '';
+    key += `${speciesId.length}:${speciesId}|${clanKey}|${elementKey}|${affixPart};`;
   }
   return key;
 }
 
 function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunState): boolean {
   if (
-    prevState === null ||
+    !isRecord(prevState) ||
+    !isRecord(nextState) ||
     prevState.seed !== nextState.seed ||
     typeof prevState.tick !== 'number' ||
     typeof nextState.tick !== 'number' ||
@@ -13509,14 +13906,46 @@ function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunS
   ) {
     return false;
   }
-  for (let i = 0; i < prevMembers.length; i += 1) {
-    const a = prevMembers[i];
-    const b = nextMembers[i];
+  const compareLimit = Math.min(prevMembers.length, MAX_PARTY_MEMBERS_SCAN);
+  for (let i = 0; i < compareLimit; i += 1) {
+    const a = readOwnArrayItem(prevMembers, i);
+    const b = readOwnArrayItem(nextMembers, i);
     if (!isRecord(a) || !isRecord(b) || a.uid !== b.uid) {
       return false;
     }
   }
   return true;
+}
+
+function createEmptyFallbackViewModel(index: ContentIndex, audioMuted: boolean): UiViewModel {
+  const emptyDungeon: DungeonView = {
+    floor: 1,
+    maxFloor: 1,
+    floorTitle: FLOOR_TITLES[0] ?? '残灯外庭',
+    width: 0,
+    height: 0,
+    playerX: 0,
+    playerY: 0,
+    turn: 0,
+    chasingCount: 0,
+    exploredPct: 0,
+    floorHostility: 0,
+    stairsUnlocked: false,
+    floorTelemetry: computeFloorTelemetry(null),
+    cells: [],
+  };
+  return {
+    phase: 'explore',
+    seedLabel: '种子 · 未知',
+    dungeon: emptyDungeon,
+    party: [],
+    relics: [],
+    codex: projectCodex({} as RunState, index),
+    battle: null,
+    settlement: null,
+    audioMuted,
+    latestEventLine: null,
+  };
 }
 
 function projectWithIndex(
@@ -13532,11 +13961,17 @@ function projectWithIndex(
   partyUnchangedOnPact = false,
   lastBattleWasBoss?: boolean,
 ): UiViewModel {
+  if (!isRecord(state)) {
+    return createEmptyFallbackViewModel(index, audioMuted);
+  }
   const rawBattleEnemies =
     state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
-  const battleEnemies = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : [];
+  const battleEnemies = copyBoundedOwnArray<CreatureInstance>(
+    rawBattleEnemies,
+    MAX_BATTLE_ENEMIES_SCAN,
+  );
   const livingBattleEnemies = battleEnemies.filter(
-    (e): e is CreatureInstance => isRecord(e) && Number.isFinite(e.hp) && e.hp > 0,
+    (e): e is CreatureInstance => isRecord(e) && isLivingHp(e.hp),
   );
   const requestedEnemy =
     selectedTargetIndex !== undefined &&
@@ -13545,8 +13980,7 @@ function projectWithIndex(
     selectedTargetIndex < battleEnemies.length
       ? battleEnemies[selectedTargetIndex]
       : undefined;
-  const hasExplicitTarget =
-    isRecord(requestedEnemy) && Number.isFinite(requestedEnemy.hp) && requestedEnemy.hp > 0;
+  const hasExplicitTarget = isRecord(requestedEnemy) && isLivingHp(requestedEnemy.hp);
   const primaryEnemyTarget = hasExplicitTarget ? requestedEnemy : livingBattleEnemies[0];
   const backRowEnemyTarget =
     livingBattleEnemies.find((e) => e.row === 'back') ?? primaryEnemyTarget;
@@ -13555,9 +13989,8 @@ function projectWithIndex(
     state.phase === 'battle' && isRecord(state.battle) ? state : undefined;
 
   const selectedEnemyForSwitch = hasExplicitTarget ? requestedEnemy : undefined;
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
-  const rawPartyMembers =
-    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const safeRelics = readBoundedRelics(state.relics);
+  const rawPartyMembers = readBoundedPartyMembers(state);
   const activePartyIndex =
     isRecord(state.party) && typeof state.party.activeIndex === 'number'
       ? state.party.activeIndex
@@ -13598,8 +14031,8 @@ function projectWithIndex(
   const relicSynergies = projectRelicSynergies(state, index);
 
   return {
-    phase: state.phase,
-    seedLabel: `种子 · ${String(state.seed)}`,
+    phase: normalizeRunPhase(state.phase),
+    seedLabel: formatSeedLabel(state.seed),
     dungeon: precomputedDungeon ?? projectDungeon(state),
     party,
     relics: projectRelics(state, index),
@@ -13710,6 +14143,14 @@ export function createLiveViewModelSource(
       const state = getState();
       const currentContent = options?.content;
       const audioMuted = Boolean(options?.getAudioMuted?.());
+      if (currentContent !== lastContentRef) {
+        lastContentRef = currentContent;
+        index = buildContentIndex(currentContent);
+        cachedCodexView = null;
+      }
+      if (!isRecord(state)) {
+        return createEmptyFallbackViewModel(index, audioMuted);
+      }
       const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
       const isTerminalPhase = state.phase === 'gameover' || state.phase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
@@ -13757,11 +14198,6 @@ export function createLiveViewModelSource(
         return nextVm;
       }
 
-      if (currentContent !== lastContentRef) {
-        lastContentRef = currentContent;
-        index = buildContentIndex(currentContent);
-        cachedCodexView = null;
-      }
       const stepsTaken =
         isRecord(state.stats) && typeof state.stats.stepsTaken === 'number'
           ? state.stats.stepsTaken

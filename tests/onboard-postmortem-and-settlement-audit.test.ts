@@ -17,12 +17,15 @@ import {
   step,
   type ContentPack,
   type EncounterNode,
+  type PactConditionDef,
   type RunState,
 } from '../src/sim/index';
 import {
   buildDefeatPostmortemTip,
   createLiveViewModelSource,
+  formatBondConditionLabel,
   projectRunStateToViewModel,
+  resolveSpeciesDisplayName,
   type DefeatPostmortemInput,
 } from '../src/ui/liveAdapter';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
@@ -1474,5 +1477,993 @@ describe('F-07 [P1] exhaustive copy compliance across all postmortem cases & set
     expect(adapterSrc, 'liveAdapter.ts slang').not.toMatch(SLANG_RE);
     expect(adapterSrc, 'liveAdapter.ts false Option B HP claim').not.toMatch(FALSE_OPTION_B_HP_RE);
     expect(adapterSrc, 'liveAdapter.ts Math.random').not.toMatch(/\bMath\.random\b/);
+    expect(adapterSrc, 'liveAdapter.ts JSON.stringify').not.toContain('JSON.stringify');
+  });
+});
+
+// =============================================================================
+// T2-LiveAdapter (Audit 74019aa4): Strict RED -> GREEN Regression Suite
+// - [P0-3]: Symbol/null crashes & 1e9 habitat floor OOM
+// - [P1-2]: Sparse 1e7 DoS caps, Array.prototype[0] isolation & unreachable 切[4]
+// - [P1-3]: Non-default pact target NaN -> 0% collapse, scientific notation/range & control chars
+// - [P2-2]: Floor-descended & postmortem prototype isolation + case-insensitive unsafe key blacklist
+// =============================================================================
+
+function createAuditBaseRun(seed = 20260417): RunState {
+  return createRun(seed, {
+    starterParty: [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'ember_candle' },
+    ],
+    maxFloors: 5,
+    content: CONTENT_PACK,
+  });
+}
+
+function createTwoEnemyBattleState(seed = 20260417): RunState {
+  const base = createAuditBaseRun(seed);
+  const enc = base.dungeon.encounters.find((e) => !e.resolved);
+  expect(enc, 'seed run should have an unresolved encounter').toBeDefined();
+  const adjacentPos = {
+    x: enc!.pos.x,
+    y: enc!.pos.y,
+  };
+  const stepped = step(
+    {
+      ...base,
+      dungeon: {
+        ...base.dungeon,
+        playerPos: adjacentPos,
+      },
+    },
+    { type: 'wait' },
+    CONTENT_PACK,
+  );
+  // Ensure we are in battle with at least 2 living enemies (front + back)
+  let inBattle = stepped;
+  if (inBattle.phase !== 'battle' || inBattle.battle === null) {
+    // Move directly onto encounter from an adjacent walkable tile
+    const dirs: ReadonlyArray<{ readonly dx: number; readonly dy: number; readonly dir: 'up' | 'down' | 'left' | 'right' }> = [
+      { dx: 0, dy: 1, dir: 'up' },
+      { dx: 0, dy: -1, dir: 'down' },
+      { dx: 1, dy: 0, dir: 'left' },
+      { dx: -1, dy: 0, dir: 'right' },
+    ];
+    for (const d of dirs) {
+      const px = enc!.pos.x + d.dx;
+      const py = enc!.pos.y + d.dy;
+      if (
+        px >= 0 &&
+        px < base.dungeon.width &&
+        py >= 0 &&
+        py < base.dungeon.height &&
+        base.dungeon.tiles[py * base.dungeon.width + px] !== 'wall'
+      ) {
+        const candidate = step(
+          {
+            ...base,
+            dungeon: { ...base.dungeon, playerPos: { x: px, y: py } },
+          },
+          { type: 'move', dir: d.dir },
+          CONTENT_PACK,
+        );
+        if (candidate.phase === 'battle' && candidate.battle !== null) {
+          inBattle = candidate;
+          break;
+        }
+      }
+    }
+  }
+  expect(inBattle.phase).toBe('battle');
+  expect(inBattle.battle).not.toBeNull();
+  const firstEnemy = inBattle.battle!.enemies[0]!;
+  const secondEnemy =
+    inBattle.battle!.enemies[1] ?? {
+      ...firstEnemy,
+      uid: 'enemy_back_audit_2',
+      speciesId: 'seal_stele',
+      clan: 'seal' as const,
+      element: 'earth' as const,
+      row: 'back' as const,
+      hp: firstEnemy.maxHp,
+      hostility: 4,
+      weakness: 0,
+    };
+  return {
+    ...inBattle,
+    battle: {
+      ...inBattle.battle!,
+      pactTargetUid: firstEnemy.uid,
+      enemies: [firstEnemy, secondEnemy],
+    },
+  };
+}
+
+describe('T2-LiveAdapter (74019aa4): [P0-3] Symbol/null crashes & 1e9 habitat floor OOM', () => {
+  it('formatBondConditionLabel clamps finite integer values, resists Symbol/NaN/Infinity/1e25/-5, and returns null on unknown kind', () => {
+    const sym = Symbol('cond_val') as unknown as number;
+
+    expect(formatBondConditionLabel({ kind: 'min_weakness', value: sym })).toBe(
+      '目标需叠满 1 层虚弱',
+    );
+    expect(formatBondConditionLabel({ kind: 'advantage_hits', value: sym })).toBe(
+      '需以五行克制命中 1 次',
+    );
+    expect(formatBondConditionLabel({ kind: 'hp_below_pct', value: sym })).toBe(
+      '需将目标生命压至 50% 以下',
+    );
+
+    expect(formatBondConditionLabel({ kind: 'min_weakness', value: Number.NaN })).toBe(
+      '目标需叠满 1 层虚弱',
+    );
+    expect(formatBondConditionLabel({ kind: 'min_weakness', value: Number.POSITIVE_INFINITY })).toBe(
+      '目标需叠满 1 层虚弱',
+    );
+    expect(formatBondConditionLabel({ kind: 'min_weakness', value: -5 })).toBe(
+      '目标需叠满 1 层虚弱',
+    );
+    expect(formatBondConditionLabel({ kind: 'min_weakness', value: 1e25 })).toBe(
+      '目标需叠满 99 层虚弱',
+    );
+    expect(formatBondConditionLabel({ kind: 'min_weakness', value: 2.9 })).toBe(
+      '目标需叠满 2 层虚弱',
+    );
+
+    expect(formatBondConditionLabel({ kind: 'advantage_hits', value: Number.NaN })).toBe(
+      '需以五行克制命中 1 次',
+    );
+    expect(formatBondConditionLabel({ kind: 'advantage_hits', value: -3 })).toBe(
+      '需以五行克制命中 1 次',
+    );
+    expect(formatBondConditionLabel({ kind: 'advantage_hits', value: 1e25 })).toBe(
+      '需以五行克制命中 99 次',
+    );
+
+    expect(formatBondConditionLabel({ kind: 'hp_below_pct', value: Number.NaN })).toBe(
+      '需将目标生命压至 50% 以下',
+    );
+    expect(formatBondConditionLabel({ kind: 'hp_below_pct', value: -5 })).toBe(
+      '需将目标生命压至 1% 以下',
+    );
+    expect(formatBondConditionLabel({ kind: 'hp_below_pct', value: 1e25 })).toBe(
+      '需将目标生命压至 99% 以下',
+    );
+
+    // Unknown kind & non-record inputs must strictly return null (never undefined)
+    expect(
+      formatBondConditionLabel({
+        kind: 'unknown_future_kind',
+        value: 3,
+      } as unknown as PactConditionDef),
+    ).toBeNull();
+    expect(formatBondConditionLabel(42 as unknown as PactConditionDef)).toBeNull();
+    expect(formatBondConditionLabel([] as unknown as PactConditionDef)).toBeNull();
+  });
+
+  it('projectRunStateToViewModel and createLiveViewModelSource return a safe minimal shell UiViewModel on null/undefined/array/primitive state', () => {
+    const malformedStates: readonly unknown[] = [null, undefined, [], 42, 'bad', Symbol('state')];
+    for (const bad of malformedStates) {
+      const vm = projectRunStateToViewModel(bad as unknown as RunState, {
+        content: CONTENT_PACK,
+      });
+      expect(vm.phase).toBe('explore');
+      expect(vm.seedLabel).toBe('种子 · 未知');
+      expect(vm.party).toEqual([]);
+      expect(vm.relics).toEqual([]);
+      expect(vm.battle).toBeNull();
+      expect(vm.settlement).toBeNull();
+      expect(vm.dungeon.width).toBe(0);
+      expect(vm.dungeon.height).toBe(0);
+      expect(vm.dungeon.cells).toEqual([]);
+      expect(vm.latestEventLine).toBeNull();
+      expect(Array.isArray(vm.codex.entries)).toBe(true);
+      assertCleanPlayerCopy(vm.seedLabel, `fallback seedLabel (${typeof bad})`);
+
+      const src = createLiveViewModelSource(() => bad as unknown as RunState, {
+        content: CONTENT_PACK,
+      });
+      const snap = src.getSnapshot();
+      expect(snap.phase).toBe('explore');
+      expect(snap.seedLabel).toBe('种子 · 未知');
+      expect(snap.battle).toBeNull();
+      expect(snap.settlement).toBeNull();
+    }
+  });
+
+  it('buildContentIndex recordHabitat guards non-string/Symbol speciesId and clamps floorMin/floorMax to 1..99 without OOM on 1e9', () => {
+    const baseRun = createAuditBaseRun(77);
+
+    // 1) Non-string / Symbol speciesId in encounter must not throw TypeError
+    const contentWithBadSpecies: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        {
+          tier: 'common',
+          speciesId: Symbol('bad_sp') as unknown as string,
+          partnerSpeciesId: 123 as unknown as string,
+          floorMin: 1,
+          floorMax: 3,
+          weight: 1,
+        },
+        ...CONTENT_PACK.encounters,
+      ],
+    };
+    const vmSym = projectRunStateToViewModel(baseRun, { content: contentWithBadSpecies });
+    expect(vmSym.codex.entries.length).toBeGreaterThan(0);
+
+    // 2) Out-of-range floorMin/floorMax (500 first, then 1e9) must clamp strictly to 1..99
+    const contentFloor500: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        {
+          tier: 'common',
+          speciesId: 'corrode_moss',
+          floorMin: -10,
+          floorMax: 500,
+          weight: 1,
+        },
+      ],
+    };
+    const vm500 = projectRunStateToViewModel(baseRun, { content: contentFloor500 });
+    const moss500 = vm500.codex.entries.find((e) => e.speciesId === 'corrode_moss')!;
+    expect(moss500).toBeDefined();
+    expect(moss500.minFloor).toBe(1);
+    expect(moss500.floors!.length).toBeLessThanOrEqual(99);
+    expect(moss500.floors![moss500.floors!.length - 1]).toBe(99);
+
+    const contentFloor1e9: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        {
+          tier: 'boss',
+          speciesId: 'corrode_moss',
+          floorMin: 1,
+          floorMax: 1e9,
+          weight: 1,
+        },
+      ],
+    };
+    const t0 = Date.now();
+    const vm1e9 = projectRunStateToViewModel(baseRun, { content: contentFloor1e9 });
+    expect(Date.now() - t0).toBeLessThan(1000);
+    const moss1e9 = vm1e9.codex.entries.find((e) => e.speciesId === 'corrode_moss')!;
+    expect(moss1e9).toBeDefined();
+    expect(moss1e9.minFloor).toBe(1);
+    expect(moss1e9.floors!.length).toBe(99);
+    expect(moss1e9.floors![moss1e9.floors!.length - 1]).toBe(99);
+  });
+
+  it('projectBattle and computeUncoveredPartyCodexKey resist Symbol arithmetic and template interpolation crashes', () => {
+    const battleState = createTwoEnemyBattleState(20260418);
+    const symNum = Symbol('sym_num') as unknown as number;
+    const symStr = Symbol('sym_str') as unknown as string;
+
+    const secondEnemy = battleState.battle!.enemies[1]!;
+    const hostileBattleState: RunState = {
+      ...battleState,
+      floorHostility: symNum,
+      battle: {
+        ...battleState.battle!,
+        maxPactAttempts: symNum,
+        pactAttempts: symNum,
+        bossState: {
+          archetypeId: 'f3_abyss',
+          bossUid: secondEnemy.uid,
+          phase: symNum as unknown as 1,
+          maxPhases: symNum as unknown as 2,
+          phaseThresholdsBp: [5000],
+          charge: null,
+          turnsSinceCharge: 0,
+          summonCount: 0,
+        },
+        enemies: [
+          battleState.battle!.enemies[0]!,
+          {
+            ...secondEnemy,
+            hostility: symNum,
+          },
+        ],
+      },
+    };
+
+    const vmBattle = projectRunStateToViewModel(hostileBattleState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmBattle.battle).not.toBeNull();
+    expect(vmBattle.battle!.binding).not.toBeNull();
+    expect(vmBattle.battle!.binding!.attemptsRemaining).toBe(0);
+    expect(vmBattle.battle!.binding!.effectiveHostility).toBe(0);
+    expect(vmBattle.battle!.binding!.chancePct).toBeGreaterThanOrEqual(5);
+    expect(vmBattle.battle!.binding!.chancePct).toBeLessThanOrEqual(95);
+
+    // computeUncoveredPartyCodexKey runs inside createLiveViewModelSource().getSnapshot()
+    const baseMember = battleState.party.members[0]!;
+    const uncoveredSymPartyState: RunState = {
+      ...battleState,
+      phase: 'explore',
+      battle: null,
+      party: {
+        ...battleState.party,
+        members: [
+          {
+            ...baseMember,
+            speciesId: 'uncovered_audit_beast',
+            clan: symStr as unknown as 'corrode',
+            element: symStr as unknown as 'water',
+          },
+        ],
+      },
+    };
+    const liveSource = createLiveViewModelSource(() => uncoveredSymPartyState, {
+      content: CONTENT_PACK,
+    });
+    const snap = liveSource.getSnapshot();
+    expect(snap.party.length).toBe(1);
+    expect(snap.codex.entries.some((e) => e.speciesId === 'uncovered_audit_beast')).toBe(true);
+  });
+});
+
+describe('T2-LiveAdapter (74019aa4): [P1-2] Sparse 1e7 DoS caps, Array.prototype[0] isolation & unreachable 切[4]', () => {
+  it('enforces explicit length caps and Array.prototype[0] own-property isolation on party, relics, newlyPactedSpeciesIds, dungeon nodes, lastEvents, and postmortem partySpeciesIds', () => {
+    const baseRun = createAuditBaseRun(20260419);
+    const sampleMember = baseRun.party.members[0]!;
+    const sampleRelicId = CONTENT_PACK.relics[0]!.id;
+
+    // 1) Length-cap enforcement on dense oversized arrays (fast in RED and GREEN)
+    const manyMembers = Array.from({ length: 20 }, (_, i) => ({
+      ...sampleMember,
+      uid: `ally_${i}`,
+    }));
+    const manyRelics = Array.from({ length: 150 }, (_, i) => ({
+      id: sampleRelicId,
+      charges: 1,
+      maxCharges: 1,
+      triggeredCount: 0,
+      active: i % 2 === 0,
+    }));
+    const manyNewlyPacted = Array.from({ length: 150 }, (_, i) => `custom_newly_${i}`);
+    const manyEvents: RunState['lastEvents'] = [
+      { type: 'floor_descended', floor: 2, isBossFloor: false },
+      ...Array.from({ length: 270 }, () => ({ type: 'unknown_noop' }) as unknown as RunState['lastEvents'][number]),
+    ];
+
+    const oversizedState: RunState = {
+      ...baseRun,
+      phase: 'gameover',
+      party: { ...baseRun.party, members: manyMembers },
+      relics: manyRelics,
+      lastEvents: manyEvents,
+      stats: {
+        ...baseRun.stats,
+        newlyPactedSpeciesIds: manyNewlyPacted,
+      },
+    };
+    const vmOver = projectRunStateToViewModel(oversizedState, { content: CONTENT_PACK });
+    expect(vmOver.party.length).toBe(12);
+    expect(vmOver.relics.length).toBe(128);
+    expect(vmOver.settlement!.relicsCollected).toBe(128);
+    expect(vmOver.settlement!.newlyBoundBeasts!.length).toBe(128);
+    // Event at index 0 is outside the last-256 tail window, so formatLatestWhisper must not scan past 256
+    expect(vmOver.latestEventLine).toBeNull();
+
+    // buildDefeatPostmortemTip caps partySpeciesIds at 12 (corrode_moss at index 15 is outside cap)
+    const farPartyIds = Array.from({ length: 20 }, (_, i) => (i === 15 ? 'corrode_moss' : 'echo_eave'));
+    const cappedTip = buildDefeatPostmortemTip({
+      outcome: 'defeat',
+      floorReached: 1,
+      battlesWon: 0,
+      pactsAttempted: 0,
+      pactsSucceeded: 0,
+      relicsCollected: 0,
+      deathCauseName: null,
+      wasBossDefeat: false,
+      codexBoundCount: 0,
+      partySpeciesIds: farPartyIds,
+    });
+    expect(cappedTip).toBe(
+      '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。',
+    );
+
+    // 2) Array.prototype[0] pollution on sparse arrays (small first so RED fails fast, then full 1e7)
+    const pollutedProtoVal = {
+      uid: 'proto_member',
+      speciesId: 'corrode_moss',
+      id: sampleRelicId,
+      active: true,
+      charges: 1,
+      type: 'floor_descended',
+      floor: 5,
+      isBossFloor: true,
+      kind: 'spawn',
+      center: { x: 1, y: 1 },
+      pos: { x: 1, y: 1 },
+      crackedWallPos: { x: 1, y: 1 },
+      resolved: false,
+      claimed: false,
+      used: false,
+      opened: false,
+      triggered: false,
+      disarmed: false,
+      visible: true,
+      aiState: 'chasing',
+      tier: 'boss',
+      hp: 30,
+      maxHp: 30,
+      atk: 10,
+      def: 5,
+      spd: 5,
+      shield: 0,
+      weakness: 0,
+      hostility: 0,
+      charge: 0,
+      clan: 'corrode',
+      element: 'water',
+      row: 'front',
+      affixes: [],
+      skillIds: ['basic_strike'],
+      statuses: [],
+    };
+    const prevProto0 = Object.getOwnPropertyDescriptor(Array.prototype, '0');
+    Object.defineProperty(Array.prototype, '0', {
+      value: pollutedProtoVal,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const sparseSmallParty = new Array(4) as RunState['party']['members'];
+      const sparseSmallRelics = new Array(4) as RunState['relics'];
+      const sparseSmallEvents = new Array(4) as RunState['lastEvents'];
+      const sparseSmallRooms = new Array(4) as RunState['dungeon']['rooms'];
+      const sparseSmallEncounters = new Array(4) as RunState['dungeon']['encounters'];
+      const sparseSmallShrines = new Array(4) as RunState['dungeon']['shrines'];
+      const sparseSmallSanctuaries = new Array(4) as NonNullable<RunState['dungeon']['sanctuaries']>;
+      const sparseSmallVaults = new Array(4) as NonNullable<RunState['dungeon']['vaults']>;
+      const sparseSmallTraps = new Array(4) as NonNullable<RunState['dungeon']['traps']>;
+      const sparseSmallAltars = new Array(4) as NonNullable<RunState['dungeon']['altars']>;
+      const sparseSmallTrials = new Array(4) as NonNullable<RunState['dungeon']['eliteTrials']>;
+      const sparseSmallSecrets = new Array(4) as NonNullable<RunState['dungeon']['secretRooms']>;
+
+      const sparseSmallState: RunState = {
+        ...baseRun,
+        phase: 'gameover',
+        sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        secretRoomMode: true,
+        party: { ...baseRun.party, members: sparseSmallParty },
+        relics: sparseSmallRelics,
+        lastEvents: sparseSmallEvents,
+        dungeon: {
+          ...baseRun.dungeon,
+          rooms: sparseSmallRooms,
+          encounters: sparseSmallEncounters,
+          shrines: sparseSmallShrines,
+          sanctuaries: sparseSmallSanctuaries,
+          vaults: sparseSmallVaults,
+          traps: sparseSmallTraps,
+          altars: sparseSmallAltars,
+          eliteTrials: sparseSmallTrials,
+          secretRooms: sparseSmallSecrets,
+        },
+      };
+      const vmSparseSmall = projectRunStateToViewModel(sparseSmallState, { content: CONTENT_PACK });
+      expect(vmSparseSmall.party).toEqual([]);
+      expect(vmSparseSmall.relics).toEqual([]);
+      expect(vmSparseSmall.settlement!.relicsCollected).toBe(0);
+      expect(vmSparseSmall.latestEventLine).toBeNull();
+      expect(vmSparseSmall.dungeon.chasingCount).toBe(0);
+
+      // Test Array.prototype[0] = 'corrode_moss' on newlyPactedSpeciesIds & buildDefeatPostmortemTip
+      Object.defineProperty(Array.prototype, '0', {
+        value: 'corrode_moss',
+        configurable: true,
+        writable: true,
+      });
+      const sparseNewlySmall = new Array(4) as string[];
+      const vmNewlySmall = projectRunStateToViewModel(
+        {
+          ...baseRun,
+          phase: 'gameover',
+          stats: { ...baseRun.stats, newlyPactedSpeciesIds: sparseNewlySmall },
+        },
+        { content: CONTENT_PACK },
+      );
+      expect(vmNewlySmall.settlement!.newlyBoundBeasts).toEqual([]);
+
+      const tipSparseSmall = buildDefeatPostmortemTip({
+        outcome: 'defeat',
+        floorReached: 1,
+        battlesWon: 0,
+        pactsAttempted: 0,
+        pactsSucceeded: 0,
+        relicsCollected: 0,
+        deathCauseName: null,
+        wasBossDefeat: false,
+        codexBoundCount: 0,
+        partySpeciesIds: new Array(4) as string[],
+      });
+      // Must NOT misread Array.prototype[0] === 'corrode_moss' as slot [1]
+      expect(tipSparseSmall).toBe(
+        '复盘：本局尚未尝试结契。下局遇敌可先按 [2] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。',
+      );
+
+      // 3) Full 1e7 sparse arrays must complete rapidly (< 500ms) with zero OOM and zero proto bleed
+      Object.defineProperty(Array.prototype, '0', {
+        value: pollutedProtoVal,
+        configurable: true,
+        writable: true,
+      });
+      const sparse1e7Events = new Array(1e7) as RunState['lastEvents'];
+      (sparse1e7Events as unknown[])[1e7 - 1] = {
+        type: 'floor_descended',
+        floor: 2,
+        isBossFloor: false,
+      };
+      const sparse1e7State: RunState = {
+        ...baseRun,
+        phase: 'gameover',
+        sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        secretRoomMode: true,
+        party: { ...baseRun.party, members: new Array(1e7) as RunState['party']['members'] },
+        relics: new Array(1e7) as RunState['relics'],
+        lastEvents: sparse1e7Events,
+        stats: {
+          ...baseRun.stats,
+          newlyPactedSpeciesIds: new Array(1e7) as string[],
+        },
+        dungeon: {
+          ...baseRun.dungeon,
+          rooms: new Array(1e7) as RunState['dungeon']['rooms'],
+          encounters: new Array(1e7) as RunState['dungeon']['encounters'],
+          shrines: new Array(1e7) as RunState['dungeon']['shrines'],
+          sanctuaries: new Array(1e7) as NonNullable<RunState['dungeon']['sanctuaries']>,
+          vaults: new Array(1e7) as NonNullable<RunState['dungeon']['vaults']>,
+          traps: new Array(1e7) as NonNullable<RunState['dungeon']['traps']>,
+          altars: new Array(1e7) as NonNullable<RunState['dungeon']['altars']>,
+          eliteTrials: new Array(1e7) as NonNullable<RunState['dungeon']['eliteTrials']>,
+          secretRooms: new Array(1e7) as NonNullable<RunState['dungeon']['secretRooms']>,
+        },
+      };
+      const startMs = Date.now();
+      const vm1e7 = projectRunStateToViewModel(sparse1e7State, { content: CONTENT_PACK });
+      expect(Date.now() - startMs).toBeLessThan(1000);
+      expect(vm1e7.party).toEqual([]);
+      expect(vm1e7.relics).toEqual([]);
+      expect(vm1e7.settlement!.newlyBoundBeasts).toEqual([]);
+      expect(vm1e7.settlement!.relicsCollected).toBe(0);
+      expect(vm1e7.dungeon.chasingCount).toBe(0);
+      expect(vm1e7.latestEventLine).toContain('沿石阶下探至第 2 层');
+
+      const tip1e7Start = Date.now();
+      const tip1e7 = buildDefeatPostmortemTip({
+        outcome: 'defeat',
+        floorReached: 1,
+        battlesWon: 0,
+        pactsAttempted: 0,
+        pactsSucceeded: 0,
+        relicsCollected: 0,
+        deathCauseName: null,
+        wasBossDefeat: false,
+        codexBoundCount: 0,
+        partySpeciesIds: new Array(1e7) as string[],
+      });
+      expect(Date.now() - tip1e7Start).toBeLessThan(500);
+      expect(tip1e7).toBe(
+        '复盘：本局尚未尝试结契。下局遇敌可先按 [2] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。',
+      );
+    } finally {
+      if (prevProto0 === undefined) {
+        Reflect.deleteProperty(Array.prototype, '0');
+      } else {
+        Object.defineProperty(Array.prototype, '0', prevProto0);
+      }
+    }
+  });
+
+  it('computePactSetupHint only considers reachable switch keys [1]/[2]/[3] (memberIdx < 3) and never emits 切[4]', () => {
+    const battleState = createTwoEnemyBattleState(20260420);
+    const activeAlly = {
+      ...battleState.party.members[0]!,
+      uid: 'ally_slot0',
+      hp: 40,
+      maxHp: 40,
+      skillIds: ['basic_strike'],
+    };
+    const faintedSlot1 = {
+      ...battleState.party.members[1]!,
+      uid: 'ally_slot1',
+      hp: 0,
+    };
+    const faintedSlot2 = {
+      ...battleState.party.members[2]!,
+      uid: 'ally_slot2',
+      hp: 0,
+    };
+    const mossSlot3 = {
+      ...battleState.party.members[1]!,
+      uid: 'ally_slot3_unreachable',
+      speciesId: 'corrode_moss',
+      clan: 'corrode' as const,
+      element: 'water' as const,
+      hp: 60,
+      maxHp: 60,
+      shield: 20,
+      charge: 3,
+      skillIds: ['uni_moss_dew'],
+    };
+    const targetFoe = {
+      ...battleState.battle!.enemies[0]!,
+      hp: 80,
+      maxHp: 80,
+      weakness: 0,
+      hostility: 10,
+      shield: 0,
+    };
+
+    const unreachableBenchState: RunState = {
+      ...battleState,
+      codex: { ...battleState.codex, entries: {} },
+      party: {
+        ...battleState.party,
+        activeIndex: 0,
+        members: [activeAlly, faintedSlot1, faintedSlot2, mossSlot3],
+      },
+      battle: {
+        ...battleState.battle!,
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: targetFoe.uid,
+        enemies: [targetFoe],
+        enemyIntents: [],
+        pactFactors: {
+          ...battleState.battle!.pactFactors,
+          weakness: 0,
+          hostility: 10,
+          chanceBp: 2000,
+          conditionMet: true,
+          bondCondition: null,
+          breakdown: {
+            baseBp: 2500,
+            weaknessBp: 0,
+            sameClanBp: 0,
+            hostilityPenaltyBp: 500,
+          },
+        },
+      },
+    };
+    const vmUnreachable = projectRunStateToViewModel(unreachableBenchState, {
+      content: CONTENT_PACK,
+    });
+    expect(vmUnreachable.battle!.binding!.pactSetupHint).toBeNull();
+
+    // Sanity: putting the exact same moss candidate at reachable slot 2 ([3]) DOES emit 切[3]
+    const reachableBenchState: RunState = {
+      ...unreachableBenchState,
+      party: {
+        ...unreachableBenchState.party,
+        members: [activeAlly, faintedSlot1, { ...mossSlot3, uid: 'ally_slot2_reachable' }],
+      },
+    };
+    const vmReachable = projectRunStateToViewModel(reachableBenchState, {
+      content: CONTENT_PACK,
+    });
+    expect(vmReachable.battle!.binding!.pactSetupHint).toContain('切[3]');
+    expect(vmReachable.battle!.binding!.pactSetupHint).not.toContain('切[4]');
+  });
+});
+
+describe('T2-LiveAdapter (74019aa4): [P1-3] Non-default pact target NaN collapse, tick/codex clamping & control-char/unsafe-key stripping', () => {
+  it('non-default pact target guards NaN/undefined/Infinity hostility and clamps chanceBp to 500..9500 (never collapses to 0% or leaks NaN)', () => {
+    const battleState = createTwoEnemyBattleState(20260421);
+    const secondEnemy = battleState.battle!.enemies[1]!;
+
+    const nanHostilityState: RunState = {
+      ...battleState,
+      floorHostility: Number.NaN,
+      battle: {
+        ...battleState.battle!,
+        enemies: [
+          battleState.battle!.enemies[0]!,
+          {
+            ...secondEnemy,
+            hostility: Number.NaN,
+            weakness: 1,
+          },
+        ],
+      },
+    };
+    const vmNan = projectRunStateToViewModel(nanHostilityState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    const bindingNan = vmNan.battle!.binding!;
+    expect(Number.isFinite(bindingNan.effectiveHostility)).toBe(true);
+    expect(bindingNan.effectiveHostility).toBe(0);
+    expect(bindingNan.breakdown.hostilityPenaltyPct).toBe(0);
+    expect(bindingNan.chancePct).toBeGreaterThanOrEqual(5);
+    expect(bindingNan.chancePct).toBeLessThanOrEqual(95);
+
+    // Extreme hostility on non-default target still clamps at floor 5% (500 bp), never 0%
+    const extremeHostilityState: RunState = {
+      ...battleState,
+      floorHostility: 10000,
+      battle: {
+        ...battleState.battle!,
+        enemies: [
+          battleState.battle!.enemies[0]!,
+          {
+            ...secondEnemy,
+            hostility: 10000,
+            weakness: 0,
+          },
+        ],
+      },
+    };
+    const vmExtreme = projectRunStateToViewModel(extremeHostilityState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vmExtreme.battle!.binding!.chancePct).toBe(5);
+  });
+
+  it('formatLatestWhisper clamps tick to finite integer <= 999_999, and codex / run_started / run_restarted clamp counts <= 999_999 and completionPct in 0..100', () => {
+    const baseRun = createAuditBaseRun(20260422);
+
+    // Fractional & scientific-notation ticks
+    const vmFracTick = projectRunStateToViewModel(
+      {
+        ...baseRun,
+        tick: 19.7,
+        lastEvents: [{ type: 'waited', tick: 19 }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmFracTick.latestEventLine).toBe('#19 原地敛息等待一回合');
+
+    const vmHugeTick = projectRunStateToViewModel(
+      {
+        ...baseRun,
+        tick: 1e25,
+        lastEvents: [{ type: 'waited', tick: 1e25 }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmHugeTick.latestEventLine).toBe('#999999 原地敛息等待一回合');
+    expect(vmHugeTick.latestEventLine).not.toMatch(/e\+/i);
+
+    // run_started / run_restarted & projectCodex count clamping
+    const hugeCodexState: RunState = {
+      ...baseRun,
+      codex: {
+        ...baseRun.codex,
+        pactedSpeciesCount: 1e25,
+        totalSpeciesCount: 1e25,
+        globalBonusBp: 500,
+      },
+      lastEvents: [{ type: 'run_started', seed: 1, starterSpeciesIds: ['echo_eave'] }],
+    };
+    const vmRunStarted = projectRunStateToViewModel(hugeCodexState, { content: CONTENT_PACK });
+    expect(vmRunStarted.latestEventLine).toContain('999999/999999');
+    expect(vmRunStarted.latestEventLine).not.toMatch(/e\+/i);
+    expect(vmRunStarted.codex.boundSpeciesCount).toBe(999_999);
+    expect(vmRunStarted.codex.totalSpecies).toBe(999_999);
+    expect(vmRunStarted.codex.completionPct).toBeLessThanOrEqual(100);
+    expect(vmRunStarted.codex.completionPct).toBeGreaterThanOrEqual(0);
+
+    const vmRunRestarted = projectRunStateToViewModel(
+      {
+        ...hugeCodexState,
+        lastEvents: [{ type: 'run_restarted', seed: 2 }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmRunRestarted.latestEventLine).toContain('999999/999999');
+    expect(vmRunRestarted.latestEventLine).not.toMatch(/e\+/i);
+
+    // boundCount > totalSpecies must clamp completionPct to 100
+    const overBoundCodex = projectRunStateToViewModel(
+      {
+        ...baseRun,
+        codex: {
+          ...baseRun.codex,
+          pactedSpeciesCount: 500,
+          totalSpeciesCount: 10,
+          globalBonusBp: 500,
+        },
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(overBoundCodex.codex.completionPct).toBe(100);
+  });
+
+  it('resolveSpeciesDisplayName and seedLabel strip control chars, block prototype keys, and safely fall back on missing/malformed seed', () => {
+    expect(resolveSpeciesDisplayName('__proto__')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('__PROTO__')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('constructor')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('prototype')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('toString')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('valueOf')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('hasOwnProperty')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('\u0000\u0007\u001f\u007f')).toBe('未知异兽');
+    expect(resolveSpeciesDisplayName('wild\u0000\n\t_fox\u007f')).toBe('wild_fox');
+
+    const baseRun = createAuditBaseRun(42);
+    expect(projectRunStateToViewModel(baseRun, { content: CONTENT_PACK }).seedLabel).toBe(
+      '种子 · 42',
+    );
+
+    const badSeeds: readonly unknown[] = [
+      undefined,
+      null,
+      Symbol('seed'),
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      1e25,
+      {},
+      [],
+      '__proto__',
+      '__PROTO__',
+      'constructor',
+      'toString',
+      'undefined',
+      '\u0000\u001f\u007f',
+    ];
+    for (const badSeed of badSeeds) {
+      const vm = projectRunStateToViewModel(
+        { ...baseRun, seed: badSeed as number },
+        { content: CONTENT_PACK },
+      );
+      expect(vm.seedLabel, `seed=${typeof badSeed === 'symbol' ? 'Symbol' : String(badSeed)}`).toBe(
+        '种子 · 未知',
+      );
+      expect(vm.seedLabel).not.toContain('undefined');
+      assertCleanPlayerCopy(vm.seedLabel, `seedLabel fallback`);
+    }
+
+    const ctrlSeedVm = projectRunStateToViewModel(
+      { ...baseRun, seed: 'NYX\u0000\n-42\u007f' as unknown as number },
+      { content: CONTENT_PACK },
+    );
+    expect(ctrlSeedVm.seedLabel).toBe('种子 · NYX-42');
+  });
+});
+
+describe('T2-LiveAdapter (74019aa4): [P2-2] Floor-descended & postmortem prototype isolation + case-insensitive unsafe key blacklist', () => {
+  it('resolveFloorDescendedThemeCue and formatFloorDescendedFeedLine ignore prototype-inherited ruleId, floor, and isBossFloor', () => {
+    const baseRun = createAuditBaseRun(20260423);
+
+    // Inherited ruleId on floorTheme
+    const inheritedTheme = Object.create({ ruleId: 'stele_mist' }) as RunState['floorTheme'];
+    const vmThemeProto = projectRunStateToViewModel(
+      {
+        ...baseRun,
+        floorThemeMode: true,
+        floorTheme: inheritedTheme,
+        lastEvents: [{ type: 'floor_descended', floor: 2, isBossFloor: false }],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmThemeProto.latestEventLine).toContain('沿石阶下探至第 2 层');
+    expect(vmThemeProto.latestEventLine).not.toContain('碑廊薄雾');
+
+    // Inherited floor and isBossFloor on floor_descended event
+    const forgedDescendEv = Object.assign(
+      Object.create({ floor: 5, isBossFloor: true }),
+      { type: 'floor_descended' },
+    ) as RunState['lastEvents'][number];
+    const vmEvProto = projectRunStateToViewModel(
+      {
+        ...baseRun,
+        floorThemeMode: false,
+        lastEvents: [forgedDescendEv],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(vmEvProto.latestEventLine).toBe('沿石阶下探至第 1 层');
+    expect(vmEvProto.latestEventLine).not.toContain('第 5 层');
+    expect(vmEvProto.latestEventLine).not.toContain('镇庭首领层');
+  });
+
+  it('buildDefeatPostmortemTip ignores prototype-inherited wasBossDefeat, deathCauseName, floorReached, outcome, and partySpeciesIds', () => {
+    const protoForged = Object.assign(
+      Object.create({
+        outcome: 'victory',
+        wasBossDefeat: true,
+        deathCauseName: '伪造镇守',
+        floorReached: 5,
+        pactsAttempted: 2,
+        pactsSucceeded: 1,
+        relicsCollected: 1,
+        partySpeciesIds: ['corrode_moss'],
+      }),
+      {
+        floorReached: 1,
+        battlesWon: 1,
+        pactsAttempted: 1,
+        pactsSucceeded: 1,
+        relicsCollected: 3,
+      },
+    ) as DefeatPostmortemInput;
+
+    const tip = buildDefeatPostmortemTip(protoForged);
+    expect(tip).toBe(
+      '复盘：遇强敌可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换阵并借神龛整备续航。',
+    );
+    expect(tip).not.toContain('镇守');
+    expect(tip).not.toContain('伪造镇守');
+
+    const protoOnly = Object.create({
+      wasBossDefeat: true,
+      deathCauseName: '伪造兽',
+      floorReached: 4,
+      pactsAttempted: 2,
+      pactsSucceeded: 1,
+      relicsCollected: 1,
+      partySpeciesIds: ['corrode_moss'],
+    }) as DefeatPostmortemInput;
+    const tipProtoOnly = buildDefeatPostmortemTip(protoOnly);
+    expect(tipProtoOnly).toBe(
+      '复盘：本局尚未尝试结契。下局遇敌可先按 [2] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。',
+    );
+  });
+
+  it('UNSAFE_POSTMORTEM_CAUSE_KEYS filters prototype and JS literal keys case-insensitively (including hasOwnProperty, undefined, NaN, null)', () => {
+    const unsafeKeys = [
+      '__PROTO__',
+      'Constructor',
+      'PROTOTYPE',
+      'TOSTRING',
+      'VALUEOF',
+      'hasOwnProperty',
+      'HASOWNPROPERTY',
+      'undefined',
+      'UNDEFINED',
+      'NaN',
+      'nan',
+      'null',
+      'NULL',
+    ] as const;
+
+    for (const key of unsafeKeys) {
+      for (const rawCause of [key, `侵蚀余毒 · ${key}`]) {
+        const bossTip = buildDefeatPostmortemTip({
+          outcome: 'defeat',
+          floorReached: 3,
+          battlesWon: 4,
+          pactsAttempted: 1,
+          pactsSucceeded: 1,
+          relicsCollected: 3,
+          deathCauseName: rawCause,
+          wasBossDefeat: true,
+          codexBoundCount: 2,
+        });
+        expect(bossTip, `boss unsafe cause=${rawCause}`).toBe(
+          '复盘：遇镇守强敌时，优先用破盾技或五行克制击碎护盾，身中多层侵蚀时按 [1/2/3] 换阵止损。',
+        );
+
+        const normalTip = buildDefeatPostmortemTip({
+          outcome: 'defeat',
+          floorReached: 1,
+          battlesWon: 1,
+          pactsAttempted: 1,
+          pactsSucceeded: 1,
+          relicsCollected: 3,
+          deathCauseName: rawCause,
+          wasBossDefeat: false,
+          codexBoundCount: 1,
+        });
+        expect(normalTip, `normal unsafe cause=${rawCause}`).toBe(
+          '复盘：遇强敌可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换阵并借神龛整备续航。',
+        );
+      }
+    }
   });
 });
