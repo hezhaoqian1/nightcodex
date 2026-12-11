@@ -13418,7 +13418,11 @@ export class ExploreScene extends Phaser.Scene {
                                 if (priorOwnerUid === ownerUid && !isCurrentSelfCast) {
                                   const triggerHitIdx = priorDet.isOffensive
                                     ? priorMeta.baseDamageHitsBeforeDetonate + 1
-                                    : priorMeta.baseDamageHitsBeforeDetonate;
+                                    : priorMeta.baseDamageHitsBeforeDetonate > 0
+                                      ? priorMeta.baseDamageHitsBeforeDetonate
+                                      : priorMeta.hasPostDetonateDamage
+                                        ? 1
+                                        : 0;
                                   if (triggerHitIdx > 0) {
                                     if (priorDetHitsByKey === null) {
                                       priorDetHitsByKey = new Map();
@@ -13563,19 +13567,30 @@ export class ExploreScene extends Phaser.Scene {
                   }
                 }
                 let enemyEotSkippedEmptyDecay = false;
-                if (
-                  targetIsAlly &&
-                  preVulnStacks === 0 &&
-                  state.phase === 'battle' &&
-                  vm.battle !== null
-                ) {
-                  const postAllyUnit = vm.battle.allies.find(
-                    (u) => u != null && u.instanceId === battleEv.targetId,
-                  );
-                  if (postAllyUnit !== undefined && Array.isArray(postAllyUnit.statuses)) {
+                if (targetIsAlly && preVulnStacks === 0) {
+                  const postAllyUnit =
+                    (state.phase === 'battle' && vm.battle !== null
+                      ? vm.battle.allies.find(
+                          (u) => u != null && u.instanceId === battleEv.targetId,
+                        )
+                      : undefined) ??
+                    (Array.isArray(vm.party)
+                      ? vm.party.find((u) => u != null && u.instanceId === battleEv.targetId)
+                      : undefined);
+                  const postAllySimMember =
+                    postAllyUnit === undefined && Array.isArray(state.party?.members)
+                      ? state.party.members.find((m) => m != null && m.uid === battleEv.targetId)
+                      : undefined;
+                  const postStatuses =
+                    postAllyUnit !== undefined && Array.isArray(postAllyUnit.statuses)
+                      ? postAllyUnit.statuses
+                      : postAllySimMember !== undefined && Array.isArray(postAllySimMember.statuses)
+                        ? postAllySimMember.statuses
+                        : undefined;
+                  if (postStatuses !== undefined) {
                     let postCurrVuln = 0;
-                    for (let sIdx = 0; sIdx < postAllyUnit.statuses.length; sIdx += 1) {
-                      const st = postAllyUnit.statuses[sIdx];
+                    for (let sIdx = 0; sIdx < postStatuses.length; sIdx += 1) {
+                      const st = postStatuses[sIdx];
                       if (st != null && st.id === 'vulnerable' && st.stacks > 0) {
                         postCurrVuln += Math.floor(st.stacks);
                       }
