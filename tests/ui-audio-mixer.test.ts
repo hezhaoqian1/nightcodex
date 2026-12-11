@@ -3888,4 +3888,269 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud.destroy();
     }
   });
+
+  it('R21-1 (P1) & R103-4: HUD destroy() detaches global window/document listeners, cancels RAFs, releases canvases, and detaches root/relicToastLayer via parentNode.removeChild fallback even when child removeEventListener throws, document is null, or .remove throws/is absent', () => {
+    // Subcase A: live document + throwing child removeEventListener + throwing canvas + throwing/missing .remove()
+    activeDom = installFakeDom();
+    const cancelledRafIds: number[] = [];
+    let nextRafId = 101;
+    const winRef = window as unknown as {
+      requestAnimationFrame?: (cb: () => void) => number;
+      cancelAnimationFrame?: (id: number) => void;
+    };
+    winRef.requestAnimationFrame = () => {
+      const id = nextRafId;
+      nextRafId += 1;
+      return id;
+    };
+    winRef.cancelAnimationFrame = (id: number) => {
+      cancelledRafIds.push(id);
+    };
+
+    const onSelectPartySlot = vi.fn();
+    const onOpenCodex = vi.fn();
+    const onToggleMute = vi.fn();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onSelectPartySlot,
+      onOpenCodex,
+      onToggleMute,
+      onUiSound,
+    });
+
+    const snap = createPreviewViewModelSource('battle').getSnapshot();
+    hud.update(snap, { isPreview: false });
+
+    // Schedule a pending resize RAF via window resize listener
+    for (const entry of [...activeDom.windowListeners]) {
+      if (entry.type === 'resize') {
+        entry.listener({});
+      }
+    }
+    expect(nextRafId).toBeGreaterThan(101);
+    expect(activeDom.windowListeners.some((l) => l.type === 'keydown')).toBe(true);
+    expect(activeDom.windowListeners.some((l) => l.type === 'resize')).toBe(true);
+    expect(activeDom.documentListeners.some((l) => l.type === 'mousedown')).toBe(true);
+
+    // Sabotage first party slot button's removeEventListener (first child listener removed in destroy)
+    const partyButtons = activeDom.host.findAll((el) => el.classList.contains('nc-party-slot'));
+    expect(partyButtons.length).toBeGreaterThan(0);
+    const firstSlotBtn = partyButtons[0]!;
+    firstSlotBtn.removeEventListener = () => {
+      throw new Error('slot button removeEventListener boom');
+    };
+
+    // Sabotage minimap canvas width setter while checking other canvases still release
+    const minimapCanvas = activeDom.host.findByClass('nc-minimap-canvas')!;
+    Object.defineProperty(minimapCanvas, 'width', {
+      configurable: true,
+      get() {
+        return 120;
+      },
+      set() {
+        throw new Error('minimapCanvas.width boom');
+      },
+    });
+    const otherCanvases = activeDom.host
+      .findAll((el) => el.tagName === 'CANVAS')
+      .filter((c) => c !== minimapCanvas);
+    for (const c of otherCanvases) {
+      c.width = 48;
+      c.height = 48;
+    }
+
+    // Sabotage root.remove (throws) and relicToastLayer.remove (absent) -> must fall back to parentNode.removeChild
+    const rootEl = activeDom.host.findByClass('nc-hud')!;
+    const toastLayerEl = activeDom.host.findByClass('nc-relic-toast-layer')!;
+    expect(activeDom.host.children.includes(rootEl)).toBe(true);
+    expect(activeDom.host.children.includes(toastLayerEl)).toBe(true);
+    rootEl.remove = () => {
+      throw new Error('root.remove boom');
+    };
+    (toastLayerEl as unknown as { remove?: unknown }).remove = undefined;
+
+    expect(() => hud.destroy()).not.toThrow();
+    expect(activeDom.windowListeners.filter((l) => l.type === 'keydown')).toHaveLength(0);
+    expect(activeDom.windowListeners.filter((l) => l.type === 'resize')).toHaveLength(0);
+    expect(activeDom.documentListeners.filter((l) => l.type === 'mousedown')).toHaveLength(0);
+    expect(cancelledRafIds.length).toBeGreaterThan(0);
+    for (const c of otherCanvases) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+    expect(activeDom.host.children.includes(rootEl)).toBe(false);
+    expect(activeDom.host.children.includes(toastLayerEl)).toBe(false);
+
+    // R22-2 / R22-6: sabotaged child listener that failed to detach must be a strict no-op after destroy()
+    onSelectPartySlot.mockClear();
+    onUiSound.mockClear();
+    firstSlotBtn.disabled = false;
+    firstSlotBtn.dispatch('click');
+    expect(
+      onSelectPartySlot,
+      'R22-2: sabotaged party slot button must not invoke handlers after hud.destroy()',
+    ).not.toHaveBeenCalled();
+
+    // Subcase B: global document === null during destroy() must NOT throw or leak window listeners / DOM nodes,
+    // AND when document is restored, retained mousedown listener must be a strict no-op (R22-2)
+    activeDom.restore();
+    activeDom = installFakeDom();
+    const origDoc = globalThis.document;
+    const onToggleMute2 = vi.fn();
+    const onOpenCodex2 = vi.fn();
+    const onUiSound2 = vi.fn();
+    const hud2 = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: onToggleMute2,
+      onOpenCodex: onOpenCodex2,
+      onUiSound: onUiSound2,
+    });
+    try {
+      hud2.update(snap, { isPreview: false });
+      const root2 = activeDom.host.findByClass('nc-hud')!;
+      const toast2 = activeDom.host.findByClass('nc-relic-toast-layer')!;
+      (globalThis as unknown as { document: unknown }).document = null;
+
+      expect(() => hud2.destroy()).not.toThrow();
+      expect(activeDom.windowListeners.filter((l) => l.type === 'keydown')).toHaveLength(0);
+      expect(activeDom.windowListeners.filter((l) => l.type === 'resize')).toHaveLength(0);
+      expect(activeDom.host.children.includes(root2)).toBe(false);
+      expect(activeDom.host.children.includes(toast2)).toBe(false);
+
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      onUiSound2.mockClear();
+      for (const entry of [...activeDom.documentListeners]) {
+        if (entry.type === 'mousedown') {
+          entry.listener({ target: activeDom.host });
+        }
+      }
+      expect(onUiSound2).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+    }
+
+    // Subcase C (R22-2): sabotaging window.removeEventListener & child removeEventListener leaves zombie listeners
+    // physically attached, yet every post-destroy event dispatch must be a strict no-op
+    activeDom.restore();
+    activeDom = installFakeDom();
+    const origWinRemove = window.removeEventListener;
+    const onToggleMute3 = vi.fn();
+    const onOpenCodex3 = vi.fn();
+    const onUiSound3 = vi.fn();
+    const hud3 = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: onToggleMute3,
+      onOpenCodex: onOpenCodex3,
+      onUiSound: onUiSound3,
+    });
+    try {
+      hud3.update(snap, { isPreview: false });
+      const root3 = activeDom.host.findByClass('nc-hud')!;
+      const toast3 = activeDom.host.findByClass('nc-relic-toast-layer')!;
+      const mixerToggle3 = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const codexBtn3 = activeDom.host.findByClass('nc-codex-btn')!;
+      window.removeEventListener = () => {
+        throw new Error('window.removeEventListener boom');
+      };
+      mixerToggle3.removeEventListener = () => {
+        throw new Error('mixerToggle3.removeEventListener boom');
+      };
+      codexBtn3.removeEventListener = () => {
+        throw new Error('codexBtn3.removeEventListener boom');
+      };
+
+      expect(() => hud3.destroy()).not.toThrow();
+      expect(activeDom.host.children.includes(root3)).toBe(false);
+      expect(activeDom.host.children.includes(toast3)).toBe(false);
+
+      onToggleMute3.mockClear();
+      onOpenCodex3.mockClear();
+      onUiSound3.mockClear();
+      const postDestroyC = activeDom.dispatchWindowKey('c');
+      const postDestroyM = activeDom.dispatchWindowKey('m');
+      expect(postDestroyC.prevented).toBe(false);
+      expect(postDestroyM.prevented).toBe(false);
+      expect(onOpenCodex3).not.toHaveBeenCalled();
+      expect(onToggleMute3).not.toHaveBeenCalled();
+      mixerToggle3.dispatch('click');
+      codexBtn3.dispatch('click');
+      expect(onOpenCodex3).not.toHaveBeenCalled();
+      expect(onUiSound3).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener = origWinRemove;
+    }
+  });
+
+  it('R21-6 (P2): mixer Tab trap resolves cross-realm focused sfxSliderRow.input even when event.target is a parent-realm HTMLElement (never resets to mixerFocusables[0])', () => {
+    activeDom = installFakeDom();
+    const origHtmlElement = (globalThis as unknown as { HTMLElement?: unknown }).HTMLElement;
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const sliders = popover.findAll((el) => el.tagName === 'INPUT');
+      expect(sliders).toHaveLength(3);
+      const [masterSlider, sfxSlider, ambienceSlider] = sliders;
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+
+      // Simulate parent-realm global HTMLElement while mixer controls come from another realm (iframe/jsdom)
+      class ParentRealmHtmlElement {}
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = ParentRealmHtmlElement;
+      const parentRealmBody = new ParentRealmHtmlElement();
+      expect(parentRealmBody instanceof (globalThis.HTMLElement as unknown as typeof ParentRealmHtmlElement)).toBe(true);
+      expect(sfxSlider instanceof (globalThis.HTMLElement as unknown as typeof ParentRealmHtmlElement)).toBe(false);
+
+      // Focus is on sfxSlider (index 3), while event.target is parent-realm document.body
+      activeDom.docState.activeElement = sfxSlider!;
+      onUiSound.mockClear();
+
+      const fwd = activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        target: parentRealmBody,
+      });
+      expect(fwd.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(ambienceSlider);
+      expect(onUiSound).toHaveBeenCalledWith('focus');
+
+      // Shift+Tab from ambienceSlider (index 4) with parent-realm target moves back to sfxSlider (index 3)
+      const back = activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        shiftKey: true,
+        target: parentRealmBody,
+      });
+      expect(back.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+      // Shift+Tab from sfxSlider (index 3) moves back to masterSlider (index 2)
+      activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        shiftKey: true,
+        target: parentRealmBody,
+      });
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      // Fallback when doc.activeElement is null and event.target is cross-realm sfxSlider -> advances to ambienceSlider
+      activeDom.docState.activeElement = null;
+      activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        target: sfxSlider,
+      });
+      expect(activeDom.docState.activeElement).toBe(ambienceSlider);
+    } finally {
+      if (origHtmlElement === undefined) {
+        Reflect.deleteProperty(globalThis, 'HTMLElement');
+      } else {
+        (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtmlElement;
+      }
+      hud.destroy();
+    }
+  });
 });
