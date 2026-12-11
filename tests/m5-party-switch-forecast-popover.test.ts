@@ -1502,6 +1502,52 @@ describe('M5-C Slice C4 — Battle Switch-Forecast & EOT Warning Card inside .nc
         '预计受创 12（侵蚀 10 + 余响 2），净损血 12',
       );
 
+      // Audit 5640f7dd P2: hasLabeledIntToken('损血', totalDmg) must NOT falsely match inside '净损血 20'
+      hud.update(
+        makeBattleVm([
+          activeUnit,
+          makeUnit({
+            instanceId: 'u_eot_net_prefix',
+            name: '苔蚀兽',
+            isActive: false,
+            affixes: [],
+            eotWarning: {
+              corrodeDamage: 20,
+              echoDamage: 0,
+              totalDamage: 20,
+              netHpDamage: 10,
+              lethalRisk: false,
+              badgeLabel: '末-20',
+              tooltip: '参考净损血 20，本回合护盾后净损血 10',
+            },
+          }),
+          makeUnit({
+            instanceId: 'u_eot_gross_ok',
+            name: '霜纹兽',
+            isActive: false,
+            affixes: [],
+            eotWarning: {
+              corrodeDamage: 20,
+              echoDamage: 0,
+              totalDamage: 20,
+              netHpDamage: 10,
+              lethalRisk: false,
+              badgeLabel: '末-20',
+              tooltip: '回合末损血 20，护盾后净损血 10',
+            },
+          }),
+        ]),
+        { isPreview: false },
+      );
+      buttons[1]!.dispatch('mouseover');
+      expect(popover.findBySection('eot-warning')!.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '预计受创 20（侵蚀 20），净损血 10 · 参考净损血 20，本回合护盾后净损血 10',
+      );
+      buttons[2]!.dispatch('mouseover');
+      expect(popover.findBySection('eot-warning')!.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '回合末损血 20，护盾后净损血 10',
+      );
+
       // 3. Inline affix scan in computePartySlotSignature: malformed parity + zero per-frame getSafeUnitAffixes() heap allocation
       const malformedAffixUnit = makeUnit({
         instanceId: 'u_sig',

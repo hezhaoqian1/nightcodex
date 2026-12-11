@@ -1465,7 +1465,12 @@ function sanitizePopoverCopy(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
-function hasLabeledIntToken(text: string, prefix: string, value: number): boolean {
+function hasLabeledIntToken(
+  text: string,
+  prefix: string,
+  value: number,
+  forbiddenPrecedingChar?: string,
+): boolean {
   const token = `${prefix} ${value}`;
   let fromIndex = 0;
   while (fromIndex < text.length) {
@@ -1473,9 +1478,13 @@ function hasLabeledIntToken(text: string, prefix: string, value: number): boolea
     if (idx < 0) {
       return false;
     }
+    const prevForbidden =
+      forbiddenPrecedingChar !== undefined &&
+      idx > 0 &&
+      text[idx - 1] === forbiddenPrecedingChar;
     const afterIdx = idx + token.length;
     const nextCode = afterIdx < text.length ? text.charCodeAt(afterIdx) : -1;
-    if (nextCode < 48 || nextCode > 57) {
+    if (!prevForbidden && (nextCode < 48 || nextCode > 57)) {
       return true;
     }
     fromIndex = idx + 1;
@@ -1637,8 +1646,8 @@ function buildPartyEotWarningRow(eot: UnitEotWarningView): PartyPopoverTacticalR
   } else {
     const hasTotal =
       hasLabeledIntToken(rawTooltip, '受创', totalDmg) ||
-      hasLabeledIntToken(rawTooltip, '损血', totalDmg) ||
-      hasLabeledIntToken(rawTooltip, '伤害', totalDmg);
+      hasLabeledIntToken(rawTooltip, '损血', totalDmg, '净') ||
+      hasLabeledIntToken(rawTooltip, '伤害', totalDmg, '净');
     const hasNet =
       hasLabeledIntToken(rawTooltip, '净损血', netHpDmg) ||
       hasLabeledIntToken(rawTooltip, '净损', netHpDmg);
@@ -3527,6 +3536,28 @@ export function mountHud(
   battleLogDrawer.appendChild(battleLogHead);
   battleLogDrawer.appendChild(battleLogBody);
 
+  // [M5-C Slice C5] Hover/focus Pact Binding Breakdown Popover anchored in right battle bay
+  const pactPopover = createEl('div', 'nc-pact-popover nc-panel-frame');
+  pactPopover.id = 'nc-pact-popover';
+  pactPopover.setAttribute('role', 'tooltip');
+  pactPopover.tabIndex = 0;
+  pactPopover.hidden = true;
+
+  const pactPopHead = createEl('div', 'nc-pact-pop-head');
+  const pactPopTitle = createEl('strong', 'nc-pact-pop-title', '');
+  const pactPopMeta = createEl('div', 'nc-pact-pop-meta nc-num');
+  const pactPopChance = createEl('span', 'nc-pact-pop-chance nc-num', '0%');
+  const pactPopAttempts = createEl('span', 'nc-pact-pop-attempts nc-num', '');
+  pactPopAttempts.hidden = true;
+  pactPopMeta.appendChild(pactPopChance);
+  pactPopMeta.appendChild(pactPopAttempts);
+  pactPopHead.appendChild(pactPopTitle);
+  pactPopHead.appendChild(pactPopMeta);
+
+  const pactPopBody = createEl('div', 'nc-pact-pop-body');
+  pactPopover.appendChild(pactPopHead);
+  pactPopover.appendChild(pactPopBody);
+
   const skillSlotRefs = [skillSlot0, skillSlot1, skillSlot2] as const;
   let currentActiveSkills: readonly (SkillSlotView | null | undefined)[] = [];
   let currentActiveAllyElement: ElementId | null = null;
@@ -3539,6 +3570,18 @@ export function mountHud(
   let lastTargetInspectBtnVisible = false;
   let lastTargetInspectBtnActive = false;
   let lastTargetPopoverKey = '';
+  let pactPopoverHovered = false;
+  let pactPopoverFocused = false;
+  let pactPopoverHoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let lastPactPopoverKey = '';
+  let lastPactActiveAllyAlive = true;
+  let lastPactIsPartyFull = false;
+  let lastPactHasInteractiveActions = false;
+  let lastPactMemoBindingRef: BattleView['binding'] | null = null;
+  let lastPactMemoActiveAllyAlive = true;
+  let lastPactMemoIsPartyFull = false;
+  let lastPactMemoHasInteractiveActions = false;
+  let lastPactMemoBattleEnrage: number | undefined = undefined;
   let battleLogOpen = false;
   let lastBattleLogBtnVisible = false;
   let lastBattleLogBtnActive = false;
@@ -4035,6 +4078,7 @@ export function mountHud(
           bossStage.phaseThresholdsBp.length > 0
         ) {
           const thresholds = bossStage.phaseThresholdsBp
+            .slice(Math.max(0, safePhase - 1))
             .filter((bp): bp is number => typeof bp === 'number' && Number.isFinite(bp) && bp > 0)
             .map((bp) => `${Math.round(bp / 100)}%`);
           if (thresholds.length > 0) {
@@ -4089,6 +4133,9 @@ export function mountHud(
     }
     if (battleLogOpen || !battleLogDrawer.hidden) {
       closeBattleLogDrawer();
+    }
+    if (isPactPopoverOpen() || !pactPopover.hidden) {
+      closePactPopover();
     }
     if (inspectedPartySlot !== null) {
       closePartyAffixPopover();
@@ -4285,6 +4332,9 @@ export function mountHud(
     }
     if (battleLogOpen || !battleLogDrawer.hidden) {
       closeBattleLogDrawer();
+    }
+    if (isPactPopoverOpen() || !pactPopover.hidden) {
+      closePactPopover();
     }
     if (inspectedPartySlot !== null) {
       closePartyAffixPopover();
@@ -4558,6 +4608,9 @@ export function mountHud(
     if (inspectedPartySlot !== null || !partyAffixPopover.hidden) {
       closePartyAffixPopover();
     }
+    if (isPactPopoverOpen() || !pactPopover.hidden) {
+      closePactPopover();
+    }
     if (
       pinnedRelicId !== null ||
       hoveredRelicId !== null ||
@@ -4596,9 +4649,320 @@ export function mountHud(
     }
   }
 
+  function clearPactPopoverHoverCloseTimer(): void {
+    if (pactPopoverHoverCloseTimer !== null) {
+      globalThis.clearTimeout(pactPopoverHoverCloseTimer);
+      pactPopoverHoverCloseTimer = null;
+    }
+  }
+
+  function isPactPopoverOpen(): boolean {
+    return pactPopoverHovered || pactPopoverFocused;
+  }
+
+  function canShowPactPopover(): boolean {
+    return (
+      lastIsBattlePhase &&
+      currentBattleHudAlpha >= 1 &&
+      !bindingBar.hidden &&
+      bindingBar.style.pointerEvents !== 'none' &&
+      currentInspectedBattle !== null &&
+      currentInspectedBattle.binding !== null
+    );
+  }
+
+  function closePactPopover(): void {
+    clearPactPopoverHoverCloseTimer();
+    pactPopoverHovered = false;
+    pactPopoverFocused = false;
+    lastPactMemoBindingRef = null;
+    if (!pactPopover.hidden || lastPactPopoverKey !== '') {
+      lastPactPopoverKey = '';
+      pactPopover.hidden = true;
+      pactPopBody.replaceChildren();
+      root.classList.remove('nc-hud--pact-open');
+    }
+  }
+
+  function syncPactPopover(): void {
+    if (!isPactPopoverOpen() || !canShowPactPopover()) {
+      closePactPopover();
+      return;
+    }
+    const battle = currentInspectedBattle;
+    const binding = battle?.binding ?? null;
+    if (binding === null) {
+      closePactPopover();
+      return;
+    }
+    const battleEnrage = battle?.enemyEnrageStacks;
+    if (
+      !pactPopover.hidden &&
+      lastPactPopoverKey !== '' &&
+      lastPactMemoBindingRef === binding &&
+      lastPactMemoActiveAllyAlive === lastPactActiveAllyAlive &&
+      lastPactMemoIsPartyFull === lastPactIsPartyFull &&
+      lastPactMemoHasInteractiveActions === lastPactHasInteractiveActions &&
+      Object.is(lastPactMemoBattleEnrage, battleEnrage)
+    ) {
+      return;
+    }
+
+    const safeTargetName =
+      typeof binding.targetName === 'string' && binding.targetName.trim().length > 0
+        ? binding.targetName.trim()
+        : '未知目标';
+    const chance = clampPct(safeInt(binding.chancePct, 0));
+    const hasRem =
+      binding.attemptsRemaining !== undefined &&
+      Number.isFinite(binding.attemptsRemaining);
+    const hasMax =
+      binding.maxAttempts !== undefined &&
+      Number.isFinite(binding.maxAttempts) &&
+      binding.maxAttempts > 0;
+    const safeRem = hasRem ? safeInt(binding.attemptsRemaining, 0) : null;
+    const safeMax = hasRem && hasMax ? safeInt(binding.maxAttempts, 1) : null;
+    const attemptsExhausted = safeRem !== null && safeRem <= 0;
+    const conditionMet = binding.conditionMet === true;
+    const canPactNow = lastPactActiveAllyAlive && conditionMet && !attemptsExhausted;
+
+    const rawCondLabel =
+      typeof binding.bondConditionLabel === 'string' ? binding.bondConditionLabel.trim() : '';
+    const rawCondProgress =
+      typeof binding.bondConditionProgress === 'string' ? binding.bondConditionProgress.trim() : '';
+    const progressSuffix = rawCondProgress.length > 0 ? `（${rawCondProgress}）` : '';
+
+    let statusText: string;
+    let statusLocked = false;
+    if (attemptsExhausted) {
+      statusLocked = true;
+      statusText =
+        safeMax !== null
+          ? `✕ 本战结契次数已耗尽（${safeRem}/${safeMax}）`
+          : '✕ 本战结契次数已耗尽';
+    } else if (!lastPactActiveAllyAlive) {
+      statusLocked = true;
+      statusText = '✕ 主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽再尝试结契';
+    } else if (!conditionMet) {
+      statusLocked = true;
+      const condDesc = rawCondLabel.length > 0 ? rawCondLabel : '请先达成目标结契条件';
+      statusText = `✕ 未满足结契条件：${condDesc}${progressSuffix}`;
+    } else if (rawCondLabel.length > 0) {
+      statusText = `✓ 结契条件已达成：${rawCondLabel}${progressSuffix}`;
+    } else {
+      statusText = '✓ 可立即按 [P] 尝试结契';
+    }
+
+    const breakdown = binding.breakdown;
+    const basePct =
+      breakdown != null &&
+      typeof breakdown.basePct === 'number' &&
+      Number.isFinite(breakdown.basePct)
+        ? safeInt(breakdown.basePct, 0)
+        : null;
+    const weakBonus =
+      breakdown != null &&
+      typeof breakdown.weaknessBonusPct === 'number' &&
+      Number.isFinite(breakdown.weaknessBonusPct)
+        ? safeSignedInt(breakdown.weaknessBonusPct, 0)
+        : 0;
+    const sameClanCount =
+      breakdown != null &&
+      typeof breakdown.sameClanCount === 'number' &&
+      Number.isFinite(breakdown.sameClanCount)
+        ? safeInt(breakdown.sameClanCount, 0)
+        : 0;
+    const sameClanBonus =
+      breakdown != null &&
+      typeof breakdown.sameClanBonusPct === 'number' &&
+      Number.isFinite(breakdown.sameClanBonusPct)
+        ? safeSignedInt(breakdown.sameClanBonusPct, 0)
+        : 0;
+    const hostilityPenalty =
+      breakdown != null &&
+      typeof breakdown.hostilityPenaltyPct === 'number' &&
+      Number.isFinite(breakdown.hostilityPenaltyPct)
+        ? Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0))
+        : 0;
+    const safeFloorH =
+      breakdown != null &&
+      typeof breakdown.floorHostility === 'number' &&
+      Number.isFinite(breakdown.floorHostility)
+        ? safeInt(breakdown.floorHostility, 0)
+        : null;
+    const safeTargetH =
+      breakdown != null &&
+      typeof breakdown.targetHostility === 'number' &&
+      Number.isFinite(breakdown.targetHostility)
+        ? safeInt(breakdown.targetHostility, 0)
+        : null;
+    const rawEnrage = battleEnrage ?? binding.enrageStacks;
+    const safeEnrage =
+      typeof rawEnrage === 'number' && Number.isFinite(rawEnrage)
+        ? safeInt(rawEnrage, 0)
+        : 0;
+    const bonusPct =
+      breakdown != null &&
+      typeof breakdown.relicAffixBonusPct === 'number' &&
+      Number.isFinite(breakdown.relicAffixBonusPct)
+        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
+        : 0;
+    const bonusDetails: string[] = [];
+    if (breakdown != null && Array.isArray(breakdown.relicAffixBonusDetails)) {
+      for (let i = 0; i < breakdown.relicAffixBonusDetails.length; i += 1) {
+        const d = breakdown.relicAffixBonusDetails[i];
+        if (typeof d === 'string') {
+          const trimmed = d.trim();
+          if (trimmed.length > 0) {
+            bonusDetails.push(trimmed);
+          }
+        }
+      }
+    }
+    const rawHint =
+      typeof binding.pactSetupHint === 'string' ? binding.pactSetupHint.trim() : '';
+    const showShiftPNote = lastPactHasInteractiveActions && lastPactIsPartyFull && canPactNow;
+
+    const nextKey =
+      `${safeTargetName}\u0000${chance}\u0000${safeRem ?? ''}/${safeMax ?? ''}\u0000${statusLocked ? 1 : 0}\u0000${statusText}\u0000` +
+      `${basePct ?? ''}|${weakBonus}|${sameClanCount}|${sameClanBonus}|${hostilityPenalty}|${safeTargetH ?? ''}|${safeFloorH ?? ''}|${safeEnrage}|${bonusPct}\u0000` +
+      `${bonusDetails.join('|')}\u0000${rawHint}\u0000${showShiftPNote ? 1 : 0}`;
+
+    if (lastPactPopoverKey !== nextKey) {
+      lastPactPopoverKey = nextKey;
+      pactPopTitle.textContent = `✦ 结契预判 · ${safeTargetName}`;
+      pactPopChance.textContent = `${chance}%`;
+      if (safeRem !== null && safeMax !== null) {
+        pactPopAttempts.hidden = false;
+        pactPopAttempts.textContent = `余 ${safeRem}/${safeMax} 次`;
+      } else {
+        pactPopAttempts.hidden = true;
+        pactPopAttempts.textContent = '';
+      }
+
+      const bodyNodes: HTMLElement[] = [];
+      const statusRow = createEl(
+        'div',
+        statusLocked ? 'nc-pact-pop-status nc-pact-pop-status--locked' : 'nc-pact-pop-status',
+        statusText,
+      );
+      bodyNodes.push(statusRow);
+
+      const factorsWrap = createEl('div', 'nc-pact-pop-factors nc-num');
+      if (basePct !== null) {
+        factorsWrap.appendChild(createEl('span', 'nc-pact-pop-chip', `基础 ${basePct}%`));
+      }
+      const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
+      factorsWrap.appendChild(
+        createEl(
+          'span',
+          weakBonus > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip',
+          `虚弱 ${weakSigned}%`,
+        ),
+      );
+      const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
+      factorsWrap.appendChild(
+        createEl(
+          'span',
+          sameClanBonus > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip',
+          `同族×${sameClanCount} ${clanSigned}%`,
+        ),
+      );
+      factorsWrap.appendChild(
+        createEl(
+          'span',
+          hostilityPenalty > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--neg' : 'nc-pact-pop-chip',
+          `敌意 -${hostilityPenalty}%`,
+        ),
+      );
+      if (bonusPct !== 0) {
+        const signedBonus = bonusPct > 0 ? `+${bonusPct}` : String(bonusPct);
+        factorsWrap.appendChild(
+          createEl(
+            'span',
+            bonusPct > 0 ? 'nc-pact-pop-chip nc-pact-pop-chip--pos' : 'nc-pact-pop-chip nc-pact-pop-chip--neg',
+            `契修 ${signedBonus}%`,
+          ),
+        );
+      }
+      bodyNodes.push(factorsWrap);
+
+      const detailParts: string[] = [];
+      if (safeTargetH !== null && safeFloorH !== null) {
+        detailParts.push(`敌意来源：单体 ${safeTargetH} + 本层 ${safeFloorH}`);
+      } else if (safeTargetH !== null) {
+        detailParts.push(`敌意来源：单体 ${safeTargetH}`);
+      } else if (safeFloorH !== null) {
+        detailParts.push(`敌意来源：本层 ${safeFloorH}`);
+      }
+      if (safeEnrage > 0) {
+        detailParts.push(`激怒×${safeEnrage}`);
+      }
+      if (bonusDetails.length > 0) {
+        detailParts.push(`修正明细：${bonusDetails.join('、')}`);
+      }
+      if (detailParts.length > 0) {
+        bodyNodes.push(createEl('div', 'nc-pact-pop-detail nc-num', detailParts.join(' · ')));
+      }
+
+      if (rawHint.length > 0) {
+        bodyNodes.push(createEl('div', 'nc-pact-pop-hint nc-num', `◇ ${rawHint}`));
+      }
+      if (showShiftPNote && !rawHint.includes('Shift+P')) {
+        bodyNodes.push(
+          createEl('div', 'nc-pact-pop-detail nc-num', '◇ 满编按 [Shift+P] 跳过换位直接仅入谱'),
+        );
+      }
+
+      pactPopBody.replaceChildren(...bodyNodes);
+    }
+
+    // 6-way bidirectional mutual exclusion with all other HUD popovers/drawers
+    if (inspectedSkillSlot !== null || !skillPopover.hidden) {
+      closeSkillPopover();
+    }
+    if (isTargetInspectorOpen() || !targetPopover.hidden) {
+      closeTargetPopover();
+    }
+    if (battleLogOpen || !battleLogDrawer.hidden) {
+      closeBattleLogDrawer();
+    }
+    if (inspectedPartySlot !== null || !partyAffixPopover.hidden) {
+      closePartyAffixPopover();
+    }
+    if (
+      pinnedRelicId !== null ||
+      hoveredRelicId !== null ||
+      pinnedSynergyTag !== null ||
+      hoveredSynergyTag !== null ||
+      pinnedDownsideLedger ||
+      hoveredDownsideLedger ||
+      !relicPopover.hidden
+    ) {
+      pinnedRelicId = null;
+      hoveredRelicId = null;
+      pinnedSynergyTag = null;
+      hoveredSynergyTag = null;
+      pinnedDownsideLedger = false;
+      hoveredDownsideLedger = false;
+      syncRelicPopover();
+    }
+
+    if (pactPopover.hidden) {
+      pactPopover.hidden = false;
+      root.classList.add('nc-hud--pact-open');
+    }
+    lastPactMemoBindingRef = binding;
+    lastPactMemoActiveAllyAlive = lastPactActiveAllyAlive;
+    lastPactMemoIsPartyFull = lastPactIsPartyFull;
+    lastPactMemoHasInteractiveActions = lastPactHasInteractiveActions;
+    lastPactMemoBattleEnrage = battleEnrage;
+  }
+
   bindingBar.appendChild(skillPopover);
   bindingBar.appendChild(targetPopover);
   bindingBar.appendChild(battleLogDrawer);
+  bindingBar.appendChild(pactPopover);
   bindingBar.appendChild(bindingTop);
   bindingBar.appendChild(bindingTrack);
   bindingBar.appendChild(bindingBottom);
@@ -4761,6 +5125,9 @@ export function mountHud(
     }
     if (battleLogOpen || !battleLogDrawer.hidden) {
       closeBattleLogDrawer();
+    }
+    if (isPactPopoverOpen() || !pactPopover.hidden) {
+      closePactPopover();
     }
     if (inspectedSkillSlot !== null) {
       closeSkillPopover();
@@ -4973,6 +5340,9 @@ export function mountHud(
       if (battleLogOpen || !battleLogDrawer.hidden) {
         closeBattleLogDrawer();
       }
+      if (isPactPopoverOpen() || !pactPopover.hidden) {
+        closePactPopover();
+      }
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
       }
@@ -5012,6 +5382,9 @@ export function mountHud(
       if (battleLogOpen || !battleLogDrawer.hidden) {
         closeBattleLogDrawer();
       }
+      if (isPactPopoverOpen() || !pactPopover.hidden) {
+        closePactPopover();
+      }
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
       }
@@ -5043,6 +5416,9 @@ export function mountHud(
       }
       if (battleLogOpen || !battleLogDrawer.hidden) {
         closeBattleLogDrawer();
+      }
+      if (isPactPopoverOpen() || !pactPopover.hidden) {
+        closePactPopover();
       }
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
@@ -5639,6 +6015,7 @@ export function mountHud(
       closeTargetPopover();
       resetBattleLogCache();
       closeBattleLogDrawer();
+      closePactPopover();
       return;
     }
 
@@ -6081,6 +6458,9 @@ export function mountHud(
       handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
     const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
     const isPartyFull = validAllyCount >= 3;
+    lastPactActiveAllyAlive = activeAllyAlive;
+    lastPactIsPartyFull = isPartyFull;
+    lastPactHasInteractiveActions = hasInteractiveActions;
 
     const rawPactHint = suppressPactHint ? '' : (binding.pactSetupHint?.trim() ?? '');
     const effectivePactHint =
@@ -6360,10 +6740,12 @@ export function mountHud(
         if (canPact) {
           pactSlot.title = '';
           pactSlot.removeAttribute('aria-label');
+          pactSlot.tabIndex = -1;
           delete pactBtn.dataset.pactLockReason;
         } else {
           pactSlot.title = pactTooltip;
           pactSlot.setAttribute('aria-label', pactTooltip);
+          pactSlot.tabIndex = 0;
           pactBtn.dataset.pactLockReason = attemptsExhausted
             ? 'exhausted'
             : !activeAllyAlive
@@ -6453,8 +6835,12 @@ export function mountHud(
       if (battleLogOpen) {
         syncBattleLogDrawer();
       }
+      if (isPactPopoverOpen()) {
+        syncPactPopover();
+      }
     } else {
       closeBattleLogDrawer();
+      closePactPopover();
     }
   }
 
@@ -6776,10 +7162,76 @@ export function mountHud(
     syncTargetPopover();
   };
 
+  const onPactTriggerPointerOver = (): void => {
+    clearPactPopoverHoverCloseTimer();
+    if (!canShowPactPopover()) {
+      return;
+    }
+    pactPopoverHovered = true;
+    syncPactPopover();
+  };
+
+  const onPactPopoverPointerOver = (): void => {
+    clearPactPopoverHoverCloseTimer();
+    if (!canShowPactPopover() || pactPopover.hidden) {
+      return;
+    }
+    pactPopoverHovered = true;
+  };
+
+  const onPactTriggerPointerOut = (event: MouseEvent): void => {
+    const related = event.relatedTarget;
+    if (
+      related instanceof Node &&
+      (pactSlot.contains(related) ||
+        bindingChanceWrap.contains(related) ||
+        pactPopover.contains(related))
+    ) {
+      clearPactPopoverHoverCloseTimer();
+      return;
+    }
+    if (!pactPopoverHovered) {
+      return;
+    }
+    clearPactPopoverHoverCloseTimer();
+    pactPopoverHoverCloseTimer = globalThis.setTimeout(() => {
+      pactPopoverHoverCloseTimer = null;
+      pactPopoverHovered = false;
+      syncPactPopover();
+    }, TARGET_INSPECTOR_HOVER_CLOSE_MS);
+  };
+
+  const onPactTriggerFocusIn = (): void => {
+    if (pactPopoverHoverCloseTimer !== null) {
+      clearPactPopoverHoverCloseTimer();
+      pactPopoverHovered = false;
+    }
+    if (!canShowPactPopover()) {
+      return;
+    }
+    pactPopoverFocused = true;
+    syncPactPopover();
+  };
+
+  const onPactTriggerFocusOut = (event: FocusEvent): void => {
+    const related = event.relatedTarget;
+    if (
+      related instanceof Node &&
+      (pactSlot.contains(related) ||
+        bindingChanceWrap.contains(related) ||
+        pactPopover.contains(related))
+    ) {
+      return;
+    }
+    pactPopoverFocused = false;
+    syncPactPopover();
+  };
+
   const onPactClick = (): void => {
     pactBtn.blur();
     closeSkillPopover();
     closeTargetPopover();
+    closePactPopover();
     handlers?.onAttemptPact?.();
   };
 
@@ -6787,6 +7239,7 @@ export function mountHud(
     fleeBtn.blur();
     closeSkillPopover();
     closeTargetPopover();
+    closePactPopover();
     handlers?.onFlee?.();
   };
 
@@ -6817,6 +7270,16 @@ export function mountHud(
           targetBtn.contains(event.target));
       if (!insideTargetUi) {
         closeTargetPopover();
+      }
+    }
+    if (isPactPopoverOpen() || !pactPopover.hidden) {
+      const insidePactUi =
+        event.target instanceof Node &&
+        (pactSlot.contains(event.target) ||
+          bindingChanceWrap.contains(event.target) ||
+          pactPopover.contains(event.target));
+      if (!insidePactUi) {
+        closePactPopover();
       }
     }
     if (!pinnedRelicId && !pinnedSynergyTag && !pinnedDownsideLedger) {
@@ -6852,6 +7315,7 @@ export function mountHud(
 
     const hasOpenTargetInspector = isTargetInspectorOpen() || !targetPopover.hidden;
     const hasOpenBattleLog = battleLogOpen || !battleLogDrawer.hidden;
+    const hasOpenPactPopover = isPactPopoverOpen() || !pactPopover.hidden;
     if (
       event.key === 'Escape' &&
       (pinnedRelicId !== null ||
@@ -6863,7 +7327,8 @@ export function mountHud(
         inspectedSkillSlot !== null ||
         inspectedPartySlot !== null ||
         hasOpenTargetInspector ||
-        hasOpenBattleLog)
+        hasOpenBattleLog ||
+        hasOpenPactPopover)
     ) {
       if (hasVisibleBlockingModal()) {
         return;
@@ -6897,6 +7362,9 @@ export function mountHud(
       }
       if (hasOpenBattleLog) {
         closeBattleLogDrawer();
+      }
+      if (hasOpenPactPopover) {
+        closePactPopover();
       }
       return;
     }
@@ -7070,6 +7538,16 @@ export function mountHud(
   skillInspectBtn.addEventListener('click', onSkillInspectClick);
   battleLogBtn.addEventListener('click', onBattleLogClick);
   pactBtn.addEventListener('click', onPactClick);
+  pactSlot.addEventListener('mouseover', onPactTriggerPointerOver);
+  pactSlot.addEventListener('mouseout', onPactTriggerPointerOut);
+  pactSlot.addEventListener('focusin', onPactTriggerFocusIn);
+  pactSlot.addEventListener('focusout', onPactTriggerFocusOut);
+  bindingChanceWrap.addEventListener('mouseover', onPactTriggerPointerOver);
+  bindingChanceWrap.addEventListener('mouseout', onPactTriggerPointerOut);
+  pactPopover.addEventListener('mouseover', onPactPopoverPointerOver);
+  pactPopover.addEventListener('mouseout', onPactTriggerPointerOut);
+  pactPopover.addEventListener('focusin', onPactTriggerFocusIn);
+  pactPopover.addEventListener('focusout', onPactTriggerFocusOut);
   fleeBtn.addEventListener('click', onFleeClick);
   coachDismissBtn.addEventListener('click', onCoachDismissClick);
   relicToastDismissBtn.addEventListener('click', onRelicToastDismissClick);
@@ -7114,6 +7592,9 @@ export function mountHud(
       if (battleLogOpen || !battleLogDrawer.hidden) {
         closeBattleLogDrawer();
       }
+      if (isPactPopoverOpen() || !pactPopover.hidden) {
+        closePactPopover();
+      }
       if (lastBattleCoachBaseVisible && !coachStrip.hidden) {
         coachStrip.hidden = true;
       }
@@ -7152,6 +7633,9 @@ export function mountHud(
       }
       if (battleLogOpen || !battleLogDrawer.hidden) {
         closeBattleLogDrawer();
+      }
+      if (isPactPopoverOpen() || !pactPopover.hidden) {
+        closePactPopover();
       }
       if (lastBattleCoachBaseVisible) {
         if (coachStrip.hidden) {
@@ -7665,6 +8149,17 @@ export function mountHud(
     skillInspectBtn.removeEventListener('click', onSkillInspectClick);
     battleLogBtn.removeEventListener('click', onBattleLogClick);
     pactBtn.removeEventListener('click', onPactClick);
+    pactSlot.removeEventListener('mouseover', onPactTriggerPointerOver);
+    pactSlot.removeEventListener('mouseout', onPactTriggerPointerOut);
+    pactSlot.removeEventListener('focusin', onPactTriggerFocusIn);
+    pactSlot.removeEventListener('focusout', onPactTriggerFocusOut);
+    bindingChanceWrap.removeEventListener('mouseover', onPactTriggerPointerOver);
+    bindingChanceWrap.removeEventListener('mouseout', onPactTriggerPointerOut);
+    pactPopover.removeEventListener('mouseover', onPactPopoverPointerOver);
+    pactPopover.removeEventListener('mouseout', onPactTriggerPointerOut);
+    pactPopover.removeEventListener('focusin', onPactTriggerFocusIn);
+    pactPopover.removeEventListener('focusout', onPactTriggerFocusOut);
+    clearPactPopoverHoverCloseTimer();
     fleeBtn.removeEventListener('click', onFleeClick);
     coachDismissBtn.removeEventListener('click', onCoachDismissClick);
     relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
@@ -7764,6 +8259,14 @@ export function mountHud(
     currentInspectedBattle = null;
     lastTargetInspectBtnVisible = false;
     lastTargetInspectBtnActive = false;
+    lastPactActiveAllyAlive = true;
+    lastPactIsPartyFull = false;
+    lastPactHasInteractiveActions = false;
+    lastPactMemoBindingRef = null;
+    lastPactMemoActiveAllyAlive = true;
+    lastPactMemoIsPartyFull = false;
+    lastPactMemoHasInteractiveActions = false;
+    lastPactMemoBattleEnrage = undefined;
     lastBattleLogBtnVisible = false;
     lastBattleLogBtnActive = false;
     lastIsBattlePhase = false;
@@ -7798,6 +8301,7 @@ export function mountHud(
     closeSkillPopover();
     closeTargetPopover();
     closeBattleLogDrawer();
+    closePactPopover();
     closePartyAffixPopover();
     relicToastLayer.remove();
     root.remove();

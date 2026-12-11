@@ -801,7 +801,8 @@ describe('M5-C Slice C2 — Battle Current Target Inspector Popover (HUD)', () =
       expect(bossText).toContain('裂核露隙');
       expect(bossText).toContain('P2/3');
       expect(bossText).toContain('浊渊唤潮');
-      expect(bossText).toContain('65%');
+      // P2/3 must hide already-crossed P1->P2 threshold (65%) and display only remaining P2->P3 threshold (30%)
+      expect(bossText).not.toContain('65%');
       expect(bossText).toContain('30%');
       expect(bossText).toContain('击破护盾 或 土行命中');
 
@@ -1519,6 +1520,38 @@ describe('M5-C Slice C2 — Battle Current Target Inspector Popover (HUD)', () =
       hud.update(trimmedNameP1Of2Vm);
       expect(titleEl.textContent).toBe('渊蚀兽');
       expect(targetPop.findByClass('nc-target-pop-boss-threshold')?.textContent).toBe('转阶阈值：50%');
+
+      // Audit 5640f7dd P2: 3-phase Boss in P2/3 must slice off already-crossed P1->P2 threshold (show only 30%, NOT 65% / 30%)
+      const boss3PhaseP1Vm: UiViewModel = {
+        ...trimmedNameP1Of2Vm,
+        battle: {
+          ...trimmedNameP1Of2Vm.battle!,
+          bossStage: {
+            ...trimmedNameP1Of2Vm.battle!.bossStage!,
+            phase: 1,
+            maxPhases: 3,
+            phaseTitle: '潮起',
+            phaseThresholdsBp: [6500, 3000],
+          },
+        },
+      };
+      hud.update(boss3PhaseP1Vm);
+      expect(targetPop.findByClass('nc-target-pop-boss-threshold')?.textContent).toBe('转阶阈值：65% / 30%');
+
+      const boss3PhaseP2Vm: UiViewModel = {
+        ...boss3PhaseP1Vm,
+        battle: {
+          ...boss3PhaseP1Vm.battle!,
+          bossStage: {
+            ...boss3PhaseP1Vm.battle!.bossStage!,
+            phase: 2,
+            phaseTitle: '潮涌',
+          },
+        },
+      };
+      hud.update(boss3PhaseP2Vm);
+      expect(targetPop.textContent).toContain('P2/3');
+      expect(targetPop.findByClass('nc-target-pop-boss-threshold')?.textContent).toBe('转阶阈值：30%');
     } finally {
       hud.destroy();
     }
