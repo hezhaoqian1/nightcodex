@@ -476,7 +476,7 @@ function assertCleanRecorder(rec: CollapseRecorder, label: string): void {
 
 /**
  * Finds section 5d tilted soul-cleave X-slash segments:
- * depth === 2, 2-point straight blades with butt cap, tilted ~±12 deg (slope in [0.16, 0.27]),
+ * depth === 2, 2-point straight blades with butt cap, tilted ~±26 deg (slope in [0.42, 0.56]),
  * centered horizontally around anchor.x and vertically around torso centerY.
  */
 function findLateCleaveBlades(rec: CollapseRecorder, anchor: Point2D, backRow: boolean): RecordedSubpath[] {
@@ -494,8 +494,8 @@ function findLateCleaveBlades(rec: CollapseRecorder, anchor: Point2D, backRow: b
     const midX = (p0.x + p1.x) * 0.5;
     const midY = (p0.y + p1.y) * 0.5;
     return (
-      slope >= 0.16 &&
-      slope <= 0.27 &&
+      slope >= 0.42 &&
+      slope <= 0.56 &&
       Math.abs(midX - anchor.x) < 1.5 &&
       Math.abs(midY - centerY) <= 16
     );
@@ -561,8 +561,8 @@ function polygonSignedArea(pts: readonly Point2D[]): number {
   return sum * 0.5;
 }
 
-describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefeatRing 5d)', () => {
-  it('emits foreground ±12° soul-cleave X-slash and 4 closed 4-vertex outward-peeling diamond-snap chevrons strictly AFTER vertical columns & BEFORE rising motes at early dt=0.09s (t=0.205) AND late dt=0.36s/0.40s across normal, elemental, back-row, and boss KOs', () => {
+describe('Moment G Part 1 v4 — Foreground Soul-Snap Collapse Cleave (drawDefeatRing 5d)', () => {
+  it('emits foreground ±26° soul-cleave X-slash and 4 closed 4-vertex outward-peeling diamond-snap chevrons strictly AFTER vertical columns & BEFORE rising motes at early dt=0.09s (t=0.205) AND late dt=0.36s/0.40s across normal, elemental, back-row, and boss KOs', () => {
     const scenarios: ReadonlyArray<{
       readonly name: string;
       readonly pos: Point2D;
@@ -612,18 +612,20 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
           expect(findSection5cBrackets(rec, sc.pos).length, `${sc.name} dt=${dtSec}: 0 5c brackets`).toBe(0);
         }
 
-        // A. Horizontal-tilted ±12° soul-cleave X-slash
+        // A. Bold ±26° 4-layer foreground soul-cleave X-slash
         const blades = findLateCleaveBlades(rec, sc.pos, sc.backRow);
         const inkBlades = blades.filter((sp) => isColorTokenMatch(sp.style, PALETTE.inkDeep));
         const primaryBlades = blades.filter((sp) => isColorTokenMatch(sp.style, expectedPrimary));
         const amberBlades = blades.filter((sp) => isColorTokenMatch(sp.style, PALETTE.amberBright));
+        const razorBlades = blades.filter((sp) => isColorTokenMatch(sp.style, PALETTE.textPrimary));
         const coralBlades = blades.filter((sp) => isColorTokenMatch(sp.style, PALETTE.dangerCoral));
 
         expect(inkBlades.length, `${sc.name} dt=${dtSec}: ink-backed X-slash blades`).toBe(
           sc.isBoss ? 4 : 2,
         );
         expect(primaryBlades.length, `${sc.name} dt=${dtSec}: 2 primary-colored X-slash blades`).toBe(2);
-        expect(amberBlades.length, `${sc.name} dt=${dtSec}: 2 amberBright inner core blades`).toBe(2);
+        expect(amberBlades.length, `${sc.name} dt=${dtSec}: 2 amberBright inner edge blades`).toBe(2);
+        expect(razorBlades.length, `${sc.name} dt=${dtSec}: 2 textPrimary specular razor core blades`).toBe(2);
         expect(
           coralBlades.length,
           `${sc.name} dt=${dtSec}: boss-only parallel dangerCoral cleave echoes`,
@@ -634,7 +636,7 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
           expect(
             Math.max(...primaryBlades.map((b) => b.effectiveAlpha)),
             `${sc.name} dt=0.09s: foreground cleave crisp in early live KO frame`,
-          ).toBeGreaterThan(0.5);
+          ).toBeGreaterThan(0.85);
         } else if (dtSec === 0.36) {
           expect(
             Math.max(...primaryBlades.map((b) => b.effectiveAlpha)),
@@ -642,7 +644,7 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
           ).toBeGreaterThan(0.18);
         }
 
-        // Verify both positive and negative ~12° tilts are present and strictly non-vertical
+        // Verify both positive and negative ~26° tilts are present and strictly non-vertical
         let hasPosTilt = false;
         let hasNegTilt = false;
         for (const b of primaryBlades) {
@@ -652,18 +654,19 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
           const dy = p1.y - p0.y;
           expect(Math.abs(dx), `${sc.name} blade strictly non-vertical`).toBeGreaterThan(10);
           const deg = (Math.atan2(Math.abs(dy), Math.abs(dx)) * 180) / Math.PI;
-          expect(Math.abs(deg - 12), `${sc.name} blade angle ~12°`).toBeLessThan(0.5);
+          expect(Math.abs(deg - 26), `${sc.name} blade angle ~26°`).toBeLessThan(0.5);
           if (dx * dy > 0) hasPosTilt = true;
           else hasNegTilt = true;
         }
-        expect(hasPosTilt && hasNegTilt, `${sc.name} dt=${dtSec}: both +12° and -12° slash arms`).toBe(
+        expect(hasPosTilt && hasNegTilt, `${sc.name} dt=${dtSec}: both +26° and -26° slash arms`).toBe(
           true,
         );
 
-        // B. 4 outward-peeling faceted closed 4-vertex diamond-snap shatter chevrons
+        // B. 4 outward-peeling 2-layer faceted closed 4-vertex diamond-snap shatter chevrons
         const diamonds = findLateDiamondChevrons(rec);
         const inkDiamonds = diamonds.filter((sp) => isColorTokenMatch(sp.style, PALETTE.inkDeep));
         const primaryDiamonds = diamonds.filter((sp) => isColorTokenMatch(sp.style, expectedPrimary));
+        expect(diamonds.length, `${sc.name} dt=${dtSec}: exact 8 closed diamond subpaths (2 layers)`).toBe(8);
         expect(inkDiamonds.length, `${sc.name} dt=${dtSec}: 4 ink-backed closed diamonds`).toBe(4);
         expect(primaryDiamonds.length, `${sc.name} dt=${dtSec}: 4 primary-colored closed diamonds`).toBe(4);
 
@@ -683,10 +686,10 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
           }
         }
 
-        // Exact 5d stroke batch count: 5 normal (2 X-slash + 1 core + 2 diamonds), 7 boss (+2 coral echoes)
+        // Exact 5d stroke batch count: 6 normal (2 X-slash + 1 amber + 1 razor + 2 diamonds), 8 boss (+2 coral echoes)
         const section5dStrokeIndices = new Set([...blades, ...diamonds].map((sp) => sp.strokeIndex));
         expect(section5dStrokeIndices.size, `${sc.name} dt=${dtSec}: tight 5d stroke batch`).toBe(
-          sc.isBoss ? 7 : 5,
+          sc.isBoss ? 8 : 6,
         );
 
         // Z-order foreground lock: 5d paints strictly AFTER Section 6 vertical light-columns and BEFORE rising motes
@@ -758,7 +761,7 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
     }
   });
 
-  it('maintains smooth 16ms timeline continuity across t=0.04..0.96 with zero 1-frame pop-in spike and zero tail step cliff around t=0.945..0.95', () => {
+  it('maintains 16ms timeline continuity across t=0.018..0.96 (ms=8..428) with crisp easeOutCubic onset, smooth post-onset continuity (maxPostOnsetDelta < 0.12), and zero tail step cliff around t=0.945..0.95', () => {
     const pos = BATTLE_STAGE_SLOTS.foeFront;
 
     const sample5dAlpha = (ageMs: number): number => {
@@ -776,37 +779,41 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
       return Math.max(...blades.map((b) => b.effectiveAlpha));
     };
 
-    // 16ms-step sweep from t=0.04 (17.6ms) through t=0.96 (422.4ms)
+    // 16ms-step sweep from t=0.018 (8ms) through t=0.97 (428ms)
     const samples: Array<{ t: number; alpha: number }> = [];
-    for (let ms = 16; ms <= 428; ms += 16) {
+    for (let ms = 8; ms <= 428; ms += 16) {
       samples.push({ t: ms / 440, alpha: sample5dAlpha(ms) });
     }
 
-    // Strictly inactive before t=0.08 and past t=0.945
-    expect(sample5dAlpha(0.04 * 440)).toBe(0);
-    expect(sample5dAlpha(0.075 * 440)).toBe(0);
-    expect(sample5dAlpha(0.08 * 440)).toBe(0);
+    // Strictly inactive at/before t=0.02 and at/past t=0.945
+    expect(sample5dAlpha(0.01 * 440)).toBe(0);
+    expect(sample5dAlpha(0.02 * 440)).toBe(0);
     expect(sample5dAlpha(0.945 * 440)).toBe(0);
     expect(sample5dAlpha(0.955 * 440)).toBe(0);
 
-    // Visibly crisp at early 90ms (t=0.205), strong peak, and active at 360ms & 400ms
+    // Crisp early onset by t=0.07 & t=0.10, strong peak, and active at 360ms & 400ms
     const peakAlpha = Math.max(...samples.map((s) => s.alpha));
-    expect(peakAlpha).toBeGreaterThan(0.8);
-    expect(sample5dAlpha(90)).toBeGreaterThan(0.5);
+    expect(peakAlpha).toBeGreaterThan(0.85);
+    expect(sample5dAlpha(0.07 * 440)).toBeGreaterThan(0.78);
+    expect(sample5dAlpha(0.1 * 440)).toBeGreaterThan(0.85);
+    expect(sample5dAlpha(90)).toBeGreaterThan(0.85);
     expect(sample5dAlpha(360)).toBeGreaterThan(0.18);
     expect(sample5dAlpha(400)).toBeGreaterThan(0.02);
 
-    // Bounded frame-to-frame deltas (no instantaneous 1-frame pop-in spike!)
+    // Bounded frame-to-frame deltas (crisp easeOutCubic 2-frame onset + smooth post-onset decay)
     let maxFrameDelta = 0;
+    let maxPostOnsetDelta = 0;
     let maxTailDelta = 0;
     for (let i = 1; i < samples.length; i++) {
       const prev = samples[i - 1]!;
       const cur = samples[i]!;
       const delta = Math.abs(cur.alpha - prev.alpha);
       if (delta > maxFrameDelta) maxFrameDelta = delta;
+      if (cur.t >= 0.1 && delta > maxPostOnsetDelta) maxPostOnsetDelta = delta;
       if (cur.t >= 0.72 && delta > maxTailDelta) maxTailDelta = delta;
     }
-    expect(maxFrameDelta, '16ms peak alpha delta must stay bounded (< 0.32, no pop-in spike)').toBeLessThan(0.32);
+    expect(maxFrameDelta, '16ms onset delta stays bounded (< 0.76 for crisp easeOutCubic onset)').toBeLessThan(0.76);
+    expect(maxPostOnsetDelta, '16ms post-onset alpha delta stays smooth (< 0.12)').toBeLessThan(0.12);
     expect(maxTailDelta, '16ms tail alpha delta must stay smooth').toBeLessThan(0.12);
 
     // Fine 2ms sweep across t=0.90..0.96 confirming zero tail step cliff around t=0.945..0.94626
@@ -851,8 +858,8 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
     const norm5dStrokes = new Set(norm5dIdx).size;
     const boss5dStrokes = new Set(boss5dIdx).size;
 
-    expect(norm5dStrokes, 'normal 5d tightly batched to 5 strokes').toBe(5);
-    expect(boss5dStrokes, 'boss 5d tightly batched to 7 strokes').toBe(7);
+    expect(norm5dStrokes, 'normal 5d tightly batched to 6 strokes').toBe(6);
+    expect(boss5dStrokes, 'boss 5d tightly batched to 8 strokes').toBe(8);
 
     // Foreground Z-order lock at t=0.58: 5d paints strictly AFTER vertical columns and BEFORE rising motes
     const normLastCol = Math.max(...findVerticalColumns(normRec).map((c) => c.strokeIndex));
@@ -891,11 +898,12 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
         expect(rec.fills.length).toBe(0);
 
         const outerRx = rec.ellipses[0]!.worldRx;
-        const maxReachX = Math.min(outerRx, sc.backRow ? 42 : 72);
+        const staticReachX = sc.backRow ? (sc.isBoss ? 52 : 46) : sc.isBoss ? 86 : 74;
+        const maxReachX = testScale < 0.5 ? Math.min(outerRx, staticReachX) : staticReachX;
 
         const blades = findLateCleaveBlades(rec, sc.pos, sc.backRow);
         const diamonds = findLateDiamondChevrons(rec);
-        expect(blades.length, `scale=${testScale}: blades rendered`).toBeGreaterThanOrEqual(6);
+        expect(blades.length, `scale=${testScale}: blades rendered`).toBeGreaterThanOrEqual(8);
         expect(diamonds.length, `scale=${testScale}: 4*2 diamonds rendered`).toBe(8);
 
         for (const sp of [...blades, ...diamonds]) {
@@ -989,12 +997,12 @@ describe('Moment G Part 1 v3 — Foreground Soul-Snap Collapse Cleave (drawDefea
 
       const minBlades = findLateCleaveBlades(minRec, BATTLE_STAGE_SLOTS.foeFront, false);
       const minDiamonds = findLateDiamondChevrons(minRec);
-      expect(minBlades.length, `minimal dt=${dtSec}: exact 10 boss cleave blade subpaths`).toBe(10);
+      expect(minBlades.length, `minimal dt=${dtSec}: exact 12 boss cleave blade subpaths`).toBe(12);
       expect(minDiamonds.length, `minimal dt=${dtSec}: exact 8 closed diamond subpaths`).toBe(8);
       expect(
         new Set([...minBlades, ...minDiamonds].map((sp) => sp.strokeIndex)).size,
-        `minimal dt=${dtSec}: exact 7 boss 5d stroke batches`,
-      ).toBe(7);
+        `minimal dt=${dtSec}: exact 8 boss 5d stroke batches`,
+      ).toBe(8);
     }
   });
 

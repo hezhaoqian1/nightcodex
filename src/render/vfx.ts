@@ -12071,33 +12071,37 @@ export class BattleVfxDirector {
       }
 
       // 5d. Full-mode foreground soul-snap collapse cleave & 4 outward-peeling faceted diamond-snap chevrons
-      //     (painted strictly AFTER vertical light-columns and BEFORE rising motes for t in [0.08, 0.945];
+      //     (painted strictly AFTER vertical light-columns and BEFORE rising motes for t in [0.02, 0.945];
       //      stroke-only, depth 2, zero curves/fills/ellipses, strictly omitted in calm modes)
-      if (!calm && t >= 0.08 && t <= 0.945) {
-        const snapIn = easeInOutQuad(clamp((t - 0.08) / 0.2, 0, 1));
+      if (!calm && t >= 0.02 && t <= 0.945) {
+        const snapIn = easeOutCubic(clamp((t - 0.02) / 0.08, 0, 1));
         const lateTailU = clamp((t - 0.72) / 0.225, 0, 1);
         const lateFadeOut = 1 - lateTailU * Math.sqrt(lateTailU);
         const snapAlpha = 0.92 * Math.sqrt(alpha) * snapIn * lateFadeOut;
         if (snapAlpha > 0.01) {
-          const snapProg = clamp((t - 0.08) / 0.865, 0, 1);
+          const snapProg = clamp((t - 0.02) / 0.925, 0, 1);
           const cleaveEase = easeOutCubic(snapProg);
           const centerY = backRow ? -6 : -10;
           const minLocalY = backRow ? -34 : -66;
           const maxLocalY = backRow ? 34 : 52;
-          const maxReachX = Math.min(outerRx, backRow ? 42 : 72);
-          const tiltTan = 0.21255656; // tan(12 deg)
+          const staticReachX = backRow ? (isBoss ? 52 : 46) : isBoss ? 86 : 74;
+          const maxReachX = s < 0.5 ? Math.min(staticReachX, outerRx) : staticReachX;
+          const tiltTan = 0.48773259; // tan(26 deg)
           const invSqrt2 = 0.70710678;
 
           ctx.lineCap = 'butt';
           ctx.lineJoin = 'miter';
 
-          // A. Horizontal-tilted +-12 deg foreground soul-cleave collapse X-slash (batched ink + color + amber core)
+          // A. Bold +-26 deg 4-layer foreground soul-cleave X-slash breaking past vertical light columns
           const cleaveHalfX = Math.min(
             maxReachX,
-            (backRow ? 32 : 48) * (0.76 + 0.34 * cleaveEase) * (isBoss ? 1.16 : 1) * s,
+            (backRow ? 44 : 66) *
+              (0.86 + 0.2 * cleaveEase) *
+              (isBoss ? 1.14 : 1) *
+              (s < 0.5 ? s : Math.max(backRow ? 0.88 : 1, s)),
           );
           const dy1 = cleaveHalfX * tiltTan;
-          const shearHalfX = cleaveHalfX * 0.74;
+          const shearHalfX = cleaveHalfX * 0.82;
           const dy2 = shearHalfX * tiltTan;
 
           ctx.beginPath();
@@ -12105,57 +12109,76 @@ export class BattleVfxDirector {
           ctx.lineTo(cleaveHalfX, clamp(centerY + dy1, minLocalY, maxLocalY));
           ctx.moveTo(-shearHalfX, clamp(centerY + dy2, minLocalY, maxLocalY));
           ctx.lineTo(shearHalfX, clamp(centerY - dy2, minLocalY, maxLocalY));
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, snapAlpha * 0.9);
-          ctx.lineWidth = Math.max(2.6, (5.2 - lateTailU * 1.6) * (isBoss ? 1.14 : 1));
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, snapAlpha * 0.94);
+          ctx.lineWidth = Math.max(3.2, (6.4 - lateTailU * 2.0) * (isBoss ? 1.14 : 1));
           ctx.stroke();
           ctx.strokeStyle = withAlpha(effect.color, snapAlpha * 0.98);
-          ctx.lineWidth = Math.max(1.4, (2.8 - lateTailU * 0.9) * (isBoss ? 1.12 : 1));
+          ctx.lineWidth = Math.max(1.8, (3.4 - lateTailU * 1.1) * (isBoss ? 1.12 : 1));
           ctx.stroke();
 
-          const coreHalfX = cleaveHalfX * 0.66;
+          const coreHalfX = cleaveHalfX * 0.74;
           const coreDy1 = coreHalfX * tiltTan;
-          const coreShearX = shearHalfX * 0.62;
+          const coreShearX = shearHalfX * 0.74;
           const coreDy2 = coreShearX * tiltTan;
           ctx.beginPath();
           ctx.moveTo(-coreHalfX, clamp(centerY - coreDy1, minLocalY, maxLocalY));
           ctx.lineTo(coreHalfX, clamp(centerY + coreDy1, minLocalY, maxLocalY));
           ctx.moveTo(-coreShearX, clamp(centerY + coreDy2, minLocalY, maxLocalY));
           ctx.lineTo(coreShearX, clamp(centerY - coreDy2, minLocalY, maxLocalY));
-          ctx.strokeStyle = withAlpha(PALETTE.amberBright, snapAlpha * 0.94);
-          ctx.lineWidth = Math.max(1.0, (1.8 - lateTailU * 0.5) * (isBoss ? 1.1 : 1));
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, snapAlpha * 0.96);
+          ctx.lineWidth = Math.max(1.2, (2.1 - lateTailU * 0.6) * (isBoss ? 1.1 : 1));
           ctx.stroke();
 
-          // Boss KO outer parallel dangerCoral cleave echoes (ink-backed)
+          const razorHalfX = cleaveHalfX * 0.54;
+          const razorDy1 = razorHalfX * tiltTan;
+          const razorShearX = shearHalfX * 0.54;
+          const razorDy2 = razorShearX * tiltTan;
+          ctx.beginPath();
+          ctx.moveTo(-razorHalfX, clamp(centerY - razorDy1, minLocalY, maxLocalY));
+          ctx.lineTo(razorHalfX, clamp(centerY + razorDy1, minLocalY, maxLocalY));
+          ctx.moveTo(-razorShearX, clamp(centerY + razorDy2, minLocalY, maxLocalY));
+          ctx.lineTo(razorShearX, clamp(centerY - razorDy2, minLocalY, maxLocalY));
+          ctx.strokeStyle = withAlpha(PALETTE.textPrimary, snapAlpha * 0.95);
+          ctx.lineWidth = Math.max(0.95, (1.3 - lateTailU * 0.35) * (isBoss ? 1.08 : 1));
+          ctx.stroke();
+
+          // Boss KO outer parallel +-26 deg dangerCoral cleave echoes (ink-backed)
           if (isBoss) {
-            const echoHalfX = Math.min(maxReachX, cleaveHalfX * 0.88);
-            const echoDy = echoHalfX * tiltTan;
             const echoOffY = Math.min(backRow ? 8 : 13, (backRow ? 6.5 : 10.5) * s);
+            const maxEchoHalfXForY = Math.max(
+              0,
+              (Math.min(centerY - minLocalY, maxLocalY - centerY) - echoOffY) / tiltTan,
+            );
+            const echoHalfX = Math.min(maxReachX, cleaveHalfX * 0.88, maxEchoHalfXForY);
+            const echoDy = echoHalfX * tiltTan;
             ctx.beginPath();
             ctx.moveTo(-echoHalfX, clamp(centerY - echoDy - echoOffY, minLocalY, maxLocalY));
             ctx.lineTo(echoHalfX, clamp(centerY + echoDy - echoOffY, minLocalY, maxLocalY));
             ctx.moveTo(-echoHalfX, clamp(centerY - echoDy + echoOffY, minLocalY, maxLocalY));
             ctx.lineTo(echoHalfX, clamp(centerY + echoDy + echoOffY, minLocalY, maxLocalY));
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, snapAlpha * 0.78);
-            ctx.lineWidth = Math.max(1.8, 3.2 - lateTailU * 1.0);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, snapAlpha * 0.82);
+            ctx.lineWidth = Math.max(2.0, 3.6 - lateTailU * 1.1);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, snapAlpha * 0.92);
-            ctx.lineWidth = Math.max(1.1, 1.9 - lateTailU * 0.6);
+            ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, snapAlpha * 0.94);
+            ctx.lineWidth = Math.max(1.2, 2.1 - lateTailU * 0.65);
             ctx.stroke();
           }
 
-          // B. 4 outward-peeling faceted closed diamond-snap chevrons (4 genuine vertices + closePath)
+          // B. 4 outward-peeling 2-layer beveled faceted diamond-snap chevrons (4 genuine vertices + closePath)
+          const diamondRowScale = s < 0.5 ? s : Math.max(backRow ? 0.95 : 1, s);
           const dLen = Math.min(
-            backRow ? 7.4 : 9.4,
+            backRow ? 8.8 : 11.4,
             maxReachX * 0.24,
-            (backRow ? 6.8 : 8.6) * (1 - lateTailU * 0.26) * (isBoss ? 1.12 : 1) * s,
+            (backRow ? 8.6 : 10.8) * (1 - lateTailU * 0.22) * (isBoss ? 1.12 : 1) * diamondRowScale,
           );
           const dDiag = dLen * invSqrt2;
           const wDiag = dLen * 0.56 * invSqrt2;
           const availPeelX = Math.max(0, maxReachX - dDiag);
           const availPeelY = Math.max(0, Math.min(centerY - minLocalY, maxLocalY - centerY) - dDiag);
-          const peelScale = (0.48 + 1.04 * snapProg) * (isBoss ? 1.14 : 1) * s;
-          const peelX = Math.min(availPeelX, (backRow ? 16 : 25) * peelScale);
-          const peelY = Math.min(availPeelY, (backRow ? 11.5 : 18) * peelScale);
+          const peelRowScale = s < 0.5 ? s : Math.max(backRow ? 0.88 : 1, Math.min(1.12, s));
+          const peelScale = (0.66 + 0.44 * snapProg) * (isBoss ? 1.06 : 1) * peelRowScale;
+          const peelX = Math.min(availPeelX, (backRow ? 39 : 57) * peelScale);
+          const peelY = Math.min(availPeelY, (backRow ? 18 : 30) * peelScale);
 
           ctx.beginPath();
           for (let i = 0; i < 4; i++) {
@@ -12169,11 +12192,11 @@ export class BattleVfxDirector {
             ctx.lineTo(clamp(cx + sy * wDiag, -maxReachX, maxReachX), clamp(cy - sx * wDiag, minLocalY, maxLocalY));
             ctx.closePath();
           }
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, snapAlpha * 0.86);
-          ctx.lineWidth = Math.max(2.0, (3.6 - lateTailU * 1.1) * (isBoss ? 1.12 : 1));
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, snapAlpha * 0.9);
+          ctx.lineWidth = Math.max(2.4, (4.4 - lateTailU * 1.2) * (isBoss ? 1.12 : 1));
           ctx.stroke();
-          ctx.strokeStyle = withAlpha(effect.color, snapAlpha * 0.96);
-          ctx.lineWidth = Math.max(1.1, (2.0 - lateTailU * 0.6) * (isBoss ? 1.1 : 1));
+          ctx.strokeStyle = withAlpha(effect.color, snapAlpha * 0.98);
+          ctx.lineWidth = Math.max(1.4, (2.6 - lateTailU * 0.7) * (isBoss ? 1.1 : 1));
           ctx.stroke();
 
           ctx.lineCap = 'round';
