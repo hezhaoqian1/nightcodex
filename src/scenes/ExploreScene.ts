@@ -6524,7 +6524,12 @@ export class ExploreScene extends Phaser.Scene {
       typeof this.battleEntrance?.getSnapshot === 'function'
         ? this.battleEntrance.getSnapshot()
         : null;
-    if (snap == null || !Number.isFinite(snap.elapsedMs)) {
+    if (
+      snap == null ||
+      snap.active !== true ||
+      snap.inputLocked !== true ||
+      !Number.isFinite(snap.elapsedMs)
+    ) {
       return false;
     }
     return snap.elapsedMs >= BATTLE_ENTRANCE_NON_BOSS_CONFIRM_BUFFER_MS;
@@ -16236,9 +16241,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vfx.clearPendingExternalFlashes?.();
       this.hud?.closeMixer?.();
       const fastNonBoss =
-        !nextState.battle.isBoss &&
-        !this.reducedMotion &&
-        (nextState.stats?.battlesWon ?? 0) >= 1;
+        !nextState.battle.isBoss && (nextState.stats?.battlesWon ?? 0) >= 1;
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,

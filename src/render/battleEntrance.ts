@@ -30,6 +30,11 @@ export const BATTLE_ENTRANCE_FAST_NON_BOSS_MS = {
   unlockMs: 280,
 } as const;
 
+export const BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS = {
+  totalMs: 360,
+  unlockMs: 200,
+} as const;
+
 export type BattleEntranceMode = 'normal' | 'boss' | 'reduced';
 export type BattleEntrancePhase = 'idle' | 'alert' | 'wipe' | 'arrive';
 export type BattleEntranceFloor = 1 | 2 | 3 | 4 | 5;
@@ -246,6 +251,23 @@ const FAST_NON_BOSS_TIMINGS: ModeTimings = {
   bannerInMs: 55,
   bannerFadeOutStartMs: 140,
   bannerOutMs: 80,
+};
+
+const FAST_REDUCED_NON_BOSS_TIMINGS: ModeTimings = {
+  totalMs: BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.totalMs,
+  alertEndMs: 60,
+  wipeEndMs: BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS.unlockMs,
+  wipeMidMs: 130,
+  zoomMax: 1.0,
+  slideDistPx: 0,
+  slideDurationMs: 1,
+  staggerMs: 0,
+  unitFadeMs: 1,
+  plateDurationMs: 1,
+  hudFadeMs: 1,
+  bannerInMs: 40,
+  bannerFadeOutStartMs: 110,
+  bannerOutMs: 50,
 };
 
 const BANNER_BG_TOP = withAlpha(PALETTE.inkDeep, 0.96);
@@ -834,7 +856,7 @@ export class BattleEntranceDirector {
     this.isBoss = options.isBoss === true;
     this.floor = resolveEntranceFloor(options.floor);
     this.mode = options.reducedMotion ? 'reduced' : this.isBoss ? 'boss' : 'normal';
-    this.fastNonBoss = options.fastNonBoss === true && this.mode === 'normal';
+    this.fastNonBoss = options.fastNonBoss === true && !this.isBoss;
     const timings = this.getActiveTimings();
 
     this.totalMs = timings.totalMs;
@@ -1341,9 +1363,15 @@ export class BattleEntranceDirector {
   }
 
   private getActiveTimings(): ModeTimings {
-    return this.fastNonBoss && this.mode === 'normal'
-      ? FAST_NON_BOSS_TIMINGS
-      : MODE_TIMINGS[this.mode];
+    if (this.fastNonBoss && !this.isBoss) {
+      if (this.mode === 'normal') {
+        return FAST_NON_BOSS_TIMINGS;
+      }
+      if (this.mode === 'reduced') {
+        return FAST_REDUCED_NON_BOSS_TIMINGS;
+      }
+    }
+    return MODE_TIMINGS[this.mode];
   }
 
   private recomputeSnapshot(): void {

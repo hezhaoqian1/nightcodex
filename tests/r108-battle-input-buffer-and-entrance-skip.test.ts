@@ -39,6 +39,7 @@ import {
 } from '../src/render/battleEntrance';
 import * as battleEntranceMod from '../src/render/battleEntrance';
 import * as exploreSceneMod from '../src/scenes/ExploreScene';
+import { resolveBattleEntranceTimings } from '../tools/playtest/playthrough';
 import {
   BATTLE_TURN_CADENCE_REDUCED_SEC,
   BATTLE_TURN_CADENCE_SEC,
@@ -801,6 +802,255 @@ describe('R108 [R107-Play-4][P2] — Battle Same-Key Tail Buffer & Non-Boss Fast
       expect(stub.getBattleTurnSameActionBufferTailSec()).toBeGreaterThan(0);
       expect(() => stub.shouldBufferConfirmKeyDuringBattleEntrance()).not.toThrow();
       expect(stub.shouldBufferConfirmKeyDuringBattleEntrance()).toBe(false);
+    }
+  });
+
+  it('[P1-1] accelerates repeat non-boss reducedMotion entrance (200ms unlock / 360ms total < normal 280ms / 420ms) with 0 camera/slide motion, 100% opaque wipe seam, and clean fastNonBoss -> normal reuse without reset()', () => {
+    const fastReducedMs = (
+      battleEntranceMod as {
+        BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS?: { readonly totalMs: number; readonly unlockMs: number };
+      }
+    ).BATTLE_ENTRANCE_FAST_REDUCED_NON_BOSS_MS;
+    const fastNormalMs = (
+      battleEntranceMod as {
+        BATTLE_ENTRANCE_FAST_NON_BOSS_MS?: { readonly totalMs: number; readonly unlockMs: number };
+      }
+    ).BATTLE_ENTRANCE_FAST_NON_BOSS_MS;
+    expect(fastReducedMs).toEqual({ totalMs: 360, unlockMs: 200 });
+    expect(fastNormalMs).toBeDefined();
+    expect(fastReducedMs!.unlockMs).toBeLessThan(fastNormalMs!.unlockMs);
+    expect(fastReducedMs!.totalMs).toBeLessThan(fastNormalMs!.totalMs);
+
+    // 1. Direct BattleEntranceDirector: fastNonBoss + reducedMotion unlocks at exact 200ms, total 360ms, 0 zoom/slide
+    const dir = new BattleEntranceDirector();
+    dir.start({
+      isBoss: false,
+      reducedMotion: true,
+      fastNonBoss: true,
+      enemyWorldPos: { x: 10, y: 6 },
+      playerWorldPos: { x: 6, y: 4 },
+      enemyName: '苔蚀幼傀',
+      seed: 108,
+    } as BattleEntranceStartOptions);
+    expect(dir.getSnapshot().mode).toBe('reduced');
+    expect(dir.getSnapshot().totalMs).toBe(360);
+    expect(dir.isInputLocked()).toBe(true);
+
+    // Mid-wipe seam (130ms -> wp === 0.5): battle revealed under 100% opaque reduced veil, zero zoom/slide/particles
+    dir.update(0.13);
+    const seamSnap = dir.getSnapshot();
+    expect(seamSnap.phase).toBe('wipe');
+    expect(seamSnap.wipeProgress).toBeCloseTo(0.5, 4);
+    expect(seamSnap.renderScene).toBe('battle');
+    expect(seamSnap.cameraZoom).toBe(1);
+    expect(seamSnap.cameraFocusX).toBe(6);
+    expect(seamSnap.cameraFocusY).toBe(4);
+    expect(seamSnap.allySlideX).toBe(0);
+    expect(seamSnap.foeSlideX).toBe(0);
+    expect(seamSnap.inputLocked).toBe(true);
+
+    const opaqueRects: Array<{ readonly w: number; readonly h: number; readonly alpha: number }> = [];
+    let reducedPathFills = 0;
+    const noop = () => {};
+    let curAlpha = 1;
+    const reducedCtx = {
+      save: noop,
+      restore: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      fill: () => {
+        reducedPathFills += 1;
+      },
+      stroke: noop,
+      fillRect: (_x: number, _y: number, w: number, h: number) => {
+        opaqueRects.push({ w, h, alpha: curAlpha });
+      },
+      fillText: noop,
+      strokeText: noop,
+      setLineDash: noop,
+      get globalAlpha() {
+        return curAlpha;
+      },
+      set globalAlpha(v: number) {
+        curAlpha = v;
+      },
+      fillStyle: '',
+      strokeStyle: '',
+    } as unknown as CanvasRenderingContext2D;
+    dir.drawOverlay(reducedCtx, 1280, 720);
+    expect(reducedPathFills).toBe(0);
+    expect(opaqueRects.some((r) => r.w >= 1280 && r.h >= 720 && r.alpha === 1)).toBe(true);
+
+    // 199ms still locked, 200ms exact unlock while active === true for banner fade
+    dir.update(0.069);
+    expect(dir.isInputLocked()).toBe(true);
+    dir.update(0.001);
+    const unlockSnap = dir.getSnapshot();
+    expect(unlockSnap.phase).toBe('arrive');
+    expect(unlockSnap.active).toBe(true);
+    expect(unlockSnap.hudAlpha).toBe(1);
+    expect(unlockSnap.inputLocked).toBe(false);
+    expect(unlockSnap.cameraZoom).toBe(1);
+    expect(unlockSnap.allySlideX).toBe(0);
+    expect(unlockSnap.foeSlideX).toBe(0);
+
+    // Completes cleanly at 360ms
+    dir.update(0.16);
+    expect(dir.isActive()).toBe(false);
+    expect(dir.getSnapshot().phase).toBe('idle');
+
+    // 2. Boss in reducedMotion ignores fastNonBoss (stays 840ms total / 340ms unlock)
+    dir.start({
+      isBoss: true,
+      reducedMotion: true,
+      fastNonBoss: true,
+      enemyWorldPos: { x: 10, y: 6 },
+      playerWorldPos: { x: 6, y: 4 },
+      seed: 108,
+    } as BattleEntranceStartOptions);
+    expect(dir.getSnapshot().totalMs).toBe(BATTLE_ENTRANCE_MS.reducedTotal);
+    dir.update(0.25);
+    expect(dir.isInputLocked()).toBe(true);
+
+    // 3. Reuse WITHOUT reset(): fastNonBoss -> normal cleanly restores 1020ms normalTotal & 820ms lock
+    dir.start({
+      isBoss: false,
+      reducedMotion: false,
+      fastNonBoss: true,
+      enemyWorldPos: { x: 8, y: 6 },
+      playerWorldPos: { x: 7, y: 6 },
+      seed: 108,
+    } as BattleEntranceStartOptions);
+    expect(dir.getSnapshot().totalMs).toBe(420);
+    dir.start({
+      isBoss: false,
+      reducedMotion: false,
+      enemyWorldPos: { x: 8, y: 6 },
+      playerWorldPos: { x: 7, y: 6 },
+      seed: 108,
+    });
+    expect(dir.getSnapshot().totalMs).toBe(BATTLE_ENTRANCE_MS.normalTotal);
+    dir.update(0.64);
+    expect(dir.isInputLocked()).toBe(true);
+
+    // 4. ExploreScene integration: reducedMotion + battlesWon >= 1 unlocks at 200ms (< 280ms normal fastNonBoss)
+    //    while reducedMotion opening fight (battlesWon === 0) stays 340ms / 840ms!
+    installGlobals();
+    {
+      const scene = new ExploreScene() as unknown as ExploreSceneR108Access;
+      try {
+        scene.toggleMotionMode();
+        expect(scene.reducedMotion).toBe(true);
+
+        // Opening reduced fight (battlesWon === 0): stays 840ms / 340ms unlock
+        enterBattleWithStats(scene, { isBoss: false, battlesWon: 0 });
+        expect(scene.battleEntrance.getSnapshot().totalMs).toBe(BATTLE_ENTRANCE_MS.reducedTotal);
+        stepFrames(scene, 200, 20);
+        expect(scene.battleEntrance.isInputLocked()).toBe(true);
+        stepFrames(scene, 160, 20); // finish opening lock cleanly before starting battle #2
+        expect(scene.battleEntrance.isInputLocked()).toBe(false);
+
+        // Repeat non-boss reduced fight (battlesWon >= 1): 360ms total / 200ms unlock!
+        scene.battleEntrance.reset();
+        enterBattleWithStats(scene, { isBoss: false, battlesWon: 1 });
+        expect(scene.battleEntrance.getSnapshot().mode).toBe('reduced');
+        expect(scene.battleEntrance.getSnapshot().totalMs).toBe(360);
+        stepFrames(scene, 200, 20);
+        expect(scene.battleEntrance.isInputLocked()).toBe(false);
+        expect(scene.battleEntrance.isActive()).toBe(true);
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
+  it('[P1-2] syncs resolveBattleEntranceTimings(preset, isBoss, fastNonBoss) with BattleEntranceDirector for normal, os-reduced, ui-reduced, and Boss', () => {
+    const resolveFn = resolveBattleEntranceTimings as (
+      preset: 'normal' | 'os-reduced' | 'ui-reduced',
+      isBoss: boolean,
+      fastNonBoss?: boolean,
+    ) => {
+      readonly expectedTotalMs: number;
+      readonly expectedInputUnlockMs: number;
+      readonly exactHudThresholdMs: number;
+    };
+
+    // Battle #1 (fastNonBoss omitted / false) stays bit-exact with legacy thresholds
+    expect(resolveFn('normal', false)).toEqual({
+      expectedTotalMs: 1020,
+      expectedInputUnlockMs: 820,
+      exactHudThresholdMs: 820,
+    });
+    expect(resolveFn('ui-reduced', false)).toEqual({
+      expectedTotalMs: 840,
+      expectedInputUnlockMs: 340,
+      exactHudThresholdMs: 340,
+    });
+
+    // Battle #2+ non-boss (fastNonBoss = true): normal & os-reduced = 280/420, ui-reduced = 200/360 (< normal!)
+    const fastNormal = resolveFn('normal', false, true);
+    const fastOsReduced = resolveFn('os-reduced', false, true);
+    const fastUiReduced = resolveFn('ui-reduced', false, true);
+    expect(fastNormal).toEqual({
+      expectedTotalMs: 420,
+      expectedInputUnlockMs: 280,
+      exactHudThresholdMs: 280,
+    });
+    expect(fastOsReduced).toEqual(fastNormal);
+    expect(fastUiReduced).toEqual({
+      expectedTotalMs: 360,
+      expectedInputUnlockMs: 200,
+      exactHudThresholdMs: 200,
+    });
+    expect(fastUiReduced.expectedInputUnlockMs).toBeLessThan(fastNormal.expectedInputUnlockMs);
+
+    // Boss ignores fastNonBoss = true across all presets
+    expect(resolveFn('normal', true, true)).toEqual({
+      expectedTotalMs: 1560,
+      expectedInputUnlockMs: 1200,
+      exactHudThresholdMs: 1200,
+    });
+    expect(resolveFn('ui-reduced', true, true)).toEqual({
+      expectedTotalMs: 840,
+      expectedInputUnlockMs: 340,
+      exactHudThresholdMs: 340,
+    });
+  });
+
+  it('[P2-1] shouldBufferConfirmKeyDuringBattleEntrance returns false whenever entrance is inactive or already unlocked (even when elapsedMs >= 250)', () => {
+    installGlobals();
+    const scene = new ExploreScene() as unknown as ExploreSceneR108Access & {
+      shouldBufferConfirmKeyDuringBattleEntrance(): boolean;
+    };
+    try {
+      enterBattleWithStats(scene, { isBoss: false, battlesWon: 0 });
+
+      // Locked at 260ms -> true
+      stepFrames(scene, 260, 20);
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(scene.battleEntrance.isInputLocked()).toBe(true);
+      expect(scene.shouldBufferConfirmKeyDuringBattleEntrance()).toBe(true);
+
+      // Unlocked arrive at 820ms (active === true, inputLocked === false, elapsedMs === 820 >= 250) -> MUST be false!
+      stepFrames(scene, 560, 20);
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(scene.battleEntrance.isInputLocked()).toBe(false);
+      expect(scene.battleEntrance.getSnapshot().elapsedMs).toBeGreaterThanOrEqual(250);
+      expect(scene.shouldBufferConfirmKeyDuringBattleEntrance()).toBe(false);
+
+      // Idle after finish (active === false, inputLocked === false, elapsedMs === 1020 >= 250) -> MUST be false!
+      stepFrames(scene, 220, 20);
+      expect(scene.battleEntrance.isActive()).toBe(false);
+      expect(scene.battleEntrance.isInputLocked()).toBe(false);
+      expect(scene.battleEntrance.getSnapshot().elapsedMs).toBeGreaterThanOrEqual(250);
+      expect(scene.shouldBufferConfirmKeyDuringBattleEntrance()).toBe(false);
+    } finally {
+      scene.dispose();
     }
   });
 });
