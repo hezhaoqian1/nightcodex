@@ -5264,12 +5264,13 @@ export class NightcodexAudio {
 
     let gainScale = cueGainScale;
     if (policy.registersCombatAccent) {
-      const burstScale = bindStaggered
-        ? Math.min(
-            this.combatLimiter.getAccentGainScale(scheduledSec, nowCtx),
-            this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx),
-          )
-        : this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
+      const burstScale =
+        effectiveSec > scheduledSec + 1e-6
+          ? Math.min(
+              this.combatLimiter.getAccentGainScale(scheduledSec, nowCtx),
+              this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx),
+            )
+          : this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
       gainScale =
         cue === 'level-up' ? cueGainScale * burstScale : Math.min(cueGainScale, burstScale);
     }
