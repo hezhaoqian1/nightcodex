@@ -395,7 +395,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'ember', count: 12 },
     title: '釜烬兽',
     conditionLabel: '残薪族入谱 12 种夜兽',
-    detail: '残薪族·水·稀有：开场 10 点护盾，回合末向全队渡薪回血降敌意，耗 2 充能穿盾燃薪并挂双层封能。',
+    detail: '残薪族·水·稀有：开场 10 点护盾，主战回合末向全队渡薪（仅残薪族享薪火增伤）回血降敌意，耗 2 充能穿盾燃薪并挂双层封能。',
   },
   {
     id: 'relic_start_bastion_mail',

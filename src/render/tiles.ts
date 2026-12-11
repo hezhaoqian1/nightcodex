@@ -232,6 +232,39 @@ const SCRATCH_CHANGED_INDICES: number[] = [];
 /** Reusable scratch pixel coordinates (x0, y0, x1, y1, ...) of dirty clip tiles during incremental patching. */
 const SCRATCH_DIRTY_CLIP_XY: number[] = [];
 
+/** Maximum simultaneous 2F stele-cloister mist-drift emitters per frame. */
+const MAX_STELE_MIST_EMITTERS = 8;
+/** Flat stride per emitter in SCRATCH_STELE_MIST_EMITTERS: [cx, cy, seedFrac, peakMidAlpha, gx, gy]. */
+const STELE_MIST_EMITTER_STRIDE = 6;
+/** Reusable flat numeric scratch storage for 2F silver-jade mist emitters (zero per-frame heap allocations). */
+const SCRATCH_STELE_MIST_EMITTERS: number[] = [];
+/** Flat stride per precomputed wisp in SCRATCH_STELE_MIST_WISPS: [wx, wy, rx, ry, waveY, midAlpha, filamentAlpha]. */
+const STELE_MIST_WISP_STRIDE = 7;
+/** Reusable flat numeric scratch storage for precomputed active 2F mist ribbons (zero per-frame heap allocations). */
+const SCRATCH_STELE_MIST_WISPS: number[] = [];
+/** Flat stride per filtered stele-mist clip tile in SCRATCH_STELE_MIST_CLIP_CELLS: [cellY, cellX, rx, ry]. */
+const STELE_MIST_CLIP_STRIDE = 4;
+/** Reusable flat numeric scratch storage for 2F stele-mist clip-rect filtering & horizontal run-merging. */
+const SCRATCH_STELE_MIST_CLIP_CELLS: number[] = [];
+
+const STELE_MIST_PERIOD_SEC = 5.4;
+const STELE_MIST_WISPS_PER_EMITTER = 2;
+/**
+ * Calibrated over 2F floorWash (#1B1D20, L=0.01216) and floorBase (#111112, L=0.00564) with
+ * accentMid (#587A6D) + accentBright (#8CB5A4) so single & stacked worst-case luminance stays <= 0.032
+ * (actual stacked L = 0.02202) and all foreground tokens clear >= 4.5:1 WCAG 2.1 AA across Normal + Machado P/D/T.
+ */
+const STELE_MIST_FOCAL_MID_PEAK_ALPHA = 0.084;
+const STELE_MIST_PLAYER_MID_PEAK_ALPHA = 0.068;
+const STELE_MIST_AMBIENT_MID_PEAK_ALPHA = 0.062;
+const STELE_MIST_FILAMENT_ALPHA_SCALE = 0.425;
+const PHASE_SEED_STELE_MIST_STR = 'stele_mist:f2:';
+const PHASE_SEED_STELE_MIST = hashVisualSeed(PHASE_SEED_STELE_MIST_STR);
+
+/** Precomputed per-wisp phase staggering and vertical lane separation fractions so twin ribbons glide cleanly without overlapping. */
+const STELE_MIST_PHASE_OFFSETS: readonly number[] = Object.freeze([0, 0.5]);
+const STELE_MIST_LANE_Y_FRAC: readonly number[] = Object.freeze([-0.22, 0.22]);
+
 /** Maximum simultaneous 5F bell-gallery acoustic standing-wave emitters per frame. */
 const MAX_BELL_RESONANCE_EMITTERS = 6;
 /** Flat stride per emitter in SCRATCH_BELL_RESONANCE_XY: [cx, cy, phaseOffset, peakAlpha, gx, gy]. */
@@ -284,6 +317,14 @@ const MAX_COURTYARD_MOTE_EMITTERS = 8;
 const COURTYARD_MOTE_STRIDE = 6;
 /** Reusable flat numeric scratch storage for 1F warm lantern-mote emitters (zero per-frame heap allocations). */
 const SCRATCH_COURTYARD_MOTE_XY: number[] = [];
+/** Flat stride per precomputed courtyard mote in SCRATCH_COURTYARD_MOTE_DRAWS: [mx, my, haloAlpha, coreAlpha]. */
+const COURTYARD_MOTE_DRAW_STRIDE = 4;
+/** Reusable flat numeric scratch storage for precomputed 1F courtyard mote draws (zero per-frame heap allocations). */
+const SCRATCH_COURTYARD_MOTE_DRAWS: number[] = [];
+/** Flat stride per filtered courtyard clip tile in SCRATCH_COURTYARD_MOTE_CLIP_CELLS: [cellY, cellX, rx, ry]. */
+const COURTYARD_MOTE_CLIP_STRIDE = 4;
+/** Reusable flat numeric scratch storage for 1F courtyard clip-rect filtering & horizontal run-merging. */
+const SCRATCH_COURTYARD_MOTE_CLIP_CELLS: number[] = [];
 
 const COURTYARD_MOTE_PERIOD_SEC = 4.2;
 const COURTYARD_MOTE_COUNT_PER_EMITTER = 3;
@@ -4991,8 +5032,13 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
   SCRATCH_CHANGED_INDICES.length = 0;
   SCRATCH_DIRTY_CLIP_XY.length = 0;
+  SCRATCH_STELE_MIST_EMITTERS.length = 0;
+  SCRATCH_STELE_MIST_WISPS.length = 0;
+  SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
   SCRATCH_BELL_RESONANCE_XY.length = 0;
   SCRATCH_COURTYARD_MOTE_XY.length = 0;
+  SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+  SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
 }
 
 /**
@@ -9868,6 +9914,899 @@ export function drawSteleBrazierBeacon(
   }
 }
 
+function steleMistClipCellLess(buf: readonly number[], aIdx: number, bIdx: number): boolean {
+  const ay = buf[aIdx];
+  const by = buf[bIdx];
+  if (ay === undefined || by === undefined) return false;
+  if (ay !== by) return ay < by;
+  const ax = buf[aIdx + 1];
+  const bx = buf[bIdx + 1];
+  if (ax === undefined || bx === undefined) return false;
+  return ax < bx;
+}
+
+function swapSteleMistClipCells(buf: number[], aIdx: number, bIdx: number): void {
+  const y0 = buf[aIdx];
+  const x0 = buf[aIdx + 1];
+  const rx0 = buf[aIdx + 2];
+  const ry0 = buf[aIdx + 3];
+  const y1 = buf[bIdx];
+  const x1 = buf[bIdx + 1];
+  const rx1 = buf[bIdx + 2];
+  const ry1 = buf[bIdx + 3];
+  if (
+    y0 === undefined ||
+    x0 === undefined ||
+    rx0 === undefined ||
+    ry0 === undefined ||
+    y1 === undefined ||
+    x1 === undefined ||
+    rx1 === undefined ||
+    ry1 === undefined
+  ) {
+    return;
+  }
+  buf[aIdx] = y1;
+  buf[aIdx + 1] = x1;
+  buf[aIdx + 2] = rx1;
+  buf[aIdx + 3] = ry1;
+  buf[bIdx] = y0;
+  buf[bIdx + 1] = x0;
+  buf[bIdx + 2] = rx0;
+  buf[bIdx + 3] = ry0;
+}
+
+function siftDownSteleMistClipCells(buf: number[], start: number, end: number): void {
+  let root = start;
+  while (true) {
+    const left = root * 2 + 1;
+    if (left >= end) break;
+    let largest = root;
+    if (
+      steleMistClipCellLess(
+        buf,
+        largest * STELE_MIST_CLIP_STRIDE,
+        left * STELE_MIST_CLIP_STRIDE,
+      )
+    ) {
+      largest = left;
+    }
+    const right = left + 1;
+    if (
+      right < end &&
+      steleMistClipCellLess(
+        buf,
+        largest * STELE_MIST_CLIP_STRIDE,
+        right * STELE_MIST_CLIP_STRIDE,
+      )
+    ) {
+      largest = right;
+    }
+    if (largest === root) break;
+    swapSteleMistClipCells(
+      buf,
+      root * STELE_MIST_CLIP_STRIDE,
+      largest * STELE_MIST_CLIP_STRIDE,
+    );
+    root = largest;
+  }
+}
+
+function sortSteleMistClipCells(buf: number[]): void {
+  const count = Math.floor(buf.length / STELE_MIST_CLIP_STRIDE);
+  if (count <= 1) return;
+
+  // O(n) fast-path check for row-major sorted inputs (common case in drawDungeonViewport).
+  let alreadySorted = true;
+  for (let i = 1; i < count; i += 1) {
+    if (
+      steleMistClipCellLess(
+        buf,
+        i * STELE_MIST_CLIP_STRIDE,
+        (i - 1) * STELE_MIST_CLIP_STRIDE,
+      )
+    ) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  if (alreadySorted) return;
+
+  // Small-n zero-alloc insertion sort (typical stele-mist clip sets are <= 64 tiles).
+  if (count <= 64) {
+    for (let i = 1; i < count; i += 1) {
+      const base = i * STELE_MIST_CLIP_STRIDE;
+      const keyY = buf[base];
+      const keyX = buf[base + 1];
+      const keyRx = buf[base + 2];
+      const keyRy = buf[base + 3];
+      if (
+        keyY === undefined ||
+        keyX === undefined ||
+        keyRx === undefined ||
+        keyRy === undefined
+      ) {
+        continue;
+      }
+      let j = i - 1;
+      while (j >= 0) {
+        const jBase = j * STELE_MIST_CLIP_STRIDE;
+        const jy = buf[jBase];
+        const jx = buf[jBase + 1];
+        const jRx = buf[jBase + 2];
+        const jRy = buf[jBase + 3];
+        if (jy === undefined || jx === undefined || jRx === undefined || jRy === undefined) {
+          break;
+        }
+        if (jy < keyY || (jy === keyY && jx <= keyX)) {
+          break;
+        }
+        const dst = jBase + STELE_MIST_CLIP_STRIDE;
+        buf[dst] = jy;
+        buf[dst + 1] = jx;
+        buf[dst + 2] = jRx;
+        buf[dst + 3] = jRy;
+        j -= 1;
+      }
+      const dst = (j + 1) * STELE_MIST_CLIP_STRIDE;
+      buf[dst] = keyY;
+      buf[dst + 1] = keyX;
+      buf[dst + 2] = keyRx;
+      buf[dst + 3] = keyRy;
+    }
+    return;
+  }
+
+  // O(n log n) zero-alloc iterative heapsort fallback for oversized unsorted inputs.
+  for (let start = Math.floor(count / 2) - 1; start >= 0; start -= 1) {
+    siftDownSteleMistClipCells(buf, start, count);
+  }
+  for (let end = count - 1; end > 0; end -= 1) {
+    swapSteleMistClipCells(buf, 0, end * STELE_MIST_CLIP_STRIDE);
+    siftDownSteleMistClipCells(buf, 0, end);
+  }
+}
+
+/**
+ * Renders 2F「残碑回廊」restrained live cold silver-jade horizontal mist ribbons and
+ * gossamer core filaments clipped strictly to visible walkable tiles, drifting smoothly
+ * from visible braziers, cloister landmarks (`sanctuary`, `relic`, `vault`, `altar`,
+ * `exit`, `entrance`), the player tile, and sparse deterministic corridor/room anchors
+ * with zero per-frame heap allocations, dual-pass style batching (<= 2 style writes/frame),
+ * horizontal run-length clip merging, and zero `withAlpha()` cache churn.
+ */
+export function drawSteleCloisterMistDriftOverlay(
+  ctx: CanvasRenderingContext2D,
+  visibleWalkableCells: readonly DungeonRenderCell[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  theme: FloorThemeSpec,
+  t: number,
+  playerX?: number,
+  playerY?: number,
+  viewportWidth?: number,
+  viewportHeight?: number,
+  steleBraziers?: readonly SteleBrazierRenderItem[],
+): void {
+  if (
+    !hasBasicCanvasCtx(ctx) ||
+    typeof ctx.closePath !== 'function' ||
+    theme === null ||
+    theme === undefined ||
+    typeof theme !== 'object' ||
+    theme.floor !== 2 ||
+    theme.palette === null ||
+    theme.palette === undefined ||
+    typeof theme.palette !== 'object' ||
+    typeof theme.palette.accentMid !== 'string' ||
+    theme.palette.accentMid.length === 0 ||
+    typeof theme.palette.accentBright !== 'string' ||
+    theme.palette.accentBright.length === 0 ||
+    visibleWalkableCells === null ||
+    visibleWalkableCells === undefined ||
+    typeof visibleWalkableCells.length !== 'number' ||
+    visibleWalkableCells.length === 0 ||
+    !Number.isFinite(tileSize) ||
+    tileSize < 12 ||
+    !Number.isFinite(originX) ||
+    !Number.isFinite(originY)
+  ) {
+    return;
+  }
+
+  const maxDriftX = tileSize * 0.42;
+  const maxDriftY = tileSize * 0.08;
+  const maxRibbonRx = tileSize * 0.38;
+  const maxRibbonRy = tileSize * 0.085;
+  const cullMargin = tileSize * 1.6;
+  const filamentLineWidth = Math.max(0.85, (1.15 * tileSize) / TILE_METRICS.size);
+  const reachX = maxDriftX + maxRibbonRx;
+  const reachY = tileSize * 0.28 + maxDriftY + maxRibbonRy * 1.6 + filamentLineWidth;
+  if (
+    !Number.isFinite(maxDriftX) ||
+    maxDriftX <= 0 ||
+    !Number.isFinite(maxDriftY) ||
+    maxDriftY <= 0 ||
+    !Number.isFinite(maxRibbonRx) ||
+    maxRibbonRx <= 0 ||
+    !Number.isFinite(maxRibbonRy) ||
+    maxRibbonRy <= 0 ||
+    !Number.isFinite(cullMargin) ||
+    cullMargin <= 0 ||
+    !Number.isFinite(filamentLineWidth) ||
+    filamentLineWidth <= 0 ||
+    !Number.isFinite(reachX) ||
+    reachX <= 0 ||
+    !Number.isFinite(reachY) ||
+    reachY <= 0
+  ) {
+    return;
+  }
+
+  const baseAlpha = readSafeGlobalAlpha(ctx);
+  if (baseAlpha <= 0) {
+    return;
+  }
+
+  const rawT = typeof t === 'number' && Number.isFinite(t) ? t : 0;
+  const safeT = rawT === 0 ? 0 : rawT;
+  const vpW =
+    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? viewportWidth
+      : 0;
+  const vpH =
+    typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : 0;
+  const hasViewportBounds = vpW > 0 && vpH > 0;
+  const maxFlatLen = MAX_STELE_MIST_EMITTERS * STELE_MIST_EMITTER_STRIDE;
+
+  SCRATCH_STELE_MIST_EMITTERS.length = 0;
+  SCRATCH_STELE_MIST_WISPS.length = 0;
+  SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+
+  try {
+    // 1. Prioritize visible walkable 2F stele mist-brazier tiles, deduplicated by integer (gx, gy).
+    if (
+      steleBraziers !== undefined &&
+      steleBraziers !== null &&
+      typeof steleBraziers.length === 'number' &&
+      steleBraziers.length > 0
+    ) {
+      for (
+        let i = 0;
+        i < steleBraziers.length && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+        i += 1
+      ) {
+        const brazier = steleBraziers[i];
+        if (
+          brazier === undefined ||
+          brazier === null ||
+          typeof brazier !== 'object' ||
+          (brazier.state !== 'unlit' && brazier.state !== 'lit' && brazier.state !== 'spent')
+        ) {
+          continue;
+        }
+        const bgx = brazier.x;
+        const bgy = brazier.y;
+        if (!Number.isInteger(bgx) || !Number.isInteger(bgy)) {
+          continue;
+        }
+        let duplicate = false;
+        for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+          if (
+            SCRATCH_STELE_MIST_EMITTERS[k + 4] === bgx &&
+            SCRATCH_STELE_MIST_EMITTERS[k + 5] === bgy
+          ) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (duplicate) {
+          continue;
+        }
+        for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+          const cell = visibleWalkableCells[j];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          const cellX = cell.x;
+          const cellY = cell.y;
+          if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+            continue;
+          }
+          if (Math.round(cellX) === bgx && Math.round(cellY) === bgy) {
+            const cx = originX + (cellX + 0.5) * tileSize;
+            const cy = originY + (cellY + 0.5) * tileSize;
+            const inBounds =
+              Number.isFinite(cx) &&
+              Number.isFinite(cy) &&
+              Number.isFinite(cx - reachX) &&
+              Number.isFinite(cx + reachX) &&
+              Number.isFinite(cy - reachY) &&
+              Number.isFinite(cy + reachY) &&
+              (!hasViewportBounds ||
+                (cx + cullMargin > 0 &&
+                  cx - cullMargin < vpW &&
+                  cy + cullMargin > 0 &&
+                  cy - cullMargin < vpH));
+            if (inBounds) {
+              const seedFrac =
+                (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, bgx, bgy) % 1000) /
+                1000;
+              SCRATCH_STELE_MIST_EMITTERS.push(
+                cx,
+                cy,
+                seedFrac,
+                STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+                bgx,
+                bgy,
+              );
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    // 2. Visible walkable 2F focal landmark tiles ('sanctuary' | 'relic' | 'vault' | 'altar' | 'exit' | 'entrance').
+    for (
+      let i = 0;
+      i < visibleWalkableCells.length && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+      i += 1
+    ) {
+      const cell = visibleWalkableCells[i];
+      if (
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible'
+      ) {
+        continue;
+      }
+      const marker = cell.marker;
+      if (
+        marker !== 'sanctuary' &&
+        marker !== 'relic' &&
+        marker !== 'vault' &&
+        marker !== 'altar' &&
+        marker !== 'exit' &&
+        marker !== 'entrance'
+      ) {
+        continue;
+      }
+      const cellX = cell.x;
+      const cellY = cell.y;
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      const cx = originX + (cellX + 0.5) * tileSize;
+      const cy = originY + (cellY + 0.5) * tileSize;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reachX) ||
+        !Number.isFinite(cx + reachX) ||
+        !Number.isFinite(cy - reachY) ||
+        !Number.isFinite(cy + reachY)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + cullMargin <= 0 ||
+          cx - cullMargin >= vpW ||
+          cy + cullMargin <= 0 ||
+          cy - cullMargin >= vpH)
+      ) {
+        continue;
+      }
+      let duplicate = false;
+      for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+        if (
+          SCRATCH_STELE_MIST_EMITTERS[k + 4] === gx &&
+          SCRATCH_STELE_MIST_EMITTERS[k + 5] === gy
+        ) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
+        continue;
+      }
+      const seedFrac =
+        (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) / 1000;
+      SCRATCH_STELE_MIST_EMITTERS.push(
+        cx,
+        cy,
+        seedFrac,
+        STELE_MIST_FOCAL_MID_PEAK_ALPHA,
+        gx,
+        gy,
+      );
+    }
+
+    // 3. Include the player's visible walkable tile if on-screen and not already collected.
+    if (
+      SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen &&
+      typeof playerX === 'number' &&
+      Number.isFinite(playerX) &&
+      typeof playerY === 'number' &&
+      Number.isFinite(playerY)
+    ) {
+      const pgx = Math.round(playerX);
+      const pgy = Math.round(playerY);
+      let alreadyIncluded = false;
+      for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+        if (
+          SCRATCH_STELE_MIST_EMITTERS[k + 4] === pgx &&
+          SCRATCH_STELE_MIST_EMITTERS[k + 5] === pgy
+        ) {
+          alreadyIncluded = true;
+          break;
+        }
+      }
+      if (!alreadyIncluded) {
+        for (let i = 0; i < visibleWalkableCells.length; i += 1) {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible'
+          ) {
+            continue;
+          }
+          const cellX = cell.x;
+          const cellY = cell.y;
+          if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+            continue;
+          }
+          if (Math.round(cellX) === pgx && Math.round(cellY) === pgy) {
+            const pcx = originX + (cellX + 0.5) * tileSize;
+            const pcy = originY + (cellY + 0.5) * tileSize;
+            const onScreen =
+              Number.isFinite(pcx) &&
+              Number.isFinite(pcy) &&
+              Number.isFinite(pcx - reachX) &&
+              Number.isFinite(pcx + reachX) &&
+              Number.isFinite(pcy - reachY) &&
+              Number.isFinite(pcy + reachY) &&
+              (!hasViewportBounds ||
+                (pcx + cullMargin > 0 &&
+                  pcx - cullMargin < vpW &&
+                  pcy + cullMargin > 0 &&
+                  pcy - cullMargin < vpH));
+            if (onScreen) {
+              const seedFrac =
+                (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, pgx, pgy) % 1000) /
+                1000;
+              SCRATCH_STELE_MIST_EMITTERS.push(
+                pcx,
+                pcy,
+                seedFrac,
+                STELE_MIST_PLAYER_MID_PEAK_ALPHA,
+                pgx,
+                pgy,
+              );
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    // 4. Sparse deterministic cloister lattice anchors ((gx + 2 * gy) mod 5 === 0, min spacing sqrt(5) tiles)
+    //    so wide rooms and long corridors far from braziers remain gently alive with drifting silver-jade mist.
+    for (
+      let i = 0;
+      i < visibleWalkableCells.length && SCRATCH_STELE_MIST_EMITTERS.length < maxFlatLen;
+      i += 1
+    ) {
+      const cell = visibleWalkableCells[i];
+      if (
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible'
+      ) {
+        continue;
+      }
+      const cellX = cell.x;
+      const cellY = cell.y;
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+        continue;
+      }
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      if ((((gx + gy * 2) % 5) + 5) % 5 !== 0) {
+        continue;
+      }
+      const cx = originX + (cellX + 0.5) * tileSize;
+      const cy = originY + (cellY + 0.5) * tileSize;
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        !Number.isFinite(cx - reachX) ||
+        !Number.isFinite(cx + reachX) ||
+        !Number.isFinite(cy - reachY) ||
+        !Number.isFinite(cy + reachY)
+      ) {
+        continue;
+      }
+      if (
+        hasViewportBounds &&
+        (cx + cullMargin <= 0 ||
+          cx - cullMargin >= vpW ||
+          cy + cullMargin <= 0 ||
+          cy - cullMargin >= vpH)
+      ) {
+        continue;
+      }
+      let duplicate = false;
+      for (let k = 0; k < SCRATCH_STELE_MIST_EMITTERS.length; k += STELE_MIST_EMITTER_STRIDE) {
+        if (
+          SCRATCH_STELE_MIST_EMITTERS[k + 4] === gx &&
+          SCRATCH_STELE_MIST_EMITTERS[k + 5] === gy
+        ) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
+        continue;
+      }
+      const seedFrac =
+        (hashGridSeed(PHASE_SEED_STELE_MIST, PHASE_SEED_STELE_MIST_STR, gx, gy) % 1000) / 1000;
+      SCRATCH_STELE_MIST_EMITTERS.push(
+        cx,
+        cy,
+        seedFrac,
+        STELE_MIST_AMBIENT_MID_PEAK_ALPHA,
+        gx,
+        gy,
+      );
+    }
+
+    if (SCRATCH_STELE_MIST_EMITTERS.length === 0) {
+      return;
+    }
+
+    // 5. Precompute all active mist ribbons into flat scratch storage and tighten their exact screen envelope
+    //    BEFORE touching ctx.save()/ctx.clip() so empty frames exit with zero canvas state churn.
+    const timeCycle = safeT / STELE_MIST_PERIOD_SEC;
+    let envMinX = Number.POSITIVE_INFINITY;
+    let envMinY = Number.POSITIVE_INFINITY;
+    let envMaxX = Number.NEGATIVE_INFINITY;
+    let envMaxY = Number.NEGATIVE_INFINITY;
+
+    for (
+      let idx = 0;
+      idx < SCRATCH_STELE_MIST_EMITTERS.length;
+      idx += STELE_MIST_EMITTER_STRIDE
+    ) {
+      const cx = SCRATCH_STELE_MIST_EMITTERS[idx];
+      const cy = SCRATCH_STELE_MIST_EMITTERS[idx + 1];
+      const seedFrac = SCRATCH_STELE_MIST_EMITTERS[idx + 2];
+      const peakMidAlpha = SCRATCH_STELE_MIST_EMITTERS[idx + 3];
+      if (
+        cx === undefined ||
+        cy === undefined ||
+        seedFrac === undefined ||
+        peakMidAlpha === undefined
+      ) {
+        continue;
+      }
+
+      const yJitter = (seedFrac - 0.5) * 0.08 * tileSize;
+      for (let w = 0; w < STELE_MIST_WISPS_PER_EMITTER; w += 1) {
+        const phaseOff = STELE_MIST_PHASE_OFFSETS[w];
+        const laneYFrac = STELE_MIST_LANE_Y_FRAC[w];
+        if (phaseOff === undefined || laneYFrac === undefined) {
+          continue;
+        }
+        const rawPhase = timeCycle + seedFrac + phaseOff;
+        const p = Number.isFinite(rawPhase) ? rawPhase - Math.floor(rawPhase) : 0;
+        const sinEnv = Math.sin(p * Math.PI);
+        if (sinEnv <= 0.001) {
+          continue;
+        }
+        const env = Math.pow(sinEnv, 1.25);
+        const midAlpha = peakMidAlpha * env;
+        if (midAlpha < 0.004) {
+          continue;
+        }
+        const filamentAlpha = midAlpha * STELE_MIST_FILAMENT_ALPHA_SCALE;
+
+        const dx = (p * 2 - 1) * maxDriftX;
+        const breathY =
+          Math.sin((p * 2 + seedFrac * 1.7 + w * 0.65) * Math.PI * 2) * maxDriftY;
+        const wx = cx + dx;
+        const wy = cy + laneYFrac * tileSize + yJitter + breathY;
+        const rx = tileSize * (0.34 + 0.04 * sinEnv);
+        const ry = tileSize * (0.085 - 0.008 * Math.abs(p - 0.5));
+        const waveY = Math.sin((p + seedFrac + w * 0.37) * Math.PI * 2) * (ry * 0.55);
+        if (
+          !Number.isFinite(wx) ||
+          !Number.isFinite(wy) ||
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(waveY)
+        ) {
+          continue;
+        }
+
+        const wMinX = wx - rx;
+        const wMaxX = wx + rx;
+        const padY = ry + Math.abs(waveY) * 0.6 + filamentLineWidth;
+        const wMinY = wy - padY;
+        const wMaxY = wy + padY;
+        if (
+          !Number.isFinite(wMinX) ||
+          !Number.isFinite(wMaxX) ||
+          !Number.isFinite(wMinY) ||
+          !Number.isFinite(wMaxY)
+        ) {
+          continue;
+        }
+        if (wMinX < envMinX) envMinX = wMinX;
+        if (wMaxX > envMaxX) envMaxX = wMaxX;
+        if (wMinY < envMinY) envMinY = wMinY;
+        if (wMaxY > envMaxY) envMaxY = wMaxY;
+
+        SCRATCH_STELE_MIST_WISPS.push(wx, wy, rx, ry, waveY, midAlpha, filamentAlpha);
+      }
+    }
+
+    if (
+      SCRATCH_STELE_MIST_WISPS.length === 0 ||
+      !Number.isFinite(envMinX) ||
+      !Number.isFinite(envMaxX) ||
+      !Number.isFinite(envMinY) ||
+      !Number.isFinite(envMaxY)
+    ) {
+      return;
+    }
+
+    // 6. Dual-filter visible walkable clip cells (viewport bounds AND active wisp/emitter envelope) BEFORE ctx.save/clip,
+    //    then sort in-place (zero allocation) for IEEE-754 ULP-safe horizontal run-length merging.
+    const canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+    if (canClip) {
+      const emitterLen = SCRATCH_STELE_MIST_EMITTERS.length;
+      const singleEmitter = emitterLen === STELE_MIST_EMITTER_STRIDE;
+      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+          continue;
+        }
+        if (rxEnd <= envMinX || rx >= envMaxX || ryEnd <= envMinY || ry >= envMaxY) {
+          continue;
+        }
+        let hitsEmitter = singleEmitter;
+        if (!hitsEmitter) {
+          for (let k = 0; k < emitterLen; k += STELE_MIST_EMITTER_STRIDE) {
+            const ecx = SCRATCH_STELE_MIST_EMITTERS[k];
+            const ecy = SCRATCH_STELE_MIST_EMITTERS[k + 1];
+            if (ecx === undefined || ecy === undefined) {
+              continue;
+            }
+            if (
+              rxEnd > ecx - reachX &&
+              rx < ecx + reachX &&
+              ryEnd > ecy - reachY &&
+              ry < ecy + reachY
+            ) {
+              hitsEmitter = true;
+              break;
+            }
+          }
+        }
+        if (!hitsEmitter) {
+          continue;
+        }
+        SCRATCH_STELE_MIST_CLIP_CELLS.push(cellY, cellX, rx, ry);
+      }
+      if (SCRATCH_STELE_MIST_CLIP_CELLS.length === 0) {
+        return;
+      }
+      sortSteleMistClipCells(SCRATCH_STELE_MIST_CLIP_CELLS);
+    }
+
+    const accentMid = theme.palette.accentMid;
+    const accentBright = theme.palette.accentBright;
+
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        let emittedClipRects = 0;
+        let hasRun = false;
+        let runY = 0;
+        let runStartX = 0;
+        let runCount = 0;
+        let runRx = 0;
+        let runRy = 0;
+        let prevX = 0;
+
+        for (
+          let i = 0;
+          i < SCRATCH_STELE_MIST_CLIP_CELLS.length;
+          i += STELE_MIST_CLIP_STRIDE
+        ) {
+          const cy = SCRATCH_STELE_MIST_CLIP_CELLS[i];
+          const cx = SCRATCH_STELE_MIST_CLIP_CELLS[i + 1];
+          const rx = SCRATCH_STELE_MIST_CLIP_CELLS[i + 2];
+          const ry = SCRATCH_STELE_MIST_CLIP_CELLS[i + 3];
+          if (cy === undefined || cx === undefined || rx === undefined || ry === undefined) {
+            continue;
+          }
+          if (hasRun && cy === runY && cx === prevX) {
+            continue;
+          }
+          if (
+            hasRun &&
+            cy === runY &&
+            ry === runRy &&
+            cx > prevX &&
+            cx - prevX === 1 &&
+            cx - runStartX === runCount
+          ) {
+            const nextCount = runCount + 1;
+            const nextW = nextCount * tileSize;
+            const expectedRx = runRx + runCount * tileSize;
+            if (
+              Number.isFinite(expectedRx) &&
+              Math.abs(rx - expectedRx) <= tileSize * 1e-9 &&
+              Number.isFinite(nextW) &&
+              Number.isFinite(runRx + nextW)
+            ) {
+              runCount = nextCount;
+              prevX = cx;
+              continue;
+            }
+          }
+          if (hasRun) {
+            ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+            emittedClipRects += 1;
+          }
+          hasRun = true;
+          runY = cy;
+          runStartX = cx;
+          runCount = 1;
+          runRx = rx;
+          runRy = ry;
+          prevX = cx;
+        }
+        if (hasRun) {
+          ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+          emittedClipRects += 1;
+        }
+        if (emittedClipRects === 0) {
+          return;
+        }
+        ctx.clip();
+      }
+
+      // Pass A (1 fillStyle write): soft tapered horizontal silver-jade mist ribbon bodies.
+      ctx.fillStyle = accentMid;
+      for (let i = 0; i < SCRATCH_STELE_MIST_WISPS.length; i += STELE_MIST_WISP_STRIDE) {
+        const wx = SCRATCH_STELE_MIST_WISPS[i];
+        const wy = SCRATCH_STELE_MIST_WISPS[i + 1];
+        const rx = SCRATCH_STELE_MIST_WISPS[i + 2];
+        const ry = SCRATCH_STELE_MIST_WISPS[i + 3];
+        const waveY = SCRATCH_STELE_MIST_WISPS[i + 4];
+        const midAlpha = SCRATCH_STELE_MIST_WISPS[i + 5];
+        if (
+          wx === undefined ||
+          wy === undefined ||
+          rx === undefined ||
+          ry === undefined ||
+          waveY === undefined ||
+          midAlpha === undefined
+        ) {
+          continue;
+        }
+        writeSafeGlobalAlpha(ctx, baseAlpha * midAlpha);
+        const rxMid = rx * 0.58;
+        const ryLeft = ry * 0.82;
+        const ryRight = ry * 0.78;
+        ctx.beginPath();
+        ctx.moveTo(wx - rx, wy - waveY * 0.55);
+        ctx.lineTo(wx - rxMid, wy - ryLeft - waveY * 0.25);
+        ctx.lineTo(wx, wy - ry + waveY * 0.12);
+        ctx.lineTo(wx + rxMid, wy - ryRight + waveY * 0.32);
+        ctx.lineTo(wx + rx, wy + waveY * 0.55);
+        ctx.lineTo(wx + rxMid, wy + ryRight + waveY * 0.32);
+        ctx.lineTo(wx, wy + ry + waveY * 0.12);
+        ctx.lineTo(wx - rxMid, wy + ryLeft - waveY * 0.25);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Pass B (1 strokeStyle write): gossamer luminous silver-jade core filaments along each ribbon spine.
+      safeSetLineDash(ctx, EMPTY_LINE_DASH);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = filamentLineWidth;
+      ctx.strokeStyle = accentBright;
+      for (let i = 0; i < SCRATCH_STELE_MIST_WISPS.length; i += STELE_MIST_WISP_STRIDE) {
+        const wx = SCRATCH_STELE_MIST_WISPS[i];
+        const wy = SCRATCH_STELE_MIST_WISPS[i + 1];
+        const rx = SCRATCH_STELE_MIST_WISPS[i + 2];
+        const ry = SCRATCH_STELE_MIST_WISPS[i + 3];
+        const waveY = SCRATCH_STELE_MIST_WISPS[i + 4];
+        const filamentAlpha = SCRATCH_STELE_MIST_WISPS[i + 6];
+        if (
+          wx === undefined ||
+          wy === undefined ||
+          rx === undefined ||
+          ry === undefined ||
+          waveY === undefined ||
+          filamentAlpha === undefined ||
+          filamentAlpha < 0.0015
+        ) {
+          continue;
+        }
+        writeSafeGlobalAlpha(ctx, baseAlpha * filamentAlpha);
+        const rxOuter = rx * 0.72;
+        const rxInner = rx * 0.36;
+        ctx.beginPath();
+        ctx.moveTo(wx - rxOuter, wy - waveY * 0.42);
+        ctx.lineTo(wx - rxInner, wy - waveY * 0.16 - ry * 0.14);
+        ctx.lineTo(wx, wy + waveY * 0.1);
+        ctx.lineTo(wx + rxInner, wy + waveY * 0.22 + ry * 0.12);
+        ctx.lineTo(wx + rxOuter, wy + waveY * 0.42);
+        ctx.stroke();
+      }
+    } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+      ctx.restore();
+    }
+  } finally {
+    SCRATCH_STELE_MIST_EMITTERS.length = 0;
+    SCRATCH_STELE_MIST_WISPS.length = 0;
+    SCRATCH_STELE_MIST_CLIP_CELLS.length = 0;
+  }
+}
+
 /**
  * Renders 5F「幽鸣钟廊」restrained live acoustic standing-wave pulses clipped strictly
  * to visible walkable tiles, radiating smoothly from visible acoustic focal tiles
@@ -10200,6 +11139,159 @@ export function drawBellGalleryResonanceOverlay(
   }
 }
 
+function courtyardClipCellLess(buf: readonly number[], aIdx: number, bIdx: number): boolean {
+  const ay = buf[aIdx];
+  const by = buf[bIdx];
+  if (ay === undefined || by === undefined) return false;
+  if (ay !== by) return ay < by;
+  const ax = buf[aIdx + 1];
+  const bx = buf[bIdx + 1];
+  if (ax === undefined || bx === undefined) return false;
+  return ax < bx;
+}
+
+function swapCourtyardClipCells(buf: number[], aIdx: number, bIdx: number): void {
+  const y0 = buf[aIdx];
+  const x0 = buf[aIdx + 1];
+  const rx0 = buf[aIdx + 2];
+  const ry0 = buf[aIdx + 3];
+  const y1 = buf[bIdx];
+  const x1 = buf[bIdx + 1];
+  const rx1 = buf[bIdx + 2];
+  const ry1 = buf[bIdx + 3];
+  if (
+    y0 === undefined ||
+    x0 === undefined ||
+    rx0 === undefined ||
+    ry0 === undefined ||
+    y1 === undefined ||
+    x1 === undefined ||
+    rx1 === undefined ||
+    ry1 === undefined
+  ) {
+    return;
+  }
+  buf[aIdx] = y1;
+  buf[aIdx + 1] = x1;
+  buf[aIdx + 2] = rx1;
+  buf[aIdx + 3] = ry1;
+  buf[bIdx] = y0;
+  buf[bIdx + 1] = x0;
+  buf[bIdx + 2] = rx0;
+  buf[bIdx + 3] = ry0;
+}
+
+function siftDownCourtyardClipCells(buf: number[], start: number, end: number): void {
+  let root = start;
+  while (true) {
+    const left = root * 2 + 1;
+    if (left >= end) break;
+    let largest = root;
+    if (
+      courtyardClipCellLess(
+        buf,
+        largest * COURTYARD_MOTE_CLIP_STRIDE,
+        left * COURTYARD_MOTE_CLIP_STRIDE,
+      )
+    ) {
+      largest = left;
+    }
+    const right = left + 1;
+    if (
+      right < end &&
+      courtyardClipCellLess(
+        buf,
+        largest * COURTYARD_MOTE_CLIP_STRIDE,
+        right * COURTYARD_MOTE_CLIP_STRIDE,
+      )
+    ) {
+      largest = right;
+    }
+    if (largest === root) break;
+    swapCourtyardClipCells(
+      buf,
+      root * COURTYARD_MOTE_CLIP_STRIDE,
+      largest * COURTYARD_MOTE_CLIP_STRIDE,
+    );
+    root = largest;
+  }
+}
+
+function sortCourtyardClipCells(buf: number[]): void {
+  const count = Math.floor(buf.length / COURTYARD_MOTE_CLIP_STRIDE);
+  if (count <= 1) return;
+
+  // O(n) fast-path check for row-major sorted inputs (common case in drawDungeonViewport).
+  let alreadySorted = true;
+  for (let i = 1; i < count; i += 1) {
+    if (
+      courtyardClipCellLess(
+        buf,
+        i * COURTYARD_MOTE_CLIP_STRIDE,
+        (i - 1) * COURTYARD_MOTE_CLIP_STRIDE,
+      )
+    ) {
+      alreadySorted = false;
+      break;
+    }
+  }
+  if (alreadySorted) return;
+
+  // Small-n zero-alloc insertion sort (typical courtyard clip sets are <= 72 tiles).
+  if (count <= 64) {
+    for (let i = 1; i < count; i += 1) {
+      const base = i * COURTYARD_MOTE_CLIP_STRIDE;
+      const keyY = buf[base];
+      const keyX = buf[base + 1];
+      const keyRx = buf[base + 2];
+      const keyRy = buf[base + 3];
+      if (
+        keyY === undefined ||
+        keyX === undefined ||
+        keyRx === undefined ||
+        keyRy === undefined
+      ) {
+        continue;
+      }
+      let j = i - 1;
+      while (j >= 0) {
+        const jBase = j * COURTYARD_MOTE_CLIP_STRIDE;
+        const jy = buf[jBase];
+        const jx = buf[jBase + 1];
+        const jRx = buf[jBase + 2];
+        const jRy = buf[jBase + 3];
+        if (jy === undefined || jx === undefined || jRx === undefined || jRy === undefined) {
+          break;
+        }
+        if (jy < keyY || (jy === keyY && jx <= keyX)) {
+          break;
+        }
+        const dst = jBase + COURTYARD_MOTE_CLIP_STRIDE;
+        buf[dst] = jy;
+        buf[dst + 1] = jx;
+        buf[dst + 2] = jRx;
+        buf[dst + 3] = jRy;
+        j -= 1;
+      }
+      const dst = (j + 1) * COURTYARD_MOTE_CLIP_STRIDE;
+      buf[dst] = keyY;
+      buf[dst + 1] = keyX;
+      buf[dst + 2] = keyRx;
+      buf[dst + 3] = keyRy;
+    }
+    return;
+  }
+
+  // O(n log n) zero-alloc iterative heapsort fallback for oversized unsorted inputs.
+  for (let start = Math.floor(count / 2) - 1; start >= 0; start -= 1) {
+    siftDownCourtyardClipCells(buf, start, count);
+  }
+  for (let end = count - 1; end > 0; end -= 1) {
+    swapCourtyardClipCells(buf, 0, end * COURTYARD_MOTE_CLIP_STRIDE);
+    siftDownCourtyardClipCells(buf, 0, end);
+  }
+}
+
 /**
  * Renders 1F「残灯外庭」restrained live warm amber courtyard lantern-motes & micro-embers
  * clipped strictly to visible walkable tiles, drifting gently from visible lantern/landmark
@@ -10286,184 +11378,43 @@ export function drawCourtyardLanternMotesOverlay(
   const hasViewportBounds = vpW > 0 && vpH > 0;
 
   SCRATCH_COURTYARD_MOTE_XY.length = 0;
+  SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+  SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
   const maxFlatLen = MAX_COURTYARD_MOTE_EMITTERS * COURTYARD_MOTE_STRIDE;
 
-  // 1. Prioritize visible walkable 1F lantern tiles and calm courtyard landmarks, deduplicated by integer (gx, gy).
-  for (
-    let i = 0;
-    i < visibleWalkableCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
-    i += 1
-  ) {
-    const cell = visibleWalkableCells[i];
-    if (
-      cell === undefined ||
-      cell === null ||
-      typeof cell !== 'object' ||
-      !cell.walkable ||
-      cell.fog !== 'visible' ||
-      !(
-        cell.hasLantern === true ||
-        cell.marker === 'sanctuary' ||
-        cell.marker === 'relic' ||
-        cell.marker === 'vault' ||
-        cell.marker === 'entrance'
-      ) ||
-      !Number.isFinite(cell.x) ||
-      !Number.isFinite(cell.y)
-    ) {
-      continue;
-    }
-    const gx = Math.round(cell.x);
-    const gy = Math.round(cell.y);
-    const cx = originX + (cell.x + 0.5) * tileSize;
-    const cy = originY + (cell.y + 0.5) * tileSize;
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(cx - reach) ||
-      !Number.isFinite(cx + reach) ||
-      !Number.isFinite(cy - reach) ||
-      !Number.isFinite(cy + reach)
-    ) {
-      continue;
-    }
-    if (
-      hasViewportBounds &&
-      (cx + cullMargin <= 0 ||
-        cx - cullMargin >= vpW ||
-        cy + cullMargin <= 0 ||
-        cy - cullMargin >= vpH)
-    ) {
-      continue;
-    }
-    let duplicate = false;
-    for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
-      if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === gx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === gy) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (duplicate) {
-      continue;
-    }
-    const seedFrac =
-      (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, gx, gy) % 1000) /
-      1000;
-    SCRATCH_COURTYARD_MOTE_XY.push(
-      cx,
-      cy,
-      seedFrac,
-      COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA,
-      gx,
-      gy,
-    );
-  }
-
-  // 1b. Project visible non-walkable wall-mounted lantern sconces onto their adjacent
-  //     visible walkable courtyard floor tile (priority: South > East > West > North),
-  //     centered on the target courtyard tile so 100% of every mote & halo stays strictly
-  //     inside the walkable tile without wall bleed or clipping loss, deduplicated by
-  //     projected integer (targetGx, targetGy) with zero heap allocations.
-  if (
-    activeLanternCells !== undefined &&
-    activeLanternCells !== null &&
-    typeof activeLanternCells.length === 'number' &&
-    activeLanternCells.length > 0 &&
-    SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen
-  ) {
-    const roughSconceCullMargin = cullMargin + tileSize * 2.1;
-    const hasRoughSconceCull =
-      hasViewportBounds && Number.isFinite(roughSconceCullMargin) && roughSconceCullMargin > 0;
+  try {
+    // 1. Prioritize visible walkable 1F lantern tiles and calm courtyard landmarks, deduplicated by integer (gx, gy).
     for (
       let i = 0;
-      i < activeLanternCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
+      i < visibleWalkableCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
       i += 1
     ) {
-      const sconce = activeLanternCells[i];
+      const cell = visibleWalkableCells[i];
       if (
-        sconce === undefined ||
-        sconce === null ||
-        typeof sconce !== 'object' ||
-        sconce.walkable !== false ||
-        sconce.hasLantern !== true ||
-        sconce.fog !== 'visible' ||
-        !Number.isFinite(sconce.x) ||
-        !Number.isFinite(sconce.y)
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog !== 'visible' ||
+        !(
+          cell.hasLantern === true ||
+          cell.marker === 'sanctuary' ||
+          cell.marker === 'relic' ||
+          cell.marker === 'vault' ||
+          cell.marker === 'entrance'
+        )
       ) {
         continue;
       }
-      const sconceGx = Math.round(sconce.x);
-      const sconceGy = Math.round(sconce.y);
-      if (
-        !Number.isSafeInteger(sconceGx) ||
-        !Number.isSafeInteger(sconceGy) ||
-        !Number.isSafeInteger(sconceGx + 1) ||
-        !Number.isSafeInteger(sconceGx - 1) ||
-        !Number.isSafeInteger(sconceGy + 1) ||
-        !Number.isSafeInteger(sconceGy - 1)
-      ) {
+      const cellX = cell.x;
+      const cellY = cell.y;
+      if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
         continue;
       }
-      if (hasRoughSconceCull) {
-        const roughSx = originX + (sconce.x + 0.5) * tileSize;
-        const roughSy = originY + (sconce.y + 0.5) * tileSize;
-        if (
-          (Number.isFinite(roughSx) &&
-            (roughSx + roughSconceCullMargin <= 0 || roughSx - roughSconceCullMargin >= vpW)) ||
-          (Number.isFinite(roughSy) &&
-            (roughSy + roughSconceCullMargin <= 0 || roughSy - roughSconceCullMargin >= vpH))
-        ) {
-          continue;
-        }
-      }
-
-      const southY = sconceGy + 1;
-      const northY = sconceGy - 1;
-      const eastX = sconceGx + 1;
-      const westX = sconceGx - 1;
-      let targetCell: DungeonRenderCell | null = null;
-      let targetDir = 4; // 0 = South, 1 = East, 2 = West, 3 = North
-
-      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const candidate = visibleWalkableCells[j];
-        if (
-          candidate === undefined ||
-          candidate === null ||
-          typeof candidate !== 'object' ||
-          !candidate.walkable ||
-          candidate.fog !== 'visible' ||
-          !Number.isFinite(candidate.x) ||
-          !Number.isFinite(candidate.y)
-        ) {
-          continue;
-        }
-        const candGx = Math.round(candidate.x);
-        const candGy = Math.round(candidate.y);
-        if (candGx === sconceGx && candGy === southY) {
-          targetCell = candidate;
-          targetDir = 0;
-          break;
-        }
-        if (targetDir > 1 && candGx === eastX && candGy === sconceGy) {
-          targetCell = candidate;
-          targetDir = 1;
-        } else if (targetDir > 2 && candGx === westX && candGy === sconceGy) {
-          targetCell = candidate;
-          targetDir = 2;
-        } else if (targetDir > 3 && candGx === sconceGx && candGy === northY) {
-          targetCell = candidate;
-          targetDir = 3;
-        }
-      }
-
-      if (targetCell === null) {
-        continue;
-      }
-
-      const targetGx = Math.round(targetCell.x);
-      const targetGy = Math.round(targetCell.y);
-      const cx = originX + (targetCell.x + 0.5) * tileSize;
-      const cy = originY + (targetCell.y + 0.5) * tileSize;
+      const gx = Math.round(cellX);
+      const gy = Math.round(cellY);
+      const cx = originX + (cellX + 0.5) * tileSize;
+      const cy = originY + (cellY + 0.5) * tileSize;
       if (
         !Number.isFinite(cx) ||
         !Number.isFinite(cy) ||
@@ -10483,13 +11434,9 @@ export function drawCourtyardLanternMotesOverlay(
       ) {
         continue;
       }
-
       let duplicate = false;
       for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
-        if (
-          SCRATCH_COURTYARD_MOTE_XY[k + 4] === targetGx &&
-          SCRATCH_COURTYARD_MOTE_XY[k + 5] === targetGy
-        ) {
+        if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === gx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === gy) {
           duplicate = true;
           break;
         }
@@ -10497,133 +11444,254 @@ export function drawCourtyardLanternMotesOverlay(
       if (duplicate) {
         continue;
       }
-
       const seedFrac =
-        (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, targetGx, targetGy) %
-          1000) /
+        (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, gx, gy) % 1000) /
         1000;
       SCRATCH_COURTYARD_MOTE_XY.push(
         cx,
         cy,
         seedFrac,
         COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA,
-        targetGx,
-        targetGy,
+        gx,
+        gy,
       );
     }
-  }
 
-  // 2. Include the player's visible walkable tile if on-screen and not already collected.
-  if (
-    SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen &&
-    typeof playerX === 'number' &&
-    Number.isFinite(playerX) &&
-    typeof playerY === 'number' &&
-    Number.isFinite(playerY)
-  ) {
-    const pgx = Math.round(playerX);
-    const pgy = Math.round(playerY);
-    let alreadyIncluded = false;
-    for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
-      if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === pgx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === pgy) {
-        alreadyIncluded = true;
-        break;
-      }
-    }
-    if (!alreadyIncluded) {
-      for (let i = 0; i < visibleWalkableCells.length; i += 1) {
-        const cell = visibleWalkableCells[i];
+    // 1b. Project visible non-walkable wall-mounted lantern sconces onto their adjacent
+    //     visible walkable courtyard floor tile (priority: South > East > West > North),
+    //     centered on the target courtyard tile so 100% of every mote & halo stays strictly
+    //     inside the walkable tile without wall bleed or clipping loss, deduplicated by
+    //     projected integer (targetGx, targetGy) with zero heap allocations.
+    if (
+      activeLanternCells !== undefined &&
+      activeLanternCells !== null &&
+      typeof activeLanternCells.length === 'number' &&
+      activeLanternCells.length > 0 &&
+      SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen
+    ) {
+      const roughSconceCullMargin = cullMargin + tileSize * 2.1;
+      const hasRoughSconceCull =
+        hasViewportBounds && Number.isFinite(roughSconceCullMargin) && roughSconceCullMargin > 0;
+      for (
+        let i = 0;
+        i < activeLanternCells.length && SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen;
+        i += 1
+      ) {
+        const sconce = activeLanternCells[i];
         if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible' ||
-          !Number.isFinite(cell.x) ||
-          !Number.isFinite(cell.y)
+          sconce === undefined ||
+          sconce === null ||
+          typeof sconce !== 'object' ||
+          sconce.walkable !== false ||
+          sconce.hasLantern !== true ||
+          sconce.fog !== 'visible' ||
+          !Number.isFinite(sconce.x) ||
+          !Number.isFinite(sconce.y)
         ) {
           continue;
         }
-        if (Math.round(cell.x) === pgx && Math.round(cell.y) === pgy) {
-          const pcx = originX + (cell.x + 0.5) * tileSize;
-          const pcy = originY + (cell.y + 0.5) * tileSize;
-          const onScreen =
-            Number.isFinite(pcx) &&
-            Number.isFinite(pcy) &&
-            Number.isFinite(pcx - reach) &&
-            Number.isFinite(pcx + reach) &&
-            Number.isFinite(pcy - reach) &&
-            Number.isFinite(pcy + reach) &&
-            (!hasViewportBounds ||
-              (pcx + cullMargin > 0 &&
-                pcx - cullMargin < vpW &&
-                pcy + cullMargin > 0 &&
-                pcy - cullMargin < vpH));
-          if (onScreen) {
-            const seedFrac =
-              (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, pgx, pgy) %
-                1000) /
-              1000;
-            SCRATCH_COURTYARD_MOTE_XY.push(
-              pcx,
-              pcy,
-              seedFrac,
-              COURTYARD_MOTE_PLAYER_HALO_PEAK_ALPHA,
-              pgx,
-              pgy,
-            );
+        const sconceGx = Math.round(sconce.x);
+        const sconceGy = Math.round(sconce.y);
+        if (
+          !Number.isSafeInteger(sconceGx) ||
+          !Number.isSafeInteger(sconceGy) ||
+          !Number.isSafeInteger(sconceGx + 1) ||
+          !Number.isSafeInteger(sconceGx - 1) ||
+          !Number.isSafeInteger(sconceGy + 1) ||
+          !Number.isSafeInteger(sconceGy - 1)
+        ) {
+          continue;
+        }
+        if (hasRoughSconceCull) {
+          const roughSx = originX + (sconce.x + 0.5) * tileSize;
+          const roughSy = originY + (sconce.y + 0.5) * tileSize;
+          if (
+            (Number.isFinite(roughSx) &&
+              (roughSx + roughSconceCullMargin <= 0 || roughSx - roughSconceCullMargin >= vpW)) ||
+            (Number.isFinite(roughSy) &&
+              (roughSy + roughSconceCullMargin <= 0 || roughSy - roughSconceCullMargin >= vpH))
+          ) {
+            continue;
           }
+        }
+
+        const southY = sconceGy + 1;
+        const northY = sconceGy - 1;
+        const eastX = sconceGx + 1;
+        const westX = sconceGx - 1;
+        let targetCell: DungeonRenderCell | null = null;
+        let targetDir = 4; // 0 = South, 1 = East, 2 = West, 3 = North
+
+        for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+          const candidate = visibleWalkableCells[j];
+          if (
+            candidate === undefined ||
+            candidate === null ||
+            typeof candidate !== 'object' ||
+            !candidate.walkable ||
+            candidate.fog !== 'visible' ||
+            !Number.isFinite(candidate.x) ||
+            !Number.isFinite(candidate.y)
+          ) {
+            continue;
+          }
+          const candGx = Math.round(candidate.x);
+          const candGy = Math.round(candidate.y);
+          if (candGx === sconceGx && candGy === southY) {
+            targetCell = candidate;
+            targetDir = 0;
+            break;
+          }
+          if (targetDir > 1 && candGx === eastX && candGy === sconceGy) {
+            targetCell = candidate;
+            targetDir = 1;
+          } else if (targetDir > 2 && candGx === westX && candGy === sconceGy) {
+            targetCell = candidate;
+            targetDir = 2;
+          } else if (targetDir > 3 && candGx === sconceGx && candGy === northY) {
+            targetCell = candidate;
+            targetDir = 3;
+          }
+        }
+
+        if (targetCell === null) {
+          continue;
+        }
+
+        const targetGx = Math.round(targetCell.x);
+        const targetGy = Math.round(targetCell.y);
+        const cx = originX + (targetCell.x + 0.5) * tileSize;
+        const cy = originY + (targetCell.y + 0.5) * tileSize;
+        if (
+          !Number.isFinite(cx) ||
+          !Number.isFinite(cy) ||
+          !Number.isFinite(cx - reach) ||
+          !Number.isFinite(cx + reach) ||
+          !Number.isFinite(cy - reach) ||
+          !Number.isFinite(cy + reach)
+        ) {
+          continue;
+        }
+        if (
+          hasViewportBounds &&
+          (cx + cullMargin <= 0 ||
+            cx - cullMargin >= vpW ||
+            cy + cullMargin <= 0 ||
+            cy - cullMargin >= vpH)
+        ) {
+          continue;
+        }
+
+        let duplicate = false;
+        for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
+          if (
+            SCRATCH_COURTYARD_MOTE_XY[k + 4] === targetGx &&
+            SCRATCH_COURTYARD_MOTE_XY[k + 5] === targetGy
+          ) {
+            duplicate = true;
+            break;
+          }
+        }
+        if (duplicate) {
+          continue;
+        }
+
+        const seedFrac =
+          (hashGridSeed(
+            PHASE_SEED_COURTYARD_MOTE,
+            PHASE_SEED_COURTYARD_MOTE_STR,
+            targetGx,
+            targetGy,
+          ) %
+            1000) /
+          1000;
+        SCRATCH_COURTYARD_MOTE_XY.push(
+          cx,
+          cy,
+          seedFrac,
+          COURTYARD_MOTE_FOCAL_HALO_PEAK_ALPHA,
+          targetGx,
+          targetGy,
+        );
+      }
+    }
+
+    // 2. Include the player's visible walkable tile if on-screen and not already collected.
+    if (
+      SCRATCH_COURTYARD_MOTE_XY.length < maxFlatLen &&
+      typeof playerX === 'number' &&
+      Number.isFinite(playerX) &&
+      typeof playerY === 'number' &&
+      Number.isFinite(playerY)
+    ) {
+      const pgx = Math.round(playerX);
+      const pgy = Math.round(playerY);
+      let alreadyIncluded = false;
+      for (let k = 0; k < SCRATCH_COURTYARD_MOTE_XY.length; k += COURTYARD_MOTE_STRIDE) {
+        if (SCRATCH_COURTYARD_MOTE_XY[k + 4] === pgx && SCRATCH_COURTYARD_MOTE_XY[k + 5] === pgy) {
+          alreadyIncluded = true;
           break;
         }
       }
-    }
-  }
-
-  if (SCRATCH_COURTYARD_MOTE_XY.length === 0) {
-    return;
-  }
-
-  const lanternCorePrimary = theme.palette.lanternCorePrimary;
-  const lanternCoreBright = theme.palette.lanternCoreBright;
-
-  ctx.save();
-  try {
-    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-      ctx.beginPath();
-      let clipRectCount = 0;
-      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-        const cell = visibleWalkableCells[j];
-        if (
-          cell === undefined ||
-          cell === null ||
-          typeof cell !== 'object' ||
-          !cell.walkable ||
-          cell.fog !== 'visible' ||
-          !Number.isFinite(cell.x) ||
-          !Number.isFinite(cell.y)
-        ) {
-          continue;
-        }
-        const rx = originX + cell.x * tileSize;
-        const ry = originY + cell.y * tileSize;
-        if (
-          Number.isFinite(rx) &&
-          Number.isFinite(ry) &&
-          Number.isFinite(rx + tileSize) &&
-          Number.isFinite(ry + tileSize)
-        ) {
-          ctx.rect(rx, ry, tileSize, tileSize);
-          clipRectCount += 1;
+      if (!alreadyIncluded) {
+        for (let i = 0; i < visibleWalkableCells.length; i += 1) {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell === undefined ||
+            cell === null ||
+            typeof cell !== 'object' ||
+            !cell.walkable ||
+            cell.fog !== 'visible' ||
+            !Number.isFinite(cell.x) ||
+            !Number.isFinite(cell.y)
+          ) {
+            continue;
+          }
+          if (Math.round(cell.x) === pgx && Math.round(cell.y) === pgy) {
+            const pcx = originX + (cell.x + 0.5) * tileSize;
+            const pcy = originY + (cell.y + 0.5) * tileSize;
+            const onScreen =
+              Number.isFinite(pcx) &&
+              Number.isFinite(pcy) &&
+              Number.isFinite(pcx - reach) &&
+              Number.isFinite(pcx + reach) &&
+              Number.isFinite(pcy - reach) &&
+              Number.isFinite(pcy + reach) &&
+              (!hasViewportBounds ||
+                (pcx + cullMargin > 0 &&
+                  pcx - cullMargin < vpW &&
+                  pcy + cullMargin > 0 &&
+                  pcy - cullMargin < vpH));
+            if (onScreen) {
+              const seedFrac =
+                (hashGridSeed(PHASE_SEED_COURTYARD_MOTE, PHASE_SEED_COURTYARD_MOTE_STR, pgx, pgy) %
+                  1000) /
+                1000;
+              SCRATCH_COURTYARD_MOTE_XY.push(
+                pcx,
+                pcy,
+                seedFrac,
+                COURTYARD_MOTE_PLAYER_HALO_PEAK_ALPHA,
+                pgx,
+                pgy,
+              );
+            }
+            break;
+          }
         }
       }
-      if (clipRectCount === 0) {
-        return;
-      }
-      ctx.clip();
     }
 
+    const emitterLen = SCRATCH_COURTYARD_MOTE_XY.length;
+    if (emitterLen === 0) {
+      return;
+    }
+
+    // 3. Precompute all drawable motes (<= 8 * 3 = 24) into flat scratch storage so
+    //    drawing splits cleanly into two batched fillStyle passes (<= 2 writes/frame)
+    //    and skips ctx.save()/clip() altogether if no motes exceed the alpha floor.
     const timeCycle = safeT / COURTYARD_MOTE_PERIOD_SEC;
-    for (let idx = 0; idx < SCRATCH_COURTYARD_MOTE_XY.length; idx += COURTYARD_MOTE_STRIDE) {
+    for (let idx = 0; idx < emitterLen; idx += COURTYARD_MOTE_STRIDE) {
       const cx = SCRATCH_COURTYARD_MOTE_XY[idx];
       const cy = SCRATCH_COURTYARD_MOTE_XY[idx + 1];
       const seedFrac = SCRATCH_COURTYARD_MOTE_XY[idx + 2];
@@ -10680,27 +11748,227 @@ export function drawCourtyardLanternMotesOverlay(
           continue;
         }
 
-        // Outer warm golden-amber lantern-mote halo dot.
-        ctx.fillStyle = lanternCorePrimary;
+        SCRATCH_COURTYARD_MOTE_DRAWS.push(mx, my, haloAlpha, coreAlpha);
+      }
+    }
+
+    const drawLen = SCRATCH_COURTYARD_MOTE_DRAWS.length;
+    if (drawLen === 0) {
+      return;
+    }
+
+    // 4. Filter visible walkable clip tiles against viewport [0, vpW] x [0, vpH] and active
+    //    emitter envelopes [cx - reach, cx + reach] x [cy - reach, cy + reach], then sort
+    //    and horizontally run-merge to emit minimal deduplicated ctx.rect segments.
+    const canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
+    if (canClip) {
+      let unionMinX = Number.POSITIVE_INFINITY;
+      let unionMaxX = Number.NEGATIVE_INFINITY;
+      let unionMinY = Number.POSITIVE_INFINITY;
+      let unionMaxY = Number.NEGATIVE_INFINITY;
+      for (let k = 0; k < emitterLen; k += COURTYARD_MOTE_STRIDE) {
+        const ecx = SCRATCH_COURTYARD_MOTE_XY[k];
+        const ecy = SCRATCH_COURTYARD_MOTE_XY[k + 1];
+        if (ecx === undefined || ecy === undefined) {
+          continue;
+        }
+        const ex0 = ecx - reach;
+        const ex1 = ecx + reach;
+        const ey0 = ecy - reach;
+        const ey1 = ecy + reach;
+        if (ex0 < unionMinX) unionMinX = ex0;
+        if (ex1 > unionMaxX) unionMaxX = ex1;
+        if (ey0 < unionMinY) unionMinY = ey0;
+        if (ey1 > unionMaxY) unionMaxY = ey1;
+      }
+
+      const singleEmitter = emitterLen === COURTYARD_MOTE_STRIDE;
+      for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+        const cell = visibleWalkableCells[j];
+        if (
+          cell === undefined ||
+          cell === null ||
+          typeof cell !== 'object' ||
+          !cell.walkable ||
+          cell.fog !== 'visible'
+        ) {
+          continue;
+        }
+        const cellX = cell.x;
+        const cellY = cell.y;
+        if (!Number.isFinite(cellX) || !Number.isFinite(cellY)) {
+          continue;
+        }
+        const rx = originX + cellX * tileSize;
+        const ry = originY + cellY * tileSize;
+        const rxEnd = rx + tileSize;
+        const ryEnd = ry + tileSize;
+        if (
+          !Number.isFinite(rx) ||
+          !Number.isFinite(ry) ||
+          !Number.isFinite(rxEnd) ||
+          !Number.isFinite(ryEnd)
+        ) {
+          continue;
+        }
+        if (hasViewportBounds && (rxEnd <= 0 || rx >= vpW || ryEnd <= 0 || ry >= vpH)) {
+          continue;
+        }
+        if (rxEnd <= unionMinX || rx >= unionMaxX || ryEnd <= unionMinY || ry >= unionMaxY) {
+          continue;
+        }
+        let hitsEmitter = singleEmitter;
+        if (!hitsEmitter) {
+          for (let k = 0; k < emitterLen; k += COURTYARD_MOTE_STRIDE) {
+            const ecx = SCRATCH_COURTYARD_MOTE_XY[k];
+            const ecy = SCRATCH_COURTYARD_MOTE_XY[k + 1];
+            if (ecx === undefined || ecy === undefined) {
+              continue;
+            }
+            if (
+              rxEnd > ecx - reach &&
+              rx < ecx + reach &&
+              ryEnd > ecy - reach &&
+              ry < ecy + reach
+            ) {
+              hitsEmitter = true;
+              break;
+            }
+          }
+        }
+        if (!hitsEmitter) {
+          continue;
+        }
+        SCRATCH_COURTYARD_MOTE_CLIP_CELLS.push(cellY, cellX, rx, ry);
+      }
+
+      if (SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length === 0) {
+        return;
+      }
+      sortCourtyardClipCells(SCRATCH_COURTYARD_MOTE_CLIP_CELLS);
+    }
+
+    const lanternCorePrimary = theme.palette.lanternCorePrimary;
+    const lanternCoreBright = theme.palette.lanternCoreBright;
+
+    ctx.save();
+    try {
+      if (canClip) {
+        ctx.beginPath();
+        let clipRectCount = 0;
+        let hasRun = false;
+        let runY = 0;
+        let runStartX = 0;
+        let runCount = 0;
+        let runRx = 0;
+        let runRy = 0;
+        let prevX = 0;
+
+        for (
+          let i = 0;
+          i < SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length;
+          i += COURTYARD_MOTE_CLIP_STRIDE
+        ) {
+          const cy = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i];
+          const cx = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 1];
+          const rx = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 2];
+          const ry = SCRATCH_COURTYARD_MOTE_CLIP_CELLS[i + 3];
+          if (cy === undefined || cx === undefined || rx === undefined || ry === undefined) {
+            continue;
+          }
+          if (hasRun && cy === runY && cx === prevX) {
+            continue;
+          }
+          if (
+            hasRun &&
+            cy === runY &&
+            ry === runRy &&
+            cx > prevX &&
+            cx - prevX === 1 &&
+            cx - runStartX === runCount
+          ) {
+            const nextCount = runCount + 1;
+            const nextW = nextCount * tileSize;
+            const expectedRx = runRx + runCount * tileSize;
+            if (
+              Number.isFinite(expectedRx) &&
+              Math.abs(rx - expectedRx) <= tileSize * 1e-9 &&
+              Number.isFinite(nextW) &&
+              Number.isFinite(runRx + nextW)
+            ) {
+              runCount = nextCount;
+              prevX = cx;
+              continue;
+            }
+          }
+          if (hasRun) {
+            ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+            clipRectCount += 1;
+          }
+          hasRun = true;
+          runY = cy;
+          runStartX = cx;
+          runCount = 1;
+          runRx = rx;
+          runRy = ry;
+          prevX = cx;
+        }
+        if (hasRun) {
+          ctx.rect(runRx, runRy, runCount * tileSize, tileSize);
+          clipRectCount += 1;
+        }
+        if (clipRectCount === 0) {
+          return;
+        }
+        ctx.clip();
+      }
+
+      // Pass A: all outer warm golden-amber lantern-mote halos (single fillStyle write).
+      ctx.fillStyle = lanternCorePrimary;
+      for (let d = 0; d < drawLen; d += COURTYARD_MOTE_DRAW_STRIDE) {
+        const mx = SCRATCH_COURTYARD_MOTE_DRAWS[d];
+        const my = SCRATCH_COURTYARD_MOTE_DRAWS[d + 1];
+        const haloAlpha = SCRATCH_COURTYARD_MOTE_DRAWS[d + 2];
+        if (mx === undefined || my === undefined || haloAlpha === undefined) {
+          continue;
+        }
         writeSafeGlobalAlpha(ctx, baseAlpha * haloAlpha);
         ctx.beginPath();
         ctx.arc(mx, my, haloR, 0, Math.PI * 2);
         ctx.fill();
-
-        // Crisp bright inner micro-ember core.
-        if (coreAlpha >= 0.004) {
-          ctx.fillStyle = lanternCoreBright;
-          writeSafeGlobalAlpha(ctx, baseAlpha * coreAlpha);
-          ctx.beginPath();
-          ctx.arc(mx, my, moteR, 0, Math.PI * 2);
-          ctx.fill();
-        }
       }
+
+      // Pass B: all crisp bright inner micro-ember cores (<= 1 fillStyle write).
+      let hasCoreStyle = false;
+      for (let d = 0; d < drawLen; d += COURTYARD_MOTE_DRAW_STRIDE) {
+        const mx = SCRATCH_COURTYARD_MOTE_DRAWS[d];
+        const my = SCRATCH_COURTYARD_MOTE_DRAWS[d + 1];
+        const coreAlpha = SCRATCH_COURTYARD_MOTE_DRAWS[d + 3];
+        if (
+          mx === undefined ||
+          my === undefined ||
+          coreAlpha === undefined ||
+          coreAlpha < 0.004
+        ) {
+          continue;
+        }
+        if (!hasCoreStyle) {
+          ctx.fillStyle = lanternCoreBright;
+          hasCoreStyle = true;
+        }
+        writeSafeGlobalAlpha(ctx, baseAlpha * coreAlpha);
+        ctx.beginPath();
+        ctx.arc(mx, my, moteR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } finally {
+      writeSafeGlobalAlpha(ctx, baseAlpha);
+      ctx.restore();
     }
   } finally {
     SCRATCH_COURTYARD_MOTE_XY.length = 0;
-    writeSafeGlobalAlpha(ctx, baseAlpha);
-    ctx.restore();
+    SCRATCH_COURTYARD_MOTE_DRAWS.length = 0;
+    SCRATCH_COURTYARD_MOTE_CLIP_CELLS.length = 0;
   }
 }
 
@@ -12105,6 +13373,24 @@ export function drawDungeonViewport(
         ctx.restore();
       }
     }
+  }
+
+  // Dynamic Pass 2c (stele cloister mist drift): 2F live cold silver-jade mist ribbons clipped strictly to visible walkable tiles.
+  if (resolvedFloor === 2 && visibleWalkableCells.length > 0) {
+    drawSteleCloisterMistDriftOverlay(
+      ctx,
+      visibleWalkableCells,
+      originX,
+      originY,
+      tileSize,
+      theme,
+      t,
+      hasValidPlayer ? dungeon.playerX : undefined,
+      hasValidPlayer ? dungeon.playerY : undefined,
+      width,
+      height,
+      dungeon.steleBraziers,
+    );
   }
 
   // Dynamic Pass 2c (bell gallery resonance): 5F live acoustic standing-wave pulse clipped strictly to visible walkable tiles.
