@@ -14,7 +14,12 @@ import {
   type OnboardingFunnelStepId,
 } from '../src/save/onboardingFunnel';
 import { createDefaultMetaProgress } from '../src/save/progression';
-import { mountChronicleModal } from '../src/ui/chronicleModal';
+import {
+  formatBackupExportError,
+  formatBackupImportError,
+  formatDifficultyLabel,
+  mountChronicleModal,
+} from '../src/ui/chronicleModal';
 import {
   auditStylesCssRedlines,
   checkStrippedCssBraceBalance,
@@ -1529,5 +1534,843 @@ describe('W1: Night Chronicle Actionable Next-Step Keybinding Hint (.nc-chronicl
     const idx660 = strippedCss.indexOf('@media (max-height: 660px)');
     expect(idx780).toBeGreaterThan(-1);
     expect(idx660).toBeGreaterThan(idx780);
+  });
+});
+
+// =============================================================================
+// W11: [H] Night Chronicle Bounded Scan, Extreme Caps, Prototype/Symbol &
+// Control-Char Collision Hardening
+// =============================================================================
+
+describe('W11: Night Chronicle Defensive Hardening (Entry, Sparse 1e7, Prototype, Symbol, Caps, Control-Char)', () => {
+  it('[W11-1] guards open() and update() against null/undefined/array/primitive/Symbol inputs without throwing or mutating openState/backdrop', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const backdrop = activeDom.host.findByClass('nc-chronicle-backdrop')!;
+      const validSummary = buildFreshChronicleSummary();
+      const badSummaries: readonly unknown[] = [
+        null,
+        undefined,
+        [],
+        'bad-summary',
+        42,
+        true,
+        Symbol('bad_summary'),
+      ];
+
+      // 1. While closed: malformed open() / non-null update() must not throw or touch DOM/openState
+      activeDom.host.resetWriteStatsDeep();
+      for (const bad of badSummaries) {
+        expect(() => modal.open(bad as unknown as MetaChronicleSummary)).not.toThrow();
+        expect(modal.isOpen()).toBe(false);
+        expect(backdrop.hidden).toBe(true);
+      }
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+
+      for (const bad of badSummaries) {
+        if (bad === null) continue;
+        expect(() => modal.update(bad as unknown as MetaChronicleSummary)).not.toThrow();
+        expect(modal.isOpen()).toBe(false);
+        expect(backdrop.hidden).toBe(true);
+      }
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+
+      // 2. Open validly (even with malformed options) -> opens cleanly
+      for (const badOpts of [null, [], 'bad-opt', 123, Symbol('opt')] as const) {
+        expect(() =>
+          modal.open(validSummary, badOpts as unknown as Parameters<typeof modal.open>[1]),
+        ).not.toThrow();
+      }
+      expect(modal.isOpen()).toBe(true);
+      expect(backdrop.hidden).toBe(false);
+
+      // 3. While open: malformed open() / non-null update() must not throw, close, or mutate DOM
+      activeDom.host.resetWriteStatsDeep();
+      for (const bad of badSummaries) {
+        expect(() => modal.open(bad as unknown as MetaChronicleSummary)).not.toThrow();
+        expect(modal.isOpen()).toBe(true);
+        expect(backdrop.hidden).toBe(false);
+      }
+      for (const bad of badSummaries) {
+        if (bad === null) continue;
+        expect(() => modal.update(bad as unknown as MetaChronicleSummary)).not.toThrow();
+        expect(modal.isOpen()).toBe(true);
+        expect(backdrop.hidden).toBe(false);
+      }
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+
+      // 4. update(null) retains hideSilently() contract; repeated update(null) writes 0 DOM
+      modal.update(null);
+      expect(modal.isOpen()).toBe(false);
+      expect(backdrop.hidden).toBe(true);
+      activeDom.host.resetWriteStatsDeep();
+      modal.update(null);
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[W11-2] bounds sparse 1e7 arrays and blocks BOTH object and string Array.prototype[0] pollution across difficulties, recentRuns, partySpeciesIds, and onboardingFunnel.steps', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    const speciesMap = new Map(CONTENT_PACK.species.map((s) => [s.id, s.name]));
+    const baseReport = buildFunnelReportWithFirstNSteps(3);
+    const origProto0 = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+
+    try {
+      // Part A: Object Array.prototype[0] pollution + sparse 1e7 arrays + scan cap boundaries
+      Object.defineProperty(Array.prototype, 0, {
+        value: {
+          difficulty: 'abyssal',
+          unlocked: true,
+          cleared: true,
+          runs: 77,
+          victories: 77,
+          winRateBp: 10000,
+          currentStreak: 77,
+          bestStreak: 77,
+          bestFloor: 5,
+          fastestVictoryTurns: 11,
+          runNumber: 99,
+          outcome: 'victory',
+          maxFloor: 5,
+          turns: 11,
+          defeatedCount: 15,
+          bondedCount: 4,
+          partySpeciesIds: ['PROTO_OBJ_BEAST'],
+          deathCause: 'PROTO_OBJ_CAUSE',
+          stepId: 'first_boss_encountered',
+          reached: false,
+          label: 'PROTO_OBJ_STEP',
+        },
+        configurable: true,
+        writable: true,
+      });
+
+      const sparseDifficulties = new Array(1e7);
+      sparseDifficulties[1] = {
+        difficulty: 'ashen',
+        unlocked: true,
+        cleared: true,
+        runs: 4,
+        victories: 3,
+        winRateBp: 7500,
+        currentStreak: 2,
+        bestStreak: 3,
+        bestFloor: 5,
+        fastestVictoryTurns: 31,
+      };
+      // Beyond MAX_DIFFICULTY_SCAN (32): must not be scanned
+      sparseDifficulties[32] = {
+        difficulty: 'abyssal',
+        unlocked: true,
+        cleared: true,
+        runs: 5,
+        victories: 5,
+        winRateBp: 10000,
+        currentStreak: 5,
+        bestStreak: 5,
+        bestFloor: 5,
+        fastestVictoryTurns: 19,
+      };
+
+      const sparseParty = new Array(1e7);
+      sparseParty[1] = 'echo_eave';
+      // Beyond MAX_PARTY_SPECIES_SCAN (16): must not be scanned
+      sparseParty[16] = 'OUT_OF_BOUND_SPECIES';
+
+      const sparseRuns = new Array(1e7);
+      sparseRuns[1] = {
+        runNumber: 7,
+        seed: 1001,
+        difficulty: 'ashen',
+        outcome: 'defeat',
+        maxFloor: 4,
+        turns: 27,
+        defeatedCount: 8,
+        bondedCount: 2,
+        partySpeciesIds: sparseParty,
+        relicIds: [],
+        finalFoeSpeciesId: 'corrode_abyss',
+      };
+      // Beyond MAX_RECENT_RUNS (32): must not be scanned
+      sparseRuns[32] = {
+        runNumber: 8,
+        seed: 1002,
+        difficulty: 'abyssal',
+        outcome: 'victory',
+        maxFloor: 5,
+        turns: 15,
+        defeatedCount: 12,
+        bondedCount: 3,
+        partySpeciesIds: ['OUT_OF_BOUND_RUN_BEAST'],
+        relicIds: [],
+      };
+
+      const sparseSteps = new Array(1e7);
+      sparseSteps[1] = {
+        ...baseReport.steps[4]!,
+        stepId: 'first_weakness_applied',
+        label: '真实稀疏节点',
+        reached: false,
+      };
+
+      const t0 = performance.now();
+      modal.open(
+        {
+          ...buildFreshChronicleSummary(),
+          totalRuns: 4,
+          totalVictories: 3,
+          winRateBp: 7500,
+          bestFloor: 5,
+          bestWinStreak: 3,
+          fastestVictoryTurns: 31,
+          clearedDifficultyCount: 1,
+          totalDifficultyCount: 3,
+          difficulties: sparseDifficulties as unknown as MetaChronicleSummary['difficulties'],
+          recentRuns: sparseRuns as unknown as MetaChronicleSummary['recentRuns'],
+        },
+        {
+          speciesNameById: speciesMap,
+          onboardingFunnel: {
+            ...baseReport,
+            firstMissingStep: null,
+            steps: sparseSteps as unknown as OnboardingFunnelReport['steps'],
+          },
+        },
+      );
+      const elapsedMs = performance.now() - t0;
+      expect(elapsedMs).toBeLessThan(200);
+
+      const dialogText = activeDom.host.findByClass('nc-chronicle-card')!.textContent;
+      expect(dialogText).not.toContain('PROTO_OBJ_');
+      expect(dialogText).not.toContain('OUT_OF_BOUND_');
+
+      // Difficulty mastery: ashen from index 1 present, abyssal NOT polluted by proto[0] or index 32
+      const diffCards = activeDom.host.findAll((el) =>
+        el.classList.contains('nc-chronicle-diff-card'),
+      );
+      expect(diffCards).toHaveLength(3);
+      expect(diffCards[1]!.textContent).toContain('✓ 已通关');
+      expect(diffCards[1]!.textContent).toContain('75%（3/4）');
+      expect(diffCards[2]!.textContent).toContain('未解锁');
+      expect(diffCards[2]!.textContent).toContain('0%（0/0）');
+
+      // Ledger: strictly 1 row collected, exact count text, real species mapped
+      const ledgerMeta = activeDom.host.findByClass('nc-chronicle-ledger-section')!
+        .findByClass('nc-chronicle-section-meta')!;
+      expect(ledgerMeta.textContent).toBe('近 1 / 10 局');
+      const runRows = activeDom.host.findAll((el) => el.classList.contains('nc-chronicle-run-row'));
+      expect(runRows).toHaveLength(1);
+      expect(runRows[0]!.textContent).toContain(speciesMap.get('echo_eave')!);
+      expect(runRows[0]!.textContent).toContain(speciesMap.get('corrode_abyss')!);
+
+      // Onboarding: resolved from own index 1, NOT proto[0] (both second-pass AND first-pass firstMissingStep)
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+      const tipEl = activeDom.host.findByClass('nc-chronicle-onboarding-tip')!;
+      expect(nextEl.textContent).toBe('下一步可体验：真实稀疏节点');
+      expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_weakness_applied);
+
+      // First-pass lookup where firstMissingStep matches ONLY Array.prototype[0] must ignore proto[0] and fall back to own index 1
+      modal.update(buildFreshChronicleSummary(), {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: 'first_boss_encountered',
+          steps: sparseSteps as unknown as OnboardingFunnelReport['steps'],
+        },
+      });
+      expect(nextEl.textContent).toBe('下一步可体验：真实稀疏节点');
+      expect(nextEl.textContent).not.toContain('PROTO_OBJ_STEP');
+      expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_weakness_applied);
+
+      // Part B: String Array.prototype[0] pollution on partySpeciesIds & empty sparse recentRuns
+      Object.defineProperty(Array.prototype, 0, {
+        value: 'PROTO_STR_BEAST',
+        configurable: true,
+        writable: true,
+      });
+
+      const sparsePartyWithHole = new Array(1e7);
+      sparsePartyWithHole[1] = 'corrode_moss';
+      const sparsePartyAllHoles = new Array(1e7);
+
+      modal.update(
+        {
+          ...buildFreshChronicleSummary(),
+          recentRuns: [
+            {
+              runNumber: 1,
+              seed: 11,
+              difficulty: 'standard',
+              outcome: 'victory',
+              maxFloor: 5,
+              turns: 20,
+              defeatedCount: 6,
+              bondedCount: 1,
+              partySpeciesIds: sparsePartyWithHole as unknown as readonly string[],
+              relicIds: [],
+            },
+            {
+              runNumber: 2,
+              seed: 12,
+              difficulty: 'standard',
+              outcome: 'victory',
+              maxFloor: 3,
+              turns: 14,
+              defeatedCount: 4,
+              bondedCount: 0,
+              partySpeciesIds: sparsePartyAllHoles as unknown as readonly string[],
+              relicIds: [],
+            },
+          ],
+        },
+        { speciesNameById: speciesMap },
+      );
+
+      const rowsAfterStrProto = activeDom.host.findAll((el) =>
+        el.classList.contains('nc-chronicle-run-row'),
+      );
+      expect(rowsAfterStrProto).toHaveLength(2);
+      expect(rowsAfterStrProto[0]!.textContent).toContain(speciesMap.get('corrode_moss')!);
+      expect(rowsAfterStrProto[0]!.textContent).not.toContain('PROTO_STR_BEAST');
+      expect(rowsAfterStrProto[1]!.textContent).toContain('阵容：未记录');
+      expect(rowsAfterStrProto[1]!.textContent).not.toContain('PROTO_STR_BEAST');
+
+      // All-hole sparse 1e7 recentRuns renders exact locked empty copy
+      modal.update({
+        ...buildFreshChronicleSummary(),
+        recentRuns: new Array(1e7) as unknown as MetaChronicleSummary['recentRuns'],
+      });
+      const emptyEl = activeDom.host.findByClass('nc-chronicle-empty');
+      expect(emptyEl).not.toBeNull();
+      expect(emptyEl!.textContent).toBe('尚无归档夜行记录，完成一局后将自动刻录。');
+    } finally {
+      if (origProto0) {
+        Object.defineProperty(Array.prototype, 0, origProto0);
+      } else {
+        delete (Array.prototype as unknown as Record<number, unknown>)[0];
+      }
+      modal.destroy();
+    }
+  });
+
+  it('[W11-3] isolates Object.create prototype-inherited properties across summary, difficulty items, recentRuns, options, and onboardingFunnel', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-0123456789abcdef-AAAA' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+    });
+    try {
+      const report3 = buildFunnelReportWithFirstNSteps(3);
+
+      // 1. Prototype-inherited summary & prototype-inherited options
+      const protoSummary = Object.create({
+        totalRuns: 55,
+        totalVictories: 44,
+        winRateBp: 8000,
+        bestFloor: 5,
+        bestWinStreak: 12,
+        currentBestStreak: 6,
+        fastestVictoryTurns: 18,
+        clearedDifficultyCount: 3,
+        totalDifficultyCount: 3,
+        difficulties: [
+          {
+            difficulty: 'abyssal',
+            unlocked: true,
+            cleared: true,
+            runs: 9,
+            victories: 9,
+            winRateBp: 10000,
+            currentStreak: 9,
+            bestStreak: 9,
+            bestFloor: 5,
+            fastestVictoryTurns: 18,
+          },
+        ],
+        recentRuns: [
+          {
+            runNumber: 9,
+            seed: 9,
+            difficulty: 'abyssal',
+            outcome: 'victory',
+            maxFloor: 5,
+            turns: 18,
+            defeatedCount: 10,
+            bondedCount: 3,
+            partySpeciesIds: ['PROTO_INHERITED_BEAST'],
+            relicIds: [],
+          },
+        ],
+      }) as MetaChronicleSummary;
+
+      const protoOptions = Object.create({
+        isPreview: true,
+        speciesNameById: new Map([['echo_eave', 'PROTO_MAPPED']]),
+        onboardingFunnel: report3,
+      }) as Parameters<typeof modal.open>[1];
+
+      expect(() => modal.open(protoSummary, protoOptions)).not.toThrow();
+      const overview = activeDom.host.findByClass('nc-chronicle-overview')!;
+      expect(overview.textContent).toContain('0 / 0 · 0%');
+      expect(overview.textContent).toContain('第 0 层');
+      expect(overview.textContent).toContain('0 连胜');
+      expect(overview.textContent).toContain('尚无通关');
+      expect(activeDom.host.findByClass('nc-chronicle-empty')!.textContent).toBe(
+        '尚无归档夜行记录，完成一局后将自动刻录。',
+      );
+      expect(activeDom.host.findByClass('nc-chronicle-onboarding')!.hidden).toBe(true);
+      expect(activeDom.host.findByClass('nc-chronicle-export-btn')!.disabled).toBe(false);
+      expect(activeDom.host.textContent).not.toContain('PROTO_');
+
+      // 2. Own containers with prototype-inherited difficulty item, run entry, and onboardingFunnel/steps
+      const ownDiffWithProtoStats = Object.assign(
+        Object.create({
+          unlocked: true,
+          cleared: true,
+          runs: 20,
+          victories: 15,
+          winRateBp: 7500,
+          currentStreak: 4,
+          bestStreak: 8,
+          bestFloor: 5,
+          fastestVictoryTurns: 21,
+        }),
+        { difficulty: 'ashen' },
+      );
+      const fullyProtoDiff = Object.create({
+        difficulty: 'abyssal',
+        unlocked: true,
+        cleared: true,
+        runs: 10,
+        victories: 10,
+        winRateBp: 10000,
+      });
+      const protoRunEntry = Object.create({
+        runNumber: 5,
+        outcome: 'victory',
+        difficulty: 'abyssal',
+        maxFloor: 5,
+        maxFloors: 8,
+        turns: 33,
+        defeatedCount: 9,
+        bondedCount: 4,
+        partySpeciesIds: ['PROTO_RUN_BEAST'],
+        deathCause: 'PROTO_RUN_CAUSE',
+        finalFoeSpeciesId: 'PROTO_RUN_FOE',
+      });
+
+      modal.update(
+        {
+          ...buildFreshChronicleSummary(),
+          difficulties: [
+            ownDiffWithProtoStats,
+            fullyProtoDiff,
+          ] as unknown as MetaChronicleSummary['difficulties'],
+          recentRuns: [protoRunEntry] as unknown as MetaChronicleSummary['recentRuns'],
+        },
+        {
+          onboardingFunnel: Object.create(report3) as OnboardingFunnelReport,
+        },
+      );
+
+      const diffCards = activeDom.host.findAll((el) =>
+        el.classList.contains('nc-chronicle-diff-card'),
+      );
+      expect(diffCards[1]!.textContent).toContain('未解锁');
+      expect(diffCards[1]!.textContent).toContain('0%（0/0）');
+      expect(diffCards[1]!.textContent).toContain('尚无通关');
+      expect(diffCards[2]!.textContent).toContain('未解锁');
+      expect(diffCards[2]!.textContent).toContain('0%（0/0）');
+
+      const runRow = activeDom.host.findByClass('nc-chronicle-run-row')!;
+      expect(runRow.textContent).toContain('止步');
+      expect(runRow.textContent).toContain('未知难度');
+      expect(runRow.textContent).toContain('第 1/5 层');
+      expect(runRow.textContent).toContain('0 回合');
+      expect(runRow.textContent).toContain('胜 0 战');
+      expect(runRow.textContent).toContain('新契 +0');
+      expect(runRow.textContent).toContain('阵容：未记录');
+      expect(runRow.textContent).not.toContain('PROTO_');
+      expect(activeDom.host.findByClass('nc-chronicle-onboarding')!.hidden).toBe(true);
+
+      // 3. Own onboardingFunnel with prototype-inherited step object inside steps
+      const protoStep = Object.create({
+        stepId: 'first_skill_cast',
+        reached: false,
+        label: 'PROTO_STEP_LABEL',
+      });
+      modal.update(buildFreshChronicleSummary(), {
+        onboardingFunnel: {
+          ...report3,
+          firstMissingStep: null,
+          steps: [protoStep] as unknown as OnboardingFunnelReport['steps'],
+        },
+      });
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+      const tipEl = activeDom.host.findByClass('nc-chronicle-onboarding-tip')!;
+      expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
+      expect(tipEl.hidden).toBe(true);
+      expect(activeDom.host.textContent).not.toContain('PROTO_');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[W11-4] survives Symbol values across all summary, difficulty, recentRun, onboardingFunnel, options, speciesNameById, and formatter APIs without throwing', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    const sym = Symbol('evil');
+    try {
+      // Exported formatters must survive Symbol / non-string and sanitize control chars
+      expect(() => formatDifficultyLabel(sym as unknown as string)).not.toThrow();
+      expect(formatDifficultyLabel(sym as unknown as string)).toBe('未知难度');
+      expect(formatDifficultyLabel(null as unknown as string)).toBe('未知难度');
+      expect(formatDifficultyLabel('custom\u001fdiff')).toBe('custom diff');
+
+      expect(() => formatBackupExportError(sym as unknown as string)).not.toThrow();
+      expect(formatBackupExportError(sym as unknown as string)).toBe(
+        '导出失败：暂无法生成跨设备备份码。',
+      );
+      expect(formatBackupExportError(null as unknown as string)).toBe(
+        '导出失败：暂无法生成跨设备备份码。',
+      );
+
+      expect(() => formatBackupImportError(sym as unknown as string)).not.toThrow();
+      expect(formatBackupImportError(sym as unknown as string)).toBe('导入失败：备份码校验未通过。');
+      expect(formatBackupImportError(null as unknown as string)).toBe('导入失败：备份码校验未通过。');
+      expect(formatBackupImportError('weird\u001freason')).toBe(
+        '导入失败：备份码校验未通过（weird reason）。',
+      );
+
+      const badSpeciesMap = new Map<string, string>([
+        ['echo_eave', sym as unknown as string],
+        ['corrode_moss', '苔\u001f蚀兽'],
+      ]);
+
+      const symbolSummary = {
+        totalRuns: sym,
+        totalVictories: sym,
+        winRateBp: sym,
+        bestFloor: sym,
+        bestWinStreak: sym,
+        currentBestStreak: sym,
+        fastestVictoryTurns: sym,
+        clearedDifficultyCount: sym,
+        totalDifficultyCount: sym,
+        difficulties: [
+          sym,
+          {
+            difficulty: sym,
+            unlocked: sym,
+            cleared: sym,
+            runs: sym,
+            victories: sym,
+            winRateBp: sym,
+            currentStreak: sym,
+            bestStreak: sym,
+            bestFloor: sym,
+            fastestVictoryTurns: sym,
+          },
+          {
+            difficulty: 'ashen',
+            unlocked: sym,
+            cleared: sym,
+            runs: sym,
+            victories: sym,
+            winRateBp: sym,
+            currentStreak: sym,
+            bestStreak: sym,
+            bestFloor: sym,
+            fastestVictoryTurns: sym,
+          },
+        ],
+        recentRuns: [
+          sym,
+          {
+            runNumber: sym,
+            seed: sym,
+            difficulty: sym,
+            outcome: sym,
+            maxFloor: sym,
+            maxFloors: sym,
+            turns: sym,
+            defeatedCount: sym,
+            bondedCount: sym,
+            partySpeciesIds: [sym, 'echo_eave', 'corrode_moss'],
+            relicIds: [sym],
+            deathCause: sym,
+            finalFoeSpeciesId: sym,
+          },
+          {
+            runNumber: 2,
+            seed: 2,
+            difficulty: 'standard',
+            outcome: 'defeat',
+            maxFloor: 2,
+            turns: 10,
+            defeatedCount: 1,
+            bondedCount: 0,
+            partySpeciesIds: sym,
+            relicIds: [],
+            finalFoeSpeciesId: sym,
+          },
+        ],
+      } as unknown as MetaChronicleSummary;
+
+      const symbolFunnel = {
+        totalSteps: 14,
+        completedCount: sym,
+        firstMissingStep: sym,
+        steps: [
+          sym,
+          { stepId: sym, reached: sym, label: sym },
+          { stepId: sym, reached: false, label: sym },
+        ],
+      } as unknown as OnboardingFunnelReport;
+
+      expect(() =>
+        modal.open(symbolSummary, {
+          isPreview: sym as unknown as boolean,
+          speciesNameById: badSpeciesMap,
+          onboardingFunnel: symbolFunnel,
+        }),
+      ).not.toThrow();
+
+      // Update with Symbol speciesNameById & Symbol onboardingFunnel
+      expect(() =>
+        modal.update(symbolSummary, {
+          speciesNameById: sym as unknown as ReadonlyMap<string, string>,
+          onboardingFunnel: sym as unknown as OnboardingFunnelReport,
+        }),
+      ).not.toThrow();
+
+      // Re-open with badSpeciesMap to inspect sanitized rendering
+      modal.update(symbolSummary, {
+        speciesNameById: badSpeciesMap,
+        onboardingFunnel: symbolFunnel,
+      });
+
+      const dialogText = activeDom.host.findByClass('nc-chronicle-card')!.textContent;
+      expect(dialogText).toContain('0 / 0 · 0%');
+      expect(dialogText).toContain('第 0 层');
+      expect(dialogText).toContain('尚无通关');
+      expect(dialogText).toContain('echo_eave · 苔 蚀兽');
+      expect(dialogText).toContain('阵容：未记录');
+      expect(dialogText).not.toContain('\u001f');
+      assertCleanPlayerCopy(dialogText, 'Symbol resilience dialog');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[W11-5] caps extreme numeric values (1e25, NaN, +/-Infinity, negatives) without scientific notation across overview, difficulty cards, and recentRuns', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      // 1. Extreme large values (1e25)
+      modal.open({
+        totalRuns: 1e25,
+        totalVictories: 1e25,
+        winRateBp: 1e25,
+        bestFloor: 1e25,
+        bestWinStreak: 1e25,
+        currentBestStreak: 1e25,
+        fastestVictoryTurns: 1e25,
+        clearedDifficultyCount: 1e25,
+        totalDifficultyCount: 1e25,
+        difficulties: [
+          {
+            difficulty: 'standard',
+            unlocked: true,
+            cleared: true,
+            runs: 1e25,
+            victories: 1e25,
+            winRateBp: 1e25,
+            currentStreak: 1e25,
+            bestStreak: 1e25,
+            bestFloor: 1e25,
+            fastestVictoryTurns: 1e25,
+          },
+        ],
+        recentRuns: [
+          {
+            runNumber: 1e25,
+            seed: 1,
+            difficulty: 'standard',
+            outcome: 'victory',
+            maxFloor: 1e25,
+            maxFloors: 1e25,
+            turns: 1e25,
+            defeatedCount: 1e25,
+            bondedCount: 1e25,
+            partySpeciesIds: ['echo_eave'],
+            relicIds: [],
+          } as unknown as MetaChronicleSummary['recentRuns'][number],
+        ],
+      });
+
+      const dialogText = activeDom.host.findByClass('nc-chronicle-card')!.textContent;
+      expect(dialogText).toContain('999999 / 999999 · 100%');
+      expect(dialogText).toContain('第 99 层');
+      expect(dialogText).toContain('999999 连胜');
+      expect(dialogText).toContain('999999 回合');
+      expect(dialogText).toContain('99/99 已通关');
+      expect(dialogText).toContain('100%（999999/999999）');
+      expect(dialogText).toContain('第 99/99 层');
+      expect(dialogText).toContain('胜 999999 战');
+      expect(dialogText).toContain('新契 +999999');
+      expect(dialogText).not.toMatch(/e\+/i);
+      expect(dialogText).not.toContain('Infinity');
+      expect(dialogText).not.toContain('NaN');
+      assertCleanPlayerCopy(dialogText, 'extreme 1e25 chronicle values');
+
+      // 2. NaN, +Infinity, -Infinity, and negative values
+      modal.update({
+        totalRuns: Number.NaN,
+        totalVictories: Number.POSITIVE_INFINITY,
+        winRateBp: Number.NEGATIVE_INFINITY,
+        bestFloor: -9,
+        bestWinStreak: Number.NaN,
+        currentBestStreak: -3,
+        fastestVictoryTurns: -1,
+        clearedDifficultyCount: Number.NaN,
+        totalDifficultyCount: -5,
+        difficulties: [
+          {
+            difficulty: 'standard',
+            unlocked: true,
+            cleared: false,
+            runs: Number.NaN,
+            victories: -10,
+            winRateBp: Number.POSITIVE_INFINITY,
+            currentStreak: Number.NEGATIVE_INFINITY,
+            bestStreak: Number.NaN,
+            bestFloor: -2,
+            fastestVictoryTurns: Number.POSITIVE_INFINITY,
+          },
+        ],
+        recentRuns: [
+          {
+            runNumber: -1,
+            seed: 1,
+            difficulty: 'standard',
+            outcome: 'defeat',
+            maxFloor: -4,
+            maxFloors: Number.NaN,
+            turns: Number.NEGATIVE_INFINITY,
+            defeatedCount: Number.POSITIVE_INFINITY,
+            bondedCount: Number.NaN,
+            partySpeciesIds: [],
+            relicIds: [],
+          } as unknown as MetaChronicleSummary['recentRuns'][number],
+        ],
+      });
+
+      const nanText = activeDom.host.findByClass('nc-chronicle-card')!.textContent;
+      expect(nanText).toContain('0 / 0 · 0%');
+      expect(nanText).toContain('第 0 层');
+      expect(nanText).toContain('0 连胜');
+      expect(nanText).toContain('尚无通关');
+      expect(nanText).toContain('0/3 已通关');
+      expect(nanText).toContain('0%（0/0）');
+      expect(nanText).toContain('第 1/5 层');
+      expect(nanText).toContain('0 回合');
+      expect(nanText).toContain('胜 0 战');
+      expect(nanText).toContain('新契 +0');
+      expect(nanText).not.toContain('NaN');
+      expect(nanText).not.toContain('Infinity');
+      assertCleanPlayerCopy(nanText, 'NaN/Infinity/negative chronicle values');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[W11-6] prevents control-char (\\u001f/\\u001e/\\u001d) signature collisions and performs strictly 0 DOM writes (including backdrop) on identical repeat update()', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      const base = buildFreshChronicleSummary();
+      const makeSingleRunSummary = (
+        difficulty: string,
+        partySpeciesIds: readonly string[],
+        deathCause: string,
+      ): MetaChronicleSummary => ({
+        ...base,
+        totalRuns: 1,
+        recentRuns: [
+          {
+            runNumber: 1,
+            seed: 42,
+            difficulty: difficulty as MetaChronicleSummary['recentRuns'][number]['difficulty'],
+            outcome: 'defeat',
+            maxFloor: 2,
+            turns: 15,
+            defeatedCount: 3,
+            bondedCount: 1,
+            partySpeciesIds,
+            relicIds: [],
+            deathCause,
+          } as unknown as MetaChronicleSummary['recentRuns'][number],
+        ],
+      });
+
+      const s1 = makeSingleRunSummary('甲\u001f乙', ['丙'], '丁');
+      const s2 = makeSingleRunSummary('甲', ['乙\u001f丙'], '丁');
+      const s3 = makeSingleRunSummary('甲', ['丙'], '乙\u001f丁');
+      const s4 = makeSingleRunSummary('甲', ['丙,丁'], '');
+      const s5 = makeSingleRunSummary('甲', ['丙', '丁'], '');
+      const s6 = makeSingleRunSummary('甲\u001e乙', ['丙\u001d丁'], '戊\u001f己\u001e庚');
+
+      modal.open(s1);
+      const getRowText = (): string =>
+        activeDom!.host.findByClass('nc-chronicle-run-row')!.textContent;
+
+      expect(getRowText()).toContain('甲 乙');
+      expect(getRowText()).toContain('阵容：丙');
+      expect(getRowText()).toContain('止步于：丁');
+      expect(getRowText()).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+      modal.update(s2);
+      expect(getRowText()).toContain('阵容：乙 丙');
+      expect(getRowText()).toContain('止步于：丁');
+      expect(getRowText()).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+      modal.update(s3);
+      expect(getRowText()).toContain('阵容：丙');
+      expect(getRowText()).toContain('止步于：乙 丁');
+      expect(getRowText()).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+      // Single species '丙,丁' vs two species ['丙', '丁'] must NOT collide in signature
+      modal.update(s4);
+      expect(getRowText()).toContain('阵容：丙,丁');
+
+      modal.update(s5);
+      expect(getRowText()).toContain('阵容：丙 · 丁');
+
+      modal.update(s6);
+      expect(getRowText()).toContain('甲 乙');
+      expect(getRowText()).toContain('阵容：丙 丁');
+      expect(getRowText()).toContain('止步于：戊 己 庚');
+      expect(getRowText()).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+      // Identical repeat update() (both same ref & deep-cloned ref) -> strictly 0 DOM writes anywhere (including backdrop)
+      const backdrop = activeDom.host.findByClass('nc-chronicle-backdrop')!;
+      const dialog = activeDom.host.findByClass('nc-chronicle-card')!;
+      activeDom.host.resetWriteStatsDeep();
+
+      modal.update(s6);
+      modal.update(makeSingleRunSummary('甲\u001e乙', ['丙\u001d丁'], '戊\u001f己\u001e庚'));
+
+      expect(backdrop.writeStats.hidden).toBe(0);
+      expect(dialog.totalWritesDeep()).toBe(0);
+      expect(activeDom.host.totalWritesDeep()).toBe(0);
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
   });
 });
