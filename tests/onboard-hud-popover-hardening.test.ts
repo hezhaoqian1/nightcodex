@@ -2200,6 +2200,111 @@ describe('[W12-R2 P1-1] updatePartySlot & formatSwitchBadgeTooltip shared own-pr
       hud.destroy();
     }
   });
+
+  it('[48d9069a R2 P2-1] aligns updatePartySlot with computePartySlotSignature !isFainted gate so fainted units hide status/ember pills without freezing stale DOM', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const wrap0 = activeDom.host.findAllByClass('nc-party-slot-wrap')[0]!;
+      const statusWrap = wrap0.findByClass('nc-status-pills')!;
+
+      // Frame 1: fainted unit (hp=0) carrying statuses & emberBonusPct -> pills MUST be hidden immediately
+      hud.update(
+        makeHudVm({
+          party: [
+            makeUnit({
+              instanceId: 'u_fainted_sync',
+              clan: 'ember',
+              hp: 0,
+              maxHp: 60,
+              statuses: [
+                {
+                  id: 'corrode',
+                  shortLabel: '蚀',
+                  stacks: 2,
+                  duration: 1,
+                  tone: 'corrode',
+                },
+              ],
+              clanTelemetry: {
+                corrodeStacks: 2,
+                corrodeDefShred: 4,
+                corrodeEotDamage: 6,
+                sealStacks: 0,
+                sealSlow: 0,
+                echoStacks: 0,
+                pendingEcho: 0,
+                emberStacks: 2,
+                emberBonusPct: 40,
+              },
+            }),
+          ],
+        }),
+        { isPreview: false },
+      );
+      expect(statusWrap.hidden).toBe(true);
+      expect(statusWrap.textContent).toBe('');
+
+      // Frame 2: fainted unit clears statuses & emberBonusPct -> stays cleanly hidden with 0 stale DOM & 0 redundant writes
+      activeDom.counters.reset();
+      hud.update(
+        makeHudVm({
+          party: [
+            makeUnit({
+              instanceId: 'u_fainted_sync',
+              clan: 'ember',
+              hp: 0,
+              maxHp: 60,
+              statuses: [],
+              clanTelemetry: {
+                corrodeStacks: 0,
+                corrodeDefShred: 0,
+                corrodeEotDamage: 0,
+                sealStacks: 0,
+                sealSlow: 0,
+                echoStacks: 0,
+                pendingEcho: 0,
+                emberStacks: 0,
+                emberBonusPct: 0,
+              },
+            }),
+          ],
+        }),
+        { isPreview: false },
+      );
+      expect(statusWrap.hidden).toBe(true);
+      expect(statusWrap.textContent).toBe('');
+      expect(activeDom.counters.total, activeDom.counters.ops.join(', ')).toBe(0);
+
+      // Frame 3: revived unit (hp > 0) with statuses -> pills render immediately again
+      hud.update(
+        makeHudVm({
+          party: [
+            makeUnit({
+              instanceId: 'u_fainted_sync',
+              clan: 'ember',
+              hp: 30,
+              maxHp: 60,
+              statuses: [
+                {
+                  id: 'corrode',
+                  shortLabel: '蚀',
+                  stacks: 2,
+                  duration: 1,
+                  tone: 'corrode',
+                },
+              ],
+            }),
+          ],
+        }),
+        { isPreview: false },
+      );
+      expect(statusWrap.hidden).toBe(false);
+      expect(statusWrap.textContent).toContain('蚀2');
+    } finally {
+      hud.destroy();
+    }
+  });
 });
 
 // =============================================================================
