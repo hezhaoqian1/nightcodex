@@ -17,10 +17,20 @@ import {
 } from '../render/palette';
 import type { CodexView, SettlementView } from './viewModel';
 
+export type SettlementReplayExportResult =
+  | {
+      readonly ok: true;
+      readonly code: string;
+      readonly frameCount: number;
+      readonly finalStateHash: string;
+    }
+  | { readonly ok: false; readonly reason: string };
+
 export interface SettlementOverlayHandlers {
   readonly onRestartRun?: () => void;
   readonly onOpenCodex?: () => void;
   readonly onReturnToBaseCamp?: () => void;
+  readonly onExportReplay?: () => SettlementReplayExportResult;
   readonly onCardReveal?: (index: number, speciesId: string) => void;
   readonly onUnlockHighlight?: (unlockCount: number) => void;
 }
@@ -28,6 +38,7 @@ export interface SettlementOverlayHandlers {
 export interface SettlementOverlayUpdateOptions {
   readonly reducedMotion?: boolean;
   readonly unlockNoticeTitles?: readonly string[];
+  readonly canExportReplay?: boolean;
 }
 
 export interface SettlementOverlayController {
@@ -334,18 +345,50 @@ export function mountSettlementOverlay(
   );
   codexBtn.type = 'button';
 
+  const replayBtn = createEl(
+    'button',
+    'nc-btn nc-settlement-replay-btn nc-settlement-cta--secondary',
+    '导出回放码 (NCR1)',
+  );
+  replayBtn.type = 'button';
+  replayBtn.dataset.action = 'export-replay';
+  replayBtn.hidden = true;
+
+  const replayStatusEl = createEl('div', 'nc-settlement-replay-status', '');
+  safeSetAttr(replayStatusEl, 'role', 'status');
+  safeSetAttr(replayStatusEl, 'aria-live', 'polite');
+  replayStatusEl.hidden = true;
+
   if (hasBaseCamp) {
     footer.appendChild(baseCampBtn);
     footer.appendChild(restartBtn);
     footer.appendChild(codexBtn);
+    footer.appendChild(replayBtn);
   } else {
     footer.appendChild(restartBtn);
     footer.appendChild(codexBtn);
     footer.appendChild(baseCampBtn);
+    footer.appendChild(replayBtn);
   }
+  card.appendChild(replayStatusEl);
   card.appendChild(footer);
 
   backdrop.appendChild(card);
+
+  let replayAsyncSeq = 0;
+
+  const setReplayStatus = (text: string, isError: boolean): void => {
+    replayStatusEl.textContent = text;
+    replayStatusEl.hidden = text.length === 0;
+    setClass(replayStatusEl, 'nc-settlement-replay-status--error', isError);
+  };
+
+  const resetReplayStatus = (): void => {
+    replayAsyncSeq += 1;
+    replayStatusEl.textContent = '';
+    replayStatusEl.hidden = true;
+    removeClass(replayStatusEl, 'nc-settlement-replay-status--error');
+  };
 
   const onBaseCampClick = (): void => {
     baseCampBtn.blur?.();
@@ -362,6 +405,78 @@ export function mountSettlementOverlay(
     handlers?.onOpenCodex?.();
   };
 
+  const formatReplayExportError = (reason: string): string => {
+    if (reason === 'resumed_mid_run') {
+      return '本局为续玩残局，暂不支持导出完整回放码';
+    }
+    if (reason === 'preview_mode') {
+      return '预览模式已锁定回放码导出';
+    }
+    if (reason === 'input_limit_exceeded') {
+      return '本局步数超出单次回放录制上限，暂不可导出';
+    }
+    if (reason === 'state_replaced') {
+      return '本局状态已重置，暂不可导出回放码';
+    }
+    return '本局暂不可导出回放码（续玩残局或录制受限）';
+  };
+
+  const onReplayClick = (): void => {
+    if (destroyed || !openState || replayBtn.hidden || replayBtn.disabled) {
+      return;
+    }
+    const exportFn = handlers?.onExportReplay;
+    if (exportFn === undefined) {
+      return;
+    }
+    replayAsyncSeq += 1;
+    const seq = replayAsyncSeq;
+    const res = exportFn();
+    if (!res.ok) {
+      setReplayStatus(formatReplayExportError(res.reason), true);
+      return;
+    }
+    const hashShort = res.finalStateHash.slice(0, 8);
+    const baseText = `✓ 已生成本局 NCR1 回放码（${res.frameCount} 步 · 哈希 ${hashShort}）`;
+    const copiedText = `✓ 已复制本局 NCR1 回放码（${res.frameCount} 步 · 哈希 ${hashShort} · 可在夜行志核验）`;
+    const nav =
+      typeof navigator !== 'undefined'
+        ? (navigator as { readonly clipboard?: { readonly writeText?: (text: string) => unknown } })
+        : undefined;
+    const writeText = nav?.clipboard?.writeText;
+    if (typeof writeText === 'function') {
+      try {
+        const maybePromise = writeText.call(nav?.clipboard, res.code);
+        if (
+          maybePromise !== null &&
+          typeof maybePromise === 'object' &&
+          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+        ) {
+          setReplayStatus(baseText, false);
+          (maybePromise as PromiseLike<unknown>).then(
+            () => {
+              if (!destroyed && openState && seq === replayAsyncSeq) {
+                setReplayStatus(copiedText, false);
+              }
+            },
+            () => {
+              if (!destroyed && openState && seq === replayAsyncSeq) {
+                setReplayStatus(`${baseText}（请在夜行志内复制）`, false);
+              }
+            },
+          );
+          return;
+        }
+        setReplayStatus(copiedText, false);
+        return;
+      } catch {
+        setReplayStatus(`${baseText}（请在夜行志内复制）`, false);
+        return;
+      }
+    }
+    setReplayStatus(`${baseText}（请在夜行志内复制）`, false);
+  };
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) {
       return;
@@ -376,8 +491,7 @@ export function mountSettlementOverlay(
         return;
       }
     }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
+    const hasVisibleOtherDialog = (dialogs: ArrayLike<Element>): boolean => {
       for (let i = 0; i < dialogs.length; i += 1) {
         const dlg = dialogs[i] as HTMLElement | undefined;
         if (!dlg || dlg === card) {
@@ -386,9 +500,23 @@ export function mountSettlementOverlay(
         const hiddenAncestor =
           typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
         if (!dlg.hidden && hiddenAncestor === null) {
-          return;
+          return true;
         }
       }
+      return false;
+    };
+    if (
+      typeof container.querySelectorAll === 'function' &&
+      hasVisibleOtherDialog(container.querySelectorAll('[role="dialog"]'))
+    ) {
+      return;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.querySelectorAll === 'function' &&
+      hasVisibleOtherDialog(document.querySelectorAll('[role="dialog"]'))
+    ) {
+      return;
     }
     const focusables: HTMLButtonElement[] = [];
     if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
@@ -399,6 +527,9 @@ export function mountSettlementOverlay(
     }
     if (!codexBtn.hidden && !codexBtn.disabled) {
       focusables.push(codexBtn);
+    }
+    if (!replayBtn.hidden && !replayBtn.disabled) {
+      focusables.push(replayBtn);
     }
     if (focusables.length === 0) {
       event.preventDefault?.();
@@ -441,6 +572,7 @@ export function mountSettlementOverlay(
   baseCampBtn.addEventListener('click', onBaseCampClick);
   restartBtn.addEventListener('click', onRestartClick);
   codexBtn.addEventListener('click', onCodexClick);
+  replayBtn.addEventListener('click', onReplayClick);
   container.appendChild(backdrop);
 
   const boundCanvases: HTMLCanvasElement[] = [];
@@ -529,6 +661,7 @@ export function mountSettlementOverlay(
       lastRenderSignature = null;
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
+      resetReplayStatus();
       clearBoundList();
       return;
     }
@@ -618,6 +751,10 @@ export function mountSettlementOverlay(
       boundSignature += `${SIG_FIELD}${fallbackNames[i]!}`;
     }
 
+    const replayVisible =
+      !isPreview &&
+      handlers?.onExportReplay !== undefined &&
+      options?.canExportReplay === true;
     let signature =
       `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
       `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
@@ -625,7 +762,7 @@ export function mountSettlementOverlay(
       `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
       `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}` +
       `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
-      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
+      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${replayVisible ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
       `${SIG_GROUP}${carryoverLines.length}`;
     for (let i = 0; i < carryoverLines.length; i += 1) {
       signature += `${SIG_FIELD}${carryoverLines[i]!}`;
@@ -980,6 +1117,12 @@ export function mountSettlementOverlay(
     setClass(codexBtn, 'nc-btn--amber', codexIsPromoted);
     setClass(codexBtn, 'nc-settlement-cta--secondary', !codexIsPromoted);
 
+    replayBtn.hidden = !replayVisible;
+    replayBtn.disabled = !replayVisible;
+    if (!wasOpen || !replayVisible) {
+      resetReplayStatus();
+    }
+
     if (!wasOpen && openState) {
       if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
         baseCampBtn.focus?.();
@@ -1016,6 +1159,8 @@ export function mountSettlementOverlay(
     baseCampBtn.removeEventListener('click', onBaseCampClick);
     restartBtn.removeEventListener('click', onRestartClick);
     codexBtn.removeEventListener('click', onCodexClick);
+    replayBtn.removeEventListener('click', onReplayClick);
+    resetReplayStatus();
     clearBoundList();
     backdrop.remove();
   }

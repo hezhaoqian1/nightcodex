@@ -30,18 +30,47 @@ export type ChronicleImportCallbackResult =
   | { readonly ok: true; readonly mode: MetaBackupImportMode }
   | { readonly ok: false; readonly reason: string };
 
+export type ChronicleReplayExportCallbackResult =
+  | {
+      readonly ok: true;
+      readonly code: string;
+      readonly frameCount: number;
+      readonly seed: number;
+      readonly finalStateHash: string;
+    }
+  | { readonly ok: false; readonly reason: string };
+
+export type ChronicleReplayVerifyCallbackResult =
+  | {
+      readonly ok: true;
+      readonly seed: number;
+      readonly frameCount: number;
+      readonly peakFloor: number;
+      readonly finalPhase: string;
+      readonly finalStateHash: string;
+    }
+  | {
+      readonly ok: false;
+      readonly stage: 'decode' | 'verify';
+      readonly reason: string;
+      readonly firstDivergenceFrame?: number | null;
+    };
+
 export interface ChronicleModalCallbacks {
   readonly onExportBackup?: () => MetaBackupExportResult;
   readonly onImportBackup?: (
     code: string,
     mode: MetaBackupImportMode,
   ) => ChronicleImportCallbackResult;
+  readonly onExportReplay?: () => ChronicleReplayExportCallbackResult;
+  readonly onVerifyReplay?: (code: string) => ChronicleReplayVerifyCallbackResult;
   readonly onClose?: () => void;
 }
 
 export interface ChronicleModalOpenOptions {
   readonly isPreview?: boolean;
   readonly speciesNameById?: ReadonlyMap<string, string>;
+  readonly canExportReplay?: boolean;
 }
 
 export interface ChronicleModalController {
@@ -309,9 +338,11 @@ export function mountChronicleModal(
   let openState = false;
   let currentSummary: MetaChronicleSummary | null = null;
   let currentIsPreview = false;
+  let currentCanExportReplay = false;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let lastRenderSignature: string | null = null;
   let lastBackupControlsPreview: boolean | null = null;
+  let lastReplayCanExport: boolean | null = null;
   let previouslyFocused: FocusableLike | null = null;
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
@@ -461,6 +492,31 @@ export function mountChronicleModal(
   backupActions.appendChild(importReplaceBtn);
   backupSection.appendChild(backupActions);
 
+  const replayActions = createEl('div', 'nc-chronicle-replay-actions');
+  const exportReplayBtn = createEl(
+    'button',
+    'nc-btn nc-chronicle-replay-export-btn',
+    '导出本局回放码 (NCR1)',
+  );
+  exportReplayBtn.type = 'button';
+  exportReplayBtn.dataset.action = 'export-replay';
+  exportReplayBtn.hidden = callbacks.onExportReplay === undefined;
+
+  const verifyReplayBtn = createEl(
+    'button',
+    'nc-btn nc-chronicle-replay-verify-btn',
+    '核验回放码 (NCR1)',
+  );
+  verifyReplayBtn.type = 'button';
+  verifyReplayBtn.dataset.action = 'verify-replay';
+  verifyReplayBtn.hidden = callbacks.onVerifyReplay === undefined;
+
+  replayActions.hidden =
+    callbacks.onExportReplay === undefined && callbacks.onVerifyReplay === undefined;
+  replayActions.appendChild(exportReplayBtn);
+  replayActions.appendChild(verifyReplayBtn);
+  backupSection.appendChild(replayActions);
+
   const backupStatusEl = createEl(
     'div',
     'nc-chronicle-backup-status nc-chronicle-backup-status--idle',
@@ -485,11 +541,12 @@ export function mountChronicleModal(
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
-  const syncBackupControls = (isPreview: boolean): void => {
-    if (lastBackupControlsPreview === isPreview) {
+  const syncBackupControls = (isPreview: boolean, canExportReplay: boolean): void => {
+    if (lastBackupControlsPreview === isPreview && lastReplayCanExport === canExportReplay) {
       return;
     }
     lastBackupControlsPreview = isPreview;
+    lastReplayCanExport = canExportReplay;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
     backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
@@ -506,6 +563,9 @@ export function mountChronicleModal(
     exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
     importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
     importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
+    exportReplayBtn.disabled =
+      isPreview || !canExportReplay || callbacks.onExportReplay === undefined;
+    verifyReplayBtn.disabled = isPreview || callbacks.onVerifyReplay === undefined;
   };
 
   const handleExportClick = (): void => {
@@ -588,6 +648,126 @@ export function mountChronicleModal(
 
   const onImportReplaceClick = (): void => {
     handleImport('replace');
+  };
+
+  const formatReplayVerifyError = (
+    res: Extract<ChronicleReplayVerifyCallbackResult, { readonly ok: false }>,
+  ): string => {
+    if (res.reason === 'empty_code') {
+      return '请先在上方输入框粘贴 NCR1-... 回放码。';
+    }
+    if (res.reason === 'content_fingerprint_mismatch') {
+      return '内容包版本指纹不一致，无法在当前版本复现该回放。';
+    }
+    if (
+      res.firstDivergenceFrame !== undefined &&
+      res.firstDivergenceFrame !== null &&
+      Number.isInteger(res.firstDivergenceFrame)
+    ) {
+      return `第 ${res.firstDivergenceFrame} 帧确定性状态分叉，回放核验未通过。`;
+    }
+    if (res.stage === 'decode') {
+      return '回放码格式无效或校验和受损，请确认粘贴完整。';
+    }
+    return '回放核验未通过，请确认代码完整无误。';
+  };
+
+  const formatReplayExportError = (reason: string): string => {
+    if (reason === 'resumed_mid_run') {
+      return '本局为续玩残局，暂不支持导出完整 NCR1 回放码。';
+    }
+    if (reason === 'awaiting_embark') {
+      return '尚未提灯出征，开局后即可导出本局 NCR1 回放码。';
+    }
+    if (reason === 'preview_mode') {
+      return '预览模式已锁定回放码导出。';
+    }
+    if (reason === 'input_limit_exceeded') {
+      return '本局步数超出单次回放录制上限，暂不可导出。';
+    }
+    return '本局暂不可导出回放码（续玩残局或尚未开局）。';
+  };
+
+  const handleExportReplayClick = (): void => {
+    if (
+      destroyed ||
+      !openState ||
+      currentIsPreview ||
+      !currentCanExportReplay ||
+      callbacks.onExportReplay === undefined
+    ) {
+      return;
+    }
+    backupAsyncSeq += 1;
+    const seq = backupAsyncSeq;
+    const res = callbacks.onExportReplay();
+    if (!res.ok) {
+      setBackupStatus(formatReplayExportError(res.reason), 'error');
+      return;
+    }
+    backupInput.value = res.code;
+    backupInput.select?.();
+    const hashShort = res.finalStateHash.slice(0, 8);
+    const baseMsg = `✓ 已生成本局 NCR1 回放码（种子 ${res.seed} · ${res.frameCount} 步 · 哈希 ${hashShort}）`;
+
+    const nav =
+      typeof navigator !== 'undefined'
+        ? (navigator as { readonly clipboard?: { readonly writeText?: (text: string) => unknown } })
+        : undefined;
+    const writeText = nav?.clipboard?.writeText;
+    if (typeof writeText === 'function') {
+      try {
+        const maybePromise = writeText.call(nav?.clipboard, res.code);
+        if (
+          maybePromise !== null &&
+          typeof maybePromise === 'object' &&
+          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+        ) {
+          setBackupStatus(`${baseMsg}，请手动全选复制`, 'ok');
+          (maybePromise as PromiseLike<unknown>).then(
+            () => {
+              if (!destroyed && openState && seq === backupAsyncSeq) {
+                setBackupStatus(`${baseMsg}（已复制至剪贴板）`, 'ok');
+              }
+            },
+            () => {
+              if (!destroyed && openState && seq === backupAsyncSeq) {
+                setBackupStatus(`${baseMsg}，请手动全选复制`, 'ok');
+              }
+            },
+          );
+          return;
+        }
+        setBackupStatus(`${baseMsg}（已复制至剪贴板）`, 'ok');
+        return;
+      } catch {
+        setBackupStatus(`${baseMsg}，请手动全选复制`, 'ok');
+        return;
+      }
+    }
+    setBackupStatus(`${baseMsg}，请手动全选复制`, 'ok');
+  };
+
+  const handleVerifyReplayClick = (): void => {
+    if (destroyed || !openState || currentIsPreview || callbacks.onVerifyReplay === undefined) {
+      return;
+    }
+    backupAsyncSeq += 1;
+    const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
+    if (rawCode.length === 0) {
+      setBackupStatus('请先在上方输入框粘贴 NCR1-... 回放码。', 'error');
+      return;
+    }
+    const res = callbacks.onVerifyReplay(rawCode);
+    if (!res.ok) {
+      setBackupStatus(formatReplayVerifyError(res), 'error');
+      return;
+    }
+    const hashShort = res.finalStateHash.slice(0, 8);
+    setBackupStatus(
+      `✓ 回放核验通过：种子 ${res.seed} · ${res.frameCount} 步 · 最高第 ${res.peakFloor} 层 · 哈希一致 (${hashShort})`,
+      'ok',
+    );
   };
 
   // =========================================================================
@@ -703,12 +883,12 @@ export function mountChronicleModal(
     isPreview: boolean,
     speciesNameById?: ReadonlyMap<string, string>,
   ): void => {
+    syncBackupControls(isPreview, currentCanExportReplay);
     const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
     if (signature === lastRenderSignature) {
       return;
     }
     lastRenderSignature = signature;
-    syncBackupControls(isPreview);
 
     const totalRuns = safeNonNegInt(summary.totalRuns);
     const totalVictories = safeNonNegInt(summary.totalVictories);
@@ -759,6 +939,8 @@ export function mountChronicleModal(
       exportBtn,
       importMergeBtn,
       importReplaceBtn,
+      exportReplayBtn,
+      verifyReplayBtn,
     ];
     const out: HTMLElement[] = [];
     for (let i = 0; i < candidates.length; i += 1) {
@@ -778,8 +960,7 @@ export function mountChronicleModal(
         return true;
       }
     }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
+    const hasHigherInList = (dialogs: ArrayLike<Element>): boolean => {
       let seenSelf = false;
       for (let i = 0; i < dialogs.length; i += 1) {
         const dlg = dialogs[i] as HTMLElement | undefined;
@@ -798,6 +979,20 @@ export function mountChronicleModal(
           return true;
         }
       }
+      return false;
+    };
+    if (
+      typeof container.querySelectorAll === 'function' &&
+      hasHigherInList(container.querySelectorAll('[role="dialog"]'))
+    ) {
+      return true;
+    }
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.querySelectorAll === 'function' &&
+      hasHigherInList(document.querySelectorAll('[role="dialog"]'))
+    ) {
+      return true;
     }
     return false;
   };
@@ -894,6 +1089,8 @@ export function mountChronicleModal(
   exportBtn.addEventListener('click', handleExportClick);
   importMergeBtn.addEventListener('click', onImportMergeClick);
   importReplaceBtn.addEventListener('click', onImportReplaceClick);
+  exportReplayBtn.addEventListener('click', handleExportReplayClick);
+  verifyReplayBtn.addEventListener('click', handleVerifyReplayClick);
   container.appendChild(backdrop);
 
   // =========================================================================
@@ -917,6 +1114,7 @@ export function mountChronicleModal(
     const prevIsPreview = currentIsPreview;
     currentSummary = summary;
     currentIsPreview = Boolean(options?.isPreview);
+    currentCanExportReplay = Boolean(options?.canExportReplay);
     currentSpeciesNameById = options?.speciesNameById;
 
     if (!wasOpen) {
@@ -958,6 +1156,9 @@ export function mountChronicleModal(
     const prevIsPreview = currentIsPreview;
     if (options?.isPreview !== undefined) {
       currentIsPreview = Boolean(options.isPreview);
+    }
+    if (options?.canExportReplay !== undefined) {
+      currentCanExportReplay = Boolean(options.canExportReplay);
     }
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
@@ -1004,12 +1205,15 @@ export function mountChronicleModal(
     currentSpeciesNameById = undefined;
     lastRenderSignature = null;
     lastBackupControlsPreview = null;
+    lastReplayCanExport = null;
 
     closeBtn.removeEventListener('click', onCloseBtnClick);
     backdrop.removeEventListener('click', onBackdropClick);
     exportBtn.removeEventListener('click', handleExportClick);
     importMergeBtn.removeEventListener('click', onImportMergeClick);
     importReplaceBtn.removeEventListener('click', onImportReplaceClick);
+    exportReplayBtn.removeEventListener('click', handleExportReplayClick);
+    verifyReplayBtn.removeEventListener('click', handleVerifyReplayClick);
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }

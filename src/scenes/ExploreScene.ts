@@ -7347,6 +7347,20 @@ export class ExploreScene extends Phaser.Scene {
           this.unlockAudioIfNeeded();
           this.toggleCodex();
         },
+        onExportReplay: () => {
+          this.unlockAudioIfNeeded();
+          const res = this.exportCurrentRunReplayCode();
+          this.audio.playCue('ui-click', { variant: res.ok ? 'confirm' : 'focus' });
+          if (!res.ok) {
+            return res;
+          }
+          return {
+            ok: true,
+            code: res.code,
+            frameCount: res.frameCount,
+            finalStateHash: res.finalStateHash,
+          };
+        },
         onCardReveal: (index) => {
           if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
             return;
@@ -7464,6 +7478,46 @@ export class ExploreScene extends Phaser.Scene {
       this.chronicleModal = mountChronicleModal(this.uiContainer, {
         onExportBackup: () => this.handleExportMetaBackup(),
         onImportBackup: (code, mode) => this.handleImportMetaBackup(code, mode),
+        onExportReplay: () => {
+          this.unlockAudioIfNeeded();
+          const res = this.exportCurrentRunReplayCode();
+          this.audio.playCue('ui-click', { variant: res.ok ? 'confirm' : 'focus' });
+          if (!res.ok) {
+            return res;
+          }
+          return {
+            ok: true,
+            code: res.code,
+            frameCount: res.frameCount,
+            seed: res.log.seed,
+            finalStateHash: res.finalStateHash,
+          };
+        },
+        onVerifyReplay: (code) => {
+          this.unlockAudioIfNeeded();
+          const res = this.verifyRunReplayCode(code);
+          this.audio.playCue('ui-click', { variant: res.ok ? 'confirm' : 'focus' });
+          if (!res.ok) {
+            return {
+              ok: false,
+              stage: res.stage,
+              reason: res.reason,
+              firstDivergenceFrame: res.verification?.firstDivergenceFrame ?? null,
+            };
+          }
+          return {
+            ok: true,
+            seed: res.log.seed,
+            frameCount: res.verification.verifiedFrames,
+            peakFloor:
+              res.log.metadata?.floorReached ??
+              res.verification.finalState?.stats.maxFloorReached ??
+              res.verification.finalState?.floor ??
+              1,
+            finalPhase: res.verification.finalState?.phase ?? 'explore',
+            finalStateHash: res.verification.finalStateHash ?? res.log.finalStateHash,
+          };
+        },
         onClose: () => {
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.stageDirty = true;
@@ -10371,6 +10425,7 @@ export class ExploreScene extends Phaser.Scene {
         this.isPreview,
         {
           reducedMotion: this.reducedMotion,
+          canExportReplay: this.canExportCurrentRunReplay(),
           ...(unlockNoticeTitles !== undefined ? { unlockNoticeTitles } : {}),
         },
       );
@@ -10382,6 +10437,7 @@ export class ExploreScene extends Phaser.Scene {
       this.chronicleModal.update(this.getChronicleSummaryForModal(), {
         isPreview: this.isPreview,
         speciesNameById: SPECIES_NAME_BY_ID,
+        canExportReplay: this.canExportCurrentRunReplay(),
       });
     }
     this.syncBattleStageHoverValidity();
@@ -10672,6 +10728,7 @@ export class ExploreScene extends Phaser.Scene {
     this.chronicleModal.open(this.getChronicleSummaryForModal(), {
       isPreview: this.isPreview,
       speciesNameById: SPECIES_NAME_BY_ID,
+      canExportReplay: this.canExportCurrentRunReplay(),
     });
     this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });

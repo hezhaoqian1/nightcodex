@@ -219,6 +219,9 @@
 .nc-chronicle-export-btn:focus-visible,
 .nc-chronicle-import-merge-btn:focus-visible,
 .nc-chronicle-import-replace-btn:focus-visible,
+.nc-chronicle-replay-export-btn:focus-visible,
+.nc-chronicle-replay-verify-btn:focus-visible,
+.nc-settlement-replay-btn:focus-visible,
 .nc-pact-replace-slot:focus-visible,
 .nc-pact-replace-codex-btn:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
@@ -6647,11 +6650,38 @@
 
 .nc-chronicle-export-btn,
 .nc-chronicle-import-merge-btn,
-.nc-chronicle-import-replace-btn {
+.nc-chronicle-import-replace-btn,
+.nc-chronicle-replay-export-btn,
+.nc-chronicle-replay-verify-btn {
   min-height: 32px;
   padding: 4px 12px;
   font-size: var(--nc-fs-xs);
   white-space: nowrap;
+}
+
+.nc-chronicle-replay-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.nc-settlement-replay-status {
+  margin-top: 6px;
+  padding: 5px 10px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-subtle);
+  background: var(--nc-ink-deep);
+  color: var(--nc-ally-teal);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  text-align: center;
+}
+
+.nc-settlement-replay-status--error {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-danger-coral);
 }
 
 .nc-chronicle-import-merge-btn {

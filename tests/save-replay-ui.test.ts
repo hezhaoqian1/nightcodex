@@ -1,0 +1,794 @@
+/**
+ * Stage 5.3B — Player-Facing NCR1 Replay Code Export & Verify UI Tests
+ *
+ * Verifies:
+ * 1. `SettlementOverlay` renders an optional `导出回放码 (NCR1)` CTA + status pill strictly
+ *    when `onExportReplay` is wired, `canExportReplay: true`, and `!isPreview`; copies via
+ *    clipboard with async-seq safety, handles errors cleanly, and cleans up on hide/destroy.
+ * 2. `ChronicleModal` renders optional `导出本局回放码 (NCR1)` and `核验回放码 (NCR1)` controls
+ *    sharing the portable code textarea, respects `isPreview` & `canExportReplay`, verifies
+ *    valid & invalid/tampered `NCR1` codes with clear Chinese status copy, and removes all
+ *    listeners on `destroy()`.
+ * 3. Full `ExploreScene` + `ChronicleModal` + `SettlementOverlay` integration: live steps ->
+ *    Chronicle export -> Chronicle verify PASS -> tamper verify FAIL -> post-settlement
+ *    export & Base Camp carryover until next embark.
+ * 4. Originality redline & CSS `#fff`/`#ffffff` cleanliness.
+ */
+
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: { style: { cursor: '' } } };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { summarizeMetaChronicle } from '../src/save/chronicle';
+import type { StorageLike } from '../src/save/storage';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import { step, type Direction, type Input, type RunState } from '../src/sim/index';
+import { mountChronicleModal } from '../src/ui/chronicleModal';
+import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
+import type { CodexView, SettlementView } from '../src/ui/viewModel';
+
+type ListenerFn = (event?: Record<string, unknown>) => void;
+
+class StubElement {
+  public readonly tagName: string;
+  public id = '';
+  public type = '';
+  public title = '';
+  public placeholder = '';
+  public rows = 0;
+  public hidden = false;
+  public disabled = false;
+  public readOnly = false;
+  public tabIndex = 0;
+  public scrollTop = 0;
+  public width = 0;
+  public height = 0;
+  public textContent = '';
+  public value = '';
+  public dataset: Record<string, string> = {};
+  public style: Record<string, string> = {};
+  public children: StubElement[] = [];
+  public parentNode: StubElement | null = null;
+  public isConnected = true;
+  private readonly attrs = new Map<string, string>();
+  private readonly listeners = new Map<string, Set<ListenerFn>>();
+  private readonly classes = new Set<string>();
+
+  public get className(): string {
+    return Array.from(this.classes).join(' ');
+  }
+
+  public set className(value: string) {
+    this.classes.clear();
+    for (const token of String(value).split(/\s+/)) {
+      if (token.length > 0) {
+        this.classes.add(token);
+      }
+    }
+  }
+
+  public readonly classList = {
+    add: (...names: string[]) => {
+      for (const n of names) {
+        if (n) this.classes.add(n);
+      }
+    },
+    remove: (...names: string[]) => {
+      for (const n of names) {
+        this.classes.delete(n);
+      }
+    },
+    toggle: (name: string, force?: boolean) => {
+      if (force === true) {
+        this.classes.add(name);
+      } else if (force === false) {
+        this.classes.delete(name);
+      } else if (this.classes.has(name)) {
+        this.classes.delete(name);
+      } else {
+        this.classes.add(name);
+      }
+      return this.classes.has(name);
+    },
+    contains: (name: string) => this.classes.has(name),
+  };
+
+  public constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+
+  public get firstChild(): StubElement | null {
+    return this.children[0] ?? null;
+  }
+
+  public appendChild(child: StubElement): StubElement {
+    if (child.parentNode !== null) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public removeChild(child: StubElement): StubElement {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  public replaceChildren(...nodes: StubElement[]): void {
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children = [];
+    for (const node of nodes) {
+      this.appendChild(node);
+    }
+  }
+
+  public remove(): void {
+    if (this.parentNode !== null) {
+      this.parentNode.removeChild(this);
+    }
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attrs.set(name, String(value));
+    if (name === 'id') {
+      this.id = String(value);
+    }
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.attrs.delete(name);
+  }
+
+  public addEventListener(type: string, fn: ListenerFn): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set<ListenerFn>();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  public removeEventListener(type: string, fn: ListenerFn): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  public listenerCount(type?: string): number {
+    if (type !== undefined) {
+      return this.listeners.get(type)?.size ?? 0;
+    }
+    let total = 0;
+    for (const set of this.listeners.values()) {
+      total += set.size;
+    }
+    return total;
+  }
+
+  public click(): void {
+    if (this.disabled) {
+      return;
+    }
+    const fns = this.listeners.get('click');
+    if (!fns) {
+      return;
+    }
+    for (const fn of [...fns]) {
+      fn({ target: this, preventDefault() {}, stopPropagation() {} });
+    }
+  }
+
+  public select(): void {}
+  public focus(): void {}
+  public blur(): void {}
+  public contains(node: StubElement | null): boolean {
+    if (node === null) return false;
+    if (node === this) return true;
+    return this.children.some((c) => c.contains(node));
+  }
+  public getContext(): null {
+    return null;
+  }
+  public hasClass(cls: string): boolean {
+    return this.classList.contains(cls);
+  }
+  public findAll(predicate: (el: StubElement) => boolean): StubElement[] {
+    const out: StubElement[] = [];
+    const visit = (node: StubElement): void => {
+      if (predicate(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+  public findOne(predicate: (el: StubElement) => boolean): StubElement | null {
+    return this.findAll(predicate)[0] ?? null;
+  }
+  public querySelectorAll(selector: string): StubElement[] {
+    if (selector === '[role="dialog"]') {
+      return this.findAll((el) => el.getAttribute('role') === 'dialog');
+    }
+    return [];
+  }
+}
+
+class MemoryStorage implements StorageLike {
+  public readonly store = new Map<string, string>();
+  public readonly ops: string[] = [];
+
+  public getItem(key: string): string | null {
+    this.ops.push(`get:${key}`);
+    return this.store.get(key) ?? null;
+  }
+
+  public setItem(key: string, value: string): void {
+    this.ops.push(`set:${key}`);
+    this.store.set(key, value);
+  }
+
+  public removeItem(key: string): void {
+    this.ops.push(`remove:${key}`);
+    this.store.delete(key);
+  }
+}
+
+interface TestBrowserEnv {
+  readonly root: StubElement;
+  readonly externalDialogs: StubElement[];
+  readonly storage: MemoryStorage;
+  readonly clipboardWrites: string[];
+  readonly windowListeners: Map<string, Set<ListenerFn>>;
+  readonly setClipboardMode: (mode: 'resolve' | 'reject' | 'missing') => void;
+  readonly dispatchKeyDown: (key: string, shiftKey?: boolean) => { prevented: boolean };
+  readonly restore: () => void;
+}
+
+let activeEnv: TestBrowserEnv | null = null;
+
+function installEnv(search = ''): TestBrowserEnv {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevDocument = (globalThis as Record<string, unknown>).document;
+  const prevLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevHTMLElement = (globalThis as Record<string, unknown>).HTMLElement;
+  const prevHTMLCanvasElement = (globalThis as Record<string, unknown>).HTMLCanvasElement;
+
+  const root = new StubElement('div');
+  root.id = 'app';
+  const externalDialogs: StubElement[] = [];
+  const storage = new MemoryStorage();
+  const clipboardWrites: string[] = [];
+  const windowListeners = new Map<string, Set<ListenerFn>>();
+  let clipboardMode: 'resolve' | 'reject' | 'missing' = 'resolve';
+
+  const stubDocument = {
+    body: root,
+    documentElement: new StubElement('html'),
+    activeElement: null as StubElement | null,
+    visibilityState: 'visible',
+    createElement: (tag: string) => new StubElement(tag),
+    getElementById: (id: string) => (id === 'app' ? root : null),
+    querySelectorAll: (selector: string) => [
+      ...root.querySelectorAll(selector),
+      ...(selector === '[role="dialog"]'
+        ? externalDialogs.filter((el) => el.getAttribute('role') === 'dialog')
+        : []),
+    ],
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const stubWindow = {
+    location: { search, href: `http://127.0.0.1:16804/${search}` },
+    localStorage: storage,
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    addEventListener: (type: string, fn: ListenerFn) => {
+      let set = windowListeners.get(type);
+      if (!set) {
+        set = new Set<ListenerFn>();
+        windowListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: ListenerFn) => {
+      windowListeners.get(type)?.delete(fn);
+    },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    matchMedia: () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+  };
+
+  const setClipboardMode = (mode: 'resolve' | 'reject' | 'missing'): void => {
+    clipboardMode = mode;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      writable: true,
+      value:
+        mode === 'missing'
+          ? {}
+          : {
+              clipboard: {
+                writeText: (text: string) => {
+                  if (clipboardMode === 'reject') {
+                    return Promise.reject(new Error('Clipboard denied'));
+                  }
+                  clipboardWrites.push(text);
+                  return Promise.resolve();
+                },
+              },
+            },
+    });
+  };
+
+  (globalThis as Record<string, unknown>).window = stubWindow;
+  (globalThis as Record<string, unknown>).document = stubDocument;
+  (globalThis as Record<string, unknown>).localStorage = storage;
+  setClipboardMode('resolve');
+  (globalThis as Record<string, unknown>).HTMLElement = StubElement;
+  (globalThis as Record<string, unknown>).HTMLCanvasElement = StubElement;
+
+  const env: TestBrowserEnv = {
+    root,
+    externalDialogs,
+    storage,
+    clipboardWrites,
+    windowListeners,
+    setClipboardMode,
+    dispatchKeyDown(key: string, shiftKey = false) {
+      let prevented = false;
+      const fns = windowListeners.get('keydown');
+      if (!fns) return { prevented };
+      for (const fn of [...fns]) {
+        fn({
+          key,
+          code: key,
+          shiftKey,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          target: stubDocument.activeElement,
+          preventDefault() {
+            prevented = true;
+          },
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        });
+      }
+      return { prevented };
+    },
+    restore() {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+      (globalThis as Record<string, unknown>).localStorage = prevLocalStorage;
+      if (prevNavigatorDesc !== undefined) {
+        Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).navigator;
+      }
+      (globalThis as Record<string, unknown>).HTMLElement = prevHTMLElement;
+      (globalThis as Record<string, unknown>).HTMLCanvasElement = prevHTMLCanvasElement;
+    },
+  };
+  activeEnv = env;
+  return env;
+}
+
+function makeSettlementView(): SettlementView {
+  return {
+    outcome: 'victory',
+    floorReached: 5,
+    maxFloor: 5,
+    turnsElapsed: 42,
+    battlesWon: 12,
+    pactsSucceeded: 3,
+    pactsAttempted: 4,
+    relicsCollected: 4,
+    newlyBoundSpecies: [],
+    newlyBoundBeasts: [],
+    codexBoundCount: 6,
+    previousCodexBoundCount: 3,
+    codexTotalSpecies: CONTENT_PACK.species.length,
+    nextRunBonusPct: 7.1,
+    runBonusDeltaLabel: '+3.6%',
+    nextTargetHint: null,
+    deathCauseName: null,
+  };
+}
+
+function makeCodexView(): CodexView {
+  return {
+    boundSpeciesCount: 6,
+    discoveredCount: 10,
+    totalSpecies: CONTENT_PACK.species.length,
+    completionPct: 7,
+    globalBonusSummary: '+7.1%',
+    globalBonusPct: 7.1,
+    entries: [],
+  };
+}
+
+function findWalkableDirs(state: RunState, count: number): Direction[] {
+  const dirs: Direction[] = [];
+  let cur = state;
+  for (let i = 0; i < count; i += 1) {
+    let picked: Direction | null = null;
+    for (const dir of ['right', 'down', 'left', 'up'] as const) {
+      const next = step(cur, { type: 'move', dir }, CONTENT_PACK);
+      if (next.phase === 'explore' && next.stats.stepsTaken > cur.stats.stepsTaken) {
+        picked = dir;
+        cur = next;
+        break;
+      }
+    }
+    if (picked === null) break;
+    dirs.push(picked);
+  }
+  return dirs;
+}
+
+afterEach(() => {
+  activeEnv?.restore();
+  activeEnv = null;
+});
+
+describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
+  it('renders SettlementOverlay replay export button strictly when enabled, copies NCR1 code, and cleans up on hide/destroy', async () => {
+    const env = installEnv('');
+    const onExportReplay = vi.fn(() => ({
+      ok: true as const,
+      code: 'NCR1-DEMO-CODE-1234',
+      frameCount: 18,
+      finalStateHash: 'abcdef1234567890abcdef1234567890',
+    }));
+
+    // 1. Legacy caller without onExportReplay -> button hidden
+    const legacyCtrl = mountSettlementOverlay(env.root as unknown as HTMLElement, {
+      onRestartRun: () => {},
+    });
+    legacyCtrl.update(makeSettlementView(), makeCodexView(), false);
+    const legacyBtn = env.root.findOne((el) => el.hasClass('nc-settlement-replay-btn'));
+    expect(legacyBtn?.hidden).toBe(true);
+    legacyCtrl.destroy();
+
+    // 2. Wired caller with canExportReplay=false or isPreview=true -> hidden
+    const ctrl = mountSettlementOverlay(env.root as unknown as HTMLElement, {
+      onRestartRun: () => {},
+      onReturnToBaseCamp: () => {},
+      onExportReplay,
+    });
+    ctrl.update(makeSettlementView(), makeCodexView(), false, { canExportReplay: false });
+    const replayBtn = env.root.findOne((el) => el.hasClass('nc-settlement-replay-btn'))!;
+    const replayStatus = env.root.findOne((el) => el.hasClass('nc-settlement-replay-status'))!;
+    expect(replayBtn.hidden).toBe(true);
+    expect(replayStatus.hidden).toBe(true);
+
+    ctrl.update(makeSettlementView(), makeCodexView(), true, { canExportReplay: true });
+    expect(replayBtn.hidden).toBe(true);
+
+    // 3. Live with canExportReplay=true -> visible, clicking exports & copies to clipboard
+    ctrl.update(makeSettlementView(), makeCodexView(), false, { canExportReplay: true });
+    expect(replayBtn.hidden).toBe(false);
+    expect(replayBtn.disabled).toBe(false);
+
+    replayBtn.click();
+    await Promise.resolve();
+    expect(onExportReplay).toHaveBeenCalledTimes(1);
+    expect(env.clipboardWrites).toEqual(['NCR1-DEMO-CODE-1234']);
+    expect(replayStatus.hidden).toBe(false);
+    expect(replayStatus.textContent).toContain('18 步');
+    expect(replayStatus.textContent).toContain('abcdef12');
+
+    // 3b. Clipboard rejection & missing clipboard degrade cleanly without throwing
+    env.setClipboardMode('reject');
+    replayBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(replayStatus.textContent).toContain('请在夜行志内复制');
+    env.setClipboardMode('missing');
+    replayBtn.click();
+    expect(replayStatus.textContent).toContain('请在夜行志内复制');
+    env.setClipboardMode('resolve');
+
+    // 3c. Export failure reason renders localized Chinese error tone
+    onExportReplay.mockReturnValueOnce({ ok: false as const, reason: 'resumed_mid_run' } as never);
+    replayBtn.click();
+    expect(replayStatus.hasClass('nc-settlement-replay-status--error')).toBe(true);
+    expect(replayStatus.textContent).toContain('续玩残局');
+
+    // 3d. Tab trap includes replayBtn and yields to external document-level dialogs
+    const doc = (globalThis as unknown as { document: { activeElement: StubElement | null } }).document;
+    doc.activeElement = replayBtn;
+    const focusSpy = vi.spyOn(env.root.findOne((el) => el.hasClass('nc-settlement-basecamp-btn'))!, 'focus');
+    expect(env.dispatchKeyDown('Tab', false).prevented).toBe(true);
+    expect(focusSpy).toHaveBeenCalled();
+
+    const extDlg = new StubElement('section');
+    extDlg.setAttribute('role', 'dialog');
+    extDlg.hidden = false;
+    env.externalDialogs.push(extDlg);
+    expect(env.dispatchKeyDown('Tab', false).prevented).toBe(false);
+    env.externalDialogs.length = 0;
+
+    // 4. Closing settlement resets replayStatus cleanly
+    ctrl.update(null, makeCodexView(), false);
+    expect(replayStatus.hidden).toBe(true);
+
+    ctrl.destroy();
+    expect(replayBtn.listenerCount()).toBe(0);
+  });
+
+  it('renders ChronicleModal replay export/verify actions, handles preview/unavailable guards, formats ok & error verification statuses, and cleans listeners on destroy', async () => {
+    const env = installEnv('');
+    const summary = summarizeMetaChronicle(null);
+
+    // 1. Legacy caller without replay callbacks -> buttons hidden
+    const legacyModal = mountChronicleModal(env.root as unknown as HTMLElement, {});
+    legacyModal.open(summary, { isPreview: false });
+    expect(env.root.findOne((el) => el.hasClass('nc-chronicle-replay-export-btn'))?.hidden).toBe(
+      true,
+    );
+    expect(env.root.findOne((el) => el.hasClass('nc-chronicle-replay-verify-btn'))?.hidden).toBe(
+      true,
+    );
+    legacyModal.destroy();
+
+    // 2. Wired callbacks
+    const onExportReplay = vi.fn(() => ({
+      ok: true as const,
+      code: 'NCR1-CHRONICLE-CODE',
+      frameCount: 9,
+      seed: 20260915,
+      finalStateHash: '1234567890abcdef1234567890abcdef',
+    }));
+    const onVerifyReplay = vi.fn((code: string) => {
+      if (code === 'NCR1-CHRONICLE-CODE') {
+        return {
+          ok: true as const,
+          seed: 20260915,
+          frameCount: 9,
+          peakFloor: 2,
+          finalPhase: 'victory',
+          finalStateHash: '1234567890abcdef1234567890abcdef',
+        };
+      }
+      if (code === 'NCR1-DIVERGED') {
+        return {
+          ok: false as const,
+          stage: 'verify' as const,
+          reason: 'checkpoint_hash_mismatch',
+          firstDivergenceFrame: 4,
+        };
+      }
+      return {
+        ok: false as const,
+        stage: 'decode' as const,
+        reason: 'checksum_mismatch',
+      };
+    });
+
+    const modal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onExportReplay,
+      onVerifyReplay,
+    });
+
+    // Preview mode locks both replay buttons
+    modal.open(summary, { isPreview: true, canExportReplay: true });
+    const exportReplayBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-replay-export-btn'))!;
+    const verifyReplayBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-replay-verify-btn'))!;
+    const inputEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const statusEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+    expect(exportReplayBtn.disabled).toBe(true);
+    expect(verifyReplayBtn.disabled).toBe(true);
+
+    // Live mode with canExportReplay=false -> export disabled, verify enabled
+    modal.update(summary, { isPreview: false, canExportReplay: false });
+    expect(exportReplayBtn.disabled).toBe(true);
+    expect(verifyReplayBtn.disabled).toBe(false);
+
+    // Live mode with canExportReplay=true -> export fills textarea + copies + updates status
+    modal.update(summary, { isPreview: false, canExportReplay: true });
+    expect(exportReplayBtn.disabled).toBe(false);
+    exportReplayBtn.click();
+    await Promise.resolve();
+    expect(inputEl.value).toBe('NCR1-CHRONICLE-CODE');
+    expect(env.clipboardWrites).toContain('NCR1-CHRONICLE-CODE');
+    expect(statusEl.textContent).toContain('20260915');
+    expect(statusEl.textContent).toContain('9 步');
+    expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+
+    // Verify valid code in textarea -> PASS status
+    verifyReplayBtn.click();
+    expect(onVerifyReplay).toHaveBeenCalledWith('NCR1-CHRONICLE-CODE');
+    expect(statusEl.textContent).toContain('回放核验通过');
+    expect(statusEl.textContent).toContain('第 2 层');
+    expect(statusEl.textContent).toContain('12345678');
+    expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+
+    // Verify diverged code -> reports divergence frame cleanly
+    inputEl.value = 'NCR1-DIVERGED';
+    verifyReplayBtn.click();
+    expect(statusEl.textContent).toContain('第 4 帧');
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+
+    // Verify empty input -> error status without invoking callback
+    inputEl.value = '   ';
+    const prevCalls = onVerifyReplay.mock.calls.length;
+    verifyReplayBtn.click();
+    expect(onVerifyReplay).toHaveBeenCalledTimes(prevCalls);
+    expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+
+    modal.destroy();
+    expect(exportReplayBtn.listenerCount()).toBe(0);
+    expect(verifyReplayBtn.listenerCount()).toBe(0);
+  });
+
+  it('integrates ExploreScene + ChronicleModal + SettlementOverlay end-to-end for live export & verification', async () => {
+    const env = installEnv('?seed=20260915');
+    const scene = new ExploreScene();
+    scene.create();
+    const priv = scene as unknown as {
+      runState: RunState | null;
+      dispatch(input: Input): void;
+      openChronicle(): void;
+      openBaseCampFromSettlement(): void;
+      chronicleModal: ReturnType<typeof mountChronicleModal> | null;
+    };
+
+    try {
+      const dirs = findWalkableDirs(priv.runState!, 3);
+      for (const dir of dirs) {
+        priv.dispatch({ type: 'move', dir });
+      }
+      priv.dispatch({ type: 'wait' });
+
+      // Open Chronicle and export live run NCR1 code via UI button
+      priv.openChronicle();
+      const exportBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-replay-export-btn'))!;
+      const verifyBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-replay-verify-btn'))!;
+      const textarea = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+      const statusEl = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+
+      expect(exportBtn.hidden).toBe(false);
+      expect(exportBtn.disabled).toBe(false);
+      exportBtn.click();
+      await Promise.resolve();
+      expect(textarea.value.startsWith('NCR1-')).toBe(true);
+      expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+
+      // Immediately verify the exported NCR1 code via UI button -> zero storage mutation & PASS
+      env.storage.ops.length = 0;
+      verifyBtn.click();
+      expect(statusEl.textContent).toContain('回放核验通过');
+      expect(statusEl.textContent).toContain('20260915');
+      expect(statusEl.textContent).toContain(`${dirs.length + 1} 步`);
+      expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+      expect(env.storage.ops.length).toBe(0);
+
+      // Tamper 1 char -> Chronicle verify rejects cleanly
+      const mid = Math.floor(textarea.value.length / 2);
+      const flipped = textarea.value[mid] === 'A' ? 'B' : 'A';
+      textarea.value = textarea.value.slice(0, mid) + flipped + textarea.value.slice(mid + 1);
+      verifyBtn.click();
+      expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+
+      // Returning to Base Camp keeps the just-played run exportable in Chronicle until next embark
+      priv.chronicleModal?.close();
+      // Terminal settlement overlay shows `导出回放码 (NCR1)` and exports verifiable NCR1 code on real click
+      const privFull = scene as unknown as {
+        runState: RunState | null;
+        refreshViewModel: () => void;
+      };
+      privFull.runState = { ...privFull.runState!, phase: 'gameover' };
+      privFull.refreshViewModel();
+      const settlementReplayBtn = env.root.findOne((el) => el.hasClass('nc-settlement-replay-btn'))!;
+      const settlementStatus = env.root.findOne((el) => el.hasClass('nc-settlement-replay-status'))!;
+      expect(settlementReplayBtn.hidden).toBe(false);
+      env.clipboardWrites.length = 0;
+      settlementReplayBtn.click();
+      await Promise.resolve();
+      expect(env.clipboardWrites.length).toBe(1);
+      expect(env.clipboardWrites[0]!.startsWith('NCR1-')).toBe(true);
+      expect(scene.verifyRunReplayCode(env.clipboardWrites[0]!).ok).toBe(true);
+      expect(settlementStatus.hidden).toBe(false);
+      expect(settlementStatus.textContent).toContain('已复制本局 NCR1 回放码');
+
+      priv.openBaseCampFromSettlement();
+      expect(scene.canExportCurrentRunReplay()).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.3B files', () => {
+    const forbidden = [
+      String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),
+      String.fromCharCode(0x70, 0x6f, 0x6b, 0xe9, 0x6d, 0x6f, 0x6e),
+      String.fromCharCode(0x70, 0x6f, 0x6b, 0x65),
+      String.fromCharCode(0x70, 0x6f, 0x63, 0x6b, 0x65, 0x74, 0x20, 0x6d, 0x6f, 0x6e, 0x73, 0x74, 0x65, 0x72),
+      String.fromCharCode(0x7cbe, 0x7075),
+      String.fromCharCode(0x91ce, 0x517d),
+      String.fromCharCode(0x6536, 0x670d),
+      String.fromCharCode(0x9a6f, 0x517d),
+      String.fromCharCode(0x6355, 0x517d),
+      String.fromCharCode(0x6355, 0x83b7),
+      String.fromCharCode(0x6355, 0x6349),
+      String.fromCharCode(0x6293, 0x6355),
+      String.fromCharCode(0x56fe, 0x9274),
+      String.fromCharCode(0x9053, 0x9986),
+      String.fromCharCode(0x8bad, 0x7ec3, 0x5bb6),
+      String.fromCharCode(0x8bad, 0x7ec3, 0x5e08),
+      String.fromCharCode(0x5b9d, 0x53ef, 0x68a6),
+      String.fromCharCode(0x53e3, 0x888b, 0x5996, 0x602a),
+    ];
+
+    for (const rel of [
+      'src/ui/chronicleModal.ts',
+      'src/ui/settlementOverlay.ts',
+      'src/ui/styles.css',
+      'tests/save-replay-ui.test.ts',
+    ]) {
+      const content = readFileSync(resolve(process.cwd(), rel), 'utf8');
+      const lower = content.toLowerCase();
+      for (const word of forbidden) {
+        expect(lower, `Forbidden term in ${rel}`).not.toContain(word);
+      }
+      if (rel !== 'tests/save-replay-ui.test.ts') {
+        expect(content, `window.confirm in ${rel}`).not.toContain('window.confirm');
+        expect(content, `Math.random in ${rel}`).not.toContain('Math.random');
+        if (rel === 'src/ui/styles.css') {
+          expect(content, '#fff in styles.css').not.toMatch(/#(?:fff|ffffff)\b/i);
+        }
+      }
+    }
+  });
+});
