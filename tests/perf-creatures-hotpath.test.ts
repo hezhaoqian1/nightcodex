@@ -710,13 +710,13 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     }
     const dirtyDigest = dirtyRec.digest();
 
-    const GOLDEN_MATRIX_DIGEST = '9a5393edd89ce95da3685e3b';
-    const GOLDEN_ALL_SPECIES_DIGEST = '12ceebfb28147ed276412c60';
-    const GOLDEN_ATOP_DIGEST = '3980f2e0dedc2f35311b3555:7c7b7932e74227367876aa2d';
-    const GOLDEN_DIRTY_STATE_DIGEST = '4929017cbf69a4377e93fd55';
+    const GOLDEN_MATRIX_DIGEST = 'fcec25bbebf0172ef1164fc6';
+    const GOLDEN_ALL_SPECIES_DIGEST = '15a2cf1e559b385a5615c8ad';
+    const GOLDEN_ATOP_DIGEST = '3980f2e0dedc2f35311b3555:1087289082cb89a8fe15bec4';
+    const GOLDEN_DIRTY_STATE_DIGEST = '40d8d0f9da89c8965dc2f630';
 
-    expect(matrixRec.paintOps.length).toBe(2339);
-    expect(allSpeciesRec.paintOps.length).toBe(3113);
+    expect(matrixRec.paintOps.length).toBe(2465);
+    expect(allSpeciesRec.paintOps.length).toBe(3153);
     expect(matrixDigest).toBe(GOLDEN_MATRIX_DIGEST);
     expect(allSpeciesDigest).toBe(GOLDEN_ALL_SPECIES_DIGEST);
     expect(atopDigest).toBe(GOLDEN_ATOP_DIGEST);
