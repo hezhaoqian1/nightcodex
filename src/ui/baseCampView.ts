@@ -12,13 +12,24 @@
 import { CONTENT_PACK } from '../data/content-pack';
 import { CLAN_LABELS, type ClanId, type ElementId } from '../render/palette';
 import {
+  MAX_CHRONICLE_ID_LEN,
+  MAX_CHRONICLE_PARTY_LEN,
+  MAX_CHRONICLE_RELICS_LEN,
   evaluateMetaProgress,
+  isValidChronicleEntry,
+  isValidDifficultyClearRecord,
+  isValidDifficultyId,
   resolveDefaultStarterSpeciesIds,
   resolvePackDifficulties,
   summarizeMetaChronicle,
+  type DifficultyClearRecord,
+  type DifficultyId,
+  type DifficultySummaryItem,
   type EvaluatedUnlockRule,
   type MetaChronicleSummary,
   type MetaProgress,
+  type RunChronicleEntry,
+  type RunChronicleOutcome,
 } from '../save/storage';
 import type {
   CodexEntry,
@@ -168,6 +179,32 @@ const MAX_DIFFICULTY_SCAN = 32;
 const MAX_BASE_CAMP_COUNT = 999_999;
 const MAX_BASE_CAMP_FLOOR = 99;
 const MAX_BASE_CAMP_STAT = 99_999;
+const MAX_CHRONICLE_WIN_RATE_BP = 10_000;
+const MAX_CHRONICLE_SEED = 0xffffffff;
+
+const VALID_CHRONICLE_ENTRY_KEYS: ReadonlySet<string> = new Set([
+  'runNumber',
+  'seed',
+  'difficulty',
+  'outcome',
+  'maxFloor',
+  'turns',
+  'defeatedCount',
+  'bondedCount',
+  'partySpeciesIds',
+  'relicIds',
+  'finalFoeSpeciesId',
+  'recordedOrder',
+]);
+
+const VALID_DIFFICULTY_RECORD_KEYS: ReadonlySet<string> = new Set([
+  'runs',
+  'victories',
+  'currentStreak',
+  'bestStreak',
+  'bestFloor',
+  'fastestVictoryTurns',
+]);
 
 const CLAN_SORT_ORDER: Readonly<Record<ClanId, number>> = {
   corrode: 0,
@@ -882,6 +919,205 @@ function sanitizeDifficultyOptions(raw: unknown): readonly BaseCampDifficultyOpt
   return out;
 }
 
+function sanitizeOptionalNonNegInt(value: unknown, max = MAX_BASE_CAMP_COUNT): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  const floored = Math.floor(value);
+  if (floored <= 0) {
+    return 0;
+  }
+  return floored > max ? max : floored;
+}
+
+function sanitizeChronicleIdArray(
+  raw: unknown,
+  scanLimit: number,
+  maxItems: number,
+): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: string[] = [];
+  const limit = Math.min(raw.length, scanLimit);
+  for (let i = 0; i < limit && out.length < maxItems; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      continue;
+    }
+    const rawId = raw[i];
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const id = sanitizeControlChars(rawId).trim();
+    if (id.length > 0 && id.length <= MAX_CHRONICLE_ID_LEN && !isUnsafeKey(id)) {
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+function sanitizeChronicleSummary(rawChronicle: unknown): MetaChronicleSummary | null {
+  if (!isPlainObject(rawChronicle)) {
+    return null;
+  }
+
+  const difficulties: DifficultySummaryItem[] = [];
+  const seenDiffIds = new Set<DifficultyId>();
+  const rawDifficulties = getOwnProp(rawChronicle, 'difficulties');
+  if (Array.isArray(rawDifficulties)) {
+    const diffLimit = Math.min(rawDifficulties.length, MAX_DIFFICULTY_SCAN);
+    for (let i = 0; i < diffLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawDifficulties, i)) {
+        continue;
+      }
+      const item = rawDifficulties[i];
+      if (!isPlainObject(item)) {
+        continue;
+      }
+      const diffId = readOwnSanitizedString(item, 'difficulty');
+      if (!isValidDifficultyId(diffId) || seenDiffIds.has(diffId)) {
+        continue;
+      }
+      seenDiffIds.add(diffId);
+      difficulties.push({
+        difficulty: diffId,
+        unlocked: getOwnProp(item, 'unlocked') === true,
+        cleared: getOwnProp(item, 'cleared') === true,
+        runs: safeBoundedNonNegInt(getOwnProp(item, 'runs'), MAX_BASE_CAMP_COUNT, 0),
+        victories: safeBoundedNonNegInt(getOwnProp(item, 'victories'), MAX_BASE_CAMP_COUNT, 0),
+        winRateBp: safeBoundedNonNegInt(
+          getOwnProp(item, 'winRateBp'),
+          MAX_CHRONICLE_WIN_RATE_BP,
+          0,
+        ),
+        currentStreak: safeBoundedNonNegInt(
+          getOwnProp(item, 'currentStreak'),
+          MAX_BASE_CAMP_COUNT,
+          0,
+        ),
+        bestStreak: safeBoundedNonNegInt(getOwnProp(item, 'bestStreak'), MAX_BASE_CAMP_COUNT, 0),
+        bestFloor: safeBoundedNonNegInt(getOwnProp(item, 'bestFloor'), MAX_BASE_CAMP_FLOOR, 0),
+        fastestVictoryTurns: sanitizeOptionalNonNegInt(
+          getOwnProp(item, 'fastestVictoryTurns'),
+          MAX_BASE_CAMP_COUNT,
+        ),
+      });
+    }
+  }
+
+  const recentRuns: RunChronicleEntry[] = [];
+  const rawRecentRuns = getOwnProp(rawChronicle, 'recentRuns');
+  if (Array.isArray(rawRecentRuns)) {
+    const runLimit = Math.min(rawRecentRuns.length, MAX_LAST_RUN_ITEMS_SCAN);
+    for (let i = 0; i < runLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawRecentRuns, i)) {
+        continue;
+      }
+      const item = rawRecentRuns[i];
+      if (!isPlainObject(item)) {
+        continue;
+      }
+      const diffId = readOwnSanitizedString(item, 'difficulty');
+      if (!isValidDifficultyId(diffId)) {
+        continue;
+      }
+      const rawOutcome = readOwnSanitizedString(item, 'outcome');
+      const outcome: RunChronicleOutcome = rawOutcome === 'victory' ? 'victory' : 'defeat';
+      const rawFinalFoe = readOwnSanitizedString(item, 'finalFoeSpeciesId');
+      const finalFoeSpeciesId =
+        rawFinalFoe.length > 0 &&
+        rawFinalFoe.length <= MAX_CHRONICLE_ID_LEN &&
+        !isUnsafeKey(rawFinalFoe)
+          ? rawFinalFoe
+          : undefined;
+      const rawRecordedOrder = getOwnProp(item, 'recordedOrder');
+      const recordedOrder =
+        typeof rawRecordedOrder === 'number' &&
+        Number.isFinite(rawRecordedOrder) &&
+        rawRecordedOrder >= 0
+          ? safeBoundedNonNegInt(rawRecordedOrder, MAX_BASE_CAMP_COUNT, 0)
+          : undefined;
+      recentRuns.push({
+        runNumber: Math.max(
+          1,
+          safeBoundedNonNegInt(getOwnProp(item, 'runNumber'), MAX_BASE_CAMP_COUNT, 1),
+        ),
+        seed: safeBoundedNonNegInt(getOwnProp(item, 'seed'), MAX_CHRONICLE_SEED, 0),
+        difficulty: diffId,
+        outcome,
+        maxFloor: Math.max(
+          1,
+          safeBoundedNonNegInt(getOwnProp(item, 'maxFloor'), MAX_BASE_CAMP_FLOOR, 1),
+        ),
+        turns: safeBoundedNonNegInt(getOwnProp(item, 'turns'), MAX_BASE_CAMP_COUNT, 0),
+        defeatedCount: safeBoundedNonNegInt(
+          getOwnProp(item, 'defeatedCount'),
+          MAX_BASE_CAMP_COUNT,
+          0,
+        ),
+        bondedCount: safeBoundedNonNegInt(
+          getOwnProp(item, 'bondedCount'),
+          MAX_BASE_CAMP_COUNT,
+          0,
+        ),
+        partySpeciesIds: sanitizeChronicleIdArray(
+          getOwnProp(item, 'partySpeciesIds'),
+          MAX_SELECTED_STARTERS_SCAN,
+          MAX_CHRONICLE_PARTY_LEN,
+        ),
+        relicIds: sanitizeChronicleIdArray(
+          getOwnProp(item, 'relicIds'),
+          MAX_RELICS_SCAN,
+          MAX_CHRONICLE_RELICS_LEN,
+        ),
+        ...(finalFoeSpeciesId !== undefined ? { finalFoeSpeciesId } : {}),
+        ...(recordedOrder !== undefined ? { recordedOrder } : {}),
+      });
+    }
+  }
+
+  return {
+    totalRuns: safeBoundedNonNegInt(getOwnProp(rawChronicle, 'totalRuns'), MAX_BASE_CAMP_COUNT, 0),
+    totalVictories: safeBoundedNonNegInt(
+      getOwnProp(rawChronicle, 'totalVictories'),
+      MAX_BASE_CAMP_COUNT,
+      0,
+    ),
+    winRateBp: safeBoundedNonNegInt(
+      getOwnProp(rawChronicle, 'winRateBp'),
+      MAX_CHRONICLE_WIN_RATE_BP,
+      0,
+    ),
+    bestFloor: safeBoundedNonNegInt(getOwnProp(rawChronicle, 'bestFloor'), MAX_BASE_CAMP_FLOOR, 0),
+    bestWinStreak: safeBoundedNonNegInt(
+      getOwnProp(rawChronicle, 'bestWinStreak'),
+      MAX_BASE_CAMP_COUNT,
+      0,
+    ),
+    currentBestStreak: safeBoundedNonNegInt(
+      getOwnProp(rawChronicle, 'currentBestStreak'),
+      MAX_BASE_CAMP_COUNT,
+      0,
+    ),
+    fastestVictoryTurns: sanitizeOptionalNonNegInt(
+      getOwnProp(rawChronicle, 'fastestVictoryTurns'),
+      MAX_BASE_CAMP_COUNT,
+    ),
+    clearedDifficultyCount: safeBoundedNonNegInt(
+      getOwnProp(rawChronicle, 'clearedDifficultyCount'),
+      MAX_BASE_CAMP_COUNT,
+      0,
+    ),
+    totalDifficultyCount: safeBoundedNonNegInt(
+      getOwnProp(rawChronicle, 'totalDifficultyCount'),
+      MAX_BASE_CAMP_COUNT,
+      0,
+    ),
+    difficulties,
+    recentRuns,
+  };
+}
+
 function deepFreeze<T>(value: T, seen: WeakSet<object> = new WeakSet<object>()): T {
   if (value === null || typeof value !== 'object') {
     return value;
@@ -1382,9 +1618,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
           selectedDifficultyId,
         }
       : {}),
-    ...(rawChronicle !== undefined
-      ? { chronicle: isPlainObject(rawChronicle) ? (rawChronicle as unknown as MetaChronicleSummary) : null }
-      : {}),
+    ...(rawChronicle !== undefined ? { chronicle: sanitizeChronicleSummary(rawChronicle) } : {}),
   };
 }
 
@@ -1537,22 +1771,11 @@ function buildRelicAndDifficultyOptions(
     }
   }
 
-  const rawFirstDiff = Array.isArray(diffDefs) && Object.prototype.hasOwnProperty.call(diffDefs, 0)
-    ? diffDefs[0]
-    : undefined;
-  const firstDiffId = isPlainObject(rawFirstDiff)
-    ? readOwnSanitizedString(rawFirstDiff as unknown as Record<string, unknown>, 'id', 'standard')
-    : 'standard';
-  const rawSelectedDiffId =
-    metaRecord !== null ? readOwnSanitizedString(metaRecord, 'selectedDifficultyId') : '';
-  const selectedDifficultyId =
-    rawSelectedDiffId.length > 0 &&
-    !isUnsafeKey(rawSelectedDiffId) &&
-    unlockedDiffSet.has(rawSelectedDiffId)
-      ? rawSelectedDiffId
-      : firstDiffId;
+  const rawDiffEntries: Array<Omit<BaseCampDifficultyOptionView, 'selected'>> = [];
+  const seenDiffIds = new Set<string>();
+  const unlockedOptionIds = new Set<string>();
+  let firstUnlockedDiffId: string | null = null;
 
-  const difficultyOptions: BaseCampDifficultyOptionView[] = [];
   if (Array.isArray(diffDefs)) {
     const diffLimit = Math.min(diffDefs.length, MAX_DIFFICULTY_SCAN);
     for (let i = 0; i < diffLimit; i += 1) {
@@ -1565,12 +1788,19 @@ function buildRelicAndDifficultyOptions(
       }
       const diffRec = diff as unknown as Record<string, unknown>;
       const diffId = readOwnSanitizedString(diffRec, 'id');
-      if (diffId.length === 0 || isUnsafeKey(diffId)) {
+      if (diffId.length === 0 || isUnsafeKey(diffId) || seenDiffIds.has(diffId)) {
         continue;
       }
+      seenDiffIds.add(diffId);
       const ev = diffRuleById.get(diffId);
       const unlocked =
         unlockedDiffSet.has(diffId) || ev?.unlocked === true || diffId === 'standard';
+      if (unlocked) {
+        unlockedOptionIds.add(diffId);
+        if (firstUnlockedDiffId === null) {
+          firstUnlockedDiffId = diffId;
+        }
+      }
       const badge = readOwnSanitizedString(diffRec, 'badgeLabel');
       const evRuleRec =
         ev !== undefined && isPlainObject(ev.rule)
@@ -1582,18 +1812,35 @@ function buildRelicAndDifficultyOptions(
         ev !== undefined
           ? readOwnSanitizedString(ev as unknown as Record<string, unknown>, 'progressLabel')
           : '';
-      difficultyOptions.push({
+      rawDiffEntries.push({
         id: diffId,
         name: readOwnSanitizedString(diffRec, 'name', diffId),
         description: readOwnSanitizedString(diffRec, 'description'),
         badgeLabel: badge.length > 0 ? badge : null,
         unlocked,
-        selected: unlocked && selectedDifficultyId === diffId,
         conditionLabel: condLabel,
         progressLabel: unlocked ? null : progLabel.length > 0 ? progLabel : null,
       });
     }
   }
+
+  const rawSelectedDiffId =
+    metaRecord !== null ? readOwnSanitizedString(metaRecord, 'selectedDifficultyId') : '';
+  const selectedDifficultyId =
+    rawSelectedDiffId.length > 0 &&
+    !isUnsafeKey(rawSelectedDiffId) &&
+    unlockedOptionIds.has(rawSelectedDiffId)
+      ? rawSelectedDiffId
+      : unlockedOptionIds.has('standard')
+        ? 'standard'
+        : firstUnlockedDiffId !== null
+          ? firstUnlockedDiffId
+          : 'standard';
+
+  const difficultyOptions: BaseCampDifficultyOptionView[] = rawDiffEntries.map((entry) => ({
+    ...entry,
+    selected: entry.unlocked && selectedDifficultyId === entry.id,
+  }));
 
   return {
     startingRelicOptions,
@@ -1691,6 +1938,51 @@ function sanitizeUnlockRuleForLive(rule: Record<string, unknown>): UnlockRuleDef
     title: readOwnSanitizedString(rule, 'title'),
     conditionLabel: readOwnSanitizedString(rule, 'conditionLabel'),
     ...(detail.length > 0 ? { detail } : {}),
+  };
+}
+
+function sanitizeDifficultyDefForLive(diff: Record<string, unknown>): DifficultyDef | null {
+  const id = readOwnSanitizedString(diff, 'id');
+  if (id.length === 0 || isUnsafeKey(id)) {
+    return null;
+  }
+  const rawOrder = getOwnProp(diff, 'order');
+  const order =
+    typeof rawOrder === 'number' && Number.isFinite(rawOrder)
+      ? Math.max(-MAX_BASE_CAMP_COUNT, Math.min(MAX_BASE_CAMP_COUNT, Math.floor(rawOrder)))
+      : MAX_BASE_CAMP_COUNT;
+  const rawScale = getOwnProp(diff, 'enemyScaleBp');
+  const enemyScaleBp =
+    typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0
+      ? Math.max(1, safeBoundedNonNegInt(rawScale, MAX_BASE_CAMP_STAT, 10_000))
+      : 10_000;
+  const rawExtraShield = getOwnProp(diff, 'enemyExtraShield');
+  const enemyExtraShield =
+    typeof rawExtraShield === 'number' && Number.isFinite(rawExtraShield)
+      ? safeBoundedNonNegInt(rawExtraShield, MAX_BASE_CAMP_STAT, 0)
+      : undefined;
+  const rawHostility = getOwnProp(diff, 'floorHostilityStart');
+  const floorHostilityStart =
+    typeof rawHostility === 'number' && Number.isFinite(rawHostility)
+      ? safeBoundedNonNegInt(rawHostility, MAX_BASE_CAMP_COUNT, 0)
+      : undefined;
+  const rawMaxFloors = getOwnProp(diff, 'maxFloors');
+  const maxFloors =
+    typeof rawMaxFloors === 'number' && Number.isFinite(rawMaxFloors) && rawMaxFloors > 0
+      ? Math.max(1, safeBoundedNonNegInt(rawMaxFloors, MAX_BASE_CAMP_FLOOR, 1))
+      : undefined;
+  const badgeLabel = readOwnSanitizedString(diff, 'badgeLabel');
+
+  return {
+    id,
+    order: order === 0 ? 0 : order,
+    name: readOwnSanitizedString(diff, 'name', id),
+    description: readOwnSanitizedString(diff, 'description'),
+    enemyScaleBp,
+    ...(enemyExtraShield !== undefined ? { enemyExtraShield } : {}),
+    ...(floorHostilityStart !== undefined ? { floorHostilityStart } : {}),
+    ...(maxFloors !== undefined ? { maxFloors } : {}),
+    ...(badgeLabel.length > 0 ? { badgeLabel } : {}),
   };
 }
 
@@ -1801,6 +2093,7 @@ function sanitizeContentPackForLive(rawContent: unknown): ContentPack {
     const rawDiffs = rawContent['difficulties'];
     if (Array.isArray(rawDiffs)) {
       const cleanedDiffs: DifficultyDef[] = [];
+      const seenDiffIds = new Set<string>();
       const limit = Math.min(rawDiffs.length, MAX_DIFFICULTY_SCAN);
       for (let i = 0; i < limit; i += 1) {
         if (!Object.prototype.hasOwnProperty.call(rawDiffs, i)) {
@@ -1810,9 +2103,10 @@ function sanitizeContentPackForLive(rawContent: unknown): ContentPack {
         if (!isPlainObject(diff)) {
           continue;
         }
-        const id = readOwnSanitizedString(diff, 'id');
-        if (id.length > 0 && !isUnsafeKey(id)) {
-          cleanedDiffs.push(diff as unknown as DifficultyDef);
+        const cleaned = sanitizeDifficultyDefForLive(diff);
+        if (cleaned !== null && !seenDiffIds.has(cleaned.id)) {
+          seenDiffIds.add(cleaned.id);
+          cleanedDiffs.push(cleaned);
         }
       }
       if (cleanedDiffs.length > 0) {
@@ -1858,30 +2152,124 @@ function sanitizeContentPackForLive(rawContent: unknown): ContentPack {
   };
 }
 
-function shallowCloneOwnRecord(record: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  const keys = Object.keys(record);
-  const limit = Math.min(keys.length, 64);
-  for (let i = 0; i < limit; i += 1) {
-    const key = keys[i]!;
-    if (isUnsafeKey(key) || !Object.prototype.hasOwnProperty.call(record, key)) {
-      continue;
+function sanitizeStrictChronicleIdArrayForLive(
+  raw: unknown,
+  maxItems: number,
+): readonly string[] | null {
+  if (!Array.isArray(raw) || raw.length > maxItems) {
+    return null;
+  }
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      return null;
     }
-    const val = record[key];
-    if (Array.isArray(val)) {
-      const arrCopy: unknown[] = [];
-      const arrLimit = Math.min(val.length, MAX_RELICS_SCAN);
-      for (let j = 0; j < arrLimit; j += 1) {
-        if (Object.prototype.hasOwnProperty.call(val, j)) {
-          arrCopy.push(val[j]);
-        }
-      }
-      out[key] = arrCopy;
-    } else {
-      out[key] = val;
+    const item = raw[i];
+    if (typeof item !== 'string') {
+      return null;
     }
+    const cleaned = sanitizeControlChars(item).trim();
+    if (cleaned.length === 0 || cleaned.length > MAX_CHRONICLE_ID_LEN || isUnsafeKey(cleaned)) {
+      return null;
+    }
+    out.push(cleaned);
   }
   return out;
+}
+
+function sanitizeChronicleEntryForLiveEval(entry: Record<string, unknown>): RunChronicleEntry | null {
+  const keys = Object.keys(entry);
+  if (keys.length > VALID_CHRONICLE_ENTRY_KEYS.size) {
+    return null;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeKey(key) || !VALID_CHRONICLE_ENTRY_KEYS.has(key)) {
+      return null;
+    }
+  }
+
+  const difficulty = readOwnSanitizedString(entry, 'difficulty');
+  if (!isValidDifficultyId(difficulty)) {
+    return null;
+  }
+  const outcome = readOwnSanitizedString(entry, 'outcome');
+  if (outcome !== 'victory' && outcome !== 'defeat') {
+    return null;
+  }
+
+  const partySpeciesIds = sanitizeStrictChronicleIdArrayForLive(
+    getOwnProp(entry, 'partySpeciesIds'),
+    MAX_CHRONICLE_PARTY_LEN,
+  );
+  if (partySpeciesIds === null) {
+    return null;
+  }
+
+  const relicIds = sanitizeStrictChronicleIdArrayForLive(
+    getOwnProp(entry, 'relicIds'),
+    MAX_CHRONICLE_RELICS_LEN,
+  );
+  if (relicIds === null) {
+    return null;
+  }
+
+  let finalFoeSpeciesId: string | undefined;
+  const rawFinalFoe = getOwnProp(entry, 'finalFoeSpeciesId');
+  if (rawFinalFoe !== undefined) {
+    if (typeof rawFinalFoe !== 'string') {
+      return null;
+    }
+    const cleanedFoe = sanitizeControlChars(rawFinalFoe).trim();
+    if (
+      cleanedFoe.length === 0 ||
+      cleanedFoe.length > MAX_CHRONICLE_ID_LEN ||
+      isUnsafeKey(cleanedFoe)
+    ) {
+      return null;
+    }
+    finalFoeSpeciesId = cleanedFoe;
+  }
+
+  const rawRecordedOrder = getOwnProp(entry, 'recordedOrder');
+  const candidate: Record<string, unknown> = {
+    runNumber: getOwnProp(entry, 'runNumber'),
+    seed: getOwnProp(entry, 'seed'),
+    difficulty,
+    outcome,
+    maxFloor: getOwnProp(entry, 'maxFloor'),
+    turns: getOwnProp(entry, 'turns'),
+    defeatedCount: getOwnProp(entry, 'defeatedCount'),
+    bondedCount: getOwnProp(entry, 'bondedCount'),
+    partySpeciesIds,
+    relicIds,
+    ...(finalFoeSpeciesId !== undefined ? { finalFoeSpeciesId } : {}),
+    ...(rawRecordedOrder !== undefined ? { recordedOrder: rawRecordedOrder } : {}),
+  };
+
+  return isValidChronicleEntry(candidate) ? candidate : null;
+}
+
+function sanitizeDifficultyClearRecordForLiveEval(
+  record: Record<string, unknown>,
+): DifficultyClearRecord | null {
+  const keys = Object.keys(record);
+  if (keys.length > VALID_DIFFICULTY_RECORD_KEYS.size) {
+    return null;
+  }
+  const candidate: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      isUnsafeKey(key) ||
+      !VALID_DIFFICULTY_RECORD_KEYS.has(key) ||
+      !Object.prototype.hasOwnProperty.call(record, key)
+    ) {
+      return null;
+    }
+    candidate[key] = record[key];
+  }
+  return isValidDifficultyClearRecord(candidate) ? candidate : null;
 }
 
 function sanitizeMetaForLiveEval(metaRecord: Record<string, unknown> | null): MetaProgress {
@@ -1969,37 +2357,48 @@ function sanitizeMetaForLiveEval(metaRecord: Record<string, unknown> | null): Me
   const rawChronicle = getOwnProp(metaRecord, 'chronicle');
   let cleanChronicle: MetaProgress['chronicle'];
   if (Array.isArray(rawChronicle)) {
-    const items: Record<string, unknown>[] = [];
+    const items: RunChronicleEntry[] = [];
     const limit = Math.min(rawChronicle.length, MAX_LAST_RUN_ITEMS_SCAN);
     for (let i = 0; i < limit; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(rawChronicle, i)) {
         continue;
       }
       const entry = rawChronicle[i];
-      if (isPlainObject(entry)) {
-        items.push(shallowCloneOwnRecord(entry));
+      if (!isPlainObject(entry)) {
+        continue;
+      }
+      const cleaned = sanitizeChronicleEntryForLiveEval(entry);
+      if (cleaned !== null) {
+        items.push(cleaned);
       }
     }
-    cleanChronicle = items as unknown as MetaProgress['chronicle'];
+    cleanChronicle = items;
   }
 
   const rawDiffRecords = getOwnProp(metaRecord, 'difficultyRecords');
   let cleanDiffRecords: MetaProgress['difficultyRecords'];
   if (isPlainObject(rawDiffRecords)) {
-    const recOut: Record<string, unknown> = {};
+    const recOut: Partial<Record<DifficultyId, DifficultyClearRecord>> = {};
     const keys = Object.keys(rawDiffRecords);
     const limit = Math.min(keys.length, MAX_DIFFICULTY_SCAN);
     for (let i = 0; i < limit; i += 1) {
       const key = keys[i]!;
-      if (isUnsafeKey(key) || !Object.prototype.hasOwnProperty.call(rawDiffRecords, key)) {
+      if (
+        !isValidDifficultyId(key) ||
+        !Object.prototype.hasOwnProperty.call(rawDiffRecords, key)
+      ) {
         continue;
       }
       const rec = rawDiffRecords[key];
-      if (isPlainObject(rec)) {
-        recOut[key] = shallowCloneOwnRecord(rec);
+      if (!isPlainObject(rec)) {
+        continue;
+      }
+      const cleanedRec = sanitizeDifficultyClearRecordForLiveEval(rec);
+      if (cleanedRec !== null) {
+        recOut[key] = cleanedRec;
       }
     }
-    cleanDiffRecords = recOut as unknown as MetaProgress['difficultyRecords'];
+    cleanDiffRecords = recOut;
   }
 
   return {
@@ -2116,7 +2515,11 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     starterUnlockRules.push({
       speciesId: id,
       defaultUnlocked: defaultStarterSet.has(id),
-      conditionLabel: ev.unlocked ? '已达标解锁 · 可编入阵容' : `差：${ruleCondition}`,
+      conditionLabel: ev.unlocked
+        ? '已达标解锁 · 可编入阵容'
+        : ruleCondition.length > 0
+          ? `差：${ruleCondition}`
+          : '',
       progressCurrent: safeBoundedNonNegInt(ev.current, MAX_BASE_CAMP_COUNT, 0),
       progressTarget: Math.max(1, safeBoundedNonNegInt(ev.target, MAX_BASE_CAMP_COUNT, 1)),
       order: ev.rule.order,
@@ -2234,7 +2637,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
         unlockNotices.push({
           id,
           kind: getOwnProp(u, 'kind') === 'starter_species' ? 'starter' : 'milestone',
-          title: `✦ ${title}`,
+          title: title.length > 0 ? `✦ ${title}` : '',
           detail,
           ...(speciesId !== undefined ? { speciesId } : {}),
         });

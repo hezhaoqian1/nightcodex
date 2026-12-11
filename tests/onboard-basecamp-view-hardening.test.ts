@@ -19,15 +19,24 @@ import {
   SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
   SANCTUARY_UNLOCK_RULES,
 } from '../src/data/index';
-import { createDefaultMetaProgress, type MetaProgress } from '../src/save/storage';
-import type { ContentPack, SpeciesDef } from '../src/sim/index';
+import {
+  createDefaultMetaProgress,
+  MAX_CHRONICLE_PARTY_LEN,
+  MAX_CHRONICLE_RELICS_LEN,
+  summarizeMetaChronicle,
+  type MetaChronicleSummary,
+  type MetaProgress,
+} from '../src/save/storage';
+import type { ContentPack, DifficultyDef, RelicDef, SpeciesDef, UnlockRuleDef } from '../src/sim/index';
 import {
   buildBaseCampView,
   buildLiveBaseCampView,
   createPreviewBaseCampView,
   DEFAULT_BASE_CAMP_STARTERS,
+  type BaseCampDifficultyOptionView,
   type BaseCampLastRunView,
   type BaseCampMetaInput,
+  type BaseCampRelicOptionView,
   type BaseCampUnlockRuleDef,
   type BaseCampView,
   type BuildBaseCampViewInput,
@@ -57,30 +66,49 @@ function walkViewValues(
   root: unknown,
   visitor: (value: unknown, pathLabel: string) => void,
   pathLabel = 'root',
-  seen: WeakSet<object> = new WeakSet<object>(),
+  ancestors: Set<object> = new Set<object>(),
+  visited: WeakSet<object> = new WeakSet<object>(),
 ): void {
   visitor(root, pathLabel);
   if (root === null || typeof root !== 'object') {
     return;
   }
   const obj = root as object;
-  if (seen.has(obj)) {
+  expect(ancestors.has(obj), `${pathLabel} leaked circular reference`).toBe(false);
+  if (visited.has(obj)) {
     return;
   }
-  seen.add(obj);
-  if (Array.isArray(root)) {
-    for (let i = 0; i < root.length; i += 1) {
-      if (Object.prototype.hasOwnProperty.call(root, i)) {
-        walkViewValues(root[i], visitor, `${pathLabel}[${i}]`, seen);
+  visited.add(obj);
+  ancestors.add(obj);
+  try {
+    expect(
+      Object.getOwnPropertySymbols(obj).length,
+      `${pathLabel} leaked Symbol property key`,
+    ).toBe(0);
+    if (Array.isArray(root)) {
+      expect(root.length, `${pathLabel} exceeded dense array bound`).toBeLessThanOrEqual(512);
+      for (let i = 0; i < root.length; i += 1) {
+        expect(
+          Object.prototype.hasOwnProperty.call(root, i),
+          `${pathLabel}[${i}] leaked sparse hole`,
+        ).toBe(true);
+        walkViewValues(root[i], visitor, `${pathLabel}[${i}]`, ancestors, visited);
+      }
+      return;
+    }
+    const proto: unknown = Object.getPrototypeOf(obj);
+    expect(
+      proto === Object.prototype || proto === null,
+      `${pathLabel} leaked custom prototype object`,
+    ).toBe(true);
+    const rec = root as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      if (Object.prototype.hasOwnProperty.call(rec, key)) {
+        walkViewValues(rec[key], visitor, `${pathLabel}.${key}`, ancestors, visited);
       }
     }
-    return;
-  }
-  const rec = root as Record<string, unknown>;
-  for (const key of Object.keys(rec)) {
-    if (Object.prototype.hasOwnProperty.call(rec, key)) {
-      walkViewValues(rec[key], visitor, `${pathLabel}.${key}`, seen);
-    }
+  } finally {
+    ancestors.delete(obj);
   }
 }
 
@@ -800,6 +828,82 @@ describe('[W13-4] Symbol injection, extreme value capping, and control-character
     const hostilePack = {
       ...CONTENT_PACK,
       species: [...CONTENT_PACK.species.slice(0, 4), hostileSpecies, discoveredSymSpecies],
+      relics: [
+        ...CONTENT_PACK.relics.slice(0, 2),
+        {
+          ...CONTENT_PACK.relics[0]!,
+          id: sym,
+          name: sym,
+          upsideSummary: sym,
+          downsideSummary: sym,
+        } as unknown as RelicDef,
+        {
+          ...CONTENT_PACK.relics[0]!,
+          id: 'hostile_sym_relic',
+          name: sym,
+          upsideSummary: sym,
+          downsideSummary: sym,
+        } as unknown as RelicDef,
+      ],
+      difficulties: [
+        {
+          id: sym,
+          order: sym,
+          name: sym,
+          description: sym,
+          badgeLabel: sym,
+          enemyScaleBp: sym,
+        } as unknown as DifficultyDef,
+        {
+          id: 'ashen',
+          order: sym,
+          name: sym,
+          description: sym,
+          badgeLabel: sym,
+          enemyScaleBp: sym,
+          enemyExtraShield: sym,
+          floorHostilityStart: sym,
+          maxFloors: sym,
+        } as unknown as DifficultyDef,
+      ],
+      unlockRules: [
+        {
+          id: sym,
+          order: sym,
+          reward: { kind: sym, speciesId: sym },
+          condition: { kind: sym },
+          title: sym,
+          conditionLabel: sym,
+          detail: sym,
+        } as unknown as UnlockRuleDef,
+        {
+          id: 'hostile_sym_starter_rule',
+          order: sym,
+          reward: { kind: 'starter_species', speciesId: 'hostile_sym_beast' },
+          condition: { kind: 'codex_bound_count', count: sym },
+          title: sym,
+          conditionLabel: sym,
+          detail: sym,
+        } as unknown as UnlockRuleDef,
+        {
+          id: 'hostile_sym_relic_rule',
+          order: sym,
+          reward: { kind: 'starting_relic', relicId: 'hostile_sym_relic' },
+          condition: { kind: 'reach_floor', floor: sym },
+          title: sym,
+          conditionLabel: sym,
+          detail: sym,
+        } as unknown as UnlockRuleDef,
+        {
+          id: 'hostile_sym_diff_rule',
+          order: sym,
+          reward: { kind: 'difficulty', difficultyId: 'ashen' },
+          condition: { kind: 'runs_completed', count: sym },
+          title: sym,
+          conditionLabel: sym,
+          detail: sym,
+        } as unknown as UnlockRuleDef,
+      ],
       encounters: [
         {
           ...CONTENT_PACK.encounters[0]!,
@@ -925,12 +1029,131 @@ describe('[W13-4] Symbol injection, extreme value capping, and control-character
       unlockNotices: [{ id: sym, kind: sym, title: sym, detail: sym, speciesId: sym }],
     } as unknown as BaseCampLastRunView;
 
+    const hostileChronicle = {
+      totalRuns: sym,
+      totalVictories: sym,
+      winRateBp: sym,
+      bestFloor: sym,
+      bestWinStreak: sym,
+      currentBestStreak: sym,
+      fastestVictoryTurns: sym,
+      clearedDifficultyCount: sym,
+      totalDifficultyCount: sym,
+      difficulties: [
+        {
+          difficulty: sym,
+          unlocked: sym,
+          cleared: sym,
+          runs: sym,
+          victories: sym,
+          winRateBp: sym,
+          currentStreak: sym,
+          bestStreak: sym,
+          bestFloor: sym,
+          fastestVictoryTurns: sym,
+        },
+        {
+          difficulty: 'standard',
+          unlocked: sym,
+          cleared: sym,
+          runs: sym,
+          victories: sym,
+          winRateBp: sym,
+          currentStreak: sym,
+          bestStreak: sym,
+          bestFloor: sym,
+          fastestVictoryTurns: sym,
+        },
+      ],
+      recentRuns: [
+        {
+          runNumber: sym,
+          seed: sym,
+          difficulty: sym,
+          outcome: sym,
+          maxFloor: sym,
+          turns: sym,
+          defeatedCount: sym,
+          bondedCount: sym,
+          partySpeciesIds: [sym],
+          relicIds: [sym],
+          finalFoeSpeciesId: sym,
+          recordedOrder: sym,
+        },
+        {
+          runNumber: sym,
+          seed: sym,
+          difficulty: 'standard',
+          outcome: sym,
+          maxFloor: sym,
+          turns: sym,
+          defeatedCount: sym,
+          bondedCount: sym,
+          partySpeciesIds: [sym, 'echo_eave'],
+          relicIds: [sym, 'relic_night_lantern'],
+          finalFoeSpeciesId: sym,
+          recordedOrder: sym,
+        },
+      ],
+    } as unknown as MetaChronicleSummary;
+
+    const hostileRelicOptions = [
+      {
+        id: sym,
+        name: sym,
+        upside: sym,
+        downside: sym,
+        unlocked: sym,
+        selected: sym,
+        conditionLabel: sym,
+        progressLabel: sym,
+      },
+      {
+        id: 'relic_night_lantern',
+        name: sym,
+        upside: sym,
+        downside: sym,
+        unlocked: sym,
+        selected: sym,
+        conditionLabel: sym,
+        progressLabel: sym,
+      },
+    ] as unknown as readonly BaseCampRelicOptionView[];
+
+    const hostileDifficultyOptions = [
+      {
+        id: sym,
+        name: sym,
+        description: sym,
+        badgeLabel: sym,
+        unlocked: sym,
+        selected: sym,
+        conditionLabel: sym,
+        progressLabel: sym,
+      },
+      {
+        id: 'standard',
+        name: sym,
+        description: sym,
+        badgeLabel: sym,
+        unlocked: sym,
+        selected: sym,
+        conditionLabel: sym,
+        progressLabel: sym,
+      },
+    ] as unknown as readonly BaseCampDifficultyOptionView[];
+
     expect(() =>
       buildBaseCampView({
         content: hostilePack,
         meta: hostileMeta,
         starterUnlockRules: hostileRules,
         lastRun: hostileLastRun,
+        startingRelicOptions: hostileRelicOptions,
+        selectedStartingRelicId: sym as unknown as string,
+        difficultyOptions: hostileDifficultyOptions,
+        selectedDifficultyId: sym as unknown as string,
+        chronicle: hostileChronicle,
       }),
     ).not.toThrow();
     const direct = buildBaseCampView({
@@ -938,7 +1161,18 @@ describe('[W13-4] Symbol injection, extreme value capping, and control-character
       meta: hostileMeta,
       starterUnlockRules: hostileRules,
       lastRun: hostileLastRun,
+      startingRelicOptions: hostileRelicOptions,
+      selectedStartingRelicId: sym as unknown as string,
+      difficultyOptions: hostileDifficultyOptions,
+      selectedDifficultyId: sym as unknown as string,
+      chronicle: hostileChronicle,
     });
+    expect(direct.selectedStartingRelicId).toBeNull();
+    expect(direct.selectedDifficultyId).toBe('standard');
+    expect(direct.startingRelicOptions?.map((r) => r.id)).toEqual(['relic_night_lantern']);
+    expect(direct.difficultyOptions?.map((d) => d.id)).toEqual(['standard']);
+    expect(direct.chronicle?.difficulties.map((d) => d.difficulty)).toEqual(['standard']);
+    expect(direct.chronicle?.recentRuns.length).toBe(1);
     assertViewSanitized(direct, 'Symbol direct');
 
     expect(() =>
@@ -1026,6 +1260,48 @@ describe('[W13-4] Symbol injection, extreme value capping, and control-character
           speciesId: 'seal_stele\n',
         },
       ],
+      chronicle: [
+        {
+          runNumber: 101,
+          seed: 20260404,
+          difficulty: 'standard\n' as unknown as 'standard',
+          outcome: 'victory\r' as unknown as 'victory',
+          maxFloor: 3,
+          turns: 22,
+          defeatedCount: 6,
+          bondedCount: 2,
+          partySpeciesIds: ['echo\u0000_eave', 'corrode_moss\u0007\t'],
+          relicIds: ['relic\u001f_night_lantern\n'],
+          finalFoeSpeciesId: 'seal\u0007_stele\u001f',
+          recordedOrder: 10,
+        },
+        {
+          runNumber: 201,
+          seed: 20260405,
+          difficulty: 'standard',
+          outcome: 'defeat',
+          maxFloor: 2,
+          turns: 14,
+          defeatedCount: 3,
+          bondedCount: 1,
+          partySpeciesIds: makeSparseArray<string>(10_000_000, [[1, 'echo_eave']]),
+          relicIds: ['relic_night_lantern'],
+          recordedOrder: 11,
+        },
+        {
+          runNumber: 202,
+          seed: 20260406,
+          difficulty: 'standard',
+          outcome: 'defeat',
+          maxFloor: 2,
+          turns: 15,
+          defeatedCount: 3,
+          bondedCount: 1,
+          partySpeciesIds: ['echo_eave'],
+          relicIds: makeSparseArray<string>(10_000_000, [[1, 'relic_night_lantern']]),
+          recordedOrder: 12,
+        },
+      ],
     };
 
     const extremeRule: BaseCampUnlockRuleDef = {
@@ -1108,6 +1384,10 @@ describe('[W13-4] Symbol injection, extreme value capping, and control-character
     expect(live.lastRun?.unlockNotices[0]?.title).not.toMatch(CONTROL_CHAR_RE);
     expect(live.lastRun?.unlockNotices[0]?.detail).not.toMatch(CONTROL_CHAR_RE);
     expect(live.lastRun?.unlockNotices[0]?.speciesId).toBe('seal_stele');
+    expect(live.chronicle?.recentRuns.map((r) => r.runNumber)).toEqual([101]);
+    expect(live.chronicle?.recentRuns[0]?.partySpeciesIds).toEqual(['echo _eave', 'corrode_moss']);
+    expect(live.chronicle?.recentRuns[0]?.relicIds).toEqual(['relic _night_lantern']);
+    expect(live.chronicle?.recentRuns[0]?.finalFoeSpeciesId).toBe('seal _stele');
     assertViewSanitized(live, 'extreme live');
 
     // Negative / NaN / -Infinity / -0 counters never leak negative or -0
@@ -1136,6 +1416,583 @@ describe('[W13-4] Symbol injection, extreme value capping, and control-character
     expect(negLive.lastRun?.battlesWon).toBe(0);
     expect(negLive.lastRun?.relicsCollected).toBe(0);
     assertViewSanitized(negLive, 'negative/NaN live');
+  });
+});
+
+// =============================================================================
+// [W13-R2] Closure tests for acf76e8f P1-1, P1-2, P1-3, and P2-1
+// =============================================================================
+
+describe('[W13-R2] Red-team acf76e8f closure (P1-1 chronicle, P1-2 live meta.chronicle, P1-3 difficulties, P2-1 empty condition)', () => {
+  const HUGE_LEN = 10_000_000;
+
+  it('[P1-1] sanitizeChronicleSummary detaches references/cycles, caps extremes, strips control chars, and blocks sparse 1e7 & prototype leakage in buildBaseCampView', () => {
+    const validMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const validSummary = summarizeMetaChronicle(validMeta, CONTENT_PACK);
+    const clonedView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: validMeta,
+      chronicle: validSummary,
+    });
+    expect(clonedView.chronicle).toEqual(validSummary);
+    expect(clonedView.chronicle).not.toBe(validSummary);
+    expect(clonedView.chronicle?.difficulties).not.toBe(validSummary.difficulties);
+    expect(clonedView.chronicle?.recentRuns).not.toBe(validSummary.recentRuns);
+    assertViewSanitized(clonedView, 'P1-1 cloned valid chronicle');
+
+    // Circular, extreme, control-char, and sparse-1e7 chronicle + options
+    const circularChronicle: Record<string, unknown> = {
+      totalRuns: 1e25,
+      totalVictories: Number.POSITIVE_INFINITY,
+      winRateBp: 1e25,
+      bestFloor: 1e25,
+      bestWinStreak: -0,
+      currentBestStreak: Number.NaN,
+      fastestVictoryTurns: 1e25,
+      clearedDifficultyCount: 1e25,
+      totalDifficultyCount: -5,
+      difficulties: makeSparseArray<Record<string, unknown>>(HUGE_LEN, [
+        [
+          1,
+          {
+            difficulty: '  ashen\u0007\n',
+            unlocked: true,
+            cleared: true,
+            runs: 1e25,
+            victories: 1e25,
+            winRateBp: 1e25,
+            currentStreak: -0,
+            bestStreak: Number.NEGATIVE_INFINITY,
+            bestFloor: 1e25,
+            fastestVictoryTurns: -0,
+          },
+        ],
+        [
+          100,
+          {
+            difficulty: 'abyssal',
+            unlocked: true,
+            cleared: true,
+            runs: 5,
+            victories: 5,
+            winRateBp: 10000,
+            currentStreak: 5,
+            bestStreak: 5,
+            bestFloor: 5,
+            fastestVictoryTurns: 10,
+          },
+        ],
+      ]),
+      recentRuns: makeSparseArray<Record<string, unknown>>(HUGE_LEN, [
+        [
+          2,
+          {
+            runNumber: 1e25,
+            seed: 1e25,
+            difficulty: 'standard\u0000\r',
+            outcome: 'victory\n',
+            maxFloor: 1e25,
+            turns: 1e25,
+            defeatedCount: -0,
+            bondedCount: Number.NaN,
+            partySpeciesIds: makeSparseArray<string>(HUGE_LEN, [
+              [1, 'echo\u0000_eave\n'],
+              [2, 'corrode_moss\u0007'],
+            ]),
+            relicIds: makeSparseArray<string>(HUGE_LEN, [
+              [1, 'relic\u001f_night_lantern\t'],
+            ]),
+            finalFoeSpeciesId: 'seal\u0007_stele\u001f',
+            recordedOrder: 1e25,
+          },
+        ],
+        [
+          300,
+          {
+            runNumber: 99,
+            seed: 99,
+            difficulty: 'abyssal',
+            outcome: 'victory',
+            maxFloor: 5,
+            turns: 10,
+            defeatedCount: 5,
+            bondedCount: 1,
+            partySpeciesIds: ['echo_eave'],
+            relicIds: [],
+          },
+        ],
+      ]),
+    };
+    circularChronicle.self = circularChronicle;
+
+    const circularRelicOpt: Record<string, unknown> = {
+      id: 'relic_night_lantern\u0000',
+      name: '夜巡\u0007竹灯\n',
+      upside: '视野\u001f +1',
+      downside: '敌意\t +5',
+      unlocked: true,
+      selected: true,
+      conditionLabel: '条件\r\n',
+      progressLabel: '1/1\u0000',
+    };
+    circularRelicOpt.self = circularRelicOpt;
+
+    const circularDiffOpt: Record<string, unknown> = {
+      id: 'standard\n',
+      name: '常规\u0007夜行',
+      description: '标准\u001f强度',
+      badgeLabel: '常规\t',
+      unlocked: true,
+      selected: true,
+      conditionLabel: '默认\u0000已解锁',
+      progressLabel: null,
+    };
+    circularDiffOpt.self = circularDiffOpt;
+
+    const protoPoison = {
+      id: 'proto_leak_id',
+      difficulty: 'abyssal',
+      name: '原型泄漏',
+      runNumber: 777,
+      outcome: 'victory',
+      maxFloor: 5,
+      turns: 10,
+      defeatedCount: 5,
+      bondedCount: 1,
+      partySpeciesIds: ['seal_stele'],
+      relicIds: ['relic_night_lantern'],
+    };
+
+    Object.defineProperty(Array.prototype, 0, {
+      value: protoPoison,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const started = performance.now();
+      const view = buildBaseCampView({
+        content: CONTENT_PACK,
+        meta: validMeta,
+        startingRelicOptions: makeSparseArray(HUGE_LEN, [
+          [1, circularRelicOpt as unknown as BaseCampRelicOptionView],
+        ]),
+        selectedStartingRelicId: '  relic_night_lantern\u0007\n',
+        difficultyOptions: makeSparseArray(HUGE_LEN, [
+          [1, circularDiffOpt as unknown as BaseCampDifficultyOptionView],
+        ]),
+        selectedDifficultyId: '  standard\u001f\t',
+        chronicle: circularChronicle as unknown as MetaChronicleSummary,
+      });
+      const elapsed = performance.now() - started;
+
+      expect(elapsed, `P1-1 sparse 1e7 chronicle/options took ${elapsed.toFixed(1)}ms`).toBeLessThan(200);
+      expect(view.selectedStartingRelicId).toBe('relic_night_lantern');
+      expect(view.selectedDifficultyId).toBe('standard');
+      expect(view.startingRelicOptions?.map((r) => r.id)).toEqual(['relic_night_lantern']);
+      expect(view.difficultyOptions?.map((d) => d.id)).toEqual(['standard']);
+
+      const c = view.chronicle!;
+      expect(c).not.toBeNull();
+      expect(c).not.toBe(circularChronicle);
+      expect(Object.prototype.hasOwnProperty.call(c, 'self')).toBe(false);
+      expect(c.totalRuns).toBe(999_999);
+      expect(c.totalVictories).toBe(0);
+      expect(c.winRateBp).toBe(10_000);
+      expect(c.bestFloor).toBe(99);
+      expect(c.bestWinStreak).toBe(0);
+      expect(c.currentBestStreak).toBe(0);
+      expect(c.fastestVictoryTurns).toBe(999_999);
+      expect(c.clearedDifficultyCount).toBe(999_999);
+      expect(c.totalDifficultyCount).toBe(0);
+
+      // Only index 1 ('ashen') is included; Array.prototype[0] ('abyssal') and index 100 (> MAX_DIFFICULTY_SCAN=32) blocked
+      expect(c.difficulties.map((d) => d.difficulty)).toEqual(['ashen']);
+      expect(c.difficulties[0]?.runs).toBe(999_999);
+      expect(c.difficulties[0]?.winRateBp).toBe(10_000);
+      expect(c.difficulties[0]?.bestFloor).toBe(99);
+      expect(c.difficulties[0]?.fastestVictoryTurns).toBe(0);
+      expect(Object.is(c.difficulties[0]?.fastestVictoryTurns, -0)).toBe(false);
+
+      // Only index 2 is included; Array.prototype[0] (run 777) and index 300 (> MAX_LAST_RUN_ITEMS_SCAN=128) blocked
+      expect(c.recentRuns.length).toBe(1);
+      expect(c.recentRuns[0]?.runNumber).toBe(999_999);
+      expect(c.recentRuns[0]?.difficulty).toBe('standard');
+      expect(c.recentRuns[0]?.outcome).toBe('victory');
+      expect(c.recentRuns[0]?.maxFloor).toBe(99);
+      expect(c.recentRuns[0]?.turns).toBe(999_999);
+      expect(c.recentRuns[0]?.partySpeciesIds).toEqual(['echo _eave', 'corrode_moss']);
+      expect(c.recentRuns[0]?.relicIds).toEqual(['relic _night_lantern']);
+      expect(c.recentRuns[0]?.finalFoeSpeciesId).toBe('seal _stele');
+      expect(c.recentRuns[0]?.recordedOrder).toBe(999_999);
+
+      // Mutating external input after projection must not mutate view.chronicle
+      circularChronicle.totalRuns = 1;
+      assertViewSanitized(view, 'P1-1 hostile chronicle & options');
+    } finally {
+      Reflect.deleteProperty(Array.prototype, 0);
+    }
+
+    // Prototype isolation on chronicle, startingRelicOptions, difficultyOptions + Object.create(null) compatibility
+    const protoChronicle = Object.create({
+      totalRuns: 88,
+      totalVictories: 44,
+      winRateBp: 5000,
+      bestFloor: 5,
+      difficulties: [
+        {
+          difficulty: 'abyssal',
+          unlocked: true,
+          cleared: true,
+          runs: 10,
+          victories: 10,
+          winRateBp: 10000,
+          currentStreak: 10,
+          bestStreak: 10,
+          bestFloor: 5,
+          fastestVictoryTurns: 12,
+        },
+      ],
+      recentRuns: [
+        {
+          runNumber: 88,
+          seed: 88,
+          difficulty: 'abyssal',
+          outcome: 'victory',
+          maxFloor: 5,
+          turns: 12,
+          defeatedCount: 8,
+          bondedCount: 2,
+          partySpeciesIds: ['seal_stele'],
+          relicIds: [],
+        },
+      ],
+    }) as MetaChronicleSummary;
+
+    const protoRelicItem = Object.create({
+      id: 'proto_relic',
+      name: '原型遗物',
+      unlocked: true,
+      selected: true,
+    }) as BaseCampRelicOptionView;
+    const protoDiffItem = Object.create({
+      id: 'abyssal',
+      name: '原型渊夜',
+      unlocked: true,
+      selected: true,
+    }) as BaseCampDifficultyOptionView;
+
+    const protoView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: validMeta,
+      chronicle: protoChronicle,
+      startingRelicOptions: [protoRelicItem],
+      difficultyOptions: [protoDiffItem],
+    });
+    expect(protoView.chronicle?.totalRuns).toBe(0);
+    expect(protoView.chronicle?.difficulties).toEqual([]);
+    expect(protoView.chronicle?.recentRuns).toEqual([]);
+    expect(protoView.startingRelicOptions).toEqual([]);
+    expect(protoView.difficultyOptions).toEqual([]);
+    assertViewSanitized(protoView, 'P1-1 prototype isolated chronicle');
+
+    // Null-prototype chronicle container preserves valid own properties
+    const nullChronicle = Object.create(null) as Record<string, unknown>;
+    nullChronicle.totalRuns = 3;
+    nullChronicle.totalVictories = 1;
+    nullChronicle.winRateBp = 3333;
+    nullChronicle.bestFloor = 4;
+    nullChronicle.bestWinStreak = 1;
+    nullChronicle.currentBestStreak = 1;
+    nullChronicle.fastestVictoryTurns = 24;
+    nullChronicle.clearedDifficultyCount = 1;
+    nullChronicle.totalDifficultyCount = 3;
+    nullChronicle.difficulties = [];
+    nullChronicle.recentRuns = [];
+    const nullView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: validMeta,
+      chronicle: nullChronicle as unknown as MetaChronicleSummary,
+    });
+    expect(nullView.chronicle?.totalRuns).toBe(3);
+    expect(nullView.chronicle?.fastestVictoryTurns).toBe(24);
+    assertViewSanitized(nullView, 'P1-1 null-proto chronicle');
+  });
+
+  it('[P1-2] buildLiveBaseCampView sanitizes meta.chronicle control chars and strictly rejects sparse or over-length partySpeciesIds/relicIds instead of flattening them', () => {
+    const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const overMaxParty = Array.from({ length: MAX_CHRONICLE_PARTY_LEN + 1 }, () => 'echo_eave');
+    const overMaxRelics = Array.from(
+      { length: MAX_CHRONICLE_RELICS_LEN + 1 },
+      () => 'relic_night_lantern',
+    );
+
+    const metaWithHostileChronicle: MetaProgress = {
+      ...baseMeta,
+      bestFloor: 5,
+      runsAttempted: 10,
+      runsCompleted: 5,
+      chronicle: [
+        // 1. Legitimate entry with control characters in every string field -> must be cleaned & retained
+        {
+          runNumber: 1,
+          seed: 1001,
+          difficulty: ' standard\u0007\n' as unknown as 'standard',
+          outcome: '\tvictory\u001f' as unknown as 'victory',
+          maxFloor: 4,
+          turns: 25,
+          defeatedCount: 8,
+          bondedCount: 2,
+          partySpeciesIds: ['echo\u0000_eave', 'corrode_moss\u0007\r\n'],
+          relicIds: ['relic\u001f_night_lantern\t'],
+          finalFoeSpeciesId: 'seal\u0000_stele\u0007',
+          recordedOrder: 1,
+        },
+        // 2. Sparse 1e7 partySpeciesIds -> MUST be rejected (NOT flattened to ['echo_eave'])
+        {
+          runNumber: 2,
+          seed: 1002,
+          difficulty: 'standard',
+          outcome: 'victory',
+          maxFloor: 3,
+          turns: 20,
+          defeatedCount: 5,
+          bondedCount: 1,
+          partySpeciesIds: makeSparseArray<string>(HUGE_LEN, [[1, 'echo_eave']]),
+          relicIds: ['relic_night_lantern'],
+          recordedOrder: 2,
+        },
+        // 3. Short sparse partySpeciesIds (length 3 <= MAX_CHRONICLE_PARTY_LEN, hole at index 0) -> MUST be rejected!
+        {
+          runNumber: 3,
+          seed: 1003,
+          difficulty: 'standard',
+          outcome: 'victory',
+          maxFloor: 3,
+          turns: 21,
+          defeatedCount: 5,
+          bondedCount: 1,
+          partySpeciesIds: makeSparseArray<string>(3, [[1, 'echo_eave'], [2, 'corrode_moss']]),
+          relicIds: ['relic_night_lantern'],
+          recordedOrder: 3,
+        },
+        // 4. Sparse 1e7 relicIds -> MUST be rejected
+        {
+          runNumber: 4,
+          seed: 1004,
+          difficulty: 'standard',
+          outcome: 'defeat',
+          maxFloor: 2,
+          turns: 16,
+          defeatedCount: 4,
+          bondedCount: 0,
+          partySpeciesIds: ['echo_eave'],
+          relicIds: makeSparseArray<string>(HUGE_LEN, [[1, 'relic_night_lantern']]),
+          recordedOrder: 4,
+        },
+        // 5. Short sparse relicIds (hole at index 1) -> MUST be rejected
+        {
+          runNumber: 5,
+          seed: 1005,
+          difficulty: 'standard',
+          outcome: 'defeat',
+          maxFloor: 2,
+          turns: 17,
+          defeatedCount: 4,
+          bondedCount: 0,
+          partySpeciesIds: ['echo_eave'],
+          relicIds: makeSparseArray<string>(3, [[0, 'relic_night_lantern'], [2, 'relic_jade_bell']]),
+          recordedOrder: 5,
+        },
+        // 6. Over-length dense partySpeciesIds (> MAX_CHRONICLE_PARTY_LEN) -> MUST be rejected
+        {
+          runNumber: 6,
+          seed: 1006,
+          difficulty: 'standard',
+          outcome: 'defeat',
+          maxFloor: 2,
+          turns: 18,
+          defeatedCount: 4,
+          bondedCount: 0,
+          partySpeciesIds: overMaxParty,
+          relicIds: ['relic_night_lantern'],
+          recordedOrder: 6,
+        },
+        // 7. Over-length dense relicIds (> MAX_CHRONICLE_RELICS_LEN) -> MUST be rejected
+        {
+          runNumber: 7,
+          seed: 1007,
+          difficulty: 'standard',
+          outcome: 'defeat',
+          maxFloor: 2,
+          turns: 19,
+          defeatedCount: 4,
+          bondedCount: 0,
+          partySpeciesIds: ['echo_eave'],
+          relicIds: overMaxRelics,
+          recordedOrder: 7,
+        },
+      ],
+    };
+
+    Object.defineProperty(Array.prototype, 0, {
+      value: 'seal_stele',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const started = performance.now();
+      const live = buildLiveBaseCampView({
+        content: CONTENT_PACK,
+        meta: metaWithHostileChronicle,
+      });
+      const elapsed = performance.now() - started;
+
+      expect(elapsed, `P1-2 sparse chronicle scan took ${elapsed.toFixed(1)}ms`).toBeLessThan(200);
+      expect(live.chronicle?.recentRuns.map((r) => r.runNumber)).toEqual([1]);
+      expect(live.chronicle?.recentRuns[0]?.difficulty).toBe('standard');
+      expect(live.chronicle?.recentRuns[0]?.outcome).toBe('victory');
+      expect(live.chronicle?.recentRuns[0]?.partySpeciesIds).toEqual(['echo _eave', 'corrode_moss']);
+      expect(live.chronicle?.recentRuns[0]?.relicIds).toEqual(['relic _night_lantern']);
+      expect(live.chronicle?.recentRuns[0]?.finalFoeSpeciesId).toBe('seal _stele');
+      assertViewSanitized(live, 'P1-2 live meta.chronicle');
+    } finally {
+      Reflect.deleteProperty(Array.prototype, 0);
+    }
+  });
+
+  it('[P1-3] sanitizeContentPackForLive rebuilds clean DifficultyDef objects (blocking proto order: 0 & dirty IDs) and buildRelicAndDifficultyOptions never falls back to a locked difficulty', () => {
+    const freshMeta = createDefaultMetaProgress(CONTENT_PACK);
+
+    // Part A: Prototype-inherited `order: 0` & dirty control-char/whitespace IDs in content.difficulties
+    const protoAbyssal = Object.assign(
+      Object.create({
+        order: 0,
+        name: '原型伪造渊夜',
+        description: '绝不可透出原型描述',
+        badgeLabel: '原型徽章',
+        enemyScaleBp: 12500,
+      }),
+      { id: 'abyssal' },
+    ) as DifficultyDef;
+
+    const dirtyAshen = {
+      id: '  ashen\u0007\n',
+      order: 2,
+      name: '灰烬\u0000深夜\r',
+      description: '敌强\u001f +12%\t',
+      badgeLabel: '敌强\u0007 +12%',
+      enemyScaleBp: 11200,
+    } as DifficultyDef;
+
+    const blankDiff = {
+      id: '   \u0000\n\t  ',
+      order: 0,
+      name: '空白难度',
+      description: '应被丢弃',
+      enemyScaleBp: 10000,
+    } as DifficultyDef;
+
+    const protoDiffPack: ContentPack = {
+      ...CONTENT_PACK,
+      difficulties: [blankDiff, protoAbyssal, dirtyAshen],
+    };
+
+    const protoLive = buildLiveBaseCampView({ content: protoDiffPack, meta: freshMeta });
+    // Inherited `order: 0` must NOT sort abyssal ahead of standard (order 1)!
+    expect(protoLive.difficultyOptions?.map((d) => d.id)).toEqual(['standard', 'ashen', 'abyssal']);
+    expect(protoLive.selectedDifficultyId).toBe('standard');
+    expect(protoLive.difficultyOptions?.find((d) => d.id === 'standard')?.selected).toBe(true);
+    expect(protoLive.difficultyOptions?.find((d) => d.id === 'abyssal')?.selected).toBe(false);
+    expect(protoLive.difficultyOptions?.find((d) => d.id === 'abyssal')?.name).not.toContain('原型伪造');
+    expect(protoLive.difficultyOptions?.find((d) => d.id === 'abyssal')?.description).not.toContain('原型描述');
+    expect(protoLive.difficultyOptions?.find((d) => d.id === 'abyssal')?.badgeLabel).toBeNull();
+    expect(protoLive.difficultyOptions?.find((d) => d.id === 'ashen')?.name).toBe('灰烬 深夜');
+    assertViewSanitized(protoLive, 'P1-3 proto difficulty pack');
+
+    // Part B: Locked abyssal with legitimate OWN order: 0 before unlocked standard (order: 1)
+    const lockedFirstPack: ContentPack = {
+      ...CONTENT_PACK,
+      difficulties: [
+        {
+          id: 'abyssal',
+          order: 0,
+          name: '渊夜试炼',
+          description: '高阶试炼难度',
+          badgeLabel: '敌强 +25%',
+          enemyScaleBp: 12500,
+        },
+        {
+          id: 'standard',
+          order: 1,
+          name: '常规夜行',
+          description: '标准难度',
+          enemyScaleBp: 10000,
+        },
+      ],
+    };
+
+    const tamperedMeta: MetaProgress = {
+      ...freshMeta,
+      selectedDifficultyId: 'abyssal', // locked!
+    };
+    const lockedFirstLive = buildLiveBaseCampView({ content: lockedFirstPack, meta: tamperedMeta });
+    expect(lockedFirstLive.difficultyOptions?.map((d) => d.id)).toEqual(['abyssal', 'standard']);
+    expect(lockedFirstLive.selectedDifficultyId).toBe('standard');
+    expect(lockedFirstLive.difficultyOptions?.[0]?.unlocked).toBe(false);
+    expect(lockedFirstLive.difficultyOptions?.[0]?.selected).toBe(false);
+    expect(lockedFirstLive.difficultyOptions?.[1]?.unlocked).toBe(true);
+    expect(lockedFirstLive.difficultyOptions?.[1]?.selected).toBe(true);
+    expect(lockedFirstLive.difficultyOptions?.filter((d) => d.selected).length).toBe(1);
+    assertViewSanitized(lockedFirstLive, 'P1-3 locked-first difficulty fallback');
+  });
+
+  it('[P2-1] empty or whitespace/control-only unlock rule conditionLabel falls back to habitat condition instead of dangling "差："', () => {
+    const freshMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const inheritedEmptyRule = Object.assign(
+      Object.create({ conditionLabel: '原型条件不应透出' }),
+      {
+        id: 'rule_empty_proto',
+        order: 3,
+        reward: { kind: 'starter_species' as const, speciesId: 'seal_vermilion' },
+        condition: { kind: 'reach_floor' as const, floor: 3 },
+        title: '朱印兽',
+      },
+    ) as unknown as UnlockRuleDef;
+
+    const emptyCondPack: ContentPack = {
+      ...CONTENT_PACK,
+      unlockRules: [
+        {
+          id: 'rule_empty_str',
+          order: 1,
+          reward: { kind: 'starter_species', speciesId: 'seal_stele' },
+          condition: { kind: 'bound_species', speciesId: 'seal_stele' },
+          title: '碑印兽',
+          conditionLabel: '',
+        },
+        {
+          id: 'rule_ctrl_only',
+          order: 2,
+          reward: { kind: 'starter_species', speciesId: 'corrode_rust' },
+          condition: { kind: 'bound_species', speciesId: 'corrode_rust' },
+          title: '锈蚀兽',
+          conditionLabel: '  \u0000\u0007\n\t  ',
+        },
+        inheritedEmptyRule,
+      ],
+    };
+
+    const live = buildLiveBaseCampView({ content: emptyCondPack, meta: freshMeta });
+    for (const speciesId of ['seal_stele', 'corrode_rust', 'seal_vermilion'] as const) {
+      const opt = live.starters.find((s) => s.speciesId === speciesId)!;
+      expect(opt, `Expected starter option ${speciesId}`).toBeDefined();
+      expect(opt.state).toBe('locked');
+      expect(opt.unlockConditionLabel).not.toBe('差：');
+      expect(opt.unlockConditionLabel).not.toMatch(/^差：\s*$/);
+      expect(opt.unlockConditionLabel).not.toContain('原型条件不应透出');
+      expect(opt.unlockConditionLabel.length).toBeGreaterThan(4);
+    }
+    assertViewSanitized(live, 'P2-1 empty condition fallback');
   });
 });
 
