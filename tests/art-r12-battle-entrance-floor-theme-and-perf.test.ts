@@ -2167,3 +2167,189 @@ describe('Audit 1aa2dcae [F7] (P2) — Partial/Empty Canvas2D Stub & Extreme Dim
     }
   });
 });
+
+describe('Audit d1c1deba [P2-3] — Throwing-Getter Safety for Optional ctx Properties (setLineDash, createLinearGradient, measureText)', () => {
+  type ThrowingOptionalProp = 'setLineDash' | 'createLinearGradient' | 'measureText';
+
+  function defineThrowingGetters(
+    ctx: CanvasRenderingContext2D,
+    props: readonly ThrowingOptionalProp[],
+  ): Map<ThrowingOptionalProp, () => number> {
+    const counts = new Map<ThrowingOptionalProp, () => number>();
+    for (const prop of props) {
+      let calls = 0;
+      delete (ctx as unknown as Record<string, unknown>)[prop];
+      Object.defineProperty(ctx, prop, {
+        get() {
+          calls += 1;
+          throw new Error(`hostile ${prop} getter boom`);
+        },
+        configurable: true,
+      });
+      counts.set(prop, () => calls);
+    }
+    return counts;
+  }
+
+  const throwingGetterCases: ReadonlyArray<{
+    readonly label: string;
+    readonly props: readonly ThrowingOptionalProp[];
+  }> = [
+    { label: 'throwing setLineDash getter', props: ['setLineDash'] },
+    { label: 'throwing createLinearGradient getter', props: ['createLinearGradient'] },
+    { label: 'throwing measureText getter', props: ['measureText'] },
+    {
+      label: 'all 3 throwing getters combined (setLineDash + createLinearGradient + measureText)',
+      props: ['setLineDash', 'createLinearGradient', 'measureText'],
+    },
+  ];
+
+  it.each(throwingGetterCases)(
+    'degrades cleanly with zero throw and saveDepth === 0 across prewarm(), drawExploreAlert(), and drawOverlay() (alert, wipe, arrive): $label',
+    ({ label, props }) => {
+      // 1. prewarm() on a fresh hostile ctx preserves prior director state and leaves saveDepth === 0
+      const prewarmRec = createTestRecorder();
+      const prewarmCounts = defineThrowingGetters(prewarmRec.ctx, props);
+      const prewarmDir = new BattleEntranceDirector();
+      prewarmDir.start(makeStartOptions({ isBoss: true, floor: 4, enemyName: '镇碑兽尊' }));
+      expect(
+        () => prewarmDir.prewarm(prewarmRec.ctx, VIEWPORT.width, VIEWPORT.height),
+        `${label}: prewarm()`,
+      ).not.toThrow();
+      expect(prewarmDir.isActive(), `${label}: prewarm preserves active`).toBe(true);
+      expect(prewarmDir.getFloor(), `${label}: prewarm preserves floor`).toBe(4);
+      expect(prewarmRec.getSaveDepth(), `${label}: prewarm saveDepth`).toBe(0);
+      expect(prewarmRec.getMinSaveDepth(), `${label}: prewarm minSaveDepth`).toBe(0);
+      expect(prewarmRec.ops.length, `${label}: prewarm still paints`).toBeGreaterThan(0);
+      expect(prewarmRec.nonFinite, `${label}: prewarm finite args`).toEqual([]);
+      expect(prewarmRec.domainErrors, `${label}: prewarm domain bounds`).toEqual([]);
+      for (const prop of props) {
+        expect(prewarmCounts.get(prop)!(), `${label}: prewarm exercised ${prop} getter`).toBeGreaterThan(0);
+      }
+
+      // 2. Active boss entrance stepping through alert -> wipe -> arrive on a fresh hostile ctx
+      const rec = createTestRecorder();
+      const counts = defineThrowingGetters(rec.ctx, props);
+      const dir = new BattleEntranceDirector();
+      dir.start(makeStartOptions({ isBoss: true, floor: 5, enemyName: '镇碑兽尊' }));
+
+      // Phase: 'alert' — both drawExploreAlert() and drawOverlay()
+      dir.update(0.14);
+      expect(dir.getSnapshot().phase).toBe('alert');
+      expect(
+        () => dir.drawExploreAlert(rec.ctx, 640, 360, 48, VIEWPORT.width, VIEWPORT.height),
+        `${label}: drawExploreAlert (alert)`,
+      ).not.toThrow();
+      expect(rec.getSaveDepth(), `${label}: alert drawExploreAlert saveDepth`).toBe(0);
+      expect(rec.getMinSaveDepth(), `${label}: alert drawExploreAlert minSaveDepth`).toBe(0);
+      expect(rec.ops.length, `${label}: alert drawExploreAlert painted`).toBeGreaterThan(0);
+
+      const opsBeforeAlertOverlay = rec.ops.length;
+      expect(
+        () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+        `${label}: drawOverlay (alert)`,
+      ).not.toThrow();
+      expect(rec.ops.length, `${label}: alert drawOverlay is a clean no-op`).toBe(opsBeforeAlertOverlay);
+      expect(rec.getSaveDepth(), `${label}: alert drawOverlay saveDepth`).toBe(0);
+      expect(rec.getMinSaveDepth(), `${label}: alert drawOverlay minSaveDepth`).toBe(0);
+
+      // Phase: 'wipe' — ink-wash wipe at peak seam (elapsed = 610ms -> wp = 0.5)
+      dir.update(0.47);
+      expect(dir.getSnapshot().phase).toBe('wipe');
+      expect(dir.getSnapshot().wipeProgress).toBeCloseTo(0.5, 4);
+      const opsBeforeWipe = rec.ops.length;
+      expect(
+        () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+        `${label}: drawOverlay (wipe)`,
+      ).not.toThrow();
+      expect(rec.ops.length, `${label}: wipe drawOverlay painted`).toBeGreaterThan(opsBeforeWipe);
+      expect(rec.getSaveDepth(), `${label}: wipe drawOverlay saveDepth`).toBe(0);
+      expect(rec.getMinSaveDepth(), `${label}: wipe drawOverlay minSaveDepth`).toBe(0);
+
+      // Phase: 'arrive' — subtitled Boss banner (elapsed = 1100ms)
+      dir.update(0.49);
+      expect(dir.getSnapshot().phase).toBe('arrive');
+      expect(dir.getSnapshot().bannerAlpha).toBeGreaterThan(0.5);
+      const opsBeforeArrive = rec.ops.length;
+      expect(
+        () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+        `${label}: drawOverlay (arrive)`,
+      ).not.toThrow();
+      expect(rec.ops.length, `${label}: arrive drawOverlay painted`).toBeGreaterThan(opsBeforeArrive);
+      expect(rec.getSaveDepth(), `${label}: arrive drawOverlay saveDepth`).toBe(0);
+      expect(rec.getMinSaveDepth(), `${label}: arrive drawOverlay minSaveDepth`).toBe(0);
+
+      const arriveOps = rec.ops.slice(opsBeforeArrive);
+      if (props.includes('createLinearGradient')) {
+        expect(
+          arriveOps.some((o) => o.op === 'fill' && o.fillStyle === PALETTE.bgPanel),
+          `${label}: arrive banner falls back to solid PALETTE.bgPanel`,
+        ).toBe(true);
+      }
+      if (props.includes('measureText')) {
+        expect(
+          arriveOps.some((o) => o.op === 'fillText' && o.text === '镇碑兽尊'),
+          `${label}: arrive banner still renders subtitle text via fallback width`,
+        ).toBe(true);
+      }
+      for (const prop of props) {
+        expect(counts.get(prop)!(), `${label}: lifecycle exercised ${prop} getter`).toBeGreaterThan(0);
+      }
+      expect(rec.nonFinite, `${label}: lifecycle finite args`).toEqual([]);
+      expect(rec.domainErrors, `${label}: lifecycle domain bounds`).toEqual([]);
+
+      // 3. Reduced-motion wipe + subtitle-less arrive on a fresh hostile ctx
+      const redRec = createTestRecorder();
+      defineThrowingGetters(redRec.ctx, props);
+      const redDir = new BattleEntranceDirector();
+      redDir.start(makeStartOptions({ isBoss: false, reducedMotion: true, floor: 2, enemyName: '' }));
+      redDir.update(0.23); // reduced wipeMidMs = 230ms
+      expect(redDir.getSnapshot().phase).toBe('wipe');
+      expect(
+        () => redDir.drawOverlay(redRec.ctx, VIEWPORT.width, VIEWPORT.height),
+        `${label}: drawOverlay (reduced wipe)`,
+      ).not.toThrow();
+      redDir.update(0.2); // elapsed = 430ms -> reduced arrive
+      expect(redDir.getSnapshot().phase).toBe('arrive');
+      expect(
+        () => redDir.drawOverlay(redRec.ctx, VIEWPORT.width, VIEWPORT.height),
+        `${label}: drawOverlay (reduced arrive subtitle-less)`,
+      ).not.toThrow();
+      expect(redRec.getSaveDepth(), `${label}: reduced saveDepth`).toBe(0);
+      expect(redRec.getMinSaveDepth(), `${label}: reduced minSaveDepth`).toBe(0);
+      expect(redRec.nonFinite, `${label}: reduced finite args`).toEqual([]);
+      expect(redRec.domainErrors, `${label}: reduced domain bounds`).toEqual([]);
+    },
+  );
+
+  it('latches the banner gradient circuit breaker after 5 throwing createLinearGradient getter invocations without affecting healthy contexts', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: true, floor: 3, enemyName: '镇碑兽尊' }));
+    dir.update(1.1);
+    expect(dir.getSnapshot().phase).toBe('arrive');
+    expect(dir.getSnapshot().bannerAlpha).toBeGreaterThan(0.5);
+
+    const hostileRec = createTestRecorder();
+    const counts = defineThrowingGetters(hostileRec.ctx, ['createLinearGradient']);
+    const getGetterCalls = counts.get('createLinearGradient')!;
+
+    for (let i = 0; i < 5; i += 1) {
+      expect(() => dir.drawOverlay(hostileRec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+    }
+    expect(getGetterCalls()).toBe(5);
+
+    for (let i = 0; i < 10; i += 1) {
+      expect(() => dir.drawOverlay(hostileRec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+    }
+    expect(getGetterCalls()).toBe(5);
+    expect(hostileRec.getSaveDepth()).toBe(0);
+    expect(hostileRec.getMinSaveDepth()).toBe(0);
+    expect(hostileRec.ops.some((o) => o.op === 'fill' && o.fillStyle === PALETTE.bgPanel)).toBe(true);
+
+    const healthyRec = createTestRecorder();
+    dir.drawOverlay(healthyRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(healthyRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(healthyRec.getLinearGradientCalls()).toBe(1);
+    expect(healthyRec.getSaveDepth()).toBe(0);
+  });
+});
