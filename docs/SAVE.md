@@ -151,3 +151,8 @@ browserModes.ts  (仅类型导入 ../sim)
 
 ### 7.3 阶段 5.3B 结算台 & 夜行志 `NCR1` 导出/核验实机验收
 - 1280×720 夜行志卡片 `860×560.5px`，导出按钮 `152.5×32px`（`12px`）、核验按钮 `128.5×32px`（`12px`）；实机一键导出生成合法 `NCR1-...`，合法核验绿标通过（`种子 20260915 · 3 步 · 最高第 1 层 · 哈希一致`），篡改码精准红标拦截，0 控制台报错 / 0 页面异常。
+
+### 7.4 阶段 6.2B 跨 F5 刷新续玩完整 `NCR1` 回放实机验收（端口 `16804`）
+- 1280×720 冷启新局走动自动落盘 `nightcodex.run.v1` + `nightcodex.replay.v1`（`NCR1-...`）→ 执行浏览器 F5 `page.reload()` → O(1) 水合恢复活跃录制器并继续走动 → 打开夜行志一键导出并核验，返回绿标 `.nc-chronicle-backup-status--ok` 展示刷新前后合计步数与 `哈希一致`，服务与浏览器关闭后 `port 16804 free=true`。
+- 1,000 帧实测性能：`codeLen = 26,768 bytes`，`finalize + encode = 1.67ms`，`decode = 1.40ms`，O(1) `resumeReplayRecorderFromLog = 1.29ms`；同帧重复刷盘经 `lastSyncedReplayRef` 去重为 0 次写盘。
+- 阶段 6.3–6.4 玩家体验补强：归灯据点切入或处于 `corrupted` / `version_mismatch` 槽位时自动呈现原地恢复/版本保护提示条；结算台与夜行志按钮透传实时 `replayFrameCount` 与禁用原因 `title` / `aria-label`；夜行志输入框自动识别误将 `NCR1` 粘贴至导入或误将 `NC1` 粘贴至核验并给出精准按钮引导。

@@ -282,12 +282,18 @@ describe('Stage 6.2A — Slot-Scoped Replay Persistence & O(1) Resume Hydration'
       storage.throwOnRemove = false;
       expect(clearRunReplayLog(null)).toBe(false);
 
-      // [Red-Team Bug #1] clearRunReplayLog with preserveFutureVersion: true preserves NCR2+ (0 removeItem calls)
+      // [Red-Team Bug #1] clearRunReplayLog with preserveFutureVersion: true preserves valid-format NCR2+ (0 removeItem calls)
       storage.store.set(REPLAY_STORAGE_KEY, futureCode);
       storage.resetCounters();
       expect(clearRunReplayLog(storage, { preserveFutureVersion: true })).toBe(true);
       expect(storage.removeCalls).toBe(0);
       expect(storage.store.get(REPLAY_STORAGE_KEY)).toBe(futureCode);
+      // Malformed 'NCR2-bad' (missing 3-segment 16-hex checksum) is NOT a valid future version -> cleaned cleanly!
+      storage.store.set(REPLAY_STORAGE_KEY, 'NCR2-bad');
+      storage.resetCounters();
+      expect(clearRunReplayLog(storage, { preserveFutureVersion: true })).toBe(true);
+      expect(storage.removeCalls).toBe(1);
+      expect(storage.store.has(REPLAY_STORAGE_KEY)).toBe(false);
       // But still removes v1 NCR1 or corrupted payloads cleanly under preserveFutureVersion: true
       storage.store.set(REPLAY_STORAGE_KEY, storedValid);
       storage.resetCounters();

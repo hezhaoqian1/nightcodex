@@ -61,6 +61,7 @@ import {
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
+  createDefaultMetaProgress,
   mergeMetaFromRun,
   saveMetaProgress,
   saveRunState,
@@ -1055,6 +1056,57 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     expect(activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))).toBeNull();
 
     ctrl.destroy();
+
+    // 5. [Stage 6.4] Switching in ExploreScene Base Camp to a corrupted slot must NOT mask warn recovery guidance with generic "已切换至档位 2"
+    activeEnv.storage.store.clear();
+    const slot0Meta = createDefaultMetaProgress(CONTENT_PACK);
+    const metaWithSummary = {
+      ...slot0Meta,
+      runsAttempted: 1,
+      runsCompleted: 1,
+      bestFloor: 2,
+      lastRunSummary: {
+        outcome: 'victory' as const,
+        floorReached: 2,
+        maxFloors: 5,
+        battlesWon: 3,
+        newlyPactedSpeciesIds: [],
+        difficultyId: 'standard',
+        deathCause: null,
+      },
+    };
+    expect(saveMetaProgress(metaWithSummary, activeEnv.storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+    activeEnv.storage.store.set(getSlotStorageKeys(1).metaKey, '{corrupted_slot1_meta');
+
+    const scene = makeSceneHarness(activeEnv);
+    try {
+      const priv = scene as unknown as {
+        activeSaveSlotId: SaveSlotId;
+        persistRun: boolean;
+        persistMeta: boolean;
+        isPreview: boolean;
+        isIsolatedBootMode: boolean;
+        baseCampOpen: boolean;
+        baseCampSaveSlotNotice: { readonly tone: 'info' | 'warn'; readonly text: string } | null;
+        reloadActiveSaveSlotFromStorage: (opts?: { stayInBaseCampWhenFresh?: boolean }) => void;
+        handleBaseCampSwitchSaveSlot: (slotId: SaveSlotId) => void;
+      };
+      priv.activeSaveSlotId = 0;
+      priv.persistRun = true;
+      priv.persistMeta = true;
+      priv.isPreview = false;
+      priv.isIsolatedBootMode = false;
+      priv.reloadActiveSaveSlotFromStorage({ stayInBaseCampWhenFresh: true });
+      expect(priv.baseCampOpen).toBe(true);
+      priv.handleBaseCampSwitchSaveSlot(1);
+      expect(scene.getActiveSaveSlotId()).toBe(1);
+      expect(priv.baseCampSaveSlotNotice).toBeNull();
+      const warnNotice = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+      expect(warnNotice).not.toBeNull();
+      expect(warnNotice!.textContent).toContain('档位 2 数据异常');
+    } finally {
+      scene.dispose();
+    }
   });
 
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {

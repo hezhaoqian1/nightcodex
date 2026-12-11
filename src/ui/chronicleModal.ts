@@ -101,7 +101,11 @@ const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
+const BACKUP_PLACEHOLDER_LIVE_WITH_REPLAY = '粘贴 NC1-... 跨设备备份码或 NCR1-... 回放码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
+const BACKUP_IDLE_STATUS = '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。';
+const BACKUP_IDLE_STATUS_WITH_REPLAY =
+  '可生成/导入 NC1 备份码迁移跨设备进度，或导出/核验 NCR1 确定性回放码。';
 
 let nextChronicleTitleId = 1;
 
@@ -516,8 +520,14 @@ export function mountChronicleModal(
   verifyReplayBtn.dataset.action = 'verify-replay';
   verifyReplayBtn.hidden = callbacks.onVerifyReplay === undefined;
 
-  replayActions.hidden =
-    callbacks.onExportReplay === undefined && callbacks.onVerifyReplay === undefined;
+  const hasReplayActions =
+    callbacks.onExportReplay !== undefined || callbacks.onVerifyReplay !== undefined;
+  const livePlaceholder = hasReplayActions
+    ? BACKUP_PLACEHOLDER_LIVE_WITH_REPLAY
+    : BACKUP_PLACEHOLDER_LIVE;
+  const idleBackupStatus = hasReplayActions ? BACKUP_IDLE_STATUS_WITH_REPLAY : BACKUP_IDLE_STATUS;
+
+  replayActions.hidden = !hasReplayActions;
   replayActions.appendChild(exportReplayBtn);
   replayActions.appendChild(verifyReplayBtn);
   backupSection.appendChild(replayActions);
@@ -525,7 +535,7 @@ export function mountChronicleModal(
   const backupStatusEl = createEl(
     'div',
     'nc-chronicle-backup-status nc-chronicle-backup-status--idle',
-    '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+    idleBackupStatus,
   );
   backupStatusEl.setAttribute('role', 'status');
   backupStatusEl.setAttribute('aria-live', 'polite');
@@ -580,7 +590,7 @@ export function mountChronicleModal(
     } else {
       backupInput.setAttribute('aria-disabled', 'false');
     }
-    backupInput.placeholder = isPreview ? BACKUP_PLACEHOLDER_PREVIEW : BACKUP_PLACEHOLDER_LIVE;
+    backupInput.placeholder = isPreview ? BACKUP_PLACEHOLDER_PREVIEW : livePlaceholder;
     exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
     importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
     importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
@@ -665,6 +675,13 @@ export function mountChronicleModal(
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
       setBackupStatus(formatBackupImportError('empty'), 'error');
+      return;
+    }
+    if (callbacks.onVerifyReplay !== undefined && /^NCR\d+-/i.test(rawCode)) {
+      setBackupStatus(
+        '检测到这是 NCR1 回放码而非 NC1 备份码，请点击下方「核验回放码 (NCR1)」。',
+        'error',
+      );
       return;
     }
     const res = callbacks.onImportBackup(rawCode, mode);
@@ -799,6 +816,13 @@ export function mountChronicleModal(
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
       setBackupStatus('请先在上方输入框粘贴 NCR1-... 回放码。', 'error');
+      return;
+    }
+    if (callbacks.onImportBackup !== undefined && /^NC\d+-/i.test(rawCode)) {
+      setBackupStatus(
+        '检测到这是 NC1 跨设备备份码而非 NCR1 回放码，请点击上方「合并导入」或「覆盖导入」。',
+        'error',
+      );
       return;
     }
     const res = callbacks.onVerifyReplay(rawCode);
@@ -1174,10 +1198,7 @@ export function mountChronicleModal(
       }
       backupAsyncSeq += 1;
       backupInput.value = '';
-      setBackupStatus(
-        '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-        'idle',
-      );
+      setBackupStatus(idleBackupStatus, 'idle');
       openState = true;
       backdrop.hidden = false;
     } else if (!prevIsPreview && currentIsPreview) {
@@ -1209,12 +1230,15 @@ export function mountChronicleModal(
     }
     if (options?.canExportReplay !== undefined) {
       currentCanExportReplay = Boolean(options.canExportReplay);
-    }
-    if (options?.replayFrameCount !== undefined) {
       currentReplayFrameCount = options.replayFrameCount;
-    }
-    if (options?.replayUnavailableReason !== undefined) {
       currentReplayUnavailableReason = options.replayUnavailableReason;
+    } else {
+      if (options?.replayFrameCount !== undefined) {
+        currentReplayFrameCount = options.replayFrameCount;
+      }
+      if (options?.replayUnavailableReason !== undefined) {
+        currentReplayUnavailableReason = options.replayUnavailableReason;
+      }
     }
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
@@ -1225,10 +1249,7 @@ export function mountChronicleModal(
         backupInput.value = '';
       }
       if (currentBackupStatusTone === 'idle') {
-        setBackupStatus(
-          '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-          'idle',
-        );
+        setBackupStatus(idleBackupStatus, 'idle');
       }
     }
     if (!openState) {

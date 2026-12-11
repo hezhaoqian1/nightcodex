@@ -802,10 +802,17 @@ describe('Stage 5.3A — Deterministic Replay Recorder & NCR1 Wiring in ExploreS
         expect(typeof savedReplayBeforeClone).toBe('string');
 
         // Bug #3: structurally identical deep clone (different object identity, same stateHash)
-        // MUST NOT wipe valid REPLAY_STORAGE_KEY on flushSaveManually!
+        // MUST NOT wipe valid REPLAY_STORAGE_KEY on flushSaveManually AND MUST NOT kill recorder on next dispatch!
         priv.runState = JSON.parse(JSON.stringify(priv.runState!)) as RunState;
         priv.flushSaveManually();
         expect(env.storage.store.get(REPLAY_STORAGE_KEY)).toBe(savedReplayBeforeClone);
+        priv.dispatch({ type: 'wait' });
+        expect(scene.canExportCurrentRunReplay()).toBe(true);
+        const afterCloneStepExport = scene.exportCurrentRunReplayCode();
+        expect(afterCloneStepExport.ok).toBe(true);
+        if (afterCloneStepExport.ok) {
+          expect(scene.verifyRunReplayCode(afterCloneStepExport.code).ok).toBe(true);
+        }
 
         // Truly diverged state (different stateHash) DOES clear stale NCR1 replay on flush!
         priv.runState = { ...priv.runState!, tick: priv.runState!.tick + 5 };

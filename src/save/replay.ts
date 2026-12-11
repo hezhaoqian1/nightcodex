@@ -3458,12 +3458,24 @@ function isFutureVersionReplayRaw(raw: unknown): boolean {
   if (firstDash <= 0) {
     return false;
   }
+  const secondDash = trimmed.indexOf('-', firstDash + 1);
+  if (secondDash <= firstDash + 1 || secondDash >= trimmed.length - 1) {
+    return false;
+  }
   const prefix = trimmed.slice(0, firstDash);
+  const checksumHex = trimmed.slice(firstDash + 1, secondDash);
+  if (!META_HASH_HEX_REGEX.test(checksumHex)) {
+    return false;
+  }
   const match = REPLAY_VERSIONED_PREFIX_REGEX.exec(prefix);
   if (match === null || match[1] === undefined) {
     return false;
   }
-  const version = Number(match[1]);
+  const digits = match[1];
+  if (digits.length > 15) {
+    return true;
+  }
+  const version = Number(digits);
   return Number.isSafeInteger(version) && version > REPLAY_SCHEMA_VERSION;
 }
 

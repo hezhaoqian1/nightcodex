@@ -9162,10 +9162,19 @@ export class ExploreScene extends Phaser.Scene {
     if (this.replayRecorder === null) {
       return;
     }
-    if (this.replayRecorder.getCurrentState() !== prevState) {
-      this.replayRecorder = null;
-      this.replayUnavailableReason = 'state_replaced';
-      return;
+    const recorderState = this.replayRecorder.getCurrentState();
+    if (recorderState !== prevState) {
+      let statesEquivalent = false;
+      try {
+        statesEquivalent = stateHash(recorderState) === stateHash(prevState);
+      } catch {
+        statesEquivalent = false;
+      }
+      if (!statesEquivalent) {
+        this.replayRecorder = null;
+        this.replayUnavailableReason = 'state_replaced';
+        return;
+      }
     }
     if (nextState === prevState) {
       return;
@@ -10774,10 +10783,19 @@ export class ExploreScene extends Phaser.Scene {
     if (res.ok) {
       this.audio.playCue('ui-click', { variant: 'confirm' });
       if (this.baseCampOpen) {
-        this.baseCampSaveSlotNotice = {
-          tone: 'info',
-          text: `已切换至档位 ${slotId + 1}`,
-        };
+        if (this.settlementCleanupBlocked) {
+          this.baseCampSaveSlotNotice = {
+            tone: 'warn',
+            text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+          };
+        } else if (this.metaProtected || this.runProtected) {
+          this.baseCampSaveSlotNotice = null;
+        } else {
+          this.baseCampSaveSlotNotice = {
+            tone: 'info',
+            text: `已切换至档位 ${slotId + 1}`,
+          };
+        }
         this.refreshViewModel();
       }
     } else {

@@ -707,7 +707,65 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(onVerifyReplay).toHaveBeenCalledTimes(prevCalls);
     expect(statusEl.hasClass('nc-chronicle-backup-status--error')).toBe(true);
 
+    // [Stage 6.4] Cross-code guidance: pasting NC1 into Verify Replay or NCR1 into Import Backup guides player directly
+    expect(inputEl.placeholder).toContain('NCR1');
+    const importMergeBtn = env.root.findOne((el) => el.dataset.action === 'import-merge')!;
+    const onImportSpy = vi.fn(() => ({ ok: false as const, reason: 'invalid_format' as const }));
     modal.destroy();
+
+    const crossModal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onImportBackup: onImportSpy,
+      onExportReplay,
+      onVerifyReplay,
+    });
+    crossModal.open(summary, { isPreview: false, canExportReplay: true });
+    const crossInput = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const crossStatus = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+    const crossImportBtn = env.root.findOne((el) => el.dataset.action === 'import-merge')!;
+    const crossVerifyBtn = env.root.findOne((el) => el.dataset.action === 'verify-replay')!;
+
+    crossInput.value = 'NCR1-0123456789abcdef-payload';
+    crossImportBtn.click();
+    expect(onImportSpy).not.toHaveBeenCalled();
+    expect(crossStatus.textContent).toContain('NCR1 回放码');
+    expect(crossStatus.textContent).toContain('核验回放码');
+    expect(crossStatus.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+
+    // Malformed 'NCR-no-digit' does NOT trigger false NCR1 cross-code hint; falls through to import callback
+    crossInput.value = 'NCR-no-digit';
+    crossImportBtn.click();
+    expect(onImportSpy).toHaveBeenCalledTimes(1);
+
+    const verifyCallsBeforeCross = onVerifyReplay.mock.calls.length;
+    crossInput.value = 'NC1-0123456789abcdef-payload';
+    crossVerifyBtn.click();
+    expect(onVerifyReplay).toHaveBeenCalledTimes(verifyCallsBeforeCross);
+    expect(crossStatus.textContent).toContain('NC1 跨设备备份码');
+    expect(crossStatus.textContent).toContain('合并导入');
+    expect(crossStatus.hasClass('nc-chronicle-backup-status--error')).toBe(true);
+
+    // Updating canExportReplay without replayFrameCount/reason MUST NOT leak stale tooltip values
+    crossModal.update(summary, {
+      isPreview: false,
+      canExportReplay: true,
+      replayFrameCount: 9,
+      replayUnavailableReason: null,
+    });
+    const crossExportBtn = env.root.findOne((el) => el.dataset.action === 'export-replay')!;
+    expect(crossExportBtn.title).toContain('9 步');
+    crossModal.update(summary, { isPreview: false, canExportReplay: true });
+    expect(crossExportBtn.title).not.toContain('9 步');
+    crossModal.update(summary, {
+      isPreview: false,
+      canExportReplay: false,
+      replayUnavailableReason: 'awaiting_embark',
+    });
+    expect(crossExportBtn.title).toContain('尚未提灯出征');
+    crossModal.update(summary, { isPreview: false, canExportReplay: false });
+    expect(crossExportBtn.title).not.toContain('尚未提灯出征');
+
+    crossModal.destroy();
+    expect(importMergeBtn).toBeDefined();
     expect(exportReplayBtn.listenerCount()).toBe(0);
     expect(verifyReplayBtn.listenerCount()).toBe(0);
   });
