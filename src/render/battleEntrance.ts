@@ -362,6 +362,16 @@ let bannerGradientCacheByCtx = new WeakMap<
 >();
 let bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
 let battleEntranceCacheEpoch = 0;
+let battleEntranceGlobalDisposeEpoch = 0;
+let battleEntranceCtxDisposeEpoch = new WeakMap<CanvasRenderingContext2D, number>();
+
+function readCtxDisposeEpochSafe(ctx: CanvasRenderingContext2D): number {
+  try {
+    return battleEntranceCtxDisposeEpoch.get(ctx) ?? 0;
+  } catch {
+    return 0;
+  }
+}
 
 function recordBannerGradientFailure(ctx: CanvasRenderingContext2D): void {
   const next = (bannerGradientFailuresByCtx.get(ctx) ?? 0) + 1;
@@ -441,24 +451,28 @@ function getCachedBannerBgGradient(
 }
 
 /**
- * Releases cached Canvas2D banner gradients and circuit-breaker failure latches.
+ * Releases cached Canvas2D banner gradients, circuit-breaker failure latches, and active
+ * `BattleEntranceDirector` banner text measurement caches.
  *
- * - When `ctx` is provided (non-null object), clears only that context's inner gradient map
- *   and removes `ctx` from both WeakMaps without affecting other live contexts (e.g., on
+ * - When `ctx` is provided (non-null object), clears only that context's inner gradient map,
+ *   removes `ctx` from gradient/failure WeakMaps, and advances `ctx`'s disposal epoch so active
+ *   directors bound to `ctx` re-measure text without affecting other live contexts (e.g., on
  *   direct-canvas `contextrestored`).
- * - When `ctx` is omitted (`undefined` or `null`), replaces both WeakMaps with fresh instances
- *   so all cached gradients and failure latches across all contexts are released (e.g., on
- *   scene teardown).
+ * - When `ctx` is omitted (`undefined` or `null`), replaces all WeakMaps with fresh instances
+ *   and advances the global disposal epoch so all cached gradients, failure latches, and active
+ *   director text measurement caches across all contexts are released (e.g., on scene teardown).
  * - Never throws on `null`, `undefined`, primitives, or hostile/revoked proxies.
  */
 export function disposeBattleEntranceCaches(ctx?: CanvasRenderingContext2D | null): void {
   if (ctx === undefined || ctx === null) {
     battleEntranceCacheEpoch += 1;
+    battleEntranceGlobalDisposeEpoch += 1;
     bannerGradientCacheByCtx = new WeakMap<
       CanvasRenderingContext2D,
       Map<string, CanvasGradient>
     >();
     bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+    battleEntranceCtxDisposeEpoch = new WeakMap<CanvasRenderingContext2D, number>();
     return;
   }
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
@@ -472,6 +486,7 @@ export function disposeBattleEntranceCaches(ctx?: CanvasRenderingContext2D | nul
     }
     bannerGradientCacheByCtx.delete(ctx);
     bannerGradientFailuresByCtx.delete(ctx);
+    battleEntranceCtxDisposeEpoch.set(ctx, battleEntranceCacheEpoch);
   } catch {
     // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
   }
@@ -696,6 +711,7 @@ function createEmptyAshMote(): AshMote {
 
 function resolveSeed(
   options: BattleEntranceStartOptions,
+  enemyName: string,
   floor: BattleEntranceFloor | null,
   px: number,
   py: number,
@@ -706,7 +722,7 @@ function resolveSeed(
     return options.seed >>> 0;
   }
   const floorSuffix = floor !== null ? `:F${floor}` : '';
-  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${options.enemyName ?? ''}${floorSuffix}`;
+  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${enemyName}${floorSuffix}`;
   return hashVisualSeed(tag);
 }
 
@@ -730,6 +746,9 @@ export class BattleEntranceDirector {
   private activeMoteCount = 0;
 
   private bannerMeasureCtx: CanvasRenderingContext2D | null = null;
+  private bannerMeasureGlobalEpoch = -1;
+  private bannerMeasureCtxEpoch = -1;
+  private bannerMeasureResetToken = 0;
   private bannerMainText = '';
   private bannerMainFont = '';
   private bannerMainWidth = -1;
@@ -814,7 +833,7 @@ export class BattleEntranceDirector {
           ? DEFAULT_BOSS_ROUND_LABEL
           : DEFAULT_ROUND_LABEL;
 
-    this.seed = resolveSeed(options, this.floor, px, py, ex, ey);
+    this.seed = resolveSeed(options, rawName, this.floor, px, py, ex, ey);
     this.activeMoteCount =
       this.mode === 'reduced' ? 0 : this.mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
 
@@ -898,7 +917,10 @@ export class BattleEntranceDirector {
   }
 
   private resetBannerMeasureCache(): void {
+    this.bannerMeasureResetToken += 1;
     this.bannerMeasureCtx = null;
+    this.bannerMeasureGlobalEpoch = -1;
+    this.bannerMeasureCtxEpoch = -1;
     this.bannerMainText = '';
     this.bannerMainFont = '';
     this.bannerMainWidth = -1;
@@ -1733,45 +1755,82 @@ export class BattleEntranceDirector {
     const titleFontPx = safeFontSize(isBoss ? 26 : 24);
     const subtitleFontPx = safeFontSize(14);
     const baseAlpha = readBaseAlphaSafe(ctx);
+    const currentGlobalEpoch = battleEntranceGlobalDisposeEpoch;
+    const currentCtxEpoch = readCtxDisposeEpochSafe(ctx);
 
     ctx.save();
     try {
       writeGlobalAlphaSafe(ctx, baseAlpha * alpha);
       setLineDashSafe(ctx, EMPTY_DASH);
 
-      if (this.bannerMeasureCtx !== ctx) {
-        this.bannerMeasureCtx = ctx;
-        this.bannerMainWidth = -1;
-        this.bannerSubWidth = -1;
+      if (
+        this.bannerMeasureCtx !== ctx ||
+        this.bannerMeasureGlobalEpoch !== currentGlobalEpoch ||
+        this.bannerMeasureCtxEpoch !== currentCtxEpoch
+      ) {
+        this.resetBannerMeasureCache();
       }
+
+      const measureResetToken = this.bannerMeasureResetToken;
+      let measureInvalidated = false;
 
       const titleFont = `700 ${titleFontPx}px ${FONT_SERIF}`;
       ctx.font = titleFont;
+      let titleW: number;
       if (
-        this.bannerMainWidth < 0 ||
-        this.bannerMainText !== title ||
-        this.bannerMainFont !== titleFont
+        this.bannerMainWidth >= 0 &&
+        this.bannerMainText === title &&
+        this.bannerMainFont === titleFont
       ) {
-        this.bannerMainWidth = measureTextWidthSafe(ctx, title, titleFontPx);
-        this.bannerMainText = title;
-        this.bannerMainFont = titleFont;
+        titleW = this.bannerMainWidth;
+      } else {
+        titleW = measureTextWidthSafe(ctx, title, titleFontPx);
+        if (
+          this.bannerMeasureResetToken !== measureResetToken ||
+          battleEntranceGlobalDisposeEpoch !== currentGlobalEpoch ||
+          readCtxDisposeEpochSafe(ctx) !== currentCtxEpoch
+        ) {
+          measureInvalidated = true;
+          this.resetBannerMeasureCache();
+        } else {
+          this.bannerMeasureCtx = ctx;
+          this.bannerMeasureGlobalEpoch = currentGlobalEpoch;
+          this.bannerMeasureCtxEpoch = currentCtxEpoch;
+          this.bannerMainWidth = titleW;
+          this.bannerMainText = title;
+          this.bannerMainFont = titleFont;
+        }
       }
-      const titleW = this.bannerMainWidth;
 
       let subW = 0;
       if (hasSubtitle) {
         const subtitleFont = `600 ${subtitleFontPx}px ${FONT_SANS}`;
         ctx.font = subtitleFont;
         if (
-          this.bannerSubWidth < 0 ||
-          this.bannerSubText !== subtitle ||
-          this.bannerSubFont !== subtitleFont
+          !measureInvalidated &&
+          this.bannerSubWidth >= 0 &&
+          this.bannerSubText === subtitle &&
+          this.bannerSubFont === subtitleFont
         ) {
-          this.bannerSubWidth = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
-          this.bannerSubText = subtitle;
-          this.bannerSubFont = subtitleFont;
+          subW = this.bannerSubWidth;
+        } else {
+          subW = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
+          if (
+            measureInvalidated ||
+            this.bannerMeasureResetToken !== measureResetToken ||
+            battleEntranceGlobalDisposeEpoch !== currentGlobalEpoch ||
+            readCtxDisposeEpochSafe(ctx) !== currentCtxEpoch
+          ) {
+            this.resetBannerMeasureCache();
+          } else {
+            this.bannerMeasureCtx = ctx;
+            this.bannerMeasureGlobalEpoch = currentGlobalEpoch;
+            this.bannerMeasureCtxEpoch = currentCtxEpoch;
+            this.bannerSubWidth = subW;
+            this.bannerSubText = subtitle;
+            this.bannerSubFont = subtitleFont;
+          }
         }
-        subW = this.bannerSubWidth;
       }
 
       const safePad = VIEWPORT.safePadding;
@@ -2014,6 +2073,13 @@ export class BattleEntranceDirector {
         ctx.fill();
       }
     } finally {
+      if (
+        this.bannerMeasureCtx === ctx &&
+        (battleEntranceGlobalDisposeEpoch !== currentGlobalEpoch ||
+          readCtxDisposeEpochSafe(ctx) !== currentCtxEpoch)
+      ) {
+        this.resetBannerMeasureCache();
+      }
       writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
