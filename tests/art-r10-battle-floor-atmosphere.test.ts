@@ -71,6 +71,27 @@ function srgbToLinear(channel255: number): number {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
+const SRGB_LUT_STEPS = 1024;
+const SRGB_LUT_SCALE = SRGB_LUT_STEPS / 255;
+const SRGB_TO_LINEAR_LUT: Float64Array = (() => {
+  const lut = new Float64Array(SRGB_LUT_STEPS + 1);
+  for (let i = 0; i <= SRGB_LUT_STEPS; i += 1) {
+    lut[i] = srgbToLinear((i * 255) / SRGB_LUT_STEPS);
+  }
+  return lut;
+})();
+
+function srgbToLinearFast(channel255: number): number {
+  if (channel255 <= 0) return 0;
+  if (channel255 >= 255) return 1;
+  const pos = channel255 * SRGB_LUT_SCALE;
+  const idx = pos | 0;
+  const base = SRGB_TO_LINEAR_LUT[idx]!;
+  return base + (SRGB_TO_LINEAR_LUT[idx + 1]! - base) * (pos - idx);
+}
+
+const VISION_MATRIX_LIST: readonly Matrix3x3[] = ALL_VISION_MODES.map((m) => VISION_MATRICES[m]);
+
 function parseCanvasColor(style: string): RgbaColor {
   const s = style.trim();
   if (/^#[0-9a-fA-F]{6}$/.test(s)) {
@@ -710,16 +731,26 @@ function distanceToSegment(
   return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
 }
 
-function normAngleTwoPi(a: number): number {
-  const m = a % (Math.PI * 2);
-  return m < 0 ? m + Math.PI * 2 : m;
-}
-
-function isAngleInArc(ang: number, start: number, end: number): boolean {
-  const span = end - start;
-  if (span >= Math.PI * 2 - 1e-6) return true;
-  const diff = normAngleTwoPi(normAngleTwoPi(ang) - normAngleTwoPi(start));
-  return diff <= span + 1e-6;
+function distanceToSegmentSq(
+  px: number,
+  py: number,
+  a: { readonly x: number; readonly y: number },
+  b: { readonly x: number; readonly y: number },
+): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  if (l2 === 0) {
+    const ox = px - a.x;
+    const oy = py - a.y;
+    return ox * ox + oy * oy;
+  }
+  let t = ((px - a.x) * dx + (py - a.y) * dy) / l2;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const ox = px - (a.x + t * dx);
+  const oy = py - (a.y + t * dy);
+  return ox * ox + oy * oy;
 }
 
 function distanceToEllipticalArc(
@@ -733,9 +764,23 @@ function distanceToEllipticalArc(
     readonly start: number;
     readonly end: number;
   },
+  maxDist?: number,
 ): number {
+  const ux = (px - e.cx) / e.rx;
+  const uy = (py - e.cy) / e.ry;
+  if (maxDist !== undefined) {
+    // Exact lower bound: Euclidean dist(p, ellipse) >= min(rx, ry) * |hypot(ux, uy) - 1|.
+    const rMin = e.rx < e.ry ? e.rx : e.ry;
+    const margin = maxDist / rMin;
+    const minQ = margin < 1 ? 1 - margin : 0;
+    const maxQ = 1 + margin;
+    const q2 = ux * ux + uy * uy;
+    if (q2 < minQ * minQ || q2 > maxQ * maxQ) {
+      return Number.POSITIVE_INFINITY;
+    }
+  }
   const full = e.end - e.start >= Math.PI * 2 - 1e-6;
-  let t = Math.atan2((py - e.cy) / e.ry, (px - e.cx) / e.rx);
+  let t = Math.atan2(uy, ux);
   if (!full) {
     const mid = 0.5 * (e.start + e.end);
     t = mid + Math.atan2(Math.sin(t - mid), Math.cos(t - mid));
@@ -780,9 +825,12 @@ function distanceToEllipticalArc(
 
 interface RasterLayerCompiled {
   readonly idx: number;
+  readonly keyNoWash: string;
+  readonly keyWithWash: string;
   readonly paint: RecordedPaintOp;
   readonly isRadialWash: boolean;
   readonly solidRgba: RgbaColor | null;
+  readonly effAlpha: number;
   readonly washStops: ReadonlyArray<{ readonly offset: number; readonly rgba: RgbaColor }> | null;
   readonly washR0: number;
   readonly washR1: number;
@@ -791,6 +839,7 @@ interface RasterLayerCompiled {
   readonly minY: number;
   readonly maxY: number;
   readonly strokeHalf: number;
+  readonly strokeHalfSq: number;
 }
 
 function compileRasterLayers(paints: readonly RecordedPaintOp[]): RasterLayerCompiled[] {
@@ -799,6 +848,7 @@ function compileRasterLayers(paints: readonly RecordedPaintOp[]): RasterLayerCom
     const paint = paints[idx]!;
     const isRadialWash = isRecordedGradient(paint.style);
     const solidRgba = isRadialWash ? null : parseCanvasColor(paint.style as string);
+    const effAlpha = solidRgba !== null ? solidRgba.a * paint.globalAlpha : 0;
     const washGrad = isRadialWash ? (paint.style as RecordedGradient) : null;
     const washStops = washGrad
       ? washGrad.stops.map((st) => ({
@@ -828,11 +878,15 @@ function compileRasterLayers(paints: readonly RecordedPaintOp[]): RasterLayerCom
         if (sp.cy + sp.ry + strokeHalf > maxY) maxY = sp.cy + sp.ry + strokeHalf;
       }
     }
+    const keyNoWash = String(idx);
     out.push({
       idx,
+      keyNoWash,
+      keyWithWash: `W+${keyNoWash}`,
       paint,
       isRadialWash,
       solidRgba,
+      effAlpha,
       washStops,
       washR0,
       washR1,
@@ -841,9 +895,60 @@ function compileRasterLayers(paints: readonly RecordedPaintOp[]): RasterLayerCom
       minY,
       maxY,
       strokeHalf,
+      strokeHalfSq: strokeHalf * strokeHalf,
     });
   }
   return out;
+}
+
+function hitNonWashLayerAtPixel(layer: RasterLayerCompiled, px: number, py: number): boolean {
+  if (px < layer.minX || px > layer.maxX || py < layer.minY || py > layer.maxY) {
+    return false;
+  }
+  if (layer.solidRgba === null || layer.effAlpha <= 1e-5) {
+    return false;
+  }
+  const subpaths = layer.paint.subpaths;
+  if (layer.paint.kind === 'fill') {
+    for (let s = 0; s < subpaths.length; s += 1) {
+      const sp = subpaths[s]!;
+      if (sp.kind === 'poly') {
+        if (pointInPolygon(px, py, sp.pts)) return true;
+      } else {
+        const dx = (px - sp.cx) / sp.rx;
+        const dy = (py - sp.cy) / sp.ry;
+        if (dx * dx + dy * dy <= 1) return true;
+      }
+    }
+    return false;
+  }
+
+  const sh = layer.strokeHalf;
+  const shSq = layer.strokeHalfSq;
+  for (let s = 0; s < subpaths.length; s += 1) {
+    const sp = subpaths[s]!;
+    if (sp.kind === 'poly') {
+      const pts = sp.pts;
+      const n = pts.length;
+      const limit = sp.closed ? n : n - 1;
+      for (let i = 0; i < limit; i += 1) {
+        const a = pts[i]!;
+        const b = pts[(i + 1) % n]!;
+        const segMinX = (a.x < b.x ? a.x : b.x) - sh;
+        const segMaxX = (a.x > b.x ? a.x : b.x) + sh;
+        if (px < segMinX || px > segMaxX) continue;
+        const segMinY = (a.y < b.y ? a.y : b.y) - sh;
+        const segMaxY = (a.y > b.y ? a.y : b.y) + sh;
+        if (py < segMinY || py > segMaxY) continue;
+        if (distanceToSegmentSq(px, py, a, b) <= shSq) {
+          return true;
+        }
+      }
+    } else if (distanceToEllipticalArc(px, py, sp, sh) <= sh) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function evaluateLayerAtPixel(layer: RasterLayerCompiled, px: number, py: number): RgbaColor | null {
@@ -883,41 +988,11 @@ function evaluateLayerAtPixel(layer: RasterLayerCompiled, px: number, py: number
     }
     return { r: base.r, g: base.g, b: base.b, a: base.a * layer.paint.globalAlpha };
   }
-  const solid = layer.solidRgba;
-  if (solid === null) return null;
-  const effAlpha = solid.a * layer.paint.globalAlpha;
-  if (effAlpha <= 1e-5) return null;
-
-  if (layer.paint.kind === 'fill') {
-    for (const sp of layer.paint.subpaths) {
-      if (sp.kind === 'poly' && pointInPolygon(px, py, sp.pts)) {
-        return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
-      }
-      if (sp.kind === 'ellipse') {
-        const dx = (px - sp.cx) / sp.rx;
-        const dy = (py - sp.cy) / sp.ry;
-        if (dx * dx + dy * dy <= 1) {
-          return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
-        }
-      }
-    }
+  if (!hitNonWashLayerAtPixel(layer, px, py)) {
     return null;
   }
-
-  for (const sp of layer.paint.subpaths) {
-    if (sp.kind === 'poly') {
-      const n = sp.pts.length;
-      const limit = sp.closed ? n : n - 1;
-      for (let i = 0; i < limit; i += 1) {
-        if (distanceToSegment(px, py, sp.pts[i]!, sp.pts[(i + 1) % n]!) <= layer.strokeHalf) {
-          return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
-        }
-      }
-    } else if (distanceToEllipticalArc(px, py, sp) <= layer.strokeHalf) {
-      return { r: solid.r, g: solid.g, b: solid.b, a: effAlpha };
-    }
-  }
-  return null;
+  const solid = layer.solidRgba!;
+  return { r: solid.r, g: solid.g, b: solid.b, a: layer.effAlpha };
 }
 
 function findMultiLayerLuminanceViolations(
@@ -959,37 +1034,65 @@ function findMultiLayerLuminanceViolations(
     readonly y: number;
     readonly bestPerSubMode: Array<BestWashSlot | null> | null;
   }
-  const slotCount = substrates.length * ALL_VISION_MODES.length;
+  const modeCount = VISION_MATRIX_LIST.length;
+  const slotCount = substrates.length * modeCount;
   const comboBestWash = new Map<string, ComboEntry>();
+  const rowLayers: RasterLayerCompiled[] = [];
+  const multiHitsScratch: RasterLayerCompiled[] = [];
 
   for (let y = yStart; y <= yEnd; y += 1) {
-    for (let x = xStart; x <= xEnd; x += 1) {
+    rowLayers.length = 0;
+    let rowMinX = xEnd + 1;
+    let rowMaxX = xStart - 1;
+    for (let i = 0; i < nonWash.length; i += 1) {
+      const l = nonWash[i]!;
+      if (y >= l.minY && y <= l.maxY) {
+        rowLayers.push(l);
+        if (l.minX < rowMinX) rowMinX = l.minX;
+        if (l.maxX > rowMaxX) rowMaxX = l.maxX;
+      }
+    }
+    const rowLen = rowLayers.length;
+    if (rowLen === 0) continue;
+    const rxStart = Math.max(xStart, Math.floor(rowMinX));
+    const rxEnd = Math.min(xEnd, Math.ceil(rowMaxX));
+
+    for (let x = rxStart; x <= rxEnd; x += 1) {
       let hitCount = 0;
       let firstHit: RasterLayerCompiled | null = null;
-      let multiHits: RasterLayerCompiled[] | null = null;
-      for (let i = 0; i < nonWash.length; i += 1) {
-        const l = nonWash[i]!;
-        if (evaluateLayerAtPixel(l, x, y) !== null) {
+      for (let i = 0; i < rowLen; i += 1) {
+        const l = rowLayers[i]!;
+        if (hitNonWashLayerAtPixel(l, x, y)) {
           hitCount += 1;
           if (hitCount === 1) {
             firstHit = l;
-          } else if (hitCount === 2) {
-            multiHits = [firstHit!, l];
           } else {
-            multiHits!.push(l);
+            if (hitCount === 2) {
+              multiHitsScratch.length = 0;
+              multiHitsScratch.push(firstHit!, l);
+            } else {
+              multiHitsScratch.push(l);
+            }
           }
         }
       }
       if (hitCount === 0) continue;
-      const activeNonWash = multiHits ?? [firstHit!];
       const washColor = washLayer !== null ? evaluateLayerAtPixel(washLayer, x, y) : null;
-      const key =
-        (washColor !== null ? 'W+' : '') + activeNonWash.map((l) => l.idx).join('+');
+      let key: string;
+      if (hitCount === 1) {
+        key = washColor !== null ? firstHit!.keyWithWash : firstHit!.keyNoWash;
+      } else {
+        key = washColor !== null ? 'W+' : '';
+        for (let k = 0; k < multiHitsScratch.length; k += 1) {
+          if (k > 0) key += '+';
+          key += multiHitsScratch[k]!.keyNoWash;
+        }
+      }
       let entry = comboBestWash.get(key);
       if (washColor === null) {
         if (entry === undefined) {
           comboBestWash.set(key, {
-            layers: activeNonWash,
+            layers: hitCount === 1 ? [firstHit!] : multiHitsScratch.slice(),
             hasWash: false,
             x,
             y,
@@ -1000,7 +1103,7 @@ function findMultiLayerLuminanceViolations(
       }
       if (entry === undefined) {
         entry = {
-          layers: activeNonWash,
+          layers: hitCount === 1 ? [firstHit!] : multiHitsScratch.slice(),
           hasWash: true,
           x,
           y,
@@ -1011,17 +1114,26 @@ function findMultiLayerLuminanceViolations(
       const slots = entry.bestPerSubMode!;
       const wa = washColor.a;
       const invWa = 1 - wa;
+      const wr = washColor.r * wa;
+      const wg = washColor.g * wa;
+      const wb = washColor.b * wa;
       for (let si = 0; si < substrates.length; si += 1) {
         const subRgb = substrates[si]!.rgb;
-        const lr = srgbToLinear(washColor.r * wa + subRgb.r * invWa);
-        const lg = srgbToLinear(washColor.g * wa + subRgb.g * invWa);
-        const lb = srgbToLinear(washColor.b * wa + subRgb.b * invWa);
-        const baseIdx = si * ALL_VISION_MODES.length;
-        for (let mi = 0; mi < ALL_VISION_MODES.length; mi += 1) {
-          const m = VISION_MATRICES[ALL_VISION_MODES[mi]!];
-          const nr = Math.max(0, Math.min(1, m[0][0] * lr + m[0][1] * lg + m[0][2] * lb));
-          const ng = Math.max(0, Math.min(1, m[1][0] * lr + m[1][1] * lg + m[1][2] * lb));
-          const nb = Math.max(0, Math.min(1, m[2][0] * lr + m[2][1] * lg + m[2][2] * lb));
+        const lr = srgbToLinearFast(wr + subRgb.r * invWa);
+        const lg = srgbToLinearFast(wg + subRgb.g * invWa);
+        const lb = srgbToLinearFast(wb + subRgb.b * invWa);
+        const baseIdx = si * modeCount;
+        for (let mi = 0; mi < modeCount; mi += 1) {
+          const m = VISION_MATRIX_LIST[mi]!;
+          let nr = m[0][0] * lr + m[0][1] * lg + m[0][2] * lb;
+          let ng = m[1][0] * lr + m[1][1] * lg + m[1][2] * lb;
+          let nb = m[2][0] * lr + m[2][1] * lg + m[2][2] * lb;
+          if (nr < 0) nr = 0;
+          else if (nr > 1) nr = 1;
+          if (ng < 0) ng = 0;
+          else if (ng > 1) ng = 1;
+          if (nb < 0) nb = 0;
+          else if (nb > 1) nb = 1;
           const lum = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
           const slotIdx = baseIdx + mi;
           const prevSlot = slots[slotIdx];
@@ -3097,6 +3209,15 @@ describe('Art R10 #10: [Audit-d1c1deba] P1-1 Boss dais bounds, P2-1 rasterizer e
       0.045,
     );
     expect(syntheticViolations.length).toBeGreaterThan(0);
+
+    // 4. [Audit-f8541d75][P2-3] srgbToLinearFast interpolated LUT matches exact srgbToLinear within < 1e-6
+    for (let i = 0; i <= 2550; i += 1) {
+      const c = i * 0.1;
+      expect(Math.abs(srgbToLinearFast(c) - srgbToLinear(c))).toBeLessThan(1e-6);
+    }
+    // Band reject never rejects a point inside maxDist and rejects points far outside
+    expect(distanceToEllipticalArc(px, py, arc, 1.05)).toBeCloseTo(1.0, 2);
+    expect(distanceToEllipticalArc(arc.cx, arc.cy, arc, 2.0)).toBe(Number.POSITIVE_INFINITY);
   });
 
   it('[P2-3] degrades cleanly with 0 throws and saveDepth===0 when ctx properties have hostile throwing getters (save, setLineDash, ellipse)', () => {
@@ -3407,5 +3528,548 @@ describe('Art R10 #11: [R102-3][P2] Per-context & global ambient dais wash cache
     expect(drawFloorBattleDaisAtmosphere(healthyRec.ctx, makeParams({ floor: 3 }))).toBe(true);
     expect(healthyRec.opCounts.createRadialGradient).toBe(3);
     expect(healthyRec.getSaveDepth()).toBe(0);
+  });
+
+  it('[Audit-f8541d75][P2-2] guards against re-entrant disposal inside createRadialGradient & addColorStop via cache epoch so stale handles or failures are never written back', () => {
+    // 1. Re-entrant per-ctx disposal during createRadialGradient on cold ctx AND on pre-warmed ctx (with existingSlots)
+    for (const prewarmOtherFloor of [false, true]) {
+      const rec = createRecordingCtx();
+      const origCreate = rec.ctx.createRadialGradient.bind(rec.ctx);
+      let triggerReentrantDispose = false;
+      rec.ctx.createRadialGradient = (...args) => {
+        if (triggerReentrantDispose) {
+          triggerReentrantDispose = false;
+          disposeBattleStageAtmosphereCaches(rec.ctx);
+        }
+        return origCreate(...args);
+      };
+
+      if (prewarmOtherFloor) {
+        // Populate existingSlots with floor 1 first
+        expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 1 }))).toBe(true);
+        expect(rec.opCounts.createRadialGradient).toBe(1);
+      }
+
+      const callsBefore = rec.opCounts.createRadialGradient ?? 0;
+      triggerReentrantDispose = true;
+      const paintStartReentrant = rec.paints.length;
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 3 }))).toBe(true);
+      expect(rec.opCounts.createRadialGradient).toBe(callsBefore + 1);
+      const staleGrad = rec.paints.slice(paintStartReentrant).find((p) => p.kind === 'fill')?.style;
+      expect(isRecordedGradient(staleGrad)).toBe(true);
+
+      // Next draw on floor 3 MUST NOT hit the stale pre-disposal handle — must allocate & cache a fresh gradient
+      const paintStartFresh = rec.paints.length;
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 3 }))).toBe(true);
+      expect(
+        rec.opCounts.createRadialGradient,
+        `prewarm=${prewarmOtherFloor}: stale handle from re-entrant createRadialGradient must not be cached`,
+      ).toBe(callsBefore + 2);
+      const freshGrad = rec.paints.slice(paintStartFresh).find((p) => p.kind === 'fill')?.style;
+      expect(isRecordedGradient(freshGrad)).toBe(true);
+      expect(freshGrad).not.toBe(staleGrad);
+
+      // Subsequent draw hits the newly cached fresh gradient (0 extra createRadialGradient calls)
+      const paintStartCached = rec.paints.length;
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 3 }))).toBe(true);
+      expect(rec.opCounts.createRadialGradient).toBe(callsBefore + 2);
+      expect(rec.paints.slice(paintStartCached).find((p) => p.kind === 'fill')?.style).toBe(freshGrad);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+
+    // 2. Re-entrant global disposal inside addColorStop never caches the stale handle
+    const stopRec = createRecordingCtx();
+    const origStopCreate = stopRec.ctx.createRadialGradient.bind(stopRec.ctx);
+    let triggerStopDispose = true;
+    stopRec.ctx.createRadialGradient = (...args) => {
+      const grad = origStopCreate(...args);
+      if (triggerStopDispose) {
+        triggerStopDispose = false;
+        const origAddStop = grad.addColorStop.bind(grad);
+        let stopCount = 0;
+        grad.addColorStop = (offset, color) => {
+          stopCount += 1;
+          if (stopCount === 2) {
+            disposeBattleStageAtmosphereCaches();
+          }
+          origAddStop(offset, color);
+        };
+      }
+      return grad;
+    };
+
+    const stopStart1 = stopRec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(stopRec.ctx, makeParams({ floor: 2 }))).toBe(true);
+    expect(stopRec.opCounts.createRadialGradient).toBe(1);
+    const staleStopGrad = stopRec.paints.slice(stopStart1).find((p) => p.kind === 'fill')?.style;
+    expect(isRecordedGradient(staleStopGrad)).toBe(true);
+
+    const stopStart2 = stopRec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(stopRec.ctx, makeParams({ floor: 2 }))).toBe(true);
+    expect(stopRec.opCounts.createRadialGradient).toBe(2);
+    const freshStopGrad = stopRec.paints.slice(stopStart2).find((p) => p.kind === 'fill')?.style;
+    expect(freshStopGrad).not.toBe(staleStopGrad);
+
+    // 3. Re-entrant disposal inside a throwing 5th createRadialGradient must not write back a stale failure latch
+    const failRec = createRecordingCtx();
+    const origFailCreate = failRec.ctx.createRadialGradient.bind(failRec.ctx);
+    let failCount = 0;
+    failRec.ctx.createRadialGradient = (...args) => {
+      failCount += 1;
+      if (failCount <= 4) {
+        throw new Error(`Transient failure #${failCount}`);
+      }
+      if (failCount === 5) {
+        // Dispose mid-call before throwing; stale failure must not poison the fresh post-dispose latch
+        disposeBattleStageAtmosphereCaches(failRec.ctx);
+        throw new Error('Failure during re-entrant dispose');
+      }
+      return origFailCreate(...args);
+    };
+    for (let i = 0; i < 5; i += 1) {
+      expect(drawFloorBattleDaisAtmosphere(failRec.ctx, makeParams({ floor: 4 }))).toBe(true);
+    }
+    expect(failCount).toBe(5);
+    // 6th call succeeds and must NOT be blocked by a stale 5-failure latch
+    const recoverStart = failRec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(failRec.ctx, makeParams({ floor: 4 }))).toBe(true);
+    expect(failCount).toBe(6);
+    expect(isRecordedGradient(failRec.paints.slice(recoverStart).find((p) => p.kind === 'fill')?.style)).toBe(
+      true,
+    );
+    expect(failRec.getSaveDepth()).toBe(0);
+  });
+});
+
+// =============================================================================
+// 15. Stage 7 R16C Live-16801 Boss Finial AA & Phase I E/W Tick Clearance
+// =============================================================================
+
+describe('Art R10 #12: Stage 7 R16C live-16801 Boss finial AA & Phase I E/W tick clearance', () => {
+  const resolveBannerBottomY = (h: number): number =>
+    h <= 680 ? h - 252 : h <= 780 ? h - 280 : h - 356;
+
+  function polygonCentroid(
+    pts: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+  ): { readonly x: number; readonly y: number } {
+    let sx = 0;
+    let sy = 0;
+    for (const pt of pts) {
+      sx += pt.x;
+      sy += pt.y;
+    }
+    return { x: sx / pts.length, y: sy / pts.length };
+  }
+
+  function diamondVertices(
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+  ): ReadonlyArray<{ readonly x: number; readonly y: number }> {
+    return [
+      { x: cx, y: cy - ry },
+      { x: cx + rx, y: cy },
+      { x: cx, y: cy + ry },
+      { x: cx - rx, y: cy },
+    ];
+  }
+
+  function minDistPointToClosedPoly(
+    px: number,
+    py: number,
+    poly: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+  ): number {
+    let best = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < poly.length; i += 1) {
+      const d = distanceToSegment(px, py, poly[i]!, poly[(i + 1) % poly.length]!);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  it('gives Boss N/S finials >= 0.5px AA clearance from Phase II diamond (83.35) & disjoint apex rows while honoring Art R10 #7 (|center.y - 356| >= 81) and clearing Phase I / Charge Halo / banner', () => {
+    const cx = 605;
+    const cy = 356;
+    const bannerBottomY = resolveBannerBottomY(720);
+    const phase1Diamond = diamondVertices(cx, cy, 368, 76);
+    const phase2Diamond = diamondVertices(cx, cy, 396, 84);
+    const chargeHaloDiamond = diamondVertices(cx, cy, 412, 88);
+    // ExploreScene.ts Phase I N/S cardinal vertex brackets: cx +/- 8 at cy +/- 76, lw = 1.35
+    const phase1NsBracketOuterDy = 76 + 1.35 * 0.5;
+    // ExploreScene.ts Phase II diamond apex inner stroke edge: 84 - 1.3/2 = 83.35 (angled: ~83.336)
+    const phase2ApexInnerDy = 84 - 1.3 * 0.5;
+    const phase2HalfLw = 1.3 * 0.5;
+    const phase1HalfLw = 1.35 * 0.5;
+    const chargeHalfLw = 3.6 * 0.5;
+
+    for (const floor of ALL_FLOORS) {
+      const pal = getFloorBattleAtmospherePalette(floor);
+      const rec = createRecordingCtx();
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams({ floor, isBoss: true, reducedMotion: true }),
+        ),
+        `F${floor} 1280x720`,
+      ).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      const finials = rec.paints.filter(
+        (p) =>
+          p.kind === 'fill' &&
+          p.style === pal.bossFinialFill &&
+          p.pathClosed &&
+          p.pathPoints.length === 4,
+      );
+      expect(finials.length).toBe(4);
+
+      const nsFinials = finials.filter(
+        (f) => Math.abs(polygonCentroid(f.pathPoints).x - cx) < 1e-6,
+      );
+      expect(nsFinials.length).toBe(2);
+
+      for (const finial of nsFinials) {
+        const center = polygonCentroid(finial.pathPoints);
+        // Must continue to honor Art R10 #7 exact contract
+        expect(
+          Math.abs(center.y - cy),
+          `F${floor} N/S finial center must remain >= 81`,
+        ).toBeGreaterThanOrEqual(81);
+
+        const dys = finial.pathPoints.map((pt) => Math.abs(pt.y - cy));
+        const innerDy = Math.min(...dys);
+        const outerDy = Math.max(...dys);
+
+        // Clean inner gap from Phase I N/S vertex bracket (76.675)
+        expect(
+          innerDy - phase1NsBracketOuterDy,
+          `F${floor} N/S finial inner tip (${innerDy.toFixed(3)}) must clear Phase I bracket (${phase1NsBracketOuterDy.toFixed(3)}) by >= 1.5px`,
+        ).toBeGreaterThanOrEqual(1.5);
+
+        // Clean outer AA gap from Phase II inner stroke (83.35) — prevents Chromium 5x AA tip kiss
+        expect(
+          phase2ApexInnerDy - outerDy,
+          `F${floor} N/S finial outer tip (${outerDy.toFixed(3)}) must clear Phase II inner stroke (${phase2ApexInnerDy.toFixed(3)}) by >= 0.5px`,
+        ).toBeGreaterThanOrEqual(0.5);
+
+        // Disjoint integer pixel rows at apex: South tip < 439.0 (Phase II row 439), North tip > 273.0 (Phase II row 272)
+        if (center.y > cy) {
+          const southTipY = Math.max(...finial.pathPoints.map((pt) => pt.y));
+          expect(southTipY, `F${floor} South finial tip must clear Phase II pixel row 439`).toBeLessThan(439);
+          expect(southTipY, `F${floor} South finial tip must stay inside bannerBottomY=${bannerBottomY}`).toBeLessThanOrEqual(bannerBottomY);
+        } else {
+          const northTipY = Math.min(...finial.pathPoints.map((pt) => pt.y));
+          expect(northTipY, `F${floor} North finial tip must clear Phase II pixel row 272`).toBeGreaterThan(273);
+        }
+
+        // Zero overlap across every vertex and edge sample vs Phase I, Phase II, and Charge Halo diamonds
+        for (let i = 0; i < finial.pathPoints.length; i += 1) {
+          const a = finial.pathPoints[i]!;
+          const b = finial.pathPoints[(i + 1) % finial.pathPoints.length]!;
+          for (let s = 0; s <= 4; s += 1) {
+            const t = s / 4;
+            const px = a.x + (b.x - a.x) * t;
+            const py = a.y + (b.y - a.y) * t;
+            expect(
+              minDistPointToClosedPoly(px, py, phase1Diamond) - phase1HalfLw,
+              `F${floor} N/S finial edge clears Phase I diamond`,
+            ).toBeGreaterThanOrEqual(1.5);
+            expect(
+              minDistPointToClosedPoly(px, py, phase2Diamond) - phase2HalfLw,
+              `F${floor} N/S finial edge clears Phase II diamond by >= 0.5px`,
+            ).toBeGreaterThanOrEqual(0.5);
+            expect(
+              minDistPointToClosedPoly(px, py, chargeHaloDiamond) - chargeHalfLw,
+              `F${floor} N/S finial edge clears Charge Halo diamond`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+        }
+      }
+    }
+  });
+
+  it('seats Boss E/W finials cleanly clear of ExploreScene Phase I horizontal ticks (dx <= 374), Boss aura ring, 5F tier3Rx inner edge, Phase II & Charge Halo across 1280x720 & 1024x640', () => {
+    const layouts: ReadonlyArray<{
+      readonly label: string;
+      readonly params: Partial<BattleStageAtmosphereParams>;
+      readonly checkExploreAltar: boolean;
+    }> = [
+      {
+        label: '1280x720',
+        params: {
+          width: 1280,
+          height: 720,
+          daisCx: 605,
+          daisCy: 356,
+          outerRx: 330,
+          outerRy: 62,
+          innerRx: 278,
+          innerRy: 49,
+        },
+        checkExploreAltar: true,
+      },
+      {
+        label: '1024x640',
+        params: {
+          width: 1024,
+          height: 640,
+          daisCx: 492,
+          daisCy: 318,
+          outerRx: 264,
+          outerRy: 54,
+          innerRx: 222,
+          innerRy: 42,
+        },
+        checkExploreAltar: false,
+      },
+    ];
+
+    for (const layout of layouts) {
+      const bannerBottomY = resolveBannerBottomY(layout.params.height!);
+
+      for (const floor of ALL_FLOORS) {
+        const params = makeParams({
+          ...layout.params,
+          floor,
+          isBoss: true,
+          reducedMotion: true,
+        });
+        const pal = getFloorBattleAtmospherePalette(floor);
+        const rec = createRecordingCtx();
+        expect(drawFloorBattleDaisAtmosphere(rec.ctx, params), `${layout.label} F${floor}`).toBe(
+          true,
+        );
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.getNonFiniteArgs()).toEqual([]);
+
+        const finials = rec.paints.filter(
+          (p) =>
+            p.kind === 'fill' &&
+            p.style === pal.bossFinialFill &&
+            p.pathClosed &&
+            p.pathPoints.length === 4,
+        );
+        expect(finials.length).toBe(4);
+
+        const ewFinials = finials.filter(
+          (f) => Math.abs(polygonCentroid(f.pathPoints).y - params.daisCy) < 1e-6,
+        );
+        expect(ewFinials.length).toBe(2);
+        expect(ewFinials.some((f) => polygonCentroid(f.pathPoints).x < params.daisCx)).toBe(true);
+        expect(ewFinials.some((f) => polygonCentroid(f.pathPoints).x > params.daisCx)).toBe(true);
+
+        const bossAura = rec.paints.find(
+          (p) =>
+            p.kind === 'stroke' &&
+            p.style === pal.bossOuterRim &&
+            p.ellipses.length === 1,
+        );
+        expect(bossAura).toBeDefined();
+        const auraOuterRasterX =
+          bossAura!.ellipses[0]!.rx + bossAura!.lineWidth * 0.5 + 0.35;
+
+        // 5F tier3Rx resonant wave inner edge (both geometric & rasterizer AA inner edge)
+        const expectedTier3Rx = params.outerRx * 1.18;
+        let tier3RasterInnerX = expectedTier3Rx - (1.65 * 0.5 + 0.35);
+        if (floor === 5) {
+          const tier3Stroke = rec.paints.find(
+            (p) =>
+              p.kind === 'stroke' &&
+              p.ellipses.length === 1 &&
+              Math.abs(p.ellipses[0]!.rx - expectedTier3Rx) < 1e-3,
+          );
+          expect(tier3Stroke, `${layout.label} 5F tier3Rx stroke`).toBeDefined();
+          tier3RasterInnerX =
+            tier3Stroke!.ellipses[0]!.rx - (tier3Stroke!.lineWidth * 0.5 + 0.35);
+        }
+
+        for (const finial of ewFinials) {
+          const dxs = finial.pathPoints.map((pt) => Math.abs(pt.x - params.daisCx));
+          const innerDx = Math.min(...dxs);
+          const outerDx = Math.max(...dxs);
+
+          // Strictly clear of Boss aura ring rasterizer outer edge
+          expect(
+            innerDx,
+            `${layout.label} F${floor} E/W finial inner tip (${innerDx.toFixed(3)}) must clear Boss aura outer (${auraOuterRasterX.toFixed(3)})`,
+          ).toBeGreaterThan(auraOuterRasterX + 1.0);
+
+          // Strictly clear of 5F tier3Rx rasterizer AA inner edge with >= 1.0px margin
+          expect(
+            tier3RasterInnerX - outerDx,
+            `${layout.label} F${floor} E/W finial outer tip (${outerDx.toFixed(3)}) must clear 5F tier3Rx AA inner edge (${tier3RasterInnerX.toFixed(3)}) by >= 1.0px`,
+          ).toBeGreaterThanOrEqual(1.0);
+
+          // Within canvas horizontal bounds and resolveBattleBannerBottomY
+          for (const pt of finial.pathPoints) {
+            expect(pt.x).toBeGreaterThan(0);
+            expect(pt.x).toBeLessThan(params.width);
+            expect(pt.y).toBeLessThanOrEqual(bannerBottomY);
+          }
+
+          if (layout.checkExploreAltar) {
+            // ExploreScene.ts Phase I E/W horizontal vertex brackets: dx in [362, 374], lw = 1.35
+            const phase1TickOuterX = 374.0;
+            const phase1TickRoundCapOuterX = 374.0 + 1.35 * 0.5;
+            expect(
+              innerDx - phase1TickOuterX,
+              `F${floor} E/W finial inner tip (${innerDx.toFixed(3)}) must clear Phase I E/W tick (374.0) by >= 1.0px`,
+            ).toBeGreaterThanOrEqual(1.0);
+            expect(
+              innerDx,
+              `F${floor} E/W finial inner tip (${innerDx.toFixed(3)}) must even clear round-cap Phase I tick (${phase1TickRoundCapOuterX.toFixed(3)})`,
+            ).toBeGreaterThan(phase1TickRoundCapOuterX + 0.5);
+
+            // Zero pixel overlap with Phase I tick segments [cx-374..cx-362] & [cx+362..cx+374]
+            const westTickA = { x: params.daisCx - 374, y: params.daisCy };
+            const westTickB = { x: params.daisCx - 362, y: params.daisCy };
+            const eastTickA = { x: params.daisCx + 362, y: params.daisCy };
+            const eastTickB = { x: params.daisCx + 374, y: params.daisCy };
+            for (const pt of finial.pathPoints) {
+              expect(
+                Math.min(
+                  distanceToSegment(pt.x, pt.y, westTickA, westTickB),
+                  distanceToSegment(pt.x, pt.y, eastTickA, eastTickB),
+                ),
+                `F${floor} E/W finial vertex clears Phase I horizontal tick segment`,
+              ).toBeGreaterThan(1.35 * 0.5 + 0.5);
+            }
+            expect(pointInPolygon(westTickA.x, westTickA.y, finial.pathPoints)).toBe(false);
+            expect(pointInPolygon(eastTickB.x, eastTickB.y, finial.pathPoints)).toBe(false);
+
+            // Strictly clear of Phase II outer diamond (396, lw=1.3 -> 395.35) & Charge Halo (412, lw=3.6 -> 410.2)
+            expect(outerDx).toBeLessThan(396 - 1.3 * 0.5 - 2.0);
+            expect(outerDx).toBeLessThan(412 - 3.6 * 0.5 - 2.0);
+          }
+        }
+      }
+    }
+  });
+
+  it('[Audit-f8541d75][P1-2] clamps Boss N/S finial offset monotonically down to minFinOffsetY when bannerHeadroom shrinks (1024x640 daisCy=319, 360x640, 800x600, 100x100)', () => {
+    const measureNsFinial = (overrides: Partial<BattleStageAtmosphereParams>) => {
+      const params = makeParams({ floor: 3, isBoss: true, reducedMotion: true, ...overrides });
+      const pal = getFloorBattleAtmospherePalette(params.floor);
+      const rec = createRecordingCtx();
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, params)).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      const bossAura = rec.paints.find(
+        (p) => p.kind === 'stroke' && p.style === pal.bossOuterRim && p.ellipses.length === 1,
+      )!;
+      expect(bossAura).toBeDefined();
+      const auraRy = bossAura.ellipses[0]!.ry;
+
+      const nsFinials = rec.paints.filter(
+        (p) =>
+          p.kind === 'fill' &&
+          p.style === pal.bossFinialFill &&
+          p.pathClosed &&
+          p.pathPoints.length === 4 &&
+          Math.abs(polygonCentroid(p.pathPoints).x - params.daisCx) < 1e-6,
+      );
+      expect(nsFinials.length).toBe(2);
+      const south = nsFinials.find((f) => polygonCentroid(f.pathPoints).y > params.daisCy)!;
+      expect(south).toBeDefined();
+      const centerDy = Math.abs(polygonCentroid(south.pathPoints).y - params.daisCy);
+      const dys = south.pathPoints.map((pt) => Math.abs(pt.y - params.daisCy));
+      const finRy = (Math.max(...dys) - Math.min(...dys)) * 0.5;
+      const minFinOffsetY = auraRy + finRy + 1.5;
+      return { centerDy, finRy, minFinOffsetY, southMaxY: params.daisCy + centerDy + finRy };
+    };
+
+    // 1. 1024x640 monotonic sweep across daisCy = 316..322 (must NEVER jump outward at daisCy=319)
+    let prevCenterDy = Number.POSITIVE_INFINITY;
+    for (const daisCy of [316, 317, 318, 319, 320, 322]) {
+      const m = measureNsFinial({
+        width: 1024,
+        height: 640,
+        daisCx: 492,
+        daisCy,
+        outerRx: 264,
+        outerRy: 54,
+        innerRx: 222,
+        innerRy: 42,
+      });
+      expect(
+        m.centerDy,
+        `1024x640 daisCy=${daisCy}: finOffsetY (${m.centerDy.toFixed(3)}) must be monotonically non-increasing vs prev (${prevCenterDy.toFixed(3)})`,
+      ).toBeLessThanOrEqual(prevCenterDy + 1e-9);
+      expect(
+        m.centerDy,
+        `1024x640 daisCy=${daisCy}: finOffsetY must remain >= minFinOffsetY`,
+      ).toBeGreaterThanOrEqual(m.minFinOffsetY - 1e-6);
+      prevCenterDy = m.centerDy;
+    }
+
+    // At daisCy=319 on 1024x640 (bannerHeadroom=69 <= minFinOffsetY+finRy+0.4), must clamp right to minFinOffsetY
+    const cy319 = measureNsFinial({
+      width: 1024,
+      height: 640,
+      daisCx: 492,
+      daisCy: 319,
+      outerRx: 264,
+      outerRy: 54,
+      innerRx: 222,
+      innerRy: 42,
+    });
+    expect(cy319.centerDy).toBeCloseTo(cy319.minFinOffsetY, 5);
+
+    // 2. Tight/compact viewports where bannerHeadroom <= minFinOffsetY + finRy + 0.4 must clamp cleanly to minFinOffsetY
+    const tightCases: ReadonlyArray<{
+      readonly label: string;
+      readonly overrides: Partial<BattleStageAtmosphereParams>;
+    }> = [
+      {
+        label: '360x640',
+        overrides: {
+          width: 360,
+          height: 640,
+          daisCx: 180,
+          daisCy: 335,
+          outerRx: 140,
+          outerRy: 50,
+          innerRx: 110,
+          innerRy: 38,
+        },
+      },
+      {
+        label: '800x600',
+        overrides: {
+          width: 800,
+          height: 600,
+          daisCx: 400,
+          daisCy: 300,
+          outerRx: 220,
+          outerRy: 50,
+          innerRx: 180,
+          innerRy: 38,
+        },
+      },
+      {
+        label: '100x100',
+        overrides: {
+          width: 100,
+          height: 100,
+          daisCx: 50,
+          daisCy: 50,
+          outerRx: 40,
+          outerRy: 30,
+          innerRx: 30,
+          innerRy: 22,
+        },
+      },
+    ];
+
+    for (const tc of tightCases) {
+      const m = measureNsFinial(tc.overrides);
+      expect(
+        m.centerDy,
+        `${tc.label}: finOffsetY (${m.centerDy.toFixed(3)}) must clamp to minFinOffsetY (${m.minFinOffsetY.toFixed(3)}), never jump outward`,
+      ).toBeCloseTo(m.minFinOffsetY, 5);
+    }
   });
 });
