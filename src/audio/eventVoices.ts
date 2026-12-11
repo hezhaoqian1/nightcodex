@@ -141,6 +141,21 @@ export interface SteleBrazierIgniteVoiceOptions {
   readonly gainScale?: number;
 }
 
+export interface FloorDescendVoiceOptions {
+  readonly floor?: number;
+  readonly isBossFloor?: boolean;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
+export type EliteTrialVoiceKind = 'enter' | 'accept' | 'decline';
+
+export interface EliteTrialVoiceOptions {
+  readonly kind?: EliteTrialVoiceKind;
+  readonly reducedStimulus?: boolean;
+  readonly gainScale?: number;
+}
+
 // =============================================================================
 // Musical Tuning & WuXing Spectral Profiles
 // =============================================================================
@@ -312,6 +327,20 @@ function resolveLandmarkRitualKind(kind: LandmarkRitualKind | undefined): Landma
     return kind;
   }
   return 'sanctuary_enter';
+}
+
+function resolveFloorDescendLevel(floor: number | undefined): number {
+  if (floor === undefined || !Number.isFinite(floor)) {
+    return 2;
+  }
+  return Math.max(2, Math.min(5, Math.round(floor)));
+}
+
+function resolveEliteTrialKind(kind: EliteTrialVoiceKind | undefined): EliteTrialVoiceKind {
+  if (kind === 'accept' || kind === 'decline') {
+    return kind;
+  }
+  return 'enter';
 }
 
 // =============================================================================
@@ -3330,6 +3359,455 @@ export function buildSteleBrazierIgniteVoice(
         decaySec: 0.295,
         peakGain: 0.034 * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
         output: brazierLp,
+      }),
+    );
+  }
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 19. Floor Descend (`buildFloorDescendVoice`)
+// =============================================================================
+
+const FLOOR_DESCEND_NORMAL_CHORDS: readonly (readonly [number, number, number])[] = Object.freeze([
+  Object.freeze([PENTA_D.D4, PENTA_D.A4, PENTA_D.D5] as const),
+  Object.freeze([PENTA_D.C4, PENTA_D.G4, PENTA_D.C5] as const),
+  Object.freeze([PENTA_D.A3, PENTA_D.F4, PENTA_D.A4] as const),
+  Object.freeze([PENTA_D.G3, PENTA_D.D4, PENTA_D.G4] as const),
+]);
+
+const FLOOR_DESCEND_BOSS_CHORDS: readonly (readonly [number, number, number])[] = Object.freeze([
+  Object.freeze([PENTA_A.A3, PENTA_A.E4, PENTA_A.A3 * 2.14] as const),
+  Object.freeze([PENTA_A.G3, PENTA_A.D4, PENTA_A.G3 * 2.14] as const),
+  Object.freeze([PENTA_A.E3, PENTA_A.C4, PENTA_A.E3 * 2.14] as const),
+  Object.freeze([PENTA_A.D3, PENTA_A.A3, PENTA_A.D3 * 2.14] as const),
+]);
+
+const FLOOR_DESCEND_STEPS: readonly {
+  readonly offset: number;
+  readonly startHz: number;
+  readonly endHz: number;
+  readonly decay: number;
+  readonly peak: number;
+}[] = Object.freeze([
+  Object.freeze({ offset: 0.0, startHz: 960, endHz: 440, decay: 0.044, peak: 0.048 }),
+  Object.freeze({ offset: 0.072, startHz: 740, endHz: 340, decay: 0.05, peak: 0.044 }),
+  Object.freeze({ offset: 0.144, startHz: 560, endHz: 250, decay: 0.056, peak: 0.052 }),
+]);
+
+/**
+ * 石阶下行 (Floor Descent & Theme Arrival):
+ * Nocturnal flagstone staircase descent into deeper pagoda chambers (~456ms normal / ~470ms boss,
+ * summed peak strictly bounded `<= 0.25`):
+ * - 3 quick descending nocturnal flagstone steps (`0ms`, `+72ms`, `+144ms`): short muted bandpass
+ *   stone taps (`pinkNoiseBuffer` preferred, sweeping progressively darker/deeper per step and floor).
+ * - Warm low resonant stone chamber pulse (`165Hz -> 124Hz` on F2, deepening progressively across
+ *   floors 2..5, and settling strictly deeper onto `A2 110Hz` on `isBossFloor: true`).
+ * - Subtle floor-tuned arrival harmonic shimmer (`+160ms`): D-pentatonic (`PENTA_D`) on normal
+ *   floors vs darker A-minor bronze resonance (`PENTA_A` + `2.14x` inharmonic partial) on boss floors,
+ *   stepping deeper in pitch center as `floor` advances `2 -> 5`.
+ * - `reducedStimulus: true`: softens peak (`0.55x–0.70x`), lowers LP cutoff (`< 0.8x`), trims
+ *   upper shimmer (`< 0.5x`), and softens noise taps cleanly.
+ */
+export function buildFloorDescendVoice(
+  resources: ProceduralVoiceResources,
+  opts?: FloorDescendVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, pinkNoiseBuffer, whiteNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const floorLevel = resolveFloorDescendLevel(opts?.floor);
+  const depthStep = floorLevel - 2;
+  const isBossFloor = opts?.isBossFloor === true;
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  const lpStartHz = (isBossFloor ? 1920 - depthStep * 110 : 2480 - depthStep * 140) * filterMul;
+  const lpEndHz = (isBossFloor ? 820 - depthStep * 50 : 1160 - depthStep * 70) * filterMul;
+  const descendLp = createTrackedFilter(
+    ctx,
+    nodes,
+    'lowpass',
+    lpStartHz,
+    isCalm ? 0.8 : isBossFloor ? 1.04 : 0.92,
+    t,
+  );
+  expRampParam(
+    descendLp.frequency,
+    sanitizeFrequency(lpEndHz, ctx.sampleRate),
+    t + (isBossFloor ? 0.455 : 0.44),
+  );
+  descendLp.connect(dest);
+
+  let maxEnd = t;
+
+  // 3 quick descending nocturnal flagstone steps (0ms, +72ms, +144ms), progressively darker
+  const stepBuf = pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer);
+  const stepFilterScale = (1 - depthStep * 0.055) * (isBossFloor ? 0.88 : 1.0);
+  for (const step of FLOOR_DESCEND_STEPS) {
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: stepBuf,
+        startSec: t + step.offset,
+        filterType: 'bandpass',
+        bpStartHz: step.startHz * stepFilterScale * filterMul,
+        bpEndHz: step.endHz * stepFilterScale * filterMul,
+        q: isCalm ? 1.55 : 2.1,
+        attackSec: 0.003 + atkPad * 0.5,
+        decaySec: step.decay * noiseDurMul,
+        peakGain: step.peak * effGain * noiseGainMul * (isCalm ? 0.82 : 1.0),
+        output: descendLp,
+      }),
+    );
+  }
+
+  // Warm low resonant stone chamber pulse (165 -> 124Hz normal F2, deepening F2..F5; deeper boss A2 110Hz)
+  const pulseDepthMul = 1 - depthStep * 0.03;
+  const pulseStartHz = isBossFloor ? 138 * (1 - depthStep * 0.025) : 165 * pulseDepthMul;
+  const pulseEndHz = isBossFloor ? PENTA_A.A2 : 124 * pulseDepthMul;
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.012,
+      freqHz: pulseStartHz,
+      endFreqHz: pulseEndHz,
+      freqRampSec: 0.34,
+      attackSec: 0.026 + atkPad,
+      decaySec: isBossFloor ? 0.416 : 0.402,
+      peakGain: (isBossFloor ? 0.098 : 0.092) * effGain,
+      output: descendLp,
+    }),
+  );
+
+  // Subtle floor-tuned arrival harmonic shimmer (+160ms, D-pentatonic normal vs A-minor bronze boss)
+  const chord = isBossFloor
+    ? FLOOR_DESCEND_BOSS_CHORDS[depthStep]!
+    : FLOOR_DESCEND_NORMAL_CHORDS[depthStep]!;
+  const [arrivalRoot, arrivalMid, arrivalUpper] = chord;
+
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'triangle',
+      startSec: t + 0.16,
+      freqHz: arrivalRoot,
+      ...(isBossFloor ? { endFreqHz: arrivalRoot * 0.99, freqRampSec: 0.24 } : {}),
+      attackSec: 0.018 + atkPad,
+      decaySec: isBossFloor ? 0.278 : 0.264,
+      peakGain: (isBossFloor ? 0.082 : 0.078) * effGain,
+      output: descendLp,
+    }),
+  );
+
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.178,
+      freqHz: arrivalMid,
+      ...(isBossFloor ? { endFreqHz: arrivalMid * 0.99, freqRampSec: 0.22 } : {}),
+      attackSec: 0.016 + atkPad,
+      decaySec: isBossFloor ? 0.258 : 0.246,
+      peakGain: (isBossFloor ? 0.064 : 0.066) * effGain,
+      output: descendLp,
+    }),
+  );
+
+  // Upper floor arrival shimmer / bronze inharmonic partial (deeply trimmed < 0.5x in reducedStimulus)
+  maxEnd = Math.max(
+    maxEnd,
+    scheduleToneLayer(resources, {
+      type: 'sine',
+      startSec: t + 0.194,
+      freqHz: arrivalUpper,
+      ...(isBossFloor ? { endFreqHz: arrivalUpper * 0.985, freqRampSec: 0.2 } : {}),
+      attackSec: 0.018 + atkPad,
+      decaySec: isBossFloor ? 0.24 : 0.228,
+      peakGain: (isBossFloor ? 0.036 : 0.038) * effGain * highHarmMul * (isCalm ? 0.68 : 1.0),
+      output: descendLp,
+    }),
+  );
+
+  return { endTimeSec: maxEnd + VOICE_END_MARGIN_SEC };
+}
+
+// =============================================================================
+// 20. Elite Trial Ritual Bell (`buildEliteTrialVoice`)
+// =============================================================================
+
+/**
+ * 精锐试炼 (Elite Gauntlet Ritual Bell):
+ * Three distinct nocturnal Eastern bronze/stone cues for the Elite Trial chamber (~442–460ms,
+ * summed peak strictly bounded `<= 0.25`):
+ * - `enter` (default): solemn bronze gauntlet bell (`A3 220Hz` + inharmonic bronze partial `2.14x`
+ *   + `A2 110Hz` anchor + subtle warm chamber brush) signaling high-stakes chamber entry.
+ * - `accept`: resolute ascending bronze fifth strike (`D4 -> A4` + upper `2.14x` bronze crown +
+ *   crisp metallic air strike) signaling gauntlet commitment.
+ * - `decline`: restrained low muted stone-bow settle (`E3 -> D3` soft triangle/sine + veiled
+ *   `D4` harmonic whisper + soft stone-air hush) signaling cautious bypass.
+ * - `reducedStimulus: true`: softens peak (`0.55x–0.70x`), lowers LP cutoff (`< 0.8x`), and trims
+ *   upper harmonics (`< 0.5x`) cleanly across all 3 variants.
+ */
+export function buildEliteTrialVoice(
+  resources: ProceduralVoiceResources,
+  opts?: EliteTrialVoiceOptions,
+): EventVoiceResult {
+  const { ctx, dest, nodes, whiteNoiseBuffer, pinkNoiseBuffer } = resources;
+  const t = sanitizeTime(resources.startTimeSec);
+  const kind = resolveEliteTrialKind(opts?.kind);
+  const { isCalm, effGain, filterMul, noiseGainMul, noiseDurMul, highHarmMul, atkPad } =
+    resolveCalmEnvelope(opts?.reducedStimulus, opts?.gainScale);
+
+  let maxEnd = t;
+
+  if (kind === 'accept') {
+    const trialLp = createTrackedFilter(
+      ctx,
+      nodes,
+      'lowpass',
+      2850 * filterMul,
+      isCalm ? 0.84 : 1.08,
+      t,
+    );
+    expRampParam(trialLp.frequency, sanitizeFrequency(1480 * filterMul, ctx.sampleRate), t + 0.445);
+    trialLp.connect(dest);
+
+    // Crisp metallic air strike (whiteNoise preferred)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: pickUsableBuffer(whiteNoiseBuffer, pinkNoiseBuffer),
+        startSec: t,
+        filterType: 'bandpass',
+        bpStartHz: 2650 * filterMul,
+        bpEndHz: 1380 * filterMul,
+        q: isCalm ? 2.1 : 3.2,
+        attackSec: 0.002 + atkPad * 0.5,
+        decaySec: 0.042 * noiseDurMul,
+        peakGain: 0.036 * effGain * noiseGainMul * (isCalm ? 0.8 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Low resolute bronze root anchor (D3 146.83Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t,
+        freqHz: PENTA_D.D3,
+        attackSec: 0.012 + atkPad,
+        decaySec: 0.39,
+        peakGain: 0.056 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Resolute ascending bronze fifth: D4 (293.66Hz) -> A4 (440Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t + 0.004,
+        freqHz: PENTA_D.D4,
+        attackSec: 0.006 + atkPad,
+        decaySec: 0.36,
+        peakGain: 0.088 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.084,
+        freqHz: PENTA_D.A4,
+        attackSec: 0.008 + atkPad,
+        decaySec: 0.354,
+        peakGain: 0.098 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Upper metallic bronze crown partial (A4 * 2.14, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.086,
+        freqHz: PENTA_D.A4 * 2.14,
+        attackSec: 0.006 + atkPad,
+        decaySec: 0.24,
+        peakGain: 0.03 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+        output: trialLp,
+      }),
+    );
+  } else if (kind === 'decline') {
+    const trialLp = createTrackedFilter(
+      ctx,
+      nodes,
+      'lowpass',
+      1280 * filterMul,
+      isCalm ? 0.74 : 0.84,
+      t,
+    );
+    expRampParam(trialLp.frequency, sanitizeFrequency(580 * filterMul, ctx.sampleRate), t + 0.425);
+    trialLp.connect(dest);
+
+    // Soft muted stone-air hush (pinkNoise preferred)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+        startSec: t + 0.008,
+        filterType: 'lowpass',
+        bpStartHz: 520 * filterMul,
+        bpEndHz: 260 * filterMul,
+        q: isCalm ? 0.75 : 0.95,
+        attackSec: 0.026 + atkPad,
+        decaySec: 0.16 * noiseDurMul,
+        peakGain: 0.02 * effGain * noiseGainMul * (isCalm ? 0.8 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Restrained low muted stone-bow settle: E3 (164.81Hz) -> D3 (146.83Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t,
+        freqHz: PENTA_A.E3,
+        endFreqHz: 162.0,
+        freqRampSec: 0.22,
+        attackSec: 0.022 + atkPad,
+        decaySec: 0.25,
+        peakGain: 0.076 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.092,
+        freqHz: PENTA_D.D3,
+        endFreqHz: 145.0,
+        freqRampSec: 0.3,
+        attackSec: 0.024 + atkPad,
+        decaySec: 0.312,
+        peakGain: 0.088 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Veiled muted octave whisper (D4, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.098,
+        freqHz: PENTA_D.D4,
+        attackSec: 0.026 + atkPad,
+        decaySec: 0.22,
+        peakGain: 0.02 * effGain * highHarmMul * (isCalm ? 0.65 : 1.0),
+        output: trialLp,
+      }),
+    );
+  } else {
+    // `enter`: solemn bronze gauntlet bell (A3 220Hz + 2.14x inharmonic partial + warm chamber brush)
+    const trialLp = createTrackedFilter(
+      ctx,
+      nodes,
+      'lowpass',
+      2150 * filterMul,
+      isCalm ? 0.84 : 1.06,
+      t,
+    );
+    expRampParam(trialLp.frequency, sanitizeFrequency(960 * filterMul, ctx.sampleRate), t + 0.445);
+    trialLp.connect(dest);
+
+    // Subtle warm chamber brush (pinkNoise preferred)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleFilteredNoiseLayer(resources, {
+        buffer: pickUsableBuffer(pinkNoiseBuffer, whiteNoiseBuffer),
+        startSec: t + 0.024,
+        filterType: 'bandpass',
+        bpStartHz: 780 * filterMul,
+        bpEndHz: 340 * filterMul,
+        q: isCalm ? 1.45 : 1.85,
+        attackSec: 0.032 + atkPad,
+        decaySec: 0.175 * noiseDurMul,
+        peakGain: 0.026 * effGain * noiseGainMul * (isCalm ? 0.82 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Deep bronze resonance foundation (A2 110Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.008,
+        freqHz: PENTA_A.A2,
+        endFreqHz: 108.0,
+        freqRampSec: 0.36,
+        attackSec: 0.018 + atkPad,
+        decaySec: 0.414,
+        peakGain: 0.064 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Solemn bronze gauntlet bell fundamental (A3 220Hz)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'triangle',
+        startSec: t + 0.004,
+        freqHz: PENTA_A.A3,
+        endFreqHz: 218.2,
+        freqRampSec: 0.38,
+        attackSec: 0.008 + atkPad,
+        decaySec: 0.422,
+        peakGain: 0.094 * effGain,
+        output: trialLp,
+      }),
+    );
+
+    // Inharmonic bronze bell partial (A3 * 2.14 = 470.8Hz, deeply trimmed in reducedStimulus)
+    const partialHz = PENTA_A.A3 * 2.14;
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.006,
+        freqHz: partialHz,
+        endFreqHz: partialHz * 0.99,
+        freqRampSec: 0.32,
+        attackSec: 0.006 + atkPad,
+        decaySec: 0.34,
+        peakGain: 0.032 * effGain * highHarmMul * (isCalm ? 0.68 : 1.0),
+        output: trialLp,
+      }),
+    );
+
+    // Subtle high bronze rim shimmer (A3 * 3.18 = 699.6Hz, deeply trimmed in reducedStimulus)
+    maxEnd = Math.max(
+      maxEnd,
+      scheduleToneLayer(resources, {
+        type: 'sine',
+        startSec: t + 0.008,
+        freqHz: PENTA_A.A3 * 3.18,
+        attackSec: 0.005 + atkPad,
+        decaySec: 0.21,
+        peakGain: 0.016 * effGain * highHarmMul * (isCalm ? 0.62 : 1.0),
+        output: trialLp,
       }),
     );
   }
