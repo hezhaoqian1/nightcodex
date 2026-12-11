@@ -990,6 +990,73 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
     expect(priv.baseCampOverlay).toBeNull();
   });
 
+  it('[Stage 6.3] displays automatic inline recovery guidance when active slot is corrupted or version_mismatch, yields to explicit notices, and suppresses in preview', () => {
+    activeEnv = installHeadlessEnv();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: () => {},
+      onCopySaveSlot: () => {},
+      onDeleteSaveSlot: () => {},
+    });
+
+    const baseSlots: readonly SaveSlotSummary[] = [
+      makeSlotSummary(0, { isActive: true, status: 'ok', hasMeta: true, metaStatus: 'ok' }),
+      makeSlotSummary(1, { isActive: false, status: 'empty' }),
+      makeSlotSummary(2, { isActive: false, status: 'empty' }),
+    ];
+    // 1. Active slot corrupted & no explicit notice -> automatic warn recovery guidance!
+    const corruptedSlots: readonly SaveSlotSummary[] = [
+      { ...baseSlots[0]!, status: 'corrupted', metaStatus: 'corrupted', hasMeta: false },
+      baseSlots[1]!,
+      baseSlots[2]!,
+    ];
+    ctrl.update(
+      makeBaseCampView({ saveSlots: corruptedSlots, activeSaveSlotId: 0 }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const corruptedNotice = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'));
+    expect(corruptedNotice).not.toBeNull();
+    expect(corruptedNotice!.hasClass('nc-basecamp-saveslots-notice--warn')).toBe(true);
+    expect(corruptedNotice!.textContent).toContain('数据异常');
+    expect(corruptedNotice!.textContent).toContain('清空档位 1');
+
+    // 2. Active slot version_mismatch -> version-protection guidance!
+    const futureSlots: readonly SaveSlotSummary[] = [
+      { ...baseSlots[0]!, status: 'version_mismatch', metaStatus: 'version_mismatch', hasMeta: false },
+      baseSlots[1]!,
+      baseSlots[2]!,
+    ];
+    ctrl.update(
+      makeBaseCampView({ saveSlots: futureSlots, activeSaveSlotId: 0 }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const futureNotice = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'));
+    expect(futureNotice).not.toBeNull();
+    expect(futureNotice!.hasClass('nc-basecamp-saveslots-notice--warn')).toBe(true);
+    expect(futureNotice!.textContent).toContain('高版本存档');
+    expect(futureNotice!.textContent).toContain('升级版本');
+
+    // 3. Explicit saveSlotNotice takes precedence over fallback health guidance
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: corruptedSlots,
+        activeSaveSlotId: 0,
+        saveSlotNotice: { tone: 'info', text: '自定义提示优先展示' },
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const explicitNotice = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'));
+    expect(explicitNotice?.textContent).toBe('自定义提示优先展示');
+
+    // 4. Preview mode suppresses fallback health guidance
+    ctrl.update(
+      makeBaseCampView({ saveSlots: corruptedSlots, activeSaveSlotId: 0 }),
+      { isPreview: true, reducedMotion: true },
+    );
+    expect(activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))).toBeNull();
+
+    ctrl.destroy();
+  });
+
   it('contains zero originality redline terms, zero #fff/#ffffff, and zero window.confirm or Math.random in Stage 5.2B files', () => {
     const forbidden = [
       String.fromCharCode(0x70, 0x6f, 0x6b, 0x65, 0x6d, 0x6f, 0x6e),

@@ -71,6 +71,8 @@ export interface ChronicleModalOpenOptions {
   readonly isPreview?: boolean;
   readonly speciesNameById?: ReadonlyMap<string, string>;
   readonly canExportReplay?: boolean;
+  readonly replayFrameCount?: number;
+  readonly replayUnavailableReason?: string | null;
 }
 
 export interface ChronicleModalController {
@@ -339,10 +341,13 @@ export function mountChronicleModal(
   let currentSummary: MetaChronicleSummary | null = null;
   let currentIsPreview = false;
   let currentCanExportReplay = false;
+  let currentReplayFrameCount: number | undefined;
+  let currentReplayUnavailableReason: string | null | undefined;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let lastRenderSignature: string | null = null;
   let lastBackupControlsPreview: boolean | null = null;
   let lastReplayCanExport: boolean | null = null;
+  let lastReplayControlsKey: string | null = null;
   let previouslyFocused: FocusableLike | null = null;
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
@@ -541,12 +546,28 @@ export function mountChronicleModal(
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
-  const syncBackupControls = (isPreview: boolean, canExportReplay: boolean): void => {
-    if (lastBackupControlsPreview === isPreview && lastReplayCanExport === canExportReplay) {
+  const syncBackupControls = (
+    isPreview: boolean,
+    canExportReplay: boolean,
+    replayFrameCount?: number,
+    replayUnavailableReason?: string | null,
+  ): void => {
+    const safeFrameCount =
+      replayFrameCount !== undefined && Number.isFinite(replayFrameCount) && replayFrameCount >= 0
+        ? Math.floor(replayFrameCount)
+        : null;
+    const reasonKey = replayUnavailableReason ?? '';
+    const replayControlsKey = `${safeFrameCount ?? ''}:${reasonKey}`;
+    if (
+      lastBackupControlsPreview === isPreview &&
+      lastReplayCanExport === canExportReplay &&
+      lastReplayControlsKey === replayControlsKey
+    ) {
       return;
     }
     lastBackupControlsPreview = isPreview;
     lastReplayCanExport = canExportReplay;
+    lastReplayControlsKey = replayControlsKey;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
     backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
@@ -566,6 +587,22 @@ export function mountChronicleModal(
     exportReplayBtn.disabled =
       isPreview || !canExportReplay || callbacks.onExportReplay === undefined;
     verifyReplayBtn.disabled = isPreview || callbacks.onVerifyReplay === undefined;
+
+    const exportReplayTitle = isPreview
+      ? '预览模式已锁定回放码导出。'
+      : !canExportReplay
+        ? formatReplayExportError(replayUnavailableReason ?? 'resumed_mid_run')
+        : safeFrameCount !== null
+          ? `导出本局完整 NCR1 回放码（已记录 ${safeFrameCount} 步 · 支持跨刷新续录与核验）`
+          : '导出本局完整 NCR1 回放码（支持跨刷新续录与核验）';
+    exportReplayBtn.title = exportReplayTitle;
+    exportReplayBtn.setAttribute('aria-label', exportReplayTitle);
+
+    const verifyReplayTitle = isPreview
+      ? '预览模式已锁定回放码核验。'
+      : '核验上方文本框中的 NCR1 回放码，逐帧复演并校验状态哈希。';
+    verifyReplayBtn.title = verifyReplayTitle;
+    verifyReplayBtn.setAttribute('aria-label', verifyReplayTitle);
   };
 
   const handleExportClick = (): void => {
@@ -889,7 +926,12 @@ export function mountChronicleModal(
     isPreview: boolean,
     speciesNameById?: ReadonlyMap<string, string>,
   ): void => {
-    syncBackupControls(isPreview, currentCanExportReplay);
+    syncBackupControls(
+      isPreview,
+      currentCanExportReplay,
+      currentReplayFrameCount,
+      currentReplayUnavailableReason,
+    );
     const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
     if (signature === lastRenderSignature) {
       return;
@@ -1121,6 +1163,8 @@ export function mountChronicleModal(
     currentSummary = summary;
     currentIsPreview = Boolean(options?.isPreview);
     currentCanExportReplay = Boolean(options?.canExportReplay);
+    currentReplayFrameCount = options?.replayFrameCount;
+    currentReplayUnavailableReason = options?.replayUnavailableReason;
     currentSpeciesNameById = options?.speciesNameById;
 
     if (!wasOpen) {
@@ -1165,6 +1209,12 @@ export function mountChronicleModal(
     }
     if (options?.canExportReplay !== undefined) {
       currentCanExportReplay = Boolean(options.canExportReplay);
+    }
+    if (options?.replayFrameCount !== undefined) {
+      currentReplayFrameCount = options.replayFrameCount;
+    }
+    if (options?.replayUnavailableReason !== undefined) {
+      currentReplayUnavailableReason = options.replayUnavailableReason;
     }
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
@@ -1212,6 +1262,7 @@ export function mountChronicleModal(
     lastRenderSignature = null;
     lastBackupControlsPreview = null;
     lastReplayCanExport = null;
+    lastReplayControlsKey = null;
 
     closeBtn.removeEventListener('click', onCloseBtnClick);
     backdrop.removeEventListener('click', onBackdropClick);

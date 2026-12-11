@@ -516,9 +516,14 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(replayBtn.hidden).toBe(true);
 
     // 3. Live with canExportReplay=true -> visible, clicking exports & copies to clipboard
-    ctrl.update(makeSettlementView(), makeCodexView(), false, { canExportReplay: true });
+    ctrl.update(makeSettlementView(), makeCodexView(), false, {
+      canExportReplay: true,
+      replayFrameCount: 18,
+    });
     expect(replayBtn.hidden).toBe(false);
     expect(replayBtn.disabled).toBe(false);
+    expect(replayBtn.title).toContain('18 步');
+    expect(replayBtn.getAttribute('aria-label')).toContain('18 步');
 
     replayBtn.click();
     await Promise.resolve();
@@ -630,14 +635,28 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(exportReplayBtn.disabled).toBe(true);
     expect(verifyReplayBtn.disabled).toBe(true);
 
-    // Live mode with canExportReplay=false -> export disabled, verify enabled
-    modal.update(summary, { isPreview: false, canExportReplay: false });
+    // Live mode with canExportReplay=false -> export disabled with explicit reason tooltip, verify enabled
+    modal.update(summary, {
+      isPreview: false,
+      canExportReplay: false,
+      replayUnavailableReason: 'awaiting_embark',
+    });
     expect(exportReplayBtn.disabled).toBe(true);
+    expect(exportReplayBtn.title).toContain('尚未提灯出征');
+    expect(exportReplayBtn.getAttribute('aria-label')).toContain('尚未提灯出征');
     expect(verifyReplayBtn.disabled).toBe(false);
+    expect(verifyReplayBtn.title).toContain('逐帧复演');
 
-    // Live mode with canExportReplay=true -> export fills textarea + copies + updates status
-    modal.update(summary, { isPreview: false, canExportReplay: true });
+    // Live mode with canExportReplay=true -> export shows live step count tooltip, fills textarea + copies + updates status
+    modal.update(summary, {
+      isPreview: false,
+      canExportReplay: true,
+      replayFrameCount: 9,
+      replayUnavailableReason: null,
+    });
     expect(exportReplayBtn.disabled).toBe(false);
+    expect(exportReplayBtn.title).toContain('9 步');
+    expect(exportReplayBtn.getAttribute('aria-label')).toContain('9 步');
     exportReplayBtn.click();
     await Promise.resolve();
     expect(inputEl.value).toBe('NCR1-CHRONICLE-CODE');

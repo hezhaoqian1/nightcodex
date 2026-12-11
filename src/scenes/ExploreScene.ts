@@ -10569,13 +10569,15 @@ export class ExploreScene extends Phaser.Scene {
       const unlockNoticeTitles = this.isPreview
         ? undefined
         : (this.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title);
+      const replayStatus = this.getCurrentRunReplayStatus();
       this.settlementOverlay?.update(
         this.currentVm.settlement,
         this.currentVm.codex,
         this.isPreview,
         {
           reducedMotion: this.reducedMotion,
-          canExportReplay: this.canExportCurrentRunReplay(),
+          canExportReplay: replayStatus.available,
+          replayFrameCount: replayStatus.frameCount,
           ...(unlockNoticeTitles !== undefined ? { unlockNoticeTitles } : {}),
         },
       );
@@ -10584,10 +10586,13 @@ export class ExploreScene extends Phaser.Scene {
       this.codexModal.update(this.currentVm.codex);
     }
     if (this.chronicleModal?.isOpen()) {
+      const replayStatus = this.getCurrentRunReplayStatus();
       this.chronicleModal.update(this.getChronicleSummaryForModal(), {
         isPreview: this.isPreview,
         speciesNameById: SPECIES_NAME_BY_ID,
-        canExportReplay: this.canExportCurrentRunReplay(),
+        canExportReplay: replayStatus.available,
+        replayFrameCount: replayStatus.frameCount,
+        replayUnavailableReason: replayStatus.reason,
       });
     }
     this.syncBattleStageHoverValidity();
@@ -10875,10 +10880,13 @@ export class ExploreScene extends Phaser.Scene {
     this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockRemainingSec = 0;
+    const replayStatus = this.getCurrentRunReplayStatus();
     this.chronicleModal.open(this.getChronicleSummaryForModal(), {
       isPreview: this.isPreview,
       speciesNameById: SPECIES_NAME_BY_ID,
-      canExportReplay: this.canExportCurrentRunReplay(),
+      canExportReplay: replayStatus.available,
+      replayFrameCount: replayStatus.frameCount,
+      replayUnavailableReason: replayStatus.reason,
     });
     this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });

@@ -2074,7 +2074,23 @@ export function mountBaseCampOverlay(
       }
     }
 
-    const notice = view.saveSlotNotice ?? null;
+    const rawNotice = view.saveSlotNotice ?? null;
+    const fallbackHealthNotice =
+      !isPreview &&
+      (rawNotice === null || rawNotice.text.trim().length === 0) &&
+      (activeSummary.status === 'corrupted' || activeSummary.status === 'version_mismatch')
+        ? activeSummary.status === 'version_mismatch'
+          ? {
+              tone: 'warn' as const,
+              text: `▲ 档位 ${activeSlotId + 1} 为高版本存档（已保护原槽防覆盖）：可切换至其他档位，或升级版本后继续。`,
+            }
+          : {
+              tone: 'warn' as const,
+              text: `▲ 档位 ${activeSlotId + 1} 数据异常（已保护原槽防覆盖）：可切换至其他正常档位，或点击「清空档位 ${activeSlotId + 1}」重置。`,
+            }
+        : null;
+    const notice =
+      rawNotice !== null && rawNotice.text.trim().length > 0 ? rawNotice : fallbackHealthNotice;
     const confirmSig =
       pendingSaveSlotConfirm === null
         ? ''
@@ -2301,7 +2317,9 @@ export function mountBaseCampOverlay(
           ? `档位 ${activeSlotId + 1} 当前为空，无需清空`
           : isDeleteArmed
             ? `再次点击将永久清空档位 ${activeSlotId + 1} 全部进度（按 Esc 取消）`
-            : `清空档位 ${activeSlotId + 1}（需二次点击确认）`;
+            : activeSummary.status === 'version_mismatch'
+              ? `清空高版本档位 ${activeSlotId + 1}（需二次点击确认，清空后不可恢复）`
+              : `清空档位 ${activeSlotId + 1}（需二次点击确认）`;
         delBtn.setAttribute('aria-label', delBtn.title);
 
         const onDeleteClick = (): void => {

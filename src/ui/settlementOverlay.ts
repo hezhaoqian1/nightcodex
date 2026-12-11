@@ -39,6 +39,7 @@ export interface SettlementOverlayUpdateOptions {
   readonly reducedMotion?: boolean;
   readonly unlockNoticeTitles?: readonly string[];
   readonly canExportReplay?: boolean;
+  readonly replayFrameCount?: number;
 }
 
 export interface SettlementOverlayController {
@@ -758,6 +759,12 @@ export function mountSettlementOverlay(
       !isPreview &&
       handlers?.onExportReplay !== undefined &&
       options?.canExportReplay === true;
+    const replayFrameCount =
+      options?.replayFrameCount !== undefined &&
+      Number.isFinite(options.replayFrameCount) &&
+      options.replayFrameCount >= 0
+        ? Math.floor(options.replayFrameCount)
+        : null;
     let signature =
       `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${maxFloor}${SIG_FIELD}${turns}` +
       `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
@@ -765,7 +772,7 @@ export function mountSettlementOverlay(
       `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
       `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}` +
       `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
-      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${replayVisible ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
+      `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${replayVisible ? '1' : '0'}${SIG_FIELD}${replayFrameCount ?? ''}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
       `${SIG_GROUP}${carryoverLines.length}`;
     for (let i = 0; i < carryoverLines.length; i += 1) {
       signature += `${SIG_FIELD}${carryoverLines[i]!}`;
@@ -1122,6 +1129,14 @@ export function mountSettlementOverlay(
 
     replayBtn.hidden = !replayVisible;
     replayBtn.disabled = !replayVisible;
+    if (replayVisible) {
+      const replayTitle =
+        replayFrameCount !== null
+          ? `导出本局完整 NCR1 回放码（共 ${replayFrameCount} 步 · 可在夜行志核验）`
+          : '导出本局完整 NCR1 回放码（可在夜行志核验）';
+      replayBtn.title = replayTitle;
+      safeSetAttr(replayBtn, 'aria-label', replayTitle);
+    }
     if (!wasOpen || !replayVisible) {
       resetReplayStatus();
     }
