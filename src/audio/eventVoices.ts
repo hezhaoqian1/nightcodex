@@ -104,6 +104,8 @@ export interface WaitSettleVoiceOptions {
 const MIN_EXP_GAIN = 0.0001;
 const MIN_FREQ_HZ = 20;
 const MAX_FREQ_HZ = 18000;
+/** Minimum usable noise buffer duration (1ms attack + 2ms decay floor). */
+const MIN_NOISE_BUFFER_SEC = 0.003;
 
 /** Calm (`reducedStimulus`) shaping constants (gentler peak ~0.60x–0.66x, warmer LP, softer transients). */
 const CALM_GAIN_MUL = 0.65;
@@ -286,7 +288,7 @@ function hasUsableBuffer(buffer: AudioBuffer | null | undefined): buffer is Audi
   return (
     buffer != null &&
     Number.isFinite(buffer.duration) &&
-    buffer.duration > 0 &&
+    buffer.duration >= MIN_NOISE_BUFFER_SEC &&
     Number.isFinite(buffer.length) &&
     buffer.length > 0
   );
@@ -470,7 +472,7 @@ function scheduleFilteredNoiseLayer(
 
   const bufDur = config.buffer.duration;
   const duration = Math.min(desiredDur, bufDur);
-  if (duration <= 0) {
+  if (duration < MIN_NOISE_BUFFER_SEC) {
     return tStart;
   }
 
@@ -483,9 +485,10 @@ function scheduleFilteredNoiseLayer(
   source.buffer = config.buffer;
 
   const bp = createTrackedFilter(ctx, nodes, 'bandpass', config.bpStartHz, config.q, tStart);
-  const safeAtk = Math.min(rawAtk, Math.max(0.001, duration * 0.35));
+  const safeAtk = Math.min(rawAtk, Math.max(0.001, Math.min(duration - 0.002, duration * 0.35)));
   const safeDec = Math.max(0.002, Math.min(rawDec, duration - safeAtk));
-  const envEnd = tStart + safeAtk + safeDec;
+  const envDur = safeAtk + safeDec;
+  const envEnd = tStart + envDur;
 
   if (
     config.bpMidHz !== undefined &&
@@ -493,14 +496,14 @@ function scheduleFilteredNoiseLayer(
     Number.isFinite(config.bpMidTimeOffsetSec) &&
     config.bpMidTimeOffsetSec > 0.002
   ) {
-    const midTime = tStart + Math.min(config.bpMidTimeOffsetSec, Math.max(0.003, duration * 0.5));
+    const midOffset = Math.min(config.bpMidTimeOffsetSec, envDur * 0.5);
+    const midTime = tStart + midOffset;
     expRampParam(bp.frequency, sanitizeFrequency(config.bpMidHz, ctx.sampleRate), midTime);
-    if (config.bpEndHz !== undefined && envEnd > midTime + 0.002) {
+    if (config.bpEndHz !== undefined) {
       expRampParam(bp.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
     }
   } else if (config.bpEndHz !== undefined) {
-    const sweepEnd = Math.max(tStart + 0.003, envEnd);
-    expRampParam(bp.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), sweepEnd);
+    expRampParam(bp.frequency, sanitizeFrequency(config.bpEndHz, ctx.sampleRate), envEnd);
   }
 
   const gainNode = ctx.createGain();
