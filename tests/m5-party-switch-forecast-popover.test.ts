@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountHud } from '../src/ui/hud';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
@@ -1020,10 +1022,10 @@ describe('M5-C Slice C4 — Battle Switch-Forecast & EOT Warning Card inside .nc
       expect(popover.findBySection('switch-forecast')).not.toBeNull();
       expect(popover.findBySection('eot-warning')).not.toBeNull();
 
-      // Now 0-affix bench ally opens cleanly, and dropping alpha back < 1 closes it immediately
+      // Now 0-affix bench ally opens cleanly (shows BOTH switch & EOT header), and dropping alpha back < 1 closes it immediately
       buttons[1]!.dispatch('mouseover');
       expect(popover.hidden).toBe(false);
-      expect(countEl.textContent).toBe('换阵预判');
+      expect(countEl.textContent).toBe('换阵 · 回合末预警');
       hud.setBattleHudAlpha!(0.5);
       expect(popover.hidden).toBe(true);
       hud.setBattleHudAlpha!(1);
@@ -1342,6 +1344,194 @@ describe('M5-C Slice C4 — Battle Switch-Forecast & EOT Warning Card inside .nc
       expect(partyStrip.listeners).toHaveLength(0);
       expect(dom.fakeDocument.listeners).toHaveLength(0);
       expect(dom.fakeWindow.listeners).toHaveLength(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[C4-P2] shows 换阵 · 回合末预警 when zero-affix ally has both tactical rows, avoids redundant 可打断：上场可打断, enforces non-digit boundary on numeric dedup, and scans affixes inline in computePartySlotSignature', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onSelectPartySlot: vi.fn(),
+    });
+
+    try {
+      const activeUnit = makeUnit({ instanceId: 'u0', name: '檐鸣兽', isActive: true, affixes: [] });
+
+      // 1. Zero-affix bench unit with BOTH switchForecast (reason includes '可打断' + boundary dedup test inDmg=1 vs '预计承伤 12') AND eotWarning (totalDamage=1 vs '受创 12')
+      const benchDualBoundary = makeUnit({
+        instanceId: 'u1',
+        name: '苔蚀兽',
+        isActive: false,
+        hp: 40,
+        maxHp: 60,
+        shield: 0,
+        affixes: [],
+        switchForecast: {
+          matchup: 'advantage',
+          counteredByEnemyElement: null,
+          countersEnemyElement: 'earth',
+          estimatedIncomingDamage: 1,
+          estimatedNetDamage: 1,
+          highRisk: false,
+          lethalRisk: false,
+          isForcedSwitch: true,
+          badgeLabel: '克敌 ▲',
+          badgeTone: 'advantage',
+          tooltip: '切入「苔蚀兽」：若不抵消预计承伤 12，当前降伤至 1',
+          interruptsBossCharge: true,
+          interruptReason: '上场可打断',
+        },
+        eotWarning: {
+          corrodeDamage: 1,
+          echoDamage: 0,
+          totalDamage: 1,
+          netHpDamage: 1,
+          lethalRisk: false,
+          badgeLabel: '末-1',
+          tooltip: '参考基线受创 12 · 净损 12 气血',
+        },
+      });
+
+      // 2. Lethal '✦ 上场可打断' + EOT split boundary (corrode=1 vs '侵蚀 10') + netDmg=1 vs '净伤 12'
+      const benchSplitBoundary = makeUnit({
+        instanceId: 'u2',
+        name: '残烛灵',
+        isActive: false,
+        hp: 12,
+        maxHp: 56,
+        shield: 9,
+        affixes: [],
+        switchForecast: {
+          matchup: 'neutral',
+          counteredByEnemyElement: null,
+          countersEnemyElement: null,
+          estimatedIncomingDamage: 10,
+          estimatedNetDamage: 1,
+          highRisk: true,
+          lethalRisk: true,
+          isForcedSwitch: false,
+          badgeLabel: '危·致死',
+          badgeTone: 'lethal',
+          tooltip: '预计承伤 10（历史参考净伤 12）',
+          interruptsBossCharge: true,
+          interruptReason: '✦ 上场可打断',
+        },
+        eotWarning: {
+          corrodeDamage: 1,
+          echoDamage: 2,
+          totalDamage: 3,
+          netHpDamage: 3,
+          lethalRisk: false,
+          badgeLabel: '末-3',
+          tooltip: '预计受创 3（侵蚀 10 + 余响 2），净损血 3',
+        },
+      });
+
+      hud.update(makeBattleVm([activeUnit, benchDualBoundary, benchSplitBoundary]), {
+        isPreview: false,
+      });
+
+      const popover = dom.host.findByClass('nc-party-affix-popover')!;
+      const countEl = popover.findByClass('nc-party-affix-pop-count')!;
+      const buttons = dom.host.findAllByClass('nc-party-slot');
+
+      // Slot 1: zero-affix with BOTH switchForecast + eotWarning -> '换阵 · 回合末预警'
+      buttons[1]!.dispatch('mouseover');
+      expect(popover.hidden).toBe(false);
+      expect(countEl.textContent).toBe('换阵 · 回合末预警');
+
+      const swRow1 = popover.findBySection('switch-forecast')!;
+      expect(swRow1.findByClass('nc-party-affix-pop-tag')!.textContent).toBe('✦ 上场可打断');
+      expect(swRow1.findByClass('nc-party-affix-pop-tag')!.textContent).not.toContain('可打断：上场可打断');
+      // inDmg=1 must NOT falsely match '预计承伤 12' -> must prepend '预估承伤 1（净损血 1）'
+      expect(swRow1.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '预估承伤 1（净损血 1） · 切入「苔蚀兽」：若不抵消预计承伤 12，当前降伤至 1',
+      );
+
+      const eotRow1 = popover.findBySection('eot-warning')!;
+      // totalDmg=1 must NOT falsely match '受创 12' / '净损 12' -> must prepend exact breakdown
+      expect(eotRow1.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '预计受创 1（侵蚀 1），净损血 1 · 参考基线受创 12 · 净损 12 气血',
+      );
+
+      // Slot 2: lethal '✦ 上场可打断' + netDmg=1 vs '净伤 12' + corrode=1 vs '侵蚀 10'
+      buttons[2]!.dispatch('mouseover');
+      expect(countEl.textContent).toBe('换阵 · 回合末预警');
+      const swRow2 = popover.findBySection('switch-forecast')!;
+      expect(swRow2.findByClass('nc-party-affix-pop-tag')!.textContent).toBe('✦ 上场可打断 · 致死风险');
+      expect(swRow2.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '净损血 1 · 预计承伤 10（历史参考净伤 12）',
+      );
+      const eotRow2 = popover.findBySection('eot-warning')!;
+      expect(eotRow2.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '预计受创 3（侵蚀 1 + 余响 2），净损血 3 · 预计受创 3（侵蚀 10 + 余响 2），净损血 3',
+      );
+
+      // Exact matching numbers (non-digit boundary satisfied) STILL deduplicate cleanly
+      hud.update(
+        makeBattleVm([
+          activeUnit,
+          {
+            ...benchDualBoundary,
+            switchForecast: {
+              ...benchDualBoundary.switchForecast!,
+              estimatedIncomingDamage: 12,
+              estimatedNetDamage: 6,
+              tooltip: '切入「苔蚀兽」：预计承伤 12（护盾抵消 6，净伤 6）',
+            },
+            eotWarning: {
+              corrodeDamage: 10,
+              echoDamage: 2,
+              totalDamage: 12,
+              netHpDamage: 12,
+              lethalRisk: false,
+              badgeLabel: '末-12',
+              tooltip: '预计受创 12（侵蚀 10 + 余响 2），净损血 12',
+            },
+          },
+        ]),
+        { isPreview: false },
+      );
+      buttons[1]!.dispatch('mouseover');
+      expect(popover.findBySection('switch-forecast')!.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '切入「苔蚀兽」：预计承伤 12（护盾抵消 6，净伤 6）',
+      );
+      expect(popover.findBySection('eot-warning')!.findByClass('nc-party-affix-pop-desc')!.textContent).toBe(
+        '预计受创 12（侵蚀 10 + 余响 2），净损血 12',
+      );
+
+      // 3. Inline affix scan in computePartySlotSignature: malformed parity + zero per-frame getSafeUnitAffixes() heap allocation
+      const malformedAffixUnit = makeUnit({
+        instanceId: 'u_sig',
+        name: '简印兽',
+        isActive: true,
+        affixes: [
+          null,
+          { id: '  ', name: '  ', summary: '  ', polarity: 'positive' },
+          { id: '', name: '疾影', summary: undefined, polarity: 'bogus' },
+        ] as unknown as UnitView['affixes'],
+      });
+      const normalizedAffixUnit = makeUnit({
+        instanceId: 'u_sig',
+        name: '简印兽',
+        isActive: true,
+        affixes: [{ id: 'affix_2', name: '疾影', summary: '疾影', polarity: 'tradeoff' }],
+      });
+      hud.update(makeBattleVm([malformedAffixUnit]), { isPreview: false });
+      dom.counters.reset();
+      // Equivalent normalized affix produces identical signature -> 0 DOM mutations
+      hud.update(makeBattleVm([normalizedAffixUnit]), { isPreview: false });
+      expect(dom.counters.total, dom.counters.ops.join(', ')).toBe(0);
+
+      // Static allocation guard: computePartySlotSignature must scan unit.affixes inline instead of calling getSafeUnitAffixes()
+      const hudSrc = fs.readFileSync(path.resolve(__dirname, '../src/ui/hud.ts'), 'utf8');
+      const sigStart = hudSrc.indexOf('function computePartySlotSignature(');
+      expect(sigStart).toBeGreaterThan(-1);
+      const sigEnd = hudSrc.indexOf('\nfunction ', sigStart + 1);
+      const sigBody = hudSrc.slice(sigStart, sigEnd > sigStart ? sigEnd : sigStart + 3000);
+      expect(sigBody).not.toContain('getSafeUnitAffixes(');
     } finally {
       hud.destroy();
     }

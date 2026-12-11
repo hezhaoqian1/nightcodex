@@ -703,9 +703,8 @@ describe('M5-C Slice C3-B — [H] Battle Log Real Boss Milestone Projection', ()
       expect(logT2[interruptIdx]!.targetId).toBe(boss.uid);
       expect(logT2[interruptIdx]!.turn).toBe(2);
       expect(logT2[interruptIdx]!.label).toContain('破盾');
-      if (interruptSimEv !== undefined && interruptSimEv.selfDamage > 0) {
-        expect(logT2[interruptIdx]!.label).toContain(`反噬 -${interruptSimEv.selfDamage}`);
-      }
+      expect(interruptSimEv!.selfDamage).toBeGreaterThan(0);
+      expect(logT2[interruptIdx]!.label).toContain(`反噬 -${interruptSimEv!.selfDamage}`);
       hud.update(vmT2);
 
       // Turn 3: phasePusher crosses 50% HP threshold -> triggers real boss_phase_changed + boss_summoned (corrode_silt)
@@ -998,12 +997,24 @@ describe('M5-C Slice C3-B — [H] Battle Log Real Boss Milestone Projection', ()
       expect(normalState.phase).toBe('battle');
       expect(normalState.battle!.isBoss).toBe(false);
 
-      const afterNormalT1 = step(normalState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
-      if (afterNormalT1.phase === 'battle') {
-        const normalVm = projectRunStateToViewModel(afterNormalT1, { content: CONTENT_PACK });
-        expect(normalVm.battle!.combatLogEvents).toBeUndefined();
-        hud.update(normalVm);
-      }
+      // Ensure enemy survives Turn 1 so the battle remains active and combatLogEvents omission is asserted unconditionally
+      const tankyNormalState: RunState = {
+        ...normalState,
+        battle: {
+          ...normalState.battle!,
+          enemies: normalState.battle!.enemies.map((enemy) => ({
+            ...enemy,
+            hp: Math.max(enemy.hp, 260),
+            maxHp: Math.max(enemy.maxHp, 260),
+          })),
+        },
+      };
+
+      const afterNormalT1 = step(tankyNormalState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(afterNormalT1.phase).toBe('battle');
+      const normalVm = projectRunStateToViewModel(afterNormalT1, { content: CONTENT_PACK });
+      expect(normalVm.battle!.combatLogEvents).toBeUndefined();
+      hud.update(normalVm);
 
       // 2. Malformed / NaN numeric fields in boss milestone SimEvents never produce NaN or empty prefixes
       const bossUnit = makeUnit({

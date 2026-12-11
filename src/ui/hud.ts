@@ -242,22 +242,22 @@ function resolveBattleLogBadge(
   effectiveness: unknown,
   label: string,
 ): { readonly tag: string; readonly tone: BattleLogBadgeTone } {
-  if (label.includes('打断') || label.includes('破招')) {
-    return { tag: '✦ 打断', tone: 'interrupt' };
-  }
-  if (label.includes('转阶')) {
-    return { tag: '◆ 转阶', tone: 'phase' };
-  }
-  if (label.includes('移相')) {
-    return { tag: '◆ 移相', tone: 'phase' };
-  }
-  if (label.includes('蓄力')) {
-    return { tag: '◆ 蓄力', tone: 'phase' };
-  }
-  if (label.includes('召唤') || label.includes('唤卫')) {
-    return { tag: '◆ 唤卫', tone: 'phase' };
-  }
-  if (label.includes('绝技') || label.includes('阶段') || kind === 'boss_intro') {
+  if (kind === 'boss_intro') {
+    if (label.includes('打断') || label.includes('破招')) {
+      return { tag: '✦ 打断', tone: 'interrupt' };
+    }
+    if (label.includes('转阶')) {
+      return { tag: '◆ 转阶', tone: 'phase' };
+    }
+    if (label.includes('移相')) {
+      return { tag: '◆ 移相', tone: 'phase' };
+    }
+    if (label.includes('蓄力')) {
+      return { tag: '◆ 蓄力', tone: 'phase' };
+    }
+    if (label.includes('召唤') || label.includes('唤卫')) {
+      return { tag: '◆ 唤卫', tone: 'phase' };
+    }
     return { tag: '◆ 首领', tone: 'phase' };
   }
   switch (kind) {
@@ -1465,6 +1465,24 @@ function sanitizePopoverCopy(raw: unknown): string {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
+function hasLabeledIntToken(text: string, prefix: string, value: number): boolean {
+  const token = `${prefix} ${value}`;
+  let fromIndex = 0;
+  while (fromIndex < text.length) {
+    const idx = text.indexOf(token, fromIndex);
+    if (idx < 0) {
+      return false;
+    }
+    const afterIdx = idx + token.length;
+    const nextCode = afterIdx < text.length ? text.charCodeAt(afterIdx) : -1;
+    if (nextCode < 48 || nextCode > 57) {
+      return true;
+    }
+    fromIndex = idx + 1;
+  }
+  return false;
+}
+
 interface PartyPopoverTacticalRow {
   readonly section: 'switch-forecast' | 'eot-warning';
   readonly tone: SafeAffixPolarity;
@@ -1502,7 +1520,11 @@ function buildPartySwitchForecastRow(
   let tag: string;
   if (interruptsBossCharge) {
     const baseInterrupt =
-      rawInterruptReason.length > 0 ? `✦ 可打断：${rawInterruptReason}` : '✦ 可打断首领蓄力';
+      rawInterruptReason.length > 0
+        ? rawInterruptReason.includes('可打断')
+          ? `✦ ${rawInterruptReason}`
+          : `✦ 可打断：${rawInterruptReason}`
+        : '✦ 可打断首领蓄力';
     tag = lethalRisk ? `${baseInterrupt} · 致死风险` : baseInterrupt;
   } else {
     const labelPart = rawBadgeLabel.length > 0 ? rawBadgeLabel : matchupLabel;
@@ -1535,14 +1557,14 @@ function buildPartySwitchForecastRow(
       desc = dmgPhrase;
     } else {
       const hasInDmg =
-        rawTooltip.includes(`预估承伤 ${inDmg}`) ||
-        rawTooltip.includes(`预计承伤 ${inDmg}`) ||
-        rawTooltip.includes(`承伤 ${inDmg}`);
+        hasLabeledIntToken(rawTooltip, '预估承伤', inDmg) ||
+        hasLabeledIntToken(rawTooltip, '预计承伤', inDmg) ||
+        hasLabeledIntToken(rawTooltip, '承伤', inDmg);
       const hasNetDmg =
         netDmg === inDmg ||
-        rawTooltip.includes(`净损血 ${netDmg}`) ||
-        rawTooltip.includes(`净损 ${netDmg}`) ||
-        rawTooltip.includes(`净伤 ${netDmg}`);
+        hasLabeledIntToken(rawTooltip, '净损血', netDmg) ||
+        hasLabeledIntToken(rawTooltip, '净损', netDmg) ||
+        hasLabeledIntToken(rawTooltip, '净伤', netDmg);
       if (hasInDmg && hasNetDmg) {
         desc = rawTooltip;
       } else if (hasInDmg) {
@@ -1614,15 +1636,17 @@ function buildPartyEotWarningRow(eot: UnitEotWarningView): PartyPopoverTacticalR
     desc = breakdown;
   } else {
     const hasTotal =
-      rawTooltip.includes(`受创 ${totalDmg}`) ||
-      rawTooltip.includes(`损血 ${totalDmg}`) ||
-      rawTooltip.includes(`伤害 ${totalDmg}`);
+      hasLabeledIntToken(rawTooltip, '受创', totalDmg) ||
+      hasLabeledIntToken(rawTooltip, '损血', totalDmg) ||
+      hasLabeledIntToken(rawTooltip, '伤害', totalDmg);
     const hasNet =
-      rawTooltip.includes(`净损血 ${netHpDmg}`) || rawTooltip.includes(`净损 ${netHpDmg}`);
+      hasLabeledIntToken(rawTooltip, '净损血', netHpDmg) ||
+      hasLabeledIntToken(rawTooltip, '净损', netHpDmg);
     const hasSplit =
       corrodeDmg <= 0 ||
       echoDmg <= 0 ||
-      (rawTooltip.includes(`侵蚀 ${corrodeDmg}`) && rawTooltip.includes(`余响 ${echoDmg}`));
+      (hasLabeledIntToken(rawTooltip, '侵蚀', corrodeDmg) &&
+        hasLabeledIntToken(rawTooltip, '余响', echoDmg));
     desc = hasTotal && hasNet && hasSplit ? rawTooltip : `${breakdown} · ${rawTooltip}`;
   }
 
@@ -1731,10 +1755,26 @@ function computePartySlotSignature(
   const safeMaxCharge = unit.maxCharge !== null ? safeInt(unit.maxCharge, 1) : -1;
 
   let affixSig = '';
-  const safeAffixes = getSafeUnitAffixes(unit.affixes);
-  for (let i = 0; i < safeAffixes.length; i += 1) {
-    const a = safeAffixes[i]!;
-    affixSig += `\u001e${a.id}\u001d${a.polarity}\u001d${a.name}\u001d${a.summary}`;
+  const rawAffixes: unknown = unit.affixes;
+  if (Array.isArray(rawAffixes)) {
+    for (let i = 0; i < rawAffixes.length; i += 1) {
+      const raw: unknown = rawAffixes[i];
+      if (raw == null || typeof raw !== 'object') {
+        continue;
+      }
+      const candidate = raw as Partial<Record<keyof AffixView, unknown>>;
+      const rawId = typeof candidate.id === 'string' ? candidate.id.trim() : '';
+      const rawName = typeof candidate.name === 'string' ? candidate.name.trim() : '';
+      const rawSummary = typeof candidate.summary === 'string' ? candidate.summary.trim() : '';
+      if (rawId.length === 0 && rawName.length === 0 && rawSummary.length === 0) {
+        continue;
+      }
+      const id = rawId.length > 0 ? rawId : `affix_${i}`;
+      const name = rawName.length > 0 ? rawName : rawId;
+      const summary = rawSummary.length > 0 ? rawSummary : rawName || rawId;
+      const polarity = getSafeAffixPolarity(candidate.polarity);
+      affixSig += `\u001e${id}\u001d${polarity}\u001d${name}\u001d${summary}`;
+    }
   }
 
   const fc =
@@ -3494,6 +3534,7 @@ export function mountHud(
   let currentInspectedBattle: BattleView | null = null;
   let targetInspectorPinned = false;
   let targetInspectorHovered = false;
+  let targetInspectorFocused = false;
   let targetInspectorHoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   let lastTargetInspectBtnVisible = false;
   let lastTargetInspectBtnActive = false;
@@ -3587,7 +3628,7 @@ export function mountHud(
   }
 
   function isTargetInspectorOpen(): boolean {
-    return targetInspectorPinned || targetInspectorHovered;
+    return targetInspectorPinned || targetInspectorHovered || targetInspectorFocused;
   }
 
   function syncTargetInspectButtonState(): void {
@@ -3616,6 +3657,7 @@ export function mountHud(
     clearTargetInspectorHoverCloseTimer();
     targetInspectorPinned = false;
     targetInspectorHovered = false;
+    targetInspectorFocused = false;
     if (!targetPopover.hidden || lastTargetPopoverKey !== '') {
       lastTargetPopoverKey = '';
       targetPopover.hidden = true;
@@ -3675,8 +3717,10 @@ export function mountHud(
             : ''
         }`
       : '';
+    const safeName =
+      typeof unit.name === 'string' && unit.name.trim().length > 0 ? unit.name.trim() : '未知目标';
     return (
-      `${unit.instanceId}\u001f${unit.name}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
+      `${unit.instanceId}\u001f${safeName}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
       `\u001f${safeHp}/${safeMaxHp}+${safeShield}|w${safeWeak}|a${atk ?? ''}|d${def ?? ''}|s${spd ?? ''}` +
       `\u001f${intentSig}\u001f${statusSig}\u001f${telSig}\u001f${affixSig}\u001f${bossSig}`
     );
@@ -3708,7 +3752,11 @@ export function mountHud(
       lastTargetPopoverKey = nextKey;
 
       // 1. Header: Name + Element / Clan / Row / Boss badges
-      targetPopTitle.textContent = unit.name;
+      const safeTargetName =
+        typeof unit.name === 'string' && unit.name.trim().length > 0
+          ? unit.name.trim()
+          : '未知目标';
+      targetPopTitle.textContent = safeTargetName;
       const headBadges: HTMLSpanElement[] = [];
       if (unit.isBoss) {
         headBadges.push(
@@ -3967,6 +4015,8 @@ export function mountHud(
       if (bossStage != null) {
         targetPopBoss.hidden = false;
         const bossChildren: HTMLElement[] = [];
+        const safePhase = safeInt(bossStage.phase, 1);
+        const safeMaxPhases = safeInt(bossStage.maxPhases, 1, 2);
         const phaseTitle =
           typeof bossStage.phaseTitle === 'string' && bossStage.phaseTitle.trim().length > 0
             ? ` · ${bossStage.phaseTitle.trim()}`
@@ -3975,11 +4025,15 @@ export function mountHud(
           createEl(
             'div',
             'nc-target-pop-boss-phase',
-            `✦ 镇守阶段 P${safeInt(bossStage.phase, 1)}/${safeInt(bossStage.maxPhases, 2)}${phaseTitle}`,
+            `✦ 镇守阶段 P${safePhase}/${safeMaxPhases}${phaseTitle}`,
           ),
         );
 
-        if (Array.isArray(bossStage.phaseThresholdsBp) && bossStage.phaseThresholdsBp.length > 0) {
+        if (
+          safePhase < safeMaxPhases &&
+          Array.isArray(bossStage.phaseThresholdsBp) &&
+          bossStage.phaseThresholdsBp.length > 0
+        ) {
           const thresholds = bossStage.phaseThresholdsBp
             .filter((bp): bp is number => typeof bp === 'number' && Number.isFinite(bp) && bp > 0)
             .map((bp) => `${Math.round(bp / 100)}%`);
@@ -4657,6 +4711,8 @@ export function mountHud(
         partyAffixPopCount.textContent = `共 ${safeAffixes.length} 条词条`;
       } else if (safeAffixes.length > 0 && hasTacticalRows) {
         partyAffixPopCount.textContent = `战况 · 共 ${safeAffixes.length} 条词条`;
+      } else if (hasSwitchForecast && hasEotWarning) {
+        partyAffixPopCount.textContent = '换阵 · 回合末预警';
       } else {
         partyAffixPopCount.textContent = hasSwitchForecast ? '换阵预判' : '回合末预警';
       }
@@ -6633,6 +6689,7 @@ export function mountHud(
     if (targetInspectorPinned) {
       targetInspectorPinned = false;
       targetInspectorHovered = false;
+      targetInspectorFocused = false;
     } else {
       targetInspectorPinned = true;
     }
@@ -6692,7 +6749,10 @@ export function mountHud(
   };
 
   const onTargetInspectFocusIn = (): void => {
-    clearTargetInspectorHoverCloseTimer();
+    if (targetInspectorHoverCloseTimer !== null) {
+      clearTargetInspectorHoverCloseTimer();
+      targetInspectorHovered = false;
+    }
     if (
       bindingBar.hidden ||
       bindingBar.style.pointerEvents === 'none' ||
@@ -6700,7 +6760,7 @@ export function mountHud(
     ) {
       return;
     }
-    targetInspectorHovered = true;
+    targetInspectorFocused = true;
     syncTargetPopover();
   };
 
@@ -6710,11 +6770,9 @@ export function mountHud(
       related instanceof Node &&
       (targetInspectBtn.contains(related) || targetPopover.contains(related))
     ) {
-      clearTargetInspectorHoverCloseTimer();
       return;
     }
-    clearTargetInspectorHoverCloseTimer();
-    targetInspectorHovered = false;
+    targetInspectorFocused = false;
     syncTargetPopover();
   };
 

@@ -734,7 +734,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       // Turn 2: 5 events covering shield break, interrupt, boss phase shift, heal, status
       const turn2Events: BattleEventView[] = [
         { id: 't2_1', kind: 'shield_break', sourceId: allyId, targetId: foeId, value: null, effectiveness: null, label: '破盾' },
-        { id: 't2_2', kind: 'hit', sourceId: allyId, targetId: foeId, value: 18, effectiveness: 'advantage', label: '破招打断首领蓄力' },
+        { id: 't2_2', kind: 'boss_intro', sourceId: null, targetId: foeId, value: 18, effectiveness: null, label: '破招打断首领蓄力' },
         { id: 't2_3', kind: 'boss_intro', sourceId: null, targetId: foeId, value: 2, effectiveness: null, label: '首领转阶 · 浊渊唤潮' },
         { id: 't2_4', kind: 'heal', sourceId: allyId, targetId: allyId, value: 16, effectiveness: null, label: '+16' },
         { id: 't2_5', kind: 'ember_recoil', sourceId: allyId, targetId: allyId, value: 5, effectiveness: null, label: '燃血 -5' },
@@ -1368,6 +1368,96 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
       hud.update(exploreVm);
       hud.update(steadyVm);
       expect(recentEventsReads).toBeGreaterThan(readsAfterFirst);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[P1-4] gates Boss milestone keyword badge refinements strictly inside kind === boss_intro so non-boss status/hit events keep their true kind badges', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      const baseVm = makeBattleVm({ turn: 1 });
+      const allyId = baseVm.battle!.allies[0]!.instanceId;
+      const foeId = baseVm.battle!.foes[0]!.instanceId;
+
+      const mixedEvents: BattleEventView[] = [
+        // Non-boss status_applied (projected as weakness_add) with Boss-like words -> MUST remain ◇ 状态 (--status)
+        { id: 'nb_status_charge', kind: 'weakness_add', sourceId: null, targetId: foeId, value: 1, effectiveness: null, label: '蓄力印 +1', turn: 1 },
+        { id: 'nb_status_summon', kind: 'weakness_add', sourceId: null, targetId: foeId, value: 1, effectiveness: null, label: '召唤烙印 +1', turn: 1 },
+        { id: 'nb_status_interrupt', kind: 'weakness_add', sourceId: null, targetId: foeId, value: 1, effectiveness: null, label: '打断印记 +1', turn: 1 },
+        // Non-boss hit events whose labels contain Boss keywords -> MUST remain ◆ 伤害 (--damage) / ▲ 克制 (--advantage)
+        { id: 'nb_hit_interrupt', kind: 'hit', sourceId: allyId, targetId: foeId, value: 16, effectiveness: 'neutral', label: '打断斩 16', turn: 1 },
+        { id: 'nb_hit_charge', kind: 'hit', sourceId: allyId, targetId: foeId, value: 20, effectiveness: 'neutral', label: '蓄力击 20', turn: 1 },
+        { id: 'nb_hit_summon', kind: 'hit', sourceId: allyId, targetId: foeId, value: 19, effectiveness: 'advantage', label: '召唤袭 19', turn: 1 },
+        { id: 'nb_hit_phase', kind: 'hit', sourceId: allyId, targetId: foeId, value: 14, effectiveness: 'neutral', label: '绝技阶段试探 14', turn: 1 },
+        // Real Boss milestones (kind === 'boss_intro') MUST still refine into interrupt/phase badges
+        { id: 'boss_int', kind: 'boss_intro', sourceId: null, targetId: foeId, value: 12, effectiveness: null, label: '打断蓄力（破盾）', turn: 1 },
+        { id: 'boss_phase', kind: 'boss_intro', sourceId: null, targetId: foeId, value: 2, effectiveness: null, label: '进入二阶（转阶）', turn: 1 },
+        { id: 'boss_shift', kind: 'boss_intro', sourceId: null, targetId: foeId, value: null, effectiveness: null, label: '移相切换为「火行」', turn: 1 },
+        { id: 'boss_summon', kind: 'boss_intro', sourceId: foeId, targetId: null, value: null, effectiveness: null, label: '召唤护卫「淤蚀兽」', turn: 1 },
+        { id: 'boss_ult', kind: 'boss_intro', sourceId: foeId, targetId: null, value: 30, effectiveness: null, label: '释放首领绝技「窑烬焚坛」', turn: 1 },
+      ];
+
+      hud.update(makeBattleVm({ turn: 1, recentEvents: mixedEvents }));
+      const logBtn = dom.host.findByClass('nc-battle-log-btn')!;
+      const drawer = dom.host.findByClass('nc-battle-log-drawer')!;
+      logBtn.click();
+
+      const items = drawer.findAll((el) => el.classList.contains('nc-battle-log-item'));
+      expect(items.length).toBe(12);
+
+      const findBadgeByText = (snippet: string) => {
+        const item = items.find((el) => el.textContent.includes(snippet));
+        expect(item, `Missing log item containing "${snippet}"`).toBeDefined();
+        return item!.findByClass('nc-battle-log-badge')!;
+      };
+
+      for (const statusSnippet of ['蓄力印 +1', '召唤烙印 +1', '打断印记 +1']) {
+        const badge = findBadgeByText(statusSnippet);
+        expect(badge.textContent).toBe('◇ 状态');
+        expect(badge.classList.contains('nc-battle-log-badge--status')).toBe(true);
+        expect(badge.classList.contains('nc-battle-log-badge--phase')).toBe(false);
+        expect(badge.classList.contains('nc-battle-log-badge--interrupt')).toBe(false);
+      }
+
+      for (const hitSnippet of ['打断斩 16', '蓄力击 20', '绝技阶段试探 14']) {
+        const badge = findBadgeByText(hitSnippet);
+        expect(badge.textContent).toBe('◆ 伤害');
+        expect(badge.classList.contains('nc-battle-log-badge--damage')).toBe(true);
+        expect(badge.classList.contains('nc-battle-log-badge--phase')).toBe(false);
+        expect(badge.classList.contains('nc-battle-log-badge--interrupt')).toBe(false);
+      }
+
+      const advHitBadge = findBadgeByText('召唤袭 19');
+      expect(advHitBadge.textContent).toBe('▲ 克制');
+      expect(advHitBadge.classList.contains('nc-battle-log-badge--advantage')).toBe(true);
+
+      const bossIntBadge = findBadgeByText('打断蓄力（破盾）');
+      expect(bossIntBadge.textContent).toBe('✦ 打断');
+      expect(bossIntBadge.classList.contains('nc-battle-log-badge--interrupt')).toBe(true);
+
+      const bossPhaseBadge = findBadgeByText('进入二阶（转阶）');
+      expect(bossPhaseBadge.textContent).toBe('◆ 转阶');
+      expect(bossPhaseBadge.classList.contains('nc-battle-log-badge--phase')).toBe(true);
+
+      const bossShiftBadge = findBadgeByText('移相切换为「火行」');
+      expect(bossShiftBadge.textContent).toBe('◆ 移相');
+      expect(bossShiftBadge.classList.contains('nc-battle-log-badge--phase')).toBe(true);
+
+      const bossSummonBadge = findBadgeByText('召唤护卫「淤蚀兽」');
+      expect(bossSummonBadge.textContent).toBe('◆ 唤卫');
+      expect(bossSummonBadge.classList.contains('nc-battle-log-badge--phase')).toBe(true);
+
+      const bossUltBadge = findBadgeByText('释放首领绝技「窑烬焚坛」');
+      expect(bossUltBadge.textContent).toBe('◆ 首领');
+      expect(bossUltBadge.classList.contains('nc-battle-log-badge--phase')).toBe(true);
     } finally {
       hud.destroy();
     }

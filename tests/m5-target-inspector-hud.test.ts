@@ -1340,4 +1340,187 @@ describe('M5-C Slice C2 — Battle Current Target Inspector Popover (HUD)', () =
       hud.destroy();
     }
   });
+
+  it('[P1-2] separates targetInspectorHovered vs targetInspectorFocused so hover leave never closes keyboard focus, focusout never closes active hover, and leaving both closes cleanly', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      hud.update(makeRichBattleVm());
+      const targetBtn = dom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+
+      vi.useFakeTimers();
+
+      // (a) Keyboard-focused popover stays open when pointer hovers and then leaves past 160ms grace timer
+      targetBtn.dispatch('focusin');
+      expect(targetPop.hidden).toBe(false);
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('true');
+
+      targetBtn.dispatch('mouseover');
+      targetBtn.dispatch('mouseout', { relatedTarget: dom.body });
+      vi.advanceTimersByTime(200);
+      expect(targetPop.hidden).toBe(false);
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('true');
+
+      // Leaving keyboard focus after pointer already left closes cleanly
+      targetBtn.dispatch('focusout', { relatedTarget: dom.body });
+      expect(targetPop.hidden).toBe(true);
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // (b) Actively hovered popover stays open when keyboard focusin + focusout occurs
+      targetBtn.dispatch('mouseover');
+      expect(targetPop.hidden).toBe(false);
+      targetBtn.dispatch('focusin');
+      targetBtn.dispatch('focusout', { relatedTarget: dom.body });
+      expect(targetPop.hidden).toBe(false);
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('true');
+
+      // Leaving hover too closes cleanly after 160ms grace timer
+      targetBtn.dispatch('mouseout', { relatedTarget: dom.body });
+      vi.advanceTimersByTime(160);
+      expect(targetPop.hidden).toBe(true);
+      expect(targetBtn.getAttribute('aria-expanded')).toBe('false');
+
+      // (c) Race safety: mouseout schedules close timer, focusout happens mid-grace -> timer still finishes and closes cleanly
+      targetBtn.dispatch('mouseover');
+      targetBtn.dispatch('focusin');
+      targetBtn.dispatch('mouseout', { relatedTarget: dom.body });
+      vi.advanceTimersByTime(80);
+      targetBtn.dispatch('focusout', { relatedTarget: dom.body });
+      expect(targetPop.hidden).toBe(false);
+      vi.advanceTimersByTime(80);
+      expect(targetPop.hidden).toBe(true);
+
+      // (d) Race safety: mouseout schedules close timer, focusin occurs mid-grace -> cancels hover timer & clears stale hover so later focusout closes cleanly
+      targetBtn.dispatch('mouseover');
+      targetBtn.dispatch('mouseout', { relatedTarget: dom.body });
+      vi.advanceTimersByTime(80);
+      targetBtn.dispatch('focusin');
+      vi.advanceTimersByTime(200);
+      expect(targetPop.hidden).toBe(false);
+      targetBtn.dispatch('focusout', { relatedTarget: dom.body });
+      expect(targetPop.hidden).toBe(true);
+
+      // (e) Clicking to unpin while keyboard-focused closes cleanly; Escape & mutual exclusion reset both flags
+      targetBtn.dispatch('focusin');
+      targetBtn.click(); // pins
+      expect(targetPop.hidden).toBe(false);
+      targetBtn.click(); // unpins -> must close even if focusin was active
+      expect(targetPop.hidden).toBe(true);
+
+      targetBtn.dispatch('mouseover');
+      targetBtn.dispatch('focusin');
+      expect(targetPop.hidden).toBe(false);
+      const esc = dom.dispatchWindowKeyDown('Escape');
+      expect(esc.defaultPrevented).toBe(true);
+      expect(targetPop.hidden).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      hud.destroy();
+    }
+  });
+
+  it('[P2-8] sanitizes blank/malformed target unit.name to 未知目标 and omits 转阶阈值 row when Boss is already in its final phase', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onCycleTarget: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+
+    try {
+      const baseVm = makeRichBattleVm();
+      const blankNameFinalPhaseVm: UiViewModel = {
+        ...baseVm,
+        battle: {
+          ...baseVm.battle!,
+          foes: [
+            {
+              ...baseVm.battle!.foes[0]!,
+              name: '   ',
+            },
+            baseVm.battle!.foes[1]!,
+          ],
+          bossStage: {
+            ...baseVm.battle!.bossStage!,
+            phase: 3,
+            maxPhases: 3,
+            phaseTitle: '终潮覆坛',
+            phaseThresholdsBp: [6500, 3000],
+          },
+        },
+      };
+
+      hud.update(blankNameFinalPhaseVm);
+      const targetBtn = dom.host.findByClass('nc-target-inspect-btn')!;
+      const targetPop = dom.host.findByClass('nc-target-popover')!;
+      const titleEl = targetPop.findByClass('nc-target-pop-title')!;
+
+      targetBtn.click();
+      expect(targetPop.hidden).toBe(false);
+      expect(titleEl.textContent).toBe('未知目标');
+      expect(targetPop.textContent).toContain('P3/3');
+      expect(targetPop.findByClass('nc-target-pop-boss-threshold')).toBeNull();
+      expect(targetPop.textContent).not.toContain('转阶阈值');
+
+      // Undefined / non-string unit.name also falls back safely to 未知目标; 2-phase Boss at P2/2 also omits thresholds
+      const undefinedNameP2Of2Vm: UiViewModel = {
+        ...blankNameFinalPhaseVm,
+        battle: {
+          ...blankNameFinalPhaseVm.battle!,
+          foes: [
+            {
+              ...blankNameFinalPhaseVm.battle!.foes[0]!,
+              name: undefined as unknown as string,
+            },
+            blankNameFinalPhaseVm.battle!.foes[1]!,
+          ],
+          bossStage: {
+            ...blankNameFinalPhaseVm.battle!.bossStage!,
+            phase: 2,
+            maxPhases: 2,
+            phaseThresholdsBp: [5000],
+          },
+        },
+      };
+      hud.update(undefinedNameP2Of2Vm);
+      expect(titleEl.textContent).toBe('未知目标');
+      expect(targetPop.textContent).toContain('P2/2');
+      expect(targetPop.findByClass('nc-target-pop-boss-threshold')).toBeNull();
+      expect(targetPop.textContent).not.toContain('转阶阈值');
+
+      // Trimmed valid name + non-final phase (P1/2) renders trimmed title and restores 转阶阈值
+      const trimmedNameP1Of2Vm: UiViewModel = {
+        ...blankNameFinalPhaseVm,
+        battle: {
+          ...blankNameFinalPhaseVm.battle!,
+          foes: [
+            {
+              ...blankNameFinalPhaseVm.battle!.foes[0]!,
+              name: '  渊蚀兽  ',
+            },
+            blankNameFinalPhaseVm.battle!.foes[1]!,
+          ],
+          bossStage: {
+            ...blankNameFinalPhaseVm.battle!.bossStage!,
+            phase: 1,
+            maxPhases: 2,
+            phaseThresholdsBp: [5000],
+          },
+        },
+      };
+      hud.update(trimmedNameP1Of2Vm);
+      expect(titleEl.textContent).toBe('渊蚀兽');
+      expect(targetPop.findByClass('nc-target-pop-boss-threshold')?.textContent).toBe('转阶阈值：50%');
+    } finally {
+      hud.destroy();
+    }
+  });
 });
