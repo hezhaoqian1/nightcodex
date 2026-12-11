@@ -378,8 +378,19 @@ const WAVE_FILLS: Readonly<Record<ElementId, string>> = {
 };
 const DASH_EMPTY: number[] = []; const DASH_SUMMON: number[] = [5, 4];
 const PHASE_SEAL_BG: readonly [string, string, string] = [PALETTE.amberPrimary, PALETTE.foeOchre, PALETTE.dangerCoral];
+const PHASE_SEAL_LABELS_MAX2: readonly [string, string, string] = ['Ⅰ/Ⅱ', 'Ⅱ/Ⅱ', 'Ⅱ/Ⅱ'];
+const PHASE_SEAL_LABELS_MAX3: readonly [string, string, string] = ['Ⅰ/Ⅲ', 'Ⅱ/Ⅲ', 'Ⅲ/Ⅲ'];
+const OVERFLOW_PLUS_LABELS: readonly string[] = [
+  '+0', '+1', '+2', '+3', '+4', '+5', '+6', '+7', '+8',
+  '+9', '+10', '+11', '+12', '+13', '+14', '+15', '+16',
+];
+const PCT_LABELS: readonly string[] = Array.from({ length: 101 }, (_, i) => `${i}%`);
+interface CtxWidthCache {
+  readonly byFont: Map<string, Map<string, number>>;
+  size: number;
+}
 const MAX_TEXT_WIDTH_CACHE = 256;
-const WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+const WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, CtxWidthCache>();
 
 const easeOutCubic = (t: number): number => 1 - (1 - clamp(t, 0, 1)) ** 3;
 const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number): number => {
@@ -437,16 +448,20 @@ const resolveBannerSafeBottomY = (h: number, halfH: number): number =>
 
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
   if (text.length === 0) return 0;
-  const key = `${font}\0${text}`;
   let cache = WIDTH_CACHE.get(ctx);
   if (cache !== undefined) {
-    const hit = cache.get(key);
-    if (hit !== undefined) {
-      if (cache.size >= 128) {
-        cache.delete(key);
-        cache.set(key, hit);
+    const fontMap = cache.byFont.get(font);
+    if (fontMap !== undefined) {
+      const hit = fontMap.get(text);
+      if (hit !== undefined) {
+        if (cache.size >= 128) {
+          fontMap.delete(text);
+          fontMap.set(text, hit);
+          cache.byFont.delete(font);
+          cache.byFont.set(font, fontMap);
+        }
+        return hit;
       }
-      return hit;
     }
   }
   let width = -1;
@@ -475,14 +490,29 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
   if (cache === undefined) {
-    cache = new Map();
+    cache = { byFont: new Map(), size: 0 };
     WIDTH_CACHE.set(ctx, cache);
   } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+    for (const [evictFont, evictMap] of cache.byFont) {
+      const oldest = evictMap.keys().next().value;
+      if (oldest !== undefined) {
+        evictMap.delete(oldest);
+        cache.size -= 1;
+        if (evictMap.size === 0) cache.byFont.delete(evictFont);
+        break;
+      }
+    }
+  }
+  let targetMap = cache.byFont.get(font);
+  if (targetMap === undefined) {
+    targetMap = new Map();
+    cache.byFont.set(font, targetMap);
   }
   const ceiled = Math.ceil(width);
-  cache.set(key, ceiled);
+  if (!targetMap.has(text)) {
+    cache.size += 1;
+  }
+  targetMap.set(text, ceiled);
   return ceiled;
 }
 
@@ -516,10 +546,14 @@ function computeCardBoxWidth(
   sub: string,
   hasSeal: boolean,
   thirdText: string,
+  peakScale = 1,
 ): number {
   const hasSub = sub.length > 0;
   const has3 = thirdText.length > 0;
-  const maxW = Math.max(220, viewportWidth - VIEWPORT.safePadding * 2 - 24);
+  const safeScale = Number.isFinite(peakScale) && peakScale > 1 ? peakScale : 1;
+  const maxW = safeScale > 1
+    ? Math.max(220, Math.floor((viewportWidth - VIEWPORT.safePadding * 2 - 24) / safeScale))
+    : Math.max(220, viewportWidth - VIEWPORT.safePadding * 2 - 24);
   const subFont = hasSeal ? FONT_SANS_14_B : FONT_SANS_13_B;
   const subPx = hasSeal ? 14 : 13;
   const contentW = Math.max(
@@ -571,8 +605,13 @@ function drawShieldBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
 }
 
 const THRESHOLD_LABEL_SPANS = new Float64Array(8);
-const STATUS_DRAW_INDICES = new Int32Array(3);
 const STATUS_DRAW_WIDTHS = new Int32Array(3);
+const STATUS_DRAW_IDS: string[] = ['', '', ''];
+const STATUS_DRAW_BASE_LABELS: string[] = ['', '', ''];
+const STATUS_DRAW_STACKS = new Float64Array(3);
+const STATUS_DRAW_LABELS: string[] = ['', '', ''];
+const STATUS_DRAW_TONES: string[] = ['', '', ''];
+const STATUS_DRAW_DEBUFF = new Uint8Array(3);
 
 function resolveStatusPillLabel(st: BossStageStatusView, normalizedId: string): string {
   const explicit = trimStr(st.label);
@@ -780,7 +819,7 @@ export function drawBossHudBar(
     const sealStroke = isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.borderStrong) : (isPhase3Climax ? PALETTE.amberBright : null);
     paint(ctx, sealFill, sealStroke, isPhase3Climax ? 1.5 : 1);
     ctx.strokeStyle = isResolved ? PALETTE.borderSubtle : isPhase3Climax ? PALETTE.amberBright : SEAL_INSET; ctx.lineWidth = 1; ctx.strokeRect(sealX + 3, sealY + 3, PHASE_SEAL_SIZE - 6, PHASE_SEAL_SIZE - 6);
-    const phaseSealText = `${PHASE_NUMERALS[phase - 1] ?? 'Ⅰ'}/${PHASE_NUMERALS[maxPh - 1] ?? 'Ⅱ'}`;
+    const phaseSealText = (maxPh === 3 ? PHASE_SEAL_LABELS_MAX3 : PHASE_SEAL_LABELS_MAX2)[phase - 1] ?? 'Ⅰ/Ⅱ';
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, isResolved ? (isPacted ? PALETTE.jadeBright : PALETTE.textSecondary) : PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
 
     const row1Y = y + 16; const leftBase = x + 56; const contentRight = x + w - 12;
@@ -794,13 +833,17 @@ export function drawBossHudBar(
     let leftX = leftBase + 62; let rightX = contentRight;
     const counterTag = isResolved ? '' : getElementCounterLabel(view.element);
     const counterW = isResolved ? 0 : measurePx(ctx, FONT_SANS_12_B, counterTag, 12) + 12;
+    const nmW = strCache.nmL.length > 0 ? measurePx(ctx, FONT_SERIF_14, strCache.nmL, 14) : 0;
+    const phW = strCache.phT.length > 0 ? measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12) : 0;
     if (!isResolved) {
       if (enrage > 0) {
         const cw = Math.min(72, measurePx(ctx, FONT_SANS_12_B, strCache.enT, 12) + 12);
         drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, PALETTE.dangerCoral, null, strCache.enT, PALETTE.textOnAmber, FONT_SANS_12_B, false); rightX -= cw + 6;
       }
       if (Array.isArray(view.statuses) && view.statuses.length > 0) {
-        const minStatusLeft = leftX + counterW + 96;
+        const baseLeftReserve = Math.min(184, Math.max(132, Math.min(nmW, 148) + (phW > 0 ? Math.min(phW, 48) + 6 : 0)));
+        const narrowCap = Math.floor(Math.max(0, contentRight - leftX - counterW) * 0.62);
+        const minStatusLeft = leftX + counterW + Math.min(baseLeftReserve, narrowCap);
         let validCount = 0;
         let candCount = 0;
         for (let i = 0; i < view.statuses.length; i += 1) {
@@ -812,9 +855,25 @@ export function drawBossHudBar(
           const label = resolveStatusPillLabel(st, id);
           if (label.length === 0) continue;
           if (candCount < 3) {
-            const text = `${label}×${stacks}`;
+            let text: string;
+            if (
+              STATUS_DRAW_BASE_LABELS[candCount] === label &&
+              STATUS_DRAW_STACKS[candCount] === stacks &&
+              STATUS_DRAW_LABELS[candCount]!.length > 0
+            ) {
+              text = STATUS_DRAW_LABELS[candCount]!;
+            } else {
+              text = `${label}×${stacks}`;
+              STATUS_DRAW_BASE_LABELS[candCount] = label;
+              STATUS_DRAW_STACKS[candCount] = stacks;
+              STATUS_DRAW_LABELS[candCount] = text;
+            }
+            if (STATUS_DRAW_IDS[candCount] !== id || STATUS_DRAW_TONES[candCount]!.length === 0) {
+              STATUS_DRAW_IDS[candCount] = id;
+              STATUS_DRAW_TONES[candCount] = resolveStatusPillTone(id);
+              STATUS_DRAW_DEBUFF[candCount] = isDebuffStatusId(id) ? 1 : 0;
+            }
             const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
-            STATUS_DRAW_INDICES[candCount] = i;
             STATUS_DRAW_WIDTHS[candCount] = cw;
             candCount += 1;
           }
@@ -829,19 +888,19 @@ export function drawBossHudBar(
           for (let c = 0; c < candCount; c += 1) {
             fullCandW += STATUS_DRAW_WIDTHS[c]! + (c > 0 ? 5 : 0);
           }
-          if (validCount === candCount && rightX - fullCandW >= minStatusLeft) {
+          if (validCount === candCount && rightX - fullCandW - 5 >= minStatusLeft) {
             drawCount = candCount;
           } else {
             const startK = validCount === candCount ? candCount - 1 : candCount;
             for (let k = startK; k >= 0; k -= 1) {
               const rem = validCount - k;
-              const ovText = `+${rem}`;
+              const ovText = rem >= 0 && rem < OVERFLOW_PLUS_LABELS.length ? OVERFLOW_PLUS_LABELS[rem]! : `+${rem}`;
               const ovW = Math.min(44, measurePx(ctx, FONT_SANS_12_B, ovText, 12) + 10);
               let neededW = ovW;
               for (let c = 0; c < k; c += 1) {
                 neededW += STATUS_DRAW_WIDTHS[c]! + 5;
               }
-              if (rightX - neededW >= minStatusLeft) {
+              if (rightX - neededW - 5 >= minStatusLeft) {
                 drawCount = k;
                 overflowCount = rem;
                 overflowW = ovW;
@@ -858,15 +917,12 @@ export function drawBossHudBar(
             rightX -= overflowW + 5;
           }
           for (let c = 0; c < drawCount; c += 1) {
-            const st = view.statuses[STATUS_DRAW_INDICES[c]!]!;
-            const stacks = Math.floor(st.stacks);
-            const id = trimStr(st.id);
-            const text = `${resolveStatusPillLabel(st, id)}×${stacks}`;
+            const text = STATUS_DRAW_LABELS[c]!;
             const cw = STATUS_DRAW_WIDTHS[c]!;
-            const tone = resolveStatusPillTone(id);
+            const tone = STATUS_DRAW_TONES[c]!;
             drawPill(
               ctx, rightX - cw, row1Y - 9, cw, 18,
-              CHIP_BG, tone, text, tone, FONT_SANS_12_B, true, isDebuffStatusId(id),
+              CHIP_BG, tone, text, tone, FONT_SANS_12_B, true, STATUS_DRAW_DEBUFF[c] === 1,
             );
             rightX -= cw + 5;
           }
@@ -878,16 +934,15 @@ export function drawBossHudBar(
       }
     }
     const maxLeftEnd = isResolved ? rightX : rightX - counterW - 6; const availLeft = maxLeftEnd - leftX;
-    if (strCache.nmL.length > 0 && availLeft > 20) {
-      const nmW = measurePx(ctx, FONT_SERIF_14, strCache.nmL, 14);
-      const drawW = Math.min(strCache.phT.length > 0 && availLeft > 110 ? Math.min(nmW, Math.floor(availLeft * 0.62)) : nmW, availLeft);
+    if (nmW > 0 && availLeft > 20) {
+      const drawW = Math.min(nmW, phW > 0 && availLeft > 110 ? Math.max(Math.floor(availLeft * 0.62), availLeft - phW - 6) : availLeft);
       if (drawW > 16) {
         drawText(ctx, FONT_SERIF_14, strCache.nmL, leftX, row1Y + 0.5, isResolved ? PALETTE.textSecondary : sel ? PALETTE.amberBright : PALETTE.textPrimary, 'left', 2.4, drawW);
         leftX += drawW + 6;
       }
     }
-    if (strCache.phT.length > 0 && maxLeftEnd - leftX >= 36) {
-      const pw = Math.min(measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12), maxLeftEnd - leftX);
+    if (phW > 0 && maxLeftEnd - leftX >= Math.min(36, phW)) {
+      const pw = Math.min(phW, maxLeftEnd - leftX);
       drawText(ctx, FONT_SANS_12_M, strCache.phT, leftX, row1Y + 0.5, isResolved ? PALETTE.textMuted : isPhase3Climax ? PALETTE.amberBright : PALETTE.textSecondary, 'left', 2.0, pw); leftX += pw + 6;
     }
     if (!isResolved && leftX + counterW <= rightX + 1) drawPill(ctx, leftX, row1Y - 9, counterW, 18, CHIP_BG, isPhase3Climax ? PALETTE.amberPrimary : PALETTE.borderStrong, counterTag, PALETTE.amberBright, FONT_SANS_12_B, true);
@@ -932,7 +987,8 @@ export function drawBossHudBar(
         if (!crossed) { ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(nx - 1, barY - 1, 4, barH + 2); }
         ctx.fillStyle = crossed ? PALETTE.borderSubtle : PALETTE.amberBright; ctx.fillRect(nx, barY - 1, 2, barH + 2);
         if (!crossed && barW >= 140) {
-          const pctText = `${Math.round(bp / 100)}%`;
+          const pct = Math.round(bp / 100);
+          const pctText = pct >= 0 && pct <= 100 ? PCT_LABELS[pct]! : `${pct}%`;
           const pctW = measurePx(ctx, FONT_MONO_12, pctText, 12);
           let lx = nx + 5;
           if (lx + pctW + 2 > barX + barW - 4) {
@@ -950,7 +1006,7 @@ export function drawBossHudBar(
           if (!overlaps) {
             ctx.fillStyle = THRESHOLD_PILL_BG;
             ctx.fillRect(pillX, barY + 1, pillW, Math.max(8, barH - 2));
-            drawText(ctx, FONT_MONO_12, pctText, lx, barY + barH * 0.5 + 0.5, PALETTE.amberBright, 'left', 2.6, pctW);
+            drawText(ctx, FONT_MONO_12, pctText, lx, barY + barH * 0.5 + 0.5, PALETTE.amberBright, 'left', 1.2, pctW);
             if (spanCount < 4) {
               THRESHOLD_LABEL_SPANS[spanCount * 2] = pillX;
               THRESHOLD_LABEL_SPANS[spanCount * 2 + 1] = pillR;
@@ -1617,6 +1673,8 @@ export class BossStageDirector {
       this.elemShiftRect.active = false;
       this.phaseRect.active = false;
       this.defeatRect.active = false;
+      let unleashBoxW = 0;
+      let unleashBoxH = 0;
       if (this.unleash.active && !this.defeat.active) {
         const s = this.unleash;
         const effAge = s.ageMs - s.delayMs;
@@ -1624,11 +1682,11 @@ export class BossStageDirector {
           const a = envelopeAlpha(effAge, s.durMs, 55, 540);
           if (a > 0.02) {
             const unleashCy = this.resolveUnleashCenterY(height);
-            const boxW = computeCardBoxWidth(ctx, width, 260, s.head, FONT_SERIF_22, 22, s.sub, false, '');
-            const boxH = computeCardBoxHeight(s.sub.length > 0, false, false);
-            const cx = clampCenter(width * 0.5, boxW * 0.5, width);
-            const halfW = boxW * 0.5;
-            const halfH = boxH * 0.5;
+            unleashBoxW = computeCardBoxWidth(ctx, width, 260, s.head, FONT_SERIF_22, 22, s.sub, false, '');
+            unleashBoxH = computeCardBoxHeight(s.sub.length > 0, false, false);
+            const halfW = unleashBoxW * 0.5;
+            const halfH = unleashBoxH * 0.5;
+            const cx = clampCenter(width * 0.5, Math.ceil(halfW + 3), width);
             this.unleashRect.active = true;
             this.unleashRect.x1 = cx - halfW;
             this.unleashRect.y1 = unleashCy - halfH;
@@ -1641,6 +1699,8 @@ export class BossStageDirector {
       let interruptCy = 0;
       let interruptScale = 1;
       let interruptAlpha = 0;
+      let interruptBoxW = 0;
+      let interruptBoxH = 0;
       if (this.interrupt.active) {
         const s = this.interrupt;
         const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
@@ -1648,12 +1708,13 @@ export class BossStageDirector {
         if (interruptAlpha > 0.02) {
           interruptScale = calmMotion ? 1 : t < 0.18 ? 1.12 - 0.12 * easeOutCubic(t / 0.18) : 1;
           interruptCy = this.resolveInterruptCenterY(height);
-          const boxW = computeCardBoxWidth(ctx, width, 280, s.head, FONT_SERIF_22, 22, s.sub, false, '');
-          const boxH = computeCardBoxHeight(s.sub.length > 0, false, false);
-          const effHalfH = Math.ceil(boxH * 0.5 * interruptScale);
+          interruptBoxW = computeCardBoxWidth(ctx, width, 280, s.head, FONT_SERIF_22, 22, s.sub, false, '', calmMotion ? 1 : 1.12);
+          interruptBoxH = computeCardBoxHeight(s.sub.length > 0, false, false);
+          const effHalfH = Math.ceil(interruptBoxH * 0.5 * interruptScale);
           interruptTopY = interruptCy - effHalfH;
-          const cx = clampCenter(s.x, boxW * 0.5, width);
-          const halfW = boxW * 0.5 * interruptScale;
+          const hw = interruptBoxW * 0.5;
+          const cx = clampCenter(s.x, Math.ceil((hw + 3) * interruptScale), width);
+          const halfW = hw * interruptScale;
           this.interruptRect.active = true;
           this.interruptRect.x1 = cx - halfW;
           this.interruptRect.y1 = interruptCy - effHalfH;
@@ -1664,17 +1725,20 @@ export class BossStageDirector {
       let phaseAlpha = 0;
       let phaseScale = 1;
       let phaseCenterY = 0;
+      let phaseBoxW = 0;
+      let phaseBoxH = 0;
       if (this.phase.active && !this.defeat.active) {
         const s = this.phase;
         phaseAlpha = envelopeAlpha(s.ageMs, s.durMs, 180, 680);
         if (phaseAlpha > 0.02) {
           phaseScale = calmMotion ? 1 : s.ageMs < 180 ? 1.10 - 0.10 * easeOutCubic(clamp(s.ageMs / 180, 0, 1)) : 1;
           phaseCenterY = this.resolvePhaseCenterY(height, interruptTopY);
-          const boxW = computeCardBoxWidth(ctx, width, 340, s.title, FONT_SERIF_24, 24, s.detail, true, '');
-          const boxH = computeCardBoxHeight(s.detail.length > 0, false, true);
-          const cx = clampCenter(width * 0.5, boxW * 0.5, width);
-          const halfW = boxW * 0.5 * phaseScale;
-          const halfH = Math.ceil(boxH * 0.5 * phaseScale);
+          phaseBoxW = computeCardBoxWidth(ctx, width, 340, s.title, FONT_SERIF_24, 24, s.detail, true, '', calmMotion ? 1 : 1.1);
+          phaseBoxH = computeCardBoxHeight(s.detail.length > 0, false, true);
+          const hw = phaseBoxW * 0.5;
+          const cx = clampCenter(width * 0.5, Math.ceil((hw + 3) * phaseScale), width);
+          const halfW = hw * phaseScale;
+          const halfH = Math.ceil(phaseBoxH * 0.5 * phaseScale);
           this.phaseRect.active = true;
           this.phaseRect.x1 = cx - halfW;
           this.phaseRect.y1 = phaseCenterY - halfH;
@@ -1684,16 +1748,18 @@ export class BossStageDirector {
       }
       let defeatAlpha = 0;
       let defeatCenterY = 0;
+      let defeatBoxW = 0;
+      let defeatBoxH = 0;
       if (this.defeat.active) {
         const s = this.defeat;
         defeatAlpha = envelopeAlpha(s.ageMs, s.durMs, 220, 960);
         if (defeatAlpha > 0.02) {
           defeatCenterY = this.resolveDefeatCenterY(height, interruptTopY);
-          const boxW = computeCardBoxWidth(ctx, width, 380, s.head, FONT_SERIF_24, 24, s.name, false, s.reward);
-          const boxH = computeCardBoxHeight(s.name.length > 0, s.reward.length > 0, false);
-          const cx = clampCenter(width * 0.5, boxW * 0.5, width);
-          const halfW = boxW * 0.5;
-          const halfH = boxH * 0.5;
+          defeatBoxW = computeCardBoxWidth(ctx, width, 380, s.head, FONT_SERIF_24, 24, s.name, false, s.reward);
+          defeatBoxH = computeCardBoxHeight(s.name.length > 0, s.reward.length > 0, false);
+          const halfW = defeatBoxW * 0.5;
+          const halfH = defeatBoxH * 0.5;
+          const cx = clampCenter(width * 0.5, Math.ceil(halfW + 3), width);
           this.defeatRect.active = true;
           this.defeatRect.x1 = cx - halfW;
           this.defeatRect.y1 = defeatCenterY - halfH;
@@ -1707,16 +1773,16 @@ export class BossStageDirector {
       if (this.summon.active) this.drawSummon(ctx, width, height);
       if (this.elemShift.active && !this.defeat.active) this.drawElementShiftRings(ctx, width, height);
       if (!this.reducedMotion && this.activeShards > 0) this.drawShards(ctx);
-      if (this.unleash.active && !this.defeat.active) this.drawUnleash(ctx, width, height);
+      if (this.unleash.active && !this.defeat.active) this.drawUnleash(ctx, width, height, unleashBoxW > 0 ? unleashBoxW : undefined, unleashBoxH > 0 ? unleashBoxH : undefined);
       if (this.interrupt.active && interruptAlpha > 0.02) {
         const s = this.interrupt;
-        this.drawCard(ctx, width, s.x, interruptCy, interruptScale, interruptAlpha, 280, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.jadeBright, PALETTE.jadeBright, AMBER_INNER, JADE_GLOW);
+        this.drawCard(ctx, width, s.x, interruptCy, interruptScale, interruptAlpha, 280, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.jadeBright, PALETTE.jadeBright, AMBER_INNER, JADE_GLOW, undefined, undefined, undefined, false, interruptBoxW, interruptBoxH);
       }
       if (this.phase.active && !this.defeat.active && phaseAlpha > 0.02) {
         const s = this.phase;
         this.phaseSealRef.numeral = s.numeral;
         this.phaseSealRef.bg = s.sealBg;
-        this.drawCard(ctx, width, width * 0.5, phaseCenterY, phaseScale, phaseAlpha, 340, s.title, FONT_SERIF_24, 24, s.detail, PALETTE.textPrimary, PALETTE.amberPrimary, AMBER_INNER, undefined, undefined, this.phaseSealRef, undefined, true);
+        this.drawCard(ctx, width, width * 0.5, phaseCenterY, phaseScale, phaseAlpha, 340, s.title, FONT_SERIF_24, 24, s.detail, PALETTE.textPrimary, PALETTE.amberPrimary, AMBER_INNER, undefined, undefined, this.phaseSealRef, undefined, true, phaseBoxW, phaseBoxH);
       }
       if (this.elemShift.active && !this.defeat.active) this.drawElementShiftBadge(ctx, width, height);
       if (this.defeat.active && defeatAlpha > 0.02) {
@@ -1728,7 +1794,7 @@ export class BossStageDirector {
           this.defeatThirdRef.color = PALETTE.jadeBright;
           third = this.defeatThirdRef;
         }
-        this.drawCard(ctx, width, width * 0.5, defeatCenterY, 1, defeatAlpha, 380, s.head, FONT_SERIF_24, 24, s.name, PALETTE.textSecondary, acc, AMBER_INNER, undefined, s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberBright, undefined, third);
+        this.drawCard(ctx, width, width * 0.5, defeatCenterY, 1, defeatAlpha, 380, s.head, FONT_SERIF_24, 24, s.name, PALETTE.textSecondary, acc, AMBER_INNER, undefined, s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberBright, undefined, third, false, defeatBoxW, defeatBoxH);
       }
     } finally { ctx.restore(); }
   }
@@ -1856,18 +1922,23 @@ export class BossStageDirector {
     head: string, headFont: string, headPx: number, sub: string, subColor: string,
     outer: string, inner: string, glow?: string, stud?: string,
     seal?: { readonly numeral: string; readonly bg: string }, third?: { readonly text: string; readonly color: string }, flank = false,
+    preBoxW?: number, preBoxH?: number,
   ): void {
     const hasSub = sub.length > 0; const has3 = third !== undefined && third.text.length > 0;
     const hasSeal = seal !== undefined;
     const subFont = hasSeal ? FONT_SANS_14_B : FONT_SANS_13_B;
-    const boxW = computeCardBoxWidth(ctx, w, minW, head, headFont, headPx, sub, hasSeal, has3 ? third.text : '');
-    const boxH = computeCardBoxHeight(hasSub, has3, hasSeal);
+    const boxW = preBoxW !== undefined && Number.isFinite(preBoxW) && preBoxW > 0
+      ? preBoxW
+      : computeCardBoxWidth(ctx, w, minW, head, headFont, headPx, sub, hasSeal, has3 ? third.text : '', scale > 1 ? scale : 1);
+    const boxH = preBoxH !== undefined && Number.isFinite(preBoxH) && preBoxH > 0
+      ? preBoxH
+      : computeCardBoxHeight(hasSub, has3, hasSeal);
     const hw = boxW * 0.5; const hh = boxH * 0.5; const ch = hasSeal || stud ? 9 : 7;
     const baseAlpha = readBaseAlpha(ctx);
     if (typeof ctx.translate !== 'function') return;
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1); ctx.translate(clampCenter(ax, hw, w), cy); if (scale !== 1 && typeof ctx.scale === 'function') ctx.scale(scale, scale);
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1); ctx.translate(clampCenter(ax, Math.ceil((hw + 3) * scale), w), cy); if (scale !== 1 && typeof ctx.scale === 'function') ctx.scale(scale, scale);
       if (flank) {
         const fLen = Math.min(Math.max(0, (w * 0.5 - VIEWPORT.safePadding) / scale - hw - 14), clamp(w * 0.10, 24, 110));
         if (fLen > 8) { ctx.beginPath(); ctx.moveTo(-hw - 10, 0); ctx.lineTo(-hw - 10 - fLen, 0); ctx.moveTo(hw + 10, 0); ctx.lineTo(hw + 10 + fLen, 0); paint(ctx, null, PALETTE.amberPrimary, 2); }
@@ -2047,6 +2118,140 @@ export class BossStageDirector {
     return found;
   }
 
+  private calcShiftOverlapArea(
+    candX: number,
+    candY: number,
+    badgeW: number,
+    badgeH: number,
+    blockerCount: number,
+  ): number {
+    const candR = candX + badgeW;
+    const candB = candY + badgeH;
+    let area = 0;
+    for (let i = 0; i < blockerCount; i += 1) {
+      const ox = Math.min(candR, this.shiftBlockerRight[i]!) - Math.max(candX, this.shiftBlockerLeft[i]!);
+      if (ox <= 0) continue;
+      const oy = Math.min(candB, this.shiftBlockerBot[i]!) - Math.max(candY, this.shiftBlockerTop[i]!);
+      if (oy <= 0) continue;
+      area += ox * oy;
+    }
+    return area;
+  }
+
+  private findElementShiftNarrowedFlank(
+    preferredY: number,
+    bw: number,
+    badgeH: number,
+    minSafeX: number,
+    maxRightX: number,
+    minSafeY: number,
+    maxSafeY: number,
+    blockerCount: number,
+    preferRight: boolean,
+    marginX: number,
+    marginY: number,
+  ): boolean {
+    const MIN_FLANK_W = 120;
+    let yCandCount = 0;
+    this.shiftYFallbackCandidates[yCandCount] = preferredY; yCandCount += 1;
+    this.shiftYFallbackCandidates[yCandCount] = minSafeY; yCandCount += 1;
+    this.shiftYFallbackCandidates[yCandCount] = maxSafeY; yCandCount += 1;
+    for (let i = 0; i < blockerCount; i += 1) {
+      this.shiftYFallbackCandidates[yCandCount] = clamp(Math.round(this.shiftBlockerTop[i]!), minSafeY, maxSafeY); yCandCount += 1;
+      this.shiftYFallbackCandidates[yCandCount] = clamp(Math.round(this.shiftBlockerBot[i]! - badgeH), minSafeY, maxSafeY); yCandCount += 1;
+    }
+
+    let found = false;
+    let bestX = minSafeX;
+    let bestY = preferredY;
+    let bestW = 0;
+    let bestAvailW = 0;
+    let bestYDist = Number.POSITIVE_INFINITY;
+    let bestOnBossSide = false;
+
+    for (let yi = 0; yi < yCandCount; yi += 1) {
+      const cyCand = clamp(this.shiftYFallbackCandidates[yi]!, minSafeY, maxSafeY);
+      let minLeft = maxRightX;
+      let maxRight = minSafeX;
+      let anyVert = false;
+      for (let i = 0; i < blockerCount; i += 1) {
+        if (cyCand + badgeH > this.shiftBlockerTop[i]! - marginY && cyCand < this.shiftBlockerBot[i]! + marginY) {
+          if (this.shiftBlockerLeft[i]! < minLeft) minLeft = this.shiftBlockerLeft[i]!;
+          if (this.shiftBlockerRight[i]! > maxRight) maxRight = this.shiftBlockerRight[i]!;
+          anyVert = true;
+        }
+      }
+      if (!anyVert) continue;
+
+      const leftAvailW = Math.floor(minLeft - marginX - minSafeX);
+      if (leftAvailW >= MIN_FLANK_W) {
+        const fitW = Math.min(bw, leftAvailW);
+        const candX = Math.max(minSafeX, Math.floor(minLeft - marginX - fitW));
+        if (!this.shiftBadgeOverlapsBlocker2D(candX, cyCand, fitW, badgeH, blockerCount, marginX, marginY)) {
+          const yDist = Math.abs(cyCand - preferredY);
+          const onBossSide = !preferRight;
+          const isBetter =
+            !found ||
+            fitW > bestW ||
+            (fitW === bestW &&
+              (leftAvailW > bestAvailW ||
+                (leftAvailW === bestAvailW &&
+                  (yDist < bestYDist - 0.5 ||
+                    (Math.abs(yDist - bestYDist) <= 0.5 && onBossSide && !bestOnBossSide)))));
+          if (isBetter) {
+            found = true;
+            bestX = candX;
+            bestY = cyCand;
+            bestW = fitW;
+            bestAvailW = leftAvailW;
+            bestYDist = yDist;
+            bestOnBossSide = onBossSide;
+          }
+        }
+      }
+
+      const rightStartX = Math.ceil(maxRight + marginX);
+      const rightAvailW = Math.floor(maxRightX - rightStartX);
+      if (rightAvailW >= MIN_FLANK_W) {
+        const fitW = Math.min(bw, rightAvailW);
+        const candX = rightStartX;
+        if (
+          candX + fitW <= maxRightX &&
+          !this.shiftBadgeOverlapsBlocker2D(candX, cyCand, fitW, badgeH, blockerCount, marginX, marginY)
+        ) {
+          const yDist = Math.abs(cyCand - preferredY);
+          const onBossSide = preferRight;
+          const isBetter =
+            !found ||
+            fitW > bestW ||
+            (fitW === bestW &&
+              (rightAvailW > bestAvailW ||
+                (rightAvailW === bestAvailW &&
+                  (yDist < bestYDist - 0.5 ||
+                    (Math.abs(yDist - bestYDist) <= 0.5 && onBossSide && !bestOnBossSide)))));
+          if (isBetter) {
+            found = true;
+            bestX = candX;
+            bestY = cyCand;
+            bestW = fitW;
+            bestAvailW = rightAvailW;
+            bestYDist = yDist;
+            bestOnBossSide = onBossSide;
+          }
+        }
+      }
+    }
+
+    if (found) {
+      this.elemShiftRect.active = true;
+      this.elemShiftRect.x1 = bestX;
+      this.elemShiftRect.y1 = bestY;
+      this.elemShiftRect.x2 = bestX + bestW;
+      this.elemShiftRect.y2 = bestY + badgeH;
+    }
+    return found;
+  }
+
   private computeElementShiftBadgeRect(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const s = this.elemShift; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
     const alpha = this.resolveElementShiftAlpha();
@@ -2055,7 +2260,8 @@ export class BossStageDirector {
     const badgeH = 28; const emblemPad = 24;
     const bw = clamp(measurePx(ctx, FONT_SANS_14_B, s.badge, 14) + 24 + emblemPad, 140, Math.max(140, w - VIEWPORT.safePadding * 2));
     const minSafeX = VIEWPORT.safePadding;
-    const maxSafeX = Math.max(minSafeX, w - VIEWPORT.safePadding - bw);
+    const maxRightX = Math.max(minSafeX, w - VIEWPORT.safePadding);
+    const maxSafeX = Math.max(minSafeX, maxRightX - bw);
     const bx = clamp(Math.round(cx - bw * 0.5), minSafeX, maxSafeX);
     const floatY = this.reducedMotion || this.reducedStimulus ? 0 : -4 * easeOutCubic(t);
     const minSafeY = BOSS_HUD_SAFE_TOP_Y;
@@ -2125,10 +2331,56 @@ export class BossStageDirector {
         const preferRight = cx >= w * 0.5;
         if (
           this.findElementShiftSidestep(bx, preferredY, bw, badgeH, minSafeX, maxSafeX, minSafeY, maxSafeY, blockerCount, preferRight, 8, 6) ||
-          this.findElementShiftSidestep(bx, preferredY, bw, badgeH, minSafeX, maxSafeX, minSafeY, maxSafeY, blockerCount, preferRight, 0, 0)
+          this.findElementShiftSidestep(bx, preferredY, bw, badgeH, minSafeX, maxSafeX, minSafeY, maxSafeY, blockerCount, preferRight, 0, 0) ||
+          this.findElementShiftNarrowedFlank(preferredY, bw, badgeH, minSafeX, maxRightX, minSafeY, maxSafeY, blockerCount, preferRight, 6, 4) ||
+          this.findElementShiftNarrowedFlank(preferredY, bw, badgeH, minSafeX, maxRightX, minSafeY, maxSafeY, blockerCount, preferRight, 0, 0)
         ) {
           return;
         }
+        let yFallbackCount = 0;
+        this.shiftYFallbackCandidates[yFallbackCount] = maxSafeY; yFallbackCount += 1;
+        this.shiftYFallbackCandidates[yFallbackCount] = minSafeY; yFallbackCount += 1;
+        for (let i = 0; i < blockerCount; i += 1) {
+          this.shiftYFallbackCandidates[yFallbackCount] = clamp(Math.ceil(this.shiftBlockerBot[i]!), minSafeY, maxSafeY); yFallbackCount += 1;
+          this.shiftYFallbackCandidates[yFallbackCount] = clamp(Math.floor(this.shiftBlockerTop[i]! - badgeH), minSafeY, maxSafeY); yFallbackCount += 1;
+        }
+        let xFallbackCount = 0;
+        this.shiftXCandidates[xFallbackCount] = bx; xFallbackCount += 1;
+        this.shiftXCandidates[xFallbackCount] = maxSafeX; xFallbackCount += 1;
+        this.shiftXCandidates[xFallbackCount] = minSafeX; xFallbackCount += 1;
+
+        let bestArea = Number.POSITIVE_INFINITY;
+        let bestX = bx;
+        let bestFallbackY = maxSafeY;
+        let bestBotDist = Number.POSITIVE_INFINITY;
+        let bestXDist = Number.POSITIVE_INFINITY;
+        for (let yi = 0; yi < yFallbackCount; yi += 1) {
+          const cyCand = clamp(this.shiftYFallbackCandidates[yi]!, minSafeY, maxSafeY);
+          const botDist = Math.abs(maxSafeY - cyCand);
+          for (let xi = 0; xi < xFallbackCount; xi += 1) {
+            const cxCand = clamp(this.shiftXCandidates[xi]!, minSafeX, maxSafeX);
+            const area = this.calcShiftOverlapArea(cxCand, cyCand, bw, badgeH, blockerCount);
+            const xDist = Math.abs(cxCand - bx);
+            const isBetter =
+              area < bestArea - 0.5 ||
+              (Math.abs(area - bestArea) <= 0.5 &&
+                (botDist < bestBotDist - 0.5 ||
+                  (Math.abs(botDist - bestBotDist) <= 0.5 && xDist < bestXDist - 0.5)));
+            if (isBetter) {
+              bestArea = area;
+              bestX = cxCand;
+              bestFallbackY = cyCand;
+              bestBotDist = botDist;
+              bestXDist = xDist;
+            }
+          }
+        }
+        this.elemShiftRect.active = true;
+        this.elemShiftRect.x1 = bestX;
+        this.elemShiftRect.y1 = bestFallbackY;
+        this.elemShiftRect.x2 = bestX + bw;
+        this.elemShiftRect.y2 = bestFallbackY + badgeH;
+        return;
       }
     }
     by = clamp(by, minSafeY, maxSafeY);
@@ -2178,7 +2430,7 @@ export class BossStageDirector {
   private drawSummon(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const s = this.summon; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
     const alpha = envelopeAlpha(s.ageMs, s.durMs, s.durMs * 0.22, s.durMs * 0.75); if (alpha <= 0.02) return;
-    const cx = clamp(s.x, 40, Math.max(40, w - 40)); const cy = clamp(s.y, 40, Math.max(40, h - 40));
+    const cx = clamp(s.x, 48, Math.max(48, w - 48)); const cy = clamp(s.y, 40, Math.max(40, h - 40));
     const calmMotion = this.reducedMotion || this.reducedStimulus;
     const grow = calmMotion ? 1 : 0.65 + 0.35 * easeOutCubic(clamp(t / 0.55, 0, 1));
     const baseAlpha = readBaseAlpha(ctx);
@@ -2278,7 +2530,7 @@ export class BossStageDirector {
     }
   }
 
-  private drawUnleash(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  private drawUnleash(ctx: CanvasRenderingContext2D, w: number, h: number, preBoxW?: number, preBoxH?: number): void {
     const s = this.unleash; const effAge = s.ageMs - s.delayMs; if (effAge < 0) return;
     const t = clamp(effAge / Math.max(1, s.durMs), 0, 1);
     const alpha = envelopeAlpha(effAge, s.durMs, 55, 540); if (alpha <= 0.02) return;
@@ -2321,7 +2573,7 @@ export class BossStageDirector {
       }
     } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
     const unleashCenterY = this.resolveUnleashCenterY(h);
-    this.drawCard(ctx, w, w * 0.5, unleashCenterY, 1, alpha, 260, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.dangerCoral, this.reducedMotion ? PALETTE.foeOchre : elColor, CORAL_INNER, calmRing ? undefined : CHARGE_TINT);
+    this.drawCard(ctx, w, w * 0.5, unleashCenterY, 1, alpha, 260, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.dangerCoral, this.reducedMotion ? PALETTE.foeOchre : elColor, CORAL_INNER, calmRing ? undefined : CHARGE_TINT, undefined, undefined, undefined, false, preBoxW, preBoxH);
   }
 }
 
