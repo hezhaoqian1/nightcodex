@@ -92,6 +92,9 @@ let ambientWashGradientCacheByCtx = new WeakMap<
 >();
 // Per-context consecutive gradient creation/stop failure latch (resets on success).
 let ambientWashGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+// Monotonic cache epoch incremented on every disposal so re-entrant disposal during
+// createRadialGradient / addColorStop never writes a stale handle or failure latch back.
+let atmosphereCacheEpoch = 0;
 
 // Pre-allocated frozen dash patterns — zero per-frame allocations.
 const EMPTY_DASH: readonly number[] = Object.freeze([]);
@@ -499,6 +502,7 @@ function getOrCreateAmbientWashGradient(
     return null;
   }
 
+  const epoch = atmosphereCacheEpoch;
   try {
     if (typeof ctx.createRadialGradient !== 'function') {
       return null;
@@ -508,23 +512,29 @@ function getOrCreateAmbientWashGradient(
       | null
       | undefined;
     if (candidate == null || typeof candidate.addColorStop !== 'function') {
-      recordAmbientWashGradientFailure(ctx);
+      if (epoch === atmosphereCacheEpoch) {
+        recordAmbientWashGradientFailure(ctx);
+      }
       return null;
     }
     candidate.addColorStop(0, palette.ambientInnerFill);
     candidate.addColorStop(0.62, palette.ambientMidFill);
     candidate.addColorStop(1, palette.ambientEdgeClear);
 
-    let slots = existingSlots;
-    if (slots === undefined) {
-      slots = new Array<CanvasGradient | undefined>(AMBIENT_WASH_FLOOR_SLOTS);
-      ambientWashGradientCacheByCtx.set(ctx, slots);
+    if (epoch === atmosphereCacheEpoch) {
+      let slots = existingSlots;
+      if (slots === undefined) {
+        slots = new Array<CanvasGradient | undefined>(AMBIENT_WASH_FLOOR_SLOTS);
+        ambientWashGradientCacheByCtx.set(ctx, slots);
+      }
+      slots[floorIdx] = candidate;
+      resetAmbientWashGradientFailures(ctx);
     }
-    slots[floorIdx] = candidate;
-    resetAmbientWashGradientFailures(ctx);
     return candidate;
   } catch {
-    recordAmbientWashGradientFailure(ctx);
+    if (epoch === atmosphereCacheEpoch) {
+      recordAmbientWashGradientFailure(ctx);
+    }
     return null;
   }
 }
@@ -542,6 +552,7 @@ function getOrCreateAmbientWashGradient(
  */
 export function disposeBattleStageAtmosphereCaches(ctx?: CanvasRenderingContext2D | null): void {
   if (ctx === undefined || ctx === null) {
+    atmosphereCacheEpoch += 1;
     ambientWashGradientCacheByCtx = new WeakMap<
       CanvasRenderingContext2D,
       Array<CanvasGradient | undefined>
@@ -552,6 +563,7 @@ export function disposeBattleStageAtmosphereCaches(ctx?: CanvasRenderingContext2
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
     return;
   }
+  atmosphereCacheEpoch += 1;
   try {
     const existingSlots = ambientWashGradientCacheByCtx.get(ctx);
     if (existingSlots !== undefined) {
@@ -1270,24 +1282,25 @@ function drawBossCeremonialElevation(
   ctx.stroke();
 
   // 3. Four cardinal ceremonial finial diamonds seated cleanly between Phase I altar (+/-76)
-  //    and Phase II (+/-84) / Charge Halo (+/-88) while respecting resolveBattleBannerBottomY(h).
-  const finRx = Math.max(3.5, Math.min(5.5, outerRx * 0.015));
-  const finRy = Math.max(2.0, Math.min(2.2, outerRy * 0.036));
+  //    & E/W vertex brackets (+/-374) and Phase II (+/-84) / Charge Halo (+/-88) / 5F tier3Rx,
+  //    while monotonically clamping inside resolveBattleBannerBottomY(h).
+  const finRx = Math.max(3.5, Math.min(4.6, outerRx * 0.0145));
+  const finRy = Math.max(1.6, Math.min(1.75, outerRy * 0.029));
   const minFinOffsetY = auraRy + finRy + 1.5;
-  let finOffsetY = Math.max(outerRy * 1.3075, minFinOffsetY);
+  let finOffsetY = Math.max(outerRy * 1.3065, minFinOffsetY);
   const bannerHeadroom = resolveBattleBannerBottomY(height) - cy;
-  if (bannerHeadroom > minFinOffsetY + finRy + 0.4) {
-    const maxSafeFinOffsetY = bannerHeadroom - finRy - 0.4;
-    if (finOffsetY > maxSafeFinOffsetY) {
-      finOffsetY = maxSafeFinOffsetY;
-    }
+  const maxSafeFinOffsetY = Math.max(minFinOffsetY, bannerHeadroom - finRy - 0.4);
+  if (finOffsetY > maxSafeFinOffsetY) {
+    finOffsetY = maxSafeFinOffsetY;
   }
-  const finOffsetX = auraRx + finRx * 1.65;
+  const ewFinRx = Math.max(3.5, Math.min(5.2, outerRx * 0.0155));
+  const ewFinRy = Math.max(1.5, Math.min(1.85, outerRy * 0.03));
+  const finOffsetX = Math.max(outerRx * 1.155, auraRx + ewFinRx + 1.5);
   ctx.fillStyle = palette.bossFinialFill;
   fillDiamond(ctx, cx, cy - finOffsetY, finRx, finRy);
   fillDiamond(ctx, cx, cy + finOffsetY, finRx, finRy);
-  fillDiamond(ctx, cx - finOffsetX, cy, finRx * 1.2, finRy * 0.85);
-  fillDiamond(ctx, cx + finOffsetX, cy, finRx * 1.2, finRy * 0.85);
+  fillDiamond(ctx, cx - finOffsetX, cy, ewFinRx, ewFinRy);
+  fillDiamond(ctx, cx + finOffsetX, cy, ewFinRx, ewFinRy);
 }
 
 /**
