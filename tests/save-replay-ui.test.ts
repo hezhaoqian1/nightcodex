@@ -182,6 +182,10 @@ class StubElement {
     this.attrs.delete(name);
   }
 
+  public getAttributeNames(): string[] {
+    return Array.from(this.attrs.keys());
+  }
+
   public addEventListener(type: string, fn: ListenerFn): void {
     let set = this.listeners.get(type);
     if (!set) {
@@ -219,9 +223,29 @@ class StubElement {
     }
   }
 
+  public dispatch(type: string): void {
+    const fns = this.listeners.get(type);
+    if (!fns) {
+      return;
+    }
+    for (const fn of [...fns]) {
+      fn({ target: this, preventDefault() {}, stopPropagation() {} });
+    }
+  }
+
   public select(): void {}
-  public focus(): void {}
-  public blur(): void {}
+  public focus(): void {
+    const doc = (globalThis as unknown as { document?: { activeElement?: unknown } }).document;
+    if (doc) {
+      doc.activeElement = this;
+    }
+  }
+  public blur(): void {
+    const doc = (globalThis as unknown as { document?: { activeElement?: unknown } }).document;
+    if (doc && doc.activeElement === this) {
+      doc.activeElement = null;
+    }
+  }
   public contains(node: StubElement | null): boolean {
     if (node === null) return false;
     if (node === this) return true;
@@ -784,7 +808,123 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
     expect(backupMetaEl.textContent).toContain('当前档位 1');
     expect(backupMetaEl.textContent).toContain('512 B');
 
+    // Preview mode must suppress live slot footprint label even if slot metadata is passed
+    crossModal.update(summary, {
+      isPreview: true,
+      canExportReplay: false,
+      activeSaveSlotId: 0,
+      activeSlotStorageChars: 512,
+    });
+    expect(backupMetaEl.textContent).toBe('防篡改校验 · 本地导入导出');
+
     crossModal.destroy();
+
+    // [Stage 7.2] Dedicated ChronicleModal unit checks for verified replay summary & same-seed embark lifecycle
+    const onStartRunWithSeed = vi.fn();
+    const seedVerifySpy = vi.fn(() => ({
+      ok: true as const,
+      seed: 0,
+      frameCount: 12,
+      peakFloor: 4,
+      finalPhase: 'victory',
+      finalStateHash: 'fedcba9876543210',
+      difficultyId: 'ashen',
+      starterSpeciesIds: ['cinder_cub', 'tide_wisp'],
+    }));
+    const seedModal = mountChronicleModal(env.root as unknown as HTMLElement, {
+      onVerifyReplay: seedVerifySpy,
+      onStartRunWithSeed,
+    });
+    const speciesMap = new Map<string, string>([
+      ['cinder_cub', '烬爪'],
+      ['tide_wisp', '潮影'],
+    ]);
+    seedModal.open(summary, {
+      isPreview: false,
+      canStartSeedRun: true,
+      speciesNameById: speciesMap,
+    });
+    const unitSeedInput = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-input'))!;
+    const unitSeedStatus = env.root.findOne((el) => el.hasClass('nc-chronicle-backup-status'))!;
+    const unitVerifyBtn = env.root.findOne((el) => el.dataset.action === 'verify-replay')!;
+    const unitSeedBtn = env.root.findOne((el) => el.dataset.action === 'start-seed-run')!;
+    expect(unitSeedBtn.hidden).toBe(true);
+
+    unitSeedInput.value = 'NCR1-ZERO-SEED';
+    unitVerifyBtn.click();
+    expect(unitSeedStatus.textContent).toContain('凯旋');
+    expect(unitSeedStatus.textContent).toContain('灰烬深夜');
+    expect(unitSeedStatus.textContent).toContain('烬爪 / 潮影');
+    expect(unitSeedBtn.hidden).toBe(false);
+    expect(unitSeedBtn.disabled).toBe(false);
+    expect(unitSeedBtn.textContent).toBe('按种子 0 启程');
+
+    // Failed subsequent verify must immediately hide the seed button
+    seedVerifySpy.mockReturnValueOnce({
+      ok: false as const,
+      stage: 'decode' as const,
+      reason: 'checksum_mismatch',
+    } as unknown as ReturnType<typeof seedVerifySpy>);
+    unitSeedInput.value = 'NCR1-BAD';
+    unitVerifyBtn.click();
+    expect(unitSeedBtn.hidden).toBe(true);
+
+    // Editing textarea invalidates stale verified seed immediately and restores focus if seed button was focused
+    unitSeedInput.value = 'NCR1-ZERO-SEED';
+    unitVerifyBtn.click();
+    expect(unitSeedBtn.hidden).toBe(false);
+    unitSeedBtn.focus();
+    expect((globalThis.document as unknown as { activeElement?: unknown }).activeElement).toBe(
+      unitSeedBtn,
+    );
+    unitSeedInput.value = 'NCR1-EDITED-UNVERIFIED';
+    unitSeedInput.dispatch('input');
+    expect(unitSeedBtn.hidden).toBe(true);
+    expect((globalThis.document as unknown as { activeElement?: unknown }).activeElement).toBe(
+      unitVerifyBtn,
+    );
+
+    // Disabling a focused seed button via update(canStartSeedRun: false) shifts focus cleanly to verify button
+    unitSeedInput.value = 'NCR1-ZERO-SEED';
+    unitVerifyBtn.click();
+    expect(unitSeedBtn.hidden).toBe(false);
+    expect(unitSeedBtn.disabled).toBe(false);
+    unitSeedBtn.focus();
+    seedModal.update(summary, { isPreview: false, canStartSeedRun: false });
+    expect(unitSeedBtn.disabled).toBe(true);
+    expect((globalThis.document as unknown as { activeElement?: unknown }).activeElement).toBe(
+      unitVerifyBtn,
+    );
+
+    // Re-verify -> switch to preview mode while focused -> must hide, move focus to closeBtn & block click
+    seedModal.update(summary, { isPreview: false, canStartSeedRun: true });
+    unitSeedInput.value = 'NCR1-ZERO-SEED';
+    unitVerifyBtn.click();
+    expect(unitSeedBtn.hidden).toBe(false);
+    unitSeedBtn.focus();
+    seedModal.update(summary, { isPreview: true, canStartSeedRun: true });
+    expect(unitSeedBtn.hidden).toBe(true);
+    const unitCloseBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-close-btn'))!;
+    expect(unitCloseBtn).not.toBeNull();
+    expect((globalThis.document as unknown as { activeElement?: unknown }).activeElement).toBe(
+      unitCloseBtn,
+    );
+    unitSeedBtn.click();
+    expect(onStartRunWithSeed).not.toHaveBeenCalled();
+
+    // Return to live, verify, click enabled seed button -> closes modal & forwards exact seed 0
+    seedModal.update(summary, { isPreview: false, canStartSeedRun: true });
+    unitSeedInput.value = 'NCR1-ZERO-SEED';
+    unitVerifyBtn.click();
+    expect(unitSeedBtn.hidden).toBe(false);
+    unitSeedBtn.click();
+    expect(seedModal.isOpen()).toBe(false);
+    expect(onStartRunWithSeed).toHaveBeenCalledTimes(1);
+    expect(onStartRunWithSeed).toHaveBeenCalledWith(0);
+
+    seedModal.destroy();
+    expect(unitSeedBtn.listenerCount()).toBe(0);
+    expect(unitSeedInput.listenerCount('input')).toBe(0);
     expect(importMergeBtn).toBeDefined();
     expect(exportReplayBtn.listenerCount()).toBe(0);
     expect(verifyReplayBtn.listenerCount()).toBe(0);
@@ -862,6 +1002,53 @@ describe('Stage 5.3B — Player-Facing NCR1 Replay Export & Verify UI', () => {
 
       priv.openBaseCampFromSettlement();
       expect(scene.canExportCurrentRunReplay()).toBe(true);
+
+      // [Stage 7.2] Rich verified NCR1 run summary & safe one-click same-seed embark!
+      const validCode = env.clipboardWrites[0]!;
+      // Re-open Chronicle in Base Camp -> verify valid NCR1 -> shows rich summary (outcome, difficulty, starter names)
+      // and enables contextual `按种子 20260915 启程` button!
+      priv.openChronicle();
+      const seedRunBtn = env.root.findOne((el) => el.hasClass('nc-chronicle-replay-seed-btn'))!;
+      expect(seedRunBtn).not.toBeNull();
+      expect(seedRunBtn.hidden).toBe(true); // hidden until a replay verifies cleanly
+
+      textarea.value = validCode;
+      verifyBtn.click();
+      expect(statusEl.hasClass('nc-chronicle-backup-status--ok')).toBe(true);
+      expect(statusEl.textContent).toContain('常规夜行');
+      expect(statusEl.textContent).toContain('队伍');
+      expect(seedRunBtn.hidden).toBe(false);
+      expect(seedRunBtn.disabled).toBe(false);
+      expect(seedRunBtn.textContent).toContain('20260915');
+
+      // Clicking `按种子 20260915 启程` closes Chronicle and launches a fresh frame-0 run with exact seed 20260915!
+      // First verify out-of-bounds / negative / fractional seeds fail closed without wrapping or mutating runState
+      const privSeedGuard = scene as unknown as {
+        handleChronicleStartSeedRun(seed: number): void;
+      };
+      const stateBeforeInvalidSeed = priv.runState;
+      privSeedGuard.handleChronicleStartSeedRun(-1);
+      privSeedGuard.handleChronicleStartSeedRun(1.5);
+      privSeedGuard.handleChronicleStartSeedRun(0x100000000);
+      expect(priv.runState).toBe(stateBeforeInvalidSeed);
+
+      seedRunBtn.click();
+      expect(priv.chronicleModal?.isOpen()).toBe(false);
+      expect(priv.runState?.seed).toBe(20260915);
+      expect(priv.runState?.phase).toBe('explore');
+      expect(scene.getCurrentRunReplayStatus().frameCount).toBe(0);
+
+      // While mid-run in explore, re-opening Chronicle & verifying keeps `按种子 ... 启程` DISABLED (protects active run!)
+      priv.dispatch({ type: 'wait' });
+      priv.openChronicle();
+      textarea.value = validCode;
+      verifyBtn.click();
+      expect(seedRunBtn.hidden).toBe(false);
+      expect(seedRunBtn.disabled).toBe(true);
+      expect(seedRunBtn.title).toContain('进行中');
+      const stateBeforeBlockedClick = priv.runState;
+      seedRunBtn.click();
+      expect(priv.runState).toBe(stateBeforeBlockedClick);
     } finally {
       scene.dispose();
     }

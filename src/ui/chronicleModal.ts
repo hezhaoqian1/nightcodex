@@ -48,6 +48,8 @@ export type ChronicleReplayVerifyCallbackResult =
       readonly peakFloor: number;
       readonly finalPhase: string;
       readonly finalStateHash: string;
+      readonly difficultyId?: string;
+      readonly starterSpeciesIds?: readonly string[];
     }
   | {
       readonly ok: false;
@@ -64,6 +66,7 @@ export interface ChronicleModalCallbacks {
   ) => ChronicleImportCallbackResult;
   readonly onExportReplay?: () => ChronicleReplayExportCallbackResult;
   readonly onVerifyReplay?: (code: string) => ChronicleReplayVerifyCallbackResult;
+  readonly onStartRunWithSeed?: (seed: number) => void;
   readonly onClose?: () => void;
 }
 
@@ -73,6 +76,7 @@ export interface ChronicleModalOpenOptions {
   readonly canExportReplay?: boolean;
   readonly replayFrameCount?: number;
   readonly replayUnavailableReason?: string | null;
+  readonly canStartSeedRun?: boolean;
   readonly activeSaveSlotId?: 0 | 1 | 2;
   readonly activeSlotStorageChars?: number;
 }
@@ -360,6 +364,8 @@ export function mountChronicleModal(
   let currentCanExportReplay = false;
   let currentReplayFrameCount: number | undefined;
   let currentReplayUnavailableReason: string | null | undefined;
+  let currentCanStartSeedRun = false;
+  let lastVerifiedReplaySeed: number | null = null;
   let currentActiveSaveSlotId: 0 | 1 | 2 | undefined;
   let currentActiveSlotStorageChars: number | undefined;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
@@ -536,6 +542,15 @@ export function mountChronicleModal(
   verifyReplayBtn.dataset.action = 'verify-replay';
   verifyReplayBtn.hidden = callbacks.onVerifyReplay === undefined;
 
+  const startSeedRunBtn = createEl(
+    'button',
+    'nc-btn nc-btn--amber nc-chronicle-replay-seed-btn',
+    '按此种子启程',
+  );
+  startSeedRunBtn.type = 'button';
+  startSeedRunBtn.dataset.action = 'start-seed-run';
+  startSeedRunBtn.hidden = true;
+
   const hasReplayActions =
     callbacks.onExportReplay !== undefined || callbacks.onVerifyReplay !== undefined;
   const livePlaceholder = hasReplayActions
@@ -546,6 +561,7 @@ export function mountChronicleModal(
   replayActions.hidden = !hasReplayActions;
   replayActions.appendChild(exportReplayBtn);
   replayActions.appendChild(verifyReplayBtn);
+  replayActions.appendChild(startSeedRunBtn);
   backupSection.appendChild(replayActions);
 
   const backupStatusEl = createEl(
@@ -570,6 +586,38 @@ export function mountChronicleModal(
     backupStatusEl.classList.toggle('nc-chronicle-backup-status--ok', tone === 'ok');
     backupStatusEl.classList.toggle('nc-chronicle-backup-status--error', tone === 'error');
     backupStatusEl.hidden = currentIsPreview && tone !== 'error';
+  };
+
+  const syncStartSeedRunButton = (): void => {
+    const wasFocused =
+      openState &&
+      typeof document !== 'undefined' &&
+      document.activeElement === startSeedRunBtn;
+    const visible =
+      !currentIsPreview &&
+      callbacks.onStartRunWithSeed !== undefined &&
+      lastVerifiedReplaySeed !== null;
+    startSeedRunBtn.hidden = !visible;
+    if (!visible || lastVerifiedReplaySeed === null) {
+      startSeedRunBtn.disabled = true;
+      startSeedRunBtn.textContent = '按此种子启程';
+      startSeedRunBtn.title = '';
+      startSeedRunBtn.setAttribute('aria-label', '按此种子启程');
+    } else {
+      const seed = lastVerifiedReplaySeed;
+      startSeedRunBtn.textContent = `按种子 ${seed} 启程`;
+      startSeedRunBtn.disabled = !currentCanStartSeedRun;
+      const seedTitle = currentCanStartSeedRun
+        ? `使用已核验回放的种子 ${seed} 开启新夜行`
+        : '当前有进行中的夜行，返回归灯据点或结束本局后可按此种子启程';
+      startSeedRunBtn.title = seedTitle;
+      startSeedRunBtn.setAttribute('aria-label', seedTitle);
+    }
+    if (wasFocused && (startSeedRunBtn.hidden || startSeedRunBtn.disabled)) {
+      const fallback =
+        !verifyReplayBtn.hidden && !verifyReplayBtn.disabled ? verifyReplayBtn : closeBtn;
+      fallback.focus?.();
+    }
   };
 
   const syncBackupControls = (
@@ -606,7 +654,7 @@ export function mountChronicleModal(
     lastBackupControlsPreview = isPreview;
     lastReplayCanExport = canExportReplay;
     lastReplayControlsKey = replayControlsKey;
-    if (validSlot !== null) {
+    if (!isPreview && validSlot !== null) {
       backupMetaEl.textContent =
         safeSlotChars !== null
           ? `当前档位 ${validSlot + 1} · 占用 ${formatStorageSizeLabel(safeSlotChars)} · 防篡改校验`
@@ -655,6 +703,8 @@ export function mountChronicleModal(
     if (destroyed || !openState || currentIsPreview || callbacks.onExportBackup === undefined) {
       return;
     }
+    lastVerifiedReplaySeed = null;
+    syncStartSeedRunButton();
     backupAsyncSeq += 1;
     const seq = backupAsyncSeq;
     const res = callbacks.onExportBackup();
@@ -707,6 +757,8 @@ export function mountChronicleModal(
     if (destroyed || !openState || currentIsPreview || callbacks.onImportBackup === undefined) {
       return;
     }
+    lastVerifiedReplaySeed = null;
+    syncStartSeedRunButton();
     backupAsyncSeq += 1;
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
@@ -794,6 +846,8 @@ export function mountChronicleModal(
     ) {
       return;
     }
+    lastVerifiedReplaySeed = null;
+    syncStartSeedRunButton();
     backupAsyncSeq += 1;
     const seq = backupAsyncSeq;
     const res = callbacks.onExportReplay();
@@ -848,6 +902,8 @@ export function mountChronicleModal(
     if (destroyed || !openState || currentIsPreview || callbacks.onVerifyReplay === undefined) {
       return;
     }
+    lastVerifiedReplaySeed = null;
+    syncStartSeedRunButton();
     backupAsyncSeq += 1;
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
@@ -867,10 +923,51 @@ export function mountChronicleModal(
       return;
     }
     const hashShort = res.finalStateHash.slice(0, 8);
+    const outcomeLabel =
+      res.finalPhase === 'victory'
+        ? '凯旋'
+        : res.finalPhase === 'gameover'
+          ? '止步'
+          : '进行中';
+    const diffPart =
+      typeof res.difficultyId === 'string' && res.difficultyId.trim().length > 0
+        ? ` · ${formatDifficultyLabel(res.difficultyId.trim())}`
+        : '';
+    const squadNames = Array.isArray(res.starterSpeciesIds)
+      ? res.starterSpeciesIds
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .slice(0, 3)
+          .map((id) => resolveSpeciesName(id.trim(), currentSpeciesNameById))
+      : [];
+    const squadPart = squadNames.length > 0 ? ` · 队伍 ${squadNames.join(' / ')}` : '';
     setBackupStatus(
-      `✓ 回放核验通过：种子 ${res.seed} · ${res.frameCount} 步 · 最高第 ${res.peakFloor} 层 · 哈希一致 (${hashShort})`,
+      `✓ 回放核验通过：种子 ${res.seed} · ${outcomeLabel}${diffPart} · ${res.frameCount} 步 · 最高第 ${res.peakFloor} 层${squadPart} · 哈希一致 (${hashShort})`,
       'ok',
     );
+    lastVerifiedReplaySeed =
+      typeof res.seed === 'number' &&
+      Number.isInteger(res.seed) &&
+      res.seed >= 0 &&
+      res.seed <= 0xffffffff
+        ? res.seed
+        : null;
+    syncStartSeedRunButton();
+  };
+
+  const handleStartSeedRunClick = (): void => {
+    if (
+      destroyed ||
+      !openState ||
+      currentIsPreview ||
+      !currentCanStartSeedRun ||
+      lastVerifiedReplaySeed === null ||
+      callbacks.onStartRunWithSeed === undefined
+    ) {
+      return;
+    }
+    const seed = lastVerifiedReplaySeed;
+    hideSilently();
+    callbacks.onStartRunWithSeed(seed);
   };
 
   // =========================================================================
@@ -994,6 +1091,7 @@ export function mountChronicleModal(
       currentActiveSaveSlotId,
       currentActiveSlotStorageChars,
     );
+    syncStartSeedRunButton();
     const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
     if (signature === lastRenderSignature) {
       return;
@@ -1051,6 +1149,7 @@ export function mountChronicleModal(
       importReplaceBtn,
       exportReplayBtn,
       verifyReplayBtn,
+      startSeedRunBtn,
     ];
     const out: HTMLElement[] = [];
     for (let i = 0; i < candidates.length; i += 1) {
@@ -1178,6 +1277,14 @@ export function mountChronicleModal(
     }
   };
 
+  const onBackupInput = (): void => {
+    if (destroyed || lastVerifiedReplaySeed === null) {
+      return;
+    }
+    lastVerifiedReplaySeed = null;
+    syncStartSeedRunButton();
+  };
+
   const onCloseBtnClick = (): void => {
     close();
   };
@@ -1201,6 +1308,8 @@ export function mountChronicleModal(
   importReplaceBtn.addEventListener('click', onImportReplaceClick);
   exportReplayBtn.addEventListener('click', handleExportReplayClick);
   verifyReplayBtn.addEventListener('click', handleVerifyReplayClick);
+  startSeedRunBtn.addEventListener('click', handleStartSeedRunClick);
+  backupInput.addEventListener('input', onBackupInput);
   container.appendChild(backdrop);
 
   // =========================================================================
@@ -1211,6 +1320,8 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     openState = false;
     backdrop.hidden = true;
+    lastVerifiedReplaySeed = null;
+    syncStartSeedRunButton();
     if (wasOpen) {
       restoreFocus();
     }
@@ -1227,6 +1338,7 @@ export function mountChronicleModal(
     currentCanExportReplay = Boolean(options?.canExportReplay);
     currentReplayFrameCount = options?.replayFrameCount;
     currentReplayUnavailableReason = options?.replayUnavailableReason;
+    currentCanStartSeedRun = Boolean(options?.canStartSeedRun);
     currentActiveSaveSlotId = options?.activeSaveSlotId;
     currentActiveSlotStorageChars = options?.activeSlotStorageChars;
     currentSpeciesNameById = options?.speciesNameById;
@@ -1237,12 +1349,14 @@ export function mountChronicleModal(
         previouslyFocused = isFocusableLike(active) ? active : null;
       }
       backupAsyncSeq += 1;
+      lastVerifiedReplaySeed = null;
       backupInput.value = '';
       setBackupStatus(idleBackupStatus, 'idle');
       openState = true;
       backdrop.hidden = false;
     } else if (!prevIsPreview && currentIsPreview) {
       backupAsyncSeq += 1;
+      lastVerifiedReplaySeed = null;
       backupInput.value = '';
     }
 
@@ -1280,6 +1394,9 @@ export function mountChronicleModal(
         currentReplayUnavailableReason = options.replayUnavailableReason;
       }
     }
+    if (options?.canStartSeedRun !== undefined) {
+      currentCanStartSeedRun = Boolean(options.canStartSeedRun);
+    }
     if (options?.activeSaveSlotId !== undefined) {
       currentActiveSaveSlotId = options.activeSaveSlotId;
       currentActiveSlotStorageChars = options.activeSlotStorageChars;
@@ -1292,6 +1409,7 @@ export function mountChronicleModal(
     if (prevIsPreview !== currentIsPreview) {
       if (openState && !prevIsPreview && currentIsPreview) {
         backupAsyncSeq += 1;
+        lastVerifiedReplaySeed = null;
         backupInput.value = '';
       }
       if (currentBackupStatusTone === 'idle') {
@@ -1325,6 +1443,8 @@ export function mountChronicleModal(
     openState = false;
     backupAsyncSeq += 1;
     currentSummary = null;
+    currentCanStartSeedRun = false;
+    lastVerifiedReplaySeed = null;
     currentActiveSaveSlotId = undefined;
     currentActiveSlotStorageChars = undefined;
     currentSpeciesNameById = undefined;
@@ -1340,6 +1460,8 @@ export function mountChronicleModal(
     importReplaceBtn.removeEventListener('click', onImportReplaceClick);
     exportReplayBtn.removeEventListener('click', handleExportReplayClick);
     verifyReplayBtn.removeEventListener('click', handleVerifyReplayClick);
+    startSeedRunBtn.removeEventListener('click', handleStartSeedRunClick);
+    backupInput.removeEventListener('input', onBackupInput);
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }

@@ -7531,8 +7531,14 @@ export class ExploreScene extends Phaser.Scene {
               1,
             finalPhase: res.verification.finalState?.phase ?? 'explore',
             finalStateHash: res.verification.finalStateHash ?? res.log.finalStateHash,
+            difficultyId:
+              res.log.loadout.difficultyId ??
+              res.verification.finalState?.difficultyId ??
+              'standard',
+            starterSpeciesIds: res.log.loadout.starterParty.map((spec) => spec.speciesId),
           };
         },
+        onStartRunWithSeed: (seed) => this.handleChronicleStartSeedRun(seed),
         onClose: () => {
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.stageDirty = true;
@@ -10603,6 +10609,7 @@ export class ExploreScene extends Phaser.Scene {
         canExportReplay: replayStatus.available,
         replayFrameCount: replayStatus.frameCount,
         replayUnavailableReason: replayStatus.reason,
+        canStartSeedRun: this.canStartSeedRunFromChronicle(),
         ...this.getChronicleSlotUsageOptions(),
       });
     }
@@ -10891,6 +10898,39 @@ export class ExploreScene extends Phaser.Scene {
     };
   }
 
+  private canStartSeedRunFromChronicle(): boolean {
+    if (this.isPreview || this.cleanedUp) {
+      return false;
+    }
+    return (
+      this.baseCampOpen ||
+      this.openBaseCampOnCreate ||
+      this.runState === null ||
+      this.runState.phase === 'victory' ||
+      this.runState.phase === 'gameover'
+    );
+  }
+
+  private handleChronicleStartSeedRun(seed: number): void {
+    if (
+      !this.canStartSeedRunFromChronicle() ||
+      typeof seed !== 'number' ||
+      !Number.isInteger(seed) ||
+      seed < 0 ||
+      seed > 0xffffffff
+    ) {
+      return;
+    }
+    const normalizedSeed = seed >>> 0;
+    this.unlockAudioIfNeeded();
+    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.launchHubRun({
+      ensureMeta: this.baseCampOpen && !this.isIsolatedBootMode,
+      seedOverride: normalizedSeed,
+      exactSeed: true,
+    });
+  }
+
   private openChronicle(): void {
     if (this.chronicleModal === null) {
       return;
@@ -10927,6 +10967,7 @@ export class ExploreScene extends Phaser.Scene {
       canExportReplay: replayStatus.available,
       replayFrameCount: replayStatus.frameCount,
       replayUnavailableReason: replayStatus.reason,
+      canStartSeedRun: this.canStartSeedRunFromChronicle(),
       ...this.getChronicleSlotUsageOptions(),
     });
     this.syncEliteTrialOverlay();
@@ -11237,6 +11278,7 @@ export class ExploreScene extends Phaser.Scene {
   private launchHubRun(options?: {
     readonly ensureMeta?: boolean;
     readonly seedOverride?: number;
+    readonly exactSeed?: boolean;
   }): void {
     if (this.isPreview) {
       return;
@@ -11294,7 +11336,10 @@ export class ExploreScene extends Phaser.Scene {
     const prevSeed = prevState?.seed ?? baseSeed;
     let nextSeed: number;
     if (options?.seedOverride !== undefined && Number.isFinite(options.seedOverride)) {
-      nextSeed = (Math.floor(options.seedOverride) >>> 0) || 1;
+      nextSeed =
+        options.exactSeed === true
+          ? (options.seedOverride | 0) >>> 0
+          : (Math.floor(options.seedOverride) >>> 0) || 1;
     } else if (wasAwaitingBaseCampEmbark) {
       nextSeed =
         meta !== null && meta.runsAttempted > 0
