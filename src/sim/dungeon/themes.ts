@@ -4561,21 +4561,70 @@ function isBetterSteleBrazierSubset(
   return candidate.geoHash < best.geoHash;
 }
 
+function hasPreventableSteleBrazierFlaw(
+  score: SteleBrazierSubsetScore,
+  hasAlertableEncounters: boolean,
+): boolean {
+  return (
+    score.doorwayCount > 0 ||
+    score.ambushCount > 0 ||
+    (hasAlertableEncounters && score.freebieCount > 0)
+  );
+}
+
+function reducesPreventableSteleBrazierFlaw(
+  smaller: SteleBrazierSubsetScore,
+  larger: SteleBrazierSubsetScore,
+  hasAlertableEncounters: boolean,
+): boolean {
+  if (
+    smaller.doorwayCount > larger.doorwayCount ||
+    smaller.ambushCount > larger.ambushCount
+  ) {
+    return false;
+  }
+  if (smaller.doorwayCount < larger.doorwayCount) {
+    return true;
+  }
+  if (smaller.ambushCount < larger.ambushCount) {
+    return true;
+  }
+  return hasAlertableEncounters && smaller.freebieCount < larger.freebieCount;
+}
+
 function selectBestSteleBrazierSubset(
   candidates: readonly SteleBrazierRoomCandidate[],
   count: number,
 ): readonly SteleBrazierRoomCandidate[] {
   const n = candidates.length;
-  if (count <= 0 || n === 0) {
+  if (!Number.isInteger(count) || count <= 0 || n === 0) {
     return [];
   }
   if (n <= count) {
     return candidates.slice();
   }
 
+  if (count === 1) {
+    let bestCandidate: SteleBrazierRoomCandidate | null = null;
+    let bestScore: SteleBrazierSubsetScore | null = null;
+    for (let i = 0; i < n; i++) {
+      const c = candidates[i];
+      if (c === undefined) continue;
+      const score = scoreSteleBrazierSubset([c], false);
+      if (bestScore === null || isBetterSteleBrazierSubset(score, bestScore)) {
+        bestScore = score;
+        bestCandidate = c;
+      }
+    }
+    return bestCandidate !== null ? [bestCandidate] : [];
+  }
+
   const enforceTripleSep = count === STELE_BRAZIER_MAX_COUNT;
 
-  if (n <= STELE_BRAZIER_EXACT_SUBSET_LIMIT) {
+  if (
+    n <= STELE_BRAZIER_EXACT_SUBSET_LIMIT &&
+    (count === 2 || count === 3)
+  ) {
     let bestSubset: readonly SteleBrazierRoomCandidate[] | null = null;
     let bestScore: SteleBrazierSubsetScore | null = null;
 
@@ -5112,6 +5161,8 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     return [];
   }
 
+  const hasAlertableEncounters = alertableEncounterPositions.length > 0;
+
   let selected: readonly SteleBrazierRoomCandidate[];
   if (roomCandidates.length >= STELE_BRAZIER_MAX_COUNT) {
     const bestTriple = selectBestSteleBrazierSubset(
@@ -5123,26 +5174,21 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       bestTriple.length === STELE_BRAZIER_MAX_COUNT &&
       tripleScore.minPairDist >= STELE_BRAZIER_MIN_TRIPLE_SEPARATION
     ) {
-      const hasAlertableEncounters = alertableEncounterPositions.length > 0;
-      const hasPreventableTripleFlaw =
-        tripleScore.doorwayCount > 0 ||
-        tripleScore.ambushCount > 0 ||
-        (hasAlertableEncounters && tripleScore.freebieCount > 0);
-      if (hasPreventableTripleFlaw) {
+      if (hasPreventableSteleBrazierFlaw(tripleScore, hasAlertableEncounters)) {
         const bestPair = selectBestSteleBrazierSubset(roomCandidates, 2);
         const pairScore =
           bestPair.length === 2
             ? scoreSteleBrazierSubset(bestPair, false)
             : null;
-        const pairReducesPreventableFlaw =
+        selected =
           pairScore !== null &&
-          pairScore.doorwayCount <= tripleScore.doorwayCount &&
-          pairScore.ambushCount <= tripleScore.ambushCount &&
-          (pairScore.doorwayCount < tripleScore.doorwayCount ||
-            pairScore.ambushCount < tripleScore.ambushCount ||
-            (hasAlertableEncounters &&
-              pairScore.freebieCount < tripleScore.freebieCount));
-        selected = pairReducesPreventableFlaw ? bestPair : bestTriple;
+          reducesPreventableSteleBrazierFlaw(
+            pairScore,
+            tripleScore,
+            hasAlertableEncounters,
+          )
+            ? bestPair
+            : bestTriple;
       } else {
         selected = bestTriple;
       }
@@ -5154,6 +5200,27 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       roomCandidates,
       roomCandidates.length,
     );
+  }
+
+  if (selected.length === 2) {
+    const pairScore = scoreSteleBrazierSubset(selected, false);
+    if (hasPreventableSteleBrazierFlaw(pairScore, hasAlertableEncounters)) {
+      const bestSingle = selectBestSteleBrazierSubset(roomCandidates, 1);
+      const singleScore =
+        bestSingle.length === 1
+          ? scoreSteleBrazierSubset(bestSingle, false)
+          : null;
+      if (
+        singleScore !== null &&
+        reducesPreventableSteleBrazierFlaw(
+          singleScore,
+          pairScore,
+          hasAlertableEncounters,
+        )
+      ) {
+        selected = bestSingle;
+      }
+    }
   }
 
   // Canonical deterministic spatial sort before assigning IDs.
