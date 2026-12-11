@@ -78,6 +78,72 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   );
 }
 
+function isElementLike(value: unknown): value is HTMLElement {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return true;
+}
+
+function isButtonElementLike(value: unknown): value is HTMLButtonElement {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLButtonElement !== 'undefined') {
+    return value instanceof HTMLButtonElement;
+  }
+  const tag = (value as { readonly tagName?: unknown }).tagName;
+  return typeof tag === 'string' && tag.toUpperCase() === 'BUTTON';
+}
+
+function addClassSafe(el: HTMLElement, ...tokens: readonly string[]): void {
+  const cl = el.classList as DOMTokenList | undefined;
+  if (cl && typeof cl.add === 'function') {
+    cl.add(...tokens);
+    return;
+  }
+  const existing = new Set(
+    typeof el.className === 'string'
+      ? el.className.split(/\s+/).filter((t) => t.length > 0)
+      : [],
+  );
+  for (const token of tokens) {
+    if (token.length > 0) {
+      existing.add(token);
+    }
+  }
+  el.className = Array.from(existing).join(' ');
+}
+
+function removeClassSafe(el: HTMLElement, ...tokens: readonly string[]): void {
+  const cl = el.classList as DOMTokenList | undefined;
+  if (cl && typeof cl.remove === 'function') {
+    cl.remove(...tokens);
+    return;
+  }
+  const drop = new Set(tokens);
+  const next = (typeof el.className === 'string' ? el.className.split(/\s+/) : []).filter(
+    (t) => t.length > 0 && !drop.has(t),
+  );
+  el.className = next.join(' ');
+}
+
+function toggleClassSafe(el: HTMLElement, token: string, force: boolean): void {
+  const cl = el.classList as DOMTokenList | undefined;
+  if (cl && typeof cl.toggle === 'function') {
+    cl.toggle(token, force);
+    return;
+  }
+  if (force) {
+    addClassSafe(el, token);
+  } else {
+    removeClassSafe(el, token);
+  }
+}
+
 function isDocumentRootElement(value: unknown): boolean {
   if (typeof document === 'undefined' || value === null || value === undefined) {
     return false;
@@ -824,8 +890,11 @@ export function mountPactReplaceModal(
     renderedSlotButtons = [];
     guidanceNoteEl.hidden = true;
     guidanceNoteEl.textContent = '';
-    delete guidanceNoteEl.dataset.guidanceTone;
-    guidanceNoteEl.classList.remove(
+    if (guidanceNoteEl.dataset) {
+      delete guidanceNoteEl.dataset.guidanceTone;
+    }
+    removeClassSafe(
+      guidanceNoteEl,
       'nc-pact-replace-guidance--new-species',
       'nc-pact-replace-guidance--general',
     );
@@ -888,13 +957,17 @@ export function mountPactReplaceModal(
   }
 
   function findSlotButtonFromTarget(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof HTMLElement)) {
+    if (!isElementLike(target)) {
       return null;
     }
     if (typeof target.closest === 'function') {
-      const matched = target.closest('button[data-slot-index]');
-      if (matched instanceof HTMLButtonElement) {
-        return matched;
+      try {
+        const matched = target.closest('button[data-slot-index]');
+        if (isButtonElementLike(matched)) {
+          return matched;
+        }
+      } catch {
+        // Fall back to rendered button scan.
       }
     }
     for (const entry of renderedSlotButtons) {
@@ -1435,7 +1508,7 @@ export function mountPactReplaceModal(
   codexOnlyBtn.addEventListener('click', onCodexOnlyClick);
   cancelBtn.addEventListener('click', onCancelClick);
   backdrop.addEventListener('click', onBackdropClick);
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
   container.appendChild(backdrop);
@@ -1563,7 +1636,7 @@ export function mountPactReplaceModal(
     );
 
     if (isCodexOnlyRecommended) {
-      codexOnlyBtn.classList.add('nc-pact-replace-codex-btn--recommended');
+      addClassSafe(codexOnlyBtn, 'nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.setAttribute('aria-current', 'true');
       codexOnlyBtn.textContent = CODEX_ONLY_RECOMMENDED_LABEL;
       codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_RECOMMENDED_ARIA);
@@ -1571,13 +1644,16 @@ export function mountPactReplaceModal(
       recommendNoteEl.textContent = guidanceNote;
       guidanceNoteEl.hidden = true;
       guidanceNoteEl.textContent = '';
-      delete guidanceNoteEl.dataset.guidanceTone;
-      guidanceNoteEl.classList.remove(
+      if (guidanceNoteEl.dataset) {
+        delete guidanceNoteEl.dataset.guidanceTone;
+      }
+      removeClassSafe(
+        guidanceNoteEl,
         'nc-pact-replace-guidance--new-species',
         'nc-pact-replace-guidance--general',
       );
     } else {
-      codexOnlyBtn.classList.remove('nc-pact-replace-codex-btn--recommended');
+      removeClassSafe(codexOnlyBtn, 'nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.removeAttribute?.('aria-current');
       codexOnlyBtn.textContent = CODEX_ONLY_DEFAULT_LABEL;
       codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
@@ -1586,13 +1662,15 @@ export function mountPactReplaceModal(
       guidanceNoteEl.hidden = guidanceNote.length === 0;
       guidanceNoteEl.textContent = guidanceNote;
       const isNewSpecies = request.targetAlreadyInCodex === false;
-      guidanceNoteEl.dataset.guidanceTone = isNewSpecies
-        ? 'new-species'
-        : request.targetAlreadyInCodex === true
-          ? 'already-bound'
-          : 'general';
-      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--new-species', isNewSpecies);
-      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--general', !isNewSpecies);
+      if (guidanceNoteEl.dataset) {
+        guidanceNoteEl.dataset.guidanceTone = isNewSpecies
+          ? 'new-species'
+          : request.targetAlreadyInCodex === true
+            ? 'already-bound'
+            : 'general';
+      }
+      toggleClassSafe(guidanceNoteEl, 'nc-pact-replace-guidance--new-species', isNewSpecies);
+      toggleClassSafe(guidanceNoteEl, 'nc-pact-replace-guidance--general', !isNewSpecies);
     }
 
     renderedSlotButtons = [];
@@ -1620,12 +1698,12 @@ export function mountPactReplaceModal(
       if (isLivingActive) {
         btn.disabled = true;
         btn.setAttribute('aria-disabled', 'true');
-        btn.classList.add('nc-pact-replace-slot--disabled');
+        addClassSafe(btn, 'nc-pact-replace-slot--disabled');
       } else if (isRecommended) {
-        btn.classList.add('nc-pact-replace-slot--recommended');
+        addClassSafe(btn, 'nc-pact-replace-slot--recommended');
         btn.setAttribute('aria-current', 'true');
       } else if (isFainted) {
-        btn.classList.add('nc-pact-replace-slot--fainted');
+        addClassSafe(btn, 'nc-pact-replace-slot--fainted');
       }
 
       // Top row: positional hotkey badge ([1]..[3] only; omit unreachable [4+] badges) + state tag
@@ -2036,10 +2114,10 @@ export function mountPactReplaceModal(
     codexOnlyBtn.removeEventListener('click', onCodexOnlyClick);
     cancelBtn.removeEventListener('click', onCancelClick);
     backdrop.removeEventListener('click', onBackdropClick);
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
-    backdrop.remove();
+    backdrop.remove?.();
     if (wasOpen) {
       restoreFocus(shouldRestore);
     } else {

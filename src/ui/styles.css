@@ -2912,6 +2912,11 @@
   width: min(328px, calc(100vw - 944px));
 }
 
+/* [AUD-23c8 P2-1]: Narrow battle relic toast to x=[948, 1264] at 1280x720 (8px clear of 940px Boss HUD) while keeping R63 baseline rule intact */
+.nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast {
+  width: min(316px, calc(100vw - 964px));
+}
+
 /* [R63-REAUD-1][P1]: On boss victory settlement, float cleanly in right margin above z-index:60 backdrop with 0px overlap against 748px .nc-settlement-card (x<=1014 at 720p) */
 .nc-relic-toast-layer--victory .nc-relic-toast {
   top: 12px;
@@ -3765,6 +3770,11 @@
   padding-bottom: 44px;
 }
 
+/* R69-B7C [AUD-8b0e P1-1]: Restore 12px resting clearance when no overflow below to eliminate phantom 720p/1080p scrollbar */
+.nc-codex-detail-wrap:not(.nc-codex-detail-wrap--has-more-below) > .nc-codex-detail-pane {
+  padding-bottom: 12px;
+}
+
 .nc-codex-detail-pane:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: -2px;
@@ -4501,6 +4511,7 @@
 [data-nc-motion="reduced"] .nc-codex-card,
 [data-nc-motion="reduced"] .nc-shrine-card,
 [data-nc-motion="reduced"] .nc-sanctuary-card,
+[data-nc-motion="reduced"] .nc-vault-card,
 [data-nc-motion="reduced"] .nc-vault-option,
 [data-nc-motion="reduced"] .nc-vault-leave-btn,
 [data-nc-motion="reduced"] .nc-altar-option,
@@ -4525,6 +4536,7 @@
 .nc-motion--reduced .nc-codex-card,
 .nc-motion--reduced .nc-shrine-card,
 .nc-motion--reduced .nc-sanctuary-card,
+.nc-motion--reduced .nc-vault-card,
 .nc-motion--reduced .nc-vault-option,
 .nc-motion--reduced .nc-vault-leave-btn,
 .nc-motion--reduced .nc-altar-option,
@@ -4628,6 +4640,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-option,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-leave-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-option,
@@ -5231,6 +5244,12 @@
 
 .nc-shrine-modal.nc-shrine-modal--compact {
   width: min(700px, calc(100% - 32px));
+}
+
+/* R69-B7C [AUD-8b0e P1-2]: Widen 3-card Shrine modal so dual-tag single-line synergy teasers (<=244px) never truncate */
+.nc-shrine-modal:not(.nc-shrine-modal--compact) {
+  width: min(1040px, calc(100vw - 32px));
+  max-width: min(1040px, calc(100vw - 32px));
 }
 
 .nc-shrine-header {
@@ -9043,6 +9062,14 @@
   box-shadow: 0 0 0 2px rgba(242, 197, 124, 0.28);
 }
 
+.nc-pact-replace-slot:hover:not(:disabled) .nc-pact-replace-slot-cta,
+.nc-pact-replace-slot:focus-visible:not(:disabled) .nc-pact-replace-slot-cta {
+  border-color: var(--nc-amber-bright) !important;
+  background: var(--nc-ink-mid) !important;
+  color: var(--nc-amber-bright) !important;
+  box-shadow: inset 2px 0 0 var(--nc-amber-bright);
+}
+
 .nc-pact-replace-slot--recommended {
   border-color: var(--nc-amber-primary);
   background: rgba(34, 46, 74, 0.94);
@@ -9466,6 +9493,26 @@
     width: min(272px, calc(100vw - 744px));
   }
 
+  /* [AUD-23c8 P2-1]: Narrow compact battle relic toast to x=[832, 1012] at 1024x640 (clear of 820px Boss HUD status badge) & wrap header cleanly */
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast {
+    width: min(192px, calc(100vw - 844px));
+  }
+
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast .nc-relic-toast-head {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast .nc-relic-toast-tag {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .nc-relic-toast-layer--battle:not(.nc-relic-toast-layer--victory) > .nc-relic-toast .nc-relic-toast-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   /* [R63-REAUD-1][P1]: At 1024x640, keep victory toast inside right side margin (x=858..1018 > 680px .nc-settlement-card x<=852) */
   .nc-relic-toast-layer--victory .nc-relic-toast {
     top: 10px;
@@ -9529,6 +9576,11 @@
   .nc-shrine-modal {
     padding: 12px 14px;
     gap: 10px;
+  }
+
+  .nc-shrine-modal:not(.nc-shrine-modal--compact) {
+    width: min(1000px, calc(100vw - 24px));
+    max-width: min(1000px, calc(100vw - 24px));
   }
 
   .nc-shrine-cards {
@@ -9849,6 +9901,11 @@
 
   .nc-shrine-modal.nc-shrine-modal--compact {
     width: min(760px, calc(100% - 40px));
+  }
+
+  .nc-shrine-modal:not(.nc-shrine-modal--compact) {
+    width: min(1140px, calc(100vw - 64px));
+    max-width: min(1140px, calc(100vw - 64px));
   }
 
   .nc-sanctuary-modal,
@@ -10205,8 +10262,12 @@
 
 @keyframes nc-settlement-card-flip {
   0% {
-    opacity: 0;
+    opacity: 0.85;
     transform: translateY(4px) scale(0.96);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.02);
   }
   100% {
     opacity: 1;
@@ -12910,6 +12971,13 @@
   transition-duration: 0.01ms !important;
 }
 
+[data-nc-motion="reduced"] .nc-vault-card,
+[data-nc-motion="reduced"] .nc-vault-option,
+.nc-motion--reduced .nc-vault-card,
+.nc-motion--reduced .nc-vault-option {
+  transition: none !important;
+}
+
 [data-nc-motion="reduced"] .nc-audio-mixer-slider::-webkit-slider-thumb,
 .nc-hud--reduced-motion .nc-audio-mixer-slider::-webkit-slider-thumb,
 .nc-motion--reduced .nc-audio-mixer-slider::-webkit-slider-thumb {
@@ -12965,6 +13033,11 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-search-input,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-search-clear {
     transition-duration: 0.01ms !important;
+  }
+
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-option {
+    transition: none !important;
   }
 
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-audio-mixer-slider::-webkit-slider-thumb {

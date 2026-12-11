@@ -523,14 +523,47 @@ function focusElementSafely(target: FocusableLike | null | undefined): boolean {
 let nextCodexInstanceId = 1;
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
-  const nodes = root.querySelectorAll<HTMLElement>(
-    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-  );
+  if (root == null || typeof root.querySelectorAll !== 'function') {
+    return [];
+  }
+  let nodes: ArrayLike<HTMLElement> | null = null;
+  try {
+    nodes = root.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+  } catch {
+    // Minimal headless stubs or restricted DOM proxies may throw on querySelectorAll().
+    return [];
+  }
+  if (nodes == null || typeof nodes.length !== 'number') {
+    return [];
+  }
   const result: HTMLElement[] = [];
-  for (const el of nodes) {
-    if (!el.hidden && (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0)) {
-      result.push(el);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const el = nodes[i];
+    if (!el) {
+      continue;
     }
+    let isHidden = false;
+    try {
+      isHidden = Boolean(el.hidden);
+    } catch {
+      continue;
+    }
+    if (isHidden) {
+      continue;
+    }
+    try {
+      if (typeof el.getClientRects === 'function') {
+        const rects = el.getClientRects();
+        if (rects != null && typeof rects.length === 'number' && rects.length <= 0) {
+          continue;
+        }
+      }
+    } catch {
+      // Minimal headless stubs or restricted DOM proxies may throw on getClientRects getter/call; fall back to visible inclusion.
+    }
+    result.push(el);
   }
   return result;
 }
@@ -1178,39 +1211,114 @@ export function mountCodexModal(
 
   let lastSkillCardEl: HTMLElement | null = null;
 
+  const DETAIL_RESTING_BOTTOM_PAD_PX = 12;
+  const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
+  const DETAIL_ACTIVE_BOTTOM_PAD_PX = 44;
+  const DETAIL_ACTIVE_PAD_DELTA_PX = DETAIL_ACTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
+
+  function findLastVisibleDetailChild(): HTMLElement | null {
+    const children = detailPane.children;
+    if (!children || children.length === 0) {
+      return null;
+    }
+    for (let i = children.length - 1; i >= 0; i -= 1) {
+      const child = children[i] as HTMLElement | undefined;
+      if (child && child.hidden !== true) {
+        return child;
+      }
+    }
+    return null;
+  }
+
+  function readActiveExtraBottomPadPx(): number {
+    if (!lastDetailHasMoreBelow) {
+      return 0;
+    }
+    let rawPad = '';
+    try {
+      rawPad = detailPane.style?.paddingBottom ?? '';
+      if (
+        rawPad.trim().length === 0 &&
+        typeof window !== 'undefined' &&
+        typeof window.getComputedStyle === 'function'
+      ) {
+        rawPad = window.getComputedStyle(detailPane)?.paddingBottom ?? '';
+      }
+    } catch {
+      return 0;
+    }
+    const parsed = Number.parseFloat(rawPad);
+    if (!Number.isFinite(parsed) || parsed <= DETAIL_RESTING_BOTTOM_PAD_PX) {
+      return 0;
+    }
+    return parsed - DETAIL_RESTING_BOTTOM_PAD_PX;
+  }
+
+  function readBoundingRectSafe(el: HTMLElement | null): DOMRect | null {
+    if (el == null) {
+      return null;
+    }
+    try {
+      if (typeof el.getBoundingClientRect !== 'function') {
+        return null;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect != null ? rect : null;
+    } catch {
+      return null;
+    }
+  }
+
   function syncDetailScrollCue(): void {
     if (destroyed || !openState) {
       return;
     }
-    const maxScroll = detailPane.scrollHeight - detailPane.clientHeight;
-    const hasMoreBelow =
+    const extraActivePad = readActiveExtraBottomPadPx();
+    const maxScroll = detailPane.scrollHeight - extraActivePad - detailPane.clientHeight;
+    let hasMoreBelow =
       Number.isFinite(maxScroll) &&
       maxScroll > 4 &&
       Number.isFinite(detailPane.scrollTop) &&
       detailPane.scrollTop < maxScroll - 4;
+
+    const paneRect = readBoundingRectSafe(detailPane);
+    if (
+      hasMoreBelow &&
+      lastDetailHasMoreBelow &&
+      maxScroll - detailPane.scrollTop <= DETAIL_ACTIVE_PAD_DELTA_PX + 4 &&
+      paneRect != null &&
+      paneRect.height > 0 &&
+      Math.abs(paneRect.height - detailPane.clientHeight) <= 4
+    ) {
+      const lastChild = findLastVisibleDetailChild();
+      const lastChildRect = readBoundingRectSafe(lastChild);
+      if (lastChildRect != null && lastChildRect.height > 0) {
+        // Guard against static dummy rects in headless DOM stubs by verifying lastChild geometry
+        // tracks scrollHeight within plausible bottom-padding bounds before deducting active pad.
+        const lastChildContentBottom = lastChildRect.bottom - paneRect.top + detailPane.scrollTop;
+        const impliedBottomPad = detailPane.scrollHeight - lastChildContentBottom;
+        if (Number.isFinite(impliedBottomPad) && impliedBottomPad >= -4 && impliedBottomPad <= 64) {
+          const belowViewportRest =
+            lastChildRect.bottom + DETAIL_RESTING_BOTTOM_PAD_PX - paneRect.bottom;
+          if (Number.isFinite(belowViewportRest) && belowViewportRest <= 4) {
+            hasMoreBelow = false;
+          }
+        }
+      }
+    }
+
     if (hasMoreBelow) {
       let nextCueText = lastSkillCardEl === null ? '↓ 下滑查看兽谱纪要' : '↓ 下滑查看更多技能';
-      if (
-        lastSkillCardEl !== null &&
-        typeof detailPane.getBoundingClientRect === 'function' &&
-        typeof lastSkillCardEl.getBoundingClientRect === 'function'
-      ) {
-        const paneRect = detailPane.getBoundingClientRect();
-        const lastRect = lastSkillCardEl.getBoundingClientRect();
-        const measuredCueH =
-          !detailScrollCue.hidden && typeof detailScrollCue.getBoundingClientRect === 'function'
-            ? detailScrollCue.getBoundingClientRect().height
-            : 0;
-        const defaultCueH =
-          typeof window !== 'undefined' &&
-          Number.isFinite(window.innerHeight) &&
-          window.innerHeight <= 780
-            ? 20
-            : 24;
+      if (lastSkillCardEl !== null && paneRect != null) {
+        const lastRect = readBoundingRectSafe(lastSkillCardEl);
+        const cueRect = !detailScrollCue.hidden ? readBoundingRectSafe(detailScrollCue) : null;
+        const measuredCueH = cueRect != null ? cueRect.height : 0;
+        const defaultCueH = DETAIL_ACTIVE_CUE_HEIGHT_PX;
         const cueHeight =
           Number.isFinite(measuredCueH) && measuredCueH > 0 ? measuredCueH : defaultCueH;
         if (
           paneRect.height > 0 &&
+          lastRect != null &&
           lastRect.height > 0 &&
           lastRect.bottom <= paneRect.bottom - cueHeight + 2
         ) {
