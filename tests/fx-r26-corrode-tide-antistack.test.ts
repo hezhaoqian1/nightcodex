@@ -1053,7 +1053,24 @@ describe('R26-3 — playCorrodeTideSurgeSfx Anti-Stacking, Wrapper Attenuation &
         src.triggerEnded();
       }
     }
-    expect(ctx.liveNodes.size).toBe(4);
+    const busNodes = ctx.getBusNodes();
+    const cachedStaticFilters = (
+      audio as unknown as { readonly staticSfxFilters?: ReadonlyMap<string, unknown> }
+    ).staticSfxFilters;
+    const persistentNodes = new Set<unknown>([
+      busNodes.sfxGain,
+      busNodes.ambienceGain,
+      busNodes.masterGain,
+      busNodes.compressor,
+      ...(cachedStaticFilters?.values() ?? []),
+    ]);
+    expect(ctx.liveNodes.size).toBe(persistentNodes.size);
+    for (const liveNode of ctx.liveNodes) {
+      expect(persistentNodes.has(liveNode)).toBe(true);
+    }
+    for (const surgeNode of [...surge1.nodes, ...surge3.nodes]) {
+      expect(ctx.liveNodes.has(surgeNode)).toBe(false);
+    }
     expect(ctx.runningSources.size).toBe(0);
 
     audio.dispose();

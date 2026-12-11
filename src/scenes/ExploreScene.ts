@@ -4500,7 +4500,10 @@ function getFiniteGlobalAlpha(ctx: CanvasRenderingContext2D): number {
     : 1;
 }
 
-function zeroCanvasSafe(canvas: HTMLCanvasElement): void {
+function zeroCanvasSafe(canvas: HTMLCanvasElement | null | undefined): void {
+  if (canvas == null) {
+    return;
+  }
   try {
     canvas.width = 0;
   } catch {
@@ -5966,22 +5969,6 @@ function normalizeMetaProgressCodexForPack(
       globalBonusBp,
     },
   };
-}
-
-function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
-  if (canvas == null) {
-    return;
-  }
-  try {
-    canvas.width = 0;
-  } catch {
-    // Ignore restricted/detached canvas proxies that throw when zeroing width.
-  }
-  try {
-    canvas.height = 0;
-  } catch {
-    // Ignore restricted/detached canvas proxies that throw when zeroing height.
-  }
 }
 
 export class ExploreScene extends Phaser.Scene {
@@ -8101,9 +8088,9 @@ export class ExploreScene extends Phaser.Scene {
       this.prewarmedStageCreatureKeys.clear();
     }
     this.prewarmedStageCreatureCtx = null;
-    safeZeroCanvas(this.battleSpotlightCanvas);
+    zeroCanvasSafe(this.battleSpotlightCanvas);
     this.battleSpotlightCanvas = null;
-    safeZeroCanvas(this.battleBackdropCanvas);
+    zeroCanvasSafe(this.battleBackdropCanvas);
     this.battleBackdropCanvas = null;
     this.battleBackdropKey = '';
     this.battleBackdropDungeonRef = null;
