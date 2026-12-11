@@ -210,6 +210,8 @@ const SCRATCH_FLOODED_VISIBLE_CELLS: DungeonRenderCell[] = [];
 const SCRATCH_FLOODED_EXPLORED_CELLS: DungeonRenderCell[] = [];
 /** Parallel reusable scratch bitmask of active doorway threshold sill edges per flooded visible tile. */
 const SCRATCH_FLOODED_DOORWAY_MASKS: number[] = [];
+/** Parallel reusable scratch bitmask per flooded visible tile: bits 0..3 = orthogonal visible-flooded neighbors (DOORWAY_EDGE_*), bits 4..7 = concave inner corners (CORRODE_CONCAVE_CORNER_*). */
+const SCRATCH_FLOODED_CONNECTED_MASKS: number[] = [];
 /** Parallel reusable scratch bitmask of active doorway threshold sill edges per flooded explored tile. */
 const SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS: number[] = [];
 /** Reusable zero-allocation scratch index list for 4-way marked doorway tiles needing corner wedge fallback. */
@@ -4907,6 +4909,7 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
   SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+  SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
   SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
   SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
   SCRATCH_CORRODE_CELL_LOOKUP.clear();
@@ -7397,6 +7400,223 @@ export function traceCorrodeTideCornerFallbackWedges(
   return false;
 }
 
+const CORRODE_CONCAVE_CORNER_NW = 1;
+const CORRODE_CONCAVE_CORNER_NE = 2;
+const CORRODE_CONCAVE_CORNER_SW = 4;
+const CORRODE_CONCAVE_CORNER_SE = 8;
+
+function lookupVisibleFloodedNeighbor(
+  nx: number,
+  ny: number,
+  mask: readonly boolean[],
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: AnyCellLookup | null,
+): DungeonRenderCell | undefined {
+  if (nx < 0 || nx >= gridWidth || ny < 0 || ny >= gridHeight) {
+    return undefined;
+  }
+  if (mask[ny * gridWidth + nx] !== true) {
+    return undefined;
+  }
+  const neighbor = lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, nx, ny);
+  return neighbor !== undefined &&
+    neighbor !== null &&
+    typeof neighbor === 'object' &&
+    neighbor.walkable === true &&
+    neighbor.fog === 'visible'
+    ? neighbor
+    : undefined;
+}
+
+function resolveConnectedVisibleFloodedMask(
+  cell: DungeonRenderCell,
+  mask: readonly boolean[],
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: AnyCellLookup | null,
+  cellEdgeMask: number,
+  tileSize: number,
+): number {
+  const hasSills = Number.isFinite(tileSize) && tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE;
+  const eastCell =
+    hasSills && (cellEdgeMask & DOORWAY_EDGE_EAST) !== 0
+      ? undefined
+      : lookupVisibleFloodedNeighbor(
+          cell.x + 1,
+          cell.y,
+          mask,
+          gridCells,
+          gridWidth,
+          gridHeight,
+          cellLookup,
+        );
+  const hasEast =
+    eastCell !== undefined &&
+    (!hasSills ||
+      (resolveCellDoorwayThresholdEdges(
+        eastCell,
+        gridCells,
+        gridWidth,
+        gridHeight,
+        cellLookup,
+        tileSize,
+      ) &
+        DOORWAY_EDGE_WEST) ===
+        0);
+  const westCell =
+    hasSills && (cellEdgeMask & DOORWAY_EDGE_WEST) !== 0
+      ? undefined
+      : lookupVisibleFloodedNeighbor(
+          cell.x - 1,
+          cell.y,
+          mask,
+          gridCells,
+          gridWidth,
+          gridHeight,
+          cellLookup,
+        );
+  const hasWest =
+    westCell !== undefined &&
+    (!hasSills ||
+      (resolveCellDoorwayThresholdEdges(
+        westCell,
+        gridCells,
+        gridWidth,
+        gridHeight,
+        cellLookup,
+        tileSize,
+      ) &
+        DOORWAY_EDGE_EAST) ===
+        0);
+  const northCell =
+    hasSills && (cellEdgeMask & DOORWAY_EDGE_NORTH) !== 0
+      ? undefined
+      : lookupVisibleFloodedNeighbor(
+          cell.x,
+          cell.y - 1,
+          mask,
+          gridCells,
+          gridWidth,
+          gridHeight,
+          cellLookup,
+        );
+  const hasNorth =
+    northCell !== undefined &&
+    (!hasSills ||
+      (resolveCellDoorwayThresholdEdges(
+        northCell,
+        gridCells,
+        gridWidth,
+        gridHeight,
+        cellLookup,
+        tileSize,
+      ) &
+        DOORWAY_EDGE_SOUTH) ===
+        0);
+  const southCell =
+    hasSills && (cellEdgeMask & DOORWAY_EDGE_SOUTH) !== 0
+      ? undefined
+      : lookupVisibleFloodedNeighbor(
+          cell.x,
+          cell.y + 1,
+          mask,
+          gridCells,
+          gridWidth,
+          gridHeight,
+          cellLookup,
+        );
+  const hasSouth =
+    southCell !== undefined &&
+    (!hasSills ||
+      (resolveCellDoorwayThresholdEdges(
+        southCell,
+        gridCells,
+        gridWidth,
+        gridHeight,
+        cellLookup,
+        tileSize,
+      ) &
+        DOORWAY_EDGE_NORTH) ===
+        0);
+  let packed = 0;
+  if (hasEast) {
+    packed |= DOORWAY_EDGE_EAST;
+  }
+  if (hasWest) {
+    packed |= DOORWAY_EDGE_WEST;
+  }
+  if (hasNorth) {
+    packed |= DOORWAY_EDGE_NORTH;
+  }
+  if (hasSouth) {
+    packed |= DOORWAY_EDGE_SOUTH;
+  }
+  if (
+    hasWest &&
+    hasNorth &&
+    lookupVisibleFloodedNeighbor(
+      cell.x - 1,
+      cell.y - 1,
+      mask,
+      gridCells,
+      gridWidth,
+      gridHeight,
+      cellLookup,
+    ) === undefined
+  ) {
+    packed |= CORRODE_CONCAVE_CORNER_NW << 4;
+  }
+  if (
+    hasEast &&
+    hasNorth &&
+    lookupVisibleFloodedNeighbor(
+      cell.x + 1,
+      cell.y - 1,
+      mask,
+      gridCells,
+      gridWidth,
+      gridHeight,
+      cellLookup,
+    ) === undefined
+  ) {
+    packed |= CORRODE_CONCAVE_CORNER_NE << 4;
+  }
+  if (
+    hasWest &&
+    hasSouth &&
+    lookupVisibleFloodedNeighbor(
+      cell.x - 1,
+      cell.y + 1,
+      mask,
+      gridCells,
+      gridWidth,
+      gridHeight,
+      cellLookup,
+    ) === undefined
+  ) {
+    packed |= CORRODE_CONCAVE_CORNER_SW << 4;
+  }
+  if (
+    hasEast &&
+    hasSouth &&
+    lookupVisibleFloodedNeighbor(
+      cell.x + 1,
+      cell.y + 1,
+      mask,
+      gridCells,
+      gridWidth,
+      gridHeight,
+      cellLookup,
+    ) === undefined
+  ) {
+    packed |= CORRODE_CONCAVE_CORNER_SE << 4;
+  }
+  return packed;
+}
+
 export function traceCorrodeTideSurgeRim(
   ctx: CanvasRenderingContext2D,
   tx: number,
@@ -7407,6 +7627,8 @@ export function traceCorrodeTideSurgeRim(
   halfLw: number,
   edgeMask: number,
   clearRadiusOverride?: number,
+  connectedFloodMask: number = 0,
+  concaveCornerMask: number = 0,
 ): boolean {
   if (
     ctx == null ||
@@ -7418,6 +7640,8 @@ export function traceCorrodeTideSurgeRim(
     !Number.isFinite(rimSillInset) ||
     !Number.isFinite(halfLw) ||
     !Number.isFinite(edgeMask) ||
+    !Number.isFinite(connectedFloodMask) ||
+    !Number.isFinite(concaveCornerMask) ||
     (clearRadiusOverride !== undefined &&
       (!Number.isFinite(clearRadiusOverride) || clearRadiusOverride < 0)) ||
     tileSize <= 0 ||
@@ -7446,6 +7670,146 @@ export function traceCorrodeTideSurgeRim(
         : baseSmallClear;
   const maskedEdges = edgeMask & 0x0f;
   const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
+  const connectedMask = connectedFloodMask & 0x0f;
+  const concaveMask = concaveCornerMask & 0x0f;
+  if (connectedMask !== 0) {
+    const extW =
+      (connectedMask & DOORWAY_EDGE_WEST) !== 0 && (activeMask & DOORWAY_EDGE_WEST) === 0;
+    const extE =
+      (connectedMask & DOORWAY_EDGE_EAST) !== 0 && (activeMask & DOORWAY_EDGE_EAST) === 0;
+    const extN =
+      (connectedMask & DOORWAY_EDGE_NORTH) !== 0 && (activeMask & DOORWAY_EDGE_NORTH) === 0;
+    const extS =
+      (connectedMask & DOORWAY_EDGE_SOUTH) !== 0 && (activeMask & DOORWAY_EDGE_SOUTH) === 0;
+    if (!hasLineOps || (extW && extE && extN && extS && concaveMask === 0)) {
+      return false;
+    }
+    if (activeMask === 0 && rimInset >= halfTile) {
+      return false;
+    }
+    let baseInset = rimInset >= halfLw ? rimInset : halfLw;
+    let edgeClearRadius = clearRadius;
+    if (activeMask === 0) {
+      const smallEff =
+        tileSize < 20 ? Math.min(rimInset, halfTile - minClearDist - halfLw) : rimInset;
+      if (smallEff >= halfLw && halfTile - smallEff - halfLw >= minClearDist - 1e-9) {
+        baseInset = smallEff;
+        edgeClearRadius = 0;
+      }
+    }
+    const sillInset = rimSillInset >= halfLw ? rimSillInset : halfLw;
+    const insetW = (activeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : baseInset;
+    const insetN = (activeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : baseInset;
+    const insetE = (activeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : baseInset;
+    const insetS = (activeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : baseInset;
+    const rx0 = tx + insetW;
+    const ry0 = ty + insetN;
+    const rx1 = tx + tileSize - insetE;
+    const ry1 = ty + tileSize - insetS;
+    if (rx1 > rx0 && ry1 > ry0) {
+      const cx = tx + halfTile;
+      const cy = ty + halfTile;
+      // Clamp square-capped connected endpoints to halfLw inside the tile boundary so painted
+      // pixels butt flush at [tx, tx+tileSize] x [ty, ty+tileSize] with 0px gap and 0px bleed.
+      const boundW = tx + halfLw;
+      const boundE = tx + tileSize - halfLw;
+      const boundN = ty + halfLw;
+      const boundS = ty + tileSize - halfLw;
+      const hx0 = extW ? boundW : rx0;
+      const hx1 = extE ? boundE : rx1;
+      const vy0 = extN ? boundN : ry0;
+      const vy1 = extS ? boundS : ry1;
+      let emitted = false;
+      if (
+        !extN &&
+        hx1 > hx0 &&
+        traceCorrodeSurgeHorizEdge(ctx, hx0, hx1, ry0, cx, cy, halfLw, edgeClearRadius)
+      ) {
+        emitted = true;
+      }
+      if (
+        !extS &&
+        hx1 > hx0 &&
+        traceCorrodeSurgeHorizEdge(ctx, hx0, hx1, ry1, cx, cy, halfLw, edgeClearRadius)
+      ) {
+        emitted = true;
+      }
+      if (
+        !extW &&
+        vy1 > vy0 &&
+        traceCorrodeSurgeVertEdge(ctx, rx0, vy0, vy1, cx, cy, halfLw, edgeClearRadius)
+      ) {
+        emitted = true;
+      }
+      if (
+        !extE &&
+        vy1 > vy0 &&
+        traceCorrodeSurgeVertEdge(ctx, rx1, vy0, vy1, cx, cy, halfLw, edgeClearRadius)
+      ) {
+        emitted = true;
+      }
+      if (concaveMask !== 0) {
+        if ((concaveMask & CORRODE_CONCAVE_CORNER_NW) !== 0 && extW && extN) {
+          if (
+            rx0 > boundW &&
+            traceCorrodeSurgeHorizEdge(ctx, boundW, rx0, ry0, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+          if (
+            ry0 > boundN &&
+            traceCorrodeSurgeVertEdge(ctx, rx0, boundN, ry0, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+        }
+        if ((concaveMask & CORRODE_CONCAVE_CORNER_NE) !== 0 && extE && extN) {
+          if (
+            boundE > rx1 &&
+            traceCorrodeSurgeHorizEdge(ctx, rx1, boundE, ry0, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+          if (
+            ry0 > boundN &&
+            traceCorrodeSurgeVertEdge(ctx, rx1, boundN, ry0, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+        }
+        if ((concaveMask & CORRODE_CONCAVE_CORNER_SW) !== 0 && extW && extS) {
+          if (
+            rx0 > boundW &&
+            traceCorrodeSurgeHorizEdge(ctx, boundW, rx0, ry1, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+          if (
+            boundS > ry1 &&
+            traceCorrodeSurgeVertEdge(ctx, rx0, ry1, boundS, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+        }
+        if ((concaveMask & CORRODE_CONCAVE_CORNER_SE) !== 0 && extE && extS) {
+          if (
+            boundE > rx1 &&
+            traceCorrodeSurgeHorizEdge(ctx, rx1, boundE, ry1, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+          if (
+            boundS > ry1 &&
+            traceCorrodeSurgeVertEdge(ctx, rx1, ry1, boundS, cx, cy, halfLw, edgeClearRadius)
+          ) {
+            emitted = true;
+          }
+        }
+      }
+      return emitted;
+    }
+    return false;
+  }
   if (activeMask === 0) {
     if (rimInset >= halfTile) {
       return false;
@@ -7557,6 +7921,7 @@ export function drawCorrodeTideOverlay(
     SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
     SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
     SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+    SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
     SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
     SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
     SCRATCH_CORRODE_CELL_LOOKUP.clear();
@@ -7586,6 +7951,7 @@ function drawCorrodeTideOverlayInternal(
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
   SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+  SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
   SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
   SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
@@ -7697,17 +8063,30 @@ function drawCorrodeTideOverlayInternal(
         for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
           if (cell.walkable && mask[cell.y * gridWidth + cell.x] === true) {
             if (cell.fog === 'visible') {
-              SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
-              SCRATCH_FLOODED_DOORWAY_MASKS.push(
-                resolveCellDoorwayThresholdEdges(
-                  cell,
-                  gridCells,
-                  gridWidth,
-                  gridHeight,
-                  effectiveLookup,
-                  tileSize,
-                ),
+              const cellEdgeMask = resolveCellDoorwayThresholdEdges(
+                cell,
+                gridCells,
+                gridWidth,
+                gridHeight,
+                effectiveLookup,
+                tileSize,
               );
+              SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
+              SCRATCH_FLOODED_DOORWAY_MASKS.push(cellEdgeMask);
+              if (phase === 'surge') {
+                SCRATCH_FLOODED_CONNECTED_MASKS.push(
+                  resolveConnectedVisibleFloodedMask(
+                    cell,
+                    mask,
+                    gridCells,
+                    gridWidth,
+                    gridHeight,
+                    effectiveLookup,
+                    cellEdgeMask,
+                    tileSize,
+                  ),
+                );
+              }
             } else if (cell.fog === 'explored') {
               SCRATCH_FLOODED_EXPLORED_CELLS.push(cell);
               SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
@@ -7742,17 +8121,30 @@ function drawCorrodeTideOverlayInternal(
             cell.y < gridHeight &&
             mask[cell.y * gridWidth + cell.x] === true
           ) {
-            SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
-            SCRATCH_FLOODED_DOORWAY_MASKS.push(
-              resolveCellDoorwayThresholdEdges(
-                cell,
-                gridCells,
-                gridWidth,
-                gridHeight,
-                effectiveLookup,
-                tileSize,
-              ),
+            const cellEdgeMask = resolveCellDoorwayThresholdEdges(
+              cell,
+              gridCells,
+              gridWidth,
+              gridHeight,
+              effectiveLookup,
+              tileSize,
             );
+            SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
+            SCRATCH_FLOODED_DOORWAY_MASKS.push(cellEdgeMask);
+            if (phase === 'surge') {
+              SCRATCH_FLOODED_CONNECTED_MASKS.push(
+                resolveConnectedVisibleFloodedMask(
+                  cell,
+                  mask,
+                  gridCells,
+                  gridWidth,
+                  gridHeight,
+                  effectiveLookup,
+                  cellEdgeMask,
+                  tileSize,
+                ),
+              );
+            }
           }
         }
       }
@@ -8088,8 +8480,41 @@ function drawCorrodeTideOverlayInternal(
       }
       ctx.fill();
 
-      // Layer 2: Full solid brighter luminous tide rim (unmistakably escalated vs 'warning' broken corner brackets),
-      // splitting any side whose painted inner edge would intrude inside room seal bounds (0.40 * tileSize) on doorway tiles.
+      // Layer 1b: Subtle pulsing corrosive liquid subsurface sheen (accentMid @ 0.02..0.06 over accentMid@0.20
+      // keeps worst-case 4F floorWash composite luminance <= 0.031 -> WCAG AA >= 4.58:1 across all foreground tokens,
+      // and keeps raw p.accentBright reserved exclusively for high-contrast shoreline strokes & corner fallback wedges).
+      const liquidPulse = 0.5 + 0.5 * Math.sin(safeT * 2.4);
+      ctx.save();
+      try {
+        writeSafeGlobalAlpha(ctx, baseAlpha * (0.02 + 0.04 * liquidPulse));
+        ctx.fillStyle = p.accentMid;
+        ctx.beginPath();
+        for (let i = 0; i < floodedCount; i += 1) {
+          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+          if (cell === undefined) continue;
+          const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+          const tx = originX + cell.x * tileSize;
+          const ty = originY + cell.y * tileSize;
+          if (edgeMask === 0) {
+            traceRectOrFallbackEdges(ctx, tx, ty, tileSize, tileSize);
+          } else {
+            const sx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillClearBase : 0);
+            const sy0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillClearBase : 0);
+            const sx1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillClearBase : 0);
+            const sy1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillClearBase : 0);
+            if (sx1 > sx0 && sy1 > sy0) {
+              traceRectOrFallbackEdges(ctx, sx0, sy0, sx1 - sx0, sy1 - sy0);
+            }
+          }
+        }
+        ctx.fill();
+      } finally {
+        writeSafeGlobalAlpha(ctx, baseAlpha);
+        ctx.restore();
+      }
+
+      // Layer 2: Contiguous outer luminous shoreline (suppresses interior shared edges across adjacent flooded tiles
+      // while preserving full closed rects on isolated tiles and clearing doorway sills + room seals).
       const rimInset = tileSize * 0.06;
       const surgeRimLw = Math.max(1.5, 1.85 * scale);
       const rimHalfLw = surgeRimLw * 0.5;
@@ -8104,6 +8529,9 @@ function drawCorrodeTideOverlayInternal(
         const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
         if (cell === undefined) continue;
         const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+        const packedConnected = SCRATCH_FLOODED_CONNECTED_MASKS[i] ?? 0;
+        const connectedMask = packedConnected & 0x0f;
+        const concaveMask = (packedConnected >> 4) & 0x0f;
         const tx = originX + cell.x * tileSize;
         const ty = originY + cell.y * tileSize;
         const rx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? rimSillInset : rimInset);
@@ -8126,9 +8554,18 @@ function drawCorrodeTideOverlayInternal(
               : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
                 ? 0
                 : undefined,
+            connectedMask,
+            concaveMask,
           );
         }
-        if (!traced && edgeMask === 15 && hasKnownRoomMarkerStyle(cell.marker)) {
+        const effectiveConnected =
+          tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? connectedMask & ~edgeMask : connectedMask;
+        if (
+          !traced &&
+          (effectiveConnected !== 0x0f || concaveMask !== 0) &&
+          edgeMask === 15 &&
+          hasKnownRoomMarkerStyle(cell.marker)
+        ) {
           SCRATCH_CORRODE_FALLBACK_INDICES.push(i);
         }
       }
@@ -10392,6 +10829,7 @@ export function drawDungeonViewport(
       SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
       SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
       SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+      SCRATCH_FLOODED_CONNECTED_MASKS.length = 0;
       SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
       SCRATCH_CORRODE_FALLBACK_INDICES.length = 0;
       SCRATCH_CORRODE_CELL_LOOKUP.clear();
