@@ -3810,6 +3810,7 @@ function simulateUnitSwitchIncoming(
     let simBossSummonCount = isRecord(battle.bossState)
       ? clampNonNegIntView(battle.bossState.summonCount, 16)
       : 0;
+    let simBossInterruptVulnProtected = 0;
 
     if (!isForcedSwitch) {
       for (const intent of battle.enemyIntents ?? []) {
@@ -4132,6 +4133,7 @@ function simulateUnitSwitchIncoming(
         readonly broken: number[];
         readonly damaged: number[];
         readonly immediateBroken: Set<number>;
+        readonly deferAll?: boolean;
       },
     ): void => {
       if (amount <= 0 || targetIdx < 0 || (simMemberHp[targetIdx] ?? 0) <= 0) {
@@ -4170,7 +4172,11 @@ function simulateUnitSwitchIncoming(
       // cascades and dead-target breaks until the full skill completes and promotion runs once.
       if (sourceEnemy !== undefined && (shieldBroken || survivedWithHpDmg)) {
         if (deferredCascade !== undefined) {
-          if ((shieldBroken && targetFainted) || frontFaintedNow) {
+          if (
+            deferredCascade.deferAll === true ||
+            (shieldBroken && targetFainted) ||
+            frontFaintedNow
+          ) {
             if (shieldBroken) {
               deferredCascade.broken.push(targetIdx);
             }
@@ -4234,6 +4240,7 @@ function simulateUnitSwitchIncoming(
         readonly recordAsEotPassive?: boolean;
         readonly allowImmediatePromote?: boolean;
         readonly deferPostFaintCascade?: boolean;
+        readonly deferAllCascades?: boolean;
         readonly consumedByDetonate?: Array<{
           readonly from: 'self' | 'target';
           readonly targetIndex?: number;
@@ -4247,9 +4254,20 @@ function simulateUnitSwitchIncoming(
       readonly immediateBroken: ReadonlySet<number>;
     } => {
       const deferredCascade =
-        opts?.deferPostFaintCascade === true
-          ? { broken: [] as number[], damaged: [] as number[], immediateBroken: new Set<number>() }
-          : undefined;
+        opts?.deferAllCascades === true
+          ? {
+              broken: [] as number[],
+              damaged: [] as number[],
+              immediateBroken: new Set<number>(),
+              deferAll: true,
+            }
+          : opts?.deferPostFaintCascade === true
+            ? {
+                broken: [] as number[],
+                damaged: [] as number[],
+                immediateBroken: new Set<number>(),
+              }
+            : undefined;
       const effects = skillDef.effects;
       if (!Array.isArray(effects) || effects.length === 0 || simEnemy.hp <= 0) {
         return {
@@ -4263,7 +4281,7 @@ function simulateUnitSwitchIncoming(
         if (clampedBp > 0) {
           const hpCost = Math.max(1, Math.floor((simEnemy.maxHp * clampedBp) / BP_UNIT_VIEW));
           if (simEnemy.hp > hpCost) {
-            simEnemy.hp -= hpCost;
+            simEnemy.hp = Math.max(1, getSimBossHpFloor(simEnemy), simEnemy.hp - hpCost);
           }
         }
       }
@@ -4302,8 +4320,8 @@ function simulateUnitSwitchIncoming(
               if (simMemberShield[tIdx] === 0 && depth < 2) {
                 if (
                   deferredCascade !== undefined &&
-                  simFrontIdx >= 0 &&
-                  (simMemberHp[simFrontIdx] ?? 0) <= 0
+                  (deferredCascade.deferAll === true ||
+                    (simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0))
                 ) {
                   deferredCascade.broken.push(tIdx);
                 } else {
@@ -6641,7 +6659,7 @@ function simulateUnitSwitchIncoming(
           const safeMaxHp = clampIntView(simEnemy.maxHp, 1, MAX_SAFE_STAT_VIEW, 1);
           const hpCost = Math.max(1, Math.floor((safeMaxHp * clampedBp) / BP_UNIT_VIEW));
           if (simEnemy.hp > hpCost) {
-            simEnemy.hp -= hpCost;
+            simEnemy.hp = Math.max(1, getSimBossHpFloor(simEnemy), simEnemy.hp - hpCost);
           }
         }
       }
@@ -6965,6 +6983,7 @@ function simulateUnitSwitchIncoming(
           }
         }
       }
+      let cleansedDebuffs = false;
       if ((simBossPhase === 1 || simBossPhase === 2) && simBossPhase < bs.maxPhases) {
         const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
           ? bs.phaseThresholdsBp[simBossPhase - 1]
@@ -6982,6 +7001,7 @@ function simulateUnitSwitchIncoming(
           const transPreview = getBossPhaseTransitionPreview(bs.archetypeId, nextPhase);
           if (transPreview !== undefined) {
             simBossPhase = nextPhase;
+            cleansedDebuffs = true;
             bossSimNow.statuses.delete('corrode');
             bossSimNow.statuses.delete('echo');
             bossSimNow.statuses.delete('seal');
@@ -7180,6 +7200,9 @@ function simulateUnitSwitchIncoming(
           }
         }
       }
+      simBossInterruptVulnProtected = cleansedDebuffs
+        ? interruptVulnApplied
+        : simBossInterruptVulnProtected + interruptVulnApplied;
       bossShieldBrokenSinceCheck = false;
       bossHitByCounterElementDuringTurn = false;
       bossWeaknessAttemptedDuringTurn = false;
@@ -7393,10 +7416,17 @@ function simulateUnitSwitchIncoming(
               : resolveSimPartyTargetIndices('enemy_active', 'front', undefined, true);
         bossChargeConsumed = true;
         simBossCharge = null;
-        executeEnemyStructuredSkillOnSim(bossSim, synthBossUltSkill, targetIndices, 0, {
-          skipHpPctRecoil: true,
-          allowImmediatePromote: false,
-        });
+        const ultCascadeRes = executeEnemyStructuredSkillOnSim(
+          bossSim,
+          synthBossUltSkill,
+          targetIndices,
+          0,
+          {
+            skipHpPctRecoil: true,
+            allowImmediatePromote: false,
+            deferAllCascades: true,
+          },
+        );
         if (effApplySelfEmber > 0 && bossSim.hp > 0) {
           bossSim.statuses.set(
             'ember',
@@ -7404,6 +7434,8 @@ function simulateUnitSwitchIncoming(
           );
         }
         promoteFrontIfFainted();
+        resolveSimBossPostAction();
+        flushDeferredEnemyCastCascade(bossSim, ultCascadeRes);
         resolveSimBossPostAction();
       }
     }
@@ -7594,8 +7626,35 @@ function simulateUnitSwitchIncoming(
             }
           }
           resolveSimBossPostAction();
-          if (simEnemy.hp > 0) {
-            decayTransientStatusesOnMap(simEnemy.statuses);
+        }
+        syncSimEnemyRows();
+        resolveSimBossPostAction();
+        if (partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+          const bossUidForDecay = isRecord(battle.bossState) ? battle.bossState.bossUid : null;
+          for (let eIdx = 0; eIdx < enemyEotCount; eIdx += 1) {
+            const simEnemy = simEnemies[eIdx];
+            if (simEnemy === undefined || simEnemy.hp <= 0) {
+              continue;
+            }
+            if (
+              bossUidForDecay !== null &&
+              simEnemy.unit.uid === bossUidForDecay &&
+              simBossInterruptVulnProtected > 0
+            ) {
+              const vuln = simEnemy.statuses.get('vulnerable') ?? 0;
+              if (vuln > 0) {
+                simEnemy.statuses.set(
+                  'vulnerable',
+                  Math.max(vuln - 1, Math.min(vuln, simBossInterruptVulnProtected)),
+                );
+              }
+              const lock = simEnemy.statuses.get('charge_lock') ?? 0;
+              if (lock > 0) {
+                simEnemy.statuses.set('charge_lock', Math.max(0, lock - 1));
+              }
+            } else {
+              decayTransientStatusesOnMap(simEnemy.statuses);
+            }
           }
         }
       }

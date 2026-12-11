@@ -1680,4 +1680,600 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
     expect(Boolean(fc13!.interruptsBossCharge)).toBe(false);
     expect(fc13!.interruptReason).toBeUndefined();
   });
+
+  it('14. [RedTeam 84a5ca24 P1 #1] defers enemy EOT transient status decay until after the enemy EOT loop and preserves Boss interrupt-backlash vulnerable', () => {
+    const wait14 = makeSkill({
+      id: 'test_rt_wait14',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const addEotPoke14 = makeSkill({
+      id: 'test_rt_add_eot_poke14',
+      element: 'water',
+      trigger: 'on_turn_end',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 15,
+      effects: [{ kind: 'damage', power: 15 }],
+    });
+    const benchCounterAoe14 = makeSkill({
+      id: 'test_rt_bench_counter_aoe14',
+      element: 'water',
+      trigger: 'on_hit',
+      target: 'enemy_all',
+      effect: 'damage',
+      power: 30,
+      effects: [{ kind: 'damage', power: 30 }],
+    });
+    const bossOnHit14 = makeSkill({
+      id: 'test_rt_boss_on_hit14',
+      element: 'water',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 60,
+      effects: [{ kind: 'damage', power: 60 }],
+    });
+    const pack14 = withCustomSkills([wait14, addEotPoke14, benchCounterAoe14, bossOnHit14]);
+
+    // 14A: Enemy [0] is Boss holding vulnerable:1 + shield:36 + charge(shield_break) + on_hit counter.
+    // Enemy [1] is an add whose on_turn_end hits benchUnit -> benchUnit on_hit AoE hits Boss.
+    // Because enemy EOT decay runs AFTER the enemy loop, Boss still has vulnerable:1 during add's EOT:
+    // counter deals 39 (>36 shield) instead of 34 (<36), breaking shield -> Boss on_hit fires & charge interrupts!
+    const act14A = makeUnit({
+      uid: 'p14a_act',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'front',
+      hp: 240,
+      maxHp: 240,
+      def: 10,
+      spd: 30,
+      skillIds: [wait14.id],
+    });
+    const bench14A = makeUnit({
+      uid: 'p14a_bench',
+      speciesId: 'seal_stele',
+      element: 'water',
+      clan: 'seal',
+      row: 'back',
+      hp: 240,
+      maxHp: 240,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 25,
+      skillIds: [wait14.id, benchCounterAoe14.id],
+    });
+    const boss14A = makeUnit({
+      uid: 'boss_abyss_14a',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      clan: 'corrode',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 36,
+      atk: 26,
+      def: 10,
+      spd: 5,
+      statuses: [{ id: 'vulnerable', stacks: 1, duration: 2 }],
+      skillIds: [wait14.id, bossOnHit14.id],
+    });
+    const add14A = makeUnit({
+      uid: 'add_14a',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      clan: 'corrode',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 18,
+      def: 10,
+      spd: 4,
+      skillIds: [wait14.id, addEotPoke14.id],
+    });
+    const base14A = makeBattleRun({
+      party: [act14A, bench14A],
+      activeIndex: 0,
+      enemies: [boss14A, add14A],
+      bossState: makeBossState(boss14A.uid, {
+        archetypeId: 'f3_abyss',
+        phase: 2,
+        charge: makeCharge({
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          remainingTurns: 2,
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 1200,
+          backlashVulnerable: 2,
+        }),
+      }),
+    });
+    const run14A: RunState = {
+      ...base14A,
+      battle: {
+        ...base14A.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss14A, add14A],
+          act14A,
+          base14A.battle!.turn,
+          pack14,
+          base14A.battle!.skillCooldowns,
+          2,
+          [act14A, bench14A],
+        ),
+      },
+    };
+    const after14A = step(run14A, { type: 'switch_active', memberIndex: 1 }, pack14);
+    const actualLoss14A = bench14A.hp - after14A.party.members[1]!.hp;
+    const bossAfter14A = after14A.battle?.enemies.find((e) => e.uid === boss14A.uid);
+    expect(
+      after14A.lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted' && e.bossUid === boss14A.uid,
+      ),
+    ).toBe(true);
+    expect(bossAfter14A).toBeDefined();
+    expect(bossAfter14A!.hp).toBe(173);
+    expect(bossAfter14A!.statuses.find((s) => s.id === 'vulnerable')?.stacks ?? 0).toBe(2);
+
+    const vm14A = projectRunStateToViewModel(run14A, { content: pack14 });
+    const fc14A = vm14A.party[1]?.switchForecast;
+    expect(fc14A).toBeDefined();
+    expect(fc14A!.interruptsBossCharge).toBe(true);
+    expect(fc14A!.estimatedIncomingDamage).toBe(actualLoss14A);
+    expect(fc14A!.estimatedNetDamage).toBe(actualLoss14A);
+
+    // 14B: Enemy [0] is Boss interrupted on eIdx=0 by EOT corrode breaking shield:3 -> backlashVulnerable:2
+    // leaves Boss at hp:40 with vulnerable:2 (protected). Enemy [1] add on_turn_end hits benchUnit ->
+    // benchUnit on_hit AoE hits Boss with vulnerable:2 (43 dmg -> KOs Boss so Boss on_hit does NOT fire),
+    // instead of prematurely decaying backlash vulnerable 2->1 at end of eIdx=0 (39 dmg -> Boss survives & counters!).
+    const boss14B = makeUnit({
+      uid: 'boss_abyss_14b',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      clan: 'corrode',
+      row: 'front',
+      hp: 67,
+      maxHp: 200,
+      shield: 3,
+      atk: 26,
+      def: 10,
+      spd: 5,
+      statuses: [{ id: 'corrode', stacks: 2, duration: 2 }],
+      skillIds: [wait14.id, bossOnHit14.id],
+    });
+    const base14B = makeBattleRun({
+      party: [act14A, bench14A],
+      activeIndex: 0,
+      enemies: [boss14B, add14A],
+      bossState: makeBossState(boss14B.uid, {
+        archetypeId: 'f3_abyss',
+        phase: 2,
+        charge: makeCharge({
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          remainingTurns: 2,
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 1200,
+          backlashVulnerable: 2,
+        }),
+      }),
+    });
+    const run14B: RunState = {
+      ...base14B,
+      battle: {
+        ...base14B.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss14B, add14A],
+          act14A,
+          base14B.battle!.turn,
+          pack14,
+          base14B.battle!.skillCooldowns,
+          2,
+          [act14A, bench14A],
+        ),
+      },
+    };
+    const after14B = step(run14B, { type: 'switch_active', memberIndex: 1 }, pack14);
+    const actualLoss14B = bench14A.hp - after14B.party.members[1]!.hp;
+    const bossAfter14B = after14B.battle?.enemies.find((e) => e.uid === boss14B.uid);
+    expect(
+      after14B.lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted' && e.bossUid === boss14B.uid,
+      ),
+    ).toBe(true);
+    expect(bossAfter14B?.hp ?? 0).toBe(0);
+    expect(
+      after14B.lastEvents.some(
+        (e) => e.type === 'attack_resolved' && e.actorUid === boss14B.uid && e.skillId === bossOnHit14.id,
+      ),
+    ).toBe(false);
+
+    const vm14B = projectRunStateToViewModel(run14B, { content: pack14 });
+    const fc14B = vm14B.party[1]?.switchForecast;
+    expect(fc14B).toBeDefined();
+    expect(fc14B!.interruptsBossCharge).toBe(true);
+    expect(fc14B!.estimatedIncomingDamage).toBe(actualLoss14B);
+    expect(fc14B!.estimatedNetDamage).toBe(actualLoss14B);
+  });
+
+  it('15. [RedTeam 84a5ca24 P1 #2] defers Boss Charged Ultimate on_break/on_hit cascades until after full AoE damage, promotion, on_enter, and effectiveUltBroken deduplication', () => {
+    const wait15 = makeSkill({
+      id: 'test_rt_wait15',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const escortStrike15 = makeSkill({
+      id: 'test_rt_escort_strike15',
+      element: 'water',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 40,
+      effects: [{ kind: 'damage', power: 40 }],
+    });
+    const lethalOnHit15 = makeSkill({
+      id: 'test_rt_lethal_on_hit15',
+      element: 'earth',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 120,
+      effects: [{ kind: 'damage', power: 120 }],
+    });
+    const bossOnBreak15 = makeSkill({
+      id: 'test_rt_boss_on_break15',
+      element: 'water',
+      trigger: 'on_break',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 35,
+      effects: [{ kind: 'damage', power: 35 }],
+    });
+    const benchOnEnterShield15 = makeSkill({
+      id: 'test_rt_bench_on_enter_shield15',
+      element: 'earth',
+      trigger: 'on_enter',
+      target: 'self',
+      effect: 'shield',
+      power: 60,
+      effects: [{ kind: 'shield', power: 60 }],
+    });
+    const pack15 = withCustomSkills([
+      wait15,
+      escortStrike15,
+      lethalOnHit15,
+      bossOnBreak15,
+      benchOnEnterShield15,
+    ]);
+
+    // 15A: Fast escort KOs P0 -> P1 promotes to front (with lethal on_hit counter targeting Boss).
+    // Boss releases AoE Charged Ultimate (remainingTurns:1) against [P1 (front), P2 (benchUnit)].
+    // step() deals full AoE ultimate damage to BOTH P1 and P2 BEFORE P1's on_hit counter kills Boss!
+    const p0A = makeUnit({
+      uid: 'p15a_sac',
+      speciesId: 'seal_stele',
+      element: 'water',
+      row: 'front',
+      hp: 5,
+      maxHp: 120,
+      shield: 0,
+      def: 4,
+      spd: 10,
+      skillIds: [wait15.id],
+    });
+    const p1A = makeUnit({
+      uid: 'p15a_front',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'back',
+      hp: 240,
+      maxHp: 240,
+      shield: 0,
+      atk: 30,
+      def: 10,
+      spd: 8,
+      skillIds: [wait15.id, lethalOnHit15.id],
+    });
+    const p2A = makeUnit({
+      uid: 'p15a_bench',
+      speciesId: 'seal_stele',
+      element: 'water',
+      row: 'back',
+      hp: 240,
+      maxHp: 240,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 8,
+      skillIds: [wait15.id],
+    });
+    const boss15A = makeUnit({
+      uid: 'boss_abyss_15a',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 25,
+      maxHp: 200,
+      shield: 0,
+      atk: 28,
+      def: 8,
+      spd: 5,
+      skillIds: [wait15.id],
+    });
+    const escort15A = makeUnit({
+      uid: 'escort_15a',
+      speciesId: 'corrode_silt',
+      element: 'water',
+      row: 'back',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 24,
+      def: 8,
+      spd: 40,
+      skillIds: [escortStrike15.id],
+    });
+    const bossState15A = makeBossState(boss15A.uid, {
+      archetypeId: 'f3_abyss',
+      phase: 2,
+      charge: makeCharge({
+        ultimateId: 'abyss_deluge',
+        element: 'water',
+        targetRow: 'all',
+        basePower: 90,
+        pierceShield: false,
+        remainingTurns: 1,
+        totalTurns: 2,
+        interruptKinds: ['shield_break'],
+      }),
+    });
+    const base15A = makeBattleRun({
+      party: [p0A, p1A, p2A],
+      activeIndex: 0,
+      enemies: [boss15A, escort15A],
+      bossState: bossState15A,
+    });
+    const run15A: RunState = {
+      ...base15A,
+      battle: {
+        ...base15A.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss15A, escort15A],
+          p0A,
+          base15A.battle!.turn,
+          pack15,
+          base15A.battle!.skillCooldowns,
+          3,
+          [p0A, p1A, p2A],
+          10000,
+          bossState15A,
+        ),
+      },
+    };
+    const after15A = step(run15A, { type: 'switch_active', memberIndex: 2 }, pack15);
+    const actualLoss15A = p2A.hp - after15A.party.members[2]!.hp;
+    expect(actualLoss15A).toBeGreaterThan(0);
+    expect(after15A.battle?.enemies.find((e) => e.uid === boss15A.uid)?.hp ?? 0).toBe(0);
+
+    const vm15A = projectRunStateToViewModel(run15A, { content: pack15 });
+    const fc15A = vm15A.party[2]?.switchForecast;
+    expect(fc15A).toBeDefined();
+    expect(fc15A!.estimatedIncomingDamage).toBe(actualLoss15A);
+    expect(fc15A!.estimatedNetDamage).toBe(actualLoss15A);
+
+    // 15B: Boss with on_break passive breaks+KOs promoted P1 (shield:5, hp:5) AND breaks P2 (shield:5)
+    // with AoE Charged Ultimate while P2 has on_enter shield (+60).
+    // step() promotes P2 & grants on_enter shield BEFORE Boss on_break, and effectiveUltBroken deduplicates [1,2]->[2]!
+    const p1B = makeUnit({
+      uid: 'p15b_front',
+      speciesId: 'seal_stele',
+      element: 'water',
+      row: 'back',
+      hp: 5,
+      maxHp: 120,
+      shield: 5,
+      def: 8,
+      spd: 8,
+      skillIds: [wait15.id],
+    });
+    const p2B = makeUnit({
+      uid: 'p15b_bench',
+      speciesId: 'seal_stele',
+      element: 'water',
+      row: 'back',
+      hp: 240,
+      maxHp: 240,
+      shield: 5,
+      atk: 20,
+      def: 10,
+      spd: 8,
+      skillIds: [wait15.id, benchOnEnterShield15.id],
+    });
+    const boss15B = makeUnit({
+      uid: 'boss_abyss_15b',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      shield: 0,
+      atk: 28,
+      def: 8,
+      spd: 5,
+      skillIds: [wait15.id, bossOnBreak15.id],
+    });
+    const bossState15B = makeBossState(boss15B.uid, {
+      archetypeId: 'f3_abyss',
+      phase: 2,
+      charge: makeCharge({
+        ultimateId: 'abyss_deluge',
+        element: 'water',
+        targetRow: 'all',
+        basePower: 70,
+        pierceShield: false,
+        remainingTurns: 1,
+        totalTurns: 2,
+        interruptKinds: ['shield_break'],
+      }),
+    });
+    const base15B = makeBattleRun({
+      party: [p0A, p1B, p2B],
+      activeIndex: 0,
+      enemies: [boss15B, escort15A],
+      bossState: bossState15B,
+    });
+    const run15B: RunState = {
+      ...base15B,
+      battle: {
+        ...base15B.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss15B, escort15A],
+          p0A,
+          base15B.battle!.turn,
+          pack15,
+          base15B.battle!.skillCooldowns,
+          3,
+          [p0A, p1B, p2B],
+          10000,
+          bossState15B,
+        ),
+      },
+    };
+    const after15B = step(run15B, { type: 'switch_active', memberIndex: 2 }, pack15);
+    const actualLoss15B = p2B.hp - after15B.party.members[2]!.hp;
+    const onBreakHits15B = after15B.lastEvents.filter(
+      (e) => e.type === 'attack_resolved' && e.actorUid === boss15B.uid && e.skillId === bossOnBreak15.id,
+    );
+    expect(onBreakHits15B).toHaveLength(1);
+    const onBreakEv15B = onBreakHits15B[0];
+    expect(onBreakEv15B?.type).toBe('attack_resolved');
+    if (onBreakEv15B?.type === 'attack_resolved') {
+      // on_enter (+60 shield) ran BEFORE Boss on_break, absorbing the entire deduplicated on_break hit!
+      expect(onBreakEv15B.blockedByShield).toBeGreaterThan(0);
+      expect(onBreakEv15B.damage).toBe(0);
+    }
+    expect(after15B.party.members[2]!.shield).toBeGreaterThan(0);
+
+    const vm15B = projectRunStateToViewModel(run15B, { content: pack15 });
+    const fc15B = vm15B.party[2]?.switchForecast;
+    expect(fc15B).toBeDefined();
+    expect(fc15B!.estimatedNetDamage).toBe(actualLoss15B);
+    expect(fc15B!.estimatedIncomingDamage - fc15B!.estimatedNetDamage).toBe(
+      5 + (onBreakEv15B?.type === 'attack_resolved' ? onBreakEv15B.blockedByShield : 0),
+    );
+  });
+
+  it('16. [RedTeam 84a5ca24 P2 #5] clamps Phase 1 Boss hp_pct self-recoil to Boss HP floor in switchForecast matching step()', () => {
+    const wait16 = makeSkill({
+      id: 'test_rt_wait16',
+      element: 'fire',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const emberRecoilStrike16 = makeSkill({
+      id: 'test_rt_ember_recoil16',
+      element: 'fire',
+      clan: 'ember',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 100,
+      cost: { type: 'hp_pct', amount: 3000 },
+      effects: [{ kind: 'damage', power: 100 }],
+    });
+    const pack16 = withCustomSkills([wait16, emberRecoilStrike16]);
+
+    const act16 = makeUnit({
+      uid: 'p16_act',
+      speciesId: 'seal_stele',
+      element: 'fire',
+      clan: 'seal',
+      row: 'front',
+      hp: 250,
+      maxHp: 250,
+      def: 10,
+      spd: 30,
+      skillIds: [wait16.id],
+    });
+    const bench16 = makeUnit({
+      uid: 'p16_bench',
+      speciesId: 'seal_stele',
+      element: 'fire',
+      clan: 'seal',
+      row: 'back',
+      hp: 250,
+      maxHp: 250,
+      shield: 0,
+      def: 10,
+      spd: 25,
+      skillIds: [wait16.id],
+    });
+    // Phase 1 f3_kiln Boss (maxHp:200, P2 floor:100, hp:105) casts 30% hp_pct (60 HP) Ember strike:
+    // step() clamps recoil to hpFloor=100 (50% missing HP -> 113 dmg), NOT unclamped 45 HP (77.5% missing -> 120 dmg)!
+    const boss16 = makeUnit({
+      uid: 'boss_kiln_16',
+      speciesId: 'ember_kiln',
+      element: 'fire',
+      clan: 'ember',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      atk: 40,
+      def: 10,
+      spd: 5,
+      skillIds: [emberRecoilStrike16.id],
+    });
+    const bossState16 = makeBossState(boss16.uid, {
+      archetypeId: 'f3_kiln',
+      phase: 1,
+      phaseThresholdsBp: [5000],
+    });
+    const base16 = makeBattleRun({
+      party: [act16, bench16],
+      activeIndex: 0,
+      enemies: [boss16],
+      encounterId: 'enc_f3_boss_kiln',
+      bossState: bossState16,
+    });
+    const run16: RunState = {
+      ...base16,
+      battle: {
+        ...base16.battle!,
+        enemyIntents: buildEnemyIntents(
+          [boss16],
+          act16,
+          base16.battle!.turn,
+          pack16,
+          base16.battle!.skillCooldowns,
+          2,
+          [act16, bench16],
+          10000,
+          bossState16,
+        ),
+      },
+    };
+    const after16 = step(run16, { type: 'switch_active', memberIndex: 1 }, pack16);
+    const actualLoss16 = bench16.hp - after16.party.members[1]!.hp;
+    const bossAfter16 = after16.battle?.enemies.find((e) => e.uid === boss16.uid);
+    expect(bossAfter16?.hp).toBe(100);
+    expect(after16.battle?.bossState?.phase).toBe(2);
+    expect(actualLoss16).toBe(113);
+
+    const vm16 = projectRunStateToViewModel(run16, { content: pack16 });
+    const fc16 = vm16.party[1]?.switchForecast;
+    expect(fc16).toBeDefined();
+    expect(fc16!.estimatedIncomingDamage).toBe(actualLoss16);
+    expect(fc16!.estimatedNetDamage).toBe(actualLoss16);
+  });
 });
