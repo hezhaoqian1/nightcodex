@@ -4019,6 +4019,27 @@ describe('Feature C — playTrapTriggerSfx, playEvadeWhooshSfx & playLandmarkRit
       expect(ctx.liveNodes.size).toBe(4);
       expect(ctx.runningSources.size).toBe(0);
       audio.dispose();
+
+      // Reverse order: playTrapTriggerSfx(corrode_snare) -> weakness-add(wood)
+      const ctxRev = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.5 });
+      const audioRev = new NightcodexAudio({ createContext: () => ctxRev.asAudioContext() });
+      expect(audioRev.unlock()).toBe(true);
+      const trapRev = captureFeatureCCall(ctxRev, () =>
+        audioRev.playTrapTriggerSfx({ kind: 'corrode_snare' }),
+      );
+      const weakRev = captureFeatureCCall(ctxRev, () =>
+        audioRev.playCue('weakness-add', { element: 'wood' }),
+      );
+      expect(trapRev.played).toBe(true);
+      expect(weakRev.played).toBe(true);
+      const tTrapRev = requireDefined(trapRev.earliestStart, 'reverse snare trap start');
+      const tWeakRev = requireDefined(weakRev.earliestStart, 'reverse snare weakness-add start');
+      expect(tTrapRev).toBeCloseTo(4.5, 6);
+      expect(tWeakRev - tTrapRev).toBeGreaterThanOrEqual(0.02 - 1e-6);
+      finishFeatureCSources([trapRev, weakRev]);
+      expect(ctxRev.liveNodes.size).toBe(4);
+      expect(ctxRev.runningSources.size).toBe(0);
+      audioRev.dispose();
     }
 
     // 3. Burst-contended spike_plate & corrode_snare (preceded by combat accent) both micro-stagger

@@ -1699,7 +1699,8 @@ export class NightcodexAudio {
       return;
     }
     const clamped = clampUnit(volume);
-    if (clamped === this.ambienceVolume && !this.ambienceGainDesynced) {
+    if (clamped === this.ambienceVolume) {
+      this.syncDesyncedAmbienceForDuckEligibility();
       return;
     }
     const prevBase = this.getEffectiveAmbienceBaseGain();
