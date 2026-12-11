@@ -4225,6 +4225,480 @@ describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
       pact.destroy();
     }
   });
+
+  it('R21-1 (P1) & R103-4: CodexModal & PactReplaceModal destroy() detach global listeners, cancel timers/RAFs, release canvases, remove backdrop via parentNode.removeChild fallback, and ALWAYS restoreFocus in finally despite throwing stubs', () => {
+    const dom = installFakeDom();
+    const { host, doc } = dom;
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const cancelledRafs: number[] = [];
+    let rafSeq = 500;
+    window.requestAnimationFrame = (() => {
+      rafSeq += 1;
+      return rafSeq;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = ((id: number) => {
+      cancelledRafs.push(id);
+    }) as typeof window.cancelAnimationFrame;
+
+    try {
+      // --- 1. CodexModal teardown under hostile DOM stubs ---
+      const codexOpener = new FakeElement('button');
+      host.appendChild(codexOpener);
+      codexOpener.focus();
+      expect(doc.activeElement).toBe(codexOpener);
+
+      const onCodexClose = vi.fn();
+      const onCodexSound = vi.fn();
+      const codex = mountCodexModal(host as unknown as HTMLElement, onCodexClose, {
+        onUiSound: onCodexSound,
+        persistSkipState: false,
+      });
+      codex.open(createCodexFixture());
+      const codexBackdrop = host.findByClass('nc-codex-backdrop')!;
+      const filterBar = host.findByClass('nc-codex-filters')!;
+      const detailPane = host.findByClass('nc-codex-detail-pane')!;
+      const gridContainer = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const closeBtn = codexBackdrop
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.textContent.includes('关闭'))!;
+      expect(closeBtn).toBeDefined();
+      // Select an unbound entry ('seal_bamboo') so the detail pane renders a skip button
+      const sealCard = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.speciesId === 'seal_bamboo')!;
+      expect(sealCard).toBeDefined();
+      gridContainer.dispatchEvent({ type: 'click', target: sealCard });
+      const fireFilterBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'fire')!;
+      const skipBtn = detailPane
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => Boolean(b.dataset.skipSpeciesId))!;
+      expect(fireFilterBtn).toBeDefined();
+      expect(skipBtn).toBeDefined();
+      expect(host.children).toContain(codexBackdrop);
+
+      // Sabotage child removeEventListener, replaceChildren, and backdrop.remove
+      filterBar.removeEventListener = () => {
+        throw new Error('filterBar.removeEventListener boom');
+      };
+      detailPane.removeEventListener = () => {
+        throw new Error('detailPane.removeEventListener boom');
+      };
+      closeBtn.removeEventListener = () => {
+        throw new Error('closeBtn.removeEventListener boom');
+      };
+      detailPane.replaceChildren = () => {
+        throw new Error('detailPane.replaceChildren boom');
+      };
+      codexBackdrop.remove = () => {
+        throw new Error('codexBackdrop.remove boom');
+      };
+
+      expect(() => codex.destroy()).not.toThrow();
+      // Global keydown listener must be gone
+      const afterCodexDestroyKey = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(afterCodexDestroyKey.defaultPrevented).toBe(false);
+      expect(afterCodexDestroyKey.propagationStopped).toBe(false);
+      // Pending portrait/scroll RAFs cancelled
+      expect(cancelledRafs.length).toBeGreaterThan(0);
+      // Grid cleared & backdrop detached via parentNode.removeChild fallback
+      expect(gridContainer.children).toHaveLength(0);
+      expect(host.children).not.toContain(codexBackdrop);
+      // restoreFocus guaranteed in finally
+      expect(doc.activeElement).toBe(codexOpener);
+
+      // R22-2 / R22-6: sabotaged child listeners that failed to detach MUST be strict no-ops after destroy()
+      onCodexSound.mockClear();
+      onCodexClose.mockClear();
+      filterBar.dispatchEvent({ type: 'click', target: fireFilterBtn });
+      detailPane.dispatchEvent({ type: 'click', target: skipBtn });
+      closeBtn.dispatchEvent({ type: 'click', target: closeBtn });
+      expect(
+        onCodexSound,
+        'R22-2: sabotaged CodexModal filter/detail listeners must not fire after destroy()',
+      ).not.toHaveBeenCalled();
+      expect(onCodexClose).not.toHaveBeenCalled();
+      expect(
+        gridContainer.children,
+        'R22-2: sabotaged filter click must not re-render destroyed CodexModal grid',
+      ).toHaveLength(0);
+      expect(doc.activeElement).toBe(codexOpener);
+
+      // Also verify missing backdrop.remove (undefined) falls back to parentNode.removeChild
+      const codex2 = mountCodexModal(host as unknown as HTMLElement, vi.fn());
+      const codexBackdrop2 = host.findByClass('nc-codex-backdrop')!;
+      (codexBackdrop2 as unknown as { remove?: unknown }).remove = undefined;
+      expect(() => codex2.destroy()).not.toThrow();
+      expect(host.children).not.toContain(codexBackdrop2);
+
+      // --- 2. PactReplaceModal teardown under hostile DOM stubs ---
+      const pactOpener = new FakeElement('button');
+      host.appendChild(pactOpener);
+      pactOpener.focus();
+      expect(doc.activeElement).toBe(pactOpener);
+
+      const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel: vi.fn(),
+        onUiSound: vi.fn(),
+      });
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = host.findByClass('nc-pact-replace-backdrop')!;
+      const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const targetCanvas = host.findAll((el) => el.tagName === 'CANVAS')[0]!;
+      expect(host.children).toContain(pactBackdrop);
+
+      // Sabotage canvas width setter (runs early in old destroy!), child removeEventListener, and backdrop.remove
+      Object.defineProperty(targetCanvas, 'width', {
+        configurable: true,
+        get() {
+          return 64;
+        },
+        set() {
+          throw new Error('targetSpriteCanvas.width boom');
+        },
+      });
+      slotsGrid.removeEventListener = () => {
+        throw new Error('slotsGrid.removeEventListener boom');
+      };
+      pactBackdrop.remove = () => {
+        throw new Error('pactBackdrop.remove boom');
+      };
+
+      expect(() => pact.destroy()).not.toThrow();
+      // Global capture-phase keydown listener must be detached
+      const afterPactDestroyKey = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(afterPactDestroyKey.defaultPrevented).toBe(false);
+      expect(afterPactDestroyKey.propagationStopped).toBe(false);
+      // Backdrop detached via parentNode.removeChild fallback
+      expect(host.children).not.toContain(pactBackdrop);
+      // restoreFocus guaranteed in finally
+      expect(doc.activeElement).toBe(pactOpener);
+
+      // Also verify missing backdrop.remove (undefined) falls back to parentNode.removeChild
+      const pact2 = mountPactReplaceModal(host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel: vi.fn(),
+      });
+      const pactBackdrop2 = host.findByClass('nc-pact-replace-backdrop')!;
+      (pactBackdrop2 as unknown as { remove?: unknown }).remove = undefined;
+      expect(() => pact2.destroy()).not.toThrow();
+      expect(host.children).not.toContain(pactBackdrop2);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+      dom.restore();
+    }
+  });
+
+  it('R21-2 (P1) & R103-6: PactReplaceModal & CodexModal click delegation handle HTMLElement=null, HTMLButtonElement=null, throwing Symbol.hasInstance, cross-realm buttons, <svg> children, and Text nodes without throwing or dropping clicks', () => {
+    const dom = installFakeDom();
+    const { host } = dom;
+    const origEl = (globalThis as unknown as { Element?: unknown }).Element;
+    const origHtml = (globalThis as unknown as { HTMLElement?: unknown }).HTMLElement;
+    const origBtn = (globalThis as unknown as { HTMLButtonElement?: unknown }).HTMLButtonElement;
+
+    const onSelectSlot = vi.fn();
+    const onPactSound = vi.fn();
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel: vi.fn(),
+      onUiSound: onPactSound,
+    });
+    const onCodexSound = vi.fn();
+    const codex = mountCodexModal(host as unknown as HTMLElement, vi.fn(), {
+      onUiSound: onCodexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      // === A. PactReplaceModal click delegation ===
+      // 1) HTMLElement = null, HTMLButtonElement = null, Element = null -> direct click works without TypeError
+      pact.open(createPactReplaceFixture(false));
+      const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const slotButtons1 = slotsGrid.findAll((el) => el.tagName === 'BUTTON');
+      expect(slotButtons1).toHaveLength(3);
+
+      (globalThis as unknown as { Element: unknown }).Element = null;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = null;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = null;
+
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: slotButtons1[1] }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(1);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 1);
+
+      // 2) Throwing callable [Symbol.hasInstance] + Text node inside slot button
+      class ThrowingCtor {
+        public static [Symbol.hasInstance](): boolean {
+          throw new Error('hasInstance boom');
+        }
+      }
+      const throwingCtor = ThrowingCtor;
+      (globalThis as unknown as { Element: unknown }).Element = throwingCtor;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = throwingCtor;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = throwingCtor;
+
+      pact.open(createPactReplaceFixture(false));
+      const slotButtons2 = slotsGrid.findAll((el) => el.tagName === 'BUTTON');
+      const textNodeInSlot = {
+        nodeType: 3,
+        parentElement: slotButtons2[2],
+        parentNode: slotButtons2[2],
+      };
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: textNodeInSlot }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(2);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 2);
+
+      // 3) Cross-realm HTMLElement/HTMLButtonElement/Element + nested <svg><path> child (without .closest)
+      class OtherRealmEl {}
+      class OtherRealmHtml {}
+      class OtherRealmBtn {}
+      (globalThis as unknown as { Element: unknown }).Element = OtherRealmEl;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = OtherRealmHtml;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = OtherRealmBtn;
+
+      pact.open(createPactReplaceFixture(false));
+      const slotButtons3 = slotsGrid.findAll((el) => el.tagName === 'BUTTON');
+      const svgChild = { tagName: 'svg', nodeType: 1, parentNode: slotButtons3[1] };
+      const pathChild = { tagName: 'path', nodeType: 1, parentNode: svgChild };
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: pathChild }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(3);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 1);
+
+      // 4) Cross-realm slot button whose .dataset throws and only getAttribute('data-slot-index') works
+      pact.open(createPactReplaceFixture(false));
+      const crossRealmBtnWithThrowingDataset = {
+        tagName: 'BUTTON',
+        nodeType: 1,
+        disabled: false,
+        get dataset() {
+          throw new Error('dataset boom');
+        },
+        getAttribute(name: string) {
+          return name === 'data-slot-index' ? '2' : null;
+        },
+        blur() {},
+      };
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: crossRealmBtnWithThrowingDataset }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(4);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 2);
+
+      // === B. CodexModal click delegation (filterBar, gridContainer, detailPane) ===
+      codex.open(createCodexFixture());
+      const filterBar = host.findByClass('nc-codex-filters')!;
+      const gridContainer = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const detailPane = host.findByClass('nc-codex-detail-pane')!;
+
+      // Test under HTMLElement = null, HTMLButtonElement = null, Element = null
+      (globalThis as unknown as { Element: unknown }).Element = null;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = null;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = null;
+
+      // 1) Grid card click via <svg> child (no .closest) selects 'seal_bamboo'
+      const sealCard = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.speciesId === 'seal_bamboo')!;
+      expect(sealCard).toBeDefined();
+      const cardSvgChild = { tagName: 'svg', nodeType: 1, parentNode: sealCard };
+      onCodexSound.mockClear();
+      expect(() =>
+        gridContainer.dispatchEvent({ type: 'click', target: cardSvgChild }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+
+      // 2) Detail skip button click via Text node under throwing Symbol.hasInstance toggles skip state
+      (globalThis as unknown as { Element: unknown }).Element = throwingCtor;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = throwingCtor;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = throwingCtor;
+
+      const skipBtn = detailPane
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.skipSpeciesId === 'seal_bamboo')!;
+      expect(skipBtn).toBeDefined();
+      const skipTextNode = { nodeType: 3, parentElement: skipBtn, parentNode: skipBtn };
+      onCodexSound.mockClear();
+      expect(() =>
+        detailPane.dispatchEvent({ type: 'click', target: skipTextNode }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('confirm');
+
+      // 3) Filter button click via Text node under cross-realm Element/HTMLElement/HTMLButtonElement
+      (globalThis as unknown as { Element: unknown }).Element = OtherRealmEl;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = OtherRealmHtml;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = OtherRealmBtn;
+
+      const fireFilterBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'fire')!;
+      expect(fireFilterBtn).toBeDefined();
+      const filterTextNode = { nodeType: 3, parentElement: fireFilterBtn, parentNode: fireFilterBtn };
+      onCodexSound.mockClear();
+      expect(() =>
+        filterBar.dispatchEvent({ type: 'click', target: filterTextNode }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+      expect(fireFilterBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // 4) Reset filters button (now visible because fire filter matches 0 wood entries) clicked via <svg> child
+      const resetBtn = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.resetFilters === '1')!;
+      expect(resetBtn).toBeDefined();
+      const resetSvgChild = { tagName: 'svg', nodeType: 1, parentNode: resetBtn };
+      onCodexSound.mockClear();
+      expect(() =>
+        gridContainer.dispatchEvent({ type: 'click', target: resetSvgChild }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+      expect(fireFilterBtn.getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      (globalThis as unknown as { Element: unknown }).Element = origEl;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtml;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = origBtn;
+      codex.destroy();
+      pact.destroy();
+      dom.restore();
+    }
+  });
+
+  it('R22-4 (P1): findAncestorButtonWithAttr never escapes boundary and CodexModal.onGridClick resolves card clicks in a single walk without redundant closest()/parent walks', () => {
+    const dom = installFakeDom();
+    const { host } = dom;
+    const onSelectSlot = vi.fn();
+    const onCodexSound = vi.fn();
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    const codex = mountCodexModal(host as unknown as HTMLElement, vi.fn(), {
+      onUiSound: onCodexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      // 1. PactReplaceModal boundary escape guard: outer <button data-slot-index="1"> wrapping slotsGrid
+      pact.open(createPactReplaceFixture(false));
+      const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const outerSlotBtn = new FakeElement('button');
+      outerSlotBtn.dataset.slotIndex = '1';
+      outerSlotBtn.setAttribute('data-slot-index', '1');
+      const origSlotsParent = slotsGrid.parentNode;
+      slotsGrid.parentNode = outerSlotBtn;
+      const spacer = new FakeElement('div');
+      slotsGrid.appendChild(spacer);
+
+      slotsGrid.dispatchEvent({ type: 'click', target: spacer });
+      expect(
+        onSelectSlot,
+        'R22-4: clicking non-button inside slotsGrid must NOT escape boundary to outer <button data-slot-index>',
+      ).not.toHaveBeenCalled();
+
+      // Also test a detached target whose closest() returns the out-of-boundary button
+      const detachedStub = {
+        tagName: 'SPAN',
+        nodeType: 1,
+        closest: () => outerSlotBtn,
+      };
+      slotsGrid.dispatchEvent({ type: 'click', target: detachedStub });
+      expect(
+        onSelectSlot,
+        'R22-4: closest() returning a button outside slotsGrid boundary must be rejected',
+      ).not.toHaveBeenCalled();
+      slotsGrid.parentNode = origSlotsParent;
+      pact.close();
+
+      // 2. CodexModal boundary escape guard: outer <button data-reset-filters="1"> wrapping gridContainer
+      codex.open(createCodexFixture());
+      const filterBar = host.findByClass('nc-codex-filters')!;
+      const gridContainer = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const woodFilterBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'wood')!;
+      expect(woodFilterBtn).toBeDefined();
+      filterBar.dispatchEvent({ type: 'click', target: woodFilterBtn });
+      expect(woodFilterBtn.getAttribute('aria-pressed')).toBe('true');
+
+      const outerResetBtn = new FakeElement('button');
+      outerResetBtn.dataset.resetFilters = '1';
+      outerResetBtn.setAttribute('data-reset-filters', '1');
+      const origGridParent = gridContainer.parentNode;
+      gridContainer.parentNode = outerResetBtn;
+      const gridSpacer = new FakeElement('div');
+      gridContainer.appendChild(gridSpacer);
+
+      onCodexSound.mockClear();
+      gridContainer.dispatchEvent({ type: 'click', target: gridSpacer });
+      expect(
+        woodFilterBtn.getAttribute('aria-pressed'),
+        'R22-4: clicking non-button inside gridContainer must NOT escape boundary to outer reset button',
+      ).toBe('true');
+      expect(onCodexSound).not.toHaveBeenCalled();
+
+      const detachedGridStub = {
+        tagName: 'SPAN',
+        nodeType: 1,
+        closest: () => outerResetBtn,
+      };
+      gridContainer.dispatchEvent({ type: 'click', target: detachedGridStub });
+      expect(woodFilterBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(onCodexSound).not.toHaveBeenCalled();
+      gridContainer.parentNode = origGridParent;
+
+      // 3. CodexModal.onGridClick single-walk efficiency: clicking <span> inside a card does 0 closest() calls
+      //    and reads parent chain once (not 3 repeated walks for reset -> toggle -> speciesId)
+      const allElementBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'all')!;
+      filterBar.dispatchEvent({ type: 'click', target: allElementBtn });
+
+      const sealCard = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.speciesId === 'seal_bamboo')!;
+      expect(sealCard).toBeDefined();
+      const labelSpan = new FakeElement('span');
+      sealCard.appendChild(labelSpan);
+      let closestCalls = 0;
+      let parentReads = 0;
+      const origClosest = labelSpan.closest.bind(labelSpan);
+      labelSpan.closest = (sel: string) => {
+        closestCalls += 1;
+        return origClosest(sel);
+      };
+      Object.defineProperty(labelSpan, 'parentElement', {
+        configurable: true,
+        get() {
+          parentReads += 1;
+          return sealCard;
+        },
+      });
+      onCodexSound.mockClear();
+      gridContainer.dispatchEvent({ type: 'click', target: labelSpan });
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+      expect(
+        closestCalls,
+        'R22-4: normal in-tree card click must resolve via direct parent walk without calling closest()',
+      ).toBe(0);
+      expect(
+        parentReads,
+        'R22-4: onGridClick must walk up from event.target once, not 3 sequential times',
+      ).toBe(1);
+    } finally {
+      codex.destroy();
+      pact.destroy();
+      dom.restore();
+    }
+  });
 });
 
 // =============================================================================

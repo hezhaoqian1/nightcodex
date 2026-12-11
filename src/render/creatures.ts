@@ -84,24 +84,29 @@ function resolveSafeElement(element: unknown): ElementId {
     : DEFAULT_ELEMENT;
 }
 
-const SCRATCH_METRICS: MutableRenderMetrics = {
-  size: 0,
-  r: 0,
-  isTiny: false,
-  isLarge: false,
-  rimWidth: 0,
-  fineStroke: 0,
-  timeSec: 0,
-  breathY: 0,
-  breathScale: 1,
-  clan: DEFAULT_CLAN,
-  element: DEFAULT_ELEMENT,
-  clanColor: CLAN_COLORS.corrode,
-  elementColor: ELEMENT_COLORS.metal,
-  isBoss: false,
-  undiscovered: false,
-  flash: 0,
-};
+function createMutableMetrics(): MutableRenderMetrics {
+  return {
+    size: 0,
+    r: 0,
+    isTiny: false,
+    isLarge: false,
+    rimWidth: 0,
+    fineStroke: 0,
+    timeSec: 0,
+    breathY: 0,
+    breathScale: 1,
+    clan: DEFAULT_CLAN,
+    element: DEFAULT_ELEMENT,
+    clanColor: CLAN_COLORS.corrode,
+    elementColor: ELEMENT_COLORS.metal,
+    isBoss: false,
+    undiscovered: false,
+    flash: 0,
+  };
+}
+
+const SCRATCH_METRICS: MutableRenderMetrics = createMutableMetrics();
+let scratchMetricsInUse = false;
 
 function toStyleIndex4(val: number): StyleIndex4 {
   const idx = Math.floor(val * 4) % 4;
@@ -2722,7 +2727,15 @@ function drawSealClan(
 
   // Twin horizontal scroll-roller endcaps for bodyForm === 3 (双卷合印)
   if (bodyForm === 3) {
-    const scrollHalfW = Math.min(0.64 * r, halfW + 0.18 * r);
+    const scrollStrokeHalf = Math.max(1.2, m.rimWidth * 0.85) * 0.5;
+    const tabletInnerEdge =
+      tabletX -
+      tabletHalfW * (g.flankVariant === 3 ? 0.72 : 1) -
+      Math.max((m.isTiny ? 0.04 : 0.045) * r, scrollStrokeHalf + 0.015 * r);
+    const scrollHalfW = Math.max(
+      halfW + 0.04 * r,
+      Math.min(0.64 * r, halfW + 0.14 * r, tabletInnerEdge),
+    );
     const scrollHalfH = (m.isTiny ? 0.055 : 0.068) * r;
     for (const signY of SIGN_PAIR) {
       const sy = signY * (halfH + scrollHalfH * 0.65);
@@ -4358,6 +4371,7 @@ type CreatureCacheSurface = OffscreenCanvas;
 
 interface CachedCreatureEntry {
   readonly canvas: CreatureCacheSurface;
+  readonly ctor: typeof OffscreenCanvas;
   readonly logicalBox: number;
   readonly halfBox: number;
   readonly pixelBox: number;
@@ -4370,9 +4384,17 @@ let creatureCacheBytes = 0;
 let creatureCacheHits = 0;
 let creatureCacheMisses = 0;
 let creatureCacheAccessTick = 0;
+let creatureCacheEpoch = 0;
 
 const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+const MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES = 5;
 let creatureOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+let creatureGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
+let creatureCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
+let creatureCtxGlobalDrawImageStrikes = new WeakMap<
+  typeof OffscreenCanvas,
+  WeakSet<CanvasRenderingContext2D>
+>();
 
 function recordCreatureOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
   const next = (creatureOffscreenInitFailures.get(ctor) ?? 0) + 1;
@@ -4382,6 +4404,43 @@ function recordCreatureOffscreenInitFailure(ctor: typeof OffscreenCanvas): void 
 function resetCreatureOffscreenInitFailures(ctor: typeof OffscreenCanvas): void {
   if (creatureOffscreenInitFailures.has(ctor)) {
     creatureOffscreenInitFailures.delete(ctor);
+  }
+}
+
+function recordCreatureGlobalDrawImageFailure(
+  ctor: typeof OffscreenCanvas,
+  ctx: CanvasRenderingContext2D,
+): void {
+  let strikes = creatureCtxGlobalDrawImageStrikes.get(ctor);
+  if (strikes === undefined) {
+    strikes = new WeakSet<CanvasRenderingContext2D>();
+    creatureCtxGlobalDrawImageStrikes.set(ctor, strikes);
+  }
+  if (strikes.has(ctx)) {
+    return;
+  }
+  strikes.add(ctx);
+  const next = (creatureGlobalDrawImageFailures.get(ctor) ?? 0) + 1;
+  creatureGlobalDrawImageFailures.set(ctor, next);
+}
+
+function resetCreatureGlobalDrawImageFailures(ctor: typeof OffscreenCanvas): void {
+  if (creatureGlobalDrawImageFailures.has(ctor)) {
+    creatureGlobalDrawImageFailures.delete(ctor);
+  }
+  if (creatureCtxGlobalDrawImageStrikes.has(ctor)) {
+    creatureCtxGlobalDrawImageStrikes.delete(ctor);
+  }
+}
+
+function recordCreatureCtxDrawImageFailure(ctx: CanvasRenderingContext2D): void {
+  const next = (creatureCtxDrawImageFailures.get(ctx) ?? 0) + 1;
+  creatureCtxDrawImageFailures.set(ctx, next);
+}
+
+function resetCreatureCtxDrawImageFailures(ctx: CanvasRenderingContext2D): void {
+  if (creatureCtxDrawImageFailures.has(ctx)) {
+    creatureCtxDrawImageFailures.delete(ctx);
   }
 }
 
@@ -4437,10 +4496,16 @@ function hasCreatureDrawPrimitives(ctx: unknown): ctx is CanvasRenderingContext2
   }
 }
 
-function resolveCreatureCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
+function resolveCreatureCacheScaleFactor(
+  ctx: CanvasRenderingContext2D,
+  offscreenCtor: typeof OffscreenCanvas,
+): number {
+  const totalGlobalFailures =
+    (creatureOffscreenInitFailures.get(offscreenCtor) ?? 0) +
+    (creatureGlobalDrawImageFailures.get(offscreenCtor) ?? 0);
   if (
-    typeof OffscreenCanvas !== 'function' ||
-    (creatureOffscreenInitFailures.get(OffscreenCanvas) ?? 0) >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES
+    totalGlobalFailures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
+    (creatureCtxDrawImageFailures.get(ctx) ?? 0) >= MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES
   ) {
     return 0;
   }
@@ -4524,7 +4589,7 @@ function resetFlashScratchInitFailures(createElement: object): void {
 
 function releaseSharedFlashScratch(): void {
   if (sharedFlashScratchCtx !== null) {
-    gradientCacheByCtx.delete(sharedFlashScratchCtx);
+    releaseCreatureContextCache(sharedFlashScratchCtx);
     sharedFlashScratchCtx = null;
   }
   const prev = sharedFlashScratch;
@@ -4556,6 +4621,7 @@ export function releaseCreatureContextCache(
       activeGradCache = null;
     }
     gradientCacheByCtx.delete(ctx);
+    creatureCtxDrawImageFailures.delete(ctx);
   }
 }
 
@@ -4572,9 +4638,9 @@ export function releaseCreatureTransientCaches(): void {
  * per-context gradients, and hit-flash scratch buffers on scene teardown.
  */
 export function disposeCreatureCaches(): void {
-  for (const entry of CREATURE_BITMAP_CACHE.values()) {
-    releaseOffscreenCanvas(entry.canvas);
-  }
+  creatureCacheEpoch += 1;
+  const entries =
+    CREATURE_BITMAP_CACHE.size > 0 ? Array.from(CREATURE_BITMAP_CACHE.values()) : null;
   CREATURE_BITMAP_CACHE.clear();
   creatureCacheBytes = 0;
   creatureCacheHits = 0;
@@ -4583,12 +4649,22 @@ export function disposeCreatureCaches(): void {
   SPECIES_GENOME_CACHE.clear();
   AFFIX_HASH_CACHE.clear();
   creatureOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+  creatureGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
+  creatureCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
+  creatureCtxGlobalDrawImageStrikes = new WeakMap<
+    typeof OffscreenCanvas,
+    WeakSet<CanvasRenderingContext2D>
+  >();
   flashScratchInitFailures = new WeakMap<object, number>();
-  activeGradCacheDepth = 0;
   activeGradCacheCtx = null;
   activeGradCache = null;
   gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<number, CanvasGradient>>();
   releaseSharedFlashScratch();
+  if (entries !== null) {
+    for (const entry of entries) {
+      releaseOffscreenCanvas(entry.canvas);
+    }
+  }
 }
 
 function renderCreatureLayers(
@@ -4830,58 +4906,75 @@ function drawCreatureDirect(
   safeTime: number,
 ): void {
   const genome = deriveSpeciesGenome(spec.speciesId);
-  // Populated inside drawCreatureDirect (after any offscreen canvas getContext) so re-entrant calls cannot corrupt metrics.
-  const m = fillMetrics(SCRATCH_METRICS, spec, size, safeTime, genome);
-  const basePass: RenderPass = m.undiscovered ? 'undiscovered' : 'full';
-  // Frame boss bodies cleanly inside the ceremonial twin-arch back halo & below the amber crown seal.
-  const bossBodyFactor = m.isTiny ? 0.7 : 0.74;
-  const bodyScale = m.breathScale * (m.isBoss ? bossBodyFactor : 1);
-  const bodyOffsetY =
-    (SPRITE_NORMALIZED.bodyCenterY + (m.isBoss ? 0.02 : 0)) * m.r +
-    m.breathY * (m.isBoss ? 0.65 : 1);
-
-  ctx.save();
-  activeGradCacheDepth += 1;
+  // Reuse zero-allocation SCRATCH_METRICS for the outermost call, and isolate any nested
+  // re-entrant draw (even across ctx.save() or mid-draw disposeCreatureCaches()) cleanly.
+  const ownsScratchMetrics = !scratchMetricsInUse;
+  if (ownsScratchMetrics) {
+    scratchMetricsInUse = true;
+  }
   try {
-    safeSetLineDash(ctx, DASH_EMPTY);
-    ctx.translate(cx, cy);
-    if (spec.facing === 'left') {
-      ctx.scale(-1, 1);
-    }
-
-    // 1. Subtle ground contact shadow beneath hull (omitted at <= 40px for crispness; never flashed)
-    drawGroundShadow(ctx, m, m.clan);
-
-    // 2. Main creature layers with clean silhouette-conforming warm ivory-amber hit flash
-    if (
-      m.flash > 0 &&
-      tryDrawWithSourceAtopFlash(ctx, spec, genome, m, bodyScale, bodyOffsetY, basePass)
-    ) {
-      return;
-    }
-
-    // Standard render path (or fallback vector flash path if offscreen canvas is unavailable)
-    const needsBodyIsolation =
-      m.isBoss ||
-      (!m.undiscovered && m.size >= 64 && Array.isArray(spec.affixes) && spec.affixes.length > 0);
-    renderCreatureLayers(
-      ctx,
+    const m = fillMetrics(
+      ownsScratchMetrics ? SCRATCH_METRICS : createMutableMetrics(),
       spec,
+      size,
+      safeTime,
       genome,
-      m,
-      bodyScale,
-      bodyOffsetY,
-      basePass,
-      m.flash > 0,
-      needsBodyIsolation,
     );
-  } finally {
-    activeGradCacheDepth = Math.max(0, activeGradCacheDepth - 1);
-    if (activeGradCacheDepth === 0) {
-      activeGradCacheCtx = null;
-      activeGradCache = null;
+    const basePass: RenderPass = m.undiscovered ? 'undiscovered' : 'full';
+    // Frame boss bodies cleanly inside the ceremonial twin-arch back halo & below the amber crown seal.
+    const bossBodyFactor = m.isTiny ? 0.7 : 0.74;
+    const bodyScale = m.breathScale * (m.isBoss ? bossBodyFactor : 1);
+    const bodyOffsetY =
+      (SPRITE_NORMALIZED.bodyCenterY + (m.isBoss ? 0.02 : 0)) * m.r +
+      m.breathY * (m.isBoss ? 0.65 : 1);
+
+    ctx.save();
+    activeGradCacheDepth += 1;
+    try {
+      safeSetLineDash(ctx, DASH_EMPTY);
+      ctx.translate(cx, cy);
+      if (spec.facing === 'left') {
+        ctx.scale(-1, 1);
+      }
+
+      // 1. Subtle ground contact shadow beneath hull (omitted at <= 40px for crispness; never flashed)
+      drawGroundShadow(ctx, m, m.clan);
+
+      // 2. Main creature layers with clean silhouette-conforming warm ivory-amber hit flash
+      if (
+        m.flash > 0 &&
+        tryDrawWithSourceAtopFlash(ctx, spec, genome, m, bodyScale, bodyOffsetY, basePass)
+      ) {
+        return;
+      }
+
+      // Standard render path (or fallback vector flash path if offscreen canvas is unavailable)
+      const needsBodyIsolation =
+        m.isBoss ||
+        (!m.undiscovered && m.size >= 64 && Array.isArray(spec.affixes) && spec.affixes.length > 0);
+      renderCreatureLayers(
+        ctx,
+        spec,
+        genome,
+        m,
+        bodyScale,
+        bodyOffsetY,
+        basePass,
+        m.flash > 0,
+        needsBodyIsolation,
+      );
+    } finally {
+      activeGradCacheDepth = Math.max(0, activeGradCacheDepth - 1);
+      if (activeGradCacheDepth === 0) {
+        activeGradCacheCtx = null;
+        activeGradCache = null;
+      }
+      ctx.restore();
     }
-    ctx.restore();
+  } finally {
+    if (ownsScratchMetrics) {
+      scratchMetricsInUse = false;
+    }
   }
 }
 
@@ -4911,7 +5004,10 @@ export function drawCreature(
     return;
   }
 
-  const safeTime = typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
+  const safeTime =
+    typeof timeSec === 'number' && Number.isFinite(timeSec) && Number.isFinite(timeSec * 4)
+      ? timeSec
+      : 0;
   const flash =
     typeof spec.hitFlash === 'number' && Number.isFinite(spec.hitFlash)
       ? Math.max(0, Math.min(1, spec.hitFlash))
@@ -4920,14 +5016,17 @@ export function drawCreature(
   if (
     flash > 0 ||
     size > MAX_CREATURE_CACHE_SIZE ||
-    (safeTime !== 0 && size > MAX_CREATURE_ANIM_CACHE_SIZE)
+    (safeTime !== 0 && size > MAX_CREATURE_ANIM_CACHE_SIZE) ||
+    typeof OffscreenCanvas !== 'function'
   ) {
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }
 
-  const scaleFactor = resolveCreatureCacheScaleFactor(ctx);
-  if (scaleFactor === 0) {
+  const offscreenCtor = OffscreenCanvas;
+  const epoch = creatureCacheEpoch;
+  const scaleFactor = resolveCreatureCacheScaleFactor(ctx, offscreenCtor);
+  if (scaleFactor === 0 || epoch !== creatureCacheEpoch) {
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }
@@ -4997,17 +5096,23 @@ export function drawCreature(
         cached.logicalBox,
       );
     } catch {
+      if (epoch === creatureCacheEpoch) {
+        recordCreatureCtxDrawImageFailure(ctx);
+      }
       drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
       return;
     }
-    if (CREATURE_BITMAP_CACHE.get(key) === cached) {
-      cached.lastUsed = ++creatureCacheAccessTick;
+    if (epoch === creatureCacheEpoch) {
+      resetCreatureCtxDrawImageFailures(ctx);
+      resetCreatureGlobalDrawImageFailures(cached.ctor);
+      if (CREATURE_BITMAP_CACHE.get(key) === cached) {
+        cached.lastUsed = ++creatureCacheAccessTick;
+      }
+      creatureCacheHits += 1;
     }
-    creatureCacheHits += 1;
     return;
   }
 
-  const offscreenCtor = OffscreenCanvas;
   let offCanvas: CreatureCacheSurface | null = null;
   let offCtx: OffscreenCanvasRenderingContext2D | null = null;
   try {
@@ -5020,10 +5125,17 @@ export function drawCreature(
   }
 
   if (!offCanvas || !offCtx || !hasCreatureDrawPrimitives(offCtx)) {
-    recordCreatureOffscreenInitFailure(offscreenCtor);
+    if (epoch === creatureCacheEpoch) {
+      recordCreatureOffscreenInitFailure(offscreenCtor);
+    }
     if (offCanvas !== null) {
       releaseOffscreenCanvas(offCanvas);
     }
+    drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
+    return;
+  }
+  if (epoch !== creatureCacheEpoch) {
+    releaseOffscreenCanvas(offCanvas);
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }
@@ -5052,7 +5164,14 @@ export function drawCreature(
     releaseCreatureContextCache(offDrawCtx);
   }
   if (!rendered) {
-    recordCreatureOffscreenInitFailure(offscreenCtor);
+    if (epoch === creatureCacheEpoch) {
+      recordCreatureOffscreenInitFailure(offscreenCtor);
+    }
+    releaseOffscreenCanvas(offCanvas);
+    drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
+    return;
+  }
+  if (epoch !== creatureCacheEpoch) {
     releaseOffscreenCanvas(offCanvas);
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
@@ -5071,11 +5190,20 @@ export function drawCreature(
       logicalBox,
     );
   } catch {
-    recordCreatureOffscreenInitFailure(offscreenCtor);
+    if (epoch === creatureCacheEpoch) {
+      recordCreatureCtxDrawImageFailure(ctx);
+      recordCreatureGlobalDrawImageFailure(offscreenCtor, ctx);
+    }
     releaseOffscreenCanvas(offCanvas);
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }
+  if (epoch !== creatureCacheEpoch) {
+    releaseOffscreenCanvas(offCanvas);
+    return;
+  }
+  resetCreatureCtxDrawImageFailures(ctx);
+  resetCreatureGlobalDrawImageFailures(offscreenCtor);
   resetCreatureOffscreenInitFailures(offscreenCtor);
 
   const existing = CREATURE_BITMAP_CACHE.get(key);
@@ -5083,6 +5211,10 @@ export function drawCreature(
     CREATURE_BITMAP_CACHE.delete(key);
     creatureCacheBytes = Math.max(0, creatureCacheBytes - existing.byteSize);
     releaseOffscreenCanvas(existing.canvas);
+    if (epoch !== creatureCacheEpoch) {
+      releaseOffscreenCanvas(offCanvas);
+      return;
+    }
   }
 
   while (
@@ -5105,6 +5237,10 @@ export function drawCreature(
     CREATURE_BITMAP_CACHE.delete(oldestKey);
     creatureCacheBytes = Math.max(0, creatureCacheBytes - oldestEntry.byteSize);
     releaseOffscreenCanvas(oldestEntry.canvas);
+    if (epoch !== creatureCacheEpoch) {
+      releaseOffscreenCanvas(offCanvas);
+      return;
+    }
   }
   if (CREATURE_BITMAP_CACHE.size === 0) {
     creatureCacheBytes = 0;
@@ -5112,6 +5248,7 @@ export function drawCreature(
 
   const entry: CachedCreatureEntry = {
     canvas: offCanvas,
+    ctor: offscreenCtor,
     logicalBox,
     halfBox,
     pixelBox,

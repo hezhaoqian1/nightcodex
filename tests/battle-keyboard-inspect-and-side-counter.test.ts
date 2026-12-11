@@ -814,7 +814,12 @@ describe('Track I Part 2 — ExploreScene [I] keyboard skill preview & lifecycle
       expect(impactTarget.textContent).toBe('命中 钟鸣兽·前排');
       expect(impactMatchup.textContent).toBe('▼ 被克 0.75×');
 
-      // 3. Press [Tab] while [I] preview is open -> popover stays open and live-updates to back Wood 简印兽!
+      // 3. Press [Tab] while [I] preview is open: for echo_eave (`rowTarget='back'`), 1st [Tab] locks front 0 ([R105-Play-1]),
+      //    2nd [Tab] shifts to back Wood 简印兽 while popover stays open and live-updates!
+      scene.onKeyDown(makeKeyEvent('Tab', { key: 'Tab' }));
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      expect(popover.hidden).toBe(false);
       scene.onKeyDown(makeKeyEvent('Tab', { key: 'Tab' }));
       expect(scene.selectedTargetIndex).toBe(1);
       expect(popover.hidden).toBe(false);

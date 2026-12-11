@@ -964,7 +964,8 @@ describe('Audit 7384 #2 [P1] + #6 [P2] render geometry regressions', () => {
       }
     }
 
-    // Non-boss markers and 'none' remain 0-ULP bit-identical to default helper traces.
+    // Marked non-boss markers remain 0-ULP bit-identical to default helper traces;
+    // unmarked ('none') doorways disable phantom center clearance (clearRadiusOverride = 0).
     for (const ts of [16, 24, 32, 48, 64] as const) {
       const scale = ts / TILE_METRICS.size;
       const sillBase = ts * 0.14;
@@ -1017,6 +1018,47 @@ describe('Audit 7384 #2 [P1] + #6 [P2] render geometry regressions', () => {
           refSurge.paints[0] !== undefined ? extractSegments(refSurge.paints[0]) : [];
 
         for (const marker of nonBossMarkers) {
+          const isUnmarkedDoorway = mask !== 0 && marker === 'none';
+          const expectedWarnSegs = isUnmarkedDoorway
+            ? (() => {
+                const uWarn = createSpyCtx();
+                uWarn.ctx.beginPath();
+                traceCorrodeTideCornerTicks(
+                  uWarn.ctx,
+                  ts,
+                  ts,
+                  ts,
+                  ts * 0.08,
+                  ts * 0.2,
+                  sillBase + warnLw * 0.5,
+                  warnLw * 0.5,
+                  mask,
+                  0,
+                );
+                uWarn.ctx.stroke();
+                return uWarn.paints[0] !== undefined ? extractSegments(uWarn.paints[0]) : [];
+              })()
+            : refWarnSegs;
+          const expectedSurgeSegs = isUnmarkedDoorway
+            ? (() => {
+                const uSurge = createSpyCtx();
+                uSurge.ctx.beginPath();
+                traceCorrodeTideSurgeRim(
+                  uSurge.ctx,
+                  ts,
+                  ts,
+                  ts,
+                  ts * 0.06,
+                  sillBase + surgeLw * 0.5,
+                  surgeLw * 0.5,
+                  mask,
+                  0,
+                );
+                uSurge.ctx.stroke();
+                return uSurge.paints[0] !== undefined ? extractSegments(uSurge.paints[0]) : [];
+              })()
+            : refSurgeSegs;
+
           const cells = buildDoorway3x3(mask, marker, 'visible');
           const wSpy = createSpyCtx();
           drawCorrodeTideOverlay(
@@ -1034,7 +1076,7 @@ describe('Audit 7384 #2 [P1] + #6 [P2] render geometry regressions', () => {
             null,
           );
           const wStroke = wSpy.paints.find((p) => p.op === 'stroke');
-          expect(wStroke !== undefined ? extractSegments(wStroke) : []).toEqual(refWarnSegs);
+          expect(wStroke !== undefined ? extractSegments(wStroke) : []).toEqual(expectedWarnSegs);
 
           const sSpy = createSpyCtx();
           drawCorrodeTideOverlay(
@@ -1054,7 +1096,7 @@ describe('Audit 7384 #2 [P1] + #6 [P2] render geometry regressions', () => {
           const sRim = sSpy.paints.find(
             (p) => p.op === 'stroke' && p.style === withAlpha(theme4.palette.accentBright, 0.82),
           );
-          expect(sRim !== undefined ? extractSegments(sRim) : []).toEqual(refSurgeSegs);
+          expect(sRim !== undefined ? extractSegments(sRim) : []).toEqual(expectedSurgeSegs);
         }
       }
     }

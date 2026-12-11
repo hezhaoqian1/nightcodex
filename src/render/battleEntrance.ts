@@ -1399,8 +1399,8 @@ export class BattleEntranceDirector {
         const zoomT = clamp(elapsed / timings.wipeMidMs, 0, 1);
         snap.cameraZoom = 1 + (timings.zoomMax - 1) * easeOutCubic(zoomT);
         const focusBlend = CAMERA_FOCUS_BLEND_MAX * easeOutCubic(snap.alertProgress);
-        snap.cameraFocusX = this.playerX + (this.enemyX - this.playerX) * focusBlend;
-        snap.cameraFocusY = this.playerY + (this.enemyY - this.playerY) * focusBlend;
+        snap.cameraFocusX = this.playerX * (1 - focusBlend) + this.enemyX * focusBlend;
+        snap.cameraFocusY = this.playerY * (1 - focusBlend) + this.enemyY * focusBlend;
       }
 
       snap.allySlideX = normalizeZero(-slideDist);
@@ -1434,8 +1434,10 @@ export class BattleEntranceDirector {
         } else {
           const zoomT = clamp(elapsed / timings.wipeMidMs, 0, 1);
           snap.cameraZoom = 1 + (timings.zoomMax - 1) * easeOutCubic(zoomT);
-          snap.cameraFocusX = this.playerX + (this.enemyX - this.playerX) * CAMERA_FOCUS_BLEND_MAX;
-          snap.cameraFocusY = this.playerY + (this.enemyY - this.playerY) * CAMERA_FOCUS_BLEND_MAX;
+          snap.cameraFocusX =
+            this.playerX * (1 - CAMERA_FOCUS_BLEND_MAX) + this.enemyX * CAMERA_FOCUS_BLEND_MAX;
+          snap.cameraFocusY =
+            this.playerY * (1 - CAMERA_FOCUS_BLEND_MAX) + this.enemyY * CAMERA_FOCUS_BLEND_MAX;
         }
       } else {
         snap.alertProgress = 0;
