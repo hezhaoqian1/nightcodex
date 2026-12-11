@@ -79,6 +79,7 @@ let emblemCacheBytes = 0;
 let emblemCacheHits = 0;
 let emblemCacheMisses = 0;
 let emblemCacheAccessTick = 0;
+let emblemCacheEpoch = 0;
 
 const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
 const MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES = 5;
@@ -155,9 +156,8 @@ function releaseOffscreenCanvas(canvas: EmblemCacheSurface): void {
  * Releases all cached offscreen emblem canvases and resets cache telemetry counters.
  */
 export function disposeEmblemCaches(): void {
-  for (const entry of EMBLEM_BITMAP_CACHE.values()) {
-    releaseOffscreenCanvas(entry.canvas);
-  }
+  emblemCacheEpoch += 1;
+  const entries = EMBLEM_BITMAP_CACHE.size > 0 ? Array.from(EMBLEM_BITMAP_CACHE.values()) : null;
   EMBLEM_BITMAP_CACHE.clear();
   emblemCacheBytes = 0;
   emblemCacheHits = 0;
@@ -170,6 +170,11 @@ export function disposeEmblemCaches(): void {
     typeof OffscreenCanvas,
     WeakSet<CanvasRenderingContext2D>
   >();
+  if (entries !== null) {
+    for (const entry of entries) {
+      releaseOffscreenCanvas(entry.canvas);
+    }
+  }
 }
 
 /**
@@ -588,8 +593,9 @@ function drawCachedEmblem<T extends string>(
     return;
   }
   const offscreenCtor = OffscreenCanvas;
+  const epoch = emblemCacheEpoch;
   const scaleFactor = resolveCacheScaleFactor(ctx, offscreenCtor);
-  if (scaleFactor === 0) {
+  if (scaleFactor === 0 || epoch !== emblemCacheEpoch) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -643,16 +649,20 @@ function drawCachedEmblem<T extends string>(
       );
     } catch {
       // Target ctx failed to blit an already-validated cached bitmap: isolate failure to this ctx only.
-      recordEmblemCtxDrawImageFailure(ctx);
+      if (epoch === emblemCacheEpoch) {
+        recordEmblemCtxDrawImageFailure(ctx);
+      }
       renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
       return;
     }
-    resetEmblemCtxDrawImageFailures(ctx);
-    resetEmblemGlobalDrawImageFailures(cached.ctor);
-    if (EMBLEM_BITMAP_CACHE.get(key) === cached) {
-      cached.lastUsed = ++emblemCacheAccessTick;
+    if (epoch === emblemCacheEpoch) {
+      resetEmblemCtxDrawImageFailures(ctx);
+      resetEmblemGlobalDrawImageFailures(cached.ctor);
+      if (EMBLEM_BITMAP_CACHE.get(key) === cached) {
+        cached.lastUsed = ++emblemCacheAccessTick;
+      }
+      emblemCacheHits += 1;
     }
-    emblemCacheHits += 1;
     return;
   }
 
@@ -684,10 +694,17 @@ function drawCachedEmblem<T extends string>(
     }
   }
   if (!offCanvas || !validOffCtx || offCtx === null) {
-    recordEmblemOffscreenInitFailure(offscreenCtor);
+    if (epoch === emblemCacheEpoch) {
+      recordEmblemOffscreenInitFailure(offscreenCtor);
+    }
     if (offCanvas !== null) {
       releaseOffscreenCanvas(offCanvas);
     }
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+  if (epoch !== emblemCacheEpoch) {
+    releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -719,7 +736,14 @@ function drawCachedEmblem<T extends string>(
     rendered = false;
   }
   if (!rendered) {
-    recordEmblemOffscreenInitFailure(offscreenCtor);
+    if (epoch === emblemCacheEpoch) {
+      recordEmblemOffscreenInitFailure(offscreenCtor);
+    }
+    releaseOffscreenCanvas(offCanvas);
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+  if (epoch !== emblemCacheEpoch) {
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
@@ -741,10 +765,16 @@ function drawCachedEmblem<T extends string>(
     // drawImage(OffscreenCanvas) success across hit or miss) so runtimes where OffscreenCanvas
     // is universally rejected across 5 distinct contexts still latch cleanly even after an
     // earlier transient recovery or OffscreenCanvas constructor swap.
-    recordEmblemCtxDrawImageFailure(ctx);
-    recordEmblemGlobalDrawImageFailure(offscreenCtor, ctx);
+    if (epoch === emblemCacheEpoch) {
+      recordEmblemCtxDrawImageFailure(ctx);
+      recordEmblemGlobalDrawImageFailure(offscreenCtor, ctx);
+    }
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+  if (epoch !== emblemCacheEpoch) {
+    releaseOffscreenCanvas(offCanvas);
     return;
   }
   resetEmblemCtxDrawImageFailures(ctx);
@@ -756,6 +786,10 @@ function drawCachedEmblem<T extends string>(
     EMBLEM_BITMAP_CACHE.delete(key);
     emblemCacheBytes = Math.max(0, emblemCacheBytes - existing.byteSize);
     releaseOffscreenCanvas(existing.canvas);
+    if (epoch !== emblemCacheEpoch) {
+      releaseOffscreenCanvas(offCanvas);
+      return;
+    }
   }
 
   while (
@@ -778,6 +812,10 @@ function drawCachedEmblem<T extends string>(
     EMBLEM_BITMAP_CACHE.delete(oldestKey);
     emblemCacheBytes = Math.max(0, emblemCacheBytes - oldestEntry.byteSize);
     releaseOffscreenCanvas(oldestEntry.canvas);
+    if (epoch !== emblemCacheEpoch) {
+      releaseOffscreenCanvas(offCanvas);
+      return;
+    }
   }
   if (EMBLEM_BITMAP_CACHE.size === 0) {
     emblemCacheBytes = 0;
