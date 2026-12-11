@@ -305,7 +305,7 @@ describe('[W13-2] Sparse 1e7 DoS and Array.prototype[0] pollution immunity', () 
           },
         ],
         [
-          300,
+          2100,
           {
             speciesId: 'seal_vermilion',
             name: '越界兽',
@@ -328,7 +328,7 @@ describe('[W13-2] Sparse 1e7 DoS and Array.prototype[0] pollution immunity', () 
         },
       ],
       [
-        300,
+        2100,
         {
           id: 'notice_oob',
           kind: 'starter',

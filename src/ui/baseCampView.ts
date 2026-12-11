@@ -175,6 +175,7 @@ const MAX_CODEX_ENTRIES_SCAN = 512;
 const MAX_UNLOCK_RULES_SCAN = 256;
 const MAX_SELECTED_STARTERS_SCAN = 32;
 const MAX_LAST_RUN_ITEMS_SCAN = 128;
+const MAX_LAST_RUN_HARVEST_ITEMS_SCAN = 2048;
 const MAX_DIFFICULTY_SCAN = 32;
 const MAX_BASE_CAMP_COUNT = 999_999;
 const MAX_BASE_CAMP_FLOOR = 99;
@@ -754,7 +755,7 @@ function sanitizeLastRunView(rawLastRun: unknown): BaseCampLastRunView | null {
   const newlyBoundBeasts: NewlyBoundBeastView[] = [];
   const rawBeasts = getOwnProp(rawLastRun, 'newlyBoundBeasts');
   if (Array.isArray(rawBeasts)) {
-    const limit = Math.min(rawBeasts.length, MAX_LAST_RUN_ITEMS_SCAN);
+    const limit = Math.min(rawBeasts.length, MAX_LAST_RUN_HARVEST_ITEMS_SCAN);
     for (let i = 0; i < limit; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(rawBeasts, i)) {
         continue;
@@ -779,7 +780,7 @@ function sanitizeLastRunView(rawLastRun: unknown): BaseCampLastRunView | null {
   const unlockNotices: BaseCampUnlockNoticeView[] = [];
   const rawNotices = getOwnProp(rawLastRun, 'unlockNotices');
   if (Array.isArray(rawNotices)) {
-    const limit = Math.min(rawNotices.length, MAX_LAST_RUN_ITEMS_SCAN);
+    const limit = Math.min(rawNotices.length, MAX_LAST_RUN_HARVEST_ITEMS_SCAN);
     for (let i = 0; i < limit; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(rawNotices, i)) {
         continue;
@@ -1318,7 +1319,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
   // Identify newly unlocked starters from lastRun
   const unlockedJustNowSet = new Set<string>();
   if (lastRun !== null) {
-    const newlyBoundLimit = Math.min(lastRun.newlyBoundBeasts.length, MAX_LAST_RUN_ITEMS_SCAN);
+    const newlyBoundLimit = Math.min(lastRun.newlyBoundBeasts.length, MAX_LAST_RUN_HARVEST_ITEMS_SCAN);
     for (let i = 0; i < newlyBoundLimit; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(lastRun.newlyBoundBeasts, i)) {
         continue;
@@ -1333,7 +1334,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
         unlockedJustNowSet.add(beast.speciesId);
       }
     }
-    const noticesLimit = Math.min(lastRun.unlockNotices.length, MAX_LAST_RUN_ITEMS_SCAN);
+    const noticesLimit = Math.min(lastRun.unlockNotices.length, MAX_LAST_RUN_HARVEST_ITEMS_SCAN);
     for (let i = 0; i < noticesLimit; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(lastRun.unlockNotices, i)) {
         continue;
