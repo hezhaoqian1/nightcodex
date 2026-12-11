@@ -151,6 +151,7 @@ import {
   type DeleteSaveSlotResult,
   type SaveSlotId,
   type SaveSlotSummary,
+  type SaveStorageUsageReport,
   type SwitchSaveSlotResult,
 } from '../save/slots';
 import {
@@ -4911,6 +4912,7 @@ export class ExploreScene extends Phaser.Scene {
   private openBaseCampOnCreate = false;
   private baseCampSaveSlotNotice: BaseCampSaveSlotNotice | null = null;
   private cachedBaseCampSaveSlots: readonly SaveSlotSummary[] | null = null;
+  private cachedBaseCampStorageUsage: SaveStorageUsageReport | null = null;
   private lastRunPrevCodexCount: number | null = null;
   private lastRunRelicsCollected: number | null = null;
   private onboardingDismissed = false;
@@ -9281,6 +9283,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private invalidateBaseCampSaveSlotsCache(): void {
     this.cachedBaseCampSaveSlots = null;
+    this.cachedBaseCampStorageUsage = null;
   }
 
   private flushActiveSlotBeforeSlotOp(): boolean {
@@ -10731,11 +10734,13 @@ export class ExploreScene extends Phaser.Scene {
     const rawStorage = !this.isIsolatedBootMode ? resolveDefaultStorage() : null;
     if (rawStorage !== null && this.cachedBaseCampSaveSlots === null) {
       this.cachedBaseCampSaveSlots = listSaveSlots(rawStorage, { content: CONTENT_PACK });
+      this.cachedBaseCampStorageUsage = measureSaveSlotStorageUsage(rawStorage);
     }
     const saveSlotFields: {
       readonly saveSlots?: readonly SaveSlotSummary[];
       readonly activeSaveSlotId?: SaveSlotId;
       readonly saveSlotNotice?: BaseCampSaveSlotNotice | null;
+      readonly saveStorageUsage?: SaveStorageUsageReport | null;
     } =
       rawStorage !== null && this.cachedBaseCampSaveSlots !== null
         ? {
@@ -10743,6 +10748,9 @@ export class ExploreScene extends Phaser.Scene {
             activeSaveSlotId: this.getActiveSaveSlotId(),
             ...(this.baseCampSaveSlotNotice !== null
               ? { saveSlotNotice: this.baseCampSaveSlotNotice }
+              : {}),
+            ...(this.cachedBaseCampStorageUsage !== null
+              ? { saveStorageUsage: this.cachedBaseCampStorageUsage }
               : {}),
           }
         : {};

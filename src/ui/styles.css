@@ -10071,6 +10071,18 @@
   line-height: 1.2;
 }
 
+.nc-basecamp-saveslots-usage {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-muted);
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.nc-basecamp-saveslots-usage--warn {
+  color: var(--nc-danger-coral);
+  font-weight: 600;
+}
+
 .nc-basecamp-saveslots-pills {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

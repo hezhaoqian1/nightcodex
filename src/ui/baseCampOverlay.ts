@@ -18,7 +18,12 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
-import type { SaveSlotId, SaveSlotSummary } from '../save/slots';
+import {
+  SAVE_STORAGE_SOFT_WARN_CHARS,
+  type SaveSlotId,
+  type SaveSlotStorageUsage,
+  type SaveSlotSummary,
+} from '../save/slots';
 import type {
   BaseCampLastRunView,
   BaseCampStarterOptionView,
@@ -1998,16 +2003,46 @@ export function mountBaseCampOverlay(
     return `兽谱 ${pacted}/${total}`;
   }
 
-  function formatSaveSlotTooltip(slot: SaveSlotSummary, isActive: boolean): string {
+  function formatSaveStorageChars(chars: number): string {
+    if (!Number.isFinite(chars) || chars <= 0) {
+      return '0 B';
+    }
+    const safe = Math.floor(chars);
+    if (safe < 1024) {
+      return `${safe} B`;
+    }
+    if (safe < 1024 * 1024) {
+      return `${(safe / 1024).toFixed(1)} KiB`;
+    }
+    return `${(safe / (1024 * 1024)).toFixed(2)} MiB`;
+  }
+
+  function formatSaveSlotUsageSuffix(slotUsage?: SaveSlotStorageUsage): string {
+    if (slotUsage === undefined || !Number.isFinite(slotUsage.totalChars) || slotUsage.totalChars <= 0) {
+      return '';
+    }
+    const totalLabel = formatSaveStorageChars(slotUsage.totalChars);
+    if (Number.isFinite(slotUsage.replayChars) && slotUsage.replayChars > 0) {
+      return ` · 占用 ${totalLabel}（含回放 ${formatSaveStorageChars(slotUsage.replayChars)}）`;
+    }
+    return ` · 占用 ${totalLabel}`;
+  }
+
+  function formatSaveSlotTooltip(
+    slot: SaveSlotSummary,
+    isActive: boolean,
+    slotUsage?: SaveSlotStorageUsage,
+  ): string {
     const slotTitle = `档位 ${slot.slotId + 1}${isActive ? '（当前）' : ''}`;
+    const usageSuffix = formatSaveSlotUsageSuffix(slotUsage);
     if (slot.status === 'empty') {
-      return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。`;
+      return `${slotTitle}：空槽，点击可切换至此槽位开启独立进度。${usageSuffix}`;
     }
     if (slot.status === 'version_mismatch') {
-      return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。`;
+      return `${slotTitle}：检测到更高版本存档，已自动保护以免覆写。${usageSuffix}`;
     }
     if (slot.status === 'corrupted') {
-      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。`;
+      return `${slotTitle}：存档数据异常，可切换后清空槽位重新开始。${usageSuffix}`;
     }
     if (slot.status === 'storage_unavailable') {
       return `${slotTitle}：本地存储不可用。`;
@@ -2021,7 +2056,7 @@ export function mountBaseCampOverlay(
       slot.hasActiveRun && slot.activeRunFloor !== null
         ? `局内第 ${safeInt(slot.activeRunFloor, 1)} 层（切换将续玩）· `
         : '';
-    return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层`;
+    return `${slotTitle}：${runPart}兽谱 ${pacted}/${total} · 已潜 ${attempted} 局 · 通关 ${completed} 局 · 最高第 ${best} 层${usageSuffix}`;
   }
 
   function renderSaveSlots(view: BaseCampView, isPreview: boolean): boolean {
@@ -2074,6 +2109,28 @@ export function mountBaseCampOverlay(
       }
     }
 
+    const storageUsage =
+      !isPreview && view.saveStorageUsage?.available === true ? view.saveStorageUsage : null;
+    const usageBySlotId = new Map<SaveSlotId, SaveSlotStorageUsage>();
+    if (storageUsage !== null) {
+      for (let i = 0; i < storageUsage.slots.length; i += 1) {
+        const entry = storageUsage.slots[i];
+        if (entry !== undefined) {
+          usageBySlotId.set(entry.slotId, entry);
+        }
+      }
+    }
+    const safeTotalUsageChars =
+      storageUsage !== null && Number.isFinite(storageUsage.totalChars) && storageUsage.totalChars >= 0
+        ? Math.floor(storageUsage.totalChars)
+        : null;
+    const safeTotalUsageKeys =
+      storageUsage !== null && Number.isFinite(storageUsage.totalKeyCount) && storageUsage.totalKeyCount >= 0
+        ? Math.floor(storageUsage.totalKeyCount)
+        : 0;
+    const isNearStorageQuota =
+      safeTotalUsageChars !== null && safeTotalUsageChars >= SAVE_STORAGE_SOFT_WARN_CHARS;
+
     const rawNotice = view.saveSlotNotice ?? null;
     const fallbackHealthNotice =
       !isPreview &&
@@ -2089,8 +2146,21 @@ export function mountBaseCampOverlay(
               text: `▲ 档位 ${activeSlotId + 1} 数据异常（已保护原槽防覆盖）：可切换至其他正常档位，或点击「清空档位 ${activeSlotId + 1}」重置。`,
             }
         : null;
+    const fallbackQuotaNotice =
+      !isPreview &&
+      fallbackHealthNotice === null &&
+      (rawNotice === null || rawNotice.text.trim().length === 0) &&
+      isNearStorageQuota &&
+      safeTotalUsageChars !== null
+        ? {
+            tone: 'warn' as const,
+            text: `▲ 本地三槽总占用已达 ${formatSaveStorageChars(safeTotalUsageChars)}，建议导出 NC1 备份码或清理闲置槽位以免触达存储上限。`,
+          }
+        : null;
     const notice =
-      rawNotice !== null && rawNotice.text.trim().length > 0 ? rawNotice : fallbackHealthNotice;
+      rawNotice !== null && rawNotice.text.trim().length > 0
+        ? rawNotice
+        : (fallbackHealthNotice ?? fallbackQuotaNotice);
     const confirmSig =
       pendingSaveSlotConfirm === null
         ? ''
@@ -2098,16 +2168,18 @@ export function mountBaseCampOverlay(
           ? `copy:${pendingSaveSlotConfirm.sourceSlotId}:${pendingSaveSlotConfirm.targetSlotId}`
           : `delete:${pendingSaveSlotConfirm.slotId}`;
 
-    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${hasSwitch ? '1' : '0'}${hasCopy ? '1' : '0'}${hasDelete ? '1' : '0'}${SIG_FIELD}${activeSlotId}${SIG_FIELD}${confirmSig}${SIG_FIELD}${notice?.tone ?? ''}${SIG_FIELD}${notice?.text ?? ''}`;
+    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${hasSwitch ? '1' : '0'}${hasCopy ? '1' : '0'}${hasDelete ? '1' : '0'}${SIG_FIELD}${activeSlotId}${SIG_FIELD}${confirmSig}${SIG_FIELD}${notice?.tone ?? ''}${SIG_FIELD}${notice?.text ?? ''}${SIG_FIELD}${safeTotalUsageChars ?? ''}:${safeTotalUsageKeys}`;
     for (let i = 0; i < slots.length; i += 1) {
       const s = slots[i]!;
+      const su = usageBySlotId.get(s.slotId);
       sig +=
         `${SIG_RECORD}${s.slotId}${SIG_FIELD}${s.isActive ? '1' : '0'}${SIG_FIELD}${s.status}` +
         `${SIG_FIELD}${s.hasMeta ? '1' : '0'}${SIG_FIELD}${s.hasActiveRun ? '1' : '0'}` +
         `${SIG_FIELD}${s.metaStatus}${SIG_FIELD}${s.runStatus}` +
         `${SIG_FIELD}${s.pactedSpeciesCount}/${s.totalSpeciesCount}` +
         `${SIG_FIELD}${s.bestFloor}:${s.runsCompleted}:${s.runsAttempted}` +
-        `${SIG_FIELD}${s.activeRunFloor ?? ''}:${s.activeRunPhase ?? ''}:${s.lastSavedAt ?? ''}`;
+        `${SIG_FIELD}${s.activeRunFloor ?? ''}:${s.activeRunPhase ?? ''}:${s.lastSavedAt ?? ''}` +
+        `${SIG_FIELD}${su !== undefined ? `${su.totalChars}:${su.replayChars}` : ''}`;
     }
 
     if (sig === lastSaveSlotsSignature) {
@@ -2120,6 +2192,22 @@ export function mountBaseCampOverlay(
 
     const head = createEl('div', 'nc-basecamp-saveslots-head');
     head.appendChild(createEl('span', 'nc-basecamp-saveslots-label', '存档槽位'));
+    if (safeTotalUsageChars !== null) {
+      const totalLabel = formatSaveStorageChars(safeTotalUsageChars);
+      const usageEl = createEl(
+        'span',
+        isNearStorageQuota
+          ? 'nc-basecamp-saveslots-usage nc-basecamp-saveslots-usage--warn nc-num'
+          : 'nc-basecamp-saveslots-usage nc-num',
+        isNearStorageQuota ? `▲ 占用偏高 ${totalLabel}` : `占用 ${totalLabel}`,
+      );
+      const usageTitle = isNearStorageQuota
+        ? `本地三槽存储合计占用 ${totalLabel}（共 ${safeTotalUsageKeys} 项键值），接近浏览器存储上限，建议导出 NC1 备份码或清理闲置槽位。`
+        : `本地三槽存储合计占用 ${totalLabel}（共 ${safeTotalUsageKeys} 项键值）`;
+      usageEl.title = usageTitle;
+      usageEl.setAttribute('aria-label', usageTitle);
+      head.appendChild(usageEl);
+    }
     saveSlotsSectionEl.appendChild(head);
 
     const pillsRow = createEl('div', 'nc-basecamp-saveslots-pills');
@@ -2144,7 +2232,7 @@ export function mountBaseCampOverlay(
       btn.dataset.saveSlotAction = 'switch';
       btn.dataset.saveSlotId = String(slot.slotId);
       btn.setAttribute('aria-pressed', String(isActive));
-      btn.title = formatSaveSlotTooltip(slot, isActive);
+      btn.title = formatSaveSlotTooltip(slot, isActive, usageBySlotId.get(slot.slotId));
       btn.setAttribute('aria-label', btn.title);
       btn.disabled = isPreview || !hasSwitch;
       if (btn.disabled) {

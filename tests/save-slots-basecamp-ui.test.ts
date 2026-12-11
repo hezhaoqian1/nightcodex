@@ -53,10 +53,12 @@ vi.mock('phaser', () => ({
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   ACTIVE_SAVE_SLOT_KEY,
+  SAVE_STORAGE_SOFT_WARN_CHARS,
   createSlotScopedStorage,
   getSlotStorageKeys,
   type SaveSlotId,
   type SaveSlotSummary,
+  type SaveStorageUsageReport,
 } from '../src/save/slots';
 import {
   META_STORAGE_KEY,
@@ -1104,6 +1106,186 @@ describe('Stage 5.2B — Base Camp 3-Slot Switcher / Copy / Clear UI', () => {
       const warnNotice = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
       expect(warnNotice).not.toBeNull();
       expect(warnNotice!.textContent).toContain('档位 2 数据异常');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('displays 3-slot storage usage badge, per-slot replay footprint tooltip, and near-quota warning in BaseCampOverlay & ExploreScene (Stage 7.4)', () => {
+    activeEnv = installHeadlessEnv();
+    const ctrl = mountBaseCampOverlay(activeEnv.root as unknown as HTMLElement, {
+      onSwitchSaveSlot: vi.fn(),
+      onCopySaveSlot: vi.fn(),
+      onDeleteSaveSlot: vi.fn(),
+    });
+
+    const normalSlots: readonly SaveSlotSummary[] = [
+      makeSlotSummary(0, { isActive: true, status: 'ok', hasMeta: true, metaStatus: 'ok', pactedSpeciesCount: 4 }),
+      makeSlotSummary(1, { isActive: false, status: 'ok', hasMeta: true, metaStatus: 'ok', pactedSpeciesCount: 2 }),
+      makeSlotSummary(2, { isActive: false, status: 'empty' }),
+    ];
+    const normalUsage: SaveStorageUsageReport = {
+      available: true,
+      activeSlotId: 0,
+      activeSlotKeyChars: 1,
+      totalChars: 3584,
+      totalKeyCount: 4,
+      slots: [
+        { slotId: 0, metaChars: 1024, runChars: 512, backupChars: 0, txnChars: 0, replayChars: 512, totalChars: 2048, keyCount: 3 },
+        { slotId: 1, metaChars: 1536, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 1536, keyCount: 1 },
+        { slotId: 2, metaChars: 0, runChars: 0, backupChars: 0, txnChars: 0, replayChars: 0, totalChars: 0, keyCount: 0 },
+      ],
+    };
+
+    // 1. Normal usage shows compact header footprint & per-slot tooltips (with replay breakdown), zero warn notice
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: normalSlots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: normalUsage,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const usageBadge = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-usage'));
+    expect(usageBadge).not.toBeNull();
+    expect(usageBadge!.textContent).toContain('3.5 KiB');
+    expect(usageBadge!.hasClass('nc-basecamp-saveslots-usage--warn')).toBe(false);
+    expect(usageBadge!.title).toContain('4 项');
+    expect(activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))).toBeNull();
+
+    const slot0Btn = activeEnv.root.findOne(
+      (el) => el.dataset.saveSlotAction === 'switch' && el.dataset.saveSlotId === '0',
+    )!;
+    const slot1Btn = activeEnv.root.findOne(
+      (el) => el.dataset.saveSlotAction === 'switch' && el.dataset.saveSlotId === '1',
+    )!;
+    const slot2Btn = activeEnv.root.findOne(
+      (el) => el.dataset.saveSlotAction === 'switch' && el.dataset.saveSlotId === '2',
+    )!;
+    expect(slot0Btn.title).toContain('2.0 KiB');
+    expect(slot0Btn.title).toContain('含回放 512 B');
+    expect(slot1Btn.title).toContain('1.5 KiB');
+    expect(slot2Btn.title).not.toContain('占用');
+
+    // 2. Near-quota total chars triggers warn badge + gentle fallback quota notice
+    const nearQuotaUsage: SaveStorageUsageReport = {
+      ...normalUsage,
+      totalChars: SAVE_STORAGE_SOFT_WARN_CHARS + 50_000,
+    };
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: normalSlots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: nearQuotaUsage,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const warnBadge = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-usage'))!;
+    expect(warnBadge.hasClass('nc-basecamp-saveslots-usage--warn')).toBe(true);
+    expect(warnBadge.textContent).toContain('占用偏高');
+    const quotaNotice = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'));
+    expect(quotaNotice).not.toBeNull();
+    expect(quotaNotice!.textContent).toContain('NC1');
+
+    // 3. Corrupted-slot recovery guidance still takes precedence over near-quota warning
+    const corruptedSlots: readonly SaveSlotSummary[] = [
+      makeSlotSummary(0, { isActive: true, status: 'corrupted', metaStatus: 'corrupted' }),
+      makeSlotSummary(1, { isActive: false, status: 'empty' }),
+      makeSlotSummary(2, { isActive: false, status: 'empty' }),
+    ];
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: corruptedSlots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: nearQuotaUsage,
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    const corruptedNotice = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice--warn'))!;
+    expect(corruptedNotice.textContent).toContain('数据异常');
+
+    // 4. Preview mode & unavailable storage suppress usage badge and quota notice
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: normalSlots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: nearQuotaUsage,
+      }),
+      { isPreview: true, reducedMotion: true },
+    );
+    expect(activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-usage'))).toBeNull();
+    expect(activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-notice'))).toBeNull();
+
+    ctrl.update(
+      makeBaseCampView({
+        saveSlots: normalSlots,
+        activeSaveSlotId: 0,
+        saveStorageUsage: { ...normalUsage, available: false, totalChars: 0, totalKeyCount: 0 },
+      }),
+      { isPreview: false, reducedMotion: true },
+    );
+    expect(activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-usage'))).toBeNull();
+
+    ctrl.destroy();
+
+    // 5. ExploreScene live Base Camp caches & invalidates storage usage cleanly across copy & delete
+    activeEnv.storage.store.clear();
+    const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const progressedMeta = {
+      ...baseMeta,
+      runsAttempted: 1,
+      runsCompleted: 1,
+      bestFloor: 2,
+      lastRunSummary: {
+        outcome: 'victory' as const,
+        floorReached: 2,
+        maxFloors: 5,
+        battlesWon: 3,
+        newlyPactedSpeciesIds: [],
+        difficultyId: 'standard',
+        deathCause: null,
+      },
+    };
+    expect(saveMetaProgress(progressedMeta, activeEnv.storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+    const scene = makeSceneHarness(activeEnv);
+    try {
+      const priv = scene as unknown as {
+        activeSaveSlotId: SaveSlotId;
+        persistRun: boolean;
+        persistMeta: boolean;
+        isPreview: boolean;
+        isIsolatedBootMode: boolean;
+        baseCampOpen: boolean;
+        reloadActiveSaveSlotFromStorage: (opts?: { stayInBaseCampWhenFresh?: boolean }) => void;
+        refreshViewModel: () => void;
+        buildCurrentBaseCampView: () => BaseCampView;
+        handleBaseCampCopySaveSlot: (src: SaveSlotId, dst: SaveSlotId, overwrite?: boolean) => void;
+        handleBaseCampDeleteSaveSlot: (slotId: SaveSlotId) => void;
+      };
+      priv.activeSaveSlotId = 0;
+      priv.persistRun = true;
+      priv.persistMeta = true;
+      priv.isPreview = false;
+      priv.isIsolatedBootMode = false;
+      priv.reloadActiveSaveSlotFromStorage({ stayInBaseCampWhenFresh: true });
+      expect(priv.baseCampOpen).toBe(true);
+      const viewNow = priv.buildCurrentBaseCampView();
+      expect(viewNow.saveSlots?.length).toBe(3);
+      expect(viewNow.saveStorageUsage?.available).toBe(true);
+      priv.refreshViewModel();
+
+      const initialUsage = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-usage'));
+      expect(initialUsage).not.toBeNull();
+      const initialLabel = initialUsage!.textContent;
+      expect(initialLabel).toContain('占用');
+
+      priv.handleBaseCampCopySaveSlot(0, 1, false);
+      const afterCopyLabel = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-usage'))!.textContent;
+      expect(afterCopyLabel).not.toBe(initialLabel);
+
+      priv.handleBaseCampDeleteSaveSlot(1);
+      const afterDeleteLabel = activeEnv.root.findOne((el) => el.hasClass('nc-basecamp-saveslots-usage'))!.textContent;
+      expect(afterDeleteLabel).toBe(initialLabel);
     } finally {
       scene.dispose();
     }

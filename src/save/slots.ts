@@ -42,6 +42,7 @@ export type SaveSlotId = 0 | 1 | 2;
 export const SAVE_SLOT_IDS: readonly SaveSlotId[] = Object.freeze([0, 1, 2] as const);
 
 export const ACTIVE_SAVE_SLOT_KEY = 'nightcodex.activeSlot.v1' as const;
+export const SAVE_STORAGE_SOFT_WARN_CHARS = 2_000_000 as const;
 export const META_BACKUP_STORAGE_KEY = `${META_STORAGE_KEY}.bak` as const;
 export const RUN_BACKUP_STORAGE_KEY = `${RUN_STORAGE_KEY}.bak` as const;
 export const TXN_STORAGE_KEY = 'nightcodex.txn.v1' as const;
