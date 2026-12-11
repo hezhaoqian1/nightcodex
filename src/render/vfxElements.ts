@@ -98,6 +98,9 @@ const METAL_PROJ_FAN_LIGHT = [-0.025, 0.025] as const;
 const METAL_PROJ_FAN_ULT = [-0.07, 0, 0.07] as const;
 const METAL_SLASH_OFFSETS_STD = [-0.56, 0.56] as const;
 const METAL_SLASH_OFFSETS_ULT = [-0.62, 0, 0.62] as const;
+const METAL_GRAZE_ANGLES_LIGHT = [-0.34, 0.34] as const;
+const METAL_GRAZE_ANGLES_HEAVY = [-0.42, 0, 0.42] as const;
+const METAL_GRAZE_ANGLES_ULT = [-0.46, -0.15, 0.15, 0.46] as const;
 
 function assertNever(_value: never): void {
   void _value;
@@ -1483,7 +1486,7 @@ export function drawElementProjectile(
         ctx.lineJoin = 'miter';
         for (let i = 0; i < offsets.length; i++) {
           const oy = (offsets[i] ?? 0) * s * 0.28;
-          const baseW = (i === 1 && isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.8) * s * (1 - geomT * 0.32);
+          const baseW = (i === 1 && isUlt ? 5.0 : isHeavyTier ? 4.1 : 3.4) * s * (1 - geomT * 0.3);
           ctx.beginPath();
           ctx.moveTo(tailX, tailPy + oy * tailRailMul);
           if (crossesBend) {
@@ -1512,8 +1515,8 @@ export function drawElementProjectile(
         const headAng = crossesBend
           ? Math.atan2(headPy - bendY, Math.max(1, headX - bendX))
           : Math.atan2(headPy - tailPy, Math.max(1, headX - tailX));
-        const tipLen = (14 + (isUlt ? 6 : 2)) * s * (1 - geomT * 0.25);
-        const tipW = (4.6 + (isHeavyTier ? 1.2 : 0)) * s;
+        const tipLen = (16 + (isUlt ? 6 : isHeavyTier ? 3.5 : 1.5)) * s * (1 - geomT * 0.25);
+        const tipW = (5.2 + (isUlt ? 1.8 : isHeavyTier ? 1.0 : 0)) * s;
         ctx.save();
         try {
           ctx.translate(headX, headPy);
@@ -1527,7 +1530,19 @@ export function drawElementProjectile(
           ctx.fillStyle = withAlpha(PALETTE.elMetal, alpha * 0.9 * fillMul);
           ctx.fill();
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          // Crisp non-ivory beveled diamond ridge inside curved spearhead tip (0 fills, 0 curves/arcs, 0 #FFF6DF)
+          const curvedRidgeAlpha = alpha * (isUlt ? 1.0 : isHeavyTier ? 0.98 : 0.96) * strokeMul;
+          ctx.beginPath();
+          ctx.moveTo(-tipLen * 0.86, 0);
+          ctx.lineTo(tipLen * 0.42, 0);
+          ctx.moveTo(-tipLen * 0.25, -tipW * 0.72);
+          ctx.lineTo(tipLen * 0.42, 0);
+          ctx.lineTo(-tipLen * 0.25, tipW * 0.72);
+          ctx.strokeStyle = withAlpha(PALETTE.textPrimary, curvedRidgeAlpha);
+          ctx.lineWidth = Math.max(1.0, (isUlt ? 1.6 : isHeavyTier ? 1.35 : 1.15) * (1 - geomT * 0.25));
           ctx.stroke();
         } finally {
           ctx.restore();
@@ -1563,24 +1578,54 @@ export function drawElementProjectile(
         const oy = (offsets[i] ?? 0) * s;
         const fanA = fanAngles[i] ?? 0;
         const beamHalfW =
-          (i === 1 && isUlt ? 4.8 : isHeavyTier ? 3.8 : 3.2) * s * (1 - geomT * 0.35);
+          (i === 1 && isUlt ? 5.8 : isHeavyTier ? 4.8 : 4.0) * s * (1 - geomT * 0.32);
+        const shoulderX = tailX + segLen * 0.68;
+        const tipExtend = Math.min(dist * 0.12, (isUlt ? 4.6 : isHeavyTier ? 3.2 : 2.0) * s);
+        const diamondBackX = tailX + segLen * 0.56;
+        const diamondW = beamHalfW * 1.16;
         ctx.save();
         try {
           ctx.translate(0, oy);
           ctx.rotate(fanA);
           ctx.beginPath();
           ctx.moveTo(tailX, 0);
-          ctx.lineTo(tailX + segLen * 0.68, -beamHalfW);
+          ctx.lineTo(shoulderX, -beamHalfW);
           ctx.lineTo(headX, 0);
-          ctx.lineTo(tailX + segLen * 0.68, beamHalfW);
+          ctx.lineTo(shoulderX, beamHalfW);
           ctx.closePath();
           ctx.fillStyle = withAlpha(
             i % 2 !== 0 ? PALETTE.amberBright : PALETTE.elMetal,
-            alpha * 0.84 * fillMul,
+            alpha * 0.9 * fillMul,
           );
           ctx.fill();
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85 * strokeMul);
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
+          ctx.lineWidth = isUlt ? 2.0 : isHeavyTier ? 1.8 : 1.6;
+          ctx.stroke();
+
+          // Crisp dual-rail metallic bevel, shaft spine & beveled diamond spearhead collar
+          // (stroke-only, 0 curves/arcs, 0 #FFF6DF; keeps plain light cross-row projectiles crisp)
+          ctx.beginPath();
+          ctx.moveTo(tailX + segLen * 0.14, -beamHalfW * 0.18);
+          ctx.lineTo(shoulderX, -beamHalfW * 0.86);
+          ctx.lineTo(headX, 0);
+          ctx.moveTo(tailX + segLen * 0.24, beamHalfW * 0.16);
+          ctx.lineTo(shoulderX, beamHalfW * 0.72);
+          ctx.lineTo(headX, 0);
+          ctx.moveTo(tailX + segLen * 0.06, 0);
+          ctx.lineTo(headX - Math.min(segLen * 0.1, 1.2 * s), 0);
+          ctx.moveTo(diamondBackX, 0);
+          ctx.lineTo(shoulderX, -diamondW);
+          ctx.lineTo(headX + tipExtend, 0);
+          ctx.lineTo(shoulderX, diamondW);
+          ctx.closePath();
+          ctx.lineCap = 'butt';
+          ctx.lineJoin = 'miter';
+          const shaftHighlightAlpha = alpha * (isUlt ? 1.0 : isHeavyTier ? 0.98 : 0.96) * strokeMul;
+          ctx.strokeStyle = withAlpha(
+            i % 2 !== 0 ? PALETTE.amberBright : PALETTE.textPrimary,
+            shaftHighlightAlpha,
+          );
+          ctx.lineWidth = Math.max(1.05, (isUlt ? 1.8 : isHeavyTier ? 1.5 : 1.2) * (1 - geomT * 0.28));
           ctx.stroke();
 
           if (needleIvoryAlpha > 0.005) {
@@ -1588,7 +1633,7 @@ export function drawElementProjectile(
             ctx.moveTo(tailX, 0);
             ctx.lineTo(headX, 0);
             ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
-            ctx.lineWidth = Math.max(0.9, (isHeavyTier ? 2.0 : 1.6) * (1 - geomT * 0.35));
+            ctx.lineWidth = Math.max(1.0, (isUlt ? 2.4 : isHeavyTier ? 2.0 : 1.6) * (1 - geomT * 0.35));
             ctx.stroke();
           }
         } finally {
@@ -2674,6 +2719,7 @@ export function drawMetalStrike(
   const rs = opts.reducedStimulus;
   const calm = rm || rs;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
+  const geomT = calm ? 0.45 : safeT;
   const safeAlpha = clamp(alpha, 0, 1);
   const s = effect.scale;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
@@ -2802,6 +2848,55 @@ export function drawMetalStrike(
       ctx.stroke();
     }
   }
+
+  // 3. Restrained outward angular graze spark needles (strictly straight lines, 0 curves/arcs/fills, 0 #FFF6DF)
+  const isHeavyTier = effect.skillTier === 'heavy' || effect.isHeavy;
+  const grazeAngles = isUltimate
+    ? METAL_GRAZE_ANGLES_ULT
+    : isHeavyTier
+      ? METAL_GRAZE_ANGLES_HEAVY
+      : METAL_GRAZE_ANGLES_LIGHT;
+  const grazeCapR = backRow ? 43.5 : 67.5;
+  const grazeTierMul = isUltimate ? 1.0 : isHeavyTier ? 0.91 : 0.82;
+  const grazeScale = backRow ? Math.min(1.0, s * 1.32) : Math.min(1.22, s);
+  const grazeOuterR = Math.min(
+    grazeCapR,
+    (backRow ? 43 + 11 * safeE : 58 + 18 * safeE) * grazeScale * grazeTierMul,
+  );
+  const grazeInnerR = grazeOuterR * (isUltimate ? 0.44 : 0.5);
+  const grazeMidR = (grazeInnerR + grazeOuterR) * 0.56;
+  const grazeKink = (backRow ? 2.4 : 3.6) * grazeTierMul;
+  const grazeLw = Math.max(
+    1.05,
+    (isUltimate ? 2.0 : isHeavyTier ? 1.65 : 1.35) * sClamp * (1 - geomT * 0.35),
+  );
+  ctx.beginPath();
+  for (let g = 0; g < grazeAngles.length; g++) {
+    const gAng = angle + (grazeAngles[g] ?? 0);
+    const cosG = Math.cos(gAng);
+    const sinG = Math.sin(gAng);
+    const sideSign = g % 2 === 0 ? -1 : 1;
+    const midX = cosG * grazeMidR - sinG * (grazeKink * sideSign);
+    const midY = sinG * grazeMidR + cosG * (grazeKink * sideSign);
+    ctx.moveTo(cosG * grazeInnerR, sinG * grazeInnerR);
+    ctx.lineTo(midX, midY);
+    ctx.lineTo(cosG * grazeOuterR, sinG * grazeOuterR);
+  }
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  ctx.strokeStyle = withAlpha(
+    PALETTE.inkDeep,
+    safeAlpha * (rm ? 0.34 * resistStrokeMul : 0.82 * strokeMul),
+  );
+  ctx.lineWidth = grazeLw + 1.8;
+  ctx.stroke();
+  ctx.strokeStyle = withAlpha(
+    PALETTE.textPrimary,
+    safeAlpha * (rm ? 0.42 * resistStrokeMul : 0.9 * strokeMul),
+  );
+  ctx.lineWidth = grazeLw;
+  ctx.stroke();
+
   drawResistedFractureAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
   drawAdvantageBreakthroughAccent(ctx, effect, safeT, safeE, safeAlpha, opts);
 }
@@ -2891,13 +2986,36 @@ export function drawEarthStrike(
     ctx.fillStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.16 * resistFillMul : 0.52 * fillMul));
     ctx.fill();
 
-    // Crisp sunlit crown fracture ridge (independent path so 3 vertical crush lines stay uniquely ink-backed)
+    // Crisp sunlit crown, chisel-tip rim & center fault spine (independent pathId)
     ctx.beginPath();
-    ctx.moveTo(-slamW * 0.58, groundY - slamH * 0.95 + slamY);
-    ctx.lineTo(slamW * 0.6, groundY - slamH * 0.95 + slamY);
-    ctx.lineTo(slamW * 0.92, groundY - slamH * 0.42 + slamY);
-    ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.36 * resistStrokeMul : 0.86 * strokeMul));
-    ctx.lineWidth = Math.max(1.2, (isUltimate ? 2.1 : 1.5) * sStrokeClamp * (1 - geomT * 0.3));
+    ctx.moveTo(-slamW * 0.62, groundY - slamH * 0.96 + slamY);
+    ctx.lineTo(slamW * 0.62, groundY - slamH * 0.96 + slamY);
+    ctx.lineTo(slamW * 0.94, groundY - slamH * 0.42 + slamY);
+    ctx.lineTo(0, groundY + slamY * 0.35);
+    ctx.moveTo(0, groundY - slamH * 0.88 + slamY);
+    ctx.lineTo(0, groundY + slamY * 0.35);
+    ctx.strokeStyle = withAlpha(
+      PALETTE.amberBright,
+      safeAlpha * (rm ? 0.38 * resistStrokeMul : 0.92 * strokeMul),
+    );
+    ctx.lineWidth = Math.max(
+      1.4,
+      (isUltimate ? 2.4 : isHeavyTier ? 2.0 : 1.7) * sStrokeClamp * (1 - geomT * 0.3),
+    );
+    ctx.stroke();
+
+    // Counter-side warm mineral ochre-gold shoulder bevel lifting shadow monolith edge off dark floor
+    ctx.beginPath();
+    ctx.moveTo(-slamW * 0.94, groundY - slamH * 0.42 + slamY);
+    ctx.lineTo(-slamW * 0.62, groundY - slamH * 0.96 + slamY);
+    ctx.strokeStyle = withAlpha(
+      PALETTE.amberPrimary,
+      safeAlpha * (rm ? 0.32 * resistStrokeMul : 0.82 * strokeMul),
+    );
+    ctx.lineWidth = Math.max(
+      1.1,
+      (isUltimate ? 1.8 : isHeavyTier ? 1.5 : 1.25) * sStrokeClamp * (1 - geomT * 0.3),
+    );
     ctx.stroke();
 
     // Downward kinetic crush velocity streaks
@@ -2933,6 +3051,27 @@ export function drawEarthStrike(
   ctx.stroke();
   ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 * resistStrokeMul : 0.94 * strokeMul));
   ctx.lineWidth = shockLw;
+  ctx.stroke();
+
+  // High-contrast chiseled warm sand-gold crater-lip rim strictly inside shockwave ellipse (0 curves, 0 fills)
+  ctx.beginPath();
+  for (let v = 0; v < 8; v++) {
+    const a = (v / 8) * Math.PI * 2 + seedPhase * 0.25;
+    const bevelRad = v % 2 === 0 ? 0.93 : 0.86;
+    const cx = Math.cos(a) * rx * bevelRad;
+    const cy = groundY + Math.sin(a) * ry * bevelRad;
+    if (v === 0) ctx.moveTo(cx, cy);
+    else ctx.lineTo(cx, cy);
+  }
+  ctx.closePath();
+  ctx.strokeStyle = withAlpha(
+    PALETTE.amberBright,
+    safeAlpha * (rm ? 0.38 * resistStrokeMul : 0.92 * strokeMul),
+  );
+  ctx.lineWidth = Math.max(
+    1.25,
+    (isUltimate ? 2.2 : isHeavyTier ? 1.75 : 1.45) * sStrokeClamp * (1 - geomT * 0.35),
+  );
   ctx.stroke();
 
   if (isHeavyTier || isUltimate) {
@@ -2978,16 +3117,29 @@ export function drawEarthStrike(
     ctx.lineWidth = crackLw;
     ctx.stroke();
 
-    if (isUltimate && i % 2 === 0) {
-      // Inner sunlit amber fracture glint along primary ultimate fault lines (independent pathId)
-      ctx.beginPath();
-      ctx.moveTo(0, groundY);
-      ctx.lineTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.32 * resistStrokeMul : 0.78 * strokeMul));
-      ctx.lineWidth = Math.max(0.9, crackLw * 0.45);
-      ctx.stroke();
+    // High-contrast warm mineral sand-gold / ochre inner fissure bevel lines across ALL tiers (independent pathId)
+    const isPrimaryBevel = isHeavyTier ? i % 3 !== 2 : i % 2 === 0;
+    ctx.beginPath();
+    ctx.moveTo(0, groundY);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    if (isUltimate && isPrimaryBevel) {
+      ctx.lineTo(x3, y3);
     }
+    ctx.strokeStyle = withAlpha(
+      isPrimaryBevel ? PALETTE.amberBright : PALETTE.amberPrimary,
+      safeAlpha *
+        (rm
+          ? (isPrimaryBevel ? 0.36 : 0.3) * resistStrokeMul
+          : (isPrimaryBevel ? (isUltimate ? 0.95 : isHeavyTier ? 0.94 : 0.92) : 0.82) * strokeMul),
+    );
+    ctx.lineWidth = Math.max(
+      1.0,
+      (isPrimaryBevel ? (isUltimate ? 1.75 : isHeavyTier ? 1.45 : 1.2) : isUltimate ? 1.3 : 1.05) *
+        sStrokeClamp *
+        (1 - geomT * 0.32),
+    );
+    ctx.stroke();
   }
 
   // 4. Erupting faceted trapezoidal basalt/bronze monolith flank pillars
@@ -3053,13 +3205,23 @@ export function drawEarthStrike(
       ctx.lineWidth = isUltimate ? 2.0 : 1.7;
       ctx.stroke();
 
-      // Crisp sunlit amber fracture rim along crown & outer edge (independent pathId)
+      // Crisp warm sand-gold fracture rim along crown, outer bevel & inner chisel seam (independent pathId)
       ctx.beginPath();
       ctx.moveTo(innerCrownX, innerCrownY);
       ctx.lineTo(outerPeakX, outerPeakY);
       ctx.lineTo(outerShoulderX, outerShoulderY);
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.36 * resistStrokeMul : 0.88 * strokeMul));
-      ctx.lineWidth = isUltimate ? 1.6 : 1.2;
+      ctx.lineTo(outerBaseX, py);
+      ctx.moveTo(outerPeakX, outerPeakY);
+      ctx.lineTo(px + side * pw * 0.06, py - ph * 0.78);
+      ctx.lineTo(px - side * pw * 0.05, py);
+      ctx.strokeStyle = withAlpha(
+        PALETTE.amberBright,
+        safeAlpha * (rm ? 0.38 * resistStrokeMul : 0.92 * strokeMul),
+      );
+      ctx.lineWidth = Math.max(
+        1.3,
+        (isUltimate ? 2.0 : isHeavyTier ? 1.7 : 1.45) * (1 - geomT * 0.25),
+      );
       ctx.stroke();
     }
   }
