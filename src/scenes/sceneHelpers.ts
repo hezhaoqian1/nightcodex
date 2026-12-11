@@ -2284,7 +2284,7 @@ export function resolveBossBattleTacticalHint(
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeHeadline}！先点击镇守或连按 [Tab] 切回镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+            text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 锁定镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
             highlightAction: null,
           };
         }
@@ -2418,7 +2418,7 @@ export function resolveBossBattleTacticalHint(
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeHeadline}！先点击镇守或连按 [Tab] 切回镇守，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
+            text: `「${bossName}」正蓄力${chargeHeadline}！先按 [Tab] 锁定镇守，再按 [${counterShieldSlot.keyHint}] ${actionPhrase}！`,
             highlightAction: null,
           };
         }
@@ -2582,7 +2582,7 @@ export function resolveBossBattleTacticalHint(
               ? {
                   mode: 'battle_attack',
                   stepTag: '蓄力打断',
-                  text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！先点击镇守或连按 [Tab] 切回镇守，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+                  text: `「${bossName}」正蓄力${chargeModeTag}${pierceWarn}！先按 [Tab] 锁定镇守，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
                   highlightAction: null,
                 }
               : {
@@ -2787,7 +2787,7 @@ export function resolveBossBattleTacticalHint(
           const needsTabOnSwitch = directBenchCounter === null;
           const benchBossLockClause = targetingOtherFoe
             ? '后按 [Tab] 切回镇守'
-            : '后点击镇守或连按 [Tab] 切回镇守';
+            : '后按 [Tab] 锁定镇守';
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
@@ -2950,7 +2950,7 @@ export function resolveBossBattleTacticalHint(
           const needsTabOnSwitch = directBenchControl === null;
           const benchBossLockClause = targetingOtherFoe
             ? '后按 [Tab] 切回镇守'
-            : '后点击镇守或连按 [Tab] 切回镇守';
+            : '后按 [Tab] 锁定镇守';
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
