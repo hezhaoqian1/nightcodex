@@ -4145,6 +4145,72 @@
   .nc-hud > .nc-coach-strip--battle {
     bottom: 188px;
   }
+
+  .nc-hud > .nc-entrance-skip-hint {
+    bottom: 192px;
+  }
+}
+
+/* R97 [R96-Play-Feel-1]: Discoverable, clickable battle-entrance fast-skip pill docked in unobstructed bottom-right bay above .nc-bottom-dock (0px overlap with minimap, battle relic toast, binding bar & coach strip across 1024x640..1920x1080) */
+.nc-entrance-skip-hint {
+  position: absolute;
+  bottom: 170px;
+  right: var(--nc-safe-pad);
+  z-index: 44;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 196px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--nc-radius);
+  background: rgba(14, 20, 34, 0.94);
+  border: 1px solid var(--nc-border-strong);
+  color: var(--nc-amber-bright);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: none;
+  animation: nc-entrance-skip-in 120ms ease-out both;
+}
+
+.nc-entrance-skip-hint[hidden] {
+  display: none !important;
+}
+
+.nc-entrance-skip-hint:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-primary);
+  background: rgba(24, 34, 56, 0.96);
+}
+
+.nc-entrance-skip-hint:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-primary);
+}
+
+.nc-entrance-skip-hint--boss {
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-text-primary);
+}
+
+.nc-entrance-skip-hint--boss:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+}
+
+@keyframes nc-entrance-skip-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* R69-B3: Lift battle party-affix popover & battle coach strip above 170px synergy relic panel at >=1440x781 (12+170=182px < 188px) */
@@ -4155,6 +4221,11 @@
 
   .nc-hud > .nc-coach-strip--battle {
     bottom: 188px;
+  }
+
+  .nc-hud > .nc-entrance-skip-hint {
+    bottom: 192px;
+    right: max(var(--nc-safe-pad), (100% - 1560px) / 2);
   }
 }
 
@@ -4179,7 +4250,8 @@
 }
 
 /* [R64-AUD-2][P1]: Hide battle coach strip when party-affix popover docks in the right battle bay */
-.nc-hud--party-affix-open .nc-coach-strip--battle {
+.nc-hud--party-affix-open .nc-coach-strip--battle,
+.nc-hud--entrance-skip-open .nc-coach-strip--battle {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -7871,6 +7943,10 @@
     bottom: 136px;
   }
 
+  .nc-entrance-skip-hint {
+    bottom: 142px;
+  }
+
   .nc-skill-popover {
     max-height: 106px;
     padding: 6px 10px;
@@ -9184,6 +9260,10 @@
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 176px;
+  }
+
+  .nc-entrance-skip-hint {
+    bottom: 130px;
   }
 }
 
@@ -12175,6 +12255,12 @@
     width: min(320px, calc(100% - 700px));
   }
 
+  .nc-entrance-skip-hint {
+    bottom: 132px;
+    max-width: 180px;
+    padding: 3px 8px;
+  }
+
   .nc-battle-actions--dense {
     flex-wrap: wrap;
     row-gap: 3px;
@@ -12543,6 +12629,13 @@
   transform: none !important;
 }
 
+[data-nc-motion="reduced"] .nc-entrance-skip-hint,
+[data-motion="reduced"] .nc-entrance-skip-hint,
+.nc-hud--reduced-motion .nc-entrance-skip-hint,
+.nc-motion--reduced .nc-entrance-skip-hint {
+  animation: none;
+}
+
 [data-nc-motion="reduced"] .nc-battle-actions.is-cadence-locked::before,
 [data-nc-motion="reduced"] .nc-battle-actions.is-cadence-locked.is-cadence-locked--alt::before,
 [data-nc-motion="reduced"] .nc-battle-actions[data-cadence-locked="true"]::before,
@@ -12596,5 +12689,9 @@
     animation: none;
     transform: none;
     opacity: 0.78;
+  }
+
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-entrance-skip-hint {
+    animation: none;
   }
 }

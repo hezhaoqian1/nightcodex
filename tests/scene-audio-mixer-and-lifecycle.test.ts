@@ -43,6 +43,18 @@ vi.mock('../src/ui/hud', async (importOriginal) => {
   };
 });
 
+let lastMountedSettlementHandlers: SettlementOverlayHandlers | undefined;
+vi.mock('../src/ui/settlementOverlay', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/ui/settlementOverlay')>();
+  return {
+    ...actual,
+    mountSettlementOverlay: (container: HTMLElement, handlers?: SettlementOverlayHandlers) => {
+      lastMountedSettlementHandlers = handlers;
+      return actual.mountSettlementOverlay(container, handlers);
+    },
+  };
+});
+
 import {
   AUDIO_PREFERENCES_STORAGE_KEY,
   DEFAULT_AUDIO_PREFERENCES,
@@ -64,6 +76,8 @@ import {
   type RunState,
   type SimEvent,
 } from '../src/sim/index';
+import type { PactReplaceRequest } from '../src/ui/pactReplaceModal';
+import type { SettlementOverlayHandlers } from '../src/ui/settlementOverlay';
 import type { UiActionHandlers, UiViewModel } from '../src/ui/viewModel';
 
 // =============================================================================
@@ -603,8 +617,10 @@ interface SceneInternals {
   chronicleModal: { isOpen: () => boolean; close: () => void } | null;
   altarOfferModal: { isOpen: () => boolean } | null;
   codexModal: { isOpen: () => boolean; close: () => void } | null;
+  pactReplaceModal: { open: (request: PactReplaceRequest) => void; close: () => void; isOpen: () => boolean } | null;
   unlockAudioIfNeeded(): void;
   handleRestartRequest(seedOverride?: number): void;
+  openBaseCampFromSettlement(): void;
   syncMotionStimulusMode(): void;
   toggleMotionMode(): void;
   suppressNextEliteTrialLeaveClick: boolean;
@@ -646,6 +662,7 @@ function createScene(env: InstalledEnv): SceneInternals {
 
 afterEach(() => {
   lastMountedHudHandlers = undefined;
+  lastMountedSettlementHandlers = undefined;
   activeEnv?.restore();
   vi.restoreAllMocks();
 });
@@ -2529,6 +2546,130 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
       };
       env.fireWindowKey('KeyC', 'c');
       expect(scene.codexModal?.isOpen()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R15 #6 (P2): pactReplaceOpen yields to open codexModal so KeyC closes Codex cleanly', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const firstUnit = scene.currentVm.party[0]!;
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(true);
+
+      scene.pactReplaceModal!.open({
+        targetIndex: 0,
+        targetName: firstUnit.name,
+        chancePct: 50,
+        slots: [
+          {
+            slotIndex: 0,
+            unit: firstUnit,
+            isLivingActive: false,
+            isRecommended: true,
+          },
+        ],
+        recommendedSlotIndex: 0,
+      });
+      expect(scene.pactReplaceModal?.isOpen()).toBe(true);
+      expect(scene.codexModal?.isOpen()).toBe(true);
+
+      // Higher overlay (codexModal) takes precedence over pactReplaceOpen: KeyC closes Codex
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+      expect(scene.pactReplaceModal?.isOpen()).toBe(true);
+
+      // Once Codex is closed and only pactReplaceModal remains open, KeyC stays blocked
+      env.fireWindowKey('KeyC', 'c');
+      expect(scene.codexModal?.isOpen()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R15 #6 (P2): pactReplaceOpen yields to open settlementOverlay so KeyB returns to Base Camp cleanly', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const firstUnit = scene.currentVm.party[0]!;
+      const openBaseCampSpy = vi
+        .spyOn(scene, 'openBaseCampFromSettlement')
+        .mockImplementation(() => {});
+
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'victory',
+      };
+      scene.refreshViewModel();
+      expect(scene.settlementOverlay?.isOpen()).toBe(true);
+
+      scene.pactReplaceModal!.open({
+        targetIndex: 0,
+        targetName: firstUnit.name,
+        chancePct: 50,
+        slots: [
+          {
+            slotIndex: 0,
+            unit: firstUnit,
+            isLivingActive: false,
+            isRecommended: true,
+          },
+        ],
+        recommendedSlotIndex: 0,
+      });
+      expect(scene.pactReplaceModal?.isOpen()).toBe(true);
+
+      // Higher overlay (settlementOverlay) takes precedence over pactReplaceOpen: KeyB returns to Base Camp
+      env.fireWindowKey('KeyB', 'b');
+      expect(openBaseCampSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R15 #6 (P2): open chronicleModal blocks hud.onRestartRun, settlementOverlay.onRestartRun, and settlementOverlay.onReturnToBaseCamp until closed', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(lastMountedHudHandlers?.onRestartRun).toBeTypeOf('function');
+      expect(lastMountedSettlementHandlers?.onRestartRun).toBeTypeOf('function');
+      expect(lastMountedSettlementHandlers?.onReturnToBaseCamp).toBeTypeOf('function');
+
+      const restartSpy = vi.spyOn(scene, 'handleRestartRequest').mockImplementation(() => {});
+      const openBaseCampSpy = vi
+        .spyOn(scene, 'openBaseCampFromSettlement')
+        .mockImplementation(() => {});
+
+      scene.openChronicle();
+      expect(scene.chronicleModal?.isOpen()).toBe(true);
+
+      // While chronicleModal is open, all 3 callbacks MUST be blocked cleanly
+      lastMountedHudHandlers!.onRestartRun!();
+      lastMountedSettlementHandlers!.onRestartRun!();
+      lastMountedSettlementHandlers!.onReturnToBaseCamp!();
+      expect(restartSpy).not.toHaveBeenCalled();
+      expect(openBaseCampSpy).not.toHaveBeenCalled();
+
+      // Once chronicleModal closes, all 3 callbacks succeed cleanly
+      scene.chronicleModal!.close();
+      expect(scene.chronicleModal?.isOpen()).toBe(false);
+
+      lastMountedHudHandlers!.onRestartRun!();
+      expect(restartSpy).toHaveBeenCalledTimes(1);
+
+      lastMountedSettlementHandlers!.onRestartRun!();
+      expect(restartSpy).toHaveBeenCalledTimes(2);
+
+      lastMountedSettlementHandlers!.onReturnToBaseCamp!();
+      expect(openBaseCampSpy).toHaveBeenCalledTimes(1);
     } finally {
       scene.dispose();
     }

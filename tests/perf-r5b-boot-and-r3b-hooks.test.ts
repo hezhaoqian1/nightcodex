@@ -14,6 +14,7 @@ const phaserMockState = vi.hoisted(() => ({
 const r3Spies = vi.hoisted(() => ({
   releaseCreatureContextCache: vi.fn<(ctx: CanvasRenderingContext2D | null | undefined) => void>(),
   releaseCreatureTransientCaches: vi.fn<() => void>(),
+  releaseTileContextCaches: vi.fn<(ctx: CanvasRenderingContext2D | null | undefined) => void>(),
   releaseTileFloorCache: vi.fn<
     (options?: { readonly preserveCanvasBacking?: boolean; readonly keepVignetteFloor?: number }) => void
   >(),
@@ -96,6 +97,10 @@ vi.mock('../src/render/tiles', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/render/tiles')>();
   return {
     ...actual,
+    releaseTileContextCaches: (ctx: CanvasRenderingContext2D | null | undefined) => {
+      r3Spies.releaseTileContextCaches(ctx);
+      actual.releaseTileContextCaches(ctx);
+    },
     releaseTileFloorCache: (options?: {
       readonly preserveCanvasBacking?: boolean;
       readonly keepVignetteFloor?: number;
@@ -118,7 +123,8 @@ import {
   drawCreature,
   type CreatureRenderSpec,
 } from '../src/render/creatures';
-import { disposeTileCaches } from '../src/render/tiles';
+import { disposeTileCaches, drawPlayerToken } from '../src/render/tiles';
+import { BattleVfxDirector } from '../src/render/vfx';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import { saveRunState } from '../src/save/storage';
 import { createRun, step, type Direction, type Input, type RunState } from '../src/sim/index';
@@ -610,10 +616,15 @@ interface ExploreSceneR5bAccess {
   cachedCodexButtonPos: { x: number; y: number } | null;
   gpuWarmupCanvas: FakeElement | null;
   gpuWarmupReleaseFrames: number;
+  gpuWarmupBlitCompleted: boolean;
   battleSpotlightCanvas: FakeElement | null;
   battleBackdropCanvas: FakeElement | null;
+  battleVfxPrewarmed: boolean;
+  battleSurfacePrewarmAttempted: boolean;
+  lastFlushedBattleCombatantSig: string;
   pendingFloorPrewarmSpecs: CreatureRenderSpec[];
   pendingFloorPrewarmIndex: number;
+  prewarmedStageCreatureCtx: CanvasRenderingContext2D | null;
   prewarmedStageCreatureKeys: Set<string>;
   railSpriteCache: Map<string, FakeElement>;
   backFoeMiniLayoutCache: Map<string, unknown>;
@@ -628,6 +639,7 @@ interface ExploreSceneR5bAccess {
   advanceDeferredGpuWarmup(): boolean;
   flushPendingGpuWarmup(): void;
   flushPendingPrewarmForBattle(state: RunState): void;
+  ensureBattleSurfacePrewarm(): boolean | void;
   releaseFloorTransitionCaches(nextFloor?: number): void;
   refreshViewModel(): void;
   releaseGpuWarmupCanvas(): void;
@@ -1413,6 +1425,603 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
       scene.dispose();
     }
   });
+
+  it('[Red-Team Finding 2] guards restricted/throwing Canvas2D in flushPendingPrewarmForBattle(), ensureBattleSurfacePrewarm(), and vfx.ensureBossVignetteCache() with zero crash & zero 1280x720 leak', () => {
+    activeDom = installTestDom('?seed=5521');
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR5bAccess;
+    scene.create();
+
+    try {
+      const battleRun = enterFirstBattle(2025);
+      const origCreateEl = (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement;
+
+      // (a) Throwing createRadialGradient inside ensureBattleSpotlightCanvas during battle entry must NOT crash flushPendingPrewarmForBattle() or leak 1280x720 canvas
+      const spotlightAllocated: FakeElement[] = [];
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = (tag: string) => {
+        const el = origCreateEl(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          const origGetCtx = el.getContext.bind(el);
+          el.getContext = (kind: string) => {
+            const ctx = origGetCtx(kind);
+            if (ctx !== null && el.width === VIEWPORT.width && el.height === VIEWPORT.height) {
+              (ctx as unknown as { createRadialGradient: () => never }).createRadialGradient = () => {
+                spotlightAllocated.push(el);
+                throw new Error('simulated restricted spotlight createRadialGradient');
+              };
+            }
+            return ctx;
+          };
+        }
+        return el;
+      };
+      expect(() => access.flushPendingPrewarmForBattle(battleRun)).not.toThrow();
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(spotlightAllocated.length).toBeGreaterThanOrEqual(1);
+      for (const c of spotlightAllocated) {
+        expect(c.width).toBe(0);
+        expect(c.height).toBe(0);
+      }
+
+      // (b) Throwing bCtx.fillRect inside ensureBattleSurfacePrewarm() must NOT crash and MUST zero & clear backdrop 1280x720 canvas!
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropCanvas = null;
+      access.battleSurfacePrewarmAttempted = false;
+      const backdropAllocated: FakeElement[] = [];
+      let largeCanvasSeq = 0;
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = (tag: string) => {
+        const el = origCreateEl(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          const origGetCtx = el.getContext.bind(el);
+          el.getContext = (kind: string) => {
+            const ctx = origGetCtx(kind);
+            if (ctx !== null && el.width === VIEWPORT.width && el.height === VIEWPORT.height) {
+              largeCanvasSeq += 1;
+              if (largeCanvasSeq === 2) {
+                backdropAllocated.push(el);
+                (ctx as unknown as { fillRect: () => never }).fillRect = () => {
+                  throw new Error('simulated restricted backdrop fillRect');
+                };
+              }
+            }
+            return ctx;
+          };
+        }
+        return el;
+      };
+      expect(() => access.flushPendingPrewarmForBattle(battleRun)).not.toThrow();
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(backdropAllocated).toHaveLength(1);
+      expect(backdropAllocated[0]!.width).toBe(0);
+      expect(backdropAllocated[0]!.height).toBe(0);
+
+      // (c) Throwing vfx.prewarm() inside ensureBattleSurfacePrewarm() must NOT crash flushPendingPrewarmForBattle()
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = origCreateEl;
+      access.battleVfxPrewarmed = false;
+      access.battleSurfacePrewarmAttempted = false;
+      const vfxThrowSpy = vi.spyOn(access.vfx, 'prewarm').mockImplementation(() => {
+        throw new Error('simulated restricted vfx.prewarm');
+      });
+      expect(() => access.flushPendingPrewarmForBattle(battleRun)).not.toThrow();
+      expect(vfxThrowSpy).toHaveBeenCalledTimes(1);
+      vfxThrowSpy.mockRestore();
+
+      // (d) BattleVfxDirector.prewarm() / ensureBossVignetteCache() guards missing/null getContext and throwing radial gradient with zero 1280x720 leak
+      for (const mode of ['missing', 'null', 'throw'] as const) {
+        const dir = new BattleVfxDirector();
+        const stubCanvas: {
+          width: number;
+          height: number;
+          getContext?: (kind: string) => unknown;
+        } =
+          mode === 'missing'
+            ? { width: 0, height: 0 }
+            : mode === 'null'
+              ? { width: 0, height: 0, getContext: () => null }
+              : {
+                  width: 0,
+                  height: 0,
+                  getContext: () => ({
+                    createRadialGradient: () => {
+                      throw new Error('simulated restricted boss vignette radial gradient');
+                    },
+                  }),
+                };
+        (
+          globalThis.document as unknown as { createElement: (tag: string) => unknown }
+        ).createElement = (tag: string) =>
+          tag.toLowerCase() === 'canvas' ? stubCanvas : origCreateEl(tag);
+        expect(() => dir.prewarm(VIEWPORT.width, VIEWPORT.height), `vfx.prewarm mode=${mode}`).not.toThrow();
+        expect(stubCanvas.width, `boss vignette canvas width leaked in mode=${mode}`).toBe(0);
+        expect(stubCanvas.height, `boss vignette canvas height leaked in mode=${mode}`).toBe(0);
+        expect(
+          (dir as unknown as { bossVignetteCache: unknown }).bossVignetteCache,
+        ).toBeNull();
+      }
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = origCreateEl;
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Red-Team Finding 4] avoids per-turn flushPendingPrewarmForBattle() churn & 1280x720 canvas thrash while still warming newly summoned species and post-contextrestored battles', () => {
+    activeDom = installTestDom('?seed=5522');
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR5bAccess;
+    scene.create();
+
+    try {
+      const battleRun = enterFirstBattle(2025);
+      expect(access.pendingGpuWarmupStage).toBe(1);
+      expect(access.pendingFloorPrewarmSpecs.length).toBeGreaterThan(0);
+
+      // First turn / battle entry flushes surfaces + active combatants once
+      access.flushPendingPrewarmForBattle(battleRun);
+      expect(access.pendingGpuWarmupStage).toBe(1);
+
+      // (a) 5 consecutive steady battle->battle turns while deferred warmup is STILL pending: 0 flush calls!
+      const flushSpy = vi.spyOn(access, 'flushPendingPrewarmForBattle');
+      let prevState = battleRun;
+      for (let turn = 1; turn <= 5; turn += 1) {
+        const nextTurn: RunState = { ...prevState, tick: prevState.tick + 1 };
+        access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, prevState, nextTurn, null);
+        prevState = nextTurn;
+      }
+      expect(
+        flushSpy,
+        'steady battle->battle turns must not re-invoke flushPendingPrewarmForBattle while warmup is pending',
+      ).toHaveBeenCalledTimes(0);
+
+      // (b) Boss summon adds a new species mid-battle -> MUST invoke flushPendingPrewarmForBattle ONCE and warm it!
+      const existingEnemyIds = new Set(prevState.battle!.enemies.map((e) => e.speciesId));
+      const summonedSpecies = CONTENT_PACK.species.find((s) => !existingEnemyIds.has(s.id))!;
+      const summonedBattle: RunState = {
+        ...prevState,
+        tick: prevState.tick + 1,
+        battle: {
+          ...prevState.battle!,
+          enemies: [
+            ...prevState.battle!.enemies,
+            {
+              ...prevState.battle!.enemies[0]!,
+              uid: 'boss_summon_rt4',
+              speciesId: summonedSpecies.id,
+            },
+          ],
+        },
+      };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, prevState, summonedBattle, null);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+      expect(
+        [...access.railSpriteCache.keys()].some((k) => k.startsWith(`${summonedSpecies.id}|`)),
+      ).toBe(true);
+
+      // Subsequent steady turn with summoned enemy still present -> 0 additional calls
+      const afterSummonSteady: RunState = { ...summonedBattle, tick: summonedBattle.tick + 1 };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, summonedBattle, afterSummonSteady, null);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+
+      // (c) Context restore resets the latch so the next battle turn re-warms active combatants cleanly
+      access.usingDirectGameCanvas = true;
+      access.handleDirectCanvasContextRestored();
+      const postRestoreTurn: RunState = { ...afterSummonSteady, tick: afterSummonSteady.tick + 1 };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, afterSummonSteady, postRestoreTurn, null);
+      expect(flushSpy).toHaveBeenCalledTimes(2);
+      flushSpy.mockRestore();
+
+      // (d) When getContext('2d') returns null, repeated battle->battle turns must NOT thrash 1280x720 canvas allocations!
+      const origCreateEl = (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement;
+      let largeAllocCount = 0;
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = (tag: string) => {
+        const el = origCreateEl(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          el.forceNullContext = true;
+          const origWidthDesc = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'width')!;
+          Object.defineProperty(el, 'width', {
+            get: () => origWidthDesc.get!.call(el),
+            set: (val: number) => {
+              if (val === VIEWPORT.width) {
+                largeAllocCount += 1;
+              }
+              origWidthDesc.set!.call(el, val);
+            },
+            configurable: true,
+          });
+        }
+        return el;
+      };
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropCanvas = null;
+      access.battleVfxPrewarmed = false;
+      access.battleSurfacePrewarmAttempted = false;
+      access.lastFlushedBattleCombatantSig = '';
+
+      // Turn 1 attempts surface prewarm once and latches battleSurfacePrewarmAttempted = true
+      const nullCtxTurn1: RunState = { ...postRestoreTurn, tick: postRestoreTurn.tick + 1 };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, postRestoreTurn, nullCtxTurn1, null);
+      const allocsAfterTurn1 = largeAllocCount;
+      expect(allocsAfterTurn1).toBeGreaterThan(0);
+
+      // Turns 2..6 (even with a summon changing combatant sig!) must allocate ZERO additional 1280x720 canvases!
+      const surfaceSpy = vi.spyOn(access, 'ensureBattleSurfacePrewarm');
+      let curNullState = nullCtxTurn1;
+      for (let i = 0; i < 4; i += 1) {
+        const nextNullState: RunState = { ...curNullState, tick: curNullState.tick + 1 };
+        access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curNullState, nextNullState, null);
+        curNullState = nextNullState;
+      }
+      // Also test a summon while getContext('2d') === null
+      const anotherSpecies = CONTENT_PACK.species.find(
+        (s) => !existingEnemyIds.has(s.id) && s.id !== summonedSpecies.id,
+      )!;
+      const nullSummonState: RunState = {
+        ...curNullState,
+        tick: curNullState.tick + 1,
+        battle: {
+          ...curNullState.battle!,
+          enemies: [
+            ...curNullState.battle!.enemies,
+            {
+              ...curNullState.battle!.enemies[0]!,
+              uid: 'boss_summon_rt4_null',
+              speciesId: anotherSpecies.id,
+            },
+          ],
+        },
+      };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curNullState, nullSummonState, null);
+      expect(surfaceSpy).toHaveBeenCalledTimes(0);
+      expect(
+        largeAllocCount,
+        'subsequent battle turns under null getContext(2d) must allocate 0 additional 1280x720 canvases',
+      ).toBe(allocsAfterTurn1);
+      surfaceSpy.mockRestore();
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = origCreateEl;
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Red-Team Finding 5] recovers cleanly when 1x1 GPU upload ctx.drawImage throws in drawStageFrame (zero infinite throw loop, zero 640x360 gpuWarmupCanvas leak)', () => {
+    activeDom = installTestDom('?seed=5523');
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR5bAccess;
+    scene.create();
+
+    try {
+      access.reducedMotion = true;
+      // Advance through Stages 1..26 to arm the 1x1 GPU upload blit with 640x360 gpuWarmupCanvas
+      for (let i = 0; i < 26; i += 1) {
+        access.update(100 + i * 20, 16.67);
+      }
+      expect(access.pendingGpuWarmupStage).toBe(0);
+      expect(access.gpuWarmupReleaseFrames).toBe(2);
+      const warmCanvasRef = access.gpuWarmupCanvas!;
+      expect(warmCanvasRef).not.toBeNull();
+      expect(warmCanvasRef.width).toBe(640);
+      expect(warmCanvasRef.height).toBe(360);
+
+      // Make ctx.drawImage throw on the 1x1 warmup upload blit
+      let warmupBlitThrows = 0;
+      const origDrawImage = stageSpy.ctx.drawImage.bind(stageSpy.ctx);
+      (stageSpy.ctx as unknown as { drawImage: (...args: unknown[]) => void }).drawImage = (
+        src: unknown,
+        ...rest: unknown[]
+      ) => {
+        if (src === warmCanvasRef) {
+          warmupBlitThrows += 1;
+          throw new Error('simulated restricted 1x1 warmup drawImage');
+        }
+        (origDrawImage as (...a: unknown[]) => void)(src, ...rest);
+      };
+
+      // Frame 1: absorbs the single drawImage error without aborting the frame (preserving art-r1 non-aborting
+      // warmup contract) while IMMEDIATELY releasing & zeroing the 640x360 gpuWarmupCanvas so no leak or throw loop persists!
+      expect(() => access.update(300, 16.67)).not.toThrow();
+      expect(warmupBlitThrows).toBe(1);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+      expect(warmCanvasRef.width).toBe(0);
+      expect(warmCanvasRef.height).toBe(0);
+      expect(stageSpy.saveDepth).toBe(0);
+
+      // Subsequent frames (even with stageDirty = true): zero repeat throws and zero re-entry into 1x1 warmup blit!
+      access.stageDirty = true;
+      expect(() => access.update(320, 16.67)).not.toThrow();
+      access.stageDirty = true;
+      expect(() => access.update(340, 16.67)).not.toThrow();
+      expect(warmupBlitThrows).toBe(1);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Red-Team Audit2 Finding 1] spotlight Canvas2D throw inside ensureBattleSurfacePrewarm() still prepares battleBackdropCanvas + vfx.prewarm() and never strands Stage 1 pendingCodexButtonPosResolve', () => {
+    activeDom = installTestDom('?seed=5531');
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+    phaserMockState.canvas = {
+      getBoundingClientRect: () => {
+        phaserMockState.canvasRectCalls += 1;
+        return makeDomRect(0, 0, VIEWPORT.width, VIEWPORT.height);
+      },
+    };
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR5bAccess;
+    scene.create();
+
+    try {
+      expect(access.pendingGpuWarmupStage).toBe(1);
+      expect(access.pendingCodexButtonPosResolve).toBe(true);
+      expect(access.cachedCodexButtonPos).toBeNull();
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleVfxPrewarmed).toBe(false);
+
+      const origCreateEl = (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement;
+      const failedSpotlightCanvases: FakeElement[] = [];
+      let largeCanvasSeq = 0;
+      const installFirstCanvasSpotlightThrow = () => {
+        largeCanvasSeq = 0;
+        (
+          globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+        ).createElement = (tag: string) => {
+          const el = origCreateEl(tag);
+          if (tag.toLowerCase() === 'canvas') {
+            const origGetCtx = el.getContext.bind(el);
+            el.getContext = (kind: string) => {
+              const ctx = origGetCtx(kind);
+              if (ctx !== null && el.width === VIEWPORT.width && el.height === VIEWPORT.height) {
+                largeCanvasSeq += 1;
+                if (largeCanvasSeq === 1) {
+                  failedSpotlightCanvases.push(el);
+                  (ctx as unknown as { createRadialGradient: () => never }).createRadialGradient = () => {
+                    throw new Error('simulated spotlight-only createRadialGradient failure');
+                  };
+                }
+              }
+              return ctx;
+            };
+          }
+          return el;
+        };
+      };
+
+      // (a) Stage 1 idle tick (micro-sliced spotlight-only) with spotlight throwing:
+      //     - spotlight canvas is zeroed & null (no leak)
+      //     - Stage 1 does not bundle Stage 2 backdrop/vfx.prewarm() on the same tick
+      //     - abortGpuWarmup() STILL resolves pendingCodexButtonPosResolve (NOT stranded at true!)
+      //     - Stage 1 cleanly self-heals GPU warmup (fontAtlasPrewarmed=true, pendingGpuWarmupStage=0)
+      installFirstCanvasSpotlightThrow();
+      const vfxPrewarmSpy = vi.spyOn(access.vfx, 'prewarm');
+      access.reducedMotion = true;
+      access.update(200, 16.67);
+
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(failedSpotlightCanvases).toHaveLength(1);
+      expect(failedSpotlightCanvases[0]!.width).toBe(0);
+      expect(failedSpotlightCanvases[0]!.height).toBe(0);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(vfxPrewarmSpy).toHaveBeenCalledTimes(0);
+      expect(
+        access.pendingCodexButtonPosResolve,
+        'Stage 1 abort must not strand pendingCodexButtonPosResolve',
+      ).toBe(false);
+      expect(access.cachedCodexButtonPos).not.toBeNull();
+      expect(access.fontAtlasPrewarmed).toBe(true);
+      expect(access.pendingGpuWarmupStage).toBe(0);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+
+      // (a2) Stage 2 idle tick with backdrop fillRect throwing still executes vfx.prewarm()
+      //      and resolves pendingCodexButtonPosResolve on abort!
+      access.pendingGpuWarmupStage = 2;
+      access.fontAtlasPrewarmed = false;
+      access.pendingCodexButtonPosResolve = true;
+      access.cachedCodexButtonPos = null;
+      access.battleBackdropCanvas = null;
+      access.battleVfxPrewarmed = false;
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = (tag: string) => {
+        const el = origCreateEl(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          const origGetCtx = el.getContext.bind(el);
+          el.getContext = (kind: string) => {
+            const ctx = origGetCtx(kind);
+            if (ctx !== null && el.width === VIEWPORT.width && el.height === VIEWPORT.height) {
+              (ctx as unknown as { fillRect: () => never }).fillRect = () => {
+                throw new Error('simulated backdrop-only fillRect failure');
+              };
+            }
+            return ctx;
+          };
+        }
+        return el;
+      };
+      access.update(220, 16.67);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(
+        vfxPrewarmSpy,
+        'Stage 2 must still run vfx.prewarm() even when battleBackdropCanvas backing prewarm fails',
+      ).toHaveBeenCalledTimes(1);
+      expect(access.battleVfxPrewarmed).toBe(true);
+      expect(access.pendingCodexButtonPosResolve).toBe(false);
+      expect(access.cachedCodexButtonPos).not.toBeNull();
+      expect(access.fontAtlasPrewarmed).toBe(true);
+      expect(access.pendingGpuWarmupStage).toBe(0);
+
+      // (b) Direct flushPendingPrewarmForBattle() when spotlight throws must NOT poison battleBackdropCanvas or vfx.prewarm()!
+      vfxPrewarmSpy.mockClear();
+      failedSpotlightCanvases.length = 0;
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropCanvas = null;
+      access.battleVfxPrewarmed = false;
+      access.battleSurfacePrewarmAttempted = false;
+      installFirstCanvasSpotlightThrow();
+
+      const battleRun = enterFirstBattle(2025);
+      expect(() => access.flushPendingPrewarmForBattle(battleRun)).not.toThrow();
+      expect(access.battleSurfacePrewarmAttempted).toBe(true);
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(failedSpotlightCanvases).toHaveLength(1);
+      expect(failedSpotlightCanvases[0]!.width).toBe(0);
+      expect(failedSpotlightCanvases[0]!.height).toBe(0);
+      expect(access.battleBackdropCanvas).not.toBeNull();
+      expect(access.battleBackdropCanvas!.width).toBe(VIEWPORT.width);
+      expect(vfxPrewarmSpy).toHaveBeenCalledTimes(1);
+      expect(access.battleVfxPrewarmed).toBe(true);
+
+      vfxPrewarmSpy.mockRestore();
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = origCreateEl;
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Red-Team Audit2 Finding 3] avoids latching lastFlushedBattleCombatantSig while stageCtx is null (zero churn while null), then warms stageCtx gradients once stageCtx attaches or swaps mid-battle', () => {
+    activeDom = installTestDom('?seed=5533');
+    phaserMockState.nextStageCtx = null;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR5bAccess;
+    scene.create();
+
+    try {
+      expect(access.stageCtx).toBeNull();
+      const exploreRun = access.runState!;
+      const battleRun = enterFirstBattle(2025);
+
+      // (a) Battle entry while stageCtx === null: must NOT latch lastFlushedBattleCombatantSig!
+      access.updatePresentationState({ type: 'move', dir: 'right' }, exploreRun, battleRun, null);
+      expect(access.battleSurfacePrewarmAttempted).toBe(true);
+      expect(
+        access.lastFlushedBattleCombatantSig,
+        'lastFlushedBattleCombatantSig must not latch while stageCtx is null',
+      ).toBe('');
+
+      // (b) Steady battle->battle turns while stageCtx stays null: ZERO flush churn!
+      const flushSpy = vi.spyOn(access, 'flushPendingPrewarmForBattle');
+      let curState = battleRun;
+      for (let i = 0; i < 3; i += 1) {
+        const nextTurn: RunState = { ...curState, tick: curState.tick + 1 };
+        access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curState, nextTurn, null);
+        curState = nextTurn;
+      }
+      expect(
+        flushSpy,
+        'steady battle turns while stageCtx is null must incur 0 flushPendingPrewarmForBattle churn',
+      ).toHaveBeenCalledTimes(0);
+
+      // (c) stageCtx attaches mid-battle with identical combatants -> MUST flush ONCE and populate stageCtx gradients!
+      const stageSpy1 = createSpyCanvas2D();
+      access.stageCtx = stageSpy1.ctx;
+      const attachTurn: RunState = { ...curState, tick: curState.tick + 1 };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curState, attachTurn, null);
+      curState = attachTurn;
+
+      expect(
+        flushSpy,
+        'attaching stageCtx mid-battle must invoke flushPendingPrewarmForBattle once to warm stageCtx gradients',
+      ).toHaveBeenCalledTimes(1);
+      expect(access.lastFlushedBattleCombatantSig.length).toBeGreaterThan(0);
+      expect(access.prewarmedStageCreatureCtx).toBe(stageSpy1.ctx);
+      expect(stageSpy1.gradCalls).toBeGreaterThan(0);
+
+      // Verify stageSpy1.ctx now has 0 cold gradient builds for active enemy!
+      const foe0 = curState.battle!.enemies[0]!;
+      const foeVisual = resolveVisualClanForSpecies(foe0.speciesId, CONTENT_PACK);
+      stageSpy1.resetCounters();
+      drawCreature(
+        stageSpy1.ctx,
+        {
+          speciesId: foe0.speciesId,
+          clan: foeVisual.clan,
+          element: foeVisual.element,
+          facing: 'left',
+          isBoss: false,
+        },
+        200,
+        200,
+        64,
+        0,
+      );
+      expect(stageSpy1.gradCalls).toBe(0);
+
+      // Steady turns on already-warmed stageSpy1.ctx -> 0 additional flushes!
+      for (let i = 0; i < 3; i += 1) {
+        const steadyTurn: RunState = { ...curState, tick: curState.tick + 1 };
+        access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curState, steadyTurn, null);
+        curState = steadyTurn;
+      }
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+
+      // (d) Swapping to a brand-new stageCtx2 mid-battle (same combatants!) -> MUST flush ONCE for stageCtx2!
+      const stageSpy2 = createSpyCanvas2D();
+      access.stageCtx = stageSpy2.ctx;
+      const swapTurn: RunState = { ...curState, tick: curState.tick + 1 };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curState, swapTurn, null);
+      curState = swapTurn;
+
+      expect(
+        flushSpy,
+        'mid-battle stageCtx swap must invoke flushPendingPrewarmForBattle once for the new context',
+      ).toHaveBeenCalledTimes(2);
+      expect(access.prewarmedStageCreatureCtx).toBe(stageSpy2.ctx);
+      expect(stageSpy2.gradCalls).toBeGreaterThan(0);
+
+      // Subsequent steady turn on stageSpy2.ctx -> 0 additional flushes!
+      const postSwapSteady: RunState = { ...curState, tick: curState.tick + 1 };
+      access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curState, postSwapSteady, null);
+      expect(flushSpy).toHaveBeenCalledTimes(2);
+
+      flushSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -1610,7 +2219,7 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
         });
       }
 
-      // (d) handleDirectCanvasContextRestored() STILL strictly drops stale stageCtx creature gradient cache
+      // (d) handleDirectCanvasContextRestored() STILL strictly drops stale stageCtx creature & tile gradient caches
       //     AND performs full zero-arg releaseTileFloorCache() so corrupted backing is never preserved across context loss
       const restoreVisual = resolveVisualClanForSpecies('corrode_moss', CONTENT_PACK);
       drawCreature(
@@ -1627,14 +2236,25 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
         64,
         0,
       );
+      // Warm playerCloakGradByCtx on stageCtx; verify second call hits cache (0 new gradients)
+      drawPlayerToken(stageSpy.ctx, 200, 200, 48, 0);
+      stageSpy.resetCounters();
+      drawPlayerToken(stageSpy.ctx, 200, 200, 48, 0);
+      expect(stageSpy.gradCalls).toBe(0);
+
       r3Spies.releaseCreatureContextCache.mockClear();
+      r3Spies.releaseTileContextCaches.mockClear();
       r3Spies.releaseTileFloorCache.mockClear();
       access.usingDirectGameCanvas = true;
       access.handleDirectCanvasContextRestored();
       expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(r3Spies.releaseTileContextCaches).toHaveBeenCalledWith(stageSpy.ctx);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith();
       expect(access.prewarmedStageCreatureKeys.size).toBe(0);
+      stageSpy.resetCounters();
+      drawPlayerToken(stageSpy.ctx, 200, 200, 48, 0);
+      expect(stageSpy.gradCalls).toBeGreaterThan(0);
       stageSpy.resetCounters();
       drawCreature(
         stageSpy.ctx,
