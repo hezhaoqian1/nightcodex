@@ -385,6 +385,14 @@ export type LoadRunReplayResult =
   | { readonly status: 'ok'; readonly log: ReplayLogV1 }
   | { readonly status: 'error'; readonly reason: LoadRunReplayErrorReason };
 
+export interface ClearRunReplayOptions {
+  /**
+   * When `true`, leaves future-version replay payloads (`NCR2+`) untouched instead of
+   * deleting them, mirroring `loadRunReplayLog`'s forward-compatibility safety guarantee.
+   */
+  readonly preserveFutureVersion?: boolean;
+}
+
 // ---------------------------------------------------------------------------
 // Internal Pure Helpers: Seed, Canonical Dual-Lane Hasher, UTF-8, Base64url
 // ---------------------------------------------------------------------------
@@ -3441,11 +3449,49 @@ export function loadRunReplayLog(
   return { status: 'ok', log: decoded.log };
 }
 
+function isFutureVersionReplayRaw(raw: unknown): boolean {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_REPLAY_CODE_CHARS) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  const firstDash = trimmed.indexOf('-');
+  if (firstDash <= 0) {
+    return false;
+  }
+  const prefix = trimmed.slice(0, firstDash);
+  const match = REPLAY_VERSIONED_PREFIX_REGEX.exec(prefix);
+  if (match === null || match[1] === undefined) {
+    return false;
+  }
+  const version = Number(match[1]);
+  return Number.isSafeInteger(version) && version > REPLAY_SCHEMA_VERSION;
+}
+
 /**
  * Removes `REPLAY_STORAGE_KEY` cleanly when present.
- * Executes zero `removeItem` calls if the key is already absent.
+ * Executes zero `removeItem` calls if the key is already absent, or when
+ * `options.preserveFutureVersion` is `true` and the stored payload is a future `NCR2+` version.
  */
-export function clearRunReplayLog(storage?: ReplayStorageLike | null): boolean {
+export function clearRunReplayLog(
+  storage?: ReplayStorageLike | null,
+  options?: ClearRunReplayOptions,
+): boolean {
+  let preserveFutureVersion = false;
+  if (options !== undefined) {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      return false;
+    }
+    const preserveProp = readOwnDataProp(options, 'preserveFutureVersion');
+    if (!preserveProp.ok) {
+      return false;
+    }
+    if (preserveProp.present && preserveProp.value !== undefined) {
+      if (typeof preserveProp.value !== 'boolean') {
+        return false;
+      }
+      preserveFutureVersion = preserveProp.value;
+    }
+  }
   const target = resolveReplayStorage(storage);
   if (target === null) {
     return false;
@@ -3456,7 +3502,10 @@ export function clearRunReplayLog(storage?: ReplayStorageLike | null): boolean {
   } catch {
     return false;
   }
-  if (raw === null) {
+  if (raw === null || raw === undefined) {
+    return true;
+  }
+  if (preserveFutureVersion && isFutureVersionReplayRaw(raw)) {
     return true;
   }
   try {

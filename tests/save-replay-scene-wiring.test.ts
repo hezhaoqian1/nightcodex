@@ -260,6 +260,7 @@ interface ExploreSceneReplayPriv {
   runState: RunState | null;
   baseCampOpen: boolean;
   saveWriteFailed: boolean;
+  lastSyncedReplayRef: unknown;
   dispatch(input: Input, isRepeat?: boolean): void;
   launchHubRun(opts?: { ensureMeta?: boolean; seedOverride?: number }): void;
   flushSaveSilently(event?: 'pagehide' | 'beforeunload' | 'visibility_hidden' | 'dispose'): void;
@@ -671,9 +672,14 @@ describe('Stage 5.3A — Deterministic Replay Recorder & NCR1 Wiring in ExploreS
       env.storage.store.set(REPLAY_STORAGE_KEY, futureCode);
       const scene2 = new ExploreScene();
       scene2.create();
+      const priv2 = scene2 as unknown as ExploreSceneReplayPriv;
       try {
         expect(scene2.canExportCurrentRunReplay()).toBe(false);
         expect(scene2.getCurrentRunReplayStatus().reason).toBe('resumed_mid_run');
+        expect(env.storage.store.get(REPLAY_STORAGE_KEY)).toBe(futureCode);
+        // [Red-Team Bug #1] Stepping and saving while resumed_mid_run MUST NOT wipe future NCR2+ key!
+        priv2.dispatch({ type: 'wait' });
+        priv2.flushSaveManually();
         expect(env.storage.store.get(REPLAY_STORAGE_KEY)).toBe(futureCode);
       } finally {
         scene2.dispose();
@@ -751,6 +757,70 @@ describe('Stage 5.3A — Deterministic Replay Recorder & NCR1 Wiring in ExploreS
           (op) => (op.startsWith('set:') || op.startsWith('remove:')) && op.includes('nightcodex.'),
         );
         expect(nightcodexWrites).toEqual([]);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // 6. [Red-Team Bug #2 & #3] Switching to a Base Camp slot clears lastSyncedReplayRef, and
+    //    syncPersistedReplayForCurrentRun preserves valid persisted replay across soft equal-hash RunState clones!
+    {
+      const env = installBrowserEnv('');
+      const slot1Storage = createSlotScopedStorage(env.storage, 1);
+      const starterRun = createRun(99001, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const slot1BaseCampMeta = {
+        ...mergeMetaFromRun(null, starterRun, { authoritativeTotalSpecies: CONTENT_PACK.species.length }),
+        runsAttempted: 1,
+        runsCompleted: 1,
+        bestFloor: 2,
+        lastRunSummary: {
+          outcome: 'victory' as const,
+          floorReached: 2,
+          maxFloors: 5,
+          battlesWon: 4,
+          newlyPactedSpeciesIds: [],
+          difficultyId: 'standard',
+          deathCause: null,
+        },
+      };
+      expect(saveMetaProgress(slot1BaseCampMeta, slot1Storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneReplayPriv;
+      try {
+        priv.dispatch({ type: 'wait' });
+        priv.flushSaveManually();
+        expect(priv.lastSyncedReplayRef).not.toBeNull();
+        const savedReplayBeforeClone = env.storage.store.get(REPLAY_STORAGE_KEY);
+        expect(typeof savedReplayBeforeClone).toBe('string');
+
+        // Bug #3: structurally identical deep clone (different object identity, same stateHash)
+        // MUST NOT wipe valid REPLAY_STORAGE_KEY on flushSaveManually!
+        priv.runState = JSON.parse(JSON.stringify(priv.runState!)) as RunState;
+        priv.flushSaveManually();
+        expect(env.storage.store.get(REPLAY_STORAGE_KEY)).toBe(savedReplayBeforeClone);
+
+        // Truly diverged state (different stateHash) DOES clear stale NCR1 replay on flush!
+        priv.runState = { ...priv.runState!, tick: priv.runState!.tick + 5 };
+        priv.flushSaveManually();
+        expect(env.storage.store.has(REPLAY_STORAGE_KEY)).toBe(false);
+
+        // Re-embark fresh run on Slot 0 so lastSyncedReplayRef is populated again, then switch to Slot 1 (Base Camp)
+        priv.launchHubRun({ ensureMeta: true });
+        priv.flushSaveManually();
+        expect(priv.lastSyncedReplayRef).not.toBeNull();
+
+        // Bug #2: switching to Slot 1 (boots into Base Camp) MUST clear stale Slot 0 lastSyncedReplayRef!
+        expect(scene.handleSwitchSaveSlot(1).ok).toBe(true);
+        expect(priv.baseCampOpen).toBe(true);
+        expect(priv.lastSyncedReplayRef).toBeNull();
       } finally {
         scene.dispose();
         env.restore();

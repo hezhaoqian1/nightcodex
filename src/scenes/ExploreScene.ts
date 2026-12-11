@@ -6829,6 +6829,7 @@ export class ExploreScene extends Phaser.Scene {
           if (bootIntoBaseCamp) {
             this.replayRecorder = null;
             this.replayUnavailableReason = 'awaiting_embark';
+            this.lastSyncedReplayRef = null;
             this.runState = createRun(freshSeed, hubLoadout);
           } else {
             this.runState = this.startFreshRunWithReplay(freshSeed, hubLoadout);
@@ -9100,9 +9101,23 @@ export class ExploreScene extends Phaser.Scene {
     if (state.phase === 'victory' || state.phase === 'gameover') {
       return;
     }
-    if (this.replayRecorder == null || this.replayRecorder.getCurrentState() !== state) {
+    if (this.replayRecorder == null) {
       this.lastSyncedReplayRef = null;
-      clearRunReplayLog(storage);
+      clearRunReplayLog(storage, { preserveFutureVersion: true });
+      return;
+    }
+    const recorderState = this.replayRecorder.getCurrentState();
+    let statesEquivalent = recorderState === state;
+    if (!statesEquivalent) {
+      try {
+        statesEquivalent = stateHash(recorderState) === stateHash(state);
+      } catch {
+        statesEquivalent = false;
+      }
+    }
+    if (!statesEquivalent) {
+      this.lastSyncedReplayRef = null;
+      clearRunReplayLog(storage, { preserveFutureVersion: true });
       return;
     }
     const activeSlotId = this.getActiveSaveSlotId();
@@ -9113,8 +9128,8 @@ export class ExploreScene extends Phaser.Scene {
       prev.slotId === activeSlotId &&
       prev.storage === storage &&
       prev.recorder === this.replayRecorder &&
-      prev.state === state &&
-      prev.frameCount === frameCount
+      prev.frameCount === frameCount &&
+      (prev.state === state || prev.state === recorderState)
     ) {
       return;
     }
@@ -9126,16 +9141,16 @@ export class ExploreScene extends Phaser.Scene {
           slotId: activeSlotId,
           storage,
           recorder: this.replayRecorder,
-          state,
+          state: recorderState,
           frameCount,
         };
       } else {
         this.lastSyncedReplayRef = null;
-        clearRunReplayLog(storage);
+        clearRunReplayLog(storage, { preserveFutureVersion: true });
       }
     } catch {
       this.lastSyncedReplayRef = null;
-      clearRunReplayLog(storage);
+      clearRunReplayLog(storage, { preserveFutureVersion: true });
     }
   }
 
@@ -9420,6 +9435,7 @@ export class ExploreScene extends Phaser.Scene {
     const slotStorage = this.resolveActiveSlotStorage();
     this.cancelPendingRunSave();
     this.autosaveController?.reset();
+    this.lastSyncedReplayRef = null;
     this.runSaveDirty = false;
     this.pendingTerminalSettlementBaseline = null;
     this.runWriteFailed = false;
