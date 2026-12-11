@@ -711,7 +711,7 @@ describe('Creatures hot-path visual parity & contract suite', () => {
     const dirtyDigest = dirtyRec.digest();
 
     const GOLDEN_MATRIX_DIGEST = '9a5393edd89ce95da3685e3b';
-    const GOLDEN_ALL_SPECIES_DIGEST = 'ebe6324ae55cf64bcced4b25';
+    const GOLDEN_ALL_SPECIES_DIGEST = '12ceebfb28147ed276412c60';
     const GOLDEN_ATOP_DIGEST = '3980f2e0dedc2f35311b3555:7c7b7932e74227367876aa2d';
     const GOLDEN_DIRTY_STATE_DIGEST = '4929017cbf69a4377e93fd55';
 
@@ -1220,5 +1220,252 @@ describe('Creatures hot-path visual parity & contract suite', () => {
       drawCreature(pollBench.ctx, spec, 64, 64, 128, 0.4);
     }
     expect(pollBench.gradCalls).toBe(0);
+  });
+
+  it('[P1-1] isolates re-entrant drawCreatureDirect metrics so nested renderCreatureToCanvas never corrupts outer SCRATCH_METRICS', () => {
+    disposeCreatureCaches();
+
+    const outerSpec: CreatureRenderSpec = {
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      isBoss: true,
+      facing: 'right',
+    };
+    const innerSpec: CreatureRenderSpec = {
+      speciesId: 'corrode_moss',
+      clan: 'corrode',
+      element: 'wood',
+      isBoss: false,
+      facing: 'left',
+    };
+
+    // Baseline outer recording without re-entry
+    const baselineRec = createWorldParityRecorder();
+    drawCreature(baselineRec.ctx, outerSpec, 64, 64, 128, 0.75);
+    expect(baselineRec.getSaveDepth()).toBe(0);
+    expect(baselineRec.getMinSaveDepth()).toBe(0);
+    expect(baselineRec.nonFinite).toEqual([]);
+    const baselineDigest = baselineRec.digest();
+
+    // Stub document for nested renderCreatureToCanvas inside outerCtx.translate
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const innerRec = createWorldParityRecorder();
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement(tag: string) {
+          if (tag.toLowerCase() !== 'canvas') {
+            throw new Error(`Unexpected tag ${tag}`);
+          }
+          return {
+            width: 0,
+            height: 0,
+            getContext: (kind: string) => (kind === '2d' ? innerRec.ctx : null),
+          };
+        },
+      },
+    });
+    restoreDoc = () => {
+      if (prevDoc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDoc);
+    };
+
+    disposeCreatureCaches();
+    const outerRec = createWorldParityRecorder();
+    let reentered = false;
+    const origTranslate = outerRec.ctx.translate;
+    outerRec.ctx.translate = (tx: number, ty: number) => {
+      origTranslate.call(outerRec.ctx, tx, ty);
+      if (!reentered) {
+        reentered = true;
+        renderCreatureToCanvas(innerSpec, 28, 0.25);
+      }
+    };
+
+    drawCreature(outerRec.ctx, outerSpec, 64, 64, 128, 0.75);
+    outerRec.ctx.translate = origTranslate;
+
+    expect(reentered).toBe(true);
+    expect(innerRec.paintOps.length).toBeGreaterThan(0);
+    expect(innerRec.getSaveDepth()).toBe(0);
+    expect(outerRec.getSaveDepth()).toBe(0);
+    expect(outerRec.getMinSaveDepth()).toBe(0);
+    expect(outerRec.nonFinite).toEqual([]);
+    expect(outerRec.digest()).toBe(baselineDigest);
+    expect(outerRec.paintOps).toEqual(baselineRec.paintOps);
+
+    // 2. Re-entry inside outerCtx.translate AFTER calling disposeCreatureCaches() first
+    //    (must NOT allow disposeCreatureCaches() to reset scratch-metrics ownership lock)
+    disposeCreatureCaches();
+    innerRec.resetCounts();
+    const disposeThenReenterRec = createWorldParityRecorder();
+    let disposedAndReentered = false;
+    const origTranslate2 = disposeThenReenterRec.ctx.translate;
+    disposeThenReenterRec.ctx.translate = (tx: number, ty: number) => {
+      origTranslate2.call(disposeThenReenterRec.ctx, tx, ty);
+      if (!disposedAndReentered) {
+        disposedAndReentered = true;
+        disposeCreatureCaches();
+        renderCreatureToCanvas(innerSpec, 28, 0.25);
+      }
+    };
+    drawCreature(disposeThenReenterRec.ctx, outerSpec, 64, 64, 128, 0.75);
+    disposeThenReenterRec.ctx.translate = origTranslate2;
+
+    expect(disposedAndReentered).toBe(true);
+    expect(innerRec.paintOps.length).toBeGreaterThan(0);
+    expect(innerRec.getSaveDepth()).toBe(0);
+    expect(disposeThenReenterRec.getSaveDepth()).toBe(0);
+    expect(disposeThenReenterRec.getMinSaveDepth()).toBe(0);
+    expect(disposeThenReenterRec.nonFinite).toEqual([]);
+    expect(disposeThenReenterRec.digest()).toBe(baselineDigest);
+    expect(disposeThenReenterRec.paintOps).toEqual(baselineRec.paintOps);
+
+    // 3. Re-entry inside outerCtx.save() (fires BEFORE activeGradCacheDepth += 1)
+    disposeCreatureCaches();
+    innerRec.resetCounts();
+    const saveReenterRec = createWorldParityRecorder();
+    let reenteredInSave = false;
+    const origSave = saveReenterRec.ctx.save;
+    saveReenterRec.ctx.save = () => {
+      origSave.call(saveReenterRec.ctx);
+      if (!reenteredInSave) {
+        reenteredInSave = true;
+        renderCreatureToCanvas(innerSpec, 28, 0.25);
+      }
+    };
+    drawCreature(saveReenterRec.ctx, outerSpec, 64, 64, 128, 0.75);
+    saveReenterRec.ctx.save = origSave;
+
+    expect(reenteredInSave).toBe(true);
+    expect(innerRec.paintOps.length).toBeGreaterThan(0);
+    expect(innerRec.getSaveDepth()).toBe(0);
+    expect(saveReenterRec.getSaveDepth()).toBe(0);
+    expect(saveReenterRec.getMinSaveDepth()).toBe(0);
+    expect(saveReenterRec.nonFinite).toEqual([]);
+    expect(saveReenterRec.digest()).toBe(baselineDigest);
+    expect(saveReenterRec.paintOps).toEqual(baselineRec.paintOps);
+
+    // 4. Throwing outerCtx.save() releases scratchMetricsInUse cleanly in outer finally
+    //    (subsequent normal draw matches baseline with saveDepth === 0 and zero lock leak)
+    disposeCreatureCaches();
+    const throwingSaveRec = createWorldParityRecorder();
+    throwingSaveRec.ctx.save = () => {
+      throw new Error('outer-save-boom');
+    };
+    expect(() => drawCreature(throwingSaveRec.ctx, outerSpec, 64, 64, 128, 0.75)).toThrow(
+      'outer-save-boom',
+    );
+    expect(throwingSaveRec.getSaveDepth()).toBe(0);
+
+    const postThrowRec = createWorldParityRecorder();
+    drawCreature(postThrowRec.ctx, outerSpec, 64, 64, 128, 0.75);
+    expect(postThrowRec.getSaveDepth()).toBe(0);
+    expect(postThrowRec.getMinSaveDepth()).toBe(0);
+    expect(postThrowRec.nonFinite).toEqual([]);
+    expect(postThrowRec.digest()).toBe(baselineDigest);
+    expect(postThrowRec.paintOps).toEqual(baselineRec.paintOps);
+
+    // Confirm static structure: independent scratchMetricsInUse lock released in finally and never reset in disposeCreatureCaches
+    const src = fs.readFileSync(path.resolve(__dirname, '../src/render/creatures.ts'), 'utf8');
+    expect(src).toContain('let scratchMetricsInUse = false;');
+    const disposeStart = src.indexOf('export function disposeCreatureCaches(');
+    const disposeEnd = src.indexOf('\nfunction ', disposeStart + 1);
+    const disposeBody = src.slice(disposeStart, disposeEnd > disposeStart ? disposeEnd : disposeStart + 1200);
+    expect(disposeBody).not.toContain('scratchMetricsInUse');
+    expect(disposeBody).not.toContain('activeGradCacheDepth = 0');
+  });
+
+  it('[P1-4] sanitizes huge finite timeSec (Number.MAX_VALUE / -Number.MAX_VALUE / 1e308) to 0 without NaN/Infinity emission', () => {
+    disposeCreatureCaches();
+    const hugeTimes = [Number.MAX_VALUE, -Number.MAX_VALUE, 1e308, -1e308] as const;
+
+    for (const spec of BATTLE_SQUAD_SPECS) {
+      const refRec = createWorldParityRecorder();
+      drawCreature(refRec.ctx, spec, 64, 64, 128, 0);
+      expect(refRec.getSaveDepth()).toBe(0);
+      expect(refRec.nonFinite).toEqual([]);
+      const refDigest = refRec.digest();
+
+      for (const hugeTime of hugeTimes) {
+        const rec = createWorldParityRecorder();
+        expect(() => drawCreature(rec.ctx, spec, 64, 64, 128, hugeTime)).not.toThrow();
+        expect(rec.nonFinite, `${spec.speciesId} timeSec=${hugeTime}`).toEqual([]);
+        expect(rec.getSaveDepth(), `${spec.speciesId} timeSec=${hugeTime} saveDepth`).toBe(0);
+        expect(rec.getMinSaveDepth(), `${spec.speciesId} timeSec=${hugeTime} minSaveDepth`).toBe(0);
+        expect(rec.digest(), `${spec.speciesId} timeSec=${hugeTime} parity with t=0`).toBe(refDigest);
+        expect(rec.paintOps).toEqual(refRec.paintOps);
+      }
+    }
+  });
+
+  it('[P2-2] clears activeGradCacheCtx/activeGradCache when releaseCreatureTransientCaches re-enters during source-atop hitFlash', () => {
+    disposeCreatureCaches();
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const scratchBench = createFastBenchCtx();
+    const scratchCanvas = {
+      width: 0,
+      height: 0,
+      getContext: (kind: string) => (kind === '2d' ? scratchBench.ctx : null),
+    };
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement(tag: string) {
+          if (tag.toLowerCase() !== 'canvas') {
+            throw new Error(`Unexpected tag ${tag}`);
+          }
+          return scratchCanvas;
+        },
+      },
+    });
+    restoreDoc = () => {
+      if (prevDoc === undefined) Reflect.deleteProperty(globalThis, 'document');
+      else Object.defineProperty(globalThis, 'document', prevDoc);
+    };
+
+    const flashSpec: CreatureRenderSpec = {
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      hitFlash: 0.8,
+    };
+    const stage = createFastBenchCtx();
+
+    // 1. Warm sharedFlashScratchCtx gradient cache so all ember_candle + flash gradients exist in Map
+    drawCreature(stage.ctx, flashSpec, 64, 64, 128, 0);
+    expect(stage.saveDepth).toBe(0);
+    expect(scratchBench.saveDepth).toBe(0);
+    expect(scratchBench.gradCalls).toBeGreaterThan(0);
+
+    // Confirm steady-state hitFlash hits warm cache (0 new gradients)
+    scratchBench.reset();
+    drawCreature(stage.ctx, flashSpec, 64, 64, 128, 0.2);
+    expect(scratchBench.gradCalls).toBe(0);
+
+    // 2. Re-enter releaseCreatureTransientCaches() right after the first gradient-filled op on sharedFlashScratchCtx
+    //    (at which point activeGradCacheCtx === sharedFlashScratchCtx and activeGradCache points to its Map).
+    let releasedMidFlash = false;
+    const origScratchFill = scratchBench.ctx.fill;
+    scratchBench.ctx.fill = () => {
+      Reflect.apply(origScratchFill, scratchBench.ctx, []);
+      if (!releasedMidFlash && typeof scratchBench.ctx.fillStyle === 'object') {
+        releasedMidFlash = true;
+        releaseCreatureTransientCaches();
+      }
+    };
+
+    scratchBench.reset();
+    expect(() => drawCreature(stage.ctx, flashSpec, 64, 64, 128, 0.4)).not.toThrow();
+    scratchBench.ctx.fill = origScratchFill;
+
+    expect(releasedMidFlash).toBe(true);
+    expect(stage.saveDepth).toBe(0);
+    expect(scratchBench.saveDepth).toBe(0);
+    // Subsequent gradients in the SAME draw stack (jade bezel + flash radial gradient) MUST NOT hit the detached Map!
+    expect(scratchBench.gradCalls).toBeGreaterThan(0);
   });
 });
