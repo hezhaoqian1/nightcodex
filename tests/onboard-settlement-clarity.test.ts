@@ -45,7 +45,8 @@ class StubElement {
   public width = 0;
   public height = 0;
   public parentNode: StubElement | null = null;
-  public readonly style: Record<string, string> = {};
+  private readonly _styleBacking: Record<string, string> = {};
+  public readonly style: Record<string, string>;
   public readonly attributes = new Map<string, string>();
   public readonly children: StubElement[] = [];
   public readonly listeners: Array<{ type: string; listener: (ev: unknown) => void }> = [];
@@ -103,6 +104,7 @@ class StubElement {
     contains: (token: string): boolean =>
       this._className.split(/\s+/).filter(Boolean).includes(token),
     toggle: (token: string, force?: boolean): boolean => {
+      StubElement.bump();
       const list = this._className.split(/\s+/).filter(Boolean);
       const has = list.includes(token);
       const want = force === undefined ? !has : force;
@@ -119,6 +121,14 @@ class StubElement {
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+    this.style = new Proxy(this._styleBacking, {
+      set: (target, prop, value) => {
+        StubElement.bump();
+        target[String(prop)] = String(value);
+        return true;
+      },
+      get: (target, prop) => target[String(prop)],
+    });
   }
 
   get className(): string {
@@ -539,6 +549,10 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     overlay.update(vmVictory.settlement, vmVictory.codex, false, { reducedMotion: true });
     expect(host.findByClass('nc-settlement-badge')!.textContent).toContain('凯旋');
     expect(host.findByClass('nc-settlement-postmortem')!.hidden).toBe(true);
+    // [14c9c972 P2-5] Explicit subtitle check for BaseCamp victory with 0 newly bound & 0 unlocks
+    expect(host.findByClass('nc-settlement-subtitle')!.textContent).toBe(
+      '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。',
+    );
     assertCleanCopy(host.textContent, 'real victory vm render');
     overlay.destroy();
   });
@@ -969,6 +983,31 @@ describe('W9 Settlement Overlay Clarity & Hardening (src/ui/settlementOverlay.ts
     expect(noRestartSub).toContain('[B]');
     expect(noRestartSub).not.toContain('[R]');
     assertCleanCopy(noRestartSub, 'no restart handler subtitle');
+
+    // [14c9c972 P2-5] Defeat + BaseCamp + wild newly bound (0 unlocks) + restartDisabled === true
+    noRestart.update(
+      makeBaseSettlement({
+        newlyBoundBeasts: [
+          {
+            speciesId: 'seal_stele',
+            name: '碑印兽',
+            clan: 'seal',
+            element: 'earth',
+          },
+        ],
+        newlyBoundSpecies: ['碑印兽'],
+      }),
+      makeBaseCodex(),
+      false,
+      { reducedMotion: true, unlockNoticeTitles: [] },
+    );
+    const noRestartWildBindSub = noRestartHost.findByClass('nc-settlement-subtitle')!.textContent;
+    expect(noRestartWildBindSub).toBe(
+      '你的兽谱收录与全局共鸣已永久保留——本局新入谱夜兽已提升共鸣并推进据点解锁，可按 [B] 返回据点整备。',
+    );
+    expect(noRestartWildBindSub).not.toContain('[R]');
+    expect(noRestartWildBindSub).not.toContain('新解锁阵容与遗物');
+    assertCleanCopy(noRestartWildBindSub, 'no restart wild-bind subtitle');
 
     // [4c232966 P2-2] Double destroy() and post-destroy update() must be safe no-ops
     expect(() => noRestart.destroy()).not.toThrow();
