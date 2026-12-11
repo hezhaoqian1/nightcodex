@@ -93,6 +93,26 @@ export function resolveBossHudLayout(viewportWidth: number = VIEWPORT.width): Bo
 const COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = { metal: 'fire', wood: 'metal', water: 'earth', fire: 'water', earth: 'wood' };
 const COUNTER_LABEL: Readonly<Record<ElementId, string>> = { metal: '惧火', wood: '惧金', water: '惧土', fire: '惧水', earth: '惧木' };
 const PHASE_NUMERALS: readonly ['Ⅰ', 'Ⅱ', 'Ⅲ'] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
+const BOSS_STATUS_FALLBACK_LABELS: Readonly<Record<string, string>> = {
+  vulnerable: '易伤',
+  charge_lock: '封能',
+  corrode: '蚀',
+  seal: '印',
+  echo: '鸣',
+  pending_echo: '余响',
+  ember: '烬',
+  weakness: '虚弱',
+};
+const BOSS_STATUS_TONES: Readonly<Record<string, string>> = {
+  vulnerable: PALETTE.dangerCoral,
+  charge_lock: PALETTE.weaknessViolet,
+  corrode: PALETTE.clanCorrode,
+  seal: PALETTE.clanSeal,
+  echo: PALETTE.clanEcho,
+  pending_echo: PALETTE.clanEcho,
+  ember: PALETTE.clanEmber,
+  weakness: PALETTE.weaknessViolet,
+};
 
 interface BossPresentationCatalogEntry {
   readonly archetypeId: BossStageArchetypeId;
@@ -475,20 +495,34 @@ export function drawBossHudBar(
     if (Array.isArray(view.statuses) && view.statuses.length > 0) {
       const minRightAfterStatus = leftX + counterW + (hasRegularIntent ? 12 + minIntentW + minLeftFloor + 5 : 96);
       let drawn = 0;
-      for (let i = 0; i < view.statuses.length && drawn < 3; i += 1) {
-        const st = view.statuses[i];
-        if (!st || !Number.isFinite(st.stacks)) continue;
-        const stacks = Math.floor(st.stacks);
-        if (stacks <= 0) continue;
-        const fallbackId = typeof st.id === 'string' ? st.id.trim() : '';
-        const stLabel = trimStr(st.label) || (fallbackId === 'vulnerable' ? '易伤' : fallbackId === 'charge_lock' ? '封能' : fallbackId);
-        if (stLabel.length === 0) continue;
-        const text = `${stLabel}×${stacks}`;
-        const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
-        if (rightX - cw < minRightAfterStatus) break;
-        const tone = st.id === 'vulnerable' ? PALETTE.dangerCoral : st.id === 'charge_lock' ? PALETTE.weaknessViolet : PALETTE.amberBright;
-        drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, tone, text, tone, FONT_SANS_12_B, true);
-        rightX -= cw + 5; drawn += 1;
+      for (let pass = 0; pass < 2 && drawn < 3; pass += 1) {
+        for (let i = 0; i < view.statuses.length && drawn < 3; i += 1) {
+          const st = view.statuses[i];
+          if (!st || !Number.isFinite(st.stacks)) continue;
+          const stacks = Math.floor(st.stacks);
+          if (stacks <= 0) continue;
+          const fallbackId = typeof st.id === 'string' ? st.id.trim() : '';
+          const isPriorityStatus = fallbackId === 'vulnerable' || fallbackId === 'charge_lock';
+          if (pass === 0 ? !isPriorityStatus : isPriorityStatus) continue;
+          const localizedFallback =
+            fallbackId.length > 0 && Object.prototype.hasOwnProperty.call(BOSS_STATUS_FALLBACK_LABELS, fallbackId)
+              ? BOSS_STATUS_FALLBACK_LABELS[fallbackId]!
+              : fallbackId;
+          const stLabel = trimStr(st.label) || localizedFallback;
+          if (stLabel.length === 0) continue;
+          const text = `${stLabel}×${stacks}`;
+          const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
+          if (rightX - cw < minRightAfterStatus) {
+            if (pass === 0) continue;
+            break;
+          }
+          const tone =
+            fallbackId.length > 0 && Object.prototype.hasOwnProperty.call(BOSS_STATUS_TONES, fallbackId)
+              ? BOSS_STATUS_TONES[fallbackId]!
+              : PALETTE.amberBright;
+          drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, tone, text, tone, FONT_SANS_12_B, true);
+          rightX -= cw + 5; drawn += 1;
+        }
       }
     }
     if (hasRegularIntent) {

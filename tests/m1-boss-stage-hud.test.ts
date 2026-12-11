@@ -611,4 +611,83 @@ describe('Phase 1 Slice 2A: Boss HUD delayed damage trail bar & narrow-header re
     expect(labels.some((s) => s.includes('渊潮覆坛'))).toBe(true);
     assertRow1NonOverlappingAndInBounds(rec, 1024);
   });
+
+  it('[M5-C Slice C7] prioritizes tactical Boss statuses (vulnerable/charge_lock) under 4+ stacks, localizes blank labels to Chinese without English/prototype leaks, and applies distinct clan-color tones with 0 steady-frame measureText churn', () => {
+    // 1. Tactical priority under 5 simultaneous statuses: vulnerable & charge_lock MUST survive cap-3 ahead of clan stacks
+    const prioView = makeHudView({
+      statuses: [
+        { id: 'corrode', label: '', stacks: 3 },
+        { id: 'seal', label: '', stacks: 2 },
+        { id: 'echo', label: '', stacks: 4 },
+        { id: 'vulnerable', label: '', stacks: 2 },
+        { id: 'charge_lock', label: '', stacks: 1 },
+      ],
+    });
+    for (const vw of [1024, 1280] as const) {
+      const rec = createMockCanvas();
+      drawBossHudBar(rec.ctx, prioView, 0.5, false, vw);
+      assertArtCompliance(rec);
+      assertRow1NonOverlappingAndInBounds(rec, vw);
+
+      const texts = rec.texts;
+      const labels = texts.map((t) => t.text);
+      expect(labels).toContain('易伤×2');
+      expect(labels).toContain('封能×1');
+      expect(labels).toContain('蚀×3');
+      // Must never leak raw English status IDs
+      expect(labels.some((s) => /corrode|seal|echo|vulnerable|charge_lock/i.test(s))).toBe(false);
+
+      expect(texts.find((t) => t.text === '易伤×2')?.fillStyle).toBe(PALETTE.dangerCoral);
+      expect(texts.find((t) => t.text === '封能×1')?.fillStyle).toBe(PALETTE.weaknessViolet);
+      expect(texts.find((t) => t.text === '蚀×3')?.fillStyle).toBe(PALETTE.clanCorrode);
+
+      // Steady-state frames make 0 additional measureText calls
+      const afterFrame1 = rec.measureCalls;
+      for (let f = 2; f <= 4; f += 1) {
+        drawBossHudBar(rec.ctx, prioView, 0.5 + f * 0.016, false, vw);
+      }
+      expect(rec.measureCalls).toBe(afterFrame1);
+    }
+
+    // 2. Distinct clan-color encoding + Chinese fallback labels for seal, echo, ember, pending_echo, weakness + prototype-key defense
+    const clanRec = createMockCanvas();
+    drawBossHudBar(
+      clanRec.ctx,
+      makeHudView({
+        statuses: [
+          { id: 'seal', label: '  ', stacks: 2 },
+          { id: 'echo', label: '', stacks: 3 },
+          { id: 'ember', label: '', stacks: 4 },
+        ],
+      }),
+      0.5,
+      false,
+      1280,
+    );
+    assertArtCompliance(clanRec);
+    expect(clanRec.texts.find((t) => t.text === '印×2')?.fillStyle).toBe(PALETTE.clanSeal);
+    expect(clanRec.texts.find((t) => t.text === '鸣×3')?.fillStyle).toBe(PALETTE.clanEcho);
+    expect(clanRec.texts.find((t) => t.text === '烬×4')?.fillStyle).toBe(PALETTE.clanEmber);
+
+    const extraRec = createMockCanvas();
+    drawBossHudBar(
+      extraRec.ctx,
+      makeHudView({
+        statuses: [
+          { id: 'pending_echo', label: '', stacks: 1 },
+          { id: 'weakness', label: '', stacks: 2 },
+          { id: 'toString', label: '', stacks: 1 },
+        ],
+      }),
+      0.5,
+      false,
+      1280,
+    );
+    assertArtCompliance(extraRec);
+    expect(extraRec.texts.find((t) => t.text === '余响×1')?.fillStyle).toBe(PALETTE.clanEcho);
+    expect(extraRec.texts.find((t) => t.text === '虚弱×2')?.fillStyle).toBe(PALETTE.weaknessViolet);
+    // Prototype-key ID must NOT leak 'function toString()' or crash fillStyle
+    expect(extraRec.texts.some((t) => t.text.includes('function'))).toBe(false);
+    expect(extraRec.texts.find((t) => t.text === 'toString×1')?.fillStyle).toBe(PALETTE.amberBright);
+  });
 });
