@@ -3505,12 +3505,12 @@ export function decideExploreAction(
   const avoidEncounters = safeOptions.avoidEncounters;
   const safePartyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
-  // Explore modal dispatch order matches `src/sim/index.ts` drainable precedence:
-  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` (`src/sim/index.ts:7356-7470`)
-  // and drains cleanly ahead of `pendingVaultId` / `pendingSanctuaryId` (whose handlers reject while
-  // reward/shrine is pending). Note: `pendingAltarId`/`pendingEliteTrialId` currently mutually reject
-  // with `choose_reward` in `src/sim/index.ts:7361-7366` (tracked in `[QA-Scene-ExploreModalKeyOrder]`);
-  // non-reward tie-break follows `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` (`ExploreScene.onKeyDown`).
+  // Explore modal dispatch order matches `src/sim/index.ts` drainable precedence (`eaf0eb8c`):
+  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` and drains cleanly
+  // ahead of all 4 lower explore modals (`Altar` / `EliteTrial` / `Vault` / `Sanctuary`, which
+  // `ExploreScene` suppresses while a reward/shrine offer is open and whose sim handlers reject
+  // while reward/shrine is pending); non-reward tie-break follows `Altar` -> `EliteTrial` ->
+  // `Vault` -> `Sanctuary` (`ExploreScene.onKeyDown`).
 
   // 1. Pending battle reward relic modal (`battleRewardMode: true`; consumed before shrine offer in sim)
   if (hasActivePendingBattleReward(state)) {
@@ -4663,13 +4663,15 @@ export function verifyDomMatchesShadow(
     if (dom.shrineOpen !== expectShrine) {
       errors.push(`${prefix}shrine modal mismatch: DOM=${String(dom.shrineOpen)} vs shadow=${String(expectShrine)}`);
     }
-    const expectSanctuary = hasActivePendingSanctuary(shadow);
+    // `ExploreScene.refreshViewModel` & `syncEliteTrialOverlay` (`eaf0eb8c`) suppress all 4 lower
+    // explore modals while a reward/shrine offer is active so `choose_reward` drains cleanly first.
+    const expectSanctuary = !expectShrine && hasActivePendingSanctuary(shadow);
     if (dom.sanctuaryOpen !== expectSanctuary) {
       errors.push(
         `${prefix}sanctuary modal mismatch: DOM=${String(dom.sanctuaryOpen)} vs shadow=${String(expectSanctuary)}`,
       );
     }
-    const expectVault = hasActivePendingVault(shadow);
+    const expectVault = !expectShrine && hasActivePendingVault(shadow);
     if (Boolean(dom.vaultOpen) !== expectVault) {
       errors.push(
         `${prefix}vault modal mismatch: DOM=${String(Boolean(dom.vaultOpen))} vs shadow=${String(expectVault)}`,
@@ -4679,7 +4681,7 @@ export function verifyDomMatchesShadow(
         `${prefix}vault option count mismatch: DOM=${String(dom.vaultOptionCount)} vs expected 2`,
       );
     }
-    const expectAltar = hasActivePendingAltar(shadow);
+    const expectAltar = !expectShrine && hasActivePendingAltar(shadow);
     if (Boolean(dom.altarOpen) !== expectAltar) {
       errors.push(
         `${prefix}altar modal mismatch: DOM=${String(Boolean(dom.altarOpen))} vs shadow=${String(expectAltar)}`,
@@ -4689,7 +4691,7 @@ export function verifyDomMatchesShadow(
         `${prefix}altar option count mismatch: DOM=${String(dom.altarOptionCount)} vs expected 2`,
       );
     }
-    const expectEliteTrial = hasActivePendingEliteTrial(shadow);
+    const expectEliteTrial = !expectShrine && hasActivePendingEliteTrial(shadow);
     if (Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
       errors.push(
         `${prefix}elite trial modal mismatch: DOM=${String(Boolean(dom.eliteTrialOpen))} vs shadow=${String(expectEliteTrial)}`,

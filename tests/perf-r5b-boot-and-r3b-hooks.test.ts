@@ -810,8 +810,8 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
         expect(access.gpuWarmupReleaseFrames).toBe(0);
         const warmCanvasRef = access.gpuWarmupCanvas!;
 
-        // Idle ticks 5..25 -> Stages 5..25 reuse the exact same 640x360 canvas with saveDepth === 0
-        for (let stage = 5; stage <= 25; stage += 1) {
+        // Idle ticks 5..26 -> Stages 5..26 reuse the exact same 640x360 canvas with saveDepth === 0
+        for (let stage = 5; stage <= 26; stage += 1) {
           access.update(260 + (stage - 4) * 20, 16.67);
           expect(access.pendingGpuWarmupStage).toBe(stage + 1);
           expect(access.gpuWarmupCanvas).toBe(warmCanvasRef);
@@ -819,15 +819,15 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
           expect(access.fontAtlasPrewarmed).toBe(false);
         }
 
-        // Idle tick 26 -> Stage 26 completes GPU warmup, arms 2-frame release & marks stageDirty for 1x1 upload blit
-        access.update(700, 16.67);
+        // Idle tick 27 -> Stage 27 completes GPU warmup, arms 2-frame release & marks stageDirty for 1x1 upload blit
+        access.update(720, 16.67);
         expect(access.pendingGpuWarmupStage).toBe(0);
         expect(access.fontAtlasPrewarmed).toBe(true);
         expect(access.gpuWarmupReleaseFrames).toBe(2);
         expect(access.stageDirty).toBe(true);
         expect(warmCanvasRef.canvasSpy!.saveDepth).toBe(0);
 
-        // Total 640x360 canvases created across ALL 26 micro-stages is strictly 1!
+        // Total 640x360 canvases created across ALL 27 micro-stages is strictly 1!
         const allGpu640 = activeDom.createdCanvases.filter(
           (c) => c.maxWidth === 640 && c.maxHeight === 360,
         );
@@ -982,13 +982,15 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
       }
       expect(stageSpy.gradCalls).toBe(0);
 
-      // Subsequent idle ticks cleanly finish deferred Stages 1..26 (without duplicating vfx.prewarm!),
-      // execute 1x1 GPU upload blit, and release gpuWarmupCanvas.
+      // Subsequent idle ticks cleanly finish deferred Stages 1..27 (without duplicating vfx.prewarm
+      // beyond the single post-context-restore re-warm!), execute 1x1 GPU upload blit, and release gpuWarmupCanvas.
+      const vfxPrewarmsAfterContextRestoreFlush = vfxPrewarmSpy.mock.calls.length;
+      expect(vfxPrewarmsAfterContextRestoreFlush).toBe(2);
       access.stageDirty = false;
-      for (let i = 0; i < 32; i += 1) {
+      for (let i = 0; i < 34; i += 1) {
         access.update(200 + i * 20, 16.67);
       }
-      expect(vfxPrewarmSpy).toHaveBeenCalledTimes(1);
+      expect(vfxPrewarmSpy).toHaveBeenCalledTimes(vfxPrewarmsAfterContextRestoreFlush);
       expect(access.fontAtlasPrewarmed).toBe(true);
       expect(access.pendingGpuWarmupStage).toBe(0);
       expect(access.gpuWarmupCanvas).toBeNull();
@@ -1721,8 +1723,8 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
 
     try {
       access.reducedMotion = true;
-      // Advance through Stages 1..26 to arm the 1x1 GPU upload blit with 640x360 gpuWarmupCanvas
-      for (let i = 0; i < 26; i += 1) {
+      // Advance through Stages 1..27 to arm the 1x1 GPU upload blit with 640x360 gpuWarmupCanvas
+      for (let i = 0; i < 27; i += 1) {
         access.update(100 + i * 20, 16.67);
       }
       expect(access.pendingGpuWarmupStage).toBe(0);

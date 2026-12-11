@@ -572,6 +572,12 @@ const VALID_BOSS_DEFEATED_EVENT_KEYS: ReadonlySet<string> = new Set([
   'relicRewardGranted',
   'relicId',
 ]);
+const VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'floor',
+  'count',
+  'encounterIds',
+]);
 const BOSS_COMPACT_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_BOSS_CHARGE_TURNS_SAVE = 20;
 const MAX_BOSS_BASE_POWER_SAVE = 10_000;
@@ -1178,6 +1184,7 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   move_blocked: new Set(['type', 'dir', 'pos']),
   encounter_moved: new Set(['type', 'encounterId', 'from', 'to', 'aiState']),
   encounter_triggered: new Set(['type', 'encounterId', 'speciesId', 'tier', 'initiatedBy']),
+  encounters_dispersed: VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS,
   shrine_claimed: new Set(['type', 'shrineId', 'pos']),
   sanctuary_entered: new Set(['type', 'sanctuaryId', 'pos']),
   sanctuary_resolved: new Set(['type', 'sanctuaryId', 'choice', 'hostilityDelta']),
@@ -8731,6 +8738,7 @@ function isValidRunStateShape(
   let steleBrazierIgnitedCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
+  let encountersDispersedCount = 0;
   let pactAttemptedCount = 0;
   let pactResolvedCount = 0;
   let lastPactAttemptedEv: Record<string, unknown> | undefined;
@@ -11918,6 +11926,63 @@ function isValidRunStateShape(
         return false;
       }
     }
+    if (evType === 'encounters_dispersed') {
+      encountersDispersedCount += 1;
+      const evEncounterIds = ev['encounterIds'];
+      const battleExitIdx = rawLastEvents.findIndex(
+        (other, idx) =>
+          idx < evIdx &&
+          other['type'] === 'phase_changed' &&
+          other['from'] === 'battle' &&
+          other['to'] === 'explore',
+      );
+      const hasFledEvent = rawLastEvents.some((other) => other['type'] === 'fled');
+      const hasResolvedBoss = encounters.some(
+        (enc) => enc.tier === 'boss' && enc.resolved === true,
+      );
+      const hasRegisteredResolvedBoss = encounters.some(
+        (enc) =>
+          enc.tier === 'boss' &&
+          enc.resolved === true &&
+          floorBossSpecs.some((spec) => spec.leadSpeciesIds.includes(enc.speciesId)),
+      );
+      const hasPriorBossDefeated =
+        battleExitIdx >= 0 &&
+        rawLastEvents.some(
+          (other, idx) => idx < battleExitIdx && other['type'] === 'boss_defeated',
+        );
+      const hasUnresolvedAny = encounters.some((enc) => !enc.resolved);
+      if (
+        encountersDispersedCount > 1 ||
+        phase !== 'explore' ||
+        (stats['battlesWon'] as number) < 1 ||
+        runFloor < (value['maxFloors'] as number) ||
+        ev['floor'] !== runFloor ||
+        dungeon['isBossFloor'] !== true ||
+        dungeon['stairsUnlocked'] !== true ||
+        battleExitIdx < 0 ||
+        hasFledEvent ||
+        !hasResolvedBoss ||
+        (hasRegisteredResolvedBoss && !hasPriorBossDefeated) ||
+        hasUnresolvedAny ||
+        !Array.isArray(evEncounterIds) ||
+        evEncounterIds.length !== ev['count'] ||
+        !evEncounterIds.every((id) => {
+          if (typeof id !== 'string') {
+            return false;
+          }
+          const matched = encounters.find((enc) => enc.id === id);
+          return (
+            matched !== undefined &&
+            matched.tier !== 'boss' &&
+            matched.resolved === true &&
+            matched.aiState === 'idle'
+          );
+        })
+      ) {
+        return false;
+      }
+    }
     if (
       evType === 'boss_phase_changed' ||
       evType === 'boss_charge_started' ||
@@ -13843,6 +13908,17 @@ function isValidSimEvent(
         );
       }
       return relicId === undefined;
+    }
+    case 'encounters_dispersed': {
+      const ids = value['encounterIds'];
+      return (
+        hasExactRecordKeys(value, VALID_ENCOUNTERS_DISPERSED_EVENT_KEYS) &&
+        isBoundedPositiveInt(value['floor'], 1000) &&
+        isBoundedPositiveInt(value['count'], MAX_ENCOUNTERS) &&
+        isValidSafeIdArray(ids, true) &&
+        ids.length === value['count'] &&
+        ids.length <= MAX_ENCOUNTERS
+      );
     }
     default:
       return false;

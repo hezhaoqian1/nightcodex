@@ -6687,7 +6687,6 @@ function drawCourtyardWallCapNicheRelief(
   const prevLineWidth = ctx.lineWidth;
   const prevStrokeStyle = ctx.strokeStyle;
   const prevFillStyle = ctx.fillStyle;
-  const prevGlobalAlpha = ctx.globalAlpha;
 
   try {
     const strokeW = Math.min(grooveW, rw * 0.11, rh * 0.16);
@@ -6826,7 +6825,6 @@ function drawCourtyardWallCapNicheRelief(
     ctx.lineWidth = prevLineWidth;
     ctx.strokeStyle = prevStrokeStyle;
     ctx.fillStyle = prevFillStyle;
-    ctx.globalAlpha = prevGlobalAlpha;
   }
 }
 
@@ -6854,7 +6852,6 @@ function drawSteleCloisterWallCapPedimentRelief(
   const prevLineWidth = ctx.lineWidth;
   const prevStrokeStyle = ctx.strokeStyle;
   const prevFillStyle = ctx.fillStyle;
-  const prevGlobalAlpha = ctx.globalAlpha;
 
   try {
     const grooveW = Math.max(0.9, 1.06 * scale);
@@ -7023,7 +7020,6 @@ function drawSteleCloisterWallCapPedimentRelief(
     ctx.lineWidth = prevLineWidth;
     ctx.strokeStyle = prevStrokeStyle;
     ctx.fillStyle = prevFillStyle;
-    ctx.globalAlpha = prevGlobalAlpha;
   }
 }
 

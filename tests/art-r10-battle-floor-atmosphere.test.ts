@@ -3639,6 +3639,92 @@ describe('Art R10 #11: [R102-3][P2] Per-context & global ambient dais wash cache
     );
     expect(failRec.getSaveDepth()).toBe(0);
   });
+
+  it('[Audit-c721e482][P1-5] preserves inner cross-floor cached gradient slot on same-ctx re-entrant draw inside createRadialGradient without dispose', () => {
+    const rec = createRecordingCtx();
+    const pal1 = getFloorBattleAtmospherePalette(1);
+    const pal2 = getFloorBattleAtmospherePalette(2);
+    const origCreate = rec.ctx.createRadialGradient.bind(rec.ctx);
+    let triggeredReentrant = false;
+
+    rec.ctx.createRadialGradient = (...args) => {
+      if (!triggeredReentrant) {
+        triggeredReentrant = true;
+        // Re-entrantly draw Floor 2 on the same cold ctx without disposing caches
+        expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 2 }))).toBe(true);
+      }
+      return origCreate(...args);
+    };
+
+    expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 1 }))).toBe(true);
+    expect(triggeredReentrant).toBe(true);
+    expect(rec.opCounts.createRadialGradient).toBe(2);
+    expect(rec.gradients).toHaveLength(2);
+    expect(rec.getSaveDepth()).toBe(0);
+
+    const innerFloor2Grad = rec.gradients[0]!;
+    const outerFloor1Grad = rec.gradients[1]!;
+    expect(innerFloor2Grad.stops[0]?.color).toBe(pal2.ambientInnerFill);
+    expect(outerFloor1Grad.stops[0]?.color).toBe(pal1.ambientInnerFill);
+
+    // Re-drawing BOTH Floor 1 and Floor 2 must hit cache with 0 additional createRadialGradient calls
+    const paintStart1 = rec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 1 }))).toBe(true);
+    const cachedWash1 = rec.paints.slice(paintStart1).find((p) => p.kind === 'fill')?.style;
+    expect(cachedWash1).toBe(outerFloor1Grad);
+
+    const paintStart2 = rec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(rec.ctx, makeParams({ floor: 2 }))).toBe(true);
+    const cachedWash2 = rec.paints.slice(paintStart2).find((p) => p.kind === 'fill')?.style;
+    expect(rec.opCounts.createRadialGradient).toBe(2);
+    expect(cachedWash2).toBe(innerFloor2Grad);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    // Same guarantee when re-entrancy occurs inside addColorStop on a cold ctx
+    const stopRec = createRecordingCtx();
+    const pal3 = getFloorBattleAtmospherePalette(3);
+    const pal4 = getFloorBattleAtmospherePalette(4);
+    const origStopCreate = stopRec.ctx.createRadialGradient.bind(stopRec.ctx);
+    let triggeredStopReentrant = false;
+
+    stopRec.ctx.createRadialGradient = (...args) => {
+      const grad = origStopCreate(...args);
+      if (!triggeredStopReentrant) {
+        const origAddStop = grad.addColorStop.bind(grad);
+        grad.addColorStop = (offset, color) => {
+          if (!triggeredStopReentrant) {
+            triggeredStopReentrant = true;
+            expect(drawFloorBattleDaisAtmosphere(stopRec.ctx, makeParams({ floor: 4 }))).toBe(true);
+          }
+          origAddStop(offset, color);
+        };
+      }
+      return grad;
+    };
+
+    expect(drawFloorBattleDaisAtmosphere(stopRec.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(triggeredStopReentrant).toBe(true);
+    expect(stopRec.opCounts.createRadialGradient).toBe(2);
+    const outerFloor3Grad = stopRec.gradients[0]!;
+    const innerFloor4Grad = stopRec.gradients[1]!;
+    expect(outerFloor3Grad.stops[0]?.color).toBe(pal3.ambientInnerFill);
+    expect(innerFloor4Grad.stops[0]?.color).toBe(pal4.ambientInnerFill);
+
+    const stopPaintStart3 = stopRec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(stopRec.ctx, makeParams({ floor: 3 }))).toBe(true);
+    expect(stopRec.paints.slice(stopPaintStart3).find((p) => p.kind === 'fill')?.style).toBe(
+      outerFloor3Grad,
+    );
+    const stopPaintStart4 = stopRec.paints.length;
+    expect(drawFloorBattleDaisAtmosphere(stopRec.ctx, makeParams({ floor: 4 }))).toBe(true);
+    expect(stopRec.paints.slice(stopPaintStart4).find((p) => p.kind === 'fill')?.style).toBe(
+      innerFloor4Grad,
+    );
+    expect(stopRec.opCounts.createRadialGradient).toBe(2);
+    expect(stopRec.getSaveDepth()).toBe(0);
+    expect(stopRec.getNonFiniteArgs()).toEqual([]);
+  });
 });
 
 // =============================================================================
@@ -4070,6 +4156,314 @@ describe('Art R10 #12: Stage 7 R16C live-16801 Boss finial AA & Phase I E/W tick
         m.centerDy,
         `${tc.label}: finOffsetY (${m.centerDy.toFixed(3)}) must clamp to minFinOffsetY (${m.minFinOffsetY.toFixed(3)}), never jump outward`,
       ).toBeCloseTo(m.minFinOffsetY, 5);
+    }
+  });
+
+  it('[Audit-c721e482][P1-2] keeps compact viewport (360x640, 800x600, 100x100, outerRx=227) 5F Boss E/W finials clear of auraRx, 5F tier3Rx inner raster edge, and canvas bounds [0, width] while keeping desktop 1280x720 & 1024x640 bit-identical', () => {
+    const pal5 = getFloorBattleAtmospherePalette(5);
+
+    // 1. Desktop 1280x720 & 1024x640 E/W finials must remain 100% bit-identical
+    const desktopSpecs = [
+      {
+        label: '1280x720',
+        overrides: {
+          width: 1280,
+          height: 720,
+          daisCx: 605,
+          daisCy: 356,
+          outerRx: 330,
+          outerRy: 62,
+          innerRx: 278,
+          innerRy: 49,
+        },
+        expectedOffsetX: 330 * 1.155,
+        expectedRx: 330 * 0.0155,
+      },
+      {
+        label: '1024x640',
+        overrides: {
+          width: 1024,
+          height: 640,
+          daisCx: 492,
+          daisCy: 318,
+          outerRx: 264,
+          outerRy: 54,
+          innerRx: 222,
+          innerRy: 42,
+        },
+        expectedOffsetX: 264 * 1.155,
+        expectedRx: 264 * 0.0155,
+      },
+    ] as const;
+
+    for (const ds of desktopSpecs) {
+      const params = makeParams({ ...ds.overrides, floor: 5, isBoss: true, reducedMotion: true });
+      const rec = createRecordingCtx();
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, params), ds.label).toBe(true);
+      const ewFinials = rec.paints.filter(
+        (p) =>
+          p.kind === 'fill' &&
+          p.style === pal5.bossFinialFill &&
+          p.pathClosed &&
+          p.pathPoints.length === 4 &&
+          Math.abs(polygonCentroid(p.pathPoints).y - params.daisCy) < 1e-6,
+      );
+      expect(ewFinials.length, `${ds.label} desktop must draw 2 E/W finials`).toBe(2);
+      for (const finial of ewFinials) {
+        const center = polygonCentroid(finial.pathPoints);
+        const dxs = finial.pathPoints.map((pt) => Math.abs(pt.x - params.daisCx));
+        const halfW = (Math.max(...dxs) - Math.min(...dxs)) * 0.5;
+        expect(Math.abs(center.x - params.daisCx)).toBeCloseTo(ds.expectedOffsetX, 9);
+        expect(halfW).toBeCloseTo(ds.expectedRx, 9);
+      }
+    }
+
+    // 2. Compact viewports: 360x640, 800x600, outerRx=227 boundary, and 100x100
+    const compactCases: ReadonlyArray<{
+      readonly label: string;
+      readonly overrides: Partial<BattleStageAtmosphereParams>;
+      readonly expectEwFinials: boolean;
+    }> = [
+      {
+        label: '360x640',
+        overrides: {
+          width: 360,
+          height: 640,
+          daisCx: 180,
+          daisCy: 335,
+          outerRx: 140,
+          outerRy: 50,
+          innerRx: 110,
+          innerRy: 38,
+        },
+        expectEwFinials: true,
+      },
+      {
+        label: '800x600',
+        overrides: {
+          width: 800,
+          height: 600,
+          daisCx: 400,
+          daisCy: 300,
+          outerRx: 220,
+          outerRy: 50,
+          innerRx: 180,
+          innerRy: 38,
+        },
+        expectEwFinials: true,
+      },
+      {
+        label: '800x600-outerRx227',
+        overrides: {
+          width: 800,
+          height: 600,
+          daisCx: 400,
+          daisCy: 300,
+          outerRx: 227,
+          outerRy: 50,
+          innerRx: 185,
+          innerRy: 38,
+        },
+        expectEwFinials: true,
+      },
+      {
+        label: '326x640-canvas-bound-shrink',
+        overrides: {
+          width: 326,
+          height: 640,
+          daisCx: 163,
+          daisCy: 335,
+          outerRx: 140,
+          outerRy: 50,
+          innerRx: 110,
+          innerRy: 38,
+        },
+        expectEwFinials: true,
+      },
+      {
+        label: '322x640-canvas-bound-skip',
+        overrides: {
+          width: 322,
+          height: 640,
+          daisCx: 161,
+          daisCy: 335,
+          outerRx: 140,
+          outerRy: 50,
+          innerRx: 110,
+          innerRy: 38,
+        },
+        expectEwFinials: false,
+      },
+      {
+        label: '100x100',
+        overrides: {
+          width: 100,
+          height: 100,
+          daisCx: 50,
+          daisCy: 50,
+          outerRx: 40,
+          outerRy: 30,
+          innerRx: 30,
+          innerRy: 22,
+        },
+        expectEwFinials: false,
+      },
+    ];
+
+    for (const cc of compactCases) {
+      const params = makeParams({ ...cc.overrides, floor: 5, isBoss: true, reducedMotion: true });
+      const rec = createRecordingCtx();
+      expect(drawFloorBattleDaisAtmosphere(rec.ctx, params), cc.label).toBe(true);
+      expect(rec.getSaveDepth(), cc.label).toBe(0);
+      expect(rec.getNonFiniteArgs(), cc.label).toEqual([]);
+
+      const bossAura = rec.paints.find(
+        (p) => p.kind === 'stroke' && p.style === pal5.bossOuterRim && p.ellipses.length === 1,
+      );
+      expect(bossAura, `${cc.label} boss aura ring`).toBeDefined();
+      const auraOuterRasterX = bossAura!.ellipses[0]!.rx + bossAura!.lineWidth * 0.5 + 0.35;
+
+      const expectedTier3Rx = params.outerRx * 1.18;
+      const tier3Stroke = rec.paints.find(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.ellipses.length === 1 &&
+          Math.abs(p.ellipses[0]!.rx - expectedTier3Rx) < 1e-3,
+      );
+      expect(tier3Stroke, `${cc.label} 5F tier3Rx stroke`).toBeDefined();
+      const tier3RasterInnerX =
+        tier3Stroke!.ellipses[0]!.rx - (tier3Stroke!.lineWidth * 0.5 + 0.35);
+
+      const allFinials = rec.paints.filter(
+        (p) =>
+          p.kind === 'fill' &&
+          p.style === pal5.bossFinialFill &&
+          p.pathClosed &&
+          p.pathPoints.length === 4,
+      );
+      const nsFinials = allFinials.filter(
+        (f) => Math.abs(polygonCentroid(f.pathPoints).x - params.daisCx) < 1e-6,
+      );
+      const ewFinials = allFinials.filter(
+        (f) => Math.abs(polygonCentroid(f.pathPoints).y - params.daisCy) < 1e-6,
+      );
+      expect(nsFinials.length, `${cc.label} must preserve 2 N/S finials`).toBe(2);
+
+      // Every emitted finial vertex must remain strictly inside canvas [0, width]
+      for (const finial of allFinials) {
+        for (const pt of finial.pathPoints) {
+          expect(
+            pt.x,
+            `${cc.label} finial vertex x=${pt.x.toFixed(3)} must stay >= 0`,
+          ).toBeGreaterThanOrEqual(0);
+          expect(
+            pt.x,
+            `${cc.label} finial vertex x=${pt.x.toFixed(3)} must stay <= width(${params.width})`,
+          ).toBeLessThanOrEqual(params.width);
+        }
+      }
+
+      if (cc.expectEwFinials) {
+        expect(ewFinials.length, `${cc.label} must draw 2 compact E/W finials`).toBe(2);
+        expect(ewFinials.some((f) => polygonCentroid(f.pathPoints).x < params.daisCx)).toBe(true);
+        expect(ewFinials.some((f) => polygonCentroid(f.pathPoints).x > params.daisCx)).toBe(true);
+
+        for (const finial of ewFinials) {
+          const dxs = finial.pathPoints.map((pt) => Math.abs(pt.x - params.daisCx));
+          const innerDx = Math.min(...dxs);
+          const outerDx = Math.max(...dxs);
+          const halfW = (outerDx - innerDx) * 0.5;
+
+          expect(
+            halfW,
+            `${cc.label} compact E/W finial half-width (${halfW.toFixed(3)}) must be >= 1.2px`,
+          ).toBeGreaterThanOrEqual(1.2 - 1e-6);
+          expect(
+            innerDx - auraOuterRasterX,
+            `${cc.label} E/W finial inner tip (${innerDx.toFixed(3)}) must clear Boss aura outer raster edge (${auraOuterRasterX.toFixed(3)}) by >= 1.0px`,
+          ).toBeGreaterThanOrEqual(1.0 - 1e-6);
+          expect(
+            tier3RasterInnerX - outerDx,
+            `${cc.label} E/W finial outer tip (${outerDx.toFixed(3)}) must clear 5F tier3Rx inner raster edge (${tier3RasterInnerX.toFixed(3)}) by >= 1.0px`,
+          ).toBeGreaterThanOrEqual(1.0 - 1e-6);
+          for (const pt of finial.pathPoints) {
+            expect(pt.x).toBeGreaterThanOrEqual(1 - 1e-6);
+            expect(pt.x).toBeLessThanOrEqual(params.width - 1 + 1e-6);
+          }
+        }
+      } else {
+        expect(ewFinials.length, `${cc.label} must skip E/W finials when channel < 2.4px`).toBe(0);
+      }
+    }
+  });
+
+  it('[Audit-c721e482][P1-2] keeps 360x640 and 800x600 Floor 5 Boss 1px multi-layer rasterized pixel composite strictly <= 0.045 (radial + omitRadialGradient fallback)', () => {
+    const substrates5 = [
+      { name: 'PALETTE.bgAbyss', rgb: rgbFromHex(PALETTE.bgAbyss) },
+      { name: 'PALETTE.inkDeep', rgb: rgbFromHex(PALETTE.inkDeep) },
+      { name: 'PALETTE.bgIndigo', rgb: rgbFromHex(PALETTE.bgIndigo) },
+      { name: 'floor5.floorBase', rgb: rgbFromHex(FLOOR_THEMES[5].palette.floorBase) },
+    ];
+    const compactRasterLayouts: ReadonlyArray<{
+      readonly label: string;
+      readonly overrides: Partial<BattleStageAtmosphereParams>;
+    }> = [
+      {
+        label: '360x640',
+        overrides: {
+          width: 360,
+          height: 640,
+          daisCx: 180,
+          daisCy: 335,
+          outerRx: 140,
+          outerRy: 50,
+          innerRx: 110,
+          innerRy: 38,
+        },
+      },
+      {
+        label: '800x600',
+        overrides: {
+          width: 800,
+          height: 600,
+          daisCx: 400,
+          daisCy: 300,
+          outerRx: 220,
+          outerRy: 50,
+          innerRx: 180,
+          innerRy: 38,
+        },
+      },
+    ];
+    const animStates = [
+      { label: 'calm', reducedMotion: true, elapsedSec: 0 },
+      { label: 'peak', reducedMotion: false, elapsedSec: 1.366 },
+    ] as const;
+
+    for (const layout of compactRasterLayouts) {
+      for (const anim of animStates) {
+        for (const omitRadialGradient of [false, true]) {
+          const lumRec = createRecordingCtx({ omitRadialGradient });
+          expect(
+            drawFloorBattleDaisAtmosphere(
+              lumRec.ctx,
+              makeParams({
+                ...layout.overrides,
+                floor: 5,
+                isBoss: true,
+                reducedMotion: anim.reducedMotion,
+                elapsedSec: anim.elapsedSec,
+              }),
+            ),
+            `${layout.label} ${anim.label} fallback=${omitRadialGradient}`,
+          ).toBe(true);
+          const violations = findMultiLayerLuminanceViolations(lumRec.paints, substrates5, 0.045);
+          expect(
+            violations,
+            `${layout.label} F5 Boss ${anim.label} fallback=${omitRadialGradient} multi-layer luminance > 0.045`,
+          ).toEqual([]);
+        }
+      }
     }
   });
 });
