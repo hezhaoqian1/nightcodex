@@ -6388,7 +6388,12 @@ export function mountHud(
       }
       return cachedOtherDialogOpen;
     };
-    if (mixerOpen && event.key === 'Tab' && !isOtherDialogOpen()) {
+    if (
+      mixerOpen &&
+      (event.key === 'Tab' || event.code === 'Tab') &&
+      !isOtherDialogOpen() &&
+      handlers?.isGlobalHotkeyBlocked?.('m') !== true
+    ) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -6419,6 +6424,9 @@ export function mountHud(
       const nextTarget = mixerFocusables[nextIdx];
       if (nextTarget !== undefined && typeof nextTarget.focus === 'function') {
         nextTarget.focus();
+        if (count > 1 || nextTarget !== activeEl) {
+          handlers?.onUiSound?.('focus');
+        }
       }
       return;
     }

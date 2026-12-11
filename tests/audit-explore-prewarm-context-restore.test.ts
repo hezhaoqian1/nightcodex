@@ -832,6 +832,16 @@ describe('A1 [P1]: safeZeroCanvas guards throwing canvas cleanup & ensureBattleS
       access.update(200, 16.67);
       expect(access.pendingGpuWarmupStage).toBe(0);
       expect(access.fontAtlasPrewarmed).toBe(true);
+
+      // Stage 2 idle tick with getContext('2d') === null must STILL run vfx.prewarm() and abort cleanly
+      access.battleBackdropCanvas = null;
+      access.battleVfxPrewarmed = false;
+      access.pendingGpuWarmupStage = 2;
+      access.fontAtlasPrewarmed = false;
+      access.stageDirty = false;
+      access.update(220, 16.67);
+      expect(access.pendingGpuWarmupStage).toBe(0);
+      expect(access.fontAtlasPrewarmed).toBe(true);
       expect(access.battleVfxPrewarmed).toBe(true);
 
       doc.createElement = origCreateElement;
@@ -1078,14 +1088,18 @@ describe('A6 [P2]: sliced boot Explore relic-panel bounds still measure after St
           access.update(100, 16.67);
           doc.createElement = origCreateElement;
         } else {
-          // Stage 1 and Stage 2 succeed, then Stage 3 aborts on null warmup context
+          // Stages 1..4 succeed (Stage 4 allocates gpuWarmupCanvas), then Stage 5 aborts on null warmup context
           access.update(100, 16.67);
           expect(access.pendingGpuWarmupStage).toBe(2);
           access.update(120, 16.67);
           expect(access.pendingGpuWarmupStage).toBe(3);
+          access.update(140, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(4);
+          access.update(160, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(5);
           expect(access.gpuWarmupCanvas).not.toBeNull();
           access.gpuWarmupCanvas!.forceNullContext = true;
-          access.update(140, 16.67);
+          access.update(180, 16.67);
         }
 
         expect(access.pendingGpuWarmupStage).toBe(0);

@@ -399,7 +399,17 @@ interface InstalledDom {
   readonly documentListeners: ListenerEntry[];
   readonly dispatchWindowKey: (
     key: string,
-    opts?: { defaultPrevented?: boolean; repeat?: boolean; shiftKey?: boolean; target?: unknown },
+    opts?: {
+      code?: string;
+      defaultPrevented?: boolean;
+      repeat?: boolean;
+      shiftKey?: boolean;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      altKey?: boolean;
+      isComposing?: boolean;
+      target?: unknown;
+    },
   ) => { prevented: boolean; stopped: boolean; immediateStopped: boolean };
   readonly dispatchDocumentPointerDown: (target: unknown) => void;
   readonly restore: () => void;
@@ -482,12 +492,14 @@ function installFakeDom(): InstalledDom {
       let immediateStopped = false;
       const evt = {
         key,
+        code: opts?.code,
         defaultPrevented: opts?.defaultPrevented ?? false,
         repeat: opts?.repeat ?? false,
         shiftKey: opts?.shiftKey ?? false,
-        ctrlKey: false,
-        metaKey: false,
-        altKey: false,
+        ctrlKey: opts?.ctrlKey ?? false,
+        metaKey: opts?.metaKey ?? false,
+        altKey: opts?.altKey ?? false,
+        isComposing: opts?.isComposing ?? false,
         target: opts?.target ?? docState.activeElement,
         preventDefault: () => {
           evt.defaultPrevented = true;
@@ -3184,6 +3196,122 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(cAllowed.prevented).toBe(true);
       expect(bPopover.hidden).toBe(true);
       expect(onBlockedCodex).toHaveBeenCalledTimes(1);
+    } finally {
+      blockedHud.destroy();
+    }
+  });
+
+  it('fires onUiSound("focus") once per real Tab/Shift+Tab focus step inside the open audio mixer popover while staying silent when closed, IME-composing, modified, or behind another dialog', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound,
+    });
+    try {
+      hud.update(createPreviewViewModelSource('dungeon').getSnapshot(), { isPreview: false });
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const sliders = popover.findAll((el) => el.tagName === 'INPUT');
+      const closeBtn = popover.findByClass('nc-audio-mixer-close')!;
+      expect(sliders.length).toBe(3);
+
+      // Closed mixer stays completely silent on Tab
+      const closedTab = activeDom.dispatchWindowKey('Tab', { code: 'Tab' });
+      expect(closedTab.prevented).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Open mixer (focus lands on Master slider, 1 opening focus sound)
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(sliders[0]);
+      onUiSound.mockClear();
+
+      // Forward Tab across sliders & buttons (and wrap) fires 'focus' exactly once per step
+      const t1 = activeDom.dispatchWindowKey('Tab', { code: 'Tab' });
+      expect(t1.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sliders[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      const t2 = activeDom.dispatchWindowKey('Tab', { code: 'Tab' });
+      expect(t2.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sliders[2]);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Shift+Tab reverses cleanly with 1 focus chirp
+      const st1 = activeDom.dispatchWindowKey('Tab', { code: 'Tab', shiftKey: true });
+      expect(st1.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sliders[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Shift+Tab from first item wraps to last focusable (close button) with 1 focus chirp
+      activeDom.docState.activeElement = sliders[0]!;
+      const stWrap = activeDom.dispatchWindowKey('Tab', { code: 'Tab', shiftKey: true });
+      expect(stWrap.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(closeBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+
+      // Modifiers, IME composing, defaultPrevented, and higher visible dialog MUST stay silent
+      onUiSound.mockClear();
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab', ctrlKey: true }).prevented).toBe(false);
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab', metaKey: true }).prevented).toBe(false);
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab', altKey: true }).prevented).toBe(false);
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab', isComposing: true }).prevented).toBe(false);
+      expect(activeDom.dispatchWindowKey('Process', { code: 'Tab' }).prevented).toBe(false);
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab', defaultPrevented: true }).prevented).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Higher visible dialog blocks mixer Tab trap & stays silent
+      const higherDialog = new FakeElement('div');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const blockedTab = activeDom.dispatchWindowKey('Tab', { code: 'Tab' });
+      expect(blockedTab.prevented).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Remove higher dialog -> code:'Tab' with empty key still traps & fires focus sound (R15 #2)
+      higherDialog.hidden = true;
+      activeDom.docState.activeElement = sliders[0]!;
+      const codeOnlyTab = activeDom.dispatchWindowKey('', { code: 'Tab' });
+      expect(codeOnlyTab.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sliders[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+    } finally {
+      hud.destroy();
+    }
+
+    // isGlobalHotkeyBlocked('m') === true yields Tab while mixer is open (pre-DOM pending offer / battleEntrance lock, R15 #2)
+    let blockMixerHotkeys = false;
+    const onBlockedTabSound = vi.fn();
+    const blockedHud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: onBlockedTabSound,
+      isGlobalHotkeyBlocked: () => blockMixerHotkeys,
+    });
+    try {
+      blockedHud.update(createPreviewViewModelSource('dungeon').getSnapshot(), { isPreview: false });
+      const bToggle = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const bPopover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const bSliders = bPopover.findAll((el) => el.tagName === 'INPUT');
+      bToggle.dispatch('click');
+      expect(bPopover.hidden).toBe(false);
+      onBlockedTabSound.mockClear();
+
+      blockMixerHotkeys = true;
+      activeDom.docState.activeElement = bSliders[0]!;
+      const yieldedTab = activeDom.dispatchWindowKey('Tab', { code: 'Tab' });
+      expect(yieldedTab.prevented).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(bSliders[0]);
+      expect(onBlockedTabSound).not.toHaveBeenCalled();
+
+      blockMixerHotkeys = false;
+      const resumedTab = activeDom.dispatchWindowKey('Tab', { code: 'Tab' });
+      expect(resumedTab.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(bSliders[1]);
+      expect(onBlockedTabSound).toHaveBeenCalledTimes(1);
+      expect(onBlockedTabSound).toHaveBeenLastCalledWith('focus');
     } finally {
       blockedHud.destroy();
     }

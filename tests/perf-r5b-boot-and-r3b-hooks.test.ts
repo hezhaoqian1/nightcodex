@@ -773,21 +773,36 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
         access.playerWallBump = null;
         access.frameAccumSec = 0;
 
-        // (4) Idle frames advance GPU warmup 1 stage per idle tick: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> done
+        // (4) Idle frames advance GPU warmup 1 micro-stage per idle tick: 1 -> 2 -> 3 -> 4 -> ... -> 26 -> done
         access.reducedMotion = true;
 
-        // Idle tick 1 -> Stage 1 (battle surfaces + deferred codex rect, still 0 640x360 warmup canvas!)
+        // Idle tick 1 -> Stage 1 (battle spotlight 1280x720 ONLY; backdrop, codex rect & 640x360 still deferred!)
         access.update(200, 16.67);
         expect(access.pendingGpuWarmupStage).toBe(2);
         expect(access.battleSpotlightCanvas).not.toBeNull();
+        expect(access.battleBackdropCanvas).toBeNull();
+        expect(access.pendingCodexButtonPosResolve).toBe(true);
+        expect(access.gpuWarmupCanvas).toBeNull();
+        expect(access.fontAtlasPrewarmed).toBe(false);
+
+        // Idle tick 2 -> Stage 2 (battle backdrop 1280x720 + vfx.prewarm ONLY; codex rect & 640x360 still deferred!)
+        access.update(220, 16.67);
+        expect(access.pendingGpuWarmupStage).toBe(3);
         expect(access.battleBackdropCanvas).not.toBeNull();
+        expect(access.pendingCodexButtonPosResolve).toBe(true);
+        expect(access.gpuWarmupCanvas).toBeNull();
+        expect(access.fontAtlasPrewarmed).toBe(false);
+
+        // Idle tick 3 -> Stage 3 (deferred codex rect probe ONLY; still 0 640x360 warmup canvas!)
+        access.update(240, 16.67);
+        expect(access.pendingGpuWarmupStage).toBe(4);
         expect(access.pendingCodexButtonPosResolve).toBe(false);
         expect(access.gpuWarmupCanvas).toBeNull();
         expect(access.fontAtlasPrewarmed).toBe(false);
 
-        // Idle tick 2 -> Stage 2 (allocates single 640x360 gpuWarmupCanvas + 4a renderBattleStage)
-        access.update(220, 16.67);
-        expect(access.pendingGpuWarmupStage).toBe(3);
+        // Idle tick 4 -> Stage 4 (allocates single 640x360 gpuWarmupCanvas + 4a renderBattleStage)
+        access.update(260, 16.67);
+        expect(access.pendingGpuWarmupStage).toBe(5);
         expect(access.gpuWarmupCanvas).not.toBeNull();
         expect(access.gpuWarmupCanvas!.width).toBe(640);
         expect(access.gpuWarmupCanvas!.height).toBe(360);
@@ -795,32 +810,24 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
         expect(access.gpuWarmupReleaseFrames).toBe(0);
         const warmCanvasRef = access.gpuWarmupCanvas!;
 
-        // Idle ticks 3, 4, 5 -> Stages 3, 4, 5 reuse the exact same 640x360 canvas with saveDepth === 0
-        access.update(240, 16.67);
-        expect(access.pendingGpuWarmupStage).toBe(4);
-        expect(access.gpuWarmupCanvas).toBe(warmCanvasRef);
-        expect(warmCanvasRef.canvasSpy!.saveDepth).toBe(0);
+        // Idle ticks 5..25 -> Stages 5..25 reuse the exact same 640x360 canvas with saveDepth === 0
+        for (let stage = 5; stage <= 25; stage += 1) {
+          access.update(260 + (stage - 4) * 20, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(stage + 1);
+          expect(access.gpuWarmupCanvas).toBe(warmCanvasRef);
+          expect(warmCanvasRef.canvasSpy!.saveDepth).toBe(0);
+          expect(access.fontAtlasPrewarmed).toBe(false);
+        }
 
-        access.update(260, 16.67);
-        expect(access.pendingGpuWarmupStage).toBe(5);
-        expect(access.gpuWarmupCanvas).toBe(warmCanvasRef);
-        expect(warmCanvasRef.canvasSpy!.saveDepth).toBe(0);
-
-        access.update(280, 16.67);
-        expect(access.pendingGpuWarmupStage).toBe(6);
-        expect(access.gpuWarmupCanvas).toBe(warmCanvasRef);
-        expect(warmCanvasRef.canvasSpy!.saveDepth).toBe(0);
-        expect(access.fontAtlasPrewarmed).toBe(false);
-
-        // Idle tick 6 -> Stage 6 completes GPU warmup, arms 2-frame release & marks stageDirty for 1x1 upload blit
-        access.update(300, 16.67);
+        // Idle tick 26 -> Stage 26 completes GPU warmup, arms 2-frame release & marks stageDirty for 1x1 upload blit
+        access.update(700, 16.67);
         expect(access.pendingGpuWarmupStage).toBe(0);
         expect(access.fontAtlasPrewarmed).toBe(true);
         expect(access.gpuWarmupReleaseFrames).toBe(2);
         expect(access.stageDirty).toBe(true);
         expect(warmCanvasRef.canvasSpy!.saveDepth).toBe(0);
 
-        // Total 640x360 canvases created across ALL 6 stages is strictly 1!
+        // Total 640x360 canvases created across ALL 26 micro-stages is strictly 1!
         const allGpu640 = activeDom.createdCanvases.filter(
           (c) => c.maxWidth === 640 && c.maxHeight === 360,
         );
@@ -828,7 +835,7 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
 
         // (5) Next tick executes the 1x1 GPU upload blit onto stageCtx (gpuWarmupReleaseFrames 2 -> 1)
         stageSpy.resetCounters();
-        access.update(320, 16.67);
+        access.update(720, 16.67);
         expect(access.gpuWarmupReleaseFrames).toBe(1);
         expect(access.stageDirty).toBe(false);
         expect(stageSpy.drawImageSources.includes(warmCanvasRef)).toBe(true);
@@ -839,7 +846,7 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
         //     AND starts draining pendingFloorPrewarmSpecs (<= 2 rail badges/frame, zero redundant stageCtx gradients!)
         stageSpy.resetCounters();
         r3Spies.releaseCreatureContextCache.mockClear();
-        access.update(340, 16.67);
+        access.update(740, 16.67);
         expect(access.gpuWarmupReleaseFrames).toBe(0);
         expect(access.gpuWarmupCanvas).toBeNull();
         expect(warmCanvasRef.width).toBe(0);
@@ -975,10 +982,10 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
       }
       expect(stageSpy.gradCalls).toBe(0);
 
-      // Subsequent idle ticks cleanly finish deferred Stages 1..6 (without duplicating vfx.prewarm!),
+      // Subsequent idle ticks cleanly finish deferred Stages 1..26 (without duplicating vfx.prewarm!),
       // execute 1x1 GPU upload blit, and release gpuWarmupCanvas.
       access.stageDirty = false;
-      for (let i = 0; i < 12; i += 1) {
+      for (let i = 0; i < 32; i += 1) {
         access.update(200 + i * 20, 16.67);
       }
       expect(vfxPrewarmSpy).toHaveBeenCalledTimes(1);
@@ -1114,18 +1121,20 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
 
     try {
       access.reducedMotion = true;
-      // Stage 1 + Stage 2 allocate the 640x360 gpuWarmupCanvas
+      // Stages 1..4 allocate the 640x360 gpuWarmupCanvas
       access.update(100, 16.67);
       access.update(120, 16.67);
-      expect(access.pendingGpuWarmupStage).toBe(3);
+      access.update(140, 16.67);
+      access.update(160, 16.67);
+      expect(access.pendingGpuWarmupStage).toBe(5);
       const leakedCandidate = access.gpuWarmupCanvas!;
       expect(leakedCandidate).not.toBeNull();
       expect(leakedCandidate.width).toBe(640);
       expect(leakedCandidate.height).toBe(360);
 
-      // Simulate context loss on gpuWarmupCanvas right before Stage 3
+      // Simulate context loss on gpuWarmupCanvas right before Stage 5
       leakedCandidate.forceNullContext = true;
-      access.update(140, 16.67);
+      access.update(180, 16.67);
 
       expect(access.gpuWarmupCanvas).toBeNull();
       expect(leakedCandidate.width).toBe(0);
@@ -1175,10 +1184,12 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
           };
           expect(() => access.update(100, 16.67)).not.toThrow();
         } else if (failStage === 2) {
-          // Stage 1 completes normally
+          // Stages 1..3 complete normally (battle spotlight, backdrop+vfx, codex rect)
           access.update(100, 16.67);
-          expect(access.pendingGpuWarmupStage).toBe(2);
-          // Make the next 640x360 warmup canvas throw on createRadialGradient during Stage 2
+          access.update(120, 16.67);
+          access.update(140, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(4);
+          // Make the next 640x360 warmup canvas throw on createRadialGradient during Stage 4
           const origCreateEl = (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement;
           (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement = (tag: string) => {
             const el = origCreateEl(tag);
@@ -1197,14 +1208,16 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
             }
             return el;
           };
-          expect(() => access.update(120, 16.67)).not.toThrow();
+          expect(() => access.update(160, 16.67)).not.toThrow();
         } else {
-          // Stage 1 + Stage 2 complete normally to allocate 640x360 gpuWarmupCanvas,
-          // then break setLineDash + strokeText before Stage 3
+          // Stages 1..4 complete normally to allocate 640x360 gpuWarmupCanvas,
+          // then break setLineDash + strokeText before Stage 5
           access.update(100, 16.67);
-          expect(access.pendingGpuWarmupStage).toBe(2);
           access.update(120, 16.67);
-          expect(access.pendingGpuWarmupStage).toBe(3);
+          access.update(140, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(4);
+          access.update(160, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(5);
           warmCanvasRef = access.gpuWarmupCanvas!;
           expect(warmCanvasRef).not.toBeNull();
           expect(warmCanvasRef.width).toBe(640);
@@ -1212,6 +1225,7 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
           const warmCtx = warmCanvasRef.canvasSpy!.ctx as unknown as {
             setLineDash: () => never;
             strokeText: () => never;
+            stroke: () => never;
           };
           warmCtx.setLineDash = () => {
             throw new Error('simulated restricted setLineDash');
@@ -1219,7 +1233,10 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
           warmCtx.strokeText = () => {
             throw new Error('simulated restricted strokeText');
           };
-          expect(() => access.update(140, 16.67)).not.toThrow();
+          warmCtx.stroke = () => {
+            throw new Error('simulated restricted stroke');
+          };
+          expect(() => access.update(180, 16.67)).not.toThrow();
         }
 
         // Self-healed state: warmup permanently aborted, failing canvas zeroed & released
@@ -1259,7 +1276,9 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
       access4.reducedMotion = true;
       access4.update(100, 16.67);
       access4.update(120, 16.67);
-      expect(access4.pendingGpuWarmupStage).toBe(3);
+      access4.update(140, 16.67);
+      access4.update(160, 16.67);
+      expect(access4.pendingGpuWarmupStage).toBe(5);
       const warmRef4 = access4.gpuWarmupCanvas!;
       (warmRef4.canvasSpy!.ctx as unknown as { strokeText: () => never }).strokeText = () => {
         throw new Error('simulated restricted strokeText in flush');
@@ -1344,7 +1363,7 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
       // Subsequent idle frames safely finish all remaining GPU warmup stages & release gpuWarmupCanvas
       access.reducedMotion = true;
       access.stageDirty = false;
-      for (let i = 0; i < 12; i += 1) {
+      for (let i = 0; i < 32; i += 1) {
         access.update(200 + i * 20, 16.67);
       }
       expect(access.fontAtlasPrewarmed).toBe(true);
@@ -1702,8 +1721,8 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
 
     try {
       access.reducedMotion = true;
-      // Advance through Stages 1..6 to arm the 1x1 GPU upload blit with 640x360 gpuWarmupCanvas
-      for (let i = 0; i < 6; i += 1) {
+      // Advance through Stages 1..26 to arm the 1x1 GPU upload blit with 640x360 gpuWarmupCanvas
+      for (let i = 0; i < 26; i += 1) {
         access.update(100 + i * 20, 16.67);
       }
       expect(access.pendingGpuWarmupStage).toBe(0);
@@ -1806,11 +1825,11 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
         };
       };
 
-      // (a) Stage 1 idle tick with spotlight throwing:
+      // (a) Stage 1 idle tick (micro-sliced spotlight-only) with spotlight throwing:
       //     - spotlight canvas is zeroed & null (no leak)
-      //     - battleBackdropCanvas AND vfx.prewarm() STILL run independently!
-      //     - pendingCodexButtonPosResolve is resolved (NOT stranded at true!)
-      //     - Stage 1 still self-heals GPU warmup Stages 2..6 (fontAtlasPrewarmed=true, pendingGpuWarmupStage=0)
+      //     - Stage 1 does not bundle Stage 2 backdrop/vfx.prewarm() on the same tick
+      //     - abortGpuWarmup() STILL resolves pendingCodexButtonPosResolve (NOT stranded at true!)
+      //     - Stage 1 cleanly self-heals GPU warmup (fontAtlasPrewarmed=true, pendingGpuWarmupStage=0)
       installFirstCanvasSpotlightThrow();
       const vfxPrewarmSpy = vi.spyOn(access.vfx, 'prewarm');
       access.reducedMotion = true;
@@ -1820,26 +1839,55 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
       expect(failedSpotlightCanvases).toHaveLength(1);
       expect(failedSpotlightCanvases[0]!.width).toBe(0);
       expect(failedSpotlightCanvases[0]!.height).toBe(0);
-      expect(
-        access.battleBackdropCanvas,
-        'battleBackdropCanvas must still allocate even when ensureBattleSpotlightCanvas throws',
-      ).not.toBeNull();
-      expect(access.battleBackdropCanvas!.width).toBe(VIEWPORT.width);
-      expect(access.battleBackdropCanvas!.height).toBe(VIEWPORT.height);
-      expect(
-        vfxPrewarmSpy,
-        'vfx.prewarm() must still run even when ensureBattleSpotlightCanvas throws',
-      ).toHaveBeenCalledTimes(1);
-      expect(access.battleVfxPrewarmed).toBe(true);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(vfxPrewarmSpy).toHaveBeenCalledTimes(0);
       expect(
         access.pendingCodexButtonPosResolve,
-        'Stage 1 must not strand pendingCodexButtonPosResolve when ensureBattleSurfacePrewarm fails',
+        'Stage 1 abort must not strand pendingCodexButtonPosResolve',
       ).toBe(false);
       expect(access.cachedCodexButtonPos).not.toBeNull();
       expect(access.fontAtlasPrewarmed).toBe(true);
       expect(access.pendingGpuWarmupStage).toBe(0);
       expect(access.gpuWarmupCanvas).toBeNull();
       expect(access.gpuWarmupReleaseFrames).toBe(0);
+
+      // (a2) Stage 2 idle tick with backdrop fillRect throwing still executes vfx.prewarm()
+      //      and resolves pendingCodexButtonPosResolve on abort!
+      access.pendingGpuWarmupStage = 2;
+      access.fontAtlasPrewarmed = false;
+      access.pendingCodexButtonPosResolve = true;
+      access.cachedCodexButtonPos = null;
+      access.battleBackdropCanvas = null;
+      access.battleVfxPrewarmed = false;
+      (
+        globalThis.document as unknown as { createElement: (tag: string) => FakeElement }
+      ).createElement = (tag: string) => {
+        const el = origCreateEl(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          const origGetCtx = el.getContext.bind(el);
+          el.getContext = (kind: string) => {
+            const ctx = origGetCtx(kind);
+            if (ctx !== null && el.width === VIEWPORT.width && el.height === VIEWPORT.height) {
+              (ctx as unknown as { fillRect: () => never }).fillRect = () => {
+                throw new Error('simulated backdrop-only fillRect failure');
+              };
+            }
+            return ctx;
+          };
+        }
+        return el;
+      };
+      access.update(220, 16.67);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(
+        vfxPrewarmSpy,
+        'Stage 2 must still run vfx.prewarm() even when battleBackdropCanvas backing prewarm fails',
+      ).toHaveBeenCalledTimes(1);
+      expect(access.battleVfxPrewarmed).toBe(true);
+      expect(access.pendingCodexButtonPosResolve).toBe(false);
+      expect(access.cachedCodexButtonPos).not.toBeNull();
+      expect(access.fontAtlasPrewarmed).toBe(true);
+      expect(access.pendingGpuWarmupStage).toBe(0);
 
       // (b) Direct flushPendingPrewarmForBattle() when spotlight throws must NOT poison battleBackdropCanvas or vfx.prewarm()!
       vfxPrewarmSpy.mockClear();
@@ -2409,11 +2457,13 @@ describe('R5-B + R3-B: Teardown mid-warmup and Object.create(ExploreScene.protot
     const access = scene as unknown as ExploreSceneR5bAccess;
     scene.create();
 
-    // Advance to Stage 3 (gpuWarmupCanvas allocated, gpuWarmupReleaseFrames === 0), then dispose mid-flight!
+    // Advance to Stage 5 (gpuWarmupCanvas allocated on Stage 4, gpuWarmupReleaseFrames === 0), then dispose mid-flight!
     access.reducedMotion = true;
     access.update(100, 16.67);
     access.update(120, 16.67);
-    expect(access.pendingGpuWarmupStage).toBe(3);
+    access.update(140, 16.67);
+    access.update(160, 16.67);
+    expect(access.pendingGpuWarmupStage).toBe(5);
     const midWarmCanvas = access.gpuWarmupCanvas!;
     expect(midWarmCanvas).not.toBeNull();
     expect(midWarmCanvas.width).toBe(640);

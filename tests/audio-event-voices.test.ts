@@ -5,12 +5,14 @@ import {
   buildBossChargeVoice,
   buildBossElementShiftVoice,
   buildBossInterruptPayoffVoice,
+  buildBossSummonVoice,
   buildBuffGainVoice,
   buildCorrodeTideSurgeVoice,
   buildDefeatStingerVoice,
   buildEncounterStartVoice,
   buildEvadeWhooshVoice,
   buildLandmarkRitualVoice,
+  buildLoreVaultChimeVoice,
   buildShieldGainVoice,
   buildTrapTriggerVoice,
   buildVaultAlarmVoice,
@@ -844,7 +846,7 @@ function assertVoiceSpecCompliance(
 }
 
 // =============================================================================
-// Parameterized Registry of All 12 Event Voice Builders
+// Parameterized Registry of All Event Voice Builders
 // =============================================================================
 
 interface VoiceBuilderEntry {
@@ -858,7 +860,7 @@ interface VoiceBuilderEntry {
   ) => EventVoiceResult;
 }
 
-const ALL_12_VOICE_BUILDERS: readonly VoiceBuilderEntry[] = [
+const ALL_EVENT_VOICE_BUILDERS: readonly VoiceBuilderEntry[] = [
   {
     name: 'buildVictoryFanfareVoice (normal)',
     maxPeakGain: 0.34,
@@ -1069,6 +1071,27 @@ const ALL_12_VOICE_BUILDERS: readonly VoiceBuilderEntry[] = [
     maxDurSec: 0.51,
     invoke: (r, o) => buildLandmarkRitualVoice(r, { kind: 'altar_blood_pact', ...o }),
   },
+  {
+    name: 'buildLoreVaultChimeVoice',
+    maxPeakGain: 0.24,
+    minDurSec: 0.42,
+    maxDurSec: 0.48,
+    invoke: (r, o) => buildLoreVaultChimeVoice(r, o),
+  },
+  {
+    name: 'buildBossSummonVoice (neutral)',
+    maxPeakGain: 0.24,
+    minDurSec: 0.42,
+    maxDurSec: 0.5,
+    invoke: (r, o) => buildBossSummonVoice(r, o),
+  },
+  {
+    name: 'buildBossSummonVoice (fire)',
+    maxPeakGain: 0.24,
+    minDurSec: 0.42,
+    maxDurSec: 0.5,
+    invoke: (r, o) => buildBossSummonVoice(r, { element: 'fire', ...o }),
+  },
 ];
 
 const ALL_ELEMENTS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
@@ -1088,7 +1111,7 @@ const ALL_LANDMARK_KINDS: readonly LandmarkRitualKind[] = [
 
 describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
   describe('Universal WebAudio spec, registration, timing & headroom invariants', () => {
-    for (const entry of ALL_12_VOICE_BUILDERS) {
+    for (const entry of ALL_EVENT_VOICE_BUILDERS) {
       it(`${entry.name}: passes normal-mode spec, registration, duration & headroom checks at 44100Hz`, () => {
         const harness = createHarness({ sampleRate: 44100, startTimeSec: 2.5 });
         const result = entry.invoke(harness.resources);
@@ -1309,6 +1332,10 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
       {
         name: 'buildEvadeWhooshVoice',
         build: (r, el) => buildEvadeWhooshVoice(r, { element: el }),
+      },
+      {
+        name: 'buildBossSummonVoice',
+        build: (r, el) => buildBossSummonVoice(r, { element: el }),
       },
     ];
 
@@ -1680,6 +1707,12 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
           kind: bad as unknown as LandmarkRitualKind,
         });
         assertVoiceSpecCompliance(landmarkH, landmarkRes, 0.28);
+
+        const summonH = createHarness({ startTimeSec: 0 });
+        const summonRes = buildBossSummonVoice(summonH.resources, {
+          element: bad as unknown as ElementId,
+        });
+        assertVoiceSpecCompliance(summonH, summonRes, 0.24);
       }
     });
 
@@ -2008,7 +2041,200 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
       );
     });
 
-    it('never calls Math.random across trap, evade, and landmark voice builders', () => {
+    it('buildLoreVaultChimeVoice: parchment silk rustle (pinkNoise BP 1150->580Hz) + serene D5->A5 jade interval with A4 undertone (~420-480ms) & calm trimming', () => {
+      const normalH = createHarness({ sampleRate: 44100, startTimeSec: 0 });
+      const normalRes = buildLoreVaultChimeVoice(normalH.resources);
+      assertVoiceSpecCompliance(normalH, normalRes, 0.24);
+
+      expect(normalRes.endTimeSec).toBeGreaterThanOrEqual(0.42);
+      expect(normalRes.endTimeSec).toBeLessThanOrEqual(0.48);
+
+      // Soft parchment/silk rustle prefers pinkNoiseBuffer through BP 1150 -> 580Hz at low gain
+      expect(normalH.ctx.createdBufferSources.length).toBe(1);
+      expect(normalH.ctx.createdBufferSources[0]!.buffer).toBe(normalH.pinkNoiseBuffer);
+      const bp = normalH.ctx.createdFilters.find((f) => f.type === 'bandpass')!;
+      expect(bp).toBeDefined();
+      const bpVals = bp.frequency.getAllScheduledValues().map((v) => Math.round(v));
+      expect(bpVals[0]).toBe(1150);
+      expect(bpVals[bpVals.length - 1]).toBe(580);
+      const normalNoiseGain = Math.max(
+        ...(bp.connections[0] as MockGainNode).gain.getAllScheduledValues(),
+      );
+      expect(normalNoiseGain).toBeLessThanOrEqual(0.045);
+
+      // Serene D-pentatonic jade harmonic interval: A4 (440) undertone + D5 (587) -> A5 (880), no bright D6 (>=1100Hz)
+      const normalOscs = normalH.ctx.createdOscillators;
+      const a4Osc = normalOscs.find((o) => Math.round(o.frequency.value) === 440);
+      const d5Osc = normalOscs.find((o) => Math.round(o.frequency.value) === 587);
+      const a5Osc = normalOscs.find((o) => Math.round(o.frequency.value) === 880);
+      expect(a4Osc).toBeDefined();
+      expect(d5Osc).toBeDefined();
+      expect(a5Osc).toBeDefined();
+      expect(a5Osc!.startTime!).toBeGreaterThan(d5Osc!.startTime!);
+      expect(Math.max(...normalOscs.map((o) => o.frequency.value))).toBeLessThan(1000);
+
+      // Falls back to whiteNoiseBuffer when pinkNoiseBuffer is null
+      const whiteFbH = createHarness({
+        sampleRate: 44100,
+        startTimeSec: 0,
+        pinkNoiseDurationSec: null,
+        whiteNoiseDurationSec: 1.5,
+      });
+      const whiteFbRes = buildLoreVaultChimeVoice(whiteFbH.resources);
+      assertVoiceSpecCompliance(whiteFbH, whiteFbRes, 0.24);
+      expect(whiteFbH.ctx.createdBufferSources.length).toBe(1);
+      expect(whiteFbH.ctx.createdBufferSources[0]!.buffer).toBe(whiteFbH.whiteNoiseBuffer);
+
+      // reducedStimulus: softens gain (0.55x-0.70x), lowers LP (< 0.8x), trims A5 (< 0.5x) & noise burst
+      const calmH = createHarness({ sampleRate: 44100, startTimeSec: 0 });
+      const calmRes = buildLoreVaultChimeVoice(calmH.resources, { reducedStimulus: true });
+      assertVoiceSpecCompliance(calmH, calmRes, 0.24);
+
+      const normalPeak = computeInstantaneousPeakGain(normalH, 0, normalRes.endTimeSec);
+      const calmPeak = computeInstantaneousPeakGain(calmH, 0, calmRes.endTimeSec);
+      expect(calmPeak).toBeGreaterThanOrEqual(normalPeak * 0.55);
+      expect(calmPeak).toBeLessThanOrEqual(normalPeak * 0.7);
+      expect(getMasterLowpassInitialHz(calmH)).toBeLessThan(getMasterLowpassInitialHz(normalH) * 0.8);
+
+      const calmA5Osc = calmH.ctx.createdOscillators.find(
+        (o) => Math.round(o.frequency.value) === 880,
+      )!;
+      expect(calmA5Osc).toBeDefined();
+      const normalA5Peak = Math.max(
+        ...(a5Osc!.connections[0] as MockGainNode).gain.getAllScheduledValues(),
+      );
+      const calmA5Peak = Math.max(
+        ...(calmA5Osc.connections[0] as MockGainNode).gain.getAllScheduledValues(),
+      );
+      expect(calmA5Peak).toBeLessThan(normalA5Peak * 0.5);
+
+      const calmBp = calmH.ctx.createdFilters.find((f) => f.type === 'bandpass')!;
+      const calmNoiseGain = Math.max(
+        ...(calmBp.connections[0] as MockGainNode).gain.getAllScheduledValues(),
+      );
+      expect(calmNoiseGain).toBeLessThan(normalNoiseGain * 0.65);
+      expect(calmH.ctx.createdBufferSources[0]!.startDuration!).toBeLessThan(
+        normalH.ctx.createdBufferSources[0]!.startDuration!,
+      );
+    });
+
+    it('buildBossSummonVoice: deep A2->E2 bronze rumble + A3/F4 dark chime + WuXing tint + pinkNoise LP 680->240Hz (~420-500ms) & calm/fallback checks', () => {
+      const normalH = createHarness({ sampleRate: 44100, startTimeSec: 0 });
+      const normalRes = buildBossSummonVoice(normalH.resources);
+      assertVoiceSpecCompliance(normalH, normalRes, 0.24);
+
+      expect(normalRes.endTimeSec).toBeGreaterThanOrEqual(0.42);
+      expect(normalRes.endTimeSec).toBeLessThanOrEqual(0.5);
+
+      // Deep nocturnal bronze summoning rumble: 110 -> 82.4Hz (A2 -> E2)
+      const rumbleOsc = normalH.ctx.createdOscillators[0]!;
+      const rumbleVals = rumbleOsc.frequency.getAllScheduledValues();
+      expect(rumbleVals[0]).toBeCloseTo(110, 1);
+      expect(rumbleVals[rumbleVals.length - 1]).toBeCloseTo(82.4, 1);
+
+      // Ominous minor-sixth dark metallic chime: A3 (220Hz) + F4 (349.23Hz) + upper metallic overtone (> 450Hz)
+      const a3Osc = normalH.ctx.createdOscillators.find(
+        (o) => Math.round(o.frequency.value) === 220,
+      );
+      const f4Osc = normalH.ctx.createdOscillators.find(
+        (o) => Math.round(o.frequency.value) === 349,
+      );
+      const upperOvertoneOsc = normalH.ctx.createdOscillators.find((o) => o.frequency.value > 450);
+      expect(a3Osc).toBeDefined();
+      expect(f4Osc).toBeDefined();
+      expect(upperOvertoneOsc).toBeDefined();
+      expect(f4Osc!.startTime!).toBeGreaterThan(a3Osc!.startTime!);
+
+      // Short shadowy air surge: pinkNoiseBuffer through dedicated lowpass 680 -> 240Hz
+      expect(normalH.ctx.createdBufferSources.length).toBe(1);
+      expect(normalH.ctx.createdBufferSources[0]!.buffer).toBe(normalH.pinkNoiseBuffer);
+      const noiseLp = normalH.ctx.createdFilters.find(
+        (f) => f.type === 'lowpass' && !f.connections.includes(normalH.dest),
+      )!;
+      expect(noiseLp).toBeDefined();
+      const noiseLpVals = noiseLp.frequency.getAllScheduledValues().map((v) => Math.round(v));
+      expect(noiseLpVals[0]).toBe(680);
+      expect(noiseLpVals[noiseLpVals.length - 1]).toBe(240);
+
+      // Falls back to whiteNoiseBuffer when pinkNoiseBuffer is null
+      const whiteFbH = createHarness({
+        sampleRate: 44100,
+        startTimeSec: 0,
+        pinkNoiseDurationSec: null,
+        whiteNoiseDurationSec: 1.5,
+      });
+      const whiteFbRes = buildBossSummonVoice(whiteFbH.resources, { element: 'metal' });
+      assertVoiceSpecCompliance(whiteFbH, whiteFbRes, 0.24);
+      expect(whiteFbH.ctx.createdBufferSources.length).toBe(1);
+      expect(whiteFbH.ctx.createdBufferSources[0]!.buffer).toBe(whiteFbH.whiteNoiseBuffer);
+
+      // reducedStimulus: softens gain, lowers master LP, attenuates upper metallic overtone (< 0.5x) while retaining ominous rumble + A3/F4
+      const calmH = createHarness({ sampleRate: 44100, startTimeSec: 0 });
+      const calmRes = buildBossSummonVoice(calmH.resources, { reducedStimulus: true });
+      assertVoiceSpecCompliance(calmH, calmRes, 0.24);
+
+      const normalPeak = computeInstantaneousPeakGain(normalH, 0, normalRes.endTimeSec);
+      const calmPeak = computeInstantaneousPeakGain(calmH, 0, calmRes.endTimeSec);
+      expect(calmPeak).toBeGreaterThanOrEqual(normalPeak * 0.55);
+      expect(calmPeak).toBeLessThanOrEqual(normalPeak * 0.7);
+      expect(getMasterLowpassInitialHz(calmH)).toBeLessThan(getMasterLowpassInitialHz(normalH) * 0.8);
+
+      // Ominous rumble & minor-sixth remain present in calm mode
+      expect(calmH.ctx.createdOscillators[0]!.frequency.value).toBeCloseTo(110, 1);
+      expect(
+        calmH.ctx.createdOscillators.some((o) => Math.round(o.frequency.value) === 220),
+      ).toBe(true);
+      expect(
+        calmH.ctx.createdOscillators.some((o) => Math.round(o.frequency.value) === 349),
+      ).toBe(true);
+
+      const calmUpperOvertoneOsc = calmH.ctx.createdOscillators.find(
+        (o) => o.frequency.value > 450,
+      )!;
+      expect(calmUpperOvertoneOsc).toBeDefined();
+      const normalOvertonePeak = Math.max(
+        ...(upperOvertoneOsc!.connections[0] as MockGainNode).gain.getAllScheduledValues(),
+      );
+      const calmOvertonePeak = Math.max(
+        ...(calmUpperOvertoneOsc.connections[0] as MockGainNode).gain.getAllScheduledValues(),
+      );
+      expect(calmOvertonePeak).toBeLessThan(normalOvertonePeak * 0.5);
+
+      // All 5 WuXing elements remain pairwise distinct in calm mode as well
+      const calmElOscSigs = new Set<string>();
+      const calmElFilterSigs = new Set<string>();
+      for (const el of ALL_ELEMENTS) {
+        const elH = createHarness({ sampleRate: 44100, startTimeSec: 0 });
+        const elRes = buildBossSummonVoice(elH.resources, { element: el, reducedStimulus: true });
+        assertVoiceSpecCompliance(elH, elRes, 0.24);
+        calmElOscSigs.add(
+          elH.ctx.createdOscillators
+            .map((o) => o.frequency.getAllScheduledValues().map((v) => Math.round(v)).join('->'))
+            .join('|'),
+        );
+        calmElFilterSigs.add(
+          elH.ctx.createdFilters.map((f) => `${f.type}:${Math.round(f.frequency.value)}`).join('|'),
+        );
+      }
+      expect(calmElOscSigs.size).toBe(5);
+      expect(calmElFilterSigs.size).toBe(5);
+
+      // Prototype-polluted elements match neutral oscillators AND filters identically
+      const neutralFilterFreqs = normalH.ctx.createdFilters.map((f) => f.frequency.value);
+      for (const poisoned of ['__proto__', 'constructor', 'toString']) {
+        const badH = createHarness({ sampleRate: 44100, startTimeSec: 0 });
+        const badRes = buildBossSummonVoice(badH.resources, {
+          element: poisoned as unknown as ElementId,
+        });
+        assertVoiceSpecCompliance(badH, badRes, 0.24);
+        expect(badH.ctx.createdOscillators.map((o) => o.frequency.value)).toEqual(
+          normalH.ctx.createdOscillators.map((o) => o.frequency.value),
+        );
+        expect(badH.ctx.createdFilters.map((f) => f.frequency.value)).toEqual(neutralFilterFreqs);
+      }
+    });
+
+    it('never calls Math.random across trap, evade, landmark, lore vault, and boss summon voice builders', () => {
       const randomSpy = vi.spyOn(Math, 'random').mockImplementation(() => {
         throw new Error('Math.random must never be called by procedural voice builders');
       });
@@ -2027,6 +2253,21 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
           const h = createHarness({ startTimeSec: 0 });
           const res = buildLandmarkRitualVoice(h.resources, { kind });
           assertVoiceSpecCompliance(h, res, 0.28);
+        }
+        for (const reducedStimulus of [false, true]) {
+          const loreH = createHarness({ startTimeSec: 0 });
+          const loreRes = buildLoreVaultChimeVoice(loreH.resources, { reducedStimulus });
+          assertVoiceSpecCompliance(loreH, loreRes, 0.24);
+        }
+        for (const element of [undefined, ...ALL_ELEMENTS]) {
+          for (const reducedStimulus of [false, true]) {
+            const summonH = createHarness({ startTimeSec: 0 });
+            const summonRes = buildBossSummonVoice(summonH.resources, {
+              ...(element ? { element } : {}),
+              reducedStimulus,
+            });
+            assertVoiceSpecCompliance(summonH, summonRes, 0.24);
+          }
         }
         expect(randomSpy).not.toHaveBeenCalled();
       } finally {
@@ -2263,6 +2504,65 @@ describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
       );
       expect(landmarkStartH.ctx.createdBufferSources.length).toBe(1);
       assertAllCreatedResourcesTracked(landmarkStartH);
+    });
+
+    it('registers every previously created node & source before mid-voice throws on lore vault and boss summon builders', () => {
+      // Lore vault: throw on bufferSource start (parchment rustle layer)
+      const loreBufStartH = createHarness({ failOnBufferSourceStartIndex: 1, startTimeSec: 0 });
+      expect(() => buildLoreVaultChimeVoice(loreBufStartH.resources)).toThrow(
+        /Injected bufferSource start failure #1/,
+      );
+      expect(loreBufStartH.ctx.createdBufferSources.length).toBe(1);
+      assertAllCreatedResourcesTracked(loreBufStartH);
+
+      // Lore vault: throw on 2nd oscillator creation after parchment noise & A4 undertone
+      const loreOscH = createHarness({ failOnOscIndex: 2, startTimeSec: 0 });
+      expect(() => buildLoreVaultChimeVoice(loreOscH.resources)).toThrow(
+        /Injected createOscillator failure #2/,
+      );
+      expect(loreOscH.ctx.createdBufferSources.length).toBe(1);
+      expect(loreOscH.ctx.createdOscillators.length).toBe(1);
+      assertAllCreatedResourcesTracked(loreOscH);
+
+      // Lore vault: throw on 3rd oscillator start (A5 harmonic layer)
+      const loreOscStartH = createHarness({ failOnOscStartIndex: 3, startTimeSec: 0 });
+      expect(() => buildLoreVaultChimeVoice(loreOscStartH.resources)).toThrow(
+        /Injected oscillator start failure #3/,
+      );
+      expect(loreOscStartH.ctx.createdOscillators.length).toBe(3);
+      assertAllCreatedResourcesTracked(loreOscStartH);
+
+      // Boss summon: throw on noise LP filter creation (#2) after master LP, rumble & bufferSource
+      const summonFilterH = createHarness({ failOnFilterIndex: 2, startTimeSec: 0 });
+      expect(() => buildBossSummonVoice(summonFilterH.resources, { element: 'fire' })).toThrow(
+        /Injected createBiquadFilter failure #2/,
+      );
+      expect(summonFilterH.ctx.createdBufferSources.length).toBe(1);
+      assertAllCreatedResourcesTracked(summonFilterH);
+
+      // Boss summon: throw on bufferSource start (shadowy air surge)
+      const summonBufStartH = createHarness({ failOnBufferSourceStartIndex: 1, startTimeSec: 0 });
+      expect(() => buildBossSummonVoice(summonBufStartH.resources, { element: 'earth' })).toThrow(
+        /Injected bufferSource start failure #1/,
+      );
+      expect(summonBufStartH.ctx.createdBufferSources.length).toBe(1);
+      assertAllCreatedResourcesTracked(summonBufStartH);
+
+      // Boss summon: throw on 4th gain creation mid-chime
+      const summonGainH = createHarness({ failOnGainIndex: 4, startTimeSec: 0 });
+      expect(() => buildBossSummonVoice(summonGainH.resources, { element: 'metal' })).toThrow(
+        /Injected createGain failure #4/,
+      );
+      expect(summonGainH.ctx.createdOscillators.length).toBeGreaterThanOrEqual(2);
+      assertAllCreatedResourcesTracked(summonGainH);
+
+      // Boss summon: throw on 3rd oscillator start (F4 dark chime)
+      const summonOscStartH = createHarness({ failOnOscStartIndex: 3, startTimeSec: 0 });
+      expect(() => buildBossSummonVoice(summonOscStartH.resources, { element: 'water' })).toThrow(
+        /Injected oscillator start failure #3/,
+      );
+      expect(summonOscStartH.ctx.createdOscillators.length).toBe(3);
+      assertAllCreatedResourcesTracked(summonOscStartH);
     });
 
     it('handles extreme AudioContext sampleRates (0, -1, 96000, NaN) with full spec compliance', () => {
