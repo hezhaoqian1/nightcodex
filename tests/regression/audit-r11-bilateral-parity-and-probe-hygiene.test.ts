@@ -93,9 +93,7 @@ import {
   configureMotionPreset,
   dispatchDirectDomClick,
   extractEnemySpeciesIds,
-  hasConcurrentNonRewardExploreOffer,
   playRunOnPage,
-  resolveConcurrentShrineClickSelector,
   resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
   settlePreGameplayReady,
@@ -106,6 +104,7 @@ import {
   waitForBaseCampOpen,
 } from '../../tools/playtest/playthrough';
 import {
+  readPreReloadSaveForMidRunF5,
   resolveCampaignMeasuredHz,
   runPostReloadManualSaveCheck,
   runWithPerfPaused,
@@ -1673,6 +1672,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       bootMaxFrameMs: 50,
       gameplayLongTasks: 0,
       bootLongTasks: 0,
+      longTasksSupported: true,
     };
     const shotReloadLine = formatReloadSegmentsLine(
       { preReload: sampleSeg, postReload: sampleSeg },
@@ -3730,6 +3730,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       bootMaxFrameMs: 0,
       gameplayLongTasks: 0,
       bootLongTasks: 0,
+      longTasksSupported: true,
     };
     const cleanReloadSeg = {
       ...degradedReloadSeg,
@@ -3964,6 +3965,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       bootMaxFrameMs: 16.8,
       gameplayLongTasks: 0,
       bootLongTasks: 0,
+      longTasksSupported: true,
     };
     const seg20_5ms_50hz = {
       ...seg60,
@@ -6513,185 +6515,39 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     ).toBe(true);
   });
 
-  it('R23-AuditFix (#23): occlusion-safe concurrent shrine direct DOM click, endBattleEntry & pausePerfRecording live-drain parity, and symmetrical settlePreGameplayReady/configureMotionPreset', async () => {
-    // (1) R23 #1 + R24 #1/#2/#3 [P0/P1]: hasConcurrentNonRewardExploreOffer requires vaultMode/sanctuaryMode === true,
-    // resolveConcurrentShrineClickSelector targets sim-drainable vault/sanctuary pairs ONLY (excluding deadlocked
-    // altar/eliteTrial), and dispatchDirectDomClick invokes el.click() directly with ZERO layout reads!
-    expect(
-      hasConcurrentNonRewardExploreOffer({
-        vaultMode: true,
-        sanctuaryMode: true,
-        pendingVaultId: null,
-        pendingSanctuaryId: '   ',
-      }),
-    ).toBe(false);
-    // Mode flag must be strictly true (matches strategy.ts)
-    expect(
-      hasConcurrentNonRewardExploreOffer({
-        vaultMode: false,
-        sanctuaryMode: false,
-        pendingVaultId: 'vault_1',
-        pendingSanctuaryId: 'sanctuary_1',
-      }),
-    ).toBe(false);
-    expect(
-      hasConcurrentNonRewardExploreOffer({
-        vaultMode: true,
-        sanctuaryMode: false,
-        pendingVaultId: 'vault_1',
-        pendingSanctuaryId: null,
-      }),
-    ).toBe(true);
-    expect(
-      hasConcurrentNonRewardExploreOffer({
-        vaultMode: false,
-        sanctuaryMode: true,
-        pendingVaultId: null,
-        pendingSanctuaryId: 'sanctuary_1',
-      }),
-    ).toBe(true);
+  it('R23-AuditFix + R26-AuditFix (#23): retired concurrent-shrine click workaround after eaf0eb8c z-index/keyboard fix, zero-FSL dispatchDirectDomClick, endBattleEntry & pausePerfRecording live-drain parity, and symmetrical settlePreGameplayReady/configureMotionPreset', async () => {
+    // (1) R27 DeepAudit #2 [P2]: Now that @mon-core a05ef0bb + eaf0eb8c fixed all layers of
+    // [QA-Scene-ExploreModalKeyOrder] (choose_reward drains first in sim, ExploreScene suppresses lower
+    // modals & routes shrine keys first, .nc-shrine-backdrop z-index: 57 > 56), verify styles.css keeps
+    // `.nc-shrine-backdrop` strictly above all 4 lower explore modals AND playthrough.ts exercises real
+    // keyboard dispatch without the retired concurrent-shrine direct-click bypass!
+    const stylesSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'src/ui/styles.css'), 'utf8');
+    const extractZIndex = (selector: string): number => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp(`${escaped}\\s*\\{[^}]*?z-index:\\s*(\\d+)`, 's').exec(stylesSrc);
+      expect(m, `Expected z-index rule for ${selector}`).not.toBeNull();
+      return Number(m![1]);
+    };
+    const shrineZ = extractZIndex('.nc-shrine-backdrop');
+    expect(shrineZ).toBeGreaterThan(56);
+    for (const lowerSel of [
+      '.nc-vault-backdrop',
+      '.nc-sanctuary-backdrop',
+      '.nc-altar-backdrop',
+      '.nc-elite-trial-backdrop',
+    ]) {
+      expect(shrineZ).toBeGreaterThan(extractZIndex(lowerSel));
+    }
+    const playthroughSrc = fs.readFileSync(
+      path.resolve(REPO_ROOT, 'tools/playtest/playthrough.ts'),
+      'utf8',
+    );
+    expect(playthroughSrc).not.toContain('resolveConcurrentShrineClickSelector');
+    expect(playthroughSrc).not.toContain('hasConcurrentNonRewardExploreOffer');
 
-    // Single-modal shrine keeps keyboard dispatch (returns null)
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: 1 },
-        {
-          shrineOpen: true,
-          vaultOpen: false,
-          sanctuaryOpen: false,
-          altarOpen: false,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBeNull();
-    // Non-reward input returns null even when concurrent modals are open
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_vault', choice: 'leave' },
-        {
-          shrineOpen: true,
-          vaultOpen: true,
-          sanctuaryOpen: false,
-          altarOpen: false,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBeNull();
-    // Sim-deadlocked altar/eliteTrial pairs MUST return null (src/sim/index.ts:7361-7366)
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: 0 },
-        {
-          shrineOpen: true,
-          vaultOpen: false,
-          sanctuaryOpen: false,
-          altarOpen: true,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBeNull();
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: -1 },
-        {
-          shrineOpen: true,
-          vaultOpen: false,
-          sanctuaryOpen: false,
-          altarOpen: false,
-          eliteTrialOpen: true,
-        },
-      ),
-    ).toBeNull();
-    // Sim-drainable concurrent shrine + vault/sanctuary returns exact card/skip click selector
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: 2 },
-        {
-          shrineOpen: true,
-          vaultOpen: true,
-          sanctuaryOpen: false,
-          altarOpen: false,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBe('.nc-shrine-backdrop .nc-shrine-card[data-option-index="2"]');
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: -1 },
-        {
-          shrineOpen: true,
-          vaultOpen: false,
-          sanctuaryOpen: true,
-          altarOpen: false,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBe('.nc-shrine-backdrop .nc-shrine-skip-btn');
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: 1.5 },
-        {
-          shrineOpen: true,
-          vaultOpen: false,
-          sanctuaryOpen: true,
-          altarOpen: false,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBeNull();
-    // R24 P2 #1 (ac2522de): 3-way concurrent modal with altar/eliteTrial MUST return null,
-    // and negative non-(-1) / non-integer optionIndex (-1.5, -2) MUST return null!
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: 0 },
-        {
-          shrineOpen: true,
-          vaultOpen: true,
-          sanctuaryOpen: false,
-          altarOpen: true,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBeNull();
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: -1 },
-        {
-          shrineOpen: true,
-          vaultOpen: false,
-          sanctuaryOpen: true,
-          altarOpen: false,
-          eliteTrialOpen: true,
-        },
-      ),
-    ).toBeNull();
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: -1.5 },
-        {
-          shrineOpen: true,
-          vaultOpen: true,
-          sanctuaryOpen: false,
-          altarOpen: false,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBeNull();
-    expect(
-      resolveConcurrentShrineClickSelector(
-        { type: 'choose_reward', optionIndex: -2 },
-        {
-          shrineOpen: true,
-          vaultOpen: true,
-          sanctuaryOpen: false,
-          altarOpen: false,
-          eliteTrialOpen: false,
-        },
-      ),
-    ).toBeNull();
-
-    // Direct DOM click executes el.click() + blurs activeElement WITHOUT calling getBoundingClientRect/scrollIntoView,
-    // bypassing z-index: 56 > 55 occlusion, and rejects disabled or [hidden]-ancestor buttons!
+    // Direct DOM click (still used by campaign.ts for zero-FSL `.nc-save-pill` clicks) executes
+    // el.click() + blurs activeElement WITHOUT calling getBoundingClientRect/scrollIntoView,
+    // and rejects disabled or [hidden]-ancestor buttons!
     {
       class StubHtmlEl {
         public hidden = false;
@@ -6971,9 +6827,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     });
     expect(wbCleanErrs).toEqual([]);
 
-    // (4) R26 #1 [P1]: runPostReloadManualSaveCheck MUST anchor postReload gameplay symmetrically
-    // BEFORE zero-FSL `.nc-save-pill` direct click + 1 unpaused paint rAF, and pause perf STRICTLY
-    // around harness `localStorage` readback polling (excluding the unpaused save-flush slice from reloadPausedMs).
+    // (4) R26 #1 + R27 DeepAudit #5 [P1]: runPostReloadManualSaveCheck MUST anchor postReload gameplay
+    // symmetrically BEFORE waitForDomSync AND zero-FSL `.nc-save-pill` direct click + 1 unpaused paint rAF,
+    // and pause perf STRICTLY around harness `localStorage` readback polling (excluding unpaused waitForDomSync
+    // + save-flush slice from reloadPausedMs).
     const order: string[] = [];
     let fakeClock = 1000;
     const postReloadRes = await runPostReloadManualSaveCheck({
@@ -6997,6 +6854,11 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         order.push('markGameplayReadyAndAnchor');
         fakeClock += 3;
         return true;
+      },
+      verifyDomSynced: async () => {
+        order.push('waitForDomSync(unpaused)');
+        fakeClock += 19;
+        return { dom: { ready: true } as unknown as DomSnapshot, errors: [] };
       },
       waitTickGap: async () => {
         order.push('sleep(unpaused)');
@@ -7022,6 +6884,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(order).toEqual([
       'settlePreGameplay',
       'markGameplayReadyAndAnchor',
+      'waitForDomSync(unpaused)',
       'sleep(unpaused)',
       'dispatchDirectDomClick(.nc-save-pill,unpaused)',
       'postClickPaintRaf(unpaused)',
@@ -7030,9 +6893,110 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       'resumePerfRecording(storagePoll)',
     ]);
     expect(postReloadRes.anchoredPostF5).toBe(true);
+    expect(postReloadRes.domSync?.errors).toEqual([]);
     expect(postReloadRes.clickedSavePill).toBe(true);
-    // 80ms reloadReadyPausedMs + 22ms storagePollPausedMs = 102ms (excludes 10+5+17=32ms unpaused gameplay!)
+    // 80ms reloadReadyPausedMs + 22ms storagePollPausedMs = 102ms (excludes 19+10+5+17=51ms unpaused gameplay!)
     expect(postReloadRes.reloadPausedMs).toBe(102);
+
+    // (4a) R27 DeepAudit #5b [P1]: readPreReloadSaveForMidRunF5 keeps ExploreScene's 350ms debounced
+    // save unpaused on `explore_checkpoint` while pausing perf strictly around harness localStorage
+    // readback (and never polling unpaused via CDP every 25ms), plus accounts pausedMs on sync triggers!
+    const preExploreOrder: string[] = [];
+    let preExploreReads = 0;
+    const preExploreRes = await readPreReloadSaveForMidRunF5({
+      page: {
+        waitAnimationFrame: async (): Promise<void> => {
+          preExploreOrder.push('debouncePaintRaf(unpaused)');
+        },
+      } as unknown as CdpPage,
+      trigger: 'explore_checkpoint',
+      expectedHash: 'expected_hash_match',
+      waitDebounceSettle: async (ms: number) => {
+        preExploreOrder.push(`waitDebounce(${ms},unpaused)`);
+      },
+      waitRetryUnpaused: async (ms: number) => {
+        preExploreOrder.push(`waitRetry(${ms},unpaused)`);
+      },
+      runStorageReadPaused: async (fn) => {
+        preExploreOrder.push('pausePerf(preRead)');
+        const result = await fn();
+        preExploreOrder.push('resumePerf(preRead)');
+        return { result, pausedMs: 7 };
+      },
+      readStorageOnce: async () => {
+        preExploreReads += 1;
+        preExploreOrder.push(`readStorage#${preExploreReads}`);
+        return preExploreReads === 1
+          ? ({ status: 'empty' } as const)
+          : ({
+              status: 'ok',
+              data: {
+                schemaVersion: 1,
+                savedAt: 1000,
+                stateHash: 'expected_hash_match',
+                state: {} as never,
+              },
+            } as const);
+      },
+      hashState: () => 'expected_hash_match',
+    });
+    expect(preExploreOrder).toEqual([
+      'waitDebounce(450,unpaused)',
+      'debouncePaintRaf(unpaused)',
+      'pausePerf(preRead)',
+      'readStorage#1',
+      'resumePerf(preRead)',
+      'waitRetry(50,unpaused)',
+      'pausePerf(preRead)',
+      'readStorage#2',
+      'resumePerf(preRead)',
+    ]);
+    expect(preExploreRes.save.status).toBe('ok');
+    expect(preExploreRes.pausedMs).toBe(14);
+
+    // Sync trigger (`battle_exit` / `floor_descend`) skips debounce wait and runs 1 paused readback!
+    const preSyncOrder: string[] = [];
+    const preSyncRes = await readPreReloadSaveForMidRunF5({
+      page: {
+        waitAnimationFrame: async (): Promise<void> => {
+          preSyncOrder.push('unexpected_raf');
+        },
+      } as unknown as CdpPage,
+      trigger: 'battle_exit',
+      expectedHash: 'expected_hash_match',
+      waitDebounceSettle: async () => {
+        preSyncOrder.push('unexpected_debounce');
+      },
+      runStorageReadPaused: async (fn) => {
+        preSyncOrder.push('pausePerf(syncRead)');
+        const result = await fn();
+        preSyncOrder.push('resumePerf(syncRead)');
+        return { result, pausedMs: 4 };
+      },
+      readStorageOnce: async () => {
+        preSyncOrder.push('readStorageOnce');
+        return { status: 'empty' };
+      },
+    });
+    expect(preSyncOrder).toEqual(['pausePerf(syncRead)', 'readStorageOnce', 'resumePerf(syncRead)']);
+    expect(preSyncRes.pausedMs).toBe(4);
+
+    // Verify campaign.ts mid-run F5 resumes via waitForAppReady -> runPostReloadManualSaveCheck
+    // (never running waitForDomSync before anchoring post-F5 gameplay!).
+    const campaignSrc = fs.readFileSync(path.resolve(REPO_ROOT, 'tools/playtest/campaign.ts'), 'utf8');
+    const midRunSection = campaignSrc.slice(
+      campaignSrc.indexOf('midRunReloadOnce: async'),
+      campaignSrc.indexOf('validatePostReloadRunSave({'),
+    );
+    expect(midRunSection).toContain('readPreReloadSaveForMidRunF5');
+    expect(midRunSection).toContain('verifyDomSynced:');
+    const readyIdx = midRunSection.indexOf('waitForAppReady(');
+    const postCheckIdx = midRunSection.indexOf('runPostReloadManualSaveCheck(');
+    const preAnchorDomSyncIdx = midRunSection.indexOf('waitForDomSync(');
+    expect(readyIdx).toBeGreaterThan(-1);
+    expect(postCheckIdx).toBeGreaterThan(readyIdx);
+    // waitForDomSync only appears inside verifyDomSynced callback of runPostReloadManualSaveCheck!
+    expect(preAnchorDomSyncIdx).toBeGreaterThan(postCheckIdx);
 
     // R25 RedTeam P2-2 edge cases:
     // (4b) clickedSavePill === false skips post-click paint rAF and calls readStorageOnce (never pollStorageAfterClick)

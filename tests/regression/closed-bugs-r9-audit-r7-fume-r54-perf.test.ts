@@ -1253,6 +1253,7 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
           bootMaxFrameMs: 25,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
         postReload: {
           frames: 120,
@@ -1266,6 +1267,7 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
           bootMaxFrameMs: 45,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
       },
       { requireCanonical60Hz: true },
