@@ -158,8 +158,8 @@ const NON_CRIT_BASE_PEAK_TABLE: Readonly<
   Record<CombatAudioRelation, Readonly<Record<CombatAudioTier, number>>>
 > = Object.freeze({
   disadvantage: Object.freeze({ light: 0.082, heavy: 0.114, ultimate: 0.146 }),
-  neutral: Object.freeze({ light: 0.118, heavy: 0.158, ultimate: 0.188 }),
-  advantage: Object.freeze({ light: 0.182, heavy: 0.196, ultimate: 0.208 }),
+  neutral: Object.freeze({ light: 0.118, heavy: 0.158, ultimate: 0.192 }),
+  advantage: Object.freeze({ light: 0.182, heavy: 0.19, ultimate: 0.198 }),
 });
 
 /** Crit base element peak budgets (paired with crystalline bronze crit accent budget). */
@@ -167,8 +167,8 @@ const CRIT_BASE_PEAK_TABLE: Readonly<
   Record<CombatAudioRelation, Readonly<Record<CombatAudioTier, number>>>
 > = Object.freeze({
   disadvantage: Object.freeze({ light: 0.154, heavy: 0.168, ultimate: 0.18 }),
-  neutral: Object.freeze({ light: 0.194, heavy: 0.204, ultimate: 0.214 }),
-  advantage: Object.freeze({ light: 0.206, heavy: 0.216, ultimate: 0.224 }),
+  neutral: Object.freeze({ light: 0.194, heavy: 0.197, ultimate: 0.2 }),
+  advantage: Object.freeze({ light: 0.197, heavy: 0.2, ultimate: 0.203 }),
 });
 
 /** Pentatonic harmonic bloom additive envelope budget for `ultimate` / `advantage` sustain tail. */
@@ -177,12 +177,12 @@ function resolveBloomPeakBudget(tier: CombatAudioTier, relation: CombatAudioRela
     return 0;
   }
   if (relation === 'disadvantage') {
-    return 0.032;
+    return 0.02;
   }
   if (tier === 'ultimate') {
-    return relation === 'advantage' ? 0.048 : 0.044;
+    return relation === 'advantage' ? 0.022 : 0.021;
   }
-  return tier === 'heavy' ? 0.04 : 0.036;
+  return tier === 'heavy' ? 0.02 : 0.018;
 }
 
 /** Crystalline bronze crit overtone + snap additive peak budget for `isCrit` hits. */
@@ -191,12 +191,12 @@ function resolveCritPeakBudget(relation: CombatAudioRelation, isCrit: boolean): 
     return 0;
   }
   if (relation === 'disadvantage') {
-    return 0.048;
+    return 0.036;
   }
   if (relation === 'neutral') {
-    return 0.05;
+    return 0.038;
   }
-  return 0.052;
+  return 0.04;
 }
 
 function sanitizeTier(tier: CombatAudioTier | undefined): CombatAudioTier {
@@ -1240,6 +1240,12 @@ function buildFireVoice(b: ElementBuildContext): void {
  */
 function buildEarthVoice(b: ElementBuildContext): void {
   const { ctx, dest, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
+  // Core layer weights sum strictly <= 1.00× basePeak even when `ultimate` adds the +65ms
+  // rock-fall rumble (0.48 + 0.25 + 0.17 + 0.10 = 1.00), holding primary sub-bass fixed at 0.48.
+  const subWeight = 0.48;
+  const stoneWeight = 0.25;
+  const crunchWeight = 0.17;
+  const rockFallWeight = 0.1;
 
   // Heavy sub-bass seismic drop (sine 135Hz → 38Hz over 190ms)
   const subDur = 0.19 * tierDecayMul * decayMul;
@@ -1255,9 +1261,9 @@ function buildEarthVoice(b: ElementBuildContext): void {
     ctx,
     nodes,
     t,
-    0.003,
+    0.004,
     subDur,
-    effectiveBasePeak * 0.48,
+    effectiveBasePeak * subWeight,
   );
   subOsc.connect(subGain);
   subGain.connect(dest);
@@ -1289,7 +1295,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
     t,
     0.004,
     stoneDur,
-    effectiveBasePeak * 0.3,
+    effectiveBasePeak * stoneWeight,
   );
   stoneOsc.connect(stoneLp);
   stoneLp.connect(stoneGain);
@@ -1323,7 +1329,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
       t,
       0.004,
       crunchDur,
-      effectiveBasePeak * 0.22,
+      effectiveBasePeak * crunchWeight,
     );
 
     source.connect(crunchLp);
@@ -1331,7 +1337,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
     crunchGain.connect(dest);
     source.start(t, offset, duration);
 
-    // `ultimate` adds a delayed secondary rock-fall rumble at +65ms
+    // `ultimate` adds a delayed secondary rock-fall rumble at +65ms (budgeted within 1.00× basePeak)
     if (b.tier === 'ultimate') {
       const tRock = t + 0.065;
       const rockDur = 0.21 * decayMul;
@@ -1350,7 +1356,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
         tRock,
         0.012,
         rockDur,
-        effectiveBasePeak * 0.24,
+        effectiveBasePeak * rockFallWeight,
       );
 
       rock.source.connect(rockLp);
@@ -1645,7 +1651,7 @@ const ELEMENT_AOE_SWEEP_PROFILES: Readonly<Record<ElementId, AoeSweepProfile>> =
     q: 2.2,
     attackSec: 0.024,
     decaySec: 0.136,
-    peak: 0.036,
+    peak: 0.019,
     fallbackToneHz: PENTA_D_HZ.D5,
   }),
   wood: Object.freeze({
@@ -1656,7 +1662,7 @@ const ELEMENT_AOE_SWEEP_PROFILES: Readonly<Record<ElementId, AoeSweepProfile>> =
     q: 2.0,
     attackSec: 0.026,
     decaySec: 0.134,
-    peak: 0.038,
+    peak: 0.02,
     fallbackToneHz: PENTA_D_HZ.A4,
   }),
   water: Object.freeze({
@@ -1667,7 +1673,7 @@ const ELEMENT_AOE_SWEEP_PROFILES: Readonly<Record<ElementId, AoeSweepProfile>> =
     q: 2.6,
     attackSec: 0.026,
     decaySec: 0.144,
-    peak: 0.038,
+    peak: 0.02,
     fallbackToneHz: PENTA_D_HZ.C5,
   }),
   fire: Object.freeze({
@@ -1678,7 +1684,7 @@ const ELEMENT_AOE_SWEEP_PROFILES: Readonly<Record<ElementId, AoeSweepProfile>> =
     q: 1.7,
     attackSec: 0.024,
     decaySec: 0.146,
-    peak: 0.04,
+    peak: 0.021,
     fallbackToneHz: PENTA_D_HZ.G4,
   }),
   earth: Object.freeze({
@@ -1689,7 +1695,7 @@ const ELEMENT_AOE_SWEEP_PROFILES: Readonly<Record<ElementId, AoeSweepProfile>> =
     q: 1.6,
     attackSec: 0.026,
     decaySec: 0.144,
-    peak: 0.038,
+    peak: 0.02,
     fallbackToneHz: PENTA_D_HZ.D4,
   }),
 });
@@ -1857,13 +1863,10 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     ? RESISTED_DEFLECT_PEAK * multiHitBodyScale * gainScale
     : 0;
   const aoeExtra = shouldAddAoeSweep ? ELEMENT_AOE_SWEEP_PROFILES[element].peak * gainScale : 0;
-  const hasAdditiveMicroLayer =
-    piercesShield || shieldAbsorbed || shouldAddAoeSweep || shouldAddResistedDeflect;
   const rawPeakSum =
     rawBasePeak + rawBloomPeak + rawCritPeak + shieldExtra + resistedExtra + aoeExtra;
   const peakCapBudget = MAX_ELEMENTAL_VOICE_PEAK_CAP * gainScale;
-  const peakCapScale =
-    hasAdditiveMicroLayer && rawPeakSum > peakCapBudget ? peakCapBudget / rawPeakSum : 1.0;
+  const peakCapScale = rawPeakSum > peakCapBudget ? peakCapBudget / rawPeakSum : 1.0;
 
   const effectiveBasePeak = rawBasePeak * peakCapScale;
   const effectiveBloomPeak = rawBloomPeak * peakCapScale;
