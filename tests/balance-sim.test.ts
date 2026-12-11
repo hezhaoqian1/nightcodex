@@ -6951,4 +6951,35 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(clear2k).toBe(Math.round(rep2k.clearRate * 2000));
     expect(getCanonicalBatchReport(10001, 2000)).toBe(rep2k);
   }, 60_000);
+
+  it('[R65 F1/F4] reins in seal_gouge outlier power into Rare band while preserving Rare > Uncommon seal_peach, and stops Common relic_threshold_buckler from outclassing Common relic_amber_chime', () => {
+    const countSq = (
+      sq: readonly [string, string, string],
+      relicId: string | undefined,
+      seedStart: number,
+      count: number,
+    ): number => getCachedCanonicalWins(sq, relicId, seedStart, count);
+
+    // 1. [R65 F1/P1] Controlled starter counterfactual (70001..71000, N=1000): seal_gouge drops out of 145/1000 domination into healthy Rare band [seal_peach, 125]
+    const gougeW = countSq(['seal_gouge', 'echo_eave', 'corrode_moss'], undefined, 70001, 1000);
+    const peachW = countSq(['seal_peach', 'echo_eave', 'corrode_moss'], undefined, 70001, 1000);
+    expect(
+      gougeW,
+      `[R65 F1] Rare seal_gouge (${String(gougeW)}/1000) must drop <= 125 after removing out-of-role heal:4`,
+    ).toBeLessThanOrEqual(125);
+    expect(
+      gougeW,
+      `[R65 F1] Rare seal_gouge (${String(gougeW)}/1000) must remain >= Uncommon seal_peach (${String(peachW)}/1000)`,
+    ).toBeGreaterThanOrEqual(peachW);
+
+    // 2. [R65 F4/P1] Common relic_threshold_buckler (+30% / hostility +14) beats baseline, stays <= Common relic_amber_chime (+44% / +3% inc dmg), and < Uncommon relic_echo_bell
+    const echoSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'echo_chime'];
+    const erBase = countSq(echoSq, undefined, 97001, 4000);
+    const erBuck = countSq(echoSq, 'relic_threshold_buckler', 97001, 4000);
+    const erAmb = countSq(echoSq, 'relic_amber_chime', 97001, 4000);
+    const erBell = countSq(echoSq, 'relic_echo_bell', 97001, 4000);
+    expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) > base (${String(erBase)})`).toBeGreaterThan(erBase);
+    expect(erBuck, `[R65 F4] threshold_buckler (${String(erBuck)}) <= amber_chime (${String(erAmb)})`).toBeLessThanOrEqual(erAmb);
+    expect(erBell, `[R65 F4] echo_bell (${String(erBell)}) > threshold_buckler (${String(erBuck)})`).toBeGreaterThan(erBuck);
+  }, 60_000);
 });

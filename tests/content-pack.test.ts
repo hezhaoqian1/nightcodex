@@ -3294,7 +3294,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const stoneMirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_stone_mirror')!;
     const stoneMirrorBenPct = Math.round(Math.abs(1 - stoneMirror.benefit.value) * 100);
     expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live hostility_delta drawback & cap disclosure').toContain(
-      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-${String(stoneMirrorBenPct)}%\`（叠加至多 \`-75% / ×0.25\`） | 敌方开场敌意 \`+${String(stoneMirror.drawback.value)}\` |`,
+      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-${String(stoneMirrorBenPct)}%\`（叠加至多 \`-75% / ×0.25\`，涵盖敌技、首领绝技与回声，不含腐蚀结算） | 敌方开场敌意 \`+${String(stoneMirror.drawback.value)}\` |`,
     );
 
     // Automated scan of ALL 60 species rows in CODEX.md §6: hp/atk/def/spd/budget/shield & zero English HP/ATK/DEF/SPD abbreviations
@@ -3673,8 +3673,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('36a22d4a');
-    expect(parityDoc).toContain('36a22d4a');
+    expect(balanceDoc).toContain('bc712741');
+    expect(parityDoc).toContain('bc712741');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3751,7 +3751,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '36a22d4a', '2db500f6', 'be6de5e6fd45145c', 'cbf1b2dad291d834', '1a109861ed67f957', '13d76a5a27abac5c'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', 'bc712741', '39aaaf4a', '3de03b59aff7c7df', 'a3a0e3b0dcd743e6', '476f8ff0e1933eba', '2daa9c92d92b0d0a'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3830,8 +3830,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('2db500f6');
-    expect(parityDoc).toContain('2db500f6');
+    expect(balanceDoc).toContain('39aaaf4a');
+    expect(parityDoc).toContain('39aaaf4a');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4505,8 +4505,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 5000 } }],
-      dungeonMod: { floorHostilityDelta: 6 },
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 3800 } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_mist_lantern')).toMatchObject({
