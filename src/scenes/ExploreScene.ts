@@ -257,6 +257,7 @@ import {
 } from '../ui/eliteTrialModal';
 import {
   createLiveViewModelSource,
+  evaluateRelicSynergiesReadOnly,
   formatSecretRoomWhisperFromEvents,
   projectSimBattleEvents,
   resolveVisualClanForSpecies,
@@ -6130,6 +6131,10 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly chasingTrails = new Map<string, Point[]>();
   private readonly knownChasingEncounterIds = new Set<string>();
+  private readonly knownRelicSynergyThresholds = new Map<string, number>();
+  private lastSyncedRelicSynergyRelics: RunState['relics'] | null = null;
+  private lastSyncedRelicSynergyCount = -1;
+  private readonly nextRelicSynergyTagsScratch = new Set<string>();
   private pendingNewChaseAlert = false;
   private readonly pactedEncounterIds = new Set<string>();
   private activeBattleEncounterId: string | null = null;
@@ -8884,6 +8889,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.seedKnownChasingEncountersFromState(this.runState);
+    this.seedKnownRelicSynergyThresholdsFromState(this.runState);
     this.currentVm = this.readSnapshot();
     this.lastDungeonSource = this.currentVm.dungeon;
     const initialFloorTheme =
@@ -8927,6 +8933,7 @@ export class ExploreScene extends Phaser.Scene {
     this.cleanedUp = false;
     this.sceneCreated = true;
     this.seedKnownChasingEncountersFromState(this.runState);
+    this.seedKnownRelicSynergyThresholdsFromState(this.runState);
     if (this.audioDisposed) {
       const recreatedAudioPrefs = this.readCurrentAudioPreferences();
       this.audio = new NightcodexAudio({
@@ -13027,6 +13034,86 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private seedKnownRelicSynergyThresholdsFromState(state: RunState | null): void {
+    this.knownRelicSynergyThresholds?.clear?.();
+    this.lastSyncedRelicSynergyRelics = null;
+    this.lastSyncedRelicSynergyCount = -1;
+    if (
+      this.knownRelicSynergyThresholds == null ||
+      state == null ||
+      state.relicSynergyMode !== true ||
+      !Array.isArray(state.relics) ||
+      state.relics.length < 2
+    ) {
+      return;
+    }
+    const evaluation = evaluateRelicSynergiesReadOnly(state.relics, CONTENT_PACK);
+    for (let i = 0; i < evaluation.activeTiers.length; i += 1) {
+      const entry = evaluation.activeTiers[i];
+      if (entry == null) {
+        continue;
+      }
+      const threshold: 2 | 3 = entry.activeTier >= 2 ? 3 : 2;
+      this.knownRelicSynergyThresholds.set(entry.tag, threshold);
+    }
+    this.lastSyncedRelicSynergyRelics = state.relics;
+    this.lastSyncedRelicSynergyCount = state.relics.length;
+  }
+
+  private syncAndDetectRelicSynergyUpgrade(state: RunState | null): 2 | 3 | null {
+    if (this.knownRelicSynergyThresholds == null) {
+      return null;
+    }
+    if (
+      state == null ||
+      state.relicSynergyMode !== true ||
+      !Array.isArray(state.relics) ||
+      state.relics.length < 2
+    ) {
+      this.knownRelicSynergyThresholds.clear();
+      this.lastSyncedRelicSynergyRelics = null;
+      this.lastSyncedRelicSynergyCount = -1;
+      return null;
+    }
+    if (
+      state.relics === this.lastSyncedRelicSynergyRelics &&
+      state.relics.length === this.lastSyncedRelicSynergyCount
+    ) {
+      return null;
+    }
+    const evaluation = evaluateRelicSynergiesReadOnly(state.relics, CONTENT_PACK);
+    let highestNewThreshold: 2 | 3 | null = null;
+    const nextActiveTags = this.nextRelicSynergyTagsScratch ?? new Set<string>();
+    nextActiveTags.clear();
+    try {
+      for (let i = 0; i < evaluation.activeTiers.length; i += 1) {
+        const entry = evaluation.activeTiers[i];
+        if (entry == null) {
+          continue;
+        }
+        const nextThreshold: 2 | 3 = entry.activeTier >= 2 ? 3 : 2;
+        nextActiveTags.add(entry.tag);
+        const prevThreshold = this.knownRelicSynergyThresholds.get(entry.tag) ?? 0;
+        if (prevThreshold < 3 && nextThreshold >= 3) {
+          highestNewThreshold = 3;
+        } else if (prevThreshold < 2 && nextThreshold >= 2 && highestNewThreshold === null) {
+          highestNewThreshold = 2;
+        }
+        this.knownRelicSynergyThresholds.set(entry.tag, nextThreshold);
+      }
+      for (const knownTag of this.knownRelicSynergyThresholds.keys()) {
+        if (!nextActiveTags.has(knownTag)) {
+          this.knownRelicSynergyThresholds.delete(knownTag);
+        }
+      }
+    } finally {
+      nextActiveTags.clear();
+    }
+    this.lastSyncedRelicSynergyRelics = state.relics;
+    this.lastSyncedRelicSynergyCount = state.relics.length;
+    return highestNewThreshold;
+  }
+
   private openChronicle(): void {
     if (this.chronicleModal === null) {
       return;
@@ -13293,6 +13380,10 @@ export class ExploreScene extends Phaser.Scene {
     this.releaseSettlementBackdropCanvas();
     this.chasingTrails?.clear();
     this.knownChasingEncounterIds?.clear?.();
+    this.knownRelicSynergyThresholds?.clear?.();
+    this.lastSyncedRelicSynergyRelics = null;
+    this.lastSyncedRelicSynergyCount = -1;
+    this.nextRelicSynergyTagsScratch?.clear?.();
     this.pendingNewChaseAlert = false;
     this.pactedEncounterIds?.clear();
     this.encounterGlides?.clear();
@@ -13564,6 +13655,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastEncounterInitiatedBy = null;
     this.chasingTrails.clear();
     this.knownChasingEncounterIds?.clear?.();
+    this.seedKnownRelicSynergyThresholdsFromState(freshRun);
     this.pendingNewChaseAlert = false;
     this.pactedEncounterIds.clear();
     this.selectedTargetIndex = 0;
@@ -13651,6 +13743,7 @@ export class ExploreScene extends Phaser.Scene {
     this.observeFunnelRunStart(freshRun, effectiveMetaRuns);
 
     this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+    this.audio?.playRunRelightSfx?.();
     this.refreshViewModel();
     this.syncAmbience();
     this.requestStageRedraw(false);
@@ -15654,6 +15747,7 @@ export class ExploreScene extends Phaser.Scene {
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
+        this.seedKnownRelicSynergyThresholdsFromState(nextState);
       }
       this.audio?.stopAllSfx?.();
       this.battleEntrance.reset();
@@ -18965,6 +19059,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingNewChaseAlert = false;
       let playedVaultAlarmInStep = false;
       let directFirstChase = false;
+      let hadRunRestartedInStep = false;
 
       for (let i = 0; i < lastEvents.length; i += 1) {
         const ev = lastEvents[i];
@@ -19122,6 +19217,7 @@ export class ExploreScene extends Phaser.Scene {
           case 'elite_trial_entered':
             if (state.eliteTrialMode === true) {
               this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+              this.audio?.playEliteTrialSfx?.({ kind: 'enter' });
             }
             break;
           case 'elite_trial_resolved':
@@ -19132,6 +19228,7 @@ export class ExploreScene extends Phaser.Scene {
               if (!this.suppressNextEliteTrialLeaveClick) {
                 this.audio?.playCue?.('ui-click', { variant: 'focus' });
               }
+              this.audio?.playEliteTrialSfx?.({ kind: 'decline' });
             } else if (
               ev.choice === 'accept' &&
               !lastEvents.some(
@@ -19331,6 +19428,10 @@ export class ExploreScene extends Phaser.Scene {
               this.audio?.playCue?.('boss-gong');
             }
             this.audio?.playLevelUpCue?.(ev.isBossFloor ? 0.42 : 0);
+            this.audio?.playFloorDescendSfx?.({
+              floor: ev.floor,
+              isBossFloor: ev.isBossFloor,
+            });
             break;
           }
           case 'fled':
@@ -19380,10 +19481,19 @@ export class ExploreScene extends Phaser.Scene {
             if (startTier !== 'boss' || !playedBossGong) {
               this.audio?.playEncounterStartSfx?.({ tier: startTier, initiatedBy });
             }
+            if (
+              state.eliteTrialMode === true &&
+              typeof state.battle?.eliteTrialId === 'string' &&
+              state.battle.eliteTrialId.length > 0
+            ) {
+              this.audio?.playEliteTrialSfx?.({ kind: 'accept' });
+            }
             break;
           }
           case 'run_restarted':
+            hadRunRestartedInStep = true;
             this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+            this.audio?.playRunRelightSfx?.();
             break;
           case 'action_ignored': {
             const reason = ev.reason;
@@ -19416,6 +19526,15 @@ export class ExploreScene extends Phaser.Scene {
         !lastEvents.some((e) => e != null && e.type === 'encounter_triggered')
       ) {
         this.audio?.playVaultAlarmSfx?.({ kind: 'chase' });
+      }
+
+      if (hadRunRestartedInStep) {
+        this.seedKnownRelicSynergyThresholdsFromState(state);
+      } else {
+        const highestNewRelicSynergyThreshold = this.syncAndDetectRelicSynergyUpgrade(state);
+        if (highestNewRelicSynergyThreshold !== null) {
+          this.audio?.playRelicSynergySfx?.({ tier: highestNewRelicSynergyThreshold });
+        }
       }
     } finally {
       this.clearFeedbackScratch();
@@ -26893,6 +27012,10 @@ export class ExploreScene extends Phaser.Scene {
     this.relicToastRemainingSec = 0;
     safeRun(() => this.chasingTrails?.clear?.());
     safeRun(() => this.knownChasingEncounterIds?.clear?.());
+    safeRun(() => this.knownRelicSynergyThresholds?.clear?.());
+    this.lastSyncedRelicSynergyRelics = null;
+    this.lastSyncedRelicSynergyCount = -1;
+    safeRun(() => this.nextRelicSynergyTagsScratch?.clear?.());
     this.pendingNewChaseAlert = false;
     safeRun(() => this.pactedEncounterIds?.clear?.());
     if (this.railSpriteCache != null) {
