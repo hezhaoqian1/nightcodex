@@ -4288,6 +4288,81 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       ).not.toHaveBeenCalled();
       relicList.parentNode = origRelicParent;
 
+      // 3b. Detached / outside-boundary relic button & badge guard (parentNode === null, even with self-matching closest)
+      const detachedRelicBtn = new FakeElement('button');
+      detachedRelicBtn.dataset.relicId = relicBtn.dataset.relicId ?? 'detached_relic';
+      detachedRelicBtn.setAttribute('data-relic-id', detachedRelicBtn.dataset.relicId);
+      (detachedRelicBtn as unknown as { closest: (sel: string) => unknown }).closest = (sel) =>
+        sel === 'button[data-relic-id]' ? detachedRelicBtn : null;
+      onSelectRelic.mockClear();
+      relicList.dispatch('click', { target: detachedRelicBtn });
+      expect(
+        onSelectRelic,
+        'Detached <button data-relic-id> outside relicList must not trigger relic selection even with closest()',
+      ).not.toHaveBeenCalled();
+
+      const partyAffixPopover = activeDom.host.findByClass('nc-party-affix-popover')!;
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      const detachedBadge = new FakeElement('span');
+      detachedBadge.className = 'nc-eot-badge';
+      (detachedBadge as unknown as { closest: (sel: string) => unknown }).closest = (sel) =>
+        sel === '.nc-eot-badge' ? detachedBadge : null;
+      partyStrip.dispatch('mouseover', { target: detachedBadge });
+      expect(
+        partyAffixPopover.hidden,
+        'Detached .nc-eot-badge outside partyStrip must not close partyAffixPopover even with closest()',
+      ).toBe(false);
+
+      // 3c. Pure unparented duck-typed `.closest()` & `.parentElement.closest()` badge stubs returning `{}`
+      partyStrip.dispatch('mouseover', {
+        target: { closest: (sel: string) => (sel === '.nc-eot-badge' ? {} : null) },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'Duck-typed { closest } returning {} for .nc-eot-badge must close partyAffixPopover',
+      ).toBe(true);
+
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('focusin', {
+        target: { parentElement: { closest: (sel: string) => (sel === '.nc-switch-badge' ? {} : null) } },
+      });
+      expect(
+        partyAffixPopover.hidden,
+        'Duck-typed { parentElement: { closest } } returning {} for .nc-switch-badge must close partyAffixPopover',
+      ).toBe(true);
+
+      // 3d. Partial classList `{ contains: () => true }` on party slot must NOT false-positive as badge
+      const origPartySlotClassList = partySlotBtn.classList;
+      try {
+        (partySlotBtn as unknown as { classList: unknown }).classList = { contains: () => true };
+        partyStrip.dispatch('mouseover', { target: partySlotBtn });
+        expect(
+          partyAffixPopover.hidden,
+          'Partial classList { contains: () => true } on party slot must fall back to className and open popover',
+        ).toBe(false);
+      } finally {
+        (partySlotBtn as unknown as { classList: unknown }).classList = origPartySlotClassList;
+      }
+
+      // 3e. parentElement-only stub (without parentNode) inside relicList & partyStrip (isTargetContainedIn)
+      const parentElOnlyText = { nodeType: 3, parentElement: relicBtn };
+      onSelectRelic.mockClear();
+      relicList.dispatch('click', { target: parentElOnlyText });
+      expect(
+        onSelectRelic,
+        'parentElement-only text stub inside relicBtn must resolve inside relicList',
+      ).toHaveBeenCalledTimes(1);
+
+      partyStrip.dispatch('mouseover', { target: partySlotBtn });
+      expect(partyAffixPopover.hidden).toBe(false);
+      partyStrip.dispatch('mouseout', { relatedTarget: { parentElement: partySlotBtn } });
+      expect(
+        partyAffixPopover.hidden,
+        'mouseout to parentElement-only stub inside partyStrip must stay open via isTargetContainedIn',
+      ).toBe(false);
+
       // 4. R23-5: cycleSkillInspect() after destroy() must return null WITHOUT calling closeSkillPopover / mutating DOM
       hud.destroy();
       let postDestroyAttrWrites = 0;

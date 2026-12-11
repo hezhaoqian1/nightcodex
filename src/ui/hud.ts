@@ -480,22 +480,17 @@ function isTargetContainedIn(parent: HTMLElement, target: EventTarget | null): b
   } catch {
     // Fall back to parentNode traversal on hostile or cross-realm targets.
   }
-  let cur: unknown = null;
-  try {
-    cur = (target as { readonly parentNode?: unknown }).parentNode ?? null;
-  } catch {
-    return false;
-  }
+  let cur: unknown = getHudParentNodeSafe(target);
   let hops = 0;
-  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
     if (cur === parent) {
       return true;
     }
-    try {
-      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
-    } catch {
+    const next = getHudParentNodeSafe(cur);
+    if (next === cur) {
       return false;
     }
+    cur = next;
     hops += 1;
   }
   return false;
@@ -553,30 +548,12 @@ function readHudDataAttrSafe(el: unknown, datasetKey: string, attrName: string):
   return null;
 }
 
-function isHudElementLike(value: unknown): boolean {
+function hasClosestMethodSafe(value: unknown): boolean {
   if (value === null || value === undefined || typeof value !== 'object') {
     return false;
   }
   try {
-    if (typeof Element === 'function' && value instanceof Element) {
-      return true;
-    }
-  } catch {
-    // Ignore hostile or cross-realm Element[Symbol.hasInstance].
-  }
-  try {
-    if (typeof HTMLElement === 'function' && value instanceof HTMLElement) {
-      return true;
-    }
-  } catch {
-    // Ignore hostile or cross-realm HTMLElement[Symbol.hasInstance].
-  }
-  try {
-    const candidate = value as { readonly tagName?: unknown; readonly nodeType?: unknown };
-    return (
-      (typeof candidate.tagName === 'string' && candidate.tagName.length > 0) ||
-      candidate.nodeType === 1
-    );
+    return typeof (value as { readonly closest?: unknown }).closest === 'function';
   } catch {
     return false;
   }
@@ -613,12 +590,9 @@ function hasHudCssClassSafe(el: unknown, token: string): boolean {
     return false;
   }
   try {
-    const cl = (el as { readonly classList?: { readonly contains?: unknown } | null }).classList;
-    if (cl !== null && cl !== undefined && typeof cl.contains === 'function') {
-      return Boolean((cl.contains as (t: string) => unknown).call(cl, token));
-    }
+    return hasElementClass(el as HTMLElement, token);
   } catch {
-    // Fall through to className check.
+    // Fall through to className check if a hostile classList getter threw.
   }
   try {
     const rawClass = (el as { readonly className?: unknown }).className;
@@ -629,6 +603,20 @@ function hasHudCssClassSafe(el: unknown, token: string): boolean {
     // Ignore hostile className.
   }
   return false;
+}
+
+function isValidHudBadgeClosestMatch(
+  partyStrip: HTMLElement,
+  closestHost: unknown,
+  matched: unknown,
+): boolean {
+  if (matched === null || matched === undefined || matched === partyStrip || typeof matched !== 'object') {
+    return false;
+  }
+  if (isTargetContainedIn(partyStrip, matched as EventTarget)) {
+    return true;
+  }
+  return getHudParentNodeSafe(matched) === null && getHudParentNodeSafe(closestHost) === null;
 }
 
 function findHudAncestorWithDataAttr(
@@ -645,6 +633,7 @@ function findHudAncestorWithDataAttr(
   let cur: unknown = target;
   let hops = 0;
   let hitBoundary = false;
+  let matchedInWalk: unknown = null;
   let firstElementForClosest: unknown = null;
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
     if (cur === boundary) {
@@ -652,12 +641,13 @@ function findHudAncestorWithDataAttr(
       break;
     }
     if (
+      matchedInWalk === null &&
       (!requireButton || isHudButtonElementLike(cur)) &&
       readHudDataAttrSafe(cur, datasetKey, attrName) !== null
     ) {
-      return cur as HTMLElement;
+      matchedInWalk = cur;
     }
-    if (firstElementForClosest === null && isHudElementLike(cur)) {
+    if (firstElementForClosest === null && hasClosestMethodSafe(cur)) {
       firstElementForClosest = cur;
     }
     const next = getHudParentNodeSafe(cur);
@@ -666,6 +656,11 @@ function findHudAncestorWithDataAttr(
     }
     cur = next;
     hops += 1;
+  }
+  if (matchedInWalk !== null) {
+    return hitBoundary || isTargetContainedIn(boundary, matchedInWalk as EventTarget)
+      ? (matchedInWalk as HTMLElement)
+      : null;
   }
   if (!hitBoundary && firstElementForClosest !== null) {
     try {
@@ -7381,16 +7376,20 @@ export function mountHud(
     let cur: unknown = target;
     let hops = 0;
     let hitBoundary = false;
+    let matchedBadgeInWalk: unknown = null;
     let firstElementForClosest: unknown = null;
     while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
       if (cur === partyStrip) {
         hitBoundary = true;
         break;
       }
-      if (hasHudCssClassSafe(cur, 'nc-eot-badge') || hasHudCssClassSafe(cur, 'nc-switch-badge')) {
-        return true;
+      if (
+        matchedBadgeInWalk === null &&
+        (hasHudCssClassSafe(cur, 'nc-eot-badge') || hasHudCssClassSafe(cur, 'nc-switch-badge'))
+      ) {
+        matchedBadgeInWalk = cur;
       }
-      if (firstElementForClosest === null && isHudElementLike(cur)) {
+      if (firstElementForClosest === null && hasClosestMethodSafe(cur)) {
         firstElementForClosest = cur;
       }
       const next = getHudParentNodeSafe(cur);
@@ -7400,6 +7399,9 @@ export function mountHud(
       cur = next;
       hops += 1;
     }
+    if (matchedBadgeInWalk !== null) {
+      return hitBoundary || isTargetContainedIn(partyStrip, matchedBadgeInWalk as EventTarget);
+    }
     if (!hitBoundary && firstElementForClosest !== null) {
       try {
         const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
@@ -7408,14 +7410,14 @@ export function mountHud(
             firstElementForClosest,
             '.nc-eot-badge',
           );
-          if (eot != null && eot !== partyStrip && isTargetContainedIn(partyStrip, eot as EventTarget)) {
+          if (isValidHudBadgeClosestMatch(partyStrip, firstElementForClosest, eot)) {
             return true;
           }
           const sw = (closestFn as (sel: string) => unknown).call(
             firstElementForClosest,
             '.nc-switch-badge',
           );
-          if (sw != null && sw !== partyStrip && isTargetContainedIn(partyStrip, sw as EventTarget)) {
+          if (isValidHudBadgeClosestMatch(partyStrip, firstElementForClosest, sw)) {
             return true;
           }
         }
