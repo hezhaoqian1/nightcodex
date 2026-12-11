@@ -1615,6 +1615,28 @@ function formatCodexButtonTooltip(
   return `打开兽谱 [C]：已收录 0/${totalSpecies} 种；战斗中叠虚弱按 [P] 结契即可永久入谱，提供下局全队共鸣并解锁新首发与开局遗物。`;
 }
 
+function formatBindingTurnTooltip(battleTurn: number): string {
+  return `当前战斗第 ${battleTurn} 回合（速度高者先手，同速我方先动；按 [J/K/L] 施技、[I] 查招式详解、[1/2/3] 换阵）`;
+}
+
+function formatBindingEnrageTooltip(enrageStacks: number): string {
+  return `本战已触发激怒 ×${enrageStacks}：每次结契失败会激怒受契敌兽，使其攻击 +25%（至少 +2）、防御 +15%（至少 +1）、自身敌意 +15、本层敌意 +5；建议先叠虚弱再按 [P]。`;
+}
+
+function formatBindingChanceTooltip(
+  chance: number,
+  attemptsRem: number | undefined,
+  maxAttempts: number | undefined,
+): string {
+  if (attemptsRem !== undefined && maxAttempts !== undefined) {
+    if (attemptsRem === 0) {
+      return `当前结契成功率 ${chance}%；本战结契次数已耗尽（0/${maxAttempts}），请专注击败敌兽结束本战。`;
+    }
+    return `当前结契成功率 ${chance}%（本战剩余 ${attemptsRem}/${maxAttempts} 次）；失败会激怒受契敌兽（攻防提升、自身敌意 +15、本层敌意 +5），建议先叠虚弱再按 [P]。`;
+  }
+  return `当前结契成功率 ${chance}%；叠虚弱（每层 +8%）与存活同族（每名 +8%）可稳步拉高结契率，失败会激怒受契敌兽。`;
+}
+
 function formatSwitchBadgeTooltip(
   displayBadgeLabel: string,
   tone: SwitchBadgeTone,
@@ -4627,6 +4649,12 @@ export function mountHud(
       lastBattleTargetKey = '';
       lastBindingHeaderKey = '';
       lastConditionPillKey = '';
+      if (!bindingEnragePill.hidden || bindingEnragePill.title.length > 0) {
+        bindingEnragePill.hidden = true;
+        bindingEnragePill.textContent = '';
+        bindingEnragePill.title = '';
+        bindingEnragePill.removeAttribute('aria-label');
+      }
       if (lastBindingCodexKey !== 'hidden') {
         lastBindingCodexKey = 'hidden';
         bindingCodexPill.hidden = true;
@@ -4991,17 +5019,30 @@ export function mountHud(
       bindingTargetName.textContent = safeTargetName;
       bindingTurnTag.textContent = `第 ${safeBattleTurn} 回合`;
       bindingTurnTag.hidden = false;
+      const battleTurnTip = formatBindingTurnTooltip(safeBattleTurn);
+      bindingTurnTag.title = battleTurnTip;
+      bindingTurnTag.setAttribute('aria-label', battleTurnTip);
       if (enrageStacks > 0) {
+        const enrageTip = formatBindingEnrageTooltip(enrageStacks);
         bindingEnragePill.hidden = false;
         bindingEnragePill.textContent = `▲ 激怒×${enrageStacks}`;
+        bindingEnragePill.title = enrageTip;
+        bindingEnragePill.setAttribute('aria-label', enrageTip);
       } else {
         bindingEnragePill.hidden = true;
+        if (bindingEnragePill.title.length > 0) {
+          bindingEnragePill.title = '';
+          bindingEnragePill.removeAttribute('aria-label');
+        }
       }
       bindingChanceLabel.textContent =
         safeAttemptsRem !== undefined && safeMaxAttempts !== undefined
           ? `结契率（余 ${safeAttemptsRem}/${safeMaxAttempts}）`
           : '结契成功率';
       bindingChanceVal.textContent = `${chance}%`;
+      const chanceTip = formatBindingChanceTooltip(chance, safeAttemptsRem, safeMaxAttempts);
+      bindingChanceWrap.title = chanceTip;
+      bindingChanceWrap.setAttribute('aria-label', chanceTip);
       bindingTrack.setAttribute('aria-valuenow', String(chance));
     }
     const chanceRatio = formatScaleRatio(chance / 100);

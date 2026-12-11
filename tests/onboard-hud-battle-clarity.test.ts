@@ -1662,3 +1662,215 @@ describe('W10 Redline Guard: src/ui/hud.ts', () => {
     expect(hudSrc, 'src/ui/hud.ts Western star ★').not.toContain('★');
   });
 });
+
+// =============================================================================
+// 7. W16: Battle Binding Header Beginner Tooltips (Enrage, Pact Attempts, Turn)
+// =============================================================================
+
+describe('W16: Battle binding header beginner tooltips (enrage, pact attempts, battle turn)', () => {
+  it('updates bindingEnragePill, bindingChanceWrap, and bindingTurnTag tooltips accurately across enrage/attempts/turn transitions with 0 steady-frame writes', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const enragePill = activeDom.host.findByClass('nc-enrage-pill')!;
+      const chanceWrap = activeDom.host.findByClass('nc-binding-chance')!;
+      const bindingTargetWrap = activeDom.host.findByClass('nc-binding-target')!;
+      const turnTag = bindingTargetWrap.findByClass('nc-meta-pill')!;
+      expect(enragePill).not.toBeNull();
+      expect(chanceWrap).not.toBeNull();
+      expect(turnTag).not.toBeNull();
+
+      // 1. Turn 1, enrageStacks=0, attemptsRemaining=2/2
+      const vm1 = makeBattleVm({
+        battle: { turn: 1 },
+        binding: {
+          chancePct: 45,
+          enrageStacks: 0,
+          attemptsRemaining: 2,
+          maxAttempts: 2,
+        },
+      });
+      hud.update(vm1, { isPreview: false, battleHudAlpha: 1 });
+
+      expect(enragePill.hidden).toBe(true);
+      expect(enragePill.title).toBe('');
+      expect(enragePill.getAttribute('aria-label')).toBeNull();
+
+      expect(chanceWrap.title).toContain('45%');
+      expect(chanceWrap.title).toContain('2/2');
+      expect(chanceWrap.title).toContain('激怒');
+      expect(chanceWrap.title).toContain('[P]');
+      expect(chanceWrap.getAttribute('aria-label')).toBe(chanceWrap.title);
+      assertCleanPlayerCopy(chanceWrap.title, 'W16 chanceWrap 2/2');
+
+      expect(turnTag.title).toContain('第 1 回合');
+      expect(turnTag.title).toContain('同速我方先动');
+      expect(turnTag.title).toContain('[J/K/L]');
+      expect(turnTag.getAttribute('aria-label')).toBe(turnTag.title);
+      assertCleanPlayerCopy(turnTag.title, 'W16 turnTag turn 1');
+
+      // 2. Enrage rises 0 -> 1 -> 2, turn advances 1 -> 3, attempts drops 2 -> 0
+      const vmEnraged1 = makeBattleVm({
+        battle: { turn: 2 },
+        binding: {
+          chancePct: 35,
+          enrageStacks: 1,
+          attemptsRemaining: 1,
+          maxAttempts: 2,
+        },
+      });
+      hud.update(vmEnraged1, { isPreview: false, battleHudAlpha: 1 });
+      expect(enragePill.hidden).toBe(false);
+      expect(enragePill.textContent).toBe('▲ 激怒×1');
+      expect(enragePill.title).toContain('×1');
+      expect(enragePill.title).toContain('+25%');
+      expect(enragePill.title).toContain('+15%');
+      expect(enragePill.title).toContain('自身敌意 +15');
+      expect(enragePill.title).toContain('本层敌意 +5');
+      expect(enragePill.getAttribute('aria-label')).toBe(enragePill.title);
+      assertCleanPlayerCopy(enragePill.title, 'W16 enragePill x1');
+
+      const vmExhausted = makeBattleVm({
+        battle: { turn: 3 },
+        binding: {
+          chancePct: 25,
+          enrageStacks: 2,
+          attemptsRemaining: 0,
+          maxAttempts: 2,
+        },
+      });
+      hud.update(vmExhausted, { isPreview: false, battleHudAlpha: 1 });
+      expect(enragePill.textContent).toBe('▲ 激怒×2');
+      expect(enragePill.title).toContain('×2');
+      expect(chanceWrap.title).toContain('已耗尽');
+      expect(chanceWrap.title).toContain('0/2');
+      expect(chanceWrap.title).not.toContain('撤退');
+      expect(chanceWrap.getAttribute('aria-label')).toBe(chanceWrap.title);
+      assertCleanPlayerCopy(chanceWrap.title, 'W16 chanceWrap exhausted');
+      expect(turnTag.title).toContain('第 3 回合');
+
+      // 3. Steady battle frame -> strictly 0 DOM mutations
+      activeDom.counters.reset();
+      hud.update(vmExhausted, { isPreview: false, battleHudAlpha: 1 });
+      expect(
+        activeDom.counters.total,
+        `W16 steady battle writes: ${activeDom.counters.ops.join(', ')}`,
+      ).toBe(0);
+
+      // 4. Omitted attemptsRemaining/maxAttempts -> general chance tooltip, enrage -> 0 clears tooltip
+      const vmOmitted = makeBattleVm({
+        battle: { turn: 4 },
+        binding: {
+          chancePct: 60,
+          enrageStacks: 0,
+          attemptsRemaining: undefined,
+          maxAttempts: undefined,
+        },
+      });
+      hud.update(vmOmitted, { isPreview: false, battleHudAlpha: 1 });
+      expect(enragePill.hidden).toBe(true);
+      expect(enragePill.title).toBe('');
+      expect(enragePill.getAttribute('aria-label')).toBeNull();
+      expect(chanceWrap.title).toContain('60%');
+      expect(chanceWrap.title).toContain('+8%');
+      assertCleanPlayerCopy(chanceWrap.title, 'W16 chanceWrap omitted attempts');
+
+      // 5. Re-enrage then exit battle -> enragePill tooltip clears cleanly and steady explore does 0 writes
+      hud.update(vmEnraged1, { isPreview: false, battleHudAlpha: 1 });
+      expect(enragePill.title).toContain('×1');
+      const exploreVm: UiViewModel = { ...vmEnraged1, phase: 'explore', battle: null };
+      hud.update(exploreVm, { isPreview: false, battleHudAlpha: 0 });
+      expect(enragePill.hidden).toBe(true);
+      expect(enragePill.title).toBe('');
+      expect(enragePill.getAttribute('aria-label')).toBeNull();
+
+      activeDom.counters.reset();
+      hud.update(exploreVm, { isPreview: false, battleHudAlpha: 0 });
+      expect(
+        activeDom.counters.total,
+        `W16 steady post-battle explore writes: ${activeDom.counters.ops.join(', ')}`,
+      ).toBe(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('hardens W16 binding header tooltips against prototype inheritance, Object.create(null), Symbol, NaN, -0, and 1e25 extremes', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseVm = makeBattleVm({});
+      const enragePill = activeDom.host.findByClass('nc-enrage-pill')!;
+      const chanceWrap = activeDom.host.findByClass('nc-binding-chance')!;
+      const bindingTargetWrap = activeDom.host.findByClass('nc-binding-target')!;
+      const turnTag = bindingTargetWrap.findByClass('nc-meta-pill')!;
+
+      // 1. Prototype-inherited enrageStacks/attempts/turn must NOT leak
+      const protoBinding = Object.assign(
+        Object.create({
+          enrageStacks: 9,
+          attemptsRemaining: 1,
+          maxAttempts: 5,
+          chancePct: 88,
+        }),
+        {
+          ...baseVm.battle!.binding!,
+        },
+      ) as Record<string, unknown>;
+      delete protoBinding.enrageStacks;
+      delete protoBinding.attemptsRemaining;
+      delete protoBinding.maxAttempts;
+      delete protoBinding.chancePct;
+
+      const protoBattle = Object.assign(Object.create({ turn: 99 }), {
+        ...baseVm.battle!,
+        binding: protoBinding,
+      }) as Record<string, unknown>;
+      delete protoBattle.turn;
+
+      hud.update(
+        { ...baseVm, battle: protoBattle as unknown as BattleView },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(enragePill.hidden).toBe(true);
+      expect(enragePill.title).toBe('');
+      expect(turnTag.title).toContain('第 1 回合');
+      expect(turnTag.title).not.toContain('99');
+      expect(chanceWrap.title).toContain('0%');
+      expect(chanceWrap.title).not.toContain('88%');
+      expect(chanceWrap.title).not.toContain('1/5');
+
+      // 2. Object.create(null) + actual -0 + Symbol + NaN + 1e25 extremes must not throw or leak
+      const sym = Symbol('hostile');
+      const extremeBinding = Object.create(null) as Record<string, unknown>;
+      Object.assign(extremeBinding, baseVm.battle!.binding!, {
+        chancePct: 1e25,
+        enrageStacks: 1e25,
+        attemptsRemaining: -0,
+        maxAttempts: sym,
+      });
+      const extremeBattle = Object.create(null) as Record<string, unknown>;
+      Object.assign(extremeBattle, baseVm.battle!, {
+        turn: Number.NaN,
+        binding: extremeBinding,
+      });
+
+      expect(() =>
+        hud.update(
+          { ...baseVm, battle: extremeBattle as unknown as BattleView },
+          { isPreview: false, battleHudAlpha: 1 },
+        ),
+      ).not.toThrow();
+
+      expect(enragePill.hidden).toBe(false);
+      expect(enragePill.title).not.toContain('-0');
+      assertCleanPlayerCopy(enragePill.title, 'W16 extreme enragePill');
+      expect(chanceWrap.title).not.toContain('-0');
+      assertCleanPlayerCopy(chanceWrap.title, 'W16 extreme chanceWrap');
+      expect(turnTag.title).toContain('第 1 回合');
+      assertCleanPlayerCopy(turnTag.title, 'W16 extreme turnTag');
+    } finally {
+      hud.destroy();
+    }
+  });
+});
