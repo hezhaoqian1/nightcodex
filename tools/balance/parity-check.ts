@@ -248,7 +248,11 @@ function safeFormatValue(val: unknown): string {
   }
   if (typeof val === 'symbol') return val.toString();
   if (typeof val === 'object') {
-    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+    try {
+      return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+    } catch {
+      return '[Unprintable Object]';
+    }
   }
   return typeof val;
 }
@@ -732,11 +736,56 @@ export function projectRealBattleFrame(
     enemyAdvantageHits = lastBattle.enemyAdvantageHits + advantageHitsOnFinish;
     pactChanceBp = null;
     pactConditionMet = null;
-    enemies = lastBattle.enemies.map((e) =>
-      phase === 'explore'
-        ? { ...projectRealUnit(e, lastBattle.enemyEnrageStacks), hp: 0, shield: 0 }
-        : projectRealUnit(e, lastBattle.enemyEnrageStacks),
-    );
+    if (phase === 'explore') {
+      enemies = lastBattle.enemies.map((e) => ({
+        ...projectRealUnit(e, lastBattle.enemyEnrageStacks),
+        hp: 0,
+        shield: 0,
+      }));
+    } else {
+      // Replay enemy damage/heal/shield/faint events from state.lastEvents on gameover
+      // (where src/sim clears state.battle to null) so enemies reflect post-turn HP/shield.
+      const projectedByUid = new Map<string, { hp: number; maxHp: number; shield: number }>();
+      for (const e of lastBattle.enemies) {
+        projectedByUid.set(e.uid, { hp: e.hp, maxHp: e.maxHp, shield: e.shield });
+      }
+      for (const ev of state.lastEvents) {
+        if (ev.type === 'attack_resolved') {
+          const entry = projectedByUid.get(ev.targetUid);
+          if (entry !== undefined) {
+            entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
+            entry.hp = Math.max(0, entry.hp - ev.damage);
+          }
+        } else if (ev.type === 'shield_broken') {
+          const entry = projectedByUid.get(ev.targetUid);
+          if (entry !== undefined) {
+            entry.shield = 0;
+          }
+        } else if (ev.type === 'heal_resolved') {
+          const entry = projectedByUid.get(ev.targetUid);
+          if (entry !== undefined) {
+            entry.hp = Math.max(0, Math.min(entry.maxHp, ev.resultingHp));
+          }
+        } else if (ev.type === 'status_damage') {
+          const entry = projectedByUid.get(ev.targetUid);
+          if (entry !== undefined) {
+            entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
+            entry.hp = Math.max(0, Math.min(entry.maxHp, ev.remainingHp));
+          }
+        } else if (ev.type === 'unit_fainted' && ev.side === 'enemy') {
+          const entry = projectedByUid.get(ev.uid);
+          if (entry !== undefined) {
+            entry.hp = 0;
+            entry.shield = 0;
+          }
+        }
+      }
+      enemies = lastBattle.enemies.map((e) => {
+        const base = projectRealUnit(e, lastBattle.enemyEnrageStacks);
+        const live = projectedByUid.get(e.uid);
+        return live !== undefined ? { ...base, hp: live.hp, shield: live.shield } : base;
+      });
+    }
   }
 
   const body: CanonicalBattleFrameBody = {

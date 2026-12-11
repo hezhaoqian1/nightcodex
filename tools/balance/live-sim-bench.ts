@@ -1516,7 +1516,11 @@ function safeFormatValue(val: unknown): string {
   }
   if (typeof val === 'symbol') return val.toString();
   if (typeof val === 'object') {
-    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+    try {
+      return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+    } catch {
+      return '[Unprintable Object]';
+    }
   }
   return typeof val;
 }

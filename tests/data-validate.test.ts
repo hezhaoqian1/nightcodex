@@ -5813,4 +5813,108 @@ describe('CodexDataset static validation', () => {
       'Affix with empty statMods on single read must trigger EMPTY_AFFIX (never bypassed by 2nd read)',
     ).toBe(true);
   });
+
+  it('[Q10j-1][Q10j-2][Q10j-3] blocks Symbol.species enc.enemies bypass, skill.effects & resolvedSkill deadlock TOCTOU, and throwing-slot index/count shift', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+
+    // 1. [Q10j-1] Symbol.species hijack on enc.enemies must NOT bypass slot validation
+    const badEnemies: unknown[] = [
+      { speciesId: 'nonexistent_species_xyz', row: 'bogus_row', levelScale: -999, extraShield: -50 },
+    ];
+    Object.defineProperty(badEnemies, 'constructor', {
+      configurable: true,
+      value: {
+        [Symbol.species]() {
+          return {
+            get length() {
+              return 0;
+            },
+            set length(_v: number) {
+              // ignore writes from Array.prototype.slice
+            },
+          };
+        },
+      },
+    });
+    const resSpeciesHijack = validateDataset({
+      ...ds,
+      encounters: [{ ...ds.encounters[0]!, enemies: badEnemies as unknown as typeof ds.encounters[0]['enemies'] }, ...ds.encounters.slice(1)],
+    });
+    expect(resSpeciesHijack.ok).toBe(false);
+    expect(
+      resSpeciesHijack.errors.some((e) => e.code === 'BROKEN_ENCOUNTER_SPECIES_REF' && e.path === 'encounters[0].enemies[0].speciesId'),
+      'Symbol.species hijack on enc.enemies must NOT skip enemy slot validation',
+    ).toBe(true);
+
+    // 2a. [Q10j-2] skill.effects getter flipping valid -> [] after initial checks must be snapshotted once (2 total: 1 scan + 1 skills loop)
+    let effReads = 0;
+    const sk0 = ds.skills[0]!;
+    const toctouEffSkill = {
+      ...sk0,
+      get effects() {
+        effReads += 1;
+        return effReads <= 2 ? [{ kind: 'damage' as const, power: 10 }] : [];
+      },
+    };
+    const resEff = validateDataset({
+      ...ds,
+      skills: [toctouEffSkill, ...ds.skills.slice(1)],
+    });
+    expect(effReads).toBe(2);
+    expect(resEff.errors.some((e) => e.code === 'EMPTY_SKILL_EFFECTS')).toBe(false);
+
+    // 2b. [Q10j-2] skills flipping trigger/cost between skills loop and species loop must NOT bypass deadlock invariants
+    const sp0 = ds.species[0]!;
+    const sp0SkillSet = new Set(sp0.skillIds);
+    const toctouDeadlockSkills = ds.skills.map((sk) => {
+      if (!sp0SkillSet.has(sk.id)) return sk;
+      let trigReads = 0;
+      let costReads = 0;
+      return {
+        ...sk,
+        get trigger() {
+          trigReads += 1;
+          // 1st in scan, 2nd in skills loop -> 'on_hit'; later reads (if un-snapshotted) -> 'active'
+          return (trigReads <= 2 ? 'on_hit' : 'active') as typeof sk.trigger;
+        },
+        get cost() {
+          costReads += 1;
+          return (costReads <= 2 ? { type: 'charge', value: 2 } : { type: 'none' }) as typeof sk.cost;
+        },
+      };
+    });
+    const resDeadlock = validateDataset({
+      ...ds,
+      skills: toctouDeadlockSkills,
+    });
+    expect(
+      resDeadlock.errors.some((e) => e.code === 'SPECIES_INSUFFICIENT_ACTIVE_SKILLS' && e.path === 'species[0].skillIds'),
+      'Flipping skill.trigger after skills loop must NOT bypass SPECIES_INSUFFICIENT_ACTIVE_SKILLS',
+    ).toBe(true);
+    expect(
+      resDeadlock.errors.some((e) => e.code === 'SPECIES_NO_ZERO_COST_ACTIVE' && e.path === 'species[0].skillIds'),
+      'Flipping skill.cost after skills loop must NOT bypass SPECIES_NO_ZERO_COST_ACTIVE',
+    ).toBe(true);
+
+    // 3. [Q10j-3] Throwing skills[0] must NOT shift skills[1] structural error paths or corrupt summary.skillCount
+    const shiftSkills = [ds.skills[0]!, { ...ds.skills[1]!, name: 'bad宝可梦' }, ...ds.skills.slice(2)];
+    Object.defineProperty(shiftSkills, 0, {
+      enumerable: true,
+      get() {
+        throw new Error('boom-slot-0');
+      },
+    });
+    const resShift = validateDataset({ ...ds, skills: shiftSkills });
+    expect(resShift.summary.skillCount).toBe(ds.skills.length);
+    expect(
+      resShift.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'skills[1].name'),
+    ).toBe(true);
+    expect(
+      resShift.errors.some((e) => e.code === 'INVALID_SKILL_NAME' && e.path === 'skills[1].name'),
+      'Structural INVALID_SKILL_NAME at skills[1] must report skills[1].name, NOT shifted skills[0].name',
+    ).toBe(true);
+    expect(
+      resShift.errors.some((e) => e.code === 'INVALID_SKILL_NAME' && e.path === 'skills[0].name'),
+    ).toBe(false);
+  });
 });

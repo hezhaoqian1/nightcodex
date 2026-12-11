@@ -114,7 +114,11 @@ function safeFormatValue(val: unknown): string {
   }
   if (typeof val === 'symbol') return val.toString();
   if (typeof val === 'object') {
-    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+    try {
+      return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+    } catch {
+      return '[Unprintable Object]';
+    }
   }
   return typeof val;
 }
@@ -1417,11 +1421,36 @@ function executeSkill(
     ctx.trace.push(`  [${caster.side}] ${caster.species.name} 施放「${skill.name}」`);
   }
 
+  const detonatedCostTracker =
+    skill.cost.type === 'stacks' && stacksConsumedByDetonate
+      ? {
+          from: skill.cost.from,
+          statusId: skill.cost.statusId,
+          primaryTarget,
+          consumed: 0,
+        }
+      : undefined;
+
   for (const eff of skill.effects) {
     if (!isAlive(caster)) {
       break;
     }
-    resolveEffect(ctx, caster, skill, eff, targets, allies, opponents, depth);
+    resolveEffect(ctx, caster, skill, eff, targets, allies, opponents, depth, detonatedCostTracker);
+  }
+
+  // Reconcile any unpaid stacks cost remainder (matching src/sim countDetonatedStacksForCost)
+  // when detonate_status had consumeAll: false or aborted early before consuming the full cost.
+  if (skill.cost.type === 'stacks' && detonatedCostTracker !== undefined) {
+    const unpaid = Math.max(0, skill.cost.value - detonatedCostTracker.consumed);
+    if (unpaid > 0) {
+      const holder = skill.cost.from === 'self' ? caster : primaryTarget;
+      if (holder !== undefined) {
+        holder.statuses[skill.cost.statusId] = Math.max(
+          0,
+          holder.statuses[skill.cost.statusId] - unpaid,
+        );
+      }
+    }
   }
 
   if (
@@ -1443,6 +1472,12 @@ function resolveEffect(
   allies: readonly CombatUnit[],
   opponents: readonly CombatUnit[],
   depth: number,
+  detonatedCostTracker?: {
+    readonly from: 'self' | 'target';
+    readonly statusId: StatusId;
+    readonly primaryTarget: CombatUnit | undefined;
+    consumed: number;
+  },
 ): void {
   switch (eff.kind) {
     case 'damage': {
@@ -1540,6 +1575,13 @@ function resolveEffect(
           break;
         }
         caster.statuses[det.statusId] = det.consumeAll ? 0 : Math.max(0, stacks - 1);
+        if (
+          detonatedCostTracker !== undefined &&
+          detonatedCostTracker.from === 'self' &&
+          detonatedCostTracker.statusId === det.statusId
+        ) {
+          detonatedCostTracker.consumed += stacks - caster.statuses[det.statusId];
+        }
         const totalPower = stacks * det.powerPerStack;
         if (bonus === 'shield') {
           if (isAlive(caster)) {
@@ -1592,6 +1634,14 @@ function resolveEffect(
           continue;
         }
         target.statuses[det.statusId] = det.consumeAll ? 0 : Math.max(0, stacks - 1);
+        if (
+          detonatedCostTracker !== undefined &&
+          detonatedCostTracker.from === 'target' &&
+          detonatedCostTracker.statusId === det.statusId &&
+          target === detonatedCostTracker.primaryTarget
+        ) {
+          detonatedCostTracker.consumed += stacks - target.statuses[det.statusId];
+        }
         const totalPower = stacks * det.powerPerStack;
         if (bonus === 'shield') {
           if (isAlive(caster)) {

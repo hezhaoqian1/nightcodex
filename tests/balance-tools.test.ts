@@ -3349,5 +3349,173 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(trace.frames[0]!.pactChanceBp).not.toBeNull();
       expect(trace.frames[1]!.pactChanceBp).toBe(trace.frames[0]!.pactChanceBp! - 800);
     });
+
+    it('[Q10j-4] reconciles unpaid stacks cost remainder after partial/non-consumeAll detonate_status (matching src/sim countDetonatedStacksForCost)', () => {
+      const gainEmber: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10j4_gain',
+        name: '聚薪',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'apply_status', status: { statusId: 'ember', stacks: 3, target: 'self' } }],
+      };
+      const partialDet: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10j4_det',
+        name: '微燃',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'stacks', statusId: 'ember', value: 2, from: 'self' },
+        effects: [
+          {
+            kind: 'detonate_status',
+            detonate: { statusId: 'ember', from: 'self', consumeAll: false, powerPerStack: 4, bonusEffect: 'damage' },
+          },
+        ],
+      };
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10j4_wait',
+        name: '静候',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        chargeGain: 0,
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const pUnit: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'ember_candle')!,
+        id: 'sp_q10j4_p',
+        stats: { hp: 200, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10j4_gain', 'sk_q10j4_det', 'sk_q10j4_wait'],
+      };
+      const eUnit: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10j4_e',
+        stats: { hp: 300, atk: 5, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10j4_wait', 'sk_q10j4_wait', 'sk_q10j4_wait'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [gainEmber, partialDet, waitSkill, ...CODEX_DATASET.skills],
+        species: [pUnit, eUnit, ...CODEX_DATASET.species],
+      };
+      // Turn 1: gain 3 ember.
+      // Turn 2: cast partialDet (cost: 2 ember, consumeAll: false detonate consumes 1 + 1 unpaid remainder -> leaves 1 ember).
+      // Turn 3: casting partialDet again MUST be rejected (insufficient_stacks) and enemy HP MUST NOT drop again!
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10j4_p'],
+        enemySpeciesId: 'sp_q10j4_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 1 },
+          { type: 'use_skill', skillIndex: 1 },
+        ],
+      });
+      expect(trace.frames[2]!.enemies[0]!.hp).toBeLessThan(300);
+      expect(trace.steps[2]!.actionRejectedReason).toBe('insufficient_stacks');
+      expect(trace.steps[2]!.actionConsumedTurn).toBe(false);
+      expect(trace.frames[3]!.enemies[0]!.hp).toBe(trace.frames[2]!.enemies[0]!.hp);
+    });
+
+    it('[Q10j-5] replays enemy damage and shield_broken events onto gameover frame in projectRealBattleFrame when battle is null', () => {
+      const fakeLastBattle = {
+        turn: 1,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        pactFactors: { chanceBp: 0, conditionMet: false },
+        enemies: [
+          {
+            uid: 'enemy_0',
+            speciesId: 'echo_eave',
+            row: 'front',
+            hp: 200,
+            maxHp: 200,
+            atk: 20,
+            def: 10,
+            spd: 10,
+            shield: 10,
+            charge: 1,
+            weakness: 0,
+            hostility: 20,
+            statuses: [],
+          },
+        ],
+      };
+      const fakeGameoverState = {
+        phase: 'gameover',
+        battle: null,
+        floorHostility: 0,
+        party: {
+          activeIndex: 0,
+          members: [
+            {
+              uid: 'party_0',
+              speciesId: 'corrode_moss',
+              row: 'front',
+              hp: 0,
+              maxHp: 30,
+              atk: 20,
+              def: 10,
+              spd: 25,
+              shield: 0,
+              charge: 1,
+              weakness: 0,
+              hostility: 0,
+              statuses: [],
+            },
+          ],
+        },
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'test_atk',
+            damage: 20,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 10,
+          },
+          { type: 'shield_broken', targetUid: 'enemy_0' },
+        ],
+      };
+      const frame = projectRealBattleFrame(
+        fakeGameoverState as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattle as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(frame.phase).toBe('gameover');
+      expect(frame.enemyShieldBroken).toBe(true);
+      expect(frame.enemies[0]!.shield).toBe(0);
+      expect(frame.enemies[0]!.hp).toBe(180);
+    });
+
+    it('[Q10j-6] catches throwing Proxy getPrototypeOf traps inside safeFormatValue across all 4 balance tools (throws RangeError, not raw trap Error)', () => {
+      const hostileProxy = new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            throw new Error('UNCAUGHT_PROXY_PROTO_TRAP');
+          },
+        },
+      );
+      expect(() => createSimSeedRange(hostileProxy as unknown as number, 1)).toThrow(RangeError);
+      expect(() => runBossBenchmark({ runs: hostileProxy as unknown as number })).toThrow(RangeError);
+      expect(() =>
+        verifyLiveBenchLockstep([10001], hostileProxy as unknown as number),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLiveEngineBench([10001], { maxFloors: hostileProxy as unknown as number }),
+      ).toThrow(RangeError);
+    });
   });
 });

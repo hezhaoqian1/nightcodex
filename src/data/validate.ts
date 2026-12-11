@@ -669,6 +669,8 @@ function validateRelicModifier(
   }
 }
 
+const THROWING_SLOT_SENTINEL = Symbol('THROWING_SLOT');
+
 export function validateDataset(dataset: CodexDataset): ValidationResult {
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
@@ -725,6 +727,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           snap.push(item);
           indexOverrides.set(String(idx), item);
         } catch {
+          snap.push(THROWING_SLOT_SENTINEL as unknown as T);
           throwingIndices.add(String(idx));
           addError('INVALID_ENTRY', `${String(name)}[${String(idx)}]`, `Reading ${String(name)}[${String(idx)}] threw an error.`);
         }
@@ -793,34 +796,46 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
   // 2. Validate Skills
   const skillIdSet = new Set<string>();
   const skillNameSet = new Set<string>();
-  const skillMap = new Map<string, (typeof dataset.skills)[number]>();
+  const skillMap = new Map<string, { readonly trigger: unknown; readonly costType: unknown }>();
+  const skillMetaByIndex: (readonly [string, string] | undefined)[] = new Array(skills.length);
 
   for (let i = 0; i < skills.length; i += 1) {
     const basePath = `skills[${i}]`;
     try {
     const skill = skills[i];
+    if ((skill as unknown) === THROWING_SLOT_SENTINEL) {
+      continue;
+    }
     if (!isRecord(skill)) {
       addError('INVALID_ENTRY', basePath, `Skill entry at ${basePath} must be a non-null object.`);
       continue;
     }
-    const skillIdLabel = safeDisplay(skill.id);
-    registerId('skills', skillIdSet, skill.id, `${basePath}.id`);
-    if (typeof skill.id === 'string' && skill.id.trim().length > 0 && !skillMap.has(skill.id)) {
-      skillMap.set(skill.id, skill);
+    const skillId = skill.id;
+    const skillIdLabel = safeDisplay(skillId);
+    const skillName = skill.name;
+    const skillTrigger = skill.trigger;
+    const skillCost = skill.cost;
+    const skillCostType = isRecord(skillCost) ? skillCost.type : undefined;
+    registerId('skills', skillIdSet, skillId, `${basePath}.id`);
+    if (typeof skillId === 'string') {
+      skillMetaByIndex[i] = [skillId, safeDisplay(skillName)];
+      if (skillId.trim().length > 0 && !skillMap.has(skillId)) {
+        skillMap.set(skillId, { trigger: skillTrigger, costType: skillCostType });
+      }
     }
 
-    if (typeof skill.name !== 'string' || !SKILL_NAME_RE.test(skill.name)) {
+    if (typeof skillName !== 'string' || !SKILL_NAME_RE.test(skillName)) {
       addError(
         'INVALID_SKILL_NAME',
         `${basePath}.name`,
-        `Skill name "${safeDisplay(skill.name)}" must be 2-4 Chinese characters.`,
+        `Skill name "${safeDisplay(skillName)}" must be 2-4 Chinese characters.`,
       );
     }
-    if (typeof skill.name === 'string') {
-      if (skillNameSet.has(skill.name)) {
-        addError('DUPLICATE_NAME', `${basePath}.name`, `Duplicate skill name "${skill.name}".`);
+    if (typeof skillName === 'string') {
+      if (skillNameSet.has(skillName)) {
+        addError('DUPLICATE_NAME', `${basePath}.name`, `Duplicate skill name "${skillName}".`);
       } else {
-        skillNameSet.add(skill.name);
+        skillNameSet.add(skillName);
       }
     }
 
@@ -830,8 +845,8 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (!ELEMENT_SET.has(skill.element)) {
       addError('INVALID_ELEMENT', `${basePath}.element`, `Invalid skill element "${safeDisplay(skill.element)}".`);
     }
-    if (!TRIGGER_SET.has(skill.trigger)) {
-      addError('INVALID_TRIGGER', `${basePath}.trigger`, `Invalid skill trigger "${safeDisplay(skill.trigger)}".`);
+    if (!TRIGGER_SET.has(skillTrigger)) {
+      addError('INVALID_TRIGGER', `${basePath}.trigger`, `Invalid skill trigger "${safeDisplay(skillTrigger)}".`);
     }
     if (!TARGET_SET.has(skill.target)) {
       addError('INVALID_TARGET', `${basePath}.target`, `Invalid skill target "${safeDisplay(skill.target)}".`);
@@ -854,82 +869,99 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     // Validate skill cost
-    if (!isRecord(skill.cost)) {
+    if (!isRecord(skillCost)) {
       addError('INVALID_SKILL_COST_TYPE', `${basePath}.cost`, `Skill "${skillIdLabel}" cost must be a non-null object.`);
     } else {
-      switch (skill.cost.type) {
+      switch (skillCostType) {
         case 'none':
           break;
-        case 'hp_pct':
-          if (!Number.isFinite(skill.cost.value) || skill.cost.value <= 0 || skill.cost.value > 0.4) {
+        case 'hp_pct': {
+          const hpCostVal = (skillCost as { value?: unknown }).value;
+          if (!Number.isFinite(hpCostVal) || (hpCostVal as number) <= 0 || (hpCostVal as number) > 0.4) {
             addError(
               'INVALID_HP_PCT_COST',
               `${basePath}.cost.value`,
-              `Skill "${skillIdLabel}" hp_pct cost must be in (0, 0.4], got ${safeDisplay(skill.cost.value)}.`,
+              `Skill "${skillIdLabel}" hp_pct cost must be in (0, 0.4], got ${safeDisplay(hpCostVal)}.`,
             );
           }
           break;
-        case 'charge':
-          if (!Number.isSafeInteger(skill.cost.value) || skill.cost.value < 1 || skill.cost.value > MAX_SKILL_HITS) {
+        }
+        case 'charge': {
+          const chargeVal = (skillCost as { value?: unknown }).value;
+          if (!Number.isSafeInteger(chargeVal) || (chargeVal as number) < 1 || (chargeVal as number) > MAX_SKILL_HITS) {
             addError(
               'INVALID_CHARGE_COST',
               `${basePath}.cost.value`,
-              `Skill "${skillIdLabel}" charge cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.cost.value)}.`,
+              `Skill "${skillIdLabel}" charge cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(chargeVal)}.`,
             );
           }
           break;
-        case 'cooldown':
-          if (!Number.isSafeInteger(skill.cost.value) || skill.cost.value < 1 || skill.cost.value > MAX_SKILL_HITS) {
+        }
+        case 'cooldown': {
+          const cdVal = (skillCost as { value?: unknown }).value;
+          if (!Number.isSafeInteger(cdVal) || (cdVal as number) < 1 || (cdVal as number) > MAX_SKILL_HITS) {
             addError(
               'INVALID_COOLDOWN_COST',
               `${basePath}.cost.value`,
-              `Skill "${skillIdLabel}" cooldown cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.cost.value)}.`,
+              `Skill "${skillIdLabel}" cooldown cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(cdVal)}.`,
             );
           }
           break;
-        case 'stacks':
-          if (!STATUS_SET.has(skill.cost.statusId)) {
+        }
+        case 'stacks': {
+          const stStatusId = (skillCost as { statusId?: unknown }).statusId;
+          const stVal = (skillCost as { value?: unknown }).value;
+          const stFrom = (skillCost as { from?: unknown }).from;
+          if (!STATUS_SET.has(stStatusId as never)) {
             addError(
               'INVALID_STACKS_COST',
               `${basePath}.cost.statusId`,
-              `Skill "${skillIdLabel}" stacks cost has invalid statusId "${safeDisplay(skill.cost.statusId)}".`,
+              `Skill "${skillIdLabel}" stacks cost has invalid statusId "${safeDisplay(stStatusId)}".`,
             );
           }
-          if (!Number.isSafeInteger(skill.cost.value) || skill.cost.value < 1 || skill.cost.value > MAX_SKILL_HITS) {
+          if (!Number.isSafeInteger(stVal) || (stVal as number) < 1 || (stVal as number) > MAX_SKILL_HITS) {
             addError(
               'INVALID_STACKS_COST',
               `${basePath}.cost.value`,
-              `Skill "${skillIdLabel}" stacks cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.cost.value)}.`,
+              `Skill "${skillIdLabel}" stacks cost must be an integer in [1, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(stVal)}.`,
             );
           }
-          if (!DETONATE_FROM_SET.has(skill.cost.from)) {
+          if (!DETONATE_FROM_SET.has(stFrom as string)) {
             addError(
               'INVALID_STACKS_COST',
               `${basePath}.cost.from`,
-              `Skill "${skillIdLabel}" stacks cost has invalid from "${safeDisplay(skill.cost.from)}".`,
+              `Skill "${skillIdLabel}" stacks cost has invalid from "${safeDisplay(stFrom)}".`,
             );
           }
           break;
+        }
         default:
           addError(
             'INVALID_SKILL_COST_TYPE',
             `${basePath}.cost.type`,
-            `Skill "${skillIdLabel}" has unknown cost type "${safeDisplay((skill.cost as { type?: unknown }).type)}".`,
+            `Skill "${skillIdLabel}" has unknown cost type "${safeDisplay(skillCostType)}".`,
           );
           break;
       }
     }
 
-    if (!Array.isArray(skill.effects) || skill.effects.length === 0) {
+    const skillEffectsRaw = skill.effects;
+    if (!Array.isArray(skillEffectsRaw) || skillEffectsRaw.length === 0) {
       addError('EMPTY_SKILL_EFFECTS', `${basePath}.effects`, `Skill "${skillIdLabel}" must define at least 1 effect.`);
       continue;
     }
-    if (isSparseArray(skill.effects)) {
+    if (isSparseArray(skillEffectsRaw)) {
       addError('INVALID_ENTRY', `${basePath}.effects`, `Sparse array is not allowed at ${basePath}.effects.`);
       continue;
     }
+    const skillEffectsLen = skillEffectsRaw.length;
+    const skillEffects: (typeof skill.effects)[number][] = [];
+    for (let j = 0; j < skillEffectsLen; j += 1) {
+      skillEffects.push(skillEffectsRaw[j]!);
+    }
 
-    for (const [j, eff] of skill.effects.entries()) {
+    for (let j = 0; j < skillEffects.length; j += 1) {
+      const eff = skillEffects[j];
       const effPath = `${basePath}.effects[${j}]`;
       if (!isRecord(eff)) {
         addError('INVALID_ENTRY', effPath, `Skill effect at ${effPath} must be a non-null object.`);
@@ -1089,6 +1121,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const basePath = `species[${i}]`;
     try {
     const sp = species[i];
+    if ((sp as unknown) === THROWING_SLOT_SENTINEL) {
+      continue;
+    }
     if (!isRecord(sp)) {
       addError('INVALID_ENTRY', basePath, `Species entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1331,7 +1366,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         referencedSkillIds.add(skillId);
         if (resolvedSkill.trigger === 'active') {
           activeSkillCount += 1;
-          if (isRecord(resolvedSkill.cost) && resolvedSkill.cost.type === 'none') {
+          if (resolvedSkill.costType === 'none') {
             hasZeroCostActive = true;
           }
         }
@@ -1360,20 +1395,17 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
 
   // Check for orphan skills
   for (let i = 0; i < skills.length; i += 1) {
-    try {
-      const skill = skills[i];
-      if (!isRecord(skill) || typeof skill.id !== 'string') {
-        continue;
-      }
-      if (!referencedSkillIds.has(skill.id)) {
-        addError(
-          'ORPHAN_SKILL',
-          `skills[${i}].id`,
-          `Skill "${skill.id}" (${safeDisplay(skill.name)}) is not referenced by any species.`,
-        );
-      }
-    } catch {
-      addError('INVALID_ENTRY', `skills[${i}]`, `Skill entry at skills[${i}] threw while reading properties.`);
+    const meta = skillMetaByIndex[i];
+    if (meta === undefined) {
+      continue;
+    }
+    const [skillId, skillNameLabel] = meta;
+    if (!referencedSkillIds.has(skillId)) {
+      addError(
+        'ORPHAN_SKILL',
+        `skills[${i}].id`,
+        `Skill "${skillId}" (${skillNameLabel}) is not referenced by any species.`,
+      );
     }
   }
 
@@ -1385,6 +1417,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const basePath = `relics[${i}]`;
     try {
     const relic = relics[i];
+    if ((relic as unknown) === THROWING_SLOT_SENTINEL) {
+      continue;
+    }
     if (!isRecord(relic)) {
       addError('INVALID_ENTRY', basePath, `Relic entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1441,6 +1476,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const basePath = `affixes[${i}]`;
     try {
     const affix = affixes[i];
+    if ((affix as unknown) === THROWING_SLOT_SENTINEL) {
+      continue;
+    }
     if (!isRecord(affix)) {
       addError('INVALID_ENTRY', basePath, `Affix entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1569,6 +1607,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const basePath = `encounters[${i}]`;
     try {
     const enc = encounters[i];
+    if ((enc as unknown) === THROWING_SLOT_SENTINEL) {
+      continue;
+    }
     if (!isRecord(enc)) {
       addError('INVALID_ENTRY', basePath, `Encounter entry at ${basePath} must be a non-null object.`);
       continue;
@@ -1652,7 +1693,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_ENTRY', `${basePath}.enemies`, `Sparse array is not allowed at ${basePath}.enemies.`);
       continue;
     }
-    const encEnemies = Array.prototype.slice.call(encEnemiesRaw) as (typeof enc.enemies)[number][];
+    const encEnemiesLen = encEnemiesRaw.length;
+    const encEnemies: (typeof enc.enemies)[number][] = [];
+    for (let k = 0; k < encEnemiesLen; k += 1) {
+      encEnemies.push(encEnemiesRaw[k]!);
+    }
     const namedEnemyIds: string[] = [];
 
     for (let j = 0; j < encEnemies.length; j += 1) {
