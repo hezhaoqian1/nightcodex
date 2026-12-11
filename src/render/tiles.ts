@@ -214,7 +214,7 @@ const SCRATCH_FLOODED_DOORWAY_MASKS: number[] = [];
 const SCRATCH_FLOODED_CONNECTED_MASKS: number[] = [];
 /** Parallel reusable scratch bitmask of active doorway threshold sill edges per flooded explored tile. */
 const SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS: number[] = [];
-/** Reusable zero-allocation scratch index list for 4-way marked doorway tiles needing corner wedge fallback. */
+/** Reusable zero-allocation scratch index list for marked doorway tiles needing corner wedge fallback. */
 const SCRATCH_CORRODE_FALLBACK_INDICES: number[] = [];
 /** Reusable fallback cell lookup for degenerate non-grid views during 4F corrosive tide rendering. */
 const SCRATCH_CORRODE_CELL_LOOKUP = new Map<number | string, DungeonRenderCell>();
@@ -7538,8 +7538,8 @@ const CORRODE_CORNER_FALLBACK_WEDGE_FACTOR = 0.075;
 /**
  * Traces four zero-allocation filled corner anchor wedges strictly inside `[0, 0.075 * tileSize]^2`
  * at the four vacant pockets outside all 4F doorway threshold sills (`u in [0.08, 0.92] * tileSize`).
- * Used as a crisp fallback when a marked 4-way doorway tile (`edgeMask === 15`) clips its inset
- * strokes to 0 segments at `tileSize = 16..27px`.
+ * Used as a crisp fallback when a marked doorway tile (`edgeMask === 15` for explored/calm/warning
+ * or any `edgeMask !== 0` for surge) clips its inset strokes to 0 segments at `tileSize = 16..27px`.
  */
 export function traceCorrodeTideCornerFallbackWedges(
   ctx: CanvasRenderingContext2D,
@@ -7884,15 +7884,14 @@ export function traceCorrodeTideSurgeRim(
     if (activeMask === 0 && rimInset >= halfTile) {
       return false;
     }
-    let baseInset = rimInset >= halfLw ? rimInset : halfLw;
+    const baseInset = rimInset >= halfLw ? rimInset : halfLw;
     let edgeClearRadius = clearRadius;
-    if (activeMask === 0) {
-      const smallEff =
-        tileSize < 20 ? Math.min(rimInset, halfTile - minClearDist - halfLw) : rimInset;
-      if (smallEff >= halfLw && halfTile - smallEff - halfLw >= minClearDist - 1e-9) {
-        baseInset = smallEff;
-        edgeClearRadius = 0;
-      }
+    if (
+      activeMask === 0 &&
+      rimInset >= halfLw &&
+      halfTile - rimInset - halfLw >= minClearDist - 1e-9
+    ) {
+      edgeClearRadius = 0;
     }
     const sillInset = rimSillInset >= halfLw ? rimSillInset : halfLw;
     const insetW = (activeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : baseInset;
@@ -8748,7 +8747,7 @@ function drawCorrodeTideOverlayInternal(
             edgeMask,
             cell.marker === 'boss'
               ? visibleBossClearRadius
-              : edgeMask !== 0 && !hasKnownRoomMarkerStyle(cell.marker)
+              : (edgeMask !== 0 || connectedMask !== 0) && !hasKnownRoomMarkerStyle(cell.marker)
                 ? 0
                 : undefined,
             connectedMask,
@@ -8760,7 +8759,7 @@ function drawCorrodeTideOverlayInternal(
         if (
           !traced &&
           (effectiveConnected !== 0x0f || concaveMask !== 0) &&
-          edgeMask === 15 &&
+          edgeMask !== 0 &&
           hasKnownRoomMarkerStyle(cell.marker)
         ) {
           SCRATCH_CORRODE_FALLBACK_INDICES.push(i);
