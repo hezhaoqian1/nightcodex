@@ -778,7 +778,13 @@ export class CdpBrowserClient {
 }
 
 export interface BrowserErrorEvent {
-  readonly source: 'runtime-exception' | 'console-error' | 'log-error' | 'window-error' | 'unhandledrejection';
+  readonly source:
+    | 'runtime-exception'
+    | 'console-error'
+    | 'log-error'
+    | 'window-error'
+    | 'unhandledrejection'
+    | 'probe-error';
   readonly message: string;
   readonly detail?: string;
   readonly timestampMs: number;
