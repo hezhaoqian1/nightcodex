@@ -83,6 +83,11 @@ export const DEFAULT_COMBAT_BURST_LIMITER_CONFIG: CombatBurstLimiterConfig = Obj
 /** Safe positive gain floor for WebAudio exponential ramps (-80 dB). */
 const MIN_EXP_GAIN = 0.0001;
 
+/** Minimum usable noise buffer duration (1ms attack + 2ms decay floor). */
+const MIN_NOISE_BUFFER_SEC = 0.003;
+const MIN_NOISE_ATTACK_SEC = 0.001;
+const MIN_NOISE_DECAY_SEC = 0.002;
+
 /** Clock regression tolerance before resetting the burst window (seconds). */
 const CLOCK_RESET_TOLERANCE_SEC = 0.5;
 
@@ -701,11 +706,12 @@ function createTrackedEnvelopeGain(
   attackSec: number,
   decaySec: number,
   peakGain: number,
+  minDecaySec = 0.008,
 ): { readonly gainNode: GainNode; readonly endTime: number } {
   const gainNode = ctx.createGain();
   nodes.push(gainNode);
   const safeAtk = Math.max(0.001, Number.isFinite(attackSec) ? attackSec : 0.003);
-  const safeDec = Math.max(0.008, Number.isFinite(decaySec) ? decaySec : 0.05);
+  const safeDec = Math.max(minDecaySec, Number.isFinite(decaySec) ? decaySec : 0.05);
   const safePeak = Math.max(MIN_EXP_GAIN * 2, Number.isFinite(peakGain) ? peakGain : MIN_EXP_GAIN * 2);
   const peakTime = tStart + safeAtk;
   const endTime = peakTime + safeDec;
@@ -717,6 +723,28 @@ function createTrackedEnvelopeGain(
   expRampParam(gainNode.gain, MIN_EXP_GAIN, endTime);
 
   return { gainNode, endTime };
+}
+
+function clampNoiseTiming(
+  rawAtk: number,
+  rawDec: number,
+  sourceDur: number,
+): { readonly safeAtk: number; readonly safeDec: number; readonly envDur: number } {
+  const clampedAtk = Math.max(MIN_NOISE_ATTACK_SEC, Number.isFinite(rawAtk) ? rawAtk : 0.002);
+  const clampedDec = Math.max(MIN_NOISE_DECAY_SEC, Number.isFinite(rawDec) ? rawDec : 0.01);
+  const safeDur = Math.max(
+    MIN_NOISE_BUFFER_SEC,
+    Number.isFinite(sourceDur) ? sourceDur : MIN_NOISE_BUFFER_SEC,
+  );
+  if (clampedAtk + clampedDec <= safeDur) {
+    return { safeAtk: clampedAtk, safeDec: clampedDec, envDur: clampedAtk + clampedDec };
+  }
+  const safeAtk = Math.min(
+    clampedAtk,
+    Math.max(MIN_NOISE_ATTACK_SEC, Math.min(safeDur - MIN_NOISE_DECAY_SEC, safeDur * 0.35)),
+  );
+  const safeDec = Math.max(MIN_NOISE_DECAY_SEC, Math.min(clampedDec, safeDur - safeAtk));
+  return { safeAtk, safeDec, envDur: safeAtk + safeDec };
 }
 
 function createBoundedNoiseSource(
@@ -740,11 +768,11 @@ function createBoundedNoiseSource(
   return { source, offset, duration };
 }
 
-function hasUsableBuffer(buffer: AudioBuffer | null): buffer is AudioBuffer {
+function hasUsableBuffer(buffer: AudioBuffer | null | undefined): buffer is AudioBuffer {
   return (
-    buffer !== null &&
+    buffer != null &&
     Number.isFinite(buffer.duration) &&
-    buffer.duration > 0 &&
+    buffer.duration >= MIN_NOISE_BUFFER_SEC &&
     Number.isFinite(buffer.length) &&
     buffer.length > 0
   );
@@ -814,22 +842,24 @@ function buildMetalVoice(b: ElementBuildContext): void {
       scrapeDur + 0.01,
       b.rng,
     );
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(transientAtk, scrapeDur, duration);
 
     const scrapeHp = createTrackedFilter(ctx, nodes, 'highpass', 2200 * cutoffMul, 0.9, t);
     const scrapeBp = createTrackedFilter(ctx, nodes, 'bandpass', 3200 * cutoffMul, 3.5, t);
     expRampParam(
       scrapeBp.frequency,
       sanitizeFrequency(4800 * cutoffMul, ctx.sampleRate),
-      t + scrapeDur,
+      t + Math.min(scrapeDur, envDur),
     );
 
     const { gainNode: scrapeGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       t,
-      transientAtk,
-      scrapeDur,
+      safeAtk,
+      safeDec,
       effectiveBasePeak * scrapeWeight,
+      MIN_NOISE_DECAY_SEC,
     );
 
     source.connect(scrapeHp);
@@ -927,26 +957,29 @@ function buildWoodVoice(b: ElementBuildContext): void {
       whipDur + 0.015,
       b.rng,
     );
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(0.01, whipDur, duration);
+    const whipSweepDur = Math.min(whipDur, envDur);
 
     const whipBp = createTrackedFilter(ctx, nodes, 'bandpass', 520 * cutoffMul, 2.6, t);
     expRampParam(
       whipBp.frequency,
       sanitizeFrequency(1650 * cutoffMul, ctx.sampleRate),
-      t + whipDur * 0.58,
+      t + whipSweepDur * 0.58,
     );
     expRampParam(
       whipBp.frequency,
       sanitizeFrequency(720 * cutoffMul, ctx.sampleRate),
-      t + whipDur,
+      t + whipSweepDur,
     );
 
     const { gainNode: whipGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       t,
-      0.01,
-      whipDur,
+      safeAtk,
+      safeDec,
       effectiveBasePeak * 0.26,
+      MIN_NOISE_DECAY_SEC,
     );
 
     source.connect(whipBp);
@@ -1052,26 +1085,29 @@ function buildWaterVoice(b: ElementBuildContext): void {
       waveDur + 0.015,
       b.rng,
     );
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(0.006, waveDur, duration);
+    const waveSweepDur = Math.min(waveDur, envDur);
 
     const waveBp = createTrackedFilter(ctx, nodes, 'bandpass', 400 * cutoffMul, 3.2, t);
     expRampParam(
       waveBp.frequency,
       sanitizeFrequency(1350 * cutoffMul, ctx.sampleRate),
-      t + waveDur * 0.36,
+      t + waveSweepDur * 0.36,
     );
     expRampParam(
       waveBp.frequency,
       sanitizeFrequency(480 * cutoffMul, ctx.sampleRate),
-      t + waveDur,
+      t + waveSweepDur,
     );
 
     const { gainNode: waveGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       t,
-      0.006,
-      waveDur,
+      safeAtk,
+      safeDec,
       effectiveBasePeak * 0.39,
+      MIN_NOISE_DECAY_SEC,
     );
 
     source.connect(waveBp);
@@ -1091,6 +1127,7 @@ function buildWaterVoice(b: ElementBuildContext): void {
       foamDur + 0.02,
       b.rng,
     );
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(0.016, foamDur, duration);
 
     const foamHp = createTrackedFilter(ctx, nodes, 'highpass', 1800, 0.85, tFoam);
     const foamLpStartHz = Math.min(4800, 4800 * cutoffMul);
@@ -1099,7 +1136,7 @@ function buildWaterVoice(b: ElementBuildContext): void {
       expRampParam(
         foamLp.frequency,
         sanitizeFrequency(foamLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
-        tFoam + 0.055,
+        tFoam + Math.min(0.055, envDur),
       );
     }
 
@@ -1107,9 +1144,10 @@ function buildWaterVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       tFoam,
-      0.016,
-      foamDur,
+      safeAtk,
+      safeDec,
       effectiveBasePeak * 0.09,
+      MIN_NOISE_DECAY_SEC,
     );
 
     source.connect(foamHp);
@@ -1139,26 +1177,29 @@ function buildFireVoice(b: ElementBuildContext): void {
       flameDur + 0.02,
       b.rng,
     );
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(0.006, flameDur, duration);
+    const flameSweepDur = Math.min(flameDur, envDur);
 
     const flameLp = createTrackedFilter(ctx, nodes, 'lowpass', 220 * cutoffMul, 1.4, t);
     expRampParam(
       flameLp.frequency,
       sanitizeFrequency(980 * cutoffMul, ctx.sampleRate),
-      t + flameDur * 0.28,
+      t + flameSweepDur * 0.28,
     );
     expRampParam(
       flameLp.frequency,
       sanitizeFrequency(260 * cutoffMul, ctx.sampleRate),
-      t + flameDur,
+      t + flameSweepDur,
     );
 
     const { gainNode: flameGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       t,
-      0.006,
-      flameDur,
+      safeAtk,
+      safeDec,
       effectiveBasePeak * 0.41,
+      MIN_NOISE_DECAY_SEC,
     );
 
     source.connect(flameLp);
@@ -1214,6 +1255,7 @@ function buildFireVoice(b: ElementBuildContext): void {
         crackleDec + 0.008,
         b.rng,
       );
+      const { safeAtk, safeDec } = clampNoiseTiming(0.0015, crackleDec, duration);
 
       const crackleBp = createTrackedFilter(
         ctx,
@@ -1228,9 +1270,10 @@ function buildFireVoice(b: ElementBuildContext): void {
         ctx,
         nodes,
         ti,
-        0.0015,
-        crackleDec,
+        safeAtk,
+        safeDec,
         effectiveBasePeak * (0.09 - i * 0.015),
+        MIN_NOISE_DECAY_SEC,
       );
 
       source.connect(crackleBp);
@@ -1323,6 +1366,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
       crunchDur + 0.015,
       b.rng,
     );
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(0.004, crunchDur, duration);
 
     const crunchLpStartHz = 520 * cutoffMul;
     const crunchLp = createTrackedFilter(ctx, nodes, 'lowpass', crunchLpStartHz, 1.2, t);
@@ -1330,16 +1374,17 @@ function buildEarthVoice(b: ElementBuildContext): void {
       expRampParam(
         crunchLp.frequency,
         sanitizeFrequency(crunchLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
-        t + 0.055,
+        t + Math.min(0.055, envDur),
       );
     }
     const { gainNode: crunchGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       t,
-      0.004,
-      crunchDur,
+      safeAtk,
+      safeDec,
       effectiveBasePeak * crunchWeight,
+      MIN_NOISE_DECAY_SEC,
     );
 
     source.connect(crunchLp);
@@ -1358,15 +1403,17 @@ function buildEarthVoice(b: ElementBuildContext): void {
         rockDur + 0.02,
         b.rng,
       );
+      const { safeAtk: rockAtk, safeDec: rockDec } = clampNoiseTiming(0.012, rockDur, rock.duration);
 
       const rockLp = createTrackedFilter(ctx, nodes, 'lowpass', 380 * cutoffMul, 1.3, tRock);
       const { gainNode: rockGain } = createTrackedEnvelopeGain(
         ctx,
         nodes,
         tRock,
-        0.012,
-        rockDur,
+        rockAtk,
+        rockDec,
         effectiveBasePeak * rockFallWeight,
+        MIN_NOISE_DECAY_SEC,
       );
 
       rock.source.connect(rockLp);
@@ -1732,16 +1779,6 @@ function appendAoeSweepLayer(
     profile.q,
     t,
   );
-  expRampParam(
-    sweepBp.frequency,
-    sanitizeFrequency(profile.apexHz * cutoffMul, ctx.sampleRate),
-    t + totalSweepSec * 0.42,
-  );
-  expRampParam(
-    sweepBp.frequency,
-    sanitizeFrequency(profile.endHz * cutoffMul, ctx.sampleRate),
-    t + totalSweepSec,
-  );
 
   const noiseBuffer = profile.useWhiteNoise
     ? hasUsableBuffer(b.whiteNoiseBuffer)
@@ -1763,13 +1800,26 @@ function appendAoeSweepLayer(
       totalSweepSec + 0.01,
       b.rng,
     );
+    const { safeAtk, safeDec, envDur } = clampNoiseTiming(profile.attackSec, sweepDecay, duration);
+    const sweepBpDur = Math.min(totalSweepSec, envDur);
+    expRampParam(
+      sweepBp.frequency,
+      sanitizeFrequency(profile.apexHz * cutoffMul, ctx.sampleRate),
+      t + sweepBpDur * 0.42,
+    );
+    expRampParam(
+      sweepBp.frequency,
+      sanitizeFrequency(profile.endHz * cutoffMul, ctx.sampleRate),
+      t + sweepBpDur,
+    );
     const { gainNode: sweepGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       t,
-      profile.attackSec,
-      sweepDecay,
+      safeAtk,
+      safeDec,
       profile.peak * gainScale,
+      MIN_NOISE_DECAY_SEC,
     );
     source.connect(sweepBp);
     sweepBp.connect(sweepGain);
@@ -1779,6 +1829,16 @@ function appendAoeSweepLayer(
   }
 
   // Graceful null-buffer fallback: soft sweeping sine resonance through the same bandpass
+  expRampParam(
+    sweepBp.frequency,
+    sanitizeFrequency(profile.apexHz * cutoffMul, ctx.sampleRate),
+    t + totalSweepSec * 0.42,
+  );
+  expRampParam(
+    sweepBp.frequency,
+    sanitizeFrequency(profile.endHz * cutoffMul, ctx.sampleRate),
+    t + totalSweepSec,
+  );
   const fallbackOsc = createTrackedOscillator(ctx, sources, 'sine');
   const startTone = detuneFreq(profile.fallbackToneHz * 0.85, pitchDetuneRatio, ctx.sampleRate);
   const apexTone = detuneFreq(profile.fallbackToneHz * 1.15, pitchDetuneRatio, ctx.sampleRate);
@@ -2037,15 +2097,17 @@ export function buildLevelUpVoice(
         0.022,
         rng,
       );
+      const { safeAtk, safeDec } = clampNoiseTiming(0.002, 0.016, duration);
 
       const strikeBp = createTrackedFilter(ctx, nodes, 'bandpass', noteFreq * 3.2 * filterCalmMul, 2.8, ti);
       const { gainNode: strikeGain } = createTrackedEnvelopeGain(
         ctx,
         nodes,
         ti,
-        0.002,
-        0.016,
+        safeAtk,
+        safeDec,
         note.peak * 0.14 * gainScale,
+        MIN_NOISE_DECAY_SEC,
       );
 
       source.connect(strikeBp);
