@@ -22,18 +22,19 @@
 
 ### 推荐入口：一键发版切片（`npm run release:cut`）
 
-`npm run release:cut`（入口 `tools/release/cut.ts`）将预检、确定性打包、独立验包、可选跨版本体积对账与可选真机冒烟收敛为**单一 fail-fast 命令**，并在单次执行后输出统一的发布回执（`ReleaseCutReport`，支持 `--json`）：
+`npm run release:cut`（入口 `tools/release/cut.ts`）将预检、确定性打包、独立验包、可选跨版本体积对账与可选真机冒烟收敛为**单一 fail-fast 命令**，支持通过 `--report-out <file.json>` 原子落盘持久化发版回执（`ReleaseCutReport`，同时覆盖 PASS/FAIL 场景，中止信号 `SIGINT`/`SIGTERM` 时绝不写入）并通过 `--smoke-screenshots-dir <dir>` 一并采集归档本体真机 3 帧关键截图，单命令产出完整可审计发版交付包（`.tar.gz` + `.sha256` + `receipt.json` + 3 张实测 PNG）：
 
 ```bash
 # 1. 标准一键正式发版（全量预检 -> 确定性 .tar.gz + .sha256 打包 -> 独立验包）
 npm run release:cut
 
-# 2. 快速预检 + 跨版本体积/预算对账门禁 + 机器可读 JSON 回执
-#    注意：--diff-base 不可与当前输出目录 (--out-dir) 或目标归档路径重合（防自覆盖）
-npm run release:cut -- --fast --out .vite/release/nightcodex-0.1.0-rc1.tar.gz --diff-base .vite/release/nightcodex-0.1.0.tar.gz --fail-on-budget --max-js-raw-delta-kb 20 --max-js-gzip-delta-kb 8 --json
+# 2. 快速预检 + 跨版本体积/预算对账门禁 + 持久化原子回执 + 机器可读 JSON 输出
+#    注意：--diff-base / --report-out / --smoke-screenshots-dir 均受双向路径防重叠守卫保护
+npm run release:cut -- --fast --out .vite/release/nightcodex-0.1.0-rc1.tar.gz --report-out .vite/release/receipt-rc1.json --diff-base .vite/release/nightcodex-0.1.0.tar.gz --fail-on-budget --max-js-raw-delta-kb 20 --max-js-gzip-delta-kb 8 --json
 
-# 3. 含真机 Chrome 三路冒烟的完整发版切片（仅在传入 --smoke 时按需懒加载 preview-smoke 模块）
-npm run release:cut -- --smoke --smoke-port 16796
+# 3. 含真机 Chrome 三路冒烟、关键帧截图与持久化回执的完整发版交付包
+#    仅在传入 --smoke 时按需懒加载 preview-smoke 模块；--smoke-screenshots-dir 必须与 --smoke 同用
+npm run release:cut -- --smoke --smoke-port 16796 --smoke-screenshots-dir docs/screens --report-out .vite/release/receipt.json
 ```
 
 `release:cut` 严格按以下 5 阶段 fail-fast 顺序推进，任一前置阶段失败立即中止（绝不打包未通过预检的产物）：
@@ -41,7 +42,8 @@ npm run release:cut -- --smoke --smoke-port 16796
 2. `pack`：对已通过预检的 `--out-dir` 调用 `packReleaseArchive` 产出 `.tar.gz` 与 `.sha256`（支持 `--release-dir <dir>` 或互斥参数 `--out <file.tar.gz>`）；
 3. `verify-archive`：独立调用 `verifyReleaseArchive` 复核落盘归档校验和、USTAR/Gzip 确定性头、清单与预算，并核对 SHA-256 与 `pack` 输出一致；
 4. `diff`（可选，传入 `--diff-base <path>` 时触发）：对比基线与**实际打包出的新 `.tar.gz` 归档**，支持 `--fail-on-budget`、`--max-js-raw-delta-kb <kB>`、`--max-js-gzip-delta-kb <kB>`（三项均要求配合 `--diff-base`，且预检与打包阶段始终默认强制体积预算）；
-5. `smoke`（可选，传入 `--smoke` 时懒加载触发）：直接对已验包的 `.tar.gz` 离线归档本体（`--archive` 模式）执行真机预览冒烟并核对归档哈希溯源，支持 `--smoke-port`、`--smoke-seed`、`--smoke-floors`、`--smoke-subpath`、`--skip-dev-parity`（未传 `--smoke` 时传入冒烟子参数将直接报错防静默跳过）。
+5. `smoke`（可选，传入 `--smoke` 时懒加载触发）：直接对已验包的 `.tar.gz` 离线归档本体（`--archive` 模式）执行真机预览冒烟并核对归档哈希溯源，支持 `--smoke-port`、`--smoke-seed`、`--smoke-floors`、`--smoke-subpath`、`--smoke-screenshots-dir <dir>`（允许 `docs/screens` 或隔离目录，拒绝符号链接及 `repoRoot`/`src`/`.git` 等受保护路径）、`--skip-dev-parity`（未传 `--smoke` 时传入任意冒烟子参数均直接报错防静默跳过）；
+6. **持久化原子回执（可选，`--report-out <file.json>`）**：前置校验 `.json` 文件名（拦截非法字符与 Windows 保留设备名）、安全父目录（`assertSafeOutDir`）、非符号链接常规文件目标与全路径双向防重叠；阶段执行结束后经同目录临时文件 `flag: 'wx'` 写入并原子 `rename` 落盘（PASS/FAIL 均落盘供 CI 审计，`AbortSignal` 中止时不写入）。
 
 ---
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -30,6 +31,19 @@ const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
 const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
   /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 const INVALID_ARCHIVE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
+const PROTECTED_SCREENSHOT_REPO_ENTRIES: ReadonlySet<string> = new Set([
+  'src',
+  'tests',
+  'tools',
+  'node_modules',
+  '.git',
+  'package.json',
+  'package-lock.json',
+  'index.html',
+  'vite.config.ts',
+  'vitest.config.ts',
+  'tsconfig.json',
+]);
 
 export type CutStageId = 'preflight' | 'pack' | 'verify-archive' | 'diff' | 'smoke';
 export type CutStepStatus = 'passed' | 'failed' | 'skipped';
@@ -39,6 +53,7 @@ export interface CutCliOptions {
   readonly outDir: string;
   readonly releaseDir: string | null;
   readonly outFile: string | null;
+  readonly reportOut: string | null;
   readonly testWorkers: number;
   readonly diffBase: string | null;
   readonly failOnBudget: boolean;
@@ -49,6 +64,7 @@ export interface CutCliOptions {
   readonly smokeSeed: number;
   readonly smokeFloors: number;
   readonly smokeSubpath: string;
+  readonly smokeScreenshotsDir: string | null;
   readonly skipDevParity: boolean;
   readonly json: boolean;
   readonly help: boolean;
@@ -67,6 +83,7 @@ export interface RunReleaseCutOptions {
   readonly outDir?: string;
   readonly releaseDir?: string | null;
   readonly outFile?: string | null;
+  readonly reportOut?: string | null;
   readonly testWorkers?: number;
   readonly diffBase?: string | null;
   readonly failOnBudget?: boolean;
@@ -77,6 +94,7 @@ export interface RunReleaseCutOptions {
   readonly smokeSeed?: number;
   readonly smokeFloors?: number;
   readonly smokeSubpath?: string;
+  readonly smokeScreenshotsDir?: string | null;
   readonly skipDevParity?: boolean;
   readonly runners?: ReleaseCutRunners;
 }
@@ -98,6 +116,7 @@ export interface ReleaseCutReport {
   readonly outDir: string;
   readonly releaseDir: string | null;
   readonly outFile: string | null;
+  readonly reportOutPath: string | null;
   readonly archivePath: string | null;
   readonly sha256FilePath: string | null;
   readonly archiveSha256: string | null;
@@ -136,6 +155,20 @@ function pathsEqual(a: string, b: string): boolean {
   return normalizePathForCompare(a) === normalizePathForCompare(b);
 }
 
+function nonEmptyString(value: string | null | undefined): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function isStrictSubpath(parent: string, child: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normChild = normalizePathForCompare(child);
+  if (normParent === normChild) {
+    return false;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normChild.startsWith(prefix);
+}
+
 function isSameOrSubpath(parent: string, candidate: string): boolean {
   const normParent = normalizePathForCompare(parent);
   const normCandidate = normalizePathForCompare(candidate);
@@ -144,6 +177,10 @@ function isSameOrSubpath(parent: string, candidate: string): boolean {
   }
   const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
   return normCandidate.startsWith(prefix);
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  return isSameOrSubpath(a, b) || isSameOrSubpath(b, a);
 }
 
 function safeRealpath(inputPath: string): string {
@@ -256,6 +293,225 @@ function assertValidArchiveFilename(basename: string): void {
   ) {
     throw new Error(
       `Invalid output archive filename "${basename}": must be a clean filename ending with ".tar.gz".`,
+    );
+  }
+}
+
+function assertValidReportJsonFilename(basename: string): void {
+  if (
+    !basename.toLowerCase().endsWith('.json') ||
+    basename.length <= '.json'.length ||
+    basename.trim() !== basename ||
+    basename.endsWith('.') ||
+    INVALID_ARCHIVE_FILENAME_CHARS_RE.test(basename) ||
+    WINDOWS_RESERVED_ARCHIVE_BASENAME_RE.test(basename)
+  ) {
+    throw new Error(
+      `Invalid release report filename "${basename}": must be a clean filename ending with ".json".`,
+    );
+  }
+}
+
+function assertRawReportOutNotDirPath(raw: string): void {
+  const trimmed = raw.trim();
+  if (
+    raw.endsWith('/') ||
+    raw.endsWith('\\') ||
+    /(?:^|[/\\])\.\.?$/.test(trimmed)
+  ) {
+    throw new Error(
+      `Invalid release report --report-out path "${raw}": must target a ".json" file, not a directory.`,
+    );
+  }
+}
+
+function assertSafeWindowsDirSegments(rawOrResolved: string, displayLabel: string, flag: string): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  if (/^[/\\]{2}[?.][/\\]/.test(rawOrResolved)) {
+    throw new Error(
+      `Refusing ${flag} "${displayLabel}": Windows device/extended-length path prefixes are forbidden.`,
+    );
+  }
+  const parsed = path.parse(rawOrResolved);
+  const remainder = rawOrResolved.slice(parsed.root.length);
+  const rawSegments = remainder.split(/[/\\]+/).filter((seg) => seg.length > 0);
+  for (const seg of rawSegments) {
+    if (seg === '.' || seg === '..') {
+      continue;
+    }
+    if (seg.trim().length === 0) {
+      throw new Error(
+        `Refusing ${flag} "${displayLabel}": whitespace-only path segment is forbidden on Windows.`,
+      );
+    }
+    if (/[.\s]$/.test(seg)) {
+      throw new Error(
+        `Refusing ${flag} "${displayLabel}": path segment "${seg}" ending with a dot or whitespace is forbidden on Windows.`,
+      );
+    }
+    if (seg.includes(':')) {
+      throw new Error(
+        `Refusing ${flag} "${displayLabel}": colon/NTFS stream in segment "${seg}" is forbidden on Windows.`,
+      );
+    }
+    if (/[<>"|?*]/.test(seg)) {
+      throw new Error(
+        `Refusing ${flag} "${displayLabel}": illegal Windows character in segment "${seg}" is forbidden.`,
+      );
+    }
+    if (WINDOWS_RESERVED_ARCHIVE_BASENAME_RE.test(seg)) {
+      throw new Error(
+        `Refusing ${flag} "${displayLabel}": Windows reserved device name "${seg}" is forbidden.`,
+      );
+    }
+  }
+}
+
+function assertSafeSmokeScreenshotsDir(rawDir: string, resolvedRepoRoot: string): string {
+  if (
+    typeof rawDir !== 'string' ||
+    rawDir.trim().length === 0 ||
+    /[\x00-\x1f\x7f]/.test(rawDir)
+  ) {
+    throw new Error('Option --smoke-screenshots-dir requires a non-empty valid path.');
+  }
+  assertSafeWindowsDirSegments(rawDir, rawDir, '--smoke-screenshots-dir');
+
+  const resolvedDir = path.resolve(resolvedRepoRoot, rawDir);
+  assertSafeWindowsDirSegments(resolvedDir, resolvedDir, '--smoke-screenshots-dir');
+
+  let existingStat: fs.Stats | null = null;
+  try {
+    existingStat = fs.lstatSync(resolvedDir);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${resolvedDir}": path traverses through an ancestor that is not a directory.`,
+      );
+    }
+    if (code !== 'ENOENT') {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Refusing --smoke-screenshots-dir "${resolvedDir}": cannot inspect path (${msg}).`);
+    }
+  }
+
+  if (existingStat !== null) {
+    if (existingStat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${resolvedDir}": target must not be a symbolic link.`,
+      );
+    }
+    if (!existingStat.isDirectory()) {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${resolvedDir}": path already exists and is not a regular directory.`,
+      );
+    }
+  }
+
+  let canonicalDir: string;
+  try {
+    canonicalDir = resolveCanonicalThroughExistingAncestor(resolvedDir);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Refusing --smoke-screenshots-dir "${resolvedDir}": ${msg}`);
+  }
+  assertSafeWindowsDirSegments(canonicalDir, resolvedDir, '--smoke-screenshots-dir');
+  const canonicalRepoRoot = resolveCanonicalThroughExistingAncestor(resolvedRepoRoot);
+
+  for (const candidate of [resolvedDir, canonicalDir]) {
+    if (pathsEqual(path.parse(candidate).root, candidate)) {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${resolvedDir}": cannot target a filesystem root.`,
+      );
+    }
+    if (
+      isSameOrSubpath(candidate, resolvedRepoRoot) ||
+      isSameOrSubpath(candidate, canonicalRepoRoot)
+    ) {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${resolvedDir}": cannot target repository root or an ancestor of repository root.`,
+      );
+    }
+  }
+
+  if (isStrictSubpath(canonicalRepoRoot, canonicalDir)) {
+    const relPosix = path.relative(canonicalRepoRoot, canonicalDir).split(path.sep).join('/');
+    const topSegment = relPosix.split('/').filter((seg) => seg.length > 0)[0];
+    if (topSegment === undefined || topSegment === '.' || topSegment === '..') {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${resolvedDir}": invalid relative path inside repository.`,
+      );
+    }
+    const topLower = topSegment.toLowerCase();
+    if (PROTECTED_SCREENSHOT_REPO_ENTRIES.has(topLower) || topLower.startsWith('.git')) {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${resolvedDir}": protected repository path "${topSegment}" is forbidden.`,
+      );
+    }
+  }
+
+  return canonicalDir;
+}
+
+function writeCutReportAtomic(
+  targetPath: string,
+  expectedCanonicalParent: string,
+  report: ReleaseCutReport,
+  repoRoot: string,
+): void {
+  const reportBasename = path.basename(targetPath);
+  assertValidReportJsonFilename(reportBasename);
+  const parentDir = path.dirname(targetPath);
+  const safeParentDir = assertSafeOutDir(parentDir, repoRoot);
+  const preMkdirCanonicalParent = resolveCanonicalThroughExistingAncestor(safeParentDir);
+  if (!pathsEqual(preMkdirCanonicalParent, expectedCanonicalParent)) {
+    throw new Error(
+      `Refusing release report --report-out "${targetPath}": canonical parent directory changed before write.`,
+    );
+  }
+
+  fs.mkdirSync(preMkdirCanonicalParent, { recursive: true });
+  const postMkdirSafe = assertSafeOutDir(preMkdirCanonicalParent, repoRoot);
+  const postMkdirCanonical = resolveStrictRealpath(postMkdirSafe);
+  if (!pathsEqual(postMkdirCanonical, expectedCanonicalParent)) {
+    throw new Error(
+      `Refusing release report --report-out "${targetPath}": canonical parent directory changed during write.`,
+    );
+  }
+  const canonicalFinalPath = path.join(postMkdirCanonical, reportBasename);
+  assertSafeArchiveTargetFile(canonicalFinalPath, 'release report --report-out');
+
+  const payload = `${JSON.stringify(report, null, 2)}\n`;
+  const nonce = `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+  const tmpPath = path.join(postMkdirCanonical, `.tmp-cut-report-${process.pid}-${nonce}.json`);
+
+  let renamed = false;
+  try {
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', flag: 'wx' });
+    const tmpStat = fs.lstatSync(tmpPath);
+    if (tmpStat.isSymbolicLink() || !tmpStat.isFile()) {
+      throw new Error(`Refusing release report temp file "${tmpPath}": not a regular file.`);
+    }
+    assertSafeArchiveTargetFile(canonicalFinalPath, 'release report --report-out');
+    fs.renameSync(tmpPath, canonicalFinalPath);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Best-effort cleanup of temp file on write/rename failure.
+      }
+    }
+  }
+
+  const writtenStat = fs.lstatSync(canonicalFinalPath);
+  if (writtenStat.isSymbolicLink() || !writtenStat.isFile()) {
+    throw new Error(
+      `Post-write verification failed for release report "${canonicalFinalPath}": not a regular file.`,
     );
   }
 }
@@ -377,7 +633,7 @@ function parseStrictNonNegIntArg(raw: string, flag: string): number {
 }
 
 function validatePathValue(raw: string, flag: string): string {
-  if (raw.trim().length === 0 || raw.includes('\0')) {
+  if (raw.trim().length === 0 || raw.trimStart().startsWith('-') || raw.includes('\0')) {
     throw new Error(`Option ${flag} requires a non-empty valid path.`);
   }
   return path.resolve(process.cwd(), raw);
@@ -402,6 +658,9 @@ export function parseCutCliArgs(
   let outFile: string | null = null;
   let sawOutFile = false;
 
+  let reportOut: string | null = null;
+  let sawReportOut = false;
+
   let testWorkers = 2;
   let sawTestWorkers = false;
 
@@ -422,6 +681,8 @@ export function parseCutCliArgs(
   let sawSmokeFloors = false;
   let smokeSubpath = DEFAULT_CUT_SMOKE_SUBPATH;
   let sawSmokeSubpath = false;
+  let smokeScreenshotsDir: string | null = null;
+  let sawSmokeScreenshotsDir = false;
   let skipDevParity = false;
 
   let json = false;
@@ -432,7 +693,12 @@ export function parseCutCliArgs(
     idx: number,
   ): { readonly resolved: string; readonly nextIdx: number } => {
     const next = argv[idx + 1];
-    if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+    if (
+      next === undefined ||
+      next.trim().length === 0 ||
+      next.trimStart().startsWith('-') ||
+      next.includes('\0')
+    ) {
       throw new Error(`Option ${flag} requires a non-empty valid path.`);
     }
     return {
@@ -517,6 +783,34 @@ export function parseCutCliArgs(
       }
       outFile = validatePathValue(arg.slice('--out='.length), '--out');
       sawOutFile = true;
+    } else if (arg === '--report-out') {
+      if (sawReportOut) {
+        throw new Error('Duplicate --report-out option.');
+      }
+      const nextRaw = argv[i + 1];
+      if (
+        nextRaw === undefined ||
+        nextRaw.trim().length === 0 ||
+        nextRaw.trimStart().startsWith('-') ||
+        nextRaw.includes('\0')
+      ) {
+        throw new Error('Option --report-out requires a non-empty valid path.');
+      }
+      assertRawReportOutNotDirPath(nextRaw);
+      reportOut = path.resolve(process.cwd(), nextRaw);
+      sawReportOut = true;
+      i += 1;
+    } else if (arg.startsWith('--report-out=')) {
+      if (sawReportOut) {
+        throw new Error('Duplicate --report-out option.');
+      }
+      const rawVal = arg.slice('--report-out='.length);
+      if (rawVal.trim().length === 0 || rawVal.trimStart().startsWith('-') || rawVal.includes('\0')) {
+        throw new Error('Option --report-out requires a non-empty valid path.');
+      }
+      assertRawReportOutNotDirPath(rawVal);
+      reportOut = path.resolve(process.cwd(), rawVal);
+      sawReportOut = true;
     } else if (arg === '--test-workers') {
       if (sawTestWorkers) {
         throw new Error('Duplicate --test-workers option.');
@@ -660,6 +954,23 @@ export function parseCutCliArgs(
       }
       smokeSubpath = value;
       sawSmokeSubpath = true;
+    } else if (arg === '--smoke-screenshots-dir') {
+      if (sawSmokeScreenshotsDir) {
+        throw new Error('Duplicate --smoke-screenshots-dir option.');
+      }
+      const { resolved, nextIdx } = consumePathArg('--smoke-screenshots-dir', i);
+      smokeScreenshotsDir = resolved;
+      sawSmokeScreenshotsDir = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--smoke-screenshots-dir=')) {
+      if (sawSmokeScreenshotsDir) {
+        throw new Error('Duplicate --smoke-screenshots-dir option.');
+      }
+      smokeScreenshotsDir = validatePathValue(
+        arg.slice('--smoke-screenshots-dir='.length),
+        '--smoke-screenshots-dir',
+      );
+      sawSmokeScreenshotsDir = true;
     } else if (arg.startsWith('-')) {
       throw new Error(`Unknown CLI flag: ${arg}`);
     } else {
@@ -699,6 +1010,9 @@ export function parseCutCliArgs(
     if (sawSmokeSubpath) {
       throw new Error('Option --smoke-subpath requires --smoke.');
     }
+    if (sawSmokeScreenshotsDir) {
+      throw new Error('Option --smoke-screenshots-dir requires --smoke.');
+    }
     if (skipDevParity) {
       throw new Error('Option --skip-dev-parity requires --smoke.');
     }
@@ -709,6 +1023,7 @@ export function parseCutCliArgs(
     outDir,
     releaseDir: outFile === null ? (releaseDir ?? path.join(resolvedRepoRoot, '.vite', 'release')) : null,
     outFile,
+    reportOut,
     testWorkers,
     diffBase,
     failOnBudget,
@@ -719,6 +1034,7 @@ export function parseCutCliArgs(
     smokeSeed,
     smokeFloors,
     smokeSubpath,
+    smokeScreenshotsDir,
     skipDevParity,
     json,
     help,
@@ -823,8 +1139,13 @@ export async function runReleaseCut(
   }
 
   let effectiveReleaseDir: string | null = null;
+  let canonicalReleaseDir: string | null = null;
   let effectiveOutFile: string | null = null;
+  let canonicalOutFile: string | null = null;
+  let canonicalOutSha: string | null = null;
   let predictedDefaultArchive: string | null = null;
+  let canonicalPredictedArchive: string | null = null;
+  let canonicalPredictedSha: string | null = null;
 
   if (rawOutFile !== null) {
     if (typeof rawOutFile !== 'string' || rawOutFile.trim().length === 0 || rawOutFile.includes('\0')) {
@@ -841,13 +1162,11 @@ export async function runReleaseCut(
     const candidateOutFile = path.join(safeOutParent, outBasename);
     assertSafeArchiveTargetFile(candidateOutFile, 'archive output --out');
     assertSafeArchiveTargetFile(`${candidateOutFile}.sha256`, 'archive checksum sidecar');
-    const canonicalOutFile = resolveCanonicalThroughExistingAncestor(candidateOutFile);
-    const canonicalOutSha = resolveCanonicalThroughExistingAncestor(`${candidateOutFile}.sha256`);
+    canonicalOutFile = resolveCanonicalThroughExistingAncestor(candidateOutFile);
+    canonicalOutSha = resolveCanonicalThroughExistingAncestor(`${candidateOutFile}.sha256`);
     if (
-      isSameOrSubpath(canonicalOutDir, canonicalOutFile) ||
-      isSameOrSubpath(canonicalOutFile, canonicalOutDir) ||
-      isSameOrSubpath(canonicalOutDir, canonicalOutSha) ||
-      isSameOrSubpath(canonicalOutSha, canonicalOutDir)
+      pathsOverlap(canonicalOutDir, canonicalOutFile) ||
+      pathsOverlap(canonicalOutDir, canonicalOutSha)
     ) {
       throw new Error(
         `Refusing archive output --out "${candidateOutFile}" overlapping --out-dir "${safeOutDir}".`,
@@ -866,7 +1185,7 @@ export async function runReleaseCut(
         ? path.resolve(resolvedRepoRoot, rawReleaseDir)
         : path.join(resolvedRepoRoot, '.vite', 'release');
     const safeReleaseDir = assertSafeOutDir(targetReleaseDir, resolvedRepoRoot);
-    const canonicalReleaseDir = resolveCanonicalThroughExistingAncestor(safeReleaseDir);
+    canonicalReleaseDir = resolveCanonicalThroughExistingAncestor(safeReleaseDir);
     if (isSameOrSubpath(canonicalOutDir, canonicalReleaseDir)) {
       throw new Error(`Refusing to write release archive inside --out-dir "${safeOutDir}".`);
     }
@@ -881,15 +1200,13 @@ export async function runReleaseCut(
         `${predictedDefaultArchive}.sha256`,
         'expected archive checksum sidecar',
       );
-      const canonicalPredicted = resolveCanonicalThroughExistingAncestor(predictedDefaultArchive);
-      const canonicalPredictedSha = resolveCanonicalThroughExistingAncestor(
+      canonicalPredictedArchive = resolveCanonicalThroughExistingAncestor(predictedDefaultArchive);
+      canonicalPredictedSha = resolveCanonicalThroughExistingAncestor(
         `${predictedDefaultArchive}.sha256`,
       );
       if (
-        isSameOrSubpath(canonicalOutDir, canonicalPredicted) ||
-        isSameOrSubpath(canonicalPredicted, canonicalOutDir) ||
-        isSameOrSubpath(canonicalOutDir, canonicalPredictedSha) ||
-        isSameOrSubpath(canonicalPredictedSha, canonicalOutDir)
+        pathsOverlap(canonicalOutDir, canonicalPredictedArchive) ||
+        pathsOverlap(canonicalOutDir, canonicalPredictedSha)
       ) {
         throw new Error(
           `Refusing expected archive output "${predictedDefaultArchive}" overlapping --out-dir "${safeOutDir}".`,
@@ -928,6 +1245,7 @@ export async function runReleaseCut(
   }
 
   let resolvedDiffBase: string | null = null;
+  let canonicalDiffBase: string | null = null;
   if (rawDiffBase === null) {
     if (failOnBudget) {
       throw new Error(
@@ -945,7 +1263,7 @@ export async function runReleaseCut(
       throw new Error('Option --diff-base requires a non-empty valid path.');
     }
     resolvedDiffBase = path.resolve(resolvedRepoRoot, rawDiffBase);
-    const canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
+    canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
     if (isSameOrSubpath(canonicalOutDir, canonicalDiffBase)) {
       throw new Error(
         `Refusing --diff-base "${resolvedDiffBase}" inside build --out-dir "${safeOutDir}" (preflight cleans --out-dir before diff runs).`,
@@ -956,9 +1274,7 @@ export async function runReleaseCut(
         `Refusing --diff-base "${resolvedDiffBase}" because it overlaps build --out-dir "${safeOutDir}" (preflight cleans and writes --out-dir before diff runs).`,
       );
     }
-    if (effectiveOutFile !== null) {
-      const canonicalOutFile = resolveCanonicalThroughExistingAncestor(effectiveOutFile);
-      const canonicalOutSha = resolveCanonicalThroughExistingAncestor(`${effectiveOutFile}.sha256`);
+    if (effectiveOutFile !== null && canonicalOutFile !== null && canonicalOutSha !== null) {
       if (
         isSameOrSubpath(canonicalDiffBase, canonicalOutFile) ||
         isSameOrSubpath(canonicalDiffBase, canonicalOutSha)
@@ -967,20 +1283,19 @@ export async function runReleaseCut(
           `Refusing --diff-base "${resolvedDiffBase}" because it collides with archive output --out "${effectiveOutFile}".`,
         );
       }
-    } else if (effectiveReleaseDir !== null) {
-      const canonicalReleaseDir = resolveCanonicalThroughExistingAncestor(effectiveReleaseDir);
+    } else if (effectiveReleaseDir !== null && canonicalReleaseDir !== null) {
       if (isSameOrSubpath(canonicalDiffBase, canonicalReleaseDir)) {
         throw new Error(
           `Refusing --diff-base "${resolvedDiffBase}" because archive output --release-dir "${effectiveReleaseDir}" is inside or equal to the diff baseline.`,
         );
       }
-      if (predictedDefaultArchive !== null) {
-        const canonicalPredicted = resolveCanonicalThroughExistingAncestor(predictedDefaultArchive);
-        const canonicalPredictedSha = resolveCanonicalThroughExistingAncestor(
-          `${predictedDefaultArchive}.sha256`,
-        );
+      if (
+        predictedDefaultArchive !== null &&
+        canonicalPredictedArchive !== null &&
+        canonicalPredictedSha !== null
+      ) {
         if (
-          pathsEqual(canonicalDiffBase, canonicalPredicted) ||
+          pathsEqual(canonicalDiffBase, canonicalPredictedArchive) ||
           pathsEqual(canonicalDiffBase, canonicalPredictedSha)
         ) {
           throw new Error(
@@ -1013,6 +1328,7 @@ export async function runReleaseCut(
   const smokeSeed = options.smokeSeed ?? DEFAULT_CUT_SMOKE_SEED;
   const smokeFloors = options.smokeFloors ?? DEFAULT_CUT_SMOKE_FLOORS;
   const smokeSubpath = options.smokeSubpath ?? DEFAULT_CUT_SMOKE_SUBPATH;
+  const rawSmokeScreenshotsDir = options.smokeScreenshotsDir ?? null;
   const skipDevParity = options.skipDevParity ?? false;
 
   if (!Number.isSafeInteger(smokePort) || smokePort < 1024 || smokePort > 65535) {
@@ -1029,8 +1345,142 @@ export async function runReleaseCut(
       `Invalid --smoke-subpath="${String(smokeSubpath)}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
     );
   }
+  if (!smoke && rawSmokeScreenshotsDir !== null) {
+    throw new Error('Option --smoke-screenshots-dir requires --smoke.');
+  }
   if (!smoke && skipDevParity) {
     throw new Error('Option --skip-dev-parity requires --smoke.');
+  }
+
+  let effectiveSmokeScreenshotsDir: string | null = null;
+  let canonicalSmokeScreenshotsDir: string | null = null;
+  if (rawSmokeScreenshotsDir !== null) {
+    canonicalSmokeScreenshotsDir = assertSafeSmokeScreenshotsDir(
+      rawSmokeScreenshotsDir,
+      resolvedRepoRoot,
+    );
+    effectiveSmokeScreenshotsDir = canonicalSmokeScreenshotsDir;
+    if (pathsOverlap(canonicalOutDir, canonicalSmokeScreenshotsDir)) {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}" overlapping build --out-dir "${safeOutDir}".`,
+      );
+    }
+    if (effectiveOutFile !== null && canonicalOutFile !== null && canonicalOutSha !== null) {
+      if (
+        pathsOverlap(canonicalOutFile, canonicalSmokeScreenshotsDir) ||
+        pathsOverlap(canonicalOutSha, canonicalSmokeScreenshotsDir)
+      ) {
+        throw new Error(
+          `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}" overlapping archive output --out "${effectiveOutFile}".`,
+        );
+      }
+    } else if (effectiveReleaseDir !== null && canonicalReleaseDir !== null) {
+      if (isSameOrSubpath(canonicalSmokeScreenshotsDir, canonicalReleaseDir)) {
+        throw new Error(
+          `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}" overlapping archive output --release-dir "${effectiveReleaseDir}".`,
+        );
+      }
+      if (
+        predictedDefaultArchive !== null &&
+        canonicalPredictedArchive !== null &&
+        canonicalPredictedSha !== null &&
+        (pathsOverlap(canonicalPredictedArchive, canonicalSmokeScreenshotsDir) ||
+          pathsOverlap(canonicalPredictedSha, canonicalSmokeScreenshotsDir))
+      ) {
+        throw new Error(
+          `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}" overlapping expected archive output "${predictedDefaultArchive}".`,
+        );
+      }
+    }
+    if (
+      resolvedDiffBase !== null &&
+      canonicalDiffBase !== null &&
+      pathsOverlap(canonicalDiffBase, canonicalSmokeScreenshotsDir)
+    ) {
+      throw new Error(
+        `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}" overlapping --diff-base "${resolvedDiffBase}".`,
+      );
+    }
+  }
+
+  const rawReportOut = options.reportOut ?? null;
+  let effectiveReportOut: string | null = null;
+  let canonicalReportOut: string | null = null;
+  if (rawReportOut !== null) {
+    if (
+      typeof rawReportOut !== 'string' ||
+      rawReportOut.trim().length === 0 ||
+      rawReportOut.includes('\0')
+    ) {
+      throw new Error('Option --report-out requires a non-empty valid path.');
+    }
+    assertRawReportOutNotDirPath(rawReportOut);
+    const resolvedReportOut = path.resolve(resolvedRepoRoot, rawReportOut);
+    const reportBasename = path.basename(resolvedReportOut);
+    assertValidReportJsonFilename(reportBasename);
+    if (/[\x00-\x1f\x7f]/.test(rawReportOut) || /[\x00-\x1f\x7f]/.test(resolvedReportOut)) {
+      throw new Error('Option --report-out requires a non-empty valid path.');
+    }
+    assertSafeWindowsDirSegments(rawReportOut, rawReportOut, '--report-out');
+    assertSafeWindowsDirSegments(resolvedReportOut, resolvedReportOut, '--report-out');
+    const safeReportParent = assertSafeOutDir(path.dirname(resolvedReportOut), resolvedRepoRoot);
+    const candidateReportOut = path.join(safeReportParent, reportBasename);
+    assertSafeArchiveTargetFile(candidateReportOut, 'release report --report-out');
+    canonicalReportOut = resolveCanonicalThroughExistingAncestor(candidateReportOut);
+    assertSafeWindowsDirSegments(canonicalReportOut, resolvedReportOut, '--report-out');
+    assertSafeArchiveTargetFile(canonicalReportOut, 'release report --report-out');
+
+    if (pathsOverlap(canonicalOutDir, canonicalReportOut)) {
+      throw new Error(
+        `Refusing release report --report-out "${candidateReportOut}" overlapping build --out-dir "${safeOutDir}".`,
+      );
+    }
+    if (effectiveOutFile !== null && canonicalOutFile !== null && canonicalOutSha !== null) {
+      if (
+        pathsOverlap(canonicalOutFile, canonicalReportOut) ||
+        pathsOverlap(canonicalOutSha, canonicalReportOut)
+      ) {
+        throw new Error(
+          `Refusing release report --report-out "${candidateReportOut}" overlapping archive output --out "${effectiveOutFile}".`,
+        );
+      }
+    } else if (effectiveReleaseDir !== null && canonicalReleaseDir !== null) {
+      if (isSameOrSubpath(canonicalReportOut, canonicalReleaseDir)) {
+        throw new Error(
+          `Refusing release report --report-out "${candidateReportOut}" overlapping archive output --release-dir "${effectiveReleaseDir}".`,
+        );
+      }
+      if (
+        predictedDefaultArchive !== null &&
+        canonicalPredictedArchive !== null &&
+        canonicalPredictedSha !== null &&
+        (pathsOverlap(canonicalPredictedArchive, canonicalReportOut) ||
+          pathsOverlap(canonicalPredictedSha, canonicalReportOut))
+      ) {
+        throw new Error(
+          `Refusing release report --report-out "${candidateReportOut}" overlapping expected archive output "${predictedDefaultArchive}".`,
+        );
+      }
+    }
+    if (
+      resolvedDiffBase !== null &&
+      canonicalDiffBase !== null &&
+      pathsOverlap(canonicalDiffBase, canonicalReportOut)
+    ) {
+      throw new Error(
+        `Refusing release report --report-out "${candidateReportOut}" overlapping --diff-base "${resolvedDiffBase}".`,
+      );
+    }
+    if (
+      effectiveSmokeScreenshotsDir !== null &&
+      canonicalSmokeScreenshotsDir !== null &&
+      pathsOverlap(canonicalSmokeScreenshotsDir, canonicalReportOut)
+    ) {
+      throw new Error(
+        `Refusing release report --report-out "${candidateReportOut}" overlapping --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}".`,
+      );
+    }
+    effectiveReportOut = canonicalReportOut;
   }
 
   const checkAborted = (): void => {
@@ -1056,10 +1506,8 @@ export async function runReleaseCut(
   let diffReport: ReleaseDiffReport | null = null;
   let smokeReport: PreviewSmokeReport | null = null;
   let packStepPassed = false;
+  let reportOutConflictBlocked = false;
   let haltedByStage: CutStageId | null = null;
-
-  const nonEmptyString = (value: string | null | undefined): string | null =>
-    typeof value === 'string' && value.length > 0 ? value : null;
 
   const pushSkipped = (id: CutStageId, label: string, reason: string): void => {
     steps.push({
@@ -1088,13 +1536,14 @@ export async function runReleaseCut(
     const verifiedPack = packStepPassed && packReport !== null && packReport.ok ? packReport : null;
     const verifiedVerify = verifyReport !== null && verifyReport.ok ? verifyReport : null;
 
-    return {
+    const report: ReleaseCutReport = {
       ok: failureReasons.length === 0,
       mode,
       repoRoot: resolvedRepoRoot,
       outDir: safeOutDir,
       releaseDir: effectiveReleaseDir,
       outFile: effectiveOutFile,
+      reportOutPath: reportOutConflictBlocked ? null : effectiveReportOut,
       archivePath: verifiedPack !== null ? nonEmptyString(verifiedPack.archivePath) : null,
       sha256FilePath: verifiedPack !== null ? nonEmptyString(verifiedPack.sha256FilePath) : null,
       archiveSha256: verifiedPack !== null ? nonEmptyString(verifiedPack.archiveSha256) : null,
@@ -1117,6 +1566,44 @@ export async function runReleaseCut(
       smoke: smokeReport,
       failureReasons,
     };
+
+    if (effectiveReportOut !== null && canonicalReportOut !== null && !reportOutConflictBlocked) {
+      checkAborted();
+      if (packReport !== null) {
+        const packedArchivePath = nonEmptyString(packReport.archivePath);
+        if (
+          packedArchivePath !== null &&
+          pathsOverlap(
+            resolveCanonicalThroughExistingAncestor(packedArchivePath),
+            canonicalReportOut,
+          )
+        ) {
+          throw new Error(
+            `Refusing release report --report-out "${effectiveReportOut}" overlapping packed archive "${packedArchivePath}".`,
+          );
+        }
+        const packedShaPath = nonEmptyString(packReport.sha256FilePath);
+        if (
+          packedShaPath !== null &&
+          pathsOverlap(
+            resolveCanonicalThroughExistingAncestor(packedShaPath),
+            canonicalReportOut,
+          )
+        ) {
+          throw new Error(
+            `Refusing release report --report-out "${effectiveReportOut}" overlapping packed archive checksum "${packedShaPath}".`,
+          );
+        }
+      }
+      writeCutReportAtomic(
+        effectiveReportOut,
+        path.dirname(canonicalReportOut),
+        report,
+        resolvedRepoRoot,
+      );
+    }
+
+    return report;
   };
 
   // Stage 1: Release preflight (typecheck, data validation, strict parity, reproducible build, 4 audits, tests)
@@ -1235,25 +1722,44 @@ export async function runReleaseCut(
             `${expectedArchivePath}.sha256`,
           );
           if (
-            isSameOrSubpath(canonicalOutDir, canonicalExpectedArchive) ||
-            isSameOrSubpath(canonicalExpectedArchive, canonicalOutDir) ||
-            isSameOrSubpath(canonicalOutDir, canonicalExpectedSha) ||
-            isSameOrSubpath(canonicalExpectedSha, canonicalOutDir)
+            pathsOverlap(canonicalOutDir, canonicalExpectedArchive) ||
+            pathsOverlap(canonicalOutDir, canonicalExpectedSha)
           ) {
             throw new Error(
               `Refusing expected archive output "${expectedArchivePath}" overlapping --out-dir "${safeOutDir}".`,
             );
           }
           if (resolvedDiffBase !== null) {
-            const canonicalDiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
+            const stage2DiffBase = resolveCanonicalThroughExistingAncestor(resolvedDiffBase);
             if (
-              pathsEqual(canonicalDiffBase, canonicalExpectedArchive) ||
-              pathsEqual(canonicalDiffBase, canonicalExpectedSha)
+              pathsEqual(stage2DiffBase, canonicalExpectedArchive) ||
+              pathsEqual(stage2DiffBase, canonicalExpectedSha)
             ) {
               throw new Error(
                 `Refusing to overwrite --diff-base "${resolvedDiffBase}" with newly packed archive "${expectedArchivePath}". Specify a different --out or --release-dir, or copy the baseline archive first.`,
               );
             }
+          }
+          if (
+            effectiveReportOut !== null &&
+            canonicalReportOut !== null &&
+            (pathsOverlap(canonicalExpectedArchive, canonicalReportOut) ||
+              pathsOverlap(canonicalExpectedSha, canonicalReportOut))
+          ) {
+            reportOutConflictBlocked = true;
+            throw new Error(
+              `Refusing expected archive output "${expectedArchivePath}" overlapping release report --report-out "${effectiveReportOut}".`,
+            );
+          }
+          if (
+            effectiveSmokeScreenshotsDir !== null &&
+            canonicalSmokeScreenshotsDir !== null &&
+            (pathsOverlap(canonicalExpectedArchive, canonicalSmokeScreenshotsDir) ||
+              pathsOverlap(canonicalExpectedSha, canonicalSmokeScreenshotsDir))
+          ) {
+            throw new Error(
+              `Refusing expected archive output "${expectedArchivePath}" overlapping --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}".`,
+            );
           }
         }
       }
@@ -1502,6 +2008,45 @@ export async function runReleaseCut(
   } else {
     const smokeStart = performance.now();
     try {
+      if (
+        rawSmokeScreenshotsDir !== null &&
+        effectiveSmokeScreenshotsDir !== null &&
+        canonicalSmokeScreenshotsDir !== null
+      ) {
+        const liveCanonicalShotsDir = assertSafeSmokeScreenshotsDir(
+          rawSmokeScreenshotsDir,
+          resolvedRepoRoot,
+        );
+        if (!pathsEqual(liveCanonicalShotsDir, canonicalSmokeScreenshotsDir)) {
+          throw new Error(
+            `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}": canonical target changed during cut.`,
+          );
+        }
+        const packedArchivePath = nonEmptyString(packReport.archivePath);
+        const packedShaPath = nonEmptyString(packReport.sha256FilePath);
+        if (
+          packedArchivePath !== null &&
+          pathsOverlap(
+            resolveCanonicalThroughExistingAncestor(packedArchivePath),
+            liveCanonicalShotsDir,
+          )
+        ) {
+          throw new Error(
+            `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}" overlapping packed archive "${packedArchivePath}".`,
+          );
+        }
+        if (
+          packedShaPath !== null &&
+          pathsOverlap(
+            resolveCanonicalThroughExistingAncestor(packedShaPath),
+            liveCanonicalShotsDir,
+          )
+        ) {
+          throw new Error(
+            `Refusing --smoke-screenshots-dir "${effectiveSmokeScreenshotsDir}" overlapping packed checksum "${packedShaPath}".`,
+          );
+        }
+      }
       const smokeRunner =
         runners.runSmoke ?? (await import('./preview-smoke')).runPreviewSmoke;
       smokeReport = await smokeRunner({
@@ -1512,7 +2057,7 @@ export async function runReleaseCut(
         seed: smokeSeed,
         floors: smokeFloors,
         subpath: smokeSubpath,
-        screenshotsDir: null,
+        screenshotsDir: effectiveSmokeScreenshotsDir,
         skipDevParity,
         signal,
       });
@@ -1535,6 +2080,89 @@ export async function runReleaseCut(
             );
           }
         }
+        if (effectiveSmokeScreenshotsDir !== null && canonicalSmokeScreenshotsDir !== null) {
+          const shots = smokeReport.rootPreview.screenshots;
+          if (shots === null) {
+            smokeProvenanceErrors.push(
+              'Preview smoke succeeded without reporting required rootPreview.screenshots metadata.',
+            );
+          } else if (!shots.passed) {
+            smokeProvenanceErrors.push(
+              'Preview smoke succeeded despite rootPreview.screenshots reporting passed=false.',
+            );
+          } else {
+            const reportedShotsDir = nonEmptyString(shots.outputDir);
+            if (reportedShotsDir === null) {
+              smokeProvenanceErrors.push(
+                'Preview smoke screenshots outputDir mismatch: reported empty outputDir.',
+              );
+            } else {
+              try {
+                const canonicalReportedDir =
+                  resolveCanonicalThroughExistingAncestor(reportedShotsDir);
+                if (!pathsEqual(canonicalReportedDir, canonicalSmokeScreenshotsDir)) {
+                  smokeProvenanceErrors.push(
+                    `Preview smoke screenshots outputDir mismatch: expected="${canonicalSmokeScreenshotsDir}", reported="${reportedShotsDir}".`,
+                  );
+                }
+              } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                smokeProvenanceErrors.push(
+                  `Preview smoke screenshots outputDir mismatch: unable to resolve "${reportedShotsDir}" (${msg}).`,
+                );
+              }
+            }
+            const requiredKinds: readonly ('explore' | 'battle' | 'final')[] = [
+              'explore',
+              'battle',
+              'final',
+            ];
+            const seenKinds = new Set<string>();
+            for (const file of shots.files) {
+              seenKinds.add(file.kind);
+              if (!Number.isSafeInteger(file.bytes) || file.bytes <= 0) {
+                smokeProvenanceErrors.push(
+                  `Preview smoke screenshot "${file.kind}" reported invalid byte size (${String(file.bytes)}).`,
+                );
+              }
+              const reportedFilePath = nonEmptyString(file.filePath);
+              if (reportedFilePath === null) {
+                smokeProvenanceErrors.push(
+                  `Preview smoke screenshot "${file.kind}" escapes --smoke-screenshots-dir (empty filePath).`,
+                );
+              } else {
+                try {
+                  const canonicalFilePath =
+                    resolveCanonicalThroughExistingAncestor(reportedFilePath);
+                  if (!isStrictSubpath(canonicalSmokeScreenshotsDir, canonicalFilePath)) {
+                    smokeProvenanceErrors.push(
+                      `Preview smoke screenshot "${file.kind}" path "${reportedFilePath}" escapes --smoke-screenshots-dir "${canonicalSmokeScreenshotsDir}".`,
+                    );
+                  }
+                } catch (err: unknown) {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  smokeProvenanceErrors.push(
+                    `Preview smoke screenshot "${file.kind}" path "${reportedFilePath}" escapes --smoke-screenshots-dir (${msg}).`,
+                  );
+                }
+              }
+            }
+            for (const reqKind of requiredKinds) {
+              if (!seenKinds.has(reqKind)) {
+                smokeProvenanceErrors.push(
+                  `Preview smoke screenshots missing required canonical screenshot "${reqKind}".`,
+                );
+              }
+            }
+          }
+        } else if (
+          smokeReport.rootPreview.screenshots !== null &&
+          !smokeReport.rootPreview.screenshots.passed
+        ) {
+          smokeProvenanceErrors.push(
+            'Preview smoke succeeded despite rootPreview.screenshots reporting passed=false.',
+          );
+        }
       }
       if (smokeReport.ok && smokeProvenanceErrors.length === 0) {
         const devLabel = smokeReport.devParitySkipped
@@ -1542,13 +2170,17 @@ export async function runReleaseCut(
           : smokeReport.devParity?.ok
             ? 'PASS'
             : 'FAIL';
+        const shotSuffix =
+          smokeReport.rootPreview.screenshots !== null
+            ? `, screenshots=${smokeReport.rootPreview.screenshots.files.length}`
+            : '';
         steps.push({
           id: 'smoke',
           label: smokeLabel,
           status: 'passed',
           ok: true,
           durationMs: smokeDurationMs,
-          summary: `PASS (archive=PASS, root=PASS, subpath=PASS, devParity=${devLabel})`,
+          summary: `PASS (archive=PASS, root=PASS, subpath=PASS, devParity=${devLabel}${shotSuffix})`,
           errors: [],
         });
       } else {
@@ -1610,6 +2242,7 @@ export function formatCutUsage(): string {
     '  --out-dir <path>                 Build output directory (default: <repoRoot>/dist)',
     '  --release-dir <path>             Archive output directory (default: <repoRoot>/.vite/release)',
     '  --out <file.tar.gz>              Explicit output .tar.gz path (mutually exclusive with --release-dir)',
+    '  --report-out <file.json>         Atomically write persistent ReleaseCutReport JSON receipt (PASS or FAIL)',
     '',
     'Diff Options (all gate flags require --diff-base):',
     '  --diff-base <path>               Baseline release input (build-manifest.json, dist dir, or .tar.gz)',
@@ -1623,6 +2256,7 @@ export function formatCutUsage(): string {
     `  --smoke-seed <int>=0             Deterministic run seed for preview smoke (default: ${DEFAULT_CUT_SMOKE_SEED})`,
     `  --smoke-floors <1..5>            Dungeon floors for preview smoke (default: ${DEFAULT_CUT_SMOKE_FLOORS})`,
     `  --smoke-subpath </.../>          Subpath prefix for preview smoke (default: ${DEFAULT_CUT_SMOKE_SUBPATH})`,
+    '  --smoke-screenshots-dir <path>   Output dir for 3 canonical archive smoke PNGs (requires --smoke)',
     '  --skip-dev-parity                Skip vite dev parity & destroy check inside smoke stage',
     '',
     'Common Options:',
@@ -1651,6 +2285,9 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
   }
   if (report.aggregateSha256 !== null) {
     lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+  }
+  if (report.reportOutPath !== null) {
+    lines.push(`Report     : ${report.reportOutPath}`);
   }
   lines.push('');
 
@@ -1689,6 +2326,16 @@ export function formatCutHumanReport(report: ReleaseCutReport): string {
     lines.push(
       `Smoke Summary: ${report.smoke.ok ? 'PASS' : 'FAIL'} (port=${report.smoke.options.port}, floors=${report.smoke.options.floors}, subpath=${report.smoke.options.subpath}, devParity=${report.smoke.devParitySkipped ? 'SKIPPED' : report.smoke.devParity?.ok ? 'PASS' : 'FAIL'})`,
     );
+    const screenshots = report.smoke.rootPreview.screenshots;
+    if (screenshots !== null) {
+      const shotDir =
+        nonEmptyString(screenshots.outputDir) ??
+        nonEmptyString(report.smoke.options.screenshotsDir) ??
+        '(unknown)';
+      lines.push(
+        `  Screenshots: ${screenshots.passed ? 'PASS' : 'FAIL'} (${screenshots.files.length} file(s), dir=${shotDir})`,
+      );
+    }
   }
 
   if (report.failureReasons.length > 0) {

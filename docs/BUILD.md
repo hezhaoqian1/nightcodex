@@ -170,7 +170,7 @@ npm run smoke:preview -- --archive <file.tar.gz> --sha256-file <path> --port 167
 | **一键发版预检闸门** | `npm run verify:release`（或快速档 `-- --fast` / `-- --json`） | 退出码 `0`（串联类型检查、内容库校验、严苛锁步、双次可复现构建与预算、全仓+`dist/` 原创性红线、`src/sim` 导入纯净度、`tools/release` 类型卫生、`dist/` 离线零外部 URL 扫描及单测） |
 | **离线静态归档与验包** | `npm run pack:release` 与 `npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz` | 退出码 `0`（纯 Node 内置零新依赖生成字节确定性 POSIX USTAR `.tar.gz` + `.sha256`，并通过归档头/清单/预算/外链全量校验；完整发版与回滚 SOP 见 `docs/RELEASE.md`） |
 | **跨版本体积与预算对比** | `npm run diff:release -- --base <prev.tar.gz\|manifest\|dist> --head dist --fail-on-budget --max-js-raw-delta-kb 20` | 退出码 `0`（支持 `build-manifest.json` / `dist/` / `.tar.gz` 三源交叉验证，输出逐分块 raw/gzip9 增量与预算余量，并可选启用回归阈值门禁与 `--json`） |
-| **一键端到端发版切片** | `npm run release:cut`（支持 `--fast`、`--diff-base`、`--smoke`、`--json`） | 退出码 `0`（单命令 fail-fast 串联 `preflight -> pack -> verify-archive -> [diff] -> [smoke]` 并输出统一 `ReleaseCutReport` 发版回执；详见 `docs/RELEASE.md`） |
+| **一键端到端发版切片** | `npm run release:cut`（支持 `--fast`、`--diff-base`、`--smoke`、`--smoke-screenshots-dir`、`--report-out`、`--json`） | 退出码 `0`（单命令 fail-fast 串联 `preflight -> pack -> verify-archive -> [diff] -> [smoke]`，可选原子落盘 `ReleaseCutReport` JSON 回执与归档本体真机 3 帧截图；详见 `docs/RELEASE.md`） |
 
 ---
 

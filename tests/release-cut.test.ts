@@ -450,6 +450,7 @@ describe('parseCutCliArgs', () => {
       outDir: path.join(REPO_ROOT, 'dist'),
       releaseDir: path.join(REPO_ROOT, '.vite', 'release'),
       outFile: null,
+      reportOut: null,
       testWorkers: 2,
       diffBase: null,
       failOnBudget: false,
@@ -460,6 +461,7 @@ describe('parseCutCliArgs', () => {
       smokeSeed: DEFAULT_CUT_SMOKE_SEED,
       smokeFloors: DEFAULT_CUT_SMOKE_FLOORS,
       smokeSubpath: DEFAULT_CUT_SMOKE_SUBPATH,
+      smokeScreenshotsDir: null,
       skipDevParity: false,
       json: false,
       help: false,
@@ -471,6 +473,8 @@ describe('parseCutCliArgs', () => {
     const tmpRel = path.join(os.tmpdir(), 'nc-cut-rel');
     const tmpBase = path.join(os.tmpdir(), 'nc-cut-base.tar.gz');
     const tmpArchive = path.join(os.tmpdir(), 'nc-cut-out.tar.gz');
+    const tmpReport = path.join(os.tmpdir(), 'nc-cut-receipt.json');
+    const tmpShots = path.join(os.tmpdir(), 'nc-cut-shots');
 
     expect(
       parseCutCliArgs(
@@ -480,6 +484,8 @@ describe('parseCutCliArgs', () => {
           tmpOut,
           '--release-dir',
           tmpRel,
+          '--report-out',
+          tmpReport,
           '--test-workers',
           '1',
           '--diff-base',
@@ -498,6 +504,8 @@ describe('parseCutCliArgs', () => {
           '3',
           '--smoke-subpath',
           '/game/v2/',
+          '--smoke-screenshots-dir',
+          tmpShots,
           '--skip-dev-parity',
           '--json',
         ],
@@ -508,6 +516,7 @@ describe('parseCutCliArgs', () => {
       outDir: path.resolve(tmpOut),
       releaseDir: path.resolve(tmpRel),
       outFile: null,
+      reportOut: path.resolve(tmpReport),
       testWorkers: 1,
       diffBase: path.resolve(tmpBase),
       failOnBudget: true,
@@ -518,6 +527,7 @@ describe('parseCutCliArgs', () => {
       smokeSeed: 99,
       smokeFloors: 3,
       smokeSubpath: '/game/v2/',
+      smokeScreenshotsDir: path.resolve(tmpShots),
       skipDevParity: true,
       json: true,
       help: false,
@@ -529,6 +539,7 @@ describe('parseCutCliArgs', () => {
           '--full',
           `--out-dir=${tmpOut}`,
           `--out=${tmpArchive}`,
+          `--report-out=${tmpReport}`,
           '--test-workers=2',
           `--diff-base=${tmpBase}`,
           '--max-js-raw-delta-kb=0',
@@ -538,6 +549,7 @@ describe('parseCutCliArgs', () => {
           '--smoke-seed=0',
           '--smoke-floors=1',
           '--smoke-subpath=/sub/',
+          `--smoke-screenshots-dir=${tmpShots}`,
           '-h',
         ],
         REPO_ROOT,
@@ -547,6 +559,7 @@ describe('parseCutCliArgs', () => {
       outDir: path.resolve(tmpOut),
       releaseDir: null,
       outFile: path.resolve(tmpArchive),
+      reportOut: path.resolve(tmpReport),
       testWorkers: 2,
       diffBase: path.resolve(tmpBase),
       failOnBudget: false,
@@ -557,6 +570,7 @@ describe('parseCutCliArgs', () => {
       smokeSeed: 0,
       smokeFloors: 1,
       smokeSubpath: '/sub/',
+      smokeScreenshotsDir: path.resolve(tmpShots),
       skipDevParity: false,
       json: false,
       help: true,
@@ -576,6 +590,12 @@ describe('parseCutCliArgs', () => {
     expect(() => parseCutCliArgs(['--out-dir', 'a', '--out-dir=b'], REPO_ROOT)).toThrow(/Duplicate --out-dir/i);
     expect(() => parseCutCliArgs(['--release-dir', 'a', '--release-dir=b'], REPO_ROOT)).toThrow(/Duplicate --release-dir/i);
     expect(() => parseCutCliArgs(['--out', 'a.tar.gz', '--out=b.tar.gz'], REPO_ROOT)).toThrow(/Duplicate --out/i);
+    expect(() =>
+      parseCutCliArgs(['--report-out', 'a.json', '--report-out=b.json'], REPO_ROOT),
+    ).toThrow(/Duplicate --report-out/i);
+    expect(() =>
+      parseCutCliArgs(['--report-out=a.json', '--report-out', 'b.json'], REPO_ROOT),
+    ).toThrow(/Duplicate --report-out/i);
     expect(() => parseCutCliArgs(['--test-workers', '1', '--test-workers=2'], REPO_ROOT)).toThrow(/Duplicate --test-workers/i);
     expect(() => parseCutCliArgs(['--diff-base', 'a', '--diff-base=b'], REPO_ROOT)).toThrow(/Duplicate --diff-base/i);
     expect(() =>
@@ -596,6 +616,12 @@ describe('parseCutCliArgs', () => {
     expect(() =>
       parseCutCliArgs(['--smoke', '--smoke-subpath', '/a/', '--smoke-subpath=/b/'], REPO_ROOT),
     ).toThrow(/Duplicate --smoke-subpath/i);
+    expect(() =>
+      parseCutCliArgs(['--smoke', '--smoke-screenshots-dir', 'a', '--smoke-screenshots-dir=b'], REPO_ROOT),
+    ).toThrow(/Duplicate --smoke-screenshots-dir/i);
+    expect(() =>
+      parseCutCliArgs(['--smoke', '--smoke-screenshots-dir=a', '--smoke-screenshots-dir', 'b'], REPO_ROOT),
+    ).toThrow(/Duplicate --smoke-screenshots-dir/i);
 
     // Diff gates without --diff-base
     expect(() => parseCutCliArgs(['--fail-on-budget'], REPO_ROOT)).toThrow(/--fail-on-budget requires --diff-base/i);
@@ -618,6 +644,12 @@ describe('parseCutCliArgs', () => {
     );
     expect(() => parseCutCliArgs(['--smoke-subpath', DEFAULT_CUT_SMOKE_SUBPATH], REPO_ROOT)).toThrow(
       /--smoke-subpath requires --smoke/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke-screenshots-dir', 'docs/screens'], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires --smoke/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke-screenshots-dir=docs/screens'], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires --smoke/i,
     );
     expect(() => parseCutCliArgs(['--skip-dev-parity'], REPO_ROOT)).toThrow(
       /--skip-dev-parity requires --smoke/i,
@@ -655,6 +687,35 @@ describe('parseCutCliArgs', () => {
     expect(() => parseCutCliArgs(['--out-dir=bad\0path'], REPO_ROOT)).toThrow(/--out-dir requires/i);
     expect(() => parseCutCliArgs(['--release-dir=bad\0path'], REPO_ROOT)).toThrow(/--release-dir requires/i);
     expect(() => parseCutCliArgs(['--out=bad\0.tar.gz'], REPO_ROOT)).toThrow(/--out requires/i);
+    expect(() => parseCutCliArgs(['--report-out'], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--report-out', ''], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--report-out', '   '], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--report-out', '--json'], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--report-out='], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--report-out=   '], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--report-out=--json'], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--report-out=bad\0.json'], REPO_ROOT)).toThrow(/--report-out requires/i);
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir'], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir', ''], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir', '   '], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir', '--json'], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir='], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir=--json'], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires/i,
+    );
+    expect(() => parseCutCliArgs(['--smoke', '--smoke-screenshots-dir=bad\0dir'], REPO_ROOT)).toThrow(
+      /--smoke-screenshots-dir requires/i,
+    );
     expect(() => parseCutCliArgs(['--diff-base=bad\0.tar.gz'], REPO_ROOT)).toThrow(/--diff-base requires/i);
     expect(() => parseCutCliArgs(['--unknown-flag'], REPO_ROOT)).toThrow(/Unknown CLI flag/i);
     expect(() => parseCutCliArgs(['unexpected-positional'], REPO_ROOT)).toThrow(/Unexpected positional/i);
@@ -671,6 +732,7 @@ describe('formatCutUsage & formatCutHumanReport', () => {
       '--out-dir',
       '--release-dir',
       '--out',
+      '--report-out',
       '--test-workers',
       '--diff-base',
       '--fail-on-budget',
@@ -680,6 +742,7 @@ describe('formatCutUsage & formatCutHumanReport', () => {
       '--smoke-port',
       '--smoke-floors',
       '--smoke-subpath',
+      '--smoke-screenshots-dir',
       '--skip-dev-parity',
       '--json',
     ]) {
@@ -693,6 +756,7 @@ describe('formatCutUsage & formatCutHumanReport', () => {
       outDir: path.join(REPO_ROOT, 'dist'),
       releaseDir: path.join(REPO_ROOT, '.vite', 'release'),
       outFile: null,
+      reportOutPath: null,
       archivePath: path.join(REPO_ROOT, '.vite', 'release', 'nightcodex-0.1.0.tar.gz'),
       sha256FilePath: path.join(REPO_ROOT, '.vite', 'release', 'nightcodex-0.1.0.tar.gz.sha256'),
       archiveSha256: 'a'.repeat(64),
@@ -761,7 +825,78 @@ describe('formatCutUsage & formatCutHumanReport', () => {
     expect(minimalText).toContain('[PASS] preflight');
     expect(minimalText).toContain('[SKIP] diff');
     expect(minimalText).toContain('[SKIP] smoke');
+    expect(minimalText).not.toContain('Report     :');
     expect(minimalText).not.toContain('Failures (');
+
+    const receiptPath = path.join(REPO_ROOT, '.vite', 'release', 'receipt.json');
+    const shotsDir = path.join(REPO_ROOT, 'docs', 'screens');
+    const withReceiptAndShots = formatCutHumanReport({
+      ...basePass,
+      reportOutPath: receiptPath,
+      smoke: {
+        ...makeStubSmokeReport(
+          {
+            port: 16796,
+            seed: 42,
+            floors: 5,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: shotsDir,
+            skipDevParity: false,
+            archivePath: basePass.archivePath,
+            sha256FilePath: basePass.sha256FilePath,
+          },
+          true,
+        ),
+        rootPreview: {
+          ...makeStubSmokeReport(
+            {
+              port: 16796,
+              seed: 42,
+              floors: 5,
+              subpath: '/nightcodex/v0.1.0/',
+              screenshotsDir: shotsDir,
+              skipDevParity: false,
+              archivePath: basePass.archivePath,
+              sha256FilePath: basePass.sha256FilePath,
+            },
+            true,
+          ).rootPreview,
+          screenshots: {
+            passed: true,
+            timestamp: '20261211-000000',
+            outputDir: shotsDir,
+            files: [
+              {
+                kind: 'explore',
+                filename: 'prod-explore-20261211-000000.png',
+                filePath: path.join(shotsDir, 'prod-explore-20261211-000000.png'),
+                sourceTag: 'explore',
+                bytes: 25_000,
+              },
+              {
+                kind: 'battle',
+                filename: 'prod-battle-20261211-000000.png',
+                filePath: path.join(shotsDir, 'prod-battle-20261211-000000.png'),
+                sourceTag: 'battle',
+                bytes: 28_000,
+              },
+              {
+                kind: 'final',
+                filename: 'prod-final-20261211-000000.png',
+                filePath: path.join(shotsDir, 'prod-final-20261211-000000.png'),
+                sourceTag: 'final',
+                bytes: 31_000,
+              },
+            ],
+            errorCount: 0,
+            desyncErrorCount: 0,
+            failureReasons: [],
+          },
+        },
+      },
+    });
+    expect(withReceiptAndShots).toContain(`Report     : ${receiptPath}`);
+    expect(withReceiptAndShots).toContain(`  Screenshots: PASS (3 file(s), dir=${shotsDir})`);
 
     const failText = formatCutHumanReport({
       ...basePass,
@@ -2164,6 +2299,1447 @@ describe('Commit 11 Pre-Audit R1 regressions (Findings 1-6 + archive-backed smok
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Commit 12: --report-out atomic receipt & --smoke-screenshots-dir', () => {
+  it('resolves CLI relative --report-out & --smoke-screenshots-dir against process.cwd() and rejects invalid/reserved --report-out filenames and unsafe parents BEFORE Stage 1', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-c12-guards-');
+    const tmpDist = path.join(tmpRoot, 'dist');
+    const tmpRel = path.join(tmpRoot, 'release');
+    const fakeRepo = path.join(tmpRoot, 'other-repo');
+    const spyPreflight = vi.fn();
+
+    try {
+      // CLI relative paths resolve against process.cwd(), NOT repoRoot
+      const parsedCli = parseCutCliArgs(
+        [
+          '--report-out',
+          'rel-receipt.json',
+          '--smoke',
+          '--smoke-screenshots-dir=docs/screens',
+        ],
+        fakeRepo,
+      );
+      expect(parsedCli.reportOut).toBe(path.resolve(process.cwd(), 'rel-receipt.json'));
+      expect(parsedCli.smokeScreenshotsDir).toBe(path.resolve(process.cwd(), 'docs/screens'));
+
+      fs.mkdirSync(tmpDist, { recursive: true });
+      fs.mkdirSync(tmpRel, { recursive: true });
+
+      // Programmatic --smoke-screenshots-dir without --smoke fails fast before Stage 1
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: false,
+            smokeScreenshotsDir: path.join(tmpRoot, 'shots'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/--smoke-screenshots-dir requires --smoke/i);
+
+      // Invalid / empty / NUL / directory-like --report-out values (CLI + programmatic)
+      expect(() => parseCutCliArgs(['--report-out', 'receipt.json/'], REPO_ROOT)).toThrow(
+        /not a directory/i,
+      );
+      expect(() => parseCutCliArgs(['--report-out=receipt.json/.'], REPO_ROOT)).toThrow(
+        /not a directory/i,
+      );
+      expect(() => parseCutCliArgs(['--report-out=receipt.json/sub/..'], REPO_ROOT)).toThrow(
+        /not a directory/i,
+      );
+      for (const badPath of [
+        '',
+        '   ',
+        path.join(tmpRel, 'bad\0receipt.json'),
+        `${path.join(tmpRel, 'receipt.json')}/`,
+        `${path.join(tmpRel, 'receipt.json')}\\`,
+        `${path.join(tmpRel, 'receipt.json')}/.`,
+        `${path.join(tmpRel, 'receipt.json')}/sub/..`,
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: tmpDist,
+              releaseDir: tmpRel,
+              reportOut: badPath,
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+          JSON.stringify(badPath),
+        ).rejects.toThrow(/--report-out|release report/i);
+      }
+
+      // Bad extensions, bare .json, invalid chars, whitespace, and Windows reserved DOS device names
+      for (const badName of [
+        '.json',
+        'receipt.txt',
+        'receipt.tar.gz',
+        'receipt',
+        'receipt.json.',
+        'receipt.json ',
+        ' receipt.json',
+        'bad<name>.json',
+        'bad:name.json',
+        'bad?name.json',
+        'bad*name.json',
+        'bad|name.json',
+        'bad"name.json',
+        'bad\x07name.json',
+        'CON.json',
+        'con.json',
+        'CON .json',
+        'PRN.json',
+        'AUX.json',
+        'NUL.json',
+        'COM0.json',
+        'COM9.json',
+        'COM\u00b9.json',
+        'COM\u00b2.json',
+        'COM\u00b3.json',
+        'LPT0.json',
+        'LPT\u00b9.json',
+        'LPT\u00b2.json',
+        'LPT\u00b3.json',
+        'CONIN$.json',
+        'CONOUT$.json',
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: tmpDist,
+              releaseDir: tmpRel,
+              reportOut: path.join(tmpRel, badName),
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+          badName,
+        ).rejects.toThrow(/Invalid release report filename/i);
+      }
+
+      // Unsafe parent dirs rejected via assertSafeOutDir (repo root, src/, docs/, .git/, os.tmpdir())
+      for (const unsafeReport of [
+        path.join(REPO_ROOT, 'receipt.json'),
+        path.join(REPO_ROOT, 'src', 'receipt.json'),
+        path.join(REPO_ROOT, 'docs', 'receipt.json'),
+        path.join(REPO_ROOT, '.git', 'receipt.json'),
+        path.join(os.tmpdir(), 'receipt.json'),
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: tmpDist,
+              releaseDir: tmpRel,
+              reportOut: unsafeReport,
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+          unsafeReport,
+        ).rejects.toThrow(/Refusing unsafe outDir/i);
+      }
+
+      // Existing directory at --report-out
+      const dirAsReport = path.join(tmpRel, 'dir-receipt.json');
+      fs.mkdirSync(dirAsReport, { recursive: true });
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            reportOut: dirAsReport,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/directory or non-regular file/i);
+      fs.rmSync(dirAsReport, { recursive: true, force: true });
+
+      // Symlink/junction at --report-out or its parent dir
+      const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+      const linkTargetDir = path.join(tmpRoot, 'real-dir');
+      fs.mkdirSync(linkTargetDir, { recursive: true });
+      const junctionAsReport = path.join(tmpRel, 'link-receipt.json');
+      fs.symlinkSync(linkTargetDir, junctionAsReport, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            reportOut: junctionAsReport,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+      fs.rmSync(junctionAsReport, { recursive: true, force: true });
+
+      const junctionParent = path.join(tmpRoot, 'link-parent');
+      fs.symlinkSync(linkTargetDir, junctionParent, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            reportOut: path.join(junctionParent, 'receipt.json'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+
+      // --smoke-screenshots-dir guards: protected repo paths, regular file, symlink/junction, dangling/non-dir ancestors
+      for (const badShots of [
+        REPO_ROOT,
+        path.dirname(REPO_ROOT),
+        path.join(REPO_ROOT, 'src'),
+        path.join(REPO_ROOT, 'src', 'sim'),
+        path.join(REPO_ROOT, '.git'),
+        path.join(REPO_ROOT, '.git', 'hooks'),
+        path.join(REPO_ROOT, 'tests'),
+        path.join(REPO_ROOT, 'tools'),
+        path.join(REPO_ROOT, 'node_modules'),
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: tmpDist,
+              releaseDir: tmpRel,
+              smoke: true,
+              smokeScreenshotsDir: badShots,
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+          badShots,
+        ).rejects.toThrow(/Refusing --smoke-screenshots-dir/i);
+      }
+
+      // Also test a real .git directory inside a synthetic repo root (in git worktrees, REPO_ROOT/.git is a file)
+      const gitDirRepo = path.join(tmpRoot, 'git-dir-repo');
+      fs.mkdirSync(path.join(gitDirRepo, '.git', 'hooks'), { recursive: true });
+      for (const gitShotPath of [
+        path.join(gitDirRepo, '.git'),
+        path.join(gitDirRepo, '.git', 'hooks'),
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: tmpDist,
+              releaseDir: tmpRel,
+              smoke: true,
+              smokeScreenshotsDir: gitShotPath,
+              runners: { runPreflight: spyPreflight },
+            },
+            gitDirRepo,
+          ),
+          gitShotPath,
+        ).rejects.toThrow(/protected repository path/i);
+      }
+
+      const fileAsShots = path.join(tmpRoot, 'not-a-dir.txt');
+      fs.writeFileSync(fileAsShots, 'file', 'utf8');
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: fileAsShots,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/not a regular directory/i);
+
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(fileAsShots, 'nested'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/not a directory/i);
+
+      const linkAsShots = path.join(tmpRoot, 'shots-link');
+      fs.symlinkSync(linkTargetDir, linkAsShots, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: linkAsShots,
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+
+      const danglingAncestor = path.join(tmpRoot, 'dangling-shots');
+      fs.symlinkSync(path.join(tmpRoot, 'does-not-exist-target'), danglingAncestor, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(danglingAncestor, 'sub'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/Unresolvable symbolic link/i);
+
+      const linkToSrc = path.join(tmpRoot, 'link-to-src');
+      fs.symlinkSync(path.join(REPO_ROOT, 'src'), linkToSrc, dirLinkType);
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(linkToSrc, 'nested-shots'),
+            runners: { runPreflight: spyPreflight },
+          },
+          REPO_ROOT,
+        ),
+      ).rejects.toThrow(/protected repository path/i);
+
+      expect(spyPreflight).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces bidirectional overlap guards across --report-out, --smoke-screenshots-dir, --out-dir, --out/.sha256, predictedDefaultArchive/.sha256, --diff-base, and Stage 2 expectedArchivePath', async () => {
+    const tmpRoot = makeTempDir('nightcodex-cut-c12-overlaps-');
+    const tmpDist = path.join(tmpRoot, 'dist');
+    const tmpRel = path.join(tmpRoot, 'release');
+    const baseDir = path.join(tmpRoot, 'baseline-dist');
+    const spyPreflight = vi.fn();
+
+    try {
+      fs.mkdirSync(tmpDist, { recursive: true });
+      fs.mkdirSync(tmpRel, { recursive: true });
+      writeSyntheticValidDist(baseDir);
+
+      const outArchive = path.join(tmpRel, 'rc1.tar.gz');
+      const predictedArchive = path.join(tmpRel, 'nightcodex-0.1.0.tar.gz');
+      const baseManifest = path.join(baseDir, 'build-manifest.json');
+
+      const upfrontOverlapCases: ReadonlyArray<{
+        readonly label: string;
+        readonly opts: {
+          readonly outDir?: string;
+          readonly releaseDir?: string | null;
+          readonly outFile?: string | null;
+          readonly diffBase?: string | null;
+          readonly reportOut?: string | null;
+          readonly smoke?: boolean;
+          readonly smokeScreenshotsDir?: string | null;
+        };
+      }> = [
+        // --report-out <-> --out-dir
+        {
+          label: 'reportOut inside outDir',
+          opts: { outDir: tmpDist, releaseDir: tmpRel, reportOut: path.join(tmpDist, 'receipt.json') },
+        },
+        {
+          label: 'outDir inside reportOut',
+          opts: {
+            outDir: path.join(tmpRoot, 'receipt.json', 'dist'),
+            releaseDir: tmpRel,
+            reportOut: path.join(tmpRoot, 'receipt.json'),
+          },
+        },
+        // --report-out <-> --out / --out.sha256
+        {
+          label: 'reportOut inside --out',
+          opts: { outDir: tmpDist, outFile: outArchive, reportOut: path.join(outArchive, 'receipt.json') },
+        },
+        {
+          label: 'reportOut inside --out.sha256',
+          opts: {
+            outDir: tmpDist,
+            outFile: outArchive,
+            reportOut: path.join(`${outArchive}.sha256`, 'receipt.json'),
+          },
+        },
+        {
+          label: '--out inside reportOut',
+          opts: {
+            outDir: tmpDist,
+            outFile: path.join(tmpRel, 'receipt.json', 'rc1.tar.gz'),
+            reportOut: path.join(tmpRel, 'receipt.json'),
+          },
+        },
+        // --report-out <-> --release-dir / predictedDefaultArchive / .sha256
+        {
+          label: 'releaseDir equals reportOut',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: path.join(tmpRoot, 'rel.json'),
+            reportOut: path.join(tmpRoot, 'rel.json'),
+          },
+        },
+        {
+          label: 'releaseDir inside reportOut',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: path.join(tmpRoot, 'rel.json', 'nested'),
+            reportOut: path.join(tmpRoot, 'rel.json'),
+          },
+        },
+        {
+          label: 'reportOut inside predictedDefaultArchive',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            reportOut: path.join(predictedArchive, 'receipt.json'),
+          },
+        },
+        {
+          label: 'reportOut inside predictedDefaultArchive.sha256',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            reportOut: path.join(`${predictedArchive}.sha256`, 'receipt.json'),
+          },
+        },
+        // --report-out <-> --diff-base
+        {
+          label: 'reportOut equals diffBase build-manifest.json',
+          opts: { outDir: tmpDist, releaseDir: tmpRel, diffBase: baseManifest, reportOut: baseManifest },
+        },
+        {
+          label: 'reportOut inside diffBase dir',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: baseDir,
+            reportOut: path.join(baseDir, 'receipt.json'),
+          },
+        },
+        // --smoke-screenshots-dir <-> --out-dir
+        {
+          label: 'smokeScreenshotsDir equals outDir',
+          opts: { outDir: tmpDist, releaseDir: tmpRel, smoke: true, smokeScreenshotsDir: tmpDist },
+        },
+        {
+          label: 'smokeScreenshotsDir inside outDir',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(tmpDist, 'screens'),
+          },
+        },
+        {
+          label: 'outDir inside smokeScreenshotsDir',
+          opts: {
+            outDir: path.join(tmpRoot, 'shots-parent', 'dist'),
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(tmpRoot, 'shots-parent'),
+          },
+        },
+        // --smoke-screenshots-dir <-> --out / .sha256
+        {
+          label: 'smokeScreenshotsDir contains --out',
+          opts: { outDir: tmpDist, outFile: outArchive, smoke: true, smokeScreenshotsDir: tmpRel },
+        },
+        {
+          label: 'smokeScreenshotsDir inside --out',
+          opts: {
+            outDir: tmpDist,
+            outFile: outArchive,
+            smoke: true,
+            smokeScreenshotsDir: path.join(outArchive, 'screens'),
+          },
+        },
+        {
+          label: 'smokeScreenshotsDir inside --out.sha256',
+          opts: {
+            outDir: tmpDist,
+            outFile: outArchive,
+            smoke: true,
+            smokeScreenshotsDir: path.join(`${outArchive}.sha256`, 'screens'),
+          },
+        },
+        // --smoke-screenshots-dir <-> --release-dir / predictedDefaultArchive / .sha256
+        {
+          label: 'smokeScreenshotsDir equals releaseDir',
+          opts: { outDir: tmpDist, releaseDir: tmpRel, smoke: true, smokeScreenshotsDir: tmpRel },
+        },
+        {
+          label: 'smokeScreenshotsDir inside predictedDefaultArchive',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(predictedArchive, 'screens'),
+          },
+        },
+        {
+          label: 'smokeScreenshotsDir inside predictedDefaultArchive.sha256',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(`${predictedArchive}.sha256`, 'screens'),
+          },
+        },
+        // --smoke-screenshots-dir <-> --diff-base
+        {
+          label: 'smokeScreenshotsDir equals diffBase dir',
+          opts: { outDir: tmpDist, releaseDir: tmpRel, diffBase: baseDir, smoke: true, smokeScreenshotsDir: baseDir },
+        },
+        {
+          label: 'smokeScreenshotsDir inside diffBase dir',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: baseDir,
+            smoke: true,
+            smokeScreenshotsDir: path.join(baseDir, 'screens'),
+          },
+        },
+        {
+          label: 'smokeScreenshotsDir contains diffBase file',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            diffBase: baseManifest,
+            smoke: true,
+            smokeScreenshotsDir: baseDir,
+          },
+        },
+        // --report-out <-> --smoke-screenshots-dir
+        {
+          label: 'reportOut inside smokeScreenshotsDir',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(tmpRoot, 'shots'),
+            reportOut: path.join(tmpRoot, 'shots', 'receipt.json'),
+          },
+        },
+        {
+          label: 'smokeScreenshotsDir inside reportOut',
+          opts: {
+            outDir: tmpDist,
+            releaseDir: tmpRel,
+            smoke: true,
+            smokeScreenshotsDir: path.join(tmpRoot, 'receipt.json', 'shots'),
+            reportOut: path.join(tmpRoot, 'receipt.json'),
+          },
+        },
+      ];
+
+      for (const tc of upfrontOverlapCases) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              ...tc.opts,
+              runners: { runPreflight: spyPreflight },
+            },
+            REPO_ROOT,
+          ),
+          tc.label,
+        ).rejects.toThrow(/overlapping/i);
+      }
+      expect(spyPreflight).not.toHaveBeenCalled();
+
+      // Stage 2 dynamic expectedArchivePath / .sha256 overlap checks (no package.json in repoRoot)
+      const noPkgRepo = path.join(tmpRoot, 'no-pkg-repo');
+      fs.mkdirSync(path.join(noPkgRepo, 'rel'), { recursive: true });
+      const expectedStage2Archive = path.join(noPkgRepo, 'rel', 'dynpkg-2.0.0.tar.gz');
+
+      const stage2Cases: ReadonlyArray<{
+        readonly label: string;
+        readonly reportOut?: string;
+        readonly smoke?: boolean;
+        readonly smokeScreenshotsDir?: string;
+        readonly pattern: RegExp;
+      }> = [
+        {
+          label: 'Stage 2 expectedArchivePath overlaps reportOut',
+          reportOut: path.join(expectedStage2Archive, 'receipt.json'),
+          pattern: /overlapping release report --report-out/i,
+        },
+        {
+          label: 'Stage 2 expectedArchivePath.sha256 overlaps reportOut',
+          reportOut: path.join(`${expectedStage2Archive}.sha256`, 'receipt.json'),
+          pattern: /overlapping release report --report-out/i,
+        },
+        {
+          label: 'Stage 2 expectedArchivePath overlaps smokeScreenshotsDir',
+          smoke: true,
+          smokeScreenshotsDir: path.join(expectedStage2Archive, 'screens'),
+          pattern: /overlapping --smoke-screenshots-dir/i,
+        },
+        {
+          label: 'Stage 2 expectedArchivePath.sha256 overlaps smokeScreenshotsDir',
+          smoke: true,
+          smokeScreenshotsDir: path.join(`${expectedStage2Archive}.sha256`, 'screens'),
+          pattern: /overlapping --smoke-screenshots-dir/i,
+        },
+      ];
+
+      for (const tc of stage2Cases) {
+        const spyPack = vi.fn();
+        const res = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'dist',
+            releaseDir: 'rel',
+            ...(tc.reportOut !== undefined ? { reportOut: tc.reportOut } : {}),
+            ...(tc.smoke !== undefined ? { smoke: tc.smoke } : {}),
+            ...(tc.smokeScreenshotsDir !== undefined
+              ? { smokeScreenshotsDir: tc.smokeScreenshotsDir }
+              : {}),
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir!, {
+                  packageName: 'dynpkg',
+                  packageVersion: '2.0.0',
+                });
+                return makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+              packArchive: spyPack,
+            },
+          },
+          noPkgRepo,
+        );
+        expect(res.ok, tc.label).toBe(false);
+        expect(spyPack, tc.label).not.toHaveBeenCalled();
+        expect(res.steps.find((s) => s.id === 'pack')?.status, tc.label).toBe('failed');
+        expect(res.failureReasons[0], tc.label).toMatch(tc.pattern);
+        if (tc.reportOut !== undefined) {
+          // Commit 12 Pre-Audit P1 #2: Stage 2 reportOut conflict must NOT create colliding archive/sha256 dir or write receipt
+          expect(res.reportOutPath, tc.label).toBeNull();
+          expect(fs.existsSync(tc.reportOut), tc.label).toBe(false);
+          expect(fs.existsSync(path.dirname(tc.reportOut)), tc.label).toBe(false);
+        }
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('writes atomic JSON receipt on PASS & FAIL, overwrites cleanly with zero temp leftovers, forwards --smoke-screenshots-dir (including docs/screens), resolves relative paths against repoRoot, and writes NOTHING on AbortSignal', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c12-atomic-');
+    try {
+      // 1. Single-command release bundle layout inside repoRoot:
+      //    .vite/release/nightcodex-0.1.0.tar.gz + .sha256 + .vite/release/receipt.json + docs/screens/
+      //    Using relative programmatic paths resolved against tmpRepo (NOT process.cwd()).
+      let capturedSmokeOpts: PreviewSmokeRunOptions | null = null;
+      const expectedReceiptPath = path.join(tmpRepo, '.vite', 'release', 'receipt.json');
+      const expectedDocsScreens = path.join(tmpRepo, 'docs', 'screens');
+
+      const passReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: '.vite/release/receipt.json',
+          smoke: true,
+          smokeScreenshotsDir: 'docs/screens',
+          skipDevParity: true,
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+                manifestSha256: built.manifestSha256,
+              });
+            },
+            runSmoke: async (smokeOpts) => {
+              capturedSmokeOpts = smokeOpts;
+              const stub = makeStubSmokeReport(smokeOpts, true, {
+                archiveSha256: sha256Hex(fs.readFileSync(smokeOpts.archivePath!)),
+                aggregateSha256: JSON.parse(
+                  fs.readFileSync(path.join(tmpRepo, 'custom-dist', 'build-manifest.json'), 'utf8'),
+                ).aggregateSha256 as string,
+              });
+              return {
+                ...stub,
+                rootPreview: {
+                  ...stub.rootPreview,
+                  screenshots: {
+                    passed: true,
+                    timestamp: '20261211-033500',
+                    outputDir: smokeOpts.screenshotsDir!,
+                    files: [
+                      {
+                        kind: 'explore',
+                        filename: 'prod-explore-20261211-033500.png',
+                        filePath: path.join(smokeOpts.screenshotsDir!, 'prod-explore-20261211-033500.png'),
+                        sourceTag: 'explore',
+                        bytes: 21_000,
+                      },
+                      {
+                        kind: 'battle',
+                        filename: 'prod-battle-20261211-033500.png',
+                        filePath: path.join(smokeOpts.screenshotsDir!, 'prod-battle-20261211-033500.png'),
+                        sourceTag: 'battle',
+                        bytes: 24_000,
+                      },
+                      {
+                        kind: 'final',
+                        filename: 'prod-final-20261211-033500.png',
+                        filePath: path.join(smokeOpts.screenshotsDir!, 'prod-final-20261211-033500.png'),
+                        sourceTag: 'final',
+                        bytes: 26_000,
+                      },
+                    ],
+                    errorCount: 0,
+                    desyncErrorCount: 0,
+                    failureReasons: [],
+                  },
+                },
+              };
+            },
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(passReport.ok, passReport.failureReasons.join('\n')).toBe(true);
+      expect(passReport.reportOutPath).toBe(expectedReceiptPath);
+      expect(capturedSmokeOpts).not.toBeNull();
+      expect((capturedSmokeOpts as PreviewSmokeRunOptions | null)?.screenshotsDir).toBe(
+        expectedDocsScreens,
+      );
+      expect(fs.existsSync(expectedReceiptPath)).toBe(true);
+      const rawReceipt = fs.readFileSync(expectedReceiptPath, 'utf8');
+      expect(rawReceipt.endsWith('\n')).toBe(true);
+      expect(JSON.parse(rawReceipt)).toEqual(passReport);
+
+      // Zero leftover .tmp-cut-report-* files in release dir
+      const releaseDirEntries = fs.readdirSync(path.join(tmpRepo, '.vite', 'release'));
+      expect(releaseDirEntries.filter((f) => f.startsWith('.tmp-cut-report-'))).toEqual([]);
+
+      // Human report displays Report path and Screenshots count & dir
+      const human = formatCutHumanReport(passReport);
+      expect(human).toContain(`Report     : ${expectedReceiptPath}`);
+      expect(human).toContain(`  Screenshots: PASS (3 file(s), dir=${expectedDocsScreens})`);
+      expect(passReport.steps.find((s) => s.id === 'smoke')?.summary).toContain('screenshots=3');
+
+      // 2. Atomic overwrite of existing receipt on FAIL (Stage 1 preflight failure)
+      const failReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: '.vite/release/receipt.json',
+          runners: {
+            runPreflight: async ({ outDir }) =>
+              makeStubPreflightReport(outDir!, {
+                ok: false,
+                failureReasons: ['[typecheck] FAIL: simulated TS error'],
+              }),
+          },
+        },
+        tmpRepo,
+      );
+
+      expect(failReport.ok).toBe(false);
+      expect(failReport.reportOutPath).toBe(expectedReceiptPath);
+      const overwrittenRaw = fs.readFileSync(expectedReceiptPath, 'utf8');
+      expect(JSON.parse(overwrittenRaw)).toEqual(failReport);
+      expect(
+        fs
+          .readdirSync(path.join(tmpRepo, '.vite', 'release'))
+          .filter((f) => f.startsWith('.tmp-cut-report-')),
+      ).toEqual([]);
+
+      // 3. Stage 5 fails closed if smokeReport.ok=true yet rootPreview.screenshots.passed=false
+      const badShotReceipt = path.join(tmpRepo, '.vite', 'receipts', 'bad-shot-receipt.json');
+      const badShotReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          reportOut: badShotReceipt,
+          smoke: true,
+          smokeScreenshotsDir: '.vite/release/screens',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runSmoke: async (smokeOpts) => {
+              const stub = makeStubSmokeReport(smokeOpts, true, {
+                archiveSha256: sha256Hex(fs.readFileSync(smokeOpts.archivePath!)),
+                aggregateSha256: JSON.parse(
+                  fs.readFileSync(path.join(tmpRepo, 'custom-dist', 'build-manifest.json'), 'utf8'),
+                ).aggregateSha256 as string,
+              });
+              return {
+                ...stub,
+                rootPreview: {
+                  ...stub.rootPreview,
+                  screenshots: {
+                    passed: false,
+                    timestamp: '20261211-033600',
+                    outputDir: smokeOpts.screenshotsDir!,
+                    files: [],
+                    errorCount: 1,
+                    desyncErrorCount: 0,
+                    failureReasons: ['Missing battle screenshot'],
+                  },
+                },
+              };
+            },
+          },
+        },
+        tmpRepo,
+      );
+      expect(badShotReport.ok).toBe(false);
+      expect(badShotReport.steps.find((s) => s.id === 'smoke')?.status).toBe('failed');
+      expect(badShotReport.failureReasons[0]).toMatch(/screenshots reporting passed=false/i);
+      expect(JSON.parse(fs.readFileSync(badShotReceipt, 'utf8'))).toEqual(badShotReport);
+
+      // 3b. Stage 5 also fails closed if smokeScreenshotsDir was requested yet smokeReport.rootPreview.screenshots is null
+      const nullShotReport = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          smoke: true,
+          smokeScreenshotsDir: '.vite/release/screens',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runSmoke: async (smokeOpts) =>
+              makeStubSmokeReport(smokeOpts, true, {
+                archiveSha256: sha256Hex(fs.readFileSync(smokeOpts.archivePath!)),
+                aggregateSha256: JSON.parse(
+                  fs.readFileSync(path.join(tmpRepo, 'custom-dist', 'build-manifest.json'), 'utf8'),
+                ).aggregateSha256 as string,
+              }),
+          },
+        },
+        tmpRepo,
+      );
+      expect(nullShotReport.ok).toBe(false);
+      expect(nullShotReport.steps.find((s) => s.id === 'smoke')?.status).toBe('failed');
+      expect(nullShotReport.failureReasons[0]).toMatch(/without reporting required rootPreview\.screenshots/i);
+
+      // 4. Pre-aborted AbortSignal writes NOTHING and creates NO parent dir
+      const preAbortDir = path.join(tmpRepo, '.vite', 'never-created-pre');
+      const preAbortReceipt = path.join(preAbortDir, 'receipt.json');
+      const acPre = new AbortController();
+      acPre.abort();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'custom-dist',
+            releaseDir: '.vite/release',
+            reportOut: preAbortReceipt,
+            runners: { runPreflight: vi.fn() },
+          },
+          tmpRepo,
+          acPre.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+      expect(fs.existsSync(preAbortReceipt)).toBe(false);
+      expect(fs.existsSync(preAbortDir)).toBe(false);
+
+      // 5. Mid-flight AbortSignal during Stage 1 or Stage 5 writes NOTHING
+      const midAbortDir = path.join(tmpRepo, '.vite', 'never-created-mid');
+      const midAbortReceipt = path.join(midAbortDir, 'receipt.json');
+      const acMid = new AbortController();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'custom-dist',
+            releaseDir: '.vite/release',
+            reportOut: midAbortReceipt,
+            smoke: true,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir!);
+                return makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+              runSmoke: async (smokeOpts) => {
+                acMid.abort();
+                return makeStubSmokeReport(smokeOpts, true);
+              },
+            },
+          },
+          tmpRepo,
+          acMid.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+      expect(fs.existsSync(midAbortReceipt)).toBe(false);
+      expect(fs.existsSync(midAbortDir)).toBe(false);
+
+      // 6. Mid-flight TOCTOU swap of reportOut to a directory fails cleanly and leaves zero temp files
+      const toctouDir = path.join(tmpRepo, '.vite', 'toctou-parent');
+      const toctouReceipt = path.join(toctouDir, 'swap-receipt.json');
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'custom-dist',
+            releaseDir: '.vite/release',
+            reportOut: toctouReceipt,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                fs.mkdirSync(toctouReceipt, { recursive: true });
+                return makeStubPreflightReport(outDir!, { ok: false });
+              },
+            },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/directory or non-regular file/i);
+      expect(
+        fs.readdirSync(toctouDir).filter((f) => f.startsWith('.tmp-cut-report-')),
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects --smoke-screenshots-dir without --smoke and invalid --report-out via Node v26 strip-only CLI with structured JSON errors', () => {
+    const depProc = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        TS_LOADER_SPEC,
+        CUT_CLI_PATH,
+        '--smoke-screenshots-dir',
+        'docs/screens',
+        '--json',
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(depProc.error).toBeUndefined();
+    expect(depProc.status).toBe(1);
+    expect(stripNodeExperimentalWarnings(depProc.stderr)).toBe('');
+    const depPayload = JSON.parse(depProc.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(depPayload.ok).toBe(false);
+    expect(depPayload.error).toMatch(/--smoke-screenshots-dir requires --smoke/i);
+    expect(depPayload.errors).toEqual([depPayload.error]);
+
+    const reservedProc = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        TS_LOADER_SPEC,
+        CUT_CLI_PATH,
+        '--report-out',
+        path.join(REPO_ROOT, '.vite', 'release', 'CON.json'),
+        '--json',
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(reservedProc.error).toBeUndefined();
+    expect(reservedProc.status).toBe(1);
+    expect(stripNodeExperimentalWarnings(reservedProc.stderr)).toBe('');
+    const reservedPayload = JSON.parse(reservedProc.stdout) as {
+      ok: boolean;
+      error: string;
+      errors: string[];
+    };
+    expect(reservedPayload.ok).toBe(false);
+    expect(reservedPayload.error).toMatch(/Invalid release report filename/i);
+    expect(reservedPayload.errors).toEqual([reservedPayload.error]);
+  });
+
+  it('Commit 12 Pre-Audit R1 (P1 #1-#3 & P2 #4-#6): closes ancestor-symlink TOCTOU, Stage 2/5 overlap & provenance gaps, Windows illegal segment chars, and abort/guard coverage', async () => {
+    const tmpRepo = makeTempDir('nightcodex-cut-c12-preaudit-');
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const distDir = path.join(tmpRepo, 'custom-dist');
+    const relDir = path.join(tmpRepo, '.vite', 'release');
+    const spyPreflight = vi.fn();
+
+    try {
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.mkdirSync(relDir, { recursive: true });
+      fs.mkdirSync(path.join(tmpRepo, 'src'), { recursive: true });
+
+      // 1. P1 #1: Mid-flight ancestor symlink swap on --report-out pointing to --out-dir must be rejected with 0 writes into distDir
+      const swapReportPath = path.join(tmpRepo, '.vite', 'swap-parent', 'nested', 'receipt.json');
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            reportOut: swapReportPath,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                fs.symlinkSync(distDir, path.join(tmpRepo, '.vite', 'swap-parent'), dirLinkType);
+                return makeStubPreflightReport(outDir!, { ok: false });
+              },
+            },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/canonical parent directory/i);
+      expect(fs.existsSync(path.join(distDir, 'nested'))).toBe(false);
+      fs.rmSync(path.join(tmpRepo, '.vite', 'swap-parent'), { recursive: true, force: true });
+
+      // 2. P1 #2 (post-pack custom packArchive overlap with --report-out must reject without overwriting the archive)
+      const customArchive = path.join(tmpRepo, '.vite', 'custom-out', 'custom.tar.gz');
+      const collidingReceipt = path.join(customArchive, 'receipt.json');
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            reportOut: collidingReceipt,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir!);
+                return makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+              packArchive: () => {
+                fs.mkdirSync(path.dirname(customArchive), { recursive: true });
+                fs.writeFileSync(customArchive, 'CUSTOM-ARCHIVE-BYTES', 'utf8');
+                fs.writeFileSync(`${customArchive}.sha256`, `${'a'.repeat(64)}  custom.tar.gz\n`, 'utf8');
+                const manifest = JSON.parse(
+                  fs.readFileSync(path.join(distDir, 'build-manifest.json'), 'utf8'),
+                ) as { aggregateSha256: string };
+                return {
+                  ok: true,
+                  mode: 'pack',
+                  distDir,
+                  archivePath: customArchive,
+                  sha256FilePath: `${customArchive}.sha256`,
+                  archiveSha256: sha256Hex('CUSTOM-ARCHIVE-BYTES'),
+                  archiveBytes: 20,
+                  fileCount: 16,
+                  aggregateSha256: manifest.aggregateSha256,
+                  packageName: 'nightcodex',
+                  packageVersion: '0.1.0',
+                  durationMs: 1,
+                  errors: [],
+                };
+              },
+              verifyArchive: () => ({
+                ok: true,
+                mode: 'verify',
+                archivePath: customArchive,
+                sha256FilePath: `${customArchive}.sha256`,
+                archiveSha256: sha256Hex('CUSTOM-ARCHIVE-BYTES'),
+                archiveBytes: 20,
+                fileCount: 16,
+                aggregateSha256: (
+                  JSON.parse(fs.readFileSync(path.join(distDir, 'build-manifest.json'), 'utf8')) as {
+                    aggregateSha256: string;
+                  }
+                ).aggregateSha256,
+                packageName: 'nightcodex',
+                packageVersion: '0.1.0',
+                budgetsOk: true,
+                durationMs: 1,
+                errors: [],
+              }),
+            },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/overlapping packed archive/i);
+      expect(fs.readFileSync(customArchive, 'utf8')).toBe('CUSTOM-ARCHIVE-BYTES');
+      fs.rmSync(path.join(tmpRepo, '.vite', 'custom-out'), { recursive: true, force: true });
+
+      // 3. P1 #3: Stage 5 mid-flight TOCTOU swap of --smoke-screenshots-dir (target -> src/ AND ancestor -> custom-dist)
+      const spySmokeToctou = vi.fn();
+      const stage5ToctouTarget = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          smoke: true,
+          smokeScreenshotsDir: 'docs/screens',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              fs.mkdirSync(path.join(tmpRepo, 'docs'), { recursive: true });
+              fs.symlinkSync(path.join(tmpRepo, 'src'), path.join(tmpRepo, 'docs', 'screens'), dirLinkType);
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runSmoke: spySmokeToctou,
+          },
+        },
+        tmpRepo,
+      );
+      expect(stage5ToctouTarget.ok).toBe(false);
+      expect(spySmokeToctou).not.toHaveBeenCalled();
+      expect(stage5ToctouTarget.steps.find((s) => s.id === 'smoke')?.status).toBe('failed');
+      fs.rmSync(path.join(tmpRepo, 'docs'), { recursive: true, force: true });
+
+      const stage5ToctouAncestor = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          smoke: true,
+          smokeScreenshotsDir: 'docs/nested-screens/run1',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              fs.mkdirSync(path.join(tmpRepo, 'docs'), { recursive: true });
+              fs.symlinkSync(distDir, path.join(tmpRepo, 'docs', 'nested-screens'), dirLinkType);
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            runSmoke: spySmokeToctou,
+          },
+        },
+        tmpRepo,
+      );
+      expect(stage5ToctouAncestor.ok).toBe(false);
+      expect(spySmokeToctou).not.toHaveBeenCalled();
+      expect(stage5ToctouAncestor.steps.find((s) => s.id === 'smoke')?.status).toBe('failed');
+      fs.rmSync(path.join(tmpRepo, 'docs'), { recursive: true, force: true });
+
+      // 4. P2 #4 & P2 #6: Control chars, programmatic invalid smokeScreenshotsDir, filesystem root, and Windows illegal segment chars
+      for (const badOpts of [
+        { smoke: true, smokeScreenshotsDir: '' },
+        { smoke: true, smokeScreenshotsDir: '   ' },
+        { smoke: true, smokeScreenshotsDir: 'bad\0dir' },
+        { smoke: true, smokeScreenshotsDir: 'bad\x07dir' },
+        { smoke: true, smokeScreenshotsDir: path.parse(os.tmpdir()).root },
+        { reportOut: path.join(relDir, 'bad\x07dir', 'receipt.json') },
+      ]) {
+        await expect(
+          runReleaseCut(
+            {
+              mode: 'fast',
+              outDir: distDir,
+              releaseDir: relDir,
+              ...badOpts,
+              runners: { runPreflight: spyPreflight },
+            },
+            tmpRepo,
+          ),
+        ).rejects.toThrow(/requires a non-empty valid path|filesystem root|Refusing/i);
+      }
+
+      if (process.platform === 'win32') {
+        for (const badWinShotDir of [
+          '\\\\?\\C:\\temp\\shots',
+          '\\\\.\\C:\\temp\\shots',
+          path.join(tmpRepo, 'docs', '   ', 'shots'),
+          path.join(tmpRepo, 'docs', 'trailing.'),
+          path.join(tmpRepo, 'docs', 'trailing '),
+          path.join(tmpRepo, 'docs', 'ads:stream'),
+          path.join(tmpRepo, 'docs', 'CON'),
+          path.join(tmpRepo, 'docs', 'COM0'),
+          path.join(tmpRepo, 'docs', 'COM\u00b9'),
+          path.join(tmpRepo, 'docs', 'bad*shots'),
+          path.join(tmpRepo, 'docs', 'bad?shots'),
+          path.join(tmpRepo, 'docs', 'bad<shots>'),
+          path.join(tmpRepo, 'docs', 'bad|shots'),
+        ]) {
+          await expect(
+            runReleaseCut(
+              {
+                mode: 'fast',
+                outDir: distDir,
+                releaseDir: relDir,
+                smoke: true,
+                smokeScreenshotsDir: badWinShotDir,
+                runners: { runPreflight: spyPreflight },
+              },
+              tmpRepo,
+            ),
+            badWinShotDir,
+          ).rejects.toThrow(/Refusing --smoke-screenshots-dir/i);
+        }
+
+        for (const badWinReport of [
+          path.join(relDir, 'bad*dir', 'receipt.json'),
+          path.join(relDir, 'bad?dir', 'receipt.json'),
+          path.join(relDir, 'bad|dir', 'receipt.json'),
+        ]) {
+          await expect(
+            runReleaseCut(
+              {
+                mode: 'fast',
+                outDir: distDir,
+                releaseDir: relDir,
+                reportOut: badWinReport,
+                runners: { runPreflight: spyPreflight },
+              },
+              tmpRepo,
+            ),
+            badWinReport,
+          ).rejects.toThrow(/Refusing --report-out/i);
+        }
+      }
+      expect(spyPreflight).not.toHaveBeenCalled();
+
+      // 5. P2 #5: Stage 5 screenshot provenance (wrong outputDir, empty/missing canonical frame, 0-byte file, escaping filePath)
+      const shotsBase = path.join(tmpRepo, 'docs', 'screens');
+      const makeValidShots = (dir: string) => ({
+        passed: true,
+        timestamp: '20261211-120000',
+        outputDir: dir,
+        files: [
+          { kind: 'explore' as const, filename: 'e.png', filePath: path.join(dir, 'e.png'), sourceTag: 'explore', bytes: 15_000 },
+          { kind: 'battle' as const, filename: 'b.png', filePath: path.join(dir, 'b.png'), sourceTag: 'battle', bytes: 16_000 },
+          { kind: 'final' as const, filename: 'f.png', filePath: path.join(dir, 'f.png'), sourceTag: 'final', bytes: 17_000 },
+        ],
+        errorCount: 0,
+        desyncErrorCount: 0,
+        failureReasons: [],
+      });
+      const badShotProvenanceCases: ReadonlyArray<{
+        readonly name: string;
+        readonly screenshots: ReturnType<typeof makeValidShots>;
+        readonly pattern: RegExp;
+      }> = [
+        {
+          name: 'wrong outputDir',
+          screenshots: makeValidShots(path.join(tmpRepo, 'wrong-dir')),
+          pattern: /outputDir mismatch/i,
+        },
+        {
+          name: 'missing final kind',
+          screenshots: {
+            ...makeValidShots(shotsBase),
+            files: makeValidShots(shotsBase).files.slice(0, 2),
+          },
+          pattern: /missing required canonical screenshot/i,
+        },
+        {
+          name: 'zero-byte file',
+          screenshots: {
+            ...makeValidShots(shotsBase),
+            files: makeValidShots(shotsBase).files.map((f, idx) => (idx === 1 ? { ...f, bytes: 0 } : f)),
+          },
+          pattern: /invalid byte size/i,
+        },
+        {
+          name: 'escaping filePath',
+          screenshots: {
+            ...makeValidShots(shotsBase),
+            files: makeValidShots(shotsBase).files.map((f, idx) =>
+              idx === 2 ? { ...f, filePath: path.join(tmpRepo, 'outside.png') } : f,
+            ),
+          },
+          pattern: /escapes --smoke-screenshots-dir/i,
+        },
+      ];
+      for (const tc of badShotProvenanceCases) {
+        const res = await runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: 'custom-dist',
+            releaseDir: '.vite/release',
+            smoke: true,
+            smokeScreenshotsDir: 'docs/screens',
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                const built = writeSyntheticValidDist(outDir!);
+                return makeStubPreflightReport(outDir!, {
+                  ok: true,
+                  aggregateSha256: built.manifest.aggregateSha256,
+                });
+              },
+              runSmoke: async (smokeOpts) => {
+                const stub = makeStubSmokeReport(smokeOpts, true, {
+                  archiveSha256: sha256Hex(fs.readFileSync(smokeOpts.archivePath!)),
+                  aggregateSha256: (
+                    JSON.parse(fs.readFileSync(path.join(distDir, 'build-manifest.json'), 'utf8')) as {
+                      aggregateSha256: string;
+                    }
+                  ).aggregateSha256,
+                });
+                return {
+                  ...stub,
+                  rootPreview: {
+                    ...stub.rootPreview,
+                    screenshots: tc.screenshots,
+                  },
+                };
+              },
+            },
+          },
+          tmpRepo,
+        );
+        expect(res.ok, tc.name).toBe(false);
+        expect(res.steps.find((s) => s.id === 'smoke')?.status, tc.name).toBe('failed');
+        expect(res.failureReasons[0], tc.name).toMatch(tc.pattern);
+      }
+
+      // 6. P2 #6: Stage 5 custom packArchive returning archivePath overlapping smokeScreenshotsDir
+      const overlapShotsDir = path.join(tmpRepo, 'docs', 'custom-pack-overlap');
+      const spySmokeOverlap = vi.fn();
+      const customPackOverlap = await runReleaseCut(
+        {
+          mode: 'fast',
+          outDir: 'custom-dist',
+          releaseDir: '.vite/release',
+          smoke: true,
+          smokeScreenshotsDir: 'docs/custom-pack-overlap',
+          runners: {
+            runPreflight: async ({ outDir }) => {
+              const built = writeSyntheticValidDist(outDir!);
+              return makeStubPreflightReport(outDir!, {
+                ok: true,
+                aggregateSha256: built.manifest.aggregateSha256,
+              });
+            },
+            packArchive: () => {
+              const badPath = path.join(overlapShotsDir, 'evil.tar.gz');
+              const agg = (
+                JSON.parse(fs.readFileSync(path.join(distDir, 'build-manifest.json'), 'utf8')) as {
+                  aggregateSha256: string;
+                }
+              ).aggregateSha256;
+              return {
+                ok: true,
+                mode: 'pack',
+                distDir,
+                archivePath: badPath,
+                sha256FilePath: `${badPath}.sha256`,
+                archiveSha256: 'a'.repeat(64),
+                archiveBytes: 10,
+                fileCount: 16,
+                aggregateSha256: agg,
+                packageName: 'nightcodex',
+                packageVersion: '0.1.0',
+                durationMs: 1,
+                errors: [],
+              };
+            },
+            verifyArchive: (opts) => ({
+              ok: true,
+              mode: 'verify',
+              archivePath: opts.archivePath,
+              sha256FilePath: opts.sha256FilePath ?? `${opts.archivePath}.sha256`,
+              archiveSha256: 'a'.repeat(64),
+              archiveBytes: 10,
+              fileCount: 16,
+              aggregateSha256: (
+                JSON.parse(fs.readFileSync(path.join(distDir, 'build-manifest.json'), 'utf8')) as {
+                  aggregateSha256: string;
+                }
+              ).aggregateSha256,
+              packageName: 'nightcodex',
+              packageVersion: '0.1.0',
+              budgetsOk: true,
+              durationMs: 1,
+              errors: [],
+            }),
+            runSmoke: spySmokeOverlap,
+          },
+        },
+        tmpRepo,
+      );
+      expect(customPackOverlap.ok).toBe(false);
+      expect(spySmokeOverlap).not.toHaveBeenCalled();
+      expect(customPackOverlap.steps.find((s) => s.id === 'smoke')?.status).toBe('failed');
+      expect(customPackOverlap.failureReasons[0]).toMatch(/overlapping packed archive/i);
+
+      // 7. P2 #6: Pre-existing receipt preserved on pre-abort AND Stage 1 mid-flight abort, plus symlink TOCTOU on reportOut target
+      const existingReceipt = path.join(relDir, 'keep-existing-receipt.json');
+      fs.writeFileSync(existingReceipt, '{"sentinel":"prior-receipt"}\n', 'utf8');
+      const acStage1 = new AbortController();
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            reportOut: existingReceipt,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                acStage1.abort();
+                return makeStubPreflightReport(outDir!, { ok: false });
+              },
+            },
+          },
+          tmpRepo,
+          acStage1.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+      expect(fs.readFileSync(existingReceipt, 'utf8')).toBe('{"sentinel":"prior-receipt"}\n');
+
+      const symlinkSwapReceipt = path.join(relDir, 'symlink-swap-receipt.json');
+      await expect(
+        runReleaseCut(
+          {
+            mode: 'fast',
+            outDir: distDir,
+            releaseDir: relDir,
+            reportOut: symlinkSwapReceipt,
+            runners: {
+              runPreflight: async ({ outDir }) => {
+                fs.symlinkSync(distDir, symlinkSwapReceipt, dirLinkType);
+                return makeStubPreflightReport(outDir!, { ok: false });
+              },
+            },
+          },
+          tmpRepo,
+        ),
+      ).rejects.toThrow(/symbolic link/i);
+      expect(
+        fs.readdirSync(relDir).filter((f) => f.startsWith('.tmp-cut-report-')),
+      ).toEqual([]);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
 });
