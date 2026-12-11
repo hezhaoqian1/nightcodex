@@ -3184,6 +3184,35 @@ function traceRoundedRect(
 
 let activeHaloTextAtlas: HaloTextAtlas | null = null;
 let activeHaloTextAtlasCtx: CanvasRenderingContext2D | null = null;
+let activeHaloTextAtlasIdentityLinearTransform = false;
+
+interface MutableHaloTextDrawParams {
+  text: string;
+  x: number;
+  y: number;
+  font: string;
+  fillColor: string;
+  strokeColor: string;
+  strokeWidth: number;
+  textAlign: CanvasTextAlign;
+  textBaseline: CanvasTextBaseline;
+  maxWidth: number | undefined;
+  assumeIdentityLinearTransform: boolean;
+}
+
+const SCRATCH_HALO_ATLAS_PARAMS: MutableHaloTextDrawParams = {
+  text: '',
+  x: 0,
+  y: 0,
+  font: '',
+  fillColor: '',
+  strokeColor: PALETTE.inkDeep,
+  strokeWidth: 3,
+  textAlign: 'left',
+  textBaseline: 'alphabetic',
+  maxWidth: undefined,
+  assumeIdentityLinearTransform: false,
+};
 
 function tryDrawHaloTextViaActiveAtlas(
   ctx: CanvasRenderingContext2D,
@@ -3213,18 +3242,19 @@ function tryDrawHaloTextViaActiveAtlas(
     return false;
   }
   try {
-    return atlas.tryDrawHaloText(ctx, {
-      text,
-      x,
-      y,
-      font,
-      fillColor,
-      strokeColor: PALETTE.inkDeep,
-      strokeWidth,
-      textAlign,
-      textBaseline,
-      ...(maxWidth !== undefined ? { maxWidth } : {}),
-    });
+    SCRATCH_HALO_ATLAS_PARAMS.text = text;
+    SCRATCH_HALO_ATLAS_PARAMS.x = x;
+    SCRATCH_HALO_ATLAS_PARAMS.y = y;
+    SCRATCH_HALO_ATLAS_PARAMS.font = font;
+    SCRATCH_HALO_ATLAS_PARAMS.fillColor = fillColor;
+    SCRATCH_HALO_ATLAS_PARAMS.strokeColor = PALETTE.inkDeep;
+    SCRATCH_HALO_ATLAS_PARAMS.strokeWidth = strokeWidth;
+    SCRATCH_HALO_ATLAS_PARAMS.textAlign = textAlign;
+    SCRATCH_HALO_ATLAS_PARAMS.textBaseline = textBaseline;
+    SCRATCH_HALO_ATLAS_PARAMS.maxWidth = maxWidth;
+    SCRATCH_HALO_ATLAS_PARAMS.assumeIdentityLinearTransform =
+      activeHaloTextAtlasIdentityLinearTransform;
+    return atlas.tryDrawHaloText(ctx, SCRATCH_HALO_ATLAS_PARAMS);
   } catch {
     return false;
   }
@@ -15150,17 +15180,20 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     const prevAtlas = activeHaloTextAtlas;
     const prevAtlasCtx = activeHaloTextAtlasCtx;
+    const prevAtlasIdentity = activeHaloTextAtlasIdentityLinearTransform;
     const useAtlas =
       this.isLiveRafLoopRunning() &&
       this.haloTextAtlas != null &&
       canUseRealCanvasHaloAtlas(ctx);
     activeHaloTextAtlas = useAtlas ? this.haloTextAtlas : null;
     activeHaloTextAtlasCtx = useAtlas ? ctx : null;
+    activeHaloTextAtlasIdentityLinearTransform = false;
     try {
       this.drawStageFrameBody(ctx, vm, w, h);
     } finally {
       activeHaloTextAtlas = prevAtlas;
       activeHaloTextAtlasCtx = prevAtlasCtx;
+      activeHaloTextAtlasIdentityLinearTransform = prevAtlasIdentity;
     }
   }
 
@@ -15171,6 +15204,7 @@ export class ExploreScene extends Phaser.Scene {
     h: number,
   ): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    activeHaloTextAtlasIdentityLinearTransform = true;
     if (this.usingDirectGameCanvas === true || this.rendererClearsBeforeRender === false) {
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
@@ -15249,9 +15283,11 @@ export class ExploreScene extends Phaser.Scene {
       this.scratchEntranceExploreOpts.dungeonView = dungeonView;
       this.scratchEntranceExploreOpts.cameraOverride = focusPos;
       this.scratchEntranceExploreOpts.spritesOverride = this.battleEntranceExploreSprites;
+      const prevZoomIdentity = activeHaloTextAtlasIdentityLinearTransform;
       ctx.save();
       try {
         if (entSnap.cameraZoom > 1.0005) {
+          activeHaloTextAtlasIdentityLinearTransform = false;
           ctx.translate(w * 0.5, h * 0.5);
           ctx.scale(entSnap.cameraZoom, entSnap.cameraZoom);
           ctx.translate(-w * 0.5, -h * 0.5);
@@ -15270,6 +15306,7 @@ export class ExploreScene extends Phaser.Scene {
           this.battleEntrance.drawExploreAlert(ctx, ex, ey, metrics.tileSize, w, h);
         }
       } finally {
+        activeHaloTextAtlasIdentityLinearTransform = prevZoomIdentity;
         this.scratchEntranceExploreOpts.dungeonView = undefined;
         this.scratchEntranceExploreOpts.spritesOverride = EMPTY_STAGE_ENCOUNTER_SPRITES;
         ctx.restore();
@@ -15283,14 +15320,17 @@ export class ExploreScene extends Phaser.Scene {
             vm.battle.bossStage !== undefined
               ? computeBossArriveBannerLayout(w, h)
               : computeBattleArriveBannerLayout(w, h);
+          const prevBannerIdentity = activeHaloTextAtlasIdentityLinearTransform;
           ctx.save();
           try {
             ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
             if (bannerLayout.scale !== 1) {
+              activeHaloTextAtlasIdentityLinearTransform = false;
               ctx.scale(bannerLayout.scale, bannerLayout.scale);
             }
             this.battleEntrance.drawOverlay(ctx, bannerLayout.directorWidth, h);
           } finally {
+            activeHaloTextAtlasIdentityLinearTransform = prevBannerIdentity;
             ctx.restore();
           }
         } else {
@@ -18035,30 +18075,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const cache = this.battleBackdropCanvas ?? document.createElement('canvas');
-    if (cache.width !== width || cache.height !== height) {
-      cache.width = width;
-      cache.height = height;
-    }
-    const cacheCtx =
-      typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
-    if (cacheCtx !== null) {
-      drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
-      const spotlightOverlay = this.ensureBattleSpotlightCanvas(width, height);
-      if (spotlightOverlay !== null) {
-        cacheCtx.drawImage(spotlightOverlay, 0, 0);
-      } else {
-        cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
-        cacheCtx.fillRect(0, 0, width, height);
-      }
-      this.battleBackdropCanvas = cache;
-      this.battleBackdropKey = key;
-      this.battleBackdropDungeonRef = d;
-      this.battleBackdropSeed = seed;
-      this.battleBackdropWidth = width;
-      this.battleBackdropHeight = height;
-      this.battleBackdropSecretRoomsRef = secretRooms;
-      this.battleBackdropSecretBits = secretBits;
-    } else {
+    const clearBackdropCache = (): void => {
       safeZeroCanvas(cache);
       if (this.battleBackdropCanvas === cache) {
         this.battleBackdropCanvas = null;
@@ -18066,6 +18083,40 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropKey = '';
       this.battleBackdropDungeonRef = null;
       this.battleBackdropSecretRoomsRef = undefined;
+      this.battleBackdropSeed = '';
+      this.battleBackdropWidth = 0;
+      this.battleBackdropHeight = 0;
+      this.battleBackdropSecretBits = 0;
+    };
+    try {
+      if (cache.width !== width || cache.height !== height) {
+        cache.width = width;
+        cache.height = height;
+      }
+      const cacheCtx =
+        typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
+      if (cacheCtx !== null) {
+        drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
+        const spotlightOverlay = this.ensureBattleSpotlightCanvas(width, height);
+        if (spotlightOverlay !== null) {
+          cacheCtx.drawImage(spotlightOverlay, 0, 0);
+        } else {
+          cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+          cacheCtx.fillRect(0, 0, width, height);
+        }
+        this.battleBackdropCanvas = cache;
+        this.battleBackdropKey = key;
+        this.battleBackdropDungeonRef = d;
+        this.battleBackdropSeed = seed;
+        this.battleBackdropWidth = width;
+        this.battleBackdropHeight = height;
+        this.battleBackdropSecretRoomsRef = secretRooms;
+        this.battleBackdropSecretBits = secretBits;
+      } else {
+        clearBackdropCache();
+      }
+    } catch {
+      clearBackdropCache();
     }
   }
 

@@ -929,7 +929,9 @@ export class NightcodexAudio {
     readonly filter: BiquadFilterNode;
   }> | null = null;
   private pendingStaticFilterSeenKeys: string[] | null = null;
+  private pendingStaticFilterSeenEpoch = 0;
   private staticFilterTxDepth = 0;
+  private staticFilterEpoch = 0;
 
   private whiteNoiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
@@ -3128,6 +3130,7 @@ export class NightcodexAudio {
   }
 
   private clearStaticSfxFilters(): void {
+    this.staticFilterEpoch += 1;
     for (const filter of this.staticSfxFilters.values()) {
       safeDisconnect(filter);
     }
@@ -3158,6 +3161,7 @@ export class NightcodexAudio {
     if (this.pendingStaticFilterSeenKeys === null) {
       this.pendingStaticFilterSeenKeys = [];
     }
+    this.pendingStaticFilterSeenEpoch = this.staticFilterEpoch;
     this.pendingStaticFilterSeenKeys.push(key);
   }
 
@@ -3350,14 +3354,20 @@ export class NightcodexAudio {
     const nodes: AudioNode[] = [];
     const prevPromotions = this.pendingStaticFilterPromotions;
     const prevSeenKeys = this.pendingStaticFilterSeenKeys;
+    const prevSeenEpoch = this.pendingStaticFilterSeenEpoch;
     this.pendingStaticFilterPromotions = null;
     this.pendingStaticFilterSeenKeys = null;
+    this.pendingStaticFilterSeenEpoch = this.staticFilterEpoch;
     this.staticFilterTxDepth += 1;
     try {
       build(sources, nodes);
       const voice = this.trackVoice(sources, nodes, isAmbience, startSec);
       const seenKeys = this.getPendingStaticFilterSeenKeys();
-      if (!this.disposed && seenKeys !== null) {
+      if (
+        !this.disposed &&
+        seenKeys !== null &&
+        this.staticFilterEpoch === this.pendingStaticFilterSeenEpoch
+      ) {
         for (let i = 0; i < seenKeys.length; i++) {
           const key = seenKeys[i];
           if (
@@ -3394,6 +3404,7 @@ export class NightcodexAudio {
       this.staticFilterTxDepth -= 1;
       this.pendingStaticFilterPromotions = prevPromotions;
       this.pendingStaticFilterSeenKeys = prevSeenKeys;
+      this.pendingStaticFilterSeenEpoch = prevSeenEpoch;
     }
   }
 

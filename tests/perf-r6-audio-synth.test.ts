@@ -1398,6 +1398,37 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
     expect(nestedInternals.pendingStaticFilterSeenKeys).toBeNull();
     expect(nestedInternals.staticFilterTxDepth).toBe(0);
 
+    // 4d. [P2 Epoch Guard] Nested context/destination swap mid-outer-tx must NOT leak
+    //     ctx1's pre-swap 1st-hit seen key into ctx2's staticSfxFilterSeenKeys!
+    const ctxSwap1 = new TestAudioContext(48000, 1.0);
+    const ctxSwap2 = new TestAudioContext(48000, 1.0);
+    const audioSwap = new NightcodexAudio({ createContext: () => ctxSwap1.asAudioContext() });
+    expect(audioSwap.unlock()).toBe(true);
+    const swapInternals = viewInternals(audioSwap) as SynthInternalsView & {
+      ctx?: AudioContext | null;
+      sfxGain?: GainNode | null;
+    };
+    const sfxGain2 = ctxSwap2.createGain() as unknown as GainNode;
+    let swappedInsideOuter = false;
+    ctxSwap1.onCreateOscillator = () => {
+      if (swappedInsideOuter) {
+        return;
+      }
+      swappedInsideOuter = true;
+      ctxSwap1.onCreateOscillator = null;
+      // Outer bind-fail (depth 1) already recorded 1st-hit 'lowpass|480|1.5' in pendingStaticFilterSeenKeys.
+      // Simulate a context/destination swap + nested voice on ctxSwap2 (depth 2) which calls clearStaticSfxFilters().
+      swapInternals.ctx = ctxSwap2.asAudioContext();
+      swapInternals.sfxGain = sfxGain2;
+      expect(audioSwap.playCue('unit-defeat')).toBe(true);
+    };
+    expect(audioSwap.playCue('bind-fail')).toBe(true);
+    // ctx2 must contain ONLY ctx2's 'lowpass|620|1.1', NEVER ctx1's stale 'lowpass|480|1.5'!
+    expect(swapInternals.staticSfxFilterSeenKeys?.has('lowpass|620|1.1')).toBe(true);
+    expect(swapInternals.staticSfxFilterSeenKeys?.has('lowpass|480|1.5')).toBe(false);
+    expect(swapInternals.staticFilterTxDepth).toBe(0);
+    audioSwap.dispose();
+
     audioNested.dispose();
     audio.dispose();
   });

@@ -128,6 +128,7 @@ interface SpyCanvas2DHandle {
     clearRect: number;
     save: number;
     restore: number;
+    getTransform: number;
   };
   readonly strokeTexts: string[];
   readonly fillTexts: string[];
@@ -213,10 +214,18 @@ function createSpyCanvas2D(ownerCanvas: unknown): SpyCanvas2DHandle {
     clearRect: 0,
     save: 0,
     restore: 0,
+    getTransform: 0,
   };
   const strokeTexts: string[] = [];
   const fillTexts: string[] = [];
   const drawImageCalls: RecordedDrawImageCall[] = [];
+
+  let mA = 1;
+  let mB = 0;
+  let mC = 0;
+  let mD = 1;
+  let mE = 0;
+  let mF = 0;
 
   let font = '600 12px monospace';
   let textAlign: CanvasTextAlign = 'left';
@@ -232,6 +241,12 @@ function createSpyCanvas2D(ownerCanvas: unknown): SpyCanvas2DHandle {
   let filter = 'none';
 
   interface SavedState {
+    mA: number;
+    mB: number;
+    mC: number;
+    mD: number;
+    mE: number;
+    mF: number;
     font: string;
     textAlign: CanvasTextAlign;
     textBaseline: CanvasTextBaseline;
@@ -263,6 +278,7 @@ function createSpyCanvas2D(ownerCanvas: unknown): SpyCanvas2DHandle {
       counts.clearRect = 0;
       counts.save = 0;
       counts.restore = 0;
+      counts.getTransform = 0;
       strokeTexts.length = 0;
       fillTexts.length = 0;
       drawImageCalls.length = 0;
@@ -353,6 +369,12 @@ function createSpyCanvas2D(ownerCanvas: unknown): SpyCanvas2DHandle {
     save() {
       counts.save += 1;
       stack.push({
+        mA,
+        mB,
+        mC,
+        mD,
+        mE,
+        mF,
         font,
         textAlign,
         textBaseline,
@@ -371,6 +393,12 @@ function createSpyCanvas2D(ownerCanvas: unknown): SpyCanvas2DHandle {
       counts.restore += 1;
       const prev = stack.pop();
       if (prev !== undefined) {
+        mA = prev.mA;
+        mB = prev.mB;
+        mC = prev.mC;
+        mD = prev.mD;
+        mE = prev.mE;
+        mF = prev.mF;
         font = prev.font;
         textAlign = prev.textAlign;
         textBaseline = prev.textBaseline;
@@ -385,12 +413,57 @@ function createSpyCanvas2D(ownerCanvas: unknown): SpyCanvas2DHandle {
         filter = prev.filter;
       }
     },
-    setTransform() {},
-    resetTransform() {},
-    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
-    translate() {},
-    scale() {},
-    rotate() {},
+    setTransform(a: number, b: number, c: number, d: number, e: number, f: number) {
+      if (
+        Number.isFinite(a) &&
+        Number.isFinite(b) &&
+        Number.isFinite(c) &&
+        Number.isFinite(d) &&
+        Number.isFinite(e) &&
+        Number.isFinite(f)
+      ) {
+        mA = a;
+        mB = b;
+        mC = c;
+        mD = d;
+        mE = e;
+        mF = f;
+      }
+    },
+    resetTransform() {
+      mA = 1;
+      mB = 0;
+      mC = 0;
+      mD = 1;
+      mE = 0;
+      mF = 0;
+    },
+    getTransform() {
+      counts.getTransform += 1;
+      return { a: mA, b: mB, c: mC, d: mD, e: mE, f: mF };
+    },
+    translate(tx: number, ty: number) {
+      mE = mA * tx + mC * ty + mE;
+      mF = mB * tx + mD * ty + mF;
+    },
+    scale(sx: number, sy: number) {
+      mA *= sx;
+      mB *= sx;
+      mC *= sy;
+      mD *= sy;
+    },
+    rotate(rad: number) {
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const nextA = mA * cos + mC * sin;
+      const nextB = mB * cos + mD * sin;
+      const nextC = -mA * sin + mC * cos;
+      const nextD = -mB * sin + mD * cos;
+      mA = nextA;
+      mB = nextB;
+      mC = nextC;
+      mD = nextD;
+    },
     setLineDash() {},
     beginPath() {},
     closePath() {},
@@ -1151,6 +1224,96 @@ describe('ExploreScene HaloTextAtlas lifecycle hooks and bare-mock safety', () =
     partialInternal.usingDirectGameCanvas = true;
     (partialInternal as unknown as { haloTextAtlas: undefined }).haloTextAtlas = undefined;
     expect(() => partialInternal.handleDirectCanvasContextRestored()).not.toThrow();
+  });
+
+  it('[P2] avoids per-label getTransform() DOMMatrix allocations on identity battle/explore frames while falling back to direct strokeText under zoomed battle entrance transforms', () => {
+    activeDom = installBrowserDom();
+    const stageCanvas = new MockHtmlCanvasElement();
+    stageCanvas.width = VIEWPORT.width;
+    stageCanvas.height = VIEWPORT.height;
+    phaserMockState.loopRunning = true;
+    phaserMockState.directCanvasMode = true;
+    phaserMockState.gameCanvas = stageCanvas;
+    phaserMockState.gameContext = stageCanvas.ctxHandle.ctx;
+
+    const scene = trackScene(new ExploreScene());
+    scene.create();
+    const internal = asInternals(scene);
+    internal.gpuWarmupReleaseFrames = 0;
+    const atlas = internal.haloTextAtlas!;
+    const battleVm = buildRichBattleVm();
+
+    // 1) Normal identity-linear battle frame: hits atlas cleanly with ZERO getTransform() calls!
+    stageCanvas.ctxHandle.resetCounts();
+    internal.drawStageFrame(stageCanvas.ctxHandle.ctx, battleVm, VIEWPORT.width, VIEWPORT.height);
+    expect(atlas.getStats().entries).toBeGreaterThanOrEqual(8);
+    expect(stageCanvas.ctxHandle.counts.strokeText).toBe(0);
+    expect(stageCanvas.ctxHandle.counts.getTransform).toBe(0);
+
+    // 2) Explore frame under pure translation/identity: hits atlas cleanly with ZERO getTransform() calls!
+    const exploreVm = prepareExploreSceneWithStairsAndRoamer(scene);
+    stageCanvas.ctxHandle.resetCounts();
+    internal.drawStageFrame(stageCanvas.ctxHandle.ctx, exploreVm, VIEWPORT.width, VIEWPORT.height);
+    expect(stageCanvas.ctxHandle.counts.strokeText).toBe(0);
+    expect(stageCanvas.ctxHandle.counts.getTransform).toBe(0);
+
+    // 3) Zoomed battle-entrance frame (cameraZoom > 1.0005 -> ctx.scale(1.24, 1.24)):
+    //    MUST NOT assume identity linear transform — must fall back to crisp direct strokeText!
+    const entranceInternals = internal as unknown as {
+      battleEntrance: {
+        getSnapshot: () => {
+          active: boolean;
+          renderScene: 'explore' | 'battle';
+          cameraFocusX: number;
+          cameraFocusY: number;
+          cameraZoom: number;
+          enemyWorldPos: { x: number; y: number };
+          phase: string;
+          bannerAlpha: number;
+        };
+        drawExploreAlert: () => void;
+        drawOverlay: () => void;
+      };
+      battleEntranceExploreVm: UiViewModel | null;
+      battleEntranceExploreDungeonView: UiViewModel['dungeon'] | null;
+    };
+    const origGetSnap = entranceInternals.battleEntrance.getSnapshot;
+    const origDrawAlert = entranceInternals.battleEntrance.drawExploreAlert;
+    const origDrawOverlay = entranceInternals.battleEntrance.drawOverlay;
+    entranceInternals.battleEntranceExploreVm = exploreVm;
+    entranceInternals.battleEntranceExploreDungeonView = exploreVm.dungeon;
+    entranceInternals.battleEntrance.getSnapshot = () => ({
+      active: true,
+      renderScene: 'explore',
+      cameraFocusX: exploreVm.dungeon.playerX,
+      cameraFocusY: exploreVm.dungeon.playerY,
+      cameraZoom: 1.24,
+      enemyWorldPos: { x: exploreVm.dungeon.playerX + 1, y: exploreVm.dungeon.playerY },
+      phase: 'zoom',
+      bannerAlpha: 0,
+    });
+    entranceInternals.battleEntrance.drawExploreAlert = () => {};
+    entranceInternals.battleEntrance.drawOverlay = () => {};
+
+    const hitsBeforeZoom = atlas.getStats().hits;
+    const missesBeforeZoom = atlas.getStats().misses;
+    stageCanvas.ctxHandle.resetCounts();
+    try {
+      internal.drawStageFrame(stageCanvas.ctxHandle.ctx, exploreVm, VIEWPORT.width, VIEWPORT.height);
+    } finally {
+      entranceInternals.battleEntrance.getSnapshot = origGetSnap;
+      entranceInternals.battleEntrance.drawExploreAlert = origDrawAlert;
+      entranceInternals.battleEntrance.drawOverlay = origDrawOverlay;
+      entranceInternals.battleEntranceExploreVm = null;
+      entranceInternals.battleEntranceExploreDungeonView = null;
+    }
+
+    // Zoomed explore stage must bypass atlas (0 hits/misses added) and draw crisp direct strokeText!
+    expect(atlas.getStats().hits).toBe(hitsBeforeZoom);
+    expect(atlas.getStats().misses).toBe(missesBeforeZoom);
+    expect(stageCanvas.ctxHandle.counts.strokeText).toBeGreaterThanOrEqual(1);
+    expect(stageCanvas.ctxHandle.counts.save).toBe(stageCanvas.ctxHandle.counts.restore);
+    expect(stageCanvas.ctxHandle.ctx.getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
   });
 });
 

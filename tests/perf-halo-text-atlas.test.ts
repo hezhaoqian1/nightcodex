@@ -1636,6 +1636,57 @@ describe('HaloTextAtlas boundary guards, error resilience, and SSR safety', () =
     expect(zoomCtx.counts.drawImage).toBe(0);
     expect(rotatedCtx.counts.drawImage).toBe(0);
     expect(atlas.getStats().hits).toBe(1);
+
+    // [P2] assumeIdentityLinearTransform: true skips targetCtx.getTransform() allocation while still honoring RTL check
+    let getTransformCalls = 0;
+    const fastCtxHandle = createMockContext();
+    (fastCtxHandle.ctx as unknown as { direction: string; getTransform: () => DOMMatrix }).direction = 'ltr';
+    (fastCtxHandle.ctx as unknown as { getTransform: () => DOMMatrix }).getTransform = () => {
+      getTransformCalls += 1;
+      return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } as DOMMatrix;
+    };
+    expect(
+      atlas.tryDrawHaloText(fastCtxHandle.ctx, {
+        ...makeParams(),
+        assumeIdentityLinearTransform: true,
+      }),
+    ).toBe(true);
+    expect(getTransformCalls).toBe(0);
+    expect(fastCtxHandle.counts.drawImage).toBe(1);
+
+    // RTL must STILL be rejected even when assumeIdentityLinearTransform is true
+    (fastCtxHandle.ctx as unknown as { direction: string }).direction = 'rtl';
+    expect(
+      atlas.tryDrawHaloText(fastCtxHandle.ctx, {
+        ...makeParams(),
+        assumeIdentityLinearTransform: true,
+      }),
+    ).toBe(false);
+    expect(getTransformCalls).toBe(0);
+
+    // [P2] zeroCanvas splits width=0 and height=0 try/catch so throwing width=0 still zeroes height=0!
+    const createdCanvas = activeDom.createdCanvases[0]!;
+    expect(createdCanvas.height).toBeGreaterThan(0);
+    let heightVal = createdCanvas.height;
+    Object.defineProperty(createdCanvas, 'width', {
+      configurable: true,
+      get: () => 512,
+      set: (v: number) => {
+        if (v === 0) {
+          throw new Error('simulated width=0 failure on atlas canvas');
+        }
+      },
+    });
+    Object.defineProperty(createdCanvas, 'height', {
+      configurable: true,
+      get: () => heightVal,
+      set: (v: number) => {
+        heightVal = v;
+      },
+    });
+    expect(() => atlas.dispose()).not.toThrow();
+    expect(heightVal).toBe(0);
+    expect(atlas.getStats().hasCanvas).toBe(false);
   });
 });
 

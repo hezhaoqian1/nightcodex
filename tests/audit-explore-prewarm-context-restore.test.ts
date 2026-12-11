@@ -580,6 +580,7 @@ interface ExploreSceneAuditAccess {
   ensureBattleSurfacePrewarm(): boolean;
   flushPendingPrewarmForBattle(state: RunState): void;
   bakeBattleBackdropCanvas(width: number, height: number): void;
+  drawCachedBattleBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void;
   handleDirectCanvasContextRestored(): void;
   update(time: number, delta: number): void;
 }
@@ -1274,6 +1275,125 @@ describe('A126 P2 Closures: newly-created warmCanvas throw zeroing & throwing-pr
     expect(access.settlementBackdropCanvas).toBeNull();
     expect(settleCanvas.height).toBe(0);
     expect(access.directCanvasTarget).toBeNull();
+  });
+
+  it('[P1] catches throwing ensureBattleSpotlightCanvas and throwing getContext inside bakeBattleBackdropCanvas without leaking 1280x720 canvas, poisoning cache key, or crashing drawCachedBattleBackdrop', () => {
+    activeDom = installAuditDom();
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.gameBooted = true;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneAuditAccess;
+    scene.create();
+
+    try {
+      // Case 1: Fresh bake where ensureBattleSpotlightCanvas throws during createRadialGradient
+      access.battleBackdropCanvas = null;
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropKey = '';
+
+      const createdDuringFresh: FakeElement[] = [];
+      const doc = globalThis.document as unknown as { createElement: (tag: string) => FakeElement };
+      const origCreateElement = doc.createElement;
+      let canvasSeq = 0;
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          canvasSeq += 1;
+          createdDuringFresh.push(el);
+          if (canvasSeq === 2) {
+            // 2nd canvas = spotlight canvas inside ensureBattleSpotlightCanvas
+            const spy = createSpyCanvas2D();
+            spy.ctx.createRadialGradient = () => {
+              throw new Error('simulated spotlight radial gradient failure');
+            };
+            el.canvasSpy = spy;
+          }
+        }
+        return el;
+      };
+
+      stageSpy.resetCounters();
+      expect(() =>
+        access.drawCachedBattleBackdrop(stageSpy.ctx, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      doc.createElement = origCreateElement;
+
+      expect(createdDuringFresh.length).toBeGreaterThanOrEqual(2);
+      const freshBackdrop = createdDuringFresh[0]!;
+      expect(freshBackdrop.width).toBe(0);
+      expect(freshBackdrop.height).toBe(0);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      // Fallback direct draw must have painted onto stageSpy.ctx (dungeon + 0.72 dim veil)
+      expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+
+      // Case 2: Reused existing backdrop canvas whose cache key was populated previously;
+      // when re-baking for a new key throws in ensureBattleSpotlightCanvas, the prior key must be cleared
+      // (never leaving un-dimmed tiles cached under the old key!)
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const reusedBackdrop = access.battleBackdropCanvas!;
+      expect(reusedBackdrop).not.toBeNull();
+      expect(access.battleBackdropKey.length).toBeGreaterThan(0);
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropDungeonRef = null;
+      access.battleBackdropKey = 'stale-prior-floor-key';
+
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          el.getContext = () => {
+            throw new Error('simulated spotlight getContext throw on rebake');
+          };
+        }
+        return el;
+      };
+      stageSpy.resetCounters();
+      expect(() =>
+        access.drawCachedBattleBackdrop(stageSpy.ctx, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      doc.createElement = origCreateElement;
+
+      expect(reusedBackdrop.width).toBe(0);
+      expect(reusedBackdrop.height).toBe(0);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(access.battleBackdropSeed).toBe('');
+      expect(access.battleBackdropWidth).toBe(0);
+      expect(access.battleBackdropHeight).toBe(0);
+      expect(access.battleBackdropSecretBits).toBe(0);
+      expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+
+      // Case 3: Throwing cache.getContext('2d') on fresh backdrop canvas
+      let throwingCtxBackdrop: FakeElement | null = null;
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas' && throwingCtxBackdrop === null) {
+          throwingCtxBackdrop = el;
+          el.getContext = () => {
+            throw new Error('simulated backdrop getContext failure');
+          };
+        }
+        return el;
+      };
+      stageSpy.resetCounters();
+      expect(() =>
+        access.drawCachedBattleBackdrop(stageSpy.ctx, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      doc.createElement = origCreateElement;
+
+      expect(throwingCtxBackdrop).not.toBeNull();
+      expect(throwingCtxBackdrop!.width).toBe(0);
+      expect(throwingCtxBackdrop!.height).toBe(0);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+    } finally {
+      scene.dispose();
+    }
   });
 });
 

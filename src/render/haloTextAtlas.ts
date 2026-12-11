@@ -44,7 +44,14 @@ export interface HaloTextDrawParams {
   readonly strokeWidth: number;
   readonly textAlign: CanvasTextAlign;
   readonly textBaseline: CanvasTextBaseline;
-  readonly maxWidth?: number;
+  readonly maxWidth?: number | undefined;
+  /**
+   * Optional caller-verified fast-path hint asserting `targetCtx` currently has an
+   * identity linear transform `(a=1, b=0, c=0, d=1)` (pure translation allowed).
+   * Skips per-label `targetCtx.getTransform()` DOMMatrix allocation while keeping
+   * RTL `direction` checks intact.
+   */
+  readonly assumeIdentityLinearTransform?: boolean | undefined;
 }
 
 export interface HaloTextAtlasStats {
@@ -77,12 +84,15 @@ function isBlankString(value: string): boolean {
   return value.trim().length === 0;
 }
 
-function isTargetContextCompatible(targetCtx: CanvasRenderingContext2D): boolean {
+function isTargetContextCompatible(
+  targetCtx: CanvasRenderingContext2D,
+  assumeIdentityLinearTransform: boolean,
+): boolean {
   try {
     if ((targetCtx as { readonly direction?: unknown }).direction === 'rtl') {
       return false;
     }
-    if (typeof targetCtx.getTransform === 'function') {
+    if (!assumeIdentityLinearTransform && typeof targetCtx.getTransform === 'function') {
       const m = targetCtx.getTransform();
       if (m !== null && m !== undefined) {
         if (
@@ -250,7 +260,7 @@ export class HaloTextAtlas {
       return false;
     }
 
-    if (!isTargetContextCompatible(targetCtx)) {
+    if (!isTargetContextCompatible(targetCtx, params.assumeIdentityLinearTransform === true)) {
       return false;
     }
 
@@ -504,6 +514,10 @@ export class HaloTextAtlas {
   private zeroCanvas(canvas: HTMLCanvasElement): void {
     try {
       canvas.width = 0;
+    } catch {
+      // Ignore dimension assignment errors on broken mocks.
+    }
+    try {
       canvas.height = 0;
     } catch {
       // Ignore dimension assignment errors on broken mocks.
