@@ -144,6 +144,21 @@ const MAX_SPECIES_GENOME_CACHE = 512;
  *   with pagoda cap & spark-studs and compact finial-crowned harp-ring with lute bridge arcs.
  * - echo_cymbal (钹鸣兽) vs echo_cresset (燎鸣兽) & Metal-Echo siblings: compact circular bronze
  *   cymbal ring with sweeping horns & lute arcs, eliminating cross-element echo_cresset overlap.
+ * - Stage 7 R16B residual twin/triplet eliminations across all 4 clans:
+ *   - seal_vermilion (朱印兽): tall sleek horned cinnabar stele with curved guard slips, separating
+ *     the Fire-Seal triplet from stepped seal_lacquer & compact twin-scroll seal_wax while clearing
+ *     its cross-element 2:1:0 tuple overlap with seal_mirror/seal_peach.
+ *   - echo_xiao (箫鸣兽), echo_zither (琴鸣兽), echo_drum (鼓鸣兽): compact halo-crowned flute ring
+ *     with wind-chime pendants, compact winged zither gong with lute bridge arcs, and broad ceremonial
+ *     war-drum with hanging chime bars, separating all 5 Wood-Echo siblings cleanly.
+ *   - ember_phosphor (磷烬兽): tall slender ghost-flame pagoda spire with floating halo jewel,
+ *     distinct from all Water-Ember vessels.
+ *   - ember_chain (链烬兽): twin-horn forked forge-chain spire with dangling linked ember-chain
+ *     pendants, separating Metal-Ember from ember_forge/ember_brazier/ember_hook.
+ *   - seal_inscribe (铭印兽): compact twin-scroll bronze inscription plaque with pagoda eaves cap &
+ *     curved guard slips, cleanly separated from all 4 Metal-Seal partners.
+ *   - echo_vessel (瓮鸣兽), corrode_bronze (铜蚀兽), corrode_thorn (棘蚀兽): eliminate residual
+ *     < 0.045 Earth-Echo, Metal-Corrode, and Wood-Corrode pairs across the full 136-pair roster.
  */
 const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGenome>>> = {
   ember_shrine: {
@@ -272,6 +287,86 @@ const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGen
     crownStyle: 0,
     flankVariant: 3,
     aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  seal_vermilion: {
+    bodyForm: 0,
+    coreStyle: 3,
+    crownStyle: 0,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 1.09,
+  },
+  echo_xiao: {
+    bodyForm: 3,
+    coreStyle: 0,
+    crownStyle: 3,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_zither: {
+    bodyForm: 1,
+    coreStyle: 0,
+    crownStyle: 3,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_drum: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 3,
+    flankVariant: 2,
+    aspectX: 1.09,
+    aspectY: 1.09,
+  },
+  ember_phosphor: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 3,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 1.09,
+  },
+  ember_chain: {
+    bodyForm: 2,
+    coreStyle: 1,
+    crownStyle: 0,
+    flankVariant: 3,
+    aspectX: 1.09,
+    aspectY: 1.09,
+  },
+  seal_inscribe: {
+    bodyForm: 3,
+    coreStyle: 2,
+    crownStyle: 2,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  echo_vessel: {
+    bodyForm: 1,
+    coreStyle: 0,
+    crownStyle: 0,
+    flankVariant: 3,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  corrode_bronze: {
+    bodyForm: 3,
+    coreStyle: 3,
+    crownStyle: 1,
+    flankVariant: 2,
+    aspectX: 0.91,
+    aspectY: 0.91,
+  },
+  corrode_thorn: {
+    bodyForm: 2,
+    coreStyle: 1,
+    crownStyle: 1,
+    flankVariant: 3,
+    aspectX: 1.09,
     aspectY: 0.91,
   },
 };
@@ -2430,7 +2525,7 @@ function drawSealClan(
       : bodyForm === 1
         ? m.isTiny ? 0.48 : 0.56
         : bodyForm === 3
-          ? m.isTiny ? 0.41 : 0.45
+          ? m.isTiny ? 0.36 : 0.4
           : m.isTiny ? 0.43 : 0.49) * ax * r,
   );
   const halfH = Math.min(
@@ -2440,7 +2535,7 @@ function drawSealClan(
       : bodyForm === 1
         ? m.isTiny ? 0.43 : 0.47
         : bodyForm === 3
-          ? m.isTiny ? 0.47 : 0.52
+          ? m.isTiny ? 0.34 : 0.38
           : m.isTiny ? 0.52 : 0.6) * ay * r,
   );
   const chamfer = (m.isTiny ? 0.09 : 0.13) * r;
@@ -2452,13 +2547,13 @@ function drawSealClan(
 
   // Symmetrical floating vertical hanging jade tablets (悬矩玉符) flanking left & right
   const baseTabletX =
-    bodyForm === 0 ? 0.73 * r : bodyForm === 1 ? 0.9 * r : bodyForm === 3 ? 0.85 * r : 0.86 * r;
+    bodyForm === 0 ? 0.73 * r : bodyForm === 1 ? 0.9 * r : bodyForm === 3 ? 0.64 * r : 0.86 * r;
   const tabletHalfW = m.isTiny
     ? Math.min(0.11 * r, Math.max(1.15, r * 0.088))
     : r * (g.flankVariant === 3 ? 0.085 : 0.092);
   const tabletX = m.isTiny
-    ? Math.min(0.9 * r - tabletHalfW, Math.max(halfW + 0.2 * r, baseTabletX * 0.92))
-    : Math.min(0.91 * r, Math.max(halfW + 0.24 * r, baseTabletX));
+    ? Math.min(0.9 * r - tabletHalfW, Math.max(halfW + (bodyForm === 3 ? 0.16 : 0.2) * r, baseTabletX * 0.92))
+    : Math.min(0.91 * r, Math.max(halfW + (bodyForm === 3 ? 0.2 : 0.24) * r, baseTabletX));
   const tabletHalfH =
     r *
     (m.isTiny
@@ -2492,7 +2587,7 @@ function drawSealClan(
 
   // Twin horizontal scroll-roller endcaps for bodyForm === 3 (双卷合印)
   if (bodyForm === 3) {
-    const scrollHalfW = Math.min(0.62 * r, halfW + 0.14 * r);
+    const scrollHalfW = Math.min(0.64 * r, halfW + 0.18 * r);
     const scrollHalfH = (m.isTiny ? 0.055 : 0.068) * r;
     for (const signY of SIGN_PAIR) {
       const sy = signY * (halfH + scrollHalfH * 0.65);
