@@ -123,7 +123,11 @@ browserModes.ts  (仅类型导入 ../sim)
   - 每次 `saveRunState` 成功后最佳努力同步 `nightcodex.replay.v1`；终局结算清理磁盘侧写同时保留内存录制器供结算台/夜行志即时导出。
   - 暴露 `canExportCurrentRunReplay()`、`getCurrentRunReplayStatus()`、`exportCurrentRunReplayCode()`、`verifyRunReplayCode(code)` 供 UI 与调试使用。
 - **结算台（`SettlementOverlay`）**：终局可用时渲染一键 **「导出回放码 (NCR1)」** 按钮与状态反馈，支持剪贴板自动复制及受限环境文本降级。
-- **夜行志（`ChronicleModal`）**：内置 **「导出本局回放码 (NCR1)」** 与 **「核验回放码 (NCR1)」** 操作区，展示种子/步数/最高层/哈希一致绿标与篡改/格式错误/指纹失配中文诊断，并遵循文档级高阶弹窗 `Escape` / `Tab` 焦点陷阱契约。
+- **夜行志（`ChronicleModal`）**：
+  - 内置 **「导出本局回放码 (NCR1)」** 与 **「核验回放码 (NCR1)」** 操作区，核验通过后展示完整战局富摘要（种子、结局 `凯旋/止步/进行中`、难度中文名、步数、最高层、首发夜兽队名、短哈希）与篡改/格式错误/指纹失配中文诊断，并遵循文档级高阶弹窗 `Escape` / `Tab` 焦点陷阱契约。
+  - 核验通过后按需展示上下文按钮 **「按种子 `<seed>` 启程」**（仅在非预览且处于归灯据点/终局结算态可点；活跃进行中残局置灰保护防误覆盖；编辑输入框、再次核验失败或切预览立即失效隐藏，聚焦态动态隐藏/禁用时自动将焦点迁移回 `核验回放码` 或 `关闭` 按钮；`ExploreScene.handleChronicleStartSeedRun` 严格 fail-closed 校验 `0..0xffffffff` 整数并通过 `launchHubRun({ exactSeed: true })` 精确还原包含 `seed === 0` 在内的全部回放种子）。
+  - 备份区支持 **「`NC1` 导入前只读预览 + 覆盖导入内联二次确认」**（`inspectMetaBackupCode`，零写盘、兼容 `MetaSavePayload` 信封字段）：点击「覆盖导入」先校验并展示备份档案与当前档案的兽谱/局数/最高层对照；若检测到任意维度（兽谱、最高层、局数、通关、难度通关、已解锁遗物或首发夜兽）低于当前档案，给出醒目降级预警并建议改用「合并导入」，二次点击「确认覆盖导入」方执行覆盖（按 `Esc` 或修改文本立即解除确认态，零 `window.confirm`）。
+  - 备份区标题栏与归灯据点三槽管理区共用纯只读 `measureSaveSlotStorageUsage(storage)`（仅调用 `StorageLike.getItem`，0 写 0 删，坏存储 fail-closed）：夜行志显示当前档位与占用（`当前档位 X · 占用 Y KiB · 防篡改校验`），归灯据点显示三槽合计占用（`占用 Y KiB`）、单槽含回放侧写占用提示，总占用达到 `SAVE_STORAGE_SOFT_WARN_CHARS`（`2,000,000` UTF-16 字符）时自动呈现 `▲ 占用偏高` 与温和备份/清理提示（优先级严格低于损坏/高版本原槽保护引导，预览模式与 `?seed=` 隔离模式零读取）。
 
 ---
 
@@ -156,3 +160,11 @@ browserModes.ts  (仅类型导入 ../sim)
 - 1280×720 冷启新局走动自动落盘 `nightcodex.run.v1` + `nightcodex.replay.v1`（`NCR1-...`）→ 执行浏览器 F5 `page.reload()` → O(1) 水合恢复活跃录制器并继续走动 → 打开夜行志一键导出并核验，返回绿标 `.nc-chronicle-backup-status--ok` 展示刷新前后合计步数与 `哈希一致`，服务与浏览器关闭后 `port 16804 free=true`。
 - 1,000 帧实测性能：`codeLen = 26,768 bytes`，`finalize + encode = 1.67ms`，`decode = 1.40ms`，O(1) `resumeReplayRecorderFromLog = 1.29ms`；同帧重复刷盘经 `lastSyncedReplayRef` 去重为 0 次写盘。
 - 阶段 6.3–6.4 玩家体验补强：归灯据点切入或处于 `corrupted` / `version_mismatch` 槽位时自动呈现原地恢复/版本保护提示条；结算台与夜行志按钮透传实时 `replayFrameCount` 与禁用原因 `title` / `aria-label`；夜行志输入框自动识别误将 `NCR1` 粘贴至导入或误将 `NC1` 粘贴至核验并给出精准按钮引导。
+
+### 7.5 阶段 7 存储占用诊断、同种子启程与 `NC1` 防降级保护实机验收（端口 `16804`）
+- 验收环境：1280×720 无头真机 Chrome + `vite preview --host 127.0.0.1 --port 16804 --strictPort`，全程 **0 控制台报错 / 0 未拦截页面异常**，验完清理后 `port 16804 free=true`：
+  1. **归灯据点三槽存储占用 & 复制/清空动态刷新（Stage 7.4）**：初始显示 `占用 1.4 KiB`（槽 1 悬停含 `占用 1.4 KiB`）→ `复制→档位 2` 后即时更新为 `占用 2.9 KiB` → 切至档位 2 两步确认清空后回落至 `占用 1.4 KiB`。
+  2. **夜行志当前档位与本地占用（Stage 7.1）**：备份区标题栏精准渲染 `当前档位 1 · 占用 1.4 KiB · 防篡改校验`。
+  3. **夜行志 `NCR1` 富摘要、编辑失效焦点迁移与一键同种子启程（Stage 7.2）**：核验合法 `NCR1`（种子 `20261212`）输出绿标富摘要（`种子 20261212 · 进行中 · 常规夜行 · 3 步 · 最高第 1 层 · 队伍 檐鸣兽 / 苔蚀兽 / 烛烬兽 · 哈希一致`）并启用 `按种子 20261212 启程`；聚焦按钮时编辑文本框立即隐藏按钮并将焦点迁移至核验按钮；重新核验并点击启程后顺利关闭据点进入探索，步进后 `localStorage['nightcodex.replay.v1']` 解码确认精确 `seed = 20261212`。
+  4. **预览模式隔离（`?preview=base_camp`）**：归灯据点隐藏三槽存储占用徽章；夜行志隐藏 `当前档位` 与同种子启程按钮。
+  5. **`NC1` 覆盖导入二次确认防降级（Stage 7.5）**：已通过 61 项核心及跨套件回归（`606/606 PASS`）与独立只读审查 `APPROVE`。
