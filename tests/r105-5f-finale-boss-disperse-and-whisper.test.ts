@@ -665,6 +665,63 @@ describe('[R105] 5F Finale Boss Disperse, Save Integrity & Climax Framing', () =
       count: expectedIds.length,
       encounterIds: expectedIds,
     });
+
+    // 2C. Full 3/3 party Phase-3 Boss Pact with explicit replaceSlotIndex (slot 2 replacement) ALSO disperses!
+    const f5FullParty = findFloor5RunWithRichEncounters({
+      maxFloors: 5,
+      starterParty: [
+        { speciesId: 'echo_well' },
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'seal_stele' },
+      ],
+    });
+    const {
+      battleState: fullPartyBattle,
+      livingNonBossesBefore: fullPartyNonBosses,
+    } = enterBossBattleLeavingNonBossesAlive(f5FullParty);
+    expect(fullPartyBattle.party.members.length).toBe(3);
+    const fullPartyExpectedIds = fullPartyNonBosses.map((e) => e.id);
+    const bossSpeciesId = fullPartyBattle.battle!.enemies[0]!.speciesId;
+    let replacePactWin: RunState | null = null;
+    for (let lane = 1; lane <= 40; lane += 1) {
+      const bossState = fullPartyBattle.battle!.bossState!;
+      const candidate = step(
+        {
+          ...fullPartyBattle,
+          rngState: [lane, lane * 7 + 3, lane * 11 + 5, lane * 17 + 7],
+          floorHostility: 0,
+          battle: {
+            ...fullPartyBattle.battle!,
+            turn: 4,
+            bossState: { ...bossState, phase: bossState.maxPhases, charge: null },
+            enemies: fullPartyBattle.battle!.enemies.map((e, idx) =>
+              idx === 0
+                ? { ...e, hp: 10, shield: 0, weakness: 5, hostility: 0 }
+                : { ...e, hp: 0, shield: 0 },
+            ),
+          },
+        },
+        { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: 2 },
+        CONTENT_PACK,
+      );
+      if (candidate.phase === 'explore') {
+        replacePactWin = candidate;
+        break;
+      }
+    }
+    expect(replacePactWin).not.toBeNull();
+    expect(replacePactWin!.party.members.length).toBe(3);
+    expect(replacePactWin!.party.members[2]!.speciesId).toBe(bossSpeciesId);
+    expect(replacePactWin!.dungeon.encounters.every((e) => e.resolved)).toBe(true);
+    expect(replacePactWin!.lastEvents).toContainEqual(
+      expect.objectContaining({ type: 'boss_defeated', floor: 5, outcome: 'pacted' }),
+    );
+    expect(replacePactWin!.lastEvents).toContainEqual({
+      type: 'encounters_dispersed',
+      floor: 5,
+      count: fullPartyExpectedIds.length,
+      encounterIds: fullPartyExpectedIds,
+    });
   });
 
   it('3. 1F-4F Boss defeat (3F on 5F run; 5F on 6F run) and 5F non-boss defeat do NOT disperse remaining non-boss encounters', () => {
@@ -858,6 +915,105 @@ describe('[R105] 5F Finale Boss Disperse, Save Integrity & Climax Framing', () =
       })),
       'forged encounters_dispersed with count mismatch',
     ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (vii) [R2-P1] Forged encounters_dispersed on a flee-turn (fled + phase_changed battle->explore)
+    expect(
+      writeTamperedRunState(won, (s) => ({
+        ...s,
+        stats: { ...s.stats, encountersAvoided: s.stats.encountersAvoided + 1 },
+        lastEvents: [
+          { type: 'fled', succeeded: true, hostilityDelta: 10 },
+          { type: 'phase_changed', from: 'battle', to: 'explore' },
+          {
+            type: 'encounters_dispersed',
+            floor: 5,
+            count: livingNonBossesBefore.length,
+            encounterIds: livingNonBossesBefore.map((e) => e.id),
+          },
+        ],
+      })),
+      'forged encounters_dispersed on a flee turn',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (viii) [R2-P1] Forged encounters_dispersed on registered 5F boss floor WITHOUT prior boss_defeated
+    expect(
+      writeTamperedRunState(won, (s) => ({
+        ...s,
+        lastEvents: s.lastEvents.filter((ev) => ev.type !== 'boss_defeated'),
+      })),
+      'forged encounters_dispersed missing boss_defeated on registered 5F boss',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (ix) [R2-P1] Forged encounters_dispersed placed BEFORE phase_changed (reversed order)
+    expect(
+      writeTamperedRunState(won, (s) => {
+        const dispersed = s.lastEvents.find((ev) => ev.type === 'encounters_dispersed')!;
+        const rest = s.lastEvents.filter((ev) => ev.type !== 'encounters_dispersed');
+        const exitIdx = rest.findIndex(
+          (ev) => ev.type === 'phase_changed' && ev.from === 'battle' && ev.to === 'explore',
+        );
+        return {
+          ...s,
+          lastEvents: [...rest.slice(0, exitIdx), dispersed, ...rest.slice(exitIdx)],
+        };
+      }),
+      'forged encounters_dispersed ordered before phase_changed battle->explore',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (x) [R2-P1] Forged encounters_dispersed with non-idle aiState ('chasing') on a dispersed encounter
+    expect(
+      writeTamperedRunState(won, (s) => ({
+        ...s,
+        dungeon: {
+          ...s.dungeon,
+          encounters: s.dungeon.encounters.map((enc) =>
+            enc.id === firstNonBossId ? { ...enc, aiState: 'chasing' as const } : enc,
+          ),
+        },
+      })),
+      'forged encounters_dispersed with non-idle aiState on dispersed encounter',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (xi) [R2-P1] Forged encounters_dispersed with duplicate encounterIds
+    expect(
+      writeTamperedRunState(won, (s) => ({
+        ...s,
+        lastEvents: s.lastEvents.map((ev) =>
+          ev.type === 'encounters_dispersed'
+            ? { ...ev, count: 2, encounterIds: [firstNonBossId, firstNonBossId] }
+            : ev,
+        ),
+      })),
+      'forged encounters_dispersed with duplicate encounterIds',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (xii) [R2-P1] Forged encounters_dispersed with count: 0 and empty encounterIds
+    expect(
+      writeTamperedRunState(won, (s) => ({
+        ...s,
+        lastEvents: s.lastEvents.map((ev) =>
+          ev.type === 'encounters_dispersed' ? { ...ev, count: 0, encounterIds: [] } : ev,
+        ),
+      })),
+      'forged encounters_dispersed with count: 0',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
+
+    // (xiii) [R2-P1] Forged encounters_dispersed while phase === 'battle'
+    expect(
+      writeTamperedRunState(battleState, (s) => ({
+        ...s,
+        lastEvents: [
+          ...s.lastEvents,
+          {
+            type: 'encounters_dispersed',
+            floor: 5,
+            count: livingNonBossesBefore.length,
+            encounterIds: livingNonBossesBefore.map((e) => e.id),
+          },
+        ],
+      })),
+      'forged encounters_dispersed during active battle phase',
+    ).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
   });
 
   it('5. Post-Boss walk on 5F traverses formerly occupied tiles with ZERO stray battles and reaches stairsPos victory cleanly', () => {
@@ -980,35 +1136,81 @@ describe('[R105] 5F Finale Boss Disperse, Save Integrity & Climax Framing', () =
     expect(f3Line).toContain('镇庭首领层');
     expect(f3Line).not.toContain('终层');
 
-    // 6B. Post-5F-Boss disperse whispers (slain + pacted + fallback unregistered boss)
+    // 6B. Post-5F-Boss disperse whispers (real damaged-party heal + #1000/+128 budget + pacted + fallback unregistered boss)
     const f5 = findFloor5RunWithRichEncounters({ maxFloors: 5 });
     const { battleState, livingNonBossesBefore } = enterBossBattleLeavingNonBossesAlive(f5);
-    const wonSlain = slayBossInFinalPhase(battleState);
+    // Damage party before slaying so real post-battle recovery produces partyHealAmount > 0!
+    const damagedBattle: RunState = {
+      ...battleState,
+      party: {
+        ...battleState.party,
+        members: battleState.party.members.map((m) => ({
+          ...m,
+          hp: Math.max(1, Math.floor(m.maxHp * 0.4)),
+        })),
+      },
+      battle: {
+        ...battleState.battle!,
+        bossState: {
+          ...battleState.battle!.bossState!,
+          phase: battleState.battle!.bossState!.maxPhases,
+          charge: null,
+        },
+        enemies: battleState.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 1, shield: 0 } : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const wonSlain = step(
+      damagedBattle,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const defeatedEv = wonSlain.lastEvents.find((ev) => ev.type === 'boss_defeated');
+    expect(defeatedEv?.type === 'boss_defeated' && defeatedEv.partyHealAmount > 0).toBe(true);
     const slainVm = projectRunStateToViewModel(wonSlain, { content: CONTENT_PACK });
     const slainLine = slainVm.latestEventLine ?? '';
     expect(slainLine).toContain('终夜伏诛 · 破晓归亭');
-    expect(slainLine).toContain('伏诛退散');
-    expect(slainLine).toContain('镇渊既平');
-    expect(slainLine).toContain('余孽尽散');
+    expect(slainLine).toContain('镇渊既平，余孽尽散');
     expect(slainLine).toContain('直赴终阶');
+    expect(slainLine).toContain('全队回血 +');
+    expect(slainLine).not.toContain('（伏诛退散）');
     expect(slainLine).not.toContain('石阶解封');
-    expect(measureCjkEm(slainLine)).toBeLessThanOrEqual(55);
-    assertCleanCopy(slainLine, '5F boss slain disperse whisper');
+    expect(measureCjkEm(slainLine)).toBeLessThanOrEqual(44);
+    assertCleanCopy(slainLine, '5F boss slain disperse whisper with real heal');
     expect(resolveExploreLatestEventLine(wonSlain, slainLine)).toBe(slainLine);
 
-    // Pacted 5F boss + dispersed whisper
+    // High-tick (#1000) + large heal (+128) stress case stays <= 44 CJK-em (<= 39 em)
+    const highTickHealSlain: RunState = {
+      ...wonSlain,
+      tick: 1000,
+      lastEvents: wonSlain.lastEvents.map((ev) =>
+        ev.type === 'boss_defeated' ? { ...ev, partyHealAmount: 128 } : ev,
+      ),
+    };
+    const highTickLine =
+      projectRunStateToViewModel(highTickHealSlain, { content: CONTENT_PACK }).latestEventLine ??
+      '';
+    expect(highTickLine).toContain('#1000 ');
+    expect(highTickLine).toContain('全队回血 +128');
+    expect(measureCjkEm(highTickLine)).toBeLessThanOrEqual(44);
+    assertCleanCopy(highTickLine, '5F high-tick +128 heal disperse whisper');
+
+    // Pacted 5F boss + dispersed whisper (with +51 heal)
     const pactedEvs: SimEvent[] = wonSlain.lastEvents.map((ev) =>
-      ev.type === 'boss_defeated' ? { ...ev, outcome: 'pacted' as const } : ev,
+      ev.type === 'boss_defeated'
+        ? { ...ev, outcome: 'pacted' as const, partyHealAmount: 51 }
+        : ev,
     );
-    const wonPactedSynth: RunState = { ...wonSlain, lastEvents: pactedEvs };
+    const wonPactedSynth: RunState = { ...wonSlain, tick: 1000, lastEvents: pactedEvs };
     const pactedLine =
       projectRunStateToViewModel(wonPactedSynth, { content: CONTENT_PACK }).latestEventLine ?? '';
     expect(pactedLine).toContain('终夜归契 · 破晓归亭');
-    expect(pactedLine).toContain('结契归降');
-    expect(pactedLine).toContain('镇渊既平');
-    expect(pactedLine).toContain('余孽尽散');
+    expect(pactedLine).toContain('镇渊既平，余孽尽散');
     expect(pactedLine).toContain('直赴终阶');
-    expect(measureCjkEm(pactedLine)).toBeLessThanOrEqual(55);
+    expect(pactedLine).toContain('全队回血 +51');
+    expect(pactedLine).not.toContain('（结契归降）');
+    expect(measureCjkEm(pactedLine)).toBeLessThanOrEqual(44);
     assertCleanCopy(pactedLine, '5F boss pacted disperse whisper');
     expect(resolveExploreLatestEventLine(wonPactedSynth, pactedLine)).toBe(pactedLine);
 
@@ -1057,7 +1259,16 @@ describe('[R105] 5F Finale Boss Disperse, Save Integrity & Climax Framing', () =
       const vm5F = projectRunStateToViewModel(f5EntryFull, { content: CONTENT_PACK });
       hud.update(vm5F);
       expect(badge?.textContent).toBe('第 5/5 层 · 终层');
-      expect(badge?.title).toContain('终层 · 镇渊首领');
+      expect(badge?.title).toBe('第 5/5 层（终层 · 镇渊首领）');
+
+      // Custom non-boss final floor (maxFloors: 4, floor: 4, isBossFloor: false) -> uses （终层） without 镇渊首领!
+      const f4CustomFinal = advanceToFloor(10511, 4, { maxFloors: 4 });
+      expect(f4CustomFinal.dungeon.isBossFloor).toBe(false);
+      const vm4FCustomFinal = projectRunStateToViewModel(f4CustomFinal, { content: CONTENT_PACK });
+      hud.update(vm4FCustomFinal);
+      expect(badge?.textContent).toBe('第 4/4 层 · 终层');
+      expect(badge?.title).toBe('第 4/4 层（终层）');
+      expect(badge?.title).not.toContain('镇渊首领');
       hud.destroy();
     } finally {
       if (origDoc === undefined) delete (globalThis as { document?: unknown }).document;

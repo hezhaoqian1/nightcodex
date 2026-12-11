@@ -7483,19 +7483,28 @@ export function mountHud(
       lastTopBarTurn = safeTurn;
       turnValue.textContent = String(safeTurn);
     }
+    const isBossFloorFlag =
+      typeof vm.dungeon.isBossFloor === 'boolean' ? vm.dungeon.isBossFloor : undefined;
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}/${isBossFloorFlag === true ? 1 : isBossFloorFlag === false ? 0 : 'u'}\u0000${vm.dungeon.floorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
     if (nextTopBarKey !== lastTopBarKey) {
       lastTopBarKey = nextTopBarKey;
       const isFinalFloor = safeMaxFloor > 1 && safeFloor >= safeMaxFloor;
+      const isBossFinalFloor =
+        isFinalFloor &&
+        (isBossFloorFlag !== undefined
+          ? isBossFloorFlag
+          : safeFloor % 3 === 0 || (safeMaxFloor >= 5 && safeFloor === safeMaxFloor));
       floorBadge.textContent = isFinalFloor
         ? `第 ${safeFloor}/${safeMaxFloor} 层 · 终层`
         : `第 ${safeFloor}/${safeMaxFloor} 层`;
       floorBadge.title = isFinalFloor
-        ? `第 ${safeFloor}/${safeMaxFloor} 层（终层 · 镇渊首领）`
+        ? isBossFinalFloor
+          ? `第 ${safeFloor}/${safeMaxFloor} 层（终层 · 镇渊首领）`
+          : `第 ${safeFloor}/${safeMaxFloor} 层（终层）`
         : '';
       floorTitle.textContent = vm.dungeon.floorTitle;
       if (safeHostility !== null) {

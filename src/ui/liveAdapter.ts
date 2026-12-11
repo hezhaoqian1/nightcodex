@@ -8614,6 +8614,9 @@ function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[])
     chasingCount,
     exploredPct: floorTelemetry.exploredPct,
     floorHostility,
+    ...(rawDungeon !== null && typeof rawDungeon.isBossFloor === 'boolean'
+      ? { isBossFloor: rawDungeon.isBossFloor }
+      : {}),
     stairsUnlocked,
     floorTelemetry,
     ...(floorTheme !== undefined ? { floorTheme } : {}),
@@ -11025,7 +11028,7 @@ function formatWhisperForEvent(
             ? Math.max(0, Math.floor(dispersedEv.count))
             : 0;
         if (dispersedCount > 0) {
-          return `${prefix}${climaxBanner}！镇渊既平（${outcomeText}），余孽尽散 ${dispersedCount} 处，直赴终阶${rewardSuffix}`;
+          return `${prefix}${climaxBanner}！镇渊既平，余孽尽散 ${dispersedCount} 处，直赴终阶${rewardSuffix}`;
         }
         return `${prefix}${climaxBanner}！第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText}${rewardSuffix}`;
       }

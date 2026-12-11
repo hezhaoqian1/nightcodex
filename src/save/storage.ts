@@ -10508,15 +10508,28 @@ function isValidRunStateShape(
     if (evType === 'encounters_dispersed') {
       encountersDispersedCount += 1;
       const evEncounterIds = ev['encounterIds'];
-      const hasBattleExit = rawLastEvents.some(
-        (other) =>
+      const battleExitIdx = rawLastEvents.findIndex(
+        (other, idx) =>
+          idx < evIdx &&
           other['type'] === 'phase_changed' &&
           other['from'] === 'battle' &&
           other['to'] === 'explore',
       );
+      const hasFledEvent = rawLastEvents.some((other) => other['type'] === 'fled');
       const hasResolvedBoss = encounters.some(
         (enc) => enc.tier === 'boss' && enc.resolved === true,
       );
+      const hasRegisteredResolvedBoss = encounters.some(
+        (enc) =>
+          enc.tier === 'boss' &&
+          enc.resolved === true &&
+          floorBossSpecs.some((spec) => spec.leadSpeciesIds.includes(enc.speciesId)),
+      );
+      const hasPriorBossDefeated =
+        battleExitIdx >= 0 &&
+        rawLastEvents.some(
+          (other, idx) => idx < battleExitIdx && other['type'] === 'boss_defeated',
+        );
       const hasUnresolvedAny = encounters.some((enc) => !enc.resolved);
       if (
         encountersDispersedCount > 1 ||
@@ -10526,8 +10539,10 @@ function isValidRunStateShape(
         ev['floor'] !== runFloor ||
         dungeon['isBossFloor'] !== true ||
         dungeon['stairsUnlocked'] !== true ||
-        !hasBattleExit ||
+        battleExitIdx < 0 ||
+        hasFledEvent ||
         !hasResolvedBoss ||
+        (hasRegisteredResolvedBoss && !hasPriorBossDefeated) ||
         hasUnresolvedAny ||
         !Array.isArray(evEncounterIds) ||
         evEncounterIds.length !== ev['count'] ||
@@ -10536,7 +10551,12 @@ function isValidRunStateShape(
             return false;
           }
           const matched = encounters.find((enc) => enc.id === id);
-          return matched !== undefined && matched.tier !== 'boss' && matched.resolved === true;
+          return (
+            matched !== undefined &&
+            matched.tier !== 'boss' &&
+            matched.resolved === true &&
+            matched.aiState === 'idle'
+          );
         })
       ) {
         return false;
