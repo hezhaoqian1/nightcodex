@@ -330,10 +330,26 @@ const BUILTIN_PROTOTYPES: ReadonlySet<object> = new Set<object>([
   Error.prototype,
 ]);
 
+const DATASET_COLLECTION_KEYS: ReadonlySet<string> = new Set([
+  'skills',
+  'species',
+  'relics',
+  'affixes',
+  'encounters',
+]);
+
+interface ArrayIndexSnapshot {
+  readonly indexOverrides: ReadonlyMap<string, unknown>;
+  readonly throwingIndices: ReadonlySet<string>;
+}
+
 function scanStringsRecursively(
   rootValue: unknown,
   rootPath: string,
   addError: (code: string, path: string, message: string) => void,
+  rootOverrides?: ReadonlyMap<string, unknown>,
+  skipMissingOverrideKeys?: ReadonlySet<string>,
+  collectionIndexSnapshots?: WeakMap<object, ArrayIndexSnapshot>,
 ): void {
   const seen = new WeakSet<object>();
   const stack: Array<{ readonly value: unknown; readonly path: string }> = [
@@ -360,6 +376,25 @@ function scanStringsRecursively(
       }
       seen.add(value);
       const isArr = Array.isArray(value);
+      const isRoot = value === rootValue;
+      const arrSnap = collectionIndexSnapshots?.get(value);
+      const pushFallbackOverrides = (visitedKeysSet?: ReadonlySet<string>): void => {
+        if (isRoot && rootOverrides !== undefined) {
+          for (const [overrideKey, overrideVal] of rootOverrides.entries()) {
+            if (visitedKeysSet === undefined || !visitedKeysSet.has(overrideKey)) {
+              const nextPath = path.length > 0 ? `${path}.${overrideKey}` : overrideKey;
+              stack.push({ value: overrideVal, path: nextPath });
+            }
+          }
+        }
+        if (arrSnap !== undefined) {
+          for (const [idxKey, idxVal] of arrSnap.indexOverrides.entries()) {
+            if (visitedKeysSet === undefined || !visitedKeysSet.has(idxKey)) {
+              stack.push({ value: idxVal, path: `${path}[${idxKey}]` });
+            }
+          }
+        }
+      };
       let ownKeys: string[];
       try {
         // Use Object.getOwnPropertyNames to cover non-enumerable own keys while staying O(populated keys) on sparse arrays.
@@ -370,6 +405,7 @@ function scanStringsRecursively(
           path,
           isArr ? `Failed to enumerate array keys at ${path}.` : `Failed to enumerate object keys at ${path}.`,
         );
+        pushFallbackOverrides();
         continue;
       }
       let nextProto: object | null;
@@ -377,6 +413,7 @@ function scanStringsRecursively(
         nextProto = Object.getPrototypeOf(value) as object | null;
       } catch {
         addError('INVALID_ENTRY', path, `Failed to inspect prototype chain at ${path}.`);
+        pushFallbackOverrides();
         continue;
       }
       let keys: readonly string[];
@@ -436,15 +473,19 @@ function scanStringsRecursively(
           }
         }
         if (enumerationFailed) {
+          pushFallbackOverrides();
           continue;
         }
         keys = mergedKeys;
       }
+      const needTrackVisited = (isRoot && rootOverrides !== undefined) || arrSnap !== undefined;
+      const visitedHere = needTrackVisited ? new Set<string>() : undefined;
       for (let k = keys.length - 1; k >= 0; k -= 1) {
         const key = keys[k]!;
         if (isArr && key === 'length') {
           continue;
         }
+        visitedHere?.add(key);
         const nextPath =
           isArr && ARRAY_INDEX_KEY_RE.test(key)
             ? `${path}[${key}]`
@@ -452,13 +493,26 @@ function scanStringsRecursively(
               ? `${path}.${key}`
               : key;
         let entry: unknown;
-        try {
-          entry = Reflect.get(value, key);
-        } catch {
-          addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
+        if (isRoot && rootOverrides !== undefined && rootOverrides.has(key)) {
+          entry = rootOverrides.get(key);
+        } else if (isRoot && skipMissingOverrideKeys !== undefined && skipMissingOverrideKeys.has(key)) {
           continue;
+        } else if (arrSnap !== undefined && arrSnap.indexOverrides.has(key)) {
+          entry = arrSnap.indexOverrides.get(key);
+        } else if (arrSnap !== undefined && arrSnap.throwingIndices.has(key)) {
+          continue;
+        } else {
+          try {
+            entry = Reflect.get(value, key);
+          } catch {
+            addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
+            continue;
+          }
         }
         stack.push({ value: entry, path: nextPath });
+      }
+      if (needTrackVisited) {
+        pushFallbackOverrides(visitedHere);
       }
     }
   }
@@ -646,25 +700,40 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     };
   }
 
+  const snapshottedCollections = new Map<string, unknown>();
+  const collectionIndexSnapshots = new WeakMap<object, ArrayIndexSnapshot>();
   const readCollection = <T>(name: keyof CodexDataset): readonly T[] => {
     try {
       const value: unknown = dataset[name];
       if (!Array.isArray(value)) {
+        snapshottedCollections.set(String(name), value);
         addError('INVALID_ENTRY', String(name), `Dataset.${String(name)} must be an array.`);
         return [];
       }
       if (isSparseArray(value)) {
+        snapshottedCollections.set(String(name), value);
         addError('INVALID_ENTRY', String(name), `Sparse array is not allowed at ${String(name)}.`);
         return [];
       }
       const len = value.length;
       const snap: T[] = [];
+      const indexOverrides = new Map<string, unknown>();
+      const throwingIndices = new Set<string>();
       for (let idx = 0; idx < len; idx += 1) {
         try {
-          snap.push(value[idx] as T);
+          const item = value[idx] as T;
+          snap.push(item);
+          indexOverrides.set(String(idx), item);
         } catch {
+          throwingIndices.add(String(idx));
           addError('INVALID_ENTRY', `${String(name)}[${String(idx)}]`, `Reading ${String(name)}[${String(idx)}] threw an error.`);
         }
+      }
+      // Keep original array object in rootOverrides so non-index expando/prototype keys are still scanned,
+      // while per-index snapshot overrides guarantee 0..len-1 elements are never re-read or index-shifted.
+      snapshottedCollections.set(String(name), value);
+      if (!collectionIndexSnapshots.has(value)) {
+        collectionIndexSnapshots.set(value, { indexOverrides, throwingIndices });
       }
       return snap;
     } catch {
@@ -678,8 +747,16 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
   const affixes = readCollection<CodexDataset['affixes'][number]>('affixes');
   const encounters = readCollection<CodexDataset['encounters'][number]>('encounters');
 
-  // 1. Originality red line scan over every string in the dataset (after snapshotting top-level collections)
-  scanStringsRecursively(dataset, '', addError);
+  // 1. Originality red line scan over every string in the dataset using the exact snapshotted
+  // top-level collections (never re-reading dataset.{skills,species,relics,affixes,encounters} a 2nd time).
+  scanStringsRecursively(
+    dataset,
+    '',
+    addError,
+    snapshottedCollections,
+    DATASET_COLLECTION_KEYS,
+    collectionIndexSnapshots,
+  );
 
   // Track unique IDs globally (warning on cross-collection clash) and per collection (error)
   const globalIds = new Map<string, string>();
@@ -1016,15 +1093,17 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_ENTRY', basePath, `Species entry at ${basePath} must be a non-null object.`);
       continue;
     }
-    const spIdLabel = safeDisplay(sp.id);
-    registerId('species', speciesIdSet, sp.id, `${basePath}.id`);
+    const spId = sp.id;
+    const spIdLabel = safeDisplay(spId);
+    const spRarity = sp.rarity;
+    registerId('species', speciesIdSet, spId, `${basePath}.id`);
     // Strictly first-wins parity with content-pack.ts: lock first occurrence even if its rarity is invalid
     if (
-      typeof sp.id === 'string' &&
-      sp.id.trim().length > 0 &&
-      !speciesRarityById.has(sp.id)
+      typeof spId === 'string' &&
+      spId.trim().length > 0 &&
+      !speciesRarityById.has(spId)
     ) {
-      speciesRarityById.set(sp.id, RARITY_SET.has(sp.rarity) ? sp.rarity : undefined);
+      speciesRarityById.set(spId, RARITY_SET.has(spRarity) ? spRarity : undefined);
     }
 
     if (typeof sp.name !== 'string' || !SPECIES_NAME_RE.test(sp.name)) {
@@ -1058,8 +1137,8 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (!ELEMENT_SET.has(sp.element) || ELEMENT_WEAKNESS[sp.element] === undefined) {
       addError('INVALID_ELEMENT', `${basePath}.element`, `Invalid species element "${safeDisplay(sp.element)}".`);
     }
-    if (!RARITY_SET.has(sp.rarity)) {
-      addError('INVALID_RARITY', `${basePath}.rarity`, `Invalid species rarity "${safeDisplay(sp.rarity)}".`);
+    if (!RARITY_SET.has(spRarity)) {
+      addError('INVALID_RARITY', `${basePath}.rarity`, `Invalid species rarity "${safeDisplay(spRarity)}".`);
     }
     if (!ROLE_SET.has(sp.role)) {
       addError('INVALID_ROLE', `${basePath}.role`, `Invalid species role "${safeDisplay(sp.role)}".`);
@@ -1100,10 +1179,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       );
     }
 
-    if (!isRecord(sp.stats)) {
+    const spStats = sp.stats;
+    if (!isRecord(spStats)) {
       addError('INVALID_STATS', `${basePath}.stats`, `Species "${spIdLabel}" stats must be a non-null object.`);
     } else {
-      const { hp, atk, def, spd } = sp.stats;
+      const { hp, atk, def, spd } = spStats;
       if (
         !isPositiveInteger(hp) ||
         !isPositiveInteger(atk) ||
@@ -1112,14 +1192,14 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       ) {
         addError('INVALID_STATS', `${basePath}.stats`, `Species "${spIdLabel}" stats must all be positive integers.`);
       } else {
-        if (RARITY_SET.has(sp.rarity)) {
-          const budget = computeStatBudget(sp.stats);
-          const [minBudget, maxBudget] = STAT_BUDGET_BOUNDS[sp.rarity];
-          if (budget < minBudget || budget > maxBudget) {
+        if (RARITY_SET.has(spRarity)) {
+          const budget = computeStatBudget({ hp, atk, def, spd });
+          const [minBudget, maxBudget] = STAT_BUDGET_BOUNDS[spRarity];
+          if (!Number.isFinite(budget) || budget < minBudget || budget > maxBudget) {
             addError(
               'STAT_BUDGET_OUT_OF_RANGE',
               `${basePath}.stats`,
-              `Species "${spIdLabel}" (${sp.rarity}) stat budget ${budget} is outside [${minBudget}, ${maxBudget}].`,
+              `Species "${spIdLabel}" (${spRarity}) stat budget ${budget} is outside [${minBudget}, ${maxBudget}].`,
             );
           }
         }
@@ -1151,11 +1231,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       );
     }
 
-    if ((sp.rarity === 'rare' || sp.rarity === 'boss') && sp.bondCondition === undefined) {
+    if ((spRarity === 'rare' || spRarity === 'boss') && sp.bondCondition === undefined) {
       addError(
         'MISSING_BOND_CONDITION',
         `${basePath}.bondCondition`,
-        `Species "${spIdLabel}" (${sp.rarity}) must define a bondCondition.`,
+        `Species "${spIdLabel}" (${spRarity}) must define a bondCondition.`,
       );
     }
     if (sp.bondCondition !== undefined) {
@@ -1389,15 +1469,18 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (typeof affix.description !== 'string' || affix.description.trim().length === 0) {
       addError('MISSING_AFFIX_DESC', `${basePath}.description`, `Affix "${affixIdLabel}" requires description.`);
     }
-    if (affix.bonusStatus !== undefined && !STATUS_SET.has(affix.bonusStatus)) {
-      addError('INVALID_STATUS', `${basePath}.bonusStatus`, `Invalid affix bonusStatus "${safeDisplay(affix.bonusStatus)}".`);
+    const rawBonusStatus = affix.bonusStatus;
+    if (rawBonusStatus !== undefined && !STATUS_SET.has(rawBonusStatus)) {
+      addError('INVALID_STATUS', `${basePath}.bonusStatus`, `Invalid affix bonusStatus "${safeDisplay(rawBonusStatus)}".`);
     }
 
-    const statModsValid = isRecord(affix.statMods);
+    const rawStatMods = affix.statMods;
+    const statModsValid = isRecord(rawStatMods);
+    const flatValues: number[] = [];
     if (!statModsValid) {
       addError('INVALID_AFFIX_STAT_MOD', `${basePath}.statMods`, `Affix "${affixIdLabel}" statMods must be an object.`);
     } else {
-      for (const [statKey, val] of Object.entries(affix.statMods)) {
+      for (const [statKey, val] of Object.entries(rawStatMods)) {
         if (!AFFIX_STAT_KEY_SET.has(statKey)) {
           addError(
             'INVALID_AFFIX_STAT_MOD',
@@ -1416,13 +1499,19 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
             `Affix "${affixIdLabel}" statMods.${statKey} must be an integer within [-${String(MAX_AFFIX_STAT_MOD_ABS)}, ${String(MAX_AFFIX_STAT_MOD_ABS)}], got ${safeDisplay(val)}.`,
           );
         }
+        if (typeof val === 'number' && Number.isFinite(val) && val !== 0) {
+          flatValues.push(val);
+        }
       }
     }
-    if (affix.statPctMods !== undefined) {
-      if (!isRecord(affix.statPctMods)) {
+
+    const rawStatPctMods = affix.statPctMods;
+    const pctValues: number[] = [];
+    if (rawStatPctMods !== undefined) {
+      if (!isRecord(rawStatPctMods)) {
         addError('INVALID_AFFIX_STAT_MOD', `${basePath}.statPctMods`, `Affix "${affixIdLabel}" statPctMods must be an object.`);
       } else {
-        for (const [statKey, val] of Object.entries(affix.statPctMods)) {
+        for (const [statKey, val] of Object.entries(rawStatPctMods)) {
           if (!AFFIX_STAT_KEY_SET.has(statKey)) {
             addError(
               'INVALID_AFFIX_STAT_MOD',
@@ -1441,21 +1530,14 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
               `Affix "${affixIdLabel}" statPctMods.${statKey} must be a finite number within [-${String(MAX_AFFIX_STAT_PCT_ABS)}, ${String(MAX_AFFIX_STAT_PCT_ABS)}], got ${safeDisplay(val)}.`,
             );
           }
+          if (typeof val === 'number' && Number.isFinite(val) && val !== 0) {
+            pctValues.push(val);
+          }
         }
       }
     }
 
-    const flatValues = statModsValid
-      ? Object.entries(affix.statMods)
-          .filter(([k, v]) => AFFIX_STAT_KEY_SET.has(k) && typeof v === 'number' && Number.isFinite(v) && v !== 0)
-          .map(([, v]) => v as number)
-      : [];
-    const pctValues = isRecord(affix.statPctMods)
-      ? Object.entries(affix.statPctMods)
-          .filter(([k, v]) => AFFIX_STAT_KEY_SET.has(k) && typeof v === 'number' && Number.isFinite(v) && v !== 0)
-          .map(([, v]) => v as number)
-      : [];
-    if (flatValues.length === 0 && pctValues.length === 0 && affix.bonusStatus === undefined) {
+    if (flatValues.length === 0 && pctValues.length === 0 && rawBonusStatus === undefined) {
       addError(
         'EMPTY_AFFIX',
         basePath,

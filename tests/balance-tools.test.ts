@@ -2961,5 +2961,393 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(traceB.frames[2]!.enemies[0]!.hp).toBe(100);
       expect(traceB.frames[2]!.phase).toBe('battle');
     });
+
+    it('[Q10i-1] aborts remaining effects, multi-hits, echo queueing, and post-cast chargeGain when caster dies to an on_hit counter (no dead-caster resurrection)', () => {
+      const counterSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i1_counter',
+        name: '反刺',
+        trigger: 'on_hit',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i1_wait',
+        name: '静候',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const dmgHealShield: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i1_combo',
+        name: '噬击',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        chargeGain: 1,
+        effects: [
+          { kind: 'damage', power: 10, hits: 3, echoRatio: 1.0 },
+          { kind: 'heal', power: 30 },
+          { kind: 'shield', power: 15 },
+        ],
+      };
+      const fragileCaster: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10i1_p',
+        stats: { hp: 30, atk: 20, def: 10, spd: 25 },
+        startingShield: 0,
+        skillIds: ['sk_q10i1_combo', 'sk_q10i1_wait', 'sk_q10i1_wait'],
+      };
+      const thornyEnemy: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10i1_e',
+        stats: { hp: 200, atk: 30, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10i1_wait', 'sk_q10i1_wait', 'sk_q10i1_counter'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [counterSkill, waitSkill, dmgHealShield, ...CODEX_DATASET.skills],
+        species: [fragileCaster, thornyEnemy, ...CODEX_DATASET.species],
+      };
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10i1_p'],
+        enemySpeciesId: 'sp_q10i1_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      // After hit 1 triggers lethal on_hit counter, caster MUST stay dead (hp=0, shield=0, charge unchanged=1, phase='gameover')
+      // and must NOT land hits 2-3 (enemy took only 1 hit, so hp > 175) or queue echo damage.
+      const f1 = trace.frames[1]!;
+      expect(f1.phase).toBe('gameover');
+      expect(f1.party[0]!.hp).toBe(0);
+      expect(f1.party[0]!.shield).toBe(0);
+      expect(f1.party[0]!.charge).toBe(1);
+      expect(f1.enemies[0]!.hp).toBeGreaterThan(175);
+    });
+
+    it('[Q10i-6] preserves depth-2 passive cascades (active -> on_break -> on_hit), aborts strip_shield mid-loop on caster KO, and stops subsequent passives before paying costs', () => {
+      // Part A: depth-2 cascade (active enemy_all strip_shield -> on_break dmg -> enemy on_hit lethal counter)
+      // must kill caster after enemy[0] breaks and abort strip_shield BEFORE stripping enemy[1].
+      const aoeStrip: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i6_strip',
+        name: '裂壁',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [{ kind: 'strip_shield', power: 20 }],
+      };
+      const onBreakHit: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i6_brk',
+        name: '破袭',
+        trigger: 'on_break',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 10 }],
+      };
+      const lethalCounter: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i6_cnt',
+        name: '绝反',
+        trigger: 'on_hit',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i6_wait',
+        name: '静候',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        chargeGain: 0,
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const pStripper: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10i6_p',
+        stats: { hp: 25, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10i6_strip', 'sk_q10i6_wait', 'sk_q10i6_brk'],
+      };
+      const eFront: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10i6_e0',
+        preferredRow: 'front',
+        stats: { hp: 200, atk: 30, def: 10, spd: 5 },
+        startingShield: 10,
+        skillIds: ['sk_q10i6_wait', 'sk_q10i6_wait', 'sk_q10i6_cnt'],
+      };
+      const eBack: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10i6_e1',
+        preferredRow: 'back',
+        stats: { hp: 200, atk: 5, def: 10, spd: 5 },
+        startingShield: 25,
+        skillIds: ['sk_q10i6_wait', 'sk_q10i6_wait', 'sk_q10i6_wait'],
+      };
+      const encStrip = {
+        id: 'enc_q10i6_strip',
+        name: '破盾反刺试炼',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'normal' as const,
+        weight: 10,
+        allowEvade: true,
+        rewardRelicChoices: 0,
+        enemies: [
+          { speciesId: 'sp_q10i6_e0', row: 'front' as const, levelScale: 1 },
+          { speciesId: 'sp_q10i6_e1', row: 'back' as const, levelScale: 1 },
+        ],
+      };
+      const dsA: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [aoeStrip, onBreakHit, lethalCounter, waitSkill, ...CODEX_DATASET.skills],
+        species: [pStripper, eFront, eBack, ...CODEX_DATASET.species],
+        encounters: [encStrip, ...CODEX_DATASET.encounters],
+      };
+      const traceA = runStandaloneBattleTrace(dsA, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10i6_p'],
+        enemySpeciesId: 'sp_q10i6_e0',
+        encounterId: 'enc_q10i6_strip',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      const f1A = traceA.frames[1]!;
+      expect(f1A.phase).toBe('gameover');
+      expect(f1A.party[0]!.hp).toBe(0);
+      expect(f1A.enemies[0]!.shield).toBe(0);
+      expect(f1A.enemies[1]!.shield).toBe(25);
+
+      // Part B: two on_turn_end passives — when passive 1 triggers lethal on_hit counter,
+      // passive 2 (cost: charge 1) MUST NOT run or deduct charge from the fainted unit.
+      const eotPoke: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i6_eot1',
+        name: '尾刺',
+        trigger: 'on_turn_end',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 10, pierceShield: true }],
+      };
+      const eotSpendCharge: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i6_eot2',
+        name: '尾耗',
+        trigger: 'on_turn_end',
+        target: 'self',
+        cost: { type: 'charge', value: 1 },
+        effects: [{ kind: 'shield', power: 10 }],
+      };
+      const pTwoEot: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10i6_p2',
+        stats: { hp: 25, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10i6_wait', 'sk_q10i6_eot1', 'sk_q10i6_eot2'],
+      };
+      const dsB: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [eotPoke, eotSpendCharge, lethalCounter, waitSkill, ...CODEX_DATASET.skills],
+        species: [pTwoEot, eFront, ...CODEX_DATASET.species],
+      };
+      const traceB = runStandaloneBattleTrace(dsB, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10i6_p2'],
+        enemySpeciesId: 'sp_q10i6_e0',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      const f1B = traceB.frames[1]!;
+      expect(f1B.phase).toBe('gameover');
+      expect(f1B.party[0]!.hp).toBe(0);
+      expect(f1B.party[0]!.charge).toBe(1);
+    });
+
+    it('[Q10i-2] snapshots waveHasLivingFront once across enemy_all AoE waves so killing the front enemy does not strip 15% back-row mitigation mid-wave', () => {
+      const aoeWater: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i2_aoe',
+        name: '潮涌',
+        element: 'water',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 20 }],
+      };
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i2_wait',
+        name: '静候',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const attacker: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10i2_p',
+        clan: 'seal',
+        element: 'water',
+        stats: { hp: 200, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10i2_aoe', 'sk_q10i2_wait', 'sk_q10i2_wait'],
+      };
+      const frontFragile: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10i2_front_low',
+        clan: 'seal',
+        element: 'water',
+        preferredRow: 'front',
+        stats: { hp: 5, atk: 5, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10i2_wait', 'sk_q10i2_wait', 'sk_q10i2_wait'],
+      };
+      const frontTank: SpeciesDef = {
+        ...frontFragile,
+        id: 'sp_q10i2_front_hi',
+        stats: { hp: 200, atk: 5, def: 10, spd: 5 },
+      };
+      const backTarget: SpeciesDef = {
+        ...frontFragile,
+        id: 'sp_q10i2_back',
+        preferredRow: 'back',
+        stats: { hp: 200, atk: 5, def: 10, spd: 5 },
+      };
+      const encLow = {
+        id: 'enc_q10i2_low',
+        name: '潮涌试炼',
+        floorMin: 1,
+        floorMax: 1,
+        kind: 'normal' as const,
+        weight: 10,
+        allowEvade: true,
+        rewardRelicChoices: 0,
+        enemies: [
+          { speciesId: 'sp_q10i2_front_low', row: 'front' as const, levelScale: 1 },
+          { speciesId: 'sp_q10i2_back', row: 'back' as const, levelScale: 1 },
+        ],
+      };
+      const encHi = {
+        ...encLow,
+        id: 'enc_q10i2_hi',
+        enemies: [
+          { speciesId: 'sp_q10i2_front_hi', row: 'front' as const, levelScale: 1 },
+          { speciesId: 'sp_q10i2_back', row: 'back' as const, levelScale: 1 },
+        ],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [aoeWater, waitSkill, ...CODEX_DATASET.skills],
+        species: [attacker, frontFragile, frontTank, backTarget, ...CODEX_DATASET.species],
+        encounters: [encLow, encHi, ...CODEX_DATASET.encounters],
+      };
+      const traceLow = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10i2_p'],
+        enemySpeciesId: 'sp_q10i2_front_low',
+        encounterId: 'enc_q10i2_low',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      const traceHi = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10i2_p'],
+        enemySpeciesId: 'sp_q10i2_front_hi',
+        encounterId: 'enc_q10i2_hi',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      const backHpWhenFrontDies = traceLow.frames[1]!.enemies.find((e) => e.speciesId === 'sp_q10i2_back')!.hp;
+      const backHpWhenFrontLives = traceHi.frames[1]!.enemies.find((e) => e.speciesId === 'sp_q10i2_back')!.hp;
+      expect(backHpWhenFrontDies).toBe(backHpWhenFrontLives);
+    });
+
+    it('[Q10i-3] excludes fainted (hp<=0) party members from sameClanCount pact bonus (matching src/sim/battle/combat.ts:1738-1742)', () => {
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i3_wait',
+        name: '静候',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const nukeSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10i3_nuke',
+        name: '猛击',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 100 }],
+      };
+      const fragileCorrode: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10i3_p_cor',
+        clan: 'corrode',
+        stats: { hp: 10, atk: 10, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10i3_wait', 'sk_q10i3_wait', 'sk_q10i3_wait'],
+      };
+      const tankEcho: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10i3_p_echo',
+        clan: 'echo',
+        stats: { hp: 200, atk: 10, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10i3_wait', 'sk_q10i3_wait', 'sk_q10i3_wait'],
+      };
+      const fastCorrodeEnemy: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10i3_e_cor',
+        clan: 'corrode',
+        rarity: 'common',
+        baseBondRate: 0.4,
+        baseHostility: 20,
+        stats: { hp: 100, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10i3_nuke', 'sk_q10i3_nuke', 'sk_q10i3_nuke'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, nukeSkill, ...CODEX_DATASET.skills],
+        species: [fragileCorrode, tankEcho, fastCorrodeEnemy, ...CODEX_DATASET.species],
+      };
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10i3_p_cor', 'sp_q10i3_p_echo'],
+        enemySpeciesId: 'sp_q10i3_e_cor',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      // Frame 0: sp_q10i3_p_cor alive -> sameClanCount = 1 (+800bp pact bonus).
+      // Frame 1: enemy KOs sp_q10i3_p_cor (hp=0) -> sameClanCount MUST drop to 0 (-800bp)!
+      expect(trace.frames[0]!.party[0]!.hp).toBeGreaterThan(0);
+      expect(trace.frames[1]!.party[0]!.hp).toBe(0);
+      expect(trace.frames[0]!.pactChanceBp).not.toBeNull();
+      expect(trace.frames[1]!.pactChanceBp).toBe(trace.frames[0]!.pactChanceBp! - 800);
+    });
   });
 });

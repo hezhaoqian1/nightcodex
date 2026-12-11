@@ -2683,34 +2683,16 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     }
 
     // 5. P1-5: RNG-locked counterfactual — Rare affix_shatter_plate & Common affix_porcelain_scale must not be severe traps
-    const affixSeeds = Array.from({ length: 300 }, (_, i) => 96501 + i);
     const evalAffixDelta = (
       affixId: string,
       squad: readonly [string, string, string],
     ): { readonly baseWins: number; readonly affixWins: number } => {
       const target = CODEX_DATASET.affixes.find((a) => a.id === affixId);
       if (target === undefined) throw new Error(`missing affix ${affixId}`);
-      const dummyAffix = {
-        id: 'affix_noop_ref',
-        name: '平纹',
-        rarity: target.rarity,
-        statMods: {},
-        bonusTag: 'ref',
-        description: '无效果对照词条。',
+      return {
+        baseWins: getCachedSingleAffixWins(null, squad, 96501, 300),
+        affixWins: getCachedSingleAffixWins(affixId, squad, 96501, 300),
       };
-      const baseDs: CodexDataset = { ...CODEX_DATASET, affixes: [dummyAffix] };
-      const testDs: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
-      let baseWins = 0;
-      let affixWins = 0;
-      for (const seed of affixSeeds) {
-        if (simulateRun(baseDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) {
-          baseWins += 1;
-        }
-        if (simulateRun(testDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) {
-          affixWins += 1;
-        }
-      }
-      return { baseWins, affixWins };
     };
 
     const shatterRes = evalAffixDelta('affix_shatter_plate', ['corrode_rust', 'corrode_thorn', 'ember_kiln']);
@@ -2905,27 +2887,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const waningMoon = CODEX_DATASET.affixes.find((a) => a.id === 'affix_waning_moon')!;
     expect(waningMoon.description).toContain('每战首次');
 
-    const affixOosSeeds = Array.from({ length: 400 }, (_, i) => 78001 + i);
-    const evalAffixOos = (affixId: string, squad: readonly [string, string, string]): { base: number; test: number } => {
-      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const noop = {
-        id: 'affix_noop_ref',
-        name: '平纹',
-        rarity: target.rarity,
-        statMods: {},
-        bonusTag: 'ref',
-        description: '无效果对照词条。',
-      };
-      const baseDs: CodexDataset = { ...CODEX_DATASET, affixes: [noop] };
-      const testDs: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
-      let base = 0;
-      let test = 0;
-      for (const seed of affixOosSeeds) {
-        if (simulateRun(baseDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) base += 1;
-        if (simulateRun(testDs, seed, { maxFloor: 5, startingSpeciesIds: squad }).cleared) test += 1;
-      }
-      return { base, test };
-    };
+    const evalAffixOos = (affixId: string, squad: readonly [string, string, string]): { base: number; test: number } => ({
+      base: getCachedSingleAffixWins(null, squad, 78001, 400),
+      test: getCachedSingleAffixWins(affixId, squad, 78001, 400),
+    });
 
     for (const [id, sq] of [
       ['affix_night_resonance', ['echo_eave', 'echo_bamboo', 'echo_chime']],
@@ -2942,12 +2907,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ).toBeGreaterThanOrEqual(r.base);
     }
 
-    const blightCor = evalAffixOos('affix_abyss_blight', corDream);
-    const mistCor = evalAffixOos('affix_corrode_mist', corDream);
+    const blightCorTest = getCachedSingleAffixWins('affix_abyss_blight', corDream, 78001, 400);
+    const mistCorTest = getCachedSingleAffixWins('affix_corrode_mist', corDream, 78001, 400);
     expect(
-      blightCor.test,
-      `Rare affix_abyss_blight (${String(blightCor.test)}) must not lose to Uncommon affix_corrode_mist (${String(mistCor.test)}) on corrode dream`,
-    ).toBeGreaterThanOrEqual(mistCor.test);
+      blightCorTest,
+      `Rare affix_abyss_blight (${String(blightCorTest)}) must not lose to Uncommon affix_corrode_mist (${String(mistCorTest)}) on corrode dream`,
+    ).toBeGreaterThanOrEqual(mistCorTest);
   });
 
   it('prevents Round-8 deep-audit balance & dead-content regressions (P0-1 corrode_soot, P0-2 echo_torch, P0-5 no-brainer relics, P1-2 ladders, P1-5 ally_all AI, P1-7 affix traps)', () => {
@@ -3015,26 +2980,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThanOrEqual(0.1);
 
     // 4. P1-7: Rescued affixes affix_steady_aura & affix_smoldering must outperform noop in their archetypes
-    const evalAffix600 = (affixId: string, squad: readonly [string, string, string]): { base: number; test: number } => {
-      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const noop = {
-        id: 'affix_noop_r8',
-        name: '平纹',
-        rarity: target.rarity,
-        statMods: {},
-        bonusTag: 'ref',
-        description: '无效果对照词条。',
-      };
-      const baseDs: CodexDataset = { ...CODEX_DATASET, affixes: [noop] };
-      const testDs: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
-      let base = 0;
-      let test = 0;
-      for (let i = 0; i < 600; i += 1) {
-        if (simulateRun(baseDs, 85001 + i, { maxFloor: 5, startingSpeciesIds: squad }).cleared) base += 1;
-        if (simulateRun(testDs, 85001 + i, { maxFloor: 5, startingSpeciesIds: squad }).cleared) test += 1;
-      }
-      return { base, test };
-    };
+    const evalAffix600 = (affixId: string, squad: readonly [string, string, string]): { base: number; test: number } => ({
+      base: getCachedSingleAffixWins(null, squad, 85001, 600),
+      test: getCachedSingleAffixWins(affixId, squad, 85001, 600),
+    });
     const steadyBond = evalAffix600('affix_steady_aura', weakBond);
     expect(
       steadyBond.test,
@@ -4216,12 +4165,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(mirrorW, `Uncommon seal_mirror (${String(mirrorW)}) must beat Common seal_lacquer (${String(lacquerW)})`).toBeGreaterThan(lacquerW);
 
     // 6. P1-6: Batch 5C-1 affix_jade_edict isolated cap <= 32% (was 45.4%) on 190001..191000
-    const jadeAf = CODEX_DATASET.affixes.find((a) => a.id === 'affix_jade_edict')!;
-    const jadeDs = { ...CODEX_DATASET, affixes: [jadeAf] };
-    let jadeWins = 0;
-    for (let i = 0; i < 1000; i += 1) {
-      if (simulateRun(jadeDs, 190001 + i, { maxFloor: 5 }).cleared) jadeWins += 1;
-    }
+    const jadeWins = getCachedSingleAffixWins('affix_jade_edict', undefined, 190001, 1000);
     expect(jadeWins, `Rare affix_jade_edict isolated (${String(jadeWins)}/1000) must stay <= 320 (32.0%)`).toBeLessThanOrEqual(320);
   }, 60000);
 
@@ -4968,14 +4912,19 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     const brazierAcc = createBatchSimulationAccumulator(CODEX_DATASET, { maxFloor: 5 });
     let base510k2k = 0;
+    let base520k2k = 0;
     for (let i = 0; i < 16000; i += 1) {
       const r = simulateRun(CODEX_DATASET, 510001 + i, { maxFloor: 5 });
       brazierAcc.addRun(r);
-      if (i < 2000 && r.cleared) {
-        base510k2k += 1;
+      if (r.cleared) {
+        if (i < 2000) {
+          base510k2k += 1;
+        } else if (i >= 10000 && i < 12000) {
+          base520k2k += 1;
+        }
       }
     }
-    const baseRand6k = base510k2k + cw(520001, 2000) + cw(530001, 2000);
+    const baseRand6k = base510k2k + base520k2k + cw(530001, 2000);
     const gongRand6k = cw(510001, 2000, { startingRelicIds: ['relic_copper_gong'] }) + cw(520001, 2000, { startingRelicIds: ['relic_copper_gong'] }) + cw(530001, 2000, { startingRelicIds: ['relic_copper_gong'] });
     const clapRand6k = cw(510001, 2000, { startingRelicIds: ['relic_watch_clapper'] }) + cw(520001, 2000, { startingRelicIds: ['relic_watch_clapper'] }) + cw(530001, 2000, { startingRelicIds: ['relic_watch_clapper'] });
     expect(gongRand6k - baseRand6k, `R24 F3 relic_copper_gong pooled N=6000 OOS (${((gongRand6k - baseRand6k) / 60).toFixed(2)}pp) must be >= -3.5pp`).toBeGreaterThanOrEqual(-210);

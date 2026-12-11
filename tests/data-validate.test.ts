@@ -5688,4 +5688,129 @@ describe('CodexDataset static validation', () => {
     expect(modValReads).toBe(2);
     expect(resRelic.errors.some((e) => e.code === 'WRONG_RELIC_BENEFIT_DIRECTION')).toBe(false);
   });
+
+  it('[Q10i-4] reads top-level dataset collections once across readCollection+FORBIDDEN_TERM scan and snapshots sp.stats once so NaN budget cannot bypass validation', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+
+    // 1. Top-level dataset.skills getter flipping forbidden -> clean on 2nd read MUST still trigger FORBIDDEN_TERM (skillsReads === 1)
+    let skillsGetterReads = 0;
+    const poisonedSkills = [{ ...ds.skills[0]!, name: '宝可梦技' }, ...ds.skills.slice(1)];
+    const toctouDataset: CodexDataset = {
+      ...ds,
+      get skills() {
+        skillsGetterReads += 1;
+        return skillsGetterReads === 1 ? poisonedSkills : ds.skills;
+      },
+    };
+    const res1 = validateDataset(toctouDataset);
+    expect(skillsGetterReads).toBe(1);
+    expect(
+      res1.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'skills[0].name'),
+      'Flipping dataset.skills getter must be read once so FORBIDDEN_TERM cannot be bypassed',
+    ).toBe(true);
+
+    // 2. sp.stats.hp getter flipping valid -> NaN on 2nd validation read MUST be snapshotted once and enforce STAT_BUDGET_OUT_OF_RANGE
+    let hpStatReads = 0;
+    const sp0 = ds.species[0]!;
+    const overBudgetToctouSp = {
+      ...sp0,
+      rarity: 'common' as const,
+      stats: {
+        get hp(): number {
+          hpStatReads += 1;
+          // 1st read inside scanStringsRecursively, 2nd read inside species stats snapshot (must NOT read 3rd time in computeStatBudget!)
+          return hpStatReads <= 2 ? 400 : Number.NaN;
+        },
+        atk: 15,
+        def: 12,
+        spd: 11,
+      },
+    };
+    const res2 = validateDataset({
+      ...ds,
+      species: [overBudgetToctouSp, ...ds.species.slice(1)],
+    });
+    expect(hpStatReads).toBe(2);
+    expect(
+      res2.errors.some((e) => e.code === 'STAT_BUDGET_OUT_OF_RANGE' && e.path === 'species[0].stats'),
+      'Over-budget stats.hp getter flipping to NaN on later read must still fail STAT_BUDGET_OUT_OF_RANGE',
+    ).toBe(true);
+
+    // 3. [Q10i-4 Blocker-1a] Non-index expando property on a collection array must still trigger FORBIDDEN_TERM
+    const expandoSkills = [...ds.skills] as CodexDataset['skills'] & { secret?: string };
+    expandoSkills.secret = '宝可梦';
+    const resExpando = validateDataset({ ...ds, skills: expandoSkills });
+    expect(
+      resExpando.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'skills.secret'),
+      'Expando property on top-level collection array must trigger FORBIDDEN_TERM at skills.secret',
+    ).toBe(true);
+
+    // 4. [Q10i-4 Blocker-1b] Throwing skills[0] must NOT shift skills[1] FORBIDDEN_TERM path to skills[0]
+    const shiftSkills = [ds.skills[0]!, { ...ds.skills[1]!, name: '宝可梦' }, ...ds.skills.slice(2)];
+    Object.defineProperty(shiftSkills, 0, {
+      enumerable: true,
+      get() {
+        throw new Error('boom-slot-0');
+      },
+    });
+    const resShift = validateDataset({ ...ds, skills: shiftSkills });
+    expect(
+      resShift.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'skills[1].name'),
+      'Forbidden term at skills[1] after throwing skills[0] must report exact path skills[1].name',
+    ).toBe(true);
+
+    // 5. [Q10i-4 Blocker-2] Top-level collection inherited beyond proto depth 32 must still be scanned via rootOverrides
+    let deepProto: object = {
+      ...ds,
+      skills: [{ ...ds.skills[0]!, name: '宝可梦' }, ...ds.skills.slice(1)],
+    };
+    for (let depth = 0; depth < 34; depth += 1) {
+      deepProto = Object.create(deepProto) as object;
+    }
+    const resDeep = validateDataset(deepProto as CodexDataset);
+    expect(resDeep.ok).toBe(false);
+    expect(
+      resDeep.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'skills[0].name'),
+      'Collection inherited past proto depth 32 must still trigger FORBIDDEN_TERM',
+    ).toBe(true);
+
+    // 6. [Q10i-4 Blocker-3] sp.rarity getter must be read once in species loop (2 total: 1 scan + 1 species loop)
+    let rarityReads = 0;
+    const rarityToctouSp = {
+      ...sp0,
+      get rarity() {
+        rarityReads += 1;
+        return (rarityReads <= 2 ? sp0.rarity : 'invalid_rarity') as typeof sp0.rarity;
+      },
+    };
+    const resRarity = validateDataset({
+      ...ds,
+      species: [rarityToctouSp, ...ds.species.slice(1)],
+    });
+    expect(rarityReads).toBe(2);
+    expect(resRarity.errors.some((e) => e.code === 'INVALID_RARITY')).toBe(false);
+
+    // 7. [Q10i-4 Task-2] affix.statMods & statPctMods getters must be read once in affix loop (no EMPTY_AFFIX/range TOCTOU)
+    let statModsReads = 0;
+    const af0 = ds.affixes[0]!;
+    const toctouAffix = {
+      ...af0,
+      bonusStatus: undefined,
+      statPctMods: undefined,
+      get statMods() {
+        statModsReads += 1;
+        // 1st read inside scanStringsRecursively, 2nd read inside affix loop (must NOT read 3rd time!)
+        return statModsReads <= 2 ? {} : { hp: 999_999 };
+      },
+    };
+    const resAffix = validateDataset({
+      ...ds,
+      affixes: [toctouAffix, ...ds.affixes.slice(1)],
+    });
+    expect(statModsReads).toBe(2);
+    expect(
+      resAffix.errors.some((e) => e.code === 'EMPTY_AFFIX' && e.path === 'affixes[0]'),
+      'Affix with empty statMods on single read must trigger EMPTY_AFFIX (never bypassed by 2nd read)',
+    ).toBe(true);
+  });
 });

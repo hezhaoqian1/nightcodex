@@ -1028,6 +1028,10 @@ interface BattleContext {
   bondSuccesses: number;
   enemyAdvantageHits: number;
   readonly bondedSpecies: SpeciesDef[];
+  // true in runStandaloneBattleTrace (strict 1:1 mirror of live src/sim/battle/*.ts: depth-2 passive
+  // cascades, AoE waveHasLivingFront snapshot, alive-only sameClanCount); false in legacy calibrated
+  // simulateRun/runBattle (analogous to runBattle's frozen startCharge=0 and rageMult=1.1 ruleset).
+  readonly strictLiveParity: boolean;
 }
 
 function createCounterRecord(): Record<string, number> {
@@ -1077,13 +1081,19 @@ function triggerPassiveSkills(
   }
   const selfHpCostMult = unit.side === 'player' ? ctx.relicAgg.selfHpCostMult : 1;
   for (const skill of unit.skills) {
+    if (!isAlive(unit)) {
+      break;
+    }
     if (skill.trigger !== trigger) {
       continue;
     }
     if (!isSkillAffordable(unit, skill, primaryOpponent, selfHpCostMult)) {
       continue;
     }
-    executeSkill(ctx, unit, skill, depth + 1, primaryOpponent);
+    // In strictLiveParity (runStandaloneBattleTrace), callers already pass depth + 1 for hit/break
+    // cascades (and 0 for on_enter/on_turn_end), matching src/sim/battle/passives.ts (no double increment).
+    // Legacy simulateRun/runBattle preserves depth + 1 to keep all 66 calibrated R1-Track C-1 curves intact.
+    executeSkill(ctx, unit, skill, ctx.strictLiveParity ? depth : depth + 1, primaryOpponent);
   }
 }
 
@@ -1110,6 +1120,7 @@ function applyDamageHit(
   pierceShield: boolean,
   depth: number,
   isDetonation = false,
+  hasLivingFrontOverride?: boolean,
 ): number {
   if (!isAlive(defender)) {
     return 0;
@@ -1130,7 +1141,9 @@ function applyDamageHit(
   const hasLivingFront =
     defender.side === 'player'
       ? false
-      : ctx.enemies.some((e) => isAlive(e) && e.row === 'front');
+      : ctx.strictLiveParity && hasLivingFrontOverride !== undefined
+        ? hasLivingFrontOverride
+        : ctx.enemies.some((e) => isAlive(e) && e.row === 'front');
   const rowBp =
     defender.row === 'back' && hasLivingFront && skill.target === 'enemy_all' ? 8500 : 10000;
 
@@ -1261,6 +1274,9 @@ function applyStatusEffect(
 }
 
 function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): void {
+  if (!isAlive(source)) {
+    return;
+  }
   const pending = source.pendingEchoDamage;
   if (pending <= 0) {
     return;
@@ -1327,6 +1343,9 @@ function executeSkill(
   depth: number,
   overrideSingleOpponent?: CombatUnit,
 ): void {
+  if (!isAlive(caster)) {
+    return;
+  }
   const allies =
     caster.side === 'player' ? ctx.playerSquad : ctx.enemies;
   const opponents =
@@ -1394,15 +1413,23 @@ function executeSkill(
     addDamageRecord(ctx.skillUseCount, skill.id, 1);
   }
 
-  if (ctx.recordTrace && depth === 0) {
+  if (ctx.recordTrace && depth === 0 && skill.trigger === 'active') {
     ctx.trace.push(`  [${caster.side}] ${caster.species.name} 施放「${skill.name}」`);
   }
 
   for (const eff of skill.effects) {
+    if (!isAlive(caster)) {
+      break;
+    }
     resolveEffect(ctx, caster, skill, eff, targets, allies, opponents, depth);
   }
 
-  if (skill.chargeGain !== undefined && skill.chargeGain > 0 && caster.statuses.charge_lock === 0) {
+  if (
+    isAlive(caster) &&
+    skill.chargeGain !== undefined &&
+    skill.chargeGain > 0 &&
+    caster.statuses.charge_lock === 0
+  ) {
     caster.charge += skill.chargeGain;
   }
 }
@@ -1423,10 +1450,16 @@ function resolveEffect(
       const power = eff.power ?? 10;
       const pierce = eff.pierceShield ?? false;
       const targetDivisor = Math.max(1, targets.length);
+      // Snapshot front-row presence once before the AoE wave (matching src/sim/battle/effects.ts:654-656)
+      // so killing a front-row target mid-wave does not strip 15% back-row mitigation from back-row siblings.
+      const waveHasLivingFront = opponents.some((e) => isAlive(e) && e.row === 'front');
       for (const target of targets) {
+        if (!isAlive(caster)) {
+          break;
+        }
         let totalDealt = 0;
         for (let h = 0; h < hits; h += 1) {
-          if (!isAlive(target)) {
+          if (!isAlive(caster) || !isAlive(target)) {
             break;
           }
           totalDealt += applyDamageHit(
@@ -1438,9 +1471,10 @@ function resolveEffect(
             pierce,
             depth,
             false,
+            waveHasLivingFront,
           );
         }
-        if (eff.echoRatio !== undefined && eff.echoRatio > 0 && totalDealt > 0) {
+        if (isAlive(caster) && eff.echoRatio !== undefined && eff.echoRatio > 0 && totalDealt > 0) {
           caster.pendingEchoDamage += Math.max(
             1,
             Math.round((totalDealt * eff.echoRatio) / targetDivisor),
@@ -1452,7 +1486,7 @@ function resolveEffect(
     case 'shield': {
       const amount = scaleSupportPoints(caster, eff.power ?? 12);
       const recipients =
-        skill.target === 'ally_all' ? allies.filter(isAlive) : [caster];
+        skill.target === 'ally_all' ? allies.filter(isAlive) : (isAlive(caster) ? [caster] : []);
       for (const r of recipients) {
         r.shield += amount;
       }
@@ -1461,7 +1495,7 @@ function resolveEffect(
     case 'heal': {
       const amount = scaleSupportPoints(caster, eff.power ?? 14);
       const recipients =
-        skill.target === 'ally_all' ? allies.filter(isAlive) : [caster];
+        skill.target === 'ally_all' ? allies.filter(isAlive) : (isAlive(caster) ? [caster] : []);
       for (const r of recipients) {
         r.hp = Math.min(r.maxHp, r.hp + amount);
       }
@@ -1508,15 +1542,21 @@ function resolveEffect(
         caster.statuses[det.statusId] = det.consumeAll ? 0 : Math.max(0, stacks - 1);
         const totalPower = stacks * det.powerPerStack;
         if (bonus === 'shield') {
-          caster.shield += scaleSupportPoints(caster, totalPower);
+          if (isAlive(caster)) {
+            caster.shield += scaleSupportPoints(caster, totalPower);
+          }
         } else {
           const livingTargets = detTargets.filter((t) => isAlive(t) && t.side !== caster.side);
+          const waveHasLivingFront = opponents.some((e) => isAlive(e) && e.row === 'front');
           const weaknessAffixBonus =
             bonus === 'weakness' && caster.side === 'player' && livingTargets.length > 0
               ? consumeAffixStatusBonus(caster, 'weakness')
               : 0;
           for (const target of livingTargets) {
-            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
+            if (!isAlive(caster)) {
+              break;
+            }
+            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true, waveHasLivingFront);
             if (bonus === 'weakness') {
               applyStatusEffect(
                 ctx,
@@ -1542,7 +1582,11 @@ function resolveEffect(
         bonus === 'weakness' && caster.side === 'player' && eligibleWeaknessTargets.length > 0
           ? consumeAffixStatusBonus(caster, 'weakness')
           : 0;
+      const targetWaveHasLivingFront = opponents.some((e) => isAlive(e) && e.row === 'front');
       for (const target of detTargets) {
+        if (!isAlive(caster)) {
+          break;
+        }
         const stacks = target.statuses[det.statusId];
         if (stacks <= 0) {
           continue;
@@ -1550,10 +1594,12 @@ function resolveEffect(
         target.statuses[det.statusId] = det.consumeAll ? 0 : Math.max(0, stacks - 1);
         const totalPower = stacks * det.powerPerStack;
         if (bonus === 'shield') {
-          caster.shield += scaleSupportPoints(caster, totalPower);
+          if (isAlive(caster)) {
+            caster.shield += scaleSupportPoints(caster, totalPower);
+          }
         } else if (bonus === 'weakness') {
           if (isAlive(target) && target.side !== caster.side) {
-            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
+            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true, targetWaveHasLivingFront);
             applyStatusEffect(
               ctx,
               caster,
@@ -1565,7 +1611,7 @@ function resolveEffect(
           }
         } else {
           if (isAlive(target) && target.side !== caster.side) {
-            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true);
+            applyDamageHit(ctx, caster, target, skill, totalPower, false, depth, true, targetWaveHasLivingFront);
           }
         }
       }
@@ -1574,7 +1620,7 @@ function resolveEffect(
     case 'gain_charge': {
       const gain = eff.chargeGain ?? 1;
       const recipients =
-        skill.target === 'ally_all' ? allies.filter(isAlive) : [caster];
+        skill.target === 'ally_all' ? allies.filter(isAlive) : (isAlive(caster) ? [caster] : []);
       for (const r of recipients) {
         if (r.statuses.charge_lock === 0) {
           r.charge += gain;
@@ -1584,6 +1630,9 @@ function resolveEffect(
     }
     case 'strip_shield': {
       for (const t of targets) {
+        if (!isAlive(caster)) {
+          break;
+        }
         if (!isAlive(t) || t.shield <= 0) {
           continue;
         }
@@ -1825,7 +1874,11 @@ function chooseBondCandidate(
     if (enemy.bondFailCount >= 2) {
       continue;
     }
-    const sameClanCount = ctx.playerSquad.filter((u) => u.species.clan === enemy.species.clan).length;
+    // Preserve legacy runBattle campaign-calibration squad-clan count when strictLiveParity is false;
+    // live src/sim alive-only sameClanCount is strictly enforced in strictLiveParity / runStandaloneBattleTrace.
+    const sameClanCount = ctx.playerSquad.filter(
+      (u) => (!ctx.strictLiveParity || isAlive(u)) && u.species.clan === enemy.species.clan,
+    ).length;
     const evaluation = evaluateBondChance(
       enemy,
       sameClanCount,
@@ -2503,6 +2556,7 @@ function simulateRunWithIndex(
         bondSuccesses: 0,
         enemyAdvantageHits: 0,
         bondedSpecies: [],
+        strictLiveParity: false,
       };
 
       const summary = runBattle(ctx, enc);
@@ -3532,6 +3586,7 @@ export function runStandaloneBattleTrace(
     bondSuccesses: 0,
     enemyAdvantageHits: 0,
     bondedSpecies: [],
+    strictLiveParity: true,
   };
 
   if (mode === 'raw_encounter') {
@@ -3566,7 +3621,7 @@ export function runStandaloneBattleTrace(
       const active = ctx.playerSquad[ctx.activePlayerIndex];
       if (primaryEnemy !== undefined) {
         const sameClanCount = ctx.playerSquad.filter(
-          (u) => u.species.clan === primaryEnemy.species.clan,
+          (u) => isAlive(u) && u.species.clan === primaryEnemy.species.clan,
         ).length;
         const affixBondBonus = active !== undefined ? getAffixBondBonus(active) : 0;
         const evaluation = evaluateBondChance(
@@ -3781,7 +3836,7 @@ export function runStandaloneBattleTrace(
           break;
         }
         const sameClanCount = ctx.playerSquad.filter(
-          (u) => u.species.clan === target.species.clan,
+          (u) => isAlive(u) && u.species.clan === target.species.clan,
         ).length;
         const evaluation = evaluateBondChance(
           target,
@@ -3802,7 +3857,7 @@ export function runStandaloneBattleTrace(
         actionConsumedTurn = true;
         if (isAlive(active) && isAlive(target) && resolvePhase() === 'battle') {
           const liveSameClanCount = ctx.playerSquad.filter(
-            (u) => u.species.clan === target.species.clan,
+            (u) => isAlive(u) && u.species.clan === target.species.clan,
           ).length;
           const liveEval = evaluateBondChance(
             target,
