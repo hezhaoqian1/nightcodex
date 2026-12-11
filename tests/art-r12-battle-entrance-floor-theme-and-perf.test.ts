@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   BattleEntranceDirector,
+  disposeBattleEntranceCaches,
   getBattleEntranceFloorTheme,
   resolveEntranceFloor,
   type BattleEntranceFloor,
@@ -2351,5 +2352,273 @@ describe('Audit d1c1deba [P2-3] — Throwing-Getter Safety for Optional ctx Prop
     dir.drawOverlay(healthyRec.ctx, VIEWPORT.width, VIEWPORT.height);
     expect(healthyRec.getLinearGradientCalls()).toBe(1);
     expect(healthyRec.getSaveDepth()).toBe(0);
+  });
+});
+
+describe('R102-3 [P2] — Per-Context & Global BattleEntrance Cache Disposal (disposeBattleEntranceCaches & invalidateRenderCaches)', () => {
+  it('disposeBattleEntranceCaches(ctxA) clears ctxA cached banner gradients (clearing its inner Map first) and resets ctxA 5-failure circuit breaker while leaving ctxB intact', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: true, floor: 3, enemyName: '镇碑兽尊' }));
+    dir.update(1.1);
+    expect(dir.getSnapshot().phase).toBe('arrive');
+    expect(dir.getSnapshot().bannerAlpha).toBeGreaterThan(0.5);
+
+    const recA = createTestRecorder();
+    const recB = createTestRecorder();
+
+    // Warm both contexts and confirm caching
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recA.getLinearGradientCalls()).toBe(1);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+
+    // Per-context disposal clears ctxA inner Map before deleting ctxA, leaving ctxB cached
+    const mapClearSpy = vi.spyOn(Map.prototype, 'clear');
+    try {
+      disposeBattleEntranceCaches(recA.ctx);
+      expect(mapClearSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      mapClearSpy.mockRestore();
+    }
+
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recA.getLinearGradientCalls()).toBe(2);
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recA.getLinearGradientCalls()).toBe(2);
+
+    // ctxB must remain cached with 0 new createLinearGradient calls
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+
+    // Circuit-breaker latch reset is also strictly per-ctx isolated
+    let failA = true;
+    let failB = true;
+    const validGradA = { addColorStop() {} };
+    const validGradB = { addColorStop() {} };
+    const latchRecA = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (failA) {
+          throw new Error('ctxA lost');
+        }
+        return validGradA;
+      },
+    });
+    const latchRecB = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (failB) {
+          throw new Error('ctxB lost');
+        }
+        return validGradB;
+      },
+    });
+
+    for (let i = 0; i < 6; i += 1) {
+      dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+      dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    }
+    expect(latchRecA.getLinearGradientCalls()).toBe(5);
+    expect(latchRecB.getLinearGradientCalls()).toBe(5);
+
+    // Simulate context restore on both; without disposal both stay latched at 5
+    failA = false;
+    failB = false;
+    dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(latchRecA.getLinearGradientCalls()).toBe(5);
+    expect(latchRecB.getLinearGradientCalls()).toBe(5);
+
+    // Disposing only latchRecA resets latchRecA's circuit breaker while latchRecB stays latched & recB stays cached
+    disposeBattleEntranceCaches(latchRecA.ctx);
+    const opsBeforeRecover = latchRecA.ops.length;
+    dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(latchRecA.getLinearGradientCalls()).toBe(6);
+    expect(
+      latchRecA.ops.slice(opsBeforeRecover).some((o) => o.op === 'fill' && o.fillStyle === validGradA),
+    ).toBe(true);
+    // Subsequent draw hits newly cached gradient
+    dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(latchRecA.getLinearGradientCalls()).toBe(6);
+
+    // latchRecB remains latched and recB remains cached
+    dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(latchRecB.getLinearGradientCalls()).toBe(5);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+    expect(recA.getSaveDepth()).toBe(0);
+    expect(recB.getSaveDepth()).toBe(0);
+    expect(latchRecA.getSaveDepth()).toBe(0);
+    expect(latchRecB.getSaveDepth()).toBe(0);
+  });
+
+  it('disposeBattleEntranceCaches() with no args (and with null) clears all contexts caches and circuit-breaker latches', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: true, floor: 5, enemyName: '镇碑兽尊' }));
+    dir.update(1.1);
+
+    const recA = createTestRecorder();
+    const recB = createTestRecorder();
+    let failA = true;
+    let failB = true;
+    const validGrad = { addColorStop() {} };
+    const latchRecA = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (failA) throw new Error('ctxA fault');
+        return validGrad;
+      },
+    });
+    const latchRecB = createTestRecorder({
+      createLinearGradientImpl: () => {
+        if (failB) throw new Error('ctxB fault');
+        return validGrad;
+      },
+    });
+
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recA.getLinearGradientCalls()).toBe(1);
+    expect(recB.getLinearGradientCalls()).toBe(1);
+
+    for (let i = 0; i < 6; i += 1) {
+      dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+      dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    }
+    expect(latchRecA.getLinearGradientCalls()).toBe(5);
+    expect(latchRecB.getLinearGradientCalls()).toBe(5);
+
+    failA = false;
+    failB = false;
+
+    // Global disposal (no args) clears BOTH healthy caches and BOTH failure latches
+    disposeBattleEntranceCaches();
+
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(latchRecA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(latchRecB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recA.getLinearGradientCalls()).toBe(2);
+    expect(recB.getLinearGradientCalls()).toBe(2);
+    expect(latchRecA.getLinearGradientCalls()).toBe(6);
+    expect(latchRecB.getLinearGradientCalls()).toBe(6);
+
+    // Subsequent draws re-hit caches (0 extra calls)
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recA.getLinearGradientCalls()).toBe(2);
+    expect(recB.getLinearGradientCalls()).toBe(2);
+
+    // Passing null also clears all contexts cleanly
+    disposeBattleEntranceCaches(null as unknown as CanvasRenderingContext2D);
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    dir.drawOverlay(recB.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recA.getLinearGradientCalls()).toBe(3);
+    expect(recB.getLinearGradientCalls()).toBe(3);
+  });
+
+  it('disposeBattleEntranceCaches never throws on null, undefined, primitives, or hostile/revoked proxies and preserves healthy caches on non-object invalid values', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: false, floor: 2, enemyName: '蚀苔灵' }));
+    dir.update(0.7);
+
+    const healthyRec = createTestRecorder();
+    dir.drawOverlay(healthyRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(healthyRec.getLinearGradientCalls()).toBe(1);
+
+    const throwingProxy = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('hostile proxy get');
+        },
+        has() {
+          throw new Error('hostile proxy has');
+        },
+        getPrototypeOf() {
+          throw new Error('hostile proxy proto');
+        },
+      },
+    );
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+
+    const invalidInputs: readonly unknown[] = [
+      42,
+      'bad',
+      true,
+      false,
+      Symbol('hostile'),
+      Symbol.for('global-hostile'),
+      throwingProxy,
+      revocable.proxy,
+    ];
+
+    for (const invalid of invalidInputs) {
+      expect(() =>
+        disposeBattleEntranceCaches(invalid as unknown as CanvasRenderingContext2D),
+      ).not.toThrow();
+    }
+
+    // Invalid primitive / unrelated hostile proxy inputs must NOT wipe healthyRec's cache
+    dir.drawOverlay(healthyRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(healthyRec.getLinearGradientCalls()).toBe(1);
+
+    // undefined and null never throw and cleanly perform global reset
+    expect(() => disposeBattleEntranceCaches(undefined)).not.toThrow();
+    expect(() =>
+      disposeBattleEntranceCaches(null as unknown as CanvasRenderingContext2D),
+    ).not.toThrow();
+    dir.drawOverlay(healthyRec.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(healthyRec.getLinearGradientCalls()).toBe(2);
+  });
+
+  it('BattleEntranceDirector.invalidateRenderCaches clears bannerMeasureCtx and measured text widths without interrupting an active entrance sequence', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: true, floor: 4, enemyName: '镇碑兽尊' }));
+    dir.update(1.1);
+    const snapBefore = { ...dir.getSnapshot() };
+    expect(snapBefore.active).toBe(true);
+    expect(snapBefore.phase).toBe('arrive');
+    expect(dir.getFloor()).toBe(4);
+
+    const recA = createTestRecorder();
+    const recB = createTestRecorder();
+    const measureSpyA = vi.spyOn(recA.ctx, 'measureText');
+
+    // First draw measures title + subtitle (2 calls); second draw uses cache (still 2 calls)
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(2);
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(2);
+
+    // Invalidating a different ctx (recB) or hostile primitives must leave recA's measure cache intact
+    dir.invalidateRenderCaches(recB.ctx);
+    expect(() => dir.invalidateRenderCaches(42 as unknown as CanvasRenderingContext2D)).not.toThrow();
+    expect(() => dir.invalidateRenderCaches('bad' as unknown as CanvasRenderingContext2D)).not.toThrow();
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(2);
+
+    // Invalidating matching ctxA clears measure cache while preserving active animation state
+    dir.invalidateRenderCaches(recA.ctx);
+    expect(dir.isActive()).toBe(true);
+    expect(dir.getFloor()).toBe(4);
+    expect(dir.getSnapshot().phase).toBe(snapBefore.phase);
+    expect(dir.getSnapshot().elapsedMs).toBe(snapBefore.elapsedMs);
+
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(4);
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(4);
+
+    // No-arg invalidateRenderCaches() also clears bannerMeasureCtx while preserving active animation state
+    dir.invalidateRenderCaches();
+    expect(dir.isActive()).toBe(true);
+    expect(dir.getFloor()).toBe(4);
+    expect(dir.getSnapshot().phase).toBe(snapBefore.phase);
+    expect(dir.getSnapshot().elapsedMs).toBe(snapBefore.elapsedMs);
+
+    dir.drawOverlay(recA.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(measureSpyA).toHaveBeenCalledTimes(6);
+    expect(recA.getSaveDepth()).toBe(0);
   });
 });

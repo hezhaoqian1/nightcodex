@@ -356,11 +356,11 @@ export function getBattleEntranceFloorTheme(floor: number): FloorEntranceTheme {
 
 const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
 const MAX_CONSECUTIVE_BANNER_GRADIENT_FAILURES = 5;
-const bannerGradientCacheByCtx = new WeakMap<
+let bannerGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   Map<string, CanvasGradient>
 >();
-const bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+let bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
 
 function recordBannerGradientFailure(ctx: CanvasRenderingContext2D): void {
   const next = (bannerGradientFailuresByCtx.get(ctx) ?? 0) + 1;
@@ -428,6 +428,41 @@ function getCachedBannerBgGradient(
   cache.set(key, grad);
   resetBannerGradientFailures(ctx);
   return grad;
+}
+
+/**
+ * Releases cached Canvas2D banner gradients and circuit-breaker failure latches.
+ *
+ * - When `ctx` is provided (non-null object), clears only that context's inner gradient map
+ *   and removes `ctx` from both WeakMaps without affecting other live contexts (e.g., on
+ *   direct-canvas `contextrestored`).
+ * - When `ctx` is omitted (`undefined` or `null`), replaces both WeakMaps with fresh instances
+ *   so all cached gradients and failure latches across all contexts are released (e.g., on
+ *   scene teardown).
+ * - Never throws on `null`, `undefined`, primitives, or hostile/revoked proxies.
+ */
+export function disposeBattleEntranceCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    bannerGradientCacheByCtx = new WeakMap<
+      CanvasRenderingContext2D,
+      Map<string, CanvasGradient>
+    >();
+    bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  try {
+    const existingCache = bannerGradientCacheByCtx.get(ctx);
+    if (existingCache !== undefined) {
+      existingCache.clear();
+    }
+    bannerGradientCacheByCtx.delete(ctx);
+    bannerGradientFailuresByCtx.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -834,6 +869,17 @@ export class BattleEntranceDirector {
     this.activeMoteCount = 0;
     this.resetBannerMeasureCache();
     this.recomputeSnapshot();
+  }
+
+  /**
+   * Clears cached banner text measurement metrics and detaches the cached `CanvasRenderingContext2D`
+   * reference without interrupting an active entrance sequence (e.g., on canvas `contextrestored`).
+   * When `ctx` is provided, only clears if the cached context matches `ctx`.
+   */
+  public invalidateRenderCaches(ctx?: CanvasRenderingContext2D | null): void {
+    if (ctx === undefined || ctx === null || this.bannerMeasureCtx === ctx) {
+      this.resetBannerMeasureCache();
+    }
   }
 
   private resetBannerMeasureCache(): void {
