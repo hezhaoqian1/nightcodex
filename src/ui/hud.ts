@@ -443,25 +443,23 @@ function safeTrim(value: unknown): string {
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
-    if (!(target instanceof HTMLElement)) {
-      return false;
-    }
-    const tag = target.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+  try {
+    if (el.isContentEditable === true) {
       return true;
     }
-    return target.isContentEditable;
+  } catch {
+    // Continue checking tagName independently.
   }
-  const el = target as { tagName?: unknown; isContentEditable?: unknown };
-  if (el.isContentEditable === true) {
-    return true;
+  try {
+    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  } catch {
+    return false;
   }
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
 function isTargetContainedIn(parent: HTMLElement, target: EventTarget | null): boolean {
@@ -3432,18 +3430,8 @@ export function mountHud(
       focusSafe(masterSliderRow.input);
     } else if (!opts?.restoreFocus || !focusSafe(mixerToggleBtn)) {
       const activeEl = getActiveElementSafe();
-      if (activeEl !== null) {
-        let isActiveHtmlEl = true;
-        if (typeof HTMLElement !== 'undefined') {
-          try {
-            isActiveHtmlEl = activeEl instanceof HTMLElement;
-          } catch {
-            isActiveHtmlEl = false;
-          }
-        }
-        if (isActiveHtmlEl && isTargetContainedIn(mixerPopover, activeEl)) {
-          blurSafe(activeEl);
-        }
+      if (activeEl !== null && isTargetContainedIn(mixerPopover, activeEl)) {
+        blurSafe(activeEl);
       }
     }
   }

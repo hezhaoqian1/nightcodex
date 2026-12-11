@@ -3724,13 +3724,13 @@ function resolveSpeedOrderedBattleTurn(
         }
 
         const enemyPostEcho = enemies[i];
-        if (enemyPostEcho !== undefined && enemyPostEcho.hp > 0) {
-          enemies = enemies.map((unit, idx) => (idx === i ? decayEnemyTransientStatusesForBoss(unit, bossState, bossInterruptVulnProtected) : unit));
+        if (bossState == null && enemyPostEcho !== undefined && enemyPostEcho.hp > 0) {
+          enemies = enemies.map((unit, idx) => (idx === i ? decayTransientStatuses(unit) : unit));
         }
       }
       enemies = syncEnemyRows(enemies);
       if (bossState != null) {
-        runBossPostAction(enemyEotBossSnap);
+        runBossPostAction(enemyEotBossSnap); enemies = enemies.map((unit, idx) => (idx < enemyEotCount && unit.hp > 0 ? decayEnemyTransientStatusesForBoss(unit, bossState, bossInterruptVulnProtected) : unit));
         if (enemies.some((e) => e.hp > 0) && partyMembers.some((m) => m.hp > 0)) {
           const turnEndBoss = advanceBossTurnEnd({ bossState, enemies, battleTurn: battle.turn });
           bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); for (const ev of turnEndBoss.events) { if (ev.type === 'shield_broken' && typeof ev.targetUid === 'string' && ev.targetUid.length > 0 && ev.targetUid === ev.targetUid.trim() && !isUnsafeBattleKey(ev.targetUid) && enemies.some((e) => e.uid === ev.targetUid)) { enemyShieldBroken = true; brokenEnemyUids.add(ev.targetUid); } events.push(ev); }
@@ -3760,7 +3760,7 @@ function resolveSpeedOrderedBattleTurn(
         bossPacted: bossPacted || bossState.bossPacted === true,
         standardHealAmount: sumHealEventsSince(events, recEvIdx),
         events, content, dungeon: resolvedDungeon,
-        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true,
+        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true, relicSynergyMode: state.relicSynergyMode === true,
       });
       recoveredParty = bossWin.party; nextRelics = bossWin.relics;
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
@@ -4214,6 +4214,7 @@ export function handleBattleSwitch(
           floorTheme: state.floorTheme,
           battleRewardMode: state.battleRewardMode === true,
           altarMode: state.altarMode === true,
+          relicSynergyMode: state.relicSynergyMode === true,
         });
         recoveredParty = bossWin.party;
         nextRelics = bossWin.relics;
@@ -4837,6 +4838,7 @@ interface ResolveBossVictoryRewardsParams {
   readonly floorTheme?: FloorThemeRuntimeState;
   readonly battleRewardMode?: boolean;
   readonly altarMode?: boolean;
+  readonly relicSynergyMode?: boolean;
 }
 
 interface ResolveBossVictoryRewardsResult {
@@ -4885,7 +4887,7 @@ export function resolveBossVictoryRewards(
           party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
           relicRewardGranted = true;
           awardedRelicId = chosenId;
-          const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+          const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content, params.relicSynergyMode);
           const usedSightAltars =
             params.altarMode === true && Array.isArray(dungeon.altars)
               ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length

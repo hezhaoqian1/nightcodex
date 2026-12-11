@@ -76,6 +76,7 @@ import {
   type BattleEntranceSnapshot,
 } from '../render/battleEntrance';
 import {
+  disposeBattleStageAtmosphereCaches,
   drawFloorBattleDaisAtmosphere,
   type BattleStageAtmosphereParams,
 } from '../render/battleStageAtmosphere';
@@ -8197,6 +8198,7 @@ export class ExploreScene extends Phaser.Scene {
       const restoredCtx = this.stageCtx;
       safeRun(() => releaseCreatureContextCache(restoredCtx));
       safeRun(() => releaseTileContextCaches(restoredCtx));
+      safeRun(() => disposeBattleStageAtmosphereCaches(restoredCtx));
     }
     safeRun(() => releaseTileFloorCache());
     safeRun(() => disposeCreatureCaches());
@@ -18218,10 +18220,37 @@ export class ExploreScene extends Phaser.Scene {
             case 'boss_charge_interrupted': {
               if (state.phase === 'gameover') break;
               const bossDefeatedEv = lastEvents.find((e) => e != null && e.type === 'boss_defeated');
-              const precedingPhase = findNearestPrecedingPhaseEntry(evIdx)?.ev;
+              let precedingPhase:
+                | Extract<SimEvent, { readonly type: 'boss_phase_changed' }>
+                | undefined;
+              let followingPhase:
+                | Extract<SimEvent, { readonly type: 'boss_phase_changed' }>
+                | undefined;
+              let prePhaseCount = 0;
+              let chargeStartedSincePrePhase = false;
+              for (let i = 0; i < lastEvents.length; i += 1) {
+                const candidate = lastEvents[i];
+                if (candidate == null) continue;
+                if (candidate.type === 'boss_phase_changed') {
+                  if (i < evIdx) {
+                    precedingPhase = candidate;
+                    prePhaseCount += 1;
+                    chargeStartedSincePrePhase = false;
+                  } else if (i > evIdx && followingPhase === undefined) {
+                    followingPhase = candidate;
+                  }
+                } else if (
+                  candidate.type === 'boss_charge_started' &&
+                  i < evIdx &&
+                  prePhaseCount > 0
+                ) {
+                  chargeStartedSincePrePhase = true;
+                }
+              }
               const archId =
                 state.battle?.bossState?.archetypeId ??
                 precedingPhase?.archetypeId ??
+                followingPhase?.archetypeId ??
                 (firstPhaseChangedEv?.type === 'boss_phase_changed'
                   ? firstPhaseChangedEv.archetypeId
                   : undefined) ??
@@ -18238,15 +18267,18 @@ export class ExploreScene extends Phaser.Scene {
                       : ev.ultimateId === 'kiln_inferno'
                         ? 'f3_kiln'
                         : 'f3_abyss');
+              const interruptUsePreToPhase =
+                precedingPhase !== undefined &&
+                (chargeStartedSincePrePhase || prePhaseCount >= 2 || followingPhase !== undefined);
               const phase =
                 ev.phase ??
-                precedingPhase?.toPhase ??
+                (interruptUsePreToPhase ? precedingPhase?.toPhase : precedingPhase?.fromPhase) ??
+                followingPhase?.fromPhase ??
+                (bossDefeatedEv?.type === 'boss_defeated'
+                  ? bossDefeatedEv.finalPhase
+                  : undefined) ??
+                state.battle?.bossState?.phase ??
                 prevBattleView?.bossStage?.phase ??
-                (firstPhaseChangedEv?.type === 'boss_phase_changed'
-                  ? firstPhaseChangedEv.fromPhase
-                  : bossDefeatedEv?.type === 'boss_defeated'
-                    ? bossDefeatedEv.finalPhase
-                    : state.battle?.bossState?.phase) ??
                 1;
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
               const directBossHitDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid);
@@ -24757,9 +24789,19 @@ export class ExploreScene extends Phaser.Scene {
       warmCtx = null;
     }
     if (warmCtx != null) {
-      this.releaseCachedTextMetricsForCtx(warmCtx);
-      releaseCreatureContextCache(warmCtx);
-      disposeBattleEntranceCaches(warmCtx);
+      const ctxToRelease = warmCtx;
+      const safeRun = (fn: () => void): void => {
+        try {
+          fn();
+        } catch {
+          // Best-effort warmup context cache release; never block remaining disposers or canvas zeroing.
+        }
+      };
+      safeRun(() => this.releaseCachedTextMetricsForCtx(ctxToRelease));
+      safeRun(() => releaseCreatureContextCache(ctxToRelease));
+      safeRun(() => releaseTileContextCaches(ctxToRelease));
+      safeRun(() => disposeBattleEntranceCaches(ctxToRelease));
+      safeRun(() => disposeBattleStageAtmosphereCaches(ctxToRelease));
     }
     zeroCanvasSafe(canvas);
   }
@@ -26416,6 +26458,7 @@ export class ExploreScene extends Phaser.Scene {
         safeRun(() => disposeCreatureCaches());
         safeRun(() => disposeEmblemCaches());
         safeRun(() => disposeBattleEntranceCaches());
+        safeRun(() => disposeBattleStageAtmosphereCaches());
         safeRun(() => this.haloTextAtlas?.dispose());
         safeRun(() => {
           if (this.vfx != null) {
@@ -26690,6 +26733,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => disposeCreatureCaches());
     safeRun(() => disposeEmblemCaches());
     safeRun(() => disposeBattleEntranceCaches());
+    safeRun(() => disposeBattleStageAtmosphereCaches());
     safeRun(() => this.haloTextAtlas?.dispose());
     safeRun(() => {
       if (this.vfx != null) {
