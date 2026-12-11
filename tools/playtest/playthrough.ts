@@ -1318,14 +1318,22 @@ export function resolveConcurrentShrineClickSelector(
   if (simInput.type !== 'choose_reward' || dom.shrineOpen !== true) {
     return null;
   }
+  // `src/sim/index.ts:7360-7365` rejects `choose_reward` whenever altar or elite trial is pending,
+  // including 3-way concurrent modal states where vault/sanctuary is also open.
+  if (dom.altarOpen === true || dom.eliteTrialOpen === true) {
+    return null;
+  }
   const hasDrainableLowerModal = dom.vaultOpen === true || dom.sanctuaryOpen === true;
   if (!hasDrainableLowerModal) {
     return null;
   }
-  if (simInput.optionIndex < 0) {
+  if (!Number.isInteger(simInput.optionIndex)) {
+    return null;
+  }
+  if (simInput.optionIndex === -1) {
     return '.nc-shrine-backdrop .nc-shrine-skip-btn';
   }
-  if (!Number.isInteger(simInput.optionIndex)) {
+  if (simInput.optionIndex < 0) {
     return null;
   }
   return `.nc-shrine-backdrop .nc-shrine-card[data-option-index="${simInput.optionIndex}"]`;

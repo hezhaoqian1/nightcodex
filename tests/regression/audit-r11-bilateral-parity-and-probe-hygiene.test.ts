@@ -2411,7 +2411,10 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(plan.simInput).toBeDefined();
     }
 
-    // [R76-2] consistency: bossState={ bossUid: null } MUST match bossState=null on isEffBossTarget (+400 boss kill)
+    // [R76-2] + [r100-4] strict bossUid parity (combat.ts:5321-5334 & liveAdapter.ts:13981-13984):
+    // - bossState=null falls back to firstValidEnemy (`oneHpBoss`) -> +400 boss kill (`cast_echo_wave_via_KeyK`).
+    // - bossState={ bossUid: oneHpBoss.uid } explicitly matches `oneHpBoss` -> identical +400 boss kill.
+    // - bossState={ bossUid: null } fails closed (NO firstValidEnemy fallback) -> does NOT misclassify as Boss!
     const killBossAlly = mkUnit('r16_ka0', 'echo_eave', 'front', {
       hp: 78,
       maxHp: 78,
@@ -2444,12 +2447,25 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       },
     });
     const planNullBossState = decideBattleAction(mkBossKillCheck(null), new BattleUiMirror());
+    expect(planNullBossState.reason).toBe('cast_echo_wave_via_KeyK');
+    const planExplicitBossUid = decideBattleAction(
+      mkBossKillCheck({
+        archetypeId: 'f3_kiln',
+        bossUid: oneHpBoss.uid,
+        phase: 2,
+        maxPhases: 2,
+        charge: null,
+      }),
+      new BattleUiMirror(),
+    );
+    expect(planExplicitBossUid.simInput).toEqual(planNullBossState.simInput);
+    expect(planExplicitBossUid.reason).toBe('cast_echo_wave_via_KeyK');
     const planNullBossUid = decideBattleAction(
       mkBossKillCheck({ archetypeId: 'f3_kiln', bossUid: null, phase: 2, maxPhases: 2, charge: null }),
       new BattleUiMirror(),
     );
-    expect(planNullBossUid.simInput).toEqual(planNullBossState.simInput);
-    expect(planNullBossUid.reason).toBe('cast_echo_wave_via_KeyK');
+    expect(planNullBossUid.reason).not.toBe('cast_echo_wave_via_KeyK');
+    expect(planNullBossUid.simInput.type).toBe('use_skill');
 
     // [R76-3] pactFactors=null and pactFactors.bondCondition=undefined (unbound add path in isEnemyPactConditionAchievable)
     const pactedFront = mkUnit('r16_pf0', 'echo_eave', 'front', { hp: 100, maxHp: 180 });
@@ -6567,6 +6583,56 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           shrineOpen: true,
           vaultOpen: false,
           sanctuaryOpen: true,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    // R24 P2 #1 (ac2522de): 3-way concurrent modal with altar/eliteTrial MUST return null,
+    // and negative non-(-1) / non-integer optionIndex (-1.5, -2) MUST return null!
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: 0 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: true,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1 },
+        {
+          shrineOpen: true,
+          vaultOpen: false,
+          sanctuaryOpen: true,
+          altarOpen: false,
+          eliteTrialOpen: true,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -1.5 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        },
+      ),
+    ).toBeNull();
+    expect(
+      resolveConcurrentShrineClickSelector(
+        { type: 'choose_reward', optionIndex: -2 },
+        {
+          shrineOpen: true,
+          vaultOpen: true,
+          sanctuaryOpen: false,
           altarOpen: false,
           eliteTrialOpen: false,
         },
