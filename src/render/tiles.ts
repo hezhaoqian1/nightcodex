@@ -2957,7 +2957,11 @@ let cachedViewportVignette: {
 let reusableVignetteCanvas: HTMLCanvasElement | null = null;
 
 function getLanternGlowSprite(): HTMLCanvasElement | null {
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+  if (
+    typeof document === 'undefined' ||
+    document === null ||
+    typeof document.createElement !== 'function'
+  ) {
     return null;
   }
   if (cachedLanternGlowSprite !== null) {
@@ -3080,6 +3084,14 @@ function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
   }
 }
 
+function hasPositiveCanvasSize(canvas: HTMLCanvasElement): boolean {
+  try {
+    return canvas.width > 0 && canvas.height > 0;
+  } catch {
+    return false;
+  }
+}
+
 function drawViewportVignette(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -3088,6 +3100,7 @@ function drawViewportVignette(
 ): void {
   if (
     typeof document !== 'undefined' &&
+    document !== null &&
     typeof document.createElement === 'function' &&
     typeof ctx.drawImage === 'function'
   ) {
@@ -3547,7 +3560,12 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
           reusableVignetteCanvas = null;
           safeZeroCanvas(oldReusableVig);
         }
-        reusableVignetteCanvas = vigCanvas.width > 0 && vigCanvas.height > 0 ? vigCanvas : null;
+        if (hasPositiveCanvasSize(vigCanvas)) {
+          reusableVignetteCanvas = vigCanvas;
+        } else {
+          safeZeroCanvas(vigCanvas);
+          reusableVignetteCanvas = null;
+        }
       }
     }
 
@@ -3586,7 +3604,7 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
         releaseTileContextCaches(oldBacking.canvasCtx);
         safeZeroCanvas(oldBacking.canvas);
       }
-      if (prevCanvas.width > 0 && prevCanvas.height > 0) {
+      if (hasPositiveCanvasSize(prevCanvas)) {
         reusableStaticBacking = {
           canvas: prevCanvas,
           canvasCtx: prevCtx,
@@ -3594,6 +3612,7 @@ export function releaseTileFloorCache(options?: ReleaseTileFloorCacheOptions): v
         };
       } else {
         releaseTileContextCaches(prevCtx);
+        safeZeroCanvas(prevCanvas);
         reusableStaticBacking = null;
       }
     } else if (
@@ -5575,6 +5594,7 @@ function tryIncrementalStaticPatch(
 function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
   return (
     typeof document !== 'undefined' &&
+    document !== null &&
     typeof document.createElement === 'function' &&
     typeof ctx.drawImage === 'function'
   );

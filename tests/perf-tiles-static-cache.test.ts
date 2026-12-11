@@ -1416,4 +1416,91 @@ describe('[Tiles Static Cache] incremental patch throw cleanup & pooled backing 
     drawDungeonTile(static5.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
     expect(static5.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
   });
+
+  it('[Audit-C1] falls back cleanly without throwing when globalThis.document is explicitly null', () => {
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', {
+      value: null,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const stage = createSpyCtx(false);
+      const f1View = buildExplorationCorridorView(1, 10, 14);
+      expect(() =>
+        drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0),
+      ).not.toThrow();
+      expect(stage.counts.fillRect).toBeGreaterThan(0);
+    } finally {
+      if (prevDocDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+      disposeTileCaches();
+    }
+  });
+
+  it('[Audit-C4] survives throwing .width/.height getter reads in releaseTileFloorCache({ preserveCanvasBacking: true }) and still clears static caches', () => {
+    activeDom = installSpyDom(false);
+    const stage = createSpyCtx(false);
+
+    // Case 1: Vignette canvas throws on .width getter during preserveCanvasBacking=true transition
+    const f1View = buildExplorationCorridorView(1, 10, 14);
+    drawDungeonViewport(stage.ctx, f1View, VIEWPORT.width, VIEWPORT.height, 0);
+    const vig1 = activeDom.findVignetteCanvas()!;
+    const static1 = activeDom.findStaticDungeonCanvas()!;
+    let vigHeight = vig1.height;
+    Object.defineProperty(vig1, 'width', {
+      configurable: true,
+      get: () => {
+        throw new Error('simulated detached vignette width getter throw');
+      },
+      set: () => {},
+    });
+    Object.defineProperty(vig1, 'height', {
+      configurable: true,
+      get: () => vigHeight,
+      set: (v: number) => {
+        vigHeight = v;
+      },
+    });
+    expect(() =>
+      releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 2 }),
+    ).not.toThrow();
+    expect(vigHeight).toBe(0);
+    // Static floor cache must still have been released & its gradient cache flushed for cross-floor transition
+    static1.ctxHandle.reset();
+    drawDungeonTile(static1.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(static1.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+
+    // Case 2: Static canvas throws on .width getter during preserveCanvasBacking=true transition
+    disposeTileCaches();
+    const f2View = buildExplorationCorridorView(2, 10, 14);
+    drawDungeonViewport(stage.ctx, f2View, VIEWPORT.width, VIEWPORT.height, 0);
+    const static2 = activeDom.findStaticDungeonCanvas()!;
+    let static2Height = static2.height;
+    Object.defineProperty(static2, 'width', {
+      configurable: true,
+      get: () => {
+        throw new Error('simulated detached static width getter throw');
+      },
+      set: () => {},
+    });
+    Object.defineProperty(static2, 'height', {
+      configurable: true,
+      get: () => static2Height,
+      set: (v: number) => {
+        static2Height = v;
+      },
+    });
+    expect(() =>
+      releaseTileFloorCache({ preserveCanvasBacking: true, keepVignetteFloor: 2 }),
+    ).not.toThrow();
+    expect(static2Height).toBe(0);
+    static2.ctxHandle.reset();
+    drawDungeonTile(static2.ctxHandle.ctx, f1WallProbe, 0, 0, 48, 0);
+    expect(static2.ctxHandle.counts.linearGrad).toBeGreaterThan(0);
+    disposeTileCaches();
+  });
 });

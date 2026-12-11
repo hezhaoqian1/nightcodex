@@ -1429,6 +1429,48 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
     expect(swapInternals.staticFilterTxDepth).toBe(0);
     audioSwap.dispose();
 
+    // 6. [Audit-C3] Multi-filter outer cue (hit-crit) where a nested runTrackedVoice bumps staticFilterEpoch
+    //    between Filter #1 ('lowpass|650|0.9') and Filter #2 ('lowpass|1800|0.8') and leaves ctx1 active:
+    //    Filter #2 must purge stale pre-epoch Filter #1 instead of overwriting pendingStaticFilterSeenEpoch.
+    const ctxEpoch = new TestAudioContext(48000, 1.0);
+    const ctxEpochTmp = new TestAudioContext(48000, 1.0);
+    const audioEpoch = new NightcodexAudio({ createContext: () => ctxEpoch.asAudioContext() });
+    expect(audioEpoch.unlock()).toBe(true);
+    const epochInternals = viewInternals(audioEpoch) as SynthInternalsView & {
+      ctx?: AudioContext | null;
+      sfxGain?: GainNode | null;
+    };
+    const origCtx = epochInternals.ctx;
+    const origSfxGain = epochInternals.sfxGain;
+    const tmpGain = ctxEpochTmp.createGain() as unknown as GainNode;
+    const filtersBeforeCrit = ctxEpoch.filters.length;
+    const origCreateGain = ctxEpoch.createGain.bind(ctxEpoch);
+    let nestedClearedEpoch = false;
+    ctxEpoch.createGain = () => {
+      if (!nestedClearedEpoch && ctxEpoch.filters.length > filtersBeforeCrit) {
+        nestedClearedEpoch = true;
+        ctxEpoch.createGain = origCreateGain;
+        // Outer hit-crit (depth 1) already acquired Filter #1 ('lowpass|650|0.9') at epoch 1.
+        // Swap briefly to ctxEpochTmp -> nested playCue triggers clearStaticSfxFilters() (bumping epoch),
+        // then swap back to (origCtx, origSfxGain) so outer Filter #2 ('lowpass|1800|0.8') records under new epoch.
+        epochInternals.ctx = ctxEpochTmp.asAudioContext();
+        epochInternals.sfxGain = tmpGain;
+        expect(audioEpoch.playCue('unit-defeat')).toBe(true);
+        epochInternals.ctx = origCtx;
+        epochInternals.sfxGain = origSfxGain;
+        // Rebind (origCtx, origSfxGain) inside nested runTrackedVoice so staticSfxFilterCtx === origCtx
+        // while outer's stashed pendingStaticFilterSeenKeys still holds pre-epoch 'lowpass|650|0.9'!
+        expect(audioEpoch.playCue('unit-defeat')).toBe(true);
+      }
+      return origCreateGain();
+    };
+    expect(audioEpoch.playCue('hit-crit')).toBe(true);
+    expect(nestedClearedEpoch).toBe(true);
+    expect(epochInternals.staticSfxFilterSeenKeys?.has('lowpass|1800|0.8')).toBe(true);
+    expect(epochInternals.staticSfxFilterSeenKeys?.has('lowpass|650|0.9')).toBe(false);
+    expect(epochInternals.staticFilterTxDepth).toBe(0);
+    audioEpoch.dispose();
+
     audioNested.dispose();
     audio.dispose();
   });

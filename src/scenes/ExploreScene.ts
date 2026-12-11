@@ -7463,20 +7463,33 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null {
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return null;
     }
+    const backingW = Math.ceil(width);
+    const backingH = Math.ceil(height);
     if (
       this.battleSpotlightCanvas != null &&
-      this.battleSpotlightCanvas.width === width &&
-      this.battleSpotlightCanvas.height === height
+      this.battleSpotlightCanvas.width === backingW &&
+      this.battleSpotlightCanvas.height === backingH
     ) {
       return this.battleSpotlightCanvas;
     }
     const canvas = this.battleSpotlightCanvas ?? document.createElement('canvas');
+    if (canvas == null) {
+      return null;
+    }
     try {
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = backingW;
+      canvas.height = backingH;
     } catch (err) {
       safeZeroCanvas(canvas);
       if (this.battleSpotlightCanvas === canvas) {
@@ -7504,9 +7517,9 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     try {
-      sCtx.clearRect(0, 0, width, height);
+      sCtx.clearRect(0, 0, backingW, backingH);
       sCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
-      sCtx.fillRect(0, 0, width, height);
+      sCtx.fillRect(0, 0, backingW, backingH);
 
       const spotCx = 605;
       const spotCy = 312;
@@ -7515,7 +7528,7 @@ export class ExploreScene extends Phaser.Scene {
       spotlight.addColorStop(0.55, withAlpha(PALETTE.amberPrimary, 0.06));
       spotlight.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
       sCtx.fillStyle = spotlight;
-      sCtx.fillRect(0, 0, width, height);
+      sCtx.fillRect(0, 0, backingW, backingH);
     } catch (err) {
       safeZeroCanvas(canvas);
       if (this.battleSpotlightCanvas === canvas) {
@@ -17916,9 +17929,19 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private bakeBattleBackdropCanvas(width: number, height: number): void {
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width <= 0 ||
+      height <= 0 ||
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return;
     }
+    const backingW = Math.ceil(width);
+    const backingH = Math.ceil(height);
     const d = this.currentVm.dungeon;
     const seed = this.runState?.seed ?? '';
     const secretRooms =
@@ -17931,8 +17954,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSeed === seed &&
       this.battleBackdropWidth === width &&
       this.battleBackdropHeight === height &&
-      this.battleBackdropCanvas.width === width &&
-      this.battleBackdropCanvas.height === height &&
+      this.battleBackdropCanvas.width === backingW &&
+      this.battleBackdropCanvas.height === backingH &&
       this.battleBackdropSecretRoomsRef === secretRooms &&
       this.battleBackdropSecretBits === secretBits
     ) {
@@ -17941,8 +17964,8 @@ export class ExploreScene extends Phaser.Scene {
     const key = this.getBackdropDungeonKey(width, height);
     if (
       this.battleBackdropCanvas !== null &&
-      this.battleBackdropCanvas.width === width &&
-      this.battleBackdropCanvas.height === height &&
+      this.battleBackdropCanvas.width === backingW &&
+      this.battleBackdropCanvas.height === backingH &&
       this.battleBackdropKey === key
     ) {
       this.battleBackdropDungeonRef = d;
@@ -17953,11 +17976,13 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretBits = secretBits;
       return;
     }
-    const cache = this.battleBackdropCanvas ?? document.createElement('canvas');
+    let cache: HTMLCanvasElement | null = this.battleBackdropCanvas;
     const clearBackdropCache = (): void => {
-      safeZeroCanvas(cache);
-      if (this.battleBackdropCanvas === cache) {
-        this.battleBackdropCanvas = null;
+      if (cache !== null) {
+        safeZeroCanvas(cache);
+        if (this.battleBackdropCanvas === cache) {
+          this.battleBackdropCanvas = null;
+        }
       }
       this.battleBackdropKey = '';
       this.battleBackdropDungeonRef = null;
@@ -17968,9 +17993,16 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretBits = 0;
     };
     try {
-      if (cache.width !== width || cache.height !== height) {
-        cache.width = width;
-        cache.height = height;
+      if (cache === null) {
+        cache = document.createElement('canvas');
+      }
+      if (cache == null) {
+        clearBackdropCache();
+        return;
+      }
+      if (cache.width !== backingW || cache.height !== backingH) {
+        cache.width = backingW;
+        cache.height = backingH;
       }
       const cacheCtx =
         typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
@@ -17981,7 +18013,7 @@ export class ExploreScene extends Phaser.Scene {
           cacheCtx.drawImage(spotlightOverlay, 0, 0);
         } else {
           cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
-          cacheCtx.fillRect(0, 0, width, height);
+          cacheCtx.fillRect(0, 0, backingW, backingH);
         }
         this.battleBackdropCanvas = cache;
         this.battleBackdropKey = key;
@@ -18004,9 +18036,17 @@ export class ExploreScene extends Phaser.Scene {
     width: number,
     height: number,
   ): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
     this.bakeBattleBackdropCanvas(width, height);
 
-    if (this.battleBackdropCanvas !== null && this.battleBackdropKey !== '') {
+    if (
+      this.battleBackdropCanvas !== null &&
+      this.battleBackdropKey !== '' &&
+      this.battleBackdropWidth === width &&
+      this.battleBackdropHeight === height
+    ) {
       ctx.drawImage(this.battleBackdropCanvas, 0, 0);
       return;
     }

@@ -1395,6 +1395,136 @@ describe('A126 P2 Closures: newly-created warmCanvas throw zeroing & throwing-pr
       scene.dispose();
     }
   });
+
+  it('[Audit-C2] guards document===null, throwing createElement, invalid 0/NaN dims, and fractional uint32-truncating dims in battle backdrop & spotlight', () => {
+    activeDom = installAuditDom({ search: '?seed=7102' });
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const scene = new ExploreScene();
+    const access = scene as unknown as ExploreSceneAuditAccess;
+    scene.create();
+
+    try {
+      // 1. Throwing document.createElement('canvas') when battleBackdropCanvas is null must fall back cleanly
+      access.battleBackdropCanvas = null;
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropKey = '';
+      const doc = globalThis.document as unknown as { createElement: (tag: string) => FakeElement };
+      const origCreateElement = doc.createElement;
+      doc.createElement = (tag: string) => {
+        if (tag.toLowerCase() === 'canvas') {
+          throw new Error('simulated createElement canvas failure');
+        }
+        return origCreateElement(tag);
+      };
+      stageSpy.resetCounters();
+      expect(() =>
+        access.drawCachedBattleBackdrop(stageSpy.ctx, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      doc.createElement = origCreateElement;
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+
+      // 2. Invalid non-positive / NaN dimensions must NEVER cache a 0x0 canvas or drawImage it
+      access.battleBackdropCanvas = null;
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropKey = '';
+      stageSpy.resetCounters();
+      expect(() => access.drawCachedBattleBackdrop(stageSpy.ctx, 0, 0)).not.toThrow();
+      expect(() => access.drawCachedBattleBackdrop(stageSpy.ctx, Number.NaN, 720)).not.toThrow();
+      expect(() => access.drawCachedBattleBackdrop(stageSpy.ctx, -16, 120)).not.toThrow();
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(stageSpy.drawImageCalls).toBe(0);
+      expect(access.ensureBattleSpotlightCanvas(0, 0)).toBeNull();
+      expect(access.ensureBattleSpotlightCanvas(Number.NaN, 720)).toBeNull();
+
+      // 3. Fractional viewport dims (800.5 x 600.5) on uint32-truncating DOM canvas must Math.ceil & hit cache on frame 2
+      access.battleBackdropCanvas = null;
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropKey = '';
+      let backdropResizeCount = 0;
+      let spotlightResizeCount = 0;
+      let canvasIndex = 0;
+      const installUint32Canvas = (el: FakeElement, onResize: () => void): FakeElement => {
+        let rw = 0;
+        let rh = 0;
+        Object.defineProperty(el, 'width', {
+          configurable: true,
+          get: () => rw,
+          set: (v: number) => {
+            rw = Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+            onResize();
+          },
+        });
+        Object.defineProperty(el, 'height', {
+          configurable: true,
+          get: () => rh,
+          set: (v: number) => {
+            rh = Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+          },
+        });
+        return el;
+      };
+      doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        if (tag.toLowerCase() === 'canvas') {
+          canvasIndex += 1;
+          if (canvasIndex === 1) {
+            return installUint32Canvas(el, () => {
+              backdropResizeCount += 1;
+            });
+          }
+          if (canvasIndex === 2) {
+            return installUint32Canvas(el, () => {
+              spotlightResizeCount += 1;
+            });
+          }
+        }
+        return el;
+      };
+      stageSpy.resetCounters();
+      access.drawCachedBattleBackdrop(stageSpy.ctx, 800.5, 600.5);
+      const resizesAfterFrame1 = backdropResizeCount;
+      const spotResizesAfterFrame1 = spotlightResizeCount;
+      access.drawCachedBattleBackdrop(stageSpy.ctx, 800.5, 600.5);
+      doc.createElement = origCreateElement;
+      const bakedBackdrop = (scene as unknown as ExploreSceneAuditAccess).battleBackdropCanvas;
+      expect(bakedBackdrop?.width).toBe(801);
+      expect(bakedBackdrop?.height).toBe(601);
+      expect(backdropResizeCount).toBe(resizesAfterFrame1);
+      expect(spotlightResizeCount).toBe(spotResizesAfterFrame1);
+
+      // 4. document === null must not throw in drawCachedBattleBackdrop or ensureBattleSpotlightCanvas
+      access.battleBackdropCanvas = null;
+      access.battleSpotlightCanvas = null;
+      access.battleBackdropKey = '';
+      const prevDoc = globalThis.document;
+      Object.defineProperty(globalThis, 'document', {
+        value: null,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        stageSpy.resetCounters();
+        expect(() =>
+          access.drawCachedBattleBackdrop(stageSpy.ctx, VIEWPORT.width, VIEWPORT.height),
+        ).not.toThrow();
+        expect(stageSpy.fillRectCalls).toBeGreaterThan(0);
+        expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+      } finally {
+        Object.defineProperty(globalThis, 'document', {
+          value: prevDoc,
+          configurable: true,
+          writable: true,
+        });
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================

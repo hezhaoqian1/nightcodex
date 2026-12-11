@@ -3160,8 +3160,11 @@ export class NightcodexAudio {
     }
     if (this.pendingStaticFilterSeenKeys === null) {
       this.pendingStaticFilterSeenKeys = [];
+      this.pendingStaticFilterSeenEpoch = this.staticFilterEpoch;
+    } else if (this.pendingStaticFilterSeenEpoch !== this.staticFilterEpoch) {
+      this.pendingStaticFilterSeenKeys.length = 0;
+      this.pendingStaticFilterSeenEpoch = this.staticFilterEpoch;
     }
-    this.pendingStaticFilterSeenEpoch = this.staticFilterEpoch;
     this.pendingStaticFilterSeenKeys.push(key);
   }
 
