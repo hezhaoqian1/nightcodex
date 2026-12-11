@@ -57,6 +57,7 @@ import {
   serializeBrowserRunModeQuery,
   stepShadow,
 } from '../playtest/strategy';
+import { verifyAndReadReleaseArchive } from './pack';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_DIR = path.dirname(THIS_FILE);
@@ -92,6 +93,26 @@ const MIME_TYPES_BY_EXT: Readonly<Record<string, string>> = {
   '.md': 'text/plain; charset=utf-8',
 };
 
+export interface PreviewSmokeArchiveInfo {
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly archiveSha256: string;
+  readonly aggregateSha256: string | null;
+  readonly fileCount: number;
+}
+
+export interface ExtractVerifiedReleaseArchiveOptions {
+  readonly archivePath: string;
+  readonly sha256FilePath?: string | null;
+  readonly tmpRoot?: string;
+  readonly signal?: AbortSignal;
+}
+
+export interface ExtractedReleaseArchiveHandle extends PreviewSmokeArchiveInfo {
+  readonly extractedDir: string;
+  readonly cleanup: () => Promise<void>;
+}
+
 export interface PreviewSmokeOptions {
   readonly repoRoot: string;
   readonly distDir: string;
@@ -103,6 +124,8 @@ export interface PreviewSmokeOptions {
   readonly skipDevParity: boolean;
   readonly json: boolean;
   readonly help: boolean;
+  readonly archivePath?: string | null;
+  readonly sha256FilePath?: string | null;
 }
 
 export interface PreviewSmokeRunOptions {
@@ -116,6 +139,8 @@ export interface PreviewSmokeRunOptions {
   readonly skipDevParity: boolean;
   readonly json?: boolean;
   readonly help?: boolean;
+  readonly archivePath?: string | null;
+  readonly sha256FilePath?: string | null;
   readonly signal?: AbortSignal;
 }
 
@@ -278,7 +303,10 @@ export interface PreviewSmokeReport {
     readonly distDir: string;
     readonly screenshotsDir: string | null;
     readonly skipDevParity: boolean;
+    readonly archivePath?: string | null;
+    readonly sha256FilePath?: string | null;
   };
+  readonly archive?: PreviewSmokeArchiveInfo | null;
   readonly rootPreview: {
     readonly ok: boolean;
     readonly url: string;
@@ -549,6 +577,8 @@ export function parsePreviewSmokeArgs(
   let floors = DEFAULT_PREVIEW_SMOKE_FLOORS;
   let subpath = DEFAULT_PREVIEW_SMOKE_SUBPATH;
   let screenshotsDir: string | null = null;
+  let archivePath: string | null = null;
+  let sha256FilePath: string | null = null;
   let skipDevParity = false;
   let json = false;
   let help = false;
@@ -607,6 +637,44 @@ export function parsePreviewSmokeArgs(
         );
       }
       subpath = value;
+    } else if (arg === '--archive') {
+      if (archivePath !== null) {
+        throw new Error('Duplicate option --archive is not allowed.');
+      }
+      const { value, nextIndex } = consumeValue('--archive', i);
+      if (value.trim().length === 0 || value.startsWith('-') || value.includes('\0')) {
+        throw new Error('Option --archive requires a non-empty file path.');
+      }
+      archivePath = path.resolve(resolvedRepoRoot, value);
+      i = nextIndex;
+    } else if (arg.startsWith('--archive=')) {
+      if (archivePath !== null) {
+        throw new Error('Duplicate option --archive is not allowed.');
+      }
+      const value = arg.slice('--archive='.length);
+      if (value.trim().length === 0 || value.includes('\0')) {
+        throw new Error('Option --archive requires a non-empty file path.');
+      }
+      archivePath = path.resolve(resolvedRepoRoot, value);
+    } else if (arg === '--sha256-file') {
+      if (sha256FilePath !== null) {
+        throw new Error('Duplicate option --sha256-file is not allowed.');
+      }
+      const { value, nextIndex } = consumeValue('--sha256-file', i);
+      if (value.trim().length === 0 || value.startsWith('-') || value.includes('\0')) {
+        throw new Error('Option --sha256-file requires a non-empty file path.');
+      }
+      sha256FilePath = path.resolve(resolvedRepoRoot, value);
+      i = nextIndex;
+    } else if (arg.startsWith('--sha256-file=')) {
+      if (sha256FilePath !== null) {
+        throw new Error('Duplicate option --sha256-file is not allowed.');
+      }
+      const value = arg.slice('--sha256-file='.length);
+      if (value.trim().length === 0 || value.includes('\0')) {
+        throw new Error('Option --sha256-file requires a non-empty file path.');
+      }
+      sha256FilePath = path.resolve(resolvedRepoRoot, value);
     } else if (arg === '--screenshots-dir') {
       const { value, nextIndex } = consumeValue('--screenshots-dir', i);
       if (value.trim().length === 0 || value.startsWith('-') || value.includes('\0')) {
@@ -627,6 +695,10 @@ export function parsePreviewSmokeArgs(
     }
   }
 
+  if (sha256FilePath !== null && archivePath === null) {
+    throw new Error('Option --sha256-file is only valid together with --archive.');
+  }
+
   return {
     repoRoot: resolvedRepoRoot,
     distDir,
@@ -638,6 +710,270 @@ export function parsePreviewSmokeArgs(
     skipDevParity,
     json,
     help,
+    ...(archivePath !== null ? { archivePath } : {}),
+    ...(sha256FilePath !== null ? { sha256FilePath } : {}),
+  };
+}
+
+const WINDOWS_RESERVED_EXTRACT_SEGMENT_RE =
+  /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
+
+function validateExtractionRelPathSegments(relPosixPath: string): readonly string[] {
+  if (
+    relPosixPath.length === 0 ||
+    relPosixPath.startsWith('/') ||
+    relPosixPath.endsWith('/') ||
+    relPosixPath.includes('\\') ||
+    /[\x00-\x1f\x7f]/.test(relPosixPath)
+  ) {
+    throw new Error(`Unsafe archive extraction path "${relPosixPath}".`);
+  }
+  const segments = relPosixPath.split('/');
+  for (const seg of segments) {
+    if (
+      seg.length === 0 ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.includes(':') ||
+      seg.endsWith('.') ||
+      seg.endsWith(' ') ||
+      seg.trim() !== seg ||
+      /[<>:"/\\|?*]/.test(seg) ||
+      WINDOWS_RESERVED_EXTRACT_SEGMENT_RE.test(seg)
+    ) {
+      throw new Error(`Unsafe archive extraction segment "${seg}" in "${relPosixPath}".`);
+    }
+  }
+  return segments;
+}
+
+function ensureSafeSubdirectory(realRootDir: string, dirSegments: readonly string[]): string {
+  let cursor = realRootDir;
+  for (const seg of dirSegments) {
+    const nextDir = path.join(cursor, seg);
+    if (!isStrictSubpath(realRootDir, nextDir)) {
+      throw new Error(
+        `Archive extraction directory "${nextDir}" escapes temp root "${realRootDir}".`,
+      );
+    }
+    let existing: fs.Stats | null = null;
+    try {
+      existing = fs.lstatSync(nextDir);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+    }
+    if (existing === null) {
+      fs.mkdirSync(nextDir);
+    } else if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new Error(`Archive extraction refused non-directory or symlink path "${nextDir}".`);
+    }
+    const realNextDir = resolveStrictRealpath(nextDir);
+    if (!isStrictSubpath(realRootDir, realNextDir)) {
+      throw new Error(
+        `Canonical archive extraction directory "${realNextDir}" escapes temp root "${realRootDir}".`,
+      );
+    }
+    cursor = realNextDir;
+  }
+  return cursor;
+}
+
+export async function extractVerifiedReleaseArchiveToTempDir(
+  options: ExtractVerifiedReleaseArchiveOptions,
+): Promise<ExtractedReleaseArchiveHandle> {
+  if (options.signal?.aborted) {
+    throw new Error('Release archive extraction aborted before verification.');
+  }
+
+  if (
+    typeof options.archivePath !== 'string' ||
+    options.archivePath.trim().length === 0 ||
+    options.archivePath.includes('\0')
+  ) {
+    throw new Error(
+      `Invalid archivePath "${String(options.archivePath)}" (expected non-empty file path without NUL bytes).`,
+    );
+  }
+  if (options.sha256FilePath !== undefined && options.sha256FilePath !== null) {
+    if (
+      typeof options.sha256FilePath !== 'string' ||
+      options.sha256FilePath.trim().length === 0 ||
+      options.sha256FilePath.includes('\0')
+    ) {
+      throw new Error(
+        `Invalid sha256FilePath "${String(options.sha256FilePath)}" (expected non-empty file path without NUL bytes).`,
+      );
+    }
+  }
+
+  const rawTmpRoot = options.tmpRoot ?? resolveTmpRoot();
+  if (
+    typeof rawTmpRoot !== 'string' ||
+    rawTmpRoot.trim().length === 0 ||
+    rawTmpRoot.includes('\0')
+  ) {
+    throw new Error(
+      `Invalid tmpRoot "${String(rawTmpRoot)}" (expected non-empty directory path without NUL bytes).`,
+    );
+  }
+  const resolvedTmpRoot = path.resolve(rawTmpRoot);
+  let canonicalTmpRoot: string;
+  try {
+    canonicalTmpRoot = resolveCanonicalThroughExistingAncestor(resolvedTmpRoot);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid tmpRoot "${resolvedTmpRoot}": ${msg}`);
+  }
+  let canonicalTmpStat: fs.Stats | null = null;
+  try {
+    canonicalTmpStat = fs.statSync(canonicalTmpRoot);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Invalid tmpRoot "${resolvedTmpRoot}": ${msg}`);
+    }
+  }
+  if (canonicalTmpStat !== null && !canonicalTmpStat.isDirectory()) {
+    throw new Error(
+      `Invalid tmpRoot "${resolvedTmpRoot}": path already exists and is not a directory.`,
+    );
+  }
+
+  const resolvedArchivePath = path.resolve(options.archivePath);
+  const resolvedSha256FilePath =
+    options.sha256FilePath !== undefined && options.sha256FilePath !== null
+      ? path.resolve(options.sha256FilePath)
+      : null;
+
+  const { report: verifyRes, parsedArchive } = verifyAndReadReleaseArchive({
+    archivePath: resolvedArchivePath,
+    sha256FilePath: resolvedSha256FilePath,
+  });
+  if (!verifyRes.ok) {
+    const details =
+      verifyRes.errors.length > 0
+        ? verifyRes.errors.map((e) => `  - ${e}`).join('\n')
+        : '  - Unknown release archive verification error.';
+    throw new Error(
+      `Release archive verification failed for "${verifyRes.archivePath}":\n${details}`,
+    );
+  }
+  if (
+    parsedArchive === null ||
+    parsedArchive.files.length === 0 ||
+    parsedArchive.files.length !== verifyRes.fileCount
+  ) {
+    throw new Error(
+      `Release archive "${verifyRes.archivePath}" parsed file count (${parsedArchive === null ? 0 : parsedArchive.files.length}) did not match verified count (${verifyRes.fileCount}).`,
+    );
+  }
+
+  if (options.signal?.aborted) {
+    throw new Error('Release archive extraction aborted after verification.');
+  }
+
+  const validatedDirSegments: readonly (readonly string[])[] = parsedArchive.directories.map((dirPath) => {
+    const trimmed = dirPath.endsWith('/') ? dirPath.slice(0, -1) : dirPath;
+    return validateExtractionRelPathSegments(trimmed);
+  });
+  const validatedFileEntries = parsedArchive.files.map((entry) => ({
+    entry,
+    segments: validateExtractionRelPathSegments(entry.path),
+  }));
+
+  if (options.signal?.aborted) {
+    throw new Error('Release archive extraction aborted before creating temp directory.');
+  }
+
+  fs.mkdirSync(canonicalTmpRoot, { recursive: true });
+  const extractedDir = fs.mkdtempSync(path.join(canonicalTmpRoot, 'nightcodex-smoke-archive-'));
+  let cleanupTarget = extractedDir;
+  let realExtractedDir: string;
+
+  try {
+    const rootStat = fs.lstatSync(extractedDir);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new Error(`Temp extraction root "${extractedDir}" is not a regular directory.`);
+    }
+    realExtractedDir = resolveStrictRealpath(extractedDir);
+    cleanupTarget = realExtractedDir;
+
+    for (const dirSegments of validatedDirSegments) {
+      if (options.signal?.aborted) {
+        throw new Error('Release archive extraction aborted during directory creation.');
+      }
+      ensureSafeSubdirectory(realExtractedDir, dirSegments);
+    }
+
+    for (const { entry, segments } of validatedFileEntries) {
+      if (options.signal?.aborted) {
+        throw new Error('Release archive extraction aborted during file extraction.');
+      }
+      const parentSegments = segments.slice(0, -1);
+      const fileName = segments[segments.length - 1];
+      if (fileName === undefined) {
+        throw new Error(`Invalid archive entry path "${entry.path}".`);
+      }
+      const parentDir =
+        parentSegments.length > 0
+          ? ensureSafeSubdirectory(realExtractedDir, parentSegments)
+          : realExtractedDir;
+      const destPath = path.join(parentDir, fileName);
+      if (!isStrictSubpath(realExtractedDir, destPath)) {
+        throw new Error(
+          `Archive extraction target "${destPath}" escapes temp root "${realExtractedDir}".`,
+        );
+      }
+      fs.writeFileSync(destPath, entry.content, { flag: 'wx' });
+      const writtenStat = fs.lstatSync(destPath);
+      if (writtenStat.isSymbolicLink() || !writtenStat.isFile()) {
+        throw new Error(`Extracted archive target "${destPath}" is not a regular file.`);
+      }
+      if (writtenStat.size !== entry.content.byteLength) {
+        throw new Error(
+          `Extracted archive file "${entry.path}" size mismatch (expected ${entry.content.byteLength}B, wrote ${writtenStat.size}B).`,
+        );
+      }
+      const realDestPath = resolveStrictRealpath(destPath);
+      if (!isStrictSubpath(realExtractedDir, realDestPath)) {
+        throw new Error(
+          `Canonical extracted archive target "${realDestPath}" escapes temp root "${realExtractedDir}".`,
+        );
+      }
+    }
+
+    if (options.signal?.aborted) {
+      throw new Error('Release archive extraction aborted after file extraction.');
+    }
+  } catch (err: unknown) {
+    try {
+      await removeDirWithRetry(cleanupTarget);
+    } catch {
+      // Preserve the primary extraction or abort error.
+    }
+    throw err;
+  }
+
+  let cleanupPromise: Promise<void> | null = null;
+  const cleanup = (): Promise<void> => {
+    if (cleanupPromise === null) {
+      cleanupPromise = removeDirWithRetry(cleanupTarget);
+    }
+    return cleanupPromise;
+  };
+
+  return {
+    extractedDir: realExtractedDir,
+    archivePath: verifyRes.archivePath,
+    sha256FilePath: verifyRes.sha256FilePath,
+    archiveSha256: verifyRes.archiveSha256,
+    aggregateSha256: verifyRes.aggregateSha256,
+    fileCount: verifyRes.fileCount,
+    cleanup,
   };
 }
 
@@ -2796,9 +3132,64 @@ export async function runPreviewSmoke(
 ): Promise<PreviewSmokeReport> {
   const wallStart = Date.now();
   const repoRoot = path.resolve(rawOptions.repoRoot ?? REPO_ROOT);
-  const distDir = path.resolve(rawOptions.distDir ?? path.join(repoRoot, 'dist'));
+  const defaultDistDir = path.resolve(repoRoot, 'dist');
+
+  let resolvedArchivePath: string | null = null;
+  if (rawOptions.archivePath !== undefined && rawOptions.archivePath !== null) {
+    if (
+      typeof rawOptions.archivePath !== 'string' ||
+      rawOptions.archivePath.trim().length === 0 ||
+      rawOptions.archivePath.includes('\0')
+    ) {
+      throw new Error(
+        `Invalid archivePath "${String(rawOptions.archivePath)}" (expected non-empty file path without NUL bytes).`,
+      );
+    }
+    resolvedArchivePath = path.resolve(repoRoot, rawOptions.archivePath);
+  }
+
+  let resolvedSha256FilePath: string | null = null;
+  if (rawOptions.sha256FilePath !== undefined && rawOptions.sha256FilePath !== null) {
+    if (resolvedArchivePath === null) {
+      throw new Error('Option sha256FilePath is only valid when archivePath is also specified.');
+    }
+    if (
+      typeof rawOptions.sha256FilePath !== 'string' ||
+      rawOptions.sha256FilePath.trim().length === 0 ||
+      rawOptions.sha256FilePath.includes('\0')
+    ) {
+      throw new Error(
+        `Invalid sha256FilePath "${String(rawOptions.sha256FilePath)}" (expected non-empty file path without NUL bytes).`,
+      );
+    }
+    resolvedSha256FilePath = path.resolve(repoRoot, rawOptions.sha256FilePath);
+  }
+
+  if (rawOptions.distDir !== undefined) {
+    if (
+      typeof rawOptions.distDir !== 'string' ||
+      rawOptions.distDir.trim().length === 0 ||
+      rawOptions.distDir.includes('\0')
+    ) {
+      throw new Error(
+        `Invalid distDir "${String(rawOptions.distDir)}" (expected non-empty directory path without NUL bytes).`,
+      );
+    }
+  }
+  const distDir =
+    rawOptions.distDir !== undefined ? path.resolve(repoRoot, rawOptions.distDir) : defaultDistDir;
+  if (
+    resolvedArchivePath !== null &&
+    rawOptions.distDir !== undefined &&
+    !pathsEqual(distDir, defaultDistDir)
+  ) {
+    throw new Error(
+      `Invalid options: cannot combine archivePath "${resolvedArchivePath}" with custom distDir "${distDir}".`,
+    );
+  }
 
   let resolvedScreenshotsDir: string | null = null;
+  let canonicalScreenshotsDir: string | null = null;
   if (rawOptions.screenshotsDir !== null) {
     if (
       typeof rawOptions.screenshotsDir !== 'string' ||
@@ -2825,24 +3216,55 @@ export async function runPreviewSmoke(
         `Invalid screenshotsDir "${resolvedScreenshotsDir}": path already exists and is not a regular directory.`,
       );
     }
-    let canonicalScreenshotsDir: string;
     try {
       canonicalScreenshotsDir = resolveCanonicalThroughExistingAncestor(resolvedScreenshotsDir);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`Invalid screenshotsDir "${resolvedScreenshotsDir}": ${msg}`);
     }
-    let canonicalDistDir: string;
-    try {
-      canonicalDistDir = resolveCanonicalThroughExistingAncestor(distDir);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`Invalid distDir "${distDir}": ${msg}`);
-    }
-    if (isSameOrSubpath(canonicalDistDir, canonicalScreenshotsDir)) {
-      throw new Error(
-        `Invalid screenshotsDir "${resolvedScreenshotsDir}": refusing to write screenshots inside distDir "${distDir}".`,
-      );
+    if (resolvedArchivePath === null) {
+      let canonicalDistDir: string;
+      try {
+        canonicalDistDir = resolveCanonicalThroughExistingAncestor(distDir);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Invalid distDir "${distDir}": ${msg}`);
+      }
+      if (isSameOrSubpath(canonicalDistDir, canonicalScreenshotsDir)) {
+        throw new Error(
+          `Invalid screenshotsDir "${resolvedScreenshotsDir}": refusing to write screenshots inside distDir "${distDir}".`,
+        );
+      }
+    } else {
+      let canonicalArchivePath: string | null = null;
+      try {
+        canonicalArchivePath = resolveCanonicalThroughExistingAncestor(resolvedArchivePath);
+      } catch {
+        canonicalArchivePath = null;
+      }
+      if (
+        canonicalArchivePath !== null &&
+        isSameOrSubpath(canonicalArchivePath, canonicalScreenshotsDir)
+      ) {
+        throw new Error(
+          `Invalid screenshotsDir "${resolvedScreenshotsDir}": refusing to overlap archivePath "${resolvedArchivePath}".`,
+        );
+      }
+      const effectiveSha256Path = resolvedSha256FilePath ?? `${resolvedArchivePath}.sha256`;
+      let canonicalSha256Path: string | null = null;
+      try {
+        canonicalSha256Path = resolveCanonicalThroughExistingAncestor(effectiveSha256Path);
+      } catch {
+        canonicalSha256Path = null;
+      }
+      if (
+        canonicalSha256Path !== null &&
+        isSameOrSubpath(canonicalSha256Path, canonicalScreenshotsDir)
+      ) {
+        throw new Error(
+          `Invalid screenshotsDir "${resolvedScreenshotsDir}": refusing to overlap sha256FilePath "${effectiveSha256Path}".`,
+        );
+      }
     }
   }
 
@@ -2857,6 +3279,8 @@ export async function runPreviewSmoke(
     skipDevParity: rawOptions.skipDevParity,
     json: rawOptions.json ?? false,
     help: rawOptions.help ?? false,
+    ...(resolvedArchivePath !== null ? { archivePath: resolvedArchivePath } : {}),
+    ...(resolvedSha256FilePath !== null ? { sha256FilePath: resolvedSha256FilePath } : {}),
   };
 
   if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
@@ -2874,34 +3298,36 @@ export async function runPreviewSmoke(
     );
   }
 
-  let distDirStat: fs.Stats | null = null;
-  try {
-    distDirStat = fs.lstatSync(options.distDir);
-  } catch {
-    distDirStat = null;
-  }
-  if (distDirStat === null) {
-    throw new Error(
-      `Missing production bundle entry "${path.join(options.distDir, 'index.html')}". Run "npm run build:release" before running preview smoke.`,
-    );
-  }
-  if (distDirStat.isSymbolicLink() || !distDirStat.isDirectory()) {
-    throw new Error(
-      `Invalid distDir "${options.distDir}": must be a regular directory (symlinks are forbidden).`,
-    );
-  }
+  if (resolvedArchivePath === null) {
+    let distDirStat: fs.Stats | null = null;
+    try {
+      distDirStat = fs.lstatSync(options.distDir);
+    } catch {
+      distDirStat = null;
+    }
+    if (distDirStat === null) {
+      throw new Error(
+        `Missing production bundle entry "${path.join(options.distDir, 'index.html')}". Run "npm run build:release" before running preview smoke.`,
+      );
+    }
+    if (distDirStat.isSymbolicLink() || !distDirStat.isDirectory()) {
+      throw new Error(
+        `Invalid distDir "${options.distDir}": must be a regular directory (symlinks are forbidden).`,
+      );
+    }
 
-  const distIndexPath = path.join(options.distDir, 'index.html');
-  let indexStat: fs.Stats | null = null;
-  try {
-    indexStat = fs.lstatSync(distIndexPath);
-  } catch {
-    indexStat = null;
-  }
-  if (indexStat === null || indexStat.isSymbolicLink() || !indexStat.isFile()) {
-    throw new Error(
-      `Missing production bundle entry "${distIndexPath}". Run "npm run build:release" before running preview smoke.`,
-    );
+    const distIndexPath = path.join(options.distDir, 'index.html');
+    let indexStat: fs.Stats | null = null;
+    try {
+      indexStat = fs.lstatSync(distIndexPath);
+    } catch {
+      indexStat = null;
+    }
+    if (indexStat === null || indexStat.isSymbolicLink() || !indexStat.isFile()) {
+      throw new Error(
+        `Missing production bundle entry "${distIndexPath}". Run "npm run build:release" before running preview smoke.`,
+      );
+    }
   }
 
   const abortController = new AbortController();
@@ -2914,12 +3340,14 @@ export async function runPreviewSmoke(
   let activeSubpathServer: SubpathServerHandle | null = null;
   let activeViteDev: ViteServerHandle | null = null;
   let activeTempShotDir: string | null = null;
+  let activeArchiveHandle: ExtractedReleaseArchiveHandle | null = null;
 
   let pendingChromeLaunch: Promise<ManagedChromeHandle> | null = null;
   let pendingPreviewLaunch: Promise<ViteServerHandle> | null = null;
   let pendingSubpathLaunch: Promise<SubpathServerHandle> | null = null;
   let pendingViteDevLaunch: Promise<ViteServerHandle> | null = null;
   let pendingScreenshotPass: Promise<ScreenshotPassReport> | null = null;
+  let pendingArchiveExtract: Promise<ExtractedReleaseArchiveHandle> | null = null;
 
   let activeCleanupRun: Promise<void> | null = null;
   const hasHandlesToClean = (): boolean =>
@@ -2928,11 +3356,13 @@ export async function runPreviewSmoke(
     pendingSubpathLaunch !== null ||
     pendingViteDevLaunch !== null ||
     pendingScreenshotPass !== null ||
+    pendingArchiveExtract !== null ||
     activeChrome !== null ||
     activePreview !== null ||
     activeSubpathServer !== null ||
     activeViteDev !== null ||
-    activeTempShotDir !== null;
+    activeTempShotDir !== null ||
+    activeArchiveHandle !== null;
 
   const cleanup = async (): Promise<void> => {
     while (activeCleanupRun !== null || hasHandlesToClean()) {
@@ -2945,15 +3375,18 @@ export async function runPreviewSmoke(
         const pendingPreview = pendingPreviewLaunch;
         const pendingSubpath = pendingSubpathLaunch;
         const pendingDev = pendingViteDevLaunch;
+        const pendingArchive = pendingArchiveExtract;
         pendingChromeLaunch = null;
         pendingPreviewLaunch = null;
         pendingSubpathLaunch = null;
         pendingViteDevLaunch = null;
+        pendingArchiveExtract = null;
 
         let resolvedChrome: ManagedChromeHandle | null = null;
         let resolvedPreview: ViteServerHandle | null = null;
         let resolvedSubpath: SubpathServerHandle | null = null;
         let resolvedDev: ViteServerHandle | null = null;
+        let resolvedArchive: ExtractedReleaseArchiveHandle | null = null;
 
         if (pendingChrome !== null) {
           try {
@@ -2983,19 +3416,29 @@ export async function runPreviewSmoke(
             // Launch failed and cleaned itself up.
           }
         }
+        if (pendingArchive !== null) {
+          try {
+            resolvedArchive = await pendingArchive;
+          } catch {
+            // Extraction failed and cleaned up its temp dir.
+          }
+        }
 
         const chromeToClose = activeChrome ?? resolvedChrome;
         const previewToStop = activePreview ?? resolvedPreview;
         const subpathToStop = activeSubpathServer ?? resolvedSubpath;
         const devToStop = activeViteDev ?? resolvedDev;
         const shotPassToAwait = pendingScreenshotPass;
+        const archiveToClean = activeArchiveHandle ?? resolvedArchive;
 
         activeChrome = null;
         activePreview = null;
         activeSubpathServer = null;
         activeViteDev = null;
         pendingScreenshotPass = null;
+        activeArchiveHandle = null;
 
+        // Shut down Chrome & HTTP servers first so file locks on temp/extracted directories are released.
         await Promise.allSettled([
           chromeToClose !== null ? chromeToClose.close() : Promise.resolve(),
           previewToStop !== null ? previewToStop.stop() : Promise.resolve(),
@@ -3003,7 +3446,7 @@ export async function runPreviewSmoke(
           devToStop !== null ? devToStop.stop() : Promise.resolve(),
         ]);
 
-        // Wait for any detached screenshot pass to finish its finally block before removing tmpShotDir.
+        // Wait for any detached screenshot pass to finish its finally block before removing tmpShotDir or extracted archive dir.
         if (shotPassToAwait !== null) {
           try {
             await shotPassToAwait;
@@ -3014,9 +3457,10 @@ export async function runPreviewSmoke(
 
         const tmpShotToRemove = activeTempShotDir;
         activeTempShotDir = null;
-        if (tmpShotToRemove !== null) {
-          await removeDirWithRetry(tmpShotToRemove);
-        }
+        await Promise.allSettled([
+          tmpShotToRemove !== null ? removeDirWithRetry(tmpShotToRemove) : Promise.resolve(),
+          archiveToClean !== null ? archiveToClean.cleanup() : Promise.resolve(),
+        ]);
       })();
       try {
         await activeCleanupRun;
@@ -3050,6 +3494,74 @@ export async function runPreviewSmoke(
   try {
     checkAborted('initialization');
 
+    let activeDistDir = options.distDir;
+    let archiveInfo: PreviewSmokeArchiveInfo | null = null;
+    if (resolvedArchivePath !== null) {
+      currentStage = 'archive verification and extraction';
+      pendingArchiveExtract = extractVerifiedReleaseArchiveToTempDir({
+        archivePath: resolvedArchivePath,
+        sha256FilePath: resolvedSha256FilePath,
+        signal: abortController.signal,
+      });
+      const extracted = await pendingArchiveExtract;
+      pendingArchiveExtract = null;
+      activeArchiveHandle = extracted;
+      checkAborted('archive extraction');
+
+      activeDistDir = extracted.extractedDir;
+      archiveInfo = {
+        archivePath: extracted.archivePath,
+        sha256FilePath: extracted.sha256FilePath,
+        archiveSha256: extracted.archiveSha256,
+        aggregateSha256: extracted.aggregateSha256,
+        fileCount: extracted.fileCount,
+      };
+
+      const canonicalExtractedDir = resolveCanonicalThroughExistingAncestor(activeDistDir);
+      const canonicalArchiveParent = resolveCanonicalThroughExistingAncestor(
+        path.dirname(extracted.archivePath),
+      );
+      const canonicalShaParent = resolveCanonicalThroughExistingAncestor(
+        path.dirname(extracted.sha256FilePath),
+      );
+      if (
+        isSameOrSubpath(canonicalExtractedDir, canonicalArchiveParent) ||
+        isSameOrSubpath(canonicalExtractedDir, canonicalShaParent)
+      ) {
+        throw new Error(
+          `Extracted archive directory "${activeDistDir}" unexpectedly overlaps archive or checksum parent directory.`,
+        );
+      }
+      if (canonicalScreenshotsDir !== null && options.screenshotsDir !== null) {
+        if (
+          isSameOrSubpath(canonicalExtractedDir, canonicalScreenshotsDir) ||
+          isSameOrSubpath(canonicalScreenshotsDir, canonicalExtractedDir)
+        ) {
+          throw new Error(
+            `Invalid screenshotsDir "${options.screenshotsDir}": refusing to overlap extracted archive directory "${activeDistDir}".`,
+          );
+        }
+      }
+
+      const extractedIndexPath = path.join(activeDistDir, 'index.html');
+      let extractedIndexStat: fs.Stats | null = null;
+      try {
+        extractedIndexStat = fs.lstatSync(extractedIndexPath);
+      } catch {
+        extractedIndexStat = null;
+      }
+      if (
+        extractedIndexStat === null ||
+        extractedIndexStat.isSymbolicLink() ||
+        !extractedIndexStat.isFile()
+      ) {
+        throw new Error(
+          `Extracted archive is missing regular production entry "${extractedIndexPath}".`,
+        );
+      }
+      checkAborted('archive extraction verification');
+    }
+
     pendingChromeLaunch = launchManagedChrome({
       disableGpu: true,
       signal: abortController.signal,
@@ -3072,7 +3584,7 @@ export async function runPreviewSmoke(
     // -------------------------------------------------------------------------
     pendingPreviewLaunch = startVitePreviewServer({
       repoRoot: options.repoRoot,
-      distDir: options.distDir,
+      distDir: activeDistDir,
       port: options.port,
       signal: abortController.signal,
     });
@@ -3168,7 +3680,7 @@ export async function runPreviewSmoke(
     // Step 2: Subpath static server at http://127.0.0.1:<port><subpath>
     // -------------------------------------------------------------------------
     pendingSubpathLaunch = startSubpathStaticServer({
-      distDir: options.distDir,
+      distDir: activeDistDir,
       subpathPrefix: options.subpath,
       port: options.port,
       signal: abortController.signal,
@@ -3180,7 +3692,7 @@ export async function runPreviewSmoke(
 
     const subpathFailureReasons: string[] = [];
 
-    const sampleAssetName = findFirstDistAssetFilename(options.distDir, prodRootRun.emittedChunkUrls);
+    const sampleAssetName = findFirstDistAssetFilename(activeDistDir, prodRootRun.emittedChunkUrls);
     let rootAsset404Verified = false;
     let rootIndex404Verified = false;
     try {
@@ -3390,10 +3902,17 @@ export async function runPreviewSmoke(
         seed: options.seed,
         floors: options.floors,
         subpath: options.subpath,
-        distDir: options.distDir,
+        distDir: activeDistDir,
         screenshotsDir: options.screenshotsDir,
         skipDevParity: options.skipDevParity,
+        ...(archiveInfo !== null
+          ? {
+              archivePath: archiveInfo.archivePath,
+              sha256FilePath: archiveInfo.sha256FilePath,
+            }
+          : {}),
       },
+      archive: archiveInfo,
       rootPreview: {
         ok: rootFailureReasons.length === 0,
         url: `http://127.0.0.1:${options.port}/`,
@@ -3430,6 +3949,8 @@ export function formatPreviewSmokeUsage(): string {
     `  --seed <number>            Deterministic run seed (default: ${DEFAULT_PREVIEW_SMOKE_SEED}, non-negative integer)`,
     `  --floors <number>          Dungeon floor count (default: ${DEFAULT_PREVIEW_SMOKE_FLOORS}, integer 1..5)`,
     `  --subpath <path>           Subpath mount prefix (default: ${DEFAULT_PREVIEW_SMOKE_SUBPATH}, must start & end with "/")`,
+    '  --archive <file.tar.gz>    Verify & extract a packaged release .tar.gz into an isolated temp dir before smoking',
+    '  --sha256-file <path>       Optional explicit .sha256 checksum file for --archive (default: <archive>.sha256)',
     '  --screenshots-dir <path>   Optional output dir for 3 timestamped PNGs (prod-explore/battle/final)',
     '  --skip-dev-parity          Skip Step 3 (vite dev parity & appHandle.destroy() check)',
     '  --json                     Emit machine-readable JSON report to stdout',
@@ -3446,6 +3967,12 @@ export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): strin
   lines.push(
     `Config: port=${report.options.port} seed=${report.options.seed} floors=${report.options.floors} subpath=${report.options.subpath} skipDevParity=${String(report.options.skipDevParity)}`,
   );
+  if (report.archive !== undefined && report.archive !== null) {
+    lines.push(
+      `Archive: ${report.archive.archivePath} (files=${report.archive.fileCount}, sha256=${report.archive.archiveSha256}${report.archive.aggregateSha256 !== null ? `, buildSha256=${report.archive.aggregateSha256}` : ''})`,
+    );
+    lines.push(`Checksum: ${report.archive.sha256FilePath}`);
+  }
   lines.push('');
 
   const { smoke, playthrough: rootRun, screenshots } = report.rootPreview;

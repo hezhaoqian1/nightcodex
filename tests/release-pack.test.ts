@@ -1220,16 +1220,25 @@ describe('6. CLI parsing, .sha256 parsing, filesystem/symlink guards & live E2E 
         packReleaseArchive({ distDir, outDir: path.join(distDir, 'nested'), repoRoot: REPO_ROOT }),
       ).toThrow(/inside distDir/i);
 
-      // Bare ".tar.gz", non-.tar.gz, and Windows reserved filename CON.tar.gz must be rejected
+      // Bare ".tar.gz", non-.tar.gz, and Windows reserved filenames (CON, COM0, LPT0, COM¹⁻³, LPT¹⁻³) must be rejected
       expect(() =>
         packReleaseArchive({ distDir, outFile: path.join(outDir, '.tar.gz'), repoRoot: REPO_ROOT }),
       ).toThrow(/Invalid output archive filename/i);
       expect(() =>
         packReleaseArchive({ distDir, outFile: path.join(outDir, 'bad.zip'), repoRoot: REPO_ROOT }),
       ).toThrow(/Invalid output archive filename/i);
-      expect(() =>
-        packReleaseArchive({ distDir, outFile: path.join(outDir, 'CON.tar.gz'), repoRoot: REPO_ROOT }),
-      ).toThrow(/Invalid output archive filename/i);
+      for (const badArchiveName of [
+        'CON.tar.gz',
+        'COM0.tar.gz',
+        'LPT0.tar.gz',
+        'COM\u00b9.tar.gz',
+        'LPT\u00b2.tar.gz',
+      ]) {
+        expect(
+          () => packReleaseArchive({ distDir, outFile: path.join(outDir, badArchiveName), repoRoot: REPO_ROOT }),
+          badArchiveName,
+        ).toThrow(/Invalid output archive filename/i);
+      }
 
       // Overwriting an existing directory at target archive path must be rejected
       const collidingDir = path.join(outDir, 'nightcodex-0.1.0.tar.gz');
@@ -1922,6 +1931,74 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         );
         expect(res.ok, `pack R2 HTML bypass ${id} must fail`).toBe(false);
       }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('C10 Quality Audit R1 (P1 #1, P2 #2, P2 #4): blocks unquoted CSS escapes in archive URL scan, prevents O(N^2) image-set blowup, and rejects non-canonical USTAR name/prefix splits', () => {
+    const tmpRoot = makeTempDir('nightcodex-c10-quality-pack-');
+    try {
+      // 1. P1 #1 & R2 P1 #1: Unquoted CSS backslash escapes & quoted hex-escape+newline continuations in archive URL scan
+      for (const [id, css] of [
+        ['eof-wipe', ":root{--x:\\/*}body{background:url('//cdn.evil/bg.png')}\n"],
+        ['quote-invert-url', ".a\\\"{color:red}body{background:url(/*c*/'//cdn.evil/bg.png')}\n"],
+        ['quote-invert-import', ".a\\\"{color:red}@import/*c*/'//cdn.evil/font.css';\n"],
+        ['even-bsol-comment', ".a\\\\/*\"*/body{background:url(/*c*/'//cdn.evil/bg.png')}\n"],
+        ['hex-nl-eof-wipe', '.a{content:"x\\20\n/*"}body{background:url(\'//cdn.evil/bg.png\')}\n'],
+        ['hex-crlf-eof-wipe', '.a{content:"x\\20\r\n/*"}body{background:url(\'//cdn.evil/bg.png\')}\n'],
+        ['hex-nl-quote-invert', '.a{content:"x\\20\n"}body{background:url(/*c*/\'//cdn.evil/bg.png\')}\n'],
+        ['hex-nl-imageset-split', 'body{background-image:image-set("\\2f\n/cdn.evil/bg.png" 1x)}\n'],
+        ['hex-nl-imageset-swallow', '.a{content:"x\\20\n"}body{background-image:image-set(\'//cdn.evil/bg.png\' 1x)}\n'],
+        ['hex-nl-url', 'body{background:url("\\2f\n/cdn.evil/bg.png")}\n'],
+        ['hex-nl-import', '@import "\\2f\n/cdn.evil/font.css";\n'],
+      ] as const) {
+        const res = verifyReleaseArchive(
+          writeArchiveWithSha256(
+            tmpRoot,
+            `c10-css-${id}.tar.gz`,
+            buildDeterministicTarGz(
+              createSyntheticReleaseFiles({
+                extraFiles: [{ path: 'assets/index-CCC11111.css', content: Buffer.from(css, 'utf8') }],
+              }),
+            ),
+          ),
+        );
+        expect(res.ok, `archive CSS unquoted escape bypass ${id} must fail`).toBe(false);
+      }
+
+      // 2. P2 #2: Repeated unclosed image-set( must stay linear O(N) & quoted string image-set must not false-positive
+      const linearCss = `.a{content:'image-set("//not-a-url")'}\n${'image-set('.repeat(15_000)}`;
+      const t0 = performance.now();
+      const linearRes = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'c10-linear-imageset.tar.gz',
+          buildDeterministicTarGz(
+            createSyntheticReleaseFiles({
+              extraFiles: [{ path: 'assets/index-CCC11111.css', content: Buffer.from(linearCss, 'utf8') }],
+            }),
+          ),
+        ),
+      );
+      const elapsedMs = performance.now() - t0;
+      expect(linearRes.ok, linearRes.errors.join('\n')).toBe(true);
+      expect(elapsedMs).toBeLessThan(1500);
+
+      // 3. P2 #4: Non-canonical USTAR prefix/name split for a short path (<= 100 bytes) must be rejected
+      const payload = Buffer.from('hello', 'utf8');
+      const paddedPayload = Buffer.concat([payload, Buffer.alloc(512 - payload.byteLength, 0)]);
+      const eofBlocks = Buffer.alloc(1024, 0);
+      const dirHeader = makeRawTarHeader({ name: 'assets/', typeflag: '5', size: 0 });
+      const nonCanonicalFileHeader = makeRawTarHeader({
+        name: 'a.txt',
+        prefix: 'assets',
+        size: payload.byteLength,
+      });
+      const nonCanonicalGz = gzipDeterministicRaw(
+        Buffer.concat([dirHeader, nonCanonicalFileHeader, paddedPayload, eofBlocks]),
+      );
+      expect(() => parseAndValidateDeterministicTarGz(nonCanonicalGz)).toThrow(/non-canonical USTAR/i);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

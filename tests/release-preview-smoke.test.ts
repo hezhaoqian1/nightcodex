@@ -1,10 +1,20 @@
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import zlib from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import type { BuildManifest } from '../tools/release/build';
+import {
+  buildDeterministicTarGz,
+  formatSha256FileLine,
+  verifyAndReadReleaseArchive,
+  verifyReleaseArchive,
+  type TarInputEntry,
+} from '../tools/release/pack';
 import { auditReleaseToolsCodeQuality, auditSimImportPurity } from '../tools/release/preflight';
 import {
   DEFAULT_PREVIEW_SMOKE_FLOORS,
@@ -17,6 +27,7 @@ import {
   createPreviewReadyLineDetector,
   evaluatePlaythroughStageFailures,
   extractAssetChunkUrls,
+  extractVerifiedReleaseArchiveToTempDir,
   formatPreviewSmokeHumanReport,
   formatPreviewSmokeUsage,
   parsePreviewSmokeArgs,
@@ -1946,5 +1957,1219 @@ describe('Deep Audit Commit 7 regressions (P1 #3b, P1 #7, P2 #8, P2 #9, P2 #10)'
     } finally {
       fs.rmSync(sandbox, { recursive: true, force: true });
     }
+  });
+});
+
+const SYNTHETIC_RELEASE_CHUNK_PREFIXES = [
+  'index',
+  'vendor-phaser',
+  'data-codex',
+  'sim-core',
+  'save-meta',
+  'audio-synth',
+  'render-world',
+  'render-fx',
+  'ui-adapters',
+  'ui-hud',
+  'scenes-explore',
+] as const;
+
+function sha256Hex(buf: Buffer | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function toDecimalKb(bytes: number): number {
+  return Math.round((bytes / 1000) * 100) / 100;
+}
+
+function resolveCanonicalPath(targetPath: string): string {
+  try {
+    return fs.realpathSync.native(targetPath);
+  } catch {
+    return fs.realpathSync(targetPath);
+  }
+}
+
+function sameResolvedPath(a: string, b: string): boolean {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function createSyntheticReleaseEntries(overrides?: {
+  readonly tamperChunkAfterManifest?: string;
+  readonly oversizedSimCoreBytes?: number;
+  readonly extraFiles?: ReadonlyArray<{ readonly path: string; readonly content: Buffer }>;
+}): {
+  readonly entries: readonly TarInputEntry[];
+  readonly aggregateSha256: string;
+} {
+  const baseFiles = new Map<string, Buffer>();
+  const viteManifest: Record<string, unknown> = {
+    'index.html': {
+      file: 'assets/index-AAA11111.js',
+      src: 'index.html',
+      isEntry: true,
+      css: ['assets/index-CCC11111.css'],
+      imports: SYNTHETIC_RELEASE_CHUNK_PREFIXES.filter((p) => p !== 'index').map((p) => `_${p}`),
+    },
+  };
+
+  for (const prefix of SYNTHETIC_RELEASE_CHUNK_PREFIXES) {
+    const filePath = `assets/${prefix}-AAA11111.js`;
+    let body: Buffer;
+    if (prefix === 'vendor-phaser') {
+      body = Buffer.from(
+        '/* Phaser 3.90.0 banner https://phaser.io */\nexport const phaserCore = 1;\n',
+        'utf8',
+      );
+    } else if (prefix === 'sim-core' && overrides?.oversizedSimCoreBytes !== undefined) {
+      // High-entropy pseudo-random ASCII payload so both raw & gzipped sizes exceed sim-core budget.
+      const randomHex = crypto.randomBytes(overrides.oversizedSimCoreBytes).toString('hex');
+      body = Buffer.from(`export const payload = "${randomHex}";\n`, 'utf8');
+    } else {
+      body = Buffer.from(`export const chunk_${prefix.replace(/-/g, '_')} = 1;\n`, 'utf8');
+    }
+    baseFiles.set(filePath, body);
+    if (prefix !== 'index') {
+      viteManifest[`_${prefix}`] = { file: filePath };
+    }
+  }
+
+  baseFiles.set(
+    'assets/index-CCC11111.css',
+    Buffer.from('body { background: #0B0F1A; color: #EDE6D6; }\n', 'utf8'),
+  );
+  baseFiles.set('.vite/manifest.json', Buffer.from(`${JSON.stringify(viteManifest, null, 2)}\n`, 'utf8'));
+  baseFiles.set(
+    '.vite/license.md',
+    Buffer.from('# Licenses\n\n## phaser@3.90.0\nMIT License — Phaser\n', 'utf8'),
+  );
+  baseFiles.set(
+    'index.html',
+    Buffer.from(
+      [
+        '<!doctype html>',
+        '<html lang="zh-CN">',
+        '<head>',
+        '  <meta charset="utf-8">',
+        '  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">',
+        '  <link rel="stylesheet" href="./assets/index-CCC11111.css">',
+        '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+        '</head>',
+        '<body><div id="app"></div></body>',
+        '</html>',
+        '',
+      ].join('\n'),
+      'utf8',
+    ),
+  );
+  if (overrides?.extraFiles !== undefined) {
+    for (const extra of overrides.extraFiles) {
+      baseFiles.set(extra.path, extra.content);
+    }
+  }
+
+  const sortedPaths = Array.from(baseFiles.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  let totalRaw = 0;
+  let totalGzip = 0;
+  let jsRaw = 0;
+  let jsGzip = 0;
+  let cssRaw = 0;
+  let cssGzip = 0;
+  let htmlRaw = 0;
+  let htmlGzip = 0;
+
+  const filesMeta: BuildManifest['files'][number][] = [];
+  const aggregateLines: string[] = [];
+
+  for (const p of sortedPaths) {
+    const buf = baseFiles.get(p)!;
+    const rawBytes = buf.byteLength;
+    const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
+    const sha256 = sha256Hex(buf);
+    const kind =
+      p === 'index.html' || p.endsWith('.html')
+        ? 'html'
+        : p.endsWith('.js') || p.endsWith('.mjs')
+          ? 'js'
+          : p.endsWith('.css')
+            ? 'css'
+            : p === '.vite/manifest.json'
+              ? 'manifest'
+              : p === '.vite/license.md'
+                ? 'license'
+                : 'other';
+
+    totalRaw += rawBytes;
+    totalGzip += gzipBytes;
+    if (kind === 'js') {
+      jsRaw += rawBytes;
+      jsGzip += gzipBytes;
+    } else if (kind === 'css') {
+      cssRaw += rawBytes;
+      cssGzip += gzipBytes;
+    } else if (kind === 'html') {
+      htmlRaw += rawBytes;
+      htmlGzip += gzipBytes;
+    }
+
+    filesMeta.push({
+      path: p,
+      kind,
+      rawBytes,
+      decimalKb: toDecimalKb(rawBytes),
+      gzipBytes,
+      gzipDecimalKb: toDecimalKb(gzipBytes),
+      sha256,
+    });
+    aggregateLines.push(`${p}\0${rawBytes}\0${sha256}\n`);
+  }
+
+  const aggregateSha256 = sha256Hex(aggregateLines.join(''));
+  const manifest: BuildManifest = {
+    schemaVersion: 1,
+    packageName: 'nightcodex',
+    packageVersion: '0.1.0',
+    viteVersion: '8.4.0',
+    phaserVersion: '3.90.0',
+    base: './',
+    entry: {
+      html: 'index.html',
+      scripts: ['./assets/index-AAA11111.js'],
+      stylesheets: ['./assets/index-CCC11111.css'],
+    },
+    files: filesMeta,
+    totals: {
+      fileCount: filesMeta.length,
+      rawBytes: totalRaw,
+      decimalKb: toDecimalKb(totalRaw),
+      gzipBytes: totalGzip,
+      gzipDecimalKb: toDecimalKb(totalGzip),
+      jsRawBytes: jsRaw,
+      jsGzipBytes: jsGzip,
+      cssRawBytes: cssRaw,
+      cssGzipBytes: cssGzip,
+      htmlRawBytes: htmlRaw,
+      htmlGzipBytes: htmlGzip,
+    },
+    aggregateSha256,
+  };
+  baseFiles.set('build-manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
+
+  if (overrides?.tamperChunkAfterManifest !== undefined) {
+    baseFiles.set(
+      overrides.tamperChunkAfterManifest,
+      Buffer.from('export const tampered = true;\n', 'utf8'),
+    );
+  }
+
+  return {
+    entries: Array.from(baseFiles.entries()).map(([entryPath, content]) => ({
+      path: entryPath,
+      content,
+    })),
+    aggregateSha256,
+  };
+}
+
+function writeSyntheticReleaseArchive(
+  dir: string,
+  options?: {
+    readonly archiveName?: string;
+    readonly sha256Override?: string;
+    readonly customSha256Path?: string;
+    readonly omitSha256File?: boolean;
+    readonly tamperChunkAfterManifest?: string;
+    readonly oversizedSimCoreBytes?: number;
+    readonly extraFiles?: ReadonlyArray<{ readonly path: string; readonly content: Buffer }>;
+  },
+): {
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly archiveSha256: string;
+  readonly aggregateSha256: string;
+  readonly entries: readonly TarInputEntry[];
+} {
+  const archiveName = options?.archiveName ?? 'nightcodex-0.1.0.tar.gz';
+  const { entries, aggregateSha256 } = createSyntheticReleaseEntries({
+    ...(options?.tamperChunkAfterManifest !== undefined
+      ? { tamperChunkAfterManifest: options.tamperChunkAfterManifest }
+      : {}),
+    ...(options?.oversizedSimCoreBytes !== undefined
+      ? { oversizedSimCoreBytes: options.oversizedSimCoreBytes }
+      : {}),
+    ...(options?.extraFiles !== undefined ? { extraFiles: options.extraFiles } : {}),
+  });
+  const gzBuf = buildDeterministicTarGz(entries);
+  const archiveSha256 = sha256Hex(gzBuf);
+  const archivePath = path.join(dir, archiveName);
+  const sha256FilePath = options?.customSha256Path ?? `${archivePath}.sha256`;
+
+  fs.mkdirSync(path.dirname(archivePath), { recursive: true });
+  fs.writeFileSync(archivePath, gzBuf);
+  if (!options?.omitSha256File) {
+    fs.mkdirSync(path.dirname(sha256FilePath), { recursive: true });
+    fs.writeFileSync(
+      sha256FilePath,
+      options?.sha256Override ?? formatSha256FileLine(archiveSha256, archiveName),
+      'utf8',
+    );
+  }
+
+  return {
+    archivePath,
+    sha256FilePath,
+    archiveSha256,
+    aggregateSha256,
+    entries,
+  };
+}
+
+describe('Commit 10: archive-backed preview smoke (--archive / --sha256-file) & hardening', () => {
+  it('parses --archive and --sha256-file in space & equals forms, updates usage, and rejects invalid/duplicate combos', () => {
+    const customRoot = path.join(os.tmpdir(), 'nightcodex-archive-cli-root');
+
+    const archiveOnlySpace = parsePreviewSmokeArgs(
+      ['--archive', '.vite/release/nightcodex-0.1.0.tar.gz', '--skip-dev-parity'],
+      customRoot,
+    );
+    expect(archiveOnlySpace.archivePath).toBe(
+      path.resolve(customRoot, '.vite/release/nightcodex-0.1.0.tar.gz'),
+    );
+    expect(archiveOnlySpace.sha256FilePath).toBeUndefined();
+    expect(archiveOnlySpace.skipDevParity).toBe(true);
+
+    const bothSpace = parsePreviewSmokeArgs(
+      [
+        '--archive',
+        'release/nightcodex-0.1.0.tar.gz',
+        '--sha256-file',
+        'checksums/nightcodex.sha256',
+      ],
+      customRoot,
+    );
+    expect(bothSpace.archivePath).toBe(
+      path.resolve(customRoot, 'release/nightcodex-0.1.0.tar.gz'),
+    );
+    expect(bothSpace.sha256FilePath).toBe(
+      path.resolve(customRoot, 'checksums/nightcodex.sha256'),
+    );
+
+    const bothEquals = parsePreviewSmokeArgs(
+      [
+        '--archive=release/nightcodex-0.1.0.tar.gz',
+        '--sha256-file=checksums/nightcodex.sha256',
+        '--json',
+      ],
+      customRoot,
+    );
+    expect(bothEquals.archivePath).toBe(
+      path.resolve(customRoot, 'release/nightcodex-0.1.0.tar.gz'),
+    );
+    expect(bothEquals.sha256FilePath).toBe(
+      path.resolve(customRoot, 'checksums/nightcodex.sha256'),
+    );
+    expect(bothEquals.json).toBe(true);
+
+    const usage = formatPreviewSmokeUsage();
+    expect(usage).toContain('--archive');
+    expect(usage).toContain('--sha256-file');
+
+    // Duplicate --archive rejection
+    expect(() =>
+      parsePreviewSmokeArgs(['--archive', 'a.tar.gz', '--archive', 'b.tar.gz'], customRoot),
+    ).toThrow(/Duplicate option --archive/i);
+    expect(() =>
+      parsePreviewSmokeArgs(['--archive=a.tar.gz', '--archive=b.tar.gz'], customRoot),
+    ).toThrow(/Duplicate option --archive/i);
+    expect(() =>
+      parsePreviewSmokeArgs(['--archive', 'a.tar.gz', '--archive=b.tar.gz'], customRoot),
+    ).toThrow(/Duplicate option --archive/i);
+
+    // Duplicate --sha256-file rejection
+    expect(() =>
+      parsePreviewSmokeArgs(
+        ['--archive', 'a.tar.gz', '--sha256-file', 'a.sha256', '--sha256-file', 'b.sha256'],
+        customRoot,
+      ),
+    ).toThrow(/Duplicate option --sha256-file/i);
+    expect(() =>
+      parsePreviewSmokeArgs(
+        ['--archive=a.tar.gz', '--sha256-file=a.sha256', '--sha256-file=b.sha256'],
+        customRoot,
+      ),
+    ).toThrow(/Duplicate option --sha256-file/i);
+
+    // Missing, empty, flag-like, and NUL-byte values
+    expect(() => parsePreviewSmokeArgs(['--archive'], customRoot)).toThrow(
+      /Option --archive requires a value/i,
+    );
+    expect(() => parsePreviewSmokeArgs(['--sha256-file'], customRoot)).toThrow(
+      /Option --sha256-file requires a value/i,
+    );
+    for (const badArgs of [
+      ['--archive', '--json'],
+      ['--archive', ''],
+      ['--archive', '   '],
+      ['--archive', 'bad\0.tar.gz'],
+      ['--archive='],
+      ['--archive=   '],
+      ['--archive=bad\0.tar.gz'],
+    ]) {
+      expect(() => parsePreviewSmokeArgs(badArgs, customRoot), badArgs.join(' ')).toThrow(
+        /Option --archive requires a non-empty file path/i,
+      );
+    }
+    for (const badArgs of [
+      ['--archive', 'a.tar.gz', '--sha256-file', '--json'],
+      ['--archive', 'a.tar.gz', '--sha256-file', ''],
+      ['--archive', 'a.tar.gz', '--sha256-file', '   '],
+      ['--archive', 'a.tar.gz', '--sha256-file', 'bad\0.sha256'],
+      ['--archive=a.tar.gz', '--sha256-file='],
+      ['--archive=a.tar.gz', '--sha256-file=   '],
+      ['--archive=a.tar.gz', '--sha256-file=bad\0.sha256'],
+    ]) {
+      expect(() => parsePreviewSmokeArgs(badArgs, customRoot), badArgs.join(' ')).toThrow(
+        /Option --sha256-file requires a non-empty file path/i,
+      );
+    }
+
+    // --sha256-file without --archive must be rejected
+    expect(() => parsePreviewSmokeArgs(['--sha256-file', 'a.sha256'], customRoot)).toThrow(
+      /Option --sha256-file is only valid together with --archive/i,
+    );
+    expect(() => parsePreviewSmokeArgs(['--sha256-file=a.sha256'], customRoot)).toThrow(
+      /Option --sha256-file is only valid together with --archive/i,
+    );
+
+    // CLI subprocess with --json rejects --sha256-file without --archive with structured JSON error
+    const cliProc = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        './tools/balance/ts-loader.mjs',
+        'tools/release/preview-smoke.ts',
+        '--json',
+        '--sha256-file',
+        'orphan.sha256',
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(cliProc.error).toBeUndefined();
+    expect(cliProc.status).toBe(1);
+    const cliPayload = JSON.parse(cliProc.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(cliPayload.ok).toBe(false);
+    expect(cliPayload.error).toMatch(/--sha256-file.*--archive/i);
+    expect(cliPayload.errors).toEqual([cliPayload.error]);
+  });
+
+  it('extractVerifiedReleaseArchiveToTempDir extracts verified archives byte-for-byte in a single pass and removes temp dir on cleanup()', async () => {
+    const sandbox = makeTempDir('nightcodex-extract-happy-');
+    const archiveDir = path.join(sandbox, 'archives');
+    const customShaPath = path.join(sandbox, 'checksums', 'custom.sha256');
+    const extractTmpRoot = path.join(sandbox, 'tmp-root');
+
+    try {
+      // 1. Default sibling .sha256 + single-pass TOCTOU-free verification check (P1 #2)
+      const fixture = writeSyntheticReleaseArchive(archiveDir);
+      const directRead = verifyAndReadReleaseArchive({ archivePath: fixture.archivePath });
+      expect(directRead.report.ok).toBe(true);
+      expect(directRead.parsedArchive).not.toBeNull();
+      expect(directRead.parsedArchive!.files.length).toBe(fixture.entries.length);
+      expect(verifyReleaseArchive({ archivePath: fixture.archivePath }).archiveSha256).toBe(
+        directRead.report.archiveSha256,
+      );
+
+      const readSpy = vi.spyOn(fs, 'readFileSync');
+      const inflateSpy = vi.spyOn(zlib, 'inflateRawSync');
+      let handle: Awaited<ReturnType<typeof extractVerifiedReleaseArchiveToTempDir>> | null = null;
+      try {
+        handle = await extractVerifiedReleaseArchiveToTempDir({
+          archivePath: fixture.archivePath,
+          tmpRoot: extractTmpRoot,
+        });
+      } finally {
+        const archiveReads = readSpy.mock.calls.filter(
+          (call) => typeof call[0] === 'string' && sameResolvedPath(call[0], fixture.archivePath),
+        ).length;
+        const shaReads = readSpy.mock.calls.filter(
+          (call) => typeof call[0] === 'string' && sameResolvedPath(call[0], fixture.sha256FilePath),
+        ).length;
+        const inflateCalls = inflateSpy.mock.calls.length;
+        readSpy.mockRestore();
+        inflateSpy.mockRestore();
+        expect(archiveReads).toBe(1);
+        expect(shaReads).toBe(1);
+        expect(inflateCalls).toBe(1);
+      }
+
+      try {
+        expect(handle!.archivePath).toBe(path.resolve(fixture.archivePath));
+        expect(handle!.sha256FilePath).toBe(path.resolve(fixture.sha256FilePath));
+        expect(handle!.archiveSha256).toBe(fixture.archiveSha256);
+        expect(handle!.aggregateSha256).toBe(fixture.aggregateSha256);
+        expect(handle!.fileCount).toBe(fixture.entries.length);
+        expect(path.basename(handle!.extractedDir)).toMatch(/^nightcodex-smoke-archive-/);
+        expect(handle!.extractedDir).toBe(resolveCanonicalPath(handle!.extractedDir));
+        expect(fs.existsSync(handle!.extractedDir)).toBe(true);
+
+        // Verify every archived file was extracted with exact bytes and no symlinks
+        for (const entry of fixture.entries) {
+          const extractedPath = path.join(handle!.extractedDir, ...entry.path.split('/'));
+          const st = fs.lstatSync(extractedPath);
+          expect(st.isSymbolicLink(), entry.path).toBe(false);
+          expect(st.isFile(), entry.path).toBe(true);
+          const actualBytes = fs.readFileSync(extractedPath);
+          expect(actualBytes.equals(entry.content), `byte mismatch for ${entry.path}`).toBe(true);
+        }
+
+        // Verify subpath static file resolver works cleanly against extractedDir (serves index/assets, blocks dotfiles)
+        expect(
+          resolveSubpathStaticFile(
+            handle!.extractedDir,
+            '/nightcodex/v0.1.0/',
+            '/nightcodex/v0.1.0/',
+          ).status,
+        ).toBe(200);
+        expect(
+          resolveSubpathStaticFile(
+            handle!.extractedDir,
+            '/nightcodex/v0.1.0/',
+            '/nightcodex/v0.1.0/assets/index-AAA11111.js',
+          ).status,
+        ).toBe(200);
+        expect(
+          resolveSubpathStaticFile(
+            handle!.extractedDir,
+            '/nightcodex/v0.1.0/',
+            '/nightcodex/v0.1.0/.vite/manifest.json',
+          ),
+        ).toEqual({ status: 404 });
+      } finally {
+        await handle!.cleanup();
+      }
+
+      // Calling cleanup() a second time is idempotent and temp dir is completely removed
+      await handle!.cleanup();
+      expect(fs.existsSync(handle!.extractedDir)).toBe(false);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 2. Explicit custom --sha256-file path
+      const explicitFixture = writeSyntheticReleaseArchive(path.join(sandbox, 'explicit'), {
+        customSha256Path: customShaPath,
+      });
+      const explicitHandle = await extractVerifiedReleaseArchiveToTempDir({
+        archivePath: explicitFixture.archivePath,
+        sha256FilePath: explicitFixture.sha256FilePath,
+        tmpRoot: extractTmpRoot,
+      });
+      try {
+        expect(explicitHandle.sha256FilePath).toBe(path.resolve(customShaPath));
+        expect(explicitHandle.archiveSha256).toBe(explicitFixture.archiveSha256);
+        expect(fs.existsSync(path.join(explicitHandle.extractedDir, 'index.html'))).toBe(true);
+      } finally {
+        await explicitHandle.cleanup();
+      }
+      expect(fs.existsSync(explicitHandle.extractedDir)).toBe(false);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('extractVerifiedReleaseArchiveToTempDir fails closed with zero leftover temp dirs on invalid/tampered/over-budget/aborted/write-error paths', async () => {
+    const sandbox = makeTempDir('nightcodex-extract-neg-');
+    const extractTmpRoot = path.join(sandbox, 'tmp-root');
+    fs.mkdirSync(extractTmpRoot, { recursive: true });
+
+    try {
+      // 1. Missing archive
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: path.join(sandbox, 'does-not-exist.tar.gz'),
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/verification failed/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 2. Missing .sha256 file
+      const noShaFixture = writeSyntheticReleaseArchive(path.join(sandbox, 'no-sha'), {
+        omitSha256File: true,
+      });
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: noShaFixture.archivePath,
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/checksum file/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 3. Mismatched .sha256 checksum (+ verifyAndReadReleaseArchive returns parsedArchive: null)
+      const badShaFixture = writeSyntheticReleaseArchive(path.join(sandbox, 'bad-sha'), {
+        sha256Override: formatSha256FileLine('0'.repeat(64), 'nightcodex-0.1.0.tar.gz'),
+      });
+      const failedRead = verifyAndReadReleaseArchive({ archivePath: badShaFixture.archivePath });
+      expect(failedRead.report.ok).toBe(false);
+      expect(failedRead.parsedArchive).toBeNull();
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: badShaFixture.archivePath,
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/SHA-256 mismatch/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 4. Tampered archive payload (matching .sha256 for tampered tarball, but build-manifest.json hash mismatches)
+      const tamperedFixture = writeSyntheticReleaseArchive(path.join(sandbox, 'tampered'), {
+        tamperChunkAfterManifest: 'assets/sim-core-AAA11111.js',
+      });
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: tamperedFixture.archivePath,
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/verification failed/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 5. Over-budget archive (valid .sha256 and matching build-manifest.json, but exceeds sim-core budget)
+      const overBudgetFixture = writeSyntheticReleaseArchive(path.join(sandbox, 'over-budget'), {
+        oversizedSimCoreBytes: 120_000,
+      });
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: overBudgetFixture.archivePath,
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/budget|exceeds/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 6. Invalid empty/NUL archivePath & sha256FilePath
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: '   ',
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/Invalid archivePath/i);
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: 'bad\0.tar.gz',
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/Invalid archivePath/i);
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: badShaFixture.archivePath,
+          sha256FilePath: 'bad\0.sha256',
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/Invalid sha256FilePath/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 7. Pre-aborted AbortSignal with a valid archive rejects before creating any temp dir
+      const validFixture = writeSyntheticReleaseArchive(path.join(sandbox, 'valid'));
+      const ac = new AbortController();
+      ac.abort();
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: validFixture.archivePath,
+          tmpRoot: extractTmpRoot,
+          signal: ac.signal,
+        }),
+      ).rejects.toThrow(/aborted/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 8. Mid-extraction write error cleans up the newly created temp dir before rethrowing
+      const originalWriteFileSync = fs.writeFileSync.bind(fs);
+      let writeCalls = 0;
+      const writeSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args) => {
+        writeCalls += 1;
+        if (writeCalls === 3) {
+          throw new Error('Simulated disk full error during extraction');
+        }
+        return originalWriteFileSync(...args);
+      });
+      try {
+        await expect(
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: validFixture.archivePath,
+            tmpRoot: extractTmpRoot,
+          }),
+        ).rejects.toThrow(/Simulated disk full error/i);
+      } finally {
+        writeSpy.mockRestore();
+      }
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      // 9. Mid-extraction AbortSignal (abort inside fs.writeFileSync after mkdtempSync) rejects with 0 leftover temp dirs
+      const midAbort = new AbortController();
+      const mkdtempSpy = vi.spyOn(fs, 'mkdtempSync');
+      let midWriteCalls = 0;
+      const midWriteSpy = vi.spyOn(fs, 'writeFileSync').mockImplementation((...args) => {
+        midWriteCalls += 1;
+        const result = originalWriteFileSync(...args);
+        if (midWriteCalls === 2) {
+          midAbort.abort();
+        }
+        return result;
+      });
+      let createdMidDir: string | null = null;
+      try {
+        await expect(
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: validFixture.archivePath,
+            tmpRoot: extractTmpRoot,
+            signal: midAbort.signal,
+          }),
+        ).rejects.toThrow(/aborted/i);
+        const mkResult = mkdtempSpy.mock.results.find((r) => r.type === 'return');
+        if (mkResult !== undefined && typeof mkResult.value === 'string') {
+          createdMidDir = mkResult.value;
+        }
+      } finally {
+        midWriteSpy.mockRestore();
+        mkdtempSpy.mockRestore();
+      }
+      expect(createdMidDir).not.toBeNull();
+      expect(fs.existsSync(createdMidDir!)).toBe(false);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('P2 #4: rejects unsafe extraction segments in manifest-valid synthetic archives with 0 leftover temp dirs', async () => {
+    const sandbox = makeTempDir('nightcodex-extract-unsafe-seg-');
+    const extractTmpRoot = path.join(sandbox, 'tmp-root');
+    fs.mkdirSync(extractTmpRoot, { recursive: true });
+
+    const unsafePaths = [
+      'assets/CON.txt',
+      'assets/COM\u00b9.txt',
+      'assets/LPT0.txt',
+      'assets/trailing.',
+      'assets/bad:ads.txt',
+    ] as const;
+
+    try {
+      for (let i = 0; i < unsafePaths.length; i += 1) {
+        const unsafePath = unsafePaths[i]!;
+        const fixture = writeSyntheticReleaseArchive(path.join(sandbox, `case-${i}`), {
+          extraFiles: [{ path: unsafePath, content: Buffer.from('unsafe segment payload\n', 'utf8') }],
+        });
+        // Confirm the synthetic archive passes pack verification so rejection specifically tests extraction hardening
+        const verifyCheck = verifyAndReadReleaseArchive({ archivePath: fixture.archivePath });
+        expect(verifyCheck.report.ok, unsafePath).toBe(true);
+        expect(verifyCheck.parsedArchive, unsafePath).not.toBeNull();
+
+        await expect(
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: fixture.archivePath,
+            tmpRoot: extractTmpRoot,
+          }),
+          unsafePath,
+        ).rejects.toThrow(/Unsafe archive extraction segment/i);
+        expect(fs.readdirSync(extractTmpRoot), unsafePath).toEqual([]);
+      }
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('P2 #5: rejects symlinked archivePath/sha256FilePath & invalid PLAYTEST_TMP_ROOT and returns canonical extractedDir for symlinked tmpRoot', async () => {
+    const sandbox = makeTempDir('nightcodex-extract-symlinks-');
+    const extractTmpRoot = path.join(sandbox, 'tmp-root');
+    const realTmpRoot = path.join(sandbox, 'real-tmp-root');
+    const tmpRootLink = path.join(sandbox, 'tmp-root-link');
+    const blockerFile = path.join(sandbox, 'blocker.txt');
+    const danglingLink = path.join(sandbox, 'dangling-tmp-link');
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+    const prevTmpRootEnv = process.env.PLAYTEST_TMP_ROOT;
+    fs.mkdirSync(extractTmpRoot, { recursive: true });
+    fs.mkdirSync(realTmpRoot, { recursive: true });
+    fs.writeFileSync(blockerFile, 'not a directory', 'utf8');
+
+    try {
+      const fixture = writeSyntheticReleaseArchive(path.join(sandbox, 'release'));
+
+      // 1. Symlinked archivePath & sha256FilePath (real file symlinks when host permits + directory junctions unconditionally)
+      const archiveDirJunction = path.join(sandbox, 'archive-dir-junction.tar.gz');
+      const shaDirJunction = path.join(sandbox, 'sha-dir-junction.sha256');
+      fs.symlinkSync(path.join(sandbox, 'release'), archiveDirJunction, dirLinkType);
+      fs.symlinkSync(path.join(sandbox, 'release'), shaDirJunction, dirLinkType);
+
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: archiveDirJunction,
+          sha256FilePath: fixture.sha256FilePath,
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/regular file/i);
+      await expect(
+        extractVerifiedReleaseArchiveToTempDir({
+          archivePath: fixture.archivePath,
+          sha256FilePath: shaDirJunction,
+          tmpRoot: extractTmpRoot,
+        }),
+      ).rejects.toThrow(/regular file/i);
+      expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+
+      const archiveFileLink = path.join(sandbox, 'linked-nightcodex-0.1.0.tar.gz');
+      const shaFileLink = path.join(sandbox, 'linked-nightcodex-0.1.0.tar.gz.sha256');
+      let fileSymlinksCreated = false;
+      try {
+        fs.symlinkSync(fixture.archivePath, archiveFileLink, 'file');
+        fs.symlinkSync(fixture.sha256FilePath, shaFileLink, 'file');
+        fileSymlinksCreated = true;
+      } catch (err: unknown) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err ? err.code : undefined;
+        if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) {
+          throw err;
+        }
+      }
+      if (fileSymlinksCreated) {
+        await expect(
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: archiveFileLink,
+            sha256FilePath: fixture.sha256FilePath,
+            tmpRoot: extractTmpRoot,
+          }),
+        ).rejects.toThrow(/regular file/i);
+        await expect(
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: fixture.archivePath,
+            sha256FilePath: shaFileLink,
+            tmpRoot: extractTmpRoot,
+          }),
+        ).rejects.toThrow(/regular file/i);
+        expect(fs.readdirSync(extractTmpRoot)).toEqual([]);
+      }
+
+      // 2. Symlinked/junction tmpRoot resolves to canonical realExtractedDir & cleans up cleanly
+      fs.symlinkSync(realTmpRoot, tmpRootLink, dirLinkType);
+      const canonicalRealTmpRoot = resolveCanonicalPath(realTmpRoot);
+      const symlinkTmpHandle = await extractVerifiedReleaseArchiveToTempDir({
+        archivePath: fixture.archivePath,
+        tmpRoot: tmpRootLink,
+      });
+      try {
+        expect(symlinkTmpHandle.extractedDir).toBe(resolveCanonicalPath(symlinkTmpHandle.extractedDir));
+        expect(sameResolvedPath(path.dirname(symlinkTmpHandle.extractedDir), canonicalRealTmpRoot)).toBe(
+          true,
+        );
+        expect(symlinkTmpHandle.extractedDir).not.toContain('tmp-root-link');
+        expect(fs.lstatSync(symlinkTmpHandle.extractedDir).isSymbolicLink()).toBe(false);
+        expect(
+          resolveSubpathStaticFile(
+            symlinkTmpHandle.extractedDir,
+            '/nightcodex/v0.1.0/',
+            '/nightcodex/v0.1.0/',
+          ).status,
+        ).toBe(200);
+      } finally {
+        await symlinkTmpHandle.cleanup();
+      }
+      expect(fs.existsSync(symlinkTmpHandle.extractedDir)).toBe(false);
+      expect(fs.readdirSync(realTmpRoot)).toEqual([]);
+
+      // 3. Uniform PLAYTEST_TMP_ROOT validation (regular file, file ancestor, dangling symlink)
+      //    plus explicit tmpRoot validation (NUL byte, blank string, file, dangling symlink — OS env vars truncate at NUL on Win32).
+      fs.symlinkSync(path.join(sandbox, 'missing-target'), danglingLink, dirLinkType);
+      for (const badEnvTmpRoot of [
+        blockerFile,
+        path.join(blockerFile, 'nested'),
+        danglingLink,
+        path.join(danglingLink, 'nested'),
+      ]) {
+        process.env.PLAYTEST_TMP_ROOT = badEnvTmpRoot;
+        await expect(
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: fixture.archivePath,
+          }),
+          `PLAYTEST_TMP_ROOT=${badEnvTmpRoot}`,
+        ).rejects.toThrow(/Invalid tmpRoot/i);
+      }
+      for (const badExplicitTmpRoot of [
+        '   ',
+        path.join(sandbox, 'bad\0tmp'),
+        blockerFile,
+        danglingLink,
+      ]) {
+        await expect(
+          extractVerifiedReleaseArchiveToTempDir({
+            archivePath: fixture.archivePath,
+            tmpRoot: badExplicitTmpRoot,
+          }),
+          `tmpRoot=${badExplicitTmpRoot}`,
+        ).rejects.toThrow(/Invalid tmpRoot/i);
+      }
+    } finally {
+      if (prevTmpRootEnv === undefined) {
+        delete process.env.PLAYTEST_TMP_ROOT;
+      } else {
+        process.env.PLAYTEST_TMP_ROOT = prevTmpRootEnv;
+      }
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('runPreviewSmoke validates archive options, upfront screenshotsDir guards, post-extraction cleanup, and relative distDir against repoRoot', async () => {
+    const sandbox = makeTempDir('nightcodex-run-archive-');
+    const emptyRepoRoot = path.join(sandbox, 'repo-without-dist');
+    const isolatedTmpRoot = path.join(sandbox, 'playtest-tmp');
+    const blockerFile = path.join(sandbox, 'blocker.txt');
+    const danglingLink = path.join(sandbox, 'dangling-shots-link');
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.mkdirSync(emptyRepoRoot, { recursive: true });
+    fs.mkdirSync(isolatedTmpRoot, { recursive: true });
+    fs.writeFileSync(blockerFile, 'not a directory', 'utf8');
+    fs.symlinkSync(path.join(sandbox, 'missing-shots-target'), danglingLink, dirLinkType);
+
+    const prevTmpRootEnv = process.env.PLAYTEST_TMP_ROOT;
+    process.env.PLAYTEST_TMP_ROOT = isolatedTmpRoot;
+
+    try {
+      const validFixture = writeSyntheticReleaseArchive(path.join(sandbox, 'release'));
+
+      // 1. sha256FilePath without archivePath must reject immediately
+      await expect(
+        runPreviewSmoke({
+          repoRoot: emptyRepoRoot,
+          port: 16780,
+          seed: 42,
+          floors: 5,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          sha256FilePath: validFixture.sha256FilePath,
+        }),
+      ).rejects.toThrow(/sha256FilePath.*archivePath/i);
+
+      await expect(
+        runPreviewSmoke({
+          repoRoot: emptyRepoRoot,
+          port: 16780,
+          seed: 42,
+          floors: 5,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          archivePath: null,
+          sha256FilePath: validFixture.sha256FilePath,
+        }),
+      ).rejects.toThrow(/sha256FilePath.*archivePath/i);
+
+      // 2. Invalid/empty/NUL archivePath or sha256FilePath
+      for (const badArchive of ['', '   ', 'bad\0.tar.gz']) {
+        await expect(
+          runPreviewSmoke({
+            repoRoot: emptyRepoRoot,
+            port: 16780,
+            seed: 42,
+            floors: 5,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: null,
+            skipDevParity: true,
+            archivePath: badArchive,
+          }),
+        ).rejects.toThrow(/Invalid archivePath/i);
+      }
+      for (const badSha of ['', '   ', 'bad\0.sha256']) {
+        await expect(
+          runPreviewSmoke({
+            repoRoot: emptyRepoRoot,
+            port: 16780,
+            seed: 42,
+            floors: 5,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: null,
+            skipDevParity: true,
+            archivePath: validFixture.archivePath,
+            sha256FilePath: badSha,
+          }),
+        ).rejects.toThrow(/Invalid sha256FilePath/i);
+      }
+
+      // 3. Combining archivePath with a conflicting custom distDir must reject
+      await expect(
+        runPreviewSmoke({
+          repoRoot: emptyRepoRoot,
+          distDir: path.join(sandbox, 'other-dist'),
+          port: 16780,
+          seed: 42,
+          floors: 5,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          archivePath: validFixture.archivePath,
+        }),
+      ).rejects.toThrow(/cannot combine archivePath.*custom distDir/i);
+
+      // 4. P1 #1: Upfront screenshotsDir validation in archive mode rejects regular-file/dangling ancestors & archive/sha256 overlap before extracting
+      for (const [label, badShotsDir, pattern] of [
+        ['regular-file ancestor', path.join(blockerFile, 'shots'), /Invalid screenshotsDir/i],
+        [
+          'dangling symlink ancestor',
+          path.join(danglingLink, 'shots'),
+          /Invalid screenshotsDir.*(?:unresolvable|symbolic link|symlink)/i,
+        ],
+        ['equals archivePath', validFixture.archivePath, /Invalid screenshotsDir/i],
+        ['equals sha256FilePath', validFixture.sha256FilePath, /Invalid screenshotsDir/i],
+      ] as const) {
+        const t0 = Date.now();
+        await expect(
+          runPreviewSmoke({
+            repoRoot: emptyRepoRoot,
+            port: 19684,
+            seed: 42,
+            floors: 1,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: badShotsDir,
+            skipDevParity: true,
+            archivePath: validFixture.archivePath,
+            sha256FilePath: validFixture.sha256FilePath,
+          }),
+          label,
+        ).rejects.toThrow(pattern);
+        expect(Date.now() - t0, label).toBeLessThan(1000);
+      }
+      // Also check non-existent archivePath / sha256FilePath subpath overlap
+      const missingArchivePath = path.join(sandbox, 'missing-release.tar.gz');
+      await expect(
+        runPreviewSmoke({
+          repoRoot: emptyRepoRoot,
+          port: 19684,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: path.join(missingArchivePath, 'shots'),
+          skipDevParity: true,
+          archivePath: missingArchivePath,
+        }),
+      ).rejects.toThrow(/Invalid screenshotsDir.*archivePath/i);
+      expect(fs.readdirSync(isolatedTmpRoot)).toEqual([]);
+
+      // 5. Invalid archive fails verification cleanly without launching Chrome or leaving temp dirs
+      await expect(
+        runPreviewSmoke({
+          repoRoot: emptyRepoRoot,
+          port: 16780,
+          seed: 42,
+          floors: 5,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          archivePath: missingArchivePath,
+        }),
+      ).rejects.toThrow(/verification failed/i);
+      expect(fs.readdirSync(isolatedTmpRoot)).toEqual([]);
+
+      // 6. Valid archive + pre-aborted AbortSignal (even without repoRoot/dist) rejects cleanly with zero leftover temp dirs
+      const preAbort = new AbortController();
+      preAbort.abort();
+      await expect(
+        runPreviewSmoke({
+          repoRoot: emptyRepoRoot,
+          port: 16780,
+          seed: 42,
+          floors: 5,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          archivePath: validFixture.archivePath,
+          sha256FilePath: validFixture.sha256FilePath,
+          signal: preAbort.signal,
+        }),
+      ).rejects.toThrow(/aborted/i);
+      expect(fs.readdirSync(isolatedTmpRoot)).toEqual([]);
+
+      // 7. P1 #1 + P1 #3: Post-extraction bidirectional overlap (PLAYTEST_TMP_ROOT inside screenshotsDir) creates & cleans up extractedDir via finally
+      const shotsContainingTmp = path.join(sandbox, 'shots-with-tmp');
+      const tmpInsideShots = path.join(shotsContainingTmp, 'nested-tmp');
+      fs.mkdirSync(tmpInsideShots, { recursive: true });
+      process.env.PLAYTEST_TMP_ROOT = tmpInsideShots;
+      const mkdtempOverlapSpy = vi.spyOn(fs, 'mkdtempSync');
+      let createdOverlapDir: string | null = null;
+      try {
+        await expect(
+          runPreviewSmoke({
+            repoRoot: emptyRepoRoot,
+            port: 19685,
+            seed: 42,
+            floors: 1,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: shotsContainingTmp,
+            skipDevParity: true,
+            archivePath: validFixture.archivePath,
+            sha256FilePath: validFixture.sha256FilePath,
+          }),
+        ).rejects.toThrow(/Invalid screenshotsDir.*extracted archive/i);
+        const mkRes = mkdtempOverlapSpy.mock.results.find((r) => r.type === 'return');
+        if (mkRes !== undefined && typeof mkRes.value === 'string') {
+          createdOverlapDir = mkRes.value;
+        }
+      } finally {
+        mkdtempOverlapSpy.mockRestore();
+        process.env.PLAYTEST_TMP_ROOT = isolatedTmpRoot;
+      }
+      expect(createdOverlapDir).not.toBeNull();
+      expect(fs.existsSync(createdOverlapDir!)).toBe(false);
+      expect(fs.readdirSync(tmpInsideShots)).toEqual([]);
+
+      // 8. P1 #3: Valid archive + abort AFTER extraction completes cleans up extractedDir via runPreviewSmoke finally
+      const postExtractAbort = new AbortController();
+      const mkdtempAbortSpy = vi.spyOn(fs, 'mkdtempSync');
+      const originalLstatSync = fs.lstatSync.bind(fs);
+      let indexLstatHits = 0;
+      const lstatSpy = vi.spyOn(fs, 'lstatSync').mockImplementation(((
+        ...args: Parameters<typeof fs.lstatSync>
+      ) => {
+        const stat = originalLstatSync(...args);
+        const firstArg = args[0];
+        if (
+          typeof firstArg === 'string' &&
+          path.basename(firstArg) === 'index.html' &&
+          path.basename(path.dirname(firstArg)).startsWith('nightcodex-smoke-archive-')
+        ) {
+          indexLstatHits += 1;
+          // Hit 1 is inside extractVerifiedReleaseArchiveToTempDir; Hit 2 is runPreviewSmoke's post-extraction check.
+          if (indexLstatHits === 2) {
+            postExtractAbort.abort();
+          }
+        }
+        return stat;
+      }) as typeof fs.lstatSync);
+      let createdPostAbortDir: string | null = null;
+      try {
+        await expect(
+          runPreviewSmoke({
+            repoRoot: emptyRepoRoot,
+            port: 19686,
+            seed: 42,
+            floors: 1,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: null,
+            skipDevParity: true,
+            archivePath: validFixture.archivePath,
+            sha256FilePath: validFixture.sha256FilePath,
+            signal: postExtractAbort.signal,
+          }),
+        ).rejects.toThrow(/aborted/i);
+        const mkRes = mkdtempAbortSpy.mock.results.find((r) => r.type === 'return');
+        if (mkRes !== undefined && typeof mkRes.value === 'string') {
+          createdPostAbortDir = mkRes.value;
+        }
+      } finally {
+        lstatSpy.mockRestore();
+        mkdtempAbortSpy.mockRestore();
+      }
+      expect(createdPostAbortDir).not.toBeNull();
+      expect(indexLstatHits).toBeGreaterThanOrEqual(2);
+      expect(fs.existsSync(createdPostAbortDir!)).toBe(false);
+      expect(fs.readdirSync(isolatedTmpRoot)).toEqual([]);
+
+      // 9. P2 #6: Relative distDir resolves against repoRoot (not process.cwd())
+      const customRepo = path.join(sandbox, 'custom-repo');
+      const relDistDir = path.join(customRepo, 'rel-dist');
+      writeSyntheticDistFixture(relDistDir);
+
+      // Missing relative distDir error references path inside customRepo
+      await expect(
+        runPreviewSmoke({
+          repoRoot: customRepo,
+          distDir: 'missing-rel-dist',
+          port: 19687,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+        }),
+      ).rejects.toThrow(
+        new RegExp(
+          path.join(customRepo, 'missing-rel-dist', 'index.html').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+        ),
+      );
+
+      // Relative distDir + relative screenshotsDir inside it resolves consistently against customRepo
+      await expect(
+        runPreviewSmoke({
+          repoRoot: customRepo,
+          distDir: 'rel-dist',
+          port: 19687,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: 'rel-dist/shots',
+          skipDevParity: true,
+        }),
+      ).rejects.toThrow(/Invalid screenshotsDir.*inside distDir/i);
+
+      // Relative 'dist' matches defaultDistDir under customRepo (allowed with archivePath)
+      const relDefaultAbort = new AbortController();
+      relDefaultAbort.abort();
+      await expect(
+        runPreviewSmoke({
+          repoRoot: customRepo,
+          distDir: 'dist',
+          port: 19687,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          archivePath: validFixture.archivePath,
+          sha256FilePath: validFixture.sha256FilePath,
+          signal: relDefaultAbort.signal,
+        }),
+      ).rejects.toThrow(/aborted/i);
+
+      // Relative custom 'rel-dist' conflicts with archivePath and resolves against customRepo
+      await expect(
+        runPreviewSmoke({
+          repoRoot: customRepo,
+          distDir: 'rel-dist',
+          port: 19687,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          archivePath: validFixture.archivePath,
+        }),
+      ).rejects.toThrow(/cannot combine archivePath.*custom distDir/i);
+    } finally {
+      if (prevTmpRootEnv === undefined) {
+        delete process.env.PLAYTEST_TMP_ROOT;
+      } else {
+        process.env.PLAYTEST_TMP_ROOT = prevTmpRootEnv;
+      }
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('formatPreviewSmokeHumanReport includes archive and checksum metadata when report.archive is populated', () => {
+    const base = createMockPreviewSmokeReport();
+    const withoutArchive = formatPreviewSmokeHumanReport({ ...base, archive: null });
+    expect(withoutArchive).not.toContain('Archive:');
+    expect(withoutArchive).not.toContain('Checksum:');
+
+    const archiveReport: PreviewSmokeReport = {
+      ...base,
+      archive: {
+        archivePath: path.join(REPO_ROOT, '.vite', 'release', 'nightcodex-0.1.0.tar.gz'),
+        sha256FilePath: path.join(REPO_ROOT, '.vite', 'release', 'nightcodex-0.1.0.tar.gz.sha256'),
+        archiveSha256: 'a'.repeat(64),
+        aggregateSha256: 'b'.repeat(64),
+        fileCount: 16,
+      },
+    };
+    const withArchive = formatPreviewSmokeHumanReport(archiveReport);
+    expect(withArchive).toContain(
+      `Archive: ${archiveReport.archive!.archivePath} (files=16, sha256=${'a'.repeat(64)}, buildSha256=${'b'.repeat(64)})`,
+    );
+    expect(withArchive).toContain(`Checksum: ${archiveReport.archive!.sha256FilePath}`);
   });
 });

@@ -50,6 +50,10 @@ npm run smoke:preview -- --port 16796
 
 # 如需归档本次版本关键帧实测截图：
 npm run smoke:preview -- --port 16796 --screenshots-dir docs/screens
+
+# 如需直接对打包后的离线归档执行冒烟（可选 --sha256-file 覆盖默认 <archive>.sha256）：
+npm run smoke:preview -- --archive .vite/release/nightcodex-0.1.0.tar.gz --port 16796
+npm run smoke:preview -- --archive <file.tar.gz> --sha256-file <path> --port 16796
 ```
 
 验收红线：
@@ -79,6 +83,9 @@ npm run pack:release -- --out-dir /path/to/release-artifacts --json
 
 ```bash
 npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz
+
+# 可选：对归档本体执行真机冒烟（单次读取并复用验包结果安全解压到隔离临时目录，完成后自动清理，不污染工作区）
+npm run smoke:preview -- --archive .vite/release/nightcodex-0.1.0.tar.gz [--sha256-file <path>] --port 16796 --skip-dev-parity
 ```
 
 校验器将自动核验：

@@ -996,4 +996,82 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       fs.rmSync(tmpDist, { recursive: true, force: true });
     }
   });
+
+  it('C10 Quality Audit R1 (P1 #1 & P2 #2): handles unquoted CSS backslash escapes in stripCssComments and scans image-set() in linear O(N) with string/escape context', () => {
+    const tmpDist = makeTempDir('nightcodex-c10-quality-preflight-');
+    try {
+      fs.mkdirSync(path.join(tmpDist, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><html><body></body></html>\n', 'utf8');
+
+      // 1. P1 #1: Unquoted CSS backslash escapes & R2 P1 #1: quoted CSS hex-escape + newline continuations
+      for (const badCss of [
+        ":root{--x:\\/*}body{background:url('//cdn.evil/bg.png')}\n",
+        ".a\\\"{color:red}body{background:url(/*c*/'//cdn.evil/bg.png')}\n",
+        ".a\\\"{color:red}@import/*c*/'//cdn.evil/font.css';\n",
+        ".a\\\\/*\"*/body{background:url(/*c*/'//cdn.evil/bg.png')}\n",
+        'body{background-image:image-set(\\) "//cdn.evil/escaped-paren.png" 1x)}\n',
+        'body{background-image:image-set(\\" "//cdn.evil/escaped-quote.png" 1x)}\n',
+        // R2 P1 #1: quoted CSS hex escapes consuming trailing LF/CRLF per CSS Syntax Level 3 §4.3.7
+        '.a{content:"x\\20\n/*"}body{background:url(\'//cdn.evil/bg.png\')}\n',
+        '.a{content:"x\\20\r\n/*"}body{background:url(\'//cdn.evil/bg.png\')}\n',
+        '.a{content:"x\\20\n"}body{background:url(/*c*/\'//cdn.evil/bg.png\')}\n',
+        'body{background-image:image-set("\\2f\n/cdn.evil/bg.png" 1x)}\n',
+        '.a{content:"x\\20\n"}body{background-image:image-set(\'//cdn.evil/bg.png\' 1x)}\n',
+        'body{background:url("\\2f\n/cdn.evil/bg.png")}\n',
+        'body{background:url("\\2f\r\n/cdn.evil/bg.png")}\n',
+        '@import "\\2f\n/cdn.evil/font.css";\n',
+        // 7-hex-digit escape does NOT consume trailing newline (bad-string terminates at \n)
+        '.a{content:"\\1234567\n}body{background:url(/*c*/\'//cdn.evil/bg.png\')}\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'assets', 'a.css'), badCss, 'utf8');
+        const res = auditDistExternalUrls(tmpDist);
+        expect(res.ok, `Unquoted escape / nested image-set bypass must fail: ${badCss}`).toBe(false);
+        expect(res.violations.some((u) => u.includes('//cdn.evil/'))).toBe(true);
+      }
+
+      // Nested image-set must catch BOTH nested and outer URLs
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'a.css'),
+        'body{background-image:image-set(image-set("//cdn.evil/nested.png" 1x), "//cdn.evil/outer.png" 2x)}\n',
+        'utf8',
+      );
+      const nestedImageSetRes = auditDistExternalUrls(tmpDist);
+      expect(nestedImageSetRes.ok).toBe(false);
+      expect(nestedImageSetRes.violations.some((u) => u.includes('//cdn.evil/nested.png'))).toBe(true);
+      expect(nestedImageSetRes.violations.some((u) => u.includes('//cdn.evil/outer.png'))).toBe(true);
+
+      // 2. P1 #1 inline <style> variant
+      fs.rmSync(path.join(tmpDist, 'assets', 'a.css'), { force: true });
+      fs.writeFileSync(
+        path.join(tmpDist, 'index.html'),
+        "<!doctype html><html><head><style>:root{--x:\\/*}body{background:url('//cdn.evil/bg.png')}</style></head><body></body></html>\n",
+        'utf8',
+      );
+      const inlineStyleRes = auditDistExternalUrls(tmpDist);
+      expect(inlineStyleRes.ok).toBe(false);
+      expect(inlineStyleRes.violations.some((u) => u.includes('//cdn.evil/'))).toBe(true);
+
+      // 3. P2 #2 & R2 ReDoS guard: Quoted string containing image-set("//not-a-url") must NOT false-positive,
+      //    and pathological unclosed image-set / escaped url() strings must finish linearly (<200ms)
+      fs.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><html><body></body></html>\n', 'utf8');
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'a.css'),
+        [
+          `.a{content:'image-set("//not-a-url")'}`,
+          'image-set('.repeat(15_000),
+          `url("${'\\aa'.repeat(5_000)}`,
+          `url("${'\\aa\n'.repeat(5_000)}`,
+          `url("${'\\\r\n'.repeat(5_000)}`,
+        ].join('\n'),
+        'utf8',
+      );
+      const t0 = performance.now();
+      const benignRes = auditDistExternalUrls(tmpDist);
+      const elapsedMs = performance.now() - t0;
+      expect(benignRes.ok, benignRes.violations.join('\n')).toBe(true);
+      expect(elapsedMs).toBeLessThan(200);
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
 });

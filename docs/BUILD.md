@@ -138,6 +138,9 @@ npm run smoke:preview -- --port 16794
 # 仅跑根路径与子路径（跳过 vite dev 对账）或输出 JSON / 截图：
 npm run smoke:preview -- --port 16794 --skip-dev-parity --json
 npm run smoke:preview -- --port 16794 --screenshots-dir docs/screens
+# 直接验证离线归档（单次校验 SHA-256 / 清单 / 预算，安全解压至隔离临时目录冒烟并在退出时自动清理）：
+npm run smoke:preview -- --archive .vite/release/nightcodex-0.1.0.tar.gz --port 16794
+npm run smoke:preview -- --archive <file.tar.gz> --sha256-file <path> --port 16794
 ```
 
 浏览器访问 `http://127.0.0.1:16780/` 即可验证生产包。`vite.config.ts` 已对 `server` 与 `preview` 均锁定 `host: '127.0.0.1'`、`port: 16780`、`strictPort: true`；当本机默认端口 `16780` 已被开发服务占用时，可对 `npm run smoke:preview` 传入 `--port <1024..65535>` 在隔离回环端口完成验证。
@@ -162,7 +165,7 @@ npm run smoke:preview -- --port 16794 --screenshots-dir docs/screens
 | **内容库静态校验** | `npm run validate:data` | 退出码 `0`（全内容包 0 错 0 警） |
 | **逐帧锁步校验** | `npm run parity:strict` | 退出码 `0`（单模拟器全帧锁步 + 7/7 ZERO-DIFF） |
 | **可复现发布构建** | `npm run build:release -- --verify-reproducible` | 退出码 `0`（产物完整性全通 + 体积预算全通 + 两次干净重建 100% 字节一致） |
-| **生产包真机冒烟** | `npm run smoke:preview -- --port 16794` | 退出码 `0`（根路径/子路径/dev 三路终局哈希与 DOM 摘要一致、零错误、`handle.destroy()` 零残留） |
+| **生产包真机冒烟** | `npm run smoke:preview -- --port 16794`（或离线归档模式 `--archive <file.tar.gz> [--sha256-file <path>]`） | 退出码 `0`（根路径/子路径/dev 三路终局哈希与 DOM 摘要一致、零错误、`handle.destroy()` 零残留；归档模式同时完成单次验包、隔离解压与临时目录自动清理） |
 | **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/release-preflight.test.ts`、`tests/release-pack.test.ts`、`tests/release-diff.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
 | **一键发版预检闸门** | `npm run verify:release`（或快速档 `-- --fast` / `-- --json`） | 退出码 `0`（串联类型检查、内容库校验、严苛锁步、双次可复现构建与预算、全仓+`dist/` 原创性红线、`src/sim` 导入纯净度、`tools/release` 类型卫生、`dist/` 离线零外部 URL 扫描及单测） |
 | **离线静态归档与验包** | `npm run pack:release` 与 `npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz` | 退出码 `0`（纯 Node 内置零新依赖生成字节确定性 POSIX USTAR `.tar.gz` + `.sha256`，并通过归档头/清单/预算/外链全量校验；完整发版与回滚 SOP 见 `docs/RELEASE.md`） |

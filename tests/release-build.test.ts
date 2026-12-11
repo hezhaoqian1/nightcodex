@@ -2641,9 +2641,19 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
         emptySpy.mockRestore();
       }
 
-      // 4. P2 #5: Windows DOS device names with spaces before dot (CON .txt, NUL   .dir) & CONIN$/CONOUT$
+      // 4. P2 #5 & C10 Quality P2 #3: Windows DOS device names with spaces before dot, CONIN$/CONOUT$, COM0/LPT0, and superscripts COM¹⁻³/LPT¹⁻³
       if (process.platform === 'win32') {
-        for (const badSeg of ['CON .txt', 'NUL   .dir', 'CONIN$', 'CONOUT$']) {
+        for (const badSeg of [
+          'CON .txt',
+          'NUL   .dir',
+          'CONIN$',
+          'CONOUT$',
+          'COM0',
+          'LPT0.dir',
+          'COM\u00b9',
+          'COM\u00b2.txt',
+          'LPT\u00b3.dir',
+        ]) {
           expect(() => assertSafeOutDir(path.join(tmpRepo, 'dist', badSeg), tmpRepo), badSeg).toThrow(
             /reserved device name/i,
           );

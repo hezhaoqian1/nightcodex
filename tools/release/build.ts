@@ -1019,10 +1019,9 @@ const NAMED_HTML_CHAR_REFS: ReadonlyMap<string, string> = new Map<string, string
 const EXTERNAL_URL_FULL_RE =
   /(?:https?|wss?):\/\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+/gi;
 const CSS_URL_CALL_RE =
-  /url\(\s*(?:"((?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*)'|((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?|[^0-9a-fA-F\r\n\f])|[^)'"\s\\])+))/gi;
+  /url\(\s*(?:"((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^'\\\r\n\f])*)'|((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?|[^0-9a-fA-F\r\n\f])|[^)'"\s\\])+))/gi;
 const CSS_IMPORT_RULE_RE =
-  /@import\s*(?:"((?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*)')/gi;
-const CSS_IMAGE_SET_START_RE = /(?:-webkit-)?image-set\(/gi;
+  /@import\s*(?:"((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\n\r\f])|\r\n|[\s\S])|[^'\\\r\n\f])*)')/gi;
 const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
   'src',
   'href',
@@ -1131,6 +1130,40 @@ function matchPercentEncodedSvgXmlnsPrefix(
   return null;
 }
 
+function isAsciiHexDigit(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 70) ||
+    (code >= 97 && code <= 102)
+  );
+}
+
+function consumeCssStringEscape(css: string, backslashIndex: number): number {
+  const len = css.length;
+  if (backslashIndex + 1 >= len) {
+    return len;
+  }
+  const next = css.charCodeAt(backslashIndex + 1);
+  // CSS Syntax Level 3 §4.3.5: escaped CRLF continues the string as a single line break.
+  if (next === 13 && backslashIndex + 2 < len && css.charCodeAt(backslashIndex + 2) === 10) {
+    return backslashIndex + 3;
+  }
+  // CSS Syntax Level 3 §4.3.7: 1..6 hex digits consume one optional immediately following whitespace
+  // (including LF, CRLF, CR, FF, tab, or space).
+  if (isAsciiHexDigit(next)) {
+    let end = backslashIndex + 2;
+    const maxHexEnd = Math.min(len, backslashIndex + 7);
+    while (end < maxHexEnd && isAsciiHexDigit(css.charCodeAt(end))) {
+      end += 1;
+    }
+    if (end < len && isAsciiWhitespace(css.charCodeAt(end))) {
+      end += css.charCodeAt(end) === 13 && end + 1 < len && css.charCodeAt(end + 1) === 10 ? 2 : 1;
+    }
+    return end;
+  }
+  return backslashIndex + 2;
+}
+
 function stripCssComments(css: string): string {
   if (!css.includes('/*')) {
     return css;
@@ -1143,14 +1176,9 @@ function stripCssComments(css: string): string {
     const ch = css.charCodeAt(i);
     if (inQuote !== 0) {
       if (ch === 92 && i + 1 < len) {
-        // CSS Syntax Level 3 §4.3.5: escaped CRLF or escaped single character continues the string.
-        if (css.charCodeAt(i + 1) === 13 && i + 2 < len && css.charCodeAt(i + 2) === 10) {
-          out += css.slice(i, i + 3);
-          i += 3;
-          continue;
-        }
-        out += css.slice(i, i + 2);
-        i += 2;
+        const nextIdx = consumeCssStringEscape(css, i);
+        out += css.slice(i, nextIdx);
+        i = nextIdx;
         continue;
       }
       // CSS Syntax Level 3 §4.3.5: unescaped LF/CR/FF terminates an unterminated string token.
@@ -1160,6 +1188,16 @@ function stripCssComments(css: string): string {
       out += css[i]!;
       i += 1;
       continue;
+    }
+    // CSS Syntax Level 3 §4.3.1: unquoted backslash escape (non-newline) consumes 2 chars
+    // so "\/*" does not start a comment and '\"' does not invert quote state.
+    if (ch === 92 && i + 1 < len) {
+      const next = css.charCodeAt(i + 1);
+      if (next !== 10 && next !== 13 && next !== 12) {
+        out += css.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
     }
     if (ch === 34 || ch === 39) {
       inQuote = ch;
@@ -1290,64 +1328,108 @@ function extractMetaRefreshUrl(decodedContent: string): string | null {
   return decodedContent.slice(pos).replace(/[\t\n\f\r ]+$/, '');
 }
 
+function isCssIdentChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 ||
+    code === 95 ||
+    code >= 0x80
+  );
+}
+
 function extractCssImageSetStringArgs(strippedCss: string): string[] {
   if (!strippedCss.toLowerCase().includes('image-set(')) {
     return [];
   }
   const results: string[] = [];
   const len = strippedCss.length;
-  for (const match of strippedCss.matchAll(CSS_IMAGE_SET_START_RE)) {
-    let i = (match.index ?? 0) + match[0].length;
-    let depth = 1;
-    while (i < len && depth > 0) {
-      const ch = strippedCss.charCodeAt(i);
-      if (ch === 34 || ch === 39) {
-        const quote = ch;
-        i += 1;
-        const rawStart = i;
-        let rawEnd = i;
-        while (i < len) {
-          const inner = strippedCss.charCodeAt(i);
-          if (inner === 92 && i + 1 < len) {
-            const next = strippedCss.charCodeAt(i + 1);
-            if (next === 13 && i + 2 < len && strippedCss.charCodeAt(i + 2) === 10) {
-              i += 3;
-            } else {
-              i += 2;
-            }
-            rawEnd = i;
-            continue;
-          }
-          if (inner === quote) {
-            rawEnd = i;
-            i += 1;
-            break;
-          }
-          if (inner === 10 || inner === 13 || inner === 12) {
-            // CSS Syntax Level 3 §4.3.5: unescaped newline terminates a bad-string token.
-            rawEnd = i;
-            i += 1;
-            break;
-          }
-          i += 1;
-          rawEnd = i;
-        }
-        if (rawEnd > rawStart) {
-          const decoded = unescapeCssStringValue(strippedCss.slice(rawStart, rawEnd));
-          if (decoded.length > 0) {
-            results.push(decoded);
-          }
-        }
+  let i = 0;
+  let parenDepth = 0;
+  const imageSetParenDepths: number[] = [];
+
+  while (i < len) {
+    const ch = strippedCss.charCodeAt(i);
+
+    // CSS Syntax Level 3 §4.3.1: unquoted backslash escape (non-newline)
+    if (ch === 92 && i + 1 < len) {
+      const next = strippedCss.charCodeAt(i + 1);
+      if (next !== 10 && next !== 13 && next !== 12) {
+        i += 2;
         continue;
       }
-      if (ch === 40) {
-        depth += 1;
-      } else if (ch === 41) {
-        depth -= 1;
-      }
       i += 1;
+      continue;
     }
+
+    // Consume CSS string token once in linear time; emit decoded value only when inside image-set(...)
+    if (ch === 34 || ch === 39) {
+      const quote = ch;
+      i += 1;
+      const rawStart = i;
+      let rawEnd = i;
+      while (i < len) {
+        const inner = strippedCss.charCodeAt(i);
+        if (inner === 92 && i + 1 < len) {
+          i = consumeCssStringEscape(strippedCss, i);
+          rawEnd = i;
+          continue;
+        }
+        if (inner === quote) {
+          rawEnd = i;
+          i += 1;
+          break;
+        }
+        if (inner === 10 || inner === 13 || inner === 12) {
+          // CSS Syntax Level 3 §4.3.5: unescaped newline terminates a bad-string token.
+          rawEnd = i;
+          i += 1;
+          break;
+        }
+        i += 1;
+        rawEnd = i;
+      }
+      if (imageSetParenDepths.length > 0 && rawEnd > rawStart) {
+        const decoded = unescapeCssStringValue(strippedCss.slice(rawStart, rawEnd));
+        if (decoded.length > 0) {
+          results.push(decoded);
+        }
+      }
+      continue;
+    }
+
+    if (i === 0 || !isCssIdentChar(strippedCss.charCodeAt(i - 1))) {
+      if (ch === 45 && matchesAsciiLowerAt(strippedCss, i, '-webkit-image-set(')) {
+        parenDepth += 1;
+        imageSetParenDepths.push(parenDepth);
+        i += 18;
+        continue;
+      }
+      if ((ch === 105 || ch === 73) && matchesAsciiLowerAt(strippedCss, i, 'image-set(')) {
+        parenDepth += 1;
+        imageSetParenDepths.push(parenDepth);
+        i += 10;
+        continue;
+      }
+    }
+
+    if (ch === 40) {
+      parenDepth += 1;
+    } else if (ch === 41) {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+        while (
+          imageSetParenDepths.length > 0 &&
+          imageSetParenDepths[imageSetParenDepths.length - 1]! > parenDepth
+        ) {
+          imageSetParenDepths.pop();
+        }
+      }
+    }
+    i += 1;
   }
+
   return results;
 }
 
@@ -1623,7 +1705,7 @@ export function parseBuildCliArgs(
 }
 
 const WINDOWS_RESERVED_DEVICE_RE =
-  /^(?:(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)|conin\$|conout\$)/i;
+  /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 
 function assertSafeWindowsPathSegments(rawOrResolved: string, displayLabel: string): void {
   if (process.platform !== 'win32') {

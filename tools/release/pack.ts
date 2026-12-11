@@ -209,7 +209,7 @@ function isSameOrSubpath(parent: string, candidate: string): boolean {
 }
 
 const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
-  /^(?:(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)|conin\$|conout\$)/i;
+  /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
 const INVALID_ARCHIVE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
 
 function assertValidArchiveFilename(basename: string): void {
@@ -800,6 +800,12 @@ export function parseAndValidateDeterministicTarGz(
     assertAllZeroSlice(header, 500, 12, 'padding');
 
     validateSafeArchiveRelPath(fullPath, isDir);
+    const canonicalSplit = splitUstarNameAndPrefix(fullPath);
+    if (namePart !== canonicalSplit.name || prefixPart !== canonicalSplit.prefix) {
+      throw new Error(
+        `Archive entry "${fullPath}" uses non-canonical USTAR name/prefix split (violates deterministic packaging contract).`,
+      );
+    }
     const canonicalKey = isDir ? fullPath.slice(0, -1) : fullPath;
     const lowerKey = canonicalKey.toLowerCase();
     if (seenPaths.has(canonicalKey)) {
@@ -1931,11 +1937,16 @@ export function packReleaseArchive(options: {
   };
 }
 
-export function verifyReleaseArchive(options: {
+export interface VerifiedReleaseArchiveReadResult {
+  readonly report: ReleaseVerifyReport;
+  readonly parsedArchive: ParsedDeterministicArchive | null;
+}
+
+export function verifyAndReadReleaseArchive(options: {
   readonly archivePath: string;
   readonly sha256FilePath?: string | null;
   readonly maxUncompressedBytes?: number;
-}): ReleaseVerifyReport {
+}): VerifiedReleaseArchiveReadResult {
   const start = performance.now();
   const archivePath = path.resolve(options.archivePath);
   const sha256FilePath =
@@ -1958,6 +1969,7 @@ export function verifyReleaseArchive(options: {
   let fileCount = 0;
   let aggregateSha256: string | null = null;
   let budgetsOk = false;
+  let parsedArchive: ParsedDeterministicArchive | null = null;
 
   let archiveBuf: Buffer | null = null;
   if (errors.length === 0) {
@@ -2018,14 +2030,15 @@ export function verifyReleaseArchive(options: {
 
   if (archiveBuf !== null) {
     try {
-      const parsedArchive = parseAndValidateDeterministicTarGz(archiveBuf, maxUncompressedBytes);
-      fileCount = parsedArchive.files.length;
+      const parsed = parseAndValidateDeterministicTarGz(archiveBuf, maxUncompressedBytes);
+      parsedArchive = parsed;
+      fileCount = parsed.files.length;
 
       const byPath = new Map<string, ParsedTarFileEntry>();
-      for (const f of parsedArchive.files) {
+      for (const f of parsed.files) {
         byPath.set(f.path, f);
       }
-      const actualFileMap = buildActualFileMap(parsedArchive.files);
+      const actualFileMap = buildActualFileMap(parsed.files);
 
       for (const reqFile of [
         'index.html',
@@ -2079,7 +2092,7 @@ export function verifyReleaseArchive(options: {
     }
   }
 
-  return {
+  const report: ReleaseVerifyReport = {
     ok: errors.length === 0,
     mode: 'verify',
     archivePath,
@@ -2094,6 +2107,19 @@ export function verifyReleaseArchive(options: {
     durationMs: roundMs(performance.now() - start),
     errors,
   };
+
+  return {
+    report,
+    parsedArchive: report.ok ? parsedArchive : null,
+  };
+}
+
+export function verifyReleaseArchive(options: {
+  readonly archivePath: string;
+  readonly sha256FilePath?: string | null;
+  readonly maxUncompressedBytes?: number;
+}): ReleaseVerifyReport {
+  return verifyAndReadReleaseArchive(options).report;
 }
 
 export function formatPackUsage(): string {
