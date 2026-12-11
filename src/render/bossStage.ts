@@ -403,11 +403,30 @@ const hasBasicCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined)
   hasCanvasDrawCtx(ctx) && typeof ctx.fillText === 'function';
 const hasOverlayCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
   hasBasicCanvasContext(ctx) && hasEmblemCtx(ctx);
-const readBaseAlpha = (ctx: CanvasRenderingContext2D): number =>
-  typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? clamp(ctx.globalAlpha, 0, 1) : 1;
+function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
+  try {
+    const raw = ctx.globalAlpha;
+    return typeof raw === 'number' && Number.isFinite(raw) ? clamp(raw, 0, 1) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeBaseAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void {
+  try {
+    ctx.globalAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  } catch {
+    // Degrade cleanly on read-only/restricted Canvas2D mock contexts without leaking ctx.save().
+  }
+}
+
 const setDash = (ctx: CanvasRenderingContext2D, segs: number[]): void => {
-  if (typeof ctx.setLineDash === 'function') {
-    try { ctx.setLineDash(segs); } catch { /* degrade cleanly on minimal/strict mocks */ }
+  try {
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash(segs);
+    }
+  } catch {
+    /* degrade cleanly on minimal/strict mocks */
   }
 };
 const setFontSafe = (ctx: CanvasRenderingContext2D, font: string): boolean => {
@@ -1106,7 +1125,7 @@ function drawBossChargeStrip(
   try {
     setDash(ctx, DASH_EMPTY);
     traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, PANEL_BG);
-    ctx.globalAlpha = clamp(baseAlpha * pulse, 0, 1); traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, PALETTE.dangerCoral, 1.5); ctx.globalAlpha = baseAlpha;
+    writeBaseAlphaSafe(ctx, baseAlpha * pulse); traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, PALETTE.dangerCoral, 1.5); writeBaseAlphaSafe(ctx, baseAlpha);
     ctx.beginPath(); ctx.moveTo(sx + 1, sy + 1); ctx.lineTo(sx + 6, sy + 1); ctx.lineTo(sx + 10, cy); ctx.lineTo(sx + 6, sy + sh - 1); ctx.lineTo(sx + 1, sy + sh - 1); ctx.closePath();
     paint(ctx, PALETTE.dangerCoral);
 
@@ -1207,7 +1226,7 @@ function drawBossChargeStrip(
     if (showT && cx + drawW + 8 + tW <= leftLimit) {
       drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
     }
-  } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
+  } finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
 }
 
 // --- 5. Entrance Warning Banner (`drawBossEntranceWarning`) ---
@@ -1228,7 +1247,7 @@ export function drawBossEntranceWarning(
   const baseAlpha = readBaseAlpha(ctx);
   ctx.save();
   try {
-    ctx.globalAlpha = clamp(baseAlpha * alpha * pulse, 0, 1); setDash(ctx, DASH_EMPTY);
+    writeBaseAlphaSafe(ctx, baseAlpha * alpha * pulse); setDash(ctx, DASH_EMPTY);
     const pad = VIEWPORT.safePadding; const maxW = Math.max(160, width - pad * 2);
     const stripW = clamp(Math.max(measurePx(ctx, FONT_SANS_13_B, strCache.entTag, 13), measurePx(ctx, FONT_SANS_14_B, strCache.entWarn, 14)) + 64, Math.min(340, maxW), maxW);
     const stripH = 42; const stripX = Math.round((width - stripW) * 0.5);
@@ -1242,7 +1261,7 @@ export function drawBossEntranceWarning(
     const maxTW = Math.max(60, stripW - 44);
     drawText(ctx, FONT_SANS_13_B, strCache.entTag, width * 0.5, stripY + 13, PALETTE.dangerCoral, 'center', 2.4, maxTW);
     drawText(ctx, FONT_SANS_14_B, strCache.entWarn, width * 0.5, stripY + 30, PALETTE.amberBright, 'center', 2.6, maxTW);
-  } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
+  } finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
 }
 
 // --- 6. Ceremonial Director (`BossStageDirector`, 6 Live Ceremonies) ---
@@ -1916,8 +1935,8 @@ export class BossStageDirector {
       const t = clamp(sh.ageMs / Math.max(1, sh.durMs), 0, 1); const alpha = clamp((1 - t) * (1 - t * 0.35), 0, 1); const s = sh.size * (1 - t * 0.35);
       if (alpha <= 0.02 || s <= 0.5) continue;
       ctx.save();
-      try { ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1); ctx.translate(sh.x, sh.y); ctx.rotate(sh.angle); traceDiamond(ctx, 0, 0, s * 1.25, s * 0.65); paint(ctx, sh.color, PALETTE.inkDeep, 1); }
-      finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
+      try { writeBaseAlphaSafe(ctx, baseAlpha * alpha); ctx.translate(sh.x, sh.y); ctx.rotate(sh.angle); traceDiamond(ctx, 0, 0, s * 1.25, s * 0.65); paint(ctx, sh.color, PALETTE.inkDeep, 1); }
+      finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
     }
   }
 
@@ -1938,11 +1957,11 @@ export class BossStageDirector {
       ? preBoxH
       : computeCardBoxHeight(hasSub, has3, hasSeal);
     const hw = boxW * 0.5; const hh = boxH * 0.5; const ch = hasSeal || stud ? 9 : 7;
-    const baseAlpha = readBaseAlpha(ctx);
     if (typeof ctx.translate !== 'function') return;
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1); ctx.translate(clampCenter(ax, Math.ceil((hw + 3) * scale), w), cy); if (scale !== 1 && typeof ctx.scale === 'function') ctx.scale(scale, scale);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha); ctx.translate(clampCenter(ax, Math.ceil((hw + 3) * scale), w), cy); if (scale !== 1 && typeof ctx.scale === 'function') ctx.scale(scale, scale);
       if (flank) {
         const fLen = Math.min(Math.max(0, (w * 0.5 - VIEWPORT.safePadding) / scale - hw - 14), clamp(w * 0.10, 24, 110));
         if (fLen > 8) { ctx.beginPath(); ctx.moveTo(-hw - 10, 0); ctx.lineTo(-hw - 10 - fLen, 0); ctx.moveTo(hw + 10, 0); ctx.lineTo(hw + 10 + fLen, 0); paint(ctx, null, PALETTE.amberPrimary, 2); }
@@ -1960,7 +1979,7 @@ export class BossStageDirector {
         drawText(ctx, subFont, sub, tx, has3 ? 5 : (hasSeal ? 20 : 15.5), subColor, 'center', 2.4, maxTW);
       }
       if (has3) { const rh = Math.min(maxTW * 0.45, 160); ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(-rh, hasSub ? 17 : 6, rh * 2, 1); drawText(ctx, FONT_SANS_14_B, third.text, 0, hasSub ? 31 : 22, third.color, 'center', 2.6, maxTW); }
-    } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
+    } finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
   }
 
   private resolveElementShiftAlpha(): number {
@@ -1982,20 +2001,20 @@ export class BossStageDirector {
     ctx.save();
     try {
       if (this.reducedStimulus) {
-        ctx.globalAlpha = clamp(baseAlpha * alpha * 0.45, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * alpha * 0.45);
         ctx.beginPath(); ctx.arc(cx, cy, 48, 0, Math.PI * 2);
         paint(ctx, null, toColor, 2);
       } else {
         if (t < 0.48) {
           const ft = easeOutCubic(clamp(t / 0.48, 0, 1));
-          ctx.globalAlpha = clamp(baseAlpha * alpha * (1 - ft * 0.55) * 0.78, 0, 1);
+          writeBaseAlphaSafe(ctx, baseAlpha * alpha * (1 - ft * 0.55) * 0.78);
           ctx.beginPath(); ctx.arc(cx, cy, 26 + 34 * ft, 0, Math.PI * 2);
           paint(ctx, safeWaveFill(s.fromElement, null), fromColor, 2.4);
         }
         const tt = easeOutCubic(clamp((t - 0.16) / 0.84, 0, 1));
         if (tt > 0.01) {
           const r = 24 + 52 * tt;
-          ctx.globalAlpha = clamp(baseAlpha * alpha * 0.86, 0, 1);
+          writeBaseAlphaSafe(ctx, baseAlpha * alpha * 0.86);
           ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
           paint(ctx, safeWaveFill(s.toElement, null), toColor, 2.6);
           dashed = true;
@@ -2005,9 +2024,9 @@ export class BossStageDirector {
         }
       }
     } finally {
-      if (dashed) setDash(ctx, DASH_EMPTY);
-      ctx.globalAlpha = baseAlpha;
       ctx.restore();
+      if (dashed) setDash(ctx, DASH_EMPTY);
+      writeBaseAlphaSafe(ctx, baseAlpha);
     }
   }
 
@@ -2412,13 +2431,13 @@ export class BossStageDirector {
     const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       traceChamfer(ctx, bx, by, bw, badgeH, 4); paint(ctx, BANNER_BG, toColor, 1.6);
       if (hasEmblemCtx(ctx)) {
         drawElementEmblem(ctx, normalizeElement(s.toElement, 'fire'), bx + 15, by + badgeH * 0.5, 16);
       }
       drawText(ctx, FONT_SANS_14_B, s.badge, bx + emblemPad + (bw - emblemPad) * 0.5, by + badgeH * 0.5 + 0.5, PALETTE.amberBright, 'center', 2.4, Math.max(60, bw - emblemPad - 10));
-    } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
+    } finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
   }
 
   private summonBadgeOverlapsBlocker(topY: number, badgeH: number, count: number, margin = 6): boolean {
@@ -2441,7 +2460,7 @@ export class BossStageDirector {
     let dashed = false;
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       traceDiamond(ctx, cx, cy + 24, 44 * grow, 20 * grow); paint(ctx, SUMMON_FILL, PALETTE.foeOchre, 2);
       dashed = true;
       setDash(ctx, DASH_SUMMON); traceDiamond(ctx, cx, cy + 24, 32 * grow, 14 * grow); paint(ctx, null, PALETTE.amberPrimary, 1.25); setDash(ctx, DASH_EMPTY);
@@ -2528,9 +2547,9 @@ export class BossStageDirector {
       traceChamfer(ctx, bx, by, bw, badgeH, 3); paint(ctx, BANNER_BG, PALETTE.amberPrimary, 1.4);
       drawText(ctx, FONT_SANS_14_B, s.badge, bx + bw * 0.5, by + 13.5, PALETTE.amberBright, 'center', 2.4, bw - 12);
     } finally {
-      if (dashed) setDash(ctx, DASH_EMPTY);
-      ctx.globalAlpha = baseAlpha;
       ctx.restore();
+      if (dashed) setDash(ctx, DASH_EMPTY);
+      writeBaseAlphaSafe(ctx, baseAlpha);
     }
   }
 
@@ -2547,18 +2566,18 @@ export class BossStageDirector {
       if (this.reducedMotion) {
         const frameTop = HUD_BANDS.topBarHeight + 8;
         const frameBottom = resolveBattleBannerBottomY(h);
-        ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1); ctx.strokeStyle = PALETTE.foeOchre; ctx.lineWidth = 3;
+        writeBaseAlphaSafe(ctx, baseAlpha * alpha); ctx.strokeStyle = PALETTE.foeOchre; ctx.lineWidth = 3;
         ctx.strokeRect(VIEWPORT.safePadding + 2, frameTop, Math.max(40, w - (VIEWPORT.safePadding + 2) * 2), Math.max(40, frameBottom - frameTop));
       } else if (calmRing) {
         if (typeof ctx.arc === 'function') {
-          ctx.globalAlpha = clamp(baseAlpha * alpha * 0.45, 0, 1);
+          writeBaseAlphaSafe(ctx, baseAlpha * alpha * 0.45);
           const anchor = isBackSnipe ? BATTLE_STAGE_SLOTS.allyBackSlots[0] : BATTLE_STAGE_SLOTS.allyFront;
           const radius = this.reducedStimulus ? 56 : 34 + 38 * easeOutCubic(t);
           ctx.beginPath(); ctx.arc(anchor.x * sx, anchor.y * sy, radius, 0, Math.PI * 2); paint(ctx, null, elColor, 2);
         }
       } else {
         const waveX = w * (0.58 - 0.46 * easeOutCubic(t)); const topY = Math.max(HUD_BANDS.topBarHeight + 48, h * 0.22); const botY = Math.min(h - HUD_BANDS.bottomDockHeight - 12, h * 0.64); const bw = clamp(w * 0.09, 64, 118);
-        ctx.globalAlpha = clamp(baseAlpha * alpha * 0.88, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * alpha * 0.88);
         ctx.beginPath(); ctx.moveTo(waveX + bw, topY); ctx.lineTo(waveX, (topY + botY) * 0.5); ctx.lineTo(waveX + bw, botY); ctx.lineTo(waveX + bw * 0.48, botY); ctx.lineTo(waveX - bw * 0.42, (topY + botY) * 0.5); ctx.lineTo(waveX + bw * 0.48, topY); ctx.closePath();
         paint(ctx, safeWaveFill(s.element, CHARGE_TINT), elColor, 2.4);
         const r = 0.7 + 0.55 * easeOutCubic(t);
@@ -2575,7 +2594,7 @@ export class BossStageDirector {
           for (const p of ALLY_UNLEASH_SLOTS) { traceDiamond(ctx, p.x * sx, p.y * sy + 18, 36 * r, 16 * r); paint(ctx, null, PALETTE.dangerCoral, 1.6); }
         }
       }
-    } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
+    } finally { ctx.restore(); writeBaseAlphaSafe(ctx, baseAlpha); }
     const unleashCenterY = this.resolveUnleashCenterY(h);
     this.drawCard(ctx, w, w * 0.5, unleashCenterY, 1, alpha, 260, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.dangerCoral, this.reducedMotion ? PALETTE.foeOchre : elColor, CORAL_INNER, calmRing ? undefined : CHARGE_TINT, undefined, undefined, undefined, false, preBoxW, preBoxH);
   }

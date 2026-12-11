@@ -65,6 +65,32 @@ function isIntegerPointInBounds(
   );
 }
 
+function snapshotIntegerPointInBounds(
+  p: unknown,
+  width: number,
+  height: number,
+): Point | null {
+  if (!isPlainObject(p)) {
+    return null;
+  }
+  const candidate = p as { readonly x?: unknown; readonly y?: unknown };
+  const x = candidate.x;
+  const y = candidate.y;
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    !Number.isInteger(x) ||
+    !Number.isInteger(y) ||
+    x < 0 ||
+    x >= width ||
+    y < 0 ||
+    y >= height
+  ) {
+    return null;
+  }
+  return { x: x + 0, y: y + 0 };
+}
+
 function isInteriorPointInBounds(
   p: Point,
   width: number,
@@ -1017,6 +1043,10 @@ function computeWalkDistances(
  *
  * By default:
  * - Boss encounters (`tier === 'boss'`) are skipped unless `options?.includeBoss === true`.
+ * - Idle encounters at Manhattan distance `<= 1` from a valid `floor.playerPos`
+ *   are skipped to preserve the 1-turn blind-corner telegraph so
+ *   `advanceEncounters` Pass 2 can wake them fairly on that turn without Pass 1
+ *   triggering a zero-telegraph same-turn ambush.
  * - Encounters must also be reachable within `maxWalkDistance` walkable BFS steps
  *   (default `radius + 4`) without stepping through intermediate active traps
  *   (`avoidTraps !== false`) or active static POIs (`avoidStaticPois !== false`),
@@ -1035,10 +1065,19 @@ export function alertEncountersNear(
 ): AlertEncountersResult {
   const safeOptions = isPlainObject(options) ? options : undefined;
   const rawMaxWalk = safeOptions?.maxWalkDistance;
+  if (!isValidGrid(floor)) {
+    return {
+      floor,
+      alertedIds: [],
+    };
+  }
+  const width = floor.width;
+  const height = floor.height;
+  const encounters = floor.encounters;
+  const originPos = snapshotIntegerPointInBounds(origin, width, height);
   if (
-    !isValidGrid(floor) ||
-    !Array.isArray(floor.encounters) ||
-    !isIntegerPointInBounds(origin, floor.width, floor.height) ||
+    !Array.isArray(encounters) ||
+    originPos === null ||
     typeof radius !== 'number' ||
     Number.isNaN(radius) ||
     radius < 0 ||
@@ -1053,6 +1092,11 @@ export function alertEncountersNear(
     };
   }
 
+  const playerPos = snapshotIntegerPointInBounds(
+    floor.playerPos,
+    width,
+    height,
+  );
   const includeBoss = safeOptions?.includeBoss === true;
   const avoidTraps = safeOptions?.avoidTraps !== false;
   const avoidStaticPois = safeOptions?.avoidStaticPois !== false;
@@ -1063,8 +1107,8 @@ export function alertEncountersNear(
   let nextEncounters: EncounterNode[] | null = null;
   let walkDistMap: Int32Array | null = null;
 
-  for (let i = 0; i < floor.encounters.length; i++) {
-    const enc = floor.encounters[i];
+  for (let i = 0; i < encounters.length; i++) {
+    const enc = encounters[i];
     if (
       enc === undefined ||
       !isPlainObject(enc) ||
@@ -1077,17 +1121,21 @@ export function alertEncountersNear(
     if (!includeBoss && enc.tier === 'boss') {
       continue;
     }
-    if (
-      !isIntegerPointInBounds(enc.pos, floor.width, floor.height) ||
-      !(manhattan(enc.pos, origin) <= radius)
-    ) {
+    const encPos = snapshotIntegerPointInBounds(enc.pos, width, height);
+    if (encPos === null || !(manhattan(encPos, originPos) <= radius)) {
+      continue;
+    }
+    // Preserve 1-turn blind-corner telegraph: never flip an idle encounter at
+    // manhattan <= 1 from playerPos straight to 'chasing', which would cause
+    // advanceEncounters Pass 1 to trigger a zero-telegraph same-turn ambush.
+    if (playerPos !== null && manhattan(encPos, playerPos) <= 1) {
       continue;
     }
     if (useBfsGate) {
       if (walkDistMap === null) {
         walkDistMap = computeWalkDistances(
           floor,
-          origin,
+          originPos,
           maxWalkDistance,
           avoidTraps,
           avoidStaticPois,
@@ -1096,13 +1144,13 @@ export function alertEncountersNear(
       if (walkDistMap.length === 0) {
         break;
       }
-      const walkDist = walkDistMap[enc.pos.y * floor.width + enc.pos.x] ?? -1;
+      const walkDist = walkDistMap[encPos.y * width + encPos.x] ?? -1;
       if (walkDist < 0 || walkDist > maxWalkDistance) {
         continue;
       }
     }
     if (nextEncounters === null) {
-      nextEncounters = floor.encounters.slice();
+      nextEncounters = encounters.slice();
     }
     nextEncounters[i] = { ...enc, aiState: 'chasing' };
     alertedIds.push(enc.id);

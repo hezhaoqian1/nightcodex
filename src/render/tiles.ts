@@ -2102,6 +2102,7 @@ function drawDungeonTileInternal(
   size: number,
   timeSec: number | undefined,
   deferWallSeal: boolean,
+  deferFloorSeal = false,
 ): void {
   if (
     !hasPathArcCanvasCtx(ctx) ||
@@ -2184,7 +2185,7 @@ function drawDungeonTileInternal(
       }
       ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_FLOOR_FOG_ALPHA);
       ctx.fillRect(x, y, size, size);
-      if (tile.marker !== 'none') {
+      if (hasMarker && !deferFloorSeal) {
         const baseAlpha = readSafeGlobalAlpha(ctx);
         ctx.save();
         try {
@@ -2196,7 +2197,7 @@ function drawDungeonTileInternal(
         }
       }
     } else {
-      if (tile.marker !== 'none') {
+      if (hasMarker && !deferFloorSeal) {
         drawFloorRoomSeal(ctx, tile, x, y, size, t);
       }
 
@@ -5806,6 +5807,21 @@ function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
   );
 }
 
+function isDeferredDynamicFloorSealCell(
+  cell: DungeonRenderCell,
+  corrodeTideMask: readonly boolean[] | null,
+  gridWidth: number,
+  gridHeight: number,
+): boolean {
+  return (
+    cell.walkable &&
+    cell.fog === 'visible' &&
+    (cell.marker === 'exit' ||
+      cell.marker === 'boss' ||
+      shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight))
+  );
+}
+
 export function drawStaticDungeonPass(
   ctx: CanvasRenderingContext2D,
   cellsToDraw: readonly DungeonRenderCell[],
@@ -5883,10 +5899,11 @@ function renderStaticTilesToContext(
   floor: FloorNumber,
   corrodeTideMask: readonly boolean[] | null = null,
 ): void {
-  // Pass 1: Render static terrain & explored floor seals (hidden tiles already backed by floor abyssBg).
-  // All non-walkable wall seals are deferred past Pass 2 (static wall seals in Pass 2a below, dynamic
-  // wall seals in viewport Pass 2b) so Pass 2 mistFeather/rims never paint over bezels or secret fissures.
-  // Flooded visible static floor seals are deferred to Pass 2a so they composite strictly ONCE above the tide overlay.
+  // Pass 1: Render static terrain & explored sconces (hidden tiles already backed by floor abyssBg).
+  // All floor seals and non-walkable wall seals are deferred past Pass 2 (static floor & wall seals in
+  // Pass 2a below; dynamic visible 'exit'/'boss', flooded visible static floor seals, and dynamic wall
+  // seals in viewport Pass 2a/2b) so Pass 2 wall shadows, fog feathers, and rims never obscure pedestals or seals.
+  let hasStaticFloorSeal = false;
   let hasStaticWallSeal = false;
   for (let i = 0; i < cellsToDraw.length; i += 1) {
     const cell = cellsToDraw[i];
@@ -5902,23 +5919,33 @@ function renderStaticTilesToContext(
     if (hasWallSeal && !isDynamicWallSealCell(cell)) {
       hasStaticWallSeal = true;
     }
-    const deferFloorSeal =
-      cell.walkable &&
-      cell.fog === 'visible' &&
-      (cell.marker === 'exit' ||
-        cell.marker === 'boss' ||
-        shouldDeferFloodedFloorSeal(cell, corrodeTideMask, gridWidth, gridHeight));
+    const hasFloorSeal = cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
+    if (
+      hasFloorSeal &&
+      !isDeferredDynamicFloorSealCell(cell, corrodeTideMask, gridWidth, gridHeight)
+    ) {
+      hasStaticFloorSeal = true;
+    }
     SCRATCH_TILE_INPUT.floor = floor;
     SCRATCH_TILE_INPUT.gridX = cell.x;
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
     SCRATCH_TILE_INPUT.fog = cell.fog;
-    SCRATCH_TILE_INPUT.marker = deferFloorSeal ? 'none' : cell.marker;
+    SCRATCH_TILE_INPUT.marker = cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
     SCRATCH_TILE_INPUT.corridorAxis = cell.walkable
       ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
       : 'none';
-    drawDungeonTileInternal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0, hasWallSeal);
+    drawDungeonTileInternal(
+      targetCtx,
+      SCRATCH_TILE_INPUT,
+      tx,
+      ty,
+      tileSize,
+      0,
+      hasWallSeal,
+      hasFloorSeal,
+    );
   }
   SCRATCH_TILE_INPUT.corridorAxis = 'none';
 
@@ -5936,7 +5963,55 @@ function renderStaticTilesToContext(
     floor,
   );
 
-  // Pass 2a: Static non-deferred wall-mounted seals (e.g. lanternless visible & explored secret walls)
+  // Pass 2a (floor): Static non-deferred walkable floor seals (dry visible static seals + all explored
+  // floor seals including explored 'exit'/'boss') rendered cleanly ABOVE Pass 2 wall shadows & fog feathers
+  // with zero per-frame allocations.
+  if (hasStaticFloorSeal) {
+    for (let i = 0; i < cellsToDraw.length; i += 1) {
+      const cell = cellsToDraw[i];
+      if (
+        cell === undefined ||
+        cell === null ||
+        typeof cell !== 'object' ||
+        !cell.walkable ||
+        cell.fog === 'hidden' ||
+        !hasKnownRoomMarkerStyle(cell.marker) ||
+        isDeferredDynamicFloorSealCell(cell, corrodeTideMask, gridWidth, gridHeight)
+      ) {
+        continue;
+      }
+      const tx = drawOriginX + cell.x * tileSize;
+      const ty = drawOriginY + cell.y * tileSize;
+      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+        continue;
+      }
+      const isExploredSeal = cell.fog === 'explored';
+      const baseAlpha = isExploredSeal ? readSafeGlobalAlpha(targetCtx) : 1;
+      targetCtx.save();
+      try {
+        safeSetLineDash(targetCtx, EMPTY_LINE_DASH);
+        if (isExploredSeal) {
+          writeSafeGlobalAlpha(targetCtx, baseAlpha * 0.78);
+        }
+        SCRATCH_TILE_INPUT.floor = floor;
+        SCRATCH_TILE_INPUT.gridX = cell.x;
+        SCRATCH_TILE_INPUT.gridY = cell.y;
+        SCRATCH_TILE_INPUT.walkable = true;
+        SCRATCH_TILE_INPUT.fog = cell.fog;
+        SCRATCH_TILE_INPUT.marker = cell.marker;
+        SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
+        SCRATCH_TILE_INPUT.corridorAxis = 'none';
+        drawFloorRoomSeal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
+      } finally {
+        if (isExploredSeal) {
+          writeSafeGlobalAlpha(targetCtx, baseAlpha);
+        }
+        targetCtx.restore();
+      }
+    }
+  }
+
+  // Pass 2a (wall): Static non-deferred wall-mounted seals (e.g. lanternless visible & explored secret walls)
   // rendered cleanly ABOVE Pass 2 mistFeather/depth veils with zero per-frame allocations.
   if (hasStaticWallSeal) {
     for (let i = 0; i < cellsToDraw.length; i += 1) {

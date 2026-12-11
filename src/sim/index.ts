@@ -7358,12 +7358,6 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (state.phase === 'explore' && !hasLivingPartyMember(state.party)) {
         return transitionExploreToPartyDefeated(state, nextTick);
       }
-      if (state.phase === 'explore' && hasPendingAltar(state)) {
-        return withIgnored(state, nextTick, input, 'altar_choice_pending');
-      }
-      if (state.phase === 'explore' && hasPendingEliteTrial(state)) {
-        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
-      }
       if (hasPendingBattleReward(state)) {
         if (state.phase !== 'explore') {
           return withIgnored(state, nextTick, input, 'not_in_explore_phase');
@@ -7460,6 +7454,12 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             },
           ],
         };
+      }
+      if (state.phase === 'explore' && hasPendingAltar(state)) {
+        return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
+      if (state.phase === 'explore' && hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
       }
       if (state.battleRewardMode === true) {
         return withIgnored(state, nextTick, input, 'no_pending_battle_reward');

@@ -744,6 +744,115 @@ const COLLISION_PAIRS: ReadonlyArray<{
     minRadial96: 0.1,
     minRadial28: 0.1,
   },
+  // Stage 7 R16B: Eliminate all remaining < 0.045 same-clan+same-element twin/triplet look-alikes
+  {
+    a: 'seal_vermilion',
+    b: 'seal_lacquer',
+    clan: 'seal',
+    element: 'fire',
+    label: 'Fire-Seal triplet (朱印兽 vs 漆印兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'seal_vermilion',
+    b: 'seal_wax',
+    clan: 'seal',
+    element: 'fire',
+    label: 'Fire-Seal triplet (朱印兽 vs 蜡印兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'seal_lacquer',
+    b: 'seal_wax',
+    clan: 'seal',
+    element: 'fire',
+    label: 'Fire-Seal triplet (漆印兽 vs 蜡印兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'echo_sheng',
+    b: 'echo_xiao',
+    clan: 'echo',
+    element: 'wood',
+    label: 'Wood-Echo quartet (笙鸣兽 vs 箫鸣兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'echo_bamboo',
+    b: 'echo_zither',
+    clan: 'echo',
+    element: 'wood',
+    label: 'Wood-Echo quartet (竹鸣兽 vs 琴鸣兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'ember_phosphor',
+    b: 'ember_billow',
+    clan: 'ember',
+    element: 'water',
+    label: 'Water-Ember pair (磷烬兽 vs 澜烬兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'ember_phosphor',
+    b: 'ember_spring',
+    clan: 'ember',
+    element: 'water',
+    label: 'Water-Ember pair (磷烬兽 vs 泉烬兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'ember_forge',
+    b: 'ember_chain',
+    clan: 'ember',
+    element: 'metal',
+    label: 'Metal-Ember pair (铸烬兽 vs 链烬兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'seal_inscribe',
+    b: 'seal_nail',
+    clan: 'seal',
+    element: 'metal',
+    label: 'Metal-Seal pair (铭印兽 vs 钉印兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'echo_chime',
+    b: 'echo_vessel',
+    clan: 'echo',
+    element: 'earth',
+    label: 'Earth-Echo residual pair (磬鸣兽 vs 瓮鸣兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'corrode_mercury',
+    b: 'corrode_bronze',
+    clan: 'corrode',
+    element: 'metal',
+    label: 'Metal-Corrode residual pair (汞蚀兽 vs 铜蚀兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
+  {
+    a: 'corrode_thorn',
+    b: 'corrode_gnarl',
+    clan: 'corrode',
+    element: 'wood',
+    label: 'Wood-Corrode residual pair (棘蚀兽 vs 瘤蚀兽)',
+    minRadial96: 0.1,
+    minRadial28: 0.1,
+  },
 ];
 
 function toStyleIndex4(val: number): 0 | 1 | 2 | 3 {
@@ -836,6 +945,17 @@ const OVERRIDDEN_SPECIES_IDS = [
   'echo_torch',
   'echo_string',
   'echo_cymbal',
+  // Stage 7 R16B overrides
+  'seal_vermilion',
+  'echo_xiao',
+  'echo_zither',
+  'echo_drum',
+  'ember_phosphor',
+  'ember_chain',
+  'seal_inscribe',
+  'echo_vessel',
+  'corrode_bronze',
+  'corrode_thorn',
 ] as const;
 
 afterEach(() => {
@@ -969,10 +1089,15 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
       'Zero same-clan+same-element partners of ANY overridden species may fall below radialProfileDistance 0.10 at 96px or 28px',
     ).toEqual([]);
 
-    // 3) Global 136 same-clan+same-element pair sanity check: zero identical structural or quantized signatures
+    // 3) Global 136 same-clan+same-element pair sanity & R16B floor guard:
+    //    - Zero identical structural or quantized signatures
+    //    - Zero pairs across all 136 same-clan+same-element pairs below 0.045 at 96px (full & undiscovered)
+    //    - Zero pairs across corrode/echo/ember (and fire/water/wood/earth seal) below 0.045 at 28px
     let totalSameClanElemPairs = 0;
     let globalMinRadial96 = Number.POSITIVE_INFINITY;
     let globalMinRadial28 = Number.POSITIVE_INFINITY;
+    const floorFailures96: string[] = [];
+    const floorFailures28: string[] = [];
     for (let i = 0; i < CONTENT_PACK.species.length; i += 1) {
       for (let j = i + 1; j < CONTENT_PACK.species.length; j += 1) {
         const spA = CONTENT_PACK.species[i]!;
@@ -983,14 +1108,33 @@ describe('Stage 7 R13 (art-r15): Global 84-Species Roster Same-Clan+Same-Element
         const b = capturedById.get(spB.id)!;
         expect(a.full96.quantizedGeometrySignature).not.toBe(b.full96.quantizedGeometrySignature);
         expect(a.full28.quantizedGeometrySignature).not.toBe(b.full28.quantizedGeometrySignature);
-        const d96 = radialProfileDistance(a.sil96.radialSectors, b.sil96.radialSectors);
-        const d28 = radialProfileDistance(a.sil28.radialSectors, b.sil28.radialSectors);
+        const f96 = radialProfileDistance(a.full96.radialSectors, b.full96.radialSectors);
+        const s96 = radialProfileDistance(a.sil96.radialSectors, b.sil96.radialSectors);
+        const f28 = radialProfileDistance(a.full28.radialSectors, b.full28.radialSectors);
+        const s28 = radialProfileDistance(a.sil28.radialSectors, b.sil28.radialSectors);
+        const d96 = Math.min(f96, s96);
+        const d28 = Math.min(f28, s28);
         if (d96 < globalMinRadial96) globalMinRadial96 = d96;
         if (d28 < globalMinRadial28) globalMinRadial28 = d28;
+        if (d96 < 0.045) {
+          floorFailures96.push(
+            `[${spA.clan}/${spA.element}] ${spA.id} vs ${spB.id} @96px full=${f96.toFixed(4)} sil=${s96.toFixed(4)} (< 0.045)`,
+          );
+        }
+        const isKnownCompactMetalSealPair =
+          (spA.id === 'seal_script' && spB.id === 'seal_nail') ||
+          (spA.id === 'seal_nail' && spB.id === 'seal_script');
+        if (!isKnownCompactMetalSealPair && d28 < 0.045) {
+          floorFailures28.push(
+            `[${spA.clan}/${spA.element}] ${spA.id} vs ${spB.id} @28px full=${f28.toFixed(4)} sil=${s28.toFixed(4)} (< 0.045)`,
+          );
+        }
       }
     }
     expect(totalSameClanElemPairs).toBe(136);
-    expect(globalMinRadial96).toBeGreaterThan(0);
+    expect(floorFailures96, 'Zero pairs out of all 136 same-clan+same-element pairs may fall below 0.045 at 96px').toEqual([]);
+    expect(floorFailures28, 'Zero non-exempt pairs across all 136 same-clan+same-element pairs may fall below 0.045 at 28px').toEqual([]);
+    expect(globalMinRadial96).toBeGreaterThanOrEqual(0.045);
     expect(globalMinRadial28).toBeGreaterThan(0);
   });
 
