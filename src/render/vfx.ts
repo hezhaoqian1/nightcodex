@@ -350,6 +350,7 @@ interface StageEffect {
   bindChancePct: number;
   targetId: string | null;
   sourceId?: string | null;
+  hasConflictingSources?: boolean;
   label: string;
   isHeavy: boolean;
   element?: ElementId | null;
@@ -2184,6 +2185,7 @@ export class BattleVfxDirector {
             existing.targetId = trackedId;
           }
           if (
+            existing.hasConflictingSources !== true &&
             (existing.sourceId === undefined || existing.sourceId === null) &&
             trackedSourceId !== null
           ) {
@@ -2233,14 +2235,25 @@ export class BattleVfxDirector {
                     sHasSrcId &&
                     ((exHasSrcId && s.sourceId === existing.sourceId) ||
                       (efHasSrcId && s.sourceId === effect.sourceId));
-                  const sourceIdConflict = sHasSrcId && (exHasSrcId || efHasSrcId) && !sameSourceId;
+                  const sourceIdConflict =
+                    existing.hasConflictingSources !== true &&
+                    sHasSrcId &&
+                    (exHasSrcId || efHasSrcId) &&
+                    !sameSourceId;
                   const nearSourcePos =
                     !sourceIdConflict &&
                     ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
                       Math.abs(s.sourceY - existing.sourceY) < 2) ||
                       (Math.abs(s.sourceX - effect.sourceX) < 2 &&
                         Math.abs(s.sourceY - effect.sourceY) < 2));
-                  sNear = sameSourceId || nearSourcePos;
+                  const nearTargetPos =
+                    !sourceIdConflict &&
+                    ((Math.abs(s.x - existing.x) <= 36 && Math.abs(s.y - existing.y) <= 36) ||
+                      (s.spanX !== undefined &&
+                        s.spanY !== undefined &&
+                        Math.abs(s.spanX - existing.x) <= 36 &&
+                        Math.abs(s.spanY - existing.y) <= 36));
+                  sNear = sameSourceId || nearSourcePos || nearTargetPos;
                 } else {
                   const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
                   const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
@@ -2286,67 +2299,70 @@ export class BattleVfxDirector {
                 }
               }
               existing.sourceId = effect.sourceId;
+              existing.hasConflictingSources = false;
               existing.sourceX = effect.sourceX;
               existing.sourceY = effect.sourceY;
-                if (this.activeParticleCount > 0) {
-                  for (let j = 0; j < this.particleCapacity; j++) {
-                    const p = this.particles[j];
-                    if (p === undefined || !p.active || p.ageMs >= 0) {
-                      continue;
+              if (this.activeParticleCount > 0) {
+                for (let j = 0; j < this.particleCapacity; j++) {
+                  const p = this.particles[j];
+                  if (p === undefined || !p.active || p.ageMs >= 0) {
+                    continue;
+                  }
+                  const pRealAgeMs = p.syncDelayWithHitstop
+                    ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
+                    : p.ageMs;
+                  const pMatchesSupersededBeat =
+                    Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                    Math.abs(p.ageMs - prevRawAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                    Math.abs(pRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                    Math.abs(pRealAgeMs - prevRealAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+                  if (
+                    pMatchesSupersededBeat &&
+                    Math.abs(pRealAgeMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                  ) {
+                    p.suppressCoreFlare = true;
+                    if (p.color === WARM_IVORY_GLOW) {
+                      p.color =
+                        p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                          ? p.accentColor
+                          : PALETTE.amberPrimary;
                     }
-                    const pRealAgeMs = p.syncDelayWithHitstop
-                      ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
-                      : p.ageMs;
-                    const pMatchesSupersededBeat =
-                      Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                      Math.abs(p.ageMs - prevRawAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                      Math.abs(pRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                      Math.abs(pRealAgeMs - prevRealAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
-                    if (
-                      pMatchesSupersededBeat &&
-                      Math.abs(pRealAgeMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
-                    ) {
-                      p.suppressCoreFlare = true;
-                      if (p.color === WARM_IVORY_GLOW) {
-                        p.color =
-                          p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
-                            ? p.accentColor
-                            : PALETTE.amberPrimary;
-                      }
-                      if (p.accentColor === WARM_IVORY_GLOW) {
-                        p.accentColor = PALETTE.amberPrimary;
-                      }
-                      if (p.alpha > 0.65) {
-                        p.alpha = 0.65;
-                      }
+                    if (p.accentColor === WARM_IVORY_GLOW) {
+                      p.accentColor = PALETTE.amberPrimary;
+                    }
+                    if (p.alpha > 0.65) {
+                      p.alpha = 0.65;
                     }
                   }
                 }
-              } else if (
-                existing.sourceId !== undefined &&
-                existing.sourceId !== null &&
-                effect.sourceId !== undefined &&
-                effect.sourceId !== null &&
-                existing.sourceId !== effect.sourceId
-              ) {
-                existing.sourceId = null;
-                existing.sourceX = effect.sourceX;
-                existing.sourceY = effect.sourceY;
               }
-            } else {
-              existing.ageMs = candidateAgeMs;
-              if (
-                existing.sourceId !== undefined &&
-                existing.sourceId !== null &&
-                effect.sourceId !== undefined &&
-                effect.sourceId !== null &&
-                existing.sourceId !== effect.sourceId
-              ) {
-                existing.sourceId = null;
-                existing.sourceX = effect.sourceX;
-                existing.sourceY = effect.sourceY;
-              }
+            } else if (
+              existing.sourceId !== undefined &&
+              existing.sourceId !== null &&
+              effect.sourceId !== undefined &&
+              effect.sourceId !== null &&
+              existing.sourceId !== effect.sourceId
+            ) {
+              existing.sourceId = null;
+              existing.hasConflictingSources = true;
+              existing.sourceX = effect.sourceX;
+              existing.sourceY = effect.sourceY;
             }
+          } else {
+            existing.ageMs = candidateAgeMs;
+            if (
+              existing.sourceId !== undefined &&
+              existing.sourceId !== null &&
+              effect.sourceId !== undefined &&
+              effect.sourceId !== null &&
+              existing.sourceId !== effect.sourceId
+            ) {
+              existing.sourceId = null;
+              existing.hasConflictingSources = true;
+              existing.sourceX = effect.sourceX;
+              existing.sourceY = effect.sourceY;
+            }
+          }
           if (prevAgeMs < 0 && existing.ageMs >= 0) {
             this.recordImpactFlashClock(trackedId, this.elapsedClockMs);
           }

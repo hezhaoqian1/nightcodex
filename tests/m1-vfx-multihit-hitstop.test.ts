@@ -3163,4 +3163,413 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
       '<=30ms cross-caster merge must clear conflicting sourceId so later hitstop suppresses ally_2 aoe_sweep',
     ).toBe(true);
   });
+
+  it('RedTeam b3e4af64 [P2-A1]: 3-caster <=30ms targetless AoE merge preserves conflict state without backfilling 3rd caster sourceId so later hitstop suppresses all three aoe_sweep core flares, while >30ms pull-forward resets conflict state', () => {
+    const ally1Pos = BATTLE_STAGE_SLOTS.allyFront;
+    const ally2Pos = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+    const ally3Pos = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+    const ally4Pos: Point2D = { x: 310, y: 360 };
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+    // 1) Same-beat 3-caster <=30ms merge: ally_1@20ms + ally_2@20ms + ally_3@20ms targetless AoE crits
+    //    + ally_4@0ms injecting 75ms hitstop. Without hasConflictingSources, ally_3 backfills existing.sourceId='ally_3',
+    //    causing sourceIdConflict to skip suppressing ally_1 & ally_2's aoe_sweep!
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'b3e_p2a1_a1', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 55 }),
+      {
+        sourcePos: ally1Pos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'b3e_p2a1_a2', kind: 'crit', sourceId: 'ally_2', targetId: null, value: 60 }),
+      {
+        sourcePos: ally2Pos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'b3e_p2a1_a3', kind: 'crit', sourceId: 'ally_3', targetId: null, value: 65 }),
+      {
+        sourcePos: ally3Pos,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+
+    const internals = getInternals(dir);
+    const sweepsByCaster = (['ally_1', 'ally_2', 'ally_3'] as const).map((casterId) => ({
+      casterId,
+      sweep: internals.stageEffects.find(
+        (e) => e.kind === 'aoe_sweep' && (e as unknown as { sourceId?: string | null }).sourceId === casterId,
+      ),
+    }));
+    for (const { casterId, sweep } of sweepsByCaster) {
+      expect(sweep, `${casterId} targetless aoe_sweep should be present`).toBeDefined();
+      expect(
+        sweep!.suppressCoreFlare,
+        `precondition: ${casterId} aoe_sweep starts unsuppressed before 0ms hitstop`,
+      ).toBe(false);
+    }
+
+    // ally_4@0ms crit injects 75ms hitstop -> -20ms merged impact_flash cannot shift to -95ms
+    dir.trigger(
+      makeEvent({ id: 'b3e_p2a1_a4', kind: 'crit', sourceId: 'ally_4', targetId: 'foe_2', value: 85 }),
+      {
+        sourcePos: ally4Pos,
+        targetPos: foe2Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+
+    expect(
+      Object.fromEntries(sweepsByCaster.map(({ casterId, sweep }) => [casterId, sweep!.suppressCoreFlare])),
+      '3-caster <=30ms merge must suppress all three aoe_sweep core flares under 75ms hitstop',
+    ).toEqual({ ally_1: true, ally_2: true, ally_3: true });
+
+    // Advance to t=175ms (75ms ally_4 hitstop + 20ms delay + 75ms ally_1..3 crit hitstop + 5ms active):
+    // the t=20ms impact_flash (durationMs=145, ended at t=165ms) is gone while all 3 split-beat aoe_sweeps are
+    // actively rendering at ageMs=5ms — zero #FFF6DF core flare paints may leak at foe1Pos!
+    dir.update(0.175);
+    for (const { casterId, sweep } of sweepsByCaster) {
+      expect(sweep!.ageMs, `${casterId} aoe_sweep must be actively rendering at t=175ms`).toBeCloseTo(5, 4);
+    }
+    const rec175 = createRecorder();
+    dir.draw(rec175.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec175, 'b3e4af64 P2-A1 3-caster split-beat aoe_sweep t=175ms');
+    const leakedIvoryAtFoe1 = rec175.paints.filter(
+      (p) => isWarmIvory(p.style) && Math.hypot(p.worldX - foe1Pos.x, p.worldY - foe1Pos.y) <= 24,
+    );
+    expect(
+      leakedIvoryAtFoe1,
+      'all 3 suppressed split-beat aoe_sweeps must emit 0 #FFF6DF core flare paints at foe1Pos at t=175ms',
+    ).toHaveLength(0);
+
+    // 2) Staggered 3rd caster (ally_1@20ms + ally_2@20ms + ally_3@25ms + ally_4@0ms) also keeps conflict state
+    const stagDir = new BattleVfxDirector();
+    stagDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_st_a1', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 55 }),
+      {
+        sourcePos: ally1Pos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    stagDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_st_a2', kind: 'crit', sourceId: 'ally_2', targetId: null, value: 60 }),
+      {
+        sourcePos: ally2Pos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    stagDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_st_a3', kind: 'crit', sourceId: 'ally_3', targetId: null, value: 65 }),
+      {
+        sourcePos: ally3Pos,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 25,
+      },
+    );
+    stagDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_st_a4', kind: 'crit', sourceId: 'ally_4', targetId: 'foe_2', value: 85 }),
+      {
+        sourcePos: ally4Pos,
+        targetPos: foe2Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    const stagInternals = getInternals(stagDir);
+    for (const casterId of ['ally_1', 'ally_2', 'ally_3'] as const) {
+      const sweep = stagInternals.stageEffects.find(
+        (e) => e.kind === 'aoe_sweep' && (e as unknown as { sourceId?: string | null }).sourceId === casterId,
+      );
+      expect(sweep, `staggered ${casterId} targetless aoe_sweep should be present`).toBeDefined();
+      expect(
+        sweep!.suppressCoreFlare,
+        `staggered 3-caster merge must suppress ${casterId} aoe_sweep`,
+      ).toBe(true);
+    }
+
+    // 3) <=30ms pull-forward branch (L2325): ally_1@210ms + ally_2@205ms + ally_3@200ms (syncDelayWithHitstop=false)
+    //    sets hasConflictingSources=true on 2nd caster and refuses to backfill sourceId='ally_3' on 3rd caster
+    const pullDir = new BattleVfxDirector();
+    pullDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_pf_a1', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 55 }),
+      {
+        sourcePos: ally1Pos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 210,
+      },
+    );
+    pullDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_pf_a2', kind: 'crit', sourceId: 'ally_2', targetId: null, value: 60 }),
+      {
+        sourcePos: ally2Pos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 205,
+      },
+    );
+    pullDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_pf_a3', kind: 'crit', sourceId: 'ally_3', targetId: null, value: 65 }),
+      {
+        sourcePos: ally3Pos,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 200,
+      },
+    );
+    const pullFlash = getInternals(pullDir).stageEffects.find(
+      (e) => e.kind === 'impact_flash',
+    ) as unknown as { sourceId?: string | null; hasConflictingSources?: boolean } | undefined;
+    expect(pullFlash, '<=30ms pull-forward merged impact_flash must exist').toBeDefined();
+    expect(pullFlash!.sourceId).toBeNull();
+    expect(pullFlash!.hasConflictingSources).toBe(true);
+
+    // 4) >30ms full pull-forward resets hasConflictingSources back to false for the new single-caster beat
+    //    AND suppresses both superseded casters' aoe_sweeps (ally_1 & ally_2 at 60ms) with 0 #FFF6DF leaks at foe1Pos.
+    const resetDir = new BattleVfxDirector();
+    resetDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_rst_a1', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 55 }),
+      {
+        sourcePos: ally1Pos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 60,
+      },
+    );
+    resetDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_rst_a2', kind: 'crit', sourceId: 'ally_2', targetId: null, value: 60 }),
+      {
+        sourcePos: ally2Pos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 60,
+      },
+    );
+    // ally_3 at delayMs=20 pulls the merged flash forward by 40ms (>30ms), resetting to new-beat single caster 'ally_3'
+    resetDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_rst_a3', kind: 'crit', sourceId: 'ally_3', targetId: null, value: 65 }),
+      {
+        sourcePos: ally3Pos,
+        targetPos: foe1Pos,
+        element: 'wood',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    const resetStageEffects = getInternals(resetDir).stageEffects as unknown as Array<{
+      kind: string;
+      x: number;
+      y: number;
+      ageMs: number;
+      durationMs: number;
+      sourceId?: string | null;
+      hasConflictingSources?: boolean;
+      suppressCoreFlare?: boolean;
+    }>;
+    const resetFlash = resetStageEffects.find(
+      (e) => e.kind === 'impact_flash' && Math.abs(e.x - foe1Pos.x) <= 24,
+    );
+    expect(resetFlash, 'merged impact_flash at foe1Pos must exist after >30ms pull-forward').toBeDefined();
+    expect(resetFlash!.sourceId).toBe('ally_3');
+    expect(resetFlash!.hasConflictingSources).toBe(false);
+
+    // RedTeam 9568a795 [P1]: BOTH superseded casters' aoe_sweeps (ally_1 and ally_2 at 60ms) MUST be suppressed
+    // when ally_3@20ms pulls their hasConflictingSources merged flash forward by >30ms, while ally_3@20ms stays active.
+    const resetSweeps = resetStageEffects.filter((e) => e.kind === 'aoe_sweep');
+    const sweepByCaster = Object.fromEntries(
+      resetSweeps.map((s) => [s.sourceId ?? 'unknown', s.suppressCoreFlare === true]),
+    );
+    expect(
+      sweepByCaster,
+      '>30ms pull-forward over hasConflictingSources flash must suppress superseded ally_1 & ally_2 aoe_sweeps while keeping ally_3 unsuppressed',
+    ).toEqual({
+      ally_1: true,
+      ally_2: true,
+      ally_3: false,
+    });
+
+    // Behavioral render check: step through ally_3@20ms beat until ally_3's unsuppressed flash/strike/sweep
+    // expire while superseded ally_1/ally_2 aoe_sweeps are still actively rendering (40ms tail window),
+    // confirming 0 #FFF6DF core-flare paints leak near foe1Pos.
+    let observedSupersededOnlyWindow = false;
+    let resetPeakIvoryAtFoe1 = 0;
+    for (let step = 0; step < 50; step++) {
+      resetDir.update(0.016);
+      const liveEffects = getInternals(resetDir).stageEffects as unknown as Array<{
+        kind: string;
+        x: number;
+        ageMs: number;
+        durationMs: number;
+        sourceId?: string | null;
+        element?: string | null;
+      }>;
+      const activeSuperseded = liveEffects.filter(
+        (e) =>
+          e.kind === 'aoe_sweep' &&
+          (e.sourceId === 'ally_1' || e.sourceId === 'ally_2') &&
+          e.ageMs >= 0 &&
+          e.ageMs < e.durationMs,
+      );
+      const activeAlly3 = liveEffects.some(
+        (e) =>
+          (e.kind === 'impact_flash' ||
+            ((e.kind === 'aoe_sweep' ||
+              e.kind === 'strike_arc' ||
+              e.kind === 'element_projectile') &&
+              (e.sourceId === 'ally_3' || e.element === 'wood'))) &&
+          e.ageMs >= 0 &&
+          e.ageMs < e.durationMs,
+      );
+      if (activeSuperseded.length > 0 && !activeAlly3) {
+        observedSupersededOnlyWindow = true;
+        const recSup = createRecorder();
+        resetDir.draw(recSup.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(recSup, `b3e4af64 P2-A1 resetDir superseded step=${step}`);
+        const leaked = recSup.paints.filter(
+          (p) => isWarmIvory(p.style) && Math.hypot(p.worldX - foe1Pos.x, p.worldY - foe1Pos.y) <= 24,
+        );
+        resetPeakIvoryAtFoe1 += leaked.length;
+      }
+    }
+    expect(
+      observedSupersededOnlyWindow,
+      'Must observe superseded ally_1/ally_2 aoe_sweep active window after ally_3 flash/strike/sweep expire',
+    ).toBe(true);
+    expect(
+      resetPeakIvoryAtFoe1,
+      'Superseded ally_1/ally_2 aoe_sweeps must emit 0 #FFF6DF paints near foe1Pos after >30ms pull-forward',
+    ).toBe(0);
+
+    // Also probe superseded ally_1/ally_2 aoe_sweep PEAK onset directly (ally_3@20ms non-AoE heavy hit has
+    // 0 hitstop and shorter strike duration, so ally_1/ally_2 sweeps activate cleanly without ally_3 AoE overlap).
+    const peakDir = new BattleVfxDirector();
+    peakDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_pk_a1', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 55 }),
+      {
+        sourcePos: ally1Pos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 60,
+      },
+    );
+    peakDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_pk_a2', kind: 'crit', sourceId: 'ally_2', targetId: null, value: 60 }),
+      {
+        sourcePos: ally2Pos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 60,
+      },
+    );
+    peakDir.trigger(
+      makeEvent({ id: 'b3e_p2a1_pk_a3', kind: 'hit', sourceId: 'ally_3', targetId: null, value: 65 }),
+      {
+        sourcePos: ally3Pos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    // Advance to t=215ms (past ally_3@20ms impact_flash 145ms + earth strike; ally_1/ally_2 sweeps at peak ageMs~5ms)
+    peakDir.update(0.215);
+    const peakSweeps = (
+      getInternals(peakDir).stageEffects as unknown as Array<{
+        kind: string;
+        sourceId?: string | null;
+        ageMs: number;
+        durationMs: number;
+        suppressCoreFlare?: boolean;
+      }>
+    ).filter((e) => e.kind === 'aoe_sweep');
+    expect(peakSweeps).toHaveLength(2);
+    for (const s of peakSweeps) {
+      expect(s.suppressCoreFlare).toBe(true);
+      expect(s.ageMs).toBeGreaterThanOrEqual(0);
+      expect(s.ageMs).toBeLessThan(60);
+    }
+    const recPeak = createRecorder();
+    peakDir.draw(recPeak.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(recPeak, 'b3e4af64 P2-A1 peakDir superseded aoe_sweep onset');
+    const leakedPeakIvory = recPeak.paints.filter(
+      (p) => isWarmIvory(p.style) && Math.hypot(p.worldX - foe1Pos.x, p.worldY - foe1Pos.y) <= 24,
+    );
+    expect(
+      leakedPeakIvory,
+      'Superseded ally_1 & ally_2 aoe_sweeps must emit 0 #FFF6DF core flare paints at peak onset',
+    ).toHaveLength(0);
+  });
 });
