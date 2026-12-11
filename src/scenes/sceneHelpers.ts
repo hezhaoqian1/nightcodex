@@ -4398,7 +4398,7 @@ function isRoamerTileVisible(
   const isTileVisible = readRoamerScoutOwnProp(input, 'isTileVisible');
   if (typeof isTileVisible === 'function') {
     try {
-      return (isTileVisible as (pos: Point2D) => unknown)(rawPos) === true;
+      return (isTileVisible as (this: unknown, pos: Point2D) => unknown).call(input, rawPos) === true;
     } catch {
       return false;
     }

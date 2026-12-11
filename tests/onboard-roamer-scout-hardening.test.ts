@@ -117,9 +117,7 @@ function assertValidScoutView(view: NearbyRoamerScoutView, label: string): void 
   expect(['metal', 'wood', 'water', 'fire', 'earth']).toContain(view.element);
   expect(['common', 'elite', 'boss']).toContain(view.tier);
   expect(view.elementLabel).toMatch(/^[金木水火土]行$/);
-  if (view.counterSlotNumber !== null) {
-    expect([1, 2, 3]).toContain(view.counterSlotNumber);
-  }
+  expect([null, 1, 2, 3], `${label}.counterSlotNumber`).toContain(view.counterSlotNumber);
   expect(view.label).not.toContain('undefined');
   expect(view.label).not.toContain('NaN');
   expect(view.label).not.toContain('Symbol(');
@@ -235,7 +233,8 @@ describe('[W15-1] Unreachable hotkey cap (counterSlotNumber strictly bounded to 
           party: {
             activeIndex: badActiveIndex as number,
             members: [
-              { speciesId: 'echo_eave', element: 'metal', hp: 60 },
+              // wood is countered by metal echo_knell; if '0' were accepted, matchup would be 'disadvantage' ('遭克 · 按[2]换克制')!
+              { speciesId: 'corrode_moss', element: 'wood', hp: 60 },
               { speciesId: 'ember_candle', element: 'fire', hp: 55 },
               { speciesId: 'seal_stele', element: 'earth', hp: 60 },
               { speciesId: 'ember_wick', element: 'fire', hp: 55 },
@@ -244,6 +243,7 @@ describe('[W15-1] Unreachable hotkey cap (counterSlotNumber strictly bounded to 
         }),
       );
       expect(res).not.toBeNull();
+      expect(res!.matchup).toBe('neutral');
       expect(res!.counterSlotNumber).toBe(2);
       expect(res!.matchupTag).toBe('可按[2]切克制首发');
       assertValidScoutView(res!, `bad activeIndex ${String(badActiveIndex)}`);
@@ -772,7 +772,6 @@ describe('[W15-4] Prototype isolation (Object.create(proto)) & null-prototype (O
     inheritedEnc.id = 'own_enc';
     inheritedEnc.speciesId = 'custom_unknown';
     inheritedEnc.pos = { x: 10, y: 8 };
-    inheritedEnc.tier = 'common';
 
     const encProtoRes = resolveNearbyRoamerScout(
       makeBaseScoutInput({
@@ -786,6 +785,19 @@ describe('[W15-4] Prototype isolation (Object.create(proto)) & null-prototype (O
     expect(encProtoRes!.isChasing).toBe(false);
     expect(encProtoRes!.tier).toBe('common');
     expect(encProtoRes!.element).toBe('metal'); // fallback, NOT inherited 'fire'!
+
+    // [05e19911 P2-1] Method-style isTileVisible reading `this` (input) must preserve `this` binding
+    const methodVisInput: NearbyRoamerScoutInput = {
+      ...makeBaseScoutInput(),
+      fog: undefined,
+      visible: undefined,
+      isTileVisible(this: NearbyRoamerScoutInput, pos: { readonly x: number; readonly y: number }): boolean {
+        return this.phase === 'explore' && pos.x === 10 && pos.y === 8;
+      },
+    };
+    const methodVisRes = resolveNearbyRoamerScout(methodVisInput);
+    expect(methodVisRes).not.toBeNull();
+    expect(methodVisRes!.encounterId).toBe('enc_1');
 
     // 5. Inherited `seenCount` / `pactedCount` on codex entry, inherited `discoveredSpeciesIds` on codex,
     //    inherited `has` on discoveredSpeciesIds, and inherited `name` / `element` on speciesDef MUST NOT penetrate
