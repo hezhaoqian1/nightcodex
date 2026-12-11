@@ -12629,38 +12629,66 @@ export class BattleVfxDirector {
       ctx.stroke();
     }
 
-    // 3. Three geometric crown chevrons with flanking jade diamond accents (static mid-height under reducedStimulus)
-    for (let ring = 0; ring < 3; ring++) {
-      const localT = rs ? 0.5 : clamp((t - ring * 0.14) / 0.72, 0, 1);
-      if (!rs && (localT <= 0.01 || localT >= 0.99)) {
-        continue;
+    // 3. Three geometric crown chevrons with flanking jade diamond accents
+    //    (under reducedStimulus: a single static calm crown chevron stroke with 0 diamond fills,
+    //     gated & enveloped by the full-mode active-ring window so strokes, fills, and alpha never exceed full mode)
+    if (rs) {
+      let maxRingSinEnv = 0;
+      for (let ring = 0; ring < 3; ring++) {
+        const localT = clamp((t - ring * 0.14) / 0.72, 0, 1);
+        if (localT <= 0.01 || localT >= 0.99) {
+          continue;
+        }
+        const sinEnv = Math.sin(localT * Math.PI);
+        if (sinEnv > maxRingSinEnv) {
+          maxRingSinEnv = sinEnv;
+        }
       }
-      const sinEnv = rs ? 1 : Math.sin(localT * Math.PI);
-      const ringAlpha = alpha * sinEnv;
-      const liftY = rs ? -(74 + ring * 22) : -(48 + 92 * easeOutCubic(localT));
-      const span = rs ? 28 - ring * 2 : 22 + (1 - localT) * 14;
-
-      ctx.beginPath();
-      ctx.moveTo(-span, liftY + 8);
-      ctx.lineTo(0, liftY - 6);
-      ctx.lineTo(span, liftY + 8);
-      if (ring % 2 === 0 || rs || suppressFlare) {
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, ringAlpha * 0.86);
-      } else {
-        ctx.strokeStyle = withAlpha(
-          WARM_IVORY_GLOW,
-          resolveIvoryAlpha(rawAlpha * sinEnv * 0.84, elemOpts),
-        );
-      }
-      ctx.lineWidth = Math.max(1, 2.0 * (1 - localT * 0.3));
-      ctx.stroke();
-
-      for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
-        const side = SIGN_PAIR[sIdx]!;
+      if (maxRingSinEnv > 0) {
+        const ringAlpha = alpha * maxRingSinEnv;
+        const liftY = -96;
+        const span = 26;
         ctx.beginPath();
-        traceDiamond(ctx, side * (span + 5), liftY + 6, 3.2, 3.2);
-        ctx.fillStyle = withAlpha(PALETTE.jadeBright, ringAlpha * 0.86);
-        ctx.fill();
+        ctx.moveTo(-span, liftY + 8);
+        ctx.lineTo(0, liftY - 6);
+        ctx.lineTo(span, liftY + 8);
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, ringAlpha * 0.75);
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+    } else {
+      for (let ring = 0; ring < 3; ring++) {
+        const localT = clamp((t - ring * 0.14) / 0.72, 0, 1);
+        if (localT <= 0.01 || localT >= 0.99) {
+          continue;
+        }
+        const sinEnv = Math.sin(localT * Math.PI);
+        const ringAlpha = alpha * sinEnv;
+        const liftY = -(48 + 92 * easeOutCubic(localT));
+        const span = 22 + (1 - localT) * 14;
+
+        ctx.beginPath();
+        ctx.moveTo(-span, liftY + 8);
+        ctx.lineTo(0, liftY - 6);
+        ctx.lineTo(span, liftY + 8);
+        if (ring % 2 === 0 || suppressFlare) {
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, ringAlpha * 0.86);
+        } else {
+          ctx.strokeStyle = withAlpha(
+            WARM_IVORY_GLOW,
+            resolveIvoryAlpha(rawAlpha * sinEnv * 0.84, elemOpts),
+          );
+        }
+        ctx.lineWidth = Math.max(1, 2.0 * (1 - localT * 0.3));
+        ctx.stroke();
+
+        for (let sIdx = 0; sIdx < SIGN_PAIR.length; sIdx++) {
+          const side = SIGN_PAIR[sIdx]!;
+          ctx.beginPath();
+          traceDiamond(ctx, side * (span + 5), liftY + 6, 3.2, 3.2);
+          ctx.fillStyle = withAlpha(PALETTE.jadeBright, ringAlpha * 0.86);
+          ctx.fill();
+        }
       }
     }
     } finally {
