@@ -699,7 +699,7 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
       expect(createdScratch[0]!.height).toBe(0);
     });
 
-    it('prewarmCreatureRenderer zeroes dim x dim scratch canvas in finally when scratch.getContext("2d") throws', () => {
+    it('prewarmCreatureRenderer zeroes dim x dim scratch canvas in finally and returns 0 when scratch.getContext("2d") throws', () => {
       const createdScratch: TrackedMockCanvas[] = [];
       installDocument({
         createElement: () => {
@@ -715,9 +715,7 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
         },
       });
 
-      expect(() => prewarmCreatureRenderer([makeFlashingSpec()], [64])).toThrow(
-        'injected-prewarm-getContext-failure',
-      );
+      expect(prewarmCreatureRenderer([makeFlashingSpec()], [64])).toBe(0);
       expect(createdScratch).toHaveLength(1);
       expect(createdScratch[0]!.width).toBe(0);
       expect(createdScratch[0]!.height).toBe(0);
@@ -1341,7 +1339,7 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
         }
       });
 
-      it('[86dc8f1c P2-2] prewarmCreatureRenderer zeroes scratch.width in finally even when scratch.height = dim throws', () => {
+      it('[86dc8f1c P2-2] prewarmCreatureRenderer zeroes scratch.width in finally and returns 0 even when scratch.height = dim throws', () => {
         let recordedW = -1;
         let zeroedW = false;
         installDocument({
@@ -1365,9 +1363,7 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
           }),
         });
 
-        expect(() => prewarmCreatureRenderer([makeFlashingSpec()], [64])).toThrow(
-          'injected-prewarm-height-setter',
-        );
+        expect(prewarmCreatureRenderer([makeFlashingSpec()], [64])).toBe(0);
         expect(zeroedW).toBe(true);
         expect(recordedW).toBe(0);
       });

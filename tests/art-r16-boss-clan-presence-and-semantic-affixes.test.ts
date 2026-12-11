@@ -34,6 +34,7 @@ import {
   ELEMENT_COLORS,
   PALETTE,
   hexToRgb,
+  withAlpha,
   type ClanId,
 } from '../src/render/palette';
 
@@ -682,20 +683,22 @@ function isFlashOverlayEvent(ev: CapturedPaintEvent): boolean {
 function captureBossOnlyLayers(
   clan: ClanId,
   size: number,
-  pass: 'full' | 'undiscovered' | 'flash',
+  pass: 'full' | 'undiscovered' | 'flash' | 'undiscovered-flash',
   timeSec = 0,
 ): {
   readonly haloEvents: readonly CapturedPaintEvent[];
   readonly crownEvents: readonly CapturedPaintEvent[];
   readonly fullCapture: DetailedDrawCapture;
 } {
+  const isUndiscPass = pass === 'undiscovered' || pass === 'undiscovered-flash';
+  const isFlashPass = pass === 'flash' || pass === 'undiscovered-flash';
   const spec: CreatureRenderSpec = {
     speciesId: `boss_clan_probe_${clan}`,
     clan,
     element: 'metal',
     isBoss: true,
-    undiscovered: pass === 'undiscovered',
-    hitFlash: pass === 'flash' ? 0.78 : 0,
+    undiscovered: isUndiscPass,
+    hitFlash: isFlashPass ? 0.78 : 0,
   };
   const cx = size * 0.5;
   const cy = size * 0.5;
@@ -744,10 +747,8 @@ function captureBossOnlyLayers(
   }
 
   // [P2-2] For flash pass, isolate STRICTLY flash-only overlay events (never mixed with full pass events!)
-  const haloEvents =
-    pass === 'flash' ? rawHaloEvents.filter(isFlashOverlayEvent) : rawHaloEvents;
-  const crownEvents =
-    pass === 'flash' ? rawCrownEvents.filter(isFlashOverlayEvent) : rawCrownEvents;
+  const haloEvents = isFlashPass ? rawHaloEvents.filter(isFlashOverlayEvent) : rawHaloEvents;
+  const crownEvents = isFlashPass ? rawCrownEvents.filter(isFlashOverlayEvent) : rawCrownEvents;
 
   return { haloEvents, crownEvents, fullCapture };
 }
@@ -1008,7 +1009,7 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
     expect(innerDiamond!.minY - crownY96).toBeGreaterThan(-s96 * 0.06);
   });
 
-  it('R17A-5 [P2-1 / 24fdde54 A-2]: locks Echo Boss @128px 4 inner resonance pearls AND inner chime ring to rotated endpoints at peak rotation (t = 2.856) in BOTH full AND vector flash passes', () => {
+  it('R17A-5 [P2-1 / 24fdde54 A-2 / ce2d837b C-7]: locks Echo Boss @128px 4 inner resonance pearls AND inner chime ring to rotated endpoints at peak rotation (t = 2.856) across full, flash, undiscovered & undiscovered-flash passes, and rotates corrode/ember undiscovered inner arches', () => {
     const size = 128;
     const cx = 64;
     const cy = 64;
@@ -1025,7 +1026,7 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       Math.PI + span,
     ].map((ang) => [cx + Math.cos(ang + innerRot) * rInner, cy + Math.sin(ang + innerRot) * rInner]);
 
-    for (const pass of ['full', 'flash'] as const) {
+    for (const pass of ['full', 'flash', 'undiscovered', 'undiscovered-flash'] as const) {
       const { haloEvents, fullCapture } = captureBossOnlyLayers('echo', size, pass, tPeak);
       expect(fullCapture.saveDepth, `echo@128px(${pass}) saveDepth`).toBe(0);
       expect(fullCapture.minSaveDepth, `echo@128px(${pass}) minSaveDepth`).toBe(0);
@@ -1073,6 +1074,56 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
           `echo@128px(${pass}) t=${tPeak} inner arch endpoint detached from rotated target (${ex.toFixed(2)},${ey.toFixed(2)}) by ${minArchDist.toFixed(3)}px`,
         ).toBeLessThanOrEqual(0.05);
       }
+    }
+
+    // Verify corrode and ember undiscovered Bosses rotate their inner arches consistently vs t = 0
+    const innerUndiscStyle = withAlpha(PALETTE.borderStrong, 0.42);
+    for (const clan of ['corrode', 'ember'] as const) {
+      const cap0 = captureBossOnlyLayers(clan, size, 'undiscovered', 0);
+      const capPeak = captureBossOnlyLayers(clan, size, 'undiscovered', tPeak);
+      expect(capPeak.fullCapture.saveDepth, `${clan}@128px(undiscovered) saveDepth`).toBe(0);
+      expect(capPeak.fullCapture.minSaveDepth, `${clan}@128px(undiscovered) minSaveDepth`).toBe(0);
+
+      const inner0 = cap0.haloEvents.filter(
+        (ev) => ev.kind === 'stroke' && ev.style === innerUndiscStyle && ev.points.length >= 2,
+      );
+      const innerPeak = capPeak.haloEvents.filter(
+        (ev) => ev.kind === 'stroke' && ev.style === innerUndiscStyle && ev.points.length >= 2,
+      );
+      expect(inner0.length, `${clan}@128px(undiscovered) t=0 inner arches`).toBe(2);
+      expect(innerPeak.length, `${clan}@128px(undiscovered) t=${tPeak} inner arches`).toBe(2);
+
+      const rot = Math.sin(tPeak * 0.55) * (clan === 'ember' ? 0.03 : 0.05);
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+      let maxDeltaVsZero = 0;
+      for (let i = 0; i < inner0.length; i += 1) {
+        const p0Start = inner0[i]!.points[0]!;
+        const p0End = inner0[i]!.points[inner0[i]!.points.length - 1]!;
+        const pPeakStart = innerPeak[i]!.points[0]!;
+        const pPeakEnd = innerPeak[i]!.points[innerPeak[i]!.points.length - 1]!;
+        for (const [basePt, peakPt] of [
+          [p0Start, pPeakStart],
+          [p0End, pPeakEnd],
+        ] as const) {
+          const delta = Math.hypot(peakPt[0] - basePt[0], peakPt[1] - basePt[1]);
+          if (delta > maxDeltaVsZero) {
+            maxDeltaVsZero = delta;
+          }
+          const dx = basePt[0] - cx;
+          const dy = basePt[1] - cy;
+          const expX = cx + dx * cosR - dy * sinR;
+          const expY = cy + dx * sinR + dy * cosR;
+          expect(
+            Math.hypot(peakPt[0] - expX, peakPt[1] - expY),
+            `${clan}@128px(undiscovered) rotated inner arch endpoint mismatch`,
+          ).toBeLessThanOrEqual(0.05);
+        }
+      }
+      expect(
+        maxDeltaVsZero,
+        `${clan}@128px(undiscovered) inner arch must rotate with timeSec (non-zero delta vs t=0)`,
+      ).toBeGreaterThan(0.8);
     }
   });
 
@@ -1578,6 +1629,13 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
         element: 'metal',
         isBoss: true,
         affixes: ['affix_mute_seal', 'affix_bronze_ward'],
+      },
+      {
+        speciesId: 'ember_kiln',
+        clan: 'ember',
+        element: 'fire',
+        isBoss: true,
+        affixes: ['affix_sharp_fang', 'affix_night_stride'],
       },
     ];
 
