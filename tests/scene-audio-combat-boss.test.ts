@@ -3296,13 +3296,63 @@ describe('Feature C — Combat Evade / Miss Audio Wiring (playEvadeWhooshSfx)', 
       expect(callOrder[1]).toBe(`evade:${aoeSkill!.element}:0`);
       expect(callOrder[2]).toBe('evade:water:0.2');
 
+      // Boss ultimate child attack_missed MUST be suppressed (no duplicate playEvadeWhooshSfx)
+      evadeSpy.mockClear();
+      elemSpy.mockClear();
+      battleEvSpy.mockClear();
+      const bossUltMissBattle = makeBattleView({
+        foes: multiTargetBattle.foes,
+        recentEvents: [
+          {
+            id: 'sim_31_0',
+            kind: 'miss',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: null,
+            effectiveness: null,
+            label: '未命中',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 31,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_missed',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'abyss_fume_cataclysm',
+            },
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: 'f0',
+              ultimateId: 'abyss_fume_cataclysm',
+              element: 'water',
+              totalDamage: 0,
+              targetsHit: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossUltMissBattle },
+        multiTargetBattle,
+      );
+      expect(evadeSpy).not.toHaveBeenCalled();
+      expect(battleEvSpy).not.toHaveBeenCalled();
+      expect(elemSpy).toHaveBeenCalledTimes(1);
+      expect(elemSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ element: 'water', tier: 'ultimate' }),
+      );
+
       // Empty {} stub on miss never throws
       scene.audio = {} as unknown as NightcodexAudio;
       expect(() => {
         scene.triggerFeedbackForStep(
           {
             ...runBase,
-            tick: 31,
+            tick: 32,
             phase: 'battle',
             lastEvents: [
               {
@@ -3315,6 +3365,194 @@ describe('Feature C — Combat Evade / Miss Audio Wiring (playEvadeWhooshSfx)', 
           },
           { ...scene.currentVm, phase: 'battle', battle: multiTargetBattle },
           multiTargetBattle,
+        );
+      }).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// R100-Play-1 — ExploreScene boss_summoned Procedural Audio Layering & Calm Reschedule
+// =============================================================================
+
+describe('R100-Play-1 — ExploreScene boss_summoned procedural audio wiring (playBossSummonSfx)', () => {
+  it('layers playBossSummonSfx alongside locked unit-swap on immediate & delayed boss_summoned, reschedules on live full->calm toggle, suppresses on gameover, and survives empty stubs', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const summonSpy = vi.spyOn(scene.audio, 'playBossSummonSfx').mockReturnValue(true);
+      const runBase = makeRunBase(7201);
+
+      const bossBattle = makeBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            speciesId: 'f5_abyss_fume',
+            element: 'water',
+            side: 'foe',
+            hp: 120,
+            maxHp: 200,
+            isBoss: true,
+          }),
+        ],
+        recentEvents: [],
+      });
+
+      // 1. Immediate Beat-0 boss_summoned (corrode_moss -> wood): BOTH unit-swap AND playBossSummonSfx({ element: 'wood' })
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 10,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'boss_summoned',
+              bossUid: 'boss_0',
+              summonedUid: 'add_0',
+              speciesId: 'corrode_moss',
+              row: 'back',
+              scaleBp: 8000,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        bossBattle,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { element: 'wood' });
+      expect(summonSpy).toHaveBeenCalledTimes(1);
+      expect(summonSpy).toHaveBeenCalledWith({ element: 'wood' });
+
+      // 2. Immediate Beat-0 boss_summoned with unknown speciesId -> bare playCue('unit-swap') & bare playBossSummonSfx()
+      cueSpy.mockClear();
+      summonSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 11,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'boss_summoned',
+              bossUid: 'boss_0',
+              summonedUid: 'add_unknown',
+              speciesId: 'unknown_phantom_add',
+              row: 'back',
+              scaleBp: 8000,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        bossBattle,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap');
+      expect(summonSpy).toHaveBeenCalledTimes(1);
+      expect(summonSpy).toHaveBeenCalledWith();
+
+      // 3. Delayed multi-beat boss_summoned (> 0.28s) + live full->calm toggle reschedules BOTH playBossSummonSfx AND unit-swap
+      cueSpy.mockClear();
+      summonSpy.mockClear();
+      const multiBeatBattle = makeBattleView({
+        foes: bossBattle.foes,
+        recentEvents: [
+          { id: 'bs_1', kind: 'hit', sourceId: 'a0', targetId: 'boss_0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'bs_2', kind: 'hit', sourceId: 'a1', targetId: 'boss_0', value: 12, effectiveness: 'neutral', label: '12' },
+          { id: 'bs_3', kind: 'hit', sourceId: 'boss_0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'bs_4', kind: 'hit', sourceId: 'a0', targetId: 'boss_0', value: 18, effectiveness: 'advantage', label: '18' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 12,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'boss_0', skillId: 'echo_bell', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a1', targetUid: 'boss_0', skillId: 'echo_bell', damage: 12, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'corrode_spores', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'boss_0', skillId: 'echo_bell', damage: 18, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+            {
+              type: 'boss_summoned',
+              bossUid: 'boss_0',
+              summonedUid: 'add_delayed',
+              speciesId: 'corrode_moss',
+              row: 'back',
+              scaleBp: 8000,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: multiBeatBattle },
+        bossBattle,
+      );
+      expect(summonSpy).toHaveBeenCalledTimes(1);
+      const initialOpts = summonSpy.mock.calls[0]?.[0] as { element?: string; delaySec?: number } | undefined;
+      expect(initialOpts?.element).toBe('wood');
+      expect(initialOpts?.delaySec).toBeGreaterThan(0.28);
+
+      // Flip full -> reduced mid-delay: must reschedule BOTH playBossSummonSfx and unit-swap at clamped 0.16s
+      cueSpy.mockClear();
+      summonSpy.mockClear();
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+      expect(summonSpy).toHaveBeenCalledTimes(1);
+      expect(summonSpy).toHaveBeenCalledWith({ element: 'wood', delaySec: 0.16 });
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { element: 'wood', delaySec: 0.16 });
+
+      // Repeated syncMotionStimulusMode() while already calm must NOT duplicate-replay
+      cueSpy.mockClear();
+      summonSpy.mockClear();
+      scene.syncMotionStimulusMode();
+      expect(summonSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // 4. Gameover suppresses playBossSummonSfx
+      scene.storedMotionChoice = 'full';
+      scene.syncMotionStimulusMode();
+      cueSpy.mockClear();
+      summonSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 13,
+          phase: 'gameover',
+          lastEvents: [
+            {
+              type: 'boss_summoned',
+              bossUid: 'boss_0',
+              summonedUid: 'add_dead',
+              speciesId: 'corrode_moss',
+              row: 'back',
+              scaleBp: 8000,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'gameover', battle: null },
+        bossBattle,
+      );
+      expect(summonSpy).not.toHaveBeenCalled();
+
+      // 5. Empty {} audio stub never throws
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => {
+        scene.triggerFeedbackForStep(
+          {
+            ...runBase,
+            tick: 14,
+            phase: 'battle',
+            lastEvents: [
+              {
+                type: 'boss_summoned',
+                bossUid: 'boss_0',
+                summonedUid: 'add_empty',
+                speciesId: 'corrode_moss',
+                row: 'back',
+                scaleBp: 8000,
+              },
+            ],
+          },
+          { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+          bossBattle,
         );
       }).not.toThrow();
     } finally {

@@ -3493,10 +3493,11 @@ export function decideExploreAction(
   const safePartyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   // Explore modal dispatch order matches `src/sim/index.ts` drainable precedence:
-  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` (`src/sim/index.ts:7228-7280`)
-  // and drains cleanly even when `pendingVaultId` or `pendingSanctuaryId` is also present (whereas
-  // `handleChooseVault`/`handleChooseSanctuary` reject while reward/shrine is pending), followed by
-  // `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` matching `ExploreScene.onKeyDown`.
+  // `choose_reward` consumes `pendingBattleReward` BEFORE `pendingShrineOffer` (`src/sim/index.ts:7356-7470`)
+  // and drains cleanly ahead of `pendingVaultId` / `pendingSanctuaryId` (whose handlers reject while
+  // reward/shrine is pending). Note: `pendingAltarId`/`pendingEliteTrialId` currently mutually reject
+  // with `choose_reward` in `src/sim/index.ts:7360-7365` (tracked in `[QA-Scene-ExploreModalKeyOrder]`);
+  // non-reward tie-break follows `Altar` -> `EliteTrial` -> `Vault` -> `Sanctuary` (`ExploreScene.handleKeyDown`).
 
   // 1. Pending battle reward relic modal (`battleRewardMode: true`; consumed before shrine offer in sim)
   if (hasActivePendingBattleReward(state)) {

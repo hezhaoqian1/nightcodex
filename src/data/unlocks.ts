@@ -163,7 +163,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 10 },
     title: '朱砂契绳',
     conditionLabel: '兽谱累计入谱 10 种夜兽',
-    detail: '开局遗物（普通·结契）：结契成功率 +18%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%），全队直接伤害降低 17%（引爆结算不受此减成）。',
+    detail: '开局遗物（普通·结契）：结契成功率 +18%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%），全队直接伤害降低 17%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
   },
   {
     id: 'difficulty_ashen',
@@ -194,7 +194,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 16 },
     title: '青铜镇尺',
     conditionLabel: '兽谱累计入谱 16 种夜兽',
-    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 15%（引爆结算不受此减成）。',
+    detail: '开局遗物（普通·战斗）：每战开场首发获得 14 点护盾，全队直接伤害降低 15%（引爆结算不受此减成；多件直伤减成叠加至多 -75% / ×0.25）。',
   },
   {
     id: 'relic_start_echo_bell',
@@ -248,7 +248,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 24 },
     title: '墨玉剑珌',
     conditionLabel: '兽谱累计入谱 24 种夜兽（初阶大礼里程碑）',
-    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%，最大气血上限降低 12%。',
+    detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%（多件伤害增幅叠加至多 +200% / ×3.00），最大气血上限降低 12%。',
   },
 
   // =========================================================================

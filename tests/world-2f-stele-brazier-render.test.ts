@@ -624,8 +624,9 @@ describe('Commit 130 — 2F「残碑回廊」Stele Mist-Brazier (残碑引雾灯
     const spentVis = createRecordingCtx();
     drawSteleBrazierBeacon(spentVis.ctx, 100, 100, 48, theme2, 'spent', 0.2, 0, 'visible');
 
-    // 'unlit': carved stele pedestal (wallCap + wallTrimStrong + wallShadowInk) + dormant frost-jade glint (accentBright), zero flame tokens
+    // 'unlit': carved stele pedestal (wallCap + high-contrast wallRimColor + wallTrimStrong + wallShadowInk) + dormant frost-jade glint (accentBright), zero flame tokens
     expect(unlitVis.styles).toContain(p2.wallCap);
+    expect(unlitVis.styles).toContain(p2.wallRimColor);
     expect(unlitVis.styles).toContain(p2.wallTrimStrong);
     expect(unlitVis.styles).toContain(p2.wallShadowInk);
     expect(unlitVis.styles).toContain(p2.accentBright);
@@ -647,14 +648,15 @@ describe('Commit 130 — 2F「残碑回廊」Stele Mist-Brazier (残碑引雾灯
     expect(litAlphasT0.length).toBeGreaterThanOrEqual(2);
     expect(litAlphasT0).not.toEqual(litAlphasT1);
 
-    // 'spent': darkened cooled stone basin (wallShadowInk + wallTrimSubtle), visibly flatter profile, zero jade or flame tokens
+    // 'spent': darkened cooled stone basin (wallShadowInk + WCAG 1.4.11 wallTrimStrong broken rim + wallTrimSubtle cinder crack), visibly flatter profile, zero wallRimColor/jade/flame tokens
     expect(spentVis.styles).toContain(p2.wallShadowInk);
+    expect(spentVis.styles).toContain(p2.wallTrimStrong);
     expect(spentVis.styles).toContain(p2.wallTrimSubtle);
+    expect(spentVis.styles).not.toContain(p2.wallRimColor);
     expect(spentVis.styles).not.toContain(p2.accentBright);
     expect(spentVis.styles).not.toContain(p2.lanternCorePrimary);
     expect(spentVis.styles).not.toContain(p2.lanternCoreBright);
     expect(spentVis.styles).not.toContain(p2.lanternCoreMuted);
-    expect(spentVis.styles).not.toContain(p2.wallTrimStrong);
 
     const spentSpan = measureVerticalSpan(spentVis);
     const unlitSpan = measureVerticalSpan(unlitVis);

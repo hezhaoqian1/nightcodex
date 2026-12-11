@@ -678,15 +678,45 @@ export function validateDungeonFloor(
     height,
     floorIndex,
     visionRadius,
-    tiles,
-    visible,
-    explored,
   } = floor;
+  const rawTiles = floor.tiles;
+  const rawVisible = floor.visible;
+  const rawExplored = floor.explored;
   const rawRooms = floor.rooms;
   const isBossFloor = floor.isBossFloor;
   const stairsUnlocked = floor.stairsUnlocked;
   const rawPlayerPos = floor.playerPos;
   const rawStairsPos = floor.stairsPos;
+  const tilesArrayValid = Array.isArray(rawTiles);
+  const rawTilesLength = tilesArrayValid ? rawTiles.length : 0;
+  const tiles: TileKind[] = tilesArrayValid
+    ? new Array<TileKind>(rawTilesLength)
+    : [];
+  if (tilesArrayValid) {
+    for (let i = 0; i < rawTilesLength; i++) {
+      tiles[i] = rawTiles[i] as TileKind;
+    }
+  }
+  const visibleArrayValid = Array.isArray(rawVisible);
+  const rawVisibleLength = visibleArrayValid ? rawVisible.length : 0;
+  const visible: unknown[] = visibleArrayValid
+    ? new Array<unknown>(rawVisibleLength)
+    : [];
+  if (visibleArrayValid) {
+    for (let i = 0; i < rawVisibleLength; i++) {
+      visible[i] = rawVisible[i];
+    }
+  }
+  const exploredArrayValid = Array.isArray(rawExplored);
+  const rawExploredLength = exploredArrayValid ? rawExplored.length : 0;
+  const explored: unknown[] = exploredArrayValid
+    ? new Array<unknown>(rawExploredLength)
+    : [];
+  if (exploredArrayValid) {
+    for (let i = 0; i < rawExploredLength; i++) {
+      explored[i] = rawExplored[i];
+    }
+  }
   const playerPos: Point | null = isPlainObject(rawPlayerPos)
     ? Object.freeze({ x: rawPlayerPos.x, y: rawPlayerPos.y })
     : null;
@@ -771,23 +801,47 @@ export function validateDungeonFloor(
   const dimsValid = widthValid && heightValid;
   const expectedTiles = dimsValid ? width * height : 0;
 
-  if (dimsValid && tiles.length !== expectedTiles) {
+  if (!tilesArrayValid) {
+    errors.push(
+      `Invalid tiles: expected array (${formatValue(rawTiles)})`,
+    );
+  } else if (dimsValid && tiles.length !== expectedTiles) {
     errors.push(
       `tiles.length (${tiles.length}) does not match width * height (${expectedTiles})`,
     );
   }
-  if (visible.length !== tiles.length) {
+  if (!visibleArrayValid) {
     errors.push(
-      `visible.length (${visible.length}) does not match tiles.length (${tiles.length})`,
+      `Invalid visible: expected array (${formatValue(rawVisible)})`,
+    );
+  } else if (tilesArrayValid) {
+    if (visible.length !== tiles.length) {
+      errors.push(
+        `visible.length (${visible.length}) does not match tiles.length (${tiles.length})`,
+      );
+    }
+  } else if (dimsValid && visible.length !== expectedTiles) {
+    errors.push(
+      `visible.length (${visible.length}) does not match width * height (${expectedTiles})`,
     );
   }
-  if (explored.length !== tiles.length) {
+  if (!exploredArrayValid) {
     errors.push(
-      `explored.length (${explored.length}) does not match tiles.length (${tiles.length})`,
+      `Invalid explored: expected array (${formatValue(rawExplored)})`,
+    );
+  } else if (tilesArrayValid) {
+    if (explored.length !== tiles.length) {
+      errors.push(
+        `explored.length (${explored.length}) does not match tiles.length (${tiles.length})`,
+      );
+    }
+  } else if (dimsValid && explored.length !== expectedTiles) {
+    errors.push(
+      `explored.length (${explored.length}) does not match width * height (${expectedTiles})`,
     );
   }
 
-  const gridUsable = dimsValid && tiles.length === expectedTiles;
+  const gridUsable = dimsValid && tilesArrayValid && tiles.length === expectedTiles;
 
   let walkableTiles = 0;
   let invalidTileCount = 0;
@@ -823,7 +877,7 @@ export function validateDungeonFloor(
         if (firstBreachX === -1) {
           firstBreachX = x;
           firstBreachY = y;
-          firstBreachTile = String(t);
+          firstBreachTile = formatValue(t);
         }
       }
     };
@@ -1013,7 +1067,7 @@ export function validateDungeonFloor(
         const stairsTile = tiles[stairsPos.y * width + stairsPos.x];
         if (stairsTile !== 'stairs_down') {
           errors.push(
-            `stairsPos (${stairsPos.x}, ${stairsPos.y}) tile is "${String(stairsTile)}", expected "stairs_down"`,
+            `stairsPos (${stairsPos.x}, ${stairsPos.y}) tile is "${formatValue(stairsTile)}", expected "stairs_down"`,
           );
         }
       }
@@ -1510,6 +1564,16 @@ export function validateDungeonFloor(
             `Sanctuary ${sanctuaryIdLabel} at (${pos.x}, ${pos.y}) cannot be placed inside the spawn room`,
           );
         }
+        if (rooms.length >= 2) {
+          for (const stairsRoom of stairsRooms) {
+            if (isRoomGeometryValid(stairsRoom) && isPointInRoom(pos, stairsRoom)) {
+              errors.push(
+                `Sanctuary ${sanctuaryIdLabel} at (${formatValue(pos.x)}, ${formatValue(pos.y)}) cannot be placed inside the stairs room`,
+              );
+              break;
+            }
+          }
+        }
         checkEntityPosition(
           `sanctuary ${sanctuaryIdLabel}`,
           pos,
@@ -1971,13 +2035,13 @@ export function validateDungeonFloor(
             if (sr.revealed === false) {
               if (cwTile !== 'wall') {
                 errors.push(
-                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) must be "wall" while unrevealed (found "${String(cwTile)}")`,
+                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) must be "wall" while unrevealed (found "${formatValue(cwTile)}")`,
                 );
               }
             } else if (sr.revealed === true) {
               if (cwTile !== 'floor' && cwTile !== 'corridor') {
                 errors.push(
-                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) must be walkable "floor" or "corridor" while revealed (found "${String(cwTile)}")`,
+                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) must be walkable "floor" or "corridor" while revealed (found "${formatValue(cwTile)}")`,
                 );
               } else if ((dist[cwIdx] ?? -1) < 0) {
                 errors.push(
@@ -2027,7 +2091,7 @@ export function validateDungeonFloor(
             const posTile: TileKind | undefined = tiles[posIdx];
             if (posTile !== 'floor') {
               errors.push(
-                `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) must be on a "floor" tile (found "${String(posTile)}")`,
+                `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) must be on a "floor" tile (found "${formatValue(posTile)}")`,
               );
             } else if (sr.revealed === true && (dist[posIdx] ?? -1) < 0) {
               errors.push(
@@ -2097,7 +2161,7 @@ export function validateDungeonFloor(
               const tile: TileKind | undefined = tiles[tIdx];
               if (tile !== 'floor') {
                 errors.push(
-                  `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) is "${String(tile)}", expected "floor"`,
+                  `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) is "${formatValue(tile)}", expected "floor"`,
                 );
               }
 
@@ -3067,6 +3131,8 @@ export function validateDungeonFloor(
   // 8. FOV mask consistency.
   if (
     gridUsable &&
+    visibleArrayValid &&
+    exploredArrayValid &&
     visible.length === expectedTiles &&
     explored.length === expectedTiles
   ) {
@@ -3079,15 +3145,43 @@ export function validateDungeonFloor(
         `FOV inconsistency: playerPos (${playerPos.x}, ${playerPos.y}) is not marked visible`,
       );
     }
+    let nonBooleanVisibleCount = 0;
+    let firstNonBooleanVisibleIdx = -1;
+    let nonBooleanExploredCount = 0;
+    let firstNonBooleanExploredIdx = -1;
     let fovMismatchCount = 0;
     let firstMismatchIdx = -1;
     for (let i = 0; i < expectedTiles; i++) {
-      if (visible[i] === true && explored[i] !== true) {
+      const visVal = visible[i];
+      const expVal = explored[i];
+      if (typeof visVal !== 'boolean') {
+        nonBooleanVisibleCount++;
+        if (firstNonBooleanVisibleIdx === -1) {
+          firstNonBooleanVisibleIdx = i;
+        }
+      }
+      if (typeof expVal !== 'boolean') {
+        nonBooleanExploredCount++;
+        if (firstNonBooleanExploredIdx === -1) {
+          firstNonBooleanExploredIdx = i;
+        }
+      }
+      if (visVal === true && expVal !== true) {
         fovMismatchCount++;
         if (firstMismatchIdx === -1) {
           firstMismatchIdx = i;
         }
       }
+    }
+    if (nonBooleanVisibleCount > 0) {
+      errors.push(
+        `FOV inconsistency: visible contains ${nonBooleanVisibleCount} non-boolean entry/entries (first at index ${firstNonBooleanVisibleIdx}, (${firstNonBooleanVisibleIdx % width}, ${Math.trunc(firstNonBooleanVisibleIdx / width)}) = ${formatValue(visible[firstNonBooleanVisibleIdx])})`,
+      );
+    }
+    if (nonBooleanExploredCount > 0) {
+      errors.push(
+        `FOV inconsistency: explored contains ${nonBooleanExploredCount} non-boolean entry/entries (first at index ${firstNonBooleanExploredIdx}, (${firstNonBooleanExploredIdx % width}, ${Math.trunc(firstNonBooleanExploredIdx / width)}) = ${formatValue(explored[firstNonBooleanExploredIdx])})`,
+      );
     }
     if (fovMismatchCount > 0) {
       errors.push(

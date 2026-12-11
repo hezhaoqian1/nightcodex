@@ -63,6 +63,7 @@ export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
   setBattleHudAlpha?(alpha: number): void;
   setBattleCadenceLocked?(locked: boolean, sweepParity?: BattleCadenceSweepParity): void;
+  setBattleEntranceSkipHint?(visible: boolean, isBoss?: boolean): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
   closeMixer?(): void;
@@ -76,11 +77,37 @@ const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
 const MAX_MINIMAP_CELLS = 65536;
+const MINIMAP_SIZE_FHD = Object.freeze({ w: MINIMAP_FHD_W, h: MINIMAP_FHD_H });
+const MINIMAP_SIZE_DESKTOP = Object.freeze({ w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H });
+const MINIMAP_SIZE_COMPACT = Object.freeze({ w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H });
 const PARTY_SLOT_COUNT = 3;
 const DEFAULT_MIXER_MASTER_VOLUME = 0.55;
 const DEFAULT_MIXER_SFX_VOLUME = 1;
 const DEFAULT_MIXER_AMBIENCE_VOLUME = 1;
 let nextAudioMixerInstanceId = 1;
+const EMPTY_SYNERGIES: readonly RelicSynergyBadgeView[] = Object.freeze([]);
+const EMPTY_SKILLS: readonly SkillSlotView[] = Object.freeze([]);
+
+// Packed single-byte minimap scratch grid bit layout (reuses 1 Uint8Array with 0 extra allocs):
+// bits 0..2: fill kind (0=hidden/absent, 1=wallExplored, 2=wallVisible, 3=floorExplored, 4=floorVisible)
+// bit 3: visible lantern overlay flag
+// bits 4..5: walkable fog state (0=none, 1=explored walkable, 2=visible walkable)
+const MINIMAP_FILL_KIND_MASK = 0x07;
+const MINIMAP_FILL_WALL_EXPLORED = 1;
+const MINIMAP_FILL_WALL_VISIBLE = 2;
+const MINIMAP_FILL_FLOOR_EXPLORED = 3;
+const MINIMAP_FILL_FLOOR_VISIBLE = 4;
+const MINIMAP_LANTERN_BIT = 0x08;
+const MINIMAP_WALK_MASK = 0x30;
+const MINIMAP_WALK_EXPLORED = 0x10;
+const MINIMAP_WALK_VISIBLE = 0x20;
+const MINIMAP_SPAN_MERGE_MIN_CELLS = 64;
+
+const MINIMAP_LEGEND_VAULT = 1;
+const MINIMAP_LEGEND_TRAP = 2;
+const MINIMAP_LEGEND_ALTAR = 4;
+const MINIMAP_LEGEND_ELITE = 8;
+const MINIMAP_LEGEND_SECRET = 16;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -266,13 +293,13 @@ const SKILL_IS_OFFENSIVE_BY_ID: ReadonlyMap<string, boolean> = new Map(
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
   if (typeof window !== 'undefined') {
     if (window.innerWidth <= 1120 || window.innerHeight <= 680) {
-      return { w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H };
+      return MINIMAP_SIZE_COMPACT;
     }
     if (window.innerWidth >= 1680 && window.innerHeight >= 940) {
-      return { w: MINIMAP_FHD_W, h: MINIMAP_FHD_H };
+      return MINIMAP_SIZE_FHD;
     }
   }
-  return { w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H };
+  return MINIMAP_SIZE_DESKTOP;
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -703,99 +730,203 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
   drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
-  // Pre-index walkable state into a reusable scratch grid (zero per-redraw Uint8Array churn)
+  // Single-pass index into the reusable scratch grid (packs fillKind, lantern bit & walkableFog into 1 Uint8Array)
   if (minimapWalkableGridScratch.length < totalCells) {
     minimapWalkableGridScratch = new Uint8Array(totalCells);
   } else {
     minimapWalkableGridScratch.fill(0, 0, totalCells);
   }
-  const walkableGrid = minimapWalkableGridScratch;
-  const cells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
-  for (const cell of cells) {
-    if (
-      cell == null ||
-      typeof cell !== 'object' ||
-      !Number.isInteger(cell.x) ||
-      !Number.isInteger(cell.y) ||
-      cell.x < 0 ||
-      cell.x >= cols ||
-      cell.y < 0 ||
-      cell.y >= rows
-    ) {
-      continue;
-    }
-    if (cell.fog !== 'hidden' && cell.walkable) {
-      walkableGrid[cell.y * cols + cell.x] = cell.fog === 'visible' ? 2 : 1;
-    }
-  }
+  const cellGrid = minimapWalkableGridScratch;
 
-  // Pass 1: Draw all floor/wall fills & lantern glow, collecting marked cells into reusable scratch (zero per-frame alloc)
+  // Pass 1: Index floor/wall/lantern/walkable state & collect markers in 1 scan, then batch terrain fills
   minimapMarkedCellsScratch.length = 0;
   try {
-    for (const cell of cells) {
+    let presentFillMask = 0;
+    let hasAnyLantern = false;
+    let hasExploredWalkable = false;
+    let hasVisibleWalkable = false;
+    let minPaintedRow = rows;
+    let maxPaintedRow = -1;
+    let minLanternRow = rows;
+    let maxLanternRow = -1;
+    let minWalkableRow = rows;
+    let maxWalkableRow = -1;
+    let minWalkableCol = cols;
+    let maxWalkableCol = -1;
+
+    const cells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
+    for (let i = 0, len = cells.length; i < len; i += 1) {
+      const cell = cells[i];
+      if (cell == null || typeof cell !== 'object') {
+        continue;
+      }
+      const cx = cell.x;
+      const cy = cell.y;
       if (
-        cell == null ||
-        typeof cell !== 'object' ||
-        !Number.isInteger(cell.x) ||
-        !Number.isInteger(cell.y) ||
-        cell.x < 0 ||
-        cell.x >= cols ||
-        cell.y < 0 ||
-        cell.y >= rows
+        !Number.isInteger(cx) ||
+        !Number.isInteger(cy) ||
+        cx < 0 ||
+        cx >= cols ||
+        cy < 0 ||
+        cy >= rows
       ) {
         continue;
       }
-      const px = offsetX + cell.x * cellSize;
-      const py = offsetY + cell.y * cellSize;
+      const idx = cy * cols + cx;
 
       if (cell.fog === 'hidden') {
-        ctx.fillStyle = bgFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
+        // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
+        cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
         continue;
       }
 
-      if (!cell.walkable) {
-        ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-        if (cell.marker !== undefined && cell.marker !== 'none') {
-          minimapMarkedCellsScratch.push(cell);
-        }
-        continue;
-      }
-
-      // Walkable chamber / corridor cell with clear contrast over floor abyss
-      if (cell.fog === 'visible') {
-        ctx.fillStyle = floorVisibleFill;
-      } else {
-        ctx.fillStyle = floorExploredFill;
-      }
-      ctx.fillRect(px, py, cellSize, cellSize);
-
-      if (cell.fog === 'visible' && cell.hasLantern) {
-        ctx.fillStyle = lanternTintFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-      }
+      if (cy < minPaintedRow) minPaintedRow = cy;
+      if (cy > maxPaintedRow) maxPaintedRow = cy;
 
       if (cell.marker !== undefined && cell.marker !== 'none') {
         minimapMarkedCellsScratch.push(cell);
+      }
+
+      if (!cell.walkable) {
+        const fillKind =
+          cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+        cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
+        presentFillMask |= 1 << fillKind;
+        continue;
+      }
+
+      if (cy < minWalkableRow) minWalkableRow = cy;
+      if (cy > maxWalkableRow) maxWalkableRow = cy;
+      if (cx < minWalkableCol) minWalkableCol = cx;
+      if (cx > maxWalkableCol) maxWalkableCol = cx;
+
+      if (cell.fog === 'visible') {
+        hasVisibleWalkable = true;
+        let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
+        if (cell.hasLantern) {
+          packed |= MINIMAP_LANTERN_BIT;
+          hasAnyLantern = true;
+          if (cy < minLanternRow) minLanternRow = cy;
+          if (cy > maxLanternRow) maxLanternRow = cy;
+        }
+        cellGrid[idx] = packed;
+      } else {
+        hasExploredWalkable = true;
+        cellGrid[idx] = MINIMAP_WALK_EXPLORED | MINIMAP_FILL_FLOOR_EXPLORED;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_EXPLORED;
+      }
+    }
+
+    // Group non-hidden terrain fills by color bucket (<= 4 fillStyle writes) and coalesce contiguous horizontal spans
+    const mergeSpans = totalCells >= MINIMAP_SPAN_MERGE_MIN_CELLS;
+    const paintTerrainBucket = (targetKind: number, fillStyle: string): void => {
+      if ((presentFillMask & (1 << targetKind)) === 0 || maxPaintedRow < minPaintedRow) {
+        return;
+      }
+      let styleApplied = false;
+      for (let y = minPaintedRow; y <= maxPaintedRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) === targetKind) {
+              x += 1;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              continue;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
+      }
+    };
+
+    paintTerrainBucket(MINIMAP_FILL_WALL_EXPLORED, wallExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_WALL_VISIBLE, wallVisibleFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_EXPLORED, floorExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_VISIBLE, floorVisibleFill);
+
+    // Paint visible lantern floor tint cleanly on top of floorVisibleFill in 1 single fillStyle batch
+    if (hasAnyLantern && maxLanternRow >= minLanternRow) {
+      let lanternStyleApplied = false;
+      for (let y = minLanternRow; y <= maxLanternRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) !== 0) {
+              x += 1;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              continue;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
       }
     }
 
     // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
     // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
-    const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
+    const strokeWallFogLayer = (targetWalkBits: number, strokeStyle: string): void => {
+      if (maxWalkableRow < minWalkableRow || maxWalkableCol < minWalkableCol) {
+        return;
+      }
       let started = false;
-      for (let y = 0; y < rows; y += 1) {
+      for (let y = minWalkableRow; y <= maxWalkableRow; y += 1) {
         const rowOffset = y * cols;
         const py = offsetY + y * cellSize;
-        for (let x = 0; x < cols; x += 1) {
-          if (walkableGrid[rowOffset + x] !== targetFog) {
+        for (let x = minWalkableCol; x <= maxWalkableCol; x += 1) {
+          if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_WALK_MASK) !== targetWalkBits) {
             continue;
           }
-          const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
-          const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
-          const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
-          const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
+          const nWalk = y > 0 && ((cellGrid[rowOffset - cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const sWalk = y + 1 < rows && ((cellGrid[rowOffset + cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const wWalk = x > 0 && ((cellGrid[rowOffset + x - 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const eWalk = x + 1 < cols && ((cellGrid[rowOffset + x + 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
           if (nWalk && sWalk && wWalk && eWalk) {
             continue;
           }
@@ -828,8 +959,12 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.stroke();
       }
     };
-    strokeWallFogLayer(1, wallExploredStroke);
-    strokeWallFogLayer(2, wallVisibleStroke);
+    if (hasExploredWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_EXPLORED, wallExploredStroke);
+    }
+    if (hasVisibleWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_VISIBLE, wallVisibleStroke);
+    }
 
     const markerBackingFill = withAlpha(mm.bg, 0.88);
     // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
@@ -2200,14 +2335,34 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
   }
 }
 
+interface MinimapCellsScanScratch {
+  hash: number;
+  legendFlags: number;
+}
+
+const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, legendFlags: 0 };
+
 export function hashMinimapCells(
   cells: readonly DungeonView['cells'][number][],
   width?: number,
   height?: number,
 ): number {
+  scanMinimapCellsInto(cells, minimapCellsScanScratch, width, height);
+  return minimapCellsScanScratch.hash;
+}
+
+function scanMinimapCellsInto(
+  cells: readonly DungeonView['cells'][number][],
+  out: MinimapCellsScanScratch,
+  width?: number,
+  height?: number,
+): void {
   let h = 0x811c9dc5;
+  let legendFlags = 0;
   if (!Array.isArray(cells)) {
-    return h >>> 0;
+    out.hash = h >>> 0;
+    out.legendFlags = 0;
+    return;
   }
   const hasCols = width !== undefined;
   const hasRows = height !== undefined;
@@ -2216,14 +2371,16 @@ export function hashMinimapCells(
   if (hasCols && hasRows) {
     const totalCells = cols * rows;
     if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
-      return h >>> 0;
+      out.hash = h >>> 0;
+      out.legendFlags = 0;
+      return;
     }
   }
   // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
   // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
   // packs both coordinates losslessly into one 32-bit FNV-1a mix.
   const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
-  for (let i = 0; i < cells.length; i += 1) {
+  for (let i = 0, len = cells.length; i < len; i += 1) {
     const c = cells[i];
     if (
       c == null ||
@@ -2237,8 +2394,26 @@ export function hashMinimapCells(
     ) {
       continue;
     }
-    const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
-    const markerCode = encodeMinimapMarkerCode(c.marker);
+    const fog = c.fog;
+    const fogCode = fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
+    const marker: string | undefined = c.marker;
+    const markerCode =
+      marker === undefined || marker === 'none' || marker === ''
+        ? 0
+        : encodeMinimapMarkerCode(marker);
+    if (fogCode !== 0 && markerCode >= 7 && markerCode <= 16) {
+      if (markerCode === 7) {
+        legendFlags |= MINIMAP_LEGEND_VAULT;
+      } else if (markerCode === 8) {
+        legendFlags |= MINIMAP_LEGEND_TRAP;
+      } else if (markerCode === 9) {
+        legendFlags |= MINIMAP_LEGEND_ALTAR;
+      } else if (markerCode === 10 || markerCode === 16) {
+        legendFlags |= MINIMAP_LEGEND_ELITE;
+      } else if (markerCode === 11) {
+        legendFlags |= MINIMAP_LEGEND_SECRET;
+      }
+    }
     // Zero-allocation FNV-1a over full integer x/y (no & 255 aliasing) + 10-bit flags:
     // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
     // bits 7..8: fog (2-bit), bit 9: hasLantern
@@ -2270,9 +2445,11 @@ export function hashMinimapCells(
     h ^= flags;
     h = Math.imul(h, 0x01000193);
   }
-  return h >>> 0;
+  out.hash = h >>> 0;
+  out.legendFlags = legendFlags;
 }
 
+// Preserved as the structural end-marker for the R55 hashMinimapCells zero-allocation static contract test.
 function dungeonHasVault(dungeon: DungeonView): boolean {
   if (!Array.isArray(dungeon.cells)) {
     return false;
@@ -2283,74 +2460,6 @@ function dungeonHasVault(dungeon: DungeonView): boolean {
       cell != null &&
       (cell.fog === 'explored' || cell.fog === 'visible') &&
       (cell.marker as string) === 'vault'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasTrap(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'trap'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasAltar(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'altar'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasElite(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'elite' || (cell.marker as string) === 'elite_trial')
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasSecret(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room')
     ) {
       return true;
     }
@@ -2475,7 +2584,19 @@ export function mountHud(
   let lastActiveMatchupCtx: ActiveBattleMatchupContext | null = null;
   let lastSynergyStripWasUnmeasured = false;
   let pendingSynergyOverflowRafId: number | null = null;
-  let lastMinimapSignature = '';
+  let needsSynergyOverflowSync = false;
+  let needsRelicOverflowSync = false;
+  let lastRelicListWasUnmeasured = false;
+  let hasRenderedMinimap = false;
+  let lastMinimapFloor = -1;
+  let lastMinimapGridW = Number.NaN;
+  let lastMinimapGridH = Number.NaN;
+  let lastMinimapPlayerX = -1;
+  let lastMinimapPlayerY = -1;
+  let lastMinimapExploredPct: number | undefined = undefined;
+  let lastMinimapChasing = -1;
+  let lastMinimapStairsUnlocked = -1;
+  let lastMinimapCellsHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -2495,7 +2616,7 @@ export function mountHud(
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
-  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = [];
+  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
   const synergyButtonByTag = new Map<string, HTMLButtonElement>();
   let hoveredSynergyTag: string | null = null;
   let pinnedSynergyTag: string | null = null;
@@ -2503,6 +2624,8 @@ export function mountHud(
   let lastRelicPanelHasSynergies = false;
   let lastSynergyStripDense = false;
   let lastSynergyStripOverflow = false;
+  let lastRelicListOverflow = false;
+  let lastRelicListHiddenCount = 0;
   let currentActiveDownsides: readonly RelicView[] = [];
   let lastRelicDownsideKey = 'hidden';
   let hoveredDownsideLedger = false;
@@ -2516,9 +2639,11 @@ export function mountHud(
   let mixerMasterPct = volumeToPct(undefined, DEFAULT_MIXER_MASTER_VOLUME);
   let mixerSfxPct = volumeToPct(undefined, DEFAULT_MIXER_SFX_VOLUME);
   let mixerAmbiencePct = volumeToPct(undefined, DEFAULT_MIXER_AMBIENCE_VOLUME);
+  let lastTopBarTurn = Number.NaN;
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
+  let lastBindingCleared = false;
   let lastBindingHeaderKey = '';
   let lastBindingCodexKey = 'hidden';
   let lastConditionPillKey = '';
@@ -3007,6 +3132,18 @@ export function mountHud(
   coachStrip.appendChild(coachText);
   coachStrip.appendChild(coachDismissBtn);
   root.appendChild(coachStrip);
+
+  // Discoverable, clickable battle-entrance fast-skip pill (standalone class, bottom-right bay, transition-only)
+  const entranceSkipHintBtn = createEl(
+    'button',
+    'nc-entrance-skip-hint',
+    '» [Space] / 点击跳过',
+  );
+  entranceSkipHintBtn.type = 'button';
+  entranceSkipHintBtn.hidden = true;
+  entranceSkipHintBtn.setAttribute('aria-label', '按 Space、Enter、Esc 或点击跳过遇敌入场动画');
+  entranceSkipHintBtn.title = '按 [Space] / [Enter] / [Esc] 或点击立刻跳过入场，再次按招式键也可立即出招';
+  root.appendChild(entranceSkipHintBtn);
 
   // =========================================================================
   // 2. Top-Right Minimap Panel
@@ -3576,6 +3713,8 @@ export function mountHud(
   let lastBattleActionsDense = false;
   let lastBattleCadenceLocked = false;
   let lastBattleCadenceSweepParity: BattleCadenceSweepParity = 'a';
+  let lastEntranceSkipHintVisible = false;
+  let lastEntranceSkipHintBoss = false;
   let lastPactBtnKey = '';
   let lastFleeBtnKey = '';
   let lastBattleActionHintKey = 'hidden';
@@ -3979,6 +4118,118 @@ export function mountHud(
     }
   }
 
+  function applyBattleEntranceSkipHint(visible: boolean, isBoss = false): void {
+    const nextVisible = visible === true;
+    const nextBoss = nextVisible && isBoss === true;
+    if (!nextVisible) {
+      if (!lastEntranceSkipHintVisible) {
+        return;
+      }
+      lastEntranceSkipHintVisible = false;
+      lastEntranceSkipHintBoss = false;
+      try {
+        entranceSkipHintBtn.hidden = true;
+      } catch {
+        // Guard throwing hidden stubs so teardown never aborts
+      }
+      try {
+        setElementClass(root, 'nc-hud--entrance-skip-open', false);
+      } catch {
+        // Guard throwing root classList/className stubs
+      }
+      try {
+        setElementClass(entranceSkipHintBtn, 'nc-entrance-skip-hint--boss', false);
+      } catch {
+        // Guard throwing classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          delete ds.entranceSkipHint;
+          delete ds.entranceBoss;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof entranceSkipHintBtn.removeAttribute === 'function') {
+          entranceSkipHintBtn.removeAttribute('data-entrance-skip-hint');
+          entranceSkipHintBtn.removeAttribute('data-entrance-boss');
+        }
+      } catch {
+        // Guard throwing removeAttribute stubs
+      }
+      return;
+    }
+
+    if (lastEntranceSkipHintVisible && lastEntranceSkipHintBoss === nextBoss) {
+      return;
+    }
+    const wasVisible = lastEntranceSkipHintVisible;
+    const bossChanged = !wasVisible || lastEntranceSkipHintBoss !== nextBoss;
+    lastEntranceSkipHintVisible = true;
+    lastEntranceSkipHintBoss = nextBoss;
+
+    if (!wasVisible) {
+      try {
+        entranceSkipHintBtn.hidden = false;
+      } catch {
+        // Guard throwing hidden stubs
+      }
+      try {
+        setElementClass(root, 'nc-hud--entrance-skip-open', true);
+      } catch {
+        // Guard throwing root classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.entranceSkipHint = 'visible';
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof entranceSkipHintBtn.setAttribute === 'function') {
+          entranceSkipHintBtn.setAttribute('data-entrance-skip-hint', 'visible');
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
+      }
+    }
+
+    if (bossChanged) {
+      try {
+        setElementClass(entranceSkipHintBtn, 'nc-entrance-skip-hint--boss', nextBoss);
+      } catch {
+        // Guard throwing classList/className stubs
+      }
+      try {
+        const ds = entranceSkipHintBtn.dataset;
+        if (ds != null && typeof ds === 'object') {
+          if (nextBoss) {
+            ds.entranceBoss = 'true';
+          } else {
+            delete ds.entranceBoss;
+          }
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (nextBoss) {
+          if (typeof entranceSkipHintBtn.setAttribute === 'function') {
+            entranceSkipHintBtn.setAttribute('data-entrance-boss', 'true');
+          }
+        } else if (typeof entranceSkipHintBtn.removeAttribute === 'function') {
+          entranceSkipHintBtn.removeAttribute('data-entrance-boss');
+        }
+      } catch {
+        // Guard throwing attribute stubs
+      }
+    }
+  }
+
   function syncInspectedPartySlotClass(activeIdx: number | null): void {
     const token = 'nc-party-slot--affix-inspected';
     for (let i = 0; i < partySlots.length; i += 1) {
@@ -4106,9 +4357,12 @@ export function mountHud(
   relicDownsideBadge.hidden = true;
   relicDownsideBadge.setAttribute('aria-expanded', 'false');
   const relicCount = createEl('span', 'nc-relic-count nc-num', EMPTY_RELIC_COUNT_LABEL);
+  const relicOverflowCue = createEl('span', 'nc-relic-overflow-cue nc-num', '');
+  relicOverflowCue.hidden = true;
   relicHeader.appendChild(relicTitle);
   relicHeader.appendChild(relicDownsideBadge);
   relicHeader.appendChild(relicCount);
+  relicHeader.appendChild(relicOverflowCue);
 
   const synergyStrip = createEl('div', 'nc-synergy-strip');
   synergyStrip.hidden = true;
@@ -4168,6 +4422,31 @@ export function mountHud(
   // =========================================================================
   // Relic Inspection & Popover Rendering (event-delegated, zero listener leaks)
   // =========================================================================
+  const DOWNSIDE_NUM_RE =
+    /([+-]?\d+(?:\.\d+)?%|[+-]\d+(?:\.\d+)?|\d+(?:\.\d+)?(?=\s*(?:点|层|次|回合|格|步)))/g;
+
+  function populateDownsideDesc(descEl: HTMLElement, text: string): void {
+    DOWNSIDE_NUM_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let matched = false;
+    let match: RegExpExecArray | null;
+    while ((match = DOWNSIDE_NUM_RE.exec(text)) !== null) {
+      matched = true;
+      if (match.index > lastIdx) {
+        descEl.appendChild(createEl('span', undefined, text.slice(lastIdx, match.index)));
+      }
+      descEl.appendChild(createEl('span', 'nc-downside-num nc-num', match[0]));
+      lastIdx = match.index + match[0].length;
+    }
+    if (!matched) {
+      descEl.textContent = text;
+      return;
+    }
+    if (lastIdx < text.length) {
+      descEl.appendChild(createEl('span', undefined, text.slice(lastIdx)));
+    }
+  }
+
   function getActiveRelicId(): string | null {
     return pinnedRelicId ?? hoveredRelicId;
   }
@@ -4360,7 +4639,9 @@ export function mountHud(
         summaryParts.push(`「${activeRelic.name}」${downsideText}`);
         const row = createEl('li', 'nc-downside-ledger-item');
         row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeRelic.name}」`));
-        row.appendChild(createEl('span', 'nc-downside-ledger-desc', downsideText));
+        const descSpan = createEl('span', 'nc-downside-ledger-desc');
+        populateDownsideDesc(descSpan, downsideText);
+        row.appendChild(descSpan);
         ledgerItems.push(row);
       }
       popDownsideLedgerList.replaceChildren(...ledgerItems);
@@ -4420,6 +4701,8 @@ export function mountHud(
   }
 
   function cancelPendingSynergyOverflowRaf(): void {
+    needsSynergyOverflowSync = false;
+    needsRelicOverflowSync = false;
     if (pendingSynergyOverflowRafId !== null) {
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(pendingSynergyOverflowRafId);
@@ -4454,7 +4737,10 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    cancelPendingSynergyOverflowRaf();
+    needsSynergyOverflowSync = false;
+    if (!needsRelicOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
       lastSynergyStripWasUnmeasured = false;
       if (lastSynergyStripOverflow) {
@@ -4512,16 +4798,53 @@ export function mountHud(
     }
   }
 
+  function flushCoalescedOverflowRaf(): void {
+    pendingSynergyOverflowRafId = null;
+    const runSynergy = needsSynergyOverflowSync;
+    const runRelic = needsRelicOverflowSync;
+    needsSynergyOverflowSync = false;
+    needsRelicOverflowSync = false;
+    if (destroyed) {
+      return;
+    }
+    // Pure read phase for relic overflow BEFORE any class write so coalesced rAF never triggers Write -> Sync-Read
+    const premeasuredRelic = runRelic ? measureRelicListOverflow() : undefined;
+    if (runSynergy) {
+      syncSynergyStripOverflow();
+    }
+    if (premeasuredRelic !== undefined) {
+      applyRelicListOverflow(premeasuredRelic);
+    }
+  }
+
+  function scheduleCoalescedOverflowRaf(): void {
+    if (pendingSynergyOverflowRafId !== null || pendingResizeRafId !== null) {
+      return;
+    }
+    let completedSync = false;
+    const rafId = window.requestAnimationFrame(() => {
+      completedSync = true;
+      flushCoalescedOverflowRaf();
+    });
+    if (!completedSync) {
+      pendingSynergyOverflowRafId = rafId;
+    }
+  }
+
   function scheduleSynergyStripOverflowSync(): void {
     if (destroyed) {
       return;
     }
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
+      needsSynergyOverflowSync = false;
       syncSynergyStripOverflow();
       return;
     }
     if (isSynergyStripAncestorHidden()) {
-      cancelPendingSynergyOverflowRaf();
+      needsSynergyOverflowSync = false;
+      if (!needsRelicOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
       lastSynergyStripWasUnmeasured = true;
       return;
     }
@@ -4533,28 +4856,187 @@ export function mountHud(
       syncSynergyStripOverflow();
       return;
     }
-    if (pendingSynergyOverflowRafId !== null || pendingResizeRafId !== null) {
+    needsSynergyOverflowSync = true;
+    scheduleCoalescedOverflowRaf();
+  }
+
+  interface RelicListOverflowMeasurement {
+    readonly overflow: boolean;
+    readonly hiddenCount: number;
+    readonly unmeasured: boolean;
+  }
+
+  function measureRelicListOverflow(): RelicListOverflowMeasurement {
+    if (currentRelics.length === 0 || relicList.hidden) {
+      return { overflow: false, hiddenCount: 0, unmeasured: false };
+    }
+    if (isSynergyStripAncestorHidden()) {
+      return {
+        overflow: lastRelicListOverflow,
+        hiddenCount: lastRelicListHiddenCount,
+        unmeasured: true,
+      };
+    }
+    const rawClientH = relicList.clientHeight;
+    const rawScrollH = relicList.scrollHeight;
+    const rawScrollT = relicList.scrollTop;
+    const clientH = typeof rawClientH === 'number' && Number.isFinite(rawClientH) ? rawClientH : 0;
+    const scrollH = typeof rawScrollH === 'number' && Number.isFinite(rawScrollH) ? rawScrollH : 0;
+    const scrollT = typeof rawScrollT === 'number' && Number.isFinite(rawScrollT) ? rawScrollT : 0;
+    const isHeadlessUnmeasured = clientH === 0 && scrollH === 0;
+    if (isHeadlessUnmeasured) {
+      const fallbackOverflow = currentRelics.length >= 11;
+      return {
+        overflow: fallbackOverflow,
+        hiddenCount: fallbackOverflow ? currentRelics.length - 10 : 0,
+        // <= 5 relics always fit on a single row (never overflow 2-row cap); keep 6+ unmeasured so
+        // CSS-hidden -> visible transitions re-measure accurately without causing steady headless rAFs.
+        unmeasured: currentRelics.length >= 6,
+      };
+    }
+    const hasBottomOverflow = scrollH - clientH - scrollT > 2;
+    if (!hasBottomOverflow) {
+      return { overflow: false, hiddenCount: 0, unmeasured: false };
+    }
+    let hiddenCount = 0;
+    if (typeof relicList.getBoundingClientRect === 'function') {
+      const listRect = relicList.getBoundingClientRect();
+      if (
+        listRect != null &&
+        Number.isFinite(listRect.top) &&
+        Number.isFinite(listRect.height) &&
+        listRect.height > 0
+      ) {
+        const listBottom = Number.isFinite(listRect.bottom)
+          ? listRect.bottom
+          : listRect.top + listRect.height;
+        const children = relicList.children;
+        let measuredChildren = 0;
+        let belowFold = 0;
+        if (children != null && typeof children.length === 'number') {
+          for (let i = 0; i < children.length; i += 1) {
+            const child = children[i];
+            if (child != null && typeof child.getBoundingClientRect === 'function') {
+              const childRect = child.getBoundingClientRect();
+              if (
+                childRect != null &&
+                Number.isFinite(childRect.top) &&
+                Number.isFinite(childRect.height) &&
+                childRect.height > 0
+              ) {
+                measuredChildren += 1;
+                const childBottom = Number.isFinite(childRect.bottom)
+                  ? childRect.bottom
+                  : childRect.top + childRect.height;
+                if (childBottom > listBottom + 2) {
+                  belowFold += 1;
+                }
+              }
+            }
+          }
+        }
+        if (measuredChildren > 0 && belowFold > 0) {
+          hiddenCount = belowFold;
+        }
+      }
+    }
+    if (hiddenCount <= 0 && scrollH > 0) {
+      const hiddenFrac = Math.max(0, (scrollH - clientH - scrollT) / scrollH);
+      hiddenCount = Math.max(
+        1,
+        Math.min(currentRelics.length - 1, Math.round(currentRelics.length * hiddenFrac)),
+      );
+    }
+    return { overflow: true, hiddenCount, unmeasured: false };
+  }
+
+  function applyRelicListOverflow(measured: RelicListOverflowMeasurement): void {
+    needsRelicOverflowSync = false;
+    if (!needsSynergyOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
+    lastRelicListWasUnmeasured = measured.unmeasured;
+    if (
+      lastRelicListOverflow === measured.overflow &&
+      lastRelicListHiddenCount === measured.hiddenCount
+    ) {
       return;
     }
-    let completedSync = false;
-    const rafId = window.requestAnimationFrame(() => {
-      completedSync = true;
-      pendingSynergyOverflowRafId = null;
-      syncSynergyStripOverflow();
-    });
-    if (!completedSync) {
-      pendingSynergyOverflowRafId = rafId;
+    lastRelicListOverflow = measured.overflow;
+    lastRelicListHiddenCount = measured.hiddenCount;
+    setElementClass(relicList, 'nc-relic-list--overflow', measured.overflow);
+    if (measured.overflow) {
+      const countLabel = measured.hiddenCount > 0 ? `+${measured.hiddenCount} 可滚` : '可下滚';
+      relicOverflowCue.textContent = `▾ ${countLabel}`;
+      const tip =
+        measured.hiddenCount > 0
+          ? `遗物栏下方还有 ${measured.hiddenCount} 件遗物未显示，向下滚动查看全部`
+          : '遗物栏下方仍有更多遗物，向下滚动查看全部';
+      relicOverflowCue.title = tip;
+      relicOverflowCue.setAttribute('aria-label', tip);
+      relicOverflowCue.hidden = false;
+    } else {
+      relicOverflowCue.hidden = true;
+      relicOverflowCue.textContent = '';
+      relicOverflowCue.title = '';
+      relicOverflowCue.removeAttribute('aria-label');
     }
   }
 
+  function syncRelicListOverflow(): void {
+    if (destroyed) {
+      return;
+    }
+    needsRelicOverflowSync = false;
+    if (!needsSynergyOverflowSync) {
+      cancelPendingSynergyOverflowRaf();
+    }
+    applyRelicListOverflow(measureRelicListOverflow());
+  }
+
+  function scheduleRelicListOverflowSync(): void {
+    if (destroyed) {
+      return;
+    }
+    if (currentRelics.length === 0 || relicList.hidden) {
+      syncRelicListOverflow();
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      needsRelicOverflowSync = false;
+      if (!needsSynergyOverflowSync) {
+        cancelPendingSynergyOverflowRaf();
+      }
+      lastRelicListWasUnmeasured = true;
+      return;
+    }
+    const canDeferMeasuredSync =
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      typeof relicList.getBoundingClientRect === 'function';
+    if (!canDeferMeasuredSync) {
+      syncRelicListOverflow();
+      return;
+    }
+    needsRelicOverflowSync = true;
+    scheduleCoalescedOverflowRaf();
+  }
+
   function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
-    const active: RelicSynergyBadgeView[] = [];
-    if (Array.isArray(synergies)) {
+    let active: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
+    if (Array.isArray(synergies) && synergies.length > 0) {
+      let mutableActive: RelicSynergyBadgeView[] | null = null;
       for (let i = 0; i < synergies.length; i += 1) {
         const badge = synergies[i];
         if (badge !== undefined && badge !== null && (badge.tier === 1 || badge.tier === 2)) {
-          active.push(badge);
+          if (mutableActive === null) {
+            mutableActive = [];
+          }
+          mutableActive.push(badge);
         }
+      }
+      if (mutableActive !== null) {
+        active = mutableActive;
       }
     }
     currentActiveSynergies = active;
@@ -4562,6 +5044,9 @@ export function mountHud(
     if (lastRelicPanelHasSynergies !== hasSynergies) {
       lastRelicPanelHasSynergies = hasSynergies;
       setElementClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
+      if (currentRelics.length > 0 && !relicList.hidden && (hasSynergies || lastRelicListOverflow)) {
+        scheduleRelicListOverflowSync();
+      }
     }
     const isDenseSynergies = active.length >= 4;
     if (lastSynergyStripDense !== isDenseSynergies) {
@@ -4569,8 +5054,12 @@ export function mountHud(
       setElementClass(synergyStrip, 'nc-synergy-strip--dense', isDenseSynergies);
     }
     if (active.length === 0) {
-      syncSynergyStripOverflow();
-      synergyButtonByTag.clear();
+      if (lastSynergyStripOverflow || pendingSynergyOverflowRafId !== null) {
+        syncSynergyStripOverflow();
+      }
+      if (synergyButtonByTag.size > 0) {
+        synergyButtonByTag.clear();
+      }
       if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
         hoveredSynergyTag = null;
         pinnedSynergyTag = null;
@@ -4666,7 +5155,11 @@ export function mountHud(
     lastRenderedRelicPopoverContentKey = '';
   }
 
-  function renderRelics(relics: readonly RelicView[], dpr = getHiDpiRatio()): void {
+  function renderRelics(
+    relics: readonly RelicView[],
+    dpr = getHiDpiRatio(),
+    skipOverflowSync = false,
+  ): void {
     const safeRelics: readonly RelicView[] = Array.isArray(relics)
       ? relics.filter((r): r is RelicView => r != null)
       : [];
@@ -4681,6 +5174,14 @@ export function mountHud(
 
     const nextSig = computeRelicSignature(safeRelics, dpr);
     if (hasRenderedRelics && nextSig === lastRelicSignature) {
+      if (
+        !skipOverflowSync &&
+        lastRelicListWasUnmeasured &&
+        !relicList.hidden &&
+        !isSynergyStripAncestorHidden()
+      ) {
+        scheduleRelicListOverflowSync();
+      }
       syncRelicPopover();
       return;
     }
@@ -4732,7 +5233,7 @@ export function mountHud(
           const r = activeDownsides[i]!;
           ledgerParts.push(`「${r.name}」${r.downside.trim()}`);
         }
-        const ledgerTip = `生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
+        const ledgerTip = `点击展开/收起生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
         relicDownsideBadge.hidden = false;
         setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', count >= 2);
         relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
@@ -4746,6 +5247,7 @@ export function mountHud(
 
     if (isEmpty) {
       relicList.hidden = true;
+      syncRelicListOverflow();
       syncRelicPopover();
       return;
     }
@@ -4814,6 +5316,9 @@ export function mountHud(
       relicList.appendChild(btn);
     }
 
+    if (!skipOverflowSync) {
+      scheduleRelicListOverflowSync();
+    }
     syncRelicPopover();
   }
 
@@ -4989,6 +5494,7 @@ export function mountHud(
 
   relicList.addEventListener('click', onRelicClick);
   relicList.addEventListener('mouseover', onRelicPointerOver);
+  relicList.addEventListener('scroll', syncRelicListOverflow, { passive: true });
   synergyStrip.addEventListener('click', onSynergyClick);
   synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
   synergyStrip.addEventListener('focusin', onSynergyFocusIn);
@@ -5010,10 +5516,18 @@ export function mountHud(
   ): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
+      if (
+        lastBindingCleared &&
+        bindingBar.hidden &&
+        inspectedSkillSlot === null &&
+        skillPopover.hidden
+      ) {
+        return;
+      }
       if (!bindingBar.hidden) {
         bindingBar.hidden = true;
       }
-      currentActiveSkills = [];
+      currentActiveSkills = EMPTY_SKILLS;
       currentActiveAllyElement = null;
       currentBattleLivingFoeCount = 0;
       lastBattleTargetKey = '';
@@ -5080,8 +5594,10 @@ export function mountHud(
         battleActionHint.title = '';
       }
       closeSkillPopover();
+      lastBindingCleared = true;
       return;
     }
+    lastBindingCleared = false;
 
     const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
     const targetChanged =
@@ -6395,22 +6911,58 @@ export function mountHud(
     }
   };
 
-  const buildMinimapSig = (
+  const matchesMinimapCache = (
     dungeon: DungeonView,
+    cellsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
-  ): string => {
+  ): boolean => {
+    if (!hasRenderedMinimap) {
+      return false;
+    }
     const safeFloor = safeInt(dungeon.floor, 1);
     const safePlayerX = safeInt(dungeon.playerX, 0);
     const safePlayerY = safeInt(dungeon.playerY, 0);
     const safeChasing =
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
-    const cellsHash = hashMinimapCells(
-      dungeon.cells,
-      safeInt(dungeon.width, 1),
-      safeInt(dungeon.height, 1),
+    const stairsFlag = dungeon.stairsUnlocked === false ? 0 : 1;
+    return (
+      safeFloor === lastMinimapFloor &&
+      Object.is(dungeon.width, lastMinimapGridW) &&
+      Object.is(dungeon.height, lastMinimapGridH) &&
+      safePlayerX === lastMinimapPlayerX &&
+      safePlayerY === lastMinimapPlayerY &&
+      Object.is(dungeon.exploredPct, lastMinimapExploredPct) &&
+      safeChasing === lastMinimapChasing &&
+      stairsFlag === lastMinimapStairsUnlocked &&
+      cellsHash === lastMinimapCellsHash &&
+      mmSize.w === lastMinimapW &&
+      mmSize.h === lastMinimapH &&
+      dpr === lastMinimapDpr
     );
-    return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
+  };
+
+  const storeMinimapCache = (
+    dungeon: DungeonView,
+    cellsHash: number,
+    mmSize: { readonly w: number; readonly h: number },
+    dpr: number,
+  ): void => {
+    hasRenderedMinimap = true;
+    lastMinimapFloor = safeInt(dungeon.floor, 1);
+    lastMinimapGridW = dungeon.width;
+    lastMinimapGridH = dungeon.height;
+    lastMinimapPlayerX = safeInt(dungeon.playerX, 0);
+    lastMinimapPlayerY = safeInt(dungeon.playerY, 0);
+    lastMinimapExploredPct = dungeon.exploredPct;
+    lastMinimapChasing =
+      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+    lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
+    lastMinimapCellsHash = cellsHash;
+    lastMinimapW = mmSize.w;
+    lastMinimapH = mmSize.h;
+    lastMinimapDpr = dpr;
+    lastMinimapDungeonRef = dungeon;
   };
 
   const syncPartySlots = (
@@ -6456,6 +7008,14 @@ export function mountHud(
         );
       }
     }
+    let premeasuredRelicOverflow: RelicListOverflowMeasurement | undefined;
+    if (currentRelics.length > 0 && !relicList.hidden) {
+      if (isSynergyStripAncestorHidden()) {
+        lastRelicListWasUnmeasured = true;
+      } else {
+        premeasuredRelicOverflow = measureRelicListOverflow();
+      }
+    }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
       if (isSynergyStripAncestorHidden()) {
         lastSynergyStripWasUnmeasured = true;
@@ -6463,11 +7023,14 @@ export function mountHud(
         syncSynergyStripOverflow();
       }
     }
+    if (premeasuredRelicOverflow !== undefined) {
+      applyRelicListOverflow(premeasuredRelicOverflow);
+    }
     if (dpr !== lastRenderedDpr) {
       lastRenderedDpr = dpr;
       syncStaticDprIcons();
       if (hasRenderedRelics && currentRelics.length > 0) {
-        renderRelics(currentRelics, dpr);
+        renderRelics(currentRelics, dpr, true);
       }
       if (hasRenderedParty) {
         syncPartySlots(lastPartyUnits, dpr, lastActiveMatchupCtx);
@@ -6480,20 +7043,22 @@ export function mountHud(
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr &&
-      lastMinimapSignature !== ''
+      hasRenderedMinimap
     ) {
       return;
     }
     if (lastDungeonView === null || minimapPanel.hidden) {
-      lastMinimapSignature = '';
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
     }
-    lastMinimapW = mmSize.w;
-    lastMinimapH = mmSize.h;
-    lastMinimapDpr = dpr;
-    lastMinimapDungeonRef = lastDungeonView;
-    lastMinimapSignature = buildMinimapSig(lastDungeonView, mmSize, dpr);
+    scanMinimapCellsInto(
+      lastDungeonView.cells,
+      minimapCellsScanScratch,
+      safeInt(lastDungeonView.width, 1),
+      safeInt(lastDungeonView.height, 1),
+    );
+    storeMinimapCache(lastDungeonView, minimapCellsScanScratch.hash, mmSize, dpr);
     renderMinimap(minimapCanvas, lastDungeonView);
   };
 
@@ -6512,6 +7077,17 @@ export function mountHud(
       currentActiveSynergies.length > 0 &&
       !synergyStrip.hidden &&
       !synergyAncestorHidden;
+    const relicAncestorHidden =
+      currentRelics.length > 0 &&
+      !relicList.hidden &&
+      isSynergyStripAncestorHidden();
+    if (relicAncestorHidden) {
+      lastRelicListWasUnmeasured = true;
+    }
+    const relicNeedsOverflowCheck =
+      currentRelics.length > 0 &&
+      !relicList.hidden &&
+      !relicAncestorHidden;
     const partyPopoverNeedsReanchor = inspectedPartySlot !== null;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
@@ -6520,21 +7096,28 @@ export function mountHud(
       mmSize.w !== lastMinimapW ||
       mmSize.h !== lastMinimapH ||
       dpr !== lastMinimapDpr ||
-      lastMinimapSignature === '';
-    if (!dprChanged && !minimapNeedsResize && !synergyNeedsOverflowCheck && !partyPopoverNeedsReanchor) {
+      !hasRenderedMinimap;
+    if (
+      !dprChanged &&
+      !minimapNeedsResize &&
+      !synergyNeedsOverflowCheck &&
+      !relicNeedsOverflowCheck &&
+      !partyPopoverNeedsReanchor
+    ) {
       return;
     }
     if (
       !dprChanged &&
       !synergyNeedsOverflowCheck &&
+      !relicNeedsOverflowCheck &&
       !partyPopoverNeedsReanchor &&
       (lastDungeonView === null || minimapPanel.hidden)
     ) {
-      lastMinimapSignature = '';
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
     }
-    if (synergyNeedsOverflowCheck) {
+    if (synergyNeedsOverflowCheck || relicNeedsOverflowCheck) {
       cancelPendingSynergyOverflowRaf();
     }
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
@@ -6559,9 +7142,24 @@ export function mountHud(
     handlers?.onToggleMotionMode?.();
   };
 
+  const onEntranceSkipHintClick = (): void => {
+    if (destroyed) {
+      return;
+    }
+    try {
+      if (typeof entranceSkipHintBtn.blur === 'function') {
+        entranceSkipHintBtn.blur();
+      }
+    } catch {
+      // Guard throwing blur() stubs
+    }
+    handlers?.onSkipBattleEntrance?.();
+  };
+
   codexBtn.addEventListener('click', onCodexClick);
   saveBtn.addEventListener('click', onSaveClick);
   motionBtn.addEventListener('click', onMotionClick);
+  entranceSkipHintBtn.addEventListener('click', onEntranceSkipHintClick);
   muteBtn.addEventListener('click', onMuteClick);
   mixerToggleBtn.addEventListener('click', onMixerToggleClick);
   mixerMuteBtn.addEventListener('click', onMixerMuteClick);
@@ -6722,6 +7320,9 @@ export function mountHud(
     if (!lastIsLiveBattlePhase || hudAlpha < 1 || !actionsVisible) {
       applyBattleCadenceLocked(false);
     }
+    if (lastIsLiveBattlePhase && hudAlpha >= 1) {
+      applyBattleEntranceSkipHint(false);
+    }
     const highlightSkill0 =
       actionsVisible &&
       lastOnboardingHighlightAction === 'skill0' &&
@@ -6775,6 +7376,13 @@ export function mountHud(
       return;
     }
     applyBattleCadenceLocked(locked, sweepParity);
+  }
+
+  function setBattleEntranceSkipHint(visible: boolean, isBoss = false): void {
+    if (destroyed) {
+      return;
+    }
+    applyBattleEntranceSkipHint(visible, isBoss);
   }
 
   function clearSkillInspect(): void {
@@ -6871,8 +7479,12 @@ export function mountHud(
       motionMode = 'full';
     }
     const isReducedMode = motionMode === 'reduced';
+    if (safeTurn !== lastTopBarTurn) {
+      lastTopBarTurn = safeTurn;
+      turnValue.textContent = String(safeTurn);
+    }
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
@@ -6880,7 +7492,6 @@ export function mountHud(
       lastTopBarKey = nextTopBarKey;
       floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
       floorTitle.textContent = vm.dungeon.floorTitle;
-      turnValue.textContent = String(safeTurn);
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
@@ -7048,37 +7659,46 @@ export function mountHud(
         mmSize.w === lastMinimapW &&
         mmSize.h === lastMinimapH &&
         dpr === lastMinimapDpr &&
-        lastMinimapSignature !== '';
+        hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        const hasVault = dungeonHasVault(vm.dungeon);
+        // Single pass computes both the 32-bit FNV-1a cells hash AND all 5 conditional legend flags
+        scanMinimapCellsInto(
+          vm.dungeon.cells,
+          minimapCellsScanScratch,
+          safeInt(vm.dungeon.width, 1),
+          safeInt(vm.dungeon.height, 1),
+        );
+        const cellsHash = minimapCellsScanScratch.hash;
+        const legendFlags = minimapCellsScanScratch.legendFlags;
+        const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
         if (hasVault !== lastVaultLegendVisible) {
           lastVaultLegendVisible = hasVault;
           if (vaultLegendItem !== null) {
             vaultLegendItem.hidden = !hasVault;
           }
         }
-        const hasTrap = dungeonHasTrap(vm.dungeon);
+        const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
         if (hasTrap !== lastTrapLegendVisible) {
           lastTrapLegendVisible = hasTrap;
           if (trapLegendItem !== null) {
             trapLegendItem.hidden = !hasTrap;
           }
         }
-        const hasAltar = dungeonHasAltar(vm.dungeon);
+        const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
         if (hasAltar !== lastAltarLegendVisible) {
           lastAltarLegendVisible = hasAltar;
           if (altarLegendItem !== null) {
             altarLegendItem.hidden = !hasAltar;
           }
         }
-        const hasElite = dungeonHasElite(vm.dungeon);
+        const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
         if (hasElite !== lastEliteLegendVisible) {
           lastEliteLegendVisible = hasElite;
           if (eliteLegendItem !== null) {
             eliteLegendItem.hidden = !hasElite;
           }
         }
-        const hasSecret = dungeonHasSecret(vm.dungeon);
+        const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
         if (hasSecret !== lastSecretLegendVisible) {
           lastSecretLegendVisible = hasSecret;
           if (secretLegendItem !== null) {
@@ -7097,13 +7717,9 @@ export function mountHud(
           lastLegendDense = isDenseLegend;
           setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
         }
-        const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
-        lastMinimapW = mmSize.w;
-        lastMinimapH = mmSize.h;
-        lastMinimapDpr = dpr;
-        lastMinimapDungeonRef = vm.dungeon;
-        if (minimapSig !== lastMinimapSignature) {
-          lastMinimapSignature = minimapSig;
+        const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        storeMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        if (minimapChanged) {
           renderMinimap(minimapCanvas, vm.dungeon);
         }
       }
@@ -7214,6 +7830,18 @@ export function mountHud(
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
     applyBattleHudAlpha(options?.battleHudAlpha, true);
+    if (
+      options?.isPreview === true ||
+      options?.inBattleOutro === true ||
+      vm.phase === 'victory' ||
+      vm.phase === 'gameover' ||
+      (vm.phase === 'explore' &&
+        (options?.battleHudAlpha === undefined ||
+          !Number.isFinite(options.battleHudAlpha) ||
+          options.battleHudAlpha >= 1))
+    ) {
+      applyBattleEntranceSkipHint(false);
+    }
     if (inspectedPartySlot !== null) {
       syncPartyAffixPopover(premeasuredAffixAnchor);
     }
@@ -7230,6 +7858,7 @@ export function mountHud(
     codexBtn.removeEventListener('click', onCodexClick);
     saveBtn.removeEventListener('click', onSaveClick);
     motionBtn.removeEventListener('click', onMotionClick);
+    entranceSkipHintBtn.removeEventListener('click', onEntranceSkipHintClick);
     muteBtn.removeEventListener('click', onMuteClick);
     mixerToggleBtn.removeEventListener('click', onMixerToggleClick);
     mixerMuteBtn.removeEventListener('click', onMixerMuteClick);
@@ -7260,6 +7889,7 @@ export function mountHud(
     relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
     relicList.removeEventListener('click', onRelicClick);
     relicList.removeEventListener('mouseover', onRelicPointerOver);
+    relicList.removeEventListener('scroll', syncRelicListOverflow);
     synergyStrip.removeEventListener('click', onSynergyClick);
     synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
     synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
@@ -7313,14 +7943,34 @@ export function mountHud(
     lastSynergyStripDense = false;
     lastSynergyStripOverflow = false;
     lastSynergyStripWasUnmeasured = false;
+    lastRelicListOverflow = false;
+    lastRelicListHiddenCount = 0;
+    lastRelicListWasUnmeasured = false;
+    setElementClass(relicList, 'nc-relic-list--overflow', false);
+    relicOverflowCue.hidden = true;
+    relicOverflowCue.textContent = '';
+    relicOverflowCue.title = '';
+    relicOverflowCue.removeAttribute('aria-label');
     lastTopBarKey = '';
     lastAudioMixerKey = '';
     lastAudioMuted = false;
     mixerOpen = false;
     mixerPopover.hidden = true;
     setElementClass(root, 'nc-hud--mixer-open', false);
+    lastTopBarTurn = Number.NaN;
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
+    hasRenderedMinimap = false;
+    lastMinimapFloor = -1;
+    lastMinimapGridW = Number.NaN;
+    lastMinimapGridH = Number.NaN;
+    lastMinimapPlayerX = -1;
+    lastMinimapPlayerY = -1;
+    lastMinimapExploredPct = undefined;
+    lastMinimapChasing = -1;
+    lastMinimapStairsUnlocked = -1;
+    lastMinimapCellsHash = 0;
+    lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
     lastConditionPillKey = '';
@@ -7342,6 +7992,7 @@ export function mountHud(
     lastTargetBtnKey = 'hidden';
     lastBattleActionsDense = false;
     applyBattleCadenceLocked(false);
+    applyBattleEntranceSkipHint(false);
     lastPactBtnKey = '';
     lastFleeBtnKey = '';
     lastBattleActionHintKey = 'hidden';
@@ -7393,6 +8044,7 @@ export function mountHud(
     update,
     setBattleHudAlpha,
     setBattleCadenceLocked,
+    setBattleEntranceSkipHint,
     cycleSkillInspect,
     clearSkillInspect,
     closeMixer,
