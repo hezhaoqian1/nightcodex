@@ -2589,6 +2589,7 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
       readonly isBoss?: boolean;
       readonly battlesWon?: number;
       readonly pactsAttempted?: number;
+      readonly battlePactAttempts?: number;
       readonly selectedTargetIndex?: number;
     }): {
       readonly state: RunState;
@@ -2609,7 +2610,7 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
         enemyShieldBroken: (overrides?.bossShield ?? 0) === 0,
         brokenEnemyUids: (overrides?.bossShield ?? 0) === 0 ? [bossEnemy.uid] : [],
         pactTargetUid: bossEnemy.uid,
-        pactAttempts: 0,
+        pactAttempts: overrides?.battlePactAttempts ?? 0,
         maxPactAttempts: 2,
         pactFactors: {
           ...battleState!.battle!.pactFactors,
@@ -2684,6 +2685,7 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
         bossShield: 0,
         battlesWon: 4,
         pactsAttempted: 2,
+        battlePactAttempts: 2,
         selectedTargetIndex: 1,
       });
       expect(resolveBossBattleTacticalHint(vetCase.state, vetCase.vm, CONTENT_PACK, true)).toBeNull();
@@ -2708,6 +2710,7 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
         bossShield: 0,
         battlesWon: 0,
         pactsAttempted: 0,
+        battlePactAttempts: 2,
         selectedTargetIndex: 1,
       });
       run1BossCase.resetCounters();
