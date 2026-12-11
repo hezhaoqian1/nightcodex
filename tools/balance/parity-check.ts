@@ -736,105 +736,113 @@ export function projectRealBattleFrame(
     enemyAdvantageHits = lastBattle.enemyAdvantageHits + advantageHitsOnFinish;
     pactChanceBp = null;
     pactConditionMet = null;
-    if (phase === 'explore') {
-      enemies = lastBattle.enemies.map((e) => ({
-        ...projectRealUnit(e, lastBattle.enemyEnrageStacks),
-        hp: 0,
-        shield: 0,
-      }));
-    } else {
-      // Replay enemy damage/heal/shield/status/faint events from state.lastEvents on gameover
-      // (where src/sim clears state.battle to null) so enemies reflect post-turn HP/shield/statuses.
-      const projectedByUid = new Map<
-        string,
-        {
-          hp: number;
-          maxHp: number;
-          shield: number;
-          weakness: number;
-          rawDef: number;
-          rawSpd: number;
-          corrodeStacks: number;
-          sealStacks: number;
-        }
-      >();
-      for (const e of lastBattle.enemies) {
-        projectedByUid.set(e.uid, {
-          hp: e.hp,
-          maxHp: e.maxHp,
-          shield: e.shield,
-          weakness: e.weakness,
-          rawDef: e.def,
-          rawSpd: e.spd,
-          corrodeStacks: getCreatureStatusStacks(e, 'corrode'),
-          sealStacks: getCreatureStatusStacks(e, 'seal'),
-        });
+    // Replay enemy damage/heal/shield/status/faint/pact events from state.lastEvents on both
+    // victory ('explore') and defeat ('gameover'), where src/sim clears state.battle to null,
+    // so enemies accurately reflect post-turn HP/shield/def/spd/weakness (preserving unpierced
+    // shield on pierceShield KOs while zeroing HP/shield on bonded recruits).
+    const projectedByUid = new Map<
+      string,
+      {
+        speciesId: string;
+        hp: number;
+        maxHp: number;
+        shield: number;
+        weakness: number;
+        rawDef: number;
+        rawSpd: number;
+        corrodeStacks: number;
+        sealStacks: number;
       }
-      for (const ev of state.lastEvents) {
-        if (ev.type === 'attack_resolved') {
-          const entry = projectedByUid.get(ev.targetUid);
-          if (entry !== undefined) {
-            entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
-            entry.hp = Math.max(0, entry.hp - ev.damage);
-          }
-        } else if (ev.type === 'shield_broken') {
-          const entry = projectedByUid.get(ev.targetUid);
-          if (entry !== undefined) {
-            entry.shield = 0;
-          }
-        } else if (ev.type === 'heal_resolved') {
-          const entry = projectedByUid.get(ev.targetUid);
-          if (entry !== undefined) {
-            entry.hp = Math.max(0, Math.min(entry.maxHp, ev.resultingHp));
-          }
-        } else if (ev.type === 'status_damage') {
-          const entry = projectedByUid.get(ev.targetUid);
-          if (entry !== undefined) {
-            entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
-            entry.hp = Math.max(0, Math.min(entry.maxHp, ev.remainingHp));
-            if (ev.statusId === 'corrode') {
-              entry.corrodeStacks = Math.max(0, Math.floor(ev.stacks) - 1);
-            }
-          }
-        } else if (ev.type === 'weakness_applied') {
-          const entry = projectedByUid.get(ev.targetUid);
-          if (entry !== undefined) {
-            entry.weakness = ev.totalWeakness;
-          }
-        } else if (ev.type === 'status_applied') {
-          const entry = projectedByUid.get(ev.targetUid);
-          if (entry !== undefined) {
-            const added = Math.max(0, Math.floor(ev.stacks));
-            if (ev.statusId === 'corrode') {
-              entry.corrodeStacks = Math.min(99, entry.corrodeStacks + added);
-            } else if (ev.statusId === 'seal') {
-              entry.sealStacks = Math.min(99, entry.sealStacks + added);
-            }
-          }
-        } else if (ev.type === 'unit_fainted' && ev.side === 'enemy') {
-          const entry = projectedByUid.get(ev.uid);
-          if (entry !== undefined) {
-            // Preserve unpierced shield on pierceShield KOs (matching src/sim & tools/balance/sim.ts);
-            // non-piercing KOs already zeroed shield via attack_resolved/shield_broken/status_damage.
-            entry.hp = 0;
-          }
-        }
-      }
-      enemies = lastBattle.enemies.map((e) => {
-        const base = projectRealUnit(e, lastBattle.enemyEnrageStacks);
-        const live = projectedByUid.get(e.uid);
-        return live !== undefined
-          ? {
-              ...base,
-              hp: live.hp,
-              shield: live.shield,
-              weakness: live.weakness,
-              def: projectEffectiveDef(live.rawDef, live.corrodeStacks),
-              spd: projectEffectiveSpd(live.rawSpd, live.sealStacks),
-            }
-          : base;
+    >();
+    for (const e of lastBattle.enemies) {
+      projectedByUid.set(e.uid, {
+        speciesId: e.speciesId,
+        hp: e.hp,
+        maxHp: e.maxHp,
+        shield: e.shield,
+        weakness: e.weakness,
+        rawDef: e.def,
+        rawSpd: e.spd,
+        corrodeStacks: getCreatureStatusStacks(e, 'corrode'),
+        sealStacks: getCreatureStatusStacks(e, 'seal'),
       });
     }
+    let lastPactTargetUid: string | null = null;
+    for (const ev of state.lastEvents) {
+      if (ev.type === 'attack_resolved') {
+        const entry = projectedByUid.get(ev.targetUid);
+        if (entry !== undefined) {
+          entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
+          entry.hp = Math.max(0, entry.hp - ev.damage);
+        }
+      } else if (ev.type === 'shield_broken') {
+        const entry = projectedByUid.get(ev.targetUid);
+        if (entry !== undefined) {
+          entry.shield = 0;
+        }
+      } else if (ev.type === 'heal_resolved') {
+        const entry = projectedByUid.get(ev.targetUid);
+        if (entry !== undefined) {
+          entry.hp = Math.max(0, Math.min(entry.maxHp, ev.resultingHp));
+        }
+      } else if (ev.type === 'status_damage') {
+        const entry = projectedByUid.get(ev.targetUid);
+        if (entry !== undefined) {
+          entry.shield = Math.max(0, entry.shield - ev.blockedByShield);
+          entry.hp = Math.max(0, Math.min(entry.maxHp, ev.remainingHp));
+          if (ev.statusId === 'corrode') {
+            entry.corrodeStacks = Math.max(0, Math.floor(ev.stacks) - 1);
+          }
+        }
+      } else if (ev.type === 'weakness_applied') {
+        const entry = projectedByUid.get(ev.targetUid);
+        if (entry !== undefined) {
+          entry.weakness = ev.totalWeakness;
+        }
+      } else if (ev.type === 'status_applied') {
+        const entry = projectedByUid.get(ev.targetUid);
+        if (entry !== undefined) {
+          const added = Math.max(0, Math.floor(ev.stacks));
+          if (ev.statusId === 'corrode') {
+            entry.corrodeStacks = Math.min(99, entry.corrodeStacks + added);
+          } else if (ev.statusId === 'seal') {
+            entry.sealStacks = Math.min(99, entry.sealStacks + added);
+          }
+        }
+      } else if (ev.type === 'pact_attempted') {
+        lastPactTargetUid = ev.targetUid;
+      } else if (ev.type === 'pact_resolved' && ev.succeeded) {
+        const bondedEntry =
+          (lastPactTargetUid !== null ? projectedByUid.get(lastPactTargetUid) : undefined) ??
+          [...projectedByUid.values()].find((item) => item.speciesId === ev.speciesId && item.hp > 0);
+        if (bondedEntry !== undefined) {
+          bondedEntry.hp = 0;
+          bondedEntry.shield = 0;
+        }
+        lastPactTargetUid = null;
+      } else if (ev.type === 'unit_fainted' && ev.side === 'enemy') {
+        const entry = projectedByUid.get(ev.uid);
+        if (entry !== undefined) {
+          // Preserve unpierced shield on pierceShield KOs (matching src/sim & tools/balance/sim.ts);
+          // non-piercing KOs already zeroed shield via attack_resolved/shield_broken/status_damage.
+          entry.hp = 0;
+        }
+      }
+    }
+    enemies = lastBattle.enemies.map((e) => {
+      const base = projectRealUnit(e, lastBattle.enemyEnrageStacks);
+      const live = projectedByUid.get(e.uid);
+      return live !== undefined
+        ? {
+            ...base,
+            hp: phase === 'explore' ? 0 : live.hp,
+            shield: live.shield,
+            weakness: live.weakness,
+            def: projectEffectiveDef(live.rawDef, live.corrodeStacks),
+            spd: projectEffectiveSpd(live.rawSpd, live.sealStacks),
+          }
+        : base;
+    });
   }
 
   const body: CanonicalBattleFrameBody = {

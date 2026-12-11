@@ -1033,9 +1033,41 @@ interface BattleContext {
   enemyAdvantageHits: number;
   readonly bondedSpecies: SpeciesDef[];
   // true in runStandaloneBattleTrace (strict 1:1 mirror of live src/sim/battle/*.ts: depth-2 passive
-  // cascades, AoE waveHasLivingFront snapshot, alive-only sameClanCount); false in legacy calibrated
-  // simulateRun/runBattle (analogous to runBattle's frozen startCharge=0 and rageMult=1.1 ruleset).
+  // cascades, AoE waveHasLivingFront snapshot, alive-only sameClanCount, maxCharge=4, cooldown
+  // same-turn protection & bench decay, syncEnemyRows promotion, maxPactAttempts=3 & enrage);
+  // false in legacy calibrated simulateRun/runBattle (frozen startCharge=0 & rageMult=1.1 ruleset).
   readonly strictLiveParity: boolean;
+  readonly newlyAppliedCooldowns?: Map<CombatUnit, Set<string>>;
+}
+
+const STRICT_MAX_CHARGE = 4;
+const STRICT_MAX_PACT_ATTEMPTS = 3;
+
+function syncEnemyRowsInPlace(ctx: BattleContext): void {
+  if (!ctx.strictLiveParity) {
+    return;
+  }
+  if (ctx.enemies.some((e) => isAlive(e) && e.row === 'front')) {
+    return;
+  }
+  const firstLiving = ctx.enemies.find(isAlive);
+  if (firstLiving !== undefined) {
+    firstLiving.row = 'front';
+  }
+}
+
+function tickUnitCooldowns(ctx: BattleContext, unit: CombatUnit): void {
+  const newly = ctx.strictLiveParity ? ctx.newlyAppliedCooldowns?.get(unit) : undefined;
+  for (const [skillId, cd] of unit.cooldowns.entries()) {
+    if (newly !== undefined && newly.has(skillId)) {
+      continue;
+    }
+    if (cd <= 1) {
+      unit.cooldowns.delete(skillId);
+    } else {
+      unit.cooldowns.set(skillId, cd - 1);
+    }
+  }
 }
 
 function createCounterRecord(): Record<string, number> {
@@ -1337,6 +1369,7 @@ function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): v
         `  [Echo] ${source.species.name} 回声结算对 ${target.species.name} 造成 ${totalEcho} 伤害`,
       );
     }
+    if (depth === 0) syncEnemyRowsInPlace(ctx);
   }
 }
 
@@ -1400,6 +1433,14 @@ function executeSkill(
     }
     case 'cooldown':
       caster.cooldowns.set(skill.id, skill.cost.value);
+      if (ctx.strictLiveParity && ctx.newlyAppliedCooldowns !== undefined) {
+        let newlySet = ctx.newlyAppliedCooldowns.get(caster);
+        if (newlySet === undefined) {
+          newlySet = new Set<string>();
+          ctx.newlyAppliedCooldowns.set(caster, newlySet);
+        }
+        newlySet.add(skill.id);
+      }
       break;
     case 'stacks':
       if (!stacksConsumedByDetonate) {
@@ -1471,8 +1512,11 @@ function executeSkill(
     skill.chargeGain > 0 &&
     caster.statuses.charge_lock === 0
   ) {
-    caster.charge += skill.chargeGain;
+    caster.charge = ctx.strictLiveParity
+      ? Math.min(STRICT_MAX_CHARGE, caster.charge + skill.chargeGain)
+      : caster.charge + skill.chargeGain;
   }
+  if (depth === 0) syncEnemyRowsInPlace(ctx);
 }
 
 function resolveEffect(
@@ -1700,7 +1744,9 @@ function resolveEffect(
         skill.target === 'ally_all' ? allies.filter(isAlive) : (isAlive(caster) ? [caster] : []);
       for (const r of recipients) {
         if (r.statuses.charge_lock === 0) {
-          r.charge += gain;
+          r.charge = ctx.strictLiveParity
+            ? Math.min(STRICT_MAX_CHARGE, r.charge + gain)
+            : r.charge + gain;
         }
       }
       break;
@@ -2025,19 +2071,15 @@ function processEndOfTurnEffects(ctx: BattleContext, unit: CombatUnit): void {
     dischargeEcho(ctx, unit, 0);
   }
 
-  // Decay transient debuffs & cooldowns
+  // Decay transient debuffs & (in legacy non-strict mode) per-unit cooldowns
   if (unit.statuses.vulnerable > 0) {
     unit.statuses.vulnerable -= 1;
   }
   if (unit.statuses.charge_lock > 0) {
     unit.statuses.charge_lock -= 1;
   }
-  for (const [skillId, cd] of unit.cooldowns.entries()) {
-    if (cd <= 1) {
-      unit.cooldowns.delete(skillId);
-    } else {
-      unit.cooldowns.set(skillId, cd - 1);
-    }
+  if (!ctx.strictLiveParity) {
+    tickUnitCooldowns(ctx, unit);
   }
 }
 
@@ -3664,6 +3706,7 @@ export function runStandaloneBattleTrace(
     enemyAdvantageHits: 0,
     bondedSpecies: [],
     strictLiveParity: true,
+    newlyAppliedCooldowns: new Map<CombatUnit, Set<string>>(),
   };
 
   if (mode === 'raw_encounter') {
@@ -3673,10 +3716,13 @@ export function runStandaloneBattleTrace(
       for (const enemy of ctx.enemies) {
         triggerPassiveSkills(ctx, enemy, 'on_enter', activeStart, 0);
       }
+      syncEnemyRowsInPlace(ctx);
     }
   }
 
   let turn = 1;
+  let pactAttempts = 0;
+  let floorHostility = 0;
 
   const resolvePhase = (): 'battle' | 'explore' | 'gameover' => {
     if (!ctx.playerSquad.some(isAlive)) {
@@ -3702,7 +3748,7 @@ export function runStandaloneBattleTrace(
         ).length;
         const affixBondBonus = active !== undefined ? getAffixBondBonus(active) : 0;
         const evaluation = evaluateBondChance(
-          primaryEnemy,
+          { ...primaryEnemy, hostility: Math.max(0, floorHostility + primaryEnemy.hostility) },
           sameClanCount,
           ctx.floor,
           0,
@@ -3718,7 +3764,7 @@ export function runStandaloneBattleTrace(
       turn,
       phase,
       activeIndex: ctx.activePlayerIndex,
-      floorHostility: 0,
+      floorHostility,
       enemyShieldBroken: ctx.enemies.some((e) => e.shieldBroken),
       enemyAdvantageHits: ctx.enemyAdvantageHits,
       pactChanceBp,
@@ -3741,6 +3787,7 @@ export function runStandaloneBattleTrace(
       break;
     }
 
+    ctx.newlyAppliedCooldowns?.clear();
     for (const u of ctx.playerSquad) {
       u.onHitTriggeredThisTurn = false;
     }
@@ -3909,8 +3956,16 @@ export function runStandaloneBattleTrace(
 
       case 'attempt_pact': {
         const active = getActivePlayer(ctx);
+        if (active === undefined || !isAlive(active)) {
+          actionRejectedReason = 'no_active_creature';
+          break;
+        }
+        if (pactAttempts >= STRICT_MAX_PACT_ATTEMPTS) {
+          actionRejectedReason = 'pact_attempts_exhausted';
+          break;
+        }
         const target = ctx.enemies.find(isAlive);
-        if (active === undefined || target === undefined) {
+        if (target === undefined) {
           actionRejectedReason = 'no_living_enemy';
           break;
         }
@@ -3918,7 +3973,7 @@ export function runStandaloneBattleTrace(
           (u) => isAlive(u) && u.species.clan === target.species.clan,
         ).length;
         const evaluation = evaluateBondChance(
-          target,
+          { ...target, hostility: Math.max(0, floorHostility + target.hostility) },
           sameClanCount,
           ctx.floor,
           0,
@@ -3939,13 +3994,14 @@ export function runStandaloneBattleTrace(
             (u) => isAlive(u) && u.species.clan === target.species.clan,
           ).length;
           const liveEval = evaluateBondChance(
-            target,
+            { ...target, hostility: Math.max(0, floorHostility + target.hostility) },
             liveSameClanCount,
             ctx.floor,
             0,
             getAffixBondBonus(active),
           );
           if (liveEval.conditionMet) {
+            pactAttempts += 1;
             ctx.bondAttempts += 1;
             if (ctx.rng.next() < liveEval.chance) {
               target.bonded = true;
@@ -3964,9 +4020,20 @@ export function runStandaloneBattleTrace(
                 recruited.hostility = 0;
                 ctx.playerSquad.push(recruited);
               }
+              syncEnemyRowsInPlace(ctx);
             } else {
+              // Mirror src/sim/battle/combat.ts:2861-2878 failed pact enrage & floorHostility delta
               target.bondFailCount += 1;
-              applyBondFailure(target);
+              target.baseAtk = Math.max(
+                target.baseAtk + 2,
+                Math.floor((target.baseAtk * 12500) / 10000),
+              );
+              target.baseDef = Math.max(
+                target.baseDef + 1,
+                Math.floor((target.baseDef * 11500) / 10000),
+              );
+              target.hostility += 15;
+              floorHostility += 5;
             }
           } else {
             actionRejectedReason = 'pact_condition_invalidated_mid_turn';
@@ -4042,6 +4109,17 @@ export function runStandaloneBattleTrace(
               break;
             }
             processEndOfTurnEffects(ctx, enemy);
+          }
+          syncEnemyRowsInPlace(ctx);
+        }
+        // Mirror src/sim/battle/combat.ts:3794 advanceSkillCooldownsBatch: tick cooldowns once at turn end
+        // for all participants (including bench party members), skipping cooldowns applied on this turn.
+        if (resolvePhase() === 'battle') {
+          for (const member of ctx.playerSquad) {
+            tickUnitCooldowns(ctx, member);
+          }
+          for (const enemy of ctx.enemies) {
+            tickUnitCooldowns(ctx, enemy);
           }
         }
       }

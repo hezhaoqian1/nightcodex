@@ -2195,7 +2195,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         target: 'enemy_single',
         effects: [{ kind: 'damage', power: 200 }],
       };
-      // Turn 1: shielded u0 (24 HP, startingShield 25) survives poke + Turn-1 corrode EOT at low HP with 4 corrode left (9 EOT dmg).
+      // Turn 1: shielded u0 (24 HP, startingShield 25) survives jab + Turn-1 corrode EOT at low HP with 4 corrode left (9 EOT dmg).
       // Turn 2: switch_active(1) to 0-DEF u1 (24 HP) -> slow foe one-shots u1 -> getActivePlayer(ctx) promotes u0 ->
       // u0's on_enter passive kills foe (enemies[0].hp === 0, battle won!).
       // Without re-checking resolvePhase() === 'battle' after getActivePlayer(ctx), post-victory EOT corrode kills u0 (gameover)!
@@ -4062,6 +4062,398 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(frame.enemies[1]!.weakness).toBe(2);
       expect(frame.enemies[1]!.def).toBe(17);
       expect(frame.enemies[1]!.spd).toBe(13);
+    });
+
+    it('[Q10l-1] clamps unit charge at DEFAULT_MAX_CHARGE=4 in runStandaloneBattleTrace (strictLiveParity)', () => {
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['corrode_moss'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 0 },
+        ],
+      });
+      // Starts at charge=1; +1/turn caps at 4 on T3 and stays 4 on T4 (matching src/sim DEFAULT_MAX_CHARGE=4)
+      expect(trace.frames[3]!.party[0]!.charge).toBe(4);
+      expect(trace.frames[4]!.party[0]!.charge).toBe(4);
+    });
+
+    it('[Q10l-2] protects same-turn cooldowns from immediate EOT decay and ticks bench unit cooldowns in runStandaloneBattleTrace', () => {
+      // 2a: echo_well skill[2] is echo_lullaby (cooldown: 2).
+      // Cast on T1 -> blocked on T2 (cd=2) AND T3 (cd=1), ready on T4 (matching src/sim advanceSkillCooldownsBatch).
+      const traceSameTurn = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['echo_well'],
+        enemySpeciesId: 'seal_stele',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 2 },
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 2 },
+        ],
+      });
+      expect(traceSameTurn.steps[0]!.actionRejectedReason).toBeNull();
+      expect(traceSameTurn.steps[1]!.actionRejectedReason).toBeNull();
+      expect(traceSameTurn.steps[2]!.actionRejectedReason).toBe('skill_on_cooldown');
+      expect(traceSameTurn.steps[2]!.actionConsumedTurn).toBe(false);
+
+      // 2b: cooldown: 3 skill cast on T1 -> switched to bench T2, ally acts T3, switched back T4 -> ready on T5 (cd ticked while benched)
+      const cd3Skill: SkillDef = {
+        id: 'sk_q10l2_cd3',
+        name: '三息印',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'cooldown', value: 3 },
+        effects: [{ kind: 'shield', power: 5 }],
+        tags: [],
+        description: '冷却三回合凝盾。',
+      };
+      const waitSkill: SkillDef = {
+        id: 'sk_q10l2_wait',
+        name: '静息',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+        tags: [],
+        description: '静息。',
+      };
+      const pA: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10l2_pa',
+        stats: { hp: 200, atk: 10, def: 20, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10l2_cd3', 'sk_q10l2_wait', 'sk_q10l2_wait'],
+      };
+      const pB: SpeciesDef = { ...pA, id: 'sp_q10l2_pb', skillIds: ['sk_q10l2_wait', 'sk_q10l2_wait', 'sk_q10l2_wait'] };
+      const eDummy: SpeciesDef = { ...pB, id: 'sp_q10l2_e', stats: { hp: 300, atk: 5, def: 10, spd: 5 } };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [cd3Skill, waitSkill, ...CODEX_DATASET.skills],
+        species: [pA, pB, eDummy, ...CODEX_DATASET.species],
+      };
+      const traceBenchCd = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10l2_pa', 'sp_q10l2_pb'],
+        enemySpeciesId: 'sp_q10l2_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 }, // T1: apply cd=3 (EOT T1 skips newlyApplied -> still 3)
+          { type: 'switch_active', partyIndex: 1 }, // T2: switch to pB (EOT T2: pA cd 3 -> 2 on bench)
+          { type: 'use_skill', skillIndex: 0 }, // T3: pB acts (EOT T3: pA cd 2 -> 1 on bench)
+          { type: 'switch_active', partyIndex: 0 }, // T4: switch back to pA (EOT T4: pA cd 1 -> 0)
+          { type: 'use_skill', skillIndex: 0 }, // T5: pA recasts cd3Skill -> MUST succeed!
+        ],
+      });
+      expect(traceBenchCd.steps[4]!.actionRejectedReason).toBeNull();
+      expect(traceBenchCd.steps[4]!.actionConsumedTurn).toBe(true);
+    });
+
+    it('[Q10l-3] promotes surviving back-row enemy to front row via syncEnemyRows when front enemy faints in runStandaloneBattleTrace', () => {
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['ember_brazier', 'corrode_moss', 'ember_candle'],
+        enemySpeciesId: 'corrode_moss',
+        encounterId: 'enc_f1_moss_candle',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 0 },
+        ],
+      });
+      expect(trace.frames[0]!.enemies[1]!.row).toBe('back');
+      expect(trace.frames[2]!.enemies[0]!.hp).toBe(0);
+      expect(trace.frames[2]!.enemies[1]!.hp).toBeGreaterThan(0);
+      expect(trace.frames[2]!.enemies[1]!.row).toBe('front');
+
+      // Blocker 1 guard: nested depth>0 on_break passive during an enemy_all AoE wave must NOT promote E1 to 'front'
+      // before E1 takes its AoE hit (preserving E1's 15% back-row mitigation matching live src/sim: E1.hp === 64, not 58).
+      const aoeWaveSkill: SkillDef = {
+        id: 'sk_q10l3_aoe',
+        name: '震浪',
+        clan: 'echo',
+        element: 'earth',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 40 }],
+        tags: [],
+        description: '全体土伤。',
+      };
+      const waitSkill: SkillDef = {
+        id: 'sk_q10l3_wait',
+        name: '静息',
+        clan: 'echo',
+        element: 'earth',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+        tags: [],
+        description: '静息。',
+      };
+      const pBreakAoe: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10l3_p',
+        element: 'earth',
+        stats: { hp: 200, atk: 20, def: 10, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10l3_aoe', 'uni_iron_break', 'sk_q10l3_wait'],
+      };
+      const e0Front: SpeciesDef = {
+        ...pBreakAoe,
+        id: 'sp_q10l3_e0',
+        stats: { hp: 20, atk: 5, def: 10, spd: 5 },
+        startingShield: 5,
+        skillIds: ['sk_q10l3_wait', 'sk_q10l3_wait', 'sk_q10l3_wait'],
+      };
+      const e1Back: SpeciesDef = {
+        ...e0Front,
+        id: 'sp_q10l3_e1',
+        stats: { hp: 100, atk: 5, def: 10, spd: 5 },
+        startingShield: 0,
+      };
+      const encBreakAoe: CodexDataset['encounters'][number] = {
+        id: 'enc_q10l3_aoe',
+        name: '破盾浪试',
+        kind: 'normal',
+        floorMin: 1,
+        floorMax: 1,
+        weight: 10,
+        enemies: [
+          { speciesId: 'sp_q10l3_e0', row: 'front', levelScale: 1, extraShield: 0 },
+          { speciesId: 'sp_q10l3_e1', row: 'back', levelScale: 1, extraShield: 0 },
+        ],
+        allowEvade: true,
+        rewardRelicChoices: 0,
+      };
+      // Blocker 2 guard: simultaneous enemy EOT corrode KO on both E0 (front) and E1 (back) must run syncEnemyRows
+      // AFTER the entire enemy EOT loop (so dead E1 stays row='back', matching live src/sim/battle/combat.ts:3731).
+      const corrodeAll7: SkillDef = {
+        id: 'sk_q10l3_cor7',
+        name: '七蚀',
+        clan: 'corrode',
+        element: 'wood',
+        trigger: 'active',
+        target: 'enemy_all',
+        cost: { type: 'none' },
+        effects: [{ kind: 'apply_status', status: { statusId: 'corrode', stacks: 7, target: 'enemy_all' } }],
+        tags: [],
+        description: '对全体施加七层蚀毒。',
+      };
+      const pCor7: SpeciesDef = {
+        ...pBreakAoe,
+        id: 'sp_q10l3_pcor',
+        skillIds: ['sk_q10l3_cor7', 'sk_q10l3_wait', 'sk_q10l3_wait'],
+      };
+      const e1Fragile: SpeciesDef = {
+        ...e0Front,
+        id: 'sp_q10l3_e1f',
+        stats: { hp: 20, atk: 5, def: 10, spd: 5 },
+        startingShield: 0,
+      };
+      const encBothCorrode: CodexDataset['encounters'][number] = {
+        ...encBreakAoe,
+        id: 'enc_q10l3_cor',
+        enemies: [
+          { speciesId: 'sp_q10l3_e1f', row: 'front', levelScale: 1, extraShield: 0 },
+          { speciesId: 'sp_q10l3_e1f', row: 'back', levelScale: 1, extraShield: 0 },
+        ],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [aoeWaveSkill, waitSkill, corrodeAll7, ...CODEX_DATASET.skills],
+        species: [pBreakAoe, pCor7, e0Front, e1Back, e1Fragile, ...CODEX_DATASET.species],
+        encounters: [encBreakAoe, encBothCorrode, ...CODEX_DATASET.encounters],
+      };
+
+      const traceBreakAoe = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10l3_p'],
+        enemySpeciesId: 'sp_q10l3_e0',
+        encounterId: 'enc_q10l3_aoe',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(traceBreakAoe.frames[1]!.enemies[0]!.hp).toBe(0);
+      expect(traceBreakAoe.frames[1]!.enemies[1]!.hp).toBe(64);
+      expect(traceBreakAoe.frames[1]!.enemies[1]!.row).toBe('front');
+
+      const traceBothCor = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10l3_pcor'],
+        enemySpeciesId: 'sp_q10l3_e1f',
+        encounterId: 'enc_q10l3_cor',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(traceBothCor.frames[1]!.phase).toBe('explore');
+      expect(traceBothCor.frames[1]!.enemies[0]!.hp).toBe(0);
+      expect(traceBothCor.frames[1]!.enemies[1]!.hp).toBe(0);
+      expect(traceBothCor.frames[1]!.enemies[1]!.row).toBe('back');
+    });
+
+    it('[Q10l-4] replays state.lastEvents onto victory (phase=explore) frame in projectRealBattleFrame so pierceShield KO preserves shield and killing-turn corrode updates def', () => {
+      const fakeLastBattle = {
+        turn: 1,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        pactFactors: { chanceBp: 0, conditionMet: false },
+        enemies: [
+          {
+            uid: 'enemy_0',
+            speciesId: 'echo_eave',
+            row: 'front',
+            hp: 25,
+            maxHp: 25,
+            atk: 10,
+            def: 10,
+            spd: 10,
+            shield: 30,
+            charge: 1,
+            weakness: 0,
+            hostility: 20,
+            statuses: [],
+          },
+        ],
+      };
+      const fakeVictoryState = {
+        phase: 'explore',
+        battle: null,
+        floorHostility: 0,
+        party: {
+          activeIndex: 0,
+          members: [
+            {
+              uid: 'party_0',
+              speciesId: 'corrode_moss',
+              row: 'front',
+              hp: 100,
+              maxHp: 100,
+              atk: 20,
+              def: 10,
+              spd: 25,
+              shield: 0,
+              charge: 2,
+              weakness: 0,
+              hostility: 0,
+              statuses: [],
+            },
+          ],
+        },
+        lastEvents: [
+          { type: 'status_applied', targetUid: 'enemy_0', statusId: 'corrode', stacks: 2 },
+          {
+            type: 'attack_resolved',
+            actorUid: 'party_0',
+            targetUid: 'enemy_0',
+            skillId: 'pierce_ko',
+            damage: 25,
+            relation: 'neutral',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'enemy_0', side: 'enemy' },
+        ],
+      };
+      const frame = projectRealBattleFrame(
+        fakeVictoryState as unknown as Parameters<typeof projectRealBattleFrame>[0],
+        1,
+        fakeLastBattle as unknown as Parameters<typeof projectRealBattleFrame>[2],
+      );
+      expect(frame.phase).toBe('explore');
+      expect(frame.enemies[0]!.hp).toBe(0);
+      expect(frame.enemies[0]!.shield).toBe(30);
+      expect(frame.enemies[0]!.def).toBe(7);
+    });
+
+    it('[Q10l-5] enforces maxPactAttempts=3 (pact_attempts_exhausted), floorHostility += 5, and src/sim integer enrage scaling on failed pact in runStandaloneBattleTrace', () => {
+      const waitSkill: SkillDef = {
+        id: 'sk_q10l5_wait',
+        name: '静息',
+        clan: 'seal',
+        element: 'earth',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+        tags: [],
+        description: '静息。',
+      };
+      const pUnit: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10l5_p',
+        clan: 'corrode',
+        stats: { hp: 300, atk: 10, def: 20, spd: 30 },
+        startingShield: 0,
+        skillIds: ['sk_q10l5_wait', 'sk_q10l5_wait', 'sk_q10l5_wait'],
+      };
+      const eHighHost: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10l5_e',
+        clan: 'seal',
+        rarity: 'common',
+        baseBondRate: 0.15,
+        baseHostility: 60,
+        stats: { hp: 300, atk: 14, def: 15, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10l5_wait', 'sk_q10l5_wait', 'sk_q10l5_wait'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, ...CODEX_DATASET.skills],
+        species: [pUnit, eHighHost, ...CODEX_DATASET.species],
+      };
+      // 4 pact attempts vs 5%-clamped enemy (seed=10001 fails first 3):
+      // Each failure: floorHostility += 5, enemy hostility += 15, atk 14 -> 17 -> 21 -> 26, def 15 -> 17 -> 19 -> 21.
+      // 4th attempt MUST be rejected with 'pact_attempts_exhausted'!
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10l5_p'],
+        enemySpeciesId: 'sp_q10l5_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'attempt_pact' },
+          { type: 'attempt_pact' },
+          { type: 'attempt_pact' },
+          { type: 'attempt_pact' },
+        ],
+      });
+      expect(trace.steps[0]!.actionRejectedReason).toBeNull();
+      expect(trace.steps[1]!.actionRejectedReason).toBeNull();
+      expect(trace.steps[2]!.actionRejectedReason).toBeNull();
+      expect(trace.steps[3]!.actionRejectedReason).toBe('pact_attempts_exhausted');
+      expect(trace.steps[3]!.actionConsumedTurn).toBe(false);
+      expect(trace.frames[1]!.floorHostility).toBe(5);
+      expect(trace.frames[1]!.enemies[0]!.atk).toBe(17);
+      expect(trace.frames[1]!.enemies[0]!.def).toBe(17);
+      expect(trace.frames[3]!.floorHostility).toBe(15);
+      expect(trace.frames[3]!.enemies[0]!.atk).toBe(26);
+      expect(trace.frames[3]!.enemies[0]!.def).toBe(21);
+      expect(trace.frames[4]!.enemies[0]!.enrageStacks).toBe(3);
     });
   });
 });

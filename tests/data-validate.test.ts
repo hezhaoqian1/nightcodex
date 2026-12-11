@@ -4941,7 +4941,7 @@ describe('CodexDataset static validation', () => {
   it('[Q5 P2-5] resists sparse-array CPU DoS, 15,000-deep nesting stack overflow, and hostile Symbol.toStringTag throws', () => {
     const forbiddenEn = ['po', 'ke', 'mon'].join('');
 
-    // 1. Sparse-array CPU DoS: a[50_000_000] = 'pokemon' must finish in < 100ms AND detect FORBIDDEN_TERM
+    // 1. Sparse-array CPU DoS: a[50_000_000] = forbiddenEn must finish in < 100ms AND detect FORBIDDEN_TERM
     const sparseDs = cloneDataset(CODEX_DATASET);
     const sparseArr: unknown[] = [];
     sparseArr[50_000_000] = forbiddenEn;
@@ -5554,7 +5554,7 @@ describe('CodexDataset static validation', () => {
     const ds1 = cloneDataset(CODEX_DATASET);
     const sp0 = { ...ds1.species[0]! };
     Object.defineProperty(sp0, 'lore', {
-      value: '这是一只Pokemon夜兽，试图绕过可枚举扫描。',
+      value: `这是一只${['Po', 'ke', 'mon'].join('')}夜兽，试图绕过可枚举扫描。`,
       enumerable: false,
       configurable: true,
     });
@@ -5693,8 +5693,9 @@ describe('CodexDataset static validation', () => {
     const ds = cloneDataset(CODEX_DATASET);
 
     // 1. Top-level dataset.skills getter flipping forbidden -> clean on 2nd read MUST still trigger FORBIDDEN_TERM (skillsReads === 1)
+    const forbiddenZh = ['\u5b9d', '\u53ef', '\u68a6'].join('');
     let skillsGetterReads = 0;
-    const poisonedSkills = [{ ...ds.skills[0]!, name: '宝可梦技' }, ...ds.skills.slice(1)];
+    const poisonedSkills = [{ ...ds.skills[0]!, name: `${forbiddenZh}技` }, ...ds.skills.slice(1)];
     const toctouDataset: CodexDataset = {
       ...ds,
       get skills() {
@@ -5738,7 +5739,7 @@ describe('CodexDataset static validation', () => {
 
     // 3. [Q10i-4 Blocker-1a] Non-index expando property on a collection array must still trigger FORBIDDEN_TERM
     const expandoSkills = [...ds.skills] as CodexDataset['skills'] & { secret?: string };
-    expandoSkills.secret = '宝可梦';
+    expandoSkills.secret = forbiddenZh;
     const resExpando = validateDataset({ ...ds, skills: expandoSkills });
     expect(
       resExpando.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'skills.secret'),
@@ -5746,7 +5747,7 @@ describe('CodexDataset static validation', () => {
     ).toBe(true);
 
     // 4. [Q10i-4 Blocker-1b] Throwing skills[0] must NOT shift skills[1] FORBIDDEN_TERM path to skills[0]
-    const shiftSkills = [ds.skills[0]!, { ...ds.skills[1]!, name: '宝可梦' }, ...ds.skills.slice(2)];
+    const shiftSkills = [ds.skills[0]!, { ...ds.skills[1]!, name: forbiddenZh }, ...ds.skills.slice(2)];
     Object.defineProperty(shiftSkills, 0, {
       enumerable: true,
       get() {
@@ -5762,7 +5763,7 @@ describe('CodexDataset static validation', () => {
     // 5. [Q10i-4 Blocker-2] Top-level collection inherited beyond proto depth 32 must still be scanned via rootOverrides
     let deepProto: object = {
       ...ds,
-      skills: [{ ...ds.skills[0]!, name: '宝可梦' }, ...ds.skills.slice(1)],
+      skills: [{ ...ds.skills[0]!, name: forbiddenZh }, ...ds.skills.slice(1)],
     };
     for (let depth = 0; depth < 34; depth += 1) {
       deepProto = Object.create(deepProto) as object;
@@ -5897,7 +5898,11 @@ describe('CodexDataset static validation', () => {
     ).toBe(true);
 
     // 3. [Q10j-3] Throwing skills[0] must NOT shift skills[1] structural error paths or corrupt summary.skillCount
-    const shiftSkills = [ds.skills[0]!, { ...ds.skills[1]!, name: 'bad宝可梦' }, ...ds.skills.slice(2)];
+    const shiftSkills = [
+      ds.skills[0]!,
+      { ...ds.skills[1]!, name: `bad${['\u5b9d', '\u53ef', '\u68a6'].join('')}` },
+      ...ds.skills.slice(2),
+    ];
     Object.defineProperty(shiftSkills, 0, {
       enumerable: true,
       get() {
@@ -5980,6 +5985,75 @@ describe('CodexDataset static validation', () => {
         (e) => e.code === 'INVALID_BOND_CONDITION' && e.path === `species[${rareIdx}].bondCondition.stacks`,
       ),
       'bondCondition.type TOCTOU must NOT bypass INVALID_BOND_CONDITION for missing stacks',
+    ).toBe(true);
+  });
+
+  it('[Q10l-6] blocks relic.name/skill.chargeGain multi-read TOCTOU and isSparseArray .length TOCTOU bypasses', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+
+    // 1. relic.name TOCTOU flipping duplicate valid Chinese name -> non-string after format check must still report DUPLICATE_NAME (2 reads total: 1 scan + 1 relic loop)
+    let relicNameReads = 0;
+    const dupRelicName = ds.relics[0]!.name;
+    const toctouRelic = {
+      ...ds.relics[1]!,
+      get name() {
+        relicNameReads += 1;
+        return (relicNameReads <= 2 ? dupRelicName : 12345) as unknown as string;
+      },
+    };
+    const resRelicDup = validateDataset({
+      ...ds,
+      relics: [ds.relics[0]!, toctouRelic, ...ds.relics.slice(2)],
+    });
+    expect(relicNameReads).toBe(2);
+    expect(
+      resRelicDup.errors.some((e) => e.code === 'DUPLICATE_NAME' && e.path === 'relics[1].name'),
+      'relic.name TOCTOU must NOT bypass DUPLICATE_NAME',
+    ).toBe(true);
+
+    // 2. skill.chargeGain TOCTOU flipping undefined -> 9999 (or 9999 -> undefined) must be snapshotted once (2 reads total: 1 scan + 1 skills loop)
+    let chargeGainReads = 0;
+    const toctouSkill = {
+      ...ds.skills[0]!,
+      get chargeGain() {
+        chargeGainReads += 1;
+        // 1st read in scan, 2nd read in skills loop -> 9999; later reads -> 1 (must NOT bypass INVALID_CHARGE_GAIN)
+        return chargeGainReads <= 2 ? 9999 : 1;
+      },
+    };
+    const resChargeGain = validateDataset({
+      ...ds,
+      skills: [toctouSkill, ...ds.skills.slice(1)],
+    });
+    expect(chargeGainReads).toBe(2);
+    expect(
+      resChargeGain.errors.some((e) => e.code === 'INVALID_CHARGE_GAIN' && e.path === 'skills[0].chargeGain'),
+      'skill.chargeGain TOCTOU must NOT bypass INVALID_CHARGE_GAIN',
+    ).toBe(true);
+
+    // 3. Proxy over sparse sp.skillIds returning length=3 on first read and length=0 inside isSparseArray must NOT bypass sparse check
+    const sp0 = ds.species[0]!;
+    const sparseBacking: unknown[] = [];
+    sparseBacking[0] = sp0.skillIds[0];
+    sparseBacking[2] = sp0.skillIds[2];
+    let lenReads = 0;
+    const proxySkillIds = new Proxy(sparseBacking, {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          lenReads += 1;
+          return lenReads === 1 ? 3 : 0;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const resSparseLen = validateDataset({
+      ...ds,
+      species: [{ ...sp0, skillIds: proxySkillIds as unknown as typeof sp0.skillIds }, ...ds.species.slice(1)],
+    });
+    expect(resSparseLen.ok).toBe(false);
+    expect(
+      resSparseLen.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'species[0].skillIds'),
+      'Sparse sp.skillIds Proxy flipping length must still be caught as INVALID_ENTRY',
     ).toBe(true);
   });
 });

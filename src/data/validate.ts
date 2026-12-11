@@ -192,8 +192,8 @@ function safeDisplay(value: unknown): string {
   }
 }
 
-function isSparseArray(arr: readonly unknown[]): boolean {
-  const len = arr.length;
+function isSparseArray(arr: readonly unknown[], knownLen?: number): boolean {
+  const len = knownLen ?? arr.length;
   if (len === 0) {
     return false;
   }
@@ -213,10 +213,14 @@ function isSparseArray(arr: readonly unknown[]): boolean {
 }
 
 function hasOnlyNonEmptyStrings(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0 || isSparseArray(value)) {
+  if (!Array.isArray(value)) {
     return false;
   }
-  for (let k = 0; k < value.length; k += 1) {
+  const len = value.length;
+  if (len === 0 || isSparseArray(value, len)) {
+    return false;
+  }
+  for (let k = 0; k < len; k += 1) {
     const item: unknown = value[k];
     if (typeof item !== 'string' || item.trim().length === 0) {
       return false;
@@ -712,12 +716,12 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         addError('INVALID_ENTRY', String(name), `Dataset.${String(name)} must be an array.`);
         return [];
       }
-      if (isSparseArray(value)) {
+      const len = value.length;
+      if (isSparseArray(value, len)) {
         snapshottedCollections.set(String(name), value);
         addError('INVALID_ENTRY', String(name), `Sparse array is not allowed at ${String(name)}.`);
         return [];
       }
-      const len = value.length;
       const snap: T[] = [];
       const indexOverrides = new Map<string, unknown>();
       const throwingIndices = new Set<string>();
@@ -839,32 +843,38 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       }
     }
 
-    if (skill.clan !== 'universal' && !CLAN_SET.has(skill.clan)) {
-      addError('INVALID_CLAN', `${basePath}.clan`, `Invalid skill clan "${safeDisplay(skill.clan)}".`);
+    const skillClan = skill.clan;
+    if (skillClan !== 'universal' && !CLAN_SET.has(skillClan)) {
+      addError('INVALID_CLAN', `${basePath}.clan`, `Invalid skill clan "${safeDisplay(skillClan)}".`);
     }
-    if (!ELEMENT_SET.has(skill.element)) {
-      addError('INVALID_ELEMENT', `${basePath}.element`, `Invalid skill element "${safeDisplay(skill.element)}".`);
+    const skillElement = skill.element;
+    if (!ELEMENT_SET.has(skillElement)) {
+      addError('INVALID_ELEMENT', `${basePath}.element`, `Invalid skill element "${safeDisplay(skillElement)}".`);
     }
     if (!TRIGGER_SET.has(skillTrigger)) {
       addError('INVALID_TRIGGER', `${basePath}.trigger`, `Invalid skill trigger "${safeDisplay(skillTrigger)}".`);
     }
-    if (!TARGET_SET.has(skill.target)) {
-      addError('INVALID_TARGET', `${basePath}.target`, `Invalid skill target "${safeDisplay(skill.target)}".`);
+    const skillTarget = skill.target;
+    if (!TARGET_SET.has(skillTarget)) {
+      addError('INVALID_TARGET', `${basePath}.target`, `Invalid skill target "${safeDisplay(skillTarget)}".`);
     }
-    if (typeof skill.description !== 'string' || skill.description.trim().length === 0) {
+    const skillDesc = skill.description;
+    if (typeof skillDesc !== 'string' || skillDesc.trim().length === 0) {
       addError('MISSING_SKILL_DESCRIPTION', `${basePath}.description`, `Skill "${skillIdLabel}" must have a description.`);
     }
-    if (!hasOnlyNonEmptyStrings(skill.tags)) {
+    const skillTags = skill.tags;
+    if (!hasOnlyNonEmptyStrings(skillTags)) {
       addError('MISSING_SKILL_TAGS', `${basePath}.tags`, `Skill "${skillIdLabel}" must have >= 1 non-empty tags.`);
     }
+    const skillChargeGain = skill.chargeGain;
     if (
-      skill.chargeGain !== undefined &&
-      (!Number.isSafeInteger(skill.chargeGain) || skill.chargeGain < 0 || skill.chargeGain > MAX_SKILL_HITS)
+      skillChargeGain !== undefined &&
+      (!Number.isSafeInteger(skillChargeGain) || skillChargeGain < 0 || skillChargeGain > MAX_SKILL_HITS)
     ) {
       addError(
         'INVALID_CHARGE_GAIN',
         `${basePath}.chargeGain`,
-        `Skill "${skillIdLabel}" chargeGain must be an integer in [0, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skill.chargeGain)}.`,
+        `Skill "${skillIdLabel}" chargeGain must be an integer in [0, ${String(MAX_SKILL_HITS)}], got ${safeDisplay(skillChargeGain)}.`,
       );
     }
 
@@ -946,18 +956,19 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     const skillEffectsRaw = skill.effects;
-    if (!Array.isArray(skillEffectsRaw) || skillEffectsRaw.length === 0) {
+    const skillEffectsArr = Array.isArray(skillEffectsRaw) ? skillEffectsRaw : null;
+    const skillEffectsLen = skillEffectsArr !== null ? skillEffectsArr.length : -1;
+    if (skillEffectsArr === null || skillEffectsLen === 0) {
       addError('EMPTY_SKILL_EFFECTS', `${basePath}.effects`, `Skill "${skillIdLabel}" must define at least 1 effect.`);
       continue;
     }
-    if (isSparseArray(skillEffectsRaw)) {
+    if (isSparseArray(skillEffectsArr, skillEffectsLen)) {
       addError('INVALID_ENTRY', `${basePath}.effects`, `Sparse array is not allowed at ${basePath}.effects.`);
       continue;
     }
-    const skillEffectsLen = skillEffectsRaw.length;
     const skillEffects: (typeof skill.effects)[number][] = [];
     for (let j = 0; j < skillEffectsLen; j += 1) {
-      skillEffects.push(skillEffectsRaw[j]!);
+      skillEffects.push(skillEffectsArr[j]!);
     }
 
     for (let j = 0; j < skillEffects.length; j += 1) {
@@ -1195,23 +1206,29 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (!RARITY_SET.has(spRarity)) {
       addError('INVALID_RARITY', `${basePath}.rarity`, `Invalid species rarity "${safeDisplay(spRarity)}".`);
     }
-    if (!ROLE_SET.has(sp.role)) {
-      addError('INVALID_ROLE', `${basePath}.role`, `Invalid species role "${safeDisplay(sp.role)}".`);
+    const spRole = sp.role;
+    if (!ROLE_SET.has(spRole)) {
+      addError('INVALID_ROLE', `${basePath}.role`, `Invalid species role "${safeDisplay(spRole)}".`);
     }
-    if (!ROW_SET.has(sp.preferredRow)) {
-      addError('INVALID_ROW', `${basePath}.preferredRow`, `Invalid preferredRow "${safeDisplay(sp.preferredRow)}".`);
+    const spPreferredRow = sp.preferredRow;
+    if (!ROW_SET.has(spPreferredRow)) {
+      addError('INVALID_ROW', `${basePath}.preferredRow`, `Invalid preferredRow "${safeDisplay(spPreferredRow)}".`);
     }
 
-    if (typeof sp.weaknessNote !== 'string' || sp.weaknessNote.trim().length === 0) {
+    const spWeaknessNote = sp.weaknessNote;
+    if (typeof spWeaknessNote !== 'string' || spWeaknessNote.trim().length === 0) {
       addError('MISSING_WEAKNESS_NOTE', `${basePath}.weaknessNote`, `Species "${spIdLabel}" must declare weaknessNote.`);
     }
-    if (!hasOnlyNonEmptyStrings(sp.weaknessTags)) {
+    const spWeaknessTags = sp.weaknessTags;
+    if (!hasOnlyNonEmptyStrings(spWeaknessTags)) {
       addError('MISSING_WEAKNESS_TAGS', `${basePath}.weaknessTags`, `Species "${spIdLabel}" must have >= 1 non-empty weaknessTags.`);
     }
-    if (typeof sp.lore !== 'string' || sp.lore.trim().length === 0) {
+    const spLore = sp.lore;
+    if (typeof spLore !== 'string' || spLore.trim().length === 0) {
       addError('MISSING_LORE', `${basePath}.lore`, `Species "${spIdLabel}" must have lore text.`);
     }
-    if (sp.playstyleTip !== undefined && (typeof sp.playstyleTip !== 'string' || sp.playstyleTip.trim().length === 0)) {
+    const spPlaystyleTip = sp.playstyleTip;
+    if (spPlaystyleTip !== undefined && (typeof spPlaystyleTip !== 'string' || spPlaystyleTip.trim().length === 0)) {
       addError(
         'EMPTY_PLAYSTYLE_TIP',
         `${basePath}.playstyleTip`,
@@ -1219,18 +1236,20 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       );
     }
 
-    if (!Number.isFinite(sp.baseBondRate) || sp.baseBondRate < 0.15 || sp.baseBondRate > 0.55) {
+    const spBaseBondRate = sp.baseBondRate;
+    if (!Number.isFinite(spBaseBondRate) || spBaseBondRate < 0.15 || spBaseBondRate > 0.55) {
       addError(
         'INVALID_BOND_RATE',
         `${basePath}.baseBondRate`,
-        `Species "${spIdLabel}" baseBondRate must be in [0.15, 0.55], got ${safeDisplay(sp.baseBondRate)}.`,
+        `Species "${spIdLabel}" baseBondRate must be in [0.15, 0.55], got ${safeDisplay(spBaseBondRate)}.`,
       );
     }
-    if (!Number.isInteger(sp.baseHostility) || sp.baseHostility < 10 || sp.baseHostility > 60) {
+    const spBaseHostility = sp.baseHostility;
+    if (!Number.isInteger(spBaseHostility) || spBaseHostility < 10 || spBaseHostility > 60) {
       addError(
         'INVALID_HOSTILITY',
         `${basePath}.baseHostility`,
-        `Species "${spIdLabel}" baseHostility must be an integer in [10, 60], got ${safeDisplay(sp.baseHostility)}.`,
+        `Species "${spIdLabel}" baseHostility must be an integer in [10, 60], got ${safeDisplay(spBaseHostility)}.`,
       );
     }
 
@@ -1353,7 +1372,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     const skillIdsRaw = sp.skillIds;
     const skillIdsArr = Array.isArray(skillIdsRaw) ? skillIdsRaw : null;
     const skillIdsLen = skillIdsArr !== null ? skillIdsArr.length : -1;
-    const skillIdsSparse = skillIdsArr !== null && isSparseArray(skillIdsArr);
+    const skillIdsSparse = skillIdsArr !== null && isSparseArray(skillIdsArr, skillIdsLen);
     if (skillIdsSparse) {
       addError('INVALID_ENTRY', `${basePath}.skillIds`, `Sparse array is not allowed at ${basePath}.skillIds.`);
     }
@@ -1456,40 +1475,48 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_ENTRY', basePath, `Relic entry at ${basePath} must be a non-null object.`);
       continue;
     }
-    const relicIdLabel = safeDisplay(relic.id);
-    registerId('relics', relicIdSet, relic.id, `${basePath}.id`);
+    const relicId = relic.id;
+    const relicIdLabel = safeDisplay(relicId);
+    registerId('relics', relicIdSet, relicId, `${basePath}.id`);
 
-    if (typeof relic.name !== 'string' || !RELIC_NAME_RE.test(relic.name)) {
+    const relicName = relic.name;
+    if (typeof relicName !== 'string' || !RELIC_NAME_RE.test(relicName)) {
       addError(
         'INVALID_RELIC_NAME',
         `${basePath}.name`,
-        `Relic name "${safeDisplay(relic.name)}" must be 2-6 Chinese characters.`,
+        `Relic name "${safeDisplay(relicName)}" must be 2-6 Chinese characters.`,
       );
     }
-    if (typeof relic.name === 'string') {
-      if (relicNameSet.has(relic.name)) {
-        addError('DUPLICATE_NAME', `${basePath}.name`, `Duplicate relic name "${relic.name}".`);
+    if (typeof relicName === 'string') {
+      if (relicNameSet.has(relicName)) {
+        addError('DUPLICATE_NAME', `${basePath}.name`, `Duplicate relic name "${relicName}".`);
       } else {
-        relicNameSet.add(relic.name);
+        relicNameSet.add(relicName);
       }
     }
 
-    if (!RELIC_CATEGORY_SET.has(relic.category)) {
-      addError('INVALID_RELIC_CATEGORY', `${basePath}.category`, `Invalid relic category "${safeDisplay(relic.category)}".`);
+    const relicCategory = relic.category;
+    if (!RELIC_CATEGORY_SET.has(relicCategory)) {
+      addError('INVALID_RELIC_CATEGORY', `${basePath}.category`, `Invalid relic category "${safeDisplay(relicCategory)}".`);
     }
-    if (!NON_BOSS_RARITY_SET.has(relic.rarity)) {
-      addError('INVALID_RELIC_RARITY', `${basePath}.rarity`, `Invalid relic rarity "${safeDisplay(relic.rarity)}".`);
+    const relicRarity = relic.rarity;
+    if (!NON_BOSS_RARITY_SET.has(relicRarity)) {
+      addError('INVALID_RELIC_RARITY', `${basePath}.rarity`, `Invalid relic rarity "${safeDisplay(relicRarity)}".`);
     }
-    if (!hasOnlyNonEmptyStrings(relic.synergyTags)) {
+    const relicSynergyTags = relic.synergyTags;
+    if (!hasOnlyNonEmptyStrings(relicSynergyTags)) {
       addError('MISSING_SYNERGY_TAGS', `${basePath}.synergyTags`, `Relic "${relicIdLabel}" must have >= 1 synergy tag.`);
     }
-    if (typeof relic.benefitText !== 'string' || relic.benefitText.trim().length === 0) {
+    const relicBenefitText = relic.benefitText;
+    if (typeof relicBenefitText !== 'string' || relicBenefitText.trim().length === 0) {
       addError('MISSING_BENEFIT_TEXT', `${basePath}.benefitText`, `Relic "${relicIdLabel}" requires benefitText.`);
     }
-    if (typeof relic.drawbackText !== 'string' || relic.drawbackText.trim().length === 0) {
+    const relicDrawbackText = relic.drawbackText;
+    if (typeof relicDrawbackText !== 'string' || relicDrawbackText.trim().length === 0) {
       addError('MISSING_DRAWBACK_TEXT', `${basePath}.drawbackText`, `Relic "${relicIdLabel}" requires drawbackText.`);
     }
-    if (typeof relic.lore !== 'string' || relic.lore.trim().length === 0) {
+    const relicLore = relic.lore;
+    if (typeof relicLore !== 'string' || relicLore.trim().length === 0) {
       addError('MISSING_LORE', `${basePath}.lore`, `Relic "${relicIdLabel}" requires lore.`);
     }
 
@@ -1515,28 +1542,32 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_ENTRY', basePath, `Affix entry at ${basePath} must be a non-null object.`);
       continue;
     }
-    const affixIdLabel = safeDisplay(affix.id);
-    registerId('affixes', affixIdSet, affix.id, `${basePath}.id`);
+    const affixId = affix.id;
+    const affixIdLabel = safeDisplay(affixId);
+    registerId('affixes', affixIdSet, affixId, `${basePath}.id`);
 
-    if (typeof affix.name !== 'string' || !AFFIX_NAME_RE.test(affix.name)) {
+    const affixName = affix.name;
+    if (typeof affixName !== 'string' || !AFFIX_NAME_RE.test(affixName)) {
       addError(
         'INVALID_AFFIX_NAME',
         `${basePath}.name`,
-        `Affix name "${safeDisplay(affix.name)}" must be 2-4 Chinese characters.`,
+        `Affix name "${safeDisplay(affixName)}" must be 2-4 Chinese characters.`,
       );
     }
-    if (typeof affix.name === 'string') {
-      if (affixNameSet.has(affix.name)) {
-        addError('DUPLICATE_NAME', `${basePath}.name`, `Duplicate affix name "${affix.name}".`);
+    if (typeof affixName === 'string') {
+      if (affixNameSet.has(affixName)) {
+        addError('DUPLICATE_NAME', `${basePath}.name`, `Duplicate affix name "${affixName}".`);
       } else {
-        affixNameSet.add(affix.name);
+        affixNameSet.add(affixName);
       }
     }
 
-    if (!NON_BOSS_RARITY_SET.has(affix.rarity)) {
-      addError('INVALID_AFFIX_RARITY', `${basePath}.rarity`, `Invalid affix rarity "${safeDisplay(affix.rarity)}".`);
+    const affixRarity = affix.rarity;
+    if (!NON_BOSS_RARITY_SET.has(affixRarity)) {
+      addError('INVALID_AFFIX_RARITY', `${basePath}.rarity`, `Invalid affix rarity "${safeDisplay(affixRarity)}".`);
     }
-    if (typeof affix.description !== 'string' || affix.description.trim().length === 0) {
+    const affixDesc = affix.description;
+    if (typeof affixDesc !== 'string' || affixDesc.trim().length === 0) {
       addError('MISSING_AFFIX_DESC', `${basePath}.description`, `Affix "${affixIdLabel}" requires description.`);
     }
     const rawBonusStatus = affix.bonusStatus;
@@ -1717,18 +1748,19 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Encounter "${encIdLabel}" rewardRelicChoices must be an integer in [0, ${String(MAX_REWARD_RELIC_CHOICES)}], got ${safeDisplay(encRewardChoices)}.`,
       );
     }
-    if (!Array.isArray(encEnemiesRaw) || encEnemiesRaw.length === 0) {
+    const encEnemiesArr = Array.isArray(encEnemiesRaw) ? encEnemiesRaw : null;
+    const encEnemiesLen = encEnemiesArr !== null ? encEnemiesArr.length : -1;
+    if (encEnemiesArr === null || encEnemiesLen === 0) {
       addError('EMPTY_ENCOUNTER_ENEMIES', `${basePath}.enemies`, `Encounter "${encIdLabel}" must have >= 1 enemy.`);
       continue;
     }
-    if (isSparseArray(encEnemiesRaw)) {
+    if (isSparseArray(encEnemiesArr, encEnemiesLen)) {
       addError('INVALID_ENTRY', `${basePath}.enemies`, `Sparse array is not allowed at ${basePath}.enemies.`);
       continue;
     }
-    const encEnemiesLen = encEnemiesRaw.length;
     const encEnemies: (typeof enc.enemies)[number][] = [];
     for (let k = 0; k < encEnemiesLen; k += 1) {
-      encEnemies.push(encEnemiesRaw[k]!);
+      encEnemies.push(encEnemiesArr[k]!);
     }
     const namedEnemyIds: string[] = [];
 
