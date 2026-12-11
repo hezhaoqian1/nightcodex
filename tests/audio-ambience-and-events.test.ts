@@ -4605,4 +4605,83 @@ describe('Feature C — playTrapTriggerSfx, playEvadeWhooshSfx & playLandmarkRit
       audio.dispose();
     }
   });
+
+  it('R19 #2: boss-summon participates symmetrically in CLIMAX_HERO_EVENT_KEYS 0.72x multi-hero headroom attenuation', () => {
+    // Direction 1: boss-gong + boss-element-shift -> boss-summon gets extra 0.72x multi-hero headroom
+    // compared to 2 non-hero combat accents (hit-heavy + hit-crit, both registersCombatAccent: true) -> boss-summon.
+    let peakAfter2NonHeroes = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const h = captureFeatureCCall(ctx, () => audio.playCue('hit-heavy', { element: 'metal' }));
+      const w = captureFeatureCCall(ctx, () => audio.playCue('hit-crit', { element: 'wood' }));
+      const s = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood' }));
+      expect(s.played).toBe(true);
+      peakAfter2NonHeroes = s.peakIntoSfx;
+      finishFeatureCSources([h, w, s]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    let peakAfter2Heroes = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const g = captureFeatureCCall(ctx, () => audio.playCue('boss-gong'));
+      const sh = captureFeatureCCall(ctx, () =>
+        audio.playBossElementShiftSfx({ toElement: 'fire' }),
+      );
+      const s = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood' }));
+      expect(s.played).toBe(true);
+      peakAfter2Heroes = s.peakIntoSfx;
+      finishFeatureCSources([g, sh, s]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+    expect(
+      peakAfter2Heroes,
+      'boss-summon after 2 concurrent hero voices must apply extra 0.72x headroom scaling',
+    ).toBeLessThan(peakAfter2NonHeroes * 0.8);
+
+    // Direction 2: boss-gong + boss-summon -> boss-charge sees 2 concurrent other hero voices and applies 0.72x
+    let chargePeakAfter1Hero1NonHero = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const g = captureFeatureCCall(ctx, () => audio.playCue('boss-gong'));
+      const h = captureFeatureCCall(ctx, () => audio.playCue('hit-heavy', { element: 'metal' }));
+      const c = captureFeatureCCall(ctx, () => audio.playBossChargeSfx({ element: 'fire' }));
+      expect(c.played).toBe(true);
+      chargePeakAfter1Hero1NonHero = c.peakIntoSfx;
+      finishFeatureCSources([g, h, c]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+
+    let chargePeakAfterGongAndSummon = 0;
+    {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const g = captureFeatureCCall(ctx, () => audio.playCue('boss-gong'));
+      const s = captureFeatureCCall(ctx, () => audio.playBossSummonSfx({ element: 'wood' }));
+      const c = captureFeatureCCall(ctx, () => audio.playBossChargeSfx({ element: 'fire' }));
+      expect(c.played).toBe(true);
+      chargePeakAfterGongAndSummon = c.peakIntoSfx;
+      finishFeatureCSources([g, s, c]);
+      expect(ctx.liveNodes.size).toBe(4);
+      audio.dispose();
+    }
+    expect(
+      chargePeakAfterGongAndSummon,
+      'boss-charge after boss-gong + boss-summon must apply extra 0.72x multi-hero headroom scaling',
+    ).toBeLessThan(chargePeakAfter1Hero1NonHero * 0.8);
+  });
 });
