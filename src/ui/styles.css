@@ -11660,18 +11660,20 @@
     max-width: min(380px, 56vw);
   }
 
+  /* M5-C 1121-1220px right-bay dock: sit beside 778px .nc-binding-bar (bottom: 0)
+     so 1200x720 clears foeFront completely instead of stacking above .nc-binding-bar */
   .nc-target-popover {
-    left: auto;
-    right: 0;
-    bottom: calc(100% + 8px);
-    width: min(368px, 100%);
+    left: calc(100% + 12px);
+    right: auto;
+    bottom: 0;
+    width: min(380px, calc(100vw - 822px));
   }
 
   .nc-battle-log-drawer {
-    left: auto;
-    right: 0;
-    bottom: calc(100% + 8px);
-    width: min(368px, 100%);
+    left: calc(100% + 12px);
+    right: auto;
+    bottom: 0;
+    width: min(380px, calc(100vw - 822px));
   }
 }
 

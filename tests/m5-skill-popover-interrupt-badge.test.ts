@@ -690,7 +690,7 @@ describe('M5-C Slice C1-B — Skill Popover Specific Interrupt Reason Badge', ()
     }
   });
 
-  it('defines WCAG AA .nc-skill-pop-badge--interrupt styles using Nightcodex tokens and aligns @media (max-width: 1220px) .nc-target-popover to right-aligned while preserving <= 960px', () => {
+  it('defines WCAG AA .nc-skill-pop-badge--interrupt styles using Nightcodex tokens and docks @media (max-width: 1220px) .nc-target-popover in the right bay while preserving <= 960px', () => {
     const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
     const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -711,13 +711,17 @@ describe('M5-C Slice C1-B — Skill Popover Specific Interrupt Reason Badge', ()
     expect(textOnAmber).toBeTruthy();
     expect(contrastRatio(textOnAmber!, amberPrimary!)).toBeGreaterThanOrEqual(4.5);
 
-    // 2. Slice C2 P2 fix: @media (max-width: 1220px) .nc-target-popover right-aligns like .nc-binding-bar > .nc-skill-popover
+    // 2. 1121-1220px right-bay dock: docks .nc-target-popover beside 778px .nc-binding-bar (bottom: 0)
+    // so 1200x720 clears foeFront (386px bottom) instead of stacking above .nc-binding-bar
     const block1220 = extractMediaBody(stripped, /@media\s*\(\s*max-width:\s*1220px\s*\)/);
     expect(block1220.length).toBeGreaterThan(0);
     const target1220 = /\.nc-target-popover\s*\{([^}]*)\}/.exec(block1220);
     expect(target1220, 'Missing .nc-target-popover rule inside @media (max-width: 1220px)').not.toBeNull();
-    expect(target1220![1]).toMatch(/left:\s*auto/);
-    expect(target1220![1]).toMatch(/right:\s*0/);
+    expect(target1220![1]).toMatch(/left:\s*calc\(\s*100%\s*\+\s*12px\s*\)/);
+    expect(target1220![1]).toMatch(/right:\s*auto/);
+    expect(target1220![1]).toMatch(/bottom:\s*0(?:\s*;|\s*$)/);
+    expect(target1220![1]).toMatch(/width:\s*min\(\s*380px\s*,\s*calc\(\s*100vw\s*-\s*822px\s*\)\s*\)/);
+    expect(target1220![1]).not.toMatch(/bottom:\s*calc\(\s*100%/);
 
     // 3. <= 960px breakpoint MUST still preserve left: 0; right: auto;
     const block960 = extractMediaBody(stripped, /@media\s*\(\s*max-width:\s*960px\s*\)/, true);

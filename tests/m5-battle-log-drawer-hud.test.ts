@@ -1042,7 +1042,7 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
     expect(drawer.listeners.length).toBe(0);
   });
 
-  it('enforces styles.css responsive height caps, right-aligned 1121-1220px, narrow <=960px fold-back, coach-strip suppression, zero #FFF/#000, and zero inline positioning in hud.ts', () => {
+  it('enforces styles.css responsive height caps, right-bay docked 1121-1220px, narrow <=960px fold-back, coach-strip suppression, zero #FFF/#000, and zero inline positioning in hud.ts', () => {
     const css = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
     const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -1097,12 +1097,15 @@ describe('M5-C Slice C3 — Collapsible [H] Battle Combat Log Drawer (HUD)', () 
     expect(mh680, 'Missing <=680px max-height cap for .nc-battle-log-drawer').not.toBeNull();
     expect(Number(mh680![1])).toBeLessThanOrEqual(118);
 
-    // 1121-1220px (@media max-width: 1220px): right-aligned left: auto; right: 0
+    // 1121-1220px (@media max-width: 1220px): right-bay docked beside 778px .nc-binding-bar (bottom: 0) so 1200x720 clears foeFront
     const block1220 = extractMediaBody(/@media\s*\(\s*max-width:\s*1220px\s*\)/);
     const log1220 = /\.nc-battle-log-drawer\s*\{([^}]*)\}/.exec(block1220);
     expect(log1220, 'Missing .nc-battle-log-drawer rule inside @media (max-width: 1220px)').not.toBeNull();
-    expect(log1220![1]).toMatch(/left:\s*auto/);
-    expect(log1220![1]).toMatch(/right:\s*0/);
+    expect(log1220![1]).toMatch(/left:\s*calc\(\s*100%\s*\+\s*12px\s*\)/);
+    expect(log1220![1]).toMatch(/right:\s*auto/);
+    expect(log1220![1]).toMatch(/bottom:\s*0(?:\s*;|\s*$)/);
+    expect(log1220![1]).toMatch(/width:\s*min\(\s*380px\s*,\s*calc\(\s*100vw\s*-\s*822px\s*\)\s*\)/);
+    expect(log1220![1]).not.toMatch(/bottom:\s*calc\(\s*100%/);
 
     // Compact <=1120px button alignment
     const block1120 = extractMediaBody(
