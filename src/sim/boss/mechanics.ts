@@ -1355,7 +1355,11 @@ export function isBossPhaseLockedForPact(
 ): boolean {
   return (
     bossState != null &&
+    typeof bossState === 'object' &&
+    !Array.isArray(bossState) &&
     target != null &&
+    typeof bossState.bossUid === 'string' &&
+    bossState.bossUid.trim().length > 0 &&
     bossState.bossUid === target.uid &&
     bossState.phase < bossState.maxPhases
   );

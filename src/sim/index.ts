@@ -5775,6 +5775,7 @@ function enterBattle(
     state.relics,
     state.relicSynergyMode,
     eliteTrialPactBonusBp,
+    bossState,
   );
   const livingEnemies = enemies.filter((e) => e.hp > 0);
   const postEnterPactBonusBp =
@@ -5806,7 +5807,7 @@ function enterBattle(
             livingEnemies[0] ?? null,
             nextParty,
             state.floorHostility,
-            isBossTargetEnemy(isBoss, enemies, livingEnemies[0] ?? null),
+            isBossTargetEnemy(isBoss, enemies, livingEnemies[0] ?? null, bossState?.bossUid, bossState != null),
             enterShieldBroken,
             livingEnemies.length,
             content,
