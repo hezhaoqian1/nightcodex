@@ -34,7 +34,6 @@ import {
   resolveSimEventSkillId,
   type SkillVfxProfile,
 } from '../render/fxSkillCatalog';
-import { HaloTextAtlas, canUseRealCanvasHaloAtlas } from '../render/haloTextAtlas';
 import {
   ELEMENT_COLORS,
   PALETTE,
@@ -3182,84 +3181,6 @@ function traceRoundedRect(
   ctx.closePath();
 }
 
-let activeHaloTextAtlas: HaloTextAtlas | null = null;
-let activeHaloTextAtlasCtx: CanvasRenderingContext2D | null = null;
-let activeHaloTextAtlasIdentityLinearTransform = false;
-
-interface MutableHaloTextDrawParams {
-  text: string;
-  x: number;
-  y: number;
-  font: string;
-  fillColor: string;
-  strokeColor: string;
-  strokeWidth: number;
-  textAlign: CanvasTextAlign;
-  textBaseline: CanvasTextBaseline;
-  maxWidth: number | undefined;
-  assumeIdentityLinearTransform: boolean;
-}
-
-const SCRATCH_HALO_ATLAS_PARAMS: MutableHaloTextDrawParams = {
-  text: '',
-  x: 0,
-  y: 0,
-  font: '',
-  fillColor: '',
-  strokeColor: PALETTE.inkDeep,
-  strokeWidth: 3,
-  textAlign: 'left',
-  textBaseline: 'alphabetic',
-  maxWidth: undefined,
-  assumeIdentityLinearTransform: false,
-};
-
-function tryDrawHaloTextViaActiveAtlas(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  fillColor: string,
-  strokeWidth: number,
-  maxWidth: number | undefined,
-): boolean {
-  const atlas = activeHaloTextAtlas;
-  if (atlas === null || activeHaloTextAtlasCtx !== ctx) {
-    return false;
-  }
-  let font: string;
-  let textAlign: CanvasTextAlign;
-  let textBaseline: CanvasTextBaseline;
-  try {
-    const rawFont: unknown = ctx.font;
-    if (typeof rawFont !== 'string' || rawFont.length === 0) {
-      return false;
-    }
-    font = rawFont;
-    textAlign = ctx.textAlign;
-    textBaseline = ctx.textBaseline;
-  } catch {
-    return false;
-  }
-  try {
-    SCRATCH_HALO_ATLAS_PARAMS.text = text;
-    SCRATCH_HALO_ATLAS_PARAMS.x = x;
-    SCRATCH_HALO_ATLAS_PARAMS.y = y;
-    SCRATCH_HALO_ATLAS_PARAMS.font = font;
-    SCRATCH_HALO_ATLAS_PARAMS.fillColor = fillColor;
-    SCRATCH_HALO_ATLAS_PARAMS.strokeColor = PALETTE.inkDeep;
-    SCRATCH_HALO_ATLAS_PARAMS.strokeWidth = strokeWidth;
-    SCRATCH_HALO_ATLAS_PARAMS.textAlign = textAlign;
-    SCRATCH_HALO_ATLAS_PARAMS.textBaseline = textBaseline;
-    SCRATCH_HALO_ATLAS_PARAMS.maxWidth = maxWidth;
-    SCRATCH_HALO_ATLAS_PARAMS.assumeIdentityLinearTransform =
-      activeHaloTextAtlasIdentityLinearTransform;
-    return atlas.tryDrawHaloText(ctx, SCRATCH_HALO_ATLAS_PARAMS);
-  } catch {
-    return false;
-  }
-}
-
 function drawHaloText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -3269,9 +3190,6 @@ function drawHaloText(
   strokeWidth = 3,
   maxWidth?: number,
 ): void {
-  if (tryDrawHaloTextViaActiveAtlas(ctx, text, x, y, fillColor, strokeWidth, maxWidth)) {
-    return;
-  }
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -3304,9 +3222,6 @@ function drawHaloTextInPlace(
   strokeWidth = 3,
   maxWidth?: number,
 ): void {
-  if (tryDrawHaloTextViaActiveAtlas(ctx, text, x, y, fillColor, strokeWidth, maxWidth)) {
-    return;
-  }
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   ctx.miterLimit = 2;
@@ -4613,7 +4528,6 @@ export class ExploreScene extends Phaser.Scene {
   private readonly vfx: BattleVfxDirector;
   private readonly bossStageDirector: BossStageDirector;
   private readonly battleEntrance = new BattleEntranceDirector();
-  private readonly haloTextAtlas = new HaloTextAtlas();
   private bufferedBattleEntranceAction: BufferedBattleEntranceAction | null = null;
   private battleTurnCadenceRemainingSec = 0;
   private battleTurnCadenceStateKey: string | null = null;
@@ -6476,7 +6390,6 @@ export class ExploreScene extends Phaser.Scene {
       releaseTileContextCaches(this.stageCtx);
     }
     releaseTileFloorCache();
-    this.haloTextAtlas?.dispose();
     if (this.prewarmedStageCreatureKeys instanceof Set) {
       this.prewarmedStageCreatureKeys.clear();
     }
@@ -6964,7 +6877,6 @@ export class ExploreScene extends Phaser.Scene {
     this.synergyOverflowWatchFrames = 0;
     this.pendingExploreSynergyHudMeasure = false;
     this.viewportResizeSeq = 0;
-    this.haloTextAtlas?.clear();
 
     this.uiContainer = this.resolveUiContainer();
 
@@ -8554,7 +8466,6 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
-    this.haloTextAtlas?.clear();
     releaseTileFloorCache(
       typeof nextFloor === 'number' && Number.isInteger(nextFloor) && nextFloor > 0
         ? { preserveCanvasBacking: true, keepVignetteFloor: nextFloor }
@@ -15178,33 +15089,7 @@ export class ExploreScene extends Phaser.Scene {
     w: number,
     h: number,
   ): void {
-    const prevAtlas = activeHaloTextAtlas;
-    const prevAtlasCtx = activeHaloTextAtlasCtx;
-    const prevAtlasIdentity = activeHaloTextAtlasIdentityLinearTransform;
-    const useAtlas =
-      this.isLiveRafLoopRunning() &&
-      this.haloTextAtlas != null &&
-      canUseRealCanvasHaloAtlas(ctx);
-    activeHaloTextAtlas = useAtlas ? this.haloTextAtlas : null;
-    activeHaloTextAtlasCtx = useAtlas ? ctx : null;
-    activeHaloTextAtlasIdentityLinearTransform = false;
-    try {
-      this.drawStageFrameBody(ctx, vm, w, h);
-    } finally {
-      activeHaloTextAtlas = prevAtlas;
-      activeHaloTextAtlasCtx = prevAtlasCtx;
-      activeHaloTextAtlasIdentityLinearTransform = prevAtlasIdentity;
-    }
-  }
-
-  private drawStageFrameBody(
-    ctx: CanvasRenderingContext2D,
-    vm: UiViewModel,
-    w: number,
-    h: number,
-  ): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    activeHaloTextAtlasIdentityLinearTransform = true;
     if (this.usingDirectGameCanvas === true || this.rendererClearsBeforeRender === false) {
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
@@ -15283,11 +15168,9 @@ export class ExploreScene extends Phaser.Scene {
       this.scratchEntranceExploreOpts.dungeonView = dungeonView;
       this.scratchEntranceExploreOpts.cameraOverride = focusPos;
       this.scratchEntranceExploreOpts.spritesOverride = this.battleEntranceExploreSprites;
-      const prevZoomIdentity = activeHaloTextAtlasIdentityLinearTransform;
       ctx.save();
       try {
         if (entSnap.cameraZoom > 1.0005) {
-          activeHaloTextAtlasIdentityLinearTransform = false;
           ctx.translate(w * 0.5, h * 0.5);
           ctx.scale(entSnap.cameraZoom, entSnap.cameraZoom);
           ctx.translate(-w * 0.5, -h * 0.5);
@@ -15306,7 +15189,6 @@ export class ExploreScene extends Phaser.Scene {
           this.battleEntrance.drawExploreAlert(ctx, ex, ey, metrics.tileSize, w, h);
         }
       } finally {
-        activeHaloTextAtlasIdentityLinearTransform = prevZoomIdentity;
         this.scratchEntranceExploreOpts.dungeonView = undefined;
         this.scratchEntranceExploreOpts.spritesOverride = EMPTY_STAGE_ENCOUNTER_SPRITES;
         ctx.restore();
@@ -15320,17 +15202,14 @@ export class ExploreScene extends Phaser.Scene {
             vm.battle.bossStage !== undefined
               ? computeBossArriveBannerLayout(w, h)
               : computeBattleArriveBannerLayout(w, h);
-          const prevBannerIdentity = activeHaloTextAtlasIdentityLinearTransform;
           ctx.save();
           try {
             ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
             if (bannerLayout.scale !== 1) {
-              activeHaloTextAtlasIdentityLinearTransform = false;
               ctx.scale(bannerLayout.scale, bannerLayout.scale);
             }
             this.battleEntrance.drawOverlay(ctx, bannerLayout.directorWidth, h);
           } finally {
-            activeHaloTextAtlasIdentityLinearTransform = prevBannerIdentity;
             ctx.restore();
           }
         } else {
@@ -21065,7 +20944,6 @@ export class ExploreScene extends Phaser.Scene {
         }
         disposeTileCaches();
         disposeCreatureCaches();
-        this.haloTextAtlas?.dispose();
         this.vfx.clear(true);
       }
       return;
@@ -21276,7 +21154,6 @@ export class ExploreScene extends Phaser.Scene {
     }
     disposeTileCaches();
     disposeCreatureCaches();
-    this.haloTextAtlas?.dispose();
     this.vfx.clear(true);
 
     const directTarget = this.directCanvasTarget;
