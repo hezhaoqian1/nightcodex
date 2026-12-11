@@ -762,7 +762,10 @@ type EventAntiStackKey =
   | 'boss-interrupt-payoff'
   | 'encounter-start'
   | 'vault-alarm'
-  | 'corrode-tide-surge';
+  | 'corrode-tide-surge'
+  | 'trap-trigger'
+  | 'evade-whoosh'
+  | 'landmark-ritual';
 
 interface EventVoiceAntiStackPolicy {
   readonly collisionWindowSec: number;
@@ -877,6 +880,9 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'encounter-start': COORDINATED_EXPLORE_EVENT_POLICY,
   'vault-alarm': COORDINATED_EXPLORE_EVENT_POLICY,
   'corrode-tide-surge': CORRODE_TIDE_SURGE_EVENT_POLICY,
+  'trap-trigger': CORRODE_TIDE_SURGE_EVENT_POLICY,
+  'evade-whoosh': REPEATABLE_BATTLE_EVENT_POLICY,
+  'landmark-ritual': COORDINATED_EXPLORE_EVENT_POLICY,
 });
 
 const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
@@ -2572,7 +2578,7 @@ export class NightcodexAudio {
     );
   }
 
-  /** Plays the dungeon-trap trigger silhouette (spike_plate / ember_vent / corrode_snare; throttled 60ms). */
+  /** Plays the dungeon-trap trigger silhouette (spike_plate / ember_vent / corrode_snare; throttled 60ms + anti-stacked). */
   public playTrapTriggerSfx(options?: {
     readonly kind?: TrapTriggerKind;
     readonly delaySec?: number;
@@ -2584,11 +2590,11 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildTrapTriggerVoice(resources, voiceOpts),
-      { throttleKey: 'trap-trigger' },
+      { throttleKey: 'trap-trigger', antiStackKey: 'trap-trigger' },
     );
   }
 
-  /** Plays the nocturnal silk/air evade whoosh for missed combat attacks (throttled 45ms). */
+  /** Plays the nocturnal silk/air evade whoosh for missed combat attacks (throttled 45ms + anti-stacked). */
   public playEvadeWhooshSfx(options?: {
     readonly element?: ElementId;
     readonly delaySec?: number;
@@ -2600,11 +2606,11 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildEvadeWhooshVoice(resources, voiceOpts),
-      { throttleKey: 'evade-whoosh' },
+      { throttleKey: 'evade-whoosh', antiStackKey: 'evade-whoosh' },
     );
   }
 
-  /** Plays the nocturnal landmark entry or ritual voice (sanctuary / vault / altar; throttled 65ms). */
+  /** Plays the nocturnal landmark entry or ritual voice (sanctuary / vault / altar; throttled 65ms + anti-stacked). */
   public playLandmarkRitualSfx(options?: {
     readonly kind?: LandmarkRitualKind;
     readonly delaySec?: number;
@@ -2616,7 +2622,7 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildLandmarkRitualVoice(resources, voiceOpts),
-      { throttleKey: 'landmark-ritual' },
+      { throttleKey: 'landmark-ritual', antiStackKey: 'landmark-ritual' },
     );
   }
 

@@ -2369,9 +2369,16 @@ describe('Feature C — ExploreScene trap_triggered & landmark ritual audio wiri
       );
       expect(
         legacyCueSpy.mock.calls.filter(
-          ([cue, opts]) => cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'focus',
+          ([cue, opts]) =>
+            cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'confirm',
         ),
-      ).toHaveLength(3);
+      ).toHaveLength(2);
+      expect(
+        legacyCueSpy.mock.calls.filter(
+          ([cue, opts]) =>
+            cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'focus',
+        ),
+      ).toHaveLength(1);
       expect(legacyCueSpy.mock.calls.filter(([cue]) => cue === 'heal')).toHaveLength(2);
 
       scene.audio = {} as unknown as NightcodexAudio;

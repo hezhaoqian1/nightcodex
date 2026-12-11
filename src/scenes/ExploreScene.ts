@@ -18068,7 +18068,7 @@ export class ExploreScene extends Phaser.Scene {
               if (typeof this.audio?.playLandmarkRitualSfx === 'function') {
                 this.audio.playLandmarkRitualSfx({ kind: 'sanctuary_enter' });
               } else {
-                this.audio?.playCue?.('ui-click', { variant: 'focus' });
+                this.audio?.playCue?.('ui-click', { variant: 'confirm' });
               }
             }
             break;
@@ -18088,7 +18088,7 @@ export class ExploreScene extends Phaser.Scene {
               if (typeof this.audio?.playLandmarkRitualSfx === 'function') {
                 this.audio.playLandmarkRitualSfx({ kind: 'vault_enter' });
               } else {
-                this.audio?.playCue?.('ui-click', { variant: 'focus' });
+                this.audio?.playCue?.('ui-click', { variant: 'confirm' });
               }
             }
             break;
