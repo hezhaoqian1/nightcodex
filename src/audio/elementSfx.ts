@@ -1166,6 +1166,13 @@ function buildWaterVoice(b: ElementBuildContext): void {
  */
 function buildFireVoice(b: ElementBuildContext): void {
   const { ctx, dest, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
+  // Core layer weights sum strictly <= 1.00× basePeak across both `light` (2 crackles: 0.973)
+  // and `heavy`/`ultimate` (3 crackles: 0.40 + 0.50 + 0.040 + 0.033 + 0.026 = 0.999), holding
+  // primary hearth rumble fixed at 0.50 and surging flame whoosh fixed at 0.40 for monotonic onset.
+  const flameWeight = 0.4;
+  const hearthWeight = 0.5;
+  const crackleBaseWeight = 0.04;
+  const crackleStepWeight = 0.007;
 
   // Surging flame whoosh (pink noise, resonant LP 220 → 980 → 260Hz, Q=1.4)
   if (hasUsableBuffer(b.pinkNoiseBuffer)) {
@@ -1198,7 +1205,7 @@ function buildFireVoice(b: ElementBuildContext): void {
       t,
       safeAtk,
       safeDec,
-      effectiveBasePeak * 0.41,
+      effectiveBasePeak * flameWeight,
       MIN_NOISE_DECAY_SEC,
     );
 
@@ -1233,7 +1240,7 @@ function buildFireVoice(b: ElementBuildContext): void {
     t,
     0.006,
     hearthDur,
-    effectiveBasePeak * 0.5,
+    effectiveBasePeak * hearthWeight,
   );
   hearthOsc.connect(hearthLp);
   hearthLp.connect(hearthGain);
@@ -1272,7 +1279,7 @@ function buildFireVoice(b: ElementBuildContext): void {
         ti,
         safeAtk,
         safeDec,
-        effectiveBasePeak * (0.09 - i * 0.015),
+        effectiveBasePeak * (crackleBaseWeight - i * crackleStepWeight),
         MIN_NOISE_DECAY_SEC,
       );
 
