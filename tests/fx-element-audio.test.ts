@@ -4225,3 +4225,513 @@ describe('11. R7 Shield-Absorb & Shield-Pierce sonic micro-layers', () => {
     audio.dispose();
   });
 });
+
+describe('12. R102-Play-3 Static BiquadFilterNode cache delegation (getStaticFilter)', () => {
+  interface StaticFilterCall {
+    readonly type: BiquadFilterType;
+    readonly frequencyHz: number;
+    readonly q: number;
+    readonly t: number;
+    readonly node: MockBiquadFilterNode;
+  }
+
+  function createMockStaticFilterProvider(
+    mockCtx: MockAudioContext,
+    dest: MockGainNode,
+  ): {
+    readonly calls: StaticFilterCall[];
+    readonly busFilters: Map<string, MockBiquadFilterNode>;
+    readonly getStaticFilter: (
+      type: BiquadFilterType,
+      frequencyHz: number,
+      q: number,
+      t: number,
+    ) => BiquadFilterNode;
+  } {
+    const calls: StaticFilterCall[] = [];
+    const busFilters = new Map<string, MockBiquadFilterNode>();
+    const getStaticFilter = (
+      type: BiquadFilterType,
+      frequencyHz: number,
+      q: number,
+      t: number,
+    ): BiquadFilterNode => {
+      const key = `${type}|${frequencyHz}|${q}`;
+      let bus = busFilters.get(key);
+      if (bus === undefined) {
+        // Pre-wired persistent bus filter owned by provider (not counted as per-voice ctx.createBiquadFilter)
+        bus = new MockBiquadFilterNode(() => mockCtx.currentTime);
+        bus.type = type;
+        bus.frequency.value = frequencyHz;
+        bus.Q.value = q;
+        bus.connect(dest);
+        busFilters.set(key, bus);
+      }
+      calls.push({ type, frequencyHz, q, t, node: bus });
+      return bus as unknown as BiquadFilterNode;
+    };
+    return { calls, busFilters, getStaticFilter };
+  }
+
+  function assertStaticDelegationInvariants(
+    dest: MockGainNode,
+    sources: readonly AudioScheduledSourceNode[],
+    nodes: readonly AudioNode[],
+    transientFilters: readonly MockBiquadFilterNode[],
+    busFilters: ReadonlyMap<string, MockBiquadFilterNode>,
+    label: string,
+  ): void {
+    const busSet = new Set<unknown>(busFilters.values());
+
+    // 1. Returned shared bus filters must NEVER be pushed to voice nodes[] or double-connected to dest
+    for (const bus of busFilters.values()) {
+      expect(nodes.includes(bus as unknown as AudioNode), `${label}: bus filter not in nodes[]`).toBe(
+        false,
+      );
+      expect(bus.connectionHistory, `${label}: bus filter connected to dest exactly once`).toEqual([
+        dest,
+      ]);
+      expect(bus.frequency.events, `${label}: zero frequency automation on bus filter`).toHaveLength(
+        0,
+      );
+      expect(bus.Q.events, `${label}: zero Q automation on bus filter`).toHaveLength(0);
+    }
+
+    // 2. Every transient filter created by ctx.createBiquadFilter() MUST be tracked in nodes[]
+    for (const tf of transientFilters) {
+      expect(nodes.includes(tf as unknown as AudioNode), `${label}: transient filter in nodes[]`).toBe(
+        true,
+      );
+    }
+
+    // 3. Post-envelope invariant: NO AudioScheduledSourceNode may connect directly to a shared static bus filter
+    //    AND every source must still have a directed path to dest
+    for (const rawSrc of sources) {
+      const src = rawSrc as unknown as MockAudioNode;
+      for (const target of src.connectionHistory) {
+        expect(
+          busSet.has(target),
+          `${label}: source (${src.nodeKind}) must not connect directly to cached static filter`,
+        ).toBe(false);
+      }
+
+      const visited = new Set<MockAudioNode>();
+      const queue: MockAudioNode[] = [src];
+      let reachesDest = false;
+      while (queue.length > 0) {
+        const current = queue.shift();
+        if (current === undefined || visited.has(current)) {
+          continue;
+        }
+        visited.add(current);
+        for (const next of current.connectionHistory) {
+          if (next === dest) {
+            reachesDest = true;
+            break;
+          }
+          if (next instanceof MockAudioNode && !visited.has(next)) {
+            queue.push(next);
+          }
+        }
+        if (reachesDest) {
+          break;
+        }
+      }
+      expect(reachesDest, `${label}: source reaches dest`).toBe(true);
+    }
+
+    // 4. Voice teardown disconnects 100% of transient voice nodes while leaving shared bus filters connected
+    for (const s of sources) {
+      s.disconnect();
+    }
+    for (const n of nodes) {
+      n.disconnect();
+    }
+    for (const bus of busFilters.values()) {
+      expect(bus.disconnectCount, `${label}: bus filter never disconnected on voice teardown`).toBe(0);
+      expect(bus.activeConnections.has(dest), `${label}: bus filter stays connected to dest`).toBe(
+        true,
+      );
+    }
+  }
+
+  it('delegates every eligible static filter across all 5 elements + bloom + crit + shieldAbsorbed + shieldPierce without double-connect or nodes[] tracking', () => {
+    const cases: readonly {
+      readonly label: string;
+      readonly params: ElementalCombatSfxParams;
+      readonly expectedStatic: readonly {
+        readonly type: BiquadFilterType;
+        readonly hz: number;
+        readonly q: number;
+        readonly timeOffset: number;
+      }[];
+      readonly expectedTransientTypes: readonly BiquadFilterType[];
+    }[] = [
+      {
+        label: 'metal light neutral',
+        params: { element: 'metal', tier: 'light', relation: 'neutral' },
+        expectedStatic: [{ type: 'lowpass', hz: 5400, q: 0.85, timeOffset: 0 }],
+        expectedTransientTypes: ['highpass', 'bandpass'],
+      },
+      {
+        label: 'wood light neutral',
+        params: { element: 'wood', tier: 'light', relation: 'neutral' },
+        expectedStatic: [{ type: 'lowpass', hz: 1600, q: 0.9, timeOffset: 0 }],
+        expectedTransientTypes: ['bandpass'],
+      },
+      {
+        label: 'water light neutral',
+        params: { element: 'water', tier: 'light', relation: 'neutral' },
+        expectedStatic: [],
+        expectedTransientTypes: ['bandpass', 'highpass', 'lowpass'],
+      },
+      {
+        label: 'fire light neutral',
+        params: { element: 'fire', tier: 'light', relation: 'neutral' },
+        expectedStatic: [
+          { type: 'lowpass', hz: 520, q: 0.9, timeOffset: 0 },
+          { type: 'bandpass', hz: 2600, q: 3.0, timeOffset: 0.016 },
+          { type: 'bandpass', hz: 2600 * 1.06, q: 3.0, timeOffset: 0.038 },
+        ],
+        expectedTransientTypes: ['lowpass'],
+      },
+      {
+        label: 'fire heavy neutral (3rd crackle)',
+        params: { element: 'fire', tier: 'heavy', relation: 'neutral' },
+        expectedStatic: [
+          { type: 'lowpass', hz: 520, q: 0.9, timeOffset: 0 },
+          { type: 'bandpass', hz: 2600, q: 3.0, timeOffset: 0.016 },
+          { type: 'bandpass', hz: 2600 * 1.06, q: 3.0, timeOffset: 0.038 },
+          { type: 'bandpass', hz: 2600 * 1.12, q: 3.0, timeOffset: 0.06 },
+        ],
+        expectedTransientTypes: ['lowpass'],
+      },
+      {
+        label: 'earth light neutral',
+        params: { element: 'earth', tier: 'light', relation: 'neutral' },
+        expectedStatic: [
+          { type: 'lowpass', hz: 360, q: 1.0, timeOffset: 0 },
+          { type: 'lowpass', hz: 520, q: 1.2, timeOffset: 0 },
+        ],
+        expectedTransientTypes: [],
+      },
+      {
+        label: 'earth ultimate neutral (rockLp + bloomLp)',
+        params: { element: 'earth', tier: 'ultimate', relation: 'neutral' },
+        expectedStatic: [
+          { type: 'lowpass', hz: 360, q: 1.0, timeOffset: 0 },
+          { type: 'lowpass', hz: 520, q: 1.2, timeOffset: 0 },
+          { type: 'lowpass', hz: 380, q: 1.3, timeOffset: 0.065 },
+          { type: 'lowpass', hz: 2200, q: 0.8, timeOffset: 0.014 },
+        ],
+        expectedTransientTypes: [],
+      },
+      {
+        label: 'water light advantage + crit + shieldAbsorbed (bloomLp + critLp + deflectBp + sparkleLp)',
+        params: {
+          element: 'water',
+          tier: 'light',
+          relation: 'advantage',
+          isCrit: true,
+          shieldAbsorbed: true,
+        },
+        expectedStatic: [
+          { type: 'lowpass', hz: 2200, q: 0.8, timeOffset: 0.014 },
+          { type: 'lowpass', hz: 2600, q: 0.85, timeOffset: 0 },
+          { type: 'bandpass', hz: 1150, q: 2.4, timeOffset: 0 },
+          { type: 'lowpass', hz: 3200, q: 0.8, timeOffset: 0 },
+        ],
+        expectedTransientTypes: ['bandpass', 'highpass', 'lowpass'],
+      },
+      {
+        label: 'water light neutral + piercesShield (pierceLp)',
+        params: {
+          element: 'water',
+          tier: 'light',
+          relation: 'neutral',
+          piercesShield: true,
+        },
+        expectedStatic: [{ type: 'lowpass', hz: 3600, q: 0.9, timeOffset: 0 }],
+        expectedTransientTypes: ['bandpass', 'highpass', 'lowpass'],
+      },
+    ];
+
+    for (const c of cases) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const dest = mockCtx.createGain();
+      dest.connect(mockCtx.destination);
+      const white = mockCtx.createBuffer(1, 66150, 44100) as unknown as AudioBuffer;
+      const pink = mockCtx.createBuffer(1, 66150, 44100) as unknown as AudioBuffer;
+      const provider = createMockStaticFilterProvider(mockCtx, dest);
+      const sources: AudioScheduledSourceNode[] = [];
+      const nodes: AudioNode[] = [];
+      const t0 = 2.0;
+
+      buildElementalCombatVoice({
+        ctx: mockCtx.asAudioContext(),
+        dest: dest as unknown as GainNode,
+        startTimeSec: t0,
+        whiteNoiseBuffer: white,
+        pinkNoiseBuffer: pink,
+        rng: () => 0.25,
+        sources,
+        nodes,
+        params: c.params,
+        getStaticFilter: provider.getStaticFilter,
+      });
+
+      expect(provider.calls, `${c.label}: static filter call count`).toHaveLength(
+        c.expectedStatic.length,
+      );
+      for (let i = 0; i < c.expectedStatic.length; i++) {
+        const expected = requireDefined(c.expectedStatic[i], `${c.label} expected[${i}]`);
+        const actual = requireDefined(provider.calls[i], `${c.label} actual[${i}]`);
+        expect(actual.type, `${c.label}[${i}] type`).toBe(expected.type);
+        expect(actual.frequencyHz, `${c.label}[${i}] hz`).toBeCloseTo(expected.hz, 6);
+        expect(actual.q, `${c.label}[${i}] q`).toBeCloseTo(expected.q, 6);
+        expect(actual.t, `${c.label}[${i}] t`).toBeCloseTo(t0 + expected.timeOffset, 6);
+      }
+
+      expect(
+        mockCtx.biquadFilters.map((f) => f.type),
+        `${c.label}: transient ctx.createBiquadFilter types`,
+      ).toEqual(c.expectedTransientTypes);
+
+      assertStaticDelegationInvariants(
+        dest,
+        sources,
+        nodes,
+        mockCtx.biquadFilters,
+        provider.busFilters,
+        c.label,
+      );
+    }
+  });
+
+  it('never delegates ramped filters (disadvantage postOnsetLpDampMul < 1.0, resistedLp, scrapeBp, whipBp, waveBp, flameLp, sweepBp, fanfareLp) or series filters (scrapeHp, foamHp, foamLp)', () => {
+    const expectedDisadvantageStaticCounts: Readonly<Record<ElementId, number>> = {
+      // metal: masterLp damped (transient), scrapeHp/scrapeBp (transient), bloomLp + critLp (static)
+      metal: 2,
+      // wood: woodLp damped (transient), whipBp (transient), bloomLp + critLp (static)
+      wood: 2,
+      // water: waveBp/foamHp/foamLp (transient), bloomLp + critLp (static)
+      water: 2,
+      // fire: flameLp + damped hearthLp (transient), 3x crackleBp + bloomLp + critLp (static)
+      fire: 5,
+      // earth: damped stoneLp + damped crunchLp (transient), rockLp + bloomLp + critLp (static)
+      earth: 3,
+    };
+
+    const expectedDisadvantageTransientCounts: Readonly<Record<ElementId, number>> = {
+      // metal: masterLp + scrapeHp + scrapeBp + resistedLp + sweepBp
+      metal: 5,
+      // wood: woodLp + whipBp + resistedLp + sweepBp
+      wood: 4,
+      // water: waveBp + foamHp + foamLp + resistedLp + sweepBp
+      water: 5,
+      // fire: flameLp + hearthLp + resistedLp + sweepBp
+      fire: 4,
+      // earth: stoneLp + crunchLp + resistedLp + sweepBp
+      earth: 4,
+    };
+
+    for (const element of ALL_ELEMENTS) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const dest = mockCtx.createGain();
+      dest.connect(mockCtx.destination);
+      const white = mockCtx.createBuffer(1, 66150, 44100) as unknown as AudioBuffer;
+      const pink = mockCtx.createBuffer(1, 66150, 44100) as unknown as AudioBuffer;
+      const provider = createMockStaticFilterProvider(mockCtx, dest);
+      const sources: AudioScheduledSourceNode[] = [];
+      const nodes: AudioNode[] = [];
+
+      buildElementalCombatVoice({
+        ctx: mockCtx.asAudioContext(),
+        dest: dest as unknown as GainNode,
+        startTimeSec: 3.0,
+        whiteNoiseBuffer: white,
+        pinkNoiseBuffer: pink,
+        rng: () => 0.3,
+        sources,
+        nodes,
+        params: {
+          element,
+          tier: 'ultimate',
+          relation: 'disadvantage',
+          isCrit: true,
+          isAoe: true,
+        },
+        getStaticFilter: provider.getStaticFilter,
+      });
+
+      expect(provider.calls, `${element} disadvantage static calls`).toHaveLength(
+        expectedDisadvantageStaticCounts[element],
+      );
+      expect(mockCtx.biquadFilters, `${element} disadvantage transient filters`).toHaveLength(
+        expectedDisadvantageTransientCounts[element],
+      );
+
+      // Every damped body LP, resistedLp, and AoE sweepBp MUST stay transient with exp ramps
+      const rampedTransients = mockCtx.biquadFilters.filter((f) =>
+        f.frequency.events.some((ev) => ev.kind === 'exponentialRampToValueAtTime'),
+      );
+      expect(
+        rampedTransients.length,
+        `${element}: ramped filters remain transient`,
+      ).toBeGreaterThanOrEqual(3);
+
+      // Bloom and crit static filters delegated on disadvantage MUST carry the 0.72x cutoffMul
+      expect(
+        provider.calls.some(
+          (call) => call.type === 'lowpass' && Math.abs(call.frequencyHz - 2200 * 0.72) < 1e-4,
+        ),
+        `${element}: bloomLp delegated at 0.72x cutoff`,
+      ).toBe(true);
+      expect(
+        provider.calls.some(
+          (call) => call.type === 'lowpass' && Math.abs(call.frequencyHz - 2600 * 0.72) < 1e-4,
+        ),
+        `${element}: critLp delegated at 0.72x cutoff`,
+      ).toBe(true);
+
+      assertStaticDelegationInvariants(
+        dest,
+        sources,
+        nodes,
+        mockCtx.biquadFilters,
+        provider.busFilters,
+        `${element} disadvantage`,
+      );
+    }
+
+    // buildLevelUpVoice has ramped fanfareLp + detuned pre-fanfare strikeBp -> 0 static delegations
+    const lvlCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const lvlDest = lvlCtx.createGain();
+    lvlDest.connect(lvlCtx.destination);
+    const lvlWhite = lvlCtx.createBuffer(1, 66150, 44100) as unknown as AudioBuffer;
+    const lvlProvider = createMockStaticFilterProvider(lvlCtx, lvlDest);
+    const lvlSources: AudioScheduledSourceNode[] = [];
+    const lvlNodes: AudioNode[] = [];
+
+    buildLevelUpVoice({
+      ctx: lvlCtx.asAudioContext(),
+      dest: lvlDest as unknown as GainNode,
+      startTimeSec: 2.0,
+      whiteNoiseBuffer: lvlWhite,
+      pinkNoiseBuffer: null,
+      rng: () => 0.4,
+      sources: lvlSources,
+      nodes: lvlNodes,
+      getStaticFilter: lvlProvider.getStaticFilter,
+    });
+    expect(lvlProvider.calls).toHaveLength(0);
+    expect(lvlCtx.biquadFilters.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('preserves 100% identical fallback behavior without getStaticFilter and clamps Nyquist on low sampleRate in both modes', () => {
+    const configs: readonly ElementalCombatSfxParams[] = [
+      { element: 'metal', tier: 'light', relation: 'neutral' },
+      { element: 'wood', tier: 'heavy', relation: 'advantage', shieldAbsorbed: true },
+      { element: 'water', tier: 'ultimate', relation: 'neutral', isCrit: true, piercesShield: true },
+      { element: 'fire', tier: 'ultimate', relation: 'advantage', isCrit: true },
+      { element: 'earth', tier: 'ultimate', relation: 'neutral', isCrit: true, shieldAbsorbed: true },
+      { element: 'earth', tier: 'heavy', relation: 'disadvantage', isAoe: true },
+    ];
+
+    for (const params of configs) {
+      const runMode = (useStaticProvider: boolean) => {
+        const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+        const dest = mockCtx.createGain();
+        dest.connect(mockCtx.destination);
+        const white = mockCtx.createBuffer(1, 66150, 44100) as unknown as AudioBuffer;
+        const pink = mockCtx.createBuffer(1, 66150, 44100) as unknown as AudioBuffer;
+        const provider = useStaticProvider
+          ? createMockStaticFilterProvider(mockCtx, dest)
+          : undefined;
+        const sources: AudioScheduledSourceNode[] = [];
+        const nodes: AudioNode[] = [];
+        buildElementalCombatVoice({
+          ctx: mockCtx.asAudioContext(),
+          dest: dest as unknown as GainNode,
+          startTimeSec: 2.0,
+          whiteNoiseBuffer: white,
+          pinkNoiseBuffer: pink,
+          rng: () => 0.5,
+          sources,
+          nodes,
+          params,
+          ...(provider !== undefined ? { getStaticFilter: provider.getStaticFilter } : {}),
+        });
+        return { mockCtx, dest, sources, nodes, provider };
+      };
+
+      const withoutCb = runMode(false);
+      const withCb = runMode(true);
+
+      // Total filter count (transient + delegated) matches 1-to-1
+      const delegatedCount = withCb.provider?.calls.length ?? 0;
+      expect(
+        withoutCb.mockCtx.biquadFilters.length,
+        `${JSON.stringify(params)}: fallback filter count === transient + delegated`,
+      ).toBe(withCb.mockCtx.biquadFilters.length + delegatedCount);
+
+      // Same oscillator & noise source count and envelope gain count
+      expect(withoutCb.sources.length).toBe(withCb.sources.length);
+      expect(withoutCb.mockCtx.gains.length).toBe(withCb.mockCtx.gains.length);
+
+      // Without callback: every created filter is tracked in nodes[] and disconnects cleanly on teardown
+      for (const f of withoutCb.mockCtx.biquadFilters) {
+        expect(withoutCb.nodes.includes(f as unknown as AudioNode)).toBe(true);
+      }
+      for (const s of withoutCb.sources) {
+        s.disconnect();
+      }
+      for (const n of withoutCb.nodes) {
+        n.disconnect();
+      }
+      for (const f of withoutCb.mockCtx.biquadFilters) {
+        expect(f.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(f.activeConnections.size).toBe(0);
+      }
+    }
+
+    // Ultra-low sampleRate (3000Hz -> Nyquist cap 1350Hz): getStaticFilter receives sanitized Hz <= 1350Hz
+    const lowSrCtx = new MockAudioContext({
+      initialState: 'running',
+      initialTimeSec: 1.0,
+      sampleRate: 3000,
+    });
+    const lowSrDest = lowSrCtx.createGain();
+    lowSrDest.connect(lowSrCtx.destination);
+    const lowWhite = lowSrCtx.createBuffer(1, 3000, 3000) as unknown as AudioBuffer;
+    const lowPink = lowSrCtx.createBuffer(1, 3000, 3000) as unknown as AudioBuffer;
+    const lowProvider = createMockStaticFilterProvider(lowSrCtx, lowSrDest);
+    const lowSources: AudioScheduledSourceNode[] = [];
+    const lowNodes: AudioNode[] = [];
+
+    buildElementalCombatVoice({
+      ctx: lowSrCtx.asAudioContext(),
+      dest: lowSrDest as unknown as GainNode,
+      startTimeSec: 1.0,
+      whiteNoiseBuffer: lowWhite,
+      pinkNoiseBuffer: lowPink,
+      rng: () => 0.5,
+      sources: lowSources,
+      nodes: lowNodes,
+      params: {
+        element: 'metal',
+        tier: 'ultimate',
+        relation: 'advantage',
+        isCrit: true,
+        shieldAbsorbed: true,
+      },
+      getStaticFilter: lowProvider.getStaticFilter,
+    });
+    expect(lowProvider.calls.length).toBeGreaterThanOrEqual(4);
+    for (const call of lowProvider.calls) {
+      expect(call.frequencyHz).toBeGreaterThan(0);
+      expect(call.frequencyHz).toBeLessThanOrEqual(3000 * 0.45 + 1e-9);
+      expect(call.q).toBeGreaterThan(0);
+    }
+  });
+});

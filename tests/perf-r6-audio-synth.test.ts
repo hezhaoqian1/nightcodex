@@ -1401,6 +1401,115 @@ describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache',
     audioNested.dispose();
     audio.dispose();
   });
+
+  it('R102-Play-3: routes static post-envelope elementSfx.ts filters through staticSfxFilters cache, slashing steady-state 5-element combat filter allocations with zero direct-source wiring or leaks', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    const flushEnded = (srcStart: number): void => {
+      for (const s of ctx.sources.slice(srcStart)) {
+        s.triggerEnded();
+      }
+    };
+
+    const warmAndMeasureSteadyFilters = (
+      params: Parameters<NightcodexAudio['playElementalCombatSfx']>[0],
+      expectedSteadyFilters: number,
+      label: string,
+    ): void => {
+      // 2 calls promote static filters (1st transient, 2nd promotes); 3rd call measures steady state.
+      for (let i = 0; i < 2; i += 1) {
+        ctx.advanceTime(0.45);
+        const s0 = ctx.sources.length;
+        expect(audio.playElementalCombatSfx(params), `${label} warm #${i + 1}`).toBe(true);
+        flushEnded(s0);
+      }
+      ctx.advanceTime(0.45);
+      const fltBefore = ctx.filters.length;
+      const srcBefore = ctx.sources.length;
+      expect(audio.playElementalCombatSfx(params), `${label} steady #3`).toBe(true);
+      const steadyDelta = ctx.filters.length - fltBefore;
+      expect(steadyDelta, `${label} steady-state new BiquadFilterNode count`).toBe(
+        expectedSteadyFilters,
+      );
+      flushEnded(srcBefore);
+    };
+
+    // Earth heavy neutral: stoneLp + crunchLp BOTH static -> drops from 2 filters/hit to 0!
+    warmAndMeasureSteadyFilters(
+      { element: 'earth', tier: 'heavy', relation: 'neutral' },
+      0,
+      'earth heavy neutral',
+    );
+    // Fire heavy neutral: hearthLp + 3x crackleBp ALL static -> drops from 5 filters/hit to 1 (swept flameLp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'fire', tier: 'heavy', relation: 'neutral' },
+      1,
+      'fire heavy neutral',
+    );
+    // Metal heavy advantage + crit: masterLp + bloomLp + critLp ALL static -> drops from 5 to 2 (scrapeHp + swept scrapeBp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'metal', tier: 'heavy', relation: 'advantage', isCrit: true },
+      2,
+      'metal heavy advantage crit',
+    );
+    // Wood heavy neutral + shieldAbsorbed: woodLp + deflectBp + sparkleLp ALL static -> drops from 4 to 1 (swept whipBp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'wood', tier: 'heavy', relation: 'neutral', shieldAbsorbed: true },
+      1,
+      'wood heavy shieldAbsorbed',
+    );
+    // Water heavy advantage + piercesShield: bloomLp + pierceLp static -> drops from 5 to 3 (waveBp + foamHp + foamLp)!
+    warmAndMeasureSteadyFilters(
+      { element: 'water', tier: 'heavy', relation: 'advantage', piercesShield: true },
+      3,
+      'water heavy advantage pierce',
+    );
+
+    // Core invariants on every promoted elementSfx static filter:
+    // 1) Bounded <= 32, 0 AudioParam automation events, 0 disconnects while live
+    // 2) ZERO AudioScheduledSourceNode ever connected directly into any cached filter
+    const cachedFilters = [
+      ...(internals.staticSfxFilters?.values() ?? []),
+    ] as unknown as TestBiquadFilterNode[];
+    expect(cachedFilters.length).toBeGreaterThanOrEqual(10);
+    expect(cachedFilters.length).toBeLessThanOrEqual(32);
+    const cachedSet = new Set<unknown>(cachedFilters);
+    for (const f of cachedFilters) {
+      expect(f.frequency.events).toHaveLength(0);
+      expect(f.Q.events).toHaveLength(0);
+      expect(f.disconnectCount).toBe(0);
+    }
+    for (const s of ctx.sources) {
+      for (const d of s.everConnectedTo) {
+        expect(
+          cachedSet.has(d),
+          `AudioScheduledSourceNode (${s.kind}) must never connect directly to cached elementSfx filter`,
+        ).toBe(false);
+      }
+    }
+
+    // Disadvantage hits (postOnsetLpDampMul < 1.0) MUST keep damped LPs transient (never pollute cached filter params)
+    ctx.advanceTime(0.45);
+    const srcDis = ctx.sources.length;
+    expect(
+      audio.playElementalCombatSfx({ element: 'earth', tier: 'heavy', relation: 'disadvantage' }),
+    ).toBe(true);
+    flushEnded(srcDis);
+    for (const f of cachedFilters) {
+      expect(f.frequency.events).toHaveLength(0);
+    }
+
+    // Dispose disconnects & clears 100% of cached elementSfx static filters
+    audio.dispose();
+    expect(internals.staticSfxFilters!.size).toBe(0);
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+  });
 });
 
 // =============================================================================
