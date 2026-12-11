@@ -1008,12 +1008,13 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
     expect(innerDiamond!.minY - crownY96).toBeGreaterThan(-s96 * 0.06);
   });
 
-  it('R17A-5 [P2-1]: locks Echo Boss @128px 4 inner resonance pearls to the rotated inner chime arch endpoints at peak rotation (t = 2.856)', () => {
+  it('R17A-5 [P2-1 / 24fdde54 A-2]: locks Echo Boss @128px 4 inner resonance pearls AND inner chime ring to rotated endpoints at peak rotation (t = 2.856) in BOTH full AND vector flash passes', () => {
     const size = 128;
     const cx = 64;
     const cy = 64;
     const tPeak = 2.856;
     const r = size * SPRITE_NORMALIZED.radiusFactor;
+    const rOuter = r * 0.97;
     const rInner = r * 0.86;
     const innerRot = Math.sin(tPeak * 0.55) * 0.05;
     const span = 0.35 * Math.PI;
@@ -1024,23 +1025,54 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
       Math.PI + span,
     ].map((ang) => [cx + Math.cos(ang + innerRot) * rInner, cy + Math.sin(ang + innerRot) * rInner]);
 
-    const { haloEvents } = captureBossOnlyLayers('echo', size, 'full', tPeak);
-    const innerPearls = haloEvents.filter(
-      (ev) => ev.kind === 'fill' && ev.style === PALETTE.amberPrimary && ev.pathSignature.startsWith('A('),
-    );
-    expect(innerPearls.length, 'echo@128px must render 4 inner resonance pearls').toBe(4);
-    for (const [ex, ey] of expectedEndpoints) {
-      const minDist = Math.min(
-        ...innerPearls.map((ev) => {
-          const pcx = (ev.minX + ev.maxX) * 0.5;
-          const pcy = (ev.minY + ev.maxY) * 0.5;
-          return Math.hypot(pcx - ex, pcy - ey);
-        }),
-      );
-      expect(
-        minDist,
-        `echo@128px t=${tPeak} inner pearl detached from rotated inner arch endpoint (${ex.toFixed(2)},${ey.toFixed(2)}) by ${minDist.toFixed(3)}px`,
-      ).toBeLessThanOrEqual(0.05);
+    for (const pass of ['full', 'flash'] as const) {
+      const { haloEvents, fullCapture } = captureBossOnlyLayers('echo', size, pass, tPeak);
+      expect(fullCapture.saveDepth, `echo@128px(${pass}) saveDepth`).toBe(0);
+      expect(fullCapture.minSaveDepth, `echo@128px(${pass}) minSaveDepth`).toBe(0);
+
+      // Select inner resonance pearls (fill circles at ~rInner, excluding outer chime beads at rOuter)
+      const innerPearls = haloEvents.filter((ev) => {
+        if (ev.kind !== 'fill' || !ev.pathSignature.startsWith('A(')) return false;
+        if (pass === 'full' && ev.style !== PALETTE.amberPrimary) return false;
+        const pcx = (ev.minX + ev.maxX) * 0.5;
+        const pcy = (ev.minY + ev.maxY) * 0.5;
+        return Math.hypot(pcx - cx, pcy - cy) < (rOuter + rInner) * 0.5;
+      });
+      expect(innerPearls.length, `echo@128px(${pass}) must render exactly 4 inner resonance pearls`).toBe(4);
+      for (const [ex, ey] of expectedEndpoints) {
+        const minDist = Math.min(
+          ...innerPearls.map((ev) => {
+            const pcx = (ev.minX + ev.maxX) * 0.5;
+            const pcy = (ev.minY + ev.maxY) * 0.5;
+            return Math.hypot(pcx - ex, pcy - ey);
+          }),
+        );
+        expect(
+          minDist,
+          `echo@128px(${pass}) t=${tPeak} inner pearl detached from rotated inner arch endpoint (${ex.toFixed(2)},${ey.toFixed(2)}) by ${minDist.toFixed(3)}px`,
+        ).toBeLessThanOrEqual(0.05);
+      }
+
+      // Also verify the stroked inner resonance arch pair endpoints match expectedEndpoints within <= 0.05px
+      const innerArches = haloEvents.filter((ev) => {
+        if (ev.kind !== 'stroke' || !ev.pathSignature.startsWith('A(') || ev.points.length < 2) return false;
+        const [p0x, p0y] = ev.points[0]!;
+        return Math.abs(Math.hypot(p0x - cx, p0y - cy) - rInner) <= 0.5;
+      });
+      expect(innerArches.length, `echo@128px(${pass}) must stroke 2 inner resonance arches`).toBe(2);
+      const archEndpoints: Array<readonly [number, number]> = [];
+      for (const arch of innerArches) {
+        archEndpoints.push(arch.points[0]!, arch.points[arch.points.length - 1]!);
+      }
+      for (const [ex, ey] of expectedEndpoints) {
+        const minArchDist = Math.min(
+          ...archEndpoints.map(([ax, ay]) => Math.hypot(ax - ex, ay - ey)),
+        );
+        expect(
+          minArchDist,
+          `echo@128px(${pass}) t=${tPeak} inner arch endpoint detached from rotated target (${ex.toFixed(2)},${ey.toFixed(2)}) by ${minArchDist.toFixed(3)}px`,
+        ).toBeLessThanOrEqual(0.05);
+      }
     }
   });
 
@@ -1053,6 +1085,26 @@ describe('Stage 7 R17 (art-r16): Boss 4-Clan Ceremonial Presence, Semantic Elite
     expect(classifyAffixVisualRole('  affix_night_stride  ')).toBe(2); // whitespace tolerant
     expect(classifyAffixVisualRole('affix_mute_seal')).toBe(3); // control
     expect(classifyAffixVisualRole('affix_deep_miasma')).toBe(3); // control
+
+    // [24fdde54 A-3] Combat/status roots MUST outrank generic material adjectives (stone/iron/bronze/scale/vital)
+    // and explicit control roots (seal/halt/glyph) MUST outrank swift pulse
+    expect({
+      affix_riven_scale: classifyAffixVisualRole('affix_riven_scale'),
+      affix_iron_horn: classifyAffixVisualRole('affix_iron_horn'),
+      affix_stone_glyph: classifyAffixVisualRole('affix_stone_glyph'),
+      affix_bronze_echo: classifyAffixVisualRole('affix_bronze_echo'),
+      affix_vital_pulse: classifyAffixVisualRole('affix_vital_pulse'),
+      affix_sealed_pulse: classifyAffixVisualRole('affix_sealed_pulse'),
+      affix_halt_pulse: classifyAffixVisualRole('affix_halt_pulse'),
+    }).toEqual({
+      affix_riven_scale: 1,
+      affix_iron_horn: 1,
+      affix_stone_glyph: 3,
+      affix_bronze_echo: 2,
+      affix_vital_pulse: 2,
+      affix_sealed_pulse: 3,
+      affix_halt_pulse: 3,
+    });
 
     // 2) Full 96-affix coverage from src/data/affixes.ts
     expect(AFFIXES.length).toBe(96);

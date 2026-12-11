@@ -970,13 +970,16 @@ const MAX_AFFIX_CACHE_KEY_LEN = 128;
 
 // Precompiled module-level semantic keyword matchers (pure presentation layer, zero src/data import)
 const AFFIX_ROLE_GUARD_RE =
-  /shell|ward|bulwark|guard|armor|hide|scale|plate|wall|bastion|iron|stone|bronze|moss|porcelain|stubborn|vital|crust/i;
+  /shell|ward|bulwark|guard|armor|hide|plate|wall|bastion|moss|porcelain|stubborn|crust/i;
+const AFFIX_ROLE_CONTROL_PRIMARY_RE =
+  /seal|mute|lock|miasma|corrode|blight|edict|glyph|halt/i;
 const AFFIX_ROLE_STRIKE_RE =
-  /fang|claw|edge|pierce|bane|smolder|cinder|flame|ember|blade|spike|thorn|razor|sharp|heavy|siege|strike|burn|scorch|ash|breaker|berserk|brawl|coal|kiln|char|barb|spine/i;
+  /riven|fang|claw|edge|pierce|horn|bane|smolder|cinder|flame|ember|blade|spike|thorn|razor|sharp|heavy|siege|strike|burn|scorch|ash|breaker|berserk|brawl|coal|kiln|char|barb|spine/i;
 const AFFIX_ROLE_SWIFT_RE =
   /stride|swift|dart|gale|pulse|echo|resonance|wind|wing|chime|hollow|tempo|agile|skirmish|quick|feather|bell|flute|string|plume|step|rhythm/i;
 const AFFIX_ROLE_CONTROL_RE =
-  /seal|mute|lock|miasma|corrode|wither|frost|calm|bond|aura|tame|vein|ink|dew|alkali|shadow|haunt|spirit|quiet|carve|gentle|weak|curse|blight|edict|hush|still|mist|haze|incense|verdigris|waning/i;
+  /wither|frost|calm|bond|aura|tame|vein|ink|dew|alkali|shadow|haunt|spirit|quiet|carve|gentle|weak|curse|hush|still|mist|haze|incense|verdigris|waning/i;
+const AFFIX_ROLE_GUARD_MATERIAL_RE = /stone|iron|bronze|scale|vital/i;
 
 function getAffixHash(affixId: string): number {
   const safeId = typeof affixId === 'string' ? affixId : '';
@@ -1025,12 +1028,16 @@ export function classifyAffixVisualRole(affixId: string): 0 | 1 | 2 | 3 {
   let role: StyleIndex4;
   if (AFFIX_ROLE_GUARD_RE.test(probe)) {
     role = 0;
+  } else if (AFFIX_ROLE_CONTROL_PRIMARY_RE.test(probe)) {
+    role = 3;
   } else if (AFFIX_ROLE_STRIKE_RE.test(probe)) {
     role = 1;
   } else if (AFFIX_ROLE_SWIFT_RE.test(probe)) {
     role = 2;
   } else if (AFFIX_ROLE_CONTROL_RE.test(probe)) {
     role = 3;
+  } else if (AFFIX_ROLE_GUARD_MATERIAL_RE.test(probe)) {
+    role = 0;
   } else {
     const fallback = getAffixHash(probe) % 4;
     role = fallback === 1 ? 1 : fallback === 2 ? 2 : fallback === 3 ? 3 : 0;
@@ -2025,7 +2032,7 @@ function drawBossClanFinials(
     return;
   }
 
-  // echo: 4 outer hanging chime-beads (full-pass inner pearls are drawn rotated inside drawBossBackHalo)
+  // echo: 4 outer hanging chime-beads (full/flash rotated inner pearls are drawn inside drawBossBackHalo)
   const outerBeadR = Math.max(1.6, m.r * 0.044);
   for (let i = 0; i < 4; i++) {
     const dir = BOSS_ECHO_BEAD_DIRS[i]!;
@@ -2039,7 +2046,7 @@ function drawBossClanFinials(
       ctx.stroke();
     }
   }
-  if (isFlash || isUndisc) {
+  if (isUndisc || (isFlash && m.undiscovered)) {
     const innerPearlR = Math.max(1.1, m.r * 0.027);
     drawBossEchoInnerPearls(ctx, rInner, innerPearlR, isFlash ? flashColor : RGBA_BORDER_STRONG_84);
   }
@@ -2073,15 +2080,34 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
         flashColor,
       );
       if (m.clan === 'echo') {
-        drawBossArchPair(
-          ctx,
-          m,
-          archHalfSpan,
-          rInner,
-          Math.max(1.0, m.fineStroke),
-          flashColor,
-          false,
-        );
+        if (!m.isTiny && !m.undiscovered) {
+          ctx.save();
+          try {
+            ctx.rotate(Math.sin(m.timeSec * 0.55) * 0.05);
+            drawBossArchPair(
+              ctx,
+              m,
+              archHalfSpan,
+              rInner,
+              Math.max(1.0, m.fineStroke),
+              flashColor,
+              false,
+            );
+            drawBossEchoInnerPearls(ctx, rInner, Math.max(1.1, m.r * 0.027), flashColor);
+          } finally {
+            ctx.restore();
+          }
+        } else {
+          drawBossArchPair(
+            ctx,
+            m,
+            archHalfSpan,
+            rInner,
+            Math.max(1.0, m.fineStroke),
+            flashColor,
+            false,
+          );
+        }
       }
       drawBossClanFinials(ctx, m, pass, rOuter, rInner, flashColor);
       return;
@@ -5404,6 +5430,9 @@ function tryDrawWithSourceAtopFlash(
       }
       return false;
     }
+    if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      return false;
+    }
     // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
     let clearW = pixelDim;
     let clearH = pixelDim;
@@ -5423,11 +5452,16 @@ function tryDrawWithSourceAtopFlash(
         recordFlashScratchInitFailure(createElement);
         if (sharedFlashScratch === scratch) {
           releaseSharedFlashScratch();
+        } else {
+          releaseOffscreenCanvas(scratch);
         }
+      } else {
+        releaseOffscreenCanvas(scratch);
       }
       return false;
     }
     if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      releaseOffscreenCanvas(scratch);
       return false;
     }
 
@@ -5464,6 +5498,13 @@ function tryDrawWithSourceAtopFlash(
           releaseSharedFlashScratch();
         }
       }
+      if (sCtx != null) {
+        releaseCreatureContextCache(sCtx);
+      }
+      return false;
+    }
+    if (epoch !== creatureCacheEpoch || sharedFlashScratch !== scratch) {
+      releaseCreatureContextCache(sCtx);
       return false;
     }
     sharedFlashScratchCtx = sCtx;
