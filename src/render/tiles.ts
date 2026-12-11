@@ -287,6 +287,24 @@ const THEMED_WALL_DROP_STOPS: Readonly<Record<ThemedWallFloor, LinearGradientSto
   5: buildThemedWallDropStops(5),
 });
 
+function buildFloorSconceColors(floor: FloorNumber) {
+  const p = getFloorTheme(floor).palette;
+  return Object.freeze({
+    shadow: withAlpha(p.abyssBg, 0.62),
+    base: withAlpha(p.wallTrimSubtle, 0.72),
+    housing: withAlpha(p.wallTrimStrong, 0.75),
+    eaves: withAlpha(p.wallTrimStrong, 0.78),
+  });
+}
+
+const FLOOR_SCONCE_COLORS = Object.freeze({
+  1: buildFloorSconceColors(1),
+  2: buildFloorSconceColors(2),
+  3: buildFloorSconceColors(3),
+  4: buildFloorSconceColors(4),
+  5: buildFloorSconceColors(5),
+});
+
 /** Dedicated synchronous Mulberry32 scalar state for `drawThemedRuinWall` (independent of `floorThemes.ts`). */
 let wallRngState = 0;
 
@@ -1333,20 +1351,21 @@ function drawLanternSconce(
   }
 
   // Ground / sconce shadow.
-  ctx.fillStyle = withAlpha(p.abyssBg, 0.62);
+  const sc = FLOOR_SCONCE_COLORS[floor];
+  ctx.fillStyle = sc.shadow;
   fillScaledEllipse(ctx, lx, ly + halfH * 0.95, halfW * 1.12, halfH * 0.45);
 
   // Carved dark stone plinth base.
   ctx.fillStyle = p.wallShadowInk;
   ctx.fillRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.72);
+  ctx.strokeStyle = sc.base;
   ctx.lineWidth = Math.max(0.8, 0.95 * scale);
   ctx.strokeRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
 
   // Carved stone lantern housing box (uses raised wallCap on Floors 2-5 for crisp relief against south wallFace).
   ctx.fillStyle = floor === 1 ? PALETTE.bgElevated : p.wallCap;
   ctx.fillRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.75);
+  ctx.strokeStyle = sc.housing;
   ctx.lineWidth = Math.max(0.8, 0.95 * scale);
   ctx.strokeRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
 
@@ -1358,7 +1377,7 @@ function drawLanternSconce(
   ctx.lineTo(lx - halfW * 1.16, ly - halfH * 0.42);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.78);
+  ctx.strokeStyle = sc.eaves;
   ctx.lineWidth = Math.max(0.8, 0.9 * scale);
   ctx.stroke();
 
@@ -3005,12 +3024,12 @@ function drawLanternLightPool(
   const clampedPeakAlpha = Math.min(1, peakAlpha);
   const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
   if (sprite !== null) {
-    ctx.save();
+    const prevAlpha = ctx.globalAlpha;
     try {
       ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
       ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
     } finally {
-      ctx.restore();
+      ctx.globalAlpha = prevAlpha;
     }
     return;
   }
@@ -5591,6 +5610,13 @@ function tryIncrementalStaticPatch(
   }
 }
 
+const STATIC_BACKING_CONTEXT_OPTS: CanvasRenderingContext2DSettings = { alpha: false };
+
+function getOpaqueStaticContext2D(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  if (typeof canvas.getContext !== 'function') return null;
+  return canvas.getContext('2d', STATIC_BACKING_CONTEXT_OPTS) ?? canvas.getContext('2d') ?? null;
+}
+
 function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
   return (
     typeof document !== 'undefined' &&
@@ -6770,16 +6796,11 @@ function drawPatrolLanternBeacon(
     }
 
     // 2. Outer warm breathing aura disc (ctx.globalAlpha + PALETTE.amberPrimary -> zero withAlpha churn).
-    ctx.save();
-    try {
-      ctx.globalAlpha = baseAlpha * (0.14 + 0.08 * breath);
-      ctx.fillStyle = PALETTE.amberPrimary;
-      ctx.beginPath();
-      ctx.arc(cx, ly, r * (1.42 + 0.1 * breath), 0, Math.PI * 2);
-      ctx.fill();
-    } finally {
-      ctx.restore();
-    }
+    ctx.globalAlpha = baseAlpha * (0.14 + 0.08 * breath);
+    ctx.fillStyle = PALETTE.amberPrimary;
+    ctx.beginPath();
+    ctx.arc(cx, ly, r * (1.42 + 0.1 * breath), 0, Math.PI * 2);
+    ctx.fill();
     ctx.globalAlpha = baseAlpha;
 
     // 3. Hanging bronze bail ring (top) & lower bronze finial drop (ink outline + antique bronze).
@@ -6887,21 +6908,17 @@ function drawPatrolLanternBeacon(
   }
 }
 
-function drawLightPoolsForClip(
+function overlapsLightPoolBounds(cx: number, cy: number, r: number, minX: number, minY: number, maxX: number, maxY: number): boolean {
+  return Number.isFinite(r) && r > 0 && cx + r > minX && cx - r < maxX && cy + r > minY && cy - r < maxY;
+}
+
+function openLightPoolClip(
   ctx: CanvasRenderingContext2D,
   cells: readonly DungeonRenderCell[],
-  activeLanternCells: readonly DungeonRenderCell[],
-  visiblePatrolLanterns: readonly ResolvedPatrolLantern[],
   originX: number,
   originY: number,
   tileSize: number,
-  t: number,
-  showPlayerLight: boolean,
-  playerCx: number,
-  playerCy: number,
-  intensityScale: number,
-): void {
-  if (cells.length === 0) return;
+): boolean {
   ctx.save();
   try {
     ctx.beginPath();
@@ -6912,7 +6929,52 @@ function drawLightPoolsForClip(
     }
     ctx.clip();
     ctx.globalCompositeOperation = 'lighter';
+    return true;
+  } catch (err) {
+    ctx.restore();
+    throw err;
+  }
+}
 
+function drawLightPoolsForClip(
+  ctx: CanvasRenderingContext2D,
+  cells: readonly DungeonRenderCell[],
+  activeLanternCells: readonly DungeonRenderCell[],
+  visiblePatrolLanterns: readonly ResolvedPatrolLantern[],
+  originX: number,
+  originY: number,
+  tileSize: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  t: number,
+  showPlayerLight: boolean,
+  playerCx: number,
+  playerCy: number,
+  intensityScale: number,
+): void {
+  if (cells.length === 0 || !Number.isFinite(intensityScale) || intensityScale <= 0) return;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < cells.length; i += 1) {
+    const cell = cells[i];
+    if (cell === undefined || cell === null) continue;
+    const tx = originX + cell.x * tileSize;
+    const ty = originY + cell.y * tileSize;
+    if (tx < minX) minX = tx;
+    if (ty < minY) minY = ty;
+    if (tx + tileSize > maxX) maxX = tx + tileSize;
+    if (ty + tileSize > maxY) maxY = ty + tileSize;
+  }
+  if (minX < 0) minX = 0;
+  if (minY < 0) minY = 0;
+  if (maxX > viewportWidth) maxX = viewportWidth;
+  if (maxY > viewportHeight) maxY = viewportHeight;
+  if (minX >= maxX || minY >= maxY) return;
+
+  let clipped = false;
+  try {
     for (let i = 0; i < activeLanternCells.length; i += 1) {
       const lanternCell = activeLanternCells[i];
       if (lanternCell === undefined || lanternCell === null) continue;
@@ -6922,7 +6984,9 @@ function drawLightPoolsForClip(
       const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
       const breath = Math.sin(t * 2.4 + phase);
       const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);
+      if (!overlapsLightPoolBounds(anchor.x, anchor.y, radius, minX, minY, maxX, maxY)) continue;
       const peakAlpha = (0.145 + 0.024 * breath) * intensityScale;
+      if (!clipped) clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize);
       drawLanternLightPool(ctx, anchor.x, anchor.y, radius, peakAlpha);
     }
 
@@ -6935,7 +6999,9 @@ function drawLightPoolsForClip(
       const lcy = originY + lantern.renderY * tileSize;
       const breath = Math.sin(t * 2.4 + lantern.phaseIndex * 1.9);
       const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
+      if (!overlapsLightPoolBounds(lcx, lcy, radius, minX, minY, maxX, maxY)) continue;
       const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
+      if (!clipped) clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize);
       drawLanternLightPool(ctx, lcx, lcy, radius, peakAlpha);
     }
 
@@ -6943,11 +7009,14 @@ function drawLightPoolsForClip(
       const playerBreath = Math.sin(t * 2.4);
       const playerLightR =
         tileSize * (TILE_METRICS.lanternRadiusTiles * 0.94) * (0.96 + 0.04 * playerBreath);
-      const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
-      drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+      if (overlapsLightPoolBounds(playerCx, playerCy, playerLightR, minX, minY, maxX, maxY)) {
+        const playerPeakAlpha = (0.165 + 0.025 * playerBreath) * intensityScale;
+        if (!clipped) clipped = openLightPoolClip(ctx, cells, originX, originY, tileSize);
+        drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
+      }
     }
   } finally {
-    ctx.restore();
+    if (clipped) ctx.restore();
   }
 }
 
@@ -7218,8 +7287,7 @@ export function drawDungeonViewport(
           staticCanvas.height = candidateH;
           canvasResized = true;
         }
-        staticCtx =
-          typeof staticCanvas.getContext === 'function' ? (staticCanvas.getContext('2d') ?? null) : null;
+        staticCtx = getOpaqueStaticContext2D(staticCanvas);
       } catch (err) {
         if (prevCache !== null && staticCanvas === prevCache.canvas) {
           releaseTileContextCaches(prevCache.canvasCtx);
@@ -7893,6 +7961,8 @@ export function drawDungeonViewport(
       originX,
       originY,
       tileSize,
+      width,
+      height,
       t,
       showPlayerLight,
       playerCx,
@@ -7907,6 +7977,8 @@ export function drawDungeonViewport(
       originX,
       originY,
       tileSize,
+      width,
+      height,
       t,
       showPlayerLight,
       playerCx,
