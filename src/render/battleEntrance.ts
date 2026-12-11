@@ -361,6 +361,7 @@ let bannerGradientCacheByCtx = new WeakMap<
   Map<string, CanvasGradient>
 >();
 let bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+let battleEntranceCacheEpoch = 0;
 
 function recordBannerGradientFailure(ctx: CanvasRenderingContext2D): void {
   const next = (bannerGradientFailuresByCtx.get(ctx) ?? 0) + 1;
@@ -392,6 +393,7 @@ function getCachedBannerBgGradient(
   ) {
     return null;
   }
+  const epoch = battleEntranceCacheEpoch;
   let grad: CanvasGradient | null | undefined;
   try {
     const createLinearGradient = ctx.createLinearGradient;
@@ -403,30 +405,38 @@ function getCachedBannerBgGradient(
       | null
       | undefined;
     if (grad == null) {
-      recordBannerGradientFailure(ctx);
+      if (epoch === battleEntranceCacheEpoch) {
+        recordBannerGradientFailure(ctx);
+      }
       return null;
     }
     const addColorStop = grad.addColorStop;
     if (typeof addColorStop !== 'function') {
-      recordBannerGradientFailure(ctx);
+      if (epoch === battleEntranceCacheEpoch) {
+        recordBannerGradientFailure(ctx);
+      }
       return null;
     }
     addColorStop.call(grad, 0, BANNER_BG_TOP);
     addColorStop.call(grad, 1, BANNER_BG_BOTTOM);
   } catch {
-    recordBannerGradientFailure(ctx);
+    if (epoch === battleEntranceCacheEpoch) {
+      recordBannerGradientFailure(ctx);
+    }
     return null;
   }
-  let cache = existingCache;
-  if (cache === undefined) {
-    cache = new Map<string, CanvasGradient>();
-    bannerGradientCacheByCtx.set(ctx, cache);
+  if (epoch === battleEntranceCacheEpoch) {
+    let cache = bannerGradientCacheByCtx.get(ctx);
+    if (cache === undefined) {
+      cache = new Map<string, CanvasGradient>();
+      bannerGradientCacheByCtx.set(ctx, cache);
+    }
+    if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
+      cache.clear();
+    }
+    cache.set(key, grad);
+    resetBannerGradientFailures(ctx);
   }
-  if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
-    cache.clear();
-  }
-  cache.set(key, grad);
-  resetBannerGradientFailures(ctx);
   return grad;
 }
 
@@ -443,6 +453,7 @@ function getCachedBannerBgGradient(
  */
 export function disposeBattleEntranceCaches(ctx?: CanvasRenderingContext2D | null): void {
   if (ctx === undefined || ctx === null) {
+    battleEntranceCacheEpoch += 1;
     bannerGradientCacheByCtx = new WeakMap<
       CanvasRenderingContext2D,
       Map<string, CanvasGradient>
@@ -453,6 +464,7 @@ export function disposeBattleEntranceCaches(ctx?: CanvasRenderingContext2D | nul
   if (typeof ctx !== 'object' && typeof ctx !== 'function') {
     return;
   }
+  battleEntranceCacheEpoch += 1;
   try {
     const existingCache = bannerGradientCacheByCtx.get(ctx);
     if (existingCache !== undefined) {
@@ -872,14 +884,17 @@ export class BattleEntranceDirector {
   }
 
   /**
-   * Clears cached banner text measurement metrics and detaches the cached `CanvasRenderingContext2D`
-   * reference without interrupting an active entrance sequence (e.g., on canvas `contextrestored`).
-   * When `ctx` is provided, only clears if the cached context matches `ctx`.
+   * Clears cached banner text measurement metrics, detaches the cached `CanvasRenderingContext2D`
+   * reference, and releases cached Canvas2D banner gradients & circuit-breaker failure latches via
+   * `disposeBattleEntranceCaches(ctx)` without interrupting an active entrance sequence
+   * (e.g., on canvas `contextrestored`).
+   * When `ctx` is provided, only clears that context's cached metrics and gradients.
    */
   public invalidateRenderCaches(ctx?: CanvasRenderingContext2D | null): void {
     if (ctx === undefined || ctx === null || this.bannerMeasureCtx === ctx) {
       this.resetBannerMeasureCache();
     }
+    disposeBattleEntranceCaches(ctx);
   }
 
   private resetBannerMeasureCache(): void {
