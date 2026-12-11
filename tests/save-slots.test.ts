@@ -16,10 +16,13 @@ import {
   RUN_BACKUP_STORAGE_KEY,
   SAVE_SLOT_COUNT,
   SAVE_SLOT_IDS,
+  SAVE_STORAGE_SOFT_WARN_CHARS,
   TXN_STORAGE_KEY,
+  buildSaveHealthDiagnosticReport,
   copySaveSlot,
   createSlotScopedStorage,
   deleteSaveSlot,
+  formatSaveHealthDiagnosticText,
   getActiveSaveSlot,
   getSlotStorageKeys,
   isValidSaveSlotId,
@@ -2463,6 +2466,86 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
       expect(errReport.available).toBe(false);
       expect(errReport.totalChars).toBe(0);
       expect(errReport.slots).toHaveLength(3);
+    });
+
+    it('[Stage 8.2] buildSaveHealthDiagnosticReport & formatSaveHealthDiagnosticText produce deterministic read-only 3-slot diagnostics and fail closed', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot0Keys = getSlotStorageKeys(0);
+      const slot1Keys = getSlotStorageKeys(1);
+
+      const meta0 = buildMetaWithStats({
+        pactedIds: ['echo_eave', 'corrode_moss'],
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      });
+      const run0 = createExploreRun(8201);
+      expect(saveMetaProgress(meta0, slot0, () => 1796500000000).ok).toBe(true);
+      expect(saveMetaProgress(meta0, slot0, () => 1796500001000).ok).toBe(true); // creates meta.bak
+      expect(saveRunState(run0, slot0, () => 1796500002000).ok).toBe(true);
+      storage.store.set(resolveSlotStorageKey(0, REPLAY_SLOT_STORAGE_KEY), 'NCR1-0123456789abcdef-e30');
+      storage.store.set(slot1Keys.metaKey, '{corrupted_json');
+      storage.store.set(slot1Keys.txnKey, '{"schemaVersion":1,"pending":true}');
+      storage.store.set(ACTIVE_SAVE_SLOT_KEY, '0');
+
+      storage.resetCounters();
+      const report = buildSaveHealthDiagnosticReport(storage, { content: CONTENT_PACK });
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+      expect(report.available).toBe(true);
+      expect(report.activeSlotId).toBe(0);
+      expect(report.nearStorageQuota).toBe(false);
+      expect(report.warnThresholdChars).toBe(SAVE_STORAGE_SOFT_WARN_CHARS);
+      expect(report.totalChars).toBeGreaterThan(0);
+      expect(report.totalKeyCount).toBeGreaterThanOrEqual(6);
+      expect(report.slots).toHaveLength(3);
+
+      const d0 = report.slots[0]!;
+      expect(d0.slotId).toBe(0);
+      expect(d0.isActive).toBe(true);
+      expect(d0.status).toBe('ok');
+      expect(d0.hasMeta).toBe(true);
+      expect(d0.hasActiveRun).toBe(true);
+      expect(d0.hasShadowBackup).toBe(true);
+      expect(d0.hasPendingTxn).toBe(false);
+      expect(d0.hasReplaySidecar).toBe(true);
+      expect(d0.replayChars).toBe('NCR1-0123456789abcdef-e30'.length);
+      expect(d0.totalChars).toBeGreaterThan(d0.replayChars);
+
+      const d1 = report.slots[1]!;
+      expect(d1.slotId).toBe(1);
+      expect(d1.status).toBe('corrupted');
+      expect(d1.hasPendingTxn).toBe(true);
+      expect(d1.hasReplaySidecar).toBe(false);
+
+      const d2 = report.slots[2]!;
+      expect(d2.slotId).toBe(2);
+      expect(d2.status).toBe('empty');
+      expect(d2.totalChars).toBe(0);
+      expect(d2.keyCount).toBe(0);
+
+      const text = formatSaveHealthDiagnosticText(report);
+      expect(text).toContain('Nightcodex');
+      expect(text).toContain('档位 1');
+      expect(text).toContain('档位 2');
+      expect(text).toContain('档位 3');
+      expect(text).toContain('.bak');
+      expect(text).toContain('replay');
+      expect(text).toContain('txn');
+      expect(text).not.toContain('{corrupted_json'); // never leaks raw storage payloads!
+      expect(slot0Keys.metaKey).toBe(META_STORAGE_KEY);
+
+      // Unavailable & throwing storage fail closed cleanly
+      const nullReport = buildSaveHealthDiagnosticReport(null, { content: CONTENT_PACK });
+      expect(nullReport.available).toBe(false);
+      expect(nullReport.slots.every((s) => s.status === 'storage_unavailable')).toBe(true);
+      expect(formatSaveHealthDiagnosticText(nullReport)).toContain('不可用');
+
+      storage.throwOnGet = true;
+      const throwReport = buildSaveHealthDiagnosticReport(storage, { content: CONTENT_PACK });
+      storage.throwOnGet = false;
+      expect(throwReport.available).toBe(false);
     });
   });
 });

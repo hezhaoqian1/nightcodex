@@ -139,9 +139,11 @@ import {
   type ReplayVerificationResult,
 } from '../save/replay';
 import {
+  buildSaveHealthDiagnosticReport,
   copySaveSlot,
   createSlotScopedStorage,
   deleteSaveSlot,
+  formatSaveHealthDiagnosticText,
   getActiveSaveSlot,
   isValidSaveSlotId,
   listSaveSlots,
@@ -151,6 +153,7 @@ import {
   type CopySaveSlotResult,
   type DeleteSaveSlotOptions,
   type DeleteSaveSlotResult,
+  type SaveHealthDiagnosticReport,
   type SaveSlotId,
   type SaveSlotSummary,
   type SaveStorageUsageReport,
@@ -9282,6 +9285,17 @@ export class ExploreScene extends Phaser.Scene {
 
   public listSaveSlotsSummary(): readonly SaveSlotSummary[] {
     return listSaveSlots(resolveDefaultStorage(), { content: CONTENT_PACK });
+  }
+
+  public getSaveHealthDiagnosticReport(): SaveHealthDiagnosticReport {
+    if (this.isPreview === true || this.isIsolatedBootMode === true) {
+      return buildSaveHealthDiagnosticReport(null, { content: CONTENT_PACK });
+    }
+    return buildSaveHealthDiagnosticReport(resolveDefaultStorage(), { content: CONTENT_PACK });
+  }
+
+  public getSaveHealthDiagnosticText(): string {
+    return formatSaveHealthDiagnosticText(this.getSaveHealthDiagnosticReport());
   }
 
   private invalidateBaseCampSaveSlotsCache(): void {

@@ -552,6 +552,11 @@ describe('Stage 5.2A — 3-Slot Save Manager Wiring into ExploreScene', () => {
         ok: false,
         reason: 'storage_unavailable',
       });
+      // Stage 8.2: isolated ?seed= mode fails closed without reading storage
+      const diagOpsBefore = env.storage.ops.length;
+      expect(scene.getSaveHealthDiagnosticReport().available).toBe(false);
+      expect(scene.getSaveHealthDiagnosticText()).toContain('不可用');
+      expect(env.storage.ops.length).toBe(diagOpsBefore);
     } finally {
       scene.dispose();
     }
@@ -773,6 +778,27 @@ describe('Stage 5.2A — 3-Slot Save Manager Wiring into ExploreScene', () => {
         env.restore();
         activeEnv = null;
       }
+    }
+  });
+
+  it('[Stage 8.2] exposes live read-only 3-slot save health diagnostics from ExploreScene with zero writes', () => {
+    const env = installBrowserEnv('');
+    const scene = new ExploreScene();
+    scene.create();
+    try {
+      const opsBefore = env.storage.ops.length;
+      const report = scene.getSaveHealthDiagnosticReport();
+      const text = scene.getSaveHealthDiagnosticText();
+      const newOps = env.storage.ops.slice(opsBefore);
+      expect(newOps.some((op) => op.startsWith('set:') || op.startsWith('remove:'))).toBe(false);
+      expect(report.available).toBe(true);
+      expect(report.activeSlotId).toBe(0);
+      expect(report.slots).toHaveLength(3);
+      expect(report.slots[0]!.status).toBe('ok');
+      expect(text).toContain('Nightcodex 存档诊断');
+      expect(text).toContain('档位 1');
+    } finally {
+      scene.dispose();
     }
   });
 

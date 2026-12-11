@@ -107,6 +107,38 @@ export interface SaveStorageUsageReport {
   readonly totalKeyCount: number;
 }
 
+export interface SaveSlotHealthDiagnostic {
+  readonly slotId: SaveSlotId;
+  readonly isActive: boolean;
+  readonly status: SaveSlotStatus;
+  readonly metaStatus: SaveSlotPartStatus;
+  readonly runStatus: SaveSlotPartStatus;
+  readonly hasMeta: boolean;
+  readonly hasActiveRun: boolean;
+  readonly hasShadowBackup: boolean;
+  readonly hasPendingTxn: boolean;
+  readonly hasReplaySidecar: boolean;
+  readonly pactedSpeciesCount: number;
+  readonly totalSpeciesCount: number;
+  readonly bestFloor: number;
+  readonly runsAttempted: number;
+  readonly runsCompleted: number;
+  readonly lastSavedAt: number | null;
+  readonly totalChars: number;
+  readonly replayChars: number;
+  readonly keyCount: number;
+}
+
+export interface SaveHealthDiagnosticReport {
+  readonly available: boolean;
+  readonly activeSlotId: SaveSlotId;
+  readonly nearStorageQuota: boolean;
+  readonly totalChars: number;
+  readonly totalKeyCount: number;
+  readonly warnThresholdChars: number;
+  readonly slots: readonly SaveSlotHealthDiagnostic[];
+}
+
 export interface ListSaveSlotsOptions {
   readonly content?: ContentPack;
 }
@@ -1260,4 +1292,184 @@ export function measureSaveSlotStorageUsage(
     totalChars,
     totalKeyCount,
   };
+}
+
+function buildUnavailableSlotHealthDiagnostic(
+  slotId: SaveSlotId,
+  totalSpeciesCount: number,
+): SaveSlotHealthDiagnostic {
+  return {
+    slotId,
+    isActive: slotId === 0,
+    status: 'storage_unavailable',
+    metaStatus: 'storage_unavailable',
+    runStatus: 'storage_unavailable',
+    hasMeta: false,
+    hasActiveRun: false,
+    hasShadowBackup: false,
+    hasPendingTxn: false,
+    hasReplaySidecar: false,
+    pactedSpeciesCount: 0,
+    totalSpeciesCount,
+    bestFloor: 0,
+    runsAttempted: 0,
+    runsCompleted: 0,
+    lastSavedAt: null,
+    totalChars: 0,
+    replayChars: 0,
+    keyCount: 0,
+  };
+}
+
+/**
+ * Strictly read-only diagnostic snapshot combining 3-slot semantic health (`listSaveSlots`)
+ * and physical footprint (`measureSaveSlotStorageUsage`) without exposing raw storage payloads.
+ *
+ * Performs zero writes or deletes and fails closed with `{ available: false }` on unavailable
+ * or throwing storage.
+ */
+export function buildSaveHealthDiagnosticReport(
+  storage?: StorageLike | null,
+  options?: ListSaveSlotsOptions,
+): SaveHealthDiagnosticReport {
+  let contentPack: ContentPack | undefined;
+  try {
+    contentPack = options?.content;
+  } catch {
+    contentPack = undefined;
+  }
+  const fallbackSpeciesCount =
+    contentPack !== undefined && Array.isArray(contentPack.species) && contentPack.species.length > 0
+      ? contentPack.species.length
+      : CONTENT_PACK.species.length;
+  const unavailable = (): SaveHealthDiagnosticReport => ({
+    available: false,
+    activeSlotId: 0,
+    nearStorageQuota: false,
+    totalChars: 0,
+    totalKeyCount: 0,
+    warnThresholdChars: SAVE_STORAGE_SOFT_WARN_CHARS,
+    slots: SAVE_SLOT_IDS.map((slotId) =>
+      buildUnavailableSlotHealthDiagnostic(slotId, fallbackSpeciesCount),
+    ),
+  });
+
+  const target = resolveStorage(storage);
+  if (target === null) {
+    return unavailable();
+  }
+
+  const usage = measureSaveSlotStorageUsage(target);
+  if (!usage.available) {
+    return unavailable();
+  }
+
+  const summaries = listSaveSlots(target, options);
+  if (summaries.some((s) => s.status === 'storage_unavailable')) {
+    return unavailable();
+  }
+
+  const usageBySlotId = new Map<SaveSlotId, SaveSlotStorageUsage>();
+  for (let i = 0; i < usage.slots.length; i += 1) {
+    const u = usage.slots[i];
+    if (u !== undefined) {
+      usageBySlotId.set(u.slotId, u);
+    }
+  }
+
+  const slots: SaveSlotHealthDiagnostic[] = [];
+  for (let i = 0; i < SAVE_SLOT_IDS.length; i += 1) {
+    const slotId = SAVE_SLOT_IDS[i]!;
+    const s = summaries.find((item) => item.slotId === slotId);
+    const u = usageBySlotId.get(slotId) ?? buildEmptySlotStorageUsage(slotId);
+    if (s === undefined) {
+      slots.push(buildUnavailableSlotHealthDiagnostic(slotId, fallbackSpeciesCount));
+      continue;
+    }
+    slots.push({
+      slotId,
+      isActive: s.isActive,
+      status: s.status,
+      metaStatus: s.metaStatus,
+      runStatus: s.runStatus,
+      hasMeta: s.hasMeta,
+      hasActiveRun: s.hasActiveRun,
+      hasShadowBackup: u.backupChars > 0,
+      hasPendingTxn: u.txnChars > 0,
+      hasReplaySidecar: u.replayChars > 0,
+      pactedSpeciesCount: s.pactedSpeciesCount,
+      totalSpeciesCount: s.totalSpeciesCount,
+      bestFloor: s.bestFloor,
+      runsAttempted: s.runsAttempted,
+      runsCompleted: s.runsCompleted,
+      lastSavedAt: s.lastSavedAt,
+      totalChars: u.totalChars,
+      replayChars: u.replayChars,
+      keyCount: u.keyCount,
+    });
+  }
+
+  return {
+    available: true,
+    activeSlotId: usage.activeSlotId,
+    nearStorageQuota: usage.totalChars >= SAVE_STORAGE_SOFT_WARN_CHARS,
+    totalChars: usage.totalChars,
+    totalKeyCount: usage.totalKeyCount,
+    warnThresholdChars: SAVE_STORAGE_SOFT_WARN_CHARS,
+    slots,
+  };
+}
+
+function formatDiagnosticChars(chars: number): string {
+  if (!Number.isFinite(chars) || chars <= 0) {
+    return '0 B';
+  }
+  const safe = Math.floor(chars);
+  if (safe < 1024) {
+    return `${safe} B`;
+  }
+  if (safe < 1024 * 1024) {
+    return `${(safe / 1024).toFixed(1)} KiB`;
+  }
+  return `${(safe / (1024 * 1024)).toFixed(2)} MiB`;
+}
+
+function formatDiagnosticStatusLabel(status: SaveSlotStatus): string {
+  if (status === 'ok') return '正常';
+  if (status === 'empty') return '空槽';
+  if (status === 'corrupted') return '异常';
+  if (status === 'version_mismatch') return '高版本锁';
+  return '存储不可用';
+}
+
+/**
+ * Formats a `SaveHealthDiagnosticReport` into a deterministic, human-readable multi-line text
+ * snapshot suitable for clipboard export or troubleshooting logs (never includes raw payloads).
+ */
+export function formatSaveHealthDiagnosticText(report: SaveHealthDiagnosticReport): string {
+  if (!report.available) {
+    return 'Nightcodex 存档诊断 | 状态: 本地存储不可用';
+  }
+  const quotaLabel = report.nearStorageQuota ? '偏高（建议备份/清理）' : '正常';
+  const lines: string[] = [
+    `Nightcodex 存档诊断 | 活跃档位: ${report.activeSlotId + 1} | 总占用: ${formatDiagnosticChars(report.totalChars)} (${report.totalKeyCount} 项) | 配额状态: ${quotaLabel}`,
+  ];
+  for (let i = 0; i < report.slots.length; i += 1) {
+    const s = report.slots[i];
+    if (s === undefined) {
+      continue;
+    }
+    const flags: string[] = [];
+    if (s.hasMeta) flags.push('meta');
+    if (s.hasActiveRun) flags.push('run');
+    if (s.hasShadowBackup) flags.push('.bak');
+    if (s.hasPendingTxn) flags.push('txn');
+    if (s.hasReplaySidecar) flags.push(`replay(${formatDiagnosticChars(s.replayChars)})`);
+    const flagPart = flags.length > 0 ? flags.join(',') : 'none';
+    const activeMark = s.isActive ? '*' : ' ';
+    lines.push(
+      `[${activeMark}] 档位 ${s.slotId + 1}: ${formatDiagnosticStatusLabel(s.status)} | meta=${s.metaStatus} run=${s.runStatus} | 兽谱 ${s.pactedSpeciesCount}/${s.totalSpeciesCount} · 最高第${s.bestFloor}层 · ${s.runsCompleted}/${s.runsAttempted}局 | ${formatDiagnosticChars(s.totalChars)} (${s.keyCount}项) [${flagPart}]`,
+    );
+  }
+  return lines.join('\n');
 }
