@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { BATTLE_ENTRANCE_MS, BattleEntranceDirector } from '../../src/render/battleEntrance';
-import type { RunState } from '../../src/sim/index';
+import type { Input as SimInput, RunState } from '../../src/sim/index';
 import {
   CANONICAL_MIN_60HZ,
   effectiveHzFromMedianMs,
@@ -129,6 +129,7 @@ export interface ReloadSegmentMetrics {
   readonly bootMaxFrameMs: number;
   readonly gameplayLongTasks: number;
   readonly bootLongTasks: number;
+  readonly longTasksSupported: boolean;
 }
 
 export function toReloadSegmentMetrics(
@@ -146,6 +147,7 @@ export function toReloadSegmentMetrics(
     bootMaxFrameMs: seg.framePacing.bootMaxFrameMs,
     gameplayLongTasks: seg.longTasks.gameplayCount,
     bootLongTasks: seg.longTasks.bootCount,
+    longTasksSupported: seg.longTasks.supported,
   };
 }
 
@@ -723,6 +725,11 @@ export function validateRunPerfBudget(
       `${run.runLabel}: probe pause-resume rAF drain timed out ${run.resumeTimeoutCount} time(s) (possible >=600ms post-resume stall)`,
     );
   }
+  if (run.longTasks.supported !== true) {
+    errors.push(
+      `${run.runLabel}: LongTask observer unsupported or failed (supported=${String(run.longTasks.supported)}) — cannot verify 0 gameplay LongTasks`,
+    );
+  }
   if (run.longTasks.gameplayCount > 0) {
     errors.push(
       `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
@@ -782,6 +789,11 @@ export function validateRunPerfBudget(
       if (unmeasured) {
         errors.push(
           `${segLabel}: unmeasured reload segment (frames=${seg.frames}, medianMs=${seg.medianMs}ms, effectiveHz=${seg.effectiveHz}Hz)`,
+        );
+      }
+      if (seg.longTasksSupported !== true) {
+        errors.push(
+          `${segLabel}: LongTask observer unsupported or failed on reload segment (longTasksSupported=${String(seg.longTasksSupported)})`,
         );
       }
       if (seg.gameplayLongTasks > 0) {
@@ -1262,11 +1274,51 @@ export async function verifyMotionPreset(
   return evaluateMotionPresetVerification(preset, dom);
 }
 
+/**
+ * Runs a symmetrical post-ready settle (1 rAF + `settleMs`) before `markGameplayReadyAndAnchor`
+ * across `normal`, `ui-reduced`, `os-reduced`, and mid-run F5 reloads so deferred boot prewarm
+ * slices land symmetrically between `boot` and `gameplay` (R23 Audit #3).
+ */
+export async function settlePreGameplayReady(
+  page: Pick<CdpPage, 'waitAnimationFrame'>,
+  settleMs = 60,
+): Promise<void> {
+  await page.waitAnimationFrame();
+  if (settleMs > 0) {
+    await sleep(settleMs);
+  }
+}
+
+/**
+ * Invokes `.click()` directly on a visible, enabled button matching `selector` without calling
+ * `scrollIntoView` or `getBoundingClientRect` (zero forced synchronous layout — used by
+ * `campaign.ts` to click `.nc-save-pill` inside budgeted gameplay without polluting frame pacing).
+ * Blurs active element afterward so subsequent keys stay routed to the stage.
+ */
+export async function dispatchDirectDomClick(
+  page: Pick<CdpPage, 'evaluate'>,
+  selector: string,
+): Promise<boolean> {
+  const clicked = await page.evaluate<boolean>(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!(el instanceof HTMLElement)) return false;
+    if (el.hidden || el.closest('[hidden]') !== null) return false;
+    if ('disabled' in el && Boolean(el.disabled)) return false;
+    el.click();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    return true;
+  })()`);
+  return clicked === true;
+}
+
 export async function configureMotionPreset(
   page: CdpPage,
   preset: MotionPreset,
 ): Promise<MotionVerification> {
   const preNotes: string[] = [];
+  let toggledMotionButton = false;
 
   if (preset === 'ui-reduced') {
     const before = await readDomSnapshot(page);
@@ -1275,6 +1327,7 @@ export async function configureMotionPreset(
       if (!clicked) {
         preNotes.push('Failed to click .nc-motion-btn');
       } else {
+        toggledMotionButton = true;
         const deadline = Date.now() + 1000;
         while (Date.now() < deadline) {
           const cur = await readDomSnapshot(page);
@@ -1290,6 +1343,10 @@ export async function configureMotionPreset(
         await page.waitAnimationFrame();
       }
     }
+  }
+  if (!toggledMotionButton) {
+    // Keep pre-verify rAF tick count symmetrical across normal, os-reduced, and already-reduced ui-reduced.
+    await page.waitAnimationFrame();
   }
 
   const verified = await verifyMotionPreset(page, preset);

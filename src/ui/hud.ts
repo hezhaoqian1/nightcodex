@@ -77,11 +77,37 @@ const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
 const MAX_MINIMAP_CELLS = 65536;
+const MINIMAP_SIZE_FHD = Object.freeze({ w: MINIMAP_FHD_W, h: MINIMAP_FHD_H });
+const MINIMAP_SIZE_DESKTOP = Object.freeze({ w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H });
+const MINIMAP_SIZE_COMPACT = Object.freeze({ w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H });
 const PARTY_SLOT_COUNT = 3;
 const DEFAULT_MIXER_MASTER_VOLUME = 0.55;
 const DEFAULT_MIXER_SFX_VOLUME = 1;
 const DEFAULT_MIXER_AMBIENCE_VOLUME = 1;
 let nextAudioMixerInstanceId = 1;
+const EMPTY_SYNERGIES: readonly RelicSynergyBadgeView[] = Object.freeze([]);
+const EMPTY_SKILLS: readonly SkillSlotView[] = Object.freeze([]);
+
+// Packed single-byte minimap scratch grid bit layout (reuses 1 Uint8Array with 0 extra allocs):
+// bits 0..2: fill kind (0=hidden/absent, 1=wallExplored, 2=wallVisible, 3=floorExplored, 4=floorVisible)
+// bit 3: visible lantern overlay flag
+// bits 4..5: walkable fog state (0=none, 1=explored walkable, 2=visible walkable)
+const MINIMAP_FILL_KIND_MASK = 0x07;
+const MINIMAP_FILL_WALL_EXPLORED = 1;
+const MINIMAP_FILL_WALL_VISIBLE = 2;
+const MINIMAP_FILL_FLOOR_EXPLORED = 3;
+const MINIMAP_FILL_FLOOR_VISIBLE = 4;
+const MINIMAP_LANTERN_BIT = 0x08;
+const MINIMAP_WALK_MASK = 0x30;
+const MINIMAP_WALK_EXPLORED = 0x10;
+const MINIMAP_WALK_VISIBLE = 0x20;
+const MINIMAP_SPAN_MERGE_MIN_CELLS = 64;
+
+const MINIMAP_LEGEND_VAULT = 1;
+const MINIMAP_LEGEND_TRAP = 2;
+const MINIMAP_LEGEND_ALTAR = 4;
+const MINIMAP_LEGEND_ELITE = 8;
+const MINIMAP_LEGEND_SECRET = 16;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -293,13 +319,13 @@ const SKILL_IS_OFFENSIVE_BY_ID: ReadonlyMap<string, boolean> = new Map(
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
   if (typeof window !== 'undefined') {
     if (window.innerWidth <= 1120 || window.innerHeight <= 680) {
-      return { w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H };
+      return MINIMAP_SIZE_COMPACT;
     }
     if (window.innerWidth >= 1680 && window.innerHeight >= 940) {
-      return { w: MINIMAP_FHD_W, h: MINIMAP_FHD_H };
+      return MINIMAP_SIZE_FHD;
     }
   }
-  return { w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H };
+  return MINIMAP_SIZE_DESKTOP;
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -417,48 +443,59 @@ function safeTrim(value: unknown): string {
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
-    if (!(target instanceof HTMLElement)) {
-      return false;
-    }
-    const tag = target.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+  try {
+    if (el.isContentEditable === true) {
       return true;
     }
-    return target.isContentEditable;
+  } catch {
+    // Continue checking tagName independently.
   }
-  const el = target as { tagName?: unknown; isContentEditable?: unknown };
-  if (el.isContentEditable === true) {
-    return true;
+  try {
+    const tag = typeof el.tagName === 'string' ? el.tagName.trim().toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  } catch {
+    return false;
   }
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
 function isTargetContainedIn(parent: HTMLElement, target: EventTarget | null): boolean {
-  if (target === null || target === undefined) {
+  if (target === null || target === undefined || typeof target !== 'object') {
     return false;
   }
   if (target === parent) {
     return true;
   }
-  if (
-    typeof Node !== 'undefined' &&
-    target instanceof Node &&
-    typeof parent.contains === 'function'
-  ) {
-    return parent.contains(target);
+  try {
+    if (
+      typeof Node !== 'undefined' &&
+      target instanceof Node &&
+      typeof parent.contains === 'function'
+    ) {
+      return parent.contains(target);
+    }
+  } catch {
+    // Fall back to parentNode traversal on hostile or cross-realm targets.
   }
-  let cur: unknown = (target as { parentNode?: unknown }).parentNode;
+  let cur: unknown = null;
+  try {
+    cur = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  } catch {
+    return false;
+  }
   let hops = 0;
   while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
     if (cur === parent) {
       return true;
     }
-    cur = (cur as { parentNode?: unknown }).parentNode;
+    try {
+      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    } catch {
+      return false;
+    }
     hops += 1;
   }
   return false;
@@ -730,99 +767,203 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
   drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
-  // Pre-index walkable state into a reusable scratch grid (zero per-redraw Uint8Array churn)
+  // Single-pass index into the reusable scratch grid (packs fillKind, lantern bit & walkableFog into 1 Uint8Array)
   if (minimapWalkableGridScratch.length < totalCells) {
     minimapWalkableGridScratch = new Uint8Array(totalCells);
   } else {
     minimapWalkableGridScratch.fill(0, 0, totalCells);
   }
-  const walkableGrid = minimapWalkableGridScratch;
-  const cells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
-  for (const cell of cells) {
-    if (
-      cell == null ||
-      typeof cell !== 'object' ||
-      !Number.isInteger(cell.x) ||
-      !Number.isInteger(cell.y) ||
-      cell.x < 0 ||
-      cell.x >= cols ||
-      cell.y < 0 ||
-      cell.y >= rows
-    ) {
-      continue;
-    }
-    if (cell.fog !== 'hidden' && cell.walkable) {
-      walkableGrid[cell.y * cols + cell.x] = cell.fog === 'visible' ? 2 : 1;
-    }
-  }
+  const cellGrid = minimapWalkableGridScratch;
 
-  // Pass 1: Draw all floor/wall fills & lantern glow, collecting marked cells into reusable scratch (zero per-frame alloc)
+  // Pass 1: Index floor/wall/lantern/walkable state & collect markers in 1 scan, then batch terrain fills
   minimapMarkedCellsScratch.length = 0;
   try {
-    for (const cell of cells) {
+    let presentFillMask = 0;
+    let hasAnyLantern = false;
+    let hasExploredWalkable = false;
+    let hasVisibleWalkable = false;
+    let minPaintedRow = rows;
+    let maxPaintedRow = -1;
+    let minLanternRow = rows;
+    let maxLanternRow = -1;
+    let minWalkableRow = rows;
+    let maxWalkableRow = -1;
+    let minWalkableCol = cols;
+    let maxWalkableCol = -1;
+
+    const cells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
+    for (let i = 0, len = cells.length; i < len; i += 1) {
+      const cell = cells[i];
+      if (cell == null || typeof cell !== 'object') {
+        continue;
+      }
+      const cx = cell.x;
+      const cy = cell.y;
       if (
-        cell == null ||
-        typeof cell !== 'object' ||
-        !Number.isInteger(cell.x) ||
-        !Number.isInteger(cell.y) ||
-        cell.x < 0 ||
-        cell.x >= cols ||
-        cell.y < 0 ||
-        cell.y >= rows
+        !Number.isInteger(cx) ||
+        !Number.isInteger(cy) ||
+        cx < 0 ||
+        cx >= cols ||
+        cy < 0 ||
+        cy >= rows
       ) {
         continue;
       }
-      const px = offsetX + cell.x * cellSize;
-      const py = offsetY + cell.y * cellSize;
+      const idx = cy * cols + cx;
 
       if (cell.fog === 'hidden') {
-        ctx.fillStyle = bgFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
+        // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
+        cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
         continue;
       }
 
-      if (!cell.walkable) {
-        ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-        if (cell.marker !== undefined && cell.marker !== 'none') {
-          minimapMarkedCellsScratch.push(cell);
-        }
-        continue;
-      }
-
-      // Walkable chamber / corridor cell with clear contrast over floor abyss
-      if (cell.fog === 'visible') {
-        ctx.fillStyle = floorVisibleFill;
-      } else {
-        ctx.fillStyle = floorExploredFill;
-      }
-      ctx.fillRect(px, py, cellSize, cellSize);
-
-      if (cell.fog === 'visible' && cell.hasLantern) {
-        ctx.fillStyle = lanternTintFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-      }
+      if (cy < minPaintedRow) minPaintedRow = cy;
+      if (cy > maxPaintedRow) maxPaintedRow = cy;
 
       if (cell.marker !== undefined && cell.marker !== 'none') {
         minimapMarkedCellsScratch.push(cell);
+      }
+
+      if (!cell.walkable) {
+        const fillKind =
+          cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+        cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
+        presentFillMask |= 1 << fillKind;
+        continue;
+      }
+
+      if (cy < minWalkableRow) minWalkableRow = cy;
+      if (cy > maxWalkableRow) maxWalkableRow = cy;
+      if (cx < minWalkableCol) minWalkableCol = cx;
+      if (cx > maxWalkableCol) maxWalkableCol = cx;
+
+      if (cell.fog === 'visible') {
+        hasVisibleWalkable = true;
+        let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
+        if (cell.hasLantern) {
+          packed |= MINIMAP_LANTERN_BIT;
+          hasAnyLantern = true;
+          if (cy < minLanternRow) minLanternRow = cy;
+          if (cy > maxLanternRow) maxLanternRow = cy;
+        }
+        cellGrid[idx] = packed;
+      } else {
+        hasExploredWalkable = true;
+        cellGrid[idx] = MINIMAP_WALK_EXPLORED | MINIMAP_FILL_FLOOR_EXPLORED;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_EXPLORED;
+      }
+    }
+
+    // Group non-hidden terrain fills by color bucket (<= 4 fillStyle writes) and coalesce contiguous horizontal spans
+    const mergeSpans = totalCells >= MINIMAP_SPAN_MERGE_MIN_CELLS;
+    const paintTerrainBucket = (targetKind: number, fillStyle: string): void => {
+      if ((presentFillMask & (1 << targetKind)) === 0 || maxPaintedRow < minPaintedRow) {
+        return;
+      }
+      let styleApplied = false;
+      for (let y = minPaintedRow; y <= maxPaintedRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) === targetKind) {
+              x += 1;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              continue;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
+      }
+    };
+
+    paintTerrainBucket(MINIMAP_FILL_WALL_EXPLORED, wallExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_WALL_VISIBLE, wallVisibleFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_EXPLORED, floorExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_VISIBLE, floorVisibleFill);
+
+    // Paint visible lantern floor tint cleanly on top of floorVisibleFill in 1 single fillStyle batch
+    if (hasAnyLantern && maxLanternRow >= minLanternRow) {
+      let lanternStyleApplied = false;
+      for (let y = minLanternRow; y <= maxLanternRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) !== 0) {
+              x += 1;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              continue;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
       }
     }
 
     // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
     // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
-    const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
+    const strokeWallFogLayer = (targetWalkBits: number, strokeStyle: string): void => {
+      if (maxWalkableRow < minWalkableRow || maxWalkableCol < minWalkableCol) {
+        return;
+      }
       let started = false;
-      for (let y = 0; y < rows; y += 1) {
+      for (let y = minWalkableRow; y <= maxWalkableRow; y += 1) {
         const rowOffset = y * cols;
         const py = offsetY + y * cellSize;
-        for (let x = 0; x < cols; x += 1) {
-          if (walkableGrid[rowOffset + x] !== targetFog) {
+        for (let x = minWalkableCol; x <= maxWalkableCol; x += 1) {
+          if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_WALK_MASK) !== targetWalkBits) {
             continue;
           }
-          const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
-          const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
-          const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
-          const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
+          const nWalk = y > 0 && ((cellGrid[rowOffset - cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const sWalk = y + 1 < rows && ((cellGrid[rowOffset + cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const wWalk = x > 0 && ((cellGrid[rowOffset + x - 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const eWalk = x + 1 < cols && ((cellGrid[rowOffset + x + 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
           if (nWalk && sWalk && wWalk && eWalk) {
             continue;
           }
@@ -855,8 +996,12 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.stroke();
       }
     };
-    strokeWallFogLayer(1, wallExploredStroke);
-    strokeWallFogLayer(2, wallVisibleStroke);
+    if (hasExploredWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_EXPLORED, wallExploredStroke);
+    }
+    if (hasVisibleWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_VISIBLE, wallVisibleStroke);
+    }
 
     const markerBackingFill = withAlpha(mm.bg, 0.88);
     // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
@@ -2227,14 +2372,34 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
   }
 }
 
+interface MinimapCellsScanScratch {
+  hash: number;
+  legendFlags: number;
+}
+
+const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, legendFlags: 0 };
+
 export function hashMinimapCells(
   cells: readonly DungeonView['cells'][number][],
   width?: number,
   height?: number,
 ): number {
+  scanMinimapCellsInto(cells, minimapCellsScanScratch, width, height);
+  return minimapCellsScanScratch.hash;
+}
+
+function scanMinimapCellsInto(
+  cells: readonly DungeonView['cells'][number][],
+  out: MinimapCellsScanScratch,
+  width?: number,
+  height?: number,
+): void {
   let h = 0x811c9dc5;
+  let legendFlags = 0;
   if (!Array.isArray(cells)) {
-    return h >>> 0;
+    out.hash = h >>> 0;
+    out.legendFlags = 0;
+    return;
   }
   const hasCols = width !== undefined;
   const hasRows = height !== undefined;
@@ -2243,14 +2408,16 @@ export function hashMinimapCells(
   if (hasCols && hasRows) {
     const totalCells = cols * rows;
     if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
-      return h >>> 0;
+      out.hash = h >>> 0;
+      out.legendFlags = 0;
+      return;
     }
   }
   // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
   // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
   // packs both coordinates losslessly into one 32-bit FNV-1a mix.
   const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
-  for (let i = 0; i < cells.length; i += 1) {
+  for (let i = 0, len = cells.length; i < len; i += 1) {
     const c = cells[i];
     if (
       c == null ||
@@ -2264,8 +2431,26 @@ export function hashMinimapCells(
     ) {
       continue;
     }
-    const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
-    const markerCode = encodeMinimapMarkerCode(c.marker);
+    const fog = c.fog;
+    const fogCode = fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
+    const marker: string | undefined = c.marker;
+    const markerCode =
+      marker === undefined || marker === 'none' || marker === ''
+        ? 0
+        : encodeMinimapMarkerCode(marker);
+    if (fogCode !== 0 && markerCode >= 7 && markerCode <= 16) {
+      if (markerCode === 7) {
+        legendFlags |= MINIMAP_LEGEND_VAULT;
+      } else if (markerCode === 8) {
+        legendFlags |= MINIMAP_LEGEND_TRAP;
+      } else if (markerCode === 9) {
+        legendFlags |= MINIMAP_LEGEND_ALTAR;
+      } else if (markerCode === 10 || markerCode === 16) {
+        legendFlags |= MINIMAP_LEGEND_ELITE;
+      } else if (markerCode === 11) {
+        legendFlags |= MINIMAP_LEGEND_SECRET;
+      }
+    }
     // Zero-allocation FNV-1a over full integer x/y (no & 255 aliasing) + 10-bit flags:
     // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
     // bits 7..8: fog (2-bit), bit 9: hasLantern
@@ -2297,9 +2482,11 @@ export function hashMinimapCells(
     h ^= flags;
     h = Math.imul(h, 0x01000193);
   }
-  return h >>> 0;
+  out.hash = h >>> 0;
+  out.legendFlags = legendFlags;
 }
 
+// Preserved as the structural end-marker for the R55 hashMinimapCells zero-allocation static contract test.
 function dungeonHasVault(dungeon: DungeonView): boolean {
   if (!Array.isArray(dungeon.cells)) {
     return false;
@@ -2310,74 +2497,6 @@ function dungeonHasVault(dungeon: DungeonView): boolean {
       cell != null &&
       (cell.fog === 'explored' || cell.fog === 'visible') &&
       (cell.marker as string) === 'vault'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasTrap(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'trap'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasAltar(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'altar'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasElite(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'elite' || (cell.marker as string) === 'elite_trial')
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasSecret(dungeon: DungeonView): boolean {
-  if (!Array.isArray(dungeon.cells)) {
-    return false;
-  }
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell != null &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room')
     ) {
       return true;
     }
@@ -2399,9 +2518,69 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '暗室', marker: 'secret', conditionalSecret: true },
 ];
 
+function runBestEffort(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Best-effort teardown step.
+  }
+}
+
+function clearChildrenSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  try {
+    if (typeof el.replaceChildren === 'function') {
+      el.replaceChildren();
+      return;
+    }
+  } catch {
+    // Fall through to textContent fallback.
+  }
+  try {
+    el.textContent = '';
+  } catch {
+    // Best-effort child clearing.
+  }
+}
+
+function removeElementSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  let removed = false;
+  try {
+    if (typeof el.remove === 'function') {
+      el.remove();
+      removed = true;
+    }
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      const parent = el.parentNode;
+      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+        parent.removeChild(el);
+      }
+    } catch {
+      // Best-effort DOM removal fallback.
+    }
+  }
+}
+
 function releaseCanvas(canvas: HTMLCanvasElement): void {
-  canvas.width = 0;
-  canvas.height = 0;
+  try {
+    canvas.width = 0;
+  } catch {
+    // Best-effort canvas teardown.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Best-effort canvas teardown.
+  }
 }
 
 function buildMinimapLegend(): {
@@ -2505,7 +2684,16 @@ export function mountHud(
   let needsSynergyOverflowSync = false;
   let needsRelicOverflowSync = false;
   let lastRelicListWasUnmeasured = false;
-  let lastMinimapSignature = '';
+  let hasRenderedMinimap = false;
+  let lastMinimapFloor = -1;
+  let lastMinimapGridW = Number.NaN;
+  let lastMinimapGridH = Number.NaN;
+  let lastMinimapPlayerX = -1;
+  let lastMinimapPlayerY = -1;
+  let lastMinimapExploredPct: number | undefined = undefined;
+  let lastMinimapChasing = -1;
+  let lastMinimapStairsUnlocked = -1;
+  let lastMinimapCellsHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -2525,7 +2713,7 @@ export function mountHud(
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
-  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = [];
+  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
   const synergyButtonByTag = new Map<string, HTMLButtonElement>();
   let hoveredSynergyTag: string | null = null;
   let pinnedSynergyTag: string | null = null;
@@ -2552,9 +2740,11 @@ export function mountHud(
   let mixerMasterPct = volumeToPct(undefined, DEFAULT_MIXER_MASTER_VOLUME);
   let mixerSfxPct = volumeToPct(undefined, DEFAULT_MIXER_SFX_VOLUME);
   let mixerAmbiencePct = volumeToPct(undefined, DEFAULT_MIXER_AMBIENCE_VOLUME);
+  let lastTopBarTurn = Number.NaN;
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
+  let lastBindingCleared = false;
   let lastBindingHeaderKey = '';
   let lastBindingCodexKey = 'hidden';
   let lastConditionPillKey = '';
@@ -2808,26 +2998,266 @@ export function mountHud(
     ambienceSliderRow.input,
   ];
 
+  const containerOwnerDoc: Document | null = (() => {
+    try {
+      const owner = (container as { readonly ownerDocument?: unknown }).ownerDocument;
+      return owner !== null && owner !== undefined && typeof owner === 'object'
+        ? (owner as Document)
+        : null;
+    } catch {
+      return null;
+    }
+  })();
+
+  function getActiveElementSafe(): Element | null {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    if (liveDoc !== null) {
+      try {
+        const active = liveDoc.activeElement;
+        if (active != null) {
+          return active;
+        }
+      } catch {
+        // Fall through to container.ownerDocument fallback.
+      }
+    }
+    let liveOwnerDoc: Document | null = null;
+    try {
+      const rawOwner = (container as { readonly ownerDocument?: unknown }).ownerDocument;
+      if (rawOwner !== null && rawOwner !== undefined && typeof rawOwner === 'object') {
+        liveOwnerDoc = rawOwner as Document;
+      }
+    } catch {
+      liveOwnerDoc = null;
+    }
+    const fallbackDoc = liveOwnerDoc ?? containerOwnerDoc;
+    if (fallbackDoc !== null && fallbackDoc !== liveDoc) {
+      try {
+        return fallbackDoc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function focusSafe(el: unknown): boolean {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return false;
+    }
+    try {
+      const fn = (el as { readonly focus?: unknown }).focus;
+      if (typeof fn !== 'function') {
+        return false;
+      }
+      (fn as () => void).call(el);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function blurSafe(el: unknown): void {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return;
+    }
+    try {
+      const fn = (el as { readonly blur?: unknown }).blur;
+      if (typeof fn === 'function') {
+        (fn as () => void).call(el);
+      }
+    } catch {
+      // Ignore hostile blur() implementations.
+    }
+  }
+
   function isIndexableCollection(value: unknown): value is ArrayLike<unknown> {
     if (value === null || value === undefined || typeof value !== 'object') {
       return false;
     }
-    const candidate = value as { length?: unknown; [Symbol.iterator]?: unknown };
-    return typeof candidate.length === 'number' && typeof candidate[Symbol.iterator] === 'function';
+    try {
+      const candidate = value as { length?: unknown; [Symbol.iterator]?: unknown };
+      return (
+        typeof candidate.length === 'number' &&
+        Number.isFinite(candidate.length) &&
+        candidate.length >= 0 &&
+        typeof candidate[Symbol.iterator] === 'function'
+      );
+    } catch {
+      return false;
+    }
   }
 
-  function isNodeSelfHidden(node: unknown): boolean {
+  function safeGetCollectionLength(list: ArrayLike<unknown>): number {
+    try {
+      const len = list.length;
+      return typeof len === 'number' && Number.isFinite(len) && len > 0 ? len : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function safeGetCollectionItem(list: ArrayLike<unknown>, index: number): unknown {
+    try {
+      return list[index];
+    } catch {
+      return undefined;
+    }
+  }
+
+  function safeGetAttributeRaw(node: unknown, name: string): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (node as { readonly getAttribute?: unknown }).getAttribute;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return (fn as (attr: string) => unknown).call(node, name);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeClosest(el: unknown, selector: string): unknown {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return null;
+    }
+    try {
+      const fn = (el as { readonly closest?: unknown }).closest;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return (fn as (sel: string) => unknown).call(el, selector) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isNonElementNode(node: unknown): boolean {
     if (node === null || node === undefined || typeof node !== 'object') {
       return true;
     }
-    const candidate = node as { hidden?: unknown; getAttribute?: unknown };
-    if (candidate.hidden === true) {
+    if (
+      (typeof document !== 'undefined' && document !== null && node === document) ||
+      (containerOwnerDoc !== null && node === containerOwnerDoc)
+    ) {
       return true;
     }
-    if (typeof candidate.getAttribute === 'function') {
-      const hiddenAttr = (candidate.getAttribute as (name: string) => unknown)('hidden');
-      if (hiddenAttr !== null && hiddenAttr !== undefined) {
+    try {
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
+    } catch {
+      return false;
+    }
+  }
+
+  function getNextParentSafe(node: unknown): unknown {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return null;
+    }
+    try {
+      const parentNode = (node as { readonly parentNode?: unknown }).parentNode;
+      if (parentNode !== undefined) {
+        return parentNode;
+      }
+    } catch {
+      // Fall through to parentElement.
+    }
+    try {
+      return (node as { readonly parentElement?: unknown }).parentElement ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function getComputedStyleSafe(node: unknown): CSSStyleDeclaration | null {
+    if (typeof window === 'undefined' || window === null) {
+      return null;
+    }
+    try {
+      const fn = window.getComputedStyle;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return fn.call(window, node as Element) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isCssHiddenKeyword(raw: unknown, keyword: 'none' | 'hidden'): boolean {
+    if (raw === keyword) {
+      return true;
+    }
+    if (typeof raw !== 'string' || raw.length === 0) {
+      return false;
+    }
+    return raw.trim().toLowerCase() === keyword;
+  }
+
+  function isNodeSelfHidden(node: unknown, checkComputed = true): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return true;
+    }
+    try {
+      if ((node as { readonly hidden?: unknown }).hidden === true) {
         return true;
+      }
+    } catch {
+      // Continue checking attributes/styles independently.
+    }
+    const hiddenAttr = safeGetAttributeRaw(node, 'hidden');
+    if (hiddenAttr !== null && hiddenAttr !== undefined) {
+      return true;
+    }
+    if (safeGetAttributeRaw(node, 'aria-hidden') === 'true') {
+      return true;
+    }
+    let style: { readonly display?: unknown; readonly visibility?: unknown } | null | undefined;
+    try {
+      style = (
+        node as {
+          readonly style?: { readonly display?: unknown; readonly visibility?: unknown } | null;
+        }
+      ).style;
+    } catch {
+      style = null;
+    }
+    if (style != null) {
+      try {
+        if (isCssHiddenKeyword(style.display, 'none')) {
+          return true;
+        }
+      } catch {
+        // Continue checking inline visibility independently.
+      }
+      try {
+        if (isCssHiddenKeyword(style.visibility, 'hidden')) {
+          return true;
+        }
+      } catch {
+        // Ignore hostile inline visibility getter.
+      }
+    }
+    if (checkComputed) {
+      const computed = getComputedStyleSafe(node);
+      if (computed !== null) {
+        try {
+          if (isCssHiddenKeyword(computed.display, 'none')) {
+            return true;
+          }
+        } catch {
+          // Continue checking computed visibility independently.
+        }
+        try {
+          if (isCssHiddenKeyword(computed.visibility, 'hidden')) {
+            return true;
+          }
+        } catch {
+          // Ignore hostile computed visibility getter.
+        }
       }
     }
     return false;
@@ -2842,42 +3272,67 @@ export function mountHud(
   }
   const dialogScanBranches: DialogScanBranch[] = [];
 
-  function isDialogElementHidden(el: HTMLElement): boolean {
-    if (isNodeSelfHidden(el)) {
+  function isDialogElementHidden(el: unknown, stopAt: unknown = container): boolean {
+    if (isNonElementNode(el)) {
       return true;
     }
-    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+    if (isNodeSelfHidden(el, true)) {
       return true;
     }
-    let cur: unknown = (el as { parentNode?: unknown }).parentNode;
+    if (safeClosest(el, '[hidden]') != null) {
+      return true;
+    }
+    let cur: unknown = getNextParentSafe(el);
     let hops = 0;
     while (
       cur !== null &&
       cur !== undefined &&
-      cur !== container &&
-      typeof cur === 'object' &&
-      hops < 32
+      cur !== stopAt &&
+      !isNonElementNode(cur) &&
+      hops < 64
     ) {
-      if (isNodeSelfHidden(cur)) {
+      if (isNodeSelfHidden(cur, true)) {
         return true;
       }
-      cur = (cur as { parentNode?: unknown }).parentNode;
+      cur = getNextParentSafe(cur);
       hops += 1;
     }
     return false;
   }
 
-  function hasOtherVisibleDialog(): boolean {
-    const containerChildren = (container as { children?: unknown }).children;
-    if (isIndexableCollection(containerChildren) && containerChildren.length > 0) {
+  function isExternalDialogHidden(el: unknown): boolean {
+    if (isNonElementNode(el)) {
+      return true;
+    }
+    try {
+      if ((el as { readonly isConnected?: unknown }).isConnected === false) {
+        return true;
+      }
+    } catch {
+      // Ignore hostile isConnected getter.
+    }
+    return isDialogElementHidden(el, null);
+  }
+
+  function hasInContainerVisibleDialog(): boolean {
+    let containerChildren: unknown;
+    try {
+      containerChildren = (container as { readonly children?: unknown }).children;
+    } catch {
+      containerChildren = null;
+    }
+    const containerChildrenLen = isIndexableCollection(containerChildren)
+      ? safeGetCollectionLength(containerChildren)
+      : 0;
+    if (isIndexableCollection(containerChildren) && containerChildrenLen > 0) {
       let activeBranchCount = 0;
       try {
         for (
           let i = 0;
-          i < containerChildren.length && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
+          i < containerChildrenLen && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
           i += 1
         ) {
-          const child = containerChildren[i];
+          const child = safeGetCollectionItem(containerChildren, i);
           if (
             child === null ||
             child === undefined ||
@@ -2919,29 +3374,29 @@ export function mountHud(
             branch.head += 1;
             remaining -= 1;
 
-            if (!isNodeSelfHidden(node)) {
-              const candidate = node as {
-                getAttribute?: unknown;
-                children?: unknown;
-              };
-              if (
-                typeof candidate.getAttribute === 'function' &&
-                (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
-              ) {
-                return true;
-              }
-              if (
+            if (!isNodeSelfHidden(node, false)) {
+              if (safeGetAttributeRaw(node, 'role') === 'dialog') {
+                if (!isDialogElementHidden(node, container)) {
+                  return true;
+                }
+              } else if (
                 depth < MAX_OTHER_DIALOG_SCAN_DEPTH &&
                 branch.nodes.length - branch.head < remaining
               ) {
-                const branchChildren = candidate.children;
+                let branchChildren: unknown;
+                try {
+                  branchChildren = (node as { readonly children?: unknown }).children;
+                } catch {
+                  branchChildren = null;
+                }
                 if (isIndexableCollection(branchChildren)) {
+                  const branchChildrenLen = safeGetCollectionLength(branchChildren);
                   for (
                     let c = 0;
-                    c < branchChildren.length && branch.nodes.length - branch.head < remaining;
+                    c < branchChildrenLen && branch.nodes.length - branch.head < remaining;
                     c += 1
                   ) {
-                    const childNode = branchChildren[c];
+                    const childNode = safeGetCollectionItem(branchChildren, c);
                     if (
                       childNode !== null &&
                       childNode !== undefined &&
@@ -2972,15 +3427,42 @@ export function mountHud(
         }
       }
     }
-    if (typeof container.querySelectorAll !== 'function') {
+    let dialogs: unknown = null;
+    try {
+      const qsa = (container as { readonly querySelectorAll?: unknown }).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = (qsa as (sel: string) => unknown).call(container, '[role="dialog"]');
+      }
+    } catch {
+      dialogs = null;
+    }
+    if (dialogs === null || dialogs === undefined || typeof dialogs !== 'object') {
       return false;
     }
-    const dialogs = container.querySelectorAll('[role="dialog"]');
-    for (let i = 0; i < dialogs.length; i += 1) {
-      const el = dialogs[i] as HTMLElement | undefined;
-      if (el !== undefined && el !== mixerPopover && !isDialogElementHidden(el)) {
+    const dialogsLen = safeGetCollectionLength(dialogs as ArrayLike<unknown>);
+    for (let i = 0; i < dialogsLen; i += 1) {
+      const el = safeGetCollectionItem(dialogs as ArrayLike<unknown>, i);
+      if (
+        el !== null &&
+        el !== undefined &&
+        typeof el === 'object' &&
+        el !== mixerPopover &&
+        !isDialogElementHidden(el, container)
+      ) {
         return true;
       }
+    }
+    return false;
+  }
+
+  function hasOtherVisibleDialog(): boolean {
+    if (hasInContainerVisibleDialog()) {
+      return true;
+    }
+    const activeEl = getActiveElementSafe();
+    const activeDlg = safeClosest(activeEl, '[role="dialog"]');
+    if (activeDlg !== null && activeDlg !== mixerPopover && !isExternalDialogHidden(activeDlg)) {
+      return true;
     }
     return false;
   }
@@ -2989,7 +3471,7 @@ export function mountHud(
     nextOpen: boolean,
     opts?: { readonly playSound?: boolean; readonly restoreFocus?: boolean },
   ): void {
-    if (mixerOpen === nextOpen) {
+    if (destroyed || mixerOpen === nextOpen) {
       return;
     }
     if (nextOpen && (hasOtherVisibleDialog() || handlers?.isGlobalHotkeyBlocked?.('m') === true)) {
@@ -3006,21 +3488,11 @@ export function mountHud(
       handlers?.onUiSound?.('focus');
     }
     if (nextOpen) {
-      if (typeof masterSliderRow.input.focus === 'function') {
-        masterSliderRow.input.focus();
-      }
-    } else if (opts?.restoreFocus === true && typeof mixerToggleBtn.focus === 'function') {
-      mixerToggleBtn.focus();
-    } else if (typeof document !== 'undefined' && document.activeElement != null) {
-      const activeEl = document.activeElement;
-      const isActiveHtmlEl =
-        typeof HTMLElement === 'undefined' || activeEl instanceof HTMLElement;
-      if (
-        isActiveHtmlEl &&
-        isTargetContainedIn(mixerPopover, activeEl) &&
-        typeof (activeEl as { blur?: unknown }).blur === 'function'
-      ) {
-        (activeEl as HTMLElement).blur();
+      focusSafe(masterSliderRow.input);
+    } else if (!opts?.restoreFocus || !focusSafe(mixerToggleBtn)) {
+      const activeEl = getActiveElementSafe();
+      if (activeEl !== null && isTargetContainedIn(mixerPopover, activeEl)) {
+        blurSafe(activeEl);
       }
     }
   }
@@ -3053,7 +3525,7 @@ export function mountHud(
   entranceSkipHintBtn.type = 'button';
   entranceSkipHintBtn.hidden = true;
   entranceSkipHintBtn.setAttribute('aria-label', '按 Space、Enter、Esc 或点击跳过遇敌入场动画');
-  entranceSkipHintBtn.title = '按 [Space] / [Enter] / [Esc] 或点击立刻跳过入场，再次按招式键也可立即出招';
+  entranceSkipHintBtn.title = '按 [Space] / [Enter] / [Esc] 或点击立刻跳过入场；直接按招式键可跳过并立即出招';
   root.appendChild(entranceSkipHintBtn);
 
   // =========================================================================
@@ -3894,6 +4366,9 @@ export function mountHud(
   const partySlots: PartySlotRefs[] = [];
   for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
     const slot = buildPartySlot(i, (idx) => {
+      if (destroyed) {
+        return;
+      }
       slot.button.blur();
       handlers?.onSelectPartySlot?.(idx);
     });
@@ -4614,11 +5089,20 @@ export function mountHud(
   function cancelPendingSynergyOverflowRaf(): void {
     needsSynergyOverflowSync = false;
     needsRelicOverflowSync = false;
-    if (pendingSynergyOverflowRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(pendingSynergyOverflowRafId);
+    const rafId = pendingSynergyOverflowRafId;
+    pendingSynergyOverflowRafId = null;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
       }
-      pendingSynergyOverflowRafId = null;
     }
   }
 
@@ -4971,13 +5455,20 @@ export function mountHud(
   }
 
   function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
-    const active: RelicSynergyBadgeView[] = [];
-    if (Array.isArray(synergies)) {
+    let active: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
+    if (Array.isArray(synergies) && synergies.length > 0) {
+      let mutableActive: RelicSynergyBadgeView[] | null = null;
       for (let i = 0; i < synergies.length; i += 1) {
         const badge = synergies[i];
         if (badge !== undefined && badge !== null && (badge.tier === 1 || badge.tier === 2)) {
-          active.push(badge);
+          if (mutableActive === null) {
+            mutableActive = [];
+          }
+          mutableActive.push(badge);
         }
+      }
+      if (mutableActive !== null) {
+        active = mutableActive;
       }
     }
     currentActiveSynergies = active;
@@ -4998,8 +5489,12 @@ export function mountHud(
       setElementClass(synergyStrip, 'nc-synergy-strip--dense', isDenseSynergies);
     }
     if (active.length === 0) {
-      syncSynergyStripOverflow();
-      synergyButtonByTag.clear();
+      if (lastSynergyStripOverflow || pendingSynergyOverflowRafId !== null) {
+        syncSynergyStripOverflow();
+      }
+      if (synergyButtonByTag.size > 0) {
+        synergyButtonByTag.clear();
+      }
       if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
         hoveredSynergyTag = null;
         pinnedSynergyTag = null;
@@ -5091,7 +5586,7 @@ export function mountHud(
     }
     relicCanvases.length = 0;
     relicButtonById.clear();
-    relicList.replaceChildren();
+    clearChildrenSafe(relicList);
     lastAuthoritativeRelicHiddenCount = 0;
     if (!preserveMeasuredDims) {
       lastMeasuredRelicClientH = 0;
@@ -5290,6 +5785,9 @@ export function mountHud(
   }
 
   const onRelicClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5314,6 +5812,9 @@ export function mountHud(
   };
 
   const onRelicPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5325,6 +5826,9 @@ export function mountHud(
   };
 
   const onSynergyClick = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5348,6 +5852,9 @@ export function mountHud(
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5359,6 +5866,9 @@ export function mountHud(
   };
 
   const onSynergyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findSynergyButton(event.target);
     if (!btn) {
       return;
@@ -5370,7 +5880,7 @@ export function mountHud(
   };
 
   const onDownsideClick = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     pinnedRelicId = null;
@@ -5388,7 +5898,7 @@ export function mountHud(
   };
 
   const onDownsidePointerOver = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5398,7 +5908,7 @@ export function mountHud(
   };
 
   const onDownsideFocusIn = (): void => {
-    if (currentActiveDownsides.length === 0) {
+    if (destroyed || currentActiveDownsides.length === 0) {
       return;
     }
     hoveredRelicId = null;
@@ -5408,7 +5918,7 @@ export function mountHud(
   };
 
   const onRelicPanelPointerOut = (event: MouseEvent): void => {
-    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5418,6 +5928,9 @@ export function mountHud(
   };
 
   const onRelicFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const btn = findRelicButton(event.target);
     if (!btn) {
       return;
@@ -5429,7 +5942,7 @@ export function mountHud(
   };
 
   const onRelicPanelFocusOut = (event: FocusEvent): void => {
-    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5514,10 +6027,18 @@ export function mountHud(
   ): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
+      if (
+        lastBindingCleared &&
+        bindingBar.hidden &&
+        inspectedSkillSlot === null &&
+        skillPopover.hidden
+      ) {
+        return;
+      }
       if (!bindingBar.hidden) {
         bindingBar.hidden = true;
       }
-      currentActiveSkills = [];
+      currentActiveSkills = EMPTY_SKILLS;
       currentActiveAllyElement = null;
       currentBattleLivingFoeCount = 0;
       lastBattleTargetKey = '';
@@ -5584,8 +6105,10 @@ export function mountHud(
         battleActionHint.title = '';
       }
       closeSkillPopover();
+      lastBindingCleared = true;
       return;
     }
+    lastBindingCleared = false;
 
     const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
     const targetChanged =
@@ -6388,6 +6911,9 @@ export function mountHud(
   // Topbar, Battle Action & Global Listeners (cleaned up on destroy)
   // =========================================================================
   const onCodexClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     codexBtn.blur();
     if (mixerOpen) {
       setMixerOpen(false);
@@ -6396,37 +6922,49 @@ export function mountHud(
   };
 
   const onSaveClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     saveBtn.blur();
     handlers?.onManualSave?.();
   };
 
   const onMuteClick = (): void => {
-    if (typeof muteBtn.blur === 'function') {
-      muteBtn.blur();
+    if (destroyed) {
+      return;
     }
+    blurSafe(muteBtn);
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
-    if (typeof mixerToggleBtn.blur === 'function') {
-      mixerToggleBtn.blur();
+    if (destroyed) {
+      return;
     }
+    blurSafe(mixerToggleBtn);
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
   const onMixerMuteClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     handlers?.onToggleMute?.();
   };
 
   const onMixerCloseClick = (event?: MouseEvent): void => {
-    if (typeof mixerCloseBtn.blur === 'function') {
-      mixerCloseBtn.blur();
+    if (destroyed) {
+      return;
     }
+    blurSafe(mixerCloseBtn);
     const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
     setMixerOpen(false, { playSound: true, restoreFocus });
   };
 
   const onMasterSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(masterSliderRow.input.value, mixerMasterPct);
     mixerMasterPct = pct;
     applyMixerSliderDom(masterSliderRow, pct);
@@ -6436,6 +6974,9 @@ export function mountHud(
   };
 
   const onSfxSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(sfxSliderRow.input.value, mixerSfxPct);
     mixerSfxPct = pct;
     applyMixerSliderDom(sfxSliderRow, pct);
@@ -6445,6 +6986,9 @@ export function mountHud(
   };
 
   const onAmbienceSliderInput = (): void => {
+    if (destroyed) {
+      return;
+    }
     const pct = parseSliderPct(ambienceSliderRow.input.value, mixerAmbiencePct);
     mixerAmbiencePct = pct;
     applyMixerSliderDom(ambienceSliderRow, pct);
@@ -6454,6 +6998,9 @@ export function mountHud(
   };
 
   const onMixerSliderChange = (): void => {
+    if (destroyed) {
+      return;
+    }
     handlers?.onCommitAudioPreferences?.();
     handlers?.onUiSound?.('focus');
   };
@@ -6488,6 +7035,9 @@ export function mountHud(
   };
 
   const onSkillPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -6498,6 +7048,9 @@ export function mountHud(
   };
 
   const onSkillPointerOut = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -6510,6 +7063,9 @@ export function mountHud(
   };
 
   const onSkillFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const slot = readInspectedSkillSlot(event.target);
     if (slot === null) {
       return;
@@ -6571,6 +7127,9 @@ export function mountHud(
     isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
       closePartyAffixPopover();
       return;
@@ -6584,13 +7143,16 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    if (isTargetContainedIn(partyStrip, event.relatedTarget)) {
+    if (destroyed || isTargetContainedIn(partyStrip, event.relatedTarget)) {
       return;
     }
     closePartyAffixPopover();
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (isInsideBadgeTooltipTarget(event.target)) {
       closePartyAffixPopover();
       return;
@@ -6604,6 +7166,9 @@ export function mountHud(
   };
 
   const onPartyFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const leftSlot = readInspectedPartySlot(event.target) !== null;
     const leftPopover = isInsidePartyAffixPopover(event.target);
     if (!leftSlot && !leftPopover) {
@@ -6619,7 +7184,7 @@ export function mountHud(
   };
 
   const onPartyWheel = (event: WheelEvent): void => {
-    if (partyAffixPopover.hidden) {
+    if (destroyed || partyAffixPopover.hidden) {
       return;
     }
     if (partyAffixPopover.scrollHeight <= partyAffixPopover.clientHeight) {
@@ -6637,6 +7202,9 @@ export function mountHud(
   };
 
   const onSkillFocusOut = (event: FocusEvent): void => {
+    if (destroyed) {
+      return;
+    }
     if (readInspectedSkillSlot(event.target) === null) {
       return;
     }
@@ -6649,6 +7217,9 @@ export function mountHud(
   };
 
   const onSkill0Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn0.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -6656,6 +7227,9 @@ export function mountHud(
   };
 
   const onSkill1Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn1.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -6663,6 +7237,9 @@ export function mountHud(
   };
 
   const onSkill2Click = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillBtn2.blur();
     inspectedSkillSlot = null;
     syncSkillPopover();
@@ -6670,11 +7247,17 @@ export function mountHud(
   };
 
   const onTargetClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     targetBtn.blur();
     handlers?.onCycleTarget?.();
   };
 
   const onSkillInspectClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     skillInspectBtn.blur();
     const hasSkills =
       countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
@@ -6685,28 +7268,43 @@ export function mountHud(
   };
 
   const onPactClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     pactBtn.blur();
     closeSkillPopover();
     handlers?.onAttemptPact?.();
   };
 
   const onFleeClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     fleeBtn.blur();
     closeSkillPopover();
     handlers?.onFlee?.();
   };
 
   const onCoachDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     coachDismissBtn.blur();
     handlers?.onDismissOnboarding?.();
   };
 
   const onRelicToastDismissClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     relicToastDismissBtn.blur();
     handlers?.onDismissRelicToast?.();
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
+    if (destroyed) {
+      return;
+    }
     const hasPinnedRelicPopover =
       pinnedRelicId !== null || pinnedSynergyTag !== null || pinnedDownsideLedger;
     if (!mixerOpen && !hasPinnedRelicPopover) {
@@ -6742,7 +7340,7 @@ export function mountHud(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
+    if (destroyed || event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
@@ -6764,22 +7362,16 @@ export function mountHud(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      const hasHtmlElement = typeof HTMLElement !== 'undefined';
-      const activeEl =
-        typeof document !== 'undefined' &&
-        hasHtmlElement &&
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : hasHtmlElement && event.target instanceof HTMLElement
-            ? event.target
-            : typeof document !== 'undefined' &&
-                document.activeElement != null &&
-                mixerFocusables.includes(document.activeElement as HTMLElement)
-              ? (document.activeElement as HTMLElement)
-              : event.target != null && mixerFocusables.includes(event.target as HTMLElement)
-                ? (event.target as HTMLElement)
-                : null;
-      const curIdx = activeEl !== null ? mixerFocusables.indexOf(activeEl) : -1;
+      const docActive = getActiveElementSafe();
+      const docIdx =
+        docActive !== null ? mixerFocusables.indexOf(docActive as HTMLElement) : -1;
+      const curIdx =
+        docIdx >= 0
+          ? docIdx
+          : event.target != null
+            ? mixerFocusables.indexOf(event.target as HTMLElement)
+            : -1;
+      const activeEl = curIdx >= 0 ? mixerFocusables[curIdx] : null;
       const count = mixerFocusables.length;
       const nextIdx = event.shiftKey
         ? curIdx <= 0
@@ -6789,8 +7381,7 @@ export function mountHud(
           ? 0
           : curIdx + 1;
       const nextTarget = mixerFocusables[nextIdx];
-      if (nextTarget !== undefined && typeof nextTarget.focus === 'function') {
-        nextTarget.focus();
+      if (focusSafe(nextTarget)) {
         if (count > 1 || nextTarget !== activeEl) {
           handlers?.onUiSound?.('focus');
         }
@@ -6902,22 +7493,58 @@ export function mountHud(
     }
   };
 
-  const buildMinimapSig = (
+  const matchesMinimapCache = (
     dungeon: DungeonView,
+    cellsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
-  ): string => {
+  ): boolean => {
+    if (!hasRenderedMinimap) {
+      return false;
+    }
     const safeFloor = safeInt(dungeon.floor, 1);
     const safePlayerX = safeInt(dungeon.playerX, 0);
     const safePlayerY = safeInt(dungeon.playerY, 0);
     const safeChasing =
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
-    const cellsHash = hashMinimapCells(
-      dungeon.cells,
-      safeInt(dungeon.width, 1),
-      safeInt(dungeon.height, 1),
+    const stairsFlag = dungeon.stairsUnlocked === false ? 0 : 1;
+    return (
+      safeFloor === lastMinimapFloor &&
+      Object.is(dungeon.width, lastMinimapGridW) &&
+      Object.is(dungeon.height, lastMinimapGridH) &&
+      safePlayerX === lastMinimapPlayerX &&
+      safePlayerY === lastMinimapPlayerY &&
+      Object.is(dungeon.exploredPct, lastMinimapExploredPct) &&
+      safeChasing === lastMinimapChasing &&
+      stairsFlag === lastMinimapStairsUnlocked &&
+      cellsHash === lastMinimapCellsHash &&
+      mmSize.w === lastMinimapW &&
+      mmSize.h === lastMinimapH &&
+      dpr === lastMinimapDpr
     );
-    return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
+  };
+
+  const storeMinimapCache = (
+    dungeon: DungeonView,
+    cellsHash: number,
+    mmSize: { readonly w: number; readonly h: number },
+    dpr: number,
+  ): void => {
+    hasRenderedMinimap = true;
+    lastMinimapFloor = safeInt(dungeon.floor, 1);
+    lastMinimapGridW = dungeon.width;
+    lastMinimapGridH = dungeon.height;
+    lastMinimapPlayerX = safeInt(dungeon.playerX, 0);
+    lastMinimapPlayerY = safeInt(dungeon.playerY, 0);
+    lastMinimapExploredPct = dungeon.exploredPct;
+    lastMinimapChasing =
+      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+    lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
+    lastMinimapCellsHash = cellsHash;
+    lastMinimapW = mmSize.w;
+    lastMinimapH = mmSize.h;
+    lastMinimapDpr = dpr;
+    lastMinimapDungeonRef = dungeon;
   };
 
   const syncPartySlots = (
@@ -6998,20 +7625,22 @@ export function mountHud(
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr &&
-      lastMinimapSignature !== ''
+      hasRenderedMinimap
     ) {
       return;
     }
     if (lastDungeonView === null || minimapPanel.hidden) {
-      lastMinimapSignature = '';
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
     }
-    lastMinimapW = mmSize.w;
-    lastMinimapH = mmSize.h;
-    lastMinimapDpr = dpr;
-    lastMinimapDungeonRef = lastDungeonView;
-    lastMinimapSignature = buildMinimapSig(lastDungeonView, mmSize, dpr);
+    scanMinimapCellsInto(
+      lastDungeonView.cells,
+      minimapCellsScanScratch,
+      safeInt(lastDungeonView.width, 1),
+      safeInt(lastDungeonView.height, 1),
+    );
+    storeMinimapCache(lastDungeonView, minimapCellsScanScratch.hash, mmSize, dpr);
     renderMinimap(minimapCanvas, lastDungeonView);
   };
 
@@ -7049,7 +7678,7 @@ export function mountHud(
       mmSize.w !== lastMinimapW ||
       mmSize.h !== lastMinimapH ||
       dpr !== lastMinimapDpr ||
-      lastMinimapSignature === '';
+      !hasRenderedMinimap;
     if (
       !dprChanged &&
       !minimapNeedsResize &&
@@ -7066,7 +7695,7 @@ export function mountHud(
       !partyPopoverNeedsReanchor &&
       (lastDungeonView === null || minimapPanel.hidden)
     ) {
-      lastMinimapSignature = '';
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
     }
@@ -7099,6 +7728,9 @@ export function mountHud(
   };
 
   const onMotionClick = (): void => {
+    if (destroyed) {
+      return;
+    }
     motionBtn.blur();
     handlers?.onToggleMotionMode?.();
   };
@@ -7440,16 +8072,34 @@ export function mountHud(
       motionMode = 'full';
     }
     const isReducedMode = motionMode === 'reduced';
+    if (safeTurn !== lastTopBarTurn) {
+      lastTopBarTurn = safeTurn;
+      turnValue.textContent = String(safeTurn);
+    }
+    const isBossFloorFlag =
+      typeof vm.dungeon.isBossFloor === 'boolean' ? vm.dungeon.isBossFloor : undefined;
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}/${isBossFloorFlag === true ? 1 : isBossFloorFlag === false ? 0 : 'u'}\u0000${vm.dungeon.floorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
     if (nextTopBarKey !== lastTopBarKey) {
       lastTopBarKey = nextTopBarKey;
-      floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
+      const isFinalFloor = safeMaxFloor > 1 && safeFloor >= safeMaxFloor;
+      const isBossFinalFloor =
+        isFinalFloor &&
+        (isBossFloorFlag !== undefined
+          ? isBossFloorFlag
+          : safeFloor % 3 === 0 || (safeMaxFloor >= 5 && safeFloor === safeMaxFloor));
+      floorBadge.textContent = isFinalFloor
+        ? `第 ${safeFloor}/${safeMaxFloor} 层 · 终层`
+        : `第 ${safeFloor}/${safeMaxFloor} 层`;
+      floorBadge.title = isFinalFloor
+        ? isBossFinalFloor
+          ? `第 ${safeFloor}/${safeMaxFloor} 层（终层 · 镇渊首领）`
+          : `第 ${safeFloor}/${safeMaxFloor} 层（终层）`
+        : '';
       floorTitle.textContent = vm.dungeon.floorTitle;
-      turnValue.textContent = String(safeTurn);
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
@@ -7617,37 +8267,46 @@ export function mountHud(
         mmSize.w === lastMinimapW &&
         mmSize.h === lastMinimapH &&
         dpr === lastMinimapDpr &&
-        lastMinimapSignature !== '';
+        hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        const hasVault = dungeonHasVault(vm.dungeon);
+        // Single pass computes both the 32-bit FNV-1a cells hash AND all 5 conditional legend flags
+        scanMinimapCellsInto(
+          vm.dungeon.cells,
+          minimapCellsScanScratch,
+          safeInt(vm.dungeon.width, 1),
+          safeInt(vm.dungeon.height, 1),
+        );
+        const cellsHash = minimapCellsScanScratch.hash;
+        const legendFlags = minimapCellsScanScratch.legendFlags;
+        const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
         if (hasVault !== lastVaultLegendVisible) {
           lastVaultLegendVisible = hasVault;
           if (vaultLegendItem !== null) {
             vaultLegendItem.hidden = !hasVault;
           }
         }
-        const hasTrap = dungeonHasTrap(vm.dungeon);
+        const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
         if (hasTrap !== lastTrapLegendVisible) {
           lastTrapLegendVisible = hasTrap;
           if (trapLegendItem !== null) {
             trapLegendItem.hidden = !hasTrap;
           }
         }
-        const hasAltar = dungeonHasAltar(vm.dungeon);
+        const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
         if (hasAltar !== lastAltarLegendVisible) {
           lastAltarLegendVisible = hasAltar;
           if (altarLegendItem !== null) {
             altarLegendItem.hidden = !hasAltar;
           }
         }
-        const hasElite = dungeonHasElite(vm.dungeon);
+        const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
         if (hasElite !== lastEliteLegendVisible) {
           lastEliteLegendVisible = hasElite;
           if (eliteLegendItem !== null) {
             eliteLegendItem.hidden = !hasElite;
           }
         }
-        const hasSecret = dungeonHasSecret(vm.dungeon);
+        const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
         if (hasSecret !== lastSecretLegendVisible) {
           lastSecretLegendVisible = hasSecret;
           if (secretLegendItem !== null) {
@@ -7666,13 +8325,9 @@ export function mountHud(
           lastLegendDense = isDenseLegend;
           setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
         }
-        const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
-        lastMinimapW = mmSize.w;
-        lastMinimapH = mmSize.h;
-        lastMinimapDpr = dpr;
-        lastMinimapDungeonRef = vm.dungeon;
-        if (minimapSig !== lastMinimapSignature) {
-          lastMinimapSignature = minimapSig;
+        const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        storeMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        if (minimapChanged) {
           renderMinimap(minimapCanvas, vm.dungeon);
         }
       }
@@ -7805,83 +8460,144 @@ export function mountHud(
       return;
     }
     destroyed = true;
-    for (const slot of partySlots) {
-      slot.button.removeEventListener('click', slot.onClick);
-    }
-    codexBtn.removeEventListener('click', onCodexClick);
-    saveBtn.removeEventListener('click', onSaveClick);
-    motionBtn.removeEventListener('click', onMotionClick);
-    entranceSkipHintBtn.removeEventListener('click', onEntranceSkipHintClick);
-    muteBtn.removeEventListener('click', onMuteClick);
-    mixerToggleBtn.removeEventListener('click', onMixerToggleClick);
-    mixerMuteBtn.removeEventListener('click', onMixerMuteClick);
-    mixerCloseBtn.removeEventListener('click', onMixerCloseClick);
-    masterSliderRow.input.removeEventListener('input', onMasterSliderInput);
-    masterSliderRow.input.removeEventListener('change', onMixerSliderChange);
-    sfxSliderRow.input.removeEventListener('input', onSfxSliderInput);
-    sfxSliderRow.input.removeEventListener('change', onMixerSliderChange);
-    ambienceSliderRow.input.removeEventListener('input', onAmbienceSliderInput);
-    ambienceSliderRow.input.removeEventListener('change', onMixerSliderChange);
-    skillBtn0.removeEventListener('click', onSkill0Click);
-    skillBtn1.removeEventListener('click', onSkill1Click);
-    skillBtn2.removeEventListener('click', onSkill2Click);
-    battleActions.removeEventListener('mouseover', onSkillPointerOver);
-    battleActions.removeEventListener('mouseout', onSkillPointerOut);
-    battleActions.removeEventListener('focusin', onSkillFocusIn);
-    battleActions.removeEventListener('focusout', onSkillFocusOut);
-    partyStrip.removeEventListener('mouseover', onPartyPointerOver);
-    partyStrip.removeEventListener('mouseout', onPartyPointerOut);
-    partyStrip.removeEventListener('focusin', onPartyFocusIn);
-    partyStrip.removeEventListener('focusout', onPartyFocusOut);
-    partyStrip.removeEventListener('wheel', onPartyWheel);
-    targetBtn.removeEventListener('click', onTargetClick);
-    skillInspectBtn.removeEventListener('click', onSkillInspectClick);
-    pactBtn.removeEventListener('click', onPactClick);
-    fleeBtn.removeEventListener('click', onFleeClick);
-    coachDismissBtn.removeEventListener('click', onCoachDismissClick);
-    relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
-    relicList.removeEventListener('click', onRelicClick);
-    relicList.removeEventListener('mouseover', onRelicPointerOver);
-    relicList.removeEventListener('scroll', onRelicListScroll);
-    synergyStrip.removeEventListener('click', onSynergyClick);
-    synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
-    synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
-    synergyStrip.removeEventListener('scroll', onSynergyStripScroll);
-    relicDownsideBadge.removeEventListener('click', onDownsideClick);
-    relicDownsideBadge.removeEventListener('mouseover', onDownsidePointerOver);
-    relicDownsideBadge.removeEventListener('focusin', onDownsideFocusIn);
-    relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
-    relicList.removeEventListener('focusin', onRelicFocusIn);
-    relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
-    document.removeEventListener('mousedown', onDocumentPointerDown);
-    window.removeEventListener('keydown', onWindowKeyDown);
-    cancelPendingSynergyOverflowRaf();
-    if (pendingResizeRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(pendingResizeRafId);
+    // Detach global listeners & cancel pending RAFs FIRST inside per-call try/catch
+    // so throwing child DOM stubs or document === null never leak globals or timers.
+    try {
+      if (
+        typeof document !== 'undefined' &&
+        document !== null &&
+        typeof document.removeEventListener === 'function'
+      ) {
+        document.removeEventListener('mousedown', onDocumentPointerDown);
       }
-      pendingResizeRafId = null;
+    } catch {
+      // Best-effort global listener teardown.
     }
-    window.removeEventListener('resize', onWindowResize);
-    if (wroteDatasetMotion && container.dataset) {
-      delete container.dataset.ncMotion;
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window !== null &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('keydown', onWindowKeyDown);
+      }
+    } catch {
+      // Best-effort global listener teardown.
     }
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window !== null &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('resize', onWindowResize);
+      }
+    } catch {
+      // Best-effort global listener teardown.
+    }
+    cancelPendingSynergyOverflowRaf();
+    const resizeRafId = pendingResizeRafId;
+    pendingResizeRafId = null;
+    if (resizeRafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(resizeRafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
+      }
+    }
+    for (const slot of partySlots) {
+      runBestEffort(() => slot.button.removeEventListener?.('click', slot.onClick));
+    }
+    runBestEffort(() => codexBtn.removeEventListener?.('click', onCodexClick));
+    runBestEffort(() => saveBtn.removeEventListener?.('click', onSaveClick));
+    runBestEffort(() => motionBtn.removeEventListener?.('click', onMotionClick));
+    runBestEffort(() => entranceSkipHintBtn.removeEventListener?.('click', onEntranceSkipHintClick));
+    runBestEffort(() => muteBtn.removeEventListener?.('click', onMuteClick));
+    runBestEffort(() => mixerToggleBtn.removeEventListener?.('click', onMixerToggleClick));
+    runBestEffort(() => mixerMuteBtn.removeEventListener?.('click', onMixerMuteClick));
+    runBestEffort(() => mixerCloseBtn.removeEventListener?.('click', onMixerCloseClick));
+    runBestEffort(() => masterSliderRow.input.removeEventListener?.('input', onMasterSliderInput));
+    runBestEffort(() => masterSliderRow.input.removeEventListener?.('change', onMixerSliderChange));
+    runBestEffort(() => sfxSliderRow.input.removeEventListener?.('input', onSfxSliderInput));
+    runBestEffort(() => sfxSliderRow.input.removeEventListener?.('change', onMixerSliderChange));
+    runBestEffort(() =>
+      ambienceSliderRow.input.removeEventListener?.('input', onAmbienceSliderInput),
+    );
+    runBestEffort(() =>
+      ambienceSliderRow.input.removeEventListener?.('change', onMixerSliderChange),
+    );
+    runBestEffort(() => skillBtn0.removeEventListener?.('click', onSkill0Click));
+    runBestEffort(() => skillBtn1.removeEventListener?.('click', onSkill1Click));
+    runBestEffort(() => skillBtn2.removeEventListener?.('click', onSkill2Click));
+    runBestEffort(() => battleActions.removeEventListener?.('mouseover', onSkillPointerOver));
+    runBestEffort(() => battleActions.removeEventListener?.('mouseout', onSkillPointerOut));
+    runBestEffort(() => battleActions.removeEventListener?.('focusin', onSkillFocusIn));
+    runBestEffort(() => battleActions.removeEventListener?.('focusout', onSkillFocusOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('mouseover', onPartyPointerOver));
+    runBestEffort(() => partyStrip.removeEventListener?.('mouseout', onPartyPointerOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('focusin', onPartyFocusIn));
+    runBestEffort(() => partyStrip.removeEventListener?.('focusout', onPartyFocusOut));
+    runBestEffort(() => partyStrip.removeEventListener?.('wheel', onPartyWheel));
+    runBestEffort(() => targetBtn.removeEventListener?.('click', onTargetClick));
+    runBestEffort(() => skillInspectBtn.removeEventListener?.('click', onSkillInspectClick));
+    runBestEffort(() => pactBtn.removeEventListener?.('click', onPactClick));
+    runBestEffort(() => fleeBtn.removeEventListener?.('click', onFleeClick));
+    runBestEffort(() => coachDismissBtn.removeEventListener?.('click', onCoachDismissClick));
+    runBestEffort(() =>
+      relicToastDismissBtn.removeEventListener?.('click', onRelicToastDismissClick),
+    );
+    runBestEffort(() => relicList.removeEventListener?.('click', onRelicClick));
+    runBestEffort(() => relicList.removeEventListener?.('mouseover', onRelicPointerOver));
+    runBestEffort(() => relicList.removeEventListener?.('scroll', onRelicListScroll));
+    runBestEffort(() => synergyStrip.removeEventListener?.('click', onSynergyClick));
+    runBestEffort(() => synergyStrip.removeEventListener?.('mouseover', onSynergyPointerOver));
+    runBestEffort(() => synergyStrip.removeEventListener?.('focusin', onSynergyFocusIn));
+    runBestEffort(() => synergyStrip.removeEventListener?.('scroll', onSynergyStripScroll));
+    runBestEffort(() => relicDownsideBadge.removeEventListener?.('click', onDownsideClick));
+    runBestEffort(() =>
+      relicDownsideBadge.removeEventListener?.('mouseover', onDownsidePointerOver),
+    );
+    runBestEffort(() => relicDownsideBadge.removeEventListener?.('focusin', onDownsideFocusIn));
+    runBestEffort(() => relicPanel.removeEventListener?.('mouseout', onRelicPanelPointerOut));
+    runBestEffort(() => relicList.removeEventListener?.('focusin', onRelicFocusIn));
+    runBestEffort(() => relicPanel.removeEventListener?.('focusout', onRelicPanelFocusOut));
+    runBestEffort(() => {
+      if (wroteDatasetMotion && container.dataset) {
+        delete container.dataset.ncMotion;
+      }
+    });
     clearRelicList();
     lastRelicSynergySignature = '';
-    synergyStrip.hidden = true;
-    setElementClass(synergyStrip, 'nc-synergy-strip--dense', false);
-    setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
-    synergyStrip.replaceChildren();
+    runBestEffort(() => {
+      synergyStrip.hidden = true;
+      setElementClass(synergyStrip, 'nc-synergy-strip--dense', false);
+      setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
+    });
+    clearChildrenSafe(synergyStrip);
     synergyButtonByTag.clear();
     currentActiveSynergies = [];
     currentActiveDownsides = [];
     lastRelicDownsideKey = 'hidden';
-    relicDownsideBadge.hidden = true;
-    popDownsideLedgerList.replaceChildren();
-    popDownsideLedgerList.hidden = true;
-    setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
-    setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
-    setElementClass(relicPanel, 'nc-relic-panel--has-synergies', false);
+    runBestEffort(() => {
+      relicDownsideBadge.hidden = true;
+    });
+    clearChildrenSafe(popDownsideLedgerList);
+    runBestEffort(() => {
+      popDownsideLedgerList.hidden = true;
+    });
+    runBestEffort(() => {
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
+    });
+    runBestEffort(() => {
+      setElementClass(relicPanel, 'nc-relic-panel--has-synergies', false);
+    });
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
@@ -7903,19 +8619,39 @@ export function mountHud(
     lastMeasuredSynergyOverflowOrigin = null;
     lastAuthoritativeRelicHiddenCount = 0;
     lastRelicListWasUnmeasured = false;
-    setElementClass(relicList, 'nc-relic-list--overflow', false);
-    relicOverflowCue.hidden = true;
-    relicOverflowCue.textContent = '';
-    relicOverflowCue.title = '';
-    relicOverflowCue.removeAttribute('aria-label');
+    runBestEffort(() => {
+      setElementClass(relicList, 'nc-relic-list--overflow', false);
+    });
+    runBestEffort(() => {
+      relicOverflowCue.hidden = true;
+      relicOverflowCue.textContent = '';
+      relicOverflowCue.title = '';
+      relicOverflowCue.removeAttribute?.('aria-label');
+    });
     lastTopBarKey = '';
     lastAudioMixerKey = '';
     lastAudioMuted = false;
     mixerOpen = false;
-    mixerPopover.hidden = true;
-    setElementClass(root, 'nc-hud--mixer-open', false);
+    runBestEffort(() => {
+      mixerPopover.hidden = true;
+    });
+    runBestEffort(() => {
+      setElementClass(root, 'nc-hud--mixer-open', false);
+    });
+    lastTopBarTurn = Number.NaN;
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
+    hasRenderedMinimap = false;
+    lastMinimapFloor = -1;
+    lastMinimapGridW = Number.NaN;
+    lastMinimapGridH = Number.NaN;
+    lastMinimapPlayerX = -1;
+    lastMinimapPlayerY = -1;
+    lastMinimapExploredPct = undefined;
+    lastMinimapChasing = -1;
+    lastMinimapStairsUnlocked = -1;
+    lastMinimapCellsHash = 0;
+    lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
     lastConditionPillKey = '';
@@ -7936,8 +8672,8 @@ export function mountHud(
     lastSkillSlotKeys.fill('');
     lastTargetBtnKey = 'hidden';
     lastBattleActionsDense = false;
-    applyBattleCadenceLocked(false);
-    applyBattleEntranceSkipHint(false);
+    runBestEffort(() => applyBattleCadenceLocked(false));
+    runBestEffort(() => applyBattleEntranceSkipHint(false));
     lastPactBtnKey = '';
     lastFleeBtnKey = '';
     lastBattleActionHintKey = 'hidden';
@@ -7965,9 +8701,9 @@ export function mountHud(
       releaseCanvas(canvas);
     }
     for (const slot of partySlots) {
-      clearPartySlotActiveMatchupBadge(slot);
-      clearPartySlotSwitchBadge(slot);
-      clearPartySlotEotBadge(slot);
+      runBestEffort(() => clearPartySlotActiveMatchupBadge(slot));
+      runBestEffort(() => clearPartySlotSwitchBadge(slot));
+      runBestEffort(() => clearPartySlotEotBadge(slot));
       releaseCanvas(slot.portraitCanvas);
       releaseCanvas(slot.elementCanvas);
       releaseCanvas(slot.clanCanvas);
@@ -7975,10 +8711,10 @@ export function mountHud(
       releaseCanvas(slot.weaknessCanvas);
       releaseCanvas(slot.chargeCanvas);
     }
-    closeSkillPopover();
-    closePartyAffixPopover();
-    relicToastLayer.remove();
-    root.remove();
+    runBestEffort(() => closeSkillPopover());
+    runBestEffort(() => closePartyAffixPopover());
+    removeElementSafe(relicToastLayer);
+    removeElementSafe(root);
   }
 
   function closeMixer(): void {

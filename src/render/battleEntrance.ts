@@ -356,11 +356,22 @@ export function getBattleEntranceFloorTheme(floor: number): FloorEntranceTheme {
 
 const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
 const MAX_CONSECUTIVE_BANNER_GRADIENT_FAILURES = 5;
-const bannerGradientCacheByCtx = new WeakMap<
+let bannerGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   Map<string, CanvasGradient>
 >();
-const bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+let bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+let battleEntranceCacheEpoch = 0;
+let battleEntranceGlobalDisposeEpoch = 0;
+let battleEntranceCtxDisposeEpoch = new WeakMap<CanvasRenderingContext2D, number>();
+
+function readCtxDisposeEpochSafe(ctx: CanvasRenderingContext2D): number {
+  try {
+    return battleEntranceCtxDisposeEpoch.get(ctx) ?? 0;
+  } catch {
+    return 0;
+  }
+}
 
 function recordBannerGradientFailure(ctx: CanvasRenderingContext2D): void {
   const next = (bannerGradientFailuresByCtx.get(ctx) ?? 0) + 1;
@@ -392,33 +403,93 @@ function getCachedBannerBgGradient(
   ) {
     return null;
   }
-  if (typeof ctx.createLinearGradient !== 'function') {
-    return null;
-  }
+  const epoch = battleEntranceCacheEpoch;
   let grad: CanvasGradient | null | undefined;
   try {
-    grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH) as CanvasGradient | null | undefined;
-    if (grad == null || typeof grad.addColorStop !== 'function') {
-      recordBannerGradientFailure(ctx);
+    const createLinearGradient = ctx.createLinearGradient;
+    if (typeof createLinearGradient !== 'function') {
       return null;
     }
-    grad.addColorStop(0, BANNER_BG_TOP);
-    grad.addColorStop(1, BANNER_BG_BOTTOM);
+    grad = createLinearGradient.call(ctx, 0, -qHalfH, 0, qHalfH) as
+      | CanvasGradient
+      | null
+      | undefined;
+    if (grad == null) {
+      if (epoch === battleEntranceCacheEpoch) {
+        recordBannerGradientFailure(ctx);
+      }
+      return null;
+    }
+    const addColorStop = grad.addColorStop;
+    if (typeof addColorStop !== 'function') {
+      if (epoch === battleEntranceCacheEpoch) {
+        recordBannerGradientFailure(ctx);
+      }
+      return null;
+    }
+    addColorStop.call(grad, 0, BANNER_BG_TOP);
+    addColorStop.call(grad, 1, BANNER_BG_BOTTOM);
   } catch {
-    recordBannerGradientFailure(ctx);
+    if (epoch === battleEntranceCacheEpoch) {
+      recordBannerGradientFailure(ctx);
+    }
     return null;
   }
-  let cache = existingCache;
-  if (cache === undefined) {
-    cache = new Map<string, CanvasGradient>();
-    bannerGradientCacheByCtx.set(ctx, cache);
+  if (epoch === battleEntranceCacheEpoch) {
+    let cache = bannerGradientCacheByCtx.get(ctx);
+    if (cache === undefined) {
+      cache = new Map<string, CanvasGradient>();
+      bannerGradientCacheByCtx.set(ctx, cache);
+    }
+    if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
+      cache.clear();
+    }
+    cache.set(key, grad);
+    resetBannerGradientFailures(ctx);
   }
-  if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
-    cache.clear();
-  }
-  cache.set(key, grad);
-  resetBannerGradientFailures(ctx);
   return grad;
+}
+
+/**
+ * Releases cached Canvas2D banner gradients, circuit-breaker failure latches, and active
+ * `BattleEntranceDirector` banner text measurement caches.
+ *
+ * - When `ctx` is provided (non-null object), clears only that context's inner gradient map,
+ *   removes `ctx` from gradient/failure WeakMaps, and advances `ctx`'s disposal epoch so active
+ *   directors bound to `ctx` re-measure text without affecting other live contexts (e.g., on
+ *   direct-canvas `contextrestored`).
+ * - When `ctx` is omitted (`undefined` or `null`), replaces all WeakMaps with fresh instances
+ *   and advances the global disposal epoch so all cached gradients, failure latches, and active
+ *   director text measurement caches across all contexts are released (e.g., on scene teardown).
+ * - Never throws on `null`, `undefined`, primitives, or hostile/revoked proxies.
+ */
+export function disposeBattleEntranceCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    battleEntranceCacheEpoch += 1;
+    battleEntranceGlobalDisposeEpoch += 1;
+    bannerGradientCacheByCtx = new WeakMap<
+      CanvasRenderingContext2D,
+      Map<string, CanvasGradient>
+    >();
+    bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+    battleEntranceCtxDisposeEpoch = new WeakMap<CanvasRenderingContext2D, number>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  battleEntranceCacheEpoch += 1;
+  try {
+    const existingCache = bannerGradientCacheByCtx.get(ctx);
+    if (existingCache !== undefined) {
+      existingCache.clear();
+    }
+    bannerGradientCacheByCtx.delete(ctx);
+    bannerGradientFailuresByCtx.delete(ctx);
+    battleEntranceCtxDisposeEpoch.set(ctx, battleEntranceCacheEpoch);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -462,19 +533,18 @@ function measureTextWidthSafe(
   text: string,
   fontPx: number,
 ): number {
-  if (typeof ctx.measureText === 'function') {
-    try {
-      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
-      const measured =
-        metrics !== null && metrics !== undefined && typeof metrics.width === 'number'
-          ? metrics.width
-          : Number.NaN;
+  try {
+    const measureText = ctx.measureText;
+    if (typeof measureText === 'function') {
+      const metrics = measureText.call(ctx, text) as { readonly width?: unknown } | null | undefined;
+      const rawWidth = metrics !== null && metrics !== undefined ? metrics.width : Number.NaN;
+      const measured = typeof rawWidth === 'number' ? rawWidth : Number.NaN;
       if (Number.isFinite(measured) && measured > 0) {
         return measured;
       }
-    } catch {
-      // Degrade cleanly on restricted/mock Canvas2D contexts.
     }
+  } catch {
+    // Degrade cleanly on restricted/mock Canvas2D contexts (including throwing getters).
   }
   return text.length * fontPx * 0.72;
 }
@@ -532,13 +602,56 @@ function writeGlobalAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): voi
 }
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
-  if (typeof ctx.setLineDash === 'function') {
-    try {
-      ctx.setLineDash(segments);
-    } catch {
-      // Degrade cleanly on minimal/strict canvas mocks whose setLineDash throws.
+  try {
+    const setLineDash = ctx.setLineDash;
+    if (typeof setLineDash === 'function') {
+      setLineDash.call(ctx, segments);
     }
+  } catch {
+    // Degrade cleanly on minimal/strict canvas mocks whose setLineDash getter or method throws.
   }
+}
+
+/**
+ * Complete Canvas2D entry-point primitive guard for battle entrance rendering.
+ * Validates all 14 required Canvas2D drawing primitives before any `ctx.save()` is called.
+ */
+function hasBattleEntranceDrawPrimitives(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  try {
+    const c = ctx as Partial<CanvasRenderingContext2D>;
+    return (
+      typeof c.save === 'function' &&
+      typeof c.restore === 'function' &&
+      typeof c.translate === 'function' &&
+      typeof c.scale === 'function' &&
+      typeof c.rotate === 'function' &&
+      typeof c.beginPath === 'function' &&
+      typeof c.closePath === 'function' &&
+      typeof c.moveTo === 'function' &&
+      typeof c.lineTo === 'function' &&
+      typeof c.fill === 'function' &&
+      typeof c.stroke === 'function' &&
+      typeof c.fillRect === 'function' &&
+      typeof c.fillText === 'function' &&
+      typeof c.strokeText === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasSafeViewportDimensions(width: number, height: number): boolean {
+  return (
+    Number.isFinite(width) &&
+    Number.isFinite(height) &&
+    width > 0 &&
+    height > 0 &&
+    Number.isFinite(width * 1.25) &&
+    Number.isFinite(height * 1.25)
+  );
 }
 
 function drawOutlinedText(
@@ -598,6 +711,7 @@ function createEmptyAshMote(): AshMote {
 
 function resolveSeed(
   options: BattleEntranceStartOptions,
+  enemyName: string,
   floor: BattleEntranceFloor | null,
   px: number,
   py: number,
@@ -608,7 +722,7 @@ function resolveSeed(
     return options.seed >>> 0;
   }
   const floorSuffix = floor !== null ? `:F${floor}` : '';
-  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${options.enemyName ?? ''}${floorSuffix}`;
+  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${enemyName}${floorSuffix}`;
   return hashVisualSeed(tag);
 }
 
@@ -632,6 +746,9 @@ export class BattleEntranceDirector {
   private activeMoteCount = 0;
 
   private bannerMeasureCtx: CanvasRenderingContext2D | null = null;
+  private bannerMeasureGlobalEpoch = -1;
+  private bannerMeasureCtxEpoch = -1;
+  private bannerMeasureResetToken = 0;
   private bannerMainText = '';
   private bannerMainFont = '';
   private bannerMainWidth = -1;
@@ -716,7 +833,7 @@ export class BattleEntranceDirector {
           ? DEFAULT_BOSS_ROUND_LABEL
           : DEFAULT_ROUND_LABEL;
 
-    this.seed = resolveSeed(options, this.floor, px, py, ex, ey);
+    this.seed = resolveSeed(options, rawName, this.floor, px, py, ex, ey);
     this.activeMoteCount =
       this.mode === 'reduced' ? 0 : this.mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
 
@@ -785,8 +902,25 @@ export class BattleEntranceDirector {
     this.recomputeSnapshot();
   }
 
+  /**
+   * Clears cached banner text measurement metrics, detaches the cached `CanvasRenderingContext2D`
+   * reference, and releases cached Canvas2D banner gradients & circuit-breaker failure latches via
+   * `disposeBattleEntranceCaches(ctx)` without interrupting an active entrance sequence
+   * (e.g., on canvas `contextrestored`).
+   * When `ctx` is provided, only clears that context's cached metrics and gradients.
+   */
+  public invalidateRenderCaches(ctx?: CanvasRenderingContext2D | null): void {
+    if (ctx === undefined || ctx === null || this.bannerMeasureCtx === ctx) {
+      this.resetBannerMeasureCache();
+    }
+    disposeBattleEntranceCaches(ctx);
+  }
+
   private resetBannerMeasureCache(): void {
+    this.bannerMeasureResetToken += 1;
     this.bannerMeasureCtx = null;
+    this.bannerMeasureGlobalEpoch = -1;
+    this.bannerMeasureCtxEpoch = -1;
     this.bannerMainText = '';
     this.bannerMainFont = '';
     this.bannerMainWidth = -1;
@@ -825,7 +959,7 @@ export class BattleEntranceDirector {
     width: number,
     height: number,
   ): void {
-    if (!ctx || !this.active || this.snapshot.renderScene !== 'explore') {
+    if (!hasBattleEntranceDrawPrimitives(ctx) || !this.active || this.snapshot.renderScene !== 'explore') {
       return;
     }
     if (
@@ -833,10 +967,7 @@ export class BattleEntranceDirector {
       !Number.isFinite(enemyScreenY) ||
       !Number.isFinite(tileSize) ||
       tileSize <= 0 ||
-      !Number.isFinite(width) ||
-      !Number.isFinite(height) ||
-      width <= 0 ||
-      height <= 0
+      !hasSafeViewportDimensions(width, height)
     ) {
       return;
     }
@@ -1006,7 +1137,7 @@ export class BattleEntranceDirector {
    * Draws full-viewport wipe curtain during `'wipe'` and ceremonial round banner during `'arrive'`.
    */
   public drawOverlay(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    if (!ctx || !this.active || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    if (!hasBattleEntranceDrawPrimitives(ctx) || !this.active || !hasSafeViewportDimensions(width, height)) {
       return;
     }
 
@@ -1029,7 +1160,7 @@ export class BattleEntranceDirector {
    * while leaving the director's prior state completely intact.
    */
   public prewarm(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    if (!ctx || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    if (!hasBattleEntranceDrawPrimitives(ctx) || !hasSafeViewportDimensions(width, height)) {
       return;
     }
 
@@ -1069,7 +1200,7 @@ export class BattleEntranceDirector {
       this.recomputeSnapshot();
       this.drawOverlay(ctx, width, height);
 
-      // 2. Warm boss alert + boss arrive banner with subtitle
+      // 2. Warm boss alert + boss arrive banner with subtitle (halfH = 42) and subtitle-less (halfH = 29)
       this.start({
         isBoss: true,
         reducedMotion: false,
@@ -1084,6 +1215,11 @@ export class BattleEntranceDirector {
 
       this.elapsedMs = MODE_TIMINGS.boss.wipeEndMs + 220;
       this.recomputeSnapshot();
+      this.drawOverlay(ctx, width, height);
+
+      // Warm subtitle-less banner gradient (halfH = 29) & top-rail crest path so the first subtitle-less battle incurs 0 lazy gradient churn
+      this.enemyName = '';
+      this.floor = 1;
       this.drawOverlay(ctx, width, height);
 
       // 3. Warm reduced single-curtain wipe peak
@@ -1229,8 +1365,8 @@ export class BattleEntranceDirector {
         const zoomT = clamp(elapsed / timings.wipeMidMs, 0, 1);
         snap.cameraZoom = 1 + (timings.zoomMax - 1) * easeOutCubic(zoomT);
         const focusBlend = CAMERA_FOCUS_BLEND_MAX * easeOutCubic(snap.alertProgress);
-        snap.cameraFocusX = this.playerX + (this.enemyX - this.playerX) * focusBlend;
-        snap.cameraFocusY = this.playerY + (this.enemyY - this.playerY) * focusBlend;
+        snap.cameraFocusX = this.playerX * (1 - focusBlend) + this.enemyX * focusBlend;
+        snap.cameraFocusY = this.playerY * (1 - focusBlend) + this.enemyY * focusBlend;
       }
 
       snap.allySlideX = normalizeZero(-slideDist);
@@ -1264,8 +1400,10 @@ export class BattleEntranceDirector {
         } else {
           const zoomT = clamp(elapsed / timings.wipeMidMs, 0, 1);
           snap.cameraZoom = 1 + (timings.zoomMax - 1) * easeOutCubic(zoomT);
-          snap.cameraFocusX = this.playerX + (this.enemyX - this.playerX) * CAMERA_FOCUS_BLEND_MAX;
-          snap.cameraFocusY = this.playerY + (this.enemyY - this.playerY) * CAMERA_FOCUS_BLEND_MAX;
+          snap.cameraFocusX =
+            this.playerX * (1 - CAMERA_FOCUS_BLEND_MAX) + this.enemyX * CAMERA_FOCUS_BLEND_MAX;
+          snap.cameraFocusY =
+            this.playerY * (1 - CAMERA_FOCUS_BLEND_MAX) + this.enemyY * CAMERA_FOCUS_BLEND_MAX;
         }
       } else {
         snap.alertProgress = 0;
@@ -1619,45 +1757,82 @@ export class BattleEntranceDirector {
     const titleFontPx = safeFontSize(isBoss ? 26 : 24);
     const subtitleFontPx = safeFontSize(14);
     const baseAlpha = readBaseAlphaSafe(ctx);
+    const currentGlobalEpoch = battleEntranceGlobalDisposeEpoch;
+    const currentCtxEpoch = readCtxDisposeEpochSafe(ctx);
 
     ctx.save();
     try {
       writeGlobalAlphaSafe(ctx, baseAlpha * alpha);
       setLineDashSafe(ctx, EMPTY_DASH);
 
-      if (this.bannerMeasureCtx !== ctx) {
-        this.bannerMeasureCtx = ctx;
-        this.bannerMainWidth = -1;
-        this.bannerSubWidth = -1;
+      if (
+        this.bannerMeasureCtx !== ctx ||
+        this.bannerMeasureGlobalEpoch !== currentGlobalEpoch ||
+        this.bannerMeasureCtxEpoch !== currentCtxEpoch
+      ) {
+        this.resetBannerMeasureCache();
       }
+
+      const measureResetToken = this.bannerMeasureResetToken;
+      let measureInvalidated = false;
 
       const titleFont = `700 ${titleFontPx}px ${FONT_SERIF}`;
       ctx.font = titleFont;
+      let titleW: number;
       if (
-        this.bannerMainWidth < 0 ||
-        this.bannerMainText !== title ||
-        this.bannerMainFont !== titleFont
+        this.bannerMainWidth >= 0 &&
+        this.bannerMainText === title &&
+        this.bannerMainFont === titleFont
       ) {
-        this.bannerMainWidth = measureTextWidthSafe(ctx, title, titleFontPx);
-        this.bannerMainText = title;
-        this.bannerMainFont = titleFont;
+        titleW = this.bannerMainWidth;
+      } else {
+        titleW = measureTextWidthSafe(ctx, title, titleFontPx);
+        if (
+          this.bannerMeasureResetToken !== measureResetToken ||
+          battleEntranceGlobalDisposeEpoch !== currentGlobalEpoch ||
+          readCtxDisposeEpochSafe(ctx) !== currentCtxEpoch
+        ) {
+          measureInvalidated = true;
+          this.resetBannerMeasureCache();
+        } else {
+          this.bannerMeasureCtx = ctx;
+          this.bannerMeasureGlobalEpoch = currentGlobalEpoch;
+          this.bannerMeasureCtxEpoch = currentCtxEpoch;
+          this.bannerMainWidth = titleW;
+          this.bannerMainText = title;
+          this.bannerMainFont = titleFont;
+        }
       }
-      const titleW = this.bannerMainWidth;
 
       let subW = 0;
       if (hasSubtitle) {
         const subtitleFont = `600 ${subtitleFontPx}px ${FONT_SANS}`;
         ctx.font = subtitleFont;
         if (
-          this.bannerSubWidth < 0 ||
-          this.bannerSubText !== subtitle ||
-          this.bannerSubFont !== subtitleFont
+          !measureInvalidated &&
+          this.bannerSubWidth >= 0 &&
+          this.bannerSubText === subtitle &&
+          this.bannerSubFont === subtitleFont
         ) {
-          this.bannerSubWidth = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
-          this.bannerSubText = subtitle;
-          this.bannerSubFont = subtitleFont;
+          subW = this.bannerSubWidth;
+        } else {
+          subW = measureTextWidthSafe(ctx, subtitle, subtitleFontPx);
+          if (
+            measureInvalidated ||
+            this.bannerMeasureResetToken !== measureResetToken ||
+            battleEntranceGlobalDisposeEpoch !== currentGlobalEpoch ||
+            readCtxDisposeEpochSafe(ctx) !== currentCtxEpoch
+          ) {
+            this.resetBannerMeasureCache();
+          } else {
+            this.bannerMeasureCtx = ctx;
+            this.bannerMeasureGlobalEpoch = currentGlobalEpoch;
+            this.bannerMeasureCtxEpoch = currentCtxEpoch;
+            this.bannerSubWidth = subW;
+            this.bannerSubText = subtitle;
+            this.bannerSubFont = subtitleFont;
+          }
         }
-        subW = this.bannerSubWidth;
       }
 
       const safePad = VIEWPORT.safePadding;
@@ -1871,7 +2046,7 @@ export class BattleEntranceDirector {
         );
       } else if (isBoss && floorTheme !== null) {
         // Compact centered top-rail floor-crest micro-diamond + flanking ticks for subtitle-less Boss tablets
-        const crestY = -halfH + 5;
+        const crestY = -halfH + 9.5;
         const crestRx = 3.2;
         const crestRy = 2.2;
         const tickInnerX = crestRx + 2.6;
@@ -1900,6 +2075,13 @@ export class BattleEntranceDirector {
         ctx.fill();
       }
     } finally {
+      if (
+        this.bannerMeasureCtx === ctx &&
+        (battleEntranceGlobalDisposeEpoch !== currentGlobalEpoch ||
+          readCtxDisposeEpochSafe(ctx) !== currentCtxEpoch)
+      ) {
+        this.resetBannerMeasureCache();
+      }
       writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }

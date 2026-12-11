@@ -2595,6 +2595,2113 @@ describe('R16 #4: throwing/null stub DOM boundaries & invalid container.ownerDoc
 });
 
 // =============================================================================
+// 6d. R17 Modal Hardening Regressions (#1, #2, #3, #5)
+// =============================================================================
+
+describe('R17 #1: throwing property getters in dialog-stacking guards', () => {
+  it('#1: hostile sibling [role="dialog"] with throwing getters on hidden/closest/getAttribute/nodeType/computed, plus throwing container.querySelectorAll & dialogs.length/index getters -> Escape and Tab succeed with 0 uncaught throws in CodexModal & PactReplaceModal', () => {
+    activeDom = installFakeDom();
+    const origHostQsaDesc = Object.getOwnPropertyDescriptor(activeDom.host, 'querySelectorAll');
+
+    const makeHostileGetterDialogs = () => {
+      const hostileHidden = new FakeElement('section');
+      Object.defineProperty(hostileHidden, 'hidden', {
+        get() {
+          throw new Error('hidden getter boom');
+        },
+        configurable: true,
+      });
+
+      const hostileClosest = new FakeElement('section');
+      Object.defineProperty(hostileClosest, 'closest', {
+        get() {
+          throw new Error('closest getter boom');
+        },
+        configurable: true,
+      });
+
+      const hostileGetAttr = new FakeElement('section');
+      Object.defineProperty(hostileGetAttr, 'getAttribute', {
+        get() {
+          throw new Error('getAttribute getter boom');
+        },
+        configurable: true,
+      });
+
+      const hostileNodeType = new FakeElement('section');
+      Object.defineProperty(hostileNodeType, 'nodeType', {
+        get() {
+          throw new Error('nodeType getter boom');
+        },
+        configurable: true,
+      });
+
+      const hostileComputedDisplay = new FakeElement('section');
+      const hostileComputedVisibility = new FakeElement('section');
+      const hostileComputedZIndex = new FakeElement('section');
+      const hostileComputedPosition = new FakeElement('section');
+      hostileComputedPosition.style.zIndex = '50';
+
+      return {
+        list: [
+          hostileHidden,
+          hostileClosest,
+          hostileGetAttr,
+          hostileNodeType,
+          hostileComputedDisplay,
+          hostileComputedVisibility,
+          hostileComputedZIndex,
+          hostileComputedPosition,
+        ],
+        hostileComputedDisplay,
+        hostileComputedVisibility,
+        hostileComputedZIndex,
+        hostileComputedPosition,
+      };
+    };
+
+    const installSplitHostileComputedStyle = (
+      hostile: ReturnType<typeof makeHostileGetterDialogs>,
+    ) => {
+      const hits = { display: 0, visibility: 0, zIndex: 0, position: 0 };
+      (globalThis.window as unknown as { getComputedStyle?: (el: unknown) => unknown }).getComputedStyle =
+        (el: unknown) => {
+          if (el === hostile.hostileComputedDisplay) {
+            return {
+              get display() {
+                hits.display += 1;
+                throw new Error('computed.display getter boom');
+              },
+              visibility: 'visible',
+              zIndex: 'auto',
+              position: 'fixed',
+            };
+          }
+          if (el === hostile.hostileComputedVisibility) {
+            return {
+              display: 'flex',
+              get visibility() {
+                hits.visibility += 1;
+                throw new Error('computed.visibility getter boom');
+              },
+              zIndex: 'auto',
+              position: 'fixed',
+            };
+          }
+          if (el === hostile.hostileComputedZIndex) {
+            return {
+              display: 'flex',
+              visibility: 'visible',
+              get zIndex() {
+                hits.zIndex += 1;
+                throw new Error('computed.zIndex getter boom');
+              },
+              position: 'fixed',
+            };
+          }
+          if (el === hostile.hostileComputedPosition) {
+            return {
+              display: 'flex',
+              visibility: 'visible',
+              zIndex: '50',
+              get position() {
+                hits.position += 1;
+                throw new Error('computed.position getter boom');
+              },
+            };
+          }
+          return { display: 'flex', visibility: 'visible', zIndex: 'auto', position: 'fixed' };
+        };
+      return hits;
+    };
+
+    const origGetComputedStyle = (
+      globalThis.window as unknown as { getComputedStyle?: unknown }
+    ).getComputedStyle;
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      // 1a. Hostile sibling property getters (hidden, closest, getAttribute, nodeType, split computed getters)
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+      const codexDialog = activeDom.host.findByClass('nc-codex-modal')!;
+      codexBackdrop.style.zIndex = '90';
+      const hostile = makeHostileGetterDialogs();
+      for (const el of hostile.list) {
+        activeDom.host.appendChild(el);
+      }
+      const codexComputedHits = installSplitHostileComputedStyle(hostile);
+
+      const hostileDialogList: Record<number, unknown> & { length: number } = {
+        0: codexDialog,
+        1: hostile.list[0],
+        2: hostile.list[1],
+        3: hostile.list[2],
+        4: hostile.list[3],
+        5: hostile.list[4],
+        6: hostile.list[5],
+        7: hostile.list[6],
+        8: hostile.list[7],
+        length: 10,
+      };
+      Object.defineProperty(hostileDialogList, 9, {
+        get() {
+          throw new Error('dialogs[9] getter boom');
+        },
+        configurable: true,
+      });
+      activeDom.host.querySelectorAll = (() =>
+        hostileDialogList) as unknown as typeof activeDom.host.querySelectorAll;
+
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+      expect(codexComputedHits.display).toBeGreaterThan(0);
+      expect(codexComputedHits.visibility).toBeGreaterThan(0);
+      expect(codexComputedHits.zIndex).toBeGreaterThan(0);
+      expect(codexComputedHits.position).toBeGreaterThan(0);
+
+      // 1b. Throwing dialogs.length getter
+      codex.open(createCodexFixture());
+      activeDom.host.querySelectorAll = (() => ({
+        get length() {
+          throw new Error('dialogs.length getter boom');
+        },
+      })) as unknown as typeof activeDom.host.querySelectorAll;
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+
+      // 1c. Throwing property getter on container.querySelectorAll
+      codex.open(createCodexFixture());
+      Object.defineProperty(activeDom.host, 'querySelectorAll', {
+        get() {
+          throw new Error('container.querySelectorAll getter boom');
+        },
+        configurable: true,
+      });
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      (globalThis.window as unknown as { getComputedStyle?: unknown }).getComputedStyle =
+        origGetComputedStyle;
+      if (origHostQsaDesc) {
+        Object.defineProperty(activeDom.host, 'querySelectorAll', origHostQsaDesc);
+      } else {
+        Reflect.deleteProperty(activeDom.host, 'querySelectorAll');
+      }
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      // 2a. Hostile sibling property getters (hidden, closest, getAttribute, nodeType, split computed getters)
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+      const pactCard = activeDom.host.findByClass('nc-pact-replace-card')!;
+      pactBackdrop.style.zIndex = '75';
+      const hostile = makeHostileGetterDialogs();
+      for (const el of hostile.list) {
+        activeDom.host.appendChild(el);
+      }
+      const pactComputedHits = installSplitHostileComputedStyle(hostile);
+
+      const hostileDialogList: Record<number, unknown> & { length: number } = {
+        0: pactCard,
+        1: hostile.list[0],
+        2: hostile.list[1],
+        3: hostile.list[2],
+        4: hostile.list[3],
+        5: hostile.list[4],
+        6: hostile.list[5],
+        7: hostile.list[6],
+        8: hostile.list[7],
+        length: 10,
+      };
+      Object.defineProperty(hostileDialogList, 9, {
+        get() {
+          throw new Error('dialogs[9] getter boom');
+        },
+        configurable: true,
+      });
+      activeDom.host.querySelectorAll = (() =>
+        hostileDialogList) as unknown as typeof activeDom.host.querySelectorAll;
+
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+      expect(pactComputedHits.display).toBeGreaterThan(0);
+      expect(pactComputedHits.visibility).toBeGreaterThan(0);
+      expect(pactComputedHits.zIndex).toBeGreaterThan(0);
+      expect(pactComputedHits.position).toBeGreaterThan(0);
+
+      // 2b. Throwing dialogs.length getter
+      pact.open(createPactReplaceFixture(false));
+      activeDom.host.querySelectorAll = (() => ({
+        get length() {
+          throw new Error('dialogs.length getter boom');
+        },
+      })) as unknown as typeof activeDom.host.querySelectorAll;
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+
+      // 2c. Throwing property getter on container.querySelectorAll
+      pact.open(createPactReplaceFixture(false));
+      Object.defineProperty(activeDom.host, 'querySelectorAll', {
+        get() {
+          throw new Error('container.querySelectorAll getter boom');
+        },
+        configurable: true,
+      });
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+      expect(onCancel).toHaveBeenCalledTimes(3);
+    } finally {
+      (globalThis.window as unknown as { getComputedStyle?: unknown }).getComputedStyle =
+        origGetComputedStyle;
+      if (origHostQsaDesc) {
+        Object.defineProperty(activeDom.host, 'querySelectorAll', origHostQsaDesc);
+      } else {
+        Reflect.deleteProperty(activeDom.host, 'querySelectorAll');
+      }
+      pact.destroy();
+    }
+  });
+});
+
+describe('R17 #2: globalThis.document = null and globalThis.window = null resilience', () => {
+  it('#2a: globalThis.document = null with valid container.ownerDocument succeeds across CodexModal search clear/close/Tab and PactReplaceModal Tab/Escape with 0 TypeErrors', () => {
+    activeDom = installFakeDom();
+    const validOwnerDoc = activeDom.doc;
+    Object.defineProperty(activeDom.host, 'ownerDocument', {
+      value: validOwnerDoc,
+      configurable: true,
+      writable: true,
+    });
+
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      searchInput.value = '不存在的异兽名称';
+      searchInput.dispatchEvent({ type: 'input', target: searchInput });
+
+      (globalThis as unknown as { document: Document | null }).document = null;
+
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escClear = activeDom!.dispatchWindowKeyDown({
+          key: 'Escape',
+          code: 'Escape',
+          target: searchInput as unknown as EventTarget,
+        });
+        expect(escClear.defaultPrevented).toBe(true);
+        expect(searchInput.value).toBe('');
+        expect(codex.isOpen()).toBe(true);
+
+        const escClose = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escClose.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = validOwnerDoc;
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      (globalThis as unknown as { document: Document | null }).document = null;
+
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = validOwnerDoc;
+      pact.destroy();
+    }
+  });
+
+  it('#2b: globalThis.window = null with a visible sibling dialog causes 0 TypeErrors on Tab/Escape/destroy in CodexModal & PactReplaceModal', () => {
+    activeDom = installFakeDom();
+    const savedWindow = globalThis.window;
+
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+      codexBackdrop.style.zIndex = '90';
+
+      const visibleSibling = new FakeElement('section');
+      visibleSibling.setAttribute('role', 'dialog');
+      visibleSibling.style.zIndex = '20';
+      activeDom.host.appendChild(visibleSibling);
+
+      (globalThis as unknown as { window: Window | null }).window = null;
+
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+      expect(() => codex.destroy()).not.toThrow();
+    } finally {
+      (globalThis as unknown as { window: unknown }).window = savedWindow;
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+      pactBackdrop.style.zIndex = '75';
+
+      const visibleSibling = new FakeElement('section');
+      visibleSibling.setAttribute('role', 'dialog');
+      visibleSibling.style.zIndex = '20';
+      activeDom.host.appendChild(visibleSibling);
+
+      (globalThis as unknown as { window: Window | null }).window = null;
+
+      expect(() => {
+        const tabEv = activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped).toBe(true);
+        const escEv = activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(escEv.defaultPrevented).toBe(true);
+      }).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(() => pact.destroy()).not.toThrow();
+    } finally {
+      (globalThis as unknown as { window: unknown }).window = savedWindow;
+      pact.destroy();
+    }
+  });
+});
+
+describe('R17 #3: LCA-relative z-index comparison for external activeDialog under shared positioned ancestor', () => {
+  it('#3: shared <div style="z-index: 10"> wrapping host and external dialog (z-index: "" / "20" / "-1") does NOT deadlock CodexModal (90) or PactReplaceModal (75), while z-index: "95" DOES block cleanly', () => {
+    activeDom = installFakeDom();
+    const appShell = new FakeElement('div');
+    appShell.id = 'app-shell';
+    appShell.style.position = 'relative';
+    appShell.style.zIndex = '10';
+    (activeDom.doc as unknown as { body: FakeElement }).body.appendChild(appShell);
+    appShell.appendChild(activeDom.host);
+
+    const extBackdrop = new FakeElement('div');
+    const extDialog = new FakeElement('section');
+    extDialog.setAttribute('role', 'dialog');
+    const extBtn = new FakeElement('button');
+    extDialog.appendChild(extBtn);
+    extBackdrop.appendChild(extDialog);
+    appShell.appendChild(extBackdrop);
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+      codexBackdrop.style.zIndex = '90';
+
+      for (const lowZ of ['', '20', '-1'] as const) {
+        extBackdrop.style.zIndex = lowZ;
+        extBtn.focus();
+        codexSound.mockClear();
+        const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, `codex Tab with external z="${lowZ}"`).toBe(true);
+        expect(codexSound).toHaveBeenCalledWith('focus');
+      }
+
+      // Higher external dialog (z=95) inside the same shared wrapper MUST block
+      extBackdrop.style.zIndex = '95';
+      extBtn.focus();
+      codexSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+      expect(codexSound).not.toHaveBeenCalled();
+
+      // Lower external dialog back to z=20 -> Escape closes CodexModal cleanly
+      extBackdrop.style.zIndex = '20';
+      extBtn.focus();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+      pactBackdrop.style.zIndex = '75';
+
+      for (const lowZ of ['', '20', '-1'] as const) {
+        extBackdrop.style.zIndex = lowZ;
+        extBtn.focus();
+        pactSound.mockClear();
+        const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, `pact Tab with external z="${lowZ}"`).toBe(true);
+        expect(pactSound).toHaveBeenCalledWith('focus');
+      }
+
+      // Higher external dialog (z=95) inside the same shared wrapper MUST block
+      extBackdrop.style.zIndex = '95';
+      extBtn.focus();
+      pactSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(pact.isOpen()).toBe(true);
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(pactSound).not.toHaveBeenCalled();
+
+      // Lower external dialog back to z=-1 -> Escape cancels PactReplaceModal cleanly
+      extBackdrop.style.zIndex = '-1';
+      extBtn.focus();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(pact.isOpen()).toBe(false);
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+describe('R17 #5: ignore explicit position: static non-flex/grid ancestor z-index while honoring flex/grid items', () => {
+  it('#5: static z-index: 999 wrapper over lower sibling (50) and static z-index: 0 wrapper over modal backdrop (90/75) do NOT deadlock, while flex parent + static z-index: 99 child DOES block', () => {
+    activeDom = installFakeDom();
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+      codexBackdrop.style.position = 'fixed';
+      codexBackdrop.style.zIndex = '90';
+
+      // Wrap codexBackdrop in <div style="position: static; z-index: 0"> (must NOT collapse selfZ to 0)
+      const staticZeroWrap = new FakeElement('div');
+      staticZeroWrap.style.position = 'static';
+      staticZeroWrap.style.zIndex = '0';
+      staticZeroWrap.appendChild(codexBackdrop);
+      activeDom.host.appendChild(staticZeroWrap);
+
+      // Wrap lower sibling (fixed z=50) in <div style="position: static; z-index: 999"> (must NOT elevate to 999)
+      const staticHighWrap = new FakeElement('div');
+      staticHighWrap.style.position = 'static';
+      staticHighWrap.style.zIndex = '999';
+      const lowerSibling = new FakeElement('section');
+      lowerSibling.setAttribute('role', 'dialog');
+      lowerSibling.style.position = 'fixed';
+      lowerSibling.style.zIndex = '50';
+      staticHighWrap.appendChild(lowerSibling);
+      activeDom.host.appendChild(staticHighWrap);
+
+      codexSound.mockClear();
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(tabEv.propagationStopped).toBe(true);
+      expect(codexSound).toHaveBeenCalledWith('focus');
+
+      // Flex parent with static child z-index: 99 DOES create stacking context (99 > 90 -> blocks)
+      const flexParent = new FakeElement('div');
+      flexParent.style.display = 'flex';
+      const flexStaticChild = new FakeElement('div');
+      flexStaticChild.style.position = 'static';
+      flexStaticChild.style.zIndex = '99';
+      const flexDialog = new FakeElement('section');
+      flexDialog.setAttribute('role', 'dialog');
+      flexStaticChild.appendChild(flexDialog);
+      flexParent.appendChild(flexStaticChild);
+      activeDom.host.appendChild(flexParent);
+
+      codexSound.mockClear();
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+
+      // Remove flex dialog -> Escape now closes codexModal cleanly (static 999 & static 0 do not interfere)
+      flexParent.remove();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+      pactBackdrop.style.position = 'fixed';
+      pactBackdrop.style.zIndex = '75';
+
+      // Wrap pactBackdrop in <div style="position: static; z-index: 0">
+      const staticZeroWrap = new FakeElement('div');
+      staticZeroWrap.style.position = 'static';
+      staticZeroWrap.style.zIndex = '0';
+      staticZeroWrap.appendChild(pactBackdrop);
+      activeDom.host.appendChild(staticZeroWrap);
+
+      // Wrap lower sibling (fixed z=50) in <div style="position: static; z-index: 999">
+      const staticHighWrap = new FakeElement('div');
+      staticHighWrap.style.position = 'static';
+      staticHighWrap.style.zIndex = '999';
+      const lowerSibling = new FakeElement('section');
+      lowerSibling.setAttribute('role', 'dialog');
+      lowerSibling.style.position = 'fixed';
+      lowerSibling.style.zIndex = '50';
+      staticHighWrap.appendChild(lowerSibling);
+      activeDom.host.appendChild(staticHighWrap);
+
+      pactSound.mockClear();
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(tabEv.propagationStopped).toBe(true);
+      expect(pactSound).toHaveBeenCalledWith('focus');
+
+      // Flex parent with static child z-index: 99 DOES create stacking context (99 > 75 -> blocks)
+      const flexParent = new FakeElement('div');
+      flexParent.style.display = 'flex';
+      const flexStaticChild = new FakeElement('div');
+      flexStaticChild.style.position = 'static';
+      flexStaticChild.style.zIndex = '99';
+      const flexDialog = new FakeElement('section');
+      flexDialog.setAttribute('role', 'dialog');
+      flexStaticChild.appendChild(flexDialog);
+      flexParent.appendChild(flexStaticChild);
+      activeDom.host.appendChild(flexParent);
+
+      pactSound.mockClear();
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(pact.isOpen()).toBe(true);
+      expect(onCancel).not.toHaveBeenCalled();
+
+      // Remove flex dialog -> Escape cancels pactReplaceModal cleanly
+      flexParent.remove();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(pact.isOpen()).toBe(false);
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 6e. R17 P2 Polish Regressions (isNodeInside hostile getters + ancestor activeDialog)
+// =============================================================================
+
+describe('R17 P2: isNodeInside throwing getters when globalThis.Node is undefined & ancestor external activeDialog', () => {
+  it('P2 #1: globalThis.Node === undefined + document.activeElement with throwing nodeType/tagName getter does NOT throw on Escape (clear/close) or Arrow in CodexModal & PactReplaceModal', () => {
+    activeDom = installFakeDom();
+    Reflect.deleteProperty(globalThis, 'Node');
+    Reflect.deleteProperty(globalThis, 'HTMLButtonElement');
+
+    const hostileNodeTypeActive = {
+      get nodeType(): number {
+        throw new Error('activeElement.nodeType getter boom');
+      },
+      tagName: 'DIV',
+      parentNode: null,
+    } as unknown as FakeElement;
+
+    const hostileTagNameActive = {
+      nodeType: undefined,
+      get tagName(): string {
+        throw new Error('activeElement.tagName getter boom');
+      },
+      parentNode: null,
+    } as unknown as FakeElement;
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      for (const [label, hostileActive] of [
+        ['throwing nodeType', hostileNodeTypeActive],
+        ['throwing tagName', hostileTagNameActive],
+      ] as const) {
+        codex.open(createCodexFixture());
+        const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const arrowEv = activeDom!.dispatchWindowKeyDown({
+            key: 'ArrowRight',
+            code: 'ArrowRight',
+          });
+          expect(arrowEv.defaultPrevented, `codex ArrowRight (${label})`).toBe(true);
+        }, `codex ArrowRight should not throw (${label})`).not.toThrow();
+
+        searchInput.value = '不存在的异兽名称';
+        searchInput.dispatchEvent({ type: 'input', target: searchInput });
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const escClear = activeDom!.dispatchWindowKeyDown({
+            key: 'Escape',
+            code: 'Escape',
+          });
+          expect(escClear.defaultPrevented, `codex Escape clear (${label})`).toBe(true);
+        }, `codex Escape clear should not throw (${label})`).not.toThrow();
+        expect(searchInput.value).toBe('');
+        expect(codex.isOpen()).toBe(true);
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const escClose = activeDom!.dispatchWindowKeyDown({
+            key: 'Escape',
+            code: 'Escape',
+          });
+          expect(escClose.defaultPrevented, `codex Escape close (${label})`).toBe(true);
+        }, `codex Escape close should not throw (${label})`).not.toThrow();
+        expect(codex.isOpen()).toBe(false);
+      }
+    } finally {
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      for (const [label, hostileActive] of [
+        ['throwing nodeType', hostileNodeTypeActive],
+        ['throwing tagName', hostileTagNameActive],
+      ] as const) {
+        pact.open(createPactReplaceFixture(false));
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const arrowEv = activeDom!.dispatchWindowKeyDown({
+            key: 'ArrowRight',
+            code: 'ArrowRight',
+          });
+          expect(arrowEv.defaultPrevented, `pact ArrowRight (${label})`).toBe(true);
+        }, `pact ArrowRight should not throw (${label})`).not.toThrow();
+
+        activeDom.doc.activeElement = hostileActive;
+        expect(() => {
+          const escClose = activeDom!.dispatchWindowKeyDown({
+            key: 'Escape',
+            code: 'Escape',
+          });
+          expect(escClose.defaultPrevented, `pact Escape close (${label})`).toBe(true);
+        }, `pact Escape close should not throw (${label})`).not.toThrow();
+        expect(pact.isOpen()).toBe(false);
+      }
+      expect(onCancel).toHaveBeenCalledTimes(2);
+    } finally {
+      pact.destroy();
+    }
+  });
+
+  it('P2 #2: ancestor external activeDialog wrapping CodexModal / PactReplaceModal does NOT deadlock child modal with z-index: auto (selfRelZ = 0), while selfRelZ = -1 still yields', () => {
+    activeDom = installFakeDom();
+    const outerDialog = new FakeElement('section');
+    outerDialog.setAttribute('role', 'dialog');
+    outerDialog.style.position = 'relative';
+    outerDialog.style.zIndex = '10';
+    const outerBtn = new FakeElement('button');
+    outerDialog.appendChild(outerBtn);
+    outerDialog.appendChild(activeDom.host);
+    (activeDom.doc as unknown as { body: FakeElement }).body.appendChild(outerDialog);
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+
+      // z-index: auto (selfRelZ = 0) and z-index: 0 (selfRelZ = 0) paint above ancestor dialog -> NO deadlock
+      for (const nonNegZ of ['', '0'] as const) {
+        codexBackdrop.style.position = nonNegZ === '' ? '' : 'fixed';
+        codexBackdrop.style.zIndex = nonNegZ;
+        outerBtn.focus();
+        codexSound.mockClear();
+        const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, `codex Tab under ancestor dialog with z="${nonNegZ}"`).toBe(
+          true,
+        );
+        expect(codexSound).toHaveBeenCalledWith('focus');
+      }
+
+      // Negative selfRelZ (-1) paints behind ancestor dialog -> child yields cleanly
+      codexBackdrop.style.position = 'fixed';
+      codexBackdrop.style.zIndex = '-1';
+      outerBtn.focus();
+      codexSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+      expect(codexSound).not.toHaveBeenCalled();
+
+      // Restoring z-index: auto (selfRelZ = 0) -> Escape closes child modal cleanly
+      codexBackdrop.style.position = '';
+      codexBackdrop.style.zIndex = '';
+      outerBtn.focus();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+
+    activeDom.host.replaceChildren();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+
+      // z-index: auto (selfRelZ = 0) and z-index: 0 (selfRelZ = 0) paint above ancestor dialog -> NO deadlock
+      for (const nonNegZ of ['', '0'] as const) {
+        pactBackdrop.style.position = nonNegZ === '' ? '' : 'fixed';
+        pactBackdrop.style.zIndex = nonNegZ;
+        outerBtn.focus();
+        pactSound.mockClear();
+        const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, `pact Tab under ancestor dialog with z="${nonNegZ}"`).toBe(
+          true,
+        );
+        expect(pactSound).toHaveBeenCalledWith('focus');
+      }
+
+      // Negative selfRelZ (-1) paints behind ancestor dialog -> child yields cleanly
+      pactBackdrop.style.position = 'fixed';
+      pactBackdrop.style.zIndex = '-1';
+      outerBtn.focus();
+      pactSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(pact.isOpen()).toBe(true);
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(pactSound).not.toHaveBeenCalled();
+
+      // Restoring z-index: auto (selfRelZ = 0) -> Escape cancels child modal cleanly
+      pactBackdrop.style.position = '';
+      pactBackdrop.style.zIndex = '';
+      outerBtn.focus();
+      const closeEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(closeEsc.defaultPrevented).toBe(true);
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(pact.isOpen()).toBe(false);
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 6f. R18 Deep 4-Axis Audit Regression Tests (P1-1, P1-2, P1-3, P2-1, P2-2, P2-3)
+// =============================================================================
+
+describe('R18 Deep 4-Axis Audit Fixes (CodexModal & PactReplaceModal)', () => {
+  it('R18 P1-1: in-container dialogs loop compares z-index relative to LCA (shared positioned wrapper & nested ancestor/child negative-z dialogs inside container)', () => {
+    const dom = installFakeDom();
+    activeDom = dom;
+    const { host } = dom;
+
+    // --- Part A: Shared positioned wrapper inside host (CodexModal) ---
+    {
+      const wrapper = new FakeElement('div');
+      wrapper.style.position = 'relative';
+      wrapper.style.zIndex = '10';
+      host.appendChild(wrapper);
+
+      const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+      const codex = mountCodexModal(host as unknown as HTMLElement, undefined, {
+        onUiSound: codexSound,
+        persistSkipState: false,
+      });
+      const codexBackdrop = host.findByClass('nc-codex-backdrop')!;
+      wrapper.appendChild(codexBackdrop);
+
+      const lowerDlg = new FakeElement('section');
+      lowerDlg.setAttribute('role', 'dialog');
+      lowerDlg.style.position = 'fixed';
+      lowerDlg.style.zIndex = '20';
+      wrapper.appendChild(lowerDlg);
+
+      try {
+        codex.open(createCodexFixture());
+        codexBackdrop.style.position = 'fixed';
+        codexBackdrop.style.zIndex = '90';
+        codexSound.mockClear();
+
+        // (a) codex (90, earlier) MUST NOT deadlock behind lowerDlg (20, later) inside wrapper (z=10)
+        const tabEv = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, 'codex Tab with lower sibling inside positioned wrapper').toBe(true);
+        expect(codexSound).toHaveBeenCalledWith('focus');
+
+        // (b) higherDlg (200, earlier) inside same wrapper -> codex (90, later) MUST yield
+        const higherDlg = new FakeElement('section');
+        higherDlg.setAttribute('role', 'dialog');
+        higherDlg.style.position = 'fixed';
+        higherDlg.style.zIndex = '200';
+        wrapper.removeChild(codexBackdrop);
+        wrapper.removeChild(lowerDlg);
+        wrapper.appendChild(higherDlg);
+        wrapper.appendChild(codexBackdrop);
+        codexSound.mockClear();
+
+        const blockedTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        const blockedEsc = dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(blockedTab.propagationStopped, 'codex yields to earlier higher sibling inside wrapper').toBe(false);
+        expect(blockedEsc.defaultPrevented).toBe(false);
+        expect(codex.isOpen()).toBe(true);
+        expect(codexSound).not.toHaveBeenCalled();
+
+        // (c) Nested negative-z child dialog inside codex modal MUST NOT deadlock parent modal
+        wrapper.removeChild(higherDlg);
+        const codexModalEl = host.findByClass('nc-codex-modal')!;
+        const negChildDlg = new FakeElement('div');
+        negChildDlg.setAttribute('role', 'dialog');
+        negChildDlg.style.position = 'relative';
+        negChildDlg.style.zIndex = '-1';
+        codexModalEl.appendChild(negChildDlg);
+        codexSound.mockClear();
+
+        const parentTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(parentTab.propagationStopped, 'codex parent NOT deadlocked by z=-1 child dialog').toBe(true);
+        expect(codexSound).toHaveBeenCalledWith('focus');
+        codexModalEl.removeChild(negChildDlg);
+
+        // (d) In-container ancestor dialog (z=10) wrapping codex with z=-1 -> child MUST yield
+        const ancestorDlg = new FakeElement('div');
+        ancestorDlg.setAttribute('role', 'dialog');
+        ancestorDlg.style.position = 'relative';
+        ancestorDlg.style.zIndex = '10';
+        host.appendChild(ancestorDlg);
+        ancestorDlg.appendChild(codexBackdrop);
+        codexBackdrop.style.zIndex = '-1';
+        codexSound.mockClear();
+
+        const negChildTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(negChildTab.propagationStopped, 'codex z=-1 yields to in-container ancestor dialog').toBe(false);
+        expect(codexSound).not.toHaveBeenCalled();
+      } finally {
+        codex.destroy();
+      }
+    }
+
+    // --- Part B: PactReplaceModal parity under shared positioned wrapper & nested dialogs ---
+    {
+      host.replaceChildren();
+      const wrapper = new FakeElement('div');
+      wrapper.style.position = 'relative';
+      wrapper.style.zIndex = '10';
+      host.appendChild(wrapper);
+
+      const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+      const onCancel = vi.fn();
+      const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel,
+        onUiSound: pactSound,
+      });
+      const pactBackdrop = host.findByClass('nc-pact-replace-backdrop')!;
+      wrapper.appendChild(pactBackdrop);
+
+      const lowerDlg = new FakeElement('section');
+      lowerDlg.setAttribute('role', 'dialog');
+      lowerDlg.style.position = 'fixed';
+      lowerDlg.style.zIndex = '20';
+      wrapper.appendChild(lowerDlg);
+
+      try {
+        pact.open(createPactReplaceFixture(false));
+        pactBackdrop.style.position = 'fixed';
+        pactBackdrop.style.zIndex = '75';
+        pactSound.mockClear();
+
+        // (a) pact (75, earlier) MUST NOT deadlock behind lowerDlg (20, later) inside wrapper (z=10)
+        const tabEv = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(tabEv.propagationStopped, 'pact Tab with lower sibling inside positioned wrapper').toBe(true);
+        expect(pactSound).toHaveBeenCalledWith('focus');
+
+        // (b) higherDlg (200, earlier) inside same wrapper -> pact (75, later) MUST yield
+        const higherDlg = new FakeElement('section');
+        higherDlg.setAttribute('role', 'dialog');
+        higherDlg.style.position = 'fixed';
+        higherDlg.style.zIndex = '200';
+        wrapper.removeChild(pactBackdrop);
+        wrapper.removeChild(lowerDlg);
+        wrapper.appendChild(higherDlg);
+        wrapper.appendChild(pactBackdrop);
+        pactSound.mockClear();
+
+        const blockedTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(blockedTab.propagationStopped, 'pact yields to earlier higher sibling inside wrapper').toBe(false);
+        expect(onCancel).not.toHaveBeenCalled();
+        expect(pactSound).not.toHaveBeenCalled();
+
+        // (c) Nested negative-z child dialog inside pact card MUST NOT deadlock parent modal
+        wrapper.removeChild(higherDlg);
+        const pactCard = host.findByClass('nc-pact-replace-card')!;
+        const negChildDlg = new FakeElement('div');
+        negChildDlg.setAttribute('role', 'dialog');
+        negChildDlg.style.position = 'relative';
+        negChildDlg.style.zIndex = '-1';
+        pactCard.appendChild(negChildDlg);
+        pactSound.mockClear();
+
+        const parentTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(parentTab.propagationStopped, 'pact parent NOT deadlocked by z=-1 child dialog').toBe(true);
+        expect(pactSound).toHaveBeenCalledWith('focus');
+        pactCard.removeChild(negChildDlg);
+
+        // (d) In-container ancestor dialog (z=10) wrapping pact with z=-1 -> child MUST yield
+        const ancestorDlg = new FakeElement('div');
+        ancestorDlg.setAttribute('role', 'dialog');
+        ancestorDlg.style.position = 'relative';
+        ancestorDlg.style.zIndex = '10';
+        host.appendChild(ancestorDlg);
+        ancestorDlg.appendChild(pactBackdrop);
+        pactBackdrop.style.zIndex = '-1';
+        pactSound.mockClear();
+
+        const negChildTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        expect(negChildTab.propagationStopped, 'pact z=-1 yields to in-container ancestor dialog').toBe(false);
+        expect(pactSound).not.toHaveBeenCalled();
+      } finally {
+        pact.destroy();
+      }
+    }
+  });
+
+  it('R18 P1-2: throwing .focus and .isConnected getters on activeElement / previouslyFocused never throw or abort open/close/onClose/onCancel/onSelectSlot callbacks', () => {
+    const dom = installFakeDom();
+    activeDom = dom;
+    const { doc, host } = dom;
+
+    const hostileFocusActive: Record<string, unknown> = {};
+    Object.defineProperty(hostileFocusActive, 'focus', {
+      configurable: true,
+      get() {
+        throw new Error('hostile focus getter boom');
+      },
+    });
+
+    const hostileIsConnectedBtn = new FakeElement('button');
+    host.appendChild(hostileIsConnectedBtn);
+    let throwIsConnected = false;
+    Object.defineProperty(hostileIsConnectedBtn, 'isConnected', {
+      configurable: true,
+      get() {
+        if (throwIsConnected) {
+          throw new Error('hostile isConnected getter boom');
+        }
+        return true;
+      },
+    });
+
+    // 1. CodexModal: hostile activeElement.focus on open + hostile previouslyFocused.isConnected on close
+    const codexOnClose = vi.fn();
+    const codex = mountCodexModal(host as unknown as HTMLElement, codexOnClose, {
+      onUiSound: vi.fn(),
+      persistSkipState: false,
+    });
+    try {
+      (doc as unknown as { activeElement: unknown }).activeElement = hostileFocusActive;
+      expect(() => codex.open(createCodexFixture())).not.toThrow();
+      expect(codex.isOpen()).toBe(true);
+      codex.close();
+
+      throwIsConnected = false;
+      hostileIsConnectedBtn.focus();
+      codex.open(createCodexFixture());
+      throwIsConnected = true;
+      codexOnClose.mockClear();
+      expect(() => codex.close()).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+      expect(codexOnClose).toHaveBeenCalledTimes(1);
+    } finally {
+      throwIsConnected = false;
+      codex.destroy();
+    }
+
+    // 2. PactReplaceModal: hostile activeElement.focus on open + hostile previouslyFocused.isConnected on cancel & confirmSlot
+    const pactOnCancel = vi.fn();
+    const pactOnSelect = vi.fn();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot: pactOnSelect,
+      onCancel: pactOnCancel,
+      onUiSound: pactSound,
+    });
+    try {
+      (doc as unknown as { activeElement: unknown }).activeElement = hostileFocusActive;
+      expect(() => pact.open(createPactReplaceFixture(false))).not.toThrow();
+      expect(pact.isOpen()).toBe(true);
+      pact.close();
+
+      // Cancel via Escape with throwing isConnected on previouslyFocused -> onCancel still fires
+      throwIsConnected = false;
+      hostileIsConnectedBtn.focus();
+      pact.open(createPactReplaceFixture(false));
+      throwIsConnected = true;
+      pactOnCancel.mockClear();
+      pactSound.mockClear();
+      expect(() => dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' })).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+      expect(pactOnCancel).toHaveBeenCalledTimes(1);
+
+      // Select bench slot 1 via Digit2 with throwing isConnected on previouslyFocused -> onSelectSlot & onUiSound('confirm') still fire
+      throwIsConnected = false;
+      hostileIsConnectedBtn.focus();
+      pact.open(createPactReplaceFixture(false));
+      throwIsConnected = true;
+      pactOnSelect.mockClear();
+      pactSound.mockClear();
+      expect(() => dom.dispatchWindowKeyDown({ key: '2', code: 'Digit2' })).not.toThrow();
+      expect(pact.isOpen()).toBe(false);
+      expect(pactOnSelect).toHaveBeenCalledTimes(1);
+      expect(pactSound).toHaveBeenCalledWith('confirm');
+    } finally {
+      throwIsConnected = false;
+      pact.destroy();
+    }
+  });
+
+  it('R18 P1-3: isDocumentRootElement & getActiveElement fall back to containerOwnerDoc even when global document is non-null (throwing activeElement or {} stub)', () => {
+    const dom = installFakeDom();
+    activeDom = dom;
+    const { doc: ownerDoc, host } = dom;
+    (host as unknown as { ownerDocument: unknown }).ownerDocument = ownerDoc;
+    const origGlobalDoc = globalThis.document;
+    const ownerBody = (ownerDoc as unknown as { body: FakeElement }).body;
+
+    try {
+      // Case A: non-null global document with throwing activeElement getter, while containerOwnerDoc.activeElement === ownerDoc.body
+      const prevBtn = new FakeElement('button');
+      const prevFocusSpy = vi.spyOn(prevBtn, 'focus');
+      host.appendChild(prevBtn);
+
+      const throwingGlobalDoc = {};
+      Object.defineProperty(throwingGlobalDoc, 'activeElement', {
+        configurable: true,
+        get() {
+          throw new Error('global document.activeElement boom');
+        },
+      });
+      Object.defineProperty(throwingGlobalDoc, 'body', {
+        configurable: true,
+        value: { tagName: 'BODY' },
+      });
+      Object.defineProperty(throwingGlobalDoc, 'documentElement', {
+        configurable: true,
+        value: { tagName: 'HTML' },
+      });
+
+      const codex = mountCodexModal(host as unknown as HTMLElement, undefined, {
+        onUiSound: vi.fn(),
+        persistSkipState: false,
+      });
+      const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel: vi.fn(),
+        onUiSound: vi.fn(),
+      });
+
+      try {
+        prevBtn.focus();
+        codex.open(createCodexFixture());
+        prevFocusSpy.mockClear();
+        (globalThis as unknown as { document: unknown }).document = throwingGlobalDoc;
+        (ownerDoc as unknown as { activeElement: unknown }).activeElement = ownerBody;
+
+        codex.close();
+        expect(
+          prevFocusSpy,
+          'codex.close() restores focus when ownerDoc.activeElement === ownerDoc.body under throwing global document',
+        ).toHaveBeenCalledTimes(1);
+
+        // R19 #4 Gap A: exercise PactReplaceModal's isDocumentRootElement branch directly at runtime
+        (globalThis as unknown as { document: unknown }).document = origGlobalDoc;
+        prevBtn.focus();
+        const samePactReq = createPactReplaceFixture(false);
+        pact.open(samePactReq);
+        prevFocusSpy.mockClear();
+
+        (globalThis as unknown as { document: unknown }).document = throwingGlobalDoc;
+        (ownerDoc as unknown as { activeElement: unknown }).activeElement = ownerBody;
+        // (1) Re-entrant pact.open(sameReq) (wasOpen === true, same signature -> pactReplaceModal.ts:2263)
+        pact.open(samePactReq);
+        const pactCard = host.findByClass('nc-pact-replace-card')!;
+        const pactActive = (ownerDoc as unknown as { activeElement: FakeElement | null }).activeElement;
+        expect(
+          pactActive !== null && pactActive !== ownerBody && pactCard.contains(pactActive),
+          're-entrant pact.open(sameReq) focuses inside modal card when ownerDoc.activeElement === ownerDoc.body under throwing global document',
+        ).toBe(true);
+
+        // (2) Reset ownerDoc.activeElement = ownerBody -> pact.close() exercises captureShouldRestoreFocusBeforeClose -> isDocumentRootElement(active, ownerDoc)
+        (ownerDoc as unknown as { activeElement: unknown }).activeElement = ownerBody;
+        pact.close();
+        expect(
+          prevFocusSpy,
+          'pact.close() restores focus when ownerDoc.activeElement === ownerDoc.body under throwing global document',
+        ).toHaveBeenCalledTimes(1);
+
+        // Case B: globalThis.document = {} (non-null empty stub) while ownerDoc.activeElement is inside external higher dialog (z=200)
+        const extDlg = new FakeElement('div');
+        extDlg.setAttribute('role', 'dialog');
+        extDlg.style.position = 'fixed';
+        extDlg.style.zIndex = '200';
+        const extBtn = new FakeElement('button');
+        extDlg.appendChild(extBtn);
+        ownerBody.appendChild(extDlg);
+
+        (globalThis as unknown as { document: unknown }).document = {};
+
+        codex.open(createCodexFixture());
+        (ownerDoc as unknown as { activeElement: unknown }).activeElement = extBtn;
+        const codexEsc = dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(codexEsc.defaultPrevented, 'codex detects ownerDoc external dialog under global document={}').toBe(false);
+        expect(codex.isOpen()).toBe(true);
+        codex.close();
+
+        pact.open(createPactReplaceFixture(false));
+        (ownerDoc as unknown as { activeElement: unknown }).activeElement = extBtn;
+        const pactEsc = dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+        expect(pactEsc.defaultPrevented, 'pact detects ownerDoc external dialog under global document={}').toBe(false);
+        expect(pact.isOpen()).toBe(true);
+        pact.close();
+      } finally {
+        (globalThis as unknown as { document: unknown }).document = origGlobalDoc;
+        codex.destroy();
+        pact.destroy();
+      }
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origGlobalDoc;
+    }
+  });
+
+  it('R18 P2-1/P2-2/P2-3: independent display/visibility & tagName/isContentEditable guards, throwing devicePixelRatio, and whitespace-trimmed computed position/display', () => {
+    const dom = installFakeDom();
+    activeDom = dom;
+    const { doc, host } = dom;
+    const origGetComputedStyle = window.getComputedStyle;
+    const origDprDesc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel: vi.fn(),
+      onUiSound: pactSound,
+    });
+
+    try {
+      // P2-2: hostile throwing window.devicePixelRatio must not crash codex.open() or pact.open()
+      Object.defineProperty(window, 'devicePixelRatio', {
+        configurable: true,
+        get() {
+          throw new Error('devicePixelRatio getter boom');
+        },
+      });
+      expect(() => codex.open(createCodexFixture())).not.toThrow();
+      expect(() => pact.open(createPactReplaceFixture(false))).not.toThrow();
+      pact.close();
+      if (origDprDesc) {
+        Object.defineProperty(window, 'devicePixelRatio', origDprDesc);
+      } else {
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1, writable: true });
+      }
+
+      // P2-1a: sibling dialog whose computed.display throws while computed.visibility === 'hidden' MUST be treated as hidden
+      const computedThrowHiddenDlg = new FakeElement('section');
+      computedThrowHiddenDlg.setAttribute('role', 'dialog');
+      computedThrowHiddenDlg.style.position = 'fixed';
+      computedThrowHiddenDlg.style.zIndex = '999';
+      host.appendChild(computedThrowHiddenDlg);
+
+      // P2-1b: sibling dialog whose inline style.display throws while style.visibility === 'hidden' MUST be treated as hidden
+      const inlineThrowHiddenDlg = new FakeElement('section');
+      inlineThrowHiddenDlg.setAttribute('role', 'dialog');
+      Object.defineProperty(inlineThrowHiddenDlg, 'style', {
+        configurable: true,
+        value: {
+          get display() {
+            throw new Error('inline style.display boom');
+          },
+          visibility: 'hidden',
+          zIndex: '999',
+          position: 'fixed',
+        },
+      });
+      host.appendChild(inlineThrowHiddenDlg);
+
+      // P2-3: whitespace-only computed.position ('   ') falls back to inline style.position = 'static' (ignoring zIndex 999 on non-flex/grid ancestor)
+      const staticNonFlexParent = new FakeElement('div');
+      staticNonFlexParent.style.display = 'block';
+      const whitespaceStaticDlg = new FakeElement('section');
+      whitespaceStaticDlg.setAttribute('role', 'dialog');
+      whitespaceStaticDlg.style.position = 'static';
+      whitespaceStaticDlg.style.zIndex = '999';
+      staticNonFlexParent.appendChild(whitespaceStaticDlg);
+
+      const codexBackdrop = host.findByClass('nc-codex-backdrop')!;
+      codexBackdrop.style.position = 'fixed';
+      codexBackdrop.style.zIndex = '90';
+      const pactBackdrop = host.findByClass('nc-pact-replace-backdrop')!;
+      pactBackdrop.style.position = 'fixed';
+      pactBackdrop.style.zIndex = '75';
+      host.removeChild(codexBackdrop);
+      host.removeChild(pactBackdrop);
+      host.appendChild(staticNonFlexParent);
+      host.appendChild(codexBackdrop);
+      host.appendChild(pactBackdrop);
+
+      window.getComputedStyle = ((el: Element) => {
+        if ((el as unknown) === computedThrowHiddenDlg) {
+          return {
+            get display() {
+              throw new Error('computed.display boom');
+            },
+            visibility: 'hidden',
+            zIndex: '999',
+            position: 'fixed',
+          } as unknown as CSSStyleDeclaration;
+        }
+        if ((el as unknown) === whitespaceStaticDlg) {
+          return {
+            display: 'block',
+            visibility: 'visible',
+            zIndex: '999',
+            position: '   ',
+          } as unknown as CSSStyleDeclaration;
+        }
+        if ((el as unknown) === staticNonFlexParent) {
+          return {
+            display: '   ',
+            visibility: 'visible',
+            zIndex: 'auto',
+            position: 'static',
+          } as unknown as CSSStyleDeclaration;
+        }
+        return origGetComputedStyle(el);
+      }) as typeof window.getComputedStyle;
+
+      // With all 3 decoy dialogs ignored (2 hidden + 1 static z=999 normalized to 0), codex Tab MUST work!
+      codexSound.mockClear();
+      const codexTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(codexTab.propagationStopped, 'codex ignores hidden throwing-display & whitespace-static dialogs').toBe(true);
+      expect(codexSound).toHaveBeenCalledWith('focus');
+
+      // P2-1c: CodexModal isEditableElement: throwing tagName getter + isContentEditable: true -> MUST still treat as editable
+      const hostileEditable = new FakeElement('div');
+      Object.defineProperty(hostileEditable, 'tagName', {
+        configurable: true,
+        get() {
+          throw new Error('tagName getter boom');
+        },
+      });
+      Object.defineProperty(hostileEditable, 'isContentEditable', {
+        configurable: true,
+        value: true,
+      });
+      (doc as unknown as { activeElement: unknown }).activeElement = hostileEditable;
+      codexSound.mockClear();
+      const slashEv = dom.dispatchWindowKeyDown({
+        key: '/',
+        code: 'Slash',
+        target: hostileEditable as unknown as EventTarget,
+      });
+      const arrowEv = dom.dispatchWindowKeyDown({
+        key: 'ArrowRight',
+        code: 'ArrowRight',
+        target: hostileEditable as unknown as EventTarget,
+      });
+      expect(slashEv.defaultPrevented, 'slash does not hijack throwing-tagName contentEditable').toBe(false);
+      expect(arrowEv.defaultPrevented, 'ArrowRight does not hijack throwing-tagName contentEditable').toBe(false);
+      expect(codexSound).not.toHaveBeenCalled();
+
+      // Verify PactReplaceModal parity on P2-1a/P2-1b/P2-3 too
+      codex.close();
+      (doc as unknown as { activeElement: unknown }).activeElement = (doc as unknown as { body: FakeElement }).body;
+      pact.open(createPactReplaceFixture(false));
+      pactSound.mockClear();
+      const pactTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(pactTab.propagationStopped, 'pact ignores hidden throwing-display & whitespace-static dialogs').toBe(true);
+      expect(pactSound).toHaveBeenCalledWith('focus');
+
+      // R19 #4 Gap B (P2-3 flex-item fallback): staticFlexParent.style.display = 'flex' with whitespace-only
+      // computed display ('   ') wrapping flexItemStaticDlg (position: 'static', zIndex: '999', computed.position: '   ')
+      // mounted BEFORE codexBackdrop & pactBackdrop -> BOTH modals MUST honor flex-item z-index: 999 and YIELD Tab & Escape!
+      const staticFlexParent = new FakeElement('div');
+      staticFlexParent.style.display = 'flex';
+      const flexItemStaticDlg = new FakeElement('section');
+      flexItemStaticDlg.setAttribute('role', 'dialog');
+      flexItemStaticDlg.style.position = 'static';
+      flexItemStaticDlg.style.zIndex = '999';
+      staticFlexParent.appendChild(flexItemStaticDlg);
+      host.insertBefore(staticFlexParent, codexBackdrop);
+
+      const prevComputed = window.getComputedStyle;
+      window.getComputedStyle = ((el: Element) => {
+        if ((el as unknown) === staticFlexParent) {
+          return {
+            display: '   ',
+            visibility: 'visible',
+            zIndex: 'auto',
+            position: 'static',
+          } as unknown as CSSStyleDeclaration;
+        }
+        if ((el as unknown) === flexItemStaticDlg) {
+          return {
+            display: 'block',
+            visibility: 'visible',
+            zIndex: '999',
+            position: '   ',
+          } as unknown as CSSStyleDeclaration;
+        }
+        return prevComputed(el);
+      }) as typeof window.getComputedStyle;
+
+      // PactReplaceModal yields Tab & Escape to flex-item z-index: 999
+      pactSound.mockClear();
+      const pactFlexTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(pactFlexTab.defaultPrevented, 'pact yields Tab to flex-item static dialog (z=999)').toBe(false);
+      expect(pactFlexTab.propagationStopped, 'pact does not stop Tab for flex-item static dialog (z=999)').toBe(false);
+      const pactFlexEsc = dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(pactFlexEsc.defaultPrevented, 'pact yields Escape to flex-item static dialog (z=999)').toBe(false);
+      expect(pactFlexEsc.propagationStopped, 'pact does not stop Escape for flex-item static dialog (z=999)').toBe(false);
+      expect(pact.isOpen(), 'pact stays open when yielding Escape to flex-item static dialog').toBe(true);
+      expect(pactSound).not.toHaveBeenCalled();
+      pact.close();
+
+      // CodexModal yields Tab & Escape to flex-item z-index: 999
+      (doc as unknown as { activeElement: unknown }).activeElement = (doc as unknown as { body: FakeElement }).body;
+      codex.open(createCodexFixture());
+      codexSound.mockClear();
+      const codexFlexTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(codexFlexTab.defaultPrevented, 'codex yields Tab to flex-item static dialog (z=999)').toBe(false);
+      expect(codexFlexTab.propagationStopped, 'codex does not stop Tab for flex-item static dialog (z=999)').toBe(false);
+      const codexFlexEsc = dom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(codexFlexEsc.defaultPrevented, 'codex yields Escape to flex-item static dialog (z=999)').toBe(false);
+      expect(codexFlexEsc.propagationStopped, 'codex does not stop Escape for flex-item static dialog (z=999)').toBe(false);
+      expect(codex.isOpen(), 'codex stays open when yielding Escape to flex-item static dialog').toBe(true);
+      expect(codexSound).not.toHaveBeenCalled();
+      codex.close();
+    } finally {
+      window.getComputedStyle = origGetComputedStyle;
+      if (origDprDesc) {
+        Object.defineProperty(window, 'devicePixelRatio', origDprDesc);
+      } else {
+        Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1, writable: true });
+      }
+      codex.destroy();
+      pact.destroy();
+    }
+  });
+
+  it('R20 #3 & #4 (P2): focusElementSafely checks target.ownerDocument.activeElement when global document is null/throwing, and isInlineHidden/isComputedHidden trim/lowercase hidden CSS keywords in both modals', () => {
+    const dom = installFakeDom();
+    const { host, doc } = dom;
+    const origDoc = globalThis.document;
+    const origGetComputedStyle = window.getComputedStyle;
+
+    const prevBtn = new FakeElement('button');
+    (prevBtn as unknown as { ownerDocument: unknown }).ownerDocument = doc;
+    host.appendChild(prevBtn);
+
+    const codexSound = vi.fn();
+    const pactSound = vi.fn();
+    const codex = mountCodexModal(host as unknown as HTMLElement, vi.fn(), { onUiSound: codexSound });
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel: vi.fn(),
+      onUiSound: pactSound,
+    });
+
+    try {
+      // --- R20 #3: ownerDocument.activeElement short-circuit under document = null & throwing document ---
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      codex.open(createCodexFixture());
+      // Simulate focus moving back to prevBtn on ownerDoc while global document is null -> close() restoreFocus MUST NOT re-call focus()
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      const prevFocusSpy = vi.spyOn(prevBtn, 'focus');
+      (globalThis as unknown as { document: unknown }).document = null;
+      codex.close();
+      expect(
+        prevFocusSpy,
+        'CodexModal focusElementSafely short-circuits via target.ownerDocument.activeElement when document === null',
+      ).not.toHaveBeenCalled();
+
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      pact.open(createPactReplaceFixture(false));
+      (doc as unknown as { activeElement: unknown }).activeElement = prevBtn;
+      prevFocusSpy.mockClear();
+      (globalThis as unknown as { document: unknown }).document = {
+        get activeElement() {
+          throw new Error('global document.activeElement boom');
+        },
+      };
+      pact.close();
+      expect(
+        prevFocusSpy,
+        'PactReplaceModal focusElementSafely short-circuits via target.ownerDocument.activeElement when global document.activeElement throws',
+      ).not.toHaveBeenCalled();
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      prevFocusSpy.mockRestore();
+
+      // --- R20 #4: whitespace / mixed-case inline & computed display:none / visibility:hidden sibling dialogs must be treated as hidden ---
+      const inlineSpacesHiddenDlg = new FakeElement('section');
+      inlineSpacesHiddenDlg.setAttribute('role', 'dialog');
+      inlineSpacesHiddenDlg.style.position = 'fixed';
+      inlineSpacesHiddenDlg.style.zIndex = '999';
+      inlineSpacesHiddenDlg.style.display = '  NONE  ';
+      host.appendChild(inlineSpacesHiddenDlg);
+
+      const computedSpacesHiddenDlg = new FakeElement('section');
+      computedSpacesHiddenDlg.setAttribute('role', 'dialog');
+      computedSpacesHiddenDlg.style.position = 'fixed';
+      computedSpacesHiddenDlg.style.zIndex = '999';
+      host.appendChild(computedSpacesHiddenDlg);
+
+      window.getComputedStyle = ((el: Element) => {
+        if ((el as unknown) === computedSpacesHiddenDlg) {
+          return {
+            display: 'block',
+            visibility: '  Hidden ',
+            zIndex: '999',
+            position: 'fixed',
+          } as unknown as CSSStyleDeclaration;
+        }
+        return origGetComputedStyle(el);
+      }) as typeof window.getComputedStyle;
+
+      (doc as unknown as { activeElement: unknown }).activeElement = (doc as unknown as { body: FakeElement }).body;
+      codex.open(createCodexFixture());
+      codexSound.mockClear();
+      const codexTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(
+        codexTab.propagationStopped,
+        'CodexModal ignores whitespace/uppercase inline display:"  NONE  " and computed visibility:"  Hidden " sibling dialogs',
+      ).toBe(true);
+      expect(codexSound).toHaveBeenCalledWith('focus');
+      codex.close();
+
+      (doc as unknown as { activeElement: unknown }).activeElement = (doc as unknown as { body: FakeElement }).body;
+      pact.open(createPactReplaceFixture(false));
+      pactSound.mockClear();
+      const pactTab = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(
+        pactTab.propagationStopped,
+        'PactReplaceModal ignores whitespace/uppercase inline display:"  NONE  " and computed visibility:"  Hidden " sibling dialogs',
+      ).toBe(true);
+      expect(pactSound).toHaveBeenCalledWith('focus');
+      pact.close();
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      window.getComputedStyle = origGetComputedStyle;
+      codex.destroy();
+      pact.destroy();
+    }
+  });
+
+  it('R21-1 (P1) & R103-4: CodexModal & PactReplaceModal destroy() detach global listeners, cancel timers/RAFs, release canvases, remove backdrop via parentNode.removeChild fallback, and ALWAYS restoreFocus in finally despite throwing stubs', () => {
+    const dom = installFakeDom();
+    const { host, doc } = dom;
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const cancelledRafs: number[] = [];
+    let rafSeq = 500;
+    window.requestAnimationFrame = (() => {
+      rafSeq += 1;
+      return rafSeq;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = ((id: number) => {
+      cancelledRafs.push(id);
+    }) as typeof window.cancelAnimationFrame;
+
+    try {
+      // --- 1. CodexModal teardown under hostile DOM stubs ---
+      const codexOpener = new FakeElement('button');
+      host.appendChild(codexOpener);
+      codexOpener.focus();
+      expect(doc.activeElement).toBe(codexOpener);
+
+      const onCodexClose = vi.fn();
+      const onCodexSound = vi.fn();
+      const codex = mountCodexModal(host as unknown as HTMLElement, onCodexClose, {
+        onUiSound: onCodexSound,
+        persistSkipState: false,
+      });
+      codex.open(createCodexFixture());
+      const codexBackdrop = host.findByClass('nc-codex-backdrop')!;
+      const filterBar = host.findByClass('nc-codex-filters')!;
+      const detailPane = host.findByClass('nc-codex-detail-pane')!;
+      const gridContainer = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const closeBtn = codexBackdrop
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.textContent.includes('关闭'))!;
+      expect(closeBtn).toBeDefined();
+      // Select an unbound entry ('seal_bamboo') so the detail pane renders a skip button
+      const sealCard = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.speciesId === 'seal_bamboo')!;
+      expect(sealCard).toBeDefined();
+      gridContainer.dispatchEvent({ type: 'click', target: sealCard });
+      const fireFilterBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'fire')!;
+      const skipBtn = detailPane
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => Boolean(b.dataset.skipSpeciesId))!;
+      expect(fireFilterBtn).toBeDefined();
+      expect(skipBtn).toBeDefined();
+      expect(host.children).toContain(codexBackdrop);
+
+      // Sabotage child removeEventListener, replaceChildren, and backdrop.remove
+      filterBar.removeEventListener = () => {
+        throw new Error('filterBar.removeEventListener boom');
+      };
+      detailPane.removeEventListener = () => {
+        throw new Error('detailPane.removeEventListener boom');
+      };
+      closeBtn.removeEventListener = () => {
+        throw new Error('closeBtn.removeEventListener boom');
+      };
+      detailPane.replaceChildren = () => {
+        throw new Error('detailPane.replaceChildren boom');
+      };
+      codexBackdrop.remove = () => {
+        throw new Error('codexBackdrop.remove boom');
+      };
+
+      expect(() => codex.destroy()).not.toThrow();
+      // Global keydown listener must be gone
+      const afterCodexDestroyKey = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(afterCodexDestroyKey.defaultPrevented).toBe(false);
+      expect(afterCodexDestroyKey.propagationStopped).toBe(false);
+      // Pending portrait/scroll RAFs cancelled
+      expect(cancelledRafs.length).toBeGreaterThan(0);
+      // Grid cleared & backdrop detached via parentNode.removeChild fallback
+      expect(gridContainer.children).toHaveLength(0);
+      expect(host.children).not.toContain(codexBackdrop);
+      // restoreFocus guaranteed in finally
+      expect(doc.activeElement).toBe(codexOpener);
+
+      // R22-2 / R22-6: sabotaged child listeners that failed to detach MUST be strict no-ops after destroy()
+      onCodexSound.mockClear();
+      onCodexClose.mockClear();
+      filterBar.dispatchEvent({ type: 'click', target: fireFilterBtn });
+      detailPane.dispatchEvent({ type: 'click', target: skipBtn });
+      closeBtn.dispatchEvent({ type: 'click', target: closeBtn });
+      expect(
+        onCodexSound,
+        'R22-2: sabotaged CodexModal filter/detail listeners must not fire after destroy()',
+      ).not.toHaveBeenCalled();
+      expect(onCodexClose).not.toHaveBeenCalled();
+      expect(
+        gridContainer.children,
+        'R22-2: sabotaged filter click must not re-render destroyed CodexModal grid',
+      ).toHaveLength(0);
+      expect(doc.activeElement).toBe(codexOpener);
+
+      // Also verify missing backdrop.remove (undefined) falls back to parentNode.removeChild
+      const codex2 = mountCodexModal(host as unknown as HTMLElement, vi.fn());
+      const codexBackdrop2 = host.findByClass('nc-codex-backdrop')!;
+      (codexBackdrop2 as unknown as { remove?: unknown }).remove = undefined;
+      expect(() => codex2.destroy()).not.toThrow();
+      expect(host.children).not.toContain(codexBackdrop2);
+
+      // --- 2. PactReplaceModal teardown under hostile DOM stubs ---
+      const pactOpener = new FakeElement('button');
+      host.appendChild(pactOpener);
+      pactOpener.focus();
+      expect(doc.activeElement).toBe(pactOpener);
+
+      const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel: vi.fn(),
+        onUiSound: vi.fn(),
+      });
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = host.findByClass('nc-pact-replace-backdrop')!;
+      const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const targetCanvas = host.findAll((el) => el.tagName === 'CANVAS')[0]!;
+      expect(host.children).toContain(pactBackdrop);
+
+      // Sabotage canvas width setter (runs early in old destroy!), child removeEventListener, and backdrop.remove
+      Object.defineProperty(targetCanvas, 'width', {
+        configurable: true,
+        get() {
+          return 64;
+        },
+        set() {
+          throw new Error('targetSpriteCanvas.width boom');
+        },
+      });
+      slotsGrid.removeEventListener = () => {
+        throw new Error('slotsGrid.removeEventListener boom');
+      };
+      pactBackdrop.remove = () => {
+        throw new Error('pactBackdrop.remove boom');
+      };
+
+      expect(() => pact.destroy()).not.toThrow();
+      // Global capture-phase keydown listener must be detached
+      const afterPactDestroyKey = dom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(afterPactDestroyKey.defaultPrevented).toBe(false);
+      expect(afterPactDestroyKey.propagationStopped).toBe(false);
+      // Backdrop detached via parentNode.removeChild fallback
+      expect(host.children).not.toContain(pactBackdrop);
+      // restoreFocus guaranteed in finally
+      expect(doc.activeElement).toBe(pactOpener);
+
+      // Also verify missing backdrop.remove (undefined) falls back to parentNode.removeChild
+      const pact2 = mountPactReplaceModal(host as unknown as HTMLElement, {
+        onSelectSlot: vi.fn(),
+        onCancel: vi.fn(),
+      });
+      const pactBackdrop2 = host.findByClass('nc-pact-replace-backdrop')!;
+      (pactBackdrop2 as unknown as { remove?: unknown }).remove = undefined;
+      expect(() => pact2.destroy()).not.toThrow();
+      expect(host.children).not.toContain(pactBackdrop2);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+      dom.restore();
+    }
+  });
+
+  it('R21-2 (P1) & R103-6: PactReplaceModal & CodexModal click delegation handle HTMLElement=null, HTMLButtonElement=null, throwing Symbol.hasInstance, cross-realm buttons, <svg> children, and Text nodes without throwing or dropping clicks', () => {
+    const dom = installFakeDom();
+    const { host } = dom;
+    const origEl = (globalThis as unknown as { Element?: unknown }).Element;
+    const origHtml = (globalThis as unknown as { HTMLElement?: unknown }).HTMLElement;
+    const origBtn = (globalThis as unknown as { HTMLButtonElement?: unknown }).HTMLButtonElement;
+
+    const onSelectSlot = vi.fn();
+    const onPactSound = vi.fn();
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel: vi.fn(),
+      onUiSound: onPactSound,
+    });
+    const onCodexSound = vi.fn();
+    const codex = mountCodexModal(host as unknown as HTMLElement, vi.fn(), {
+      onUiSound: onCodexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      // === A. PactReplaceModal click delegation ===
+      // 1) HTMLElement = null, HTMLButtonElement = null, Element = null -> direct click works without TypeError
+      pact.open(createPactReplaceFixture(false));
+      const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const slotButtons1 = slotsGrid.findAll((el) => el.tagName === 'BUTTON');
+      expect(slotButtons1).toHaveLength(3);
+
+      (globalThis as unknown as { Element: unknown }).Element = null;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = null;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = null;
+
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: slotButtons1[1] }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(1);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 1);
+
+      // 2) Throwing callable [Symbol.hasInstance] + Text node inside slot button
+      class ThrowingCtor {
+        public static [Symbol.hasInstance](): boolean {
+          throw new Error('hasInstance boom');
+        }
+      }
+      const throwingCtor = ThrowingCtor;
+      (globalThis as unknown as { Element: unknown }).Element = throwingCtor;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = throwingCtor;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = throwingCtor;
+
+      pact.open(createPactReplaceFixture(false));
+      const slotButtons2 = slotsGrid.findAll((el) => el.tagName === 'BUTTON');
+      const textNodeInSlot = {
+        nodeType: 3,
+        parentElement: slotButtons2[2],
+        parentNode: slotButtons2[2],
+      };
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: textNodeInSlot }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(2);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 2);
+
+      // 3) Cross-realm HTMLElement/HTMLButtonElement/Element + nested <svg><path> child (without .closest)
+      class OtherRealmEl {}
+      class OtherRealmHtml {}
+      class OtherRealmBtn {}
+      (globalThis as unknown as { Element: unknown }).Element = OtherRealmEl;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = OtherRealmHtml;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = OtherRealmBtn;
+
+      pact.open(createPactReplaceFixture(false));
+      const slotButtons3 = slotsGrid.findAll((el) => el.tagName === 'BUTTON');
+      const svgChild = { tagName: 'svg', nodeType: 1, parentNode: slotButtons3[1] };
+      const pathChild = { tagName: 'path', nodeType: 1, parentNode: svgChild };
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: pathChild }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(3);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 1);
+
+      // 4) Cross-realm slot button whose .dataset throws and only getAttribute('data-slot-index') works
+      pact.open(createPactReplaceFixture(false));
+      const crossRealmBtnWithThrowingDataset = {
+        tagName: 'BUTTON',
+        nodeType: 1,
+        disabled: false,
+        get dataset() {
+          throw new Error('dataset boom');
+        },
+        getAttribute(name: string) {
+          return name === 'data-slot-index' ? '2' : null;
+        },
+        blur() {},
+      };
+      expect(() =>
+        slotsGrid.dispatchEvent({ type: 'click', target: crossRealmBtnWithThrowingDataset }),
+      ).not.toThrow();
+      expect(onSelectSlot).toHaveBeenCalledTimes(4);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 2);
+
+      // === B. CodexModal click delegation (filterBar, gridContainer, detailPane) ===
+      codex.open(createCodexFixture());
+      const filterBar = host.findByClass('nc-codex-filters')!;
+      const gridContainer = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const detailPane = host.findByClass('nc-codex-detail-pane')!;
+
+      // Test under HTMLElement = null, HTMLButtonElement = null, Element = null
+      (globalThis as unknown as { Element: unknown }).Element = null;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = null;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = null;
+
+      // 1) Grid card click via <svg> child (no .closest) selects 'seal_bamboo'
+      const sealCard = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.speciesId === 'seal_bamboo')!;
+      expect(sealCard).toBeDefined();
+      const cardSvgChild = { tagName: 'svg', nodeType: 1, parentNode: sealCard };
+      onCodexSound.mockClear();
+      expect(() =>
+        gridContainer.dispatchEvent({ type: 'click', target: cardSvgChild }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+
+      // 2) Detail skip button click via Text node under throwing Symbol.hasInstance toggles skip state
+      (globalThis as unknown as { Element: unknown }).Element = throwingCtor;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = throwingCtor;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = throwingCtor;
+
+      const skipBtn = detailPane
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.skipSpeciesId === 'seal_bamboo')!;
+      expect(skipBtn).toBeDefined();
+      const skipTextNode = { nodeType: 3, parentElement: skipBtn, parentNode: skipBtn };
+      onCodexSound.mockClear();
+      expect(() =>
+        detailPane.dispatchEvent({ type: 'click', target: skipTextNode }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('confirm');
+
+      // 3) Filter button click via Text node under cross-realm Element/HTMLElement/HTMLButtonElement
+      (globalThis as unknown as { Element: unknown }).Element = OtherRealmEl;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = OtherRealmHtml;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = OtherRealmBtn;
+
+      const fireFilterBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'fire')!;
+      expect(fireFilterBtn).toBeDefined();
+      const filterTextNode = { nodeType: 3, parentElement: fireFilterBtn, parentNode: fireFilterBtn };
+      onCodexSound.mockClear();
+      expect(() =>
+        filterBar.dispatchEvent({ type: 'click', target: filterTextNode }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+      expect(fireFilterBtn.getAttribute('aria-pressed')).toBe('true');
+
+      // 4) Reset filters button (now visible because fire filter matches 0 wood entries) clicked via <svg> child
+      const resetBtn = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.resetFilters === '1')!;
+      expect(resetBtn).toBeDefined();
+      const resetSvgChild = { tagName: 'svg', nodeType: 1, parentNode: resetBtn };
+      onCodexSound.mockClear();
+      expect(() =>
+        gridContainer.dispatchEvent({ type: 'click', target: resetSvgChild }),
+      ).not.toThrow();
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+      expect(fireFilterBtn.getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      (globalThis as unknown as { Element: unknown }).Element = origEl;
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtml;
+      (globalThis as unknown as { HTMLButtonElement: unknown }).HTMLButtonElement = origBtn;
+      codex.destroy();
+      pact.destroy();
+      dom.restore();
+    }
+  });
+
+  it('R22-4 (P1): findAncestorButtonWithAttr never escapes boundary and CodexModal.onGridClick resolves card clicks in a single walk without redundant closest()/parent walks', () => {
+    const dom = installFakeDom();
+    const { host } = dom;
+    const onSelectSlot = vi.fn();
+    const onCodexSound = vi.fn();
+    const pact = mountPactReplaceModal(host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    const codex = mountCodexModal(host as unknown as HTMLElement, vi.fn(), {
+      onUiSound: onCodexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      // 1. PactReplaceModal boundary escape guard: outer <button data-slot-index="1"> wrapping slotsGrid
+      pact.open(createPactReplaceFixture(false));
+      const slotsGrid = host.findByClass('nc-pact-replace-slots')!;
+      const outerSlotBtn = new FakeElement('button');
+      outerSlotBtn.dataset.slotIndex = '1';
+      outerSlotBtn.setAttribute('data-slot-index', '1');
+      const origSlotsParent = slotsGrid.parentNode;
+      slotsGrid.parentNode = outerSlotBtn;
+      const spacer = new FakeElement('div');
+      slotsGrid.appendChild(spacer);
+
+      slotsGrid.dispatchEvent({ type: 'click', target: spacer });
+      expect(
+        onSelectSlot,
+        'R22-4: clicking non-button inside slotsGrid must NOT escape boundary to outer <button data-slot-index>',
+      ).not.toHaveBeenCalled();
+
+      // Also test a detached target whose closest() returns the out-of-boundary button
+      const detachedStub = {
+        tagName: 'SPAN',
+        nodeType: 1,
+        closest: () => outerSlotBtn,
+      };
+      slotsGrid.dispatchEvent({ type: 'click', target: detachedStub });
+      expect(
+        onSelectSlot,
+        'R22-4: closest() returning a button outside slotsGrid boundary must be rejected',
+      ).not.toHaveBeenCalled();
+      slotsGrid.parentNode = origSlotsParent;
+      pact.close();
+
+      // 2. CodexModal boundary escape guard: outer <button data-reset-filters="1"> wrapping gridContainer
+      codex.open(createCodexFixture());
+      const filterBar = host.findByClass('nc-codex-filters')!;
+      const gridContainer = host.findByClass('nc-codex-grid-pane')!.children[0]!;
+      const woodFilterBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'wood')!;
+      expect(woodFilterBtn).toBeDefined();
+      filterBar.dispatchEvent({ type: 'click', target: woodFilterBtn });
+      expect(woodFilterBtn.getAttribute('aria-pressed')).toBe('true');
+
+      const outerResetBtn = new FakeElement('button');
+      outerResetBtn.dataset.resetFilters = '1';
+      outerResetBtn.setAttribute('data-reset-filters', '1');
+      const origGridParent = gridContainer.parentNode;
+      gridContainer.parentNode = outerResetBtn;
+      const gridSpacer = new FakeElement('div');
+      gridContainer.appendChild(gridSpacer);
+
+      onCodexSound.mockClear();
+      gridContainer.dispatchEvent({ type: 'click', target: gridSpacer });
+      expect(
+        woodFilterBtn.getAttribute('aria-pressed'),
+        'R22-4: clicking non-button inside gridContainer must NOT escape boundary to outer reset button',
+      ).toBe('true');
+      expect(onCodexSound).not.toHaveBeenCalled();
+
+      const detachedGridStub = {
+        tagName: 'SPAN',
+        nodeType: 1,
+        closest: () => outerResetBtn,
+      };
+      gridContainer.dispatchEvent({ type: 'click', target: detachedGridStub });
+      expect(woodFilterBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(onCodexSound).not.toHaveBeenCalled();
+      gridContainer.parentNode = origGridParent;
+
+      // 3. CodexModal.onGridClick single-walk efficiency: clicking <span> inside a card does 0 closest() calls
+      //    and reads parent chain once (not 3 repeated walks for reset -> toggle -> speciesId)
+      const allElementBtn = filterBar
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.filterKind === 'element' && b.dataset.filterValue === 'all')!;
+      filterBar.dispatchEvent({ type: 'click', target: allElementBtn });
+
+      const sealCard = gridContainer
+        .findAll((el) => el.tagName === 'BUTTON')
+        .find((b) => b.dataset.speciesId === 'seal_bamboo')!;
+      expect(sealCard).toBeDefined();
+      const labelSpan = new FakeElement('span');
+      sealCard.appendChild(labelSpan);
+      let closestCalls = 0;
+      let parentReads = 0;
+      const origClosest = labelSpan.closest.bind(labelSpan);
+      labelSpan.closest = (sel: string) => {
+        closestCalls += 1;
+        return origClosest(sel);
+      };
+      Object.defineProperty(labelSpan, 'parentElement', {
+        configurable: true,
+        get() {
+          parentReads += 1;
+          return sealCard;
+        },
+      });
+      onCodexSound.mockClear();
+      gridContainer.dispatchEvent({ type: 'click', target: labelSpan });
+      expect(onCodexSound).toHaveBeenCalledWith('focus');
+      expect(
+        closestCalls,
+        'R22-4: normal in-tree card click must resolve via direct parent walk without calling closest()',
+      ).toBe(0);
+      expect(
+        parentReads,
+        'R22-4: onGridClick must walk up from event.target once, not 3 sequential times',
+      ).toBe(1);
+    } finally {
+      codex.destroy();
+      pact.destroy();
+      dom.restore();
+    }
+  });
+});
+
+// =============================================================================
 // 7. Static Hygiene & Architecture Guardrails Across All 6 Owned Modal Files
 // =============================================================================
 

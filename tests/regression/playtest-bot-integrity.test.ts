@@ -3084,6 +3084,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         bootMaxFrameMs: 42.5,
         gameplayLongTasks: 0,
         bootLongTasks: 1,
+        longTasksSupported: true,
       });
 
       // Behavioral formatter checks for #14 (integrity line), #15 (reloadSegments low-Hz tag), & #16 (walkBurst header)
@@ -7400,6 +7401,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           bootMaxFrameMs: 20.8,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
         postReload: {
           frames: 1493,
@@ -7413,6 +7415,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           bootMaxFrameMs: 50,
           gameplayLongTasks: 0,
           bootLongTasks: 0,
+          longTasksSupported: true,
         },
       };
       const pooledFp40: FramePacingSummary = {
@@ -9027,7 +9030,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       ).toBe(2);
     });
 
-    it('[R21-AuditFix #5a] decideExploreAction modal priority matches src/sim/index.ts drainable precedence (BattleReward -> ShrineOffer -> Altar -> EliteTrial -> Vault -> Sanctuary) with zero action_ignored', () => {
+    it('[R21-AuditFix #5a] decideExploreAction matches src/sim/index.ts drainable pairs (BattleReward/ShrineOffer + Altar/EliteTrial/Vault/Sanctuary & single modals with zero action_ignored)', () => {
       const validRelicIds = CONTENT_PACK.relics.slice(0, 5).map((r) => r.id);
       expect(validRelicIds).toHaveLength(5);
 
@@ -9077,7 +9080,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       };
 
       // (a) BattleReward (2 relics) + ShrineOffer (3 relics):
-      // src/sim/index.ts:7228-7280 consumes pendingBattleReward BEFORE pendingShrineOffer!
+      // src/sim/index.ts:7356-7470 consumes pendingBattleReward BEFORE pendingShrineOffer!
       // Before R21-AuditFix, strategy.ts checked ShrineOffer first and could pick optionIndex=2 -> invalid_reward_option!
       const battleRewardAndShrine: RunState = {
         ...baseWithNodes,
@@ -9168,25 +9171,370 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         expect(after.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
       }
 
-      // (e) ExploreScene.onKeyDown priority tie-break between non-reward modals: Altar > EliteTrial > Vault > Sanctuary
+      // (e) ExploreScene.handleKeyDown non-reward tie-break (Altar > EliteTrial > Vault > Sanctuary)
+      // PLUS real `stepShadow()` verification of remaining non-reward mutual-rejection pairs
+      // (`R26 Audit #6 [P2]`: `src/sim/index.ts` `2247-2255`, `2490-2498`, `3131-3139`, `3228-3236`)
+      // AND [QA-Sim-RewardAltarMutualDeadlock] clean 2-step drain verification (choose_reward now
+      // drains ShrineOffer / BattleReward FIRST ahead of Altar / EliteTrial, while choose_altar /
+      // choose_elite_trial still reject while reward/shrine is pending).
+      const nonRewardPairs = [
+        {
+          patch: { pendingAltarId: altarNode.id, pendingEliteTrialId: trialNode.id },
+          expectedBotType: 'choose_altar' as const,
+          firstInput: { type: 'choose_altar' as const, choice: 'leave' as const },
+          firstRejectReason: 'pending_elite_trial_choice',
+          secondInput: { type: 'choose_elite_trial' as const, choice: 'leave' as const },
+          secondRejectReason: 'altar_choice_pending',
+        },
+        {
+          patch: { pendingEliteTrialId: trialNode.id, pendingVaultId: vaultNode.id },
+          expectedBotType: 'choose_elite_trial' as const,
+          firstInput: { type: 'choose_elite_trial' as const, choice: 'leave' as const },
+          firstRejectReason: 'vault_choice_pending',
+          secondInput: { type: 'choose_vault' as const, choice: 'leave' as const },
+          secondRejectReason: 'pending_elite_trial_choice',
+        },
+        {
+          patch: { pendingVaultId: vaultNode.id, pendingSanctuaryId: sanctuaryNode.id },
+          expectedBotType: 'choose_vault' as const,
+          firstInput: { type: 'choose_vault' as const, choice: 'leave' as const },
+          firstRejectReason: 'sanctuary_choice_pending',
+          secondInput: { type: 'choose_sanctuary' as const, choice: 'leave' as const },
+          secondRejectReason: 'vault_choice_pending',
+        },
+      ] as const;
+
+      for (const pair of nonRewardPairs) {
+        const st: RunState = { ...baseWithNodes, ...pair.patch };
+        expect(decideExploreAction(st, { stepsOnFloor: 5, battlesOnFloor: 0 }).simInput.type).toBe(
+          pair.expectedBotType,
+        );
+        expect(
+          stepShadow(st, pair.firstInput).lastEvents.some(
+            (ev) => ev.type === 'action_ignored' && ev.reason === pair.firstRejectReason,
+          ),
+        ).toBe(true);
+        expect(
+          stepShadow(st, pair.secondInput).lastEvents.some(
+            (ev) => ev.type === 'action_ignored' && ev.reason === pair.secondRejectReason,
+          ),
+        ).toBe(true);
+      }
+
+      // ShrineOffer + Altar: handleChooseAltar rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> Altar drains cleanly next!
+      const shrineAndAltar: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_deadlock',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingAltarId: altarNode.id,
+      };
       expect(
-        decideExploreAction(
-          { ...baseWithNodes, pendingAltarId: altarNode.id, pendingEliteTrialId: trialNode.id },
-          { stepsOnFloor: 5, battlesOnFloor: 0 },
-        ).simInput.type,
-      ).toBe('choose_altar');
+        stepShadow(shrineAndAltar, { type: 'choose_altar', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
+        ),
+      ).toBe(true);
+      const planE1 = decideExploreAction(shrineAndAltar, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planE1.simInput.type).toBe('choose_reward');
+      const afterE1 = stepShadow(shrineAndAltar, planE1.simInput);
+      expect(afterE1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterE1.pendingShrineOffer).toBeUndefined();
+      expect(afterE1.pendingAltarId).toBe(altarNode.id);
+      const planE2 = decideExploreAction(afterE1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planE2.simInput.type).toBe('choose_altar');
+      const afterE2 = stepShadow(afterE1, planE2.simInput);
+      expect(afterE2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterE2.pendingAltarId).toBeUndefined();
+
+      // ShrineOffer + EliteTrial: handleChooseEliteTrial rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> EliteTrial drains cleanly next!
+      const shrineAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_trial_deadlock',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingEliteTrialId: trialNode.id,
+      };
       expect(
-        decideExploreAction(
-          { ...baseWithNodes, pendingEliteTrialId: trialNode.id, pendingVaultId: vaultNode.id },
-          { stepsOnFloor: 5, battlesOnFloor: 0 },
-        ).simInput.type,
-      ).toBe('choose_elite_trial');
+        stepShadow(shrineAndTrial, { type: 'choose_elite_trial', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'shrine_offer_pending',
+        ),
+      ).toBe(true);
+      const planS1 = decideExploreAction(shrineAndTrial, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planS1.simInput.type).toBe('choose_reward');
+      const afterS1 = stepShadow(shrineAndTrial, planS1.simInput);
+      expect(afterS1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterS1.pendingShrineOffer).toBeUndefined();
+      expect(afterS1.pendingEliteTrialId).toBe(trialNode.id);
+      const planS2 = decideExploreAction(afterS1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planS2.simInput.type).toBe('choose_elite_trial');
+      const afterS2 = stepShadow(afterS1, planS2.simInput);
+      expect(afterS2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterS2.pendingEliteTrialId).toBeUndefined();
+
+      // BattleReward + EliteTrial: handleChooseEliteTrial rejects battle_reward_pending, while choose_reward drains BattleReward first -> EliteTrial drains cleanly next!
+      const rewardAndTrial: RunState = {
+        ...baseWithNodes,
+        pendingBattleReward: {
+          encounterId: 'enc_dual_trial',
+          source: 'elite',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingEliteTrialId: trialNode.id,
+      };
       expect(
-        decideExploreAction(
-          { ...baseWithNodes, pendingVaultId: vaultNode.id, pendingSanctuaryId: sanctuaryNode.id },
-          { stepsOnFloor: 5, battlesOnFloor: 0 },
-        ).simInput.type,
-      ).toBe('choose_vault');
+        stepShadow(rewardAndTrial, { type: 'choose_elite_trial', choice: 'leave' }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored' && ev.reason === 'battle_reward_pending',
+        ),
+      ).toBe(true);
+      const planF1 = decideExploreAction(rewardAndTrial, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planF1.simInput.type).toBe('choose_reward');
+      const afterF1 = stepShadow(rewardAndTrial, planF1.simInput);
+      expect(afterF1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterF1.pendingBattleReward).toBeUndefined();
+      expect(afterF1.pendingEliteTrialId).toBe(trialNode.id);
+      const planF2 = decideExploreAction(afterF1, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planF2.simInput.type).toBe('choose_elite_trial');
+      const afterF2 = stepShadow(afterF1, planF2.simInput);
+      expect(afterF2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterF2.pendingEliteTrialId).toBeUndefined();
+    });
+
+    it('#35 (R26-AuditFix / R27 DeepAudit #1 & #6: verifyDomMatchesShadow suppresses lower explore modals while shrine/reward is open, and validateRunPerfBudget fails closed on omitted reloadSegment longTasksSupported)', () => {
+      // (1) R27 DeepAudit #1 [P1]: ExploreScene.refreshViewModel & syncEliteTrialOverlay suppress
+      //     sanctuary/vault/altar/eliteTrial modals while pendingShrineOffer or pendingBattleReward
+      //     is active (eaf0eb8c). verifyDomMatchesShadow MUST expect lower modals false while
+      //     expectShrine is true, reject any lower modal leaking true, and still enforce lower
+      //     modals once expectShrine clears.
+      const base = createShadowRun(2601, 5);
+      const validRelicIds = CONTENT_PACK.relics.slice(0, 3).map((r) => r.id);
+      const sanctuaryNode = { id: 'sanc_sup_1', pos: { x: 1, y: 1 }, used: false };
+      const vaultNode = {
+        id: 'vault_sup_1',
+        pos: { x: 2, y: 1 },
+        alertRadius: 4,
+        opened: false,
+      };
+      const altarNode = {
+        id: 'altar_sup_1',
+        pos: { x: 3, y: 1 },
+        kind: 'sight_pact' as const,
+        used: false,
+        hpCostPct: 25,
+      };
+      const trialNode = {
+        id: 'trial_sup_1',
+        pos: { x: 4, y: 1 },
+        kind: 'ember_crucible' as const,
+        rewardKind: 'rare_relic' as const,
+        resolved: false,
+      };
+      const baseConcurrent: RunState = {
+        ...base,
+        sanctuaryMode: true,
+        vaultMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        floorThemeMode: false,
+        relicSynergyMode: false,
+        dungeon: {
+          ...base.dungeon,
+          sanctuaries: [sanctuaryNode],
+          vaults: [vaultNode],
+          altars: [altarNode],
+          eliteTrials: [trialNode],
+        },
+      };
+      const buildExploreDom = (
+        state: RunState,
+        overrides: Partial<DomSnapshot> = {},
+      ): DomSnapshot => ({
+        ready: true,
+        floorBadgeText: `第 ${state.floor}/${state.maxFloors} 层`,
+        floor: state.floor,
+        maxFloors: state.maxFloors,
+        stepCount: state.stats.stepsTaken,
+        relicCount: state.relics.length,
+        relicIds: state.relics.map((r) => r.id),
+        codexPactedCount: state.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        playerX: state.dungeon.playerPos.x,
+        playerY: state.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '切换动画',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleFleeDisabled: false,
+        battleTurn: null,
+        whisperBarVisible: false,
+        whisperTick: null,
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: state.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === state.party.activeIndex,
+          name: CONTENT_PACK.species.find((s) => s.id === m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+        ...overrides,
+      });
+
+      const rewardStates: ReadonlyArray<{ readonly label: string; readonly state: RunState }> = [
+        {
+          label: 'shrine+all4',
+          state: {
+            ...baseConcurrent,
+            pendingShrineOffer: { shrineId: 'shrine_sup_1', relicIds: validRelicIds },
+            pendingSanctuaryId: sanctuaryNode.id,
+            pendingVaultId: vaultNode.id,
+            pendingAltarId: altarNode.id,
+            pendingEliteTrialId: trialNode.id,
+          },
+        },
+        {
+          label: 'battleReward+all4',
+          state: {
+            ...baseConcurrent,
+            pendingBattleReward: {
+              encounterId: 'enc_rew_sup',
+              source: 'elite',
+              relicIds: validRelicIds,
+            },
+            pendingSanctuaryId: sanctuaryNode.id,
+            pendingVaultId: vaultNode.id,
+            pendingAltarId: altarNode.id,
+            pendingEliteTrialId: trialNode.id,
+          },
+        },
+      ];
+
+      for (const { label, state } of rewardStates) {
+        // Live ExploreScene suppresses all 4 lower modals while shrine/reward is open -> MUST pass!
+        const suppressedDom = buildExploreDom(state, {
+          shrineOpen: true,
+          sanctuaryOpen: false,
+          vaultOpen: false,
+          altarOpen: false,
+          eliteTrialOpen: false,
+        });
+        expect(verifyDomMatchesShadow(suppressedDom, state, { context: label })).toEqual([]);
+
+        // Negative control: any lower modal leaking `true` while shrine/reward is open MUST fail!
+        for (const [field, expectedMsg] of [
+          ['sanctuaryOpen', 'sanctuary modal mismatch'],
+          ['vaultOpen', 'vault modal mismatch'],
+          ['altarOpen', 'altar modal mismatch'],
+          ['eliteTrialOpen', 'elite trial modal mismatch'],
+        ] as const) {
+          const leakedDom = { ...suppressedDom, [field]: true };
+          const leakErrs = verifyDomMatchesShadow(leakedDom, state, { context: `${label}/${field}` });
+          expect(leakErrs.some((e) => e.includes(expectedMsg))).toBe(true);
+        }
+      }
+
+      // Non-concurrent control: once shrine/reward is absent, lower modals MUST still be checked!
+      const vaultOnlyState: RunState = {
+        ...baseConcurrent,
+        pendingVaultId: vaultNode.id,
+      };
+      expect(
+        verifyDomMatchesShadow(
+          buildExploreDom(vaultOnlyState, { vaultOpen: true, vaultOptionCount: 2 }),
+          vaultOnlyState,
+        ),
+      ).toEqual([]);
+      expect(
+        verifyDomMatchesShadow(
+          buildExploreDom(vaultOnlyState, { vaultOpen: false }),
+          vaultOnlyState,
+        ).some((e) => e.includes('vault modal mismatch')),
+      ).toBe(true);
+
+      // (2) R27 DeepAudit #6 [P2]: validateRunPerfBudget MUST fail closed when reloadSegment
+      //     `longTasksSupported` is omitted (`undefined`) instead of only rejecting `=== false`!
+      const cleanFp: FramePacingSummary = {
+        totalFrames: 120,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        bootFrames: 5,
+        bootMaxFrameMs: 16.8,
+      };
+      const cleanLt = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      };
+      const baseSeg: ReloadSegmentMetrics = {
+        frames: 60,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        bootMaxFrameMs: 16.8,
+        gameplayLongTasks: 0,
+        bootLongTasks: 0,
+        longTasksSupported: true,
+      };
+      const segMissingLt = {
+        ...baseSeg,
+        longTasksSupported: undefined as unknown as boolean,
+      };
+      const missingPreErrs = validateRunPerfBudget(
+        { runLabel: 'r27-missing-seg-lt', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: segMissingLt, postReload: baseSeg },
+      );
+      expect(
+        missingPreErrs.some(
+          (e) => e.includes('preReload') && e.includes('LongTask observer unsupported'),
+        ),
+      ).toBe(true);
+      const missingPostErrs = validateRunPerfBudget(
+        { runLabel: 'r27-missing-seg-lt-post', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: baseSeg, postReload: segMissingLt },
+      );
+      expect(
+        missingPostErrs.some(
+          (e) => e.includes('postReload') && e.includes('LongTask observer unsupported'),
+        ),
+      ).toBe(true);
+      expect(
+        validateRunPerfBudget(
+          { runLabel: 'r27-supported-seg-lt', framePacing: cleanFp, longTasks: cleanLt },
+          { preReload: baseSeg, postReload: baseSeg },
+        ),
+      ).toEqual([]);
     });
   });
 });

@@ -244,7 +244,7 @@ function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string)
 
 function loadSkippedSpecies(): Set<string> {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) {
+    if (typeof window === 'undefined' || window === null || !window.localStorage) {
       return new Set<string>();
     }
     const raw = window.localStorage.getItem(SKIP_STORAGE_KEY);
@@ -259,7 +259,7 @@ function loadSkippedSpecies(): Set<string> {
 
 function saveSkippedSpecies(ids: ReadonlySet<string>): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) {
+    if (typeof window === 'undefined' || window === null || !window.localStorage) {
       return;
     }
     window.localStorage.setItem(SKIP_STORAGE_KEY, JSON.stringify(Array.from(ids)));
@@ -330,7 +330,14 @@ const POLARITY_LABELS: Readonly<Record<AffixView['polarity'], string>> = {
 };
 
 function getHiDpiRatio(): number {
-  const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  let raw = 1;
+  if (typeof window !== 'undefined' && window !== null) {
+    try {
+      raw = window.devicePixelRatio;
+    } catch {
+      return 1;
+    }
+  }
   if (!Number.isFinite(raw) || raw <= 0) {
     return 1;
   }
@@ -385,49 +392,320 @@ function isNodeLike(value: unknown): value is Node {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof Node === 'function') {
-    return value instanceof Node;
+  try {
+    if (typeof Node === 'function') {
+      return value instanceof Node;
+    }
+    const candidate = value as { readonly nodeType?: unknown; readonly tagName?: unknown };
+    return typeof candidate.nodeType === 'number' || typeof candidate.tagName === 'string';
+  } catch {
+    return false;
   }
-  const candidate = value as { readonly nodeType?: unknown; readonly tagName?: unknown };
-  return typeof candidate.nodeType === 'number' || typeof candidate.tagName === 'string';
 }
 
 function isElementLike(value: unknown): value is Element {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof Element === 'function') {
-    return value instanceof Element;
+  try {
+    if (typeof Element === 'function' && value instanceof Element) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm Element[Symbol.hasInstance].
   }
-  const candidate = value as { readonly tagName?: unknown; readonly closest?: unknown };
-  return typeof candidate.tagName === 'string' && typeof candidate.closest === 'function';
+  return isHtmlElementLike(value);
 }
 
 function isHtmlElementLike(value: unknown): value is HTMLElement {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof HTMLElement === 'function') {
-    return value instanceof HTMLElement;
+  try {
+    if (typeof HTMLElement === 'function' && value instanceof HTMLElement) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm HTMLElement[Symbol.hasInstance].
   }
-  const candidate = value as { readonly tagName?: unknown };
-  return typeof candidate.tagName === 'string';
+  try {
+    const candidate = value as {
+      readonly tagName?: unknown;
+      readonly nodeType?: unknown;
+    };
+    return (
+      (typeof candidate.tagName === 'string' && candidate.tagName.length > 0) ||
+      candidate.nodeType === 1
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isButtonElementLike(value: unknown): value is HTMLButtonElement {
   if (value === null || typeof value !== 'object') {
     return false;
   }
-  if (typeof HTMLButtonElement === 'function') {
-    return value instanceof HTMLButtonElement;
+  let tagName: string | null = null;
+  try {
+    const rawTag = (value as { readonly tagName?: unknown }).tagName;
+    if (typeof rawTag === 'string' && rawTag.length > 0) {
+      tagName = rawTag.toUpperCase();
+    }
+  } catch {
+    tagName = null;
   }
-  const candidate = value as { readonly tagName?: unknown; readonly dataset?: unknown };
-  return (
-    typeof candidate.tagName === 'string' &&
-    candidate.tagName.toUpperCase() === 'BUTTON' &&
-    candidate.dataset !== null &&
-    typeof candidate.dataset === 'object'
-  );
+  if (tagName !== null) {
+    return tagName === 'BUTTON';
+  }
+  try {
+    if (typeof HTMLButtonElement === 'function' && value instanceof HTMLButtonElement) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile or cross-realm HTMLButtonElement[Symbol.hasInstance].
+  }
+  return false;
+}
+
+function getParentNodeSafe(node: unknown): unknown {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return null;
+  }
+  try {
+    const parentEl = (node as { readonly parentElement?: unknown }).parentElement;
+    if (parentEl !== null && parentEl !== undefined && typeof parentEl === 'object') {
+      return parentEl;
+    }
+  } catch {
+    // Fall through to parentNode.
+  }
+  try {
+    const parent = (node as { readonly parentNode?: unknown }).parentNode;
+    if (parent !== null && parent !== undefined && typeof parent === 'object') {
+      return parent;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readDataAttrSafe(el: unknown, datasetKey: string, attrName: string): string | null {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const ds = (el as { readonly dataset?: Record<string, unknown> | null }).dataset;
+    if (ds !== null && ds !== undefined && typeof ds === 'object') {
+      const val = ds[datasetKey];
+      if (typeof val === 'string') {
+        return val;
+      }
+    }
+  } catch {
+    // Fall through to getAttribute fallback.
+  }
+  try {
+    const getAttr = (el as { readonly getAttribute?: unknown }).getAttribute;
+    if (typeof getAttr === 'function') {
+      const attrVal = (getAttr as (name: string) => unknown).call(el, attrName);
+      if (typeof attrVal === 'string') {
+        return attrVal;
+      }
+    }
+  } catch {
+    // Ignore hostile getAttribute.
+  }
+  return null;
+}
+
+function isStrictlyInsideBoundary(boundary: unknown, node: unknown): boolean {
+  if (boundary === undefined || boundary === null) {
+    return true;
+  }
+  if (node === boundary) {
+    return false;
+  }
+  return isNodeInside(boundary as HTMLElement, node);
+}
+
+function findAncestorButtonWithAttr(
+  target: unknown,
+  selector: string,
+  datasetKey: string,
+  attrName: string,
+  boundary?: unknown,
+): HTMLButtonElement | null {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return null;
+  }
+  let cur: unknown = target;
+  let hops = 0;
+  let hitBoundary = false;
+  let firstElementForClosest: unknown = null;
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (boundary !== undefined && cur === boundary) {
+      hitBoundary = true;
+      break;
+    }
+    if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
+      return cur;
+    }
+    if (firstElementForClosest === null && isElementLike(cur)) {
+      firstElementForClosest = cur;
+    }
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    hops += 1;
+  }
+  // Only fall back to closest() for detached/stub targets whose parent chain never reached boundary.
+  if (!hitBoundary && firstElementForClosest !== null) {
+    try {
+      const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
+      if (typeof closestFn === 'function') {
+        const matched = (closestFn as (sel: string) => unknown).call(
+          firstElementForClosest,
+          selector,
+        );
+        if (
+          isButtonElementLike(matched) &&
+          readDataAttrSafe(matched, datasetKey, attrName) !== null &&
+          isStrictlyInsideBoundary(boundary, matched)
+        ) {
+          return matched;
+        }
+      }
+    } catch {
+      // Ignore hostile closest() stub.
+    }
+  }
+  return null;
+}
+
+function findGridActionButton(
+  target: unknown,
+  boundary: HTMLElement,
+):
+  | { readonly kind: 'reset'; readonly button: HTMLButtonElement }
+  | { readonly kind: 'toggle'; readonly button: HTMLButtonElement }
+  | { readonly kind: 'card'; readonly button: HTMLButtonElement; readonly speciesId: string }
+  | null {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return null;
+  }
+  const classifyButton = (
+    candidate: unknown,
+  ):
+    | { readonly kind: 'reset'; readonly button: HTMLButtonElement }
+    | { readonly kind: 'toggle'; readonly button: HTMLButtonElement }
+    | { readonly kind: 'card'; readonly button: HTMLButtonElement; readonly speciesId: string }
+    | null => {
+    if (!isButtonElementLike(candidate)) {
+      return null;
+    }
+    if (readDataAttrSafe(candidate, 'resetFilters', 'data-reset-filters') !== null) {
+      return { kind: 'reset', button: candidate };
+    }
+    if (readDataAttrSafe(candidate, 'toggleUndiscovered', 'data-toggle-undiscovered') !== null) {
+      return { kind: 'toggle', button: candidate };
+    }
+    const speciesId = readDataAttrSafe(candidate, 'speciesId', 'data-species-id');
+    if (speciesId !== null) {
+      return { kind: 'card', button: candidate, speciesId };
+    }
+    return null;
+  };
+  let cur: unknown = target;
+  let hops = 0;
+  let hitBoundary = false;
+  let firstElementForClosest: unknown = null;
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (cur === boundary) {
+      hitBoundary = true;
+      break;
+    }
+    const match = classifyButton(cur);
+    if (match !== null) {
+      return match;
+    }
+    if (firstElementForClosest === null && isElementLike(cur)) {
+      firstElementForClosest = cur;
+    }
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    hops += 1;
+  }
+  if (!hitBoundary && firstElementForClosest !== null) {
+    try {
+      const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
+      if (typeof closestFn === 'function') {
+        const matched = (closestFn as (sel: string) => unknown).call(
+          firstElementForClosest,
+          'button[data-reset-filters], button[data-toggle-undiscovered], button[data-species-id]',
+        );
+        if (isStrictlyInsideBoundary(boundary, matched)) {
+          const match = classifyButton(matched);
+          if (match !== null) {
+            return match;
+          }
+        }
+      }
+    } catch {
+      // Ignore hostile closest() stub.
+    }
+  }
+  return null;
+}
+
+function clearChildrenSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  try {
+    if (typeof el.replaceChildren === 'function') {
+      el.replaceChildren();
+      return;
+    }
+  } catch {
+    // Fall through to textContent fallback.
+  }
+  try {
+    el.textContent = '';
+  } catch {
+    // Best-effort child clearing.
+  }
+}
+
+function removeElementSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  let removed = false;
+  try {
+    if (typeof el.remove === 'function') {
+      el.remove();
+      removed = true;
+    }
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      const parent = el.parentNode;
+      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+        parent.removeChild(el);
+      }
+    } catch {
+      // Best-effort DOM removal fallback.
+    }
+  }
 }
 
 function mountEmblemCanvasBeforeLabel(
@@ -452,21 +730,60 @@ interface FocusableLike {
 }
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as FocusableLike).focus === 'function'
-  );
-}
-
-function isDocumentRootElement(value: unknown): boolean {
-  if (typeof document === 'undefined' || value === null || value === undefined) {
+  if (value === null || value === undefined || typeof value !== 'object') {
     return false;
   }
-  return (
-    (document.body != null && value === document.body) ||
-    (document.documentElement != null && value === document.documentElement)
-  );
+  try {
+    return typeof (value as FocusableLike).focus === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function canCreateElementOnDoc(doc: Document | null | undefined): doc is Document {
+  if (doc === null || doc === undefined) {
+    return false;
+  }
+  try {
+    return typeof doc.createElement === 'function';
+  } catch {
+    return false;
+  }
+}
+
+function matchesDocRoot(doc: Document | null | undefined, value: unknown): boolean {
+  if (doc === null || doc === undefined) {
+    return false;
+  }
+  try {
+    if (doc.body != null && value === doc.body) {
+      return true;
+    }
+  } catch {
+    // Continue checking documentElement.
+  }
+  try {
+    if (doc.documentElement != null && value === doc.documentElement) {
+      return true;
+    }
+  } catch {
+    // Ignore hostile documentElement getter.
+  }
+  return false;
+}
+
+function isDocumentRootElement(value: unknown, fallbackDoc?: Document | null): boolean {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+  if (matchesDocRoot(liveDoc, value)) {
+    return true;
+  }
+  if (fallbackDoc !== null && fallbackDoc !== undefined && fallbackDoc !== liveDoc) {
+    return matchesDocRoot(fallbackDoc, value);
+  }
+  return false;
 }
 
 function isNodeInside(root: HTMLElement, target: unknown): boolean {
@@ -477,41 +794,73 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
     return true;
   }
   if (typeof root.contains === 'function') {
-    if (isNodeLike(target) || !isNodeLike(root as unknown)) {
-      try {
+    try {
+      if (isNodeLike(target) || !isNodeLike(root as unknown)) {
         return root.contains(target as Node);
-      } catch {
-        // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
       }
+    } catch {
+      // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
     }
   }
-  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let cur: unknown = getParentNodeSafe(target);
   let depth = 0;
   while (cur !== null && cur !== undefined && depth < 64) {
     if (cur === root) {
       return true;
     }
-    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
     depth += 1;
   }
   return false;
 }
 
 function focusElementSafely(target: FocusableLike | null | undefined): boolean {
-  if (!isFocusableLike(target) || typeof target.focus !== 'function') {
-    return false;
-  }
-  if (target.isConnected === false) {
-    return false;
-  }
-  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+  if (!isFocusableLike(target)) {
     return false;
   }
   try {
+    if (target.isConnected === false) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let globalActive: unknown = null;
+  if (typeof document !== 'undefined' && document !== null) {
+    try {
+      globalActive = document.activeElement as unknown;
+      if (globalActive === target) {
+        return false;
+      }
+    } catch {
+      // Ignore hostile document.activeElement getters.
+    }
+  }
+  if (globalActive === null || globalActive === undefined) {
+    try {
+      const ownerDoc = (target as { readonly ownerDocument?: Document | null }).ownerDocument;
+      if (ownerDoc != null && (ownerDoc.activeElement as unknown) === target) {
+        return false;
+      }
+    } catch {
+      // Ignore hostile ownerDocument/activeElement getters.
+    }
+  }
+  try {
+    if (typeof target.focus !== 'function') {
+      return false;
+    }
     target.focus(FOCUS_NO_SCROLL_OPTIONS);
     return true;
   } catch {
     try {
+      if (typeof target.focus !== 'function') {
+        return false;
+      }
       target.focus();
       return true;
     } catch {
@@ -642,23 +991,39 @@ export function mountCodexModal(
       return null;
     }
   })();
-  const ownerDoc: Document | null =
-    containerOwnerDoc != null && typeof containerOwnerDoc.createElement === 'function'
-      ? containerOwnerDoc
-      : typeof document !== 'undefined' && typeof document.createElement === 'function'
-        ? document
-        : null;
-  const getActiveElement = (): Element | null =>
-    typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+  const ownerDoc: Document | null = canCreateElementOnDoc(containerOwnerDoc)
+    ? containerOwnerDoc
+    : typeof document !== 'undefined' && canCreateElementOnDoc(document)
+      ? document
+      : null;
+  const getActiveElement = (): Element | null => {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    if (liveDoc !== null) {
+      try {
+        const active = liveDoc.activeElement;
+        if (active != null) {
+          return active;
+        }
+      } catch {
+        // Fall through to container ownerDocument fallback.
+      }
+    }
+    if (containerOwnerDoc !== null && containerOwnerDoc !== liveDoc) {
+      try {
+        return containerOwnerDoc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
   const createEl = <K extends keyof HTMLElementTagNameMap>(
     tag: K,
     className?: string,
     text?: string,
   ): HTMLElementTagNameMap[K] => {
-    const doc =
-      typeof document !== 'undefined' && typeof document.createElement === 'function'
-        ? document
-        : ownerDoc;
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    const doc = canCreateElementOnDoc(liveDoc) ? liveDoc : ownerDoc;
     if (doc === null) {
       throw new Error('CodexModal requires a Document with createElement()');
     }
@@ -725,35 +1090,59 @@ export function mountCodexModal(
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
     for (const canvas of canvases) {
-      canvas.width = 0;
-      canvas.height = 0;
+      try {
+        canvas.width = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
+      try {
+        canvas.height = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
     }
   }
 
   function cancelClosedReleaseTimer(): void {
-    if (closedReleaseTimerId !== null) {
-      if (typeof clearTimeout === 'function') {
-        clearTimeout(closedReleaseTimerId);
+    const timerId = closedReleaseTimerId;
+    closedReleaseTimerId = null;
+    if (timerId !== null) {
+      try {
+        if (typeof clearTimeout === 'function') {
+          clearTimeout(timerId);
+        }
+      } catch {
+        // Best-effort timer teardown.
       }
-      closedReleaseTimerId = null;
     }
   }
 
   function canDeferCardPortraits(): boolean {
     return (
-      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+      typeof window !== 'undefined' &&
+      window !== null &&
+      typeof window.requestAnimationFrame === 'function'
     );
   }
 
   function cancelPortraitBatchRaf(): void {
-    if (portraitBatchRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(portraitBatchRafId);
-      }
-      portraitBatchRafId = null;
-    }
+    const rafId = portraitBatchRafId;
+    portraitBatchRafId = null;
     pendingPortraitQueue.length = 0;
     pendingPortraitCursor = 0;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
+      }
+    }
   }
 
   function paintCachedCardCanvases(cached: CachedCodexCard): void {
@@ -1194,11 +1583,20 @@ export function mountCodexModal(
   let lastDetailHasMoreBelow = false;
 
   function cancelDetailScrollRaf(): void {
-    if (detailScrollRafId !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(detailScrollRafId);
+    const rafId = detailScrollRafId;
+    detailScrollRafId = null;
+    if (rafId !== null) {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.cancelAnimationFrame === 'function'
+        ) {
+          window.cancelAnimationFrame(rafId);
+        }
+      } catch {
+        // Best-effort RAF teardown.
       }
-      detailScrollRafId = null;
     }
   }
 
@@ -1340,6 +1738,7 @@ export function mountCodexModal(
     }
     if (
       typeof window !== 'undefined' &&
+      window !== null &&
       typeof window.requestAnimationFrame === 'function'
     ) {
       if (detailScrollRafId !== null) {
@@ -1364,6 +1763,9 @@ export function mountCodexModal(
   }
 
   const onWindowResize = (): void => {
+    if (destroyed) {
+      return;
+    }
     invalidateCardGeometryCache();
     queueDetailScrollCue();
   };
@@ -2102,7 +2504,7 @@ export function mountCodexModal(
     const activeEl = getActiveElement();
     const activeCardSpeciesId =
       activeEl !== null && isButtonElementLike(activeEl) && isNodeInside(gridContainer, activeEl)
-        ? (activeEl.dataset.speciesId ?? null)
+        ? readDataAttrSafe(activeEl, 'speciesId', 'data-species-id')
         : null;
 
     // Header telemetry
@@ -2362,15 +2764,21 @@ export function mountCodexModal(
   // Event Delegation & Keyboard Handling
   // =========================================================================
   const onFilterClick = (event: MouseEvent): void => {
-    if (!isElementLike(event.target)) {
+    if (destroyed || !openState) {
       return;
     }
-    const btn = event.target.closest('button[data-filter-kind]');
-    if (!isButtonElementLike(btn)) {
+    const btn = findAncestorButtonWithAttr(
+      event.target,
+      'button[data-filter-kind]',
+      'filterKind',
+      'data-filter-kind',
+      filterBar,
+    );
+    if (!btn) {
       return;
     }
-    const kind = btn.dataset.filterKind;
-    const val = btn.dataset.filterValue;
+    const kind = readDataAttrSafe(btn, 'filterKind', 'data-filter-kind');
+    const val = readDataAttrSafe(btn, 'filterValue', 'data-filter-value');
     if (!kind || !val) {
       return;
     }
@@ -2407,6 +2815,9 @@ export function mountCodexModal(
   };
 
   const onSearchInput = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const nextVal = typeof searchInput.value === 'string' ? searchInput.value : '';
     if (nextVal === searchQuery) {
       return;
@@ -2417,6 +2828,9 @@ export function mountCodexModal(
   };
 
   const onSearchClearClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const rawVal = typeof searchInput.value === 'string' ? searchInput.value : '';
     if (searchQuery.length === 0 && rawVal.length === 0) {
       return;
@@ -2428,14 +2842,20 @@ export function mountCodexModal(
   };
 
   const onDetailClick = (event: MouseEvent): void => {
-    if (!isElementLike(event.target)) {
+    if (destroyed || !openState) {
       return;
     }
-    const btn = event.target.closest('button[data-skip-species-id]');
-    if (!isButtonElementLike(btn)) {
+    const btn = findAncestorButtonWithAttr(
+      event.target,
+      'button[data-skip-species-id]',
+      'skipSpeciesId',
+      'data-skip-species-id',
+      detailPane,
+    );
+    if (!btn) {
       return;
     }
-    const spId = btn.dataset.skipSpeciesId?.trim() ?? '';
+    const spId = readDataAttrSafe(btn, 'skipSpeciesId', 'data-skip-species-id')?.trim() ?? '';
     if (spId.length === 0) {
       return;
     }
@@ -2458,11 +2878,11 @@ export function mountCodexModal(
   };
 
   const onGridClick = (event: MouseEvent): void => {
-    if (!isElementLike(event.target)) {
+    if (destroyed || !openState) {
       return;
     }
-    const resetBtn = event.target.closest('button[data-reset-filters]');
-    if (isButtonElementLike(resetBtn)) {
+    const action = findGridActionButton(event.target, gridContainer);
+    if (action?.kind === 'reset') {
       floorFilter = 'all';
       clanFilter = 'all';
       elementFilter = 'all';
@@ -2475,8 +2895,7 @@ export function mountCodexModal(
       options?.onUiSound?.('focus');
       return;
     }
-    const toggleBtn = event.target.closest('button[data-toggle-undiscovered]');
-    if (isButtonElementLike(toggleBtn)) {
+    if (action?.kind === 'toggle') {
       undiscoveredCollapsed = !undiscoveredCollapsed;
       renderCodexView();
       const replacementToggle = gridContainer.querySelector?.('button[data-toggle-undiscovered]');
@@ -2486,11 +2905,15 @@ export function mountCodexModal(
       options?.onUiSound?.('focus');
       return;
     }
-    const card = event.target.closest('button[data-species-id]');
-    if (!isButtonElementLike(card)) {
-      return;
+    let speciesId: string | null = action?.kind === 'card' ? action.speciesId : null;
+    if (speciesId === null && event.target !== null && event.target !== undefined) {
+      for (const candidate of renderedCardButtons) {
+        if (candidate === event.target || isNodeInside(candidate, event.target)) {
+          speciesId = readDataAttrSafe(candidate, 'speciesId', 'data-species-id');
+          break;
+        }
+      }
     }
-    const speciesId = card.dataset.speciesId ?? null;
     if (!speciesId || speciesId === selectedSpeciesId) {
       return;
     }
@@ -2500,16 +2923,25 @@ export function mountCodexModal(
   };
 
   const onBackdropClick = (event: MouseEvent): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     if (event.target === backdrop) {
       close();
     }
   };
 
   const onCloseBtnClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     close();
   };
 
   const onGuideLocateClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     const targetId = currentCodex ? (resolvePreferredNextTarget(currentCodex)?.speciesId ?? null) : null;
     if (!targetId) {
       return;
@@ -2549,6 +2981,9 @@ export function mountCodexModal(
   };
 
   const onGuideMissingClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     statusFilter = statusFilter === 'unbound' ? 'all' : 'unbound';
     renderCodexView();
     options?.onUiSound?.('focus');
@@ -2654,22 +3089,35 @@ export function mountCodexModal(
     if (target === searchInput) {
       return true;
     }
-    if (!isHtmlElementLike(target)) {
+    if (target === null || target === undefined || typeof target !== 'object') {
       return false;
     }
-    const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      return true;
+    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+    try {
+      const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        return true;
+      }
+    } catch {
+      // Continue checking isContentEditable independently.
     }
-    return target.isContentEditable === true;
+    try {
+      return el.isContentEditable === true;
+    } catch {
+      return false;
+    }
   };
 
   const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
-    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    if (typeof window === 'undefined' || window === null) {
       return null;
     }
     try {
-      return window.getComputedStyle(el as Element) ?? null;
+      const fn = window.getComputedStyle;
+      if (typeof fn !== 'function') {
+        return null;
+      }
+      return fn.call(window, el as Element) ?? null;
     } catch {
       return null;
     }
@@ -2679,11 +3127,18 @@ export function mountCodexModal(
     if (typeof node !== 'object' || node === null) {
       return true;
     }
-    if (typeof document !== 'undefined' && node === document) {
+    if (
+      (typeof document !== 'undefined' && document !== null && node === document) ||
+      (ownerDoc !== null && node === ownerDoc)
+    ) {
       return true;
     }
-    const candidate = node as { readonly nodeType?: unknown };
-    return typeof candidate.nodeType === 'number' && candidate.nodeType !== 1;
+    try {
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
+    } catch {
+      return false;
+    }
   };
 
   const getNextParent = (node: unknown): unknown => {
@@ -2691,13 +3146,15 @@ export function mountCodexModal(
       return null;
     }
     try {
-      const candidate = node as {
-        readonly parentElement?: unknown;
-        readonly parentNode?: unknown;
-      };
-      return candidate.parentElement !== undefined
-        ? candidate.parentElement
-        : (candidate.parentNode ?? null);
+      const parentElement = (node as { readonly parentElement?: unknown }).parentElement;
+      if (parentElement !== undefined) {
+        return parentElement;
+      }
+    } catch {
+      // Fall back to parentNode below.
+    }
+    try {
+      return (node as { readonly parentNode?: unknown }).parentNode ?? null;
     } catch {
       return null;
     }
@@ -2707,11 +3164,11 @@ export function mountCodexModal(
     if (el === null || el === undefined || typeof el !== 'object') {
       return null;
     }
-    const fn = (el as { readonly closest?: unknown }).closest;
-    if (typeof fn !== 'function') {
-      return null;
-    }
     try {
+      const fn = (el as { readonly closest?: unknown }).closest;
+      if (typeof fn !== 'function') {
+        return null;
+      }
       return (fn as (sel: string) => unknown).call(el, selector) ?? null;
     } catch {
       return null;
@@ -2722,15 +3179,26 @@ export function mountCodexModal(
     if (el === null || el === undefined || typeof el !== 'object') {
       return null;
     }
-    const fn = (el as { readonly getAttribute?: unknown }).getAttribute;
-    if (typeof fn !== 'function') {
-      return null;
-    }
     try {
+      const fn = (el as { readonly getAttribute?: unknown }).getAttribute;
+      if (typeof fn !== 'function') {
+        return null;
+      }
       const value = (fn as (attr: string) => unknown).call(el, name);
       return typeof value === 'string' ? value : null;
     } catch {
       return null;
+    }
+  };
+
+  const isHiddenFlag = (el: unknown): boolean => {
+    if (el === null || el === undefined || typeof el !== 'object') {
+      return false;
+    }
+    try {
+      return (el as { readonly hidden?: unknown }).hidden === true;
+    } catch {
+      return false;
     }
   };
 
@@ -2758,17 +3226,114 @@ export function mountCodexModal(
     }
   };
 
-  const isInlineHidden = (el: unknown): boolean => {
+  const getInlineStyleProp = (el: unknown, prop: 'position' | 'display'): string => {
     try {
-      const style = (
+      const value = (el as { readonly style?: Record<string, unknown> | null }).style?.[prop];
+      return typeof value === 'string' ? value : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const getComputedStyleProp = (
+    computed: CSSStyleDeclaration | null,
+    prop: 'position' | 'display',
+  ): string => {
+    if (computed === null) {
+      return '';
+    }
+    try {
+      const value = computed[prop];
+      return typeof value === 'string' ? value : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const isCssHiddenKeyword = (raw: unknown, keyword: 'none' | 'hidden'): boolean =>
+    typeof raw === 'string' && raw.trim().toLowerCase() === keyword;
+
+  const isComputedHidden = (computed: CSSStyleDeclaration | null): boolean => {
+    if (computed === null) {
+      return false;
+    }
+    try {
+      if (isCssHiddenKeyword(computed.display, 'none')) {
+        return true;
+      }
+    } catch {
+      // Continue checking visibility independently.
+    }
+    try {
+      return isCssHiddenKeyword(computed.visibility, 'hidden');
+    } catch {
+      return false;
+    }
+  };
+
+  const getComputedZIndex = (computed: CSSStyleDeclaration | null): unknown => {
+    if (computed === null) {
+      return undefined;
+    }
+    try {
+      return computed.zIndex;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const isInlineHidden = (el: unknown): boolean => {
+    let style: { readonly display?: unknown; readonly visibility?: unknown } | null | undefined;
+    try {
+      style = (
         el as {
           readonly style?: { readonly display?: unknown; readonly visibility?: unknown } | null;
         }
       ).style;
-      return style != null && (style.display === 'none' || style.visibility === 'hidden');
     } catch {
       return false;
     }
+    if (style == null) {
+      return false;
+    }
+    try {
+      if (isCssHiddenKeyword(style.display, 'none')) {
+        return true;
+      }
+    } catch {
+      // Continue checking visibility independently.
+    }
+    try {
+      return isCssHiddenKeyword(style.visibility, 'hidden');
+    } catch {
+      return false;
+    }
+  };
+
+  const isStaticNonFlexGridItem = (cur: unknown, computed: CSSStyleDeclaration | null): boolean => {
+    const computedPos = getComputedStyleProp(computed, 'position').trim();
+    const pos = (computedPos !== '' ? computedPos : getInlineStyleProp(cur, 'position').trim())
+      .toLowerCase();
+    if (pos !== 'static') {
+      return false;
+    }
+    const parent = getNextParent(cur);
+    if (parent !== null && !isNonElementNode(parent)) {
+      const parentComputed = getComputedStyleSafe(parent);
+      const computedDisplay = getComputedStyleProp(parentComputed, 'display').trim();
+      const display = (
+        computedDisplay !== '' ? computedDisplay : getInlineStyleProp(parent, 'display').trim()
+      ).toLowerCase();
+      if (
+        display === 'flex' ||
+        display === 'inline-flex' ||
+        display === 'grid' ||
+        display === 'inline-grid'
+      ) {
+        return false;
+      }
+    }
+    return true;
   };
 
   const inspectVisibleDialogZIndex = (el: unknown, stopAt: unknown): number | null => {
@@ -2785,7 +3350,7 @@ export function mountCodexModal(
         break;
       }
       depth += 1;
-      if ((cur as { readonly hidden?: unknown }).hidden === true) {
+      if (isHiddenFlag(cur)) {
         return null;
       }
       if (safeGetAttribute(cur, 'aria-hidden') === 'true') {
@@ -2805,14 +3370,14 @@ export function mountCodexModal(
       }
       depth += 1;
       const computed = getComputedStyleSafe(cur);
-      if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
+      if (isComputedHidden(computed)) {
         return null;
       }
       let parsedZ = parseNumericZIndex(getInlineStyleZIndex(cur));
       if (parsedZ === null && computed !== null) {
-        parsedZ = parseNumericZIndex(computed.zIndex);
+        parsedZ = parseNumericZIndex(getComputedZIndex(computed));
       }
-      if (parsedZ !== null) {
+      if (parsedZ !== null && !isStaticNonFlexGridItem(cur, computed)) {
         outermost = parsedZ;
       }
       cur = getNextParent(cur);
@@ -2830,75 +3395,169 @@ export function mountCodexModal(
       }
       depth += 1;
       let parsedZ = parseNumericZIndex(getInlineStyleZIndex(cur));
+      let computed: CSSStyleDeclaration | null | undefined;
       if (parsedZ === null) {
-        parsedZ = parseNumericZIndex(getComputedStyleSafe(cur)?.zIndex);
+        computed = getComputedStyleSafe(cur);
+        parsedZ = parseNumericZIndex(getComputedZIndex(computed));
       }
       if (parsedZ !== null) {
-        outermost = parsedZ;
+        if (computed === undefined) {
+          computed = getComputedStyleSafe(cur);
+        }
+        if (!isStaticNonFlexGridItem(cur, computed)) {
+          outermost = parsedZ;
+        }
       }
       cur = getNextParent(cur);
     }
     return outermost ?? 0;
   };
 
+  const findLowestCommonAncestor = (a: unknown, b: unknown): unknown => {
+    if (
+      a === null ||
+      a === undefined ||
+      typeof a !== 'object' ||
+      b === null ||
+      b === undefined ||
+      typeof b !== 'object'
+    ) {
+      return null;
+    }
+    const ancestorsA = new Set<unknown>();
+    let cur: unknown = a;
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (isNonElementNode(cur)) {
+        break;
+      }
+      ancestorsA.add(cur);
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    cur = b;
+    depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (isNonElementNode(cur)) {
+        break;
+      }
+      if (ancestorsA.has(cur)) {
+        return cur;
+      }
+      cur = getNextParent(cur);
+      depth += 1;
+    }
+    return null;
+  };
+
+  const getDialogAt = (list: ArrayLike<Element>, index: number): HTMLElement | null => {
+    try {
+      return (list[index] as HTMLElement | undefined) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const isExternalDialogAboveSelf = (activeDialog: unknown): boolean => {
+    const activeRootZ = inspectVisibleDialogZIndex(activeDialog, null);
+    if (activeRootZ === null) {
+      return false;
+    }
+    const lca = findLowestCommonAncestor(modal, activeDialog);
+    const selfRelZ = getEffectiveZIndex(modal, lca);
+    if (lca === activeDialog) {
+      return selfRelZ < 0;
+    }
+    const activeRelZ = lca === null ? activeRootZ : getEffectiveZIndex(activeDialog, lca);
+    return activeRelZ >= selfRelZ;
+  };
+
   const hasHigherOpenDialog = (): boolean => {
     const active = getActiveElement();
     const activeDialog = safeClosest(active, '[role="dialog"]') as HTMLElement | null;
-    if (typeof container.querySelectorAll === 'function') {
-      let dialogs: ArrayLike<Element> | null | undefined = null;
-      try {
-        dialogs = container.querySelectorAll('[role="dialog"]');
-      } catch {
-        dialogs = null;
+    let dialogs: ArrayLike<Element> | null | undefined = null;
+    let dialogsLen = 0;
+    try {
+      const qsa = (container as { readonly querySelectorAll?: unknown }).querySelectorAll;
+      if (typeof qsa === 'function') {
+        dialogs = (qsa as (sel: string) => ArrayLike<Element> | null | undefined).call(
+          container,
+          '[role="dialog"]',
+        );
+        if (dialogs != null) {
+          const rawLen = dialogs.length;
+          if (typeof rawLen === 'number' && Number.isFinite(rawLen) && rawLen > 0) {
+            dialogsLen = rawLen;
+          }
+        }
       }
-      if (dialogs != null && typeof dialogs.length === 'number') {
-        let selfIdx = -1;
-        let activeDialogIdx = -1;
-        for (let i = 0; i < dialogs.length; i += 1) {
-          const dlg = dialogs[i] as HTMLElement | undefined;
-          if (!dlg) {
+    } catch {
+      dialogs = null;
+      dialogsLen = 0;
+    }
+    if (dialogs != null && dialogsLen > 0) {
+      let selfIdx = -1;
+      let activeDialogIdx = -1;
+      for (let i = 0; i < dialogsLen; i += 1) {
+        const dlg = getDialogAt(dialogs, i);
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === modal) {
+          selfIdx = i;
+        }
+        if (activeDialog !== null && dlg === activeDialog) {
+          activeDialogIdx = i;
+        }
+      }
+      if (selfIdx >= 0) {
+        let selfContainerZ: number | undefined;
+        for (let i = 0; i < dialogsLen; i += 1) {
+          const dlg = getDialogAt(dialogs, i);
+          if (!dlg || dlg === modal) {
             continue;
           }
-          if (dlg === modal) {
-            selfIdx = i;
+          const otherContainerZ = inspectVisibleDialogZIndex(dlg, container);
+          if (otherContainerZ === null) {
+            continue;
           }
-          if (activeDialog !== null && dlg === activeDialog) {
-            activeDialogIdx = i;
-          }
-        }
-        if (selfIdx >= 0) {
-          let selfZ: number | undefined;
-          for (let i = 0; i < dialogs.length; i += 1) {
-            const dlg = dialogs[i] as HTMLElement | undefined;
-            if (!dlg || dlg === modal) {
-              continue;
-            }
-            const otherZ = inspectVisibleDialogZIndex(dlg, container);
-            if (otherZ === null) {
-              continue;
-            }
-            selfZ ??= getEffectiveZIndex(modal, container);
-            if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
+          const lca = findLowestCommonAncestor(modal, dlg);
+          if (lca === dlg) {
+            const selfRelZ = getEffectiveZIndex(modal, lca);
+            if (selfRelZ < 0) {
               return true;
             }
+            continue;
           }
-          if (activeDialog !== null && activeDialog !== modal && activeDialogIdx < 0) {
-            const activeRootZ = inspectVisibleDialogZIndex(activeDialog, null);
-            if (activeRootZ !== null) {
-              const selfRootZ = getEffectiveZIndex(modal, null);
-              return activeRootZ >= selfRootZ;
+          if (lca === modal) {
+            const otherRelZ = getEffectiveZIndex(dlg, lca);
+            if (otherRelZ >= 0) {
+              return true;
             }
+            continue;
           }
-          return false;
+          let otherZ: number;
+          let selfZ: number;
+          if (lca !== null && lca !== container) {
+            otherZ = getEffectiveZIndex(dlg, lca);
+            selfZ = getEffectiveZIndex(modal, lca);
+          } else {
+            otherZ = otherContainerZ;
+            selfContainerZ ??= getEffectiveZIndex(modal, container);
+            selfZ = selfContainerZ;
+          }
+          if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
+            return true;
+          }
         }
+        if (activeDialog !== null && activeDialog !== modal && activeDialogIdx < 0) {
+          return isExternalDialogAboveSelf(activeDialog);
+        }
+        return false;
       }
     }
     if (activeDialog !== null && activeDialog !== modal) {
-      const activeRootZ = inspectVisibleDialogZIndex(activeDialog, null);
-      if (activeRootZ !== null) {
-        const selfRootZ = getEffectiveZIndex(modal, null);
-        return activeRootZ >= selfRootZ;
-      }
+      return isExternalDialogAboveSelf(activeDialog);
     }
     return false;
   };
@@ -2925,10 +3584,7 @@ export function mountCodexModal(
         const prevActive = getActiveElement();
         setSearchQuery('');
         renderCodexView();
-        const prevHidden =
-          prevActive !== null &&
-          typeof prevActive === 'object' &&
-          (prevActive as { readonly hidden?: boolean }).hidden === true;
+        const prevHidden = prevActive !== null && isHiddenFlag(prevActive);
         if (
           prevActive === searchClearBtn ||
           (prevActive !== null && (!isNodeInside(modal, prevActive) || prevHidden))
@@ -3070,8 +3726,14 @@ export function mountCodexModal(
   guideLocateBtn.addEventListener('click', onGuideLocateClick);
   guideMissingBtn.addEventListener('click', onGuideMissingClick);
   detailPane.addEventListener('scroll', queueDetailScrollCue, { passive: true });
-  window.addEventListener('resize', onWindowResize);
-  window.addEventListener('keydown', onWindowKeyDown, true);
+  if (
+    typeof window !== 'undefined' &&
+    window !== null &&
+    typeof window.addEventListener === 'function'
+  ) {
+    window.addEventListener('resize', onWindowResize);
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
 
   container.appendChild(backdrop);
 
@@ -3171,17 +3833,21 @@ export function mountCodexModal(
   }
 
   function captureShouldRestoreFocusBeforeClose(): boolean {
-    if (typeof document === 'undefined') {
+    if ((typeof document === 'undefined' || document === null) && containerOwnerDoc === null) {
       return true;
     }
-    const active: unknown = document.activeElement ?? null;
-    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+    const active: unknown = getActiveElement();
+    return (
+      active === null ||
+      isDocumentRootElement(active, ownerDoc) ||
+      isNodeInside(backdrop, active)
+    );
   }
 
   function restoreFocus(shouldRestore: boolean): void {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (!shouldRestore || !isFocusableLike(target) || isDocumentRootElement(target)) {
+    if (!shouldRestore || !isFocusableLike(target) || isDocumentRootElement(target, ownerDoc)) {
       return;
     }
     focusElementSafely(target);
@@ -3201,7 +3867,7 @@ export function mountCodexModal(
       const activeBeforeOpen = getActiveElement();
       previouslyFocused =
         isFocusableLike(activeBeforeOpen) &&
-        !isDocumentRootElement(activeBeforeOpen) &&
+        !isDocumentRootElement(activeBeforeOpen, ownerDoc) &&
         !isNodeInside(backdrop, activeBeforeOpen)
           ? activeBeforeOpen
           : null;
@@ -3266,42 +3932,115 @@ export function mountCodexModal(
       return;
     }
     const wasOpen = openState;
-    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
+    let shouldRestore = false;
+    try {
+      shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
+    } catch {
+      shouldRestore = false;
+    }
     destroyed = true;
     openState = false;
-    cancelClosedReleaseTimer();
-    currentCodex = null;
-    filterBar.removeEventListener('click', onFilterClick);
-    searchInput.removeEventListener('input', onSearchInput);
-    searchClearBtn.removeEventListener('click', onSearchClearClick);
-    gridContainer.removeEventListener('click', onGridClick);
-    detailPane.removeEventListener('click', onDetailClick);
-    backdrop.removeEventListener('click', onBackdropClick);
-    closeBtn.removeEventListener('click', onCloseBtnClick);
-    guideLocateBtn.removeEventListener('click', onGuideLocateClick);
-    guideMissingBtn.removeEventListener('click', onGuideMissingClick);
-    detailPane.removeEventListener('scroll', queueDetailScrollCue);
-    window.removeEventListener('resize', onWindowResize);
-    window.removeEventListener('keydown', onWindowKeyDown, true);
-    cancelPortraitBatchRaf();
-    cancelDetailScrollRaf();
-    releaseCanvases(detailCanvases);
-    detailCanvases = [];
-    for (const cachedCard of cardCacheBySpecies.values()) {
-      releaseCanvases(cachedCard.canvases);
-    }
-    cardCacheBySpecies.clear();
-    renderedCardButtons = [];
-    invalidateCardGeometryCache();
-    lastSkillCardEl = null;
-    lastDetailRenderSignature = '';
-    detailPane.replaceChildren();
-    gridContainer.replaceChildren();
-    backdrop.remove();
-    if (wasOpen) {
-      restoreFocus(shouldRestore);
-    } else {
-      previouslyFocused = null;
+    try {
+      // Detach global window listeners & cancel timers/RAFs FIRST inside per-call try/catch.
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('resize', onWindowResize);
+        }
+      } catch {
+        // Best-effort global listener teardown.
+      }
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('keydown', onWindowKeyDown, true);
+        }
+      } catch {
+        // Best-effort global listener teardown.
+      }
+      cancelClosedReleaseTimer();
+      cancelPortraitBatchRaf();
+      cancelDetailScrollRaf();
+      try {
+        filterBar.removeEventListener?.('click', onFilterClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        searchInput.removeEventListener?.('input', onSearchInput);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        searchClearBtn.removeEventListener?.('click', onSearchClearClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        gridContainer.removeEventListener?.('click', onGridClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        detailPane.removeEventListener?.('click', onDetailClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        backdrop.removeEventListener?.('click', onBackdropClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        closeBtn.removeEventListener?.('click', onCloseBtnClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        guideLocateBtn.removeEventListener?.('click', onGuideLocateClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        guideMissingBtn.removeEventListener?.('click', onGuideMissingClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        detailPane.removeEventListener?.('scroll', queueDetailScrollCue);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      currentCodex = null;
+      releaseCanvases(detailCanvases);
+      detailCanvases = [];
+      for (const cachedCard of cardCacheBySpecies.values()) {
+        releaseCanvases(cachedCard.canvases);
+      }
+      cardCacheBySpecies.clear();
+      renderedCardButtons = [];
+      invalidateCardGeometryCache();
+      lastSkillCardEl = null;
+      lastDetailRenderSignature = '';
+      clearChildrenSafe(detailPane);
+      clearChildrenSafe(gridContainer);
+      removeElementSafe(backdrop);
+    } finally {
+      try {
+        if (wasOpen) {
+          restoreFocus(shouldRestore);
+        } else {
+          previouslyFocused = null;
+        }
+      } catch {
+        previouslyFocused = null;
+      }
     }
   }
 

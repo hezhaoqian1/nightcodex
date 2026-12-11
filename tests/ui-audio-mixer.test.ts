@@ -2129,6 +2129,7 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
         expect(activeDom.docState.activeElement).toBe(externalBtn);
       } finally {
         fallbackHud.destroy();
+        activeDom.docState.activeElement = null;
       }
     }
   });
@@ -2858,10 +2859,10 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       rootReads = 0;
       childListReads = 0;
       hud.update(snap, { isPreview: false });
-      expect(rootReads).toBe(2); // 1 visit of gridRoot: aria-hidden + role
+      expect(rootReads).toBe(3); // 1 visit of gridRoot: hidden + aria-hidden + role
       expect(childListReads).toBe(0); // backlog (63) === remaining (63) -> 0 unreachable grandchild queues
 
-      // 3. R6 #6: throwing .children getter during scan cleans up dialogScanBranches in finally and recovers cleanly
+      // 3. R6 #6 + R19 #3: throwing .children getter during scan is caught cleanly, cleans up dialogScanBranches in finally, and recovers cleanly
       const hostileSibling = new FakeElement('div');
       let shouldThrow = true;
       Object.defineProperty(hostileSibling, 'children', {
@@ -2875,7 +2876,8 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
         },
       });
       activeDom.host.appendChild(hostileSibling);
-      expect(() => hud.update(snap, { isPreview: false })).toThrow('Injected hostile children getter');
+      expect(() => hud.update(snap, { isPreview: false })).not.toThrow();
+      expect(shouldThrow).toBe(false);
 
       // After throw, mounting a visible dialog detects it cleanly without leaked/corrupted scratch state
       const afterThrowBackdrop = new FakeElement('div');
@@ -3323,6 +3325,832 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(onBlockedTabSound).toHaveBeenLastCalledWith('focus');
     } finally {
       blockedHud.destroy();
+    }
+  });
+
+  it('R19 #3 (P1): survives globalThis.document = null, throwing document.activeElement getter, and throwing focus()/blur() while cycling Tab and closing mixer cleanly', () => {
+    activeDom = installFakeDom();
+    const origDoc = globalThis.document;
+    (activeDom.host as unknown as { ownerDocument: unknown }).ownerDocument = origDoc;
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider, sfxSlider, ambienceSlider] = popover.findAll(
+        (el) => el.tagName === 'INPUT',
+      );
+      expect(masterSlider).toBeDefined();
+      expect(sfxSlider).toBeDefined();
+      expect(ambienceSlider).toBeDefined();
+
+      // 1. Open mixer -> set globalThis.document = null -> Tab cycles focus & setMixerOpen(false) closes cleanly with 0 throws
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      try {
+        (globalThis as unknown as { document: unknown }).document = null;
+        let tabRes: { prevented: boolean; stopped: boolean; immediateStopped: boolean } | null = null;
+        expect(() => {
+          tabRes = activeDom!.dispatchWindowKey('Tab', { code: 'Tab', target: null });
+        }).not.toThrow();
+        expect(tabRes!.prevented).toBe(true);
+        // Falls back to container.ownerDocument.activeElement (masterSlider) -> advances to sfxSlider
+        expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+        expect(() => hud.closeMixer?.()).not.toThrow();
+        expect(popover.hidden).toBe(true);
+        expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+        expect(activeDom.docState.activeElement).toBeNull();
+      } finally {
+        (globalThis as unknown as { document: unknown }).document = origDoc;
+      }
+
+      // 2. Open mixer -> globalThis.document with throwing activeElement getter -> Tab cycles & closeMixer() closes with 0 throws
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      const throwingDoc = {
+        get activeElement() {
+          throw new Error('document.activeElement getter boom');
+        },
+      };
+      try {
+        (globalThis as unknown as { document: unknown }).document = throwingDoc;
+        let tabRes: { prevented: boolean; stopped: boolean; immediateStopped: boolean } | null = null;
+        expect(() => {
+          tabRes = activeDom!.dispatchWindowKey('Tab', { code: 'Tab', target: masterSlider });
+        }).not.toThrow();
+        expect(tabRes!.prevented).toBe(true);
+        expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+        expect(() => hud.closeMixer?.()).not.toThrow();
+        expect(popover.hidden).toBe(true);
+        expect(activeDom.docState.activeElement).toBeNull();
+      } finally {
+        (globalThis as unknown as { document: unknown }).document = origDoc;
+      }
+
+      // 3. Throwing focus() and blur() methods on mixer controls must NEVER throw during open, Tab, Escape, or closeMixer()
+      const origMasterFocus = masterSlider!.focus.bind(masterSlider);
+      const origSfxFocus = sfxSlider!.focus.bind(sfxSlider);
+      const origToggleFocus = toggleBtn.focus.bind(toggleBtn);
+      const origAmbBlur = ambienceSlider!.blur.bind(ambienceSlider);
+      try {
+        masterSlider!.focus = () => {
+          throw new Error('master focus boom');
+        };
+        sfxSlider!.focus = () => {
+          throw new Error('sfx focus boom');
+        };
+        toggleBtn.focus = () => {
+          throw new Error('toggle focus boom');
+        };
+        ambienceSlider!.blur = () => {
+          throw new Error('ambience blur boom');
+        };
+
+        expect(() => toggleBtn.dispatch('click')).not.toThrow();
+        expect(popover.hidden).toBe(false);
+
+        activeDom.docState.activeElement = masterSlider!;
+        expect(() =>
+          activeDom!.dispatchWindowKey('Tab', { code: 'Tab', target: masterSlider }),
+        ).not.toThrow();
+
+        activeDom.docState.activeElement = ambienceSlider!;
+        expect(() =>
+          activeDom!.dispatchWindowKey('Escape', { code: 'Escape', target: ambienceSlider }),
+        ).not.toThrow();
+        expect(popover.hidden).toBe(true);
+
+        expect(() => toggleBtn.dispatch('click')).not.toThrow();
+        activeDom.docState.activeElement = ambienceSlider!;
+        expect(() => hud.closeMixer?.()).not.toThrow();
+        expect(popover.hidden).toBe(true);
+      } finally {
+        masterSlider!.focus = origMasterFocus;
+        sfxSlider!.focus = origSfxFocus;
+        toggleBtn.focus = origToggleFocus;
+        ambienceSlider!.blur = origAmbBlur;
+      }
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      hud.destroy();
+    }
+  });
+
+  it('R19 #3 (P1): ignores CSS-hidden (inline/computed display:none or visibility:hidden) and aria-hidden="true" sibling [role="dialog"] elements so mixer opens and handles Tab/Escape', () => {
+    activeDom = installFakeDom();
+    const origGetComputedStyle = (window as unknown as { getComputedStyle?: unknown })
+      .getComputedStyle;
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider, sfxSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      // 1. Inline style="display:none" sibling dialog
+      const displayNoneDlg = new FakeElement('div');
+      displayNoneDlg.setAttribute('role', 'dialog');
+      displayNoneDlg.style.display = 'none';
+      activeDom.host.appendChild(displayNoneDlg);
+
+      // 2. Inline style="visibility:hidden" sibling dialog
+      const visibilityHiddenDlg = new FakeElement('div');
+      visibilityHiddenDlg.setAttribute('role', 'dialog');
+      visibilityHiddenDlg.style.visibility = 'hidden';
+      activeDom.host.appendChild(visibilityHiddenDlg);
+
+      // 3. aria-hidden="true" sibling dialog
+      const ariaHiddenDlg = new FakeElement('div');
+      ariaHiddenDlg.setAttribute('role', 'dialog');
+      ariaHiddenDlg.setAttribute('aria-hidden', 'true');
+      activeDom.host.appendChild(ariaHiddenDlg);
+
+      // 4. Inline wrapper hidden by style.display='none' wrapping an inner dialog
+      const hiddenWrapper = new FakeElement('div');
+      hiddenWrapper.style.display = 'none';
+      const wrappedDlg = new FakeElement('div');
+      wrappedDlg.setAttribute('role', 'dialog');
+      hiddenWrapper.appendChild(wrappedDlg);
+      activeDom.host.appendChild(hiddenWrapper);
+
+      // 5. Inline style.display throws while style.visibility === 'hidden' (independent try/catch)
+      const inlineThrowVisHiddenDlg = new FakeElement('div');
+      inlineThrowVisHiddenDlg.setAttribute('role', 'dialog');
+      Object.defineProperty(inlineThrowVisHiddenDlg, 'style', {
+        configurable: true,
+        value: {
+          get display() {
+            throw new Error('inline display boom');
+          },
+          visibility: 'hidden',
+        },
+      });
+      activeDom.host.appendChild(inlineThrowVisHiddenDlg);
+
+      // 6. Computed display:none dialog & computed throwing display + visibility:hidden dialog
+      const computedDisplayNoneDlg = new FakeElement('div');
+      computedDisplayNoneDlg.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(computedDisplayNoneDlg);
+
+      const computedThrowVisHiddenDlg = new FakeElement('div');
+      computedThrowVisHiddenDlg.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(computedThrowVisHiddenDlg);
+
+      // 7. Computed-hidden ancestor wrapper around a visible child dialog
+      const computedHiddenParent = new FakeElement('div');
+      const computedWrappedDlg = new FakeElement('div');
+      computedWrappedDlg.setAttribute('role', 'dialog');
+      computedHiddenParent.appendChild(computedWrappedDlg);
+      activeDom.host.appendChild(computedHiddenParent);
+
+      (window as unknown as { getComputedStyle: (el: unknown) => unknown }).getComputedStyle = (
+        el: unknown,
+      ) => {
+        if (el === computedDisplayNoneDlg || el === computedHiddenParent) {
+          return { display: 'none', visibility: 'visible' };
+        }
+        if (el === computedThrowVisHiddenDlg) {
+          return {
+            get display() {
+              throw new Error('computed display boom');
+            },
+            visibility: 'hidden',
+          };
+        }
+        return { display: 'block', visibility: 'visible' };
+      };
+
+      // None of the hidden dialogs may block opening the mixer!
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      // hud.update() keeps mixer open
+      hud.update(snap, { isPreview: false });
+      expect(popover.hidden).toBe(false);
+
+      // Mixer Tab cycles focus normally
+      const tabRes = activeDom.dispatchWindowKey('Tab', { code: 'Tab' });
+      expect(tabRes.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+      // Mixer Escape closes cleanly
+      const escRes = activeDom.dispatchWindowKey('Escape', { code: 'Escape' });
+      expect(escRes.prevented).toBe(true);
+      expect(popover.hidden).toBe(true);
+
+      // Performance invariant: when no other [role="dialog"] exists (only non-dialog siblings),
+      // window.getComputedStyle is called 0 times on hud.update() and Tab!
+      for (const dlg of [
+        displayNoneDlg,
+        visibilityHiddenDlg,
+        ariaHiddenDlg,
+        hiddenWrapper,
+        inlineThrowVisHiddenDlg,
+        computedDisplayNoneDlg,
+        computedThrowVisHiddenDlg,
+        computedHiddenParent,
+      ]) {
+        dlg.remove();
+      }
+      const nonDialogSibling = new FakeElement('div');
+      nonDialogSibling.appendChild(new FakeElement('span'));
+      activeDom.host.appendChild(nonDialogSibling);
+
+      const computedSpy = vi.fn(() => ({ display: 'block', visibility: 'visible' }));
+      (window as unknown as { getComputedStyle: unknown }).getComputedStyle = computedSpy;
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      computedSpy.mockClear();
+      hud.update(snap, { isPreview: false });
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab' }).prevented).toBe(true);
+      expect(computedSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      if (origGetComputedStyle === undefined) {
+        Reflect.deleteProperty(window, 'getComputedStyle');
+      } else {
+        (window as unknown as { getComputedStyle: unknown }).getComputedStyle = origGetComputedStyle;
+      }
+      hud.destroy();
+    }
+  });
+
+  it('R19 #3 (P1): yields Tab/Escape and blocks mixer open when activeElement is inside a visible external [role="dialog"] outside container (e.g. on document.body)', () => {
+    activeDom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider, sfxSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      // Mount an external [role="dialog"] on a separate body tree outside activeDom.host (container)
+      const externalBody = new FakeElement('body');
+      const externalWrapper = new FakeElement('div');
+      const externalDialog = new FakeElement('div');
+      externalDialog.setAttribute('role', 'dialog');
+      const externalBtn = new FakeButtonElement();
+      externalDialog.appendChild(externalBtn);
+      externalWrapper.appendChild(externalDialog);
+      externalBody.appendChild(externalWrapper);
+      (document as unknown as { body: FakeElement }).body = externalBody;
+
+      // Open mixer while focus is inside mixerPopover (must NOT self-block)
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab' }).prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+      // Focus moves into the visible external dialog outside container -> mixer Tab & Escape MUST yield
+      externalBtn.focus();
+      const tabYield = activeDom.dispatchWindowKey('Tab', { code: 'Tab', target: externalBtn });
+      expect(tabYield.prevented).toBe(false);
+      expect(tabYield.stopped).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(externalBtn);
+
+      const escYield = activeDom.dispatchWindowKey('Escape', { code: 'Escape', target: externalBtn });
+      expect(escYield.prevented).toBe(false);
+      expect(escYield.stopped).toBe(false);
+      expect(popover.hidden).toBe(false);
+
+      // Next hud.update() auto-closes mixer without stealing focus from external dialog
+      hud.update(snap, { isPreview: false });
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(externalBtn);
+
+      // Attempting to re-open mixer while external dialog is visible & focused MUST be refused
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(true);
+
+      // Hiding an ancestor of the external dialog restores mixer open / Tab / Escape
+      externalWrapper.style.display = 'none';
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.dispatchWindowKey('Tab', { code: 'Tab' }).prevented).toBe(true);
+      expect(activeDom.dispatchWindowKey('Escape', { code: 'Escape' }).prevented).toBe(true);
+      expect(popover.hidden).toBe(true);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R19 #3 (P1): hostile throwing sibling dialog getters (hidden/getAttribute/style/closest/children/parentNode/getComputedStyle/querySelectorAll) cause 0 uncaught throws', () => {
+    activeDom = installFakeDom();
+    const origGetComputedStyle = (window as unknown as { getComputedStyle?: unknown })
+      .getComputedStyle;
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+
+      // Mount hostile sibling elements whose getters all throw
+      const hostileHidden = new FakeElement('div');
+      Object.defineProperty(hostileHidden, 'hidden', {
+        configurable: true,
+        get() {
+          throw new Error('hostile hidden boom');
+        },
+      });
+      activeDom.host.appendChild(hostileHidden);
+
+      const hostileGetAttr = new FakeElement('div');
+      hostileGetAttr.getAttribute = () => {
+        throw new Error('hostile getAttribute boom');
+      };
+      activeDom.host.appendChild(hostileGetAttr);
+
+      const hostileStyle = new FakeElement('div');
+      Object.defineProperty(hostileStyle, 'style', {
+        configurable: true,
+        get() {
+          throw new Error('hostile style boom');
+        },
+      });
+      activeDom.host.appendChild(hostileStyle);
+
+      const hostileChildren = new FakeElement('div');
+      Object.defineProperty(hostileChildren, 'children', {
+        configurable: true,
+        get() {
+          throw new Error('hostile children boom');
+        },
+      });
+      activeDom.host.appendChild(hostileChildren);
+
+      // Hostile dialog whose closest() and parentNode throw
+      const hostileDialog = new FakeElement('div');
+      hostileDialog.setAttribute('role', 'dialog');
+      // Hide via aria-hidden so mixer can still open while hostileDialog is inspected
+      hostileDialog.setAttribute('aria-hidden', 'true');
+      activeDom.host.appendChild(hostileDialog);
+      hostileDialog.closest = () => {
+        throw new Error('hostile closest boom');
+      };
+      Object.defineProperty(hostileDialog, 'parentNode', {
+        configurable: true,
+        get() {
+          throw new Error('hostile parentNode boom');
+        },
+      });
+
+      // Also mount a visible hostile dialog whose closest() throws and getComputedStyle throws
+      const hostileVisibleDialog = new FakeElement('div');
+      hostileVisibleDialog.setAttribute('role', 'dialog');
+      hostileVisibleDialog.closest = () => {
+        throw new Error('hostile visible closest boom');
+      };
+      activeDom.host.appendChild(hostileVisibleDialog);
+
+      (window as unknown as { getComputedStyle: () => never }).getComputedStyle = () => {
+        throw new Error('hostile getComputedStyle boom');
+      };
+
+      // setMixerOpen(true), update, Tab, Escape, pointerdown must all produce 0 uncaught throws
+      expect(() => toggleBtn.dispatch('click')).not.toThrow();
+      expect(() => hud.update(snap, { isPreview: false })).not.toThrow();
+      expect(() => activeDom!.dispatchWindowKey('Tab', { code: 'Tab' })).not.toThrow();
+      expect(() => activeDom!.dispatchWindowKey('Escape', { code: 'Escape' })).not.toThrow();
+      expect(() => activeDom!.dispatchDocumentPointerDown(activeDom!.host)).not.toThrow();
+
+      // Hide the visible hostile dialog -> mixer opens cleanly despite all other throwing siblings
+      hostileVisibleDialog.style.display = 'none';
+      expect(() => toggleBtn.dispatch('click')).not.toThrow();
+      expect(popover.hidden).toBe(false);
+      expect(() => activeDom!.dispatchWindowKey('Tab', { code: 'Tab' })).not.toThrow();
+      expect(() => activeDom!.dispatchWindowKey('Escape', { code: 'Escape' })).not.toThrow();
+      expect(popover.hidden).toBe(true);
+    } finally {
+      if (origGetComputedStyle === undefined) {
+        Reflect.deleteProperty(window, 'getComputedStyle');
+      } else {
+        (window as unknown as { getComputedStyle: unknown }).getComputedStyle = origGetComputedStyle;
+      }
+      hud.destroy();
+    }
+
+    // Hostile container whose .children and .querySelectorAll / dialogs[i] throw -> 0 uncaught throws
+    const innerHost = new FakeElement('div');
+    const throwingContainer = {
+      get children() {
+        throw new Error('container.children boom');
+      },
+      appendChild: (node: FakeElement) => innerHost.appendChild(node),
+      querySelectorAll: () => ({
+        get length() {
+          return 1;
+        },
+        get 0() {
+          throw new Error('dialogs[0] boom');
+        },
+      }),
+    };
+    const hud2 = mountHud(throwingContainer as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud2.update(snap, { isPreview: false });
+      const toggleBtn2 = innerHost.findByClass('nc-audio-mixer-toggle')!;
+      const popover2 = innerHost.findByClass('nc-audio-mixer-popover')!;
+      expect(() => toggleBtn2.dispatch('click')).not.toThrow();
+      expect(popover2.hidden).toBe(false);
+      expect(() => activeDom!.dispatchWindowKey('Tab', { code: 'Tab' })).not.toThrow();
+      expect(() => activeDom!.dispatchWindowKey('Escape', { code: 'Escape' })).not.toThrow();
+      expect(popover2.hidden).toBe(true);
+    } finally {
+      hud2.destroy();
+    }
+  });
+
+  it('R20 #1 (P1) & #2 (P2): blurs cross-realm activeElement inside mixerPopover even when HTMLElement is defined, and survives hostile throwing event.target in isEditableEventTarget', () => {
+    activeDom = installFakeDom();
+    const origHtmlElement = (globalThis as unknown as { HTMLElement?: unknown }).HTMLElement;
+    const onToggleMute = vi.fn();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onUiSound,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+      expect(masterSlider).toBeDefined();
+
+      // R20 #1 (P1): Simulate a real-browser/cross-realm HTMLElement constructor where activeEl is NOT instanceof global HTMLElement
+      class OtherRealmHtmlElement {}
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = OtherRealmHtmlElement;
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      activeDom.docState.activeElement = masterSlider!;
+      const blurSpy = vi.spyOn(masterSlider!, 'blur');
+
+      // Closing mixer via closeMixer() (no restoreFocus) MUST still blur cross-realm activeElement inside popover!
+      hud.closeMixer?.();
+      expect(popover.hidden).toBe(true);
+      expect(blurSpy).toHaveBeenCalledTimes(1);
+      expect(activeDom.docState.activeElement).toBeNull();
+
+      // R20 #2 (P2): Hostile event.target whose tagName, isContentEditable, and HTMLElement[Symbol.hasInstance] throw
+      const throwingCtor = {
+        [Symbol.hasInstance]() {
+          throw new Error('HTMLElement hasInstance boom');
+        },
+      };
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = throwingCtor;
+
+      const hostileTarget = {
+        get tagName() {
+          throw new Error('target.tagName boom');
+        },
+        get isContentEditable() {
+          throw new Error('target.isContentEditable boom');
+        },
+      };
+
+      expect(() =>
+        activeDom!.dispatchWindowKey('m', { code: 'KeyM', target: hostileTarget }),
+      ).not.toThrow();
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(() =>
+        activeDom!.dispatchWindowKey('Escape', { code: 'Escape', target: hostileTarget }),
+      ).not.toThrow();
+      expect(popover.hidden).toBe(true);
+
+      // Independent tagName throw must STILL recognize isContentEditable === true (and vice versa)
+      const editableThrowingTag = {
+        get tagName() {
+          throw new Error('tagName boom');
+        },
+        isContentEditable: true,
+      };
+      onToggleMute.mockClear();
+      expect(() =>
+        activeDom!.dispatchWindowKey('m', { code: 'KeyM', target: editableThrowingTag }),
+      ).not.toThrow();
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      const inputThrowingEditable = {
+        tagName: 'input',
+        get isContentEditable() {
+          throw new Error('isContentEditable boom');
+        },
+      };
+      expect(() =>
+        activeDom!.dispatchWindowKey('m', { code: 'KeyM', target: inputThrowingEditable }),
+      ).not.toThrow();
+      expect(onToggleMute).not.toHaveBeenCalled();
+    } finally {
+      if (origHtmlElement === undefined) {
+        Reflect.deleteProperty(globalThis, 'HTMLElement');
+      } else {
+        (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtmlElement;
+      }
+      hud.destroy();
+    }
+  });
+
+  it('R21-1 (P1) & R103-4: HUD destroy() detaches global window/document listeners, cancels RAFs, releases canvases, and detaches root/relicToastLayer via parentNode.removeChild fallback even when child removeEventListener throws, document is null, or .remove throws/is absent', () => {
+    // Subcase A: live document + throwing child removeEventListener + throwing canvas + throwing/missing .remove()
+    activeDom = installFakeDom();
+    const cancelledRafIds: number[] = [];
+    let nextRafId = 101;
+    const winRef = window as unknown as {
+      requestAnimationFrame?: (cb: () => void) => number;
+      cancelAnimationFrame?: (id: number) => void;
+    };
+    winRef.requestAnimationFrame = () => {
+      const id = nextRafId;
+      nextRafId += 1;
+      return id;
+    };
+    winRef.cancelAnimationFrame = (id: number) => {
+      cancelledRafIds.push(id);
+    };
+
+    const onSelectPartySlot = vi.fn();
+    const onOpenCodex = vi.fn();
+    const onToggleMute = vi.fn();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onSelectPartySlot,
+      onOpenCodex,
+      onToggleMute,
+      onUiSound,
+    });
+
+    const snap = createPreviewViewModelSource('battle').getSnapshot();
+    hud.update(snap, { isPreview: false });
+
+    // Schedule a pending resize RAF via window resize listener
+    for (const entry of [...activeDom.windowListeners]) {
+      if (entry.type === 'resize') {
+        entry.listener({});
+      }
+    }
+    expect(nextRafId).toBeGreaterThan(101);
+    expect(activeDom.windowListeners.some((l) => l.type === 'keydown')).toBe(true);
+    expect(activeDom.windowListeners.some((l) => l.type === 'resize')).toBe(true);
+    expect(activeDom.documentListeners.some((l) => l.type === 'mousedown')).toBe(true);
+
+    // Sabotage first party slot button's removeEventListener (first child listener removed in destroy)
+    const partyButtons = activeDom.host.findAll((el) => el.classList.contains('nc-party-slot'));
+    expect(partyButtons.length).toBeGreaterThan(0);
+    const firstSlotBtn = partyButtons[0]!;
+    firstSlotBtn.removeEventListener = () => {
+      throw new Error('slot button removeEventListener boom');
+    };
+
+    // Sabotage minimap canvas width setter while checking other canvases still release
+    const minimapCanvas = activeDom.host.findByClass('nc-minimap-canvas')!;
+    Object.defineProperty(minimapCanvas, 'width', {
+      configurable: true,
+      get() {
+        return 120;
+      },
+      set() {
+        throw new Error('minimapCanvas.width boom');
+      },
+    });
+    const otherCanvases = activeDom.host
+      .findAll((el) => el.tagName === 'CANVAS')
+      .filter((c) => c !== minimapCanvas);
+    for (const c of otherCanvases) {
+      c.width = 48;
+      c.height = 48;
+    }
+
+    // Sabotage root.remove (throws) and relicToastLayer.remove (absent) -> must fall back to parentNode.removeChild
+    const rootEl = activeDom.host.findByClass('nc-hud')!;
+    const toastLayerEl = activeDom.host.findByClass('nc-relic-toast-layer')!;
+    expect(activeDom.host.children.includes(rootEl)).toBe(true);
+    expect(activeDom.host.children.includes(toastLayerEl)).toBe(true);
+    rootEl.remove = () => {
+      throw new Error('root.remove boom');
+    };
+    (toastLayerEl as unknown as { remove?: unknown }).remove = undefined;
+
+    expect(() => hud.destroy()).not.toThrow();
+    expect(activeDom.windowListeners.filter((l) => l.type === 'keydown')).toHaveLength(0);
+    expect(activeDom.windowListeners.filter((l) => l.type === 'resize')).toHaveLength(0);
+    expect(activeDom.documentListeners.filter((l) => l.type === 'mousedown')).toHaveLength(0);
+    expect(cancelledRafIds.length).toBeGreaterThan(0);
+    for (const c of otherCanvases) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+    expect(activeDom.host.children.includes(rootEl)).toBe(false);
+    expect(activeDom.host.children.includes(toastLayerEl)).toBe(false);
+
+    // R22-2 / R22-6: sabotaged child listener that failed to detach must be a strict no-op after destroy()
+    onSelectPartySlot.mockClear();
+    onUiSound.mockClear();
+    firstSlotBtn.disabled = false;
+    firstSlotBtn.dispatch('click');
+    expect(
+      onSelectPartySlot,
+      'R22-2: sabotaged party slot button must not invoke handlers after hud.destroy()',
+    ).not.toHaveBeenCalled();
+
+    // Subcase B: global document === null during destroy() must NOT throw or leak window listeners / DOM nodes,
+    // AND when document is restored, retained mousedown listener must be a strict no-op (R22-2)
+    activeDom.restore();
+    activeDom = installFakeDom();
+    const origDoc = globalThis.document;
+    const onToggleMute2 = vi.fn();
+    const onOpenCodex2 = vi.fn();
+    const onUiSound2 = vi.fn();
+    const hud2 = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: onToggleMute2,
+      onOpenCodex: onOpenCodex2,
+      onUiSound: onUiSound2,
+    });
+    try {
+      hud2.update(snap, { isPreview: false });
+      const root2 = activeDom.host.findByClass('nc-hud')!;
+      const toast2 = activeDom.host.findByClass('nc-relic-toast-layer')!;
+      (globalThis as unknown as { document: unknown }).document = null;
+
+      expect(() => hud2.destroy()).not.toThrow();
+      expect(activeDom.windowListeners.filter((l) => l.type === 'keydown')).toHaveLength(0);
+      expect(activeDom.windowListeners.filter((l) => l.type === 'resize')).toHaveLength(0);
+      expect(activeDom.host.children.includes(root2)).toBe(false);
+      expect(activeDom.host.children.includes(toast2)).toBe(false);
+
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+      onUiSound2.mockClear();
+      for (const entry of [...activeDom.documentListeners]) {
+        if (entry.type === 'mousedown') {
+          entry.listener({ target: activeDom.host });
+        }
+      }
+      expect(onUiSound2).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as unknown as { document: unknown }).document = origDoc;
+    }
+
+    // Subcase C (R22-2): sabotaging window.removeEventListener & child removeEventListener leaves zombie listeners
+    // physically attached, yet every post-destroy event dispatch must be a strict no-op
+    activeDom.restore();
+    activeDom = installFakeDom();
+    const origWinRemove = window.removeEventListener;
+    const onToggleMute3 = vi.fn();
+    const onOpenCodex3 = vi.fn();
+    const onUiSound3 = vi.fn();
+    const hud3 = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: onToggleMute3,
+      onOpenCodex: onOpenCodex3,
+      onUiSound: onUiSound3,
+    });
+    try {
+      hud3.update(snap, { isPreview: false });
+      const root3 = activeDom.host.findByClass('nc-hud')!;
+      const toast3 = activeDom.host.findByClass('nc-relic-toast-layer')!;
+      const mixerToggle3 = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const codexBtn3 = activeDom.host.findByClass('nc-codex-btn')!;
+      window.removeEventListener = () => {
+        throw new Error('window.removeEventListener boom');
+      };
+      mixerToggle3.removeEventListener = () => {
+        throw new Error('mixerToggle3.removeEventListener boom');
+      };
+      codexBtn3.removeEventListener = () => {
+        throw new Error('codexBtn3.removeEventListener boom');
+      };
+
+      expect(() => hud3.destroy()).not.toThrow();
+      expect(activeDom.host.children.includes(root3)).toBe(false);
+      expect(activeDom.host.children.includes(toast3)).toBe(false);
+
+      onToggleMute3.mockClear();
+      onOpenCodex3.mockClear();
+      onUiSound3.mockClear();
+      const postDestroyC = activeDom.dispatchWindowKey('c');
+      const postDestroyM = activeDom.dispatchWindowKey('m');
+      expect(postDestroyC.prevented).toBe(false);
+      expect(postDestroyM.prevented).toBe(false);
+      expect(onOpenCodex3).not.toHaveBeenCalled();
+      expect(onToggleMute3).not.toHaveBeenCalled();
+      mixerToggle3.dispatch('click');
+      codexBtn3.dispatch('click');
+      expect(onOpenCodex3).not.toHaveBeenCalled();
+      expect(onUiSound3).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener = origWinRemove;
+    }
+  });
+
+  it('R21-6 (P2): mixer Tab trap resolves cross-realm focused sfxSliderRow.input even when event.target is a parent-realm HTMLElement (never resets to mixerFocusables[0])', () => {
+    activeDom = installFakeDom();
+    const origHtmlElement = (globalThis as unknown as { HTMLElement?: unknown }).HTMLElement;
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const sliders = popover.findAll((el) => el.tagName === 'INPUT');
+      expect(sliders).toHaveLength(3);
+      const [masterSlider, sfxSlider, ambienceSlider] = sliders;
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+
+      // Simulate parent-realm global HTMLElement while mixer controls come from another realm (iframe/jsdom)
+      class ParentRealmHtmlElement {}
+      (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = ParentRealmHtmlElement;
+      const parentRealmBody = new ParentRealmHtmlElement();
+      expect(parentRealmBody instanceof (globalThis.HTMLElement as unknown as typeof ParentRealmHtmlElement)).toBe(true);
+      expect(sfxSlider instanceof (globalThis.HTMLElement as unknown as typeof ParentRealmHtmlElement)).toBe(false);
+
+      // Focus is on sfxSlider (index 3), while event.target is parent-realm document.body
+      activeDom.docState.activeElement = sfxSlider!;
+      onUiSound.mockClear();
+
+      const fwd = activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        target: parentRealmBody,
+      });
+      expect(fwd.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(ambienceSlider);
+      expect(onUiSound).toHaveBeenCalledWith('focus');
+
+      // Shift+Tab from ambienceSlider (index 4) with parent-realm target moves back to sfxSlider (index 3)
+      const back = activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        shiftKey: true,
+        target: parentRealmBody,
+      });
+      expect(back.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+      // Shift+Tab from sfxSlider (index 3) moves back to masterSlider (index 2)
+      activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        shiftKey: true,
+        target: parentRealmBody,
+      });
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      // Fallback when doc.activeElement is null and event.target is cross-realm sfxSlider -> advances to ambienceSlider
+      activeDom.docState.activeElement = null;
+      activeDom.dispatchWindowKey('Tab', {
+        code: 'Tab',
+        target: sfxSlider,
+      });
+      expect(activeDom.docState.activeElement).toBe(ambienceSlider);
+    } finally {
+      if (origHtmlElement === undefined) {
+        Reflect.deleteProperty(globalThis, 'HTMLElement');
+      } else {
+        (globalThis as unknown as { HTMLElement: unknown }).HTMLElement = origHtmlElement;
+      }
+      hud.destroy();
     }
   });
 });

@@ -469,6 +469,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     );
   };
 
+  // Intentionally omits includeLiveDrain (default false): post-resume unpaused wall gap before
+  // onRaf belongs to live entrance elapsed time (audit-r11:1417), unlike LongTask pause overlap.
   const elapsedUnpausedMs = (startTs, endTs) => {
     if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || !(endTs > startTs)) {
       return 0;
@@ -718,9 +720,21 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       });
       obs.observe({ entryTypes: ['longtask'] });
       longTaskSupported = true;
+    } else {
+      probeErrors.push({
+        source: 'probe-error',
+        message: 'PerformanceObserver unavailable; cannot observe longtask entries',
+        timestampMs: Date.now(),
+      });
     }
-  } catch {
+  } catch (err) {
     longTaskSupported = false;
+    const msg = err && err.message ? String(err.message) : String(err);
+    probeErrors.push({
+      source: 'probe-error',
+      message: 'PerformanceObserver longtask observe failed: ' + msg,
+      timestampMs: Date.now(),
+    });
   }
 
   // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
@@ -1822,14 +1836,20 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         pauseEpoch += 1;
         activeResumeWaitEpoch = -1;
         activeResumeWaitPromise = null;
-        // [R67-4a]: if a prior pause already resumed (pauseDepth dropped to 0) but the next onRaf
-        // has not drained yet, close the prior window at resumeTs before opening the new pause so
-        // unpaused gameplay LongTasks in the gap [prevEnd, newStart] are NEVER swallowed.
+        // [R67-4a] + R24 #7: if a prior pause already resumed (pauseDepth was 0 before increment)
+        // and the next onRaf has not drained yet, close the prior window using the capped live drain
+        // bound min(now, activePerfResumeTs + MAX_POST_RESUME_RAF_DRAIN_MS) (24ms < 25ms) so unpaused
+        // 50ms+ gameplay LongTasks are NEVER swallowed while staying consistent with PerformanceObserver.
+        const nowTs = performance.now();
         if (activePerfPauseStart !== null) {
-          const prevEnd = Math.max(
-            activePerfPauseStart,
-            activePerfResumeTs !== null ? activePerfResumeTs : activePerfPauseStart,
-          );
+          let prevEnd = activePerfPauseStart;
+          if (activePerfResumeTs !== null) {
+            const drainCap = activePerfResumeTs + MAX_POST_RESUME_RAF_DRAIN_MS;
+            const liveDrainEnd = Number.isFinite(nowTs)
+              ? Math.min(nowTs, drainCap)
+              : activePerfResumeTs;
+            prevEnd = Math.max(activePerfPauseStart, activePerfResumeTs, liveDrainEnd);
+          }
           perfPauseWindows.push({
             startTs: activePerfPauseStart,
             endTs: prevEnd,
@@ -1837,7 +1857,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
         skipGameplayRafRemaining = 0;
         activePerfResumeTs = null;
-        activePerfPauseStart = performance.now();
+        activePerfPauseStart = nowTs;
       }
       return activePerfPauseStart;
     },
@@ -2171,10 +2191,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const lt = longTasks[i];
         const rawStart = typeof lt.rawStartTime === 'number' ? lt.rawStartTime : lt.startTime;
         const rawDur = typeof lt.rawDuration === 'number' ? lt.rawDuration : lt.duration;
-        if (isInPerfPauseWindow(rawStart, rawDur)) {
+        if (isInPerfPauseWindow(rawStart, rawDur, true)) {
           continue;
         }
-        if (rawStart + rawDur >= windowStartTs && rawStart <= windowEndTs) {
+        if (
+          (gameplayReadyTs === null || isGameplayLongTask(rawStart, rawDur)) &&
+          rawStart + rawDur > windowStartTs &&
+          rawStart < windowEndTs
+        ) {
           ltCount += 1;
           if (lt.duration > ltMax) ltMax = lt.duration;
         }
@@ -3013,7 +3037,7 @@ export function aggregateProbeTelemetry(
   const battleEntries: BattleEntryMetric[] = [];
   const perSegmentSlowFrames: AttributedSlowFrameEvent[][] = [];
   const perSegmentGameplayEvents: AttributedLongTaskEvent[][] = [];
-  let supported = false;
+  let supported = segments.length > 0;
   let bootCount = 0;
   let bootMaxMs = 0;
   let gameplayCount = 0;
@@ -3062,7 +3086,7 @@ export function aggregateProbeTelemetry(
       );
     }
 
-    if (seg.longTasks.supported) supported = true;
+    if (!seg.longTasks.supported) supported = false;
     bootCount += seg.longTasks.bootCount;
     if (seg.longTasks.bootMaxMs > bootMaxMs) bootMaxMs = seg.longTasks.bootMaxMs;
     gameplayCount += seg.longTasks.gameplayCount;

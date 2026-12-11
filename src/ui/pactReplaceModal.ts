@@ -71,21 +71,24 @@ interface FocusableLike {
 }
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as FocusableLike).focus === 'function'
-  );
-}
-
-function getActiveElementSafe(): unknown {
-  if (typeof document === 'undefined') {
-    return null;
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
   }
   try {
-    return document.activeElement ?? null;
+    return typeof (value as FocusableLike).focus === 'function';
   } catch {
-    return null;
+    return false;
+  }
+}
+
+function canCreateElementOnDoc(doc: Document | null | undefined): doc is Document {
+  if (doc === null || doc === undefined) {
+    return false;
+  }
+  try {
+    return typeof doc.createElement === 'function';
+  } catch {
+    return false;
   }
 }
 
@@ -120,20 +123,163 @@ function isButtonElementLike(value: unknown): value is HTMLButtonElement {
     return false;
   }
   try {
-    const candidate = value as {
-      readonly tagName?: unknown;
-      readonly dataset?: unknown;
-    };
-    if (
-      typeof candidate.tagName !== 'string' ||
-      candidate.tagName.trim().toUpperCase() !== 'BUTTON'
-    ) {
-      return false;
-    }
-    const dataset = candidate.dataset;
-    return dataset === undefined || (dataset !== null && typeof dataset === 'object');
+    const rawTag = (value as { readonly tagName?: unknown }).tagName;
+    return typeof rawTag === 'string' && rawTag.trim().toUpperCase() === 'BUTTON';
   } catch {
     return false;
+  }
+}
+
+function getParentNodeSafe(node: unknown): unknown {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return null;
+  }
+  try {
+    const parentEl = (node as { readonly parentElement?: unknown }).parentElement;
+    if (parentEl !== null && parentEl !== undefined && typeof parentEl === 'object') {
+      return parentEl;
+    }
+  } catch {
+    // Fall through to parentNode.
+  }
+  try {
+    const parent = (node as { readonly parentNode?: unknown }).parentNode;
+    if (parent !== null && parent !== undefined && typeof parent === 'object') {
+      return parent;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readDataAttrSafe(el: unknown, datasetKey: string, attrName: string): string | null {
+  if (el === null || el === undefined || typeof el !== 'object') {
+    return null;
+  }
+  try {
+    const ds = (el as { readonly dataset?: Record<string, unknown> | null }).dataset;
+    if (ds !== null && ds !== undefined && typeof ds === 'object') {
+      const val = ds[datasetKey];
+      if (typeof val === 'string') {
+        return val;
+      }
+    }
+  } catch {
+    // Fall through to getAttribute fallback.
+  }
+  try {
+    const getAttr = (el as { readonly getAttribute?: unknown }).getAttribute;
+    if (typeof getAttr === 'function') {
+      const attrVal = (getAttr as (name: string) => unknown).call(el, attrName);
+      if (typeof attrVal === 'string') {
+        return attrVal;
+      }
+    }
+  } catch {
+    // Ignore hostile getAttribute.
+  }
+  return null;
+}
+
+function isStrictlyInsideBoundary(boundary: unknown, node: unknown): boolean {
+  if (boundary === undefined || boundary === null) {
+    return true;
+  }
+  if (node === boundary) {
+    return false;
+  }
+  return isNodeInside(boundary as HTMLElement, node);
+}
+
+function findAncestorButtonWithAttr(
+  target: unknown,
+  selector: string,
+  datasetKey: string,
+  attrName: string,
+  boundary?: unknown,
+): HTMLButtonElement | null {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return null;
+  }
+  let cur: unknown = target;
+  let hops = 0;
+  let hitBoundary = false;
+  let firstElementForClosest: unknown = null;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 64) {
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    if (boundary !== undefined && cur === boundary) {
+      hitBoundary = true;
+      break;
+    }
+    if (isButtonElementLike(cur) && readDataAttrSafe(cur, datasetKey, attrName) !== null) {
+      return cur;
+    }
+    if (firstElementForClosest === null && isElementLike(cur)) {
+      firstElementForClosest = cur;
+    }
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    hops += 1;
+  }
+  // Only fall back to closest() for detached/stub targets whose parent chain never reached boundary.
+  if (!hitBoundary && firstElementForClosest !== null) {
+    try {
+      const closestFn = (firstElementForClosest as { readonly closest?: unknown }).closest;
+      if (typeof closestFn === 'function') {
+        const matched = (closestFn as (sel: string) => unknown).call(
+          firstElementForClosest,
+          selector,
+        );
+        if (
+          isButtonElementLike(matched) &&
+          readDataAttrSafe(matched, datasetKey, attrName) !== null &&
+          isStrictlyInsideBoundary(boundary, matched)
+        ) {
+          return matched;
+        }
+      }
+    } catch {
+      // Ignore hostile closest() stub.
+    }
+  }
+  return null;
+}
+
+function removeElementSafe(el: HTMLElement | null | undefined): void {
+  if (el === null || el === undefined) {
+    return;
+  }
+  let removed = false;
+  try {
+    const removeFn = (el as { readonly remove?: unknown }).remove;
+    if (typeof removeFn === 'function') {
+      (removeFn as () => void).call(el);
+      try {
+        removed = el.parentNode === null || el.parentNode === undefined;
+      } catch {
+        removed = true;
+      }
+    }
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      const parent = el.parentNode as { readonly removeChild?: (child: Node) => unknown } | null;
+      if (parent !== null && parent !== undefined && typeof parent.removeChild === 'function') {
+        parent.removeChild(el);
+      }
+    } catch {
+      // Best-effort DOM removal fallback.
+    }
   }
 }
 
@@ -182,22 +328,39 @@ function toggleClassSafe(el: HTMLElement, token: string, force: boolean): void {
   }
 }
 
-function isDocumentRootElement(value: unknown): boolean {
-  if (typeof document === 'undefined' || value === null || value === undefined) {
+function matchesDocRoot(doc: Document | null | undefined, value: unknown): boolean {
+  if (doc === null || doc === undefined) {
     return false;
   }
   try {
-    if (value === document.body) {
+    if (doc.body != null && value === doc.body) {
       return true;
     }
   } catch {
-    // Ignore restricted/throwing document.body getter and continue checking documentElement.
+    // Continue checking documentElement.
   }
   try {
-    return value === document.documentElement;
+    if (doc.documentElement != null && value === doc.documentElement) {
+      return true;
+    }
   } catch {
+    // Ignore hostile documentElement getter.
+  }
+  return false;
+}
+
+function isDocumentRootElement(value: unknown, fallbackDoc?: Document | null): boolean {
+  if (value === null || value === undefined) {
     return false;
   }
+  const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+  if (matchesDocRoot(liveDoc, value)) {
+    return true;
+  }
+  if (fallbackDoc !== null && fallbackDoc !== undefined && fallbackDoc !== liveDoc) {
+    return matchesDocRoot(fallbackDoc, value);
+  }
+  return false;
 }
 
 function isNodeInside(root: HTMLElement, target: unknown): boolean {
@@ -216,23 +379,23 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
       // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
     }
   }
-  try {
-    let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
-    let depth = 0;
-    const seen = new Set<unknown>();
-    while (cur !== null && cur !== undefined && depth < 64) {
-      if (cur === root) {
-        return true;
-      }
-      if (seen.has(cur)) {
-        break;
-      }
-      seen.add(cur);
-      cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
-      depth += 1;
+  let cur: unknown = getParentNodeSafe(target);
+  let depth = 0;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
     }
-  } catch {
-    return false;
+    if (seen.has(cur)) {
+      break;
+    }
+    seen.add(cur);
+    const next = getParentNodeSafe(cur);
+    if (next === cur) {
+      break;
+    }
+    cur = next;
+    depth += 1;
   }
   return false;
 }
@@ -272,20 +435,48 @@ function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElem
 }
 
 function focusElementSafely(target: FocusableLike | null | undefined): boolean {
-  if (target === null || target === undefined || typeof target.focus !== 'function') {
-    return false;
-  }
-  if (target.isConnected === false) {
-    return false;
-  }
-  if (getActiveElementSafe() === target) {
+  if (!isFocusableLike(target)) {
     return false;
   }
   try {
+    if (target.isConnected === false) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  let globalActive: unknown = null;
+  if (typeof document !== 'undefined' && document !== null) {
+    try {
+      globalActive = document.activeElement as unknown;
+      if (globalActive === target) {
+        return false;
+      }
+    } catch {
+      // Ignore hostile document.activeElement getters.
+    }
+  }
+  if (globalActive === null || globalActive === undefined) {
+    try {
+      const ownerDoc = (target as { readonly ownerDocument?: Document | null }).ownerDocument;
+      if (ownerDoc != null && (ownerDoc.activeElement as unknown) === target) {
+        return false;
+      }
+    } catch {
+      // Ignore hostile ownerDocument/activeElement getters.
+    }
+  }
+  try {
+    if (typeof target.focus !== 'function') {
+      return false;
+    }
     target.focus(FOCUS_NO_SCROLL_OPTIONS);
     return true;
   } catch {
     try {
+      if (typeof target.focus !== 'function') {
+        return false;
+      }
       target.focus();
       return true;
     } catch {
@@ -333,21 +524,6 @@ function buildPactRequestSignature(request: PactReplaceRequest): string {
     }
   }
   return sig;
-}
-
-function createEl<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  if (className) {
-    el.className = className;
-  }
-  if (text !== undefined) {
-    el.textContent = text;
-  }
-  return el;
 }
 
 function safeInt(value: unknown, min = 0, fallback = min): number {
@@ -411,7 +587,14 @@ function resolveUnitHpState(unit: UnitView): {
 }
 
 function getHiDpiRatio(): number {
-  const raw = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  let raw = 1;
+  if (typeof window !== 'undefined' && window !== null) {
+    try {
+      raw = window.devicePixelRatio;
+    } catch {
+      return 1;
+    }
+  }
   if (!Number.isFinite(raw) || raw <= 0) {
     return 1;
   }
@@ -801,6 +984,59 @@ export function mountPactReplaceModal(
   container: HTMLElement,
   handlers: PactReplaceModalHandlers,
 ): PactReplaceModalController {
+  const containerOwnerDoc = (() => {
+    try {
+      return (container as { readonly ownerDocument?: Document | null }).ownerDocument ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  const ownerDoc: Document | null = canCreateElementOnDoc(containerOwnerDoc)
+    ? containerOwnerDoc
+    : typeof document !== 'undefined' && canCreateElementOnDoc(document)
+      ? document
+      : null;
+  const getActiveElement = (): Element | null => {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    if (liveDoc !== null) {
+      try {
+        const active = liveDoc.activeElement;
+        if (active != null) {
+          return active;
+        }
+      } catch {
+        // Fall through to container ownerDocument fallback.
+      }
+    }
+    if (containerOwnerDoc !== null && containerOwnerDoc !== liveDoc) {
+      try {
+        return containerOwnerDoc.activeElement ?? null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  const createEl = <K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    className?: string,
+    text?: string,
+  ): HTMLElementTagNameMap[K] => {
+    const liveDoc = typeof document !== 'undefined' && document !== null ? document : null;
+    const doc = canCreateElementOnDoc(liveDoc) ? liveDoc : ownerDoc;
+    if (doc === null) {
+      throw new Error('PactReplaceModal requires a Document with createElement()');
+    }
+    const el = doc.createElement(tag);
+    if (className) {
+      el.className = className;
+    }
+    if (text !== undefined) {
+      el.textContent = text;
+    }
+    return el;
+  };
+
   let destroyed = false;
   let openState = false;
   let currentRequest: PactReplaceRequest | null = null;
@@ -841,7 +1077,7 @@ export function mountPactReplaceModal(
   const subtitleEl = createEl('p', 'nc-pact-replace-subtitle');
   const subtitlePrimaryLineEl = createEl('span', undefined, SUBTITLE_DEFAULT_PRIMARY_LINE);
   subtitleEl.appendChild(subtitlePrimaryLineEl);
-  subtitleEl.appendChild(document.createElement('br'));
+  subtitleEl.appendChild(createEl('br'));
   subtitleEl.appendChild(
     createEl(
       'span',
@@ -909,23 +1145,48 @@ export function mountPactReplaceModal(
   let renderedSlotCanvases: HTMLCanvasElement[] = [];
 
   function releaseRenderedCanvases(): void {
-    targetSpriteCanvas.width = 0;
-    targetSpriteCanvas.height = 0;
-    for (const canvas of renderedSlotCanvases) {
-      canvas.width = 0;
-      canvas.height = 0;
+    try {
+      targetSpriteCanvas.width = 0;
+    } catch {
+      // Best-effort canvas teardown.
     }
+    try {
+      targetSpriteCanvas.height = 0;
+    } catch {
+      // Best-effort canvas teardown.
+    }
+    const canvases = renderedSlotCanvases;
     renderedSlotCanvases = [];
-    replaceElementChildren(slotsGrid, []);
+    for (const canvas of canvases) {
+      try {
+        canvas.width = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
+      try {
+        canvas.height = 0;
+      } catch {
+        // Best-effort canvas teardown.
+      }
+    }
+    try {
+      replaceElementChildren(slotsGrid, []);
+    } catch {
+      // Best-effort DOM child clearing.
+    }
   }
 
   function captureShouldRestoreFocusBeforeClose(): boolean {
-    if (typeof document === 'undefined') {
+    if ((typeof document === 'undefined' || document === null) && containerOwnerDoc === null) {
       return true;
     }
     try {
-      const active = getActiveElementSafe();
-      return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+      const active: unknown = getActiveElement();
+      return (
+        active === null ||
+        isDocumentRootElement(active, ownerDoc) ||
+        isNodeInside(backdrop, active)
+      );
     } catch {
       return false;
     }
@@ -938,7 +1199,7 @@ export function mountPactReplaceModal(
     }
     try {
       return (
-        !isDocumentRootElement(target) &&
+        !isDocumentRootElement(target, ownerDoc) &&
         captureShouldRestoreFocusBeforeClose() &&
         isElementVisible(target)
       );
@@ -950,7 +1211,7 @@ export function mountPactReplaceModal(
   function restoreFocus(shouldRestore: boolean): void {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (!shouldRestore || target === null) {
+    if (!shouldRestore || target === null || isDocumentRootElement(target, ownerDoc)) {
       return;
     }
     try {
@@ -1069,21 +1330,15 @@ export function mountPactReplaceModal(
     if (target === null || target === undefined || typeof target !== 'object') {
       return null;
     }
-    if (isElementLike(target)) {
-      try {
-        const closestFn = (target as { readonly closest?: unknown }).closest;
-        if (typeof closestFn === 'function') {
-          const matched = (closestFn as (selector: string) => unknown).call(
-            target,
-            'button[data-slot-index]',
-          );
-          if (isButtonElementLike(matched)) {
-            return matched;
-          }
-        }
-      } catch {
-        // Fall back to rendered button scan.
-      }
+    const matched = findAncestorButtonWithAttr(
+      target,
+      'button[data-slot-index]',
+      'slotIndex',
+      'data-slot-index',
+      slotsGrid,
+    );
+    if (matched !== null) {
+      return matched;
     }
     for (const entry of renderedSlotButtons) {
       if (entry.button === target || isNodeInside(entry.button, target)) {
@@ -1102,14 +1357,16 @@ export function mountPactReplaceModal(
       return;
     }
     let isDisabled = false;
-    let rawIdx: string | undefined;
     try {
       isDisabled = Boolean(btn.disabled);
-      rawIdx = btn.dataset?.slotIndex;
     } catch {
       return;
     }
-    if (isDisabled || rawIdx === undefined) {
+    if (isDisabled) {
+      return;
+    }
+    const rawIdx = readDataAttrSafe(btn, 'slotIndex', 'data-slot-index');
+    if (rawIdx === null) {
       return;
     }
     const slotIdx = Number.parseInt(rawIdx, 10);
@@ -1124,23 +1381,32 @@ export function mountPactReplaceModal(
   };
 
   const onCodexOnlyClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     codexOnlyBtn.blur?.();
     confirmSlot(-1);
   };
 
   const onCancelClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     cancelBtn.blur?.();
     cancelModal();
   };
 
   const onBackdropClick = (event: MouseEvent): void => {
+    if (destroyed || !openState) {
+      return;
+    }
     if (event.target === backdrop) {
       cancelModal();
     }
   };
 
   function getComputedStyleSafe(el: unknown): CSSStyleDeclaration | null {
-    if (typeof window === 'undefined') {
+    if (typeof window === 'undefined' || window === null) {
       return null;
     }
     try {
@@ -1158,12 +1424,15 @@ export function mountPactReplaceModal(
     if (typeof node !== 'object' || node === null) {
       return true;
     }
-    if (typeof document !== 'undefined' && node === document) {
+    if (
+      (typeof document !== 'undefined' && document !== null && node === document) ||
+      (ownerDoc !== null && node === ownerDoc)
+    ) {
       return true;
     }
     try {
-      const candidate = node as { readonly nodeType?: unknown };
-      return typeof candidate.nodeType === 'number' && candidate.nodeType !== 1;
+      const nodeType = (node as { readonly nodeType?: unknown }).nodeType;
+      return typeof nodeType === 'number' && nodeType !== 1;
     } catch {
       return false;
     }
@@ -1242,7 +1511,14 @@ export function mountPactReplaceModal(
       return false;
     }
     const normalized = value.trim().toLowerCase();
-    return normalized.includes('flex') || normalized.includes('grid');
+    return (
+      normalized === 'flex' ||
+      normalized === 'inline-flex' ||
+      normalized === 'grid' ||
+      normalized === 'inline-grid' ||
+      normalized.includes('flex') ||
+      normalized.includes('grid')
+    );
   }
 
   function isCssWideKeyword(value: string): boolean {
@@ -1263,15 +1539,17 @@ export function mountPactReplaceModal(
     const inlinePosRaw = readStylePropSafe(inlineStyle, 'position');
     const inlinePos =
       typeof inlinePosRaw === 'string' ? inlinePosRaw.trim().toLowerCase() : '';
+    const resolvedComputed =
+      computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
+    const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
+    const computedPos =
+      typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
     let isStatic = false;
-    if (inlinePos === 'static') {
+    if (computedPos !== '' && !isCssWideKeyword(computedPos)) {
+      isStatic = computedPos === 'static';
+    } else if (inlinePos === 'static') {
       isStatic = true;
     } else if (inlinePos === '' || isCssWideKeyword(inlinePos)) {
-      const resolvedComputed =
-        computedStyle !== undefined ? computedStyle : getComputedStyleSafe(el);
-      const computedPosRaw = readStylePropSafe(resolvedComputed, 'position');
-      const computedPos =
-        typeof computedPosRaw === 'string' ? computedPosRaw.trim().toLowerCase() : '';
       isStatic = computedPos === 'static';
     }
     if (!isStatic) {
@@ -1284,11 +1562,17 @@ export function mountPactReplaceModal(
     const parentInlineRaw = readStylePropSafe(getInlineStyleSafe(parent), 'display');
     const parentInline =
       typeof parentInlineRaw === 'string' ? parentInlineRaw.trim().toLowerCase() : '';
+    const parentComputed = getComputedStyleSafe(parent);
+    const parentComputedRaw = readStylePropSafe(parentComputed, 'display');
+    const parentComputedDisplay =
+      typeof parentComputedRaw === 'string' ? parentComputedRaw.trim().toLowerCase() : '';
+    if (parentComputedDisplay !== '' && !isCssWideKeyword(parentComputedDisplay)) {
+      return !isFlexOrGridDisplay(parentComputedDisplay);
+    }
     if (parentInline !== '' && !isCssWideKeyword(parentInline)) {
       return !isFlexOrGridDisplay(parentInline);
     }
-    const parentComputed = getComputedStyleSafe(parent);
-    return !isFlexOrGridDisplay(readStylePropSafe(parentComputed, 'display'));
+    return true;
   }
 
   function isHiddenDisplay(value: unknown): boolean {
@@ -1404,7 +1688,7 @@ export function mountPactReplaceModal(
       const ancestors = new Set<unknown>();
       let curA: unknown = a;
       let depthA = 0;
-      while (curA !== null && curA !== undefined && typeof curA === 'object' && depthA < 32) {
+      while (curA !== null && curA !== undefined && typeof curA === 'object' && depthA < 64) {
         if (isNonElementNode(curA) || ancestors.has(curA)) {
           break;
         }
@@ -1415,7 +1699,7 @@ export function mountPactReplaceModal(
       let curB: unknown = b;
       let depthB = 0;
       const seenB = new Set<unknown>();
-      while (curB !== null && curB !== undefined && typeof curB === 'object' && depthB < 32) {
+      while (curB !== null && curB !== undefined && typeof curB === 'object' && depthB < 64) {
         if (isNonElementNode(curB) || seenB.has(curB)) {
           break;
         }
@@ -1502,7 +1786,7 @@ export function mountPactReplaceModal(
       let depth = 0;
       let outermost: number | null = null;
       const seen = new Set<unknown>();
-      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+      while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
         if (
           (stopAt !== null && stopAt !== undefined && cur === stopAt) ||
           isNonElementNode(cur) ||
@@ -1602,62 +1886,94 @@ export function mountPactReplaceModal(
 
   function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
     try {
-      const active = getActiveElementSafe();
+      const active = getActiveElement();
       const activeDialog = safeClosest(active, '[role="dialog"]') as HTMLElement | null;
+
+      type DialogRelation =
+        | { readonly kind: 'nested'; readonly otherAbove: boolean }
+        | { readonly kind: 'sibling'; readonly selfZ: number; readonly otherZ: number };
 
       const compareVisibleDialog = (
         other: unknown,
         fallbackBoundary: unknown,
-      ): { readonly selfZ: number; readonly otherZ: number } | null => {
-        const stopBoundary = findLowestCommonAncestor(card, other) ?? fallbackBoundary;
+      ): DialogRelation | null => {
+        const lca = findLowestCommonAncestor(card, other);
+        if (lca === other) {
+          if (inspectVisibleDialogZIndex(other, fallbackBoundary) === null) {
+            return null;
+          }
+          const selfRelZ = getEffectiveZIndex(card, lca);
+          return { kind: 'nested', otherAbove: selfRelZ < 0 };
+        }
+        if (lca === card) {
+          const otherRelZ = inspectVisibleDialogZIndex(other, lca);
+          if (otherRelZ === null) {
+            return null;
+          }
+          return { kind: 'nested', otherAbove: otherRelZ >= 0 };
+        }
+        const stopBoundary = lca ?? fallbackBoundary;
         const otherZ = inspectVisibleDialogZIndex(other, stopBoundary);
         if (otherZ === null) {
           return null;
         }
         return {
+          kind: 'sibling',
           selfZ: getEffectiveZIndex(card, stopBoundary),
           otherZ,
         };
       };
 
       const docScan =
-        typeof document !== 'undefined' ? scanDialogList(document, null, activeDialog) : null;
+        typeof document !== 'undefined' && document !== null
+          ? scanDialogList(document, null, activeDialog)
+          : null;
       const scan =
         docScan !== null && docScan.foundSelf
           ? docScan
           : scanDialogList(container, container, activeDialog);
 
       if (scan !== null && scan.foundSelf) {
-        let activeDialogCompared: { readonly selfZ: number; readonly otherZ: number } | null = null;
+        let activeDialogRelation: DialogRelation | null = null;
         for (let i = 0; i < scan.snapshot.length; i += 1) {
           const dlg = scan.snapshot[i];
           if (!dlg || dlg === card) {
             continue;
           }
-          const compared = compareVisibleDialog(dlg, scan.boundary);
-          if (compared === null) {
+          const rel = compareVisibleDialog(dlg, scan.boundary);
+          if (rel === null) {
             continue;
           }
           if (i === scan.activeDialogIdx) {
-            activeDialogCompared = compared;
+            activeDialogRelation = rel;
           }
-          if (
-            compared.otherZ > compared.selfZ ||
-            (compared.otherZ === compared.selfZ && i > scan.selfIdx)
+          if (rel.kind === 'nested') {
+            if (rel.otherAbove) {
+              return true;
+            }
+          } else if (
+            rel.otherZ > rel.selfZ ||
+            (rel.otherZ === rel.selfZ && i > scan.selfIdx)
           ) {
             return true;
           }
         }
         if (activeDialog !== null && activeDialog !== card) {
           if (scan.activeDialogIdx < 0) {
-            const compared = compareVisibleDialog(activeDialog, null);
-            if (compared !== null) {
+            const rel = compareVisibleDialog(activeDialog, null);
+            if (rel !== null) {
+              if (rel.kind === 'nested') {
+                return rel.otherAbove;
+              }
               return allowSameZEarlierActive
-                ? compared.otherZ >= compared.selfZ
-                : compared.otherZ > compared.selfZ;
+                ? rel.otherZ >= rel.selfZ
+                : rel.otherZ > rel.selfZ;
             }
-          } else if (allowSameZEarlierActive && activeDialogCompared !== null) {
-            if (activeDialogCompared.otherZ >= activeDialogCompared.selfZ) {
+          } else if (allowSameZEarlierActive && activeDialogRelation !== null) {
+            if (activeDialogRelation.kind === 'nested') {
+              return activeDialogRelation.otherAbove;
+            }
+            if (activeDialogRelation.otherZ >= activeDialogRelation.selfZ) {
               return true;
             }
           }
@@ -1666,11 +1982,12 @@ export function mountPactReplaceModal(
       }
 
       if (activeDialog !== null && activeDialog !== card) {
-        const compared = compareVisibleDialog(activeDialog, null);
-        if (compared !== null) {
-          return allowSameZEarlierActive
-            ? compared.otherZ >= compared.selfZ
-            : compared.otherZ > compared.selfZ;
+        const rel = compareVisibleDialog(activeDialog, null);
+        if (rel !== null) {
+          if (rel.kind === 'nested') {
+            return rel.otherAbove;
+          }
+          return allowSameZEarlierActive ? rel.otherZ >= rel.selfZ : rel.otherZ > rel.selfZ;
         }
       }
       return false;
@@ -1795,7 +2112,7 @@ export function mountPactReplaceModal(
       return;
     }
 
-    const docActive: unknown = getActiveElementSafe();
+    const docActive: unknown = getActiveElement();
     const activeEl: unknown =
       docActive !== null && isNodeInside(card, docActive)
         ? docActive
@@ -1934,7 +2251,11 @@ export function mountPactReplaceModal(
   codexOnlyBtn.addEventListener('click', onCodexOnlyClick);
   cancelBtn.addEventListener('click', onCancelClick);
   backdrop.addEventListener('click', onBackdropClick);
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  if (
+    typeof window !== 'undefined' &&
+    window !== null &&
+    typeof window.addEventListener === 'function'
+  ) {
     window.addEventListener('keydown', onWindowKeyDown, true);
   }
   container.appendChild(backdrop);
@@ -2418,10 +2739,10 @@ export function mountPactReplaceModal(
     const wasOpen = openState;
     const higherOpenOnEnter = !wasOpen && hasHigherOpenDialog(false);
     if (!wasOpen && !higherOpenOnEnter) {
-      const active: unknown = getActiveElementSafe();
+      const active: unknown = getActiveElement();
       previouslyFocused =
         isFocusableLike(active) &&
-        !isDocumentRootElement(active) &&
+        !isDocumentRootElement(active, ownerDoc) &&
         !isNodeInside(backdrop, active)
           ? active
           : null;
@@ -2430,8 +2751,8 @@ export function mountPactReplaceModal(
     openState = true;
     const signature = buildPactRequestSignature(request);
     if (wasOpen && signature === lastRenderSignature) {
-      const active: unknown = getActiveElementSafe();
-      const needsRefocus = active === null || isDocumentRootElement(active);
+      const active: unknown = getActiveElement();
+      const needsRefocus = active === null || isDocumentRootElement(active, ownerDoc);
       const higherOpenOnNoop = needsRefocus && hasHigherOpenDialog(true);
       if (backdrop.hidden) {
         backdrop.hidden = false;
@@ -2444,7 +2765,7 @@ export function mountPactReplaceModal(
       return;
     }
 
-    const activeBeforeRender: unknown = getActiveElementSafe();
+    const activeBeforeRender: unknown = getActiveElement();
     const prevFocusedSlotEntry = renderedSlotButtons.find(
       (entry) => entry.button === activeBeforeRender,
     );
@@ -2457,7 +2778,7 @@ export function mountPactReplaceModal(
     const activeOwnedByExternal =
       wasOpen &&
       activeBeforeRender !== null &&
-      !isDocumentRootElement(activeBeforeRender) &&
+      !isDocumentRootElement(activeBeforeRender, ownerDoc) &&
       !isNodeInside(backdrop, activeBeforeRender);
     const higherOpenOnRefresh =
       wasOpen && !activeOwnedByExternal && hasHigherOpenDialog(true);
@@ -2500,10 +2821,10 @@ export function mountPactReplaceModal(
           focusElementSafely(fallbackBtn);
         }
       } else {
-        const activeAfterRender: unknown = getActiveElementSafe();
+        const activeAfterRender: unknown = getActiveElement();
         const focusStillInside =
           activeAfterRender !== null &&
-          !isDocumentRootElement(activeAfterRender) &&
+          !isDocumentRootElement(activeAfterRender, ownerDoc) &&
           isNodeInside(backdrop, activeAfterRender);
         if (!focusStillInside) {
           const fallbackBtn = resolveInitialFocusButton();
@@ -2536,82 +2857,68 @@ export function mountPactReplaceModal(
         wasOpen && !hasHigherOpenDialog(true) && canRestorePreviousFocusBeforeClose();
     } catch {
       shouldRestore = false;
-    } finally {
-      destroyed = true;
-      openState = false;
+    }
+    destroyed = true;
+    openState = false;
+    try {
+      // Detach global window listener FIRST inside per-call try/catch.
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window !== null &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('keydown', onWindowKeyDown, true);
+        }
+      } catch {
+        // Best-effort global listener teardown.
+      }
+      try {
+        slotsGrid.removeEventListener?.('click', onSlotsClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        codexOnlyBtn.removeEventListener?.('click', onCodexOnlyClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        cancelBtn.removeEventListener?.('click', onCancelClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
+      try {
+        backdrop.removeEventListener?.('click', onBackdropClick);
+      } catch {
+        // Best-effort child listener teardown.
+      }
       currentRequest = null;
       lastRenderSignature = null;
       effectiveRecommendedSlot = -1;
       autoFocusedDefaultBtn = null;
       renderedSlotButtons = [];
       try {
-        releaseRenderedCanvases();
-      } catch {
-        // Ignore restricted DOM canvas teardown errors.
-      }
-      try {
-        slotsGrid.removeEventListener?.('click', onSlotsClick);
-      } catch {
-        // Ensure remaining listeners still detach.
-      }
-      try {
-        codexOnlyBtn.removeEventListener?.('click', onCodexOnlyClick);
-      } catch {
-        // Ensure remaining listeners still detach.
-      }
-      try {
-        cancelBtn.removeEventListener?.('click', onCancelClick);
-      } catch {
-        // Ensure remaining listeners still detach.
-      }
-      try {
-        backdrop.removeEventListener?.('click', onBackdropClick);
-      } catch {
-        // Ensure remaining listeners still detach.
-      }
-      try {
-        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-          window.removeEventListener('keydown', onWindowKeyDown, true);
-        }
-      } catch {
-        // Ignore restricted window teardown errors.
-      }
-      try {
         backdrop.hidden = true;
       } catch {
         // Ignore throwing backdrop.hidden stub.
       }
-      let removedViaMethod = false;
       try {
-        const removeBackdrop = (backdrop as { readonly remove?: () => void }).remove;
-        if (typeof removeBackdrop === 'function') {
-          removeBackdrop.call(backdrop);
-          removedViaMethod = backdrop.parentNode === null || backdrop.parentNode === undefined;
+        releaseRenderedCanvases();
+      } catch {
+        // Ignore restricted DOM canvas teardown errors.
+      }
+      removeElementSafe(backdrop);
+    } finally {
+      try {
+        if (wasOpen) {
+          restoreFocus(shouldRestore);
+        } else {
+          previouslyFocused = null;
         }
       } catch {
-        // Fall through to parentNode.removeChild fallback below.
+        previouslyFocused = null;
       }
-      if (!removedViaMethod) {
-        try {
-          const parent = backdrop.parentNode as {
-            readonly removeChild?: (child: Node) => unknown;
-          } | null;
-          if (
-            parent !== null &&
-            parent !== undefined &&
-            typeof parent.removeChild === 'function'
-          ) {
-            parent.removeChild(backdrop);
-          }
-        } catch {
-          // Ignore restricted DOM removal errors.
-        }
-      }
-    }
-    if (wasOpen) {
-      restoreFocus(shouldRestore);
-    } else {
-      previouslyFocused = null;
     }
   }
 

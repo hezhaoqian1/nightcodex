@@ -872,13 +872,25 @@ function assertCleanVoiceRoutingAndParams(
 function triggerAllEndedAndAssertClean(
   mockCtx: MockAudioContext,
   snapshot: VoiceSnapshot,
+  audio?: NightcodexAudio,
 ): void {
   const bus = mockCtx.getBusNodes();
+  const cachedStaticFilters = new Set<unknown>(
+    (
+      audio as unknown as { readonly staticSfxFilters?: ReadonlyMap<string, unknown> } | undefined
+    )?.staticSfxFilters?.values() ?? [],
+  );
   for (const src of snapshot.sources) {
     expect(src.onended).not.toBeNull();
     src.triggerEnded();
   }
   for (const node of snapshot.nodes) {
+    if (cachedStaticFilters.has(node)) {
+      expect(node.disconnectCount).toBe(0);
+      expect(node.activeConnections.size).toBe(1);
+      expect(node.activeConnections.has(bus.sfxGain)).toBe(true);
+      continue;
+    }
     expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
     expect(node.activeConnections.size).toBe(0);
   }
@@ -935,7 +947,7 @@ describe('R6 Track B — 1. Multi-hit ascending harmonic pitch ramp & dynamic bo
         expect(played, `${element} idx=${idx}`).toBe(true);
         assertCleanVoiceRoutingAndParams(mockCtx, snapshot, startT, `${element}:idx=${idx}`);
         freqs.push(primaryOscStartFreq(snapshot, `${element}:idx=${idx}`));
-        triggerAllEndedAndAssertClean(mockCtx, snapshot);
+        triggerAllEndedAndAssertClean(mockCtx, snapshot, audio);
       }
 
       const f0 = requireDefined(freqs[0], `${element} f0`);
@@ -951,7 +963,15 @@ describe('R6 Track B — 1. Multi-hit ascending harmonic pitch ramp & dynamic bo
       // Clamped at idx=3 for idx=4
       expect(freqs[4]!).toBeCloseTo(freqs[3]!, 4);
 
+      const promotedBeforeDispose = [
+        ...((audio as unknown as { readonly staticSfxFilters?: ReadonlyMap<string, MockAudioNode> })
+          .staticSfxFilters?.values() ?? []),
+      ];
       audio.dispose();
+      for (const f of promotedBeforeDispose) {
+        expect(f.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(f.activeConnections.size).toBe(0);
+      }
     }
   });
 
@@ -1373,8 +1393,16 @@ describe('R6 Track B — 4. AoE sweep shimmer/air-whoosh micro-layer & multi-tar
       expect(sweepPeak).toBeLessThanOrEqual(0.06);
 
       assertCleanVoiceRoutingAndParams(mockCtx, aoeSingle.snapshot, 2.5, `${element}:aoe`);
-      triggerAllEndedAndAssertClean(mockCtx, aoeSingle.snapshot);
+      triggerAllEndedAndAssertClean(mockCtx, aoeSingle.snapshot, audio);
+      const promotedAoe = [
+        ...((audio as unknown as { readonly staticSfxFilters?: ReadonlyMap<string, MockAudioNode> })
+          .staticSfxFilters?.values() ?? []),
+      ];
       audio.dispose();
+      for (const f of promotedAoe) {
+        expect(f.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(f.activeConnections.size).toBe(0);
+      }
 
       // Null noise buffer fallback still succeeds cleanly without throwing
       const fallbackCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
@@ -1467,10 +1495,18 @@ describe('R6 Track B — 4. AoE sweep shimmer/air-whoosh micro-layer & multi-tar
         expect(sweepPeak).toBeLessThanOrEqual(0.06);
 
         assertCleanVoiceRoutingAndParams(mockCtx, aoeRes.snapshot, startT, `${element}:${spec.label}`);
-        triggerAllEndedAndAssertClean(mockCtx, aoeRes.snapshot);
+        triggerAllEndedAndAssertClean(mockCtx, aoeRes.snapshot, audio);
       }
 
+      const promotedAoeRes = [
+        ...((audio as unknown as { readonly staticSfxFilters?: ReadonlyMap<string, MockAudioNode> })
+          .staticSfxFilters?.values() ?? []),
+      ];
       audio.dispose();
+      for (const f of promotedAoeRes) {
+        expect(f.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(f.activeConnections.size).toBe(0);
+      }
     }
   });
 

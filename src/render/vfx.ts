@@ -150,6 +150,19 @@ const FONT_MONO = '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, 
 const FONT_CALLOUT_NUM = `${FONT_MONO}, ${FONT_SANS}`;
 const BOSS_BADGE_FONT = `700 14px ${FONT_SERIF}`;
 const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
+const CALLOUT_BANNER_BG_FILL = withAlpha(PALETTE.bgAbyss, 0.84);
+const CALLOUT_PILL_BG_LEVELUP_FILL = withAlpha(PALETTE.bgAbyss, 0.95);
+const CALLOUT_PILL_BG_ECHO_FILL = withAlpha(PALETTE.bgAbyss, 0.94);
+const CALLOUT_PILL_BG_MINOR_FILL = withAlpha(PALETTE.bgAbyss, 0.92);
+const CALLOUT_PILL_BG_MAJOR_FILL = withAlpha(PALETTE.bgAbyss, 0.78);
+const CALLOUT_LEVELUP_RIM_STROKE = withAlpha(PALETTE.amberPrimary, 0.72);
+const CALLOUT_ECHO_RIM_STROKE = withAlpha(PALETTE.clanEcho, 0.64);
+const CALLOUT_MINOR_RIM_STROKE = withAlpha(PALETTE.borderSubtle, 0.45);
+const CALLOUT_DISADV_CLIMAX_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.48);
+const CALLOUT_DISADV_RIM_STROKE = withAlpha(PALETTE.elMetal, 0.42);
+const CALLOUT_LEVELUP_ACCENT_STROKE = withAlpha(PALETTE.jadeBright, 0.78);
+const CALLOUT_ECHO_ACCENT_STROKE = withAlpha(PALETTE.clanEcho, 0.76);
+const CALLOUT_EMBLEM_BACKING_FILL = withAlpha(PALETTE.inkDeep, 0.88);
 
 const BIND_CONVERGE_MS = 420;
 const REDUCED_BIND_DELAY_CAP_MS = 160;
@@ -205,7 +218,7 @@ interface ImpactFlashGradientCache {
   size: number;
 }
 
-const impactFlashGradientCacheByCtx = new WeakMap<
+let impactFlashGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   ImpactFlashGradientCache
 >();
@@ -407,10 +420,29 @@ interface FloatingCallout {
   compactTokens?: string[];
   readonly isLevelUp?: boolean;
   insertionOrder: number;
+  hasRendered?: boolean;
   cachedTextWidth?: number;
   cachedText?: string;
   cachedFont?: string;
   cachedCtx?: CanvasRenderingContext2D;
+  cachedRimStroke?: string;
+  cachedRimColor?: string;
+  cachedRimAlpha?: number;
+  cachedMinorAccentStroke?: string;
+  cachedMinorAccentColor?: string;
+}
+
+interface CalloutDrawBatch {
+  useTransformReset: boolean;
+  baseA: number; baseB: number; baseC: number;
+  baseD: number; baseE: number; baseF: number;
+  baseAlpha: number;
+  baseLineCap: CanvasLineCap;
+  baseMiterLimit: number;
+  drawnCount: number;
+  activeFont: string | null;
+  activeFontApplied: boolean;
+  activeGlobalAlpha: number;
 }
 
 interface CameraShake {
@@ -995,7 +1027,47 @@ function writeBaseAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void 
 }
 
 const MAX_TEXT_WIDTH_CACHE = 256;
-const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+let TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+/**
+ * Evicts per-context Canvas2D VFX caches (`impactFlashGradientCacheByCtx` and `TEXT_WIDTH_CACHE`)
+ * on `contextrestored`, warmup canvas release, or scene teardown.
+ *
+ * Passing `null` or `undefined` performs a global reset across all contexts; passing a specific
+ * `CanvasRenderingContext2D` evicts only that context while preserving sibling contexts.
+ */
+export function releaseVfxContextCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    impactFlashGradientCacheByCtx = new WeakMap<
+      CanvasRenderingContext2D,
+      ImpactFlashGradientCache
+    >();
+    TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  try {
+    const gradCache = impactFlashGradientCacheByCtx.get(ctx);
+    if (gradCache !== undefined) {
+      gradCache.bySecondary.clear();
+      gradCache.size = 0;
+    }
+    impactFlashGradientCacheByCtx.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+  try {
+    const widthCache = TEXT_WIDTH_CACHE.get(ctx);
+    if (widthCache !== undefined) {
+      widthCache.clear();
+    }
+    TEXT_WIDTH_CACHE.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+}
 
 function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
@@ -1763,6 +1835,11 @@ export class BattleVfxDirector {
     alpha: 1,
   };
   private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly calloutDrawBatch: CalloutDrawBatch = {
+    useTransformReset: false, baseA: 1, baseB: 0, baseC: 0, baseD: 1, baseE: 0, baseF: 0,
+    baseAlpha: 1, baseLineCap: 'butt', baseMiterLimit: 10, drawnCount: 0,
+    activeFont: null, activeFontApplied: false, activeGlobalAlpha: Number.NaN,
+  };
   private readonly pendingBindClearTimers: PendingBindClear[] = [];
 
   private readonly stageEffects: StageEffect[] = [];
@@ -3176,13 +3253,128 @@ export class BattleVfxDirector {
       rect.width > 0 &&
       rect.height > 0
     ) {
+      const nextMinX = rect.x;
+      const nextMaxX = rect.x + rect.width;
+      const nextMinY = rect.y;
+      const nextMaxY = rect.y + rect.height;
+      const boundsChanged =
+        !this.hasRelicSynergyHudBounds ||
+        this.relicSynergyHudMinX !== nextMinX ||
+        this.relicSynergyHudMaxX !== nextMaxX ||
+        this.relicSynergyHudMinY !== nextMinY ||
+        this.relicSynergyHudMaxY !== nextMaxY;
       this.hasRelicSynergyHudBounds = true;
-      this.relicSynergyHudMinX = rect.x;
-      this.relicSynergyHudMaxX = rect.x + rect.width;
-      this.relicSynergyHudMinY = rect.y;
-      this.relicSynergyHudMaxY = rect.y + rect.height;
+      this.relicSynergyHudMinX = nextMinX;
+      this.relicSynergyHudMaxX = nextMaxX;
+      this.relicSynergyHudMinY = nextMinY;
+      this.relicSynergyHudMaxY = nextMaxY;
+      if (boundsChanged && this.callouts.length > 0) {
+        this.repositionFreshCalloutsForRelicSynergyHud();
+      }
     } else {
       this.hasRelicSynergyHudBounds = false;
+    }
+  }
+
+  private repositionFreshCalloutsForRelicSynergyHud(): void {
+    if (!this.hasRelicSynergyHudBounds || this.callouts.length === 0) {
+      return;
+    }
+    const reducedStimulusNow = this.isReducedStimulus();
+    for (let i = 0; i < this.callouts.length; i += 1) {
+      const callout = this.callouts[i];
+      if (
+        callout === undefined ||
+        !Number.isFinite(callout.x) ||
+        !Number.isFinite(callout.y) ||
+        !Number.isFinite(callout.durationMs) ||
+        !Number.isFinite(callout.ageMs) ||
+        callout.durationMs <= 0 ||
+        callout.ageMs + TIME_EPSILON_MS >= callout.durationMs
+      ) {
+        continue;
+      }
+      if (callout.hasRendered === true && callout.ageMs > 50) {
+        continue;
+      }
+      const isLevelUp = callout.isLevelUp === true;
+      if (isLevelUp && this.relicSynergyHudMinY < 400) {
+        continue;
+      }
+      const isMinor = callout.tier === 'minor';
+      const hasEl = callout.element !== null;
+      const popScale = resolveCalloutPopScale(
+        reducedStimulusNow,
+        callout.tier,
+        callout.category,
+        callout.damageKind,
+        callout.effectiveness,
+        callout.fontSize,
+      );
+      const halfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        popScale,
+        isMinor,
+      );
+      const halfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        popScale,
+        isMinor,
+        hasEl,
+      );
+      const baseHalfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        1,
+        isMinor,
+      );
+      const baseHalfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        1,
+        isMinor,
+        hasEl,
+      );
+      this.refreshHudSampleCache(callout.durationMs, popScale);
+      if (
+        !this.intersectsRelicSynergyHud(
+          callout.x,
+          callout.y,
+          halfW,
+          halfH,
+          baseHalfW,
+          baseHalfH,
+          isLevelUp,
+        )
+      ) {
+        continue;
+      }
+      const resolved = this.findClearPosition(
+        callout.x,
+        callout.y,
+        halfW,
+        halfH,
+        i,
+        callout.ageMs,
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        callout.anchorX,
+        popScale,
+        callout.durationMs,
+        isLevelUp,
+        reducedStimulusNow,
+        isMinor,
+      );
+      callout.x = resolved.x;
+      callout.y = resolved.y;
     }
   }
 
@@ -4713,10 +4905,77 @@ export class BattleVfxDirector {
         ) {
           this.enforceVisibleCalloutBudget();
         }
-        for (let i = 0; i < this.callouts.length; i++) {
-          const callout = this.callouts[i];
-          if (callout !== undefined && callout.ageMs >= 0) {
-            this.drawCallout(ctx, callout, width, height);
+        const calloutCount = this.callouts.length;
+        if (calloutCount > 0) {
+          let hasBossIntro = false;
+          for (let i = 0; i < this.stageEffects.length; i++) {
+            const effect = this.stageEffects[i];
+            if (effect !== undefined && effect.ageMs >= 0 && effect.kind === 'boss_intro') {
+              hasBossIntro = true;
+              break;
+            }
+          }
+          const batch = this.calloutDrawBatch;
+          let useTransformReset = false;
+          if (typeof ctx.getTransform === 'function' && typeof ctx.setTransform === 'function') {
+            try {
+              const m = ctx.getTransform();
+              if (
+                m != null &&
+                Number.isFinite(m.a) && Number.isFinite(m.b) && Number.isFinite(m.c) &&
+                Number.isFinite(m.d) && Number.isFinite(m.e) && Number.isFinite(m.f)
+              ) {
+                batch.baseA = m.a; batch.baseB = m.b; batch.baseC = m.c;
+                batch.baseD = m.d; batch.baseE = m.e; batch.baseF = m.f;
+                useTransformReset = true;
+              }
+            } catch {
+              useTransformReset = false;
+            }
+          }
+          batch.useTransformReset = useTransformReset;
+          batch.baseAlpha = readBaseAlpha(ctx);
+          batch.drawnCount = 0;
+          batch.activeFont = null;
+          batch.activeFontApplied = false;
+          batch.activeGlobalAlpha = Number.NaN;
+          if (useTransformReset) {
+            const lc = ctx.lineCap;
+            batch.baseLineCap = lc === 'butt' || lc === 'round' || lc === 'square' ? lc : 'butt';
+            const ml = ctx.miterLimit;
+            batch.baseMiterLimit = typeof ml === 'number' && Number.isFinite(ml) && ml > 0 ? ml : 10;
+          }
+          const isolateBatchForBoss = useTransformReset && hasBossIntro;
+          if (isolateBatchForBoss) ctx.save();
+          try {
+            for (let i = 0; i < calloutCount; i++) {
+              const callout = this.callouts[i];
+              if (callout === undefined || !(callout.ageMs >= 0)) continue;
+              if (!useTransformReset && (hasBossIntro || i < calloutCount - 1)) {
+                if (batch.drawnCount === 0) {
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                }
+                if (batch.activeFont !== callout.font) {
+                  batch.activeFontApplied = applyFontSafe(ctx, callout.font);
+                  batch.activeFont = callout.font;
+                }
+                ctx.save();
+                try {
+                  this.drawCallout(ctx, callout, width, height, batch);
+                } finally {
+                  writeBaseAlphaSafe(ctx, batch.baseAlpha);
+                  ctx.restore();
+                }
+              } else {
+                this.drawCallout(ctx, callout, width, height, batch);
+              }
+            }
+          } finally {
+            batch.activeFont = null;
+            batch.activeFontApplied = false;
+            writeBaseAlphaSafe(ctx, batch.baseAlpha);
+            if (isolateBatchForBoss) ctx.restore();
           }
         }
 
@@ -7808,14 +8067,59 @@ export class BattleVfxDirector {
   }
 
   private refreshHudSampleCache(totalMs: number, popScale: number): void {
+    const safeTotalMs = Number.isFinite(totalMs) && totalMs > 0 ? totalMs : 0;
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    const lastIdx = CALLOUT_SAMPLE_COUNT - 1;
+    for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+      const clampedDt = sIdx === lastIdx ? safeTotalMs : dt < safeTotalMs ? dt : safeTotalMs;
+      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, safeTotalMs);
+      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+    }
+  }
+
+  private intersectsRelicSynergyHud(
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    baseHalfW: number,
+    baseHalfH: number,
+    isLevelUp: boolean,
+  ): boolean {
+    if (!this.hasRelicSynergyHudBounds || (isLevelUp && this.relicSynergyHudMinY < 400)) {
+      return false;
+    }
+    const minX = this.relicSynergyHudMinX - 4;
+    const maxX = this.relicSynergyHudMaxX + 4;
+    const minY = this.relicSynergyHudMinY - 4;
+    const maxY = this.relicSynergyHudMaxY + 4;
+    if (candX + halfW <= minX || candX - halfW >= maxX) {
+      return false;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
-      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-      const clampedDt = dt < totalMs ? dt : totalMs;
-      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
-      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+      const drawY = candY + hudSampleOffsetY[sIdx]!;
+      const usePop = hudSampleUsePop[sIdx] === 1;
+      const effHalfW = usePop ? halfW : baseHalfW;
+      const effHalfH = usePop ? halfH : baseHalfH;
+      const topY = drawY - effHalfH;
+      const botY = drawY + effHalfH;
+      if (
+        candX + effHalfW > minX &&
+        candX - effHalfW < maxX &&
+        botY > minY &&
+        topY < maxY
+      ) {
+        return true;
+      }
     }
+    const endOffsetY = hudSampleOffsetY[CALLOUT_SAMPLE_COUNT - 1]!;
+    const endTopY = candY + endOffsetY - baseHalfH;
+    const endBotY = candY + baseHalfH;
+    return endBotY > minY && endTopY < maxY;
   }
 
   private intersectsHudExclusion(
@@ -7827,6 +8131,21 @@ export class BattleVfxDirector {
     baseHalfH: number,
     isLevelUp: boolean,
   ): boolean {
+    // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
+    // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
+    if (
+      this.intersectsRelicSynergyHud(
+        candX,
+        candY,
+        halfW,
+        halfH,
+        baseHalfW,
+        baseHalfH,
+        isLevelUp,
+      )
+    ) {
+      return true;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
@@ -7841,18 +8160,6 @@ export class BattleVfxDirector {
       }
       // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
       if (candX - effHalfW < 436 && topY < 90) {
-        return true;
-      }
-      // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
-      // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
-      if (
-        this.hasRelicSynergyHudBounds &&
-        (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
-        candX + effHalfW > this.relicSynergyHudMinX - 4 &&
-        candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
-        botY > this.relicSynergyHudMinY - 4 &&
-        topY < this.relicSynergyHudMaxY + 4
-      ) {
         return true;
       }
       if (isLevelUp) {
@@ -9157,6 +9464,7 @@ export class BattleVfxDirector {
       ...(compactTokens !== undefined ? { compactTokens } : {}),
       isLevelUp: meta?.isLevelUp === true,
       insertionOrder,
+      hasRendered: false,
     };
 
     if (this.calloutClarity) {
@@ -13848,6 +14156,7 @@ export class BattleVfxDirector {
     callout: FloatingCallout,
     width: number,
     height: number,
+    batch: CalloutDrawBatch,
   ): void {
     const age = callout.ageMs;
     const total = callout.durationMs;
@@ -13866,6 +14175,7 @@ export class BattleVfxDirector {
     ) {
       return;
     }
+    callout.hasRendered = true;
 
     const isMinor = callout.tier === 'minor';
     const isLevelUpMinor = isMinor && callout.isLevelUp === true;
@@ -13983,187 +14293,221 @@ export class BattleVfxDirector {
           : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = batch.baseAlpha;
     const composedAlpha = clamp(baseAlpha * alpha, 0, 1);
 
-    ctx.save();
-    try {
-      writeBaseAlphaSafe(ctx, composedAlpha);
-      const fontApplied = applyFontSafe(ctx, font);
+    if (batch.drawnCount === 0) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+    }
+    let fontApplied = batch.activeFont === font && batch.activeFontApplied;
+    if (batch.activeFont !== font) {
+      fontApplied = applyFontSafe(ctx, font);
+      batch.activeFont = font;
+      batch.activeFontApplied = fontApplied;
+    }
+    if (batch.useTransformReset) {
+      if (batch.drawnCount > 0) {
+        ctx.setTransform(batch.baseA, batch.baseB, batch.baseC, batch.baseD, batch.baseE, batch.baseF);
+      }
+      if (batch.activeGlobalAlpha !== composedAlpha) {
+        writeBaseAlphaSafe(ctx, composedAlpha);
+        batch.activeGlobalAlpha = composedAlpha;
+      }
+    } else {
+      writeBaseAlphaSafe(ctx, composedAlpha);
+    }
+    batch.drawnCount += 1;
 
-      let textW = callout.cachedTextWidth;
-      if (
-        textW === undefined ||
-        callout.cachedText !== callout.text ||
-        callout.cachedFont !== font ||
-        callout.cachedCtx !== ctx
-      ) {
-        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
-        if (measuredTextW !== null) {
-          textW = measuredTextW;
-          callout.cachedTextWidth = measuredTextW;
-          callout.cachedText = callout.text;
-          callout.cachedFont = font;
-          callout.cachedCtx = ctx;
-        } else {
-          textW = estimateTextWidthFallback(callout.text, fontSize);
-          callout.cachedTextWidth = undefined;
-          callout.cachedText = undefined;
-          callout.cachedFont = undefined;
-          callout.cachedCtx = undefined;
+    let textW = callout.cachedTextWidth;
+    if (
+      textW === undefined ||
+      callout.cachedText !== callout.text ||
+      callout.cachedFont !== font ||
+      callout.cachedCtx !== ctx
+    ) {
+      const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
+      if (measuredTextW !== null) {
+        textW = measuredTextW;
+        callout.cachedTextWidth = measuredTextW;
+        callout.cachedText = callout.text;
+        callout.cachedFont = font;
+        callout.cachedCtx = ctx;
+      } else {
+        textW = estimateTextWidthFallback(callout.text, fontSize);
+        callout.cachedTextWidth = undefined;
+        callout.cachedText = undefined;
+        callout.cachedFont = undefined;
+        callout.cachedCtx = undefined;
+      }
+    }
+    const padX = 18;
+    const calloutElement: ElementId | null = isValidElementId(callout.element)
+      ? callout.element
+      : null;
+    const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
+    const gap = calloutElement !== null ? 6 : 0;
+    const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
+    const pillPadX = isMinor ? 5 : 8;
+    const pillPadY = isMinor ? 3 : 4.5;
+    const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
+    const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
+    const contentW = callout.banner
+      ? textW + padX * 2
+      : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
+    const contentH = callout.banner
+      ? fontSize + 14
+      : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
+    const halfW = contentW * 0.5 * scale;
+    const halfH = contentH * 0.5 * scale;
+
+    const safePad = VIEWPORT.safePadding;
+    const minX = safePad + halfW;
+    const maxX = width - safePad - halfW;
+    const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
+    const minY = safePad + halfH;
+    const maxY = height - safePad - halfH;
+    const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
+
+    ctx.translate(drawX, drawY);
+    ctx.scale(scale, scale);
+
+    if (callout.banner) {
+      const boxW = textW + padX * 2;
+      const boxH = fontSize + 14;
+      ctx.fillStyle = CALLOUT_BANNER_BG_FILL;
+      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
+      ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
+    } else {
+      const pillHalfW = pillInnerW * 0.5 + pillPadX;
+      const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
+      const pillChamfer = isMinor ? 3 : 4;
+      const hasPathOps =
+        typeof ctx.beginPath === 'function' &&
+        typeof ctx.moveTo === 'function' &&
+        typeof ctx.lineTo === 'function' &&
+        typeof ctx.closePath === 'function';
+
+      if (isSubtleMinor) {
+        // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
+        const subtleBedAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
+        writeBaseAlphaSafe(ctx, subtleBedAlpha);
+        if (batch.useTransformReset) {
+          batch.activeGlobalAlpha = subtleBedAlpha;
         }
       }
-      const padX = 18;
-      const calloutElement: ElementId | null = isValidElementId(callout.element)
-        ? callout.element
-        : null;
-      const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
-      const gap = calloutElement !== null ? 6 : 0;
-      const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
-      const pillPadX = isMinor ? 5 : 8;
-      const pillPadY = isMinor ? 3 : 4.5;
-      const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
-      const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
-      const contentW = callout.banner
-        ? textW + padX * 2
-        : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
-      const contentH = callout.banner
-        ? fontSize + 14
-        : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
-      const halfW = contentW * 0.5 * scale;
-      const halfH = contentH * 0.5 * scale;
-
-      const safePad = VIEWPORT.safePadding;
-      const minX = safePad + halfW;
-      const maxX = width - safePad - halfW;
-      const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
-      const minY = safePad + halfH;
-      const maxY = height - safePad - halfH;
-      const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
-
-      ctx.translate(drawX, drawY);
-      ctx.scale(scale, scale);
-
-      if (callout.banner) {
-        const boxW = textW + padX * 2;
-        const boxH = fontSize + 14;
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.84);
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
-        ctx.fillStyle = PALETTE.amberPrimary;
-        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
-        ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
-      } else {
-        const pillHalfW = pillInnerW * 0.5 + pillPadX;
-        const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
-        const pillChamfer = isMinor ? 3 : 4;
-        const hasPathOps =
-          typeof ctx.beginPath === 'function' &&
-          typeof ctx.moveTo === 'function' &&
-          typeof ctx.lineTo === 'function' &&
-          typeof ctx.closePath === 'function';
-
-        if (isSubtleMinor) {
-          // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
-          writeBaseAlphaSafe(ctx, baseAlpha * clamp(alpha * 1.62, 0, 0.94));
-        }
-        ctx.fillStyle = withAlpha(
-          PALETTE.bgAbyss,
-          isLevelUpMinor ? 0.95 : isEchoDamage ? 0.94 : isMinor ? 0.92 : 0.78,
-        );
-        if (hasPathOps && typeof ctx.fill === 'function') {
-          traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
-          ctx.fill();
-          if (typeof ctx.stroke === 'function') {
-            const rimColor = isLevelUpMinor
-              ? PALETTE.amberPrimary
-              : isEchoDamage
-                ? PALETTE.clanEcho
-                : isMinor
-                  ? PALETTE.borderSubtle
-                  : callout.effectiveness === 'disadvantage'
-                    ? PALETTE.elMetal
-                    : callout.color;
-            const rimAlpha = isLevelUpMinor
-              ? 0.72
-              : isEchoDamage
-                ? 0.64
-                : isMinor
-                  ? 0.45
-                  : isClimaxPop || isAdvantagePop
-                    ? 0.48
-                    : callout.effectiveness === 'disadvantage'
-                      ? 0.42
-                      : 0.34;
-            ctx.lineJoin = 'miter';
-            ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
-            ctx.lineWidth = pillRimW;
-            ctx.stroke();
-            if (isMinor || isEchoDamage) {
-              const insetX = Math.max(0, pillHalfW - pillChamfer);
-              const insetY = Math.max(0, pillHalfH - 0.5);
-              ctx.lineCap = 'butt';
-              ctx.beginPath();
-              ctx.moveTo(-insetX, -insetY);
-              ctx.lineTo(insetX, -insetY);
-              ctx.moveTo(-insetX, insetY);
-              ctx.lineTo(insetX, insetY);
-              ctx.strokeStyle = withAlpha(
-                isLevelUpMinor
-                  ? PALETTE.jadeBright
-                  : isEchoDamage
-                    ? PALETTE.clanEcho
-                    : callout.color,
-                isLevelUpMinor ? 0.78 : isEchoDamage ? 0.76 : 0.64,
-              );
-              ctx.lineWidth = pillRimW;
-              ctx.stroke();
+      ctx.fillStyle = isLevelUpMinor
+        ? CALLOUT_PILL_BG_LEVELUP_FILL
+        : isEchoDamage
+          ? CALLOUT_PILL_BG_ECHO_FILL
+          : isMinor
+            ? CALLOUT_PILL_BG_MINOR_FILL
+            : CALLOUT_PILL_BG_MAJOR_FILL;
+      if (hasPathOps && typeof ctx.fill === 'function') {
+        traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
+        ctx.fill();
+        if (typeof ctx.stroke === 'function') {
+          let rimStroke: string;
+          if (isLevelUpMinor) {
+            rimStroke = CALLOUT_LEVELUP_RIM_STROKE;
+          } else if (isEchoDamage) {
+            rimStroke = CALLOUT_ECHO_RIM_STROKE;
+          } else if (isMinor) {
+            rimStroke = CALLOUT_MINOR_RIM_STROKE;
+          } else if (callout.effectiveness === 'disadvantage') {
+            rimStroke = isClimaxPop || isAdvantagePop ? CALLOUT_DISADV_CLIMAX_RIM_STROKE : CALLOUT_DISADV_RIM_STROKE;
+          } else {
+            const rimColor = callout.color;
+            const rimAlpha = isClimaxPop || isAdvantagePop ? 0.48 : 0.34;
+            if (callout.cachedRimStroke !== undefined && callout.cachedRimColor === rimColor && callout.cachedRimAlpha === rimAlpha) {
+              rimStroke = callout.cachedRimStroke;
+            } else {
+              rimStroke = withAlpha(rimColor, rimAlpha);
+              callout.cachedRimStroke = rimStroke;
+              callout.cachedRimColor = rimColor;
+              callout.cachedRimAlpha = rimAlpha;
             }
           }
-        } else if (typeof ctx.fillRect === 'function') {
-          ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
+          if (batch.useTransformReset && batch.drawnCount > 1) {
+            ctx.lineCap = batch.baseLineCap;
+            ctx.miterLimit = batch.baseMiterLimit;
+          }
+          ctx.lineJoin = 'miter';
+          ctx.strokeStyle = rimStroke;
+          ctx.lineWidth = pillRimW;
+          ctx.stroke();
+          if (isMinor || isEchoDamage) {
+            const insetX = Math.max(0, pillHalfW - pillChamfer);
+            const insetY = Math.max(0, pillHalfH - 0.5);
+            let accentStroke: string;
+            if (isLevelUpMinor) {
+              accentStroke = CALLOUT_LEVELUP_ACCENT_STROKE;
+            } else if (isEchoDamage) {
+              accentStroke = CALLOUT_ECHO_ACCENT_STROKE;
+            } else {
+              let minorAccentStroke = callout.cachedMinorAccentStroke;
+              if (minorAccentStroke === undefined || callout.cachedMinorAccentColor !== callout.color) {
+                minorAccentStroke = withAlpha(callout.color, 0.64);
+                callout.cachedMinorAccentStroke = minorAccentStroke;
+                callout.cachedMinorAccentColor = callout.color;
+              }
+              accentStroke = minorAccentStroke;
+            }
+            ctx.lineCap = 'butt';
+            ctx.beginPath();
+            ctx.moveTo(-insetX, -insetY);
+            ctx.lineTo(insetX, -insetY);
+            ctx.moveTo(-insetX, insetY);
+            ctx.lineTo(insetX, insetY);
+            ctx.strokeStyle = accentStroke;
+            ctx.lineWidth = pillRimW;
+            ctx.stroke();
+          }
         }
-        if (isSubtleMinor) {
-          writeBaseAlphaSafe(ctx, composedAlpha);
+      } else if (typeof ctx.fillRect === 'function') {
+        ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
+      }
+      if (isSubtleMinor) {
+        writeBaseAlphaSafe(ctx, composedAlpha);
+        if (batch.useTransformReset) {
+          batch.activeGlobalAlpha = composedAlpha;
         }
       }
+    }
 
-      const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
-      // Under calloutClarity (locked 0.56 alpha), subtle-minor status tags use moonlit textPrimary
-      // for WCAG 2.1 AA (>= 4.5:1) over the dark abyss pill while twin inset rails retain semantic hues.
-      const textFillColor =
-        this.calloutClarity && isSubtleMinor ? PALETTE.textPrimary : callout.color;
+    const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
+    // Under calloutClarity (locked 0.56 alpha), subtle-minor status tags use moonlit textPrimary
+    // for WCAG 2.1 AA (>= 4.5:1) over the dark abyss pill while twin inset rails retain semantic hues.
+    const textFillColor =
+      this.calloutClarity && isSubtleMinor ? PALETTE.textPrimary : callout.color;
 
-      if (calloutElement !== null) {
-        const totalW = emblemSize + gap + textW;
-        const emblemX = -totalW * 0.5 + emblemSize * 0.5;
-        const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
+    if (calloutElement !== null) {
+      const totalW = emblemSize + gap + textW;
+      const emblemX = -totalW * 0.5 + emblemSize * 0.5;
+      const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
 
-        // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
-        if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
-          ctx.beginPath();
-          ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-          ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-          ctx.fill();
-        }
-
-        drawElementEmblem(
-          ctx,
-          calloutElement,
-          emblemX,
-          0,
-          emblemSize,
-          CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
-        );
-
-        drawOutlinedText(ctx, callout.text, textCenterX, 0, textFillColor, strokeWidth, maxTextW);
-      } else {
-        drawOutlinedText(ctx, callout.text, 0, 0, textFillColor, strokeWidth, maxTextW);
+      // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
+      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+        ctx.beginPath();
+        ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
+        ctx.fillStyle = CALLOUT_EMBLEM_BACKING_FILL;
+        ctx.fill();
       }
-    } finally {
-      writeBaseAlphaSafe(ctx, baseAlpha);
-      ctx.restore();
+
+      drawElementEmblem(
+        ctx,
+        calloutElement,
+        emblemX,
+        0,
+        emblemSize,
+        CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
+      );
+
+      drawOutlinedText(ctx, callout.text, textCenterX, 0, textFillColor, strokeWidth, maxTextW);
+    } else {
+      drawOutlinedText(ctx, callout.text, 0, 0, textFillColor, strokeWidth, maxTextW);
     }
   }
 }

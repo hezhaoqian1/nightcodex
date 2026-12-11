@@ -442,10 +442,17 @@ describe('Track H: Smooth Non-Swallowed [Tab]/[Q] During Battle Entrance `arrive
         const tickBefore = scene.runState!.tick;
         const foe1Name = scene.currentVm.battle!.foes[1]!.name;
 
-        // ONE keypress during `arrive`: skips entrance AND immediately shifts target 0 -> 1
+        // ONE keypress during `arrive`: skips entrance AND immediately forwards cycleBattleTarget:
+        // for echo_eave (`rowTarget='back'`) facing front+back foes, 1st press locks front foe 0 ([R105-Play-1]),
+        // and 2nd press shifts target 0 -> 1 with 0 turns consumed!
         scene.onKeyDown(makeKey(keyCode));
 
         expect(scene.battleEntrance.isActive()).toBe(false);
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+        expect(scene.runState!.tick).toBe(tickBefore);
+
+        scene.onKeyDown(makeKey(keyCode));
         expect(scene.selectedTargetIndex).toBe(1);
         expect(scene.hasManualTargetSelection).toBe(true);
         expect(scene.currentVm.battle?.selectedTargetName).toBe(foe1Name);
@@ -512,13 +519,22 @@ describe('Track H: Smooth Non-Swallowed [Tab]/[Q] During Battle Entrance `arrive
   it('pressing turn-consuming keys ([J]/[K]/[L]/[P]/[F]/[2]) during arrive skips entrance ONLY and never executes blind actions', () => {
     installWindow();
     const { preState, triggerDir } = findEncounterApproach(3);
+    // [R102-Play-1]: Use a 3-active-skill lead (corrode_moss) for [L] so KeyL is a real bound skill,
+    // while confirming unbound KeyL on a 2-active-skill starter (echo_eave) stays safely ignored!
+    const { preState: threeSkillPreState, triggerDir: threeSkillTriggerDir } = findEncounterApproach(3, [
+      { speciesId: 'corrode_moss' },
+      { speciesId: 'echo_eave' },
+      { speciesId: 'ember_candle' },
+    ]);
 
     for (const code of ['KeyJ', 'KeyK', 'KeyL', 'KeyP', 'KeyF', 'Digit2'] as const) {
       const scene = new ExploreScene() as unknown as ExploreSceneTrackHAccess;
       try {
-        scene.runState = preState;
-        scene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
-        scene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));
+        const useThreeSkill = code === 'KeyL';
+        scene.runState = useThreeSkill ? threeSkillPreState : preState;
+        const dir = useThreeSkill ? threeSkillTriggerDir : triggerDir;
+        scene.onKeyDown(makeKey(DIR_TO_KEY[dir]));
+        scene.onKeyUp(makeKey(DIR_TO_KEY[dir]));
 
         let t = 1000;
         let guard = 0;
@@ -542,6 +558,28 @@ describe('Track H: Smooth Non-Swallowed [Tab]/[Q] During Battle Entrance `arrive
         expect(scene.runState!.party.activeIndex).toBe(activeIdxBefore);
         expect(scene.runState!.stats.pactsAttempted).toBe(pactsBefore);
         expect(scene.selectedTargetIndex).toBe(0);
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // Unbound KeyL on 2-active-skill lead (echo_eave) stays ignored during locked arrive without aborting entrance
+    {
+      const scene = new ExploreScene() as unknown as ExploreSceneTrackHAccess;
+      try {
+        scene.runState = preState;
+        scene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
+        scene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));
+        let t = 1000;
+        let guard = 0;
+        while (scene.battleEntrance.getSnapshot().phase !== 'arrive' && guard < 80) {
+          scene.update(t, 16.67);
+          t += 16.67;
+          guard += 1;
+        }
+        expect(scene.battleEntrance.isActive()).toBe(true);
+        scene.onKeyDown(makeKey('KeyL'));
+        expect(scene.battleEntrance.isActive()).toBe(true);
       } finally {
         scene.dispose();
       }
@@ -1582,7 +1620,8 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
       expect(scene.battleEntrance.isActive()).toBe(false);
       expect(scene.selectedTargetIndex).toBe(0);
 
-      // 2. Re-enter and click targetBtn during `arrive` -> skips entrance AND cycles target 0 -> 1!
+      // 2. Re-enter and click targetBtn during `arrive` -> skips entrance AND forwards cycleBattleTarget
+      //    (for echo_eave front+back, 1st click locks 0, 2nd click shifts 0 -> 1)!
       scene.runState = preState;
       scene.onKeyDown(makeKey(DIR_TO_KEY[triggerDir]));
       scene.onKeyUp(makeKey(DIR_TO_KEY[triggerDir]));
@@ -1593,6 +1632,9 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
       expect(scene.battleEntrance.getSnapshot().phase).toBe('arrive');
       targetBtn!.dispatch('click');
       expect(scene.battleEntrance.isActive()).toBe(false);
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      targetBtn!.dispatch('click');
       expect(scene.selectedTargetIndex).toBe(1);
       expect(scene.hasManualTargetSelection).toBe(true);
 

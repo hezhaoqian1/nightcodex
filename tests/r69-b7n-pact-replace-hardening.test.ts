@@ -1165,6 +1165,7 @@ describe('R69-B7N: Pure duck-typed isElementLike / isButtonElementLike without i
         tagName: 'button',
         disabled: false,
         dataset: { slotIndex: '2' },
+        parentNode: slotsGrid,
         blur: vi.fn(),
       };
       const duckChildTarget = {

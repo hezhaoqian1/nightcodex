@@ -1951,7 +1951,7 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
     }
   });
 
-  it('R10 #1 (P1) & R13 #5 (P2): real BattleEntranceDirector blocks topbar mixer click and routes real window KeyM to skip entrance instead of muting via hud.ts', () => {
+  it('R10 #1 (P1), R13 #5 (P2) & R102-Play-1: real BattleEntranceDirector blocks topbar mixer click, ignores window KeyM (no mute & no accidental entrance skip), and resumes KeyM mute after explicit Space skip', () => {
     const storage = new MemoryStorage();
     const env = installEnv({ storage });
     const scene = createScene(env);
@@ -2030,8 +2030,14 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
       ).not.toBe('INPUT');
       expect(playCueSpy).not.toHaveBeenCalled();
 
-      // Dispatch real window KeyM while battleEntrance input is locked -> skips entrance, does NOT mute
+      // Dispatch real window KeyM while battleEntrance input is locked -> safely ignored (neither mutes via hud.ts nor aborts entrance)
       env.fireWindowKey('KeyM', 'm');
+      expect(skipCalls).toBe(0);
+      expect(internals.battleEntrance.isInputLocked()).toBe(true);
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // Explicit Space skips battleEntrance cleanly without muting
+      env.fireWindowKey('Space', ' ');
       expect(skipCalls).toBe(1);
       expect(internals.battleEntrance.isInputLocked()).toBe(false);
       expect(scene.audio.isMuted()).toBe(false);
@@ -2132,7 +2138,7 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
     }
   });
 
-  it('R11 B-2 (P3): initiating battleEntrance silently closes an open audio mixer and blurs its range slider so window KeyM skips entrance instead of being dropped', () => {
+  it('R11 B-2 (P3) & R102-Play-1: initiating battleEntrance silently closes an open audio mixer and blurs its range slider so KeyM stays ignored while explicit Space skips entrance instead of being dropped', () => {
     const storage = new MemoryStorage();
     const env = installEnv({ storage });
     const scene = createScene(env);
@@ -2207,9 +2213,16 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
       expect(popover.hidden).toBe(true);
       expect(getActiveTag()).not.toBe('INPUT');
 
-      // Real window KeyM now reaches ExploreScene and skips battleEntrance cleanly without muting
+      // Real window KeyM reaches ExploreScene and is ignored during locked entrance (no mute, no accidental skip)
       env.fireWindowKey('KeyM', 'm');
+      expect(skipCalls).toBe(0);
+      expect(internals.battleEntrance.isInputLocked()).toBe(true);
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // Real window Space now reaches ExploreScene (not dropped by range slider) and skips battleEntrance cleanly
+      env.fireWindowKey('Space', ' ');
       expect(skipCalls).toBe(1);
+      expect(internals.battleEntrance.isInputLocked()).toBe(false);
       expect(scene.audio.isMuted()).toBe(false);
     } finally {
       scene.dispose();

@@ -5335,7 +5335,7 @@
 .nc-shrine-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 55;
+  z-index: 57;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -8270,7 +8270,7 @@
   }
 
   .nc-entrance-skip-hint {
-    bottom: 142px;
+    bottom: 152px;
   }
 
   .nc-skill-popover {
@@ -12821,7 +12821,7 @@
   }
 
   .nc-entrance-skip-hint {
-    bottom: 132px;
+    bottom: 146px;
     max-width: 212px;
     padding: 3px 8px;
   }
@@ -12988,6 +12988,10 @@
 }
 
 @media (max-height: 680px) {
+  .nc-entrance-skip-hint {
+    bottom: 132px;
+  }
+
   .nc-relic-popover {
     max-height: 122px;
   }

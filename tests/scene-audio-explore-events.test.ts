@@ -2369,9 +2369,16 @@ describe('Feature C — ExploreScene trap_triggered & landmark ritual audio wiri
       );
       expect(
         legacyCueSpy.mock.calls.filter(
-          ([cue, opts]) => cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'focus',
+          ([cue, opts]) =>
+            cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'confirm',
         ),
-      ).toHaveLength(3);
+      ).toHaveLength(2);
+      expect(
+        legacyCueSpy.mock.calls.filter(
+          ([cue, opts]) =>
+            cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'focus',
+        ),
+      ).toHaveLength(1);
       expect(legacyCueSpy.mock.calls.filter(([cue]) => cue === 'heal')).toHaveLength(2);
 
       scene.audio = {} as unknown as NightcodexAudio;
@@ -2395,6 +2402,417 @@ describe('Feature C — ExploreScene trap_triggered & landmark ritual audio wiri
                 choice: 'offer',
                 hpSacrificed: 8,
                 effect: 'vitality_boost',
+              },
+            ],
+          },
+          vm,
+          null,
+        );
+      }).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// R100-Play-1 + 2F Stele Brazier — ExploreScene fled, lore_vault & brazier audio
+// =============================================================================
+
+describe('R100-Play-1 + 2F Stele Brazier — ExploreScene fled, lore_vault & stele_brazier_ignited audio wiring', () => {
+  it('layers playEvadeWhooshSfx (using active party member element) alongside locked unit-swap focus on successful flee, keeps failed flee on rejected thud only, and survives partial/empty stubs', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const evadeSpy = vi.spyOn(scene.audio, 'playEvadeWhooshSfx').mockReturnValue(true);
+      const thudSpy = vi.spyOn(scene.audio, 'playBlockedThudSfx').mockReturnValue(true);
+      const base = makeBaseRun(7101);
+      const vm = makeExploreVm(scene);
+
+      // 1. Successful flee with activeIndex=1 resolves member[1].element
+      const activeIdx = base.party.members.length > 1 ? 1 : 0;
+      const expectedEl = base.party.members[activeIdx]?.element;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          party: { ...base.party, activeIndex: activeIdx },
+          phase: 'explore',
+          lastEvents: [{ type: 'fled', succeeded: true, hostilityDelta: 4 }],
+        },
+        vm,
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledTimes(1);
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { variant: 'focus' });
+      expect(evadeSpy).toHaveBeenCalledTimes(1);
+      expect(evadeSpy).toHaveBeenCalledWith({ element: expectedEl });
+      expect(thudSpy).not.toHaveBeenCalled();
+
+      // 2. Successful flee with empty/missing party members falls back to bare playEvadeWhooshSfx()
+      cueSpy.mockClear();
+      evadeSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          party: { ...base.party, activeIndex: 0, members: [] },
+          phase: 'explore',
+          lastEvents: [{ type: 'fled', succeeded: true, hostilityDelta: 2 }],
+        },
+        vm,
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { variant: 'focus' });
+      expect(evadeSpy).toHaveBeenCalledTimes(1);
+      expect(evadeSpy).toHaveBeenCalledWith();
+
+      // 3. Failed flee -> rejected thud ONLY (no unit-swap, no evade whoosh)
+      cueSpy.mockClear();
+      evadeSpy.mockClear();
+      thudSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          phase: 'battle',
+          lastEvents: [{ type: 'fled', succeeded: false, hostilityDelta: 0 }],
+        },
+        vm,
+        null,
+      );
+      expect(thudSpy).toHaveBeenCalledTimes(1);
+      expect(thudSpy).toHaveBeenCalledWith({ kind: 'rejected' });
+      expect(cueSpy).not.toHaveBeenCalled();
+      expect(evadeSpy).not.toHaveBeenCalled();
+
+      // 4. Empty {} audio stub never throws
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => {
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            phase: 'explore',
+            lastEvents: [{ type: 'fled', succeeded: true, hostilityDelta: 4 }],
+          },
+          vm,
+          null,
+        );
+      }).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('layers playLoreVaultChimeSfx on secret_room_claimed lore_vault (preserving locked relic/heal/confirm cues), excludes non-lore secret rooms, respects secretRoomMode & mute, and survives partial/empty stubs', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const loreSpy = vi.spyOn(scene.audio, 'playLoreVaultChimeSfx').mockReturnValue(true);
+      const base = makeBaseRun(7102);
+      const vm = makeExploreVm(scene);
+      const firstRelic = CONTENT_PACK.relics[0]!;
+
+      // 1. lore_vault without relicId/healAmount -> locked ui-click confirm + playLoreVaultChimeSfx()
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          secretRoomMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'secret_room_claimed',
+              secretRoomId: 'sec_lore_1',
+              kind: 'lore_vault',
+              pos: { x: 4, y: 2 },
+              hostilityDelta: -10,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('ui-click', { variant: 'confirm' });
+      expect(loreSpy).toHaveBeenCalledTimes(1);
+
+      // 2. lore_vault with relicId -> locked unlock-chime + playLoreVaultChimeSfx()
+      cueSpy.mockClear();
+      loreSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          secretRoomMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'secret_room_claimed',
+              secretRoomId: 'sec_lore_2',
+              kind: 'lore_vault',
+              pos: { x: 4, y: 2 },
+              relicId: firstRelic.id,
+              hostilityDelta: -10,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
+      expect(loreSpy).toHaveBeenCalledTimes(1);
+
+      // 3. lore_vault with healAmount > 0 -> locked heal + playLoreVaultChimeSfx()
+      cueSpy.mockClear();
+      loreSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          secretRoomMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'secret_room_claimed',
+              secretRoomId: 'sec_lore_3',
+              kind: 'lore_vault',
+              pos: { x: 4, y: 2 },
+              healAmount: 18,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('heal');
+      expect(loreSpy).toHaveBeenCalledTimes(1);
+
+      // 4. Non-lore secret rooms (relic_cache & shrine_alcove) MUST NOT call playLoreVaultChimeSfx
+      cueSpy.mockClear();
+      loreSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          secretRoomMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'secret_room_claimed',
+              secretRoomId: 'sec_rc',
+              kind: 'relic_cache',
+              pos: { x: 5, y: 2 },
+              relicId: firstRelic.id,
+            },
+            {
+              type: 'secret_room_claimed',
+              secretRoomId: 'sec_sa',
+              kind: 'shrine_alcove',
+              pos: { x: 6, y: 2 },
+              healAmount: 0,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(loreSpy).not.toHaveBeenCalled();
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
+      expect(cueSpy).toHaveBeenCalledWith('ui-click', { variant: 'confirm' });
+
+      // 5. Mode gate & mute gate suppress playLoreVaultChimeSfx
+      cueSpy.mockClear();
+      loreSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          secretRoomMode: false,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'secret_room_claimed',
+              secretRoomId: 'sec_off',
+              kind: 'lore_vault',
+              pos: { x: 4, y: 2 },
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(loreSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      scene.audio.setMuted(true);
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          secretRoomMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'secret_room_claimed',
+              secretRoomId: 'sec_muted',
+              kind: 'lore_vault',
+              pos: { x: 4, y: 2 },
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(loreSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // 6. Empty {} audio stub never throws
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => {
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            secretRoomMode: true,
+            phase: 'explore',
+            lastEvents: [
+              {
+                type: 'secret_room_claimed',
+                secretRoomId: 'sec_empty',
+                kind: 'lore_vault',
+                pos: { x: 4, y: 2 },
+              },
+            ],
+          },
+          vm,
+          null,
+        );
+      }).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('routes stele_brazier_ignited (2F) to playSteleBrazierIgniteSfx({ alertedEnemies }) under floorThemeMode, preserves unlock-chime dedupe, falls back on partial stubs, and suppresses when floorThemeMode is off', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+      const brazierSpy = vi.spyOn(scene.audio, 'playSteleBrazierIgniteSfx').mockReturnValue(true);
+      const waitSpy = vi.spyOn(scene.audio, 'playWaitSettleSfx').mockReturnValue(true);
+      const base = makeBaseRun(7103);
+      const vm = makeExploreVm(scene);
+
+      // 1. Quiet ignition (alertedEncounterIds: []) -> playSteleBrazierIgniteSfx({ alertedEnemies: false }), no unlock-chime, suppresses wait settle
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          floorThemeMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'stele_brazier_ignited',
+              brazierId: 'brazier_0',
+              pos: { x: 3, y: 3 },
+              lightRadius: 4,
+              durationTurns: 6,
+              alertedEncounterIds: [],
+              floorTurn: 2,
+            },
+            { type: 'waited', tick: 2 },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(brazierSpy).toHaveBeenCalledTimes(1);
+      expect(brazierSpy).toHaveBeenCalledWith({ alertedEnemies: false });
+      expect(cueSpy).not.toHaveBeenCalledWith('unlock-chime');
+      expect(waitSpy).not.toHaveBeenCalled();
+
+      // 2. Alerted ignition (alertedEncounterIds: ['enc_1']) -> playSteleBrazierIgniteSfx({ alertedEnemies: true })
+      brazierSpy.mockClear();
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          floorThemeMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'stele_brazier_ignited',
+              brazierId: 'brazier_1',
+              pos: { x: 4, y: 3 },
+              lightRadius: 4,
+              durationTurns: 6,
+              alertedEncounterIds: ['enc_1'],
+              floorTurn: 3,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(brazierSpy).toHaveBeenCalledTimes(1);
+      expect(brazierSpy).toHaveBeenCalledWith({ alertedEnemies: true });
+      expect(cueSpy).not.toHaveBeenCalledWith('unlock-chime');
+
+      // 3. Mode gate: floorThemeMode: false -> zero audio
+      brazierSpy.mockClear();
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          floorThemeMode: false,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'stele_brazier_ignited',
+              brazierId: 'brazier_off',
+              pos: { x: 4, y: 3 },
+              lightRadius: 4,
+              durationTurns: 6,
+              alertedEncounterIds: ['enc_1'],
+              floorTurn: 4,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(brazierSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // 4. Legacy partial stub (only playCue) falls back to unlock-chime; empty {} never throws
+      const legacyCueSpy = vi.fn().mockReturnValue(true);
+      scene.audio = { playCue: legacyCueSpy } as unknown as NightcodexAudio;
+      scene.triggerFeedbackForStep(
+        {
+          ...base,
+          floorThemeMode: true,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'stele_brazier_ignited',
+              brazierId: 'brazier_stub',
+              pos: { x: 4, y: 3 },
+              lightRadius: 4,
+              durationTurns: 6,
+              alertedEncounterIds: [],
+              floorTurn: 5,
+            },
+          ],
+        },
+        vm,
+        null,
+      );
+      expect(legacyCueSpy).toHaveBeenCalledWith('unlock-chime');
+
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => {
+        scene.triggerFeedbackForStep(
+          {
+            ...base,
+            floorThemeMode: true,
+            phase: 'explore',
+            lastEvents: [
+              {
+                type: 'stele_brazier_ignited',
+                brazierId: 'brazier_empty',
+                pos: { x: 4, y: 3 },
+                lightRadius: 4,
+                durationTurns: 6,
+                alertedEncounterIds: ['enc_2'],
+                floorTurn: 6,
               },
             ],
           },
