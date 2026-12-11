@@ -568,14 +568,9 @@ function getSingleAffixPooled6kWins(affixId: string): number {
   if (af === undefined) {
     throw new RangeError(`Unknown affixId in getSingleAffixPooled6kWins: ${affixId}`);
   }
-  const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
   let wins = 0;
   for (const seedStart of [200001, 300001, 400001] as const) {
-    for (let i = 0; i < 2000; i += 1) {
-      if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) {
-        wins += 1;
-      }
-    }
+    wins += getCachedSingleAffixWins(affixId, undefined, seedStart, 2000);
   }
   singleAffixPooled6kCache.set(affixId, wins);
   return wins;
@@ -3106,23 +3101,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(brkLock, `Rare breach_lock (${String(brkLock)}) must >= Uncommon shatter_net (${String(brkNet)})`).toBeGreaterThanOrEqual(brkNet);
 
     // 4. P1-2: Rescued Rare affix_dark_stillness must add >= +36 wins (+4.5pp) over noop on charge_lock squad & beat Uncommon affix_mute_seal
-    const evalAffix800 = (affixId: string | null, squad: readonly [string, string, string]): number => {
-      const target = affixId === null ? undefined : CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const noop = {
-        id: 'affix_noop_r9',
-        name: '平纹',
-        rarity: 'rare' as const,
-        statMods: {},
-        bonusTag: 'ref',
-        description: '无效果对照词条。',
-      };
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target ?? noop] };
-      let w = 0;
-      for (let i = 0; i < 800; i += 1) {
-        if (simulateRun(ds, 70001 + i, { maxFloor: 5, startingSpeciesIds: squad }).cleared) w += 1;
-      }
-      return w;
-    };
+    const evalAffix800 = (affixId: string | null, squad: readonly [string, string, string]): number =>
+      getCachedSingleAffixWins(affixId, squad, 70001, 800);
     const lockSquad: readonly [string, string, string] = ['seal_script', 'echo_well', 'echo_drum'];
     const lockBase = evalAffix800(null, lockSquad);
     const lockDark = evalAffix800('affix_dark_stillness', lockSquad);
@@ -3188,15 +3168,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThanOrEqual(rulerWins);
 
     // 5. P1-2: Rare affix_frost_haunt >= Uncommon affix_wither_dew on weakness squad; Rare affix_riven_edge >= Common affix_steady_aura on general runs
-    const evalAffix = (affixId: string, squad: readonly [string, string, string] | undefined, n: number, seedStart: number): number => {
-      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
-      let w = 0;
-      for (let i = 0; i < n; i += 1) {
-        if (simulateRun(ds, seedStart + i, { maxFloor: 5, ...(squad ? { startingSpeciesIds: squad } : {}) }).cleared) w += 1;
-      }
-      return w;
-    };
+    const evalAffix = (affixId: string, squad: readonly [string, string, string] | undefined, n: number, seedStart: number): number =>
+      getCachedSingleAffixWins(affixId, squad, seedStart, n);
     const weakSquad: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'seal_lacquer'];
     const frostWins = evalAffix('affix_frost_haunt', weakSquad, 800, 97001);
     const witherWins = evalAffix('affix_wither_dew', weakSquad, 800, 97001);
@@ -3287,15 +3260,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThan(bondBase);
 
     // 6. P1-4: Rare affix_smoldering >= Uncommon affix_swift_ember on Ember; Rare affix_bane_bone >= Uncommon affix_pierce_seam on Vulnerable
-    const evalAffix = (affixId: string, squad: readonly [string, string, string], n: number, seedStart: number): number => {
-      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
-      let w = 0;
-      for (let i = 0; i < n; i += 1) {
-        if (simulateRun(ds, seedStart + i, { maxFloor: 5, startingSpeciesIds: squad }).cleared) w += 1;
-      }
-      return w;
-    };
+    const evalAffix = (affixId: string, squad: readonly [string, string, string], n: number, seedStart: number): number =>
+      getCachedSingleAffixWins(affixId, squad, seedStart, n);
     // Denoise 120-relic PRNG binomial edge on 95001 cleanly: N=800 -> 1600 (778 >= 724, +54 wins; 1962 >= 1895 at N=4k)
     const smoldWins = evalAffix('affix_smoldering', emberSquad, 1600, 95001);
     const swiftWins = evalAffix('affix_swift_ember', emberSquad, 1600, 95001);
@@ -3527,15 +3493,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   }, 60_000);
 
   it('prevents Batch 5A Round-1 audit regressions (Rare bronze_echo/vermilion_seal >= Uncommon peers, Uncommon spirit_ring <= +9.0pp & <= Rare cinnabar_casket)', () => {
-    const evalAffix5A = (affixId: string, squad: readonly [string, string, string], seedStart: number, count: number): number => {
-      const target = CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target] };
-      let w = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (simulateRun(ds, seedStart + i, { maxFloor: 5, startingSpeciesIds: squad }).cleared) w += 1;
-      }
-      return w;
-    };
+    const evalAffix5A = (affixId: string, squad: readonly [string, string, string], seedStart: number, count: number): number =>
+      getCachedSingleAffixWins(affixId, squad, seedStart, count);
     const countRelicRand = (relicId: string | undefined, seedStart: number, count: number): number =>
       getCachedCanonicalWins(undefined, relicId, seedStart, count);
 
@@ -4808,15 +4767,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(brazW, `Rare beacon_brazier (${String(brazW)}) must >= Uncommon post_lantern (${String(postW)}) on 2-charge Rare squad`).toBeGreaterThanOrEqual(postW);
 
     // 3. R20: ALL 28 Rare affixes must obey <= 32.0% isolation cap on unseen 250001..274000 (N=24000 reduces 84-species/108-relic/150-encounter binomial noise while keeping exact seedStart=250001 & strict <= 32.0% cap) & Rare chime_gale > Uncommon singing_string
-    const evalAf = (id: string, runs = 2000): number => {
-      const af = CODEX_DATASET.affixes.find((a) => a.id === id)!;
-      const ds = { ...CODEX_DATASET, affixes: [af] };
-      let w = 0;
-      for (let i = 0; i < runs; i += 1) {
-        if (simulateRun(ds, 250001 + i, { maxFloor: 5 }).cleared) w += 1;
-      }
-      return w;
-    };
+    const evalAf = (id: string, runs = 2000): number =>
+      getCachedSingleAffixWins(id, undefined, 250001, runs);
     const overCapRares: string[] = [];
     const rare4kPrefixWins = new Map<string, number>();
     for (const af of CODEX_DATASET.affixes.filter((a) => a.rarity === 'rare')) {
@@ -4989,15 +4941,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(breachW - b, `R23 P0-2 breach_lock on ${String(ss)} (+${((breachW - b) / 20).toFixed(2)}pp) <= +9.0pp`).toBeLessThanOrEqual(180);
       expect(jadeW - b4k, `R23 P1-R1 relic_jade_bi on ${String(ss)} N=4000 (+${((jadeW - b4k) / 40).toFixed(2)}pp) <= +9.0pp`).toBeLessThanOrEqual(360);
     }
-    const evalAfAt = (id: string, ss: number, runs: number, sq?: readonly [string, string, string]): number => {
-      const af = CODEX_DATASET.affixes.find((a) => a.id === id)!;
-      const ds = { ...CODEX_DATASET, affixes: [af] };
-      let w = 0;
-      for (let i = 0; i < runs; i += 1) {
-        if (simulateRun(ds, ss + i, { maxFloor: 5, startingSpeciesIds: sq ? [...sq] : undefined }).cleared) w += 1;
-      }
-      return w;
-    };
+    const evalAfAt = (id: string, ss: number, runs: number, sq?: readonly [string, string, string]): number =>
+      getCachedSingleAffixWins(id, sq, ss, runs);
     expect(evalAfAt('affix_abyss_blight', 430001, 2000), 'R23 P0-2 abyss_blight isolated <= 32.0% on 430001').toBeLessThanOrEqual(640);
     expect(evalAfAt('affix_spirit_calm', 430001, 2000), 'R23 P0-2 spirit_calm isolated <= 32.0% on 430001').toBeLessThanOrEqual(640);
 
@@ -5341,14 +5286,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   // =========================================================================
   it('enforces R31 affix_hearth_pulse positive Common lift vs noop across 2 unseen windows', () => {
     const hearthPulse = CODEX_DATASET.affixes.find((a) => a.id === 'affix_hearth_pulse')!;
-    const evalWins = (af: typeof hearthPulse, seedStart: number, runs: number): number => {
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
-      let wins = 0;
-      for (let i = 0; i < runs; i += 1) {
-        if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) wins += 1;
-      }
-      return wins;
-    };
+    const evalWins = (af: typeof hearthPulse, seedStart: number, runs: number): number =>
+      getCachedSingleAffixWins(af.id, undefined, seedStart, runs);
     for (const seedStart of [96001, 200001] as const) {
       const baseW = getCachedNoopAffixWins(seedStart, 4000);
       const hpW = evalWins(hearthPulse, seedStart, 4000);

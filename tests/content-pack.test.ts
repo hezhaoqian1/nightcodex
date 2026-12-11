@@ -3668,8 +3668,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('966a1c01');
-    expect(parityDoc).toContain('966a1c01');
+    expect(balanceDoc).toContain('5b55778a');
+    expect(parityDoc).toContain('5b55778a');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3746,7 +3746,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '966a1c01', '7f624ade', '370b7ac677f64e22', '62409661a7ce4e7f', '1a88cffdfe8f7de3', 'b5dd8f6fe2b5c06b'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '5b55778a', '865d4f8a', '88b3fbe528cbfcf1', '1d6d81d7a0ef6fbb', 'cffb54e53d56db4b', 'f05f5d3c8be7278c'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3825,8 +3825,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('7f624ade');
-    expect(parityDoc).toContain('7f624ade');
+    expect(balanceDoc).toContain('865d4f8a');
+    expect(parityDoc).toContain('865d4f8a');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -6242,5 +6242,179 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(pack.encounters[0]?.enemySlots).toEqual([
       { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 10000, extraShield: 5 },
     ]);
+  });
+
+  it('[Q10h-4] validates skill cost/effect enums and relic scope enums in buildContentPack and snapshots arr.length in dense collectors', () => {
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const badSkill = {
+      ...sk0,
+      id: 'sk_q10h4_bad_enums',
+      cost: {
+        type: 'stacks',
+        value: 1,
+        statusId: 999,
+        from: 'bogus',
+      } as unknown as typeof sk0.cost,
+      effects: [
+        {
+          kind: 'apply_status',
+          status: { statusId: 123, stacks: 1, target: 'invalid' },
+        },
+        {
+          kind: 'detonate_status',
+          detonate: { statusId: 'bogus', from: 'bogus', consumeAll: 'nope', powerPerStack: 5, bonusEffect: 'hack' },
+        },
+      ] as unknown as typeof sk0.effects,
+    };
+    const badRelic = {
+      ...rl0,
+      id: 'rl_q10h4_bad_scopes',
+      benefit: {
+        type: 'clan_status_bonus',
+        value: 1,
+        clan: 'not_a_clan',
+        element: 'not_elem',
+        statusId: 42,
+      } as unknown as typeof rl0.benefit,
+      drawback: {
+        type: 'damage_mult',
+        value: 0.9,
+        clan: 'bad_clan',
+        element: 'bad_elem',
+      } as unknown as typeof rl0.drawback,
+    };
+    const pack = buildContentPack({
+      species: [],
+      skills: [badSkill],
+      relics: [badRelic],
+      affixes: [],
+      encounters: [],
+    });
+    const mSk = pack.skills[0]!;
+    // Malformed stacks cost must fall back cleanly to { type: 'none', amount: 0 } rather than leaking 999 / 'bogus'
+    expect(mSk.cost).toEqual({ type: 'none', amount: 0 });
+    expect(mSk.statusId).toBeUndefined();
+    expect(mSk.effects).toBeUndefined();
+
+    const mRl = pack.relics[0]!;
+    const eff = mRl.effects[0]!;
+    expect(eff.clanFilter).toBeUndefined();
+    expect(eff.elementFilter).toBeUndefined();
+    expect(eff.triggerStatusId).toBe('corrode');
+    expect(eff.op.op === 'apply_status' ? eff.op.statusId : undefined).toBe('corrode');
+    expect(mRl.downside?.clanFilter).toBeUndefined();
+    expect(mRl.downside?.elementFilter).toBeUndefined();
+
+    // Valid detonate_status with non-boolean consumeAll and unknown bonusEffect must coerce consumeAll -> false & omit bonusEffect
+    const detSkill = {
+      ...sk0,
+      id: 'sk_q10h4_det_coerce',
+      effects: [
+        {
+          kind: 'detonate_status',
+          detonate: { statusId: 'corrode', from: 'target', consumeAll: 'nope', powerPerStack: 5, bonusEffect: 'hack' },
+        },
+      ] as unknown as typeof sk0.effects,
+    };
+    // Shrinking array getters inside collectDenseStrings & collectDenseRecords must snapshot arr.length ONCE
+    // and check own-property presence before indexing so deleted slots NEVER inherit Array.prototype[idx].
+    const rawShrinkingTags = ['corrode', 'burst'];
+    Object.defineProperty(rawShrinkingTags, 0, {
+      enumerable: true,
+      get() {
+        rawShrinkingTags.length = 1;
+        return 'corrode';
+      },
+    });
+    let tagsLenReads = 0;
+    const shrinkingTags = new Proxy(rawShrinkingTags, {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          tagsLenReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    // Flipping relic modifier clan getter must be read once inside snapshotRelicModifier + mapRelicModifierToEffect
+    let clanModReads = 0;
+    const toctouScopeRelic = {
+      ...rl0,
+      id: 'rl_q10h4_scope_once',
+      synergyTags: shrinkingTags,
+      benefit: {
+        type: 'damage_mult' as const,
+        value: 1.1,
+        get clan() {
+          clanModReads += 1;
+          return (clanModReads === 1 ? 'corrode' : 'bad_clan') as 'corrode';
+        },
+      },
+    };
+    const rawShrinkingRelics = [toctouScopeRelic, { ...rl0, id: 'rl_q10h4_dropped' }];
+    Object.defineProperty(rawShrinkingRelics, 0, {
+      enumerable: true,
+      get() {
+        rawShrinkingRelics.length = 1;
+        return toctouScopeRelic;
+      },
+    });
+    let relicsLenReads = 0;
+    const shrinkingRelics = new Proxy(rawShrinkingRelics, {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          relicsLenReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const protoArr = Array.prototype as unknown as Record<number, unknown>;
+    let pack2!: ReturnType<typeof buildContentPack>;
+    protoArr[1] = 'PROTO_POLLUTED_TAG';
+    try {
+      pack2 = buildContentPack({
+        species: [],
+        skills: [detSkill],
+        relics: shrinkingRelics,
+        affixes: [],
+        encounters: [],
+      });
+    } finally {
+      delete protoArr[1];
+    }
+
+    const baseRecRelic = { ...rl0, id: 'rl_q10h4_rec_base' };
+    const rawShrinkingRelicsObj = [baseRecRelic, { ...rl0, id: 'rl_q10h4_dropped_2' }];
+    Object.defineProperty(rawShrinkingRelicsObj, 0, {
+      enumerable: true,
+      get() {
+        rawShrinkingRelicsObj.length = 1;
+        return baseRecRelic;
+      },
+    });
+    let pack2Rec!: ReturnType<typeof buildContentPack>;
+    protoArr[1] = { ...rl0, id: 'rl_proto_leaked' };
+    try {
+      pack2Rec = buildContentPack({
+        species: [],
+        skills: [],
+        relics: rawShrinkingRelicsObj,
+        affixes: [],
+        encounters: [],
+      });
+    } finally {
+      delete protoArr[1];
+    }
+
+    expect(pack2.skills[0]?.effects).toEqual([
+      { kind: 'detonate_status', statusId: 'corrode', from: 'target', consumeAll: false, powerPerStack: 5 },
+    ]);
+    expect(clanModReads).toBe(1);
+    expect(tagsLenReads).toBe(1);
+    expect(relicsLenReads).toBe(1);
+    expect(pack2.relics[0]?.effects[0]?.clanFilter).toBe('corrode');
+    expect(pack2.relics[0]?.synergyTags).toEqual(['corrode']);
+    expect(pack2Rec.relics.map((r) => r.id)).toEqual(['rl_q10h4_rec_base']);
   });
 });

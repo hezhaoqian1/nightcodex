@@ -3028,13 +3028,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 5, hits: 2 },
-      { kind: 'shield', power: 2 },
+      { kind: 'shield', power: 3 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'multi_hit', 'backline', 'shield', 'vulnerable', 'ember', 'fire'],
     description:
-      '无耗、+1 充能：越排满伤袭敌后排（空顺延前排），2 段各 5 火伤，自凝 2 盾蓄 2 薪并挂 2 易伤（次轮留 1 层）。',
+      '无耗、+1 充能：越排满伤袭敌后排（空顺延前排），2 段各 5 火伤，自凝 3 盾蓄 2 薪并挂 2 易伤（次轮留 1 层）。',
   },
   {
     id: 'ember_incense_haze',

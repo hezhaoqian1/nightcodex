@@ -2752,5 +2752,214 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         delete (Array.prototype as unknown as Record<number, unknown>)[1];
       }
     });
+
+    it('[Q10h-1] clears pendingEchoDamage BEFORE on_break passives in dischargeEcho so echo_knell_ring follow-up echo is preserved (matching src/sim/battle/effects.ts:1165)', () => {
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h1_wait',
+        name: '静候',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const echoAtk: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h1_atk',
+        name: '鸣击',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 10, echoRatio: 1.0 }],
+      };
+      const onBreakEcho: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h1_brk',
+        name: '破鸣',
+        trigger: 'on_break',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 20, echoRatio: 1.0 }],
+      };
+      const pUnit: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10h1_p',
+        stats: { hp: 200, atk: 20, def: 10, spd: 20 },
+        startingShield: 0,
+        skillIds: ['sk_q10h1_atk', 'sk_q10h1_wait', 'sk_q10h1_brk'],
+      };
+      const eUnit: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10h1_e',
+        stats: { hp: 200, atk: 5, def: 10, spd: 5 },
+        startingShield: 20,
+        skillIds: ['sk_q10h1_wait', 'sk_q10h1_wait', 'sk_q10h1_wait'],
+      };
+      const ds: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [waitSkill, echoAtk, onBreakEcho, ...CODEX_DATASET.skills],
+        species: [pUnit, eUnit, ...CODEX_DATASET.species],
+      };
+      // Turn 1: echoAtk chips shield & stores echo; EOT dischargeEcho breaks shield -> triggers onBreakEcho (stores NEW echo).
+      // Turn 2: waitSkill deals 0 direct dmg; EOT dischargeEcho MUST discharge the newly queued onBreakEcho damage!
+      const trace = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10h1_p'],
+        enemySpeciesId: 'sp_q10h1_e',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 1 },
+        ],
+      });
+      const hpAfterTurn1 = trace.frames[1]!.enemies[0]!.hp;
+      const hpAfterTurn2 = trace.frames[2]!.enemies[0]!.hp;
+      expect(hpAfterTurn1).toBeLessThan(200);
+      expect(hpAfterTurn2).toBeLessThan(hpAfterTurn1);
+    });
+
+    it('[Q10h-2] re-validates stacks skill cost and recomputes attempt_pact condition/odds after faster enemies act in runStandaloneBattleTrace (turnOrder=spd)', () => {
+      // Part A: stacks skill cost lost mid-turn when faster enemy detonates/clears its own corrode stacks
+      const applyCorrode: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h2_apply',
+        name: '覆蚀',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [
+          { kind: 'damage', power: 5 },
+          { kind: 'apply_status', status: { statusId: 'corrode', stacks: 3, target: 'target' } },
+        ],
+      };
+      const spendCorrode: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h2_spend',
+        name: '蚀斩',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'stacks', statusId: 'corrode', value: 2, from: 'target' },
+        effects: [{ kind: 'damage', power: 40 }],
+      };
+      const clearSelfCorrode: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h2_clear',
+        name: '清蚀',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [
+          {
+            kind: 'detonate_status',
+            detonate: { statusId: 'corrode', from: 'self', consumeAll: true, powerPerStack: 1, bonusEffect: 'shield' },
+          },
+        ],
+      };
+      const waitSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h2_wait',
+        name: '静候',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'shield', power: 1 }],
+      };
+      const pSlow: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10h2_slow',
+        stats: { hp: 200, atk: 20, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10h2_apply', 'sk_q10h2_spend', 'sk_q10h2_wait'],
+      };
+      const eFast: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10h2_fast',
+        stats: { hp: 200, atk: 10, def: 10, spd: 25 },
+        startingShield: 0,
+        skillIds: ['sk_q10h2_clear', 'sk_q10h2_clear', 'sk_q10h2_clear'],
+      };
+      const dsA: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [applyCorrode, spendCorrode, clearSelfCorrode, waitSkill, ...CODEX_DATASET.skills],
+        species: [pSlow, eFast, ...CODEX_DATASET.species],
+      };
+      const traceA = runStandaloneBattleTrace(dsA, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10h2_slow'],
+        enemySpeciesId: 'sp_q10h2_fast',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 1 },
+        ],
+      });
+      // Turn 1: eFast clears (0 stacks), pSlow applies 3 corrode -> EOT decays to 2 stacks.
+      // Turn 2: eFast acts first & clears all 2 corrode stacks -> pSlow's stacks-cost spendCorrode MUST skip (enemy HP unchanged)!
+      expect(traceA.frames[2]!.enemies[0]!.hp).toBe(traceA.frames[1]!.enemies[0]!.hp);
+
+      // Part B: attempt_pact must re-check bondCondition (hp_below_pct) after faster enemy heals itself above threshold
+      const bigHeal: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h2_heal',
+        name: '回春',
+        trigger: 'active',
+        target: 'self',
+        cost: { type: 'none' },
+        effects: [{ kind: 'heal', power: 200 }],
+      };
+      const bigHit: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10h2_hit',
+        name: '重击',
+        trigger: 'active',
+        target: 'enemy_single',
+        cost: { type: 'none' },
+        effects: [{ kind: 'damage', power: 80 }],
+      };
+      const eFastHeal: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10h2_heal_foe',
+        rarity: 'rare',
+        baseBondRate: 1.0,
+        bondCondition: { type: 'hp_below_pct', pct: 60, description: '血量低于60%' },
+        stats: { hp: 100, atk: 10, def: 10, spd: 25 },
+        startingShield: 0,
+        skillIds: ['sk_q10h2_heal', 'sk_q10h2_heal', 'sk_q10h2_heal'],
+      };
+      const pSlowHit: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10h2_hit_p',
+        stats: { hp: 200, atk: 20, def: 10, spd: 5 },
+        startingShield: 0,
+        skillIds: ['sk_q10h2_hit', 'sk_q10h2_wait', 'sk_q10h2_wait'],
+      };
+      const dsB: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [bigHeal, bigHit, waitSkill, ...CODEX_DATASET.skills],
+        species: [pSlowHit, eFastHeal, ...CODEX_DATASET.species],
+      };
+      // Turn 1: eFastHeal heals at full HP, pSlowHit knocks eFastHeal below 60% HP.
+      // Turn 2: attempt_pact passes pre-turn check, then eFastHeal acts first and heals back to 100% HP ->
+      // pact condition is NO LONGER met mid-turn, so pact MUST NOT succeed (phase stays 'battle', enemy not bonded)!
+      const traceB = runStandaloneBattleTrace(dsB, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10h2_hit_p'],
+        enemySpeciesId: 'sp_q10h2_heal_foe',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'attempt_pact' },
+        ],
+      });
+      expect(traceB.frames[1]!.enemies[0]!.hp).toBeLessThan(60);
+      expect(traceB.frames[2]!.enemies[0]!.hp).toBe(100);
+      expect(traceB.frames[2]!.phase).toBe('battle');
+    });
   });
 });

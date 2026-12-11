@@ -1261,9 +1261,14 @@ function applyStatusEffect(
 }
 
 function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): void {
-  if (source.pendingEchoDamage <= 0) {
+  const pending = source.pendingEchoDamage;
+  if (pending <= 0) {
     return;
   }
+  // Clear pending echo BEFORE damage and on_break passives (matching src/sim/battle/effects.ts:1165)
+  // so echo_knell_ring or other on_break passives that queue fresh echo are not wiped out.
+  source.pendingEchoDamage = 0;
+
   const opponents =
     source.side === 'player'
       ? ctx.enemies.filter(isAlive)
@@ -1273,13 +1278,12 @@ function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): v
         })();
 
   if (opponents.length === 0) {
-    source.pendingEchoDamage = 0;
     return;
   }
 
   const ratioBonus =
     source.side === 'player' ? getEchoRatioBonus(ctx.relicAgg, source.species.clan) : 0;
-  const rawEcho = Math.max(1, Math.round(source.pendingEchoDamage * (1 + ratioBonus)));
+  const rawEcho = Math.max(1, Math.round(pending * (1 + ratioBonus)));
 
   const target = opponents[0];
   if (target !== undefined) {
@@ -1314,8 +1318,6 @@ function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): v
       );
     }
   }
-
-  source.pendingEchoDamage = 0;
 }
 
 function executeSkill(
@@ -3706,7 +3708,17 @@ export function runStandaloneBattleTrace(
         }
 
         if (isAlive(active) && resolvePhase() === 'battle') {
-          executeSkill(ctx, active, skill, 0);
+          let canExecuteNow = true;
+          if (skill.cost.type === 'stacks') {
+            const liveEnemiesNow = ctx.enemies.filter(isAlive);
+            const liveFrontNow = liveEnemiesNow.find((e) => e.row === 'front') ?? liveEnemiesNow[0];
+            const liveBackNow = liveEnemiesNow.find((e) => e.row === 'back') ?? liveFrontNow;
+            const livePrimaryNow = skill.target === 'enemy_back' ? liveBackNow : liveFrontNow;
+            canExecuteNow = isSkillAffordable(active, skill, livePrimaryNow, ctx.relicAgg.selfHpCostMult);
+          }
+          if (canExecuteNow) {
+            executeSkill(ctx, active, skill, 0);
+          }
         }
         actionConsumedTurn = true;
         break;
@@ -3789,27 +3801,39 @@ export function runStandaloneBattleTrace(
         }
         actionConsumedTurn = true;
         if (isAlive(active) && isAlive(target) && resolvePhase() === 'battle') {
-          ctx.bondAttempts += 1;
-          if (ctx.rng.next() < evaluation.chance) {
-            target.bonded = true;
-            ctx.bondSuccesses += 1;
-            ctx.bondedSpecies.push(target.species);
-            // Mirror src/sim createRecruitedCreature when party has room (< 3)
-            if (ctx.playerSquad.length < 3) {
-              const recruited = createPlayerUnit(ctx.playerSquad.length, target.species, [], skillMap, 0);
-              recruited.row = 'back';
-              recruited.hp = Math.max(
-                1,
-                Math.min(recruited.maxHp, Math.max(Math.floor(recruited.maxHp / 2), target.hp)),
-              );
-              recruited.shield = 0;
-              recruited.charge = 1;
-              recruited.hostility = 0;
-              ctx.playerSquad.push(recruited);
+          const liveSameClanCount = ctx.playerSquad.filter(
+            (u) => u.species.clan === target.species.clan,
+          ).length;
+          const liveEval = evaluateBondChance(
+            target,
+            liveSameClanCount,
+            ctx.floor,
+            0,
+            getAffixBondBonus(active),
+          );
+          if (liveEval.conditionMet) {
+            ctx.bondAttempts += 1;
+            if (ctx.rng.next() < liveEval.chance) {
+              target.bonded = true;
+              ctx.bondSuccesses += 1;
+              ctx.bondedSpecies.push(target.species);
+              // Mirror src/sim createRecruitedCreature when party has room (< 3)
+              if (ctx.playerSquad.length < 3) {
+                const recruited = createPlayerUnit(ctx.playerSquad.length, target.species, [], skillMap, 0);
+                recruited.row = 'back';
+                recruited.hp = Math.max(
+                  1,
+                  Math.min(recruited.maxHp, Math.max(Math.floor(recruited.maxHp / 2), target.hp)),
+                );
+                recruited.shield = 0;
+                recruited.charge = 1;
+                recruited.hostility = 0;
+                ctx.playerSquad.push(recruited);
+              }
+            } else {
+              target.bondFailCount += 1;
+              applyBondFailure(target);
             }
-          } else {
-            target.bondFailCount += 1;
-            applyBondFailure(target);
           }
         }
         break;

@@ -5609,4 +5609,83 @@ describe('CodexDataset static validation', () => {
     });
     expect(protoTrapCalls).toBeLessThanOrEqual(35);
   });
+
+  it('[Q10h-3] snapshots computeStatBudget stats, encounter floorMax/fields, relic modifier fields, and dataset collections once in validate.ts (blocks BigInt crash, floorMax DoS, and live-push loops)', () => {
+    // 1. computeStatBudget single-read snapshot (blocks BigInt TypeError & Infinity bypass on 2nd read)
+    let hpReads = 0;
+    const toctouBigIntStats = {
+      get hp(): number {
+        hpReads += 1;
+        return (hpReads === 1 ? 80 : 80n) as unknown as number;
+      },
+      atk: 10,
+      def: 10,
+      spd: 10,
+    };
+    let budget: number | undefined;
+    expect(() => {
+      budget = computeStatBudget(toctouBigIntStats);
+    }).not.toThrow();
+    expect(hpReads).toBe(1);
+    expect(budget).toBe(75);
+
+    // 2. Encounter floorMax getter flipping 1 -> 25000 must NOT inflate summary.maxFloor or trigger 25000-floor DoS
+    const ds = cloneDataset(CODEX_DATASET);
+    let floorMaxReads = 0;
+    const toctouEnc = {
+      ...ds.encounters[0]!,
+      get floorMax(): number {
+        floorMaxReads += 1;
+        return floorMaxReads <= 4 ? 1 : 25_000;
+      },
+    };
+    const resEnc = validateDataset({
+      ...ds,
+      encounters: [toctouEnc, ...ds.encounters.slice(1)],
+    });
+    expect(resEnc.summary.maxFloor).toBeLessThanOrEqual(10);
+
+    // 3. Live-push getter on skills collection must NOT expand validation loop beyond initial snapshotted length
+    const sk0 = ds.skills[0]!;
+    const growingSkills = [sk0];
+    let pushes = 0;
+    const pushingSk = {
+      ...sk0,
+      get id(): string {
+        if (pushes < 5) {
+          pushes += 1;
+          growingSkills.push({ ...sk0, id: `sk_q10h3_pushed_${String(pushes)}` });
+        }
+        return sk0.id;
+      },
+    };
+    growingSkills[0] = pushingSk;
+    const resGrow = validateDataset({
+      ...ds,
+      skills: growingSkills,
+    });
+    expect(resGrow.summary.skillCount).toBe(1);
+
+    // 4. Relic modifier value/type getters must be snapshotted once in validateRelicModifier (no direction bypass on 2nd read)
+    let modValReads = 0;
+    const rl0 = ds.relics[0]!;
+    const toctouRelic = {
+      ...rl0,
+      benefit: {
+        ...rl0.benefit,
+        type: 'damage_mult' as const,
+        get value(): number {
+          modValReads += 1;
+          // 1st read inside scanStringsRecursively, 2nd read inside validateRelicModifier (must NOT read a 3rd+ time!)
+          return modValReads <= 2 ? 1.15 : 0.5;
+        },
+      },
+    };
+    const resRelic = validateDataset({
+      ...ds,
+      relics: [toctouRelic, ...ds.relics.slice(1)],
+    });
+    expect(modValReads).toBe(2);
+    expect(resRelic.errors.some((e) => e.code === 'WRONG_RELIC_BENEFIT_DIRECTION')).toBe(false);
+  });
 });

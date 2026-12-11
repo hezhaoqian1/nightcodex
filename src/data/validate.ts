@@ -64,17 +64,22 @@ export const STAT_BUDGET_BOUNDS: Readonly<Record<Rarity, readonly [number, numbe
 };
 
 export function computeStatBudget(stats: BaseStats): number {
+  if (stats === null || typeof stats !== 'object') {
+    return Number.NaN;
+  }
+  const hp = stats.hp;
+  const atk = stats.atk;
+  const def = stats.def;
+  const spd = stats.spd;
   if (
-    stats === null ||
-    typeof stats !== 'object' ||
-    !Number.isFinite(stats.hp) ||
-    !Number.isFinite(stats.atk) ||
-    !Number.isFinite(stats.def) ||
-    !Number.isFinite(stats.spd)
+    !Number.isFinite(hp) ||
+    !Number.isFinite(atk) ||
+    !Number.isFinite(def) ||
+    !Number.isFinite(spd)
   ) {
     return Number.NaN;
   }
-  return Math.round(stats.hp / 4 + stats.atk * 2 + stats.def * 2 + stats.spd * 1.5);
+  return Math.round(hp / 4 + atk * 2 + def * 2 + spd * 1.5);
 }
 
 export interface ValidationIssue {
@@ -492,48 +497,54 @@ function validateRelicModifier(
     addError('INVALID_ENTRY', `${path}.${role}`, `Relic ${role} must be a non-null object.`);
     return;
   }
-  if (!Number.isFinite(mod.value) || mod.value === 0) {
+  const modValue = mod.value;
+  const modType = mod.type;
+  const modClan = mod.clan;
+  const modElement = mod.element;
+  const modStatusId = mod.statusId;
+
+  if (!Number.isFinite(modValue) || modValue === 0) {
     addError(
       role === 'benefit' ? 'ZERO_RELIC_BENEFIT' : 'ZERO_RELIC_DRAWBACK',
       `${path}.${role}.value`,
-      `Relic ${role} value must be a non-zero finite number (got ${safeDisplay(mod.value)}).`,
+      `Relic ${role} value must be a non-zero finite number (got ${safeDisplay(modValue)}).`,
     );
     return;
   }
 
   const direction =
-    typeof mod.type === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_DIRECTION, mod.type)
-      ? RELIC_MODIFIER_DIRECTION[mod.type]
+    typeof modType === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_DIRECTION, modType)
+      ? RELIC_MODIFIER_DIRECTION[modType]
       : undefined;
   if (direction === undefined) {
     addError(
       'INVALID_RELIC_MODIFIER_TYPE',
       `${path}.${role}.type`,
-      `Unknown relic modifier type "${safeDisplay(mod.type)}".`,
+      `Unknown relic modifier type "${safeDisplay(modType)}".`,
     );
     return;
   }
 
-  if (RELIC_INTEGER_MODIFIER_TYPES.has(mod.type) && !Number.isSafeInteger(mod.value)) {
+  if (RELIC_INTEGER_MODIFIER_TYPES.has(modType) && !Number.isSafeInteger(modValue)) {
     addError(
       'INVALID_RELIC_MODIFIER_VALUE',
       `${path}.${role}.value`,
-      `Relic ${role} "${mod.type}" value must be a safe integer (got ${safeDisplay(mod.value)}).`,
+      `Relic ${role} "${modType}" value must be a safe integer (got ${safeDisplay(modValue)}).`,
     );
-  } else if (Math.abs(mod.value) > MAX_RELIC_MODIFIER_ABS) {
+  } else if (Math.abs(modValue) > MAX_RELIC_MODIFIER_ABS) {
     addError(
       'INVALID_RELIC_MODIFIER_VALUE',
       `${path}.${role}.value`,
-      `Relic ${role} "${mod.type}" magnitude must be <= ${String(MAX_RELIC_MODIFIER_ABS)} (got ${safeDisplay(mod.value)}).`,
+      `Relic ${role} "${modType}" magnitude must be <= ${String(MAX_RELIC_MODIFIER_ABS)} (got ${safeDisplay(modValue)}).`,
     );
   }
 
   const isMult = direction === 'mult_higher_better' || direction === 'mult_lower_better';
-  if (isMult && (mod.value <= 0 || mod.value === 1)) {
+  if (isMult && (modValue <= 0 || modValue === 1)) {
     addError(
       role === 'benefit' ? 'NOOP_RELIC_BENEFIT' : 'NOOP_RELIC_DRAWBACK',
       `${path}.${role}.value`,
-      `Multiplier modifier "${mod.type}" must be > 0 and !== 1 (got ${safeDisplay(mod.value)}).`,
+      `Multiplier modifier "${modType}" must be > 0 and !== 1 (got ${safeDisplay(modValue)}).`,
     );
     return;
   }
@@ -541,16 +552,16 @@ function validateRelicModifier(
   let validDirection = false;
   switch (direction) {
     case 'mult_higher_better':
-      validDirection = role === 'benefit' ? mod.value > 1 : mod.value > 0 && mod.value < 1;
+      validDirection = role === 'benefit' ? modValue > 1 : modValue > 0 && modValue < 1;
       break;
     case 'mult_lower_better':
-      validDirection = role === 'benefit' ? mod.value > 0 && mod.value < 1 : mod.value > 1;
+      validDirection = role === 'benefit' ? modValue > 0 && modValue < 1 : modValue > 1;
       break;
     case 'add_higher_better':
-      validDirection = role === 'benefit' ? mod.value > 0 : mod.value < 0;
+      validDirection = role === 'benefit' ? modValue > 0 : modValue < 0;
       break;
     case 'add_lower_better':
-      validDirection = role === 'benefit' ? mod.value < 0 : mod.value > 0;
+      validDirection = role === 'benefit' ? modValue < 0 : modValue > 0;
       break;
   }
 
@@ -558,48 +569,48 @@ function validateRelicModifier(
     addError(
       role === 'benefit' ? 'WRONG_RELIC_BENEFIT_DIRECTION' : 'WRONG_RELIC_DRAWBACK_DIRECTION',
       `${path}.${role}.value`,
-      `Relic ${role} "${mod.type}" has inverted direction value ${safeDisplay(mod.value)} (${role} must not act as its opposite).`,
+      `Relic ${role} "${modType}" has inverted direction value ${safeDisplay(modValue)} (${role} must not act as its opposite).`,
     );
   }
 
-  if (mod.clan !== undefined && !CLAN_SET.has(mod.clan)) {
-    addError('INVALID_CLAN', `${path}.${role}.clan`, `Invalid clan "${safeDisplay(mod.clan)}".`);
+  if (modClan !== undefined && !CLAN_SET.has(modClan)) {
+    addError('INVALID_CLAN', `${path}.${role}.clan`, `Invalid clan "${safeDisplay(modClan)}".`);
   }
-  if (mod.element !== undefined && !ELEMENT_SET.has(mod.element)) {
-    addError('INVALID_ELEMENT', `${path}.${role}.element`, `Invalid element "${safeDisplay(mod.element)}".`);
+  if (modElement !== undefined && !ELEMENT_SET.has(modElement)) {
+    addError('INVALID_ELEMENT', `${path}.${role}.element`, `Invalid element "${safeDisplay(modElement)}".`);
   }
-  if (mod.statusId !== undefined && !STATUS_SET.has(mod.statusId)) {
-    addError('INVALID_STATUS', `${path}.${role}.statusId`, `Invalid statusId "${safeDisplay(mod.statusId)}".`);
+  if (modStatusId !== undefined && !STATUS_SET.has(modStatusId)) {
+    addError('INVALID_STATUS', `${path}.${role}.statusId`, `Invalid statusId "${safeDisplay(modStatusId)}".`);
   }
-  if (mod.type === 'clan_status_bonus' && role === 'benefit' && mod.statusId === undefined) {
+  if (modType === 'clan_status_bonus' && role === 'benefit' && modStatusId === undefined) {
     addError(
       'MISSING_RELIC_STATUS_ID',
       `${path}.${role}.statusId`,
       `Relic benefit "clan_status_bonus" requires an explicit statusId to prevent sim/content-pack wildcard divergence.`,
     );
   }
-  if (role === 'drawback' && UNSUPPORTED_RELIC_DRAWBACK_TYPES.has(mod.type)) {
+  if (role === 'drawback' && UNSUPPORTED_RELIC_DRAWBACK_TYPES.has(modType)) {
     addError(
       'UNSUPPORTED_RELIC_DRAWBACK',
       `${path}.${role}`,
-      `Relic drawback "${mod.type}" is disallowed because sim.ts and content-pack.ts diverge semantically.`,
+      `Relic drawback "${modType}" is disallowed because sim.ts and content-pack.ts diverge semantically.`,
     );
   }
   const allowedScopes =
-    typeof mod.type === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_ALLOWED_SCOPES, mod.type)
-      ? RELIC_MODIFIER_ALLOWED_SCOPES[mod.type]
+    typeof modType === 'string' && Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_ALLOWED_SCOPES, modType)
+      ? RELIC_MODIFIER_ALLOWED_SCOPES[modType]
       : undefined;
   const statusIdAllowed =
-    allowedScopes?.statusId === true && !(mod.type === 'clan_status_bonus' && (role === 'drawback' || mod.value < 0));
+    allowedScopes?.statusId === true && !(modType === 'clan_status_bonus' && (role === 'drawback' || modValue < 0));
   if (
-    (mod.clan !== undefined && allowedScopes?.clan !== true) ||
-    (mod.element !== undefined && allowedScopes?.element !== true) ||
-    (mod.statusId !== undefined && !statusIdAllowed)
+    (modClan !== undefined && allowedScopes?.clan !== true) ||
+    (modElement !== undefined && allowedScopes?.element !== true) ||
+    (modStatusId !== undefined && !statusIdAllowed)
   ) {
     addError(
       'UNSUPPORTED_RELIC_SCOPE',
       `${path}.${role}`,
-      `Relic modifier "${mod.type}" does not support the provided clan/element/statusId scope filter.`,
+      `Relic modifier "${modType}" does not support the provided clan/element/statusId scope filter.`,
     );
   }
 }
@@ -615,10 +626,8 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     warnings.push({ code, severity: 'warning', path, message });
   };
 
-  // 1. Originality red line scan over every string in the dataset
-  scanStringsRecursively(dataset, '', addError);
-
   if (!isRecord(dataset)) {
+    scanStringsRecursively(dataset, '', addError);
     addError('INVALID_ENTRY', '', 'Dataset must be a non-null object.');
     return {
       ok: false,
@@ -648,7 +657,16 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         addError('INVALID_ENTRY', String(name), `Sparse array is not allowed at ${String(name)}.`);
         return [];
       }
-      return value as readonly T[];
+      const len = value.length;
+      const snap: T[] = [];
+      for (let idx = 0; idx < len; idx += 1) {
+        try {
+          snap.push(value[idx] as T);
+        } catch {
+          addError('INVALID_ENTRY', `${String(name)}[${String(idx)}]`, `Reading ${String(name)}[${String(idx)}] threw an error.`);
+        }
+      }
+      return snap;
     } catch {
       addError('INVALID_ENTRY', String(name), `Reading dataset.${String(name)} threw an error.`);
       return [];
@@ -659,6 +677,9 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
   const relics = readCollection<CodexDataset['relics'][number]>('relics');
   const affixes = readCollection<CodexDataset['affixes'][number]>('affixes');
   const encounters = readCollection<CodexDataset['encounters'][number]>('encounters');
+
+  // 1. Originality red line scan over every string in the dataset (after snapshotting top-level collections)
+  scanStringsRecursively(dataset, '', addError);
 
   // Track unique IDs globally (warning on cross-collection clash) and per collection (error)
   const globalIds = new Map<string, string>();
@@ -1470,20 +1491,30 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_ENTRY', basePath, `Encounter entry at ${basePath} must be a non-null object.`);
       continue;
     }
-    const encIdLabel = safeDisplay(enc.id);
-    registerId('encounters', encounterIdSet, enc.id, `${basePath}.id`);
+    const encIdRaw = enc.id;
+    const encName = enc.name;
+    const encKind = enc.kind;
+    const encFloorMin = enc.floorMin;
+    const encFloorMax = enc.floorMax;
+    const encWeight = enc.weight;
+    const encAllowEvade = enc.allowEvade;
+    const encRewardChoices = enc.rewardRelicChoices;
+    const encEnemiesRaw = enc.enemies;
 
-    if (typeof enc.name !== 'string' || enc.name.trim().length === 0) {
+    const encIdLabel = safeDisplay(encIdRaw);
+    registerId('encounters', encounterIdSet, encIdRaw, `${basePath}.id`);
+
+    if (typeof encName !== 'string' || encName.trim().length === 0) {
       addError('INVALID_ENCOUNTER_NAME', `${basePath}.name`, `Encounter "${encIdLabel}" must have a non-empty name.`);
     }
-    if (!ENCOUNTER_KIND_SET.has(enc.kind)) {
+    if (!ENCOUNTER_KIND_SET.has(encKind)) {
       addError(
         'INVALID_ENCOUNTER_KIND',
         `${basePath}.kind`,
-        `Encounter "${encIdLabel}" has invalid kind "${safeDisplay(enc.kind)}".`,
+        `Encounter "${encIdLabel}" has invalid kind "${safeDisplay(encKind)}".`,
       );
     }
-    const floorMinValid = Number.isInteger(enc.floorMin) && enc.floorMin >= 1 && enc.floorMin <= MAX_VALID_FLOOR;
+    const floorMinValid = Number.isInteger(encFloorMin) && encFloorMin >= 1 && encFloorMin <= MAX_VALID_FLOOR;
     if (!floorMinValid) {
       addError(
         'INVALID_FLOOR_RANGE',
@@ -1492,20 +1523,20 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       );
     }
     const floorMaxValid =
-      Number.isInteger(enc.floorMax) &&
-      enc.floorMax >= 1 &&
-      enc.floorMax <= MAX_VALID_FLOOR &&
-      (!floorMinValid || enc.floorMax >= enc.floorMin);
+      Number.isInteger(encFloorMax) &&
+      encFloorMax >= 1 &&
+      encFloorMax <= MAX_VALID_FLOOR &&
+      (!floorMinValid || encFloorMax >= encFloorMin);
     if (!floorMaxValid) {
       addError(
         'INVALID_FLOOR_RANGE',
         `${basePath}.floorMax`,
         `Encounter "${encIdLabel}" floorMax must be integer in [floorMin, ${String(MAX_VALID_FLOOR)}].`,
       );
-    } else if (floorMinValid && enc.floorMax > maxFloor) {
-      maxFloor = enc.floorMax;
+    } else if (floorMinValid && encFloorMax > maxFloor) {
+      maxFloor = encFloorMax;
     }
-    const weightValid = Number.isInteger(enc.weight) && enc.weight >= 1 && enc.weight <= MAX_ENCOUNTER_WEIGHT;
+    const weightValid = Number.isInteger(encWeight) && encWeight >= 1 && encWeight <= MAX_ENCOUNTER_WEIGHT;
     if (!weightValid) {
       addError(
         'INVALID_ENCOUNTER_WEIGHT',
@@ -1513,92 +1544,99 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Encounter "${encIdLabel}" weight must be an integer in [1, ${String(MAX_ENCOUNTER_WEIGHT)}].`,
       );
     }
-    if (typeof enc.allowEvade !== 'boolean') {
+    if (typeof encAllowEvade !== 'boolean') {
       addError(
         'INVALID_ALLOW_EVADE',
         `${basePath}.allowEvade`,
-        `Encounter "${encIdLabel}" allowEvade must be a boolean, got ${safeDisplay(enc.allowEvade)}.`,
+        `Encounter "${encIdLabel}" allowEvade must be a boolean, got ${safeDisplay(encAllowEvade)}.`,
       );
     }
     if (
-      !Number.isSafeInteger(enc.rewardRelicChoices) ||
-      enc.rewardRelicChoices < 0 ||
-      enc.rewardRelicChoices > MAX_REWARD_RELIC_CHOICES
+      !Number.isSafeInteger(encRewardChoices) ||
+      encRewardChoices < 0 ||
+      encRewardChoices > MAX_REWARD_RELIC_CHOICES
     ) {
       addError(
         'INVALID_REWARD_CHOICES',
         `${basePath}.rewardRelicChoices`,
-        `Encounter "${encIdLabel}" rewardRelicChoices must be an integer in [0, ${String(MAX_REWARD_RELIC_CHOICES)}], got ${safeDisplay(enc.rewardRelicChoices)}.`,
+        `Encounter "${encIdLabel}" rewardRelicChoices must be an integer in [0, ${String(MAX_REWARD_RELIC_CHOICES)}], got ${safeDisplay(encRewardChoices)}.`,
       );
     }
-    if (!Array.isArray(enc.enemies) || enc.enemies.length === 0) {
+    if (!Array.isArray(encEnemiesRaw) || encEnemiesRaw.length === 0) {
       addError('EMPTY_ENCOUNTER_ENEMIES', `${basePath}.enemies`, `Encounter "${encIdLabel}" must have >= 1 enemy.`);
       continue;
     }
-    if (isSparseArray(enc.enemies)) {
+    if (isSparseArray(encEnemiesRaw)) {
       addError('INVALID_ENTRY', `${basePath}.enemies`, `Sparse array is not allowed at ${basePath}.enemies.`);
       continue;
     }
+    const encEnemies = Array.prototype.slice.call(encEnemiesRaw) as (typeof enc.enemies)[number][];
+    const namedEnemyIds: string[] = [];
 
-    for (const [j, slot] of enc.enemies.entries()) {
+    for (let j = 0; j < encEnemies.length; j += 1) {
+      const slot = encEnemies[j];
       const slotPath = `${basePath}.enemies[${j}]`;
       if (!isRecord(slot)) {
         addError('INVALID_ENTRY', slotPath, `Encounter slot at ${slotPath} must be a non-null object.`);
         continue;
       }
-      if (!speciesIdSet.has(slot.speciesId)) {
+      const slotSpeciesId = slot.speciesId;
+      const slotRow = slot.row;
+      const slotLevelScale = slot.levelScale;
+      const slotExtraShield = slot.extraShield;
+      if (typeof slotSpeciesId === 'string' && slotSpeciesId.trim().length > 0) {
+        namedEnemyIds.push(slotSpeciesId.trim());
+      }
+      if (!speciesIdSet.has(slotSpeciesId)) {
         addError(
           'BROKEN_ENCOUNTER_SPECIES_REF',
           `${slotPath}.speciesId`,
-          `Encounter "${encIdLabel}" references missing species "${safeDisplay(slot.speciesId)}".`,
+          `Encounter "${encIdLabel}" references missing species "${safeDisplay(slotSpeciesId)}".`,
         );
       }
-      if (!ROW_SET.has(slot.row)) {
-        addError('INVALID_ROW', `${slotPath}.row`, `Invalid encounter slot row "${safeDisplay(slot.row)}".`);
+      if (!ROW_SET.has(slotRow)) {
+        addError('INVALID_ROW', `${slotPath}.row`, `Invalid encounter slot row "${safeDisplay(slotRow)}".`);
       }
-      if (!isPositiveFinite(slot.levelScale) || slot.levelScale > MAX_LEVEL_SCALE) {
+      if (!isPositiveFinite(slotLevelScale) || slotLevelScale > MAX_LEVEL_SCALE) {
         addError(
           'INVALID_LEVEL_SCALE',
           `${slotPath}.levelScale`,
-          `Encounter slot levelScale must be in (0, ${String(MAX_LEVEL_SCALE)}], got ${safeDisplay(slot.levelScale)}.`,
+          `Encounter slot levelScale must be in (0, ${String(MAX_LEVEL_SCALE)}], got ${safeDisplay(slotLevelScale)}.`,
         );
       }
       if (
-        slot.extraShield !== undefined &&
-        (!Number.isSafeInteger(slot.extraShield) || slot.extraShield < 0 || slot.extraShield > MAX_SKILL_POWER)
+        slotExtraShield !== undefined &&
+        (!Number.isSafeInteger(slotExtraShield) || slotExtraShield < 0 || slotExtraShield > MAX_SKILL_POWER)
       ) {
         addError(
           'INVALID_EXTRA_SHIELD',
           `${slotPath}.extraShield`,
-          `Encounter slot extraShield must be an integer in [0, ${String(MAX_SKILL_POWER)}], got ${safeDisplay(slot.extraShield)}.`,
+          `Encounter slot extraShield must be an integer in [0, ${String(MAX_SKILL_POWER)}], got ${safeDisplay(slotExtraShield)}.`,
         );
       }
     }
 
     // Mirror content-pack.ts slot selection (filter named non-empty slots BEFORE index-0/lead selection)
     // to detect fully shadowed encounters that would vanish from CONTENT_PACK.encounters
-    if (floorMinValid && floorMaxValid && ENCOUNTER_KIND_SET.has(enc.kind) && weightValid) {
-      const isNamedSlot = (slot: (typeof enc.enemies)[number]): boolean =>
-        isRecord(slot) && typeof slot.speciesId === 'string' && slot.speciesId.trim().length > 0;
-      const namedEnemies = enc.enemies.filter(isNamedSlot);
-      const isHighTierLead = (slot: (typeof enc.enemies)[number]): boolean => {
-        const rarity = speciesRarityById.get(slot.speciesId.trim());
+    if (floorMinValid && floorMaxValid && ENCOUNTER_KIND_SET.has(encKind) && weightValid) {
+      const isHighTierLead = (speciesId: string): boolean => {
+        const rarity = speciesRarityById.get(speciesId);
         return rarity === 'rare' || rarity === 'boss';
       };
-      const selectedSlots =
-        enc.kind === 'normal' || namedEnemies.length <= 1
-          ? namedEnemies
-          : enc.kind === 'boss'
+      const selectedSpeciesIds =
+        encKind === 'normal' || namedEnemyIds.length <= 1
+          ? namedEnemyIds
+          : encKind === 'boss'
             ? (() => {
-                const highTierLeads = namedEnemies.filter(isHighTierLead);
-                return highTierLeads.length > 0 ? highTierLeads : namedEnemies.slice(0, 1);
+                const highTierLeads = namedEnemyIds.filter(isHighTierLead);
+                return highTierLeads.length > 0 ? highTierLeads : namedEnemyIds.slice(0, 1);
               })()
-            : namedEnemies.filter((s, idx) => idx === 0 || isHighTierLead(s));
-      if (selectedSlots.length > 0) {
-        const encId = typeof enc.id === 'string' ? enc.id.trim() : '';
+            : namedEnemyIds.filter((id, idx) => idx === 0 || isHighTierLead(id));
+      if (selectedSpeciesIds.length > 0) {
+        const encId = typeof encIdRaw === 'string' ? encIdRaw.trim() : '';
         let claimedAny = false;
-        for (const slot of selectedSlots) {
-          const key = `${String(enc.floorMin)}|${String(enc.floorMax)}|${slot.speciesId.trim()}|${enc.kind}`;
+        for (const spId of selectedSpeciesIds) {
+          const key = `${String(encFloorMin)}|${String(encFloorMax)}|${spId}|${encKind}`;
           const owner = claimedSlotOwner.get(key);
           if (owner === undefined) {
             claimedSlotOwner.set(key, encId);
@@ -1611,18 +1649,18 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           addError(
             'SHADOWED_ENCOUNTER',
             basePath,
-            `Encounter "${encIdLabel}" has all selected slots shadowed by earlier encounters in (${String(enc.floorMin)}..${String(enc.floorMax)}, ${enc.kind}) and would be dropped from CONTENT_PACK.`,
+            `Encounter "${encIdLabel}" has all selected slots shadowed by earlier encounters in (${String(encFloorMin)}..${String(encFloorMax)}, ${encKind}) and would be dropped from CONTENT_PACK.`,
           );
         }
       }
     }
-    if (Number.isInteger(enc.floorMin) && Number.isInteger(enc.floorMax)) {
+    if (floorMinValid && floorMaxValid) {
       safeFloorEncounters.push({
-        id: enc.id,
-        floorMin: enc.floorMin,
-        floorMax: enc.floorMax,
-        kind: enc.kind,
-        allowEvade: enc.allowEvade,
+        id: encIdRaw,
+        floorMin: encFloorMin,
+        floorMax: encFloorMax,
+        kind: encKind,
+        allowEvade: encAllowEvade,
       });
     }
     } catch {

@@ -100,6 +100,8 @@ const STATUS_ID_SET: ReadonlySet<string> = new Set<StatusId>([
   'vulnerable',
   'charge_lock',
 ]);
+const STATUS_TARGET_SET: ReadonlySet<string> = new Set(['self', 'target', 'ally_all', 'enemy_all']);
+const DETONATE_BONUS_SET: ReadonlySet<string> = new Set(['damage', 'shield', 'weakness']);
 const MAX_ENCOUNTER_WEIGHT = 1_000_000;
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
@@ -111,6 +113,7 @@ function collectDenseRecords<T>(arr: readonly T[] | undefined): T[] {
   if (!Array.isArray(arr)) {
     return [];
   }
+  const len = arr.length;
   const result: T[] = [];
   const keys = Object.keys(arr);
   for (let i = 0; i < keys.length; i += 1) {
@@ -119,11 +122,14 @@ function collectDenseRecords<T>(arr: readonly T[] | undefined): T[] {
       continue;
     }
     const idx = Number(key);
-    if (idx >= arr.length) {
+    if (idx >= len) {
       continue;
     }
     let item: unknown;
     try {
+      if (!Object.prototype.hasOwnProperty.call(arr, key)) {
+        continue;
+      }
       item = arr[idx];
     } catch {
       continue;
@@ -139,6 +145,7 @@ function collectDenseStrings(arr: readonly string[] | undefined): string[] {
   if (!Array.isArray(arr)) {
     return [];
   }
+  const len = arr.length;
   const result: string[] = [];
   const keys = Object.keys(arr);
   for (let i = 0; i < keys.length; i += 1) {
@@ -147,11 +154,14 @@ function collectDenseStrings(arr: readonly string[] | undefined): string[] {
       continue;
     }
     const idx = Number(key);
-    if (idx >= arr.length) {
+    if (idx >= len) {
       continue;
     }
     let item: unknown;
     try {
+      if (!Object.prototype.hasOwnProperty.call(arr, key)) {
+        continue;
+      }
       item = arr[idx];
     } catch {
       continue;
@@ -334,7 +344,8 @@ function mapSkillCost(cost: DataSkillCost | undefined): SimSkillCost {
   if (!isRecord(cost)) {
     return { type: 'none', amount: 0 };
   }
-  switch (cost.type) {
+  const costType = cost.type;
+  switch (costType) {
     case 'none':
       return { type: 'none', amount: 0 };
     case 'charge':
@@ -343,15 +354,26 @@ function mapSkillCost(cost: DataSkillCost | undefined): SimSkillCost {
       return { type: 'cooldown', amount: Math.max(0, toInt(cost.value)) };
     case 'hp_pct':
       return { type: 'hp_pct', amount: Math.max(0, toBp(cost.value)) };
-    case 'stacks':
+    case 'stacks': {
+      const rawStatusId = cost.statusId;
+      const rawFrom = cost.from;
+      const rawValue = cost.value;
+      if (
+        typeof rawStatusId !== 'string' ||
+        !STATUS_ID_SET.has(rawStatusId) ||
+        (rawFrom !== 'self' && rawFrom !== 'target')
+      ) {
+        return { type: 'none', amount: 0 };
+      }
       return {
         type: 'stacks',
-        amount: Math.max(0, toInt(cost.value)),
-        statusId: cost.statusId,
-        from: cost.from,
+        amount: Math.max(0, toInt(rawValue)),
+        statusId: rawStatusId as StatusId,
+        from: rawFrom,
       };
+    }
     default: {
-      const _exhaustive: never = cost;
+      const _exhaustive: never = costType;
       void _exhaustive;
       return { type: 'none', amount: 0 };
     }
@@ -459,9 +481,19 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
       case 'apply_status': {
         const effStatus = eff.status;
         if (isRecord(effStatus)) {
-          const stId = effStatus.statusId;
+          const rawStId = effStatus.statusId;
+          const rawStTarget = effStatus.target;
           const stacks = Math.max(0, toInt(effStatus.stacks));
-          const stTarget = effStatus.target;
+          if (
+            typeof rawStId !== 'string' ||
+            !STATUS_ID_SET.has(rawStId) ||
+            typeof rawStTarget !== 'string' ||
+            !STATUS_TARGET_SET.has(rawStTarget)
+          ) {
+            break;
+          }
+          const stId = rawStId as StatusId;
+          const stTarget = rawStTarget as 'self' | 'target' | 'ally_all' | 'enemy_all';
           mappedEffects.push({
             kind: 'apply_status',
             statusId: stId,
@@ -497,11 +529,25 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
       case 'detonate_status': {
         const effDet = eff.detonate;
         if (isRecord(effDet)) {
-          const detStatusId = effDet.statusId;
-          const detFrom = effDet.from;
-          const detConsumeAll = effDet.consumeAll;
+          const rawDetStatusId = effDet.statusId;
+          const rawDetFrom = effDet.from;
+          const rawDetConsumeAll = effDet.consumeAll;
           const detPowerPerStack = effDet.powerPerStack;
-          const detBonusEffect = effDet.bonusEffect;
+          const rawDetBonusEffect = effDet.bonusEffect;
+          if (
+            typeof rawDetStatusId !== 'string' ||
+            !STATUS_ID_SET.has(rawDetStatusId) ||
+            (rawDetFrom !== 'self' && rawDetFrom !== 'target')
+          ) {
+            break;
+          }
+          const detStatusId = rawDetStatusId as StatusId;
+          const detFrom = rawDetFrom;
+          const detConsumeAll = rawDetConsumeAll === true;
+          const detBonusEffect =
+            typeof rawDetBonusEffect === 'string' && DETONATE_BONUS_SET.has(rawDetBonusEffect)
+              ? (rawDetBonusEffect as 'damage' | 'shield' | 'weakness')
+              : undefined;
           mappedEffects.push({
             kind: 'detonate_status',
             statusId: detStatusId,
@@ -662,11 +708,25 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
       op: { op: 'add_shield', amount: 0, target: 'ally_active' },
     };
   }
-  const finiteVal = Number.isFinite(mod.value) ? mod.value : 0;
-  const multVal = Number.isFinite(mod.value) ? mod.value : 1;
+  const rawValue = mod.value;
+  const rawClan = mod.clan;
+  const rawElement = mod.element;
+  const rawStatusId = mod.statusId;
+  const finiteVal = typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : 0;
+  const multVal = typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : 1;
+  const safeClan: Clan | undefined =
+    typeof rawClan === 'string' && CLAN_SET.has(rawClan) ? (rawClan as Clan) : undefined;
+  const safeElement: Element | undefined =
+    typeof rawElement === 'string' && ELEMENT_SET.has(rawElement)
+      ? (rawElement as Element)
+      : undefined;
+  const safeStatusId: StatusId | undefined =
+    typeof rawStatusId === 'string' && STATUS_ID_SET.has(rawStatusId)
+      ? (rawStatusId as StatusId)
+      : undefined;
   const scope = {
-    ...(mod.clan !== undefined ? { clanFilter: mod.clan } : {}),
-    ...(mod.element !== undefined ? { elementFilter: mod.element } : {}),
+    ...(safeClan !== undefined ? { clanFilter: safeClan } : {}),
+    ...(safeElement !== undefined ? { elementFilter: safeElement } : {}),
   };
 
   switch (mod.type) {
@@ -684,7 +744,7 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
         op: { op: 'reduce_damage_taken_bp', value: toBp(1 - multVal) },
       };
     case 'clan_status_bonus': {
-      const statusId: StatusId = mod.statusId ?? mod.clan ?? 'corrode';
+      const statusId: StatusId = safeStatusId ?? safeClan ?? 'corrode';
       if (finiteVal < 0) {
         return {
           hook: 'on_hit',
