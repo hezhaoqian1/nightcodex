@@ -3501,6 +3501,17 @@ interface PrimaryFoeStatusChip {
 
 const MAX_BACK_FOE_MINI_LAYOUT_CACHE = 8;
 const MAX_STAGE_TEXT_WIDTH_CACHE = 256;
+const RAIL_CACHE_PAD = 4;
+const ENEMY_PLATE_CACHE_PAD = 4;
+const BATTLE_PLATE_CACHE_SEP = '\u001f';
+
+function setOffscreenCtxFontSafe(ctx: CanvasRenderingContext2D, font: string): void {
+  try {
+    ctx.font = font;
+  } catch {
+    // Ignore read-only or restricted mock font setter on offscreen canvas
+  }
+}
 const AFFIX_IDS_CACHE = new WeakMap<readonly AffixView[], readonly string[]>();
 const EMPTY_PRIMARY_FOE_STATUS_CHIPS: readonly PrimaryFoeStatusChip[] = Object.freeze([]);
 const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
@@ -5075,6 +5086,16 @@ export class ExploreScene extends Phaser.Scene {
   private hasActiveFoeTrail = false;
   private readonly foeTrailToneByUid = new Map<string, 'corrode' | 'hit'>();
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
+  private turnOrderRailCanvas: HTMLCanvasElement | null = null;
+  private turnOrderRailCtx: CanvasRenderingContext2D | null = null;
+  private turnOrderRailKey = '';
+  private turnOrderRailDrawX = 0;
+  private turnOrderRailDrawY = 0;
+  private enemyStatusPlateCanvas: HTMLCanvasElement | null = null;
+  private enemyStatusPlateCtx: CanvasRenderingContext2D | null = null;
+  private enemyStatusPlateKey = '';
+  private enemyStatusPlateDrawX = 0;
+  private enemyStatusPlateDrawY = 0;
 
   private elapsedSec = 0;
   private frameAccumSec = 0;
@@ -6619,6 +6640,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.railSpriteCache.clear();
     }
+    this.releaseBattlePlateCanvases();
     this.releaseSettlementBackdropCanvas();
     if (this.stageCtx != null) {
       this.setCtxFont(this.stageCtx, FONT_MONO_12);
@@ -7085,6 +7107,7 @@ export class ExploreScene extends Phaser.Scene {
     this.battleVfxPrewarmed = false;
     this.battleSurfacePrewarmAttempted = false;
     this.lastFlushedBattleCombatantSig = '';
+    this.releaseBattlePlateCanvases();
     this.pendingCodexButtonPosResolve = false;
     this.deferredWarmupStarveTicks = 0;
     this.synergyOverflowWatchFrames = 0;
@@ -8705,6 +8728,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
+    this.releaseBattlePlateCanvases();
     releaseTileFloorCache(
       typeof nextFloor === 'number' && Number.isInteger(nextFloor) && nextFloor > 0
         ? { preserveCanvasBacking: true, keepVignetteFloor: nextFloor }
@@ -10569,6 +10593,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.railSpriteCache.clear();
     }
+    this.releaseBattlePlateCanvases();
     this.clearTransientFloorAndBattleRefs();
     this.vfx.clear();
     this.audio.stopAllSfx?.();
@@ -10854,6 +10879,7 @@ export class ExploreScene extends Phaser.Scene {
       safeZeroCanvas(badgeCanvas);
     }
     this.railSpriteCache.clear();
+    this.releaseBattlePlateCanvases();
     this.prewarmedFloorTag = '';
     this.vfx.clear();
     this.audio.stopAllSfx?.();
@@ -12505,6 +12531,7 @@ export class ExploreScene extends Phaser.Scene {
         safeZeroCanvas(badgeCanvas);
       }
       this.railSpriteCache.clear();
+      this.releaseBattlePlateCanvases();
       this.releaseSettlementBackdropCanvas();
       this.clearTransientFloorAndBattleRefs();
       this.prewarmedFloorTag = '';
@@ -18835,6 +18862,7 @@ export class ExploreScene extends Phaser.Scene {
           effectiveHostility,
           isPrimaryTargeted,
           baseFloorHostility,
+          isWarmup,
         );
       }
       this.restoreStageCtxFont(ctx);
@@ -20075,6 +20103,35 @@ export class ExploreScene extends Phaser.Scene {
     this.settlementBackdropHeight = 0;
   }
 
+  private releaseTurnOrderRailCanvas(): void {
+    if (this.turnOrderRailCanvas != null) {
+      const prev = this.turnOrderRailCanvas;
+      this.turnOrderRailCanvas = null;
+      safeZeroCanvas(prev);
+    }
+    this.turnOrderRailCtx = null;
+    this.turnOrderRailKey = '';
+    this.turnOrderRailDrawX = 0;
+    this.turnOrderRailDrawY = 0;
+  }
+
+  private releaseEnemyStatusPlateCanvas(): void {
+    if (this.enemyStatusPlateCanvas != null) {
+      const prev = this.enemyStatusPlateCanvas;
+      this.enemyStatusPlateCanvas = null;
+      safeZeroCanvas(prev);
+    }
+    this.enemyStatusPlateCtx = null;
+    this.enemyStatusPlateKey = '';
+    this.enemyStatusPlateDrawX = 0;
+    this.enemyStatusPlateDrawY = 0;
+  }
+
+  private releaseBattlePlateCanvases(): void {
+    this.releaseTurnOrderRailCanvas();
+    this.releaseEnemyStatusPlateCanvas();
+  }
+
   private clearTransientFloorAndBattleRefs(): void {
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
@@ -20140,6 +20197,25 @@ export class ExploreScene extends Phaser.Scene {
     byText.set(text, width);
     this.stageTextWidthCount += 1;
     return width;
+  }
+
+  private measureFontCeilWidthForBake(
+    metricCtx: CanvasRenderingContext2D,
+    font: string,
+    text: string,
+  ): number {
+    if (this.stageTextWidthCtx === metricCtx) {
+      const cached = this.stageTextWidthCache.get(font)?.get(text);
+      if (cached !== undefined) {
+        return cached;
+      }
+    }
+    this.saveStageCtxFont(metricCtx);
+    try {
+      return this.measureFontCeilWidth(metricCtx, font, text);
+    } finally {
+      this.restoreStageCtxFont(metricCtx);
+    }
   }
 
   private drawBackFoeMiniPlate(
@@ -20666,8 +20742,10 @@ export class ExploreScene extends Phaser.Scene {
         break;
       }
     }
-    const turnLabel = `第 ${safeInt(battle.turn, 1)} 回合`;
+    const turnNum = safeInt(battle.turn, 1);
+    const turnLabel = `第 ${turnNum} 回合`;
     const enemyActsFirst = turnOrder[0]?.side === 'foe';
+    const initiatedByEnemy = this.lastEncounterInitiatedBy === 'enemy';
     const tagLabel =
       enrageStacks > 0
         ? `激怒×${enrageStacks}`
@@ -20675,13 +20753,81 @@ export class ExploreScene extends Phaser.Scene {
           ? '镇守'
           : enemyActsFirst
             ? '敌先手'
-            : this.lastEncounterInitiatedBy === 'enemy'
+            : initiatedByEnemy
               ? '遭追袭'
               : '我先手';
+    const tagColor =
+      enrageStacks > 0 || isBoss
+        ? PALETTE.dangerCoral
+        : enemyActsFirst || initiatedByEnemy
+          ? PALETTE.foeOchre
+          : PALETTE.allyTeal;
+    const bossChargeMultiTurn = (battle.bossStage?.charge?.remainingTurns ?? 1) > 1;
 
-    this.saveStageCtxFont(ctx);
-    const turnLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, turnLabel);
-    const tagLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, tagLabel);
+    const canCompositeCache =
+      !isWarmup &&
+      this.stageCtx !== null &&
+      ctx === this.stageCtx &&
+      typeof ctx.drawImage === 'function' &&
+      typeof document !== 'undefined' &&
+      document !== null &&
+      typeof document.createElement === 'function';
+
+    let allRailBadgesReady = false;
+    let railCacheKey = '';
+    if (canCompositeCache) {
+      allRailBadgesReady = true;
+      railCacheKey =
+        `${anchor.x},${anchor.y}${BATTLE_PLATE_CACHE_SEP}${turnNum}` +
+        `${BATTLE_PLATE_CACHE_SEP}${enrageStacks}${BATTLE_PLATE_CACHE_SEP}${isBoss ? 1 : 0}` +
+        `${BATTLE_PLATE_CACHE_SEP}${enemyActsFirst ? 1 : 0}` +
+        `${BATTLE_PLATE_CACHE_SEP}${initiatedByEnemy ? 1 : 0}` +
+        `${BATTLE_PLATE_CACHE_SEP}${showSpd ? 1 : 0}` +
+        `${BATTLE_PLATE_CACHE_SEP}${bossChargeMultiTurn ? 2 : 1}` +
+        `${BATTLE_PLATE_CACHE_SEP}${turnOrder.length}`;
+      for (let i = 0; i < turnOrder.length; i += 1) {
+        const slot = turnOrder[i];
+        if (!slot) {
+          railCacheKey += `${BATTLE_PLATE_CACHE_SEP}_`;
+          continue;
+        }
+        const isAllySlot = slot.side === 'ally';
+        const badgeKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${isAllySlot ? 'right' : 'left'}`;
+        if (!this.railSpriteCache.has(badgeKey)) {
+          allRailBadgesReady = false;
+          break;
+        }
+        const spdPart = slot.spd !== undefined ? safeInt(slot.spd, 0) : '';
+        const slowBit = slot.sealSlow !== undefined && slot.sealSlow > 0 ? 1 : 0;
+        const curBit = slot.isCurrent ? 1 : 0;
+        const defBit = slot.isBossUltimateDeferred === true ? 1 : 0;
+        railCacheKey +=
+          `${BATTLE_PLATE_CACHE_SEP}${slot.speciesId.length}:${slot.speciesId}` +
+          `|${slot.clan}|${slot.element}|${isAllySlot ? 'a' : 'f'}` +
+          `|${spdPart}|${slowBit}|${curBit}|${defBit}`;
+      }
+      if (
+        allRailBadgesReady &&
+        this.turnOrderRailCanvas !== null &&
+        this.turnOrderRailCtx === ctx &&
+        this.turnOrderRailKey === railCacheKey
+      ) {
+        ctx.drawImage(this.turnOrderRailCanvas, this.turnOrderRailDrawX, this.turnOrderRailDrawY);
+        return;
+      }
+    }
+
+    const useBake = canCompositeCache && allRailBadgesReady;
+    let turnLabelW: number;
+    let tagLabelW: number;
+    if (useBake) {
+      turnLabelW = this.measureFontCeilWidthForBake(ctx, FONT_MONO_12_BOLD, turnLabel);
+      tagLabelW = this.measureFontCeilWidthForBake(ctx, FONT_MONO_12_BOLD, tagLabel);
+    } else {
+      this.saveStageCtxFont(ctx);
+      turnLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, turnLabel);
+      tagLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, tagLabel);
+    }
     const leftPad = Math.max(82, turnLabelW + 24);
     const rightPad = Math.max(74, tagLabelW + 28);
     const slotCount = Math.max(1, turnOrder.length);
@@ -20694,6 +20840,382 @@ export class ExploreScene extends Phaser.Scene {
     const railH = 38;
     const railX = Math.round(anchor.x - railW * 0.5);
     const railY = Math.round(anchor.y - railH * 0.5);
+    const startX = railX + leftPad;
+
+    if (useBake) {
+      const spdMaxW = showSpd ? Math.max(22, slotStride - 60) : 0;
+      const lastSlotRight =
+        turnOrder.length > 0
+          ? startX + (turnOrder.length - 1) * slotStride + (showSpd ? 48 + spdMaxW : 47)
+          : railX + railW;
+      const cacheDrawX = railX - RAIL_CACHE_PAD;
+      const cacheDrawY = railY - RAIL_CACHE_PAD;
+      const backingW = Math.ceil(Math.max(railW, lastSlotRight - railX)) + RAIL_CACHE_PAD * 2;
+      const backingH = railH + RAIL_CACHE_PAD * 2;
+      if (Number.isFinite(backingW) && Number.isFinite(backingH) && backingW > 0 && backingH > 0) {
+        let cache: HTMLCanvasElement | null = this.turnOrderRailCanvas;
+        const clearRailCache = (): void => {
+          if (cache !== null) {
+            if (this.turnOrderRailCanvas === cache) {
+              this.turnOrderRailCanvas = null;
+            }
+            safeZeroCanvas(cache);
+          }
+          this.turnOrderRailCtx = null;
+          this.turnOrderRailKey = '';
+          this.turnOrderRailDrawX = 0;
+          this.turnOrderRailDrawY = 0;
+        };
+        try {
+          if (cache === null) {
+            cache = document.createElement('canvas');
+          }
+          if (cache == null) {
+            clearRailCache();
+          } else {
+            const resized = cache.width !== backingW || cache.height !== backingH;
+            if (resized) {
+              cache.width = backingW;
+              cache.height = backingH;
+            }
+            const cacheCtx =
+              typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
+            if (cacheCtx !== null && typeof cacheCtx.drawImage === 'function') {
+              if (!resized) {
+                cacheCtx.clearRect(0, 0, backingW, backingH);
+              }
+              cacheCtx.save();
+              try {
+                cacheCtx.translate(-cacheDrawX, -cacheDrawY);
+                this.paintTurnOrderRailContents(
+                  cacheCtx,
+                  ctx,
+                  turnOrder,
+                  anchor.y,
+                  railX,
+                  railY,
+                  railW,
+                  railH,
+                  startX,
+                  slotStride,
+                  showSpd,
+                  enrageStacks,
+                  isBoss,
+                  turnLabel,
+                  tagLabel,
+                  tagColor,
+                  bossChargeMultiTurn,
+                  isWarmup,
+                );
+              } finally {
+                cacheCtx.restore();
+              }
+              this.turnOrderRailCanvas = cache;
+              this.turnOrderRailCtx = ctx;
+              this.turnOrderRailKey = railCacheKey;
+              this.turnOrderRailDrawX = cacheDrawX;
+              this.turnOrderRailDrawY = cacheDrawY;
+            } else {
+              clearRailCache();
+            }
+          }
+        } catch {
+          clearRailCache();
+        }
+      }
+      if (
+        this.turnOrderRailCanvas !== null &&
+        this.turnOrderRailCtx === ctx &&
+        this.turnOrderRailKey === railCacheKey
+      ) {
+        ctx.drawImage(this.turnOrderRailCanvas, this.turnOrderRailDrawX, this.turnOrderRailDrawY);
+        return;
+      }
+      this.saveStageCtxFont(ctx);
+    }
+
+    this.paintTurnOrderRailContents(
+      ctx,
+      ctx,
+      turnOrder,
+      anchor.y,
+      railX,
+      railY,
+      railW,
+      railH,
+      startX,
+      slotStride,
+      showSpd,
+      enrageStacks,
+      isBoss,
+      turnLabel,
+      tagLabel,
+      tagColor,
+      bossChargeMultiTurn,
+      isWarmup,
+    );
+    this.restoreStageCtxFont(ctx);
+  }
+
+  private drawEnemyStatusPlate(
+    ctx: CanvasRenderingContext2D,
+    foe: UnitView,
+    intent: EnemyIntentView | null,
+    enrageStacks: number,
+    effectiveHostility: number,
+    isSelectedTarget: boolean,
+    baseFloorHostility = 0,
+    isWarmup = false,
+  ): void {
+    const safeHp = safeInt(foe.hp, 0);
+    const safeMaxHp = safeInt(foe.maxHp, 1);
+    const safeShield = safeInt(foe.shield, 0);
+    const safeWeak = safeInt(foe.weakness, 0);
+    const safeHostility = safeInt(effectiveHostility, 0);
+    const safeFloorHostility = Math.max(0, safeInt(baseFloorHostility, 0));
+    const isEnraged = enrageStacks > 0;
+
+    const plateAnchor = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
+    const plateW = plateAnchor.width;
+    const plateH = intent !== null || safeHp <= 0 ? plateAnchor.height : 74;
+    const plateX = Math.round(plateAnchor.cx - plateW * 0.5);
+    const plateY = plateAnchor.y;
+    const barX = plateX + 12;
+    const barW = plateW - 24;
+
+    const denom = Math.max(safeMaxHp, safeHp + safeShield);
+    const hpW = Math.round(barW * clamp(safeHp / denom, 0, 1));
+    const rawTrailHp =
+      this.reducedMotion || this.reducedStimulus
+        ? safeHp
+        : (this.foeTrailHpByUid.get(foe.instanceId) ?? safeHp);
+    const trailW = Math.round(barW * clamp(Math.max(safeHp, rawTrailHp) / denom, 0, 1));
+    const shieldW = Math.min(
+      barW - hpW,
+      Math.round(barW * clamp(safeShield / denom, 0, 1)),
+    );
+    const trailStart = hpW + shieldW;
+    const isCorrodeTrail =
+      trailW > trailStart && this.foeTrailToneByUid.get(foe.instanceId) === 'corrode';
+    const pendingCorrodeDot = foe.clanTelemetry?.corrodeEotDamage ?? 0;
+    const hpCorrodeLoss = Math.max(0, pendingCorrodeDot - safeShield);
+    const dotW =
+      hpW > 0 && hpCorrodeLoss > 0
+        ? Math.min(hpW, Math.max(6, Math.round(barW * clamp(hpCorrodeLoss / denom, 0, 1))))
+        : 0;
+    const foeStatusChips = getCachedPrimaryFoeStatusChips(foe.statuses);
+    const intentVisual =
+      intent !== null && safeHp > 0 ? this.resolveIntentVisual(intent, isEnraged) : null;
+
+    const isAnimatingTrail = this.hasActiveFoeTrail && trailW > trailStart;
+    const canCompositeCache =
+      !isWarmup &&
+      !isAnimatingTrail &&
+      this.stageCtx !== null &&
+      ctx === this.stageCtx &&
+      typeof ctx.drawImage === 'function' &&
+      typeof document !== 'undefined' &&
+      document !== null &&
+      typeof document.createElement === 'function';
+
+    if (canCompositeCache) {
+      let plateCacheKey =
+        `${plateAnchor.cx},${plateAnchor.y},${plateW},${plateH}` +
+        `${BATTLE_PLATE_CACHE_SEP}${safeHp}|${safeMaxHp}|${safeShield}|${safeWeak}` +
+        `|${safeHostility}|${safeFloorHostility}|${enrageStacks}` +
+        `|${isSelectedTarget ? 1 : 0}|${foe.isBoss ? 1 : 0}` +
+        `|${foe.clan}|${foe.element}|${trailW}|${isCorrodeTrail ? 1 : 0}|${dotW}` +
+        `${BATTLE_PLATE_CACHE_SEP}${foe.name.length}:${foe.name}` +
+        `${BATTLE_PLATE_CACHE_SEP}${foeStatusChips.length}`;
+      for (let i = 0; i < foeStatusChips.length; i += 1) {
+        const chip = foeStatusChips[i];
+        if (!chip) continue;
+        plateCacheKey +=
+          `${BATTLE_PLATE_CACHE_SEP}${chip.text.length}:${chip.text}` +
+          `|${chip.color}|${chip.strokeColor}`;
+      }
+      if (intentVisual !== null) {
+        plateCacheKey +=
+          `${BATTLE_PLATE_CACHE_SEP}I|${intentVisual.fill}|${intentVisual.border}` +
+          `|${intentVisual.textColor}|${intentVisual.plateText.length}:${intentVisual.plateText}`;
+      } else {
+        plateCacheKey += `${BATTLE_PLATE_CACHE_SEP}${safeHp <= 0 ? 'D' : 'N'}`;
+      }
+
+      if (
+        this.enemyStatusPlateCanvas !== null &&
+        this.enemyStatusPlateCtx === ctx &&
+        this.enemyStatusPlateKey === plateCacheKey
+      ) {
+        ctx.drawImage(
+          this.enemyStatusPlateCanvas,
+          this.enemyStatusPlateDrawX,
+          this.enemyStatusPlateDrawY,
+        );
+        return;
+      }
+
+      const cacheDrawX = plateX - ENEMY_PLATE_CACHE_PAD;
+      const cacheDrawY = plateY - ENEMY_PLATE_CACHE_PAD;
+      const backingW = Math.ceil(plateW) + ENEMY_PLATE_CACHE_PAD * 2;
+      const backingH = Math.ceil(plateH) + ENEMY_PLATE_CACHE_PAD * 2;
+      if (Number.isFinite(backingW) && Number.isFinite(backingH) && backingW > 0 && backingH > 0) {
+        let cache: HTMLCanvasElement | null = this.enemyStatusPlateCanvas;
+        const clearPlateCache = (): void => {
+          if (cache !== null) {
+            if (this.enemyStatusPlateCanvas === cache) {
+              this.enemyStatusPlateCanvas = null;
+            }
+            safeZeroCanvas(cache);
+          }
+          this.enemyStatusPlateCtx = null;
+          this.enemyStatusPlateKey = '';
+          this.enemyStatusPlateDrawX = 0;
+          this.enemyStatusPlateDrawY = 0;
+        };
+        try {
+          if (cache === null) {
+            cache = document.createElement('canvas');
+          }
+          if (cache == null) {
+            clearPlateCache();
+          } else {
+            const resized = cache.width !== backingW || cache.height !== backingH;
+            if (resized) {
+              cache.width = backingW;
+              cache.height = backingH;
+            }
+            const cacheCtx =
+              typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
+            if (cacheCtx !== null && typeof cacheCtx.drawImage === 'function') {
+              if (!resized) {
+                cacheCtx.clearRect(0, 0, backingW, backingH);
+              }
+              cacheCtx.save();
+              try {
+                cacheCtx.translate(-cacheDrawX, -cacheDrawY);
+                this.paintEnemyStatusPlateContents(
+                  cacheCtx,
+                  ctx,
+                  foe,
+                  safeHp,
+                  safeMaxHp,
+                  safeShield,
+                  safeWeak,
+                  safeHostility,
+                  safeFloorHostility,
+                  enrageStacks,
+                  isEnraged,
+                  isSelectedTarget,
+                  plateAnchor.cx,
+                  plateX,
+                  plateY,
+                  plateW,
+                  plateH,
+                  barX,
+                  barW,
+                  hpW,
+                  trailW,
+                  shieldW,
+                  trailStart,
+                  isCorrodeTrail,
+                  dotW,
+                  foeStatusChips,
+                  intentVisual,
+                );
+              } finally {
+                cacheCtx.restore();
+              }
+              this.enemyStatusPlateCanvas = cache;
+              this.enemyStatusPlateCtx = ctx;
+              this.enemyStatusPlateKey = plateCacheKey;
+              this.enemyStatusPlateDrawX = cacheDrawX;
+              this.enemyStatusPlateDrawY = cacheDrawY;
+            } else {
+              clearPlateCache();
+            }
+          }
+        } catch {
+          clearPlateCache();
+        }
+      }
+      if (
+        this.enemyStatusPlateCanvas !== null &&
+        this.enemyStatusPlateCtx === ctx &&
+        this.enemyStatusPlateKey === plateCacheKey
+      ) {
+        ctx.drawImage(
+          this.enemyStatusPlateCanvas,
+          this.enemyStatusPlateDrawX,
+          this.enemyStatusPlateDrawY,
+        );
+        return;
+      }
+    }
+
+    this.saveStageCtxFont(ctx);
+    this.paintEnemyStatusPlateContents(
+      ctx,
+      ctx,
+      foe,
+      safeHp,
+      safeMaxHp,
+      safeShield,
+      safeWeak,
+      safeHostility,
+      safeFloorHostility,
+      enrageStacks,
+      isEnraged,
+      isSelectedTarget,
+      plateAnchor.cx,
+      plateX,
+      plateY,
+      plateW,
+      plateH,
+      barX,
+      barW,
+      hpW,
+      trailW,
+      shieldW,
+      trailStart,
+      isCorrodeTrail,
+      dotW,
+      foeStatusChips,
+      intentVisual,
+    );
+    this.restoreStageCtxFont(ctx);
+  }
+
+  private paintTurnOrderRailContents(
+    ctx: CanvasRenderingContext2D,
+    metricCtx: CanvasRenderingContext2D,
+    turnOrder: readonly TurnOrderSlotView[],
+    anchorY: number,
+    railX: number,
+    railY: number,
+    railW: number,
+    railH: number,
+    startX: number,
+    slotStride: number,
+    showSpd: boolean,
+    enrageStacks: number,
+    isBoss: boolean,
+    turnLabel: string,
+    tagLabel: string,
+    tagColor: string,
+    bossChargeMultiTurn: boolean,
+    isWarmup: boolean,
+  ): void {
+    const isDirect = ctx === metricCtx;
+    let activeBakeFont = '';
+    const applyFont = (font: string): void => {
+      if (isDirect) {
+        this.setCtxFont(ctx, font);
+      } else if (activeBakeFont !== font) {
+        setOffscreenCtxFontSafe(ctx, font);
+        activeBakeFont = font;
+      }
+    };
 
     traceRoundedRect(ctx, railX, railY, railW, railH, 4);
     ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
@@ -20703,11 +21225,10 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
 
     // Pass 1: Side badges (我 vs 敌) grouped under a single FONT_SANS_12_BOLD state (zero per-slot save/restore)
-    const startX = railX + leftPad;
     const sideBadgeW = 16;
     const sideBadgeH = 18;
-    const sideBadgeY = Math.round(anchor.y - sideBadgeH * 0.5);
-    this.setCtxFont(ctx, FONT_SANS_12_BOLD);
+    const sideBadgeY = Math.round(anchorY - sideBadgeH * 0.5);
+    applyFont(FONT_SANS_12_BOLD);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = 0; i < turnOrder.length; i += 1) {
@@ -20747,7 +21268,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.stroke();
 
       ctx.fillStyle = PALETTE.textOnAmber;
-      ctx.fillText(isAllySlot ? '我' : '敌', slotLeft + sideBadgeW * 0.5, anchor.y + 0.5);
+      ctx.fillText(isAllySlot ? '我' : '敌', slotLeft + sideBadgeW * 0.5, anchorY + 0.5);
     }
 
     // Pass 2: Portrait frames + cached 28x28 sprites (zero font switches, zero per-slot save/restore on cache hit)
@@ -20756,7 +21277,7 @@ export class ExploreScene extends Phaser.Scene {
       if (!slot) continue;
       const slotLeft = startX + i * slotStride;
       const sx = slotLeft + 32;
-      const sy = anchor.y + (slot.isCurrent ? 2 : 0);
+      const sy = anchorY + (slot.isCurrent ? 2 : 0);
       const half = slot.isCurrent ? 13 : 12;
       const isAllySlot = slot.side === 'ally';
 
@@ -20865,25 +21386,19 @@ export class ExploreScene extends Phaser.Scene {
 
     // Pass 3: Grouped halo/plain text passes (all geometric strokes complete -> zero lineCap/lineJoin leakage)
     // Right: Crisp state tag (reuses active FONT_SANS_12_BOLD from Pass 1!)
-    this.setCtxFont(ctx, FONT_SANS_12_BOLD);
+    applyFont(FONT_SANS_12_BOLD);
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    const tagColor =
-      enrageStacks > 0 || isBoss
-        ? PALETTE.dangerCoral
-        : enemyActsFirst || this.lastEncounterInitiatedBy === 'enemy'
-          ? PALETTE.foeOchre
-          : PALETTE.allyTeal;
-    drawHaloTextInPlace(ctx, tagLabel, railX + railW - 12, anchor.y + 0.5, tagColor, 2.2);
+    drawHaloTextInPlace(ctx, tagLabel, railX + railW - 12, anchorY + 0.5, tagColor, 2.2);
 
     // Left: Turn counter
-    this.setCtxFont(ctx, FONT_MONO_12_BOLD);
+    applyFont(FONT_MONO_12_BOLD);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    drawHaloTextInPlace(ctx, turnLabel, railX + 12, anchor.y + 0.5, PALETTE.amberBright, 2.2);
+    drawHaloTextInPlace(ctx, turnLabel, railX + 12, anchorY + 0.5, PALETTE.amberBright, 2.2);
 
     // Center: Speed readouts & chevron arrows under a single FONT_MONO_12 state
-    this.setCtxFont(ctx, FONT_MONO_12);
+    applyFont(FONT_MONO_12);
     if (showSpd) {
       const spdMaxW = Math.max(22, slotStride - 60);
       for (let i = 0; i < turnOrder.length; i += 1) {
@@ -20896,14 +21411,14 @@ export class ExploreScene extends Phaser.Scene {
         drawHaloTextInPlace(
           ctx,
           isDeferredUlt
-            ? (battle.bossStage?.charge?.remainingTurns ?? 1) > 1
+            ? bossChargeMultiTurn
               ? '蓄力'
               : '绝技'
             : isSealSlowed
               ? `速${safeInt(slot.spd, 0)}↓`
               : `速${safeInt(slot.spd, 0)}`,
           sx + 16,
-          anchor.y + 0.5,
+          anchorY + 0.5,
           isDeferredUlt
             ? PALETTE.dangerCoral
             : isSealSlowed
@@ -20925,35 +21440,55 @@ export class ExploreScene extends Phaser.Scene {
       const arrowOffset = slotStride - (showSpd ? 6 : 5);
       for (let i = 0; i < turnOrder.length - 1; i += 1) {
         if (!turnOrder[i]) continue;
-        ctx.fillText('›', startX + i * slotStride + arrowOffset, anchor.y + 0.5);
+        ctx.fillText('›', startX + i * slotStride + arrowOffset, anchorY + 0.5);
       }
     }
-    this.restoreStageCtxFont(ctx);
   }
 
-  private drawEnemyStatusPlate(
+  private paintEnemyStatusPlateContents(
     ctx: CanvasRenderingContext2D,
+    metricCtx: CanvasRenderingContext2D,
     foe: UnitView,
-    intent: EnemyIntentView | null,
+    safeHp: number,
+    safeMaxHp: number,
+    safeShield: number,
+    safeWeak: number,
+    safeHostility: number,
+    safeFloorHostility: number,
     enrageStacks: number,
-    effectiveHostility: number,
+    isEnraged: boolean,
     isSelectedTarget: boolean,
-    baseFloorHostility = 0,
+    plateAnchorCx: number,
+    plateX: number,
+    plateY: number,
+    plateW: number,
+    plateH: number,
+    barX: number,
+    barW: number,
+    hpW: number,
+    trailW: number,
+    shieldW: number,
+    trailStart: number,
+    isCorrodeTrail: boolean,
+    dotW: number,
+    foeStatusChips: readonly PrimaryFoeStatusChip[],
+    intentVisual: IntentVisual | null,
   ): void {
-    const safeHp = safeInt(foe.hp, 0);
-    const safeMaxHp = safeInt(foe.maxHp, 1);
-    const safeShield = safeInt(foe.shield, 0);
-    const safeWeak = safeInt(foe.weakness, 0);
-    const safeHostility = safeInt(effectiveHostility, 0);
-    const isEnraged = enrageStacks > 0;
+    const isDirect = ctx === metricCtx;
+    let activeBakeFont = '';
+    const applyFont = (font: string): void => {
+      if (isDirect) {
+        this.setCtxFont(ctx, font);
+      } else if (activeBakeFont !== font) {
+        setOffscreenCtxFontSafe(ctx, font);
+        activeBakeFont = font;
+      }
+    };
+    const measureMono12 = (text: string): number =>
+      isDirect
+        ? this.measureMono12CeilWidth(ctx, text)
+        : this.measureFontCeilWidthForBake(metricCtx, FONT_MONO_12, text);
 
-    const plateAnchor = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
-    const plateW = plateAnchor.width;
-    const plateH = intent !== null || safeHp <= 0 ? plateAnchor.height : 74;
-    const plateX = Math.round(plateAnchor.cx - plateW * 0.5);
-    const plateY = plateAnchor.y;
-
-    this.saveStageCtxFont(ctx);
     // Framed nocturnal panel backdrop
     traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 3);
     ctx.fillStyle = 'rgba(18, 25, 43, 0.94)';
@@ -20999,7 +21534,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.fillStyle = PALETTE.dangerCoral;
       ctx.fill();
 
-      this.setCtxFont(ctx, FONT_SANS_12_BOLD);
+      applyFont(FONT_SANS_12_BOLD);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = PALETTE.textOnAmber;
@@ -21008,10 +21543,10 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const displayName = isSelectedTarget ? `◎ ${foe.name}` : foe.name;
-    this.setCtxFont(ctx, FONT_SERIF_14_BOLD);
+    applyFont(FONT_SERIF_14_BOLD);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    drawHaloText(
+    drawHaloTextInPlace(
       ctx,
       displayName,
       plateX + 54,
@@ -21022,28 +21557,25 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Row 2: Tabular HP + Shield readout & bar with 135° hatched shield overlay
-    const barX = plateX + 12;
-    const barW = plateW - 24;
     const readoutY = plateY + 33;
     const barY = plateY + 42;
     const barH = 9;
 
-    this.setCtxFont(ctx, FONT_MONO_12);
+    applyFont(FONT_MONO_12);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const hpLabel = `气血 ${safeHp}/${safeMaxHp}`;
-    drawHaloText(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
-    const hpRightBound = barX + this.measureMono12CeilWidth(ctx, hpLabel) + 8;
+    drawHaloTextInPlace(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
+    const hpRightBound = barX + measureMono12(hpLabel) + 8;
 
     let rightCursor = barX + barW;
     if (safeShield > 0) {
       const shieldLabel = `盾 ${safeShield}`;
       ctx.textAlign = 'right';
-      drawHaloText(ctx, shieldLabel, rightCursor, readoutY, PALETTE.allyTeal, 2.2);
-      rightCursor -= this.measureMono12CeilWidth(ctx, shieldLabel) + 8;
+      drawHaloTextInPlace(ctx, shieldLabel, rightCursor, readoutY, PALETTE.allyTeal, 2.2);
+      rightCursor -= measureMono12(shieldLabel) + 8;
     }
 
-    const foeStatusChips = getCachedPrimaryFoeStatusChips(foe.statuses);
     if (foeStatusChips.length > 0) {
       let drawnStatuses = 0;
       const maxDirect = foeStatusChips.length > 2 ? 2 : foeStatusChips.length;
@@ -21051,7 +21583,7 @@ export class ExploreScene extends Phaser.Scene {
       for (let i = 0; i < maxDirect; i += 1) {
         const chip = foeStatusChips[i];
         if (!chip) continue;
-        const stW = this.measureMono12CeilWidth(ctx, chip.text);
+        const stW = measureMono12(chip.text);
         const chipW = stW + 8;
         const chipH = 15;
         if (rightCursor - chipW - overflowReserve < hpRightBound) {
@@ -21062,12 +21594,15 @@ export class ExploreScene extends Phaser.Scene {
         traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
         ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
         ctx.fill();
+        ctx.lineJoin = 'miter';
+        ctx.lineCap = 'butt';
+        ctx.miterLimit = 10;
         ctx.strokeStyle = chip.strokeColor;
         ctx.lineWidth = 1;
         ctx.stroke();
 
         ctx.textAlign = 'center';
-        drawHaloText(ctx, chip.text, chipX + chipW * 0.5, readoutY + 0.5, chip.color, 1.8);
+        drawHaloTextInPlace(ctx, chip.text, chipX + chipW * 0.5, readoutY + 0.5, chip.color, 1.8);
         rightCursor -= chipW + 4;
         drawnStatuses += 1;
       }
@@ -21075,32 +21610,23 @@ export class ExploreScene extends Phaser.Scene {
       if (hiddenCount > 0) {
         ctx.textAlign = 'right';
         const overflowText = `+${hiddenCount}`;
-        const ovW = this.measureMono12CeilWidth(ctx, overflowText);
+        const ovW = measureMono12(overflowText);
         if (rightCursor - ovW >= hpRightBound) {
-          drawHaloText(ctx, overflowText, rightCursor, readoutY, PALETTE.textSecondary, 2);
+          drawHaloTextInPlace(ctx, overflowText, rightCursor, readoutY, PALETTE.textSecondary, 2);
         }
       }
     }
+
+    // Restore default geometric stroke caps/joins after Row 2 in-place halo text before bar strokes
+    ctx.lineJoin = 'miter';
+    ctx.lineCap = 'butt';
+    ctx.miterLimit = 10;
 
     // Track background
     ctx.fillStyle = PALETTE.inkDeep;
     ctx.fillRect(barX, barY, barW, barH);
 
-    const denom = Math.max(safeMaxHp, safeHp + safeShield);
-    const hpW = Math.round(barW * clamp(safeHp / denom, 0, 1));
-    const rawTrailHp =
-      this.reducedMotion || this.reducedStimulus
-        ? safeHp
-        : (this.foeTrailHpByUid.get(foe.instanceId) ?? safeHp);
-    const trailW = Math.round(barW * clamp(Math.max(safeHp, rawTrailHp) / denom, 0, 1));
-    const shieldW = Math.min(
-      barW - hpW,
-      Math.round(barW * clamp(safeShield / denom, 0, 1)),
-    );
-
-    const trailStart = hpW + shieldW;
     if (trailW > trailStart) {
-      const isCorrodeTrail = this.foeTrailToneByUid.get(foe.instanceId) === 'corrode';
       ctx.fillStyle = isCorrodeTrail ? ENEMY_TRAIL_CORRODE_FILL : ENEMY_TRAIL_DEFAULT_FILL;
       ctx.fillRect(barX + trailStart, barY, trailW - trailStart, barH);
       if (trailStart > 0) {
@@ -21129,13 +21655,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.stroke();
 
       // High-contrast (>= 6.5:1) colorblind-safe corrode EOT HP-loss preview with dark cut seam + jade hazard ticks
-      const pendingCorrodeDot = foe.clanTelemetry?.corrodeEotDamage ?? 0;
-      const hpCorrodeLoss = Math.max(0, pendingCorrodeDot - safeShield);
-      if (hpCorrodeLoss > 0) {
-        const dotW = Math.min(
-          hpW,
-          Math.max(6, Math.round(barW * clamp(hpCorrodeLoss / denom, 0, 1))),
-        );
+      if (dotW > 0) {
         const dotX = barX + hpW - dotW;
         ctx.fillStyle = PALETTE.inkDeep;
         ctx.fillRect(dotX, barY, dotW, barH);
@@ -21188,7 +21708,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // Row 3: Compact status badges (虚弱 W/5 in weaknessViolet, 敌意 H in foeOchre, 12px)
     const row3Y = plateY + 62;
-    this.setCtxFont(ctx, FONT_MONO_12);
+    applyFont(FONT_MONO_12);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
@@ -21202,7 +21722,6 @@ export class ExploreScene extends Phaser.Scene {
       2.2,
     );
 
-    const safeFloorHostility = Math.max(0, safeInt(baseFloorHostility, 0));
     const unitHostility = Math.max(0, safeHostility - safeFloorHostility);
     const showHostilityBreakdown = safeFloorHostility > 0;
     const hostilityX = showHostilityBreakdown ? plateX + 102 : plateX + 142;
@@ -21217,7 +21736,7 @@ export class ExploreScene extends Phaser.Scene {
       2.2,
     );
     if (showHostilityBreakdown) {
-      const breakdownX = hostilityX + 18 + this.measureMono12CeilWidth(ctx, hostilityText) + 4;
+      const breakdownX = hostilityX + 18 + measureMono12(hostilityText) + 4;
       const breakdownMaxW = plateX + plateW - 8 - breakdownX;
       if (breakdownMaxW >= 36) {
         drawHaloTextInPlace(
@@ -21233,26 +21752,25 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Row 4: Telegraphed enemy intent strip supporting attack / snipe / sweep / shield / heal / debuff
-    if (intent !== null && safeHp > 0) {
+    if (intentVisual !== null) {
       const intentY = plateY + 78;
-      const visual = this.resolveIntentVisual(intent, isEnraged);
       ctx.lineJoin = 'miter';
       ctx.lineCap = 'butt';
-      ctx.fillStyle = visual.fill;
+      ctx.fillStyle = intentVisual.fill;
       ctx.fillRect(barX, plateY + 70, barW, 18);
-      ctx.strokeStyle = visual.border;
+      ctx.strokeStyle = intentVisual.border;
       ctx.lineWidth = 1;
       ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
 
-      this.setCtxFont(ctx, FONT_MONO_12);
+      applyFont(FONT_MONO_12);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       drawHaloTextInPlace(
         ctx,
-        visual.plateText,
-        plateAnchor.cx,
+        intentVisual.plateText,
+        plateAnchorCx,
         intentY + 1,
-        visual.textColor,
+        intentVisual.textColor,
         2,
         barW - 8,
       );
@@ -21266,21 +21784,19 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineWidth = 1;
       ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
 
-      this.setCtxFont(ctx, FONT_MONO_12);
+      applyFont(FONT_MONO_12);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       drawHaloTextInPlace(
         ctx,
         '已退场',
-        plateAnchor.cx,
+        plateAnchorCx,
         intentY + 1,
         PALETTE.textMuted,
         2,
         barW - 8,
       );
     }
-
-    this.restoreStageCtxFont(ctx);
   }
 
   // ===========================================================================
@@ -21729,6 +22245,7 @@ export class ExploreScene extends Phaser.Scene {
     this.releaseGpuWarmupCanvas();
     this.prewarmedFloorTag = '';
     this.fontAtlasPrewarmed = false;
+    this.releaseBattlePlateCanvases();
     this.releaseSettlementBackdropCanvas();
 
     if (disposeAudio) {
