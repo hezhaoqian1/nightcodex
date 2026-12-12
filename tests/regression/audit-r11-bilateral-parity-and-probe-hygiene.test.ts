@@ -116,6 +116,7 @@ import {
   collectCampaignHzSamples,
   collectSuiteHzSamples,
   evaluatePlaythroughOutcomeFailures,
+  formatCampaignSuiteHeaderLines,
   formatFramePacingLine,
   formatPerfAttributionLines,
   formatPlaythroughIntegrityLine,
@@ -8212,6 +8213,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         readonly scrollTop?: number;
         readonly slotCount?: number;
         readonly listHidden?: boolean;
+        readonly listAncestorHidden?: boolean;
         readonly headerRect?: { readonly left: number; readonly right: number; readonly width: number; readonly height: number };
       }): readonly UiLayoutOverflowSample[] => {
         const slotEls = Array.from({ length: opts.slotCount ?? 14 }, (_, idx) => ({
@@ -8226,7 +8228,8 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
           className:
             opts.rawClassName ??
             (opts.hasOverflowClass ? 'nc-relic-list nc-relic-list--overflow' : 'nc-relic-list'),
-          closest: () => null,
+          closest: (sel: string) =>
+            opts.listAncestorHidden && sel === '[hidden]' ? { hidden: true } : null,
           querySelectorAll: (sel: string) => (sel === '.nc-relic-slot' ? slotEls : []),
         };
         if (!opts.omitClassList) {
@@ -8370,6 +8373,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         { clientHeight: 0, scrollHeight: 0 },
         { slotCount: 0 },
         { listHidden: true },
+        { listAncestorHidden: true },
       ]) {
         expect(
           runRelicCueCase({ hasOverflowClass: false, cueEl: null, ...noOverflowOpts }).some(
@@ -8501,5 +8505,397 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         flags: { capturedBattleShot: true, capturedBossShot: true, capturedFinalBossShot: false },
       }),
     ).toBe('boss-battle-f5');
+  });
+
+  it('25. R34 QualityRetro Audit (#1/#3): fail-closed NaN/negative perf & battle-entry budgets + 0448cb26 cancelActiveResumeWait / formatCampaignSuiteHeaderLines / aggregateProbeTelemetry guards', async () => {
+    const cleanFp: FramePacingSummary = {
+      totalFrames: 600,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 33.3,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 1,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      maxExcessOverMedianMs: 16.6,
+      bootFrames: 10,
+      bootMaxFrameMs: 50,
+    };
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const cleanSeg = {
+      frames: 300,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      maxFrameMs: 33.3,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 1,
+      bootMaxFrameMs: 50,
+      bootLongTasks: 0,
+      gameplayLongTasks: 0,
+      longTasksSupported: true,
+    };
+
+    // (1a) validateRunPerfBudget MUST fail closed on NaN / Infinity / negative metrics (60Hz & low-Hz)
+    expect(
+      validateRunPerfBudget({ runLabel: 'clean', framePacing: cleanFp, longTasks: cleanLt }),
+    ).toEqual([]);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-frames',
+        framePacing: { ...cleanFp, totalFrames: Number.NaN },
+        longTasks: cleanLt,
+      }).some((e) => e.includes('unmeasured frame pacing')),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-lt',
+        framePacing: cleanFp,
+        longTasks: { ...cleanLt, gameplayCount: Number.NaN },
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-lt',
+        framePacing: cleanFp,
+        longTasks: { ...cleanLt, gameplayCount: -1 },
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-resume-timeout',
+        framePacing: cleanFp,
+        longTasks: cleanLt,
+        resumeTimeoutCount: Number.NaN,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-over50',
+        framePacing: { ...cleanFp, over50ms: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-max-60hz',
+        framePacing: { ...cleanFp, maxFrameMs: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'nan-max-lowhz',
+        framePacing: { ...cleanFp, medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-max-60hz',
+        framePacing: { ...cleanFp, maxFrameMs: -5 },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget({
+        runLabel: 'neg-max-lowhz',
+        framePacing: { ...cleanFp, medianMs: 41.7, effectiveHz: 24, maxFrameMs: -5 },
+        longTasks: cleanLt,
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-frames', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, frames: Number.NaN } },
+      ).some((e) => e.includes('unmeasured reload segment')),
+    ).toBe(true);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-lt', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, gameplayLongTasks: Number.NaN } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-over50', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, over50ms: Number.NaN } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-nan-lowhz', framePacing: cleanFp, longTasks: cleanLt },
+        {
+          preReload: cleanSeg,
+          postReload: { ...cleanSeg, medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+        },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-neg-max-60hz', framePacing: cleanFp, longTasks: cleanLt },
+        { preReload: cleanSeg, postReload: { ...cleanSeg, maxFrameMs: -1 } },
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRunPerfBudget(
+        { runLabel: 'seg-neg-max-lowhz', framePacing: cleanFp, longTasks: cleanLt },
+        {
+          preReload: cleanSeg,
+          postReload: { ...cleanSeg, medianMs: 41.7, effectiveHz: 24, maxFrameMs: -1 },
+        },
+      ).length,
+    ).toBeGreaterThan(0);
+
+    // (1b) validateBattleEntries MUST fail closed on NaN / <=0 frameCount and non-finite stall/duration metrics
+    const cleanEntry = {
+      battleIndex: 2,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 420,
+      expectedInputUnlockMs: 280,
+      hudVisibleMs: 274,
+      entranceDurationMs: 288,
+      frameCount: 17,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+    const mkBattleTarget = (entryOverride: Partial<typeof cleanEntry>, fpOverride?: Partial<FramePacingSummary>) => [
+      {
+        runLabel: 'be-check',
+        motion: 'normal' as const,
+        framePacing: { ...cleanFp, ...fpOverride },
+        battleEntries: [{ ...cleanEntry, ...entryOverride }],
+      },
+    ];
+    expect(validateBattleEntries(mkBattleTarget({}), 'normal')).toEqual([]);
+    expect(validateBattleEntries(mkBattleTarget({ frameCount: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ frameCount: -3 }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ framesOver50ms: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ maxFrameMs: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        mkBattleTarget(
+          { medianMs: 41.7, effectiveHz: 24, maxFrameMs: Number.NaN },
+          { medianMs: 41.7, effectiveHz: 24 },
+        ),
+        'normal',
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ longTasksCount: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ entranceDurationMs: Number.NaN }), 'normal').length).toBeGreaterThan(0);
+    expect(validateBattleEntries(mkBattleTarget({ maxFrameMs: -2 }), 'normal').length).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(
+        mkBattleTarget(
+          { medianMs: 41.7, effectiveHz: 24, maxFrameMs: -2 },
+          { medianMs: 41.7, effectiveHz: 24 },
+        ),
+        'normal',
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateBattleEntries(mkBattleTarget({ entranceDurationMs: -10, expectedInputUnlockMs: 0 }), 'normal').length,
+    ).toBeGreaterThan(0);
+    // Non-finite / negative entranceDurationMs MUST NOT poison cross-motion `mean()` under `motionOption === 'both'`
+    const crossMotionBadErrors = validateBattleEntries(
+      [
+        {
+          runLabel: 'cm-normal',
+          seed: 42,
+          motion: 'normal',
+          framePacing: cleanFp,
+          battleEntries: [
+            { ...cleanEntry, battleIndex: 2, entranceDurationMs: 288 },
+            { ...cleanEntry, battleIndex: 3, entranceDurationMs: Number.NaN },
+            { ...cleanEntry, battleIndex: 4, entranceDurationMs: -10 },
+          ],
+        },
+        {
+          runLabel: 'cm-reduced',
+          seed: 42,
+          motion: 'os-reduced',
+          framePacing: cleanFp,
+          battleEntries: [{ ...cleanEntry, battleIndex: 2, expectedInputUnlockMs: 200, entranceDurationMs: 205 }],
+        },
+      ],
+      'both',
+    );
+    expect(crossMotionBadErrors.some((e) => e.includes('invalid entranceDurationMs=NaN'))).toBe(true);
+    expect(crossMotionBadErrors.some((e) => e.includes('invalid entranceDurationMs=-10'))).toBe(true);
+    expect(
+      crossMotionBadErrors.some((e) => !e.includes('invalid entranceDurationMs') && e.includes('NaN')),
+    ).toBe(false);
+
+    // (2a) formatCampaignSuiteHeaderLines (`0448cb26`) emits LOW_HZ tag + ordered PerfNote lines
+    const lowHzEnv = {
+      gitSha: 'e83ef2bd',
+      chromeVersion: 'Chrome/158',
+      rendererMode: 'hardware-gpu' as const,
+      gpuDisabled: false,
+      measuredHz: 24,
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+    };
+    const headerLines = formatCampaignSuiteHeaderLines(lowHzEnv, ['note-alpha', 'note-beta']);
+    expect(headerLines).toHaveLength(3);
+    expect(headerLines[0]).toContain(LOW_HZ_NON_COMPARABLE_TAG);
+    expect(headerLines[0]).toContain('measuredHz=24Hz');
+    expect(headerLines[1]).toBe('PerfNote: note-alpha');
+    expect(headerLines[2]).toBe('PerfNote: note-beta');
+    expect(formatCampaignSuiteHeaderLines({ ...lowHzEnv, measuredHz: 60 }, [])).toHaveLength(1);
+    expect(formatCampaignSuiteHeaderLines({ ...lowHzEnv, measuredHz: 60 })[0]).not.toContain(
+      LOW_HZ_NON_COMPARABLE_TAG,
+    );
+
+    // (2b) cancelActiveResumeWait (`0448cb26`): both pausePerfRecording() and resetPerfBuffers()
+    //      immediately cancel pending waitResumeSettled timer & pollRafId, resolve to true, and keep resumeTimeoutCount === 0
+    for (const cancelMode of ['pause', 'reset'] as const) {
+      let nowMs = 100;
+      let nextRafId = 1;
+      const rafCallbacks = new Map<number, (ts: number) => void>();
+      const cancelledRafIds: number[] = [];
+      let nextTimerId = 1;
+      const timers = new Map<number, () => void>();
+      const clearedTimerIds: number[] = [];
+      const probeWin: Record<string, unknown> = {
+        performance: { now: () => nowMs },
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          const id = nextRafId++;
+          rafCallbacks.set(id, cb);
+          return id;
+        },
+        cancelAnimationFrame: (id: number) => {
+          cancelledRafIds.push(id);
+          rafCallbacks.delete(id);
+        },
+        setTimeout: (cb: () => void) => {
+          const id = nextTimerId++;
+          timers.set(id, cb);
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          clearedTimerIds.push(id);
+          timers.delete(id);
+        },
+        addEventListener: () => {},
+      };
+      const probeDoc = {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+      new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        'setTimeout',
+        'clearTimeout',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        PASSIVE_PROBE_SCRIPT,
+      )(
+        probeWin,
+        probeDoc,
+        probeWin.performance,
+        undefined,
+        undefined,
+        undefined,
+        probeWin.setTimeout,
+        probeWin.clearTimeout,
+        probeWin.requestAnimationFrame,
+        probeWin.cancelAnimationFrame,
+      );
+      const api = probeWin.__ncPlaytestProbe as {
+        readonly pausePerfRecording: () => number | null;
+        readonly resumePerfRecording: () => number;
+        readonly resetPerfBuffers: () => void;
+        readonly waitResumeSettled: (maxWaitMs?: number) => Promise<boolean>;
+        readonly getPerfPauseState: () => { readonly resumeTimeoutCount: number };
+      };
+      // Fire 1 initial rAF so prevRafTs is populated (causing resumePerfRecording to enter drain wait)
+      const firstRafEntry = [...rafCallbacks.entries()][0];
+      expect(firstRafEntry).toBeDefined();
+      rafCallbacks.delete(firstRafEntry![0]);
+      firstRafEntry![1](nowMs);
+
+      nowMs += 16.7;
+      api.pausePerfRecording();
+      nowMs += 10;
+      api.resumePerfRecording();
+
+      const waitPromise = api.waitResumeSettled(600);
+      expect(timers.size).toBe(1);
+      const pendingTimerId = [...timers.keys()][0]!;
+      const pendingPollRafId = [...rafCallbacks.keys()].at(-1)!;
+
+      if (cancelMode === 'pause') {
+        api.pausePerfRecording();
+      } else {
+        api.resetPerfBuffers();
+      }
+
+      const settled = await waitPromise;
+      expect(settled).toBe(true);
+      expect(clearedTimerIds).toContain(pendingTimerId);
+      expect(cancelledRafIds).toContain(pendingPollRafId);
+      expect(api.getPerfPauseState().resumeTimeoutCount).toBe(0);
+    }
+
+    // (2c) aggregateProbeTelemetry (`0448cb26`): totalFrames 0 / NaN (despite finite medianMs/effectiveHz)
+    //      emits segmentHzDriftWarning on both single-segment and multi-segment aggregation (and multi-segment
+    //      recomputes totalFrames=0, medianMs=0, effectiveHz=0), failing closed in validateRunPerfBudget!
+    for (const badFrames of [0, Number.NaN]) {
+      const badSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: { ...cleanFp, totalFrames: badFrames, medianMs: 16.7, effectiveHz: 60 },
+        longTasks: cleanLt,
+        battleEntries: [],
+        rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+      };
+      const singleAgg = aggregateProbeTelemetry([badSeg]);
+      expect(singleAgg.segmentHzDriftWarning).toContain('Segment telemetry incomplete: 1/1 segment recorded');
+      expect(
+        validateRunPerfBudget({
+          runLabel: `agg-single-${String(badFrames)}`,
+          framePacing: singleAgg.framePacing,
+          longTasks: singleAgg.longTasks,
+          segmentHzDriftWarning: singleAgg.segmentHzDriftWarning,
+        }).length,
+      ).toBeGreaterThanOrEqual(2);
+
+      const multiAgg = aggregateProbeTelemetry([badSeg, badSeg]);
+      expect(multiAgg.segmentHzDriftWarning).toContain('seg#1');
+      expect(multiAgg.segmentHzDriftWarning).toContain('seg#2');
+      expect(multiAgg.framePacing.totalFrames).toBe(0);
+      expect(multiAgg.framePacing.medianMs).toBe(0);
+      expect(multiAgg.framePacing.effectiveHz).toBe(0);
+    }
   });
 });
