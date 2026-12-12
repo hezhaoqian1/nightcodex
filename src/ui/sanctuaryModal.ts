@@ -1120,20 +1120,49 @@ export function mountSanctuaryModal(
 
     card.appendChild(createEl('div', 'nc-sanctuary-name', config.name));
 
+    const populateSanctuaryEffectText = (paragraph: HTMLParagraphElement, text: string): void => {
+      const tokenRe =
+        /(\d+%\s*最大气血|\d+%\s*气血|\+\d+\s*气血|充能\s*\+\d+|敌意\s*[+\-]\d+|\d+\s*→\s*\d+)/g;
+      let lastIdx = 0;
+      let match: RegExpExecArray | null;
+      let matchedAny = false;
+      while ((match = tokenRe.exec(text)) !== null) {
+        matchedAny = true;
+        if (match.index > lastIdx) {
+          paragraph.appendChild(
+            createEl('span', 'nc-sanctuary-text-seg', text.slice(lastIdx, match.index)),
+          );
+        }
+        paragraph.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
+        lastIdx = match.index + match[0].length;
+      }
+      if (!matchedAny) {
+        paragraph.textContent = text;
+        return;
+      }
+      if (lastIdx < text.length) {
+        paragraph.appendChild(createEl('span', 'nc-sanctuary-text-seg', text.slice(lastIdx)));
+      }
+    };
+
     const effectsBox = createEl('div', 'nc-sanctuary-effects');
 
     const upsideBox = createEl('div', 'nc-sanctuary-effect nc-sanctuary-effect--upside');
     upsideBox.appendChild(
       createEl('span', 'nc-sanctuary-effect-tag nc-sanctuary-effect-tag--upside', config.upsideTag),
     );
-    upsideBox.appendChild(createEl('p', 'nc-sanctuary-effect-text', config.upsideText));
+    const upsideTextEl = createEl('p', 'nc-sanctuary-effect-text');
+    populateSanctuaryEffectText(upsideTextEl, config.upsideText);
+    upsideBox.appendChild(upsideTextEl);
     effectsBox.appendChild(upsideBox);
 
     const downsideBox = createEl('div', 'nc-sanctuary-effect nc-sanctuary-effect--downside');
     downsideBox.appendChild(
       createEl('span', 'nc-sanctuary-effect-tag nc-sanctuary-effect-tag--downside', config.downsideTag),
     );
-    downsideBox.appendChild(createEl('p', 'nc-sanctuary-effect-text', config.downsideText));
+    const downsideTextEl = createEl('p', 'nc-sanctuary-effect-text');
+    populateSanctuaryEffectText(downsideTextEl, config.downsideText);
+    downsideBox.appendChild(downsideTextEl);
     effectsBox.appendChild(downsideBox);
 
     card.appendChild(effectsBox);

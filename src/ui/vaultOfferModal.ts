@@ -1178,13 +1178,63 @@ export function mountVaultOfferModal(
     head.appendChild(createEl('span', 'nc-vault-option-tag', config.tag));
     btn.appendChild(head);
 
+    const populateVaultBodyText = (bodyEl: HTMLSpanElement, bodyText: string): void => {
+      const tokenRe =
+        /(（\d+\s*→\s*\d+）|\d+\s*→\s*\d+|敌意\s*[+\-]\d+|\+\d+\s*气血|\+\d+%|直距\s*\d+\s*格内|≤\s*\d+\s*格)/g;
+      let lastIdx = 0;
+      let match: RegExpExecArray | null;
+      let matchedAny = false;
+      while ((match = tokenRe.exec(bodyText)) !== null) {
+        matchedAny = true;
+        if (match.index > lastIdx) {
+          bodyEl.appendChild(
+            createEl('span', 'nc-vault-text-seg', bodyText.slice(lastIdx, match.index)),
+          );
+        }
+        bodyEl.appendChild(createEl('span', 'nc-nowrap-token', match[0]));
+        lastIdx = match.index + match[0].length;
+      }
+      if (!matchedAny) {
+        bodyEl.textContent = bodyText;
+        return;
+      }
+      if (lastIdx < bodyText.length) {
+        bodyEl.appendChild(createEl('span', 'nc-vault-text-seg', bodyText.slice(lastIdx)));
+      }
+    };
+
+    const populateVaultEffectParagraph = (
+      paragraph: HTMLParagraphElement,
+      text: string,
+      variant: 'upside' | 'downside',
+    ): void => {
+      const colonIdx = text.indexOf('：');
+      if (colonIdx > 0) {
+        paragraph.appendChild(
+          createEl(
+            'span',
+            `nc-vault-effect-tag nc-vault-effect-tag--${variant}`,
+            text.slice(0, colonIdx + 1),
+          ),
+        );
+        const bodyEl = createEl('span', 'nc-vault-effect-body');
+        populateVaultBodyText(bodyEl, text.slice(colonIdx + 1));
+        paragraph.appendChild(bodyEl);
+      } else {
+        paragraph.textContent = text;
+      }
+    };
+
     btn.appendChild(createEl('div', 'nc-vault-option-name', config.name));
-    const upsideEl = createEl('p', 'nc-vault-upside', config.upsideText);
+    const upsideEl = createEl('p', 'nc-vault-upside');
+    populateVaultEffectParagraph(upsideEl, config.upsideText, 'upside');
     if (config.upsideTitle) {
       upsideEl.title = config.upsideTitle;
     }
     btn.appendChild(upsideEl);
-    btn.appendChild(createEl('p', 'nc-vault-downside', config.downsideText));
+    const downsideEl = createEl('p', 'nc-vault-downside');
+    populateVaultEffectParagraph(downsideEl, config.downsideText, 'downside');
+    btn.appendChild(downsideEl);
     btn.appendChild(createEl('div', 'nc-vault-cta nc-num', config.cta));
 
     const handleClick = (): void => {

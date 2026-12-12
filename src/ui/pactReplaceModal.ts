@@ -2066,6 +2066,7 @@ export function mountPactReplaceModal(
       return false;
     }
     let cur: unknown = target;
+    let firstElement: unknown = null;
     let hops = 0;
     const seen = new Set<unknown>();
     while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
@@ -2081,6 +2082,9 @@ export function mountPactReplaceModal(
         // Ignore throwing getter.
       }
       if (!isNonElementNode(cur)) {
+        if (firstElement === null) {
+          firstElement = cur;
+        }
         try {
           const rawTag = (cur as { readonly tagName?: unknown }).tagName;
           const tag = typeof rawTag === 'string' ? rawTag.trim().toUpperCase() : '';
@@ -2100,17 +2104,27 @@ export function mountPactReplaceModal(
             return false;
           }
         }
-        if (
-          safeClosest(
-            cur,
-            '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]',
-          ) != null
-        ) {
-          return true;
-        }
       }
       cur = getNextParent(cur);
       hops += 1;
+    }
+    if (firstElement !== null) {
+      const nearestCe = safeClosest(
+        firstElement,
+        '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable="false"]',
+      );
+      if (nearestCe !== null && nearestCe !== undefined) {
+        const nearestAttr = safeGetAttribute(nearestCe, 'contenteditable');
+        if (nearestAttr !== null) {
+          const norm = nearestAttr.trim().toLowerCase();
+          return norm === '' || norm === 'true' || norm === 'plaintext-only';
+        }
+        try {
+          return (nearestCe as { readonly isContentEditable?: unknown }).isContentEditable === true;
+        } catch {
+          return false;
+        }
+      }
     }
     return false;
   }

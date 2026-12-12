@@ -1611,7 +1611,7 @@ export function mountCodexModal(
 
   const DETAIL_RESTING_BOTTOM_PAD_PX = 12;
   const DETAIL_ACTIVE_CUE_HEIGHT_PX = 34;
-  const DETAIL_ACTIVE_BOTTOM_PAD_PX = 44;
+  const DETAIL_ACTIVE_BOTTOM_PAD_PX = 48;
   const DETAIL_ACTIVE_PAD_DELTA_PX = DETAIL_ACTIVE_BOTTOM_PAD_PX - DETAIL_RESTING_BOTTOM_PAD_PX;
 
   function findLastVisibleDetailChild(): HTMLElement | null {
