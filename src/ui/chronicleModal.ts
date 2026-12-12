@@ -1525,8 +1525,14 @@ export function mountChronicleModal(
             if (rel.otherAbove) {
               return true;
             }
-          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
-            return true;
+          } else {
+            const selfWinsSameZ = allowSameZEarlierActive && activeDialog === dialog && rel.otherZ > 0;
+            if (
+              rel.otherZ > rel.selfZ ||
+              (rel.otherZ === rel.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+            ) {
+              return true;
+            }
           }
         }
         if (activeDialog !== null && activeDialog !== dialog) {

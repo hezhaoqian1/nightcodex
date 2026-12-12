@@ -3848,8 +3848,14 @@ export function mountCodexModal(
             if (rel.otherAbove) {
               return true;
             }
-          } else if (rel.otherZ > rel.selfZ || (rel.otherZ === rel.selfZ && i > scan.selfIdx)) {
-            return true;
+          } else {
+            const selfWinsSameZ = allowSameZEarlierActive && activeDialog === modal && rel.otherZ > 0;
+            if (
+              rel.otherZ > rel.selfZ ||
+              (rel.otherZ === rel.selfZ && i > scan.selfIdx && !selfWinsSameZ)
+            ) {
+              return true;
+            }
           }
         }
         if (docScan !== null && !docScan.foundSelf) {
