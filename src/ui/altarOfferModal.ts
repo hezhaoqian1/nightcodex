@@ -1088,7 +1088,7 @@ export function mountAltarOfferModal(
       return;
     }
     if (
-      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditableTarget(event.target) ||
       isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
       hasHigherOpenDialog(true)
     ) {

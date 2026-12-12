@@ -79,6 +79,8 @@ interface DirectorInternals {
     readonly unitId: string;
     readonly ageMs: number;
     readonly durationMs: number;
+    readonly rawDelayMs?: number;
+    readonly syncDelayWithHitstop?: boolean;
   }>;
   readonly shakes: Array<{ readonly ageMs: number; readonly durationMs: number; readonly amplitude: number }>;
   readonly pendingHitstops: Array<{ readonly delayRemainingMs: number; readonly durationMs: number }>;
@@ -5534,5 +5536,334 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
         `Trigger e36437e6 #1: equal-ageMs synced Event B ${fx.kind} at -105ms (projected -195ms vs unshifted -150ms flash) MUST be suppressed`,
       ).toBe(true);
     }
+  });
+
+  it('[RedTeam 19aee2db P1 #3] resyncs paired UnitHitFlash and suppresses paired level_up/bind_success left >30ms behind on <=30ms impact_flash pull-forward', () => {
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+
+    // 1. light hit('foe_1')@225 (queues UnitHitFlash 'foe_1' -225, no impact_flash)
+    //    + heavy hit(targetId=null, same foe1Pos)@200 (queues impact_flash -200, UnitHitFlash stays -225)
+    //    + heavy hit(targetId='foe_1', same foe1Pos)@180 (pull-forward delta=20ms <= 30ms):
+    //    canScheduleImpactFlashAt exempts UnitHitFlash('foe_1', -225) because |-225 - (-200)| = 25 <= 30,
+    //    so the <=30ms else branch MUST resync UnitHitFlash('foe_1') to -180 (preventing 45ms / 22.2Hz strobe!).
+    const flashDir = new BattleVfxDirector();
+    flashDir.trigger(
+      makeEvent({ id: 'rt19_light_225', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 12 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe1Pos, element: 'fire', skillTier: 'light', delayMs: 225 },
+    );
+    flashDir.trigger(
+      makeEvent({ id: 'rt19_heavy_null_200', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 42 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 200 },
+    );
+    const internalsFlash = getInternals(flashDir);
+    const preUnitFlash = internalsFlash.hitFlashes.find((h) => h.unitId === 'foe_1');
+    expect(preUnitFlash?.ageMs).toBe(-225);
+
+    flashDir.trigger(
+      makeEvent({ id: 'rt19_sb_180', kind: 'shield_break', sourceId: 'ally_C', targetId: 'foe_1', value: null }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe1Pos, element: 'metal', delayMs: 180 },
+    );
+    const pulledImpact = internalsFlash.stageEffects.find(
+      (e) => e.kind === 'impact_flash' && e.targetId === 'foe_1',
+    );
+    const postUnitFlash = internalsFlash.hitFlashes.find((h) => h.unitId === 'foe_1');
+    expect(pulledImpact?.ageMs).toBe(-180);
+    expect(
+      Math.abs((postUnitFlash?.ageMs ?? -999) - (pulledImpact?.ageMs ?? 0)),
+      'paired UnitHitFlash MUST resync within <=30ms of pulled-forward impact_flash (no 45ms / 22.2Hz strobe)',
+    ).toBeLessThanOrEqual(30);
+    expect(postUnitFlash?.ageMs).toBe(-180);
+
+    // [RedTeam 24b4ea97 P1 #1]: when heavy@200 + heavy@225 (same beat, coalesces with flashAllowed=true ->
+    // unsuppressed -225ms choreography & #FFF6DF particles) is pulled forward by <=30ms to 180ms (else branch),
+    // the trailing -225ms strike_arc/cast_sigil/element_projectile/element_residue & #FFF6DF particles left 45ms
+    // behind -180ms MUST be suppressed (0 #FFF6DF strobe paints at t=226ms!).
+    const choreoDir = new BattleVfxDirector();
+    choreoDir.trigger(
+      makeEvent({ id: 'rt24_h200', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 42 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 200 },
+    );
+    choreoDir.trigger(
+      makeEvent({ id: 'rt24_h225', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44, effectiveness: 'advantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe1Pos, element: 'fire', skillTier: 'heavy', delayMs: 225 },
+    );
+    const cInt = getInternals(choreoDir);
+    const preTrailingChoreo = cInt.stageEffects.filter(
+      (e) =>
+        e.ageMs === -225 &&
+        (e.kind === 'strike_arc' ||
+          e.kind === 'cast_sigil' ||
+          e.kind === 'element_projectile' ||
+          e.kind === 'element_residue'),
+    );
+    expect(preTrailingChoreo.length, 'heavy fire hit @ 225ms emits unsuppressed choreography').toBeGreaterThan(0);
+    expect(preTrailingChoreo.some((fx) => fx.suppressCoreFlare === false)).toBe(true);
+
+    choreoDir.trigger(
+      makeEvent({ id: 'rt24_sb180', kind: 'shield_break', sourceId: 'ally_C', targetId: 'foe_1', value: null }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe1Pos, element: 'metal', delayMs: 180 },
+    );
+    for (const fx of preTrailingChoreo) {
+      expect(
+        fx.suppressCoreFlare,
+        `trailing -225ms ${fx.kind} left 45ms behind pulled-forward -180ms beat MUST be suppressed`,
+      ).toBe(true);
+    }
+    const trailingIvoryParticles = cInt.particles.filter(
+      (p) => p.active && p.ageMs === -225 && p.color.toUpperCase() === '#FFF6DF',
+    );
+    expect(
+      trailingIvoryParticles.length,
+      'trailing -225ms particles MUST NOT retain #FFF6DF warm-ivory glow',
+    ).toBe(0);
+    // Isolate only the suppressed -225ms beat (removing the valid -180/-200ms beat effects/particles)
+    // and step via 25ms ticks to t=250ms: Canvas2D draw() MUST emit 0 #FFF6DF paints from the suppressed -225ms beat!
+    for (let i = cInt.stageEffects.length - 1; i >= 0; i--) {
+      if (cInt.stageEffects[i]!.ageMs !== -225) {
+        cInt.stageEffects.splice(i, 1);
+      }
+    }
+    for (const p of cInt.particles) {
+      if (p.active && p.ageMs !== -225) {
+        (p as { active: boolean }).active = false;
+      }
+    }
+    for (let step = 0; step < 10; step++) {
+      choreoDir.update(0.025);
+    }
+    const rec250 = createRecorder();
+    choreoDir.draw(rec250.ctx, 1280, 720);
+    const ivoryAt250 = rec250.paints.filter((p) => p.style.toUpperCase().includes('FFF6DF'));
+    expect(
+      ivoryAt250.length,
+      'suppressed -225ms beat MUST emit 0 #FFF6DF warm-ivory paints on Canvas2D draw()',
+    ).toBe(0);
+
+    // Direct <=30ms else-branch guard: when impact_flash@200 has no prior merged history (enters else branch on 200->180)
+    // and an unsuppressed trailing strike_arc + #FFF6DF particle sit at -225ms (45ms behind -180ms),
+    // the else branch MUST suppress BOTH the trailing choreography and the #FFF6DF particle.
+    const elseDir = new BattleVfxDirector();
+    elseDir.trigger(
+      makeEvent({ id: 'rt24_e200', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 42 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 200 },
+    );
+    const eInt = getInternals(elseDir);
+    const baseStrike = eInt.stageEffects.find((e) => e.kind === 'strike_arc' && e.targetId === 'foe_1')!;
+    expect(baseStrike).toBeDefined();
+    // Clone an unsuppressed trailing strike_arc & #FFF6DF particle at -225ms without touching oldestUnsyncedAgeMs
+    eInt.stageEffects.push({ ...baseStrike, ageMs: -225, suppressCoreFlare: false });
+    const baseParticle = eInt.particles.find((p) => p.active && p.ageMs === -200);
+    if (baseParticle !== undefined) {
+      const freeSlot = eInt.particles.find((p) => !p.active);
+      if (freeSlot !== undefined) {
+        Object.assign(freeSlot, { ...baseParticle, active: true, ageMs: -225, color: '#FFF6DF' });
+      }
+    }
+    elseDir.trigger(
+      makeEvent({ id: 'rt24_e180', kind: 'shield_break', sourceId: 'ally_C', targetId: 'foe_1', value: null }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1], targetPos: foe1Pos, element: 'metal', delayMs: 180 },
+    );
+    const trailingElseStrike = eInt.stageEffects.find((e) => e.kind === 'strike_arc' && e.ageMs === -225);
+    expect(
+      trailingElseStrike?.suppressCoreFlare,
+      '<=30ms else branch MUST suppress trailing -225ms strike_arc left 45ms behind -180ms',
+    ).toBe(true);
+    const trailingElseIvory = eInt.particles.filter(
+      (p) => p.active && p.ageMs === -225 && p.color.toUpperCase() === '#FFF6DF',
+    );
+    expect(
+      trailingElseIvory.length,
+      '<=30ms else branch MUST strip #FFF6DF from trailing -225ms impact particles',
+    ).toBe(0);
+
+    // 2. hit@200 + level_up@225 + hit@180 (delta=20ms <= 30ms):
+    //    level_up left 45ms behind pulled-forward -180ms impact_flash MUST be suppressed with 0 #FFF6DF paints.
+    const lvDir = new BattleVfxDirector();
+    lvDir.trigger(
+      makeEvent({ id: 'rt19_lv_hit_200', kind: 'hit', sourceId: 'ally_A', targetId: 'foe_1', value: 38 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foe1Pos, element: 'fire', skillTier: 'heavy', delayMs: 200 },
+    );
+    lvDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 225);
+    const lvInt = getInternals(lvDir);
+    expect(lvInt.stageEffects.find((e) => e.kind === 'level_up')?.suppressCoreFlare).toBe(false);
+
+    lvDir.trigger(
+      makeEvent({ id: 'rt19_lv_hit_180', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 44 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0], targetPos: foe1Pos, element: 'water', skillTier: 'heavy', delayMs: 180 },
+    );
+    const pulledLvImpact = lvInt.stageEffects.find(
+      (e) => e.kind === 'impact_flash' && e.targetId === 'foe_1',
+    );
+    const supersededLv = lvInt.stageEffects.find((e) => e.kind === 'level_up');
+    expect(pulledLvImpact?.ageMs).toBe(-180);
+    expect(
+      supersededLv?.suppressCoreFlare,
+      'level_up at -225ms left 45ms behind pulled-forward -180ms impact_flash MUST set suppressCoreFlare=true',
+    ).toBe(true);
+  });
+
+  it('[RedTeam 19aee2db R2-1 P1] <=30ms synced impact_flash pull-forward does NOT double-project hitstop or delay an earlier/same-beat UnitHitFlash backward', () => {
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+
+    // 1. Lead light hit(0ms, targetId: null) starts 45ms hitstop without scheduling a flash at t=0.
+    // 2. corrode_tick('foe_1', delayMs=180) -> unsynced UnitHitFlash at ageMs=-180, rawDelayMs=180, sync=false (0 pending hitstop).
+    // 3. heavy hit(targetId: null, foe1Pos, delayMs=200) -> impact_flash at ageMs=-200, rawDelayMs=200, sync=false.
+    // 4. heavy hit('foe_1', foe1Pos, delayMs=140) -> synced impact_flash at ageMs=-(45+140)=-185, rawDelayMs=140, sync=true;
+    //    pulls existing -200 -> -185 (delta=15ms <= 30ms, enters else branch).
+    //    UnitHitFlash('foe_1') at -180 is 5ms EARLIER than -185 (within 30ms);
+    //    line 3213 MUST NOT double-project existing.ageMs (-185 -> -275) or delay UnitHitFlash backward to -185 / raw=140 / sync=true!
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'rt_r2_lead0', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_r2_c180', kind: 'corrode_tick', sourceId: null, targetId: 'foe_1', value: 12 }),
+      {
+        sourcePos: foe1Pos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        delayMs: 180,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_r2_h200', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 200,
+      },
+    );
+    const internals = getInternals(dir);
+    const preUnit = internals.hitFlashes.find((h) => h.unitId === 'foe_1');
+    expect(preUnit?.ageMs).toBe(-180);
+
+    dir.trigger(
+      makeEvent({ id: 'rt_r2_h140', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 46 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 140,
+      },
+    );
+    const postImpact = internals.stageEffects.find(
+      (e) => e.kind === 'impact_flash' && e.targetId === 'foe_1',
+    );
+    const postUnit = internals.hitFlashes.find((h) => h.unitId === 'foe_1');
+    expect(postImpact?.ageMs).toBe(-185);
+    expect(
+      postUnit?.ageMs,
+      'earlier UnitHitFlash(-180) MUST NOT be delayed backward to -185 by double-projection',
+    ).toBe(-180);
+    expect(
+      postUnit?.syncDelayWithHitstop,
+      'earlier unsynced UnitHitFlash MUST NOT have syncDelayWithHitstop corrupted to true',
+    ).toBe(false);
+
+    // Same-timestamp case (light hit @ 180 + heavy @ 195 + synced heavy @ 135 -> both at -180ms):
+    // MUST NOT mutate UnitHitFlash rawDelayMs/syncDelayWithHitstop on 0ms difference!
+    const dirSame = new BattleVfxDirector();
+    dirSame.trigger(
+      makeEvent({ id: 'rt_r2_s0', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dirSame.trigger(
+      makeEvent({ id: 'rt_r2_s180', kind: 'hit', sourceId: 'ally_B', targetId: 'foe_1', value: 12 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[1],
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'light',
+        delayMs: 180,
+      },
+    );
+    dirSame.trigger(
+      makeEvent({ id: 'rt_r2_s195', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 195,
+      },
+    );
+    dirSame.trigger(
+      makeEvent({ id: 'rt_r2_s135', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 46 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 135,
+      },
+    );
+    const sameInt = getInternals(dirSame);
+    const postSameUnit = sameInt.hitFlashes.find((h) => h.unitId === 'foe_1');
+    expect(postSameUnit?.ageMs).toBe(-180);
+    expect(postSameUnit?.rawDelayMs, '0ms same-timestamp UnitHitFlash rawDelayMs(180) MUST NOT be corrupted to 135').toBe(180);
+    expect(postSameUnit?.syncDelayWithHitstop).toBe(false);
+
+    // Trailing case: UnitHitFlash at -225 left 40ms behind pulled-forward synced impact_flash(-185) STILL pulls forward to -185/raw=140
+    const dirTrail = new BattleVfxDirector();
+    dirTrail.trigger(
+      makeEvent({ id: 'rt_r2_t0', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dirTrail.trigger(
+      makeEvent({ id: 'rt_r2_t225', kind: 'corrode_tick', sourceId: null, targetId: 'foe_1', value: 12 }),
+      {
+        sourcePos: foe1Pos,
+        targetPos: foe1Pos,
+        element: 'earth',
+        delayMs: 225,
+      },
+    );
+    dirTrail.trigger(
+      makeEvent({ id: 'rt_r2_t200', kind: 'hit', sourceId: 'ally_A', targetId: null, value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 200,
+      },
+    );
+    dirTrail.trigger(
+      makeEvent({ id: 'rt_r2_t140', kind: 'hit', sourceId: 'ally_C', targetId: 'foe_1', value: 46 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe1Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 140,
+      },
+    );
+    const trailInt = getInternals(dirTrail);
+    const postTrailUnit = trailInt.hitFlashes.find((h) => h.unitId === 'foe_1');
+    expect(postTrailUnit?.ageMs, 'trailing UnitHitFlash(-225) left 40ms behind -185 MUST pull forward').toBe(-185);
+    expect(postTrailUnit?.rawDelayMs).toBe(140);
+    expect(postTrailUnit?.syncDelayWithHitstop).toBe(true);
   });
 });

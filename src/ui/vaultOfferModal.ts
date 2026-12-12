@@ -1137,7 +1137,7 @@ export function mountVaultOfferModal(
       eventTarget = null;
     }
     if (
-      isEditableEventTarget(eventTarget) ||
+      isVisibleConnectedEditableTarget(eventTarget) ||
       isVisibleConnectedEditableTarget(getActiveElementSafe()) ||
       hasHigherOpenDialog(true)
     ) {
