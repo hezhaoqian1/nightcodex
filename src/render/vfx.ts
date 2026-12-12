@@ -1780,11 +1780,45 @@ export class BattleVfxDirector {
   private hitstopRemainingMs = 0;
   private readonly pendingHitstops: PendingHitstop[] = [];
   private readonly multiHitCritHitstopBursts = new Map<string, MultiHitCritHitstopBurstState>();
+  private readonly archiveExecutedMultiHitCritBurst = (
+    state: MultiHitCritHitstopBurstState,
+    key: string,
+  ): void => {
+    if (!state.critHitstopExecuted) {
+      return;
+    }
+    const targetId = state.wave0Targets.length > 0 ? (state.wave0Targets[0] ?? null) : null;
+    for (let i = 0; i < this.executedMultiHitCritBurstCount; i += 1) {
+      if (this.executedMultiHitCritBurstKeys[i] === key) {
+        this.executedMultiHitCritBurstStartMs[i] = state.startClockMs;
+        this.executedMultiHitCritBurstIsAoe[i] = state.isAoe ? 1 : 0;
+        this.executedMultiHitCritBurstTargetId[i] = targetId;
+        return;
+      }
+    }
+    const cap = BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS;
+    if (this.executedMultiHitCritBurstCount >= cap) {
+      for (let i = 0; i < cap - 1; i += 1) {
+        this.executedMultiHitCritBurstKeys[i] = this.executedMultiHitCritBurstKeys[i + 1] ?? null;
+        this.executedMultiHitCritBurstStartMs[i] = this.executedMultiHitCritBurstStartMs[i + 1]!;
+        this.executedMultiHitCritBurstIsAoe[i] = this.executedMultiHitCritBurstIsAoe[i + 1]!;
+        this.executedMultiHitCritBurstTargetId[i] =
+          this.executedMultiHitCritBurstTargetId[i + 1] ?? null;
+      }
+      this.executedMultiHitCritBurstCount = cap - 1;
+    }
+    const idx = this.executedMultiHitCritBurstCount;
+    this.executedMultiHitCritBurstKeys[idx] = key;
+    this.executedMultiHitCritBurstStartMs[idx] = state.startClockMs;
+    this.executedMultiHitCritBurstIsAoe[idx] = state.isAoe ? 1 : 0;
+    this.executedMultiHitCritBurstTargetId[idx] = targetId;
+    this.executedMultiHitCritBurstCount = idx + 1;
+  };
   private readonly pruneQueuedMultiHitBurst = (
     state: MultiHitCritHitstopBurstState,
     key: string,
   ): void => {
-    if (state.startClockMs > this.elapsedClockMs + TIME_EPSILON_MS) {
+    if (!state.critHitstopExecuted && state.startClockMs > this.elapsedClockMs + TIME_EPSILON_MS) {
       this.multiHitCritHitstopBursts.delete(key);
     }
   };
@@ -1844,6 +1878,24 @@ export class BattleVfxDirector {
   private readonly pendingHitstopBurstStartMs = new Float64Array(
     BattleVfxDirector.MAX_PENDING_HITSTOPS,
   );
+  // Pre-allocated FIFO ledger (<= MAX_MULTIHIT_BURST_KEYS, zero per-toggle allocations)
+  // of already-executed multi-hit crit hitstop bursts archived when setReducedMotion(true)
+  // clears `multiHitCritHitstopBursts`. Prevents double 75ms freezes on
+  // setReducedMotion(true)->setReducedMotion(false) toggle-back while keeping
+  // `multiHitCritHitstopBursts.size === 0` under reducedMotion.
+  private readonly executedMultiHitCritBurstKeys: (string | null)[] = new Array<string | null>(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  ).fill(null);
+  private readonly executedMultiHitCritBurstStartMs = new Float64Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly executedMultiHitCritBurstIsAoe = new Uint8Array(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  );
+  private readonly executedMultiHitCritBurstTargetId: (string | null)[] = new Array<string | null>(
+    BattleVfxDirector.MAX_MULTIHIT_BURST_KEYS,
+  ).fill(null);
+  private executedMultiHitCritBurstCount = 0;
 
   private readonly calloutCacheX = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
   private readonly calloutCacheHalfWPop = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
@@ -2557,41 +2609,8 @@ export class BattleVfxDirector {
         ) {
           continue;
         }
-        const sameSource =
-          Math.abs(existing.sourceX - effect.sourceX) <= 2 &&
-          Math.abs(existing.sourceY - effect.sourceY) <= 2;
-        const sameTarget =
-          effect.targetId !== null && existing.targetId !== null
-            ? existing.targetId === effect.targetId
-            : Math.abs(existing.x - effect.x) <= 24 && Math.abs(existing.y - effect.y) <= 24;
-        if (sameSource && sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
-          const incomingStronger = compareCoalescedVisualPriority(effect, existing) > 0;
-          const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
-          const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
-          if (incomingTier > existingTier) {
-            existing.skillTier = effect.skillTier;
-          }
-          if (incomingStronger) {
-            existing.color = effect.color;
-            existing.secondaryColor = effect.secondaryColor;
-          }
-          existing.scale = Math.max(existing.scale, effect.scale);
-          existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
-          existing.isHeavy = existing.isHeavy || effect.isHeavy;
-          if (effect.isCrit === true) {
-            existing.isCrit = true;
-          }
-          if (existing.isDisadvantage === true && effect.isDisadvantage !== true) {
-            existing.isDisadvantage = undefined;
-          }
-          existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
-          const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
-          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
-            existing.suppressCoreFlare,
-            effect.suppressCoreFlare,
-            mergedAgeMs,
-          );
-          existing.ageMs = mergedAgeMs;
+        if (this.matchesSameBeatProjectile(existing, effect)) {
+          this.mergeCoalescedProjectile(existing, effect, false);
           return;
         }
       }
@@ -2753,60 +2772,8 @@ export class BattleVfxDirector {
         ) {
           continue;
         }
-        const sameSource =
-          Math.abs(existing.sourceX - effect.sourceX) <= 2 &&
-          Math.abs(existing.sourceY - effect.sourceY) <= 2;
-        const sameTarget =
-          effect.targetId !== null && existing.targetId !== null
-            ? existing.targetId === effect.targetId
-            : Math.abs(existing.x - effect.x) <= 24 && Math.abs(existing.y - effect.y) <= 24;
-        if (sameSource && sameTarget && Math.abs(existing.ageMs - effect.ageMs) <= 30) {
-          const existingCrit = existing.isCrit === true;
-          const incomingCrit = effect.isCrit === true;
-          const incomingStronger = compareCoalescedVisualPriority(effect, existing) > 0;
-          const incomingTier = getSkillTierRank(effect.skillTier, effect.isDetonate === true);
-          const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
-          if (incomingTier > existingTier) {
-            existing.skillTier = effect.skillTier;
-          }
-          if (incomingStronger) {
-            existing.color = effect.color;
-            existing.secondaryColor = effect.secondaryColor;
-            existing.angle = effect.angle;
-          }
-          existing.isCrit = existingCrit || incomingCrit;
-          existing.isDisadvantage =
-            existing.isDisadvantage === true && effect.isDisadvantage === true;
-          if (effect.hasShieldOverlay === true) {
-            existing.hasShieldOverlay = true;
-          }
-          if (
-            existing.multiHitIndex !== undefined &&
-            (effect.multiHitIndex === undefined || effect.multiHitIndex < existing.multiHitIndex)
-          ) {
-            existing.multiHitIndex = effect.multiHitIndex;
-          }
-          existing.scale = Math.max(existing.scale, effect.scale);
-          existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
-          existing.isHeavy = existing.isHeavy || effect.isHeavy;
-          existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
-          const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
-          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
-            existing.suppressCoreFlare,
-            effect.suppressCoreFlare,
-            mergedAgeMs,
-          );
-          existing.ageMs = mergedAgeMs;
-          const existingHasResistedAccent =
-            existing.element !== null &&
-            existing.element !== undefined &&
-            existing.skillTier === 'heavy';
-          if (
-            existing.isCrit === true ||
-            existing.isHeavy === true ||
-            existing.isDisadvantage !== true ||
-            existingHasResistedAccent
-          ) {
+        if (this.matchesSameBeatStrikeArc(existing, effect)) {
+          if (this.mergeCoalescedStrikeArc(existing, effect, false)) {
             this.pruneSameBeatResistedDeflect(existing);
           }
           return;
@@ -3040,68 +3007,383 @@ export class BattleVfxDirector {
     }
   }
 
+  private matchesSameBeatProjectile(existing: StageEffect, incoming: StageEffect): boolean {
+    if (
+      existing.kind !== 'element_projectile' ||
+      !incoming.element ||
+      existing.element !== incoming.element
+    ) {
+      return false;
+    }
+    const sameSource =
+      Math.abs(existing.sourceX - incoming.sourceX) <= 2 &&
+      Math.abs(existing.sourceY - incoming.sourceY) <= 2;
+    if (!sameSource) {
+      return false;
+    }
+    const sameTarget =
+      incoming.targetId !== null && existing.targetId !== null
+        ? existing.targetId === incoming.targetId
+        : Math.abs(existing.x - incoming.x) <= 24 && Math.abs(existing.y - incoming.y) <= 24;
+    return sameTarget && Math.abs(existing.ageMs - incoming.ageMs) <= 30;
+  }
+
+  private mergeCoalescedProjectile(
+    existing: StageEffect,
+    incoming: StageEffect,
+    preserveVisibleStarted: boolean,
+  ): void {
+    // Already visible & advancing on screen during live calm toggle: never rewind ageMs/t or snap geometry.
+    if (preserveVisibleStarted && existing.ageMs > 0) {
+      return;
+    }
+    const incomingStronger = compareCoalescedVisualPriority(incoming, existing) > 0;
+    const incomingTier = getSkillTierRank(incoming.skillTier, incoming.isDetonate === true);
+    const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
+    if (incomingTier > existingTier) {
+      existing.skillTier = incoming.skillTier;
+    }
+    if (incomingStronger) {
+      existing.color = incoming.color;
+      existing.secondaryColor = incoming.secondaryColor;
+    }
+    existing.scale = Math.max(existing.scale, incoming.scale);
+    existing.durationMs = Math.max(existing.durationMs, incoming.durationMs);
+    existing.isHeavy = existing.isHeavy || incoming.isHeavy;
+    if (incoming.isCrit === true) {
+      existing.isCrit = true;
+    }
+    if (existing.isDisadvantage === true && incoming.isDisadvantage !== true) {
+      existing.isDisadvantage = undefined;
+    }
+    existing.isDetonate = existing.isDetonate === true || incoming.isDetonate === true;
+    const mergedAgeMs =
+      preserveVisibleStarted && existing.ageMs >= 0
+        ? existing.ageMs
+        : mergeCoalescedAgeMs(existing.ageMs, incoming.ageMs);
+    existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
+      existing.suppressCoreFlare,
+      incoming.suppressCoreFlare,
+      mergedAgeMs,
+    );
+    existing.ageMs = mergedAgeMs;
+  }
+
+  private matchesSameBeatStrikeArc(existing: StageEffect, incoming: StageEffect): boolean {
+    if (
+      existing.kind !== 'strike_arc' ||
+      (existing.element ?? null) !== (incoming.element ?? null)
+    ) {
+      return false;
+    }
+    const sameSource =
+      Math.abs(existing.sourceX - incoming.sourceX) <= 2 &&
+      Math.abs(existing.sourceY - incoming.sourceY) <= 2;
+    if (!sameSource) {
+      return false;
+    }
+    const sameTarget =
+      incoming.targetId !== null && existing.targetId !== null
+        ? existing.targetId === incoming.targetId
+        : Math.abs(existing.x - incoming.x) <= 24 && Math.abs(existing.y - incoming.y) <= 24;
+    return sameTarget && Math.abs(existing.ageMs - incoming.ageMs) <= 30;
+  }
+
+  private mergeCoalescedStrikeArc(
+    existing: StageEffect,
+    incoming: StageEffect,
+    preserveVisibleStarted: boolean,
+  ): boolean {
+    // Already visible & advancing on screen during live calm toggle: never rewind ageMs/t or snap geometry.
+    if (preserveVisibleStarted && existing.ageMs > 0) {
+      return false;
+    }
+    const existingCrit = existing.isCrit === true;
+    const incomingCrit = incoming.isCrit === true;
+    const incomingStronger = compareCoalescedVisualPriority(incoming, existing) > 0;
+    const incomingTier = getSkillTierRank(incoming.skillTier, incoming.isDetonate === true);
+    const existingTier = getSkillTierRank(existing.skillTier, existing.isDetonate === true);
+    if (incomingTier > existingTier) {
+      existing.skillTier = incoming.skillTier;
+    }
+    if (incomingStronger) {
+      existing.color = incoming.color;
+      existing.secondaryColor = incoming.secondaryColor;
+      existing.angle = incoming.angle;
+    }
+    existing.isCrit = existingCrit || incomingCrit;
+    existing.isDisadvantage =
+      existing.isDisadvantage === true && incoming.isDisadvantage === true;
+    if (incoming.hasShieldOverlay === true) {
+      existing.hasShieldOverlay = true;
+    }
+    if (
+      existing.multiHitIndex !== undefined &&
+      (incoming.multiHitIndex === undefined || incoming.multiHitIndex < existing.multiHitIndex)
+    ) {
+      existing.multiHitIndex = incoming.multiHitIndex;
+    }
+    existing.scale = Math.max(existing.scale, incoming.scale);
+    existing.durationMs = Math.max(existing.durationMs, incoming.durationMs);
+    existing.isHeavy = existing.isHeavy || incoming.isHeavy;
+    existing.isDetonate = existing.isDetonate === true || incoming.isDetonate === true;
+    const mergedAgeMs =
+      preserveVisibleStarted && existing.ageMs >= 0
+        ? existing.ageMs
+        : mergeCoalescedAgeMs(existing.ageMs, incoming.ageMs);
+    existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
+      existing.suppressCoreFlare,
+      incoming.suppressCoreFlare,
+      mergedAgeMs,
+    );
+    existing.ageMs = mergedAgeMs;
+    const existingHasResistedAccent =
+      existing.element !== null &&
+      existing.element !== undefined &&
+      existing.skillTier === 'heavy';
+    return (
+      existing.isCrit === true ||
+      existing.isHeavy === true ||
+      existing.isDisadvantage !== true ||
+      existingHasResistedAccent
+    );
+  }
+
+  private hasUpgradedSameBeatStrikeArc(resisted: StageEffect, totalLen: number): boolean {
+    for (let j = 0; j < totalLen; j += 1) {
+      const strike = this.stageEffects[j];
+      if (strike === undefined || strike.kind !== 'strike_arc') {
+        continue;
+      }
+      const hasResistedAccent =
+        strike.element !== null &&
+        strike.element !== undefined &&
+        strike.skillTier === 'heavy';
+      if (
+        !(
+          strike.isCrit === true ||
+          strike.isHeavy === true ||
+          strike.isDisadvantage !== true ||
+          hasResistedAccent
+        )
+      ) {
+        continue;
+      }
+      const sameTarget =
+        strike.targetId !== null && resisted.targetId !== null
+          ? resisted.targetId === strike.targetId
+          : Math.abs(resisted.x - strike.x) <= 24 && Math.abs(resisted.y - strike.y) <= 24;
+      if (sameTarget && Math.abs(resisted.ageMs - strike.ageMs) <= 30) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private pruneResistedDeflectsForUpgradedStrikes(): void {
+    const total = this.stageEffects.length;
+    let write = 0;
+    for (let i = 0; i < total; i += 1) {
+      const fx = this.stageEffects[i];
+      if (fx === undefined) {
+        continue;
+      }
+      if (
+        fx.kind === 'resisted_deflect' &&
+        fx.ageMs < 0 &&
+        this.hasUpgradedSameBeatStrikeArc(fx, total)
+      ) {
+        continue;
+      }
+      this.stageEffects[write] = fx;
+      write += 1;
+    }
+    this.stageEffects.length = write;
+  }
+
+  /**
+   * Shared zero-allocation calm-mode stageEffect compaction helper invoked by both live
+   * `setReducedMotion(true)` and `setReducedStimulus(true)`.
+   *
+   * Merges queued (`ageMs < 0`) duplicate staggered `shield_absorb`/`shield_pierce` overlays
+   * and queued same-beat (`<= 30ms`) `element_projectile`/`strike_arc` effects onto an earlier
+   * kept matching entry in `this.stageEffects[0..stageWrite - 1]`.
+   *
+   * Returns `0` when `fx` should be kept, `1` when merged into an earlier kept entry, or `2`
+   * when merged into an earlier kept `strike_arc` that qualifies to prune same-beat `resisted_deflect`.
+   */
+  private tryMergeQueuedCalmStageEffect(fx: StageEffect, stageWrite: number): 0 | 1 | 2 {
+    if (fx.ageMs >= 0) {
+      return 0;
+    }
+    if (
+      (fx.kind === 'shield_absorb' || fx.kind === 'shield_pierce') &&
+      fx.isMultiHitFollowUpShield === true
+    ) {
+      const baseDuration = fx.kind === 'shield_pierce' ? 360 : 320;
+      const priorShield = this.findActiveShieldOverlay(
+        fx.kind,
+        fx.targetId,
+        fx.x,
+        fx.y,
+        typeof fx.sourceId === 'string' ? fx.sourceId : null,
+        fx.sourceX,
+        fx.sourceY,
+        fx.ageMs,
+        baseDuration,
+        stageWrite,
+        fx,
+      );
+      if (priorShield !== null) {
+        this.mergeCalmShieldOverlay(priorShield, fx.ageMs, baseDuration, fx.scale, fx.angle);
+        return 1;
+      }
+      return 0;
+    }
+    if (fx.kind === 'element_projectile' && fx.element) {
+      for (let j = stageWrite - 1; j >= 0; j -= 1) {
+        const existing = this.stageEffects[j];
+        if (
+          existing !== undefined &&
+          isStageEffectActive(existing) &&
+          this.matchesSameBeatProjectile(existing, fx)
+        ) {
+          this.mergeCoalescedProjectile(existing, fx, true);
+          return 1;
+        }
+      }
+      return 0;
+    }
+    if (fx.kind === 'strike_arc') {
+      for (let j = stageWrite - 1; j >= 0; j -= 1) {
+        const existing = this.stageEffects[j];
+        if (
+          existing !== undefined &&
+          isStageEffectActive(existing) &&
+          this.matchesSameBeatStrikeArc(existing, fx)
+        ) {
+          return this.mergeCoalescedStrikeArc(existing, fx, true) ? 2 : 1;
+        }
+      }
+      return 0;
+    }
+    return 0;
+  }
+
+  /**
+   * Shared zero-allocation calm-mode multi-hit motion compaction invoked by both live
+   * `setReducedMotion(true)` and `setReducedStimulus(true)`: prunes queued (`ageMs < delayMs`)
+   * multi-hit `lunge` motions and clamps queued multi-hit `recoil` motions to steady-state
+   * `MULTI_HIT_FOLLOWUP_RECOIL_PX` / `MULTI_HIT_FOLLOWUP_RECOIL_MS` without touching
+   * single-hit motions, already-started motions, or `swap_enter` / defeat / bind motions.
+   */
+  private compactQueuedCalmMultiHitUnitMotions(): void {
+    if (this.unitMotions.length === 0) {
+      return;
+    }
+    let motionWrite = 0;
+    for (let i = 0; i < this.unitMotions.length; i += 1) {
+      const m = this.unitMotions[i];
+      if (m === undefined) {
+        continue;
+      }
+      if (m.isMultiHit === true && m.ageMs < m.delayMs) {
+        if (m.kind === 'lunge') {
+          continue;
+        }
+        if (m.kind === 'recoil') {
+          if (m.distance > MULTI_HIT_FOLLOWUP_RECOIL_PX) {
+            m.distance = MULTI_HIT_FOLLOWUP_RECOIL_PX;
+          }
+          if (m.durationMs > MULTI_HIT_FOLLOWUP_RECOIL_MS) {
+            m.durationMs = MULTI_HIT_FOLLOWUP_RECOIL_MS;
+          }
+        }
+      }
+      this.unitMotions[motionWrite] = m;
+      motionWrite += 1;
+    }
+    this.unitMotions.length = motionWrite;
+  }
+
   public setReducedMotion(enabled: boolean): void {
     this.reducedMotion = enabled === true;
     if (this.reducedMotion) {
       this.hitstopRemainingMs = 0;
       this.clearPendingHitstops();
-      this.multiHitCritHitstopBursts.clear();
+      if (this.multiHitCritHitstopBursts.size > 0) {
+        this.multiHitCritHitstopBursts.forEach(this.archiveExecutedMultiHitCritBurst);
+        this.multiHitCritHitstopBursts.clear();
+      }
       this.hitFlashes.length = 0;
       // Purge all active & queued impact_flash stage effects and pending external flash clocks
-      // in-place (zero allocations) and stamp suppressCoreFlare on surviving stage effects so
-      // toggling reducedMotion false->true->false never resurrects #FFF6DF core flares or poisons <3Hz clocks.
-      // Also re-time queued bind_success / bind_fail_rage / defeat_ring VFX, clear timers,
-      // dissolve/rage/defeat motions, and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS (160ms)
-      // so live reduced-motion toggles stay synchronized with ExploreScene's 0.16s converge clamp
-      // and 0.42s/0.62s outro windows.
+      // in-place (zero allocations), merge queued multi-hit shield overlays and same-beat
+      // element_projectile/strike_arc duplicates, and stamp suppressCoreFlare on surviving stage
+      // effects so toggling reducedMotion false->true->false never resurrects #FFF6DF core flares
+      // or poisons <3Hz clocks. Also re-time queued bind_success / bind_fail_rage / defeat_ring
+      // VFX, clear timers, dissolve/rage/defeat motions, and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS
+      // (160ms) so live reduced-motion toggles stay synchronized with ExploreScene's 0.16s converge
+      // clamp and 0.42s/0.62s outro windows.
       let stageWrite = 0;
+      let pruneResistedForUpgradedStrikes = false;
       for (let i = 0; i < this.stageEffects.length; i += 1) {
         const fx = this.stageEffects[i];
-        if (fx !== undefined && fx.kind !== 'impact_flash') {
-          fx.suppressCoreFlare = true;
-          if (
-            (fx.kind === 'bind_success' ||
-              fx.kind === 'bind_fail_rage' ||
-              fx.kind === 'defeat_ring') &&
-            fx.ageMs < -REDUCED_BIND_DELAY_CAP_MS
-          ) {
-            const prevRemainingMs = -fx.ageMs;
-            if (fx.kind === 'bind_fail_rage' && fx.targetId !== null) {
-              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
-                const m = this.unitMotions[mIdx];
-                if (
-                  m !== undefined &&
-                  m.kind === 'rage_surge' &&
-                  m.unitId === fx.targetId &&
-                  m.ageMs < m.delayMs &&
-                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
-                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
-                ) {
-                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
-                }
-              }
-            } else if (fx.kind === 'bind_success') {
-              // Keep paired back-row promotion swap_enter motions locked to the clamped bind_success beat.
-              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
-                const m = this.unitMotions[mIdx];
-                if (
-                  m !== undefined &&
-                  m.kind === 'swap_enter' &&
-                  m.ageMs < m.delayMs &&
-                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
-                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
-                ) {
-                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
-                }
+        if (fx === undefined || fx.kind === 'impact_flash') {
+          continue;
+        }
+        const mergeResult = this.tryMergeQueuedCalmStageEffect(fx, stageWrite);
+        if (mergeResult !== 0) {
+          if (mergeResult === 2) {
+            pruneResistedForUpgradedStrikes = true;
+          }
+          continue;
+        }
+        fx.suppressCoreFlare = true;
+        if (
+          (fx.kind === 'bind_success' ||
+            fx.kind === 'bind_fail_rage' ||
+            fx.kind === 'defeat_ring') &&
+          fx.ageMs < -REDUCED_BIND_DELAY_CAP_MS
+        ) {
+          const prevRemainingMs = -fx.ageMs;
+          if (fx.kind === 'bind_fail_rage' && fx.targetId !== null) {
+            for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+              const m = this.unitMotions[mIdx];
+              if (
+                m !== undefined &&
+                m.kind === 'rage_surge' &&
+                m.unitId === fx.targetId &&
+                m.ageMs < m.delayMs &&
+                m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+              ) {
+                m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
               }
             }
-            fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+          } else if (fx.kind === 'bind_success') {
+            // Keep paired back-row promotion swap_enter motions locked to the clamped bind_success beat.
+            for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+              const m = this.unitMotions[mIdx];
+              if (
+                m !== undefined &&
+                m.kind === 'swap_enter' &&
+                m.ageMs < m.delayMs &&
+                m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+              ) {
+                m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+              }
+            }
           }
-          this.stageEffects[stageWrite] = fx;
-          stageWrite += 1;
+          fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
         }
+        this.stageEffects[stageWrite] = fx;
+        stageWrite += 1;
       }
       this.stageEffects.length = stageWrite;
+      if (pruneResistedForUpgradedStrikes) {
+        this.pruneResistedDeflectsForUpgradedStrikes();
+      }
       for (let i = 0; i < this.callouts.length; i += 1) {
         const c = this.callouts[i];
         if (
@@ -3132,6 +3414,7 @@ export class BattleVfxDirector {
           m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
         }
       }
+      this.compactQueuedCalmMultiHitUnitMotions();
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
       this.pendingDroppedGlobalFlashClocksMs.length = 0;
@@ -3244,9 +3527,10 @@ export class BattleVfxDirector {
       // defeat ash particles, and paired swap_enter motions to <= REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
       // (280ms) so live toggles stay 0ms-synced with ExploreScene's 0.28s unit-defeat SFX replay
       // and 0.56s outro clamp. Also prune unshown queued multi-hit impact_flash effects and
-      // deduplicate/merge queued duplicate staggered shield_absorb/shield_pierce overlays in-place.
+      // merge queued duplicate shield overlays and same-beat projectile/strike_arc effects in-place.
       const clampDefeatForReducedStimulus = !this.reducedMotion;
       let stageWrite = 0;
+      let pruneResistedForUpgradedStrikes = false;
       for (let i = 0; i < this.stageEffects.length; i++) {
         const fx = this.stageEffects[i];
         if (fx === undefined) {
@@ -3255,29 +3539,12 @@ export class BattleVfxDirector {
         if (fx.kind === 'impact_flash' && fx.ageMs < 0 && fx.multiHitIndex !== undefined) {
           continue;
         }
-        if (
-          (fx.kind === 'shield_absorb' || fx.kind === 'shield_pierce') &&
-          fx.ageMs < 0 &&
-          fx.isMultiHitFollowUpShield === true
-        ) {
-          const baseDuration = fx.kind === 'shield_pierce' ? 360 : 320;
-          const priorShield = this.findActiveShieldOverlay(
-            fx.kind,
-            fx.targetId,
-            fx.x,
-            fx.y,
-            typeof fx.sourceId === 'string' ? fx.sourceId : null,
-            fx.sourceX,
-            fx.sourceY,
-            fx.ageMs,
-            baseDuration,
-            stageWrite,
-            fx,
-          );
-          if (priorShield !== null) {
-            this.mergeCalmShieldOverlay(priorShield, fx.ageMs, baseDuration, fx.scale, fx.angle);
-            continue;
+        const mergeResult = this.tryMergeQueuedCalmStageEffect(fx, stageWrite);
+        if (mergeResult !== 0) {
+          if (mergeResult === 2) {
+            pruneResistedForUpgradedStrikes = true;
           }
+          continue;
         }
         fx.suppressCoreFlare = true;
         if (
@@ -3319,6 +3586,9 @@ export class BattleVfxDirector {
         stageWrite += 1;
       }
       this.stageEffects.length = stageWrite;
+      if (pruneResistedForUpgradedStrikes) {
+        this.pruneResistedDeflectsForUpgradedStrikes();
+      }
 
       if (clampDefeatForReducedStimulus) {
         for (let i = 0; i < this.unitMotions.length; i += 1) {
@@ -3347,31 +3617,7 @@ export class BattleVfxDirector {
         }
       }
 
-      if (this.unitMotions.length > 0) {
-        let motionWrite = 0;
-        for (let i = 0; i < this.unitMotions.length; i += 1) {
-          const m = this.unitMotions[i];
-          if (m === undefined) {
-            continue;
-          }
-          if (m.isMultiHit === true && m.ageMs < m.delayMs) {
-            if (m.kind === 'lunge') {
-              continue;
-            }
-            if (m.kind === 'recoil') {
-              if (m.distance > MULTI_HIT_FOLLOWUP_RECOIL_PX) {
-                m.distance = MULTI_HIT_FOLLOWUP_RECOIL_PX;
-              }
-              if (m.durationMs > MULTI_HIT_FOLLOWUP_RECOIL_MS) {
-                m.durationMs = MULTI_HIT_FOLLOWUP_RECOIL_MS;
-              }
-            }
-          }
-          this.unitMotions[motionWrite] = m;
-          motionWrite += 1;
-        }
-        this.unitMotions.length = motionWrite;
-      }
+      this.compactQueuedCalmMultiHitUnitMotions();
 
       if (this.activeParticleCount > 0) {
         for (let i = 0; i < this.particleCapacity; i++) {
@@ -4147,6 +4393,7 @@ export class BattleVfxDirector {
     this.hitstopRemainingMs = 0;
     this.clearPendingHitstops();
     this.multiHitCritHitstopBursts.clear();
+    this.clearExecutedMultiHitCritBursts();
     this.frameFreezeStarts.length = 0;
     this.frameFreezeEnds.length = 0;
     this.pendingBindClearTimers.length = 0;
@@ -4808,6 +5055,7 @@ export class BattleVfxDirector {
   public beginTurnStep(): void {
     this.clearPendingHitstops();
     this.multiHitCritHitstopBursts.clear();
+    this.clearExecutedMultiHitCritBursts();
     this.pendingBindClearTimers.length = 0;
     if (this.pendingExternalFlashClocksMs.length > 0) {
       let extWrite = 0;
@@ -8153,6 +8401,62 @@ export class BattleVfxDirector {
     );
   }
 
+  private clearExecutedMultiHitCritBursts(): void {
+    for (let i = 0; i < this.executedMultiHitCritBurstCount; i += 1) {
+      this.executedMultiHitCritBurstKeys[i] = null;
+      this.executedMultiHitCritBurstStartMs[i] = 0;
+      this.executedMultiHitCritBurstIsAoe[i] = 0;
+      this.executedMultiHitCritBurstTargetId[i] = null;
+    }
+    this.executedMultiHitCritBurstCount = 0;
+  }
+
+  private findExecutedMultiHitCritBurstIndex(burstKey: string): number {
+    for (let i = 0; i < this.executedMultiHitCritBurstCount; i += 1) {
+      if (this.executedMultiHitCritBurstKeys[i] === burstKey) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private deleteExecutedMultiHitCritBurst(burstKey: string): void {
+    const idx = this.findExecutedMultiHitCritBurstIndex(burstKey);
+    if (idx < 0) {
+      return;
+    }
+    const last = this.executedMultiHitCritBurstCount - 1;
+    for (let j = idx; j < last; j += 1) {
+      this.executedMultiHitCritBurstKeys[j] = this.executedMultiHitCritBurstKeys[j + 1] ?? null;
+      this.executedMultiHitCritBurstStartMs[j] = this.executedMultiHitCritBurstStartMs[j + 1]!;
+      this.executedMultiHitCritBurstIsAoe[j] = this.executedMultiHitCritBurstIsAoe[j + 1]!;
+      this.executedMultiHitCritBurstTargetId[j] =
+        this.executedMultiHitCritBurstTargetId[j + 1] ?? null;
+    }
+    this.executedMultiHitCritBurstKeys[last] = null;
+    this.executedMultiHitCritBurstStartMs[last] = 0;
+    this.executedMultiHitCritBurstIsAoe[last] = 0;
+    this.executedMultiHitCritBurstTargetId[last] = null;
+    this.executedMultiHitCritBurstCount = last;
+  }
+
+  private isSameArchivedExecutedAoeWave0(
+    execIdx: number,
+    hitStartClockMs: number,
+    targetId: string | null,
+    isAoeCast: boolean,
+  ): boolean {
+    if (!isAoeCast || this.executedMultiHitCritBurstIsAoe[execIdx] !== 1) {
+      return false;
+    }
+    const recordedStartMs = this.executedMultiHitCritBurstStartMs[execIdx]!;
+    if (Math.abs(hitStartClockMs - recordedStartMs) > UNIT_HIT_FLASH_SAME_BEAT_MS) {
+      return false;
+    }
+    const recordedTargetId = this.executedMultiHitCritBurstTargetId[execIdx] ?? null;
+    return targetId === null ? recordedTargetId === null : targetId !== recordedTargetId;
+  }
+
   private setMultiHitBurstState(
     burstKey: string,
     hitStartClockMs: number,
@@ -8162,6 +8466,7 @@ export class BattleVfxDirector {
     sawFollowUp: boolean,
     sawWave0: boolean,
   ): void {
+    this.deleteExecutedMultiHitCritBurst(burstKey);
     const existing = this.multiHitCritHitstopBursts.get(burstKey);
     if (existing !== undefined) {
       existing.startClockMs = hitStartClockMs;
@@ -8219,6 +8524,15 @@ export class BattleVfxDirector {
       }
       return 0;
     }
+    if (existing === undefined) {
+      const execIdx = this.findExecutedMultiHitCritBurstIndex(burstKey);
+      if (
+        execIdx >= 0 &&
+        this.isSameArchivedExecutedAoeWave0(execIdx, hitStartClockMs, targetId, isAoeCast)
+      ) {
+        return 0;
+      }
+    }
     this.setMultiHitBurstState(
       burstKey,
       hitStartClockMs,
@@ -8275,6 +8589,15 @@ export class BattleVfxDirector {
         existing.claimed = true;
         return true;
       }
+      if (existing === undefined) {
+        const execIdx = this.findExecutedMultiHitCritBurstIndex(burstKey);
+        if (
+          execIdx >= 0 &&
+          this.isSameArchivedExecutedAoeWave0(execIdx, hitStartClockMs, targetId, isAoeCast)
+        ) {
+          return false;
+        }
+      }
       this.setMultiHitBurstState(burstKey, hitStartClockMs, targetId, isAoeCast, true, false, true);
       return true;
     }
@@ -8290,6 +8613,17 @@ export class BattleVfxDirector {
       }
       existing.claimed = true;
       return true;
+    }
+
+    const execIdx = this.findExecutedMultiHitCritBurstIndex(burstKey);
+    if (execIdx >= 0) {
+      const recordedStartMs = this.executedMultiHitCritBurstStartMs[execIdx]!;
+      const isStale =
+        hitStartClockMs - recordedStartMs > BattleVfxDirector.MULTIHIT_BURST_STALE_MS ||
+        hitStartClockMs < recordedStartMs - UNIT_HIT_FLASH_SAME_BEAT_MS;
+      if (!isStale) {
+        return false;
+      }
     }
 
     this.setMultiHitBurstState(burstKey, hitStartClockMs, null, isAoeCast, true, true, false);
