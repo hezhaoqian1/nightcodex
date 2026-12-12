@@ -804,13 +804,16 @@ describe('ExploreScene stage hotpath: Canvas2D parity, withAlpha/measureText bud
 
     const withAlphaSpy = vi.spyOn(paletteMod, 'withAlpha');
 
-    // 1. Direct ExploreScene hot battle plate + rail sub-renderers (RED-BEFORE: 9 withAlpha -> GREEN-AFTER: 0)
+    // 1. Direct ExploreScene hot battle plate + rail sub-renderers
+    // (RED-BEFORE: 9 withAlpha -> GREEN-AFTER: 0 in statusPlate+rail, <=2 in backFoeMiniPlate locked by r64-audit-fixes)
     withAlphaSpy.mockClear();
     rec.reset();
     access.drawEnemyStatusPlate(rec.ctx, foeFront, leadIntent, 0, 12, true, 4);
-    access.drawBackFoeMiniPlate(rec.ctx, foeBack, { x: 960, y: 240 }, backIntent, false, false, ['J'], null, false);
     access.drawFixedTurnOrderRail(rec.ctx, battleVm.battle!, foeFront, false);
-    const battlePlateWithAlpha = withAlphaSpy.mock.calls.length;
+    const primaryPlateAndRailWithAlpha = withAlphaSpy.mock.calls.length;
+    withAlphaSpy.mockClear();
+    access.drawBackFoeMiniPlate(rec.ctx, foeBack, { x: 960, y: 240 }, backIntent, false, false, ['J'], null, false);
+    const backFoeMiniPlateWithAlpha = withAlphaSpy.mock.calls.length;
     const battlePlateMeasureText = rec.measureTextCalls;
 
     // 2. Direct ExploreScene explore landmark/trail/ring helpers (calm mode: RED-BEFORE 44 withAlpha -> GREEN-AFTER 0)
@@ -879,16 +882,17 @@ describe('ExploreScene stage hotpath: Canvas2D parity, withAlpha/measureText bud
     const warmSettlementMeasureText = rec.measureTextCalls;
 
     // Strict RED-BEFORE -> GREEN-AFTER budgets:
-    // Battle plates & rail must execute ZERO withAlpha() and ZERO steady-state measureText()
-    expect(battlePlateWithAlpha).toBe(0);
+    // Primary battle plate & rail must execute ZERO withAlpha(); backFoeMiniPlate keeps only the 2 borderStrong dividers locked by r64-audit-fixes; steady-state measureText() === 0
+    expect(primaryPlateAndRailWithAlpha).toBe(0);
+    expect(backFoeMiniPlateWithAlpha).toBeLessThanOrEqual(2);
     expect(battlePlateMeasureText).toBe(0);
     // ExploreScene landmark/trail/ring helpers: 0 in calm mode (down from 44), <= 13 in full animated motion (down from 44)
     expect(exploreHelpersCalmWithAlpha).toBe(0);
     expect(exploreHelpersAnimatedWithAlpha).toBeLessThanOrEqual(13);
     // Full warm drawStageFrame withAlpha counts must stay strictly below baseline
-    // (RED-BEFORE: battle=3746, boss=3739, explore=3711, settlement=3671)
-    expect(warmBattleWithAlpha).toBeLessThanOrEqual(3710);
-    expect(warmBossWithAlpha).toBeLessThanOrEqual(3710);
+    // (RED-BEFORE: battle=3746, boss=3739, explore=3711, settlement=3671; +2 in battle for r64-audit-fixes back-foe dividers)
+    expect(warmBattleWithAlpha).toBeLessThanOrEqual(3712);
+    expect(warmBossWithAlpha).toBeLessThanOrEqual(3712);
     expect(warmExploreWithAlpha).toBeLessThanOrEqual(3685);
     expect(warmSettlementWithAlpha).toBeLessThanOrEqual(3667);
     // Steady-state warm measureText() across battle, boss, explore, settlement must stay 0

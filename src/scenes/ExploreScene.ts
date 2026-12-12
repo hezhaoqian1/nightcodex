@@ -967,7 +967,6 @@ const INTENT_FILL_ATTACK_ENRAGED = withAlpha(PALETTE.dangerCoral, 0.16);
 const INTENT_FILL_ATTACK_NORMAL = withAlpha(PALETTE.inkDeep, 0.72);
 const BACK_FOE_DEAD_BORDER_STROKE = withAlpha(PALETTE.borderStrong, 0.92);
 const BACK_FOE_PLATE_STROKE = withAlpha(PALETTE.foeOchre, 0.82);
-const BACK_FOE_DIVIDER_STROKE = withAlpha(PALETTE.borderStrong, 0.9);
 const ENEMY_PLATE_INNER_STROKE = withAlpha(PALETTE.borderSubtle, 0.75);
 const ENEMY_TRAIL_CORRODE_FILL = withAlpha(PALETTE.jadeBright, 0.88);
 const ENEMY_TRAIL_DEFAULT_FILL = withAlpha(PALETTE.amberBright, 0.72);
@@ -15439,13 +15438,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.scale(entSnap.cameraZoom, entSnap.cameraZoom);
           ctx.translate(-w * 0.5, -h * 0.5);
         }
-        this.renderExploreStage(
-          ctx,
-          this.battleEntranceExploreVm,
-          w,
-          h,
-          this.scratchEntranceExploreOpts,
-        );
+        this.renderExploreStage(ctx, this.battleEntranceExploreVm, w, h, this.scratchEntranceExploreOpts);
         if (dungeonView.width > 0 && dungeonView.height > 0) {
           const metrics = computeViewportMetrics(dungeonView, w, h, focusPos);
           const ex = metrics.originX + (entSnap.enemyWorldPos.x + 0.5) * metrics.tileSize;
@@ -20438,7 +20431,7 @@ export class ExploreScene extends Phaser.Scene {
 
     let nextRowY = pillY + 21.5;
     if (intentVisual !== null) {
-      ctx.strokeStyle = BACK_FOE_DIVIDER_STROKE;
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
@@ -20459,7 +20452,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (hasStatuses) {
-      ctx.strokeStyle = BACK_FOE_DIVIDER_STROKE;
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
