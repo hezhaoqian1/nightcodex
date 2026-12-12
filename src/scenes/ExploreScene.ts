@@ -519,6 +519,9 @@ function isValidElementId(el: string | undefined): el is ElementId {
   );
 }
 
+const MAX_SAME_BEAT_HEAL_SFX = 2;
+const EMPTY_PARTY_MEMBERS: readonly never[] = [];
+
 const MIN_SWAP_ENDPOINT_DIST_SQ = 100 * 100;
 
 function isSeparatedFromAnchor(pos: Point2D | undefined, anchor: Point2D): pos is Point2D {
@@ -6715,6 +6718,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchBossUltDelayByUid = new Map<string, number>();
   private readonly scratchBossUltSkillIds = new Set<string>();
   private readonly scratchWeaknessCueKeys = new Set<string>();
+  private readonly scratchHealCueCountByBeat = new Map<number, number>();
   private readonly scratchPierceHitsSeenByCastKey = new Map<string, number>();
   private readonly scratchDetonateHitsSeenByCastKey = new Map<string, number>();
   private readonly scratchMultiHitCountByKey = new Map<string, number>();
@@ -9607,10 +9611,12 @@ export class ExploreScene extends Phaser.Scene {
                 this.hasPendingEliteTrialOffer(),
               battleEntranceActive: this.isBattleEntranceInputLocked(),
               targetIndex: slotIndex,
-              ...(this.runState !== null
+              ...(this.runState != null
                 ? {
-                    activeIndex: this.runState.party.activeIndex,
-                    members: this.runState.party.members,
+                    activeIndex: this.runState.party?.activeIndex ?? -1,
+                    members: Array.isArray(this.runState.party?.members)
+                      ? this.runState.party.members
+                      : EMPTY_PARTY_MEMBERS,
                   }
                 : {}),
             });
@@ -12118,6 +12124,7 @@ export class ExploreScene extends Phaser.Scene {
       this.syncBattleEntranceSkipHint();
     }
 
+    let splitDeferredBattleExitRedraw = false;
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
       this.deferredBattleTurnAction != null ||
@@ -12148,7 +12155,21 @@ export class ExploreScene extends Phaser.Scene {
             this.deferredBattleTurnAction !== null &&
             !this.isBattleEntranceInputLocked()
           ) {
+            const prevPhase = this.runState.phase;
             this.flushDeferredBattleTurnAction();
+            const postFlushState: RunState | null = this.runState;
+            const nextPhase = postFlushState?.phase;
+            const hasPendingReward =
+              typeof this.hasPendingRewardOffer === 'function'
+                ? this.hasPendingRewardOffer()
+                : postFlushState?.pendingShrineOffer != null ||
+                  (postFlushState?.battleRewardMode === true &&
+                    postFlushState.pendingBattleReward != null);
+            const openedRewardModal =
+              hasPendingReward || this.shrineOfferModal?.isOpen?.() === true;
+            if ((prevPhase === 'battle' && nextPhase !== 'battle') || openedRewardModal) {
+              splitDeferredBattleExitRedraw = true;
+            }
           } else if (this.deferredBattleTurnAction === null) {
             this.battleTurnCadenceStateKey = null;
           }
@@ -12265,6 +12286,9 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (splitDeferredBattleExitRedraw) {
+      this.stageDirty = true;
+    }
     const wasStageDirty = this.stageDirty;
     const redrawArgs = this.scratchIdleRedrawArgs;
     redrawArgs.stageDirty = wasStageDirty;
@@ -12284,7 +12308,7 @@ export class ExploreScene extends Phaser.Scene {
     redrawArgs.intervalSec = STAGE_FRAME_INTERVAL_SEC;
 
     let didRedraw = false;
-    if (shouldIdleRedrawStage(this.scratchIdleRedrawArgs)) {
+    if (!splitDeferredBattleExitRedraw && shouldIdleRedrawStage(this.scratchIdleRedrawArgs)) {
       this.frameAccumSec = 0;
       this.stageDirty = false;
       this.redrawStage();
@@ -14591,14 +14615,18 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const state = this.runState;
-    const battle = state.battle;
-    const partyMembers = Array.isArray(state.party.members) ? state.party.members : [];
-    const activeMember = partyMembers[state.party.activeIndex];
+    const battle = state.battle ?? null;
+    const party = state.party;
+    const partyMembers = Array.isArray(party?.members) ? party.members : EMPTY_PARTY_MEMBERS;
+    const partyActiveIndex = party?.activeIndex ?? -1;
+    const partyMaxSize =
+      typeof party?.maxSize === 'number' && Number.isFinite(party.maxSize) ? party.maxSize : 3;
+    const activeMember = partyMembers[partyActiveIndex];
     const validPartyCount = partyMembers.filter((m) => m != null).length;
     const livingTargetIdx =
       battle !== null
         ? (() => {
-            const selectedIdx = this.resolveSelectedTargetIndex(this.currentVm.battle);
+            const selectedIdx = this.resolveSelectedTargetIndex(this.currentVm?.battle ?? null);
             if (
               selectedIdx >= 0 &&
               selectedIdx < battle.enemies.length &&
@@ -14615,7 +14643,7 @@ export class ExploreScene extends Phaser.Scene {
         : -1;
 
     const codexOnly = options?.codexOnly === true;
-    const isFullParty = validPartyCount >= state.party.maxSize;
+    const isFullParty = validPartyCount >= partyMaxSize;
     if (codexOnly) {
       this.dispatch(
         livingTargetIdx >= 0
@@ -14631,14 +14659,14 @@ export class ExploreScene extends Phaser.Scene {
 
     const targetEnemy =
       battle !== null && livingTargetIdx >= 0 ? (battle.enemies[livingTargetIdx] ?? null) : null;
-    const rawBindingView = this.currentVm.battle?.binding ?? null;
+    const rawBindingView = this.currentVm?.battle?.binding ?? null;
     const bindingMatchesTarget =
       rawBindingView !== null &&
       (targetEnemy === null || rawBindingView.targetInstanceId === targetEnemy.uid);
     const bindingView = bindingMatchesTarget ? rawBindingView : null;
     const foeView =
       targetEnemy !== null
-        ? (this.currentVm.battle?.foes?.find((f) => f != null && f.instanceId === targetEnemy.uid) ??
+        ? (this.currentVm?.battle?.foes?.find((f) => f != null && f.instanceId === targetEnemy.uid) ??
           null)
         : null;
     const pactFactorsMatchTarget =
@@ -14659,7 +14687,7 @@ export class ExploreScene extends Phaser.Scene {
         isPreview: this.isPreview,
         phase: state.phase,
         partySize: validPartyCount,
-        partyMaxSize: state.party.maxSize,
+        partyMaxSize,
         hasLivingActiveMember: activeMember != null && activeMember.hp > 0,
         hasLivingEnemy: livingTargetIdx >= 0,
         pactConditionMet,
@@ -14676,9 +14704,9 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    const targetView = foeView ?? this.currentVm.battle?.foes[livingTargetIdx] ?? null;
-    const partyViews = this.currentVm.party;
-    const activeIdx = state.party.activeIndex;
+    const targetView = foeView ?? this.currentVm?.battle?.foes[livingTargetIdx] ?? null;
+    const partyViews = this.currentVm?.party ?? EMPTY_PARTY_MEMBERS;
+    const activeIdx = partyActiveIndex;
     const rawTargetSpeciesId =
       typeof targetEnemy?.speciesId === 'string' && targetEnemy.speciesId.trim().length > 0
         ? targetEnemy.speciesId
@@ -15918,10 +15946,12 @@ export class ExploreScene extends Phaser.Scene {
         canDispatchExploreLeadSwap({
           ...exploreGuardBase,
           targetIndex: switchSlotIdx,
-          ...(this.runState !== null
+          ...(this.runState != null
             ? {
-                activeIndex: this.runState.party.activeIndex,
-                members: this.runState.party.members,
+                activeIndex: this.runState.party?.activeIndex ?? -1,
+                members: Array.isArray(this.runState.party?.members)
+                  ? this.runState.party.members
+                  : EMPTY_PARTY_MEMBERS,
               }
             : {}),
         })
@@ -17702,6 +17732,7 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchBossUltDelayByUid.clear();
     this.scratchBossUltSkillIds.clear();
     this.scratchWeaknessCueKeys.clear();
+    this.scratchHealCueCountByBeat?.clear?.();
     this.scratchPierceHitsSeenByCastKey.clear();
     this.scratchDetonateHitsSeenByCastKey.clear();
     this.scratchMultiHitCountByKey.clear();
@@ -18627,6 +18658,14 @@ export class ExploreScene extends Phaser.Scene {
                 skipAudio = true;
               } else {
                 this.scratchWeaknessCueKeys.add(weaknessCueKey);
+                audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
+              }
+            } else if (mappedCue === 'heal') {
+              const prevBeatHealCount = this.scratchHealCueCountByBeat?.get?.(exchangeBeat) ?? 0;
+              if (prevBeatHealCount >= MAX_SAME_BEAT_HEAL_SFX) {
+                skipAudio = true;
+              } else {
+                this.scratchHealCueCountByBeat?.set?.(exchangeBeat, prevBeatHealCount + 1);
                 audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
               }
             } else if (mappedCue === 'hit-light') {
@@ -26090,7 +26129,8 @@ export class ExploreScene extends Phaser.Scene {
 
     if (rectChanged) {
       this.stageDirty = true;
-      if (allowImmediateRedraw && inBattleOrOutro) {
+      const shrineOfferCovered = this.shrineOfferModal?.isOpen?.() === true;
+      if (allowImmediateRedraw && inBattleOrOutro && !shrineOfferCovered) {
         this.redrawStage();
       }
     }
