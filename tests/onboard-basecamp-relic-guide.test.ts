@@ -3051,11 +3051,581 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
-  it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
+  it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, .title.length, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');
+    expect(src).not.toContain('.title.length');
     expect(findForbiddenTerm(src)).toBeNull();
     expect(src).not.toMatch(SLANG_RE);
     expect(src).not.toMatch(FALSE_OPTION_B_HP_RE);
+    expect(src).not.toContain('三选一');
+    expect(src).not.toContain('地牢');
+  });
+});
+
+// =============================================================================
+// [W20] BaseCamp Controls Clarity: Hover Tooltips, Accessible Labels, 0-Write & Minimal Mock DOM
+// =============================================================================
+
+describe('[W20] BaseCamp controls hover tooltips, accessible labels, 0-write memoization & minimal mock DOM', () => {
+  function assertCleanControlCopy(text: string, label: string): void {
+    expect(text.length, `${label} should be non-empty`).toBeGreaterThan(0);
+    expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+    expect(text, `${label} contains 三选一`).not.toContain('三选一');
+    expect(text, `${label} contains 地牢`).not.toContain('地牢');
+    expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+    expect(text, `${label} contains false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+    expect(text, `${label} contains English stat abbrev`).not.toMatch(ENG_STAT_RE);
+    expect(text, `${label} contains Western star ★`).not.toContain('★');
+    expect(text, `${label} leaks runtime/prototype token`).not.toMatch(LEAK_TOKEN_RE);
+  }
+
+  it('equips mount-once Chinese tooltips & aria-labels on codexBtn, firstGuideDismissBtn, 3 availability chips & 5 clan chips while preserving locked labels', () => {
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onOpenCodex: vi.fn(),
+      onOpenChronicle: vi.fn(),
+      onStartRun: vi.fn(),
+      onResetDefaultSquad: vi.fn(),
+    });
+    try {
+      const codexBtn = activeEnv.container.findByClass('nc-basecamp-codex-btn')!;
+      const chronicleBtn = activeEnv.container.findByClass('nc-basecamp-chronicle-btn')!;
+      const harvestSkipBtn = activeEnv.container.findByClass('nc-basecamp-harvest-skip')!;
+      const dismissBtn = activeEnv.container.findByClass('nc-basecamp-first-guide-dismiss')!;
+
+      // Locked labels remain untouched
+      expect(chronicleBtn.title).toBe('查看近 10 局夜行志、各难度专精与跨设备备份码 [H]');
+      expect(chronicleBtn.getAttribute('aria-label')).toBe(
+        '夜行志：查看近 10 局夜行志、各难度专精与跨设备备份码 [H]',
+      );
+      expect(harvestSkipBtn.title).toBe('立即翻开剩余收获卡片并高亮解锁条目');
+      expect(harvestSkipBtn.getAttribute('aria-label')).toBe(
+        '跳过翻牌：立即翻开剩余收获卡片并高亮解锁条目',
+      );
+      expect(dismissBtn.getAttribute('aria-label')).toBe('知道了：收起初归灯台指引');
+
+      // firstGuideDismissBtn static title
+      expect(dismissBtn.title).toBe('收起本条初归灯台指引，不影响据点整备与出征');
+      assertCleanControlCopy(dismissBtn.title, 'firstGuideDismissBtn.title');
+
+      // codexBtn static title & aria-label (must explain [C], bound species, missing habitats/bond, +10% 生命/攻击/防御 NOT speed)
+      expect(codexBtn.title).toContain('[C]');
+      expect(codexBtn.title).toContain('入谱');
+      expect(codexBtn.title).toContain('栖息');
+      expect(codexBtn.title).toContain('结契');
+      expect(codexBtn.title).toContain('生命/攻击/防御');
+      expect(codexBtn.title).toContain('+10%');
+      expect(codexBtn.title).not.toContain('速度');
+      const codexAria = codexBtn.getAttribute('aria-label') ?? '';
+      expect(codexAria).toContain('[C]');
+      expect(codexAria).toContain('生命/攻击/防御');
+      expect(codexAria).toContain('+10%');
+      expect(codexAria).not.toContain('速度');
+      assertCleanControlCopy(codexBtn.title, 'codexBtn.title');
+      assertCleanControlCopy(codexAria, 'codexBtn.aria-label');
+
+      // 3 availability filter chips
+      const availChips = activeEnv.container.findAll(
+        (el) => el.dataset.filterKind === 'availability',
+      );
+      expect(availChips.map((el) => el.dataset.filterValue)).toEqual(['all', 'unlocked', 'locked']);
+      const availAll = availChips.find((el) => el.dataset.filterValue === 'all')!;
+      const availUnlocked = availChips.find((el) => el.dataset.filterValue === 'unlocked')!;
+      const availLocked = availChips.find((el) => el.dataset.filterValue === 'locked')!;
+
+      expect(availAll.title).toContain('全部');
+      expect(availAll.title).toContain('未解锁');
+      expect(availUnlocked.title).toContain('已解锁');
+      expect(availUnlocked.title).toContain('出征阵容');
+      expect(availLocked.title).toContain('尚未解锁');
+      expect(availLocked.title).toContain('进度');
+      for (const chip of availChips) {
+        assertCleanControlCopy(chip.title, `availabilityChip(${chip.dataset.filterValue}).title`);
+      }
+
+      // 5 clan filter chips aligned with sim & codexModal W18
+      const clanChips = activeEnv.container.findAll((el) => el.dataset.filterKind === 'clan');
+      expect(clanChips.map((el) => el.dataset.filterValue)).toEqual([
+        'all',
+        'corrode',
+        'seal',
+        'echo',
+        'ember',
+      ]);
+      const clanMap = new Map(clanChips.map((el) => [el.dataset.filterValue!, el]));
+
+      expect(clanMap.get('all')!.title).toContain('蚀渊');
+      expect(clanMap.get('all')!.title).toContain('刻印');
+      expect(clanMap.get('all')!.title).toContain('幽鸣');
+      expect(clanMap.get('all')!.title).toContain('残薪');
+
+      expect(clanMap.get('corrode')!.title).toContain('腐蚀');
+      expect(clanMap.get('corrode')!.title).toContain('损血');
+      expect(clanMap.get('corrode')!.title).toContain('引爆');
+      expect(clanMap.get('corrode')!.title).toContain('虚弱');
+
+      expect(clanMap.get('seal')!.title).toContain('印记');
+      expect(clanMap.get('seal')!.title).toContain('3 层');
+      expect(clanMap.get('seal')!.title).toContain('-4');
+      expect(clanMap.get('seal')!.title).toContain('厚盾');
+      expect(clanMap.get('seal')!.title).toContain('封能');
+
+      expect(clanMap.get('echo')!.title).toContain('高机动');
+      expect(clanMap.get('echo')!.title).toContain('回声');
+      expect(clanMap.get('echo')!.title).toContain('余响');
+      expect(clanMap.get('echo')!.title).toContain('越排');
+
+      expect(clanMap.get('ember')!.title).toContain('已损气血');
+      expect(clanMap.get('ember')!.title).toContain('薪火');
+      expect(clanMap.get('ember')!.title).toContain('爆发');
+
+      for (const chip of clanChips) {
+        assertCleanControlCopy(chip.title, `clanChip(${chip.dataset.filterValue}).title`);
+      }
+
+      // Opening and repeated unchanged updates perform strictly 0 writes on all mount-once controls
+      const view = makeRelicView({ runsAttempted: 1 });
+      ctrl.update(view, { isPreview: false, reducedMotion: true });
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(view, { isPreview: false, reducedMotion: true });
+      expect(codexBtn.writeCount).toBe(0);
+      expect(dismissBtn.writeCount).toBe(0);
+      for (const chip of [...availChips, ...clanChips]) {
+        expect(chip.writeCount).toBe(0);
+      }
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('memoizes dynamic tooltips & aria-labels on startBtn and resetBtn across live, squad-count, empty, preview, and missing-handler states with 0 steady-frame & closed writes', () => {
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onStartRun: vi.fn(),
+      onResetDefaultSquad: vi.fn(),
+    });
+    try {
+      const startBtn = activeEnv.container.findByClass('nc-basecamp-start-btn')!;
+      const resetBtn = activeEnv.container.findByClass('nc-basecamp-reset-btn')!;
+
+      // 0. Closed initial update(null) -> strictly 0 DOM writes
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(null);
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+
+      // 1. Live active 3/3 squad
+      const view3 = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      });
+      ctrl.update(view3, { isPreview: false, reducedMotion: true });
+      expect(startBtn.title).toContain('[Enter]');
+      expect(startBtn.title).toContain('3/3');
+      expect(startBtn.title).toContain('首发夜兽');
+      expect(startBtn.title).toContain('难度');
+      expect(startBtn.title).toContain('遗物');
+      expect(startBtn.title).toContain('兽谱共鸣');
+      expect(startBtn.title).toContain('第 1 层');
+      expect(startBtn.getAttribute('aria-label')).toContain(startBtn.title);
+      assertCleanControlCopy(startBtn.title, 'startBtn live 3/3 title');
+      assertCleanControlCopy(startBtn.getAttribute('aria-label') ?? '', 'startBtn live 3/3 aria');
+
+      expect(resetBtn.title).toBe('一键恢复默认首发阵容，不丢失已解锁夜兽与永久兽谱进度。');
+      expect(resetBtn.getAttribute('aria-label')).toContain('恢复默认阵容');
+      expect(resetBtn.getAttribute('aria-label')).toContain(resetBtn.title);
+      assertCleanControlCopy(resetBtn.title, 'resetBtn live title');
+      assertCleanControlCopy(resetBtn.getAttribute('aria-label') ?? '', 'resetBtn live aria');
+
+      // 2. Unchanged update -> strictly 0 DOM writes on startBtn, resetBtn, and whole container
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(view3, { isPreview: false, reducedMotion: true });
+      expect(startBtn.writeCount).toBe(0);
+      expect(resetBtn.writeCount).toBe(0);
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+
+      // 3. Squad count 2/3 -> startBtn tooltip updates, resetBtn does 0 writes
+      const view2 = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave', 'corrode_moss'],
+      });
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(view2, { isPreview: false, reducedMotion: true });
+      expect(startBtn.title).toContain('2/3');
+      expect(startBtn.getAttribute('aria-label')).toContain('2/3');
+      expect(resetBtn.writeCount).toBe(0);
+
+      // 4. Empty squad (0/3) -> disabled startBtn explains at least 1 starter beast required
+      const view0: BaseCampView = {
+        ...view3,
+        selectedStarterIds: [],
+      };
+      ctrl.update(view0, { isPreview: false, reducedMotion: true });
+      expect(startBtn.disabled).toBe(true);
+      expect(startBtn.title).toContain('至少 1 只');
+      expect(startBtn.getAttribute('aria-label')).toContain('至少 1 只');
+      assertCleanControlCopy(startBtn.title, 'startBtn empty squad title');
+      assertCleanControlCopy(startBtn.getAttribute('aria-label') ?? '', 'startBtn empty squad aria');
+
+      // 5. Preview mode -> both startBtn and resetBtn explain preview limitation
+      ctrl.update(view3, { isPreview: true, reducedMotion: true });
+      expect(startBtn.disabled).toBe(true);
+      expect(startBtn.title).toBe('预览模式仅供展示，切换正式存档后可按 [Enter] 提灯出征。');
+      expect(startBtn.getAttribute('aria-label')).toContain(startBtn.title);
+      expect(resetBtn.disabled).toBe(true);
+      expect(resetBtn.title).toContain('预览模式');
+      expect(resetBtn.title).toContain('恢复默认阵容');
+      expect(resetBtn.getAttribute('aria-label')).toContain(resetBtn.title);
+      assertCleanControlCopy(startBtn.title, 'startBtn preview title');
+      assertCleanControlCopy(resetBtn.title, 'resetBtn preview title');
+
+      // Unchanged preview update -> strictly 0 DOM writes
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(view3, { isPreview: true, reducedMotion: true });
+      expect(startBtn.writeCount).toBe(0);
+      expect(resetBtn.writeCount).toBe(0);
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+
+      // 6. Close & repeated closed update(null) -> strictly 0 DOM writes
+      ctrl.update(null);
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(null);
+      ctrl.update(null);
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+    } finally {
+      ctrl.destroy();
+    }
+
+    // 7. Missing handlers (onStartRun & onResetDefaultSquad omitted)
+    const noHandlerCtrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {});
+    try {
+      const startBtn = activeEnv.container.findByClass('nc-basecamp-start-btn')!;
+      const resetBtn = activeEnv.container.findByClass('nc-basecamp-reset-btn')!;
+      const view3 = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      });
+      noHandlerCtrl.update(view3, { isPreview: false, reducedMotion: true });
+      expect(startBtn.disabled).toBe(true);
+      expect(startBtn.title).toContain('未接入');
+      expect(startBtn.getAttribute('aria-label')).toContain(startBtn.title);
+      expect(resetBtn.disabled).toBe(true);
+      expect(resetBtn.title).toContain('未接入');
+      expect(resetBtn.getAttribute('aria-label')).toContain(resetBtn.title);
+      assertCleanControlCopy(startBtn.title, 'startBtn missing handler title');
+      assertCleanControlCopy(resetBtn.title, 'resetBtn missing handler title');
+    } finally {
+      noHandlerCtrl.destroy();
+    }
+  });
+
+  it('equips promoteBtn and removeBtn tooltips & aria-labels across live, sole-member, preview, missing-handler, and dirty-name states with 0 steady-frame writes', () => {
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onPromoteLead: vi.fn(),
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      // 1. Live 3-member squad
+      const view3 = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      });
+      ctrl.update(view3, { isPreview: false, reducedMotion: true });
+      const starterNames = new Map(view3.starters.map((s) => [s.speciesId, s.name]));
+      const leadName = starterNames.get('echo_eave')!;
+      const slot2Name = starterNames.get('corrode_moss')!;
+      const slot3Name = starterNames.get('ember_candle')!;
+
+      const promoteBtns = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-promote-btn'),
+      );
+      const removeBtns = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-remove-btn'),
+      );
+      expect(promoteBtns).toHaveLength(2);
+      expect(removeBtns).toHaveLength(3);
+
+      expect(promoteBtns[0]!.title).toBe(
+        `将「${slot2Name}」设为 1 号主战领队，每场战斗开局率先出阵（战斗中可按 [1]/[2]/[3] 切换）`,
+      );
+      expect(promoteBtns[0]!.getAttribute('aria-label')).toContain(slot2Name);
+      expect(promoteBtns[0]!.getAttribute('aria-label')).toContain('[1]/[2]/[3]');
+      expect(promoteBtns[1]!.title).toBe(
+        `将「${slot3Name}」设为 1 号主战领队，每场战斗开局率先出阵（战斗中可按 [1]/[2]/[3] 切换）`,
+      );
+
+      expect(removeBtns[0]!.title).toBe(
+        `将「${leadName}」移出本次出征阵容（仍永久保留在右侧名录中，可随时重新点选入队）`,
+      );
+      expect(removeBtns[0]!.getAttribute('aria-label')).toContain(leadName);
+      expect(removeBtns[1]!.title).toBe(
+        `将「${slot2Name}」移出本次出征阵容（仍永久保留在右侧名录中，可随时重新点选入队）`,
+      );
+      for (const btn of [...promoteBtns, ...removeBtns]) {
+        assertCleanControlCopy(btn.title, `live squad btn(${btn.dataset.action}).title`);
+        assertCleanControlCopy(
+          btn.getAttribute('aria-label') ?? '',
+          `live squad btn(${btn.dataset.action}).aria`,
+        );
+      }
+
+      // Unchanged update -> strictly 0 DOM writes
+      activeEnv.container.resetWritesRecursive();
+      ctrl.update(view3, { isPreview: false, reducedMotion: true });
+      expect(activeEnv.container.totalWritesRecursive()).toBe(0);
+
+      // 2. Sole member (both live and preview) -> exact locked title & aria-label
+      const soleView = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave'],
+      });
+      for (const isPreview of [false, true] as const) {
+        ctrl.update(soleView, { isPreview, reducedMotion: true });
+        const soleRemoveBtns = activeEnv.container.findAll((el) =>
+          el.classList.contains('nc-basecamp-remove-btn'),
+        );
+        expect(soleRemoveBtns).toHaveLength(1);
+        expect(soleRemoveBtns[0]!.disabled).toBe(true);
+        expect(soleRemoveBtns[0]!.title).toBe('至少保留 1 只夜兽出征');
+        expect(soleRemoveBtns[0]!.getAttribute('aria-label')).toBe('至少保留 1 只夜兽出征');
+      }
+
+      // 3. Preview mode with 3-member squad
+      ctrl.update(view3, { isPreview: true, reducedMotion: true });
+      const previewPromote = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-promote-btn'),
+      );
+      const previewRemove = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-remove-btn'),
+      );
+      expect(previewPromote[0]!.title).toBe('预览模式不可调整主战领队。');
+      expect(previewPromote[0]!.getAttribute('aria-label')).toContain('预览模式不可调整主战领队');
+      expect(previewRemove[0]!.title).toBe('预览模式不可调整出征阵容。');
+      expect(previewRemove[0]!.getAttribute('aria-label')).toContain('预览模式不可调整出征阵容');
+
+      // 4. Dirty / prototype-inherited / unsafe-token member names are cleaned cleanly
+      const dirtyProtoStarter = Object.assign(Object.create({ name: '原型偷渡兽' }), {
+        ...view3.starters.find((s) => s.speciesId === 'echo_eave')!,
+      }) as Record<string, unknown>;
+      delete dirtyProtoStarter.name;
+      const dirtyControlStarter = {
+        ...view3.starters.find((s) => s.speciesId === 'corrode_moss')!,
+        name: '\n\t 苔蚀兽 \r',
+      };
+      const dirtyUnsafeStarter = {
+        ...view3.starters.find((s) => s.speciesId === 'ember_candle')!,
+        name: '__proto__',
+      };
+      ctrl.update(
+        {
+          ...view3,
+          starters: [
+            dirtyProtoStarter as unknown as BaseCampStarterOptionView,
+            dirtyControlStarter,
+            dirtyUnsafeStarter,
+          ],
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const dirtyPromote = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-promote-btn'),
+      );
+      const dirtyRemove = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-remove-btn'),
+      );
+      expect(dirtyRemove[0]!.title).not.toContain('原型偷渡兽');
+      expect(dirtyRemove[0]!.title).toContain('echo_eave');
+      expect(dirtyPromote[0]!.title).toContain('将「苔蚀兽」设为 1 号主战领队');
+      expect(dirtyPromote[0]!.title).not.toMatch(/[\r\n\t]/);
+      expect(dirtyPromote[1]!.title).not.toContain('__proto__');
+      expect(dirtyPromote[1]!.title).toContain('ember_candle');
+    } finally {
+      ctrl.destroy();
+    }
+
+    // 5. Missing handlers (onPromoteLead & onToggleStarter omitted)
+    const noHandlerCtrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {});
+    try {
+      const view3 = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      });
+      noHandlerCtrl.update(view3, { isPreview: false, reducedMotion: true });
+      const promoteBtns = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-promote-btn'),
+      );
+      const removeBtns = activeEnv.container.findAll((el) =>
+        el.classList.contains('nc-basecamp-remove-btn'),
+      );
+      expect(promoteBtns[0]!.disabled).toBe(true);
+      expect(promoteBtns[0]!.title).toBe('当前未接入主战切换功能。');
+      expect(promoteBtns[0]!.getAttribute('aria-label')).toContain('当前未接入主战切换功能');
+      expect(removeBtns[0]!.disabled).toBe(true);
+      expect(removeBtns[0]!.title).toBe('当前未接入阵容调整功能。');
+      expect(removeBtns[0]!.getAttribute('aria-label')).toContain('当前未接入阵容调整功能');
+    } finally {
+      noHandlerCtrl.destroy();
+    }
+  });
+
+  it('survives minimal mock DOM with undefined .title and missing setAttribute/getAttribute across mount, update, preview, close, and destroy', () => {
+    const GLOBAL_KEYS = [
+      'document',
+      'window',
+      'HTMLElement',
+      'Element',
+      'HTMLButtonElement',
+      'Node',
+      'HTMLCanvasElement',
+    ] as const;
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_KEYS) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    interface BareMockEl {
+      readonly tagName: string;
+      id: string;
+      type: string;
+      tabIndex: number;
+      hidden: boolean;
+      disabled: boolean;
+      className: string;
+      textContent: string;
+      title?: string;
+      width: number;
+      height: number;
+      parentNode: BareMockEl | null;
+      readonly dataset: Record<string, string | undefined>;
+      readonly children: BareMockEl[];
+      appendChild(child: BareMockEl): BareMockEl;
+      removeChild(child: BareMockEl): BareMockEl;
+      addEventListener(): void;
+      removeEventListener(): void;
+      querySelectorAll(): BareMockEl[];
+    }
+
+    const createBareEl = (tag: string): BareMockEl => {
+      const el: BareMockEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        tabIndex: -1,
+        hidden: false,
+        disabled: false,
+        className: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        parentNode: null,
+        dataset: {},
+        children: [],
+        appendChild(child: BareMockEl): BareMockEl {
+          if (child.parentNode && child.parentNode !== el) {
+            child.parentNode.removeChild(child);
+          }
+          child.parentNode = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child: BareMockEl): BareMockEl {
+          const idx = el.children.indexOf(child);
+          if (idx >= 0) {
+            el.children.splice(idx, 1);
+            child.parentNode = null;
+          }
+          return child;
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelectorAll() {
+          return [];
+        },
+      };
+      return el;
+    };
+
+    const findAllBare = (root: BareMockEl, pred: (n: BareMockEl) => boolean): BareMockEl[] => {
+      const out: BareMockEl[] = [];
+      const walk = (n: BareMockEl): void => {
+        if (pred(n)) out.push(n);
+        for (const c of n.children) walk(c);
+      };
+      walk(root);
+      return out;
+    };
+
+    try {
+      const host = createBareEl('div');
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => createBareEl(tag),
+          addEventListener() {},
+          removeEventListener() {},
+        },
+        configurable: true,
+        writable: true,
+      });
+      for (const k of ['window', 'HTMLElement', 'Element', 'HTMLButtonElement', 'Node', 'HTMLCanvasElement'] as const) {
+        Object.defineProperty(globalThis, k, { value: undefined, configurable: true, writable: true });
+      }
+
+      const ctrl = mountBaseCampOverlay(host as unknown as HTMLElement, {
+        onOpenCodex: vi.fn(),
+        onPromoteLead: vi.fn(),
+        onToggleStarter: vi.fn(),
+        onResetDefaultSquad: vi.fn(),
+        onStartRun: vi.fn(),
+      });
+      const view3 = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      });
+      const soleView = makeRelicView({
+        runsAttempted: 1,
+        selectedStarterIds: ['echo_eave'],
+      });
+
+      expect(() => ctrl.update(null)).not.toThrow();
+      expect(() => ctrl.update(view3, { isPreview: false, reducedMotion: true })).not.toThrow();
+      expect(() => ctrl.update(view3, { isPreview: false, reducedMotion: true })).not.toThrow();
+
+      const codexBtn = findAllBare(host, (n) => n.className.includes('nc-basecamp-codex-btn'))[0]!;
+      const startBtn = findAllBare(host, (n) => n.className.includes('nc-basecamp-start-btn'))[0]!;
+      const resetBtn = findAllBare(host, (n) => n.className.includes('nc-basecamp-reset-btn'))[0]!;
+      const promoteBtn = findAllBare(host, (n) =>
+        n.className.includes('nc-basecamp-promote-btn'),
+      )[0]!;
+      const removeBtn = findAllBare(host, (n) => n.className.includes('nc-basecamp-remove-btn'))[0]!;
+      expect(codexBtn.title).toContain('[C]');
+      expect(startBtn.title).toContain('3/3');
+      expect(resetBtn.title).toContain('恢复默认首发阵容');
+      expect(promoteBtn.title).toContain('1 号主战领队');
+      expect(removeBtn.title).toContain('移出本次出征阵容');
+
+      expect(() => ctrl.update(soleView, { isPreview: false, reducedMotion: true })).not.toThrow();
+      const soleRemoveBtn = findAllBare(host, (n) =>
+        n.className.includes('nc-basecamp-remove-btn'),
+      )[0]!;
+      expect(soleRemoveBtn.title).toBe('至少保留 1 只夜兽出征');
+
+      expect(() => ctrl.update(view3, { isPreview: true, reducedMotion: true })).not.toThrow();
+      expect(() => ctrl.update(null)).not.toThrow();
+      expect(() => ctrl.destroy()).not.toThrow();
+      expect(host.children.length).toBe(0);
+    } finally {
+      for (const [key, desc] of saved) {
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
   });
 });

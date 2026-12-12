@@ -623,15 +623,161 @@ const ROSTER_PORTRAIT_CSS_SIZE = 48;
 const HARVEST_PORTRAIT_CSS_SIZE = 36;
 const MINI_EMBLEM_CSS_SIZE = 14;
 
-const CLAN_FILTER_OPTIONS: readonly { readonly value: ClanFilter; readonly label: string }[] = [
-  { value: 'all', label: '全部族系' },
-  { value: 'corrode', label: '蚀渊' },
-  { value: 'seal', label: '刻印' },
-  { value: 'echo', label: '幽鸣' },
-  { value: 'ember', label: '残薪' },
+const CLAN_FILTER_OPTIONS: readonly {
+  readonly value: ClanFilter;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  {
+    value: 'all',
+    label: '全部族系',
+    title: '不限族系，显示蚀渊、刻印、幽鸣、残薪全部四族首发候选夜兽',
+  },
+  {
+    value: 'corrode',
+    label: '蚀渊',
+    title: '仅显示蚀渊族夜兽：叠「腐蚀」持续削减防御并回合末损血，可引爆蚀层转虚弱或重创，擅长消耗破甲',
+  },
+  {
+    value: 'seal',
+    label: '刻印',
+    title: '仅显示刻印族夜兽：叠「印记」满 3 层起降速（至多 -4）并兼顾厚盾与封能，可裂印穿盾或化盾反制',
+  },
+  {
+    value: 'echo',
+    label: '幽鸣',
+    title: '仅显示幽鸣族夜兽：高机动抢先手并蓄积「回声」于回合末或换阵追加余响，擅长越排袭扰与群爆控场',
+  },
+  {
+    value: 'ember',
+    label: '残薪',
+    title: '仅显示残薪族夜兽：借已损气血与「薪火」叠层累加增伤，以燃血强攻或燃尽薪火打出高额爆发',
+  },
 ];
 
 const AVAILABILITY_FILTER_VALUES: readonly AvailabilityFilter[] = ['all', 'unlocked', 'locked'];
+
+const AVAILABILITY_FILTER_TITLES: Readonly<Record<AvailabilityFilter, string>> = {
+  all: '显示全部首发候选夜兽（含已解锁与未解锁条目）',
+  unlocked: '仅显示已解锁且可直接加入出征阵容的夜兽',
+  locked: '仅显示尚未解锁的夜兽及对应解锁条件与具体进度',
+};
+
+const CODEX_BTN_TOOLTIP =
+  '按 [C] 翻阅夜谱兽谱：查看已入谱夜兽、缺口栖息层与结契条件，及永久共鸣加成（生命/攻击/防御至多 +10%）';
+const CODEX_BTN_ARIA_LABEL =
+  '翻阅兽谱：按 [C] 翻阅夜谱兽谱，查看已入谱夜兽、缺口栖息层与结契条件，及永久共鸣加成（生命/攻击/防御至多 +10%）';
+const FIRST_GUIDE_DISMISS_TOOLTIP = '收起本条初归灯台指引，不影响据点整备与出征';
+const SQUAD_MEMBER_NAME_MAX_CHARS = 24;
+
+function safeSetAttr(el: HTMLElement, name: string, value: string): void {
+  if (typeof el.setAttribute === 'function') {
+    el.setAttribute(name, value);
+  }
+}
+
+function safeGetAttr(el: HTMLElement, name: string): string | null {
+  return typeof el.getAttribute === 'function' ? el.getAttribute(name) : null;
+}
+
+function resolveCleanSquadMemberName(member: BaseCampStarterOptionView): string {
+  const rawName = readOwnSafeStr(member, 'name', '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    rawName.length > 0 &&
+    !isUnsafeRelicGuideToken(rawName) &&
+    !UNSAFE_RELIC_GUIDE_NAME_RE.test(rawName)
+  ) {
+    return rawName.length <= SQUAD_MEMBER_NAME_MAX_CHARS
+      ? rawName
+      : `${rawName.slice(0, SQUAD_MEMBER_NAME_MAX_CHARS - 1).trimEnd()}…`;
+  }
+  const rawId = readOwnSafeStr(member, 'speciesId', '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    rawId.length > 0 &&
+    !isUnsafeRelicGuideToken(rawId) &&
+    !UNSAFE_RELIC_GUIDE_NAME_RE.test(rawId)
+  ) {
+    return rawId.length <= SQUAD_MEMBER_NAME_MAX_CHARS
+      ? rawId
+      : `${rawId.slice(0, SQUAD_MEMBER_NAME_MAX_CHARS - 1).trimEnd()}…`;
+  }
+  return '该夜兽';
+}
+
+function formatStartBtnTooltip(
+  selectedCount: number,
+  maxParty: number,
+  isPreview: boolean,
+  hasStartHandler: boolean,
+): string {
+  if (isPreview) {
+    return '预览模式仅供展示，切换正式存档后可按 [Enter] 提灯出征。';
+  }
+  const safeMaxParty = Math.max(
+    1,
+    Math.min(
+      MAX_BASE_CAMP_PARTY_SLOTS,
+      Math.round(Number.isFinite(maxParty) ? maxParty : MAX_BASE_CAMP_PARTY_SLOTS),
+    ),
+  );
+  const safeCount = Math.max(
+    0,
+    Math.min(safeMaxParty, Math.round(Number.isFinite(selectedCount) ? selectedCount : 0)),
+  );
+  if (safeCount === 0) {
+    return '请先在右侧名录中点选至少 1 只已解锁夜兽编入出征阵容，方可提灯出征。';
+  }
+  if (!hasStartHandler) {
+    return '当前未接入出征入口，暂不可提灯出征。';
+  }
+  return `按 [Enter] 携当前 ${safeCount}/${safeMaxParty} 只首发夜兽、已选难度/开局遗物与永久兽谱共鸣踏入第 1 层。`;
+}
+
+function formatResetBtnTooltip(isPreview: boolean, hasResetHandler: boolean): string {
+  if (isPreview) {
+    return '预览模式不可恢复默认阵容，切换正式存档后可重置出征阵容。';
+  }
+  if (!hasResetHandler) {
+    return '当前未接入恢复默认阵容功能。';
+  }
+  return '一键恢复默认首发阵容，不丢失已解锁夜兽与永久兽谱进度。';
+}
+
+function formatPromoteBtnTooltip(
+  memberName: string,
+  isPreview: boolean,
+  hasPromoteHandler: boolean,
+): string {
+  if (isPreview) {
+    return '预览模式不可调整主战领队。';
+  }
+  if (!hasPromoteHandler) {
+    return '当前未接入主战切换功能。';
+  }
+  return `将「${memberName}」设为 1 号主战领队，每场战斗开局率先出阵（战斗中可按 [1]/[2]/[3] 切换）`;
+}
+
+function formatRemoveBtnTooltip(
+  memberName: string,
+  isSoleMember: boolean,
+  isPreview: boolean,
+  hasToggleHandler: boolean,
+): string {
+  if (isSoleMember) {
+    return '至少保留 1 只夜兽出征';
+  }
+  if (isPreview) {
+    return '预览模式不可调整出征阵容。';
+  }
+  if (!hasToggleHandler) {
+    return '当前未接入阵容调整功能。';
+  }
+  return `将「${memberName}」移出本次出征阵容（仍永久保留在右侧名录中，可随时重新点选入队）`;
+}
 
 const SLOT_ROLE_LABELS: readonly string[] = [
   '[1] 主战领队',
@@ -1460,6 +1606,8 @@ export function mountBaseCampOverlay(
   let lastSquadSignature: string | null = null;
   let lastLoadoutSignature: string | null = null;
   let lastRosterSignature: string | null = null;
+  let lastStartBtnTip: string | null = null;
+  let lastResetBtnTip: string | null = null;
 
   const harvestCanvases: HTMLCanvasElement[] = [];
   const squadPortraitCache = new Map<string, SquadCanvasCacheEntry>();
@@ -1723,9 +1871,9 @@ export function mountBaseCampOverlay(
 
   const titleId = `nc-basecamp-title-${nextBaseCampTitleId++}`;
   const shell = createEl('section', 'nc-basecamp-shell nc-panel-frame');
-  shell.setAttribute('role', 'dialog');
-  shell.setAttribute('aria-modal', 'true');
-  shell.setAttribute('aria-labelledby', titleId);
+  safeSetAttr(shell, 'role', 'dialog');
+  safeSetAttr(shell, 'aria-modal', 'true');
+  safeSetAttr(shell, 'aria-labelledby', titleId);
   shell.tabIndex = -1;
 
   // Header
@@ -1741,11 +1889,11 @@ export function mountBaseCampOverlay(
   const resonanceWrap = createEl('div', 'nc-basecamp-resonance');
   const resonanceTextEl = createEl('span', 'nc-basecamp-resonance-text nc-num', '兽谱 0/48 · 下局全员 +0%');
   const resonanceTrack = createEl('div', 'nc-basecamp-resonance-track');
-  resonanceTrack.setAttribute('role', 'progressbar');
-  resonanceTrack.setAttribute('aria-label', '兽谱收录进度');
-  resonanceTrack.setAttribute('aria-valuemin', '0');
-  resonanceTrack.setAttribute('aria-valuemax', '100');
-  resonanceTrack.setAttribute('aria-valuenow', '0');
+  safeSetAttr(resonanceTrack, 'role', 'progressbar');
+  safeSetAttr(resonanceTrack, 'aria-label', '兽谱收录进度');
+  safeSetAttr(resonanceTrack, 'aria-valuemin', '0');
+  safeSetAttr(resonanceTrack, 'aria-valuemax', '100');
+  safeSetAttr(resonanceTrack, 'aria-valuenow', '0');
   const resonanceFill = createEl('div', 'nc-basecamp-resonance-fill');
   if (resonanceFill.style) {
     resonanceFill.style.transform = 'scaleX(0)';
@@ -1757,7 +1905,8 @@ export function mountBaseCampOverlay(
   const chronicleBtn = createEl('button', 'nc-btn nc-basecamp-chronicle-btn', '[H] 夜行志');
   chronicleBtn.type = 'button';
   chronicleBtn.title = '查看近 10 局夜行志、各难度专精与跨设备备份码 [H]';
-  chronicleBtn.setAttribute(
+  safeSetAttr(
+    chronicleBtn,
     'aria-label',
     '夜行志：查看近 10 局夜行志、各难度专精与跨设备备份码 [H]',
   );
@@ -1766,6 +1915,8 @@ export function mountBaseCampOverlay(
 
   const codexBtn = createEl('button', 'nc-btn nc-btn--amber nc-basecamp-codex-btn', '[C] 翻阅兽谱');
   codexBtn.type = 'button';
+  codexBtn.title = CODEX_BTN_TOOLTIP;
+  safeSetAttr(codexBtn, 'aria-label', CODEX_BTN_ARIA_LABEL);
 
   headerRight.appendChild(resonanceWrap);
   headerRight.appendChild(chronicleBtn);
@@ -1776,7 +1927,7 @@ export function mountBaseCampOverlay(
 
   // Post-Run Harvest & "叮" Unlock Showcase
   const harvestSection = createEl('section', 'nc-basecamp-harvest');
-  harvestSection.setAttribute('aria-label', '上局归来收获与解锁');
+  safeSetAttr(harvestSection, 'aria-label', '上局归来收获与解锁');
   harvestSection.hidden = true;
 
   const harvestHeadEl = createEl('div', 'nc-basecamp-harvest-head');
@@ -1784,7 +1935,7 @@ export function mountBaseCampOverlay(
   const harvestSkipBtn = createEl('button', 'nc-btn nc-basecamp-harvest-skip', '跳过翻牌');
   harvestSkipBtn.type = 'button';
   harvestSkipBtn.title = '立即翻开剩余收获卡片并高亮解锁条目';
-  harvestSkipBtn.setAttribute('aria-label', '跳过翻牌：立即翻开剩余收获卡片并高亮解锁条目');
+  safeSetAttr(harvestSkipBtn, 'aria-label', '跳过翻牌：立即翻开剩余收获卡片并高亮解锁条目');
   harvestSkipBtn.hidden = true;
   harvestSkipBtn.disabled = true;
   harvestHeadEl.appendChild(harvestSummaryEl);
@@ -1792,8 +1943,8 @@ export function mountBaseCampOverlay(
 
   const harvestCardsRow = createEl('div', 'nc-basecamp-harvest-cards');
   const unlockStripEl = createEl('div', 'nc-basecamp-unlock-strip');
-  unlockStripEl.setAttribute('role', 'status');
-  unlockStripEl.setAttribute('aria-live', 'polite');
+  safeSetAttr(unlockStripEl, 'role', 'status');
+  safeSetAttr(unlockStripEl, 'aria-live', 'polite');
   unlockStripEl.hidden = true;
 
   harvestSection.appendChild(harvestHeadEl);
@@ -1803,8 +1954,8 @@ export function mountBaseCampOverlay(
 
   // First-Return Onboarding Contextual Guidance Strip (M3-2)
   const firstGuideEl = createEl('div', 'nc-basecamp-first-guide');
-  firstGuideEl.setAttribute('role', 'note');
-  firstGuideEl.setAttribute('aria-label', '初归灯台指引');
+  safeSetAttr(firstGuideEl, 'role', 'note');
+  safeSetAttr(firstGuideEl, 'aria-label', '初归灯台指引');
   firstGuideEl.hidden = true;
 
   const firstGuideTextEl = createEl('span', 'nc-basecamp-first-guide-text', '');
@@ -1815,7 +1966,8 @@ export function mountBaseCampOverlay(
   );
   firstGuideDismissBtn.type = 'button';
   firstGuideDismissBtn.disabled = true;
-  firstGuideDismissBtn.setAttribute('aria-label', '知道了：收起初归灯台指引');
+  firstGuideDismissBtn.title = FIRST_GUIDE_DISMISS_TOOLTIP;
+  safeSetAttr(firstGuideDismissBtn, 'aria-label', '知道了：收起初归灯台指引');
 
   firstGuideEl.appendChild(firstGuideTextEl);
   firstGuideEl.appendChild(firstGuideDismissBtn);
@@ -1826,7 +1978,7 @@ export function mountBaseCampOverlay(
 
   // Left Column: Outgoing Squad (出征阵容)
   const squadCol = createEl('aside', 'nc-basecamp-squad-col');
-  squadCol.setAttribute('aria-label', '出征阵容');
+  safeSetAttr(squadCol, 'aria-label', '出征阵容');
 
   const squadHead = createEl('div', 'nc-basecamp-col-head');
   const squadTitle = createEl('h3', 'nc-basecamp-col-title', '出征阵容');
@@ -1859,7 +2011,7 @@ export function mountBaseCampOverlay(
 
   // Right Column: Starter Roster & Unlock Conditions
   const rosterCol = createEl('section', 'nc-basecamp-roster-col');
-  rosterCol.setAttribute('aria-label', '夜兽名录与解锁条件');
+  safeSetAttr(rosterCol, 'aria-label', '夜兽名录与解锁条件');
 
   const rosterHead = createEl('div', 'nc-basecamp-col-head');
   const rosterTitle = createEl('h3', 'nc-basecamp-col-title', '夜兽名录与解锁条件');
@@ -1869,20 +2021,21 @@ export function mountBaseCampOverlay(
 
   // Quick Filter Bar
   const filterBar = createEl('nav', 'nc-basecamp-filters');
-  filterBar.setAttribute('aria-label', '名录筛选');
+  safeSetAttr(filterBar, 'aria-label', '名录筛选');
 
   const availabilityGroup = createEl('div', 'nc-filter-group nc-basecamp-filter-group');
-  availabilityGroup.setAttribute('role', 'group');
-  availabilityGroup.setAttribute('aria-label', '解锁状态筛选');
+  safeSetAttr(availabilityGroup, 'role', 'group');
+  safeSetAttr(availabilityGroup, 'aria-label', '解锁状态筛选');
 
   const availabilityButtons = new Map<AvailabilityFilter, HTMLButtonElement>();
   for (const val of AVAILABILITY_FILTER_VALUES) {
     const initialText = val === 'all' ? '全部 (0)' : val === 'unlocked' ? '可选 (0)' : '未解锁 (0)';
     const btn = createEl('button', 'nc-filter-chip', initialText);
     btn.type = 'button';
+    btn.title = AVAILABILITY_FILTER_TITLES[val];
     btn.dataset.filterKind = 'availability';
     btn.dataset.filterValue = val;
-    btn.setAttribute('aria-pressed', String(val === availabilityFilter));
+    safeSetAttr(btn, 'aria-pressed', String(val === availabilityFilter));
     if (val === availabilityFilter) {
       addClass(btn, 'nc-filter-chip--active');
     }
@@ -1908,16 +2061,17 @@ export function mountBaseCampOverlay(
   }
 
   const clanGroup = createEl('div', 'nc-filter-group nc-basecamp-filter-group');
-  clanGroup.setAttribute('role', 'group');
-  clanGroup.setAttribute('aria-label', '族系筛选');
+  safeSetAttr(clanGroup, 'role', 'group');
+  safeSetAttr(clanGroup, 'aria-label', '族系筛选');
 
   const clanButtons = new Map<ClanFilter, HTMLButtonElement>();
   for (const opt of CLAN_FILTER_OPTIONS) {
     const btn = createEl('button', 'nc-filter-chip', opt.label);
     btn.type = 'button';
+    btn.title = opt.title;
     btn.dataset.filterKind = 'clan';
     btn.dataset.filterValue = opt.value;
-    btn.setAttribute('aria-pressed', String(opt.value === clanFilter));
+    safeSetAttr(btn, 'aria-pressed', String(opt.value === clanFilter));
     if (opt.value === clanFilter) {
       addClass(btn, 'nc-filter-chip--active');
     }
@@ -1946,11 +2100,11 @@ export function mountBaseCampOverlay(
   filterBar.appendChild(clanGroup);
 
   const rosterGridEl = createEl('div', 'nc-basecamp-roster-grid');
-  rosterGridEl.setAttribute('role', 'region');
-  rosterGridEl.setAttribute('aria-label', '夜兽列表');
+  safeSetAttr(rosterGridEl, 'role', 'region');
+  safeSetAttr(rosterGridEl, 'aria-label', '夜兽列表');
 
   const rosterScrollCueEl = createEl('div', 'nc-basecamp-roster-scroll-cue', '↓ 下滑查看更多夜兽');
-  rosterScrollCueEl.setAttribute('aria-hidden', 'true');
+  safeSetAttr(rosterScrollCueEl, 'aria-hidden', 'true');
   rosterScrollCueEl.hidden = true;
 
   rosterCol.appendChild(rosterHead);
@@ -2192,16 +2346,16 @@ export function mountBaseCampOverlay(
       const active = val === availabilityFilter;
       toggleClass(btn, 'nc-filter-chip--active', active);
       const nextPressed = String(active);
-      if (btn.getAttribute('aria-pressed') !== nextPressed) {
-        btn.setAttribute('aria-pressed', nextPressed);
+      if (safeGetAttr(btn, 'aria-pressed') !== nextPressed) {
+        safeSetAttr(btn, 'aria-pressed', nextPressed);
       }
     }
     for (const [val, btn] of clanButtons) {
       const active = val === clanFilter;
       toggleClass(btn, 'nc-filter-chip--active', active);
       const nextPressed = String(active);
-      if (btn.getAttribute('aria-pressed') !== nextPressed) {
-        btn.setAttribute('aria-pressed', nextPressed);
+      if (safeGetAttr(btn, 'aria-pressed') !== nextPressed) {
+        safeSetAttr(btn, 'aria-pressed', nextPressed);
       }
     }
   }
@@ -2717,13 +2871,18 @@ export function mountBaseCampOverlay(
         slotMain.appendChild(info);
         slotEl.appendChild(slotMain);
 
+        const memberName = resolveCleanSquadMemberName(member);
         const actions = createEl('div', 'nc-basecamp-slot-actions');
         if (slotIdx > 0) {
           const promoteBtn = createEl('button', 'nc-btn nc-basecamp-promote-btn', '设为主战');
           promoteBtn.type = 'button';
           promoteBtn.dataset.action = 'promote';
           promoteBtn.dataset.speciesId = member.speciesId;
-          promoteBtn.disabled = isPreview || handlers?.onPromoteLead === undefined;
+          const hasPromoteHandler = handlers?.onPromoteLead !== undefined;
+          promoteBtn.disabled = isPreview || !hasPromoteHandler;
+          const promoteTip = formatPromoteBtnTooltip(memberName, isPreview, hasPromoteHandler);
+          promoteBtn.title = promoteTip;
+          safeSetAttr(promoteBtn, 'aria-label', `设为主战：${promoteTip}`);
           const speciesId = member.speciesId;
           const onPromote = (): void => {
             if (destroyed || promoteBtn.disabled) return;
@@ -2739,10 +2898,16 @@ export function mountBaseCampOverlay(
         removeBtn.type = 'button';
         removeBtn.dataset.action = 'remove';
         removeBtn.dataset.speciesId = member.speciesId;
-        removeBtn.disabled = isPreview || isSoleMember || handlers?.onToggleStarter === undefined;
-        if (isSoleMember) {
-          removeBtn.title = '至少保留 1 只夜兽出征';
-        }
+        const hasToggleHandler = handlers?.onToggleStarter !== undefined;
+        removeBtn.disabled = isPreview || isSoleMember || !hasToggleHandler;
+        const removeTip = formatRemoveBtnTooltip(
+          memberName,
+          isSoleMember,
+          isPreview,
+          hasToggleHandler,
+        );
+        removeBtn.title = removeTip;
+        safeSetAttr(removeBtn, 'aria-label', isSoleMember ? removeTip : `移出：${removeTip}`);
         const speciesId = member.speciesId;
         const onRemove = (): void => {
           if (destroyed || removeBtn.disabled) return;
@@ -2963,8 +3128,8 @@ export function mountBaseCampOverlay(
       'div',
       'nc-basecamp-loadout-detail nc-basecamp-loadout-detail--structured',
     );
-    detailEl.setAttribute('role', 'status');
-    detailEl.setAttribute('aria-live', 'polite');
+    safeSetAttr(detailEl, 'role', 'status');
+    safeSetAttr(detailEl, 'aria-live', 'polite');
     let pinnedDetail: LoadoutDetailContent | null = null;
 
     const setDetailContent = (content: LoadoutDetailContent, lockedTone = false): void => {
@@ -2996,8 +3161,8 @@ export function mountBaseCampOverlay(
       const group = createEl('div', 'nc-basecamp-loadout-group');
       group.appendChild(createEl('span', 'nc-basecamp-loadout-label', '夜行难度'));
       const chips = createEl('div', 'nc-basecamp-loadout-chips');
-      chips.setAttribute('role', 'group');
-      chips.setAttribute('aria-label', '夜行难度选择');
+      safeSetAttr(chips, 'role', 'group');
+      safeSetAttr(chips, 'aria-label', '夜行难度选择');
       for (const diff of diffs) {
         const isDiffSelected = diff.unlocked && effectiveSelectedDiff === diff;
         const label = diff.unlocked
@@ -3014,7 +3179,7 @@ export function mountBaseCampOverlay(
         const btn = createEl('button', cls, label);
         btn.type = 'button';
         btn.dataset.difficultyId = diff.id;
-        btn.setAttribute('aria-pressed', String(isDiffSelected));
+        safeSetAttr(btn, 'aria-pressed', String(isDiffSelected));
         const baseInfoText = diff.unlocked
           ? `${diff.name}：${diff.description}`
           : `未解锁 · ${diff.name}：${diff.conditionLabel}${diff.progressLabel ? `（${diff.progressLabel}）` : ''}`;
@@ -3034,11 +3199,11 @@ export function mountBaseCampOverlay(
         const canSelect = diff.unlocked && !isPreview && handlers?.onSelectDifficulty !== undefined;
         if (!diff.unlocked) {
           btn.disabled = false;
-          btn.setAttribute('aria-disabled', 'true');
+          safeSetAttr(btn, 'aria-disabled', 'true');
         } else {
           btn.disabled = !canSelect;
           if (!canSelect) {
-            btn.setAttribute('aria-disabled', 'true');
+            safeSetAttr(btn, 'aria-disabled', 'true');
           }
         }
         const diffId = diff.id;
@@ -3098,8 +3263,8 @@ export function mountBaseCampOverlay(
         : `开局遗物：已解锁 ${unlockedRelicCount}/${totalRelicCount} 件，每局可选 1 件携行。`;
       group.appendChild(relicLabelEl);
       const chips = createEl('div', 'nc-basecamp-loadout-chips');
-      chips.setAttribute('role', 'group');
-      chips.setAttribute('aria-label', '开局遗物选择');
+      safeSetAttr(chips, 'role', 'group');
+      safeSetAttr(chips, 'aria-label', '开局遗物选择');
       loadoutRelicLabelEl = relicLabelEl;
       loadoutRelicChipsEl = chips;
       loadoutRelicUnlockedCount = unlockedRelicCount;
@@ -3113,7 +3278,7 @@ export function mountBaseCampOverlay(
       );
       noneBtn.type = 'button';
       noneBtn.dataset.relicId = '';
-      noneBtn.setAttribute('aria-pressed', String(noneSelected));
+      safeSetAttr(noneBtn, 'aria-pressed', String(noneSelected));
       const noneInfo = '轻装无遗物：不携带开局遗物，规避一切遗物代价词条。';
       const noneDetail = makeDetailContent([{ text: noneInfo, tone: 'summary' }]);
       noneBtn.title = noneInfo;
@@ -3161,7 +3326,7 @@ export function mountBaseCampOverlay(
         const btn = createEl('button', cls, label);
         btn.type = 'button';
         btn.dataset.relicId = relic.id;
-        btn.setAttribute('aria-pressed', String(isRelicSelected));
+        safeSetAttr(btn, 'aria-pressed', String(isRelicSelected));
         const infoDetail = relic.unlocked
           ? makeDetailContent([
               { text: `开局遗物 · ${relic.name}`, tone: 'summary' },
@@ -3178,11 +3343,11 @@ export function mountBaseCampOverlay(
           relic.unlocked && !isPreview && handlers?.onSelectStartingRelic !== undefined;
         if (!relic.unlocked) {
           btn.disabled = false;
-          btn.setAttribute('aria-disabled', 'true');
+          safeSetAttr(btn, 'aria-disabled', 'true');
         } else {
           btn.disabled = !canSelect;
           if (!canSelect) {
-            btn.setAttribute('aria-disabled', 'true');
+            safeSetAttr(btn, 'aria-disabled', 'true');
           }
         }
         const relicId = relic.id;
@@ -3257,7 +3422,7 @@ export function mountBaseCampOverlay(
     }
 
     const card = createEl('div', 'nc-starter-card nc-starter-card--locked');
-    card.setAttribute('aria-disabled', 'true');
+    safeSetAttr(card, 'aria-disabled', 'true');
     card.dataset.speciesId = starter.speciesId;
     card.dataset.starterState = 'locked';
 
@@ -3586,7 +3751,7 @@ export function mountBaseCampOverlay(
       } else {
         delete entry.el.dataset.quickSwap;
       }
-      entry.el.setAttribute('aria-pressed', String(isSelected));
+      safeSetAttr(entry.el, 'aria-pressed', String(isSelected));
 
       const isSoleSelected = isSelected && visibleSelectedIds.length <= 1;
       const canActivateCard = isQuickSwap
@@ -3598,7 +3763,7 @@ export function mountBaseCampOverlay(
         isSoleSelected;
       entry.el.disabled = cardDisabled;
       if (cardDisabled) {
-        entry.el.setAttribute('aria-disabled', 'true');
+        safeSetAttr(entry.el, 'aria-disabled', 'true');
       } else if (typeof entry.el.removeAttribute === 'function') {
         entry.el.removeAttribute('aria-disabled');
       }
@@ -3647,7 +3812,8 @@ export function mountBaseCampOverlay(
             ? quickSwapHint
             : '点击入队';
       entry.actionHintEl.textContent = actionHintText;
-      entry.el.setAttribute(
+      safeSetAttr(
+        entry.el,
         'aria-label',
         isSoleSelected
           ? `${starterName}，${badgeText}，出征底线，至少保留 1 只夜兽`
@@ -3933,8 +4099,8 @@ export function mountBaseCampOverlay(
     }
     const completionRatio = Math.max(0, Math.min(1, completionPct / 100));
     const nextCompletionStr = String(completionPct);
-    if (resonanceTrack.getAttribute('aria-valuenow') !== nextCompletionStr) {
-      resonanceTrack.setAttribute('aria-valuenow', nextCompletionStr);
+    if (safeGetAttr(resonanceTrack, 'aria-valuenow') !== nextCompletionStr) {
+      safeSetAttr(resonanceTrack, 'aria-valuenow', nextCompletionStr);
     }
     const nextFillTransform = `scaleX(${completionRatio})`;
     if (resonanceFill.style && resonanceFill.style.transform !== nextFillTransform) {
@@ -3955,7 +4121,8 @@ export function mountBaseCampOverlay(
 
     // Embark & reset CTA states
     const hasSquad = visibleSelectedIds.length > 0;
-    const nextStartDisabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
+    const hasStartHandler = handlers?.onStartRun !== undefined;
+    const nextStartDisabled = !hasSquad || isPreview || !hasStartHandler;
     if (startBtn.disabled !== nextStartDisabled) {
       startBtn.disabled = nextStartDisabled;
     }
@@ -3967,9 +4134,27 @@ export function mountBaseCampOverlay(
     if (startBtn.textContent !== nextStartText) {
       startBtn.textContent = nextStartText;
     }
-    const nextResetDisabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+    const nextStartTip = formatStartBtnTooltip(
+      visibleSelectedIds.length,
+      resolveMaxPartySize(view),
+      isPreview,
+      hasStartHandler,
+    );
+    if (lastStartBtnTip !== nextStartTip) {
+      startBtn.title = nextStartTip;
+      safeSetAttr(startBtn, 'aria-label', `${nextStartText}：${nextStartTip}`);
+      lastStartBtnTip = nextStartTip;
+    }
+    const hasResetHandler = handlers?.onResetDefaultSquad !== undefined;
+    const nextResetDisabled = isPreview || !hasResetHandler;
     if (resetBtn.disabled !== nextResetDisabled) {
       resetBtn.disabled = nextResetDisabled;
+    }
+    const nextResetTip = formatResetBtnTooltip(isPreview, hasResetHandler);
+    if (lastResetBtnTip !== nextResetTip) {
+      resetBtn.title = nextResetTip;
+      safeSetAttr(resetBtn, 'aria-label', `恢复默认阵容：${nextResetTip}`);
+      lastResetBtnTip = nextResetTip;
     }
 
     // Roster summary & availability tab counts
@@ -4102,6 +4287,8 @@ export function mountBaseCampOverlay(
     harvestSkipBtn.removeEventListener('click', onHarvestSkipClick);
     firstGuideDismissBtn.removeEventListener('click', onFirstGuideDismissClick);
     firstGuideDismissed = false;
+    lastStartBtnTip = null;
+    lastResetBtnTip = null;
     firstGuideEl.hidden = true;
     firstGuideDismissBtn.disabled = true;
     firstGuideTextEl.textContent = '';
