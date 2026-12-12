@@ -800,6 +800,7 @@ describe('W14: Minimap 11-item Legend & Topbar Status Pill Beginner Clarity', ()
     expect(src).not.toContain('JSON.stringify');
     expect(src).not.toContain('inner' + 'HTML');
     expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toContain('三选一');
     expect(src).not.toMatch(SLANG_RE);
     for (const phrase of FALSE_HP_PACT_CLAIMS) {
       expect(src).not.toContain(phrase);

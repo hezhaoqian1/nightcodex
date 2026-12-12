@@ -2567,7 +2567,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   {
     label: '遗物',
     marker: 'relic',
-    tooltip: '古坛遗物：踏入可三选一获取遗物，选前先核对增益与「▼ 代价」，亦可按 [0] 跳过。',
+    tooltip: '古坛遗物：踏入可择一获取遗物，选前先核对增益与「▼ 代价」，亦可按 [0] 跳过。',
   },
   {
     label: '憩息',
@@ -2753,6 +2753,8 @@ export function mountHud(
   let lastRenderedDownsideLedger = false;
   let lastRenderedRelicPopoverContentKey = '';
   let lastTopBarKey = '';
+  let chasingPillHasTooltip = false;
+  let bindingEnrageHasTooltip = false;
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
@@ -4649,11 +4651,12 @@ export function mountHud(
       lastBattleTargetKey = '';
       lastBindingHeaderKey = '';
       lastConditionPillKey = '';
-      if (!bindingEnragePill.hidden || bindingEnragePill.title.length > 0) {
+      if (!bindingEnragePill.hidden || bindingEnrageHasTooltip) {
         bindingEnragePill.hidden = true;
         bindingEnragePill.textContent = '';
         bindingEnragePill.title = '';
         bindingEnragePill.removeAttribute('aria-label');
+        bindingEnrageHasTooltip = false;
       }
       if (lastBindingCodexKey !== 'hidden') {
         lastBindingCodexKey = 'hidden';
@@ -5028,11 +5031,13 @@ export function mountHud(
         bindingEnragePill.textContent = `▲ 激怒×${enrageStacks}`;
         bindingEnragePill.title = enrageTip;
         bindingEnragePill.setAttribute('aria-label', enrageTip);
+        bindingEnrageHasTooltip = true;
       } else {
         bindingEnragePill.hidden = true;
-        if (bindingEnragePill.title.length > 0) {
+        if (bindingEnrageHasTooltip) {
           bindingEnragePill.title = '';
           bindingEnragePill.removeAttribute('aria-label');
+          bindingEnrageHasTooltip = false;
         }
       }
       bindingChanceLabel.textContent =
@@ -6406,9 +6411,11 @@ export function mountHud(
         chasingPill.textContent = `▲ 追击 ${safeChasing} 只`;
         chasingPill.title = chasingTip;
         chasingPill.setAttribute('aria-label', chasingTip);
-      } else if (chasingPill.title.length > 0) {
+        chasingPillHasTooltip = true;
+      } else if (chasingPillHasTooltip) {
         chasingPill.title = '';
         chasingPill.removeAttribute('aria-label');
+        chasingPillHasTooltip = false;
       }
 
       seedPill.textContent = safeSeedLabel;
@@ -6833,6 +6840,8 @@ export function mountHud(
     lastSynergyStripDense = false;
     lastSynergyStripOverflow = false;
     lastTopBarKey = '';
+    chasingPillHasTooltip = false;
+    bindingEnrageHasTooltip = false;
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
     lastBindingHeaderKey = '';
