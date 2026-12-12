@@ -1734,9 +1734,9 @@ export function computePactFactors(
   enemyAdvantageHitsByUid?: Readonly<Record<string, number>>, bossPhaseLockedForPact = false,
 ): PactFactors {
   let sameClanCount = 0;
-  if (targetEnemy !== null) {
+  if (targetEnemy != null && Array.isArray(party?.members)) {
     for (const member of party.members) {
-      if (member != null && member.hp > 0 && member.clan === targetEnemy.clan) {
+      if (member != null && Number.isFinite(member.hp) && member.hp > 0 && member.clan === targetEnemy.clan) {
         sameClanCount += 1;
       }
     }
@@ -1865,8 +1865,8 @@ export function createInitialBattleState(
   const enemies = syncEnemyRows(rawEnemies);
   const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
   const primaryEnemy = livingEnemies[0] ?? null;
-  const activePlayer = party.members[party.activeIndex];
-  const livingPartyCount = party.members.filter((member) => member != null && member.hp > 0).length;
+  const partyMembers: readonly CreatureInstance[] = Array.isArray(party?.members) ? party.members : []; const activePlayer = party != null && Number.isInteger(party.activeIndex) && party.activeIndex >= 0 && party.activeIndex < partyMembers.length ? (partyMembers[party.activeIndex] ?? undefined) : undefined;
+  const livingPartyCount = partyMembers.filter((member) => member != null && Number.isFinite(member.hp) && member.hp > 0).length;
   const relicProfile = computeRelicCombatProfile(relics, activePlayer == null ? undefined : party, content, relicSynergyMode);
   return {
     turn: 1,
@@ -1879,7 +1879,7 @@ export function createInitialBattleState(
       content,
       {},
       livingPartyCount,
-      party.members,
+      partyMembers.every((member) => member != null) ? partyMembers : partyMembers.filter((member) => member != null),
       relicProfile.defenseBp, bossState,
     ),
     enemyEnrageStacks: 0,
