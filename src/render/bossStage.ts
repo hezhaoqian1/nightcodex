@@ -390,7 +390,7 @@ interface CtxWidthCache {
   size: number;
 }
 const MAX_TEXT_WIDTH_CACHE = 256;
-const WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, CtxWidthCache>();
+let WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, CtxWidthCache>();
 
 const easeOutCubic = (t: number): number => 1 - (1 - clamp(t, 0, 1)) ** 3;
 const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number): number => {
@@ -682,7 +682,7 @@ interface TruncCacheEntry {
   text: string;
   width: number;
 }
-const TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
+let TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
 const EMPTY_TRUNC: { readonly text: string; readonly width: number } = { text: '', width: 0 };
 
 function truncateToWidthCached(
@@ -733,6 +733,43 @@ function truncateToWidthCached(
     entry.font = font; entry.src = text; entry.maxW = limit; entry.text = bestText; entry.width = bestW;
   }
   return entry;
+}
+
+/**
+ * Evicts per-context Canvas2D boss-stage text measurement and truncation caches
+ * (`WIDTH_CACHE` and `TRUNC_CACHE`) on `contextrestored`, warmup canvas release,
+ * or scene teardown.
+ *
+ * Passing `null` or `undefined` performs a global reset across all contexts; passing a specific
+ * `CanvasRenderingContext2D` evicts only that context while preserving sibling contexts.
+ */
+export function releaseBossStageContextCaches(ctx?: CanvasRenderingContext2D | null): void {
+  if (ctx === undefined || ctx === null) {
+    WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, CtxWidthCache>();
+    TRUNC_CACHE = new WeakMap<CanvasRenderingContext2D, TruncCacheEntry>();
+    return;
+  }
+  if (typeof ctx !== 'object' && typeof ctx !== 'function') {
+    return;
+  }
+  try {
+    const widthCache = WIDTH_CACHE.get(ctx);
+    if (widthCache !== undefined) {
+      for (const fontMap of widthCache.byFont.values()) {
+        fontMap.clear();
+      }
+      widthCache.byFont.clear();
+      widthCache.size = 0;
+    }
+    WIDTH_CACHE.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
+  try {
+    TRUNC_CACHE.delete(ctx);
+  } catch {
+    // Degrade cleanly on hostile/revoked proxies or invalid WeakMap keys.
+  }
 }
 
 const strCache = {
@@ -3063,6 +3100,6 @@ export function prewarmBossStageGraphics(
       drawBossCeremonyFontSlice(ctx, 4, 6);
     }
   } finally {
-    WIDTH_CACHE.delete(ctx);
+    releaseBossStageContextCaches(ctx);
   }
 }
