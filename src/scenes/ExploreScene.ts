@@ -9011,11 +9011,13 @@ export class ExploreScene extends Phaser.Scene {
       });
     } else {
       this.baseCampOverlay?.update(null);
-      const unlockNoticeTitles = this.isPreview
-        ? undefined
-        : (this.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title);
+      const settlement = this.currentVm.settlement;
+      const unlockNoticeTitles =
+        this.isPreview || settlement === null
+          ? undefined
+          : (this.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title);
       this.settlementOverlay?.update(
-        this.currentVm.settlement,
+        settlement,
         this.currentVm.codex,
         this.isPreview,
         {

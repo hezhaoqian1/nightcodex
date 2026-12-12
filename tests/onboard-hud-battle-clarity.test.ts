@@ -1973,6 +1973,56 @@ describe('W16: Battle binding header beginner tooltips (enrage, pact attempts, b
       expect(enragePill.title).toContain('已耗尽');
       expect(enragePill.title).not.toContain('[P]');
       assertCleanPlayerCopy(enragePill.title, 'W16 exhausted enragePill');
+
+      // 4. [d47222b2 P2-1] When pact attempts are exhausted (0/3), factorWeakChip.title MUST NOT instruct pressing disabled [P]
+      //    and must honestly explain weakness combat damage debuff (-7%/stack, cap -35% per damage.ts:18-19)
+      const weakChip = activeDom.host.findByClass('nc-binding-factors')!.children[1]!;
+      for (const weakPct of [40, 16, 0]) {
+        hud.update(
+          makeBattleVm({
+            binding: {
+              chancePct: 25,
+              enrageStacks: 2,
+              attemptsRemaining: 1,
+              maxAttempts: 3,
+            },
+            breakdown: {
+              basePct: 30,
+              weaknessBonusPct: weakPct,
+              sameClanCount: 0,
+              sameClanBonusPct: 0,
+              hostilityPenaltyPct: 0,
+            },
+          }),
+          { isPreview: false, battleHudAlpha: 1 },
+        );
+        expect(weakChip.title).toContain('[P]');
+
+        hud.update(
+          makeBattleVm({
+            binding: {
+              chancePct: 25,
+              enrageStacks: 2,
+              attemptsRemaining: 0,
+              maxAttempts: 3,
+            },
+            breakdown: {
+              basePct: 30,
+              weaknessBonusPct: weakPct,
+              sameClanCount: 0,
+              sameClanBonusPct: 0,
+              hostilityPenaltyPct: 0,
+            },
+          }),
+          { isPreview: false, battleHudAlpha: 1 },
+        );
+        expect(weakChip.title).toContain('已耗尽');
+        expect(weakChip.title).toContain('-7%');
+        expect(weakChip.title).toContain('-35%');
+        expect(weakChip.title).not.toContain('[P]');
+        expect(weakChip.getAttribute('aria-label')).toBe(weakChip.title);
+        assertCleanPlayerCopy(weakChip.title, `d47222b2 P2-1 exhausted weakChip (${weakPct}%)`);
+      }
     } finally {
       hud.destroy();
     }

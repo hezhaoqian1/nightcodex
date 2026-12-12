@@ -1384,4 +1384,73 @@ describe('W17: Remaining Topbar & Minimap Hover Clarity + targetBtn aria-label',
       hud.destroy();
     }
   });
+
+  it('[d47222b2 P2-2] survives missing removeAttribute on seedPill/chasingPill and detects leading-whitespace ⚠ saveStatusLabel as warn state', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseVm = createPreviewViewModelSource().getSnapshot();
+      const seedPill = activeDom.host.findByClass('nc-seed-pill')!;
+      const chasingPill = activeDom.host.findByClass('nc-chasing-pill')!;
+      const saveBtn = activeDom.host.findByClass('nc-save-pill')!;
+
+      // 1. Missing removeAttribute on seedPill and chasingPill must not throw when transitioning visible -> hidden
+      Object.defineProperty(seedPill, 'removeAttribute', {
+        value: undefined,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(chasingPill, 'removeAttribute', {
+        value: undefined,
+        writable: true,
+        configurable: true,
+      });
+
+      hud.update(
+        {
+          ...baseVm,
+          phase: 'explore',
+          seedLabel: '种子 · 1',
+          dungeon: { ...baseVm.dungeon, chasingCount: 2 },
+        },
+        { isPreview: false },
+      );
+      expect(seedPill.hidden).toBe(false);
+      expect(chasingPill.hidden).toBe(false);
+
+      expect(() =>
+        hud.update(
+          {
+            ...baseVm,
+            phase: 'explore',
+            seedLabel: '',
+            dungeon: { ...baseVm.dungeon, chasingCount: 0 },
+          },
+          { isPreview: false },
+        ),
+      ).not.toThrow();
+      expect(seedPill.hidden).toBe(true);
+      expect(seedPill.title).toBe('');
+      expect(chasingPill.hidden).toBe(true);
+      expect(chasingPill.title).toBe('');
+
+      // 2. Leading-whitespace ⚠ saveStatusLabel with null saveNotice must normalize to ▲ and trigger warn class & tooltip
+      hud.update(
+        {
+          ...baseVm,
+          phase: 'explore',
+          saveStatusLabel: '  ⚠ 存储异常  ',
+          saveNotice: null,
+        },
+        { isPreview: false },
+      );
+      expect(saveBtn.hidden).toBe(false);
+      expect(saveBtn.textContent).toBe('▲ 存储异常');
+      expect(saveBtn.className).toContain('nc-save-pill--warn');
+      expect(saveBtn.title).toContain('异常');
+      assertCleanPlayerCopy(saveBtn.title, 'd47222b2 P2-2 padded warn saveBtn');
+    } finally {
+      hud.destroy();
+    }
+  });
 });

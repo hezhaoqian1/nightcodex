@@ -2546,4 +2546,39 @@ describe('W11: Night Chronicle Defensive Hardening (Entry, Sparse 1e7, Prototype
       modal.destroy();
     }
   });
+
+  it('[d47222b2 P1-4] survives minimal mock DOM elements lacking classList across open, preview toggle, and onboarding completion/reset', () => {
+    activeDom = installFakeDom();
+    const origCreate = (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement;
+    (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement = (tag: string) => {
+      const el = origCreate(tag);
+      Object.defineProperty(el, 'classList', { value: undefined, configurable: true, writable: true });
+      return el;
+    };
+
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const fullFunnel = buildFunnelReportWithFirstNSteps(14);
+      expect(() =>
+        modal.open(summary, { isPreview: false, onboardingFunnel: fullFunnel }),
+      ).not.toThrow();
+      expect(modal.isOpen()).toBe(true);
+      const onboardingEl = activeDom.host.findAll((el) =>
+        el.className.split(/\s+/).includes('nc-chronicle-onboarding'),
+      )[0]!;
+      expect(onboardingEl.className).toContain('nc-chronicle-onboarding--complete');
+
+      expect(() =>
+        modal.update(summary, { isPreview: true, onboardingFunnel: null }),
+      ).not.toThrow();
+      const backupEl = activeDom.host.findAll((el) =>
+        el.className.split(/\s+/).includes('nc-chronicle-backup'),
+      )[0]!;
+      expect(backupEl.className).toContain('nc-chronicle-backup--preview-locked');
+      expect(onboardingEl.className).not.toContain('nc-chronicle-onboarding--complete');
+    } finally {
+      modal.destroy();
+    }
+  });
 });
