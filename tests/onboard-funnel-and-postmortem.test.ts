@@ -6660,6 +6660,235 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       delete (Object.prototype as unknown as Record<string, unknown>)['triggeredOnceKeys'];
     }
   });
+
+  it('[d47222b2 P1-3] bounds 1e7 sparse arrays (< 200ms) across summarizeOnboardingFunnel & observeRunStepForFunnel without hanging', () => {
+    const run = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const inBattle = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    const storage = new MemoryStorage();
+
+    // 1. summarizeOnboardingFunnel / saveOnboardingFunnel on top-level & nested 1e7 sparse arrays
+    const t0 = performance.now();
+    const sparseReport = summarizeOnboardingFunnel(new Array(1e7) as unknown as OnboardingFunnelState);
+    const saveRes = saveOnboardingFunnel(new Array(1e7) as unknown as OnboardingFunnelState, storage);
+    const nestedSparseReport = summarizeOnboardingFunnel({
+      schemaVersion: ONBOARDING_FUNNEL_SCHEMA_VERSION,
+      startedAtMs: 1_000,
+      runsObserved: 1,
+      firstRunOutcome: null,
+      firstRunFloorReached: null,
+      firstRunDeathCause: null,
+      milestones: new Array(1e7),
+    } as unknown as OnboardingFunnelState);
+    const summarizeElapsedMs = performance.now() - t0;
+
+    expect(summarizeElapsedMs).toBeLessThan(200);
+    expect(sparseReport.completedCount).toBe(0);
+    expect(sparseReport.totalSteps).toBe(14);
+    expect(saveRes).toBe(false);
+    expect(nestedSparseReport.completedCount).toBe(0);
+
+    // 2. observeRunStepForFunnel on 1e7 sparse relics / lastEvents / enemies / party.members / statuses
+    const sparseRelics = new Array(1e7) as unknown as RunState['relics'];
+    const sparseEvents = new Array(1e7) as unknown as RunState['lastEvents'];
+    const sparseEnemies = new Array(1e7) as unknown as NonNullable<RunState['battle']>['enemies'];
+    const sparseStatuses = new Array(1e7);
+    const sparseMembers = new Array(1e7) as unknown as RunState['party']['members'];
+    (sparseMembers as unknown as Record<number, unknown>)[0] = {
+      ...inBattle.party.members[0]!,
+      hp: 0,
+      statuses: sparseStatuses,
+    };
+    const sparseEnemyWithStatuses = {
+      ...inBattle.battle!.enemies[0]!,
+      statuses: sparseStatuses,
+    };
+    (sparseEnemies as unknown as Record<number, unknown>)[0] = sparseEnemyWithStatuses;
+
+    const sparsePrev: RunState = {
+      ...inBattle,
+      relics: sparseRelics,
+      party: { ...inBattle.party, activeIndex: 0, members: sparseMembers },
+      battle: { ...inBattle.battle!, enemies: sparseEnemies },
+    };
+    const sparseNext: RunState = {
+      ...inBattle,
+      tick: inBattle.tick + 1,
+      relics: sparseRelics,
+      startingRelicIds: new Array(1e7) as unknown as RunState['startingRelicIds'],
+      lastEvents: sparseEvents,
+      party: { ...inBattle.party, activeIndex: 0, members: sparseMembers },
+      battle: { ...inBattle.battle!, enemies: sparseEnemies },
+    };
+
+    const t1 = performance.now();
+    const stepRes = observeRunStepForFunnel(funnel, sparsePrev, sparseNext, 2_000);
+    const observeElapsedMs = performance.now() - t1;
+
+    expect(observeElapsedMs).toBeLessThan(200);
+    expect(stepRes.milestones.first_relic_claimed).toBeUndefined();
+    expect(stepRes.milestones.first_weakness_applied).toBeUndefined();
+  });
+
+  it('[d47222b2 P1-3] ignores Array.prototype[0] pollution on sparse relics, enemies, lastEvents, and startingRelicIds', () => {
+    const run = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const inBattle = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const baseFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+
+    const hadProto0 = Object.prototype.hasOwnProperty.call(Array.prototype, 0);
+    const prevProto0 = Object.getOwnPropertyDescriptor(Array.prototype, 0);
+    try {
+      // (a) Array.prototype[0] = { id: 'proto_relic' } with holey relics: new Array(1) must NOT trigger first_relic_claimed
+      Object.defineProperty(Array.prototype, 0, {
+        value: { id: 'proto_relic' },
+        configurable: true,
+        writable: true,
+      });
+      const holeyRelicNext: RunState = {
+        ...run,
+        tick: run.tick + 1,
+        relics: new Array(1) as unknown as RunState['relics'],
+        lastEvents: [],
+      };
+      const afterHoleyRelic = observeRunStepForFunnel(baseFunnel, run, holeyRelicNext, 2_000);
+      expect(
+        afterHoleyRelic.milestones.first_relic_claimed,
+        'sparse relics hole must not read Array.prototype[0] to trigger first_relic_claimed',
+      ).toBeUndefined();
+
+      // (b) Array.prototype[0] = 'proto_starting_relic' with holey startingRelicIds: new Array(1) must NOT suppress a real claimed relic
+      Object.defineProperty(Array.prototype, 0, {
+        value: 'proto_starting_relic',
+        configurable: true,
+        writable: true,
+      });
+      const realRelicWithHoleyStarting: RunState = {
+        ...run,
+        startingRelicIds: new Array(1) as unknown as RunState['startingRelicIds'],
+        relics: [
+          {
+            id: CONTENT_PACK.relics[0]!.id,
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ],
+        lastEvents: [],
+      };
+      const afterRealRelic = observeRunStepForFunnel(
+        baseFunnel,
+        null,
+        realRelicWithHoleyStarting,
+        2_200,
+      );
+      expect(
+        afterRealRelic.milestones.first_relic_claimed,
+        'sparse startingRelicIds hole must not read Array.prototype[0] to mask a real relic',
+      ).toBeDefined();
+
+      // (c) Array.prototype[0] = boss/weakness/relic event with holey lastEvents: new Array(1) must NOT leak prototype event
+      Object.defineProperty(Array.prototype, 0, {
+        value: {
+          type: 'boss_defeated',
+          bossUid: 'proto_boss',
+          relicRewardGranted: true,
+        },
+        configurable: true,
+        writable: true,
+      });
+      const holeyEventsNext: RunState = {
+        ...run,
+        tick: run.tick + 1,
+        relics: [],
+        lastEvents: new Array(1) as unknown as RunState['lastEvents'],
+      };
+      const afterHoleyEvents = observeRunStepForFunnel(baseFunnel, run, holeyEventsNext, 2_500);
+      expect(
+        afterHoleyEvents.milestones.first_boss_encountered,
+        'sparse lastEvents hole must not leak Array.prototype[0] boss event',
+      ).toBeUndefined();
+      expect(
+        afterHoleyEvents.milestones.first_relic_claimed,
+        'sparse lastEvents hole must not leak Array.prototype[0] relic grant event',
+      ).toBeUndefined();
+
+      // (d) Array.prototype[0] = enemy record with hostility: 0 & weakness: 2 on holey enemies: new Array(1)
+      // must NOT leak prototype enemy into weakness check or hostility-decrease first_skill_cast check
+      const realEnemyUid = inBattle.battle!.enemies[0]!.uid;
+      Object.defineProperty(Array.prototype, 0, {
+        value: {
+          uid: realEnemyUid,
+          weakness: 2,
+          hostility: 0,
+          statuses: [],
+        },
+        configurable: true,
+        writable: true,
+      });
+      const battleFunnel = observeRunStepForFunnel(baseFunnel, run, inBattle, 2_600);
+      const prevEnemyHighHostility: RunState = {
+        ...inBattle,
+        party: {
+          ...inBattle.party,
+          activeIndex: 0,
+          members: inBattle.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, hp: 20, skillIds: [] } : m,
+          ),
+        },
+        battle: {
+          ...inBattle.battle!,
+          enemies: [{ ...inBattle.battle!.enemies[0]!, hostility: 10, weakness: 0 }],
+          pactFactors: { ...inBattle.battle!.pactFactors, weakness: 0 },
+        },
+      };
+      const nextHoleyEnemies: RunState = {
+        ...prevEnemyHighHostility,
+        tick: prevEnemyHighHostility.tick + 1,
+        party: {
+          ...prevEnemyHighHostility.party,
+          activeIndex: 0,
+          members: prevEnemyHighHostility.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, hp: 0 } : m,
+          ),
+        },
+        battle: {
+          ...prevEnemyHighHostility.battle!,
+          enemies: new Array(1) as unknown as NonNullable<RunState['battle']>['enemies'],
+          pactFactors: { ...prevEnemyHighHostility.battle!.pactFactors, weakness: 0 },
+        },
+        lastEvents: [],
+      };
+      const afterHoleyEnemies = observeRunStepForFunnel(
+        battleFunnel,
+        prevEnemyHighHostility,
+        nextHoleyEnemies,
+        3_000,
+      );
+      expect(
+        afterHoleyEnemies.milestones.first_weakness_applied,
+        'sparse enemies hole must not leak Array.prototype[0] weakness',
+      ).toBeUndefined();
+      expect(
+        afterHoleyEnemies.milestones.first_skill_cast,
+        'sparse enemies hole must not leak Array.prototype[0] hostility decrease',
+      ).toBeUndefined();
+    } finally {
+      if (hadProto0 && prevProto0) {
+        Object.defineProperty(Array.prototype, 0, prevProto0);
+      } else {
+        delete (Array.prototype as unknown as Record<number, unknown>)[0];
+      }
+    }
+  });
 });
 
 // =============================================================================

@@ -674,6 +674,155 @@ const POLARITY_LABELS: Readonly<Record<AffixView['polarity'], string>> = {
   cursed: '▼ 异变',
 };
 
+function splitClassNames(className: unknown): string[] {
+  if (typeof className !== 'string' || className.length === 0) {
+    return [];
+  }
+  return className.split(/\s+/).filter((token) => token.length > 0);
+}
+
+function safeHasClass(el: Element | null | undefined, token: string): boolean {
+  if (!el || !token) {
+    return false;
+  }
+  if (el.classList && typeof el.classList.contains === 'function') {
+    return el.classList.contains(token);
+  }
+  return splitClassNames((el as { readonly className?: unknown }).className).includes(token);
+}
+
+function safeAddClass(el: Element | null | undefined, token: string): void {
+  if (!el || !token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.add === 'function') {
+    el.classList.add(token);
+    return;
+  }
+  const tokens = splitClassNames((el as { readonly className?: unknown }).className);
+  if (!tokens.includes(token)) {
+    tokens.push(token);
+    (el as { className: string }).className = tokens.join(' ');
+  }
+}
+
+function safeRemoveClass(el: Element | null | undefined, token: string): void {
+  if (!el || !token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.remove === 'function') {
+    el.classList.remove(token);
+    return;
+  }
+  const tokens = splitClassNames((el as { readonly className?: unknown }).className);
+  const idx = tokens.indexOf(token);
+  if (idx >= 0) {
+    tokens.splice(idx, 1);
+    (el as { className: string }).className = tokens.join(' ');
+  }
+}
+
+function safeToggleClass(el: Element | null | undefined, token: string, force?: boolean): void {
+  if (!el || !token) {
+    return;
+  }
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    if (force === undefined) {
+      el.classList.toggle(token);
+    } else {
+      el.classList.toggle(token, force);
+    }
+    return;
+  }
+  const has = safeHasClass(el, token);
+  const want = force === undefined ? !has : force;
+  if (want) {
+    safeAddClass(el, token);
+  } else {
+    safeRemoveClass(el, token);
+  }
+}
+
+function safeRemoveAttr(el: Element | null | undefined, name: string): void {
+  if (el && typeof el.removeAttribute === 'function') {
+    el.removeAttribute(name);
+  }
+}
+
+function safeClearChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+  } else {
+    el.textContent = '';
+  }
+}
+
+function isDomNode(value: unknown): value is Node {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof Node === 'function') {
+    return value instanceof Node;
+  }
+  return true;
+}
+
+function isDomElement(value: unknown): value is Element {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof Element === 'function') {
+    return value instanceof Element;
+  }
+  return typeof (value as { readonly closest?: unknown }).closest === 'function';
+}
+
+function isHtmlElement(value: unknown): value is HTMLElement {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement === 'function') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly tagName?: unknown }).tagName === 'string';
+}
+
+function isHtmlButtonElement(value: unknown): value is HTMLButtonElement {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLButtonElement === 'function') {
+    return value instanceof HTMLButtonElement;
+  }
+  const tag = (value as { readonly tagName?: unknown }).tagName;
+  return typeof tag === 'string' && tag.toUpperCase() === 'BUTTON';
+}
+
+function safeContains(parent: Node | null | undefined, target: unknown): boolean {
+  if (!parent || !isDomNode(target) || typeof parent.contains !== 'function') {
+    return false;
+  }
+  return parent.contains(target);
+}
+
+function resolveTargetButton(
+  target: EventTarget | null,
+  selector: string,
+  datasetKey: string,
+): HTMLButtonElement | null {
+  if (isDomElement(target) && typeof target.closest === 'function') {
+    const matched = target.closest(selector);
+    return isHtmlButtonElement(matched) ? matched : null;
+  }
+  if (isHtmlButtonElement(target)) {
+    const ds = target.dataset as Record<string, string | undefined> | undefined;
+    if (ds && Object.prototype.hasOwnProperty.call(ds, datasetKey) && ds[datasetKey] !== undefined) {
+      return target;
+    }
+  }
+  return null;
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -710,10 +859,12 @@ function prepareCanvas(
   if (canvas.height !== target) {
     canvas.height = target;
   }
-  canvas.style.width = `${cssSize}px`;
-  canvas.style.height = `${cssSize}px`;
+  if (canvas.style) {
+    canvas.style.width = `${cssSize}px`;
+    canvas.style.height = `${cssSize}px`;
+  }
 
-  const ctx = canvas.getContext('2d');
+  const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
   if (!ctx) {
     return null;
   }
@@ -749,12 +900,17 @@ function resolveSafeNextTarget(raw: unknown): {
 let nextCodexInstanceId = 1;
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
+  if (typeof root.querySelectorAll !== 'function') {
+    return [];
+  }
   const nodes = root.querySelectorAll<HTMLElement>(
     'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
   );
   const result: HTMLElement[] = [];
   for (const el of nodes) {
-    if (!el.hidden && el.getClientRects().length > 0) {
+    const hasRects =
+      typeof el.getClientRects === 'function' ? el.getClientRects().length > 0 : true;
+    if (!el.hidden && hasRects) {
       result.push(el);
     }
   }
@@ -1062,8 +1218,10 @@ export function mountCodexModal(
   progressInfo.appendChild(progressTrack);
 
   const progressPctEl = createEl('span', 'nc-num', '0%');
-  progressPctEl.style.fontWeight = '700';
-  progressPctEl.style.color = 'var(--nc-amber-bright)';
+  if (progressPctEl.style) {
+    progressPctEl.style.fontWeight = '700';
+    progressPctEl.style.color = 'var(--nc-amber-bright)';
+  }
   progressWrap.appendChild(progressInfo);
   progressWrap.appendChild(progressPctEl);
 
@@ -1125,7 +1283,7 @@ export function mountCodexModal(
       btn.dataset.filterValue = opt.value;
       btn.setAttribute('aria-pressed', String(opt.value === 'all'));
       if (opt.value === 'all') {
-        btn.classList.add('nc-filter-chip--active');
+        safeAddClass(btn, 'nc-filter-chip--active');
       }
       targetList.push(btn);
       group.appendChild(btn);
@@ -1297,25 +1455,25 @@ export function mountCodexModal(
   function syncFilterChipStates(): void {
     for (const btn of floorChipButtons) {
       const active = btn.dataset.filterValue === floorFilter;
-      btn.classList.toggle('nc-filter-chip--active', active);
+      safeToggleClass(btn, 'nc-filter-chip--active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
     for (const btn of clanChipButtons) {
       const active = btn.dataset.filterValue === clanFilter;
-      btn.classList.toggle('nc-filter-chip--active', active);
+      safeToggleClass(btn, 'nc-filter-chip--active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
     for (const btn of elementChipButtons) {
       const active = btn.dataset.filterValue === elementFilter;
-      btn.classList.toggle('nc-filter-chip--active', active);
+      safeToggleClass(btn, 'nc-filter-chip--active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
     for (const btn of statusChipButtons) {
       const active = btn.dataset.filterValue === statusFilter;
-      btn.classList.toggle('nc-filter-chip--active', active);
+      safeToggleClass(btn, 'nc-filter-chip--active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
-    weaknessChipBtn.classList.toggle('nc-filter-chip--active', weaknessOnly);
+    safeToggleClass(weaknessChipBtn, 'nc-filter-chip--active', weaknessOnly);
     weaknessChipBtn.setAttribute('aria-pressed', String(weaknessOnly));
     searchClearBtn.hidden = searchQuery.length === 0;
   }
@@ -1334,8 +1492,8 @@ export function mountCodexModal(
 
   function setDetailHasMoreBelow(hasMoreBelow: boolean): void {
     lastDetailHasMoreBelow = hasMoreBelow;
-    detailPane.classList.toggle('nc-codex-detail-pane--has-more-below', hasMoreBelow);
-    detailWrap.classList.toggle('nc-codex-detail-wrap--has-more-below', hasMoreBelow);
+    safeToggleClass(detailPane, 'nc-codex-detail-pane--has-more-below', hasMoreBelow);
+    safeToggleClass(detailWrap, 'nc-codex-detail-wrap--has-more-below', hasMoreBelow);
     detailScrollCue.hidden = !hasMoreBelow;
   }
 
@@ -1427,7 +1585,7 @@ export function mountCodexModal(
     lastSkillCardEl = null;
     releaseCanvases(detailCanvases);
     detailCanvases = [];
-    detailPane.replaceChildren();
+    safeClearChildren(detailPane);
     detailPane.scrollTop = 0;
 
     if (lastDetailHasMoreBelow) {
@@ -1484,7 +1642,9 @@ export function mountCodexModal(
         `nc-codex-card-rarity nc-codex-card-rarity--${safeRarity}`,
         rLabel,
       );
-      rSeal.style.position = 'static';
+      if (rSeal.style) {
+        rSeal.style.position = 'static';
+      }
       titleRow.appendChild(rSeal);
     }
     heroInfo.appendChild(titleRow);
@@ -1843,12 +2003,12 @@ export function mountCodexModal(
 
     for (const card of renderedCardButtons) {
       const isSelected = selectedSpeciesId !== null && card.dataset.speciesId === selectedSpeciesId;
-      card.classList.toggle('nc-codex-card--selected', isSelected);
+      safeToggleClass(card, 'nc-codex-card--selected', isSelected);
       card.setAttribute('aria-pressed', String(isSelected));
       if (isSelected) {
         card.setAttribute('aria-current', 'true');
       } else {
-        card.removeAttribute('aria-current');
+        safeRemoveAttr(card, 'aria-current');
       }
     }
 
@@ -1908,12 +2068,12 @@ export function mountCodexModal(
     if (cached && cached.key === cacheKey) {
       cached.entry = entry;
       cached.revealed = revealed;
-      cached.button.classList.toggle('nc-codex-card--selected', isSelected);
+      safeToggleClass(cached.button, 'nc-codex-card--selected', isSelected);
       cached.button.setAttribute('aria-pressed', String(isSelected));
       if (isSelected) {
         cached.button.setAttribute('aria-current', 'true');
       } else {
-        cached.button.removeAttribute('aria-current');
+        safeRemoveAttr(cached.button, 'aria-current');
       }
       if (!cached.portraitDrawn) {
         if (drawPortraitSync) {
@@ -1995,8 +2155,10 @@ export function mountCodexModal(
     const creatureCanvas = createEl('canvas', 'nc-canvas-icon');
     creatureCanvas.width = 0;
     creatureCanvas.height = 0;
-    creatureCanvas.style.width = `${SPRITE_SIZES.card}px`;
-    creatureCanvas.style.height = `${SPRITE_SIZES.card}px`;
+    if (creatureCanvas.style) {
+      creatureCanvas.style.width = `${SPRITE_SIZES.card}px`;
+      creatureCanvas.style.height = `${SPRITE_SIZES.card}px`;
+    }
     stage.appendChild(creatureCanvas);
     card.appendChild(stage);
 
@@ -2010,8 +2172,10 @@ export function mountCodexModal(
     const clanCanvas = createEl('canvas', 'nc-canvas-icon');
     clanCanvas.width = 0;
     clanCanvas.height = 0;
-    clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-    clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+    if (clanCanvas.style) {
+      clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+      clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+    }
     clanTag.appendChild(clanCanvas);
     clanTag.appendChild(createEl('span', undefined, cardClanMeta.short));
 
@@ -2019,8 +2183,10 @@ export function mountCodexModal(
     const elCanvas = createEl('canvas', 'nc-canvas-icon');
     elCanvas.width = 0;
     elCanvas.height = 0;
-    elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
-    elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+    if (elCanvas.style) {
+      elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+      elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
+    }
     elTag.appendChild(elCanvas);
     elTag.appendChild(createEl('span', undefined, cardElementLabel));
 
@@ -2092,10 +2258,10 @@ export function mountCodexModal(
       }
     }
 
+    const currentActiveEl = typeof document !== 'undefined' ? document.activeElement : null;
     const activeCardSpeciesId =
-      document.activeElement instanceof HTMLButtonElement &&
-      gridContainer.contains(document.activeElement)
-        ? (document.activeElement.dataset.speciesId ?? null)
+      isHtmlButtonElement(currentActiveEl) && safeContains(gridContainer, currentActiveEl)
+        ? (currentActiveEl.dataset?.speciesId ?? null)
         : null;
 
     // Header telemetry
@@ -2176,12 +2342,14 @@ export function mountCodexModal(
     const filtered = getFilteredEntries(safeEntries);
     renderedCardButtons = [];
     invalidateCardGeometryCache();
-    gridContainer.replaceChildren();
+    safeClearChildren(gridContainer);
 
     if (filtered.length === 0) {
       gridContainer.className = 'nc-codex-grid';
       const empty = createEl('div', 'nc-codex-empty');
-      empty.style.gridColumn = '1 / -1';
+      if (empty.style) {
+        empty.style.gridColumn = '1 / -1';
+      }
       const hasActiveFilters =
         floorFilter !== 'all' ||
         clanFilter !== 'all' ||
@@ -2369,7 +2537,7 @@ export function mountCodexModal(
       const cardToRefocus = renderedCardButtons.find(
         (card) => card.dataset.speciesId === activeCardSpeciesId,
       );
-      cardToRefocus?.focus();
+      cardToRefocus?.focus?.();
     }
 
     if (pendingPortraitQueue.length > 0) {
@@ -2383,11 +2551,8 @@ export function mountCodexModal(
   // Event Delegation & Keyboard Handling
   // =========================================================================
   const onFilterClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element)) {
-      return;
-    }
-    const btn = event.target.closest('button[data-filter-kind]');
-    if (!(btn instanceof HTMLButtonElement)) {
+    const btn = resolveTargetButton(event.target, 'button[data-filter-kind]', 'filterKind');
+    if (!btn) {
       return;
     }
     const kind = btn.dataset.filterKind;
@@ -2444,16 +2609,13 @@ export function mountCodexModal(
     }
     setSearchQuery('');
     renderCodexView();
-    searchInput.focus();
+    searchInput.focus?.();
     options?.onUiSound?.('focus');
   };
 
   const onDetailClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element)) {
-      return;
-    }
-    const btn = event.target.closest('button[data-skip-species-id]');
-    if (!(btn instanceof HTMLButtonElement)) {
+    const btn = resolveTargetButton(event.target, 'button[data-skip-species-id]', 'skipSpeciesId');
+    if (!btn) {
       return;
     }
     const spId = sanitizeControlChars(btn.dataset.skipSpeciesId ?? '').trim();
@@ -2473,20 +2635,17 @@ export function mountCodexModal(
     }
     renderCodexView();
     const replacementSkipBtn = detailPane.querySelector?.('button[data-skip-species-id]');
-    if (replacementSkipBtn instanceof HTMLButtonElement && !replacementSkipBtn.disabled) {
-      replacementSkipBtn.focus();
+    if (isHtmlButtonElement(replacementSkipBtn) && !replacementSkipBtn.disabled) {
+      replacementSkipBtn.focus?.();
     } else {
-      closeBtn.focus();
+      closeBtn.focus?.();
     }
     options?.onUiSound?.('confirm');
   };
 
   const onGridClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Element)) {
-      return;
-    }
-    const resetBtn = event.target.closest('button[data-reset-filters]');
-    if (resetBtn instanceof HTMLButtonElement) {
+    const resetBtn = resolveTargetButton(event.target, 'button[data-reset-filters]', 'resetFilters');
+    if (resetBtn) {
       floorFilter = 'all';
       clanFilter = 'all';
       elementFilter = 'all';
@@ -2495,23 +2654,27 @@ export function mountCodexModal(
       setSearchQuery('');
       renderCodexView();
       const focusTarget = renderedCardButtons[0] ?? searchInput;
-      focusTarget.focus();
+      focusTarget.focus?.();
       options?.onUiSound?.('focus');
       return;
     }
-    const toggleBtn = event.target.closest('button[data-toggle-undiscovered]');
-    if (toggleBtn instanceof HTMLButtonElement) {
+    const toggleBtn = resolveTargetButton(
+      event.target,
+      'button[data-toggle-undiscovered]',
+      'toggleUndiscovered',
+    );
+    if (toggleBtn) {
       undiscoveredCollapsed = !undiscoveredCollapsed;
       renderCodexView();
       const replacementToggle = gridContainer.querySelector?.('button[data-toggle-undiscovered]');
-      if (replacementToggle instanceof HTMLButtonElement) {
-        replacementToggle.focus();
+      if (isHtmlButtonElement(replacementToggle)) {
+        replacementToggle.focus?.();
       }
       options?.onUiSound?.('focus');
       return;
     }
-    const card = event.target.closest('button[data-species-id]');
-    if (!(card instanceof HTMLButtonElement)) {
+    const card = resolveTargetButton(event.target, 'button[data-species-id]', 'speciesId');
+    if (!card) {
       return;
     }
     const speciesId = card.dataset.speciesId ?? null;
@@ -2551,15 +2714,15 @@ export function mountCodexModal(
     renderCodexView();
     const targetCard = renderedCardButtons.find((card) => card.dataset.speciesId === targetId);
     const hostMotion = container.dataset?.ncMotion;
-    const parentClassList = backdrop.parentElement?.classList;
+    const parentEl = backdrop.parentElement;
     const reduced =
       hostMotion === 'reduced'
         ? true
         : hostMotion === 'full'
           ? false
-          : parentClassList?.contains('nc-motion--full')
+          : safeHasClass(parentEl, 'nc-motion--full')
             ? false
-            : parentClassList?.contains('nc-motion--reduced')
+            : safeHasClass(parentEl, 'nc-motion--reduced')
               ? true
               : resolveEffectiveMotionMode(
                   options?.persistSkipState === false ? null : loadStoredMotionMode(),
@@ -2678,7 +2841,7 @@ export function mountCodexModal(
     if (target === searchInput) {
       return true;
     }
-    if (!(target instanceof HTMLElement)) {
+    if (!isHtmlElement(target)) {
       return false;
     }
     const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
@@ -2701,16 +2864,16 @@ export function mountCodexModal(
       event.stopImmediatePropagation?.();
       const rawVal = typeof searchInput.value === 'string' ? searchInput.value : '';
       if (searchQuery.length > 0 || rawVal.length > 0) {
-        const prevActive = document.activeElement;
+        const prevActive = typeof document !== 'undefined' ? document.activeElement : null;
         setSearchQuery('');
         renderCodexView();
         if (
           prevActive === searchClearBtn ||
-          (prevActive instanceof Node &&
-            (!modal.contains(prevActive) ||
-              (prevActive instanceof HTMLElement && prevActive.hidden)))
+          (isDomNode(prevActive) &&
+            (!safeContains(modal, prevActive) ||
+              (isHtmlElement(prevActive) && prevActive.hidden)))
         ) {
-          searchInput.focus();
+          searchInput.focus?.();
         }
         options?.onUiSound?.('focus');
         return;
@@ -2726,13 +2889,14 @@ export function mountCodexModal(
       !event.ctrlKey &&
       !event.metaKey
     ) {
-      if (isEditableElement(document.activeElement) || isEditableElement(event.target)) {
+      const currentActive = typeof document !== 'undefined' ? document.activeElement : null;
+      if (isEditableElement(currentActive) || isEditableElement(event.target)) {
         return;
       }
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      searchInput.focus();
+      searchInput.focus?.();
       searchInput.select?.();
       return;
     }
@@ -2748,18 +2912,14 @@ export function mountCodexModal(
         event.key === 'End') &&
       renderedCardButtons.length > 0
     ) {
-      const activeEl = document.activeElement;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       if (isEditableElement(activeEl) || isEditableElement(event.target)) {
         return;
       }
-      if (activeEl instanceof Node && detailPane.contains(activeEl)) {
+      if (safeContains(detailPane, activeEl)) {
         return;
       }
-      if (
-        (event.key === 'Home' || event.key === 'End') &&
-        activeEl instanceof Node &&
-        filterBar.contains(activeEl)
-      ) {
+      if ((event.key === 'Home' || event.key === 'End') && safeContains(filterBar, activeEl)) {
         return;
       }
       const curIdx = renderedCardButtons.findIndex(
@@ -2787,7 +2947,7 @@ export function mountCodexModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        modal.focus();
+        modal.focus?.();
         return;
       }
       const first = focusables[0];
@@ -2795,14 +2955,14 @@ export function mountCodexModal(
       if (!first || !last) {
         return;
       }
-      const active = document.activeElement;
-      const insideModal = active instanceof Node && modal.contains(active);
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const insideModal = safeContains(modal, active);
       if (event.shiftKey) {
         if (!insideModal || active === first || active === modal) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          last.focus?.();
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -2811,7 +2971,7 @@ export function mountCodexModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        first.focus?.();
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -2819,18 +2979,20 @@ export function mountCodexModal(
     }
   };
 
-  filterBar.addEventListener('click', onFilterClick);
-  searchInput.addEventListener('input', onSearchInput);
-  searchClearBtn.addEventListener('click', onSearchClearClick);
-  gridContainer.addEventListener('click', onGridClick);
-  detailPane.addEventListener('click', onDetailClick);
-  backdrop.addEventListener('click', onBackdropClick);
-  closeBtn.addEventListener('click', onCloseBtnClick);
-  guideLocateBtn.addEventListener('click', onGuideLocateClick);
-  guideMissingBtn.addEventListener('click', onGuideMissingClick);
-  detailPane.addEventListener('scroll', queueDetailScrollCue, { passive: true });
-  window.addEventListener('resize', onWindowResize);
-  window.addEventListener('keydown', onWindowKeyDown, true);
+  filterBar.addEventListener?.('click', onFilterClick);
+  searchInput.addEventListener?.('input', onSearchInput);
+  searchClearBtn.addEventListener?.('click', onSearchClearClick);
+  gridContainer.addEventListener?.('click', onGridClick);
+  detailPane.addEventListener?.('click', onDetailClick);
+  backdrop.addEventListener?.('click', onBackdropClick);
+  closeBtn.addEventListener?.('click', onCloseBtnClick);
+  guideLocateBtn.addEventListener?.('click', onGuideLocateClick);
+  guideMissingBtn.addEventListener?.('click', onGuideMissingClick);
+  detailPane.addEventListener?.('scroll', queueDetailScrollCue, { passive: true });
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', onWindowResize);
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
 
   container.appendChild(backdrop);
 
@@ -2960,8 +3122,8 @@ export function mountCodexModal(
     const codexChanged = pruned || nextSig !== lastCodexSignature;
     currentCodex = codex;
     if (wasClosed) {
-      previouslyFocused =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      previouslyFocused = isHtmlElement(activeEl) ? activeEl : null;
       openState = true;
       backdrop.hidden = false;
       invalidateCardGeometryCache();
@@ -2973,10 +3135,10 @@ export function mountCodexModal(
       resumePendingRenderedPortraits();
       scheduleDetailScrollCue();
     }
-    const focusInsideModal =
-      document.activeElement instanceof Node && modal.contains(document.activeElement);
+    const postActiveEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusInsideModal = safeContains(modal, postActiveEl);
     if (wasClosed || !focusInsideModal) {
-      closeBtn.focus();
+      closeBtn.focus?.();
     }
   }
 
@@ -3010,7 +3172,7 @@ export function mountCodexModal(
     cancelDetailScrollRaf();
     backdrop.hidden = true;
     if (previouslyFocused && previouslyFocused.isConnected) {
-      previouslyFocused.focus();
+      previouslyFocused.focus?.();
     }
     previouslyFocused = null;
     onClose?.();
@@ -3028,18 +3190,20 @@ export function mountCodexModal(
     openState = false;
     previouslyFocused = null;
     currentCodex = null;
-    filterBar.removeEventListener('click', onFilterClick);
-    searchInput.removeEventListener('input', onSearchInput);
-    searchClearBtn.removeEventListener('click', onSearchClearClick);
-    gridContainer.removeEventListener('click', onGridClick);
-    detailPane.removeEventListener('click', onDetailClick);
-    backdrop.removeEventListener('click', onBackdropClick);
-    closeBtn.removeEventListener('click', onCloseBtnClick);
-    guideLocateBtn.removeEventListener('click', onGuideLocateClick);
-    guideMissingBtn.removeEventListener('click', onGuideMissingClick);
-    detailPane.removeEventListener('scroll', queueDetailScrollCue);
-    window.removeEventListener('resize', onWindowResize);
-    window.removeEventListener('keydown', onWindowKeyDown, true);
+    filterBar.removeEventListener?.('click', onFilterClick);
+    searchInput.removeEventListener?.('input', onSearchInput);
+    searchClearBtn.removeEventListener?.('click', onSearchClearClick);
+    gridContainer.removeEventListener?.('click', onGridClick);
+    detailPane.removeEventListener?.('click', onDetailClick);
+    backdrop.removeEventListener?.('click', onBackdropClick);
+    closeBtn.removeEventListener?.('click', onCloseBtnClick);
+    guideLocateBtn.removeEventListener?.('click', onGuideLocateClick);
+    guideMissingBtn.removeEventListener?.('click', onGuideMissingClick);
+    detailPane.removeEventListener?.('scroll', queueDetailScrollCue);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     releaseCanvases(detailCanvases);
@@ -3051,9 +3215,13 @@ export function mountCodexModal(
     renderedCardButtons = [];
     invalidateCardGeometryCache();
     lastSkillCardEl = null;
-    detailPane.replaceChildren();
-    gridContainer.replaceChildren();
-    backdrop.remove();
+    safeClearChildren(detailPane);
+    safeClearChildren(gridContainer);
+    if (typeof backdrop.remove === 'function') {
+      backdrop.remove();
+    } else if (backdrop.parentNode && typeof backdrop.parentNode.removeChild === 'function') {
+      backdrop.parentNode.removeChild(backdrop);
+    }
   }
 
   return { open, update, close, isOpen, destroy };
