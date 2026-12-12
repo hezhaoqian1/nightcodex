@@ -155,6 +155,27 @@ npm run verify:receipt -- /srv/release-bundle/receipt.json --bundle-dir /srv/rel
 3. 当回执含截图记录或启用 `--require-screenshots` / `--screenshots-dir` 时，核验 `explore`/`battle`/`final` 三帧唯一存在、无路径越界与符号链接、磁盘字节数精确等于回执声明、合法 PNG 签名与 `IHDR`（长度 `13`，尺寸 `>= 320x240`）；
 4. 通过 `--require-full`、`--require-smoke`、`--require-screenshots` 按发版等级实施硬策略门禁。
 
+### 第 4.7 步（推荐）：组装自包含便携离线交接目录（`bundle:release`）
+
+如需将本次发版产物一次性交付给 QA、运维或离线环境（无需手工拼装归档、校验和、回执、截图与发版说明），执行 `npm run bundle:release` 生成原子校验过的便携交接目录：
+
+```bash
+# 1. 从 release:cut 回执生成自包含交接目录（包含 .tar.gz、.sha256、receipt.json、可选 screens/*.png、RELEASE_NOTES.md 与 SHA256SUMS）
+npm run bundle:release -- .vite/release/receipt.json --out-dir .vite/release/handoff-v0.1.0
+
+# 2. 正式发版严格门禁模式（要求 full 模式、smoke 通过且 3 帧 PNG 齐全；--out-dir 须位于仓库内非受保护路径或 os.tmpdir() 内，已有目录时可用 --force 原子替换）
+npm run bundle:release -- --receipt .vite/release/receipt.json --out-dir .vite/release/handoff-v0.1.0 --require-full --require-smoke --require-screenshots --force --json
+
+# 3. 接收端离线复核（可直接校验 .vite/release/handoff-v0.1.0，或将该目录整体拷贝至目标机 /srv/handoff/v0.1.0 后执行）
+(cd /srv/handoff/v0.1.0 && sha256sum -c SHA256SUMS)
+npm run verify:receipt -- /srv/handoff/v0.1.0/receipt.json --bundle-dir /srv/handoff/v0.1.0 --require-full --require-smoke --require-screenshots
+```
+
+交接目录保障：
+1. 输入预检与源/目标重叠防护：`--out-dir` 须通过 `assertSafeOutDir`（严格位于仓库内非受保护路径或 `os.tmpdir()` 内）；全量调用 `verifyReleaseReceipt` 校验源交付物并拒绝输出目录与来源文件/目录重叠或位于仓库受保护路径；
+2. 确定性产物清单：`RELEASE_NOTES.md`（仅基于回执与归档实测数据，无非确定性时钟字段）与 `SHA256SUMS`（LF-only、双空格 GNU `sha256sum` 格式、严格 ASCII 排序），相同输入重复执行产出 100% 字节一致目录；
+3. 提交前双路自验真与原子回滚：在同父目录暂存区内同步通过 `verifyReleaseReceipt --bundle-dir` 与流式 `verifySha256SumsManifest` 后再原子 `rename` 到目标目录；`--force` 覆盖期间若提交失败将自动回滚原目录（回滚异常时保留备份路径并报错）。
+
 ### 第 5 步：静态托管部署与缓存策略
 
 将校验通过的 `.tar.gz` 解压至任意静态站点根路径（`/`）或版本化子路径（如 `/nightcodex/v0.1.0/`）：

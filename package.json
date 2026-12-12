@@ -16,6 +16,7 @@
     "smoke:preview": "node --import ./tools/balance/ts-loader.mjs tools/release/preview-smoke.ts",
     "release:cut": "node --import ./tools/balance/ts-loader.mjs tools/release/cut.ts",
     "verify:receipt": "node --import ./tools/balance/ts-loader.mjs tools/release/verify-receipt.ts",
+    "bundle:release": "node --import ./tools/balance/ts-loader.mjs tools/release/bundle.ts",
     "preview": "vite preview --host 127.0.0.1 --port 16780",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",

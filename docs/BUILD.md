@@ -178,6 +178,27 @@ npm run verify:receipt -- .vite/release/receipt.json --screenshots-dir docs/scre
 - **一键发版自动闭环验真**：在 `npm run release:cut` 中同时传入 `--report-out <file.json> --verify-receipt`，会在原子落盘回执后自动调用 `verifyReleaseReceipt` 复核磁盘交付包，任何落盘偏差立即置返回码 `1`。
 - **预检失败聚焦诊断**：`npm run verify:release` 的子步骤诊断提取器（`extractStepFailureDiagnosticLines`）自动剥离 ANSI 控制码并优先保留 `stderr` 中的 `FAIL` / `AssertionError` / `error TS` / `Timed out` 与最终汇总行，避免失败用例被尾部通过日志淹没。
 
+### 5.4 自包含便携离线交接包（`bundle:release`）
+
+`npm run bundle:release`（入口 `tools/release/bundle.ts`）从已通过校验的 `release:cut` 回执出发，以原子暂存与双路自验真方式产出可直接分发给 QA、运营或离线环境的自包含交接目录：
+
+```bash
+# 1. 从本地 release:cut 回执组装便携离线交接目录（默认拒绝覆盖已有目录，--force 启用备份交换原子覆盖）
+npm run bundle:release -- .vite/release/receipt.json --out-dir .vite/release/handoff-v0.1.0
+
+# 2. 强制要求 full 预检 + 真机 smoke + 3 帧 PNG 截图，输出机器可读 JSON（--out-dir 须位于仓库内非受保护路径或 os.tmpdir() 内）
+npm run bundle:release -- --receipt .vite/release/receipt.json --out-dir .vite/release/handoff-v0.1.0 --require-full --require-smoke --require-screenshots --force --json
+
+# 3. 交付目录校验（原位或拷贝至目标机后：目录内可运行 GNU sha256sum，或在仓库根目录运行 verify:receipt）
+(cd .vite/release/handoff-v0.1.0 && sha256sum -c SHA256SUMS)
+npm run verify:receipt -- .vite/release/handoff-v0.1.0/receipt.json --bundle-dir .vite/release/handoff-v0.1.0
+```
+
+核心安全与确定性契约：
+- **输入预检与路径边界**：`--out-dir` 严格经 `assertSafeOutDir` 校验，必须位于仓库根目录内（非受保护路径）或系统临时目录 `os.tmpdir()` 内；调用 `verifyReleaseReceipt` 全量核验来源回执、`.tar.gz`、`.sha256` 与可选 3 帧 PNG；按严格无符号链接常规文件读取载荷并复核字节数、SHA-256、PNG 头与回执核心字段，防范磁盘 TOCTOU 替换与源/目标目录重叠；
+- **确定性交接目录布局**：统一产出 `<archive>.tar.gz`、`<archive>.tar.gz.sha256`、`receipt.json`、可选 `screens/*.png`（保留已验 3 帧规范 PNG 文件名）、确定性 LF-only 人类可读 `RELEASE_NOTES.md`（无非确定性时间戳）以及纯 ASCII 排序的 GNU `sha256sum` 兼容 `SHA256SUMS`（拒绝 CRLF、目录大小写碰撞与多余未声明文件）；
+- **原子提交与提交前双路自验真**：全部文件先写入同父目录临时暂存目录，并在最终 `rename` 前同时通过 `verifyReleaseReceipt --bundle-dir <staged>` 与 `verifySha256SumsManifest(<staged>)` 双重自验；支持 `--force` 备份交换覆盖与失败自动回滚（保留原始目标目录完整无损）。
+
 ---
 
 ## 6. 完整提交前门禁命令表
@@ -189,11 +210,13 @@ npm run verify:receipt -- .vite/release/receipt.json --screenshots-dir docs/scre
 | **逐帧锁步校验** | `npm run parity:strict` | 退出码 `0`（单模拟器全帧锁步 + 7/7 ZERO-DIFF） |
 | **可复现发布构建** | `npm run build:release -- --verify-reproducible` | 退出码 `0`（产物完整性全通 + 体积预算全通 + 两次干净重建 100% 字节一致） |
 | **生产包真机冒烟** | `npm run smoke:preview -- --port 16794`（或离线归档模式 `--archive <file.tar.gz> [--sha256-file <path>]`） | 退出码 `0`（根路径/子路径/dev 三路终局哈希与 DOM 摘要一致、零错误、`handle.destroy()` 零残留；归档模式同时完成单次验包、隔离解压与临时目录自动清理） |
-| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/release-preflight.test.ts`、`tests/release-pack.test.ts`、`tests/release-diff.test.ts`、`tests/release-cut.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
+| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/release-preflight.test.ts`、`tests/release-pack.test.ts`、`tests/release-diff.test.ts`、`tests/release-cut.test.ts`、`tests/release-verify-receipt.test.ts`、`tests/release-bundle.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
 | **一键发版预检闸门** | `npm run verify:release`（或快速档 `-- --fast` / `-- --json`） | 退出码 `0`（串联类型检查、内容库校验、严苛锁步、双次可复现构建与预算、全仓+`dist/` 原创性红线、`src/sim` 导入纯净度、`tools/release` 类型卫生、`dist/` 离线零外部 URL 扫描及单测） |
 | **离线静态归档与验包** | `npm run pack:release` 与 `npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz` | 退出码 `0`（纯 Node 内置零新依赖生成字节确定性 POSIX USTAR `.tar.gz` + `.sha256`，并通过归档头/清单/预算/外链全量校验；完整发版与回滚 SOP 见 `docs/RELEASE.md`） |
 | **跨版本体积与预算对比** | `npm run diff:release -- --base <prev.tar.gz\|manifest\|dist> --head dist --fail-on-budget --max-js-raw-delta-kb 20` | 退出码 `0`（支持 `build-manifest.json` / `dist/` / `.tar.gz` 三源交叉验证，输出逐分块 raw/gzip9 增量与预算余量，并可选启用回归阈值门禁与 `--json`） |
 | **一键端到端发版切片** | `npm run release:cut`（支持 `--fast`、`--diff-base`、`--smoke`、`--smoke-screenshots-dir`、`--report-out`、`--verify-receipt`、`--json`） | 退出码 `0`（单命令 fail-fast 串联 `preflight -> pack -> verify-archive -> [diff] -> [smoke]`，可选原子落盘 `ReleaseCutReport` JSON 回执、归档本体真机 3 帧截图与落盘后 `--verify-receipt` 离线闭环自验真；详见 `docs/RELEASE.md`） |
+| **离线回执与交付包验真** | `npm run verify:receipt -- <receipt.json> [--bundle-dir <dir>] [--require-full] [--require-smoke] [--require-screenshots]` | 退出码 `0`（`<200 ms` 零外部依赖离线复核回执、`.tar.gz`/`.sha256` 密码学完整性、体积预算与可选 3 帧 PNG 实测截图） |
+| **便携离线交接目录组装** | `npm run bundle:release -- <receipt.json> --out-dir <dir> [--source-bundle-dir <dir>] [--screenshots-dir <dir>] [--force] [--json]` | 退出码 `0`（原子产出含归档、`.sha256`、`receipt.json`、可选 `screens/*.png`、确定性 `RELEASE_NOTES.md` 与 `SHA256SUMS` 的自包含交接包，并通过双路提交前自验真） |
 
 ---
 

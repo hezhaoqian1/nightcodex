@@ -1,0 +1,2700 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import { assertSafeOutDir, bytesToDecimalKb, compareAscii } from './build';
+import { parseSha256FileContent } from './pack';
+import {
+  MAX_RECEIPT_FILE_BYTES,
+  inspectPngHeaderBuffer,
+  verifyReleaseReceipt,
+  type ReleaseReceiptVerifyReport,
+  type ScreenshotKind,
+  type VerifiedScreenshotRecord,
+} from './verify-receipt';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
+
+export const NORMALIZED_RECEIPT_FILENAME = 'receipt.json';
+export const RELEASE_NOTES_FILENAME = 'RELEASE_NOTES.md';
+export const SHA256SUMS_FILENAME = 'SHA256SUMS';
+export const SCREENS_DIR_NAME = 'screens';
+
+export const DEFAULT_MAX_MANIFEST_BYTES = 1 * 1024 * 1024; // 1 MiB
+export const DEFAULT_MAX_BUNDLE_FILE_BYTES = 128 * 1024 * 1024; // 128 MiB
+const MAX_SHA256_SIDECAR_BYTES = 4096;
+const MAX_SCREENSHOT_FILE_BYTES = 32 * 1024 * 1024; // 32 MiB
+const MAX_MANIFEST_DIAGNOSTIC_ERRORS = 64;
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const SHA256SUMS_LINE_RE = /^([0-9a-f]{64})  ([^\x00-\x1f\x7f\\]+)$/;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+const INVALID_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
+const WINDOWS_RESERVED_BASENAME_RE =
+  /^(?:(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)|conin\$|conout\$)/i;
+
+const RESERVED_ROOT_BUNDLE_NAMES_LOWER: ReadonlySet<string> = new Set([
+  NORMALIZED_RECEIPT_FILENAME.toLowerCase(),
+  RELEASE_NOTES_FILENAME.toLowerCase(),
+  SHA256SUMS_FILENAME.toLowerCase(),
+  SCREENS_DIR_NAME.toLowerCase(),
+]);
+
+const SCREENSHOT_KIND_ORDER: readonly ScreenshotKind[] = ['explore', 'battle', 'final'];
+
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const OPEN_READONLY_NOFOLLOW =
+  fs.constants.O_RDONLY |
+  (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+
+export type BundledArtifactKind = 'archive' | 'checksum' | 'receipt' | 'notes' | 'screenshot';
+
+export interface BundleCliOptions {
+  readonly receiptPath: string | null;
+  readonly outDir: string | null;
+  readonly sourceBundleDir: string | null;
+  readonly screenshotsDir: string | null;
+  readonly requireFull: boolean;
+  readonly requireSmoke: boolean;
+  readonly requireScreenshots: boolean;
+  readonly force: boolean;
+  readonly json: boolean;
+  readonly help: boolean;
+}
+
+export interface BundleReleaseOptions {
+  readonly receiptPath: string;
+  readonly outDir: string;
+  readonly sourceBundleDir?: string | null;
+  readonly screenshotsDir?: string | null;
+  readonly requireFull?: boolean;
+  readonly requireSmoke?: boolean;
+  readonly requireScreenshots?: boolean;
+  readonly force?: boolean;
+  readonly repoRoot?: string;
+  readonly maxReceiptBytes?: number;
+  readonly maxArchiveUncompressedBytes?: number;
+}
+
+export interface BundledArtifactRecord {
+  readonly kind: BundledArtifactKind;
+  readonly relativePath: string;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+export interface Sha256SumsEntry {
+  readonly sha256: string;
+  readonly relativePath: string;
+}
+
+export interface VerifySha256SumsOptions {
+  readonly manifestFilename?: string;
+  readonly maxManifestBytes?: number;
+  readonly maxFileBytes?: number;
+}
+
+export interface Sha256SumsVerifyResult {
+  readonly ok: boolean;
+  readonly bundleDir: string;
+  readonly manifestPath: string;
+  readonly entries: readonly Sha256SumsEntry[];
+  readonly verifiedFileCount: number;
+  readonly errors: readonly string[];
+}
+
+export interface ReleaseNotesDiffSummary {
+  readonly basePackageName: string | null;
+  readonly basePackageVersion: string | null;
+  readonly baseAggregateSha256: string | null;
+  readonly headAggregateSha256: string;
+  readonly jsRawBaseKb: number | null;
+  readonly jsRawHeadKb: number | null;
+  readonly jsRawDeltaKb: number | null;
+  readonly jsGzipBaseKb: number | null;
+  readonly jsGzipHeadKb: number | null;
+  readonly jsGzipDeltaKb: number | null;
+  readonly addedChunks: number | null;
+  readonly removedChunks: number | null;
+  readonly regressedChunks: number | null;
+  readonly improvedChunks: number | null;
+  readonly unchangedChunks: number | null;
+}
+
+export interface ReleaseNotesScreenshotEntry {
+  readonly kind: ScreenshotKind;
+  readonly relativePath: string;
+  readonly bytes: number;
+  readonly width: number;
+  readonly height: number;
+  readonly sha256: string;
+}
+
+export interface ReleaseNotesSmokeSummary {
+  readonly ok: boolean;
+  readonly rootPreviewOk: boolean | null;
+  readonly subpathOk: boolean | null;
+  readonly devParityStatus: 'PASS' | 'FAIL' | 'SKIPPED' | null;
+  readonly screenshots: readonly ReleaseNotesScreenshotEntry[];
+}
+
+export interface ReleaseNotesInput {
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly mode: 'fast' | 'full';
+  readonly aggregateSha256: string;
+  readonly archiveSha256: string;
+  readonly archiveFilename: string;
+  readonly sha256Filename: string;
+  readonly archiveBytes: number;
+  readonly archiveFileCount: number;
+  readonly budgetsOk: boolean;
+  readonly diff?: ReleaseNotesDiffSummary | null;
+  readonly smoke?: ReleaseNotesSmokeSummary | null;
+}
+
+export interface ReleaseBundleReport {
+  readonly ok: boolean;
+  readonly outDir: string;
+  readonly sourceReceiptPath: string;
+  readonly receiptPath: string;
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly releaseNotesPath: string;
+  readonly sha256SumsPath: string;
+  readonly screensDir: string | null;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly receiptMode: 'fast' | 'full';
+  readonly archiveSha256: string;
+  readonly aggregateSha256: string;
+  readonly archiveBytes: number;
+  readonly archiveFileCount: number;
+  readonly budgetsOk: boolean;
+  readonly smokeIncluded: boolean;
+  readonly screenshotCount: number;
+  readonly sha256SumsSha256: string;
+  readonly artifacts: readonly BundledArtifactRecord[];
+  readonly sourceVerification: ReleaseReceiptVerifyReport;
+  readonly stagedVerification: ReleaseReceiptVerifyReport;
+  readonly manifestVerification: Sha256SumsVerifyResult;
+  readonly durationMs: number;
+  readonly errors: readonly string[];
+}
+
+interface SafeReadFileSuccess {
+  readonly ok: true;
+  readonly canonicalPath: string;
+  readonly buffer: Buffer;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+interface SafeReadFileFailure {
+  readonly ok: false;
+  readonly error: string;
+}
+
+type SafeReadFileResult = SafeReadFileSuccess | SafeReadFileFailure;
+
+interface VerifiedScreenshotPayload {
+  readonly record: VerifiedScreenshotRecord;
+  readonly relativePath: string;
+  readonly buffer: Buffer;
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
+function normalizeZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function roundMs(ms: number): number {
+  return normalizeZero(Math.round(ms * 100) / 100);
+}
+
+function formatUntrustedValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return String(value);
+  }
+  return Array.isArray(value) ? '[Array]' : '[Object]';
+}
+
+function formatUnknownError(err: unknown): string {
+  return err instanceof Error ? err.message : formatUntrustedValue(err);
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isCleanNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && !CONTROL_CHARS_RE.test(value);
+}
+
+function isLowerSha256Hex(value: unknown): value is string {
+  return typeof value === 'string' && SHA256_HEX_RE.test(value);
+}
+
+function sha256Hex(buf: Buffer | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function roundKb(kb: number): number {
+  return normalizeZero(Math.round(kb * 100) / 100);
+}
+
+function formatSignedKb(deltaKb: number): string {
+  const rounded = roundKb(deltaKb);
+  const sign = rounded > 0 ? '+' : '';
+  return `${sign}${rounded.toFixed(2)} kB`;
+}
+
+function sanitizeMarkdownInline(value: string): string {
+  return value.replace(/[\x00-\x1f\x7f`]/g, ' ').trim();
+}
+
+function normalizePathForCompare(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const rootPrefix = path.parse(resolved).root;
+  let normalized = resolved;
+  while (normalized.length > rootPrefix.length && normalized.endsWith(path.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function isStrictSubpath(parent: string, child: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normChild = normalizePathForCompare(child);
+  if (normParent === normChild) {
+    return false;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normChild.startsWith(prefix);
+}
+
+function isSameOrSubpath(parent: string, candidate: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normCandidate = normalizePathForCompare(candidate);
+  if (normParent === normCandidate) {
+    return true;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  return isSameOrSubpath(a, b) || isSameOrSubpath(b, a);
+}
+
+function resolveStrictRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(resolved)
+    : fs.realpathSync(resolved);
+}
+
+function safeRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return resolveStrictRealpath(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function getTrustedAncestorRoots(extraRoot?: string): readonly string[] {
+  const rawRoots: string[] =
+    process.platform === 'darwin'
+      ? [os.tmpdir(), REPO_ROOT, '/tmp', '/var/tmp']
+      : [os.tmpdir(), REPO_ROOT];
+  if (extraRoot !== undefined) {
+    rawRoots.push(extraRoot);
+  }
+  const out: string[] = [];
+  for (const r of rawRoots) {
+    const resolved = path.resolve(r);
+    if (!out.some((existing) => pathsEqual(existing, resolved))) {
+      out.push(resolved);
+    }
+    const real = safeRealpath(resolved);
+    if (!out.some((existing) => pathsEqual(existing, real))) {
+      out.push(real);
+    }
+  }
+  return out;
+}
+
+function findForbiddenSymlinkAncestor(
+  targetPath: string,
+  extraTrustedRoot?: string,
+  allowTargetIfTrustedRoot: boolean = false,
+):
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'symlink'; readonly ancestor: string }
+  | { readonly kind: 'error'; readonly ancestor: string; readonly message: string } {
+  const resolvedTarget = path.resolve(targetPath);
+  const trustedRoots = getTrustedAncestorRoots(extraTrustedRoot);
+  const containingTrustedRoots = trustedRoots.filter((root) =>
+    isSameOrSubpath(root, resolvedTarget),
+  );
+
+  let cursor = resolvedTarget;
+  for (;;) {
+    if (
+      (allowTargetIfTrustedRoot || !pathsEqual(cursor, resolvedTarget)) &&
+      containingTrustedRoots.some((root) => isSameOrSubpath(cursor, root))
+    ) {
+      return { kind: 'ok' };
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch (err: unknown) {
+      return { kind: 'error', ancestor: cursor, message: formatUnknownError(err) };
+    }
+
+    if (stat.isSymbolicLink()) {
+      return { kind: 'symlink', ancestor: cursor };
+    }
+
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return { kind: 'ok' };
+    }
+    cursor = parent;
+  }
+}
+
+function findClosestExistingAncestor(inputPath: string): string {
+  let cursor = path.resolve(inputPath);
+  for (;;) {
+    try {
+      fs.lstatSync(cursor);
+      return cursor;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+      const parent = path.dirname(cursor);
+      if (pathsEqual(parent, cursor)) {
+        return cursor;
+      }
+      cursor = parent;
+    }
+  }
+}
+
+function validateWindowsPathSegments(
+  rawOrResolved: string,
+  displayLabel: string,
+  contextLabel: string,
+): string | null {
+  if (process.platform !== 'win32') {
+    return null;
+  }
+  if (/^[/\\]{2}/.test(rawOrResolved)) {
+    return `Refusing ${contextLabel} "${displayLabel}": Windows device, NT, extended-length, and UNC network path prefixes are forbidden.`;
+  }
+  if (/^[A-Za-z]:(?![/\\])/.test(rawOrResolved)) {
+    return `Refusing ${contextLabel} "${displayLabel}": Windows drive-relative paths are forbidden.`;
+  }
+  const parsed = path.parse(rawOrResolved);
+  const remainder = rawOrResolved.slice(parsed.root.length);
+  const rawSegments = remainder.split(/[/\\]+/).filter((seg) => seg.length > 0);
+  for (const seg of rawSegments) {
+    if (seg === '.' || seg === '..') {
+      continue;
+    }
+    if (seg.trim().length === 0) {
+      return `Refusing ${contextLabel} "${displayLabel}": whitespace-only path segment is forbidden on Windows.`;
+    }
+    if (/[.\s]$/.test(seg)) {
+      return `Refusing ${contextLabel} "${displayLabel}": path segment "${seg}" ending with a dot or whitespace is forbidden on Windows.`;
+    }
+    if (seg.includes(':')) {
+      return `Refusing ${contextLabel} "${displayLabel}": colon/NTFS stream in segment "${seg}" is forbidden on Windows.`;
+    }
+    if (/[<>"|?*]/.test(seg)) {
+      return `Refusing ${contextLabel} "${displayLabel}": illegal Windows character in segment "${seg}" is forbidden.`;
+    }
+    if (WINDOWS_RESERVED_BASENAME_RE.test(seg)) {
+      return `Refusing ${contextLabel} "${displayLabel}": Windows reserved device name "${seg}" is forbidden.`;
+    }
+  }
+  return null;
+}
+
+function assertValidWindowsPath(rawOrResolved: string, displayLabel: string, label: string): void {
+  const err = validateWindowsPathSegments(rawOrResolved, displayLabel, label);
+  if (err !== null) {
+    throw new Error(err);
+  }
+}
+
+function isCleanFilenameWithExt(basename: string, extLower: string): boolean {
+  return (
+    basename.toLowerCase().endsWith(extLower) &&
+    basename.length > extLower.length &&
+    basename.trim() === basename &&
+    !basename.endsWith('.') &&
+    !INVALID_FILENAME_CHARS_RE.test(basename) &&
+    !WINDOWS_RESERVED_BASENAME_RE.test(basename)
+  );
+}
+
+function isCleanPortableSegment(seg: unknown): seg is string {
+  return (
+    typeof seg === 'string' &&
+    seg.length > 0 &&
+    seg !== '.' &&
+    seg !== '..' &&
+    seg.trim() === seg &&
+    !seg.endsWith('.') &&
+    !INVALID_FILENAME_CHARS_RE.test(seg) &&
+    !WINDOWS_RESERVED_BASENAME_RE.test(seg)
+  );
+}
+
+function validatePortableRelativePosixPath(relPath: string): string | null {
+  if (relPath.length === 0 || CONTROL_CHARS_RE.test(relPath) || relPath.includes('\\')) {
+    return 'must be a non-empty POSIX relative path without backslashes or control characters';
+  }
+  if (relPath.startsWith('/') || relPath.endsWith('/')) {
+    return 'must not begin or end with "/"';
+  }
+  if (/^[A-Za-z]:/.test(relPath)) {
+    return 'must not contain a Windows drive prefix';
+  }
+  const segments = relPath.split('/');
+  if (segments.length > 32) {
+    return 'exceeds maximum nested path depth (32 segments)';
+  }
+  for (const seg of segments) {
+    if (!isCleanPortableSegment(seg)) {
+      return `contains invalid or reserved path segment "${seg}"`;
+    }
+  }
+  return null;
+}
+
+function joinPosixRelativePath(baseDir: string, relPosixPath: string): string {
+  const segments = relPosixPath.split('/');
+  let acc = baseDir;
+  for (const seg of segments) {
+    acc = path.join(acc, seg);
+  }
+  return acc;
+}
+
+function assertRawFileNotDirPath(raw: string, label: string): void {
+  const trimmed = raw.trim();
+  if (raw.endsWith('/') || raw.endsWith('\\') || /(?:^|[/\\])\.\.?$/.test(trimmed)) {
+    throw new Error(`Invalid ${label} "${raw}": must target a ".json" file, not a directory.`);
+  }
+}
+
+function validateCliPathValue(raw: string, flag: string): string {
+  if (CONTROL_CHARS_RE.test(raw)) {
+    throw new Error('CLI arguments must not contain NUL or ASCII control characters.');
+  }
+  if (raw.trim().length === 0 || raw.trimStart().startsWith('-')) {
+    throw new Error(`Option ${flag} requires a non-empty valid path.`);
+  }
+  return raw;
+}
+
+function validateRegularDirectory(
+  rawDir: string,
+  label: string,
+  extraTrustedRoot?: string,
+): { readonly ok: true; readonly canonicalDir: string } | { readonly ok: false; readonly error: string } {
+  if (!isCleanNonEmptyString(rawDir)) {
+    return { ok: false, error: `${label} must be a non-empty valid directory path.` };
+  }
+  const rawWinErr = validateWindowsPathSegments(rawDir, rawDir, label);
+  if (rawWinErr !== null) {
+    return { ok: false, error: rawWinErr };
+  }
+  const resolved = path.resolve(rawDir);
+  const resolvedWinErr = validateWindowsPathSegments(resolved, rawDir, label);
+  if (resolvedWinErr !== null) {
+    return { ok: false, error: resolvedWinErr };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch (err: unknown) {
+    return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${formatUnknownError(err)}` };
+  }
+
+  if (stat.isSymbolicLink()) {
+    return { ok: false, error: `${label} "${resolved}" must not be a symbolic link or junction.` };
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, error: `${label} "${resolved}" must be a regular directory.` };
+  }
+
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolved, extraTrustedRoot);
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+    };
+  }
+
+  let canonicalDir: string;
+  try {
+    canonicalDir = resolveStrictRealpath(resolved);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `Failed to resolve canonical path for ${label} "${resolved}": ${formatUnknownError(err)}`,
+    };
+  }
+
+  const canonicalWinErr = validateWindowsPathSegments(canonicalDir, rawDir, label);
+  if (canonicalWinErr !== null) {
+    return { ok: false, error: canonicalWinErr };
+  }
+
+  return { ok: true, canonicalDir };
+}
+
+function readRegularFileSafe(params: {
+  readonly filePath: string;
+  readonly label: string;
+  readonly expectedParentCanonicalDir: string | null;
+  readonly minBytes: number;
+  readonly maxBytes: number;
+  readonly extraTrustedRoot?: string;
+}): SafeReadFileResult {
+  const { filePath, label, expectedParentCanonicalDir, minBytes, maxBytes, extraTrustedRoot } =
+    params;
+
+  const rawWinErr = validateWindowsPathSegments(filePath, filePath, label);
+  if (rawWinErr !== null) {
+    return { ok: false, error: rawWinErr };
+  }
+  const resolved = path.resolve(filePath);
+  const resolvedWinErr = validateWindowsPathSegments(resolved, filePath, label);
+  if (resolvedWinErr !== null) {
+    return { ok: false, error: resolvedWinErr };
+  }
+
+  let bigStat: fs.BigIntStats;
+  try {
+    bigStat = fs.lstatSync(resolved, { bigint: true });
+  } catch (err: unknown) {
+    return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${formatUnknownError(err)}` };
+  }
+
+  if (bigStat.isSymbolicLink()) {
+    return { ok: false, error: `${label} "${resolved}" must not be a symbolic link.` };
+  }
+  if (!bigStat.isFile()) {
+    return { ok: false, error: `${label} "${resolved}" must be a regular file.` };
+  }
+
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolved, extraTrustedRoot);
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+    };
+  }
+
+  let canonicalPath: string;
+  try {
+    canonicalPath = resolveStrictRealpath(resolved);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `Failed to resolve canonical path for ${label} "${resolved}": ${formatUnknownError(err)}`,
+    };
+  }
+
+  if (
+    expectedParentCanonicalDir !== null &&
+    !isStrictSubpath(expectedParentCanonicalDir, canonicalPath)
+  ) {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" escapes expected directory "${expectedParentCanonicalDir}".`,
+    };
+  }
+
+  const preSize = Number(bigStat.size);
+  if (!Number.isSafeInteger(preSize) || preSize < minBytes || preSize > maxBytes) {
+    return {
+      ok: false,
+      error: `${label} "${canonicalPath}" size (${bigStat.size.toString()} B) is outside allowed bounds (${minBytes}..${maxBytes} B).`,
+    };
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(canonicalPath, OPEN_READONLY_NOFOLLOW);
+    const fdStat = fs.fstatSync(fd, { bigint: true });
+    if (!fdStat.isFile()) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" is no longer a regular file.`,
+      };
+    }
+    if (
+      bigStat.ino !== 0n &&
+      fdStat.ino !== 0n &&
+      (fdStat.dev !== bigStat.dev || fdStat.ino !== bigStat.ino)
+    ) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" was replaced on disk between inspection and open.`,
+      };
+    }
+    const fdSize = Number(fdStat.size);
+    if (!Number.isSafeInteger(fdSize) || fdSize < minBytes || fdSize > maxBytes) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" size (${fdStat.size.toString()} B) is outside allowed bounds (${minBytes}..${maxBytes} B).`,
+      };
+    }
+
+    const readBuf = Buffer.allocUnsafe(fdSize + 1);
+    let totalRead = 0;
+    while (totalRead < readBuf.byteLength) {
+      const chunkRead = fs.readSync(
+        fd,
+        readBuf,
+        totalRead,
+        readBuf.byteLength - totalRead,
+        totalRead,
+      );
+      if (chunkRead === 0) {
+        break;
+      }
+      totalRead += chunkRead;
+    }
+
+    if (totalRead > maxBytes) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" grew past maximum allowed size (${maxBytes} B) during read.`,
+      };
+    }
+    if (totalRead !== fdSize) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" size changed during read (expected ${fdSize} B, read ${totalRead} B).`,
+      };
+    }
+
+    const buffer = readBuf.subarray(0, totalRead);
+    return {
+      ok: true,
+      canonicalPath,
+      buffer,
+      bytes: totalRead,
+      sha256: sha256Hex(buffer),
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `Failed to read ${label} "${canonicalPath}": ${formatUnknownError(err)}`,
+    };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
+}
+
+const STREAM_HASH_CHUNK_BYTES = 64 * 1024;
+
+function hashRegularFileSafe(params: {
+  readonly filePath: string;
+  readonly label: string;
+  readonly expectedParentCanonicalDir: string | null;
+  readonly minBytes: number;
+  readonly maxBytes: number;
+  readonly extraTrustedRoot?: string;
+}):
+  | {
+      readonly ok: true;
+      readonly canonicalPath: string;
+      readonly bytes: number;
+      readonly sha256: string;
+    }
+  | { readonly ok: false; readonly error: string } {
+  const { filePath, label, expectedParentCanonicalDir, minBytes, maxBytes, extraTrustedRoot } =
+    params;
+
+  if (!isCleanNonEmptyString(filePath)) {
+    return { ok: false, error: `${label} path must be a non-empty valid file path.` };
+  }
+  const rawWinErr = validateWindowsPathSegments(filePath, filePath, label);
+  if (rawWinErr !== null) {
+    return { ok: false, error: rawWinErr };
+  }
+  const resolved = path.resolve(filePath);
+  const resolvedWinErr = validateWindowsPathSegments(resolved, filePath, label);
+  if (resolvedWinErr !== null) {
+    return { ok: false, error: resolvedWinErr };
+  }
+
+  let bigStat: fs.BigIntStats;
+  try {
+    bigStat = fs.lstatSync(resolved, { bigint: true });
+  } catch (err: unknown) {
+    return { ok: false, error: `${label} "${resolved}" cannot be inspected: ${formatUnknownError(err)}` };
+  }
+
+  if (bigStat.isSymbolicLink()) {
+    return { ok: false, error: `${label} "${resolved}" must not be a symbolic link.` };
+  }
+  if (!bigStat.isFile()) {
+    return { ok: false, error: `${label} "${resolved}" must be a regular file.` };
+  }
+
+  const ancestorCheck = findForbiddenSymlinkAncestor(resolved, extraTrustedRoot);
+  if (ancestorCheck.kind === 'symlink') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" traverses forbidden symbolic link/junction ancestor "${ancestorCheck.ancestor}".`,
+    };
+  }
+  if (ancestorCheck.kind === 'error') {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" failed ancestor inspection at "${ancestorCheck.ancestor}": ${ancestorCheck.message}`,
+    };
+  }
+
+  let canonicalPath: string;
+  try {
+    canonicalPath = resolveStrictRealpath(resolved);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `Failed to resolve canonical path for ${label} "${resolved}": ${formatUnknownError(err)}`,
+    };
+  }
+
+  if (
+    expectedParentCanonicalDir !== null &&
+    !isStrictSubpath(expectedParentCanonicalDir, canonicalPath)
+  ) {
+    return {
+      ok: false,
+      error: `${label} "${resolved}" escapes expected directory "${expectedParentCanonicalDir}".`,
+    };
+  }
+
+  const preSize = Number(bigStat.size);
+  if (!Number.isSafeInteger(preSize) || preSize < minBytes || preSize > maxBytes) {
+    return {
+      ok: false,
+      error: `${label} "${canonicalPath}" size (${bigStat.size.toString()} B) is outside allowed bounds (${minBytes}..${maxBytes} B).`,
+    };
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(canonicalPath, OPEN_READONLY_NOFOLLOW);
+    const fdStat = fs.fstatSync(fd, { bigint: true });
+    if (!fdStat.isFile()) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" is no longer a regular file.`,
+      };
+    }
+    if (
+      bigStat.ino !== 0n &&
+      fdStat.ino !== 0n &&
+      (fdStat.dev !== bigStat.dev || fdStat.ino !== bigStat.ino)
+    ) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" was replaced on disk between inspection and open.`,
+      };
+    }
+    const fdSize = Number(fdStat.size);
+    if (!Number.isSafeInteger(fdSize) || fdSize < minBytes || fdSize > maxBytes) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" size (${fdStat.size.toString()} B) is outside allowed bounds (${minBytes}..${maxBytes} B).`,
+      };
+    }
+
+    const chunkBuf = Buffer.allocUnsafe(STREAM_HASH_CHUNK_BYTES);
+    const hasher = crypto.createHash('sha256');
+    let totalRead = 0;
+    for (;;) {
+      const remainingAllowance = maxBytes - totalRead + 1;
+      const toRead = Math.min(STREAM_HASH_CHUNK_BYTES, remainingAllowance);
+      const n = fs.readSync(fd, chunkBuf, 0, toRead, totalRead);
+      if (n === 0) {
+        break;
+      }
+      totalRead += n;
+      if (totalRead > maxBytes) {
+        return {
+          ok: false,
+          error: `${label} "${canonicalPath}" grew past maximum allowed size (${maxBytes} B) during read.`,
+        };
+      }
+      hasher.update(chunkBuf.subarray(0, n));
+    }
+    if (totalRead !== fdSize) {
+      return {
+        ok: false,
+        error: `${label} "${canonicalPath}" size changed during read (expected ${fdSize} B, read ${totalRead} B).`,
+      };
+    }
+    return {
+      ok: true,
+      canonicalPath,
+      bytes: totalRead,
+      sha256: hasher.digest('hex'),
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: `Failed to read ${label} "${canonicalPath}": ${formatUnknownError(err)}`,
+    };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
+}
+
+export function parseBundleCliArgs(
+  argv: readonly string[],
+  cwd: string = process.cwd(),
+): BundleCliOptions {
+  const resolvedCwd = path.resolve(cwd);
+
+  let receiptFromFlag: string | null = null;
+  let sawReceiptFlag = false;
+  let outDir: string | null = null;
+  let sawOutDir = false;
+  let sourceBundleDir: string | null = null;
+  let sawSourceBundleDir = false;
+  let screenshotsDir: string | null = null;
+  let sawScreenshotsDir = false;
+  let requireFull = false;
+  let sawRequireFull = false;
+  let requireSmoke = false;
+  let sawRequireSmoke = false;
+  let requireScreenshots = false;
+  let sawRequireScreenshots = false;
+  let force = false;
+  let sawForce = false;
+  let json = false;
+  let sawJson = false;
+  let help = false;
+  let sawHelp = false;
+
+  const positionals: string[] = [];
+
+  const consumePathArg = (
+    flag: string,
+    idx: number,
+  ): { readonly raw: string; readonly nextIdx: number } => {
+    const next = argv[idx + 1];
+    if (next !== undefined && CONTROL_CHARS_RE.test(next)) {
+      throw new Error('CLI arguments must not contain NUL or ASCII control characters.');
+    }
+    if (next === undefined || next.trim().length === 0 || next.trimStart().startsWith('-')) {
+      throw new Error(`Option ${flag} requires a non-empty valid path.`);
+    }
+    return { raw: next, nextIdx: idx + 1 };
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (CONTROL_CHARS_RE.test(arg)) {
+      throw new Error('CLI arguments must not contain NUL or ASCII control characters.');
+    }
+
+    if (arg === '-h' || arg === '--help') {
+      if (sawHelp) {
+        throw new Error('Duplicate --help/-h option.');
+      }
+      help = true;
+      sawHelp = true;
+    } else if (arg === '--json') {
+      if (sawJson) {
+        throw new Error('Duplicate --json option.');
+      }
+      json = true;
+      sawJson = true;
+    } else if (arg === '--force') {
+      if (sawForce) {
+        throw new Error('Duplicate --force option.');
+      }
+      force = true;
+      sawForce = true;
+    } else if (arg === '--require-full') {
+      if (sawRequireFull) {
+        throw new Error('Duplicate --require-full option.');
+      }
+      requireFull = true;
+      sawRequireFull = true;
+    } else if (arg === '--require-smoke') {
+      if (sawRequireSmoke) {
+        throw new Error('Duplicate --require-smoke option.');
+      }
+      requireSmoke = true;
+      sawRequireSmoke = true;
+    } else if (arg === '--require-screenshots') {
+      if (sawRequireScreenshots) {
+        throw new Error('Duplicate --require-screenshots option.');
+      }
+      requireScreenshots = true;
+      sawRequireScreenshots = true;
+    } else if (arg === '--receipt') {
+      if (sawReceiptFlag) {
+        throw new Error('Duplicate --receipt option.');
+      }
+      const { raw, nextIdx } = consumePathArg('--receipt', i);
+      assertRawFileNotDirPath(raw, '--receipt path');
+      assertValidWindowsPath(raw, raw, '--receipt');
+      receiptFromFlag = path.resolve(resolvedCwd, raw);
+      sawReceiptFlag = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--receipt=')) {
+      if (sawReceiptFlag) {
+        throw new Error('Duplicate --receipt option.');
+      }
+      const raw = validateCliPathValue(arg.slice('--receipt='.length), '--receipt');
+      assertRawFileNotDirPath(raw, '--receipt path');
+      assertValidWindowsPath(raw, raw, '--receipt');
+      receiptFromFlag = path.resolve(resolvedCwd, raw);
+      sawReceiptFlag = true;
+    } else if (arg === '--out-dir') {
+      if (sawOutDir) {
+        throw new Error('Duplicate --out-dir option.');
+      }
+      const { raw, nextIdx } = consumePathArg('--out-dir', i);
+      assertValidWindowsPath(raw, raw, '--out-dir');
+      outDir = path.resolve(resolvedCwd, raw);
+      sawOutDir = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--out-dir=')) {
+      if (sawOutDir) {
+        throw new Error('Duplicate --out-dir option.');
+      }
+      const raw = validateCliPathValue(arg.slice('--out-dir='.length), '--out-dir');
+      assertValidWindowsPath(raw, raw, '--out-dir');
+      outDir = path.resolve(resolvedCwd, raw);
+      sawOutDir = true;
+    } else if (arg === '--source-bundle-dir') {
+      if (sawSourceBundleDir) {
+        throw new Error('Duplicate --source-bundle-dir option.');
+      }
+      const { raw, nextIdx } = consumePathArg('--source-bundle-dir', i);
+      assertValidWindowsPath(raw, raw, '--source-bundle-dir');
+      sourceBundleDir = path.resolve(resolvedCwd, raw);
+      sawSourceBundleDir = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--source-bundle-dir=')) {
+      if (sawSourceBundleDir) {
+        throw new Error('Duplicate --source-bundle-dir option.');
+      }
+      const raw = validateCliPathValue(
+        arg.slice('--source-bundle-dir='.length),
+        '--source-bundle-dir',
+      );
+      assertValidWindowsPath(raw, raw, '--source-bundle-dir');
+      sourceBundleDir = path.resolve(resolvedCwd, raw);
+      sawSourceBundleDir = true;
+    } else if (arg === '--screenshots-dir') {
+      if (sawScreenshotsDir) {
+        throw new Error('Duplicate --screenshots-dir option.');
+      }
+      const { raw, nextIdx } = consumePathArg('--screenshots-dir', i);
+      assertValidWindowsPath(raw, raw, '--screenshots-dir');
+      screenshotsDir = path.resolve(resolvedCwd, raw);
+      sawScreenshotsDir = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--screenshots-dir=')) {
+      if (sawScreenshotsDir) {
+        throw new Error('Duplicate --screenshots-dir option.');
+      }
+      const raw = validateCliPathValue(
+        arg.slice('--screenshots-dir='.length),
+        '--screenshots-dir',
+      );
+      assertValidWindowsPath(raw, raw, '--screenshots-dir');
+      screenshotsDir = path.resolve(resolvedCwd, raw);
+      sawScreenshotsDir = true;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    } else {
+      if (arg.trim().length === 0) {
+        throw new Error('Positional receipt path must not be empty.');
+      }
+      positionals.push(arg);
+    }
+  }
+
+  if (positionals.length > 1) {
+    throw new Error(`Unexpected extra positional argument: ${positionals[1] ?? ''}`);
+  }
+
+  let receiptPath: string | null = receiptFromFlag;
+  if (positionals.length === 1) {
+    const rawPos = positionals[0]!;
+    if (receiptFromFlag !== null) {
+      throw new Error(
+        `Cannot specify both --receipt and positional receipt argument "${rawPos}".`,
+      );
+    }
+    assertRawFileNotDirPath(rawPos, 'positional receipt path');
+    assertValidWindowsPath(rawPos, rawPos, 'positional receipt path');
+    receiptPath = path.resolve(resolvedCwd, rawPos);
+  }
+
+  if (!help) {
+    if (receiptPath === null) {
+      throw new Error(
+        'Missing required receipt JSON path (--receipt <file.json> or positional <file.json>).',
+      );
+    }
+    if (outDir === null) {
+      throw new Error('Missing required output directory (--out-dir <dir>).');
+    }
+  }
+
+  return {
+    receiptPath,
+    outDir,
+    sourceBundleDir,
+    screenshotsDir,
+    requireFull,
+    requireSmoke,
+    requireScreenshots,
+    force,
+    json,
+    help,
+  };
+}
+
+export function renderReleaseNotesMarkdown(input: ReleaseNotesInput): string {
+  const pkgName = sanitizeMarkdownInline(input.packageName);
+  const pkgVer = sanitizeMarkdownInline(input.packageVersion);
+  const archiveFile = sanitizeMarkdownInline(input.archiveFilename);
+  const sha256File = sanitizeMarkdownInline(input.sha256Filename);
+  const aggSha = sanitizeMarkdownInline(input.aggregateSha256);
+  const archSha = sanitizeMarkdownInline(input.archiveSha256);
+  const archiveKb = roundKb(bytesToDecimalKb(input.archiveBytes)).toFixed(2);
+  const smoke = input.smoke ?? null;
+  const diff = input.diff ?? null;
+
+  const lines: string[] = [];
+  lines.push(`# Release Handoff — \`${pkgName}@${pkgVer}\``);
+  lines.push('');
+  lines.push('## Release Summary');
+  lines.push('');
+  lines.push(`- **Package**: \`${pkgName}@${pkgVer}\``);
+  lines.push(`- **Mode**: \`${input.mode}\``);
+  lines.push(`- **BuildSHA**: \`${aggSha}\``);
+  lines.push(`- **ArchiveSHA**: \`${archSha}\``);
+  lines.push(
+    `- **Archive**: \`${archiveFile}\` (\`${input.archiveBytes} B\` / \`${archiveKb} kB\`, \`${input.archiveFileCount}\` files)`,
+  );
+  lines.push(`- **Checksum Sidecar**: \`${sha256File}\``);
+  lines.push(`- **Budgets**: \`${input.budgetsOk ? 'PASS' : 'FAIL'}\``);
+  lines.push(`- **Preview Smoke**: \`${smoke !== null ? (smoke.ok ? 'PASS' : 'FAIL') : 'NOT INCLUDED'}\``);
+
+  if (diff !== null) {
+    lines.push('');
+    lines.push('## Diff Summary');
+    lines.push('');
+    const baseLabel =
+      diff.basePackageName !== null && diff.basePackageVersion !== null
+        ? `${sanitizeMarkdownInline(diff.basePackageName)}@${sanitizeMarkdownInline(diff.basePackageVersion)}`
+        : 'baseline';
+    const baseShaLabel =
+      diff.baseAggregateSha256 !== null
+        ? sanitizeMarkdownInline(diff.baseAggregateSha256).slice(0, 12)
+        : 'unknown';
+    const headShaLabel = sanitizeMarkdownInline(diff.headAggregateSha256).slice(0, 12);
+    lines.push(
+      `- **Baseline -> Head**: \`${baseLabel}\` (\`${baseShaLabel}\`) -> \`${pkgName}@${pkgVer}\` (\`${headShaLabel}\`)`,
+    );
+    if (diff.jsRawBaseKb !== null && diff.jsRawHeadKb !== null && diff.jsRawDeltaKb !== null) {
+      lines.push(
+        `- **JS Raw**: \`${roundKb(diff.jsRawBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.jsRawHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.jsRawDeltaKb)}\`)`,
+      );
+    }
+    if (diff.jsGzipBaseKb !== null && diff.jsGzipHeadKb !== null && diff.jsGzipDeltaKb !== null) {
+      lines.push(
+        `- **JS Gzip9**: \`${roundKb(diff.jsGzipBaseKb).toFixed(2)} kB\` -> \`${roundKb(diff.jsGzipHeadKb).toFixed(2)} kB\` (\`${formatSignedKb(diff.jsGzipDeltaKb)}\`)`,
+      );
+    }
+    if (
+      diff.addedChunks !== null &&
+      diff.removedChunks !== null &&
+      diff.regressedChunks !== null &&
+      diff.improvedChunks !== null &&
+      diff.unchangedChunks !== null
+    ) {
+      lines.push(
+        `- **Chunks**: added=\`${diff.addedChunks}\`, removed=\`${diff.removedChunks}\`, regressed=\`${diff.regressedChunks}\`, improved=\`${diff.improvedChunks}\`, unchanged=\`${diff.unchangedChunks}\``,
+      );
+    }
+  }
+
+  if (smoke !== null) {
+    lines.push('');
+    lines.push('## Smoke & Screenshots Summary');
+    lines.push('');
+    const details: string[] = [];
+    if (smoke.rootPreviewOk !== null) {
+      details.push(`rootPreview=\`${smoke.rootPreviewOk ? 'PASS' : 'FAIL'}\``);
+    }
+    if (smoke.subpathOk !== null) {
+      details.push(`subpath=\`${smoke.subpathOk ? 'PASS' : 'FAIL'}\``);
+    }
+    if (smoke.devParityStatus !== null) {
+      details.push(`devParity=\`${smoke.devParityStatus}\``);
+    }
+    const detailSuffix = details.length > 0 ? ` (${details.join(', ')})` : '';
+    lines.push(`- **Smoke Status**: \`${smoke.ok ? 'PASS' : 'FAIL'}\`${detailSuffix}`);
+
+    if (smoke.screenshots.length > 0) {
+      lines.push(`- **Screenshots**: \`${smoke.screenshots.length}/3\` canonical PNGs verified`);
+      for (const shot of smoke.screenshots) {
+        lines.push(
+          `  - \`${sanitizeMarkdownInline(shot.kind)}\`: \`${sanitizeMarkdownInline(shot.relativePath)}\` (\`${shot.width}x${shot.height}\`, \`${shot.bytes} B\`, sha256=\`${sanitizeMarkdownInline(shot.sha256).slice(0, 16)}\`)`,
+        );
+      }
+    } else {
+      lines.push('- **Screenshots**: none included');
+    }
+  }
+
+  lines.push('');
+  lines.push('## Bundle Contents');
+  lines.push('');
+  lines.push(`- \`${archiveFile}\` — Deterministic offline release archive`);
+  lines.push(`- \`${sha256File}\` — Archive SHA-256 checksum sidecar`);
+  lines.push(`- \`${NORMALIZED_RECEIPT_FILENAME}\` — Verified release cut receipt`);
+  lines.push(`- \`${RELEASE_NOTES_FILENAME}\` — This deterministic release handoff sheet`);
+  lines.push(`- \`${SHA256SUMS_FILENAME}\` — Deterministic SHA-256 manifest for all bundle artifacts`);
+  if (smoke !== null && smoke.screenshots.length > 0) {
+    const sortedShots = [...smoke.screenshots].sort((a, b) =>
+      compareAscii(a.relativePath, b.relativePath),
+    );
+    for (const shot of sortedShots) {
+      lines.push(
+        `- \`${sanitizeMarkdownInline(shot.relativePath)}\` — Canonical \`${sanitizeMarkdownInline(shot.kind)}\` screenshot (\`${shot.width}x${shot.height}\`)`,
+      );
+    }
+  }
+
+  lines.push('');
+  lines.push('## Verification Commands');
+  lines.push('');
+  lines.push('Run inside this bundle directory:');
+  lines.push('');
+  lines.push('```bash');
+  lines.push('sha256sum -c SHA256SUMS');
+  lines.push('```');
+  lines.push('');
+  lines.push('Run from the Nightcodex repository root:');
+  lines.push('');
+  lines.push('```bash');
+  lines.push('npm run verify:receipt -- <bundle-dir>/receipt.json --bundle-dir <bundle-dir>');
+  lines.push('```');
+  lines.push('');
+
+  return lines.join('\n');
+}
+
+function formatSha256SumsManifest(artifacts: readonly BundledArtifactRecord[]): string {
+  const sorted = [...artifacts].sort((a, b) => compareAscii(a.relativePath, b.relativePath));
+  const lines: string[] = [];
+  for (const item of sorted) {
+    lines.push(`${item.sha256}  ${item.relativePath}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+export function verifySha256SumsManifest(
+  bundleDir: string,
+  options?: VerifySha256SumsOptions,
+): Sha256SumsVerifyResult {
+  const manifestFilename = options?.manifestFilename ?? SHA256SUMS_FILENAME;
+  const maxManifestBytes = options?.maxManifestBytes ?? DEFAULT_MAX_MANIFEST_BYTES;
+  const maxFileBytes = options?.maxFileBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES;
+  const errors: string[] = [];
+
+  const isStringBundleDir = typeof bundleDir === 'string';
+  const isStringManifest = typeof manifestFilename === 'string';
+  const fallbackBundleDir = isStringBundleDir ? bundleDir : formatUntrustedValue(bundleDir);
+  const fallbackManifestPath =
+    isStringBundleDir && isStringManifest
+      ? path.join(bundleDir.trim().length > 0 ? path.resolve(bundleDir) : bundleDir, manifestFilename)
+      : `${fallbackBundleDir}/${formatUntrustedValue(manifestFilename)}`;
+
+  if (!isCleanPortableSegment(manifestFilename)) {
+    return {
+      ok: false,
+      bundleDir: fallbackBundleDir,
+      manifestPath: fallbackManifestPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [`Invalid manifest filename "${formatUntrustedValue(manifestFilename)}".`],
+    };
+  }
+  if (!Number.isSafeInteger(maxManifestBytes) || maxManifestBytes <= 0) {
+    return {
+      ok: false,
+      bundleDir: fallbackBundleDir,
+      manifestPath: fallbackManifestPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [
+        `Invalid maxManifestBytes "${formatUntrustedValue(maxManifestBytes)}" (expected positive safe integer).`,
+      ],
+    };
+  }
+  if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes <= 0) {
+    return {
+      ok: false,
+      bundleDir: fallbackBundleDir,
+      manifestPath: fallbackManifestPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [
+        `Invalid maxFileBytes "${formatUntrustedValue(maxFileBytes)}" (expected positive safe integer).`,
+      ],
+    };
+  }
+
+  const dirCheck = validateRegularDirectory(bundleDir, 'Bundle directory');
+  if (!dirCheck.ok) {
+    return {
+      ok: false,
+      bundleDir: fallbackBundleDir,
+      manifestPath: fallbackManifestPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [dirCheck.error],
+    };
+  }
+
+  const canonicalBundleDir = dirCheck.canonicalDir;
+  const manifestPath = path.join(canonicalBundleDir, manifestFilename);
+
+  let rootEntries: ReadonlySet<string>;
+  try {
+    rootEntries = new Set(fs.readdirSync(canonicalBundleDir));
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      bundleDir: canonicalBundleDir,
+      manifestPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [`Failed to list bundle directory "${canonicalBundleDir}": ${formatUnknownError(err)}`],
+    };
+  }
+
+  if (!rootEntries.has(manifestFilename)) {
+    return {
+      ok: false,
+      bundleDir: canonicalBundleDir,
+      manifestPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [`Manifest file "${manifestFilename}" is missing (or differs in filename casing) in "${canonicalBundleDir}".`],
+    };
+  }
+
+  const manifestRead = readRegularFileSafe({
+    filePath: manifestPath,
+    label: `Manifest file "${manifestFilename}"`,
+    expectedParentCanonicalDir: canonicalBundleDir,
+    minBytes: 1,
+    maxBytes: maxManifestBytes,
+  });
+  if (!manifestRead.ok) {
+    return {
+      ok: false,
+      bundleDir: canonicalBundleDir,
+      manifestPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [manifestRead.error],
+    };
+  }
+
+  let manifestText: string;
+  try {
+    manifestText = STRICT_UTF8_DECODER.decode(manifestRead.buffer);
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      bundleDir: canonicalBundleDir,
+      manifestPath: manifestRead.canonicalPath,
+      entries: [],
+      verifiedFileCount: 0,
+      errors: [`Manifest file "${manifestRead.canonicalPath}" is not valid UTF-8: ${formatUnknownError(err)}`],
+    };
+  }
+
+  if (manifestText.includes('\r')) {
+    errors.push(
+      `Manifest file "${manifestFilename}" must use Unix LF ("\\n") line endings, not CRLF/CR.`,
+    );
+  }
+  if (!manifestText.endsWith('\n')) {
+    errors.push(`Manifest file "${manifestFilename}" must terminate with a trailing newline.`);
+  }
+
+  const normalizedManifestText = manifestText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rawLines = normalizedManifestText.split('\n');
+  const effectiveLineCount =
+    rawLines.length > 0 && rawLines[rawLines.length - 1] === ''
+      ? rawLines.length - 1
+      : rawLines.length;
+
+  const entries: Sha256SumsEntry[] = [];
+  const seenExact = new Set<string>();
+  const seenLower = new Set<string>();
+  const seenDirsLowerToExact = new Map<string, string>();
+  const manifestLower = manifestFilename.toLowerCase();
+  let previousRelPath: string | null = null;
+  let diagCount = 0;
+  let suppressedDiags = 0;
+
+  const pushDiag = (msg: string): void => {
+    if (diagCount < MAX_MANIFEST_DIAGNOSTIC_ERRORS) {
+      errors.push(msg);
+      diagCount += 1;
+    } else {
+      suppressedDiags += 1;
+    }
+  };
+
+  for (let lineIdx = 0; lineIdx < effectiveLineCount; lineIdx += 1) {
+    const line = rawLines[lineIdx] ?? '';
+    const lineNo = lineIdx + 1;
+    if (line.length === 0) {
+      pushDiag(`Manifest line ${lineNo} is empty (blank lines are forbidden in ${manifestFilename}).`);
+      continue;
+    }
+    const match = SHA256SUMS_LINE_RE.exec(line);
+    if (match === null || match[1] === undefined || match[2] === undefined) {
+      pushDiag(
+        `Manifest line ${lineNo} does not match "<64-lower-hex>  <posix-rel-path>" format.`,
+      );
+      continue;
+    }
+    const sha256 = match[1];
+    const relPath = match[2];
+    const relErr = validatePortableRelativePosixPath(relPath);
+    if (relErr !== null) {
+      pushDiag(`Manifest line ${lineNo} path "${relPath}" is invalid: ${relErr}.`);
+      continue;
+    }
+    const relLower = relPath.toLowerCase();
+    if (relLower === manifestLower) {
+      pushDiag(`Manifest line ${lineNo} must not list "${manifestFilename}" itself.`);
+      continue;
+    }
+    if (seenExact.has(relPath) || seenLower.has(relLower)) {
+      pushDiag(`Manifest line ${lineNo} contains duplicate or case-colliding path "${relPath}".`);
+      continue;
+    }
+    if (seenDirsLowerToExact.has(relLower)) {
+      pushDiag(
+        `Manifest line ${lineNo} file path "${relPath}" collides with directory prefix "${seenDirsLowerToExact.get(relLower)}".`,
+      );
+      continue;
+    }
+    const pathSegments = relPath.split('/');
+    let dirCollision = false;
+    let dirAcc = '';
+    for (let sIdx = 0; sIdx < pathSegments.length - 1; sIdx += 1) {
+      dirAcc = dirAcc.length > 0 ? `${dirAcc}/${pathSegments[sIdx]!}` : pathSegments[sIdx]!;
+      const dirLower = dirAcc.toLowerCase();
+      if (seenLower.has(dirLower)) {
+        pushDiag(
+          `Manifest line ${lineNo} directory prefix "${dirAcc}" collides with existing file entry.`,
+        );
+        dirCollision = true;
+        break;
+      }
+      const existingDir = seenDirsLowerToExact.get(dirLower);
+      if (existingDir !== undefined && existingDir !== dirAcc) {
+        pushDiag(
+          `Manifest line ${lineNo} directory prefix "${dirAcc}" has case-colliding directory "${existingDir}".`,
+        );
+        dirCollision = true;
+        break;
+      }
+      seenDirsLowerToExact.set(dirLower, dirAcc);
+    }
+    if (dirCollision) {
+      continue;
+    }
+    if (previousRelPath !== null && compareAscii(previousRelPath, relPath) >= 0) {
+      pushDiag(
+        `Manifest line ${lineNo} path "${relPath}" is out of deterministic ASCII sort order after "${previousRelPath}".`,
+      );
+    }
+    seenExact.add(relPath);
+    seenLower.add(relLower);
+    previousRelPath = relPath;
+    entries.push({ sha256, relativePath: relPath });
+  }
+
+  if (suppressedDiags > 0) {
+    errors.push(
+      `Manifest "${manifestFilename}" has ${suppressedDiags} additional line format/order error(s).`,
+    );
+  }
+  if (entries.length === 0) {
+    errors.push(`Manifest "${manifestFilename}" contains no valid artifact entries.`);
+  }
+
+  // Iteratively inventory all files on disk inside canonicalBundleDir, rejecting symlinks & non-regular entries.
+  const actualDiskFiles = new Set<string>();
+  const dirQueue: { readonly absDir: string; readonly relPrefix: string }[] = [
+    { absDir: canonicalBundleDir, relPrefix: '' },
+  ];
+  let walkDiagCount = 0;
+  let suppressedWalkDiags = 0;
+  const pushWalkDiag = (msg: string): void => {
+    if (walkDiagCount < MAX_MANIFEST_DIAGNOSTIC_ERRORS) {
+      errors.push(msg);
+      walkDiagCount += 1;
+    } else {
+      suppressedWalkDiags += 1;
+    }
+  };
+
+  while (dirQueue.length > 0) {
+    const current = dirQueue.pop()!;
+    let dirEnts: fs.Dirent[];
+    try {
+      dirEnts = fs.readdirSync(current.absDir, { withFileTypes: true });
+    } catch (err: unknown) {
+      pushWalkDiag(`Failed to read bundle directory "${current.absDir}": ${formatUnknownError(err)}`);
+      continue;
+    }
+    dirEnts.sort((a, b) => compareAscii(a.name, b.name));
+
+    for (const ent of dirEnts) {
+      const childAbs = path.join(current.absDir, ent.name);
+      const childRel = current.relPrefix.length > 0 ? `${current.relPrefix}/${ent.name}` : ent.name;
+
+      let childStat: fs.Stats;
+      try {
+        childStat = fs.lstatSync(childAbs);
+      } catch (err: unknown) {
+        pushWalkDiag(`Failed to inspect bundle entry "${childRel}": ${formatUnknownError(err)}`);
+        continue;
+      }
+
+      if (childStat.isSymbolicLink()) {
+        pushWalkDiag(`Bundle contains forbidden symbolic link or junction: "${childRel}".`);
+        continue;
+      }
+      if (childStat.isDirectory()) {
+        dirQueue.push({ absDir: childAbs, relPrefix: childRel });
+        continue;
+      }
+      if (!childStat.isFile()) {
+        pushWalkDiag(`Bundle contains unsupported non-regular file entry: "${childRel}".`);
+        continue;
+      }
+      if (childRel === manifestFilename) {
+        continue;
+      }
+      actualDiskFiles.add(childRel);
+    }
+  }
+  if (suppressedWalkDiags > 0) {
+    errors.push(
+      `Bundle directory walk suppressed ${suppressedWalkDiags} additional filesystem/symlink error(s).`,
+    );
+  }
+
+  let verifiedFileCount = 0;
+  let verifyDiagCount = 0;
+  let suppressedVerifyDiags = 0;
+  const pushVerifyDiag = (msg: string): void => {
+    if (verifyDiagCount < MAX_MANIFEST_DIAGNOSTIC_ERRORS) {
+      errors.push(msg);
+      verifyDiagCount += 1;
+    } else {
+      suppressedVerifyDiags += 1;
+    }
+  };
+
+  for (const entry of entries) {
+    if (!actualDiskFiles.has(entry.relativePath)) {
+      pushVerifyDiag(
+        `Manifest entry "${entry.relativePath}" is missing (or differs in filename casing) in "${canonicalBundleDir}".`,
+      );
+      continue;
+    }
+
+    const absTarget = joinPosixRelativePath(canonicalBundleDir, entry.relativePath);
+    const fileHash = hashRegularFileSafe({
+      filePath: absTarget,
+      label: `Bundled artifact "${entry.relativePath}"`,
+      expectedParentCanonicalDir: canonicalBundleDir,
+      minBytes: 0,
+      maxBytes: maxFileBytes,
+    });
+    if (!fileHash.ok) {
+      pushVerifyDiag(fileHash.error);
+      continue;
+    }
+    if (fileHash.sha256 !== entry.sha256) {
+      pushVerifyDiag(
+        `SHA-256 mismatch for "${entry.relativePath}": expected ${entry.sha256}, actual ${fileHash.sha256}.`,
+      );
+      continue;
+    }
+    verifiedFileCount += 1;
+  }
+
+  const unlistedFiles: string[] = [];
+  for (const diskRel of actualDiskFiles) {
+    if (!seenExact.has(diskRel)) {
+      unlistedFiles.push(diskRel);
+    }
+  }
+  unlistedFiles.sort(compareAscii);
+  for (const unlisted of unlistedFiles) {
+    pushVerifyDiag(`Bundle contains unexpected file not listed in ${manifestFilename}: "${unlisted}".`);
+  }
+  if (suppressedVerifyDiags > 0) {
+    errors.push(
+      `Manifest verification suppressed ${suppressedVerifyDiags} additional missing/mismatch/unlisted file error(s).`,
+    );
+  }
+
+  return {
+    ok: errors.length === 0,
+    bundleDir: canonicalBundleDir,
+    manifestPath: manifestRead.canonicalPath,
+    entries,
+    verifiedFileCount,
+    errors,
+  };
+}
+
+function readFiniteNumber(obj: Readonly<Record<string, unknown>>, key: string): number | null {
+  if (!hasOwn(obj, key)) {
+    return null;
+  }
+  const value = obj[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function readSafeNonNegInt(obj: Readonly<Record<string, unknown>>, key: string): number | null {
+  if (!hasOwn(obj, key)) {
+    return null;
+  }
+  const value = obj[key];
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function extractReleaseNotesDiffSummary(
+  parsedReceipt: Readonly<Record<string, unknown>>,
+  fallbackHeadAggregateSha256: string,
+): ReleaseNotesDiffSummary | null {
+  if (!hasOwn(parsedReceipt, 'diff') || parsedReceipt['diff'] === null || parsedReceipt['diff'] === undefined) {
+    return null;
+  }
+  const diff = parsedReceipt['diff'];
+  if (!isPlainObject(diff)) {
+    return null;
+  }
+
+  let basePackageName: string | null = null;
+  let basePackageVersion: string | null = null;
+  let baseAggregateSha256: string | null = null;
+  if (hasOwn(diff, 'base') && isPlainObject(diff['base'])) {
+    const base = diff['base'];
+    if (isCleanNonEmptyString(base['packageName'])) {
+      basePackageName = base['packageName'];
+    }
+    if (isCleanNonEmptyString(base['packageVersion'])) {
+      basePackageVersion = base['packageVersion'];
+    }
+    if (isLowerSha256Hex(base['aggregateSha256'])) {
+      baseAggregateSha256 = base['aggregateSha256'];
+    }
+  }
+
+  let headAggregateSha256 = fallbackHeadAggregateSha256;
+  if (hasOwn(diff, 'head') && isPlainObject(diff['head']) && isLowerSha256Hex(diff['head']['aggregateSha256'])) {
+    headAggregateSha256 = diff['head']['aggregateSha256'];
+  }
+
+  let jsRawBaseKb: number | null = null;
+  let jsRawHeadKb: number | null = null;
+  let jsRawDeltaKb: number | null = null;
+  let jsGzipBaseKb: number | null = null;
+  let jsGzipHeadKb: number | null = null;
+  let jsGzipDeltaKb: number | null = null;
+
+  if (hasOwn(diff, 'totalsDiff') && isPlainObject(diff['totalsDiff'])) {
+    const td = diff['totalsDiff'];
+    if (hasOwn(td, 'jsRawBytes') && isPlainObject(td['jsRawBytes'])) {
+      const jr = td['jsRawBytes'];
+      jsRawBaseKb = readFiniteNumber(jr, 'baseDecimalKb');
+      jsRawHeadKb = readFiniteNumber(jr, 'headDecimalKb');
+      jsRawDeltaKb = readFiniteNumber(jr, 'deltaDecimalKb');
+    }
+    if (hasOwn(td, 'jsGzipBytes') && isPlainObject(td['jsGzipBytes'])) {
+      const jg = td['jsGzipBytes'];
+      jsGzipBaseKb = readFiniteNumber(jg, 'baseDecimalKb');
+      jsGzipHeadKb = readFiniteNumber(jg, 'headDecimalKb');
+      jsGzipDeltaKb = readFiniteNumber(jg, 'deltaDecimalKb');
+    }
+  }
+
+  let addedChunks: number | null = null;
+  let removedChunks: number | null = null;
+  let regressedChunks: number | null = null;
+  let improvedChunks: number | null = null;
+  let unchangedChunks: number | null = null;
+
+  if (hasOwn(diff, 'summary') && isPlainObject(diff['summary'])) {
+    const sum = diff['summary'];
+    addedChunks = readSafeNonNegInt(sum, 'addedChunks');
+    removedChunks = readSafeNonNegInt(sum, 'removedChunks');
+    regressedChunks = readSafeNonNegInt(sum, 'regressedChunks');
+    improvedChunks = readSafeNonNegInt(sum, 'improvedChunks');
+    unchangedChunks = readSafeNonNegInt(sum, 'unchangedChunks');
+  }
+
+  return {
+    basePackageName,
+    basePackageVersion,
+    baseAggregateSha256,
+    headAggregateSha256,
+    jsRawBaseKb,
+    jsRawHeadKb,
+    jsRawDeltaKb,
+    jsGzipBaseKb,
+    jsGzipHeadKb,
+    jsGzipDeltaKb,
+    addedChunks,
+    removedChunks,
+    regressedChunks,
+    improvedChunks,
+    unchangedChunks,
+  };
+}
+
+function extractReleaseNotesSmokeSummary(
+  parsedReceipt: Readonly<Record<string, unknown>>,
+  screenshotPayloads: readonly VerifiedScreenshotPayload[],
+): ReleaseNotesSmokeSummary | null {
+  if (!hasOwn(parsedReceipt, 'smoke') || parsedReceipt['smoke'] === null || parsedReceipt['smoke'] === undefined) {
+    return null;
+  }
+  const smoke = parsedReceipt['smoke'];
+  if (!isPlainObject(smoke)) {
+    return null;
+  }
+
+  const smokeOk = smoke['ok'] === true;
+  let rootPreviewOk: boolean | null = null;
+  if (hasOwn(smoke, 'rootPreview') && isPlainObject(smoke['rootPreview']) && typeof smoke['rootPreview']['ok'] === 'boolean') {
+    rootPreviewOk = smoke['rootPreview']['ok'];
+  }
+
+  let subpathOk: boolean | null = null;
+  if (hasOwn(smoke, 'subpath') && isPlainObject(smoke['subpath']) && typeof smoke['subpath']['ok'] === 'boolean') {
+    subpathOk = smoke['subpath']['ok'];
+  }
+
+  let devParityStatus: 'PASS' | 'FAIL' | 'SKIPPED' | null = null;
+  if (smoke['devParitySkipped'] === true) {
+    devParityStatus = 'SKIPPED';
+  } else if (hasOwn(smoke, 'devParity') && isPlainObject(smoke['devParity']) && typeof smoke['devParity']['ok'] === 'boolean') {
+    devParityStatus = smoke['devParity']['ok'] ? 'PASS' : 'FAIL';
+  }
+
+  const payloadByKind = new Map<ScreenshotKind, VerifiedScreenshotPayload>();
+  for (const item of screenshotPayloads) {
+    payloadByKind.set(item.record.kind, item);
+  }
+  const orderedShots: ReleaseNotesScreenshotEntry[] = [];
+  for (const kind of SCREENSHOT_KIND_ORDER) {
+    const found = payloadByKind.get(kind);
+    if (found !== undefined) {
+      orderedShots.push({
+        kind,
+        relativePath: found.relativePath,
+        bytes: found.bytes,
+        width: found.record.width,
+        height: found.record.height,
+        sha256: found.sha256,
+      });
+    }
+  }
+
+  return {
+    ok: smokeOk,
+    rootPreviewOk,
+    subpathOk,
+    devParityStatus,
+    screenshots: orderedShots,
+  };
+}
+
+function assertNoOverlapWithOutDir(
+  outCandidates: readonly string[],
+  sourceCandidates: readonly string[],
+  outDisplay: string,
+  sourceLabel: string,
+  sourceDisplay: string,
+): void {
+  for (const outPath of outCandidates) {
+    for (const srcPath of sourceCandidates) {
+      if (pathsOverlap(outPath, srcPath)) {
+        throw new Error(
+          `Refusing --out-dir "${outDisplay}": overlaps ${sourceLabel} "${sourceDisplay}".`,
+        );
+      }
+    }
+  }
+}
+
+function createParentDirsTrackingRoot(targetParentDir: string): string | null {
+  const missing: string[] = [];
+  let cursor = path.resolve(targetParentDir);
+  for (;;) {
+    try {
+      const stat = fs.lstatSync(cursor);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new Error(`Parent ancestor "${cursor}" is not a regular directory.`);
+      }
+      break;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+      missing.push(cursor);
+      const next = path.dirname(cursor);
+      if (pathsEqual(next, cursor)) {
+        break;
+      }
+      cursor = next;
+    }
+  }
+
+  if (missing.length === 0) {
+    return null;
+  }
+
+  // Create from outermost missing ancestor inward so we know exact root to prune on rollback.
+  const outermostCreated = missing[missing.length - 1]!;
+  let deepestCreated: string | null = null;
+  try {
+    for (let i = missing.length - 1; i >= 0; i -= 1) {
+      const dirToCreate = missing[i]!;
+      fs.mkdirSync(dirToCreate);
+      deepestCreated = dirToCreate;
+    }
+  } catch (err: unknown) {
+    if (deepestCreated !== null) {
+      cleanupEmptyCreatedParents(deepestCreated, outermostCreated);
+    }
+    throw err;
+  }
+  return outermostCreated;
+}
+
+function cleanupEmptyCreatedParents(leafDir: string, outermostCreated: string): void {
+  let cursor = path.resolve(leafDir);
+  const stop = path.resolve(outermostCreated);
+  for (;;) {
+    try {
+      const entries = fs.readdirSync(cursor);
+      if (entries.length > 0) {
+        return;
+      }
+      fs.rmdirSync(cursor);
+    } catch {
+      return;
+    }
+    if (pathsEqual(cursor, stop)) {
+      return;
+    }
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      return;
+    }
+    cursor = parent;
+  }
+}
+
+export function bundleReleaseArtifacts(options: BundleReleaseOptions): ReleaseBundleReport {
+  const start = performance.now();
+  const force = options.force ?? false;
+  const requireFull = options.requireFull ?? false;
+  const requireSmoke = options.requireSmoke ?? false;
+  const requireScreenshots = options.requireScreenshots ?? false;
+  const maxReceiptBytes = options.maxReceiptBytes ?? MAX_RECEIPT_FILE_BYTES;
+  const resolvedRepoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
+
+  // Step 1: Validate CLI/API paths & --out-dir upfront BEFORE touching filesystem.
+  if (!isCleanNonEmptyString(options.receiptPath)) {
+    throw new Error('Receipt path must be a non-empty valid ".json" file path.');
+  }
+  assertRawFileNotDirPath(options.receiptPath, 'receipt path');
+  assertValidWindowsPath(options.receiptPath, options.receiptPath, 'receipt path');
+
+  if (!isCleanNonEmptyString(options.outDir)) {
+    throw new Error('Output directory (--out-dir) must be a non-empty valid path.');
+  }
+  assertValidWindowsPath(options.outDir, options.outDir, '--out-dir');
+
+  if (options.sourceBundleDir !== undefined && options.sourceBundleDir !== null) {
+    if (!isCleanNonEmptyString(options.sourceBundleDir)) {
+      throw new Error('Option --source-bundle-dir must be a non-empty valid directory path.');
+    }
+    assertValidWindowsPath(
+      options.sourceBundleDir,
+      options.sourceBundleDir,
+      '--source-bundle-dir',
+    );
+  }
+
+  if (options.screenshotsDir !== undefined && options.screenshotsDir !== null) {
+    if (!isCleanNonEmptyString(options.screenshotsDir)) {
+      throw new Error('Option --screenshots-dir must be a non-empty valid directory path.');
+    }
+    assertValidWindowsPath(options.screenshotsDir, options.screenshotsDir, '--screenshots-dir');
+  }
+
+  const resolvedOutDir = path.resolve(options.outDir);
+  const canonicalOutDir = assertSafeOutDir(options.outDir, resolvedRepoRoot);
+
+  // Ensure neither --out-dir nor its existing ancestors traverse a forbidden symlink/junction.
+  const existingOutAncestor = findClosestExistingAncestor(resolvedOutDir);
+  const outExistsAtTarget = pathsEqual(existingOutAncestor, resolvedOutDir);
+  const outAncestorCheck = findForbiddenSymlinkAncestor(
+    existingOutAncestor,
+    resolvedRepoRoot,
+    !outExistsAtTarget,
+  );
+  if (outAncestorCheck.kind === 'symlink') {
+    throw new Error(
+      `Refusing --out-dir "${resolvedOutDir}": traverses forbidden symbolic link/junction ancestor "${outAncestorCheck.ancestor}".`,
+    );
+  }
+  if (outAncestorCheck.kind === 'error') {
+    throw new Error(
+      `Refusing --out-dir "${resolvedOutDir}": failed ancestor inspection at "${outAncestorCheck.ancestor}": ${outAncestorCheck.message}`,
+    );
+  }
+
+  const outCandidates = [resolvedOutDir, canonicalOutDir];
+  const resolvedReceiptInput = path.resolve(options.receiptPath);
+  assertNoOverlapWithOutDir(
+    outCandidates,
+    [resolvedReceiptInput, safeRealpath(resolvedReceiptInput)],
+    canonicalOutDir,
+    'source receipt',
+    resolvedReceiptInput,
+  );
+
+  if (options.sourceBundleDir !== undefined && options.sourceBundleDir !== null) {
+    const resolvedSrcBundle = path.resolve(options.sourceBundleDir);
+    assertNoOverlapWithOutDir(
+      outCandidates,
+      [resolvedSrcBundle, safeRealpath(resolvedSrcBundle)],
+      canonicalOutDir,
+      '--source-bundle-dir',
+      resolvedSrcBundle,
+    );
+  }
+
+  if (options.screenshotsDir !== undefined && options.screenshotsDir !== null) {
+    const resolvedShots = path.resolve(options.screenshotsDir);
+    assertNoOverlapWithOutDir(
+      outCandidates,
+      [resolvedShots, safeRealpath(resolvedShots)],
+      canonicalOutDir,
+      '--screenshots-dir',
+      resolvedShots,
+    );
+  }
+
+  // Step 2: Fail-closed source verification BEFORE creating or touching --out-dir.
+  const sourceVerification = verifyReleaseReceipt({
+    receiptPath: options.receiptPath,
+    bundleDir: options.sourceBundleDir ?? null,
+    screenshotsDir: options.screenshotsDir ?? null,
+    requireFull,
+    requireSmoke,
+    requireScreenshots,
+    ...(options.maxReceiptBytes !== undefined ? { maxReceiptBytes: options.maxReceiptBytes } : {}),
+    ...(options.maxArchiveUncompressedBytes !== undefined
+      ? { maxArchiveUncompressedBytes: options.maxArchiveUncompressedBytes }
+      : {}),
+  });
+
+  if (!sourceVerification.ok) {
+    const detail =
+      sourceVerification.errors.length > 0
+        ? sourceVerification.errors.map((e) => `  - ${e}`).join('\n')
+        : '  - verifyReleaseReceipt reported ok=false.';
+    throw new Error(
+      `Source release receipt verification failed (${sourceVerification.errors.length} error(s)):\n${detail}`,
+    );
+  }
+
+  const sourceReceiptPath = sourceVerification.receiptPath;
+  const sourceArchivePath = sourceVerification.archivePath;
+  const sourceSha256Path = sourceVerification.sha256FilePath;
+  const archiveVerify = sourceVerification.archiveVerify;
+  const packageName = sourceVerification.packageName;
+  const packageVersion = sourceVerification.packageVersion;
+  const receiptMode = sourceVerification.receiptMode;
+  const archiveSha256 = sourceVerification.archiveSha256;
+  const aggregateSha256 = sourceVerification.aggregateSha256;
+
+  if (
+    sourceArchivePath === null ||
+    sourceSha256Path === null ||
+    archiveVerify === null ||
+    !archiveVerify.ok ||
+    !archiveVerify.budgetsOk ||
+    packageName === null ||
+    packageVersion === null ||
+    receiptMode === null ||
+    archiveSha256 === null ||
+    aggregateSha256 === null
+  ) {
+    throw new Error(
+      'Source release receipt verification succeeded without complete archive/provenance metadata.',
+    );
+  }
+
+  const verifiedScreenshots: readonly VerifiedScreenshotRecord[] =
+    sourceVerification.screenshots.checked && sourceVerification.screenshots.ok
+      ? sourceVerification.screenshots.files
+      : [];
+
+  // Step 2b: Verify --out-dir does not overlap any resolved canonical source artifact.
+  assertNoOverlapWithOutDir(
+    outCandidates,
+    [sourceReceiptPath],
+    canonicalOutDir,
+    'source receipt',
+    sourceReceiptPath,
+  );
+  assertNoOverlapWithOutDir(
+    outCandidates,
+    [sourceArchivePath],
+    canonicalOutDir,
+    'source archive',
+    sourceArchivePath,
+  );
+  assertNoOverlapWithOutDir(
+    outCandidates,
+    [sourceSha256Path],
+    canonicalOutDir,
+    'source archive checksum file',
+    sourceSha256Path,
+  );
+  if (sourceVerification.screenshots.resolvedDir !== null) {
+    assertNoOverlapWithOutDir(
+      outCandidates,
+      [sourceVerification.screenshots.resolvedDir],
+      canonicalOutDir,
+      'source screenshots directory',
+      sourceVerification.screenshots.resolvedDir,
+    );
+  }
+  for (const shot of verifiedScreenshots) {
+    assertNoOverlapWithOutDir(
+      outCandidates,
+      [shot.resolvedPath],
+      canonicalOutDir,
+      `source screenshot "${shot.kind}"`,
+      shot.resolvedPath,
+    );
+  }
+
+  // Step 2c: Fail closed if --out-dir already exists and --force is not enabled.
+  let existingOutStat: fs.Stats | null = null;
+  try {
+    existingOutStat = fs.lstatSync(canonicalOutDir);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      throw new Error(
+        `Refusing --out-dir "${canonicalOutDir}": cannot inspect target (${formatUnknownError(err)}).`,
+      );
+    }
+  }
+  if (existingOutStat !== null) {
+    if (existingOutStat.isSymbolicLink()) {
+      throw new Error(`Refusing --out-dir "${canonicalOutDir}": target must not be a symbolic link.`);
+    }
+    if (!existingOutStat.isDirectory()) {
+      throw new Error(`Refusing --out-dir "${canonicalOutDir}": existing target is not a directory.`);
+    }
+    if (!force) {
+      throw new Error(
+        `Refusing to overwrite existing output directory "${canonicalOutDir}" (pass --force to replace it atomically).`,
+      );
+    }
+  }
+
+  // Step 2d: Read & verify all source artifacts with O_NOFOLLOW before mutating disk.
+  const archiveBasename = path.basename(sourceArchivePath);
+  const sha256Basename = path.basename(sourceSha256Path);
+  if (!isCleanFilenameWithExt(archiveBasename, '.tar.gz')) {
+    throw new Error(
+      `Verified archive basename "${archiveBasename}" is not a clean ".tar.gz" filename.`,
+    );
+  }
+  if (!isCleanFilenameWithExt(sha256Basename, '.sha256')) {
+    throw new Error(
+      `Verified checksum sidecar basename "${sha256Basename}" is not a clean ".sha256" filename.`,
+    );
+  }
+  if (
+    archiveBasename.toLowerCase() === sha256Basename.toLowerCase() ||
+    RESERVED_ROOT_BUNDLE_NAMES_LOWER.has(archiveBasename.toLowerCase()) ||
+    RESERVED_ROOT_BUNDLE_NAMES_LOWER.has(sha256Basename.toLowerCase())
+  ) {
+    throw new Error(
+      `Verified archive/checksum filenames ("${archiveBasename}", "${sha256Basename}") collide with reserved bundle filenames.`,
+    );
+  }
+
+  const maxArchiveBytes = Math.max(
+    DEFAULT_MAX_BUNDLE_FILE_BYTES,
+    options.maxArchiveUncompressedBytes ?? DEFAULT_MAX_BUNDLE_FILE_BYTES,
+  );
+  const archiveRead = readRegularFileSafe({
+    filePath: sourceArchivePath,
+    label: 'Verified release archive',
+    expectedParentCanonicalDir: null,
+    minBytes: 1,
+    maxBytes: maxArchiveBytes,
+    extraTrustedRoot: resolvedRepoRoot,
+  });
+  if (!archiveRead.ok) {
+    throw new Error(archiveRead.error);
+  }
+  if (archiveRead.bytes !== archiveVerify.archiveBytes || archiveRead.sha256 !== archiveSha256) {
+    throw new Error(
+      `Verified release archive "${sourceArchivePath}" changed on disk before bundling (expected ${archiveVerify.archiveBytes} B / ${archiveSha256}, read ${archiveRead.bytes} B / ${archiveRead.sha256}).`,
+    );
+  }
+
+  const sha256Read = readRegularFileSafe({
+    filePath: sourceSha256Path,
+    label: 'Verified archive checksum sidecar',
+    expectedParentCanonicalDir: null,
+    minBytes: 1,
+    maxBytes: MAX_SHA256_SIDECAR_BYTES,
+    extraTrustedRoot: resolvedRepoRoot,
+  });
+  if (!sha256Read.ok) {
+    throw new Error(sha256Read.error);
+  }
+  let sha256SidecarText: string;
+  try {
+    sha256SidecarText = STRICT_UTF8_DECODER.decode(sha256Read.buffer);
+  } catch (err: unknown) {
+    throw new Error(
+      `Verified archive checksum sidecar "${sourceSha256Path}" is not valid UTF-8: ${formatUnknownError(err)}`,
+    );
+  }
+  const parsedSidecar = parseSha256FileContent(sha256SidecarText);
+  if (
+    parsedSidecar === null ||
+    parsedSidecar.sha256 !== archiveSha256 ||
+    parsedSidecar.filename !== archiveBasename
+  ) {
+    throw new Error(
+      `Verified archive checksum sidecar "${sourceSha256Path}" no longer matches archive "${archiveBasename}" (${archiveSha256}).`,
+    );
+  }
+
+  const receiptRead = readRegularFileSafe({
+    filePath: sourceReceiptPath,
+    label: 'Verified release receipt',
+    expectedParentCanonicalDir: null,
+    minBytes: 1,
+    maxBytes: maxReceiptBytes,
+    extraTrustedRoot: resolvedRepoRoot,
+  });
+  if (!receiptRead.ok) {
+    throw new Error(receiptRead.error);
+  }
+  let parsedReceiptObj: Readonly<Record<string, unknown>>;
+  try {
+    const receiptText = STRICT_UTF8_DECODER.decode(receiptRead.buffer);
+    const parsedRaw: unknown = JSON.parse(receiptText);
+    if (!isPlainObject(parsedRaw)) {
+      throw new Error('Receipt JSON root must be a plain JSON object.');
+    }
+    parsedReceiptObj = parsedRaw;
+  } catch (err: unknown) {
+    throw new Error(
+      `Verified release receipt "${sourceReceiptPath}" could not be parsed before bundling: ${formatUnknownError(err)}`,
+    );
+  }
+  if (
+    parsedReceiptObj['archiveSha256'] !== archiveSha256 ||
+    parsedReceiptObj['aggregateSha256'] !== aggregateSha256 ||
+    parsedReceiptObj['mode'] !== receiptMode ||
+    parsedReceiptObj['packageName'] !== packageName ||
+    parsedReceiptObj['packageVersion'] !== packageVersion ||
+    (parsedReceiptObj['smoke'] !== null && parsedReceiptObj['smoke'] !== undefined) !==
+      sourceVerification.smokeIncluded
+  ) {
+    throw new Error(
+      `Verified release receipt "${sourceReceiptPath}" changed on disk before bundling.`,
+    );
+  }
+
+  const screenshotPayloads: VerifiedScreenshotPayload[] = [];
+  const seenShotNamesLower = new Set<string>();
+  for (const shot of verifiedScreenshots) {
+    if (!shot.ok) {
+      throw new Error(`Verified screenshot "${shot.kind}" reported ok=false.`);
+    }
+    if (!isCleanFilenameWithExt(shot.filename, '.png')) {
+      throw new Error(
+        `Verified screenshot "${shot.kind}" has invalid filename "${shot.filename}".`,
+      );
+    }
+    const lowerShot = shot.filename.toLowerCase();
+    if (seenShotNamesLower.has(lowerShot)) {
+      throw new Error(`Duplicate screenshot filename "${shot.filename}".`);
+    }
+    seenShotNamesLower.add(lowerShot);
+
+    const shotRead = readRegularFileSafe({
+      filePath: shot.resolvedPath,
+      label: `Verified screenshot "${shot.kind}"`,
+      expectedParentCanonicalDir: sourceVerification.screenshots.resolvedDir,
+      minBytes: 1,
+      maxBytes: MAX_SCREENSHOT_FILE_BYTES,
+      extraTrustedRoot: resolvedRepoRoot,
+    });
+    if (!shotRead.ok) {
+      throw new Error(shotRead.error);
+    }
+    if (shotRead.bytes !== shot.expectedBytes) {
+      throw new Error(
+        `Verified screenshot "${shot.kind}" ("${shot.filename}") size changed on disk (expected ${shot.expectedBytes} B, read ${shotRead.bytes} B).`,
+      );
+    }
+    const pngCheck = inspectPngHeaderBuffer(shotRead.buffer);
+    if (
+      !pngCheck.ok ||
+      pngCheck.info.width !== shot.width ||
+      pngCheck.info.height !== shot.height
+    ) {
+      throw new Error(
+        `Verified screenshot "${shot.kind}" ("${shot.filename}") PNG header changed on disk before bundling.`,
+      );
+    }
+    screenshotPayloads.push({
+      record: shot,
+      relativePath: `${SCREENS_DIR_NAME}/${shot.filename}`,
+      buffer: shotRead.buffer,
+      bytes: shotRead.bytes,
+      sha256: shotRead.sha256,
+    });
+  }
+  screenshotPayloads.sort((a, b) => compareAscii(a.relativePath, b.relativePath));
+
+  // Generate deterministic RELEASE_NOTES.md and SHA256SUMS buffers.
+  const diffSummary = extractReleaseNotesDiffSummary(parsedReceiptObj, aggregateSha256);
+  const smokeSummary = extractReleaseNotesSmokeSummary(parsedReceiptObj, screenshotPayloads);
+
+  const releaseNotesMarkdown = renderReleaseNotesMarkdown({
+    packageName,
+    packageVersion,
+    mode: receiptMode,
+    aggregateSha256,
+    archiveSha256,
+    archiveFilename: archiveBasename,
+    sha256Filename: sha256Basename,
+    archiveBytes: archiveRead.bytes,
+    archiveFileCount: archiveVerify.fileCount,
+    budgetsOk: archiveVerify.budgetsOk,
+    diff: diffSummary,
+    smoke: smokeSummary,
+  });
+  const releaseNotesBuffer = Buffer.from(releaseNotesMarkdown, 'utf8');
+  const releaseNotesSha256 = sha256Hex(releaseNotesBuffer);
+
+  const artifacts: BundledArtifactRecord[] = [
+    {
+      kind: 'archive',
+      relativePath: archiveBasename,
+      bytes: archiveRead.bytes,
+      sha256: archiveRead.sha256,
+    },
+    {
+      kind: 'checksum',
+      relativePath: sha256Basename,
+      bytes: sha256Read.bytes,
+      sha256: sha256Read.sha256,
+    },
+    {
+      kind: 'receipt',
+      relativePath: NORMALIZED_RECEIPT_FILENAME,
+      bytes: receiptRead.bytes,
+      sha256: receiptRead.sha256,
+    },
+    {
+      kind: 'notes',
+      relativePath: RELEASE_NOTES_FILENAME,
+      bytes: releaseNotesBuffer.byteLength,
+      sha256: releaseNotesSha256,
+    },
+  ];
+  for (const shot of screenshotPayloads) {
+    artifacts.push({
+      kind: 'screenshot',
+      relativePath: shot.relativePath,
+      bytes: shot.bytes,
+      sha256: shot.sha256,
+    });
+  }
+  artifacts.sort((a, b) => compareAscii(a.relativePath, b.relativePath));
+
+  const sha256SumsContent = formatSha256SumsManifest(artifacts);
+  const sha256SumsBuffer = Buffer.from(sha256SumsContent, 'utf8');
+  const sha256SumsSha256 = sha256Hex(sha256SumsBuffer);
+
+  // Step 3: Stage into a sibling temp directory in parent of --out-dir & self-verify.
+  const outParent = path.dirname(canonicalOutDir);
+  let outermostCreatedParent: string | null = null;
+  let stageDir: string | null = null;
+  let backupDir: string | null = null;
+  let committed = false;
+
+  try {
+    outermostCreatedParent = createParentDirsTrackingRoot(outParent);
+    const verifiedOutParentReal = resolveStrictRealpath(outParent);
+    if (!pathsEqual(verifiedOutParentReal, outParent)) {
+      throw new Error(
+        `Refusing --out-dir "${canonicalOutDir}": parent directory "${outParent}" resolved to unexpected canonical path "${verifiedOutParentReal}".`,
+      );
+    }
+    const postMkdirAncestorCheck = findForbiddenSymlinkAncestor(outParent, resolvedRepoRoot, true);
+    if (postMkdirAncestorCheck.kind === 'symlink') {
+      throw new Error(
+        `Refusing --out-dir "${canonicalOutDir}": parent directory traverses forbidden symbolic link/junction "${postMkdirAncestorCheck.ancestor}".`,
+      );
+    }
+    if (postMkdirAncestorCheck.kind === 'error') {
+      throw new Error(
+        `Refusing --out-dir "${canonicalOutDir}": parent verification failed at "${postMkdirAncestorCheck.ancestor}": ${postMkdirAncestorCheck.message}`,
+      );
+    }
+    const nonce = crypto.randomBytes(6).toString('hex');
+    stageDir = fs.mkdtempSync(
+      path.join(outParent, `.nightcodex-bundle-stage-${process.pid}-${nonce}-`),
+    );
+
+    fs.writeFileSync(path.join(stageDir, archiveBasename), archiveRead.buffer, { flag: 'wx' });
+    fs.writeFileSync(path.join(stageDir, sha256Basename), sha256Read.buffer, { flag: 'wx' });
+    fs.writeFileSync(path.join(stageDir, NORMALIZED_RECEIPT_FILENAME), receiptRead.buffer, {
+      flag: 'wx',
+    });
+    fs.writeFileSync(path.join(stageDir, RELEASE_NOTES_FILENAME), releaseNotesBuffer, {
+      flag: 'wx',
+    });
+
+    if (screenshotPayloads.length > 0) {
+      const stagedScreensDir = path.join(stageDir, SCREENS_DIR_NAME);
+      fs.mkdirSync(stagedScreensDir);
+      for (const shot of screenshotPayloads) {
+        fs.writeFileSync(path.join(stagedScreensDir, shot.record.filename), shot.buffer, {
+          flag: 'wx',
+        });
+      }
+    }
+
+    fs.writeFileSync(path.join(stageDir, SHA256SUMS_FILENAME), sha256SumsBuffer, { flag: 'wx' });
+
+    // Post-stage self-verification #1: full offline receipt & archive & PNG verification on staged bundle.
+    const stagedVerification = verifyReleaseReceipt({
+      receiptPath: path.join(stageDir, NORMALIZED_RECEIPT_FILENAME),
+      bundleDir: stageDir,
+      requireFull,
+      requireSmoke,
+      requireScreenshots,
+      ...(options.maxReceiptBytes !== undefined ? { maxReceiptBytes: options.maxReceiptBytes } : {}),
+      ...(options.maxArchiveUncompressedBytes !== undefined
+        ? { maxArchiveUncompressedBytes: options.maxArchiveUncompressedBytes }
+        : {}),
+    });
+    if (!stagedVerification.ok) {
+      const detail =
+        stagedVerification.errors.length > 0
+          ? stagedVerification.errors.map((e) => `  - ${e}`).join('\n')
+          : '  - verifyReleaseReceipt reported ok=false on staged bundle.';
+      throw new Error(`Post-stage receipt self-verification failed:\n${detail}`);
+    }
+    const stagedArchiveVerify = stagedVerification.archiveVerify;
+    const stagedShotsByKind = new Map(
+      stagedVerification.screenshots.files.map((f) => [f.kind, f] as const),
+    );
+    const screenshotsMatch =
+      stagedVerification.screenshots.files.length === screenshotPayloads.length &&
+      screenshotPayloads.every((expected) => {
+        const actual = stagedShotsByKind.get(expected.record.kind);
+        return (
+          actual !== undefined &&
+          actual.ok &&
+          actual.filename === expected.record.filename &&
+          actual.actualBytes === expected.bytes &&
+          actual.width === expected.record.width &&
+          actual.height === expected.record.height
+        );
+      });
+    if (
+      stagedVerification.receiptMode !== receiptMode ||
+      stagedVerification.packageName !== packageName ||
+      stagedVerification.packageVersion !== packageVersion ||
+      stagedVerification.smokeIncluded !== sourceVerification.smokeIncluded ||
+      stagedVerification.archiveSha256 !== archiveSha256 ||
+      stagedVerification.aggregateSha256 !== aggregateSha256 ||
+      stagedArchiveVerify === null ||
+      !stagedArchiveVerify.ok ||
+      !stagedArchiveVerify.budgetsOk ||
+      stagedArchiveVerify.archiveBytes !== archiveRead.bytes ||
+      stagedArchiveVerify.fileCount !== archiveVerify.fileCount ||
+      !screenshotsMatch
+    ) {
+      throw new Error(
+        'Post-stage receipt self-verification provenance diverged from verified source receipt.',
+      );
+    }
+
+    // Post-stage self-verification #2: independent SHA256SUMS verification against on-disk bytes.
+    const manifestVerification = verifySha256SumsManifest(stageDir, {
+      maxFileBytes: maxArchiveBytes,
+    });
+    if (!manifestVerification.ok) {
+      const detail = manifestVerification.errors.map((e) => `  - ${e}`).join('\n');
+      throw new Error(`Post-stage SHA256SUMS self-verification failed:\n${detail}`);
+    }
+    if (manifestVerification.verifiedFileCount !== artifacts.length) {
+      throw new Error(
+        `Post-stage SHA256SUMS verified ${manifestVerification.verifiedFileCount} file(s), expected ${artifacts.length}.`,
+      );
+    }
+
+    // Step 4: Atomic commit staged dir -> canonicalOutDir.
+    let preCommitStat: fs.Stats | null = null;
+    try {
+      preCommitStat = fs.lstatSync(canonicalOutDir);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw new Error(
+          `Cannot inspect target output directory "${canonicalOutDir}" before commit: ${formatUnknownError(err)}`,
+        );
+      }
+    }
+
+    if (preCommitStat !== null) {
+      if (preCommitStat.isSymbolicLink()) {
+        throw new Error(
+          `Refusing atomic commit to "${canonicalOutDir}": target became a symbolic link.`,
+        );
+      }
+      if (!preCommitStat.isDirectory()) {
+        throw new Error(
+          `Refusing atomic commit to "${canonicalOutDir}": target is not a directory.`,
+        );
+      }
+      if (!force) {
+        throw new Error(
+          `Refusing to overwrite existing output directory "${canonicalOutDir}" (pass --force to replace it atomically).`,
+        );
+      }
+
+      const backupNonce = crypto.randomBytes(6).toString('hex');
+      backupDir = path.join(
+        outParent,
+        `.nightcodex-bundle-backup-${process.pid}-${backupNonce}`,
+      );
+      fs.renameSync(canonicalOutDir, backupDir);
+      try {
+        fs.renameSync(stageDir, canonicalOutDir);
+        committed = true;
+      } catch (commitErr: unknown) {
+        // Restore previous output directory on failed swap, explicitly reporting backupDir if rollback also fails.
+        let rollbackErr: unknown = null;
+        try {
+          fs.renameSync(backupDir, canonicalOutDir);
+          backupDir = null;
+        } catch (rbErr: unknown) {
+          rollbackErr = rbErr;
+        }
+        if (rollbackErr !== null) {
+          throw new Error(
+            `Failed to atomically commit staged bundle to "${canonicalOutDir}" (${formatUnknownError(commitErr)}); rollback failed (${formatUnknownError(rollbackErr)}) — previous bundle preserved intact at "${backupDir}".`,
+          );
+        }
+        throw new Error(
+          `Failed to atomically commit staged bundle to "${canonicalOutDir}": ${formatUnknownError(commitErr)}`,
+        );
+      }
+    } else {
+      fs.renameSync(stageDir, canonicalOutDir);
+      committed = true;
+    }
+
+    const finalOutDir = resolveStrictRealpath(canonicalOutDir);
+    return {
+      ok: true,
+      outDir: finalOutDir,
+      sourceReceiptPath,
+      receiptPath: path.join(finalOutDir, NORMALIZED_RECEIPT_FILENAME),
+      archivePath: path.join(finalOutDir, archiveBasename),
+      sha256FilePath: path.join(finalOutDir, sha256Basename),
+      releaseNotesPath: path.join(finalOutDir, RELEASE_NOTES_FILENAME),
+      sha256SumsPath: path.join(finalOutDir, SHA256SUMS_FILENAME),
+      screensDir: screenshotPayloads.length > 0 ? path.join(finalOutDir, SCREENS_DIR_NAME) : null,
+      packageName,
+      packageVersion,
+      receiptMode,
+      archiveSha256,
+      aggregateSha256,
+      archiveBytes: archiveRead.bytes,
+      archiveFileCount: archiveVerify.fileCount,
+      budgetsOk: archiveVerify.budgetsOk,
+      smokeIncluded: sourceVerification.smokeIncluded,
+      screenshotCount: screenshotPayloads.length,
+      sha256SumsSha256,
+      artifacts,
+      sourceVerification,
+      stagedVerification,
+      manifestVerification,
+      durationMs: roundMs(performance.now() - start),
+      errors: [],
+    };
+  } finally {
+    if (!committed && stageDir !== null) {
+      try {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of temp staging dir.
+      }
+    }
+    if (committed && backupDir !== null) {
+      try {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of replaced backup dir.
+      }
+    }
+    if (!committed && outermostCreatedParent !== null) {
+      cleanupEmptyCreatedParents(outParent, outermostCreatedParent);
+    }
+  }
+}
+
+export function formatBundleUsage(): string {
+  return [
+    'Usage:',
+    '  node --import ./tools/balance/ts-loader.mjs tools/release/bundle.ts <receipt.json> --out-dir <dir> [options]',
+    '  node --import ./tools/balance/ts-loader.mjs tools/release/bundle.ts --receipt <receipt.json> --out-dir <dir> [options]',
+    '',
+    'Portable Release Handoff Bundle CLI:',
+    '  Verifies a release:cut receipt and atomically stages a self-contained handoff directory',
+    '  containing the archive, .sha256 sidecar, receipt.json, optional screens/*.png,',
+    '  deterministic RELEASE_NOTES.md, and GNU sha256sum-compatible SHA256SUMS.',
+    '',
+    'Options:',
+    '  --receipt <file.json>        Explicit release:cut receipt JSON path (mutually exclusive with positional)',
+    '  --out-dir <dir>              Destination bundle directory (required; staged atomically)',
+    '  --source-bundle-dir <dir>    Resolve source archive/.sha256/screens from a relocated bundle directory',
+    '  --screenshots-dir <dir>      Override source directory containing the 3 canonical smoke PNGs',
+    '  --require-full               Fail unless receipt.mode === "full"',
+    '  --require-smoke              Fail unless the receipt smoke stage passed',
+    '  --require-screenshots        Fail unless receipt includes passed 3 canonical PNGs (explore, battle, final)',
+    '  --force                      Atomically replace an existing non-symlink --out-dir',
+    '  --json                       Emit machine-readable ReleaseBundleReport JSON to stdout',
+    '  -h, --help                   Show this help message',
+  ].join('\n');
+}
+
+export function formatBundleHumanReport(report: ReleaseBundleReport): string {
+  const lines: string[] = [];
+  lines.push(
+    `Nightcodex Release Bundle — ${report.ok ? 'PASS' : 'FAIL'} (${report.durationMs.toFixed(2)} ms)`,
+  );
+  lines.push(
+    `Package    : ${report.packageName}@${report.packageVersion} (mode=${report.receiptMode}, smoke=${report.smokeIncluded ? 'PASS' : 'NONE'})`,
+  );
+  lines.push(`Output Dir : ${report.outDir}`);
+  lines.push(
+    `Archive    : ${path.basename(report.archivePath)} (${report.archiveBytes} B, ${report.archiveFileCount} files, budgets=${report.budgetsOk ? 'PASS' : 'FAIL'})`,
+  );
+  lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+  lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+  lines.push(`SHA256SUMS : ${report.sha256SumsSha256} (${report.artifacts.length} files)`);
+  if (report.screensDir !== null) {
+    lines.push(`Screens    : ${report.screensDir} (${report.screenshotCount}/3 PNGs)`);
+  }
+  lines.push('');
+  lines.push(`Bundled Artifacts (${report.artifacts.length}):`);
+
+  let maxRelLen = 18;
+  for (const item of report.artifacts) {
+    if (item.relativePath.length > maxRelLen) {
+      maxRelLen = item.relativePath.length;
+    }
+  }
+  const relWidth = maxRelLen + 2;
+  for (const item of report.artifacts) {
+    lines.push(
+      `  - ${item.relativePath.padEnd(relWidth)} ${`${item.bytes} B`.padStart(12)}  ${item.sha256.slice(0, 16)}`,
+    );
+  }
+
+  if (report.errors.length > 0) {
+    lines.push('');
+    lines.push(`Errors (${report.errors.length}):`);
+    for (const err of report.errors) {
+      lines.push(`  - ${err}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  return pathsEqual(safeRealpath(entryArg), safeRealpath(THIS_FILE));
+}
+
+function runCli(): void {
+  const rawArgs = process.argv.slice(2);
+  const wantsJson = rawArgs.includes('--json');
+
+  try {
+    const options = parseBundleCliArgs(rawArgs, process.cwd());
+    if (options.help) {
+      process.stdout.write(`${formatBundleUsage()}\n`);
+      return;
+    }
+
+    if (options.receiptPath === null || options.outDir === null) {
+      throw new Error('Both <receipt.json> (or --receipt) and --out-dir <dir> are required.');
+    }
+
+    const report = bundleReleaseArtifacts({
+      receiptPath: options.receiptPath,
+      outDir: options.outDir,
+      sourceBundleDir: options.sourceBundleDir,
+      screenshotsDir: options.screenshotsDir,
+      requireFull: options.requireFull,
+      requireSmoke: options.requireSmoke,
+      requireScreenshots: options.requireScreenshots,
+      force: options.force,
+      repoRoot: REPO_ROOT,
+    });
+
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatBundleHumanReport(report)}\n`);
+    }
+
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } catch (err: unknown) {
+    const message = formatUnknownError(err);
+    if (wantsJson) {
+      process.stdout.write(
+        `${JSON.stringify({ ok: false, error: message, errors: [message] }, null, 2)}\n`,
+      );
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
+    process.exitCode = 1;
+  }
+}
+
+if (isMainModule()) {
+  runCli();
+}
