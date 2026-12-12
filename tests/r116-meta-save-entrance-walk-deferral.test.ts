@@ -697,12 +697,15 @@ describe('[R115-1][QA-Perf-ColdBattle1-560ms] scheduleDebouncedMetaSave defers d
     expect(() => vi.advanceTimersByTime(400)).not.toThrow();
     expect(env.getMetaSetItemCalls()).toBe(0);
 
-    // Partial stub with dirty meta & persistMeta=true but missing metaProgress/battleEntrance/runState
+    // Partial stub with dirty meta & persistMeta=true but missing metaProgress/battleEntrance/runState:
+    // MUST NOT arm a doomed 350ms setTimeout when metaProgress == null!
     const partialStub = Object.create(ExploreScene.prototype) as ExploreSceneMetaDebounceAccess;
     partialStub.metaSaveDirty = true;
     partialStub.persistMeta = true;
     partialStub.metaProgress = null;
+    partialStub.pendingMetaSaveTimer = null;
     expect(() => partialStub.clearHeldMovement()).not.toThrow();
+    expect(partialStub.pendingMetaSaveTimer).toBeNull();
     expect(() => vi.advanceTimersByTime(400)).not.toThrow();
     expect(env.getMetaSetItemCalls()).toBe(0);
 
@@ -726,5 +729,70 @@ describe('[R115-1][QA-Perf-ColdBattle1-560ms] scheduleDebouncedMetaSave defers d
     expect(sceneSrc).toContain('private scheduleDebouncedRunSave(): void');
     expect(sceneSrc).toContain('private flushSaveSilently(): void');
     expect(sceneSrc).toContain('private teardownResources(disposeAudio: boolean): void');
+  });
+
+  it('guards malformed battleEntrance stubs ({ isActive: "yes" }) in shouldDeferDebouncedMetaSave without throwing TypeError', () => {
+    vi.useFakeTimers();
+    const env = installTestEnv();
+
+    const malformedEntranceStub = Object.create(
+      ExploreScene.prototype,
+    ) as ExploreSceneMetaDebounceAccess;
+    malformedEntranceStub.metaSaveDirty = true;
+    malformedEntranceStub.persistMeta = true;
+    malformedEntranceStub.cleanedUp = false;
+    malformedEntranceStub.metaProgress = createDefaultMetaProgress(CONTENT_PACK);
+    malformedEntranceStub.pendingMetaSaveTimer = null;
+    malformedEntranceStub.battleEntrance = { isActive: 'yes' } as unknown as BattleEntranceDirector;
+
+    expect(() => malformedEntranceStub.clearHeldMovement()).not.toThrow();
+    expect(malformedEntranceStub.pendingMetaSaveTimer).not.toBeNull();
+    expect(() => vi.advanceTimersByTime(400)).not.toThrow();
+    expect(env.getMetaSetItemCalls()).toBe(1);
+    expect(malformedEntranceStub.metaSaveDirty).toBe(false);
+  });
+
+  it('stays safe on bare plain-object .call(stub) without prototype inheritance across clearExploreAutoWalkPath, onKeyUp, scheduleDebouncedMetaSave, and rearmDeferredMetaSaveIfNeeded', () => {
+    vi.useFakeTimers();
+    const env = installTestEnv();
+    const proto = ExploreScene.prototype as unknown as {
+      clearExploreAutoWalkPath: (this: Record<string, unknown>, markDirty?: boolean) => void;
+      onKeyUp: (this: Record<string, unknown>, ev: KeyboardEvent) => void;
+      scheduleDebouncedMetaSave: (this: Record<string, unknown>) => void;
+      rearmDeferredMetaSaveIfNeeded: (this: Record<string, unknown>) => void;
+    };
+
+    expect(() =>
+      proto.clearExploreAutoWalkPath.call({ hasActiveExploreAutoWalk: () => true }),
+    ).not.toThrow();
+    expect(() => proto.onKeyUp.call({ heldMoveDirs: [] }, makeKey('KeyW'))).not.toThrow();
+
+    env.resetMetaSetItemCalls();
+    const minimalPlainObj: Record<string, unknown> = {
+      metaSaveDirty: false,
+      cleanedUp: false,
+      persistMeta: true,
+      metaProgress: createDefaultMetaProgress(CONTENT_PACK),
+      pendingMetaSaveTimer: null,
+    };
+    expect(() => proto.scheduleDebouncedMetaSave.call(minimalPlainObj)).not.toThrow();
+    expect(() => vi.advanceTimersByTime(400)).not.toThrow();
+    expect(env.getMetaSetItemCalls()).toBe(1);
+    expect(minimalPlainObj['metaSaveDirty']).toBe(false);
+
+    let rearmedCalls = 0;
+    expect(() =>
+      proto.rearmDeferredMetaSaveIfNeeded.call({
+        metaSaveDirty: true,
+        persistMeta: true,
+        cleanedUp: false,
+        metaProgress: createDefaultMetaProgress(CONTENT_PACK),
+        pendingMetaSaveTimer: null,
+        scheduleDebouncedMetaSave: () => {
+          rearmedCalls += 1;
+        },
+      }),
+    ).not.toThrow();
+    expect(rearmedCalls).toBe(1);
   });
 });
