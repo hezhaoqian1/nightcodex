@@ -727,17 +727,25 @@ describe('[WORLD-VIS-5F] 5F「幽鸣钟廊」Live Acoustic Resonance Pulse Overl
       makeCell(0, 0, { walkable: false, fog: 'hidden', marker: 'none' }),
     ];
 
-    // 2a. Strict clipping to visible walkable tiles only
+    // 2a. Strict clipping to visible walkable tiles only (horizontally run-length merged across adjacent (2,2)-(3,2))
     const clipRec = createRecordingCtx();
     drawBellGalleryResonanceOverlay(clipRec.ctx, mixedCells, originX, originY, tileSize, theme5, 0.45);
     expect(clipRec.counts.clip).toBe(1);
-    const expectedRects = [visWalkA, visWalkB, visWalkC].map((c) => ({
-      x: originX + c.x * tileSize,
-      y: originY + c.y * tileSize,
-      w: tileSize,
-      h: tileSize,
-    }));
-    expect(clipRec.clips[0]?.rects).toEqual(expectedRects);
+    const expectedMergedRects = [
+      {
+        x: originX + visWalkA.x * tileSize,
+        y: originY + visWalkA.y * tileSize,
+        w: tileSize * 2,
+        h: tileSize,
+      },
+      {
+        x: originX + visWalkC.x * tileSize,
+        y: originY + visWalkC.y * tileSize,
+        w: tileSize,
+        h: tileSize,
+      },
+    ];
+    expect(clipRec.clips[0]?.rects).toEqual(expectedMergedRects);
     // Wall/explored/hidden focal markers must NEVER become emitters
     const expectedCenterX = originX + (visWalkA.x + 0.5) * tileSize;
     const expectedCenterY = originY + (visWalkA.y + 0.5) * tileSize;
