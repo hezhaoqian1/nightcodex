@@ -9,6 +9,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
+import { ELEMENT_LABELS, type ElementId } from '../src/render/palette';
+import {
+  WUXING_ADVANTAGE_BP,
+  WUXING_DISADVANTAGE_BP,
+  resolveWuXingRelation,
+} from '../src/sim/battle/wuxing';
 import { createRun } from '../src/sim/index';
 import { mountCodexModal } from '../src/ui/codexModal';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
@@ -39,6 +45,7 @@ function assertCleanPlayerCopy(text: string, label: string): void {
 
 interface MutationCounters {
   domWrites: number;
+  titleWrites: number;
   canvasDraws: number;
 }
 
@@ -105,7 +112,6 @@ class FakeElement {
   public hidden = false;
   public disabled = false;
   public type = '';
-  public title = '';
   public value = '';
   public placeholder = '';
   public tabIndex = -1;
@@ -122,6 +128,8 @@ class FakeElement {
   public readonly attributes = new Map<string, string>();
   public readonly children: FakeElement[] = [];
   public readonly listeners: ListenerEntry[] = [];
+  public titleWriteCount = 0;
+  private _title: string | undefined;
   private _className = '';
   private _text = '';
   private readonly counters: MutationCounters;
@@ -150,9 +158,21 @@ class FakeElement {
     },
   };
 
-  constructor(tagName: string, counters: MutationCounters) {
+  constructor(tagName: string, counters: MutationCounters, undefinedInitialTitle = false) {
     this.tagName = tagName.toUpperCase();
     this.counters = counters;
+    this._title = undefinedInitialTitle ? undefined : '';
+  }
+
+  public get title(): string {
+    return this._title as string;
+  }
+
+  public set title(value: string) {
+    this._title = value;
+    this.titleWriteCount += 1;
+    this.counters.titleWrites += 1;
+    this.counters.domWrites += 1;
   }
 
   public get className(): string {
@@ -397,13 +417,17 @@ let activeHost: FakeElement | null = null;
 let activeDoc: { activeElement: FakeElement | null } | null = null;
 let activeDom: InstalledDom | null = null;
 
-function installFakeDom(initialStorage?: Readonly<Record<string, string>>): InstalledDom {
+function installFakeDom(
+  initialStorage?: Readonly<Record<string, string>>,
+  options?: { readonly undefinedInitialTitle?: boolean },
+): InstalledDom {
   const saved = new Map<string, PropertyDescriptor | undefined>();
   for (const key of DOM_KEYS) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   }
-  const counters: MutationCounters = { domWrites: 0, canvasDraws: 0 };
-  const host = new FakeElement('div', counters);
+  const undefinedInitialTitle = options?.undefinedInitialTitle === true;
+  const counters: MutationCounters = { domWrites: 0, titleWrites: 0, canvasDraws: 0 };
+  const host = new FakeElement('div', counters, undefinedInitialTitle);
   activeHost = host;
   const windowListeners: ListenerEntry[] = [];
   const storage = new Map<string, string>(Object.entries(initialStorage ?? {}));
@@ -411,7 +435,7 @@ function installFakeDom(initialStorage?: Readonly<Record<string, string>>): Inst
   const doc = {
     activeElement: null as FakeElement | null,
     createElement(tag: string): FakeElement {
-      return new FakeElement(tag, counters);
+      return new FakeElement(tag, counters, undefinedInitialTitle);
     },
     addEventListener(): void {},
     removeEventListener(): void {},
@@ -467,6 +491,7 @@ function installFakeDom(initialStorage?: Readonly<Record<string, string>>): Inst
     storage,
     resetCounters() {
       counters.domWrites = 0;
+      counters.titleWrites = 0;
       counters.canvasDraws = 0;
     },
     restore() {
@@ -1823,6 +1848,522 @@ describe('W8 Part B: Codex boundary, prototype, sparse-DoS & signature hardening
 
   it('source guard: codexModal.ts contains zero forbidden terms, slang, false HP pact claims, English stat abbreviations, or Western stars', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/codexModal.ts'), 'utf8');
+    expect(findForbiddenTerm(src)).toBeNull();
+    expect(src).not.toMatch(SLANG_RE);
+    expect(src).not.toMatch(ENG_STAT_RE);
+    expect(src).not.toContain('★');
+    for (const phrase of FALSE_HP_PACT_CLAIMS) {
+      expect(src).not.toContain(phrase);
+    }
+  });
+});
+
+// =============================================================================
+// W18: Codex Top Guide Buttons, 4 Filter Chip Groups & Search Hover Clarity
+// =============================================================================
+
+describe('W18: Codex top guide buttons, 4 filter chip groups & search hover clarity', () => {
+  function queryCodexControls(host: FakeElement): {
+    readonly closeBtn: FakeElement;
+    readonly guideLocateBtn: FakeElement;
+    readonly guideMissingBtn: FakeElement;
+    readonly searchInput: FakeElement;
+    readonly searchClearBtn: FakeElement;
+    readonly weaknessChipBtn: FakeElement;
+    readonly floorChips: readonly FakeElement[];
+    readonly clanChips: readonly FakeElement[];
+    readonly elementChips: readonly FakeElement[];
+    readonly statusChips: readonly FakeElement[];
+    readonly allMountOnceControls: readonly FakeElement[];
+  } {
+    const closeBtn = host.findAll(
+      (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === '关闭兽谱',
+    )[0]!;
+    const guideBtns = host.findAll((el) => el.classList.contains('nc-codex-guide-btn'));
+    const guideLocateBtn = guideBtns[0]!;
+    const guideMissingBtn = guideBtns[1]!;
+    const searchInput = host.findByClass('nc-codex-search-input')!;
+    const searchClearBtn = host.findByClass('nc-codex-search-clear')!;
+    const weaknessChipBtn = host.findByClass('nc-codex-weakness-chip')!;
+    const floorChips = host.findAll((el) => el.dataset.filterKind === 'floor');
+    const clanChips = host.findAll((el) => el.dataset.filterKind === 'clan');
+    const elementChips = host.findAll((el) => el.dataset.filterKind === 'element');
+    const statusChips = host.findAll((el) => el.dataset.filterKind === 'status');
+    const allMountOnceControls = [
+      closeBtn,
+      guideLocateBtn,
+      guideMissingBtn,
+      searchInput,
+      searchClearBtn,
+      weaknessChipBtn,
+      ...floorChips,
+      ...clanChips,
+      ...elementChips,
+      ...statusChips,
+    ];
+    return {
+      closeBtn,
+      guideLocateBtn,
+      guideMissingBtn,
+      searchInput,
+      searchClearBtn,
+      weaknessChipBtn,
+      floorChips,
+      clanChips,
+      elementChips,
+      statusChips,
+      allMountOnceControls,
+    };
+  }
+
+  it('equips closeBtn, guideLocateBtn, guideMissingBtn, searchInput, searchClearBtn & dynamic helper buttons with concise Chinese hover titles while preserving locked aria-labels', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const controls = queryCodexControls(activeDom.host);
+
+      // 1. closeBtn: exact tooltip + preserved aria-label
+      expect(controls.closeBtn.title).toBe('关闭兽谱并返回（按 [C] 或 [Esc]）');
+      expect(controls.closeBtn.getAttribute('aria-label')).toBe('关闭兽谱');
+      assertCleanPlayerCopy(controls.closeBtn.title, 'W18 closeBtn.title');
+
+      // 2. guideLocateBtn: jumps to next recommended unbound beast (prefers seen targets)
+      expect(controls.guideLocateBtn.title).toContain('下一只');
+      expect(controls.guideLocateBtn.title).toContain('未结契');
+      expect(controls.guideLocateBtn.title).toContain('曾遭遇');
+      assertCleanPlayerCopy(controls.guideLocateBtn.title, 'W18 guideLocateBtn.title');
+
+      // 3. guideMissingBtn: toggles unbound-only view for planning pact targets
+      expect(controls.guideMissingBtn.title).toContain('尚未永久结契');
+      expect(controls.guideMissingBtn.title).toContain('暂略');
+      expect(controls.guideMissingBtn.title).toContain('恢复显示全部');
+      assertCleanPlayerCopy(controls.guideMissingBtn.title, 'W18 guideMissingBtn.title');
+
+      // 4. searchInput: preserves locked aria-label='搜索兽谱夜兽', adds Chinese search guidance incl. '/' focus
+      expect(controls.searchInput.getAttribute('aria-label')).toBe('搜索兽谱夜兽');
+      expect(controls.searchInput.title).toContain('兽名');
+      expect(controls.searchInput.title).toContain('技能');
+      expect(controls.searchInput.title).toContain('族系');
+      expect(controls.searchInput.title).toContain('/');
+      assertCleanPlayerCopy(controls.searchInput.title, 'W18 searchInput.title');
+
+      // 5. searchClearBtn: exact required tooltip + preserved aria-label
+      expect(controls.searchClearBtn.title).toBe('清空当前搜索关键词');
+      expect(controls.searchClearBtn.getAttribute('aria-label')).toBe('清空搜索');
+      assertCleanPlayerCopy(controls.searchClearBtn.title, 'W18 searchClearBtn.title');
+
+      // 6. weaknessChipBtn retains clean Chinese tooltip
+      expect(controls.weaknessChipBtn.title).toContain('虚弱');
+      assertCleanPlayerCopy(controls.weaknessChipBtn.title, 'W18 weaknessChipBtn.title');
+
+      // 7. Dynamic empty-state reset button & undiscovered collapse/expand toggle also provide clean Chinese titles
+      modal.open(
+        makeSampleCodex({
+          totalSpecies: 2,
+          discoveredCount: 1,
+          boundSpeciesCount: 1,
+          entries: [
+            makeSampleEntry({
+              speciesId: 'w18_bound',
+              name: '已契测试兽',
+              discovered: true,
+              boundCount: 1,
+            }),
+            makeSampleEntry({
+              speciesId: 'w18_undisc',
+              name: '未遇测试兽',
+              discovered: false,
+              boundCount: 0,
+            }),
+          ],
+        }),
+      );
+      const toggleBtnCollapse = activeDom.host.querySelector('button[data-toggle-undiscovered]')!;
+      expect(toggleBtnCollapse).not.toBeNull();
+      expect(toggleBtnCollapse.title).toContain('折叠');
+      expect(toggleBtnCollapse.title).toContain('尚未遭遇');
+      assertCleanPlayerCopy(toggleBtnCollapse.title, 'W18 toggleBtnCollapse.title');
+
+      toggleBtnCollapse.click();
+      const toggleBtnExpand = activeDom.host.querySelector('button[data-toggle-undiscovered]')!;
+      expect(toggleBtnExpand).not.toBeNull();
+      expect(toggleBtnExpand.title).toContain('展开');
+      expect(toggleBtnExpand.title).toContain('尚未遭遇');
+      assertCleanPlayerCopy(toggleBtnExpand.title, 'W18 toggleBtnExpand.title');
+
+      controls.searchInput.value = '绝无匹配测试词_W18';
+      controls.searchInput.dispatchEvent({ type: 'input', target: controls.searchInput });
+      const resetBtn = activeDom.host.querySelector('button[data-reset-filters]')!;
+      expect(resetBtn).not.toBeNull();
+      expect(resetBtn.title).toContain('清空');
+      expect(resetBtn.title).toContain('全部夜兽');
+      assertCleanPlayerCopy(resetBtn.title, 'W18 resetBtn.title');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('equips all 4 filter chip groups (floor / clan / element / status) with sim-truthful, CONTENT_PACK-aligned & data-driven WuXing tooltips', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const { floorChips, clanChips, elementChips, statusChips } = queryCodexControls(activeDom.host);
+
+      // --- 1. Floor Filter Chips (all + 1..5, verified against CONTENT_PACK encounters) ---
+      expect(floorChips.map((el) => el.dataset.filterValue)).toEqual(['all', '1', '2', '3', '4', '5']);
+      const encounterFloors = new Set<number>();
+      let hasFloor3Boss = false;
+      for (const enc of CONTENT_PACK.encounters) {
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+          encounterFloors.add(f);
+          if (f === 3 && enc.tier === 'boss') {
+            hasFloor3Boss = true;
+          }
+        }
+      }
+      expect(hasFloor3Boss).toBe(true);
+      for (let f = 1; f <= 5; f += 1) {
+        expect(encounterFloors.has(f), `CONTENT_PACK must have floor ${f} encounters`).toBe(true);
+      }
+
+      const floorByVal = new Map(floorChips.map((el) => [el.dataset.filterValue!, el]));
+      expect(floorByVal.get('all')!.title).toContain('1–5 层');
+      for (const f of ['1', '2', '3', '4', '5'] as const) {
+        const tip = floorByVal.get(f)!.title;
+        expect(tip, `floor ${f} tooltip`).toContain(`第 ${f} 层`);
+        expect(tip, `floor ${f} tooltip`).toContain('栖息');
+      }
+      expect(floorByVal.get('3')!.title).toContain('镇守');
+      expect(floorByVal.get('5')!.title).toContain('终层镇守');
+      for (const chip of floorChips) {
+        assertCleanPlayerCopy(chip.title, `W18 floor chip ${chip.dataset.filterValue}`);
+      }
+
+      // --- 2. Clan Filter Chips (all + 4 clans, verified against CONTENT_PACK.species) ---
+      expect(clanChips.map((el) => el.dataset.filterValue)).toEqual([
+        'all',
+        'corrode',
+        'seal',
+        'echo',
+        'ember',
+      ]);
+      const packClans = new Set(CONTENT_PACK.species.map((s) => s.clan));
+      for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
+        expect(packClans.has(clan), `CONTENT_PACK must contain clan ${clan}`).toBe(true);
+      }
+
+      const clanByVal = new Map(clanChips.map((el) => [el.dataset.filterValue!, el]));
+      const clanAllTip = clanByVal.get('all')!.title;
+      expect(clanAllTip).toContain('蚀渊');
+      expect(clanAllTip).toContain('刻印');
+      expect(clanAllTip).toContain('幽鸣');
+      expect(clanAllTip).toContain('残薪');
+
+      expect(clanByVal.get('corrode')!.title).toContain('蚀渊');
+      expect(clanByVal.get('corrode')!.title).toContain('腐蚀');
+      expect(clanByVal.get('corrode')!.title).toContain('防御');
+      expect(clanByVal.get('corrode')!.title).toContain('损血');
+
+      expect(clanByVal.get('seal')!.title).toContain('刻印');
+      expect(clanByVal.get('seal')!.title).toContain('印记');
+      expect(clanByVal.get('seal')!.title).toContain('3 层');
+      expect(clanByVal.get('seal')!.title).toContain('降速');
+      expect(clanByVal.get('seal')!.title).toContain('盾');
+
+      expect(clanByVal.get('echo')!.title).toContain('幽鸣');
+      expect(clanByVal.get('echo')!.title).toContain('回声');
+      expect(clanByVal.get('echo')!.title).toContain('回合末');
+      expect(clanByVal.get('echo')!.title).toContain('余响');
+
+      expect(clanByVal.get('ember')!.title).toContain('残薪');
+      expect(clanByVal.get('ember')!.title).toContain('气血');
+      expect(clanByVal.get('ember')!.title).toContain('薪火');
+      expect(clanByVal.get('ember')!.title).toContain('增伤');
+
+      for (const chip of clanChips) {
+        assertCleanPlayerCopy(chip.title, `W18 clan chip ${chip.dataset.filterValue}`);
+      }
+
+      // --- 3. Element Filter Chips (data-driven verification against src/sim/battle/wuxing.ts) ---
+      expect(elementChips.map((el) => el.dataset.filterValue)).toEqual([
+        'all',
+        'metal',
+        'wood',
+        'water',
+        'fire',
+        'earth',
+      ]);
+      const advMult = (WUXING_ADVANTAGE_BP / 10000).toFixed(2);
+      const disadvMult = (WUXING_DISADVANTAGE_BP / 10000).toFixed(2);
+      const allElements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+      const elementByVal = new Map(elementChips.map((el) => [el.dataset.filterValue!, el]));
+
+      const elAllTip = elementByVal.get('all')!.title;
+      for (const el of allElements) {
+        expect(elAllTip).toContain(ELEMENT_LABELS[el]);
+      }
+      expect(elAllTip).toContain(`×${advMult}`);
+      expect(elAllTip).toContain(`×${disadvMult}`);
+
+      for (const el of allElements) {
+        const expectedAdv = allElements.find(
+          (cand) => resolveWuXingRelation(el, cand) === 'advantage',
+        )!;
+        const expectedWeakTo = allElements.find(
+          (cand) => resolveWuXingRelation(cand, el) === 'advantage',
+        )!;
+        const tip = elementByVal.get(el)!.title;
+        expect(tip, `W18 element ${el} tooltip`).toContain(
+          `${ELEMENT_LABELS[el]}行：克${ELEMENT_LABELS[expectedAdv]}（×${advMult}），惧${ELEMENT_LABELS[expectedWeakTo]}（×${advMult}）`,
+        );
+        expect(tip, `W18 element ${el} tooltip`).toContain(`仅显示${ELEMENT_LABELS[el]}行夜兽`);
+      }
+      for (const chip of elementChips) {
+        assertCleanPlayerCopy(chip.title, `W18 element chip ${chip.dataset.filterValue}`);
+      }
+
+      // --- 4. Status Filter Chips (all / bound / unbound / skipped) ---
+      expect(statusChips.map((el) => el.dataset.filterValue)).toEqual([
+        'all',
+        'bound',
+        'unbound',
+        'skipped',
+      ]);
+      const statusByVal = new Map(statusChips.map((el) => [el.dataset.filterValue!, el]));
+
+      const statusAllTip = statusByVal.get('all')!.title;
+      expect(statusAllTip).toContain('已结契');
+      expect(statusAllTip).toContain('仅遭遇');
+      expect(statusAllTip).toContain('未遭遇');
+      expect(statusAllTip).toContain('已暂略');
+
+      const boundTip = statusByVal.get('bound')!.title;
+      expect(boundTip).toContain('已结契');
+      expect(boundTip).toContain('永久');
+      expect(boundTip).toContain('下局');
+      expect(boundTip).toContain('共鸣');
+      expect(boundTip).toContain('+10%');
+
+      const unboundTip = statusByVal.get('unbound')!.title;
+      expect(unboundTip).toContain('仅遭遇');
+      expect(unboundTip).toContain('栖息层');
+      expect(unboundTip).toContain('招式');
+      expect(unboundTip).toContain('补契');
+      expect(unboundTip).toContain('未遭遇');
+
+      const skippedTip = statusByVal.get('skipped')!.title;
+      expect(skippedTip).toContain('暂略');
+      expect(skippedTip).toContain('暂避');
+      expect(skippedTip).toContain('恢复');
+
+      for (const chip of statusChips) {
+        assertCleanPlayerCopy(chip.title, `W18 status chip ${chip.dataset.filterValue}`);
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('sets all mount-once control titles strictly once at mount with 0 steady-state DOM/title writes and 0 post-mount title rewrites across interactions', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const controls = queryCodexControls(activeDom.host);
+      expect(controls.allMountOnceControls.length).toBe(27);
+
+      // Every mount-once control was written strictly ONCE during mount
+      const mountTitles = new Map<FakeElement, string>();
+      for (const el of controls.allMountOnceControls) {
+        expect(el.titleWriteCount, `mount titleWriteCount on ${el.tagName}.${el.className}`).toBe(1);
+        expect(typeof el.title).toBe('string');
+        expect(el.title.length).toBeGreaterThan(0);
+        mountTitles.set(el, el.title);
+      }
+
+      const codexSnapshot = makeSampleCodex({
+        totalSpecies: 3,
+        discoveredCount: 2,
+        boundSpeciesCount: 1,
+        completionPct: 33,
+        nextTarget: {
+          speciesId: 'w18_seen_target',
+          floorLabel: '第 2 层',
+          summary: '第 2 层可遇「锈蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
+        },
+        entries: [
+          makeSampleEntry({
+            speciesId: 'w18_bound_a',
+            name: '苔蚀兽',
+            clan: 'corrode',
+            element: 'wood',
+            discovered: true,
+            boundCount: 1,
+            floors: [1],
+            habitatLabel: '第 1 层',
+          }),
+          makeSampleEntry({
+            speciesId: 'w18_seen_target',
+            name: '锈蚀兽',
+            clan: 'corrode',
+            element: 'metal',
+            discovered: true,
+            boundCount: 0,
+            floors: [2],
+            habitatLabel: '第 2 层',
+          }),
+          makeSampleEntry({
+            speciesId: 'w18_undisc_c',
+            name: '窑烬兽',
+            clan: 'ember',
+            element: 'earth',
+            discovered: false,
+            boundCount: 0,
+            floors: [3],
+            habitatLabel: '第 3 层·镇守',
+          }),
+        ],
+      });
+
+      modal.open(codexSnapshot);
+
+      // 1. Steady-state update() (identical ref & structural clone) -> strictly 0 DOM/title/canvas writes
+      activeDom.resetCounters();
+      modal.update(codexSnapshot);
+      expect(activeDom.counters.domWrites).toBe(0);
+      expect(activeDom.counters.titleWrites).toBe(0);
+      expect(activeDom.counters.canvasDraws).toBe(0);
+
+      const clone = JSON.parse(JSON.stringify(codexSnapshot)) as CodexView;
+      modal.update(clone);
+      expect(activeDom.counters.domWrites).toBe(0);
+      expect(activeDom.counters.titleWrites).toBe(0);
+      expect(activeDom.counters.canvasDraws).toBe(0);
+
+      // 2. Exercise EVERY interactive filter, search, guide button, close & reopen
+      controls.floorChips[2]!.click(); // 2层
+      controls.clanChips[1]!.click(); // 蚀渊
+      controls.elementChips[1]!.click(); // 金
+      controls.statusChips[2]!.click(); // 待追寻
+      controls.weaknessChipBtn.click();
+      controls.weaknessChipBtn.click();
+      controls.guideMissingBtn.click();
+      controls.guideMissingBtn.click();
+      controls.searchInput.value = '锈蚀';
+      controls.searchInput.dispatchEvent({ type: 'input', target: controls.searchInput });
+      controls.searchClearBtn.click();
+      controls.guideLocateBtn.click();
+      modal.close();
+      modal.open(codexSnapshot);
+
+      // 3. ZERO post-mount .title rewrites on ANY of the 27 mount-once controls
+      for (const el of controls.allMountOnceControls) {
+        expect(
+          el.titleWriteCount,
+          `post-mount titleWriteCount on ${el.tagName}.${el.className}`,
+        ).toBe(1);
+        expect(el.title).toBe(mountTitles.get(el));
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives minimal mock DOM where .title starts as undefined (both before mount and forced undefined post-mount) across full lifecycle', () => {
+    activeDom = installFakeDom(undefined, { undefinedInitialTitle: true });
+    // Verify freshly created minimal element starts with title === undefined
+    const probeEl = document.createElement('button') as unknown as FakeElement;
+    expect(probeEl.title).toBeUndefined();
+
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const controls = queryCodexControls(activeDom.host);
+      // Mounting onto minimal mock DOM populates every control's title cleanly without reading .title.length
+      for (const el of controls.allMountOnceControls) {
+        expect(typeof el.title).toBe('string');
+        expect(el.title.trim().length).toBeGreaterThan(0);
+        assertCleanPlayerCopy(el.title, `W18 minimal-DOM mount ${el.tagName}.${el.className}`);
+      }
+
+      // Force `.title === undefined` on every mount-once control + modal containers post-mount
+      for (const el of controls.allMountOnceControls) {
+        Object.defineProperty(el, 'title', {
+          value: undefined,
+          writable: true,
+          configurable: true,
+        });
+      }
+
+      const codex = makeSampleCodex({
+        totalSpecies: 2,
+        discoveredCount: 1,
+        boundSpeciesCount: 0,
+        nextTarget: {
+          speciesId: 'w18_min_seen',
+          floorLabel: '第 1 层',
+          summary: '第 1 层可遇「苔蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
+        },
+        entries: [
+          makeSampleEntry({
+            speciesId: 'w18_min_seen',
+            name: '苔蚀兽',
+            discovered: true,
+            boundCount: 0,
+          }),
+          makeSampleEntry({
+            speciesId: 'w18_min_undisc',
+            name: '碑印兽',
+            clan: 'seal',
+            element: 'earth',
+            discovered: false,
+            boundCount: 0,
+          }),
+        ],
+      });
+
+      expect(() => modal.open(codex)).not.toThrow();
+      expect(() => modal.update(codex)).not.toThrow();
+      expect(() => controls.floorChips[1]!.click()).not.toThrow();
+      expect(() => controls.clanChips[2]!.click()).not.toThrow();
+      expect(() => controls.elementChips[5]!.click()).not.toThrow();
+      expect(() => controls.statusChips[2]!.click()).not.toThrow();
+      expect(() => controls.weaknessChipBtn.click()).not.toThrow();
+      expect(() => controls.guideMissingBtn.click()).not.toThrow();
+      controls.searchInput.value = '苔蚀';
+      expect(() =>
+        controls.searchInput.dispatchEvent({ type: 'input', target: controls.searchInput }),
+      ).not.toThrow();
+      expect(() => controls.searchClearBtn.click()).not.toThrow();
+      expect(() => controls.guideLocateBtn.click()).not.toThrow();
+      expect(() => modal.close()).not.toThrow();
+      expect(() => modal.open(codex)).not.toThrow();
+
+      // Confirm forced undefined titles were never rewritten during runtime
+      for (const el of controls.allMountOnceControls) {
+        expect(el.title).toBeUndefined();
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('static guard: src/ui/codexModal.ts forbids .title.length, Math.random, innerHTML, new JSON.stringify, 三选一, 地牢 & copy redlines', () => {
+    const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/codexModal.ts'), 'utf8');
+    expect(src).not.toContain('.title.length');
+    expect(src).not.toContain('Math.' + 'random');
+    expect(src).not.toContain('inner' + 'HTML');
+    expect(src).not.toContain('三选一');
+    expect(src).not.toContain('地牢');
+    // Existing localStorage skip-list persistence in saveSkippedSpecies uses JSON.stringify once; never add more
+    const jsonStringifyMatches = src.match(/JSON\.stringify/g) ?? [];
+    expect(jsonStringifyMatches.length).toBe(1);
     expect(findForbiddenTerm(src)).toBeNull();
     expect(src).not.toMatch(SLANG_RE);
     expect(src).not.toMatch(ENG_STAT_RE);

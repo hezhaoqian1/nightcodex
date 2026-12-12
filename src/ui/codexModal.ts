@@ -61,39 +61,6 @@ const CLAN_TACTICAL_ROLES: Readonly<Record<ClanId, { readonly short: string; rea
   ember: { short: '燃血·爆发', full: '以气血或薪火换取凌厉重创，适合速决破阵' },
 };
 
-const FLOOR_FILTER_OPTIONS: readonly { readonly value: FloorFilter; readonly label: string }[] = [
-  { value: 'all', label: '全部' },
-  { value: '1', label: '1层' },
-  { value: '2', label: '2层' },
-  { value: '3', label: '3层' },
-  { value: '4', label: '4层' },
-  { value: '5', label: '5层' },
-];
-
-const CLAN_FILTER_OPTIONS: readonly { readonly value: ClanFilter; readonly label: string }[] = [
-  { value: 'all', label: '全部' },
-  { value: 'corrode', label: '蚀渊' },
-  { value: 'seal', label: '刻印' },
-  { value: 'echo', label: '幽鸣' },
-  { value: 'ember', label: '残薪' },
-];
-
-const ELEMENT_FILTER_OPTIONS: readonly { readonly value: ElementFilter; readonly label: string }[] = [
-  { value: 'all', label: '全部' },
-  { value: 'metal', label: '金' },
-  { value: 'wood', label: '木' },
-  { value: 'water', label: '水' },
-  { value: 'fire', label: '火' },
-  { value: 'earth', label: '土' },
-];
-
-const STATUS_FILTER_OPTIONS: readonly { readonly value: StatusFilter; readonly label: string }[] = [
-  { value: 'all', label: '全部' },
-  { value: 'bound', label: '已结契' },
-  { value: 'unbound', label: '待追寻' },
-  { value: 'skipped', label: '已暂略' },
-];
-
 const WUXING_ADVANTAGE: Readonly<Record<ElementId, ElementId>> = {
   metal: 'wood',
   wood: 'earth',
@@ -109,6 +76,98 @@ const WUXING_WEAK_TO: Readonly<Record<ElementId, ElementId>> = {
   water: 'earth',
   fire: 'water',
 };
+
+function formatElementFilterTitle(element: ElementId): string {
+  const selfLabel = ELEMENT_LABELS[element];
+  const advLabel = ELEMENT_LABELS[WUXING_ADVANTAGE[element]];
+  const weakLabel = ELEMENT_LABELS[WUXING_WEAK_TO[element]];
+  return `${selfLabel}行：克${advLabel}（×1.35），惧${weakLabel}（×1.35）；仅显示${selfLabel}行夜兽`;
+}
+
+const FLOOR_FILTER_OPTIONS: readonly {
+  readonly value: FloorFilter;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  { value: 'all', label: '全部', title: '不限栖息层数，显示第 1–5 层全部夜兽' },
+  { value: '1', label: '1层', title: '仅显示栖息于第 1 层的夜兽（浅层初探，含常规与精锐遭遇）' },
+  { value: '2', label: '2层', title: '仅显示栖息于第 2 层的夜兽（中浅层，常规、进阶与初现稀有目标并存）' },
+  { value: '3', label: '3层', title: '仅显示栖息于第 3 层的夜兽（中段镇守层，含镇守首领与多族稀有目标）' },
+  { value: '4', label: '4层', title: '仅显示栖息于第 4 层的夜兽（深层过渡，以进阶与稀有夜兽为主）' },
+  { value: '5', label: '5层', title: '仅显示栖息于第 5 层的夜兽（深层终局，含终层镇守与高阶稀有目标）' },
+];
+
+const CLAN_FILTER_OPTIONS: readonly {
+  readonly value: ClanFilter;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  { value: 'all', label: '全部', title: '不限族系，显示蚀渊、刻印、幽鸣、残薪全部四族夜兽' },
+  {
+    value: 'corrode',
+    label: '蚀渊',
+    title: '仅显示蚀渊族夜兽：叠「腐蚀」持续削减防御并回合末损血，可引爆蚀层转虚弱或重创，擅长消耗破甲',
+  },
+  {
+    value: 'seal',
+    label: '刻印',
+    title: '仅显示刻印族夜兽：叠「印记」满 3 层起降速（至多 -4）并兼顾厚盾与封能，可裂印穿盾或化盾反制',
+  },
+  {
+    value: 'echo',
+    label: '幽鸣',
+    title: '仅显示幽鸣族夜兽：高机动抢先手并蓄积「回声」于回合末或换阵追加余响，擅长越排袭扰与群爆控场',
+  },
+  {
+    value: 'ember',
+    label: '残薪',
+    title: '仅显示残薪族夜兽：借已损气血与「薪火」层数累加增伤，以燃血强攻或燃尽薪火打出凌厉爆发',
+  },
+];
+
+const ELEMENT_FILTER_OPTIONS: readonly {
+  readonly value: ElementFilter;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  {
+    value: 'all',
+    label: '全部',
+    title: '不限五行，显示金、木、水、火、土全部夜兽（克制增伤 ×1.35，逆克减伤 ×0.75）',
+  },
+  { value: 'metal', label: '金', title: formatElementFilterTitle('metal') },
+  { value: 'wood', label: '木', title: formatElementFilterTitle('wood') },
+  { value: 'water', label: '水', title: formatElementFilterTitle('water') },
+  { value: 'fire', label: '火', title: formatElementFilterTitle('fire') },
+  { value: 'earth', label: '土', title: formatElementFilterTitle('earth') },
+];
+
+const STATUS_FILTER_OPTIONS: readonly {
+  readonly value: StatusFilter;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  {
+    value: 'all',
+    label: '全部',
+    title: '显示全部收录状态的夜兽，按已结契、曾遭遇（仅遭遇）、未遭遇与已暂略分区展示',
+  },
+  {
+    value: 'bound',
+    label: '已结契',
+    title: '仅显示已结契入谱的夜兽：每种永久生效下局全队开局气血/攻/防共鸣（满谱 +10%）',
+  },
+  {
+    value: 'unbound',
+    label: '待追寻',
+    title: '仅显示尚未结契且未暂略的夜兽：分区列出仅遭遇（已知栖息层与招式，宜优先补契）与未遭遇（尚隐夜雾）',
+  },
+  {
+    value: 'skipped',
+    label: '已暂略',
+    title: '仅显示已标记暂略的未结契夜兽：手动暂避自动追寻推荐，随时可在右侧详情恢复',
+  },
+];
 
 const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
 
@@ -1011,6 +1070,7 @@ export function mountCodexModal(
   const closeBtn = createEl('button', 'nc-btn', '× 关闭');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', '关闭兽谱');
+  closeBtn.title = '关闭兽谱并返回（按 [C] 或 [Esc]）';
 
   header.appendChild(titleGroup);
   header.appendChild(progressWrap);
@@ -1023,9 +1083,13 @@ export function mountCodexModal(
   const guideActions = createEl('div', 'nc-codex-guide-actions');
   const guideLocateBtn = createEl('button', 'nc-btn nc-codex-guide-btn nc-btn--amber', '定位下一只 →');
   guideLocateBtn.type = 'button';
+  guideLocateBtn.title =
+    '一键跳转到下一只推荐追寻的未结契夜兽（优先展示曾遭遇过的浅层目标，并自动重置阻挡筛选）';
   const guideMissingBtn = createEl('button', 'nc-btn nc-codex-guide-btn', '只看尚缺');
   guideMissingBtn.type = 'button';
   guideMissingBtn.setAttribute('aria-pressed', 'false');
+  guideMissingBtn.title =
+    '一键切换仅显示尚未永久结契入谱的待追寻夜兽（不含已暂略项），便于规划补契目标；再次点击恢复显示全部';
   guideActions.appendChild(guideLocateBtn);
   guideActions.appendChild(guideMissingBtn);
   guideBar.appendChild(guideText);
@@ -1043,7 +1107,7 @@ export function mountCodexModal(
 
   function buildFilterGroup<T extends string>(
     groupLabel: string,
-    options: readonly { readonly value: T; readonly label: string }[],
+    options: readonly { readonly value: T; readonly label: string; readonly title: string }[],
     kind: 'clan' | 'element' | 'floor' | 'status',
     targetList: HTMLButtonElement[],
   ): HTMLDivElement {
@@ -1056,6 +1120,7 @@ export function mountCodexModal(
     for (const opt of options) {
       const btn = createEl('button', 'nc-filter-chip', opt.label);
       btn.type = 'button';
+      btn.title = opt.title;
       btn.dataset.filterKind = kind;
       btn.dataset.filterValue = opt.value;
       btn.setAttribute('aria-pressed', String(opt.value === 'all'));
@@ -1083,12 +1148,15 @@ export function mountCodexModal(
   searchInput.value = '';
   searchInput.placeholder = '搜兽名 / 技能… [/]';
   searchInput.setAttribute('aria-label', '搜索兽谱夜兽');
+  searchInput.title =
+    '支持按兽名、技能、族系、五行或栖息层数检索夜兽（按 [/] 快捷聚焦，按 [Esc] 先清空关键词）';
   searchInput.setAttribute('autocomplete', 'off');
   searchInput.setAttribute('spellcheck', 'false');
 
   const searchClearBtn = createEl('button', 'nc-codex-search-clear', '×');
   searchClearBtn.type = 'button';
   searchClearBtn.setAttribute('aria-label', '清空搜索');
+  searchClearBtn.title = '清空当前搜索关键词';
   searchClearBtn.hidden = true;
 
   searchWrap.appendChild(searchInput);
@@ -2134,6 +2202,7 @@ export function mountCodexModal(
         const resetBtn = createEl('button', 'nc-btn nc-codex-empty-reset', '清除筛选与搜索');
         resetBtn.type = 'button';
         resetBtn.dataset.resetFilters = '1';
+        resetBtn.title = '一键清空层数、族系、五行、收录、挂弱技筛选与搜索关键词，恢复显示全部夜兽';
         empty.appendChild(resetBtn);
       }
       gridContainer.appendChild(empty);
@@ -2263,6 +2332,9 @@ export function mountCodexModal(
           toggleBtn.type = 'button';
           toggleBtn.dataset.toggleUndiscovered = '1';
           toggleBtn.setAttribute('aria-expanded', String(!hideUndiscoveredCards));
+          toggleBtn.title = hideUndiscoveredCards
+            ? '展开尚未遭遇的夜雾兽影，查看其栖息层数与族系五行'
+            : '暂先折叠尚未遭遇的夜雾兽影，聚焦已结契与曾遭遇目标';
           headEl.appendChild(toggleBtn);
         }
 
